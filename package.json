@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "test": "node --test --experimental-test-coverage \"tests/**/*.test.mjs\"",
-    "build": "esbuild mcp/neighbors-server.mjs --bundle --platform=node --format=esm --outfile=mcp/neighbors-server.bundle.mjs"
+    "build": "node scripts/build-bundle.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
