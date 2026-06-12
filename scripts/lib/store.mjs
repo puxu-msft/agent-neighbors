@@ -1,0 +1,41 @@
+import { writeFileSync, renameSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+
+export function writeMessage(dir, tmpDir, obj) {
+  const name = `${obj.id}.json`
+  const tmp = join(tmpDir, name)
+  writeFileSync(tmp, JSON.stringify(obj))
+  renameSync(tmp, join(dir, name))
+}
+export function listMessages(dir) {
+  let names
+  try { names = readdirSync(dir) } catch { return [] }
+  const out = []
+  for (const n of names.filter((x) => x.endsWith('.json')).sort()) {
+    try { out.push(JSON.parse(readFileSync(join(dir, n), 'utf8'))) } catch { /* 跳过坏文件 */ }
+  }
+  return out
+}
+export function moveMessage(fromDir, toDir, id) {
+  const name = `${id}.json`
+  try { renameSync(join(fromDir, name), join(toDir, name)); return true } catch { return false }
+}
+export function atomicWriteJson(file, obj) {
+  const tmp = `${file}.tmp.${process.pid}`
+  writeFileSync(tmp, JSON.stringify(obj))
+  renameSync(tmp, file)
+}
+export function readJson(file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null }
+}
+export function maxId(dir) {
+  let names
+  try { names = readdirSync(dir) } catch { return null }
+  let m = null
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue
+    const id = n.slice(0, -5)
+    if (m === null || id > m) m = id
+  }
+  return m
+}
