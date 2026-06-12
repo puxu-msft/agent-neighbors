@@ -1,0 +1,1 @@
+{ "mcpServers": { "neighbors": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/neighbors-server.mjs"], "env": { "NEIGHBORS_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}" } } } }

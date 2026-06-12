@@ -1,0 +1,1 @@
+{ "name": "neighbors", "version": "0.1.0", "description": "同项目跨会话消息：广播与点对点，事件驱动自主投递。" }

@@ -1,0 +1,1 @@
+{ "name": "neighbors-marketplace", "owner": { "name": "xp" }, "plugins": [ { "name": "neighbors", "source": "./", "description": "同项目跨会话消息插件", "version": "0.1.0" } ] }
