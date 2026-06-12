@@ -7,7 +7,9 @@
 /plugin marketplace add <本仓库 URL 或本地路径>
 /plugin install neighbors@neighbors-marketplace
 ```
-启用后在插件目录 `npm install`（安装 MCP 依赖），或预装好 `node_modules`。
+**零配置**：MCP 服务器已打包为自包含单文件 `mcp/neighbors-server.bundle.mjs`（内联 SDK/zod/lib），运行时无需 `npm install`、无需 `node_modules`；钩子脚本本就零依赖。
+
+贡献者：改动 `mcp/neighbors-server.mjs` 或 `scripts/lib/*` 后需 `npm install && npm run build` 重新生成 bundle 并提交（bundle 是随插件分发的运行时产物，需与源码同步）。
 
 ## 用法
 - 每会话启动自动获别名（如 `amber-fox`）。

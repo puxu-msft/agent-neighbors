@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "scripts": { "test": "node --test --experimental-test-coverage \"tests/**/*.test.mjs\"" },
-  "dependencies": { "@modelcontextprotocol/sdk": "1.29.0", "zod": "3.25.76" }
+  "scripts": {
+    "test": "node --test --experimental-test-coverage \"tests/**/*.test.mjs\"",
+    "build": "esbuild mcp/neighbors-server.mjs --bundle --platform=node --format=esm --outfile=mcp/neighbors-server.bundle.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "esbuild": "0.25.0",
+    "zod": "3.25.76"
+  }
 }
