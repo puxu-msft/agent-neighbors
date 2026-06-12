@@ -23,6 +23,8 @@
 ## 存储模型
 `<锚>/.claude/neighbors/`：广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`、`.cursors/`。建议加入 `.gitignore`。
 
+会话启动时惰性 GC（best-effort）：广播按"所有活跃会话都已读"的水位线清理（绝不删未读）；已读私信 `cur/` 按 7 天保留期清理。私信未读（`new/`）永不被清。
+
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。
 - 自主续跑无人为上限：两个被指令驱使的会话可能持续互回（ping-pong）。可随时按 Esc 中断。

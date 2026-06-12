@@ -5,6 +5,7 @@ import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
 import { setStatus } from './lib/status.mjs'
 import { readStdin } from './lib/stdin.mjs'
+import { gc } from './lib/gc.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -22,6 +23,8 @@ if (!alias) {
   ensureInbox(alias)
   writeCursor(sid, readCursor(sid))
 }
+
+try { gc() } catch {}
 
 const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +
   `\`neighbors_list\` 查看在线邻居及其当前任务；` +

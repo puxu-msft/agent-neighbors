@@ -223,8 +223,8 @@ stdio，依赖 `@modelcontextprotocol/sdk`。工具：
 ### 7.3 故障与陈旧状态
 - 活跃发现 = 进程注册表 + pid 验活 → **无僵尸**（崩溃进程自动不再存活）。注册表记录损坏/格式漂移 → 跳过该条；整目录读不到 → 退化为"无邻居"（可接受，§11）。
 - 半写文件：tmp+rename 杜绝；`readdir` 单文件解析失败跳过。
-- 目录增长：`broadcast/` 与 `inbox/<别名>/cur/` 长期累积，v1 接受为 YAGNI；未来 GC（§12）。
-- `.self`/`status`/`inbox` 在会话结束后残留（不再有 SessionEnd 清理）→ 不显示于 `neighbors_list`（pid 不活），无害；GC 留待 §12。
+- 目录增长：`broadcast/` 与 `inbox/<别名>/cur/` 长期累积。**已实现惰性 GC（`lib/gc.mjs`，SessionStart best-effort 触发）**：广播按"所有活跃会话游标最小值"水位线删除全员已读消息（任一活跃会话游标为 null 或无活跃会话则不删，绝不丢未读）；`cur/` 按 mtime 保留期（默认 7 天）清理。**残留行为**：一个进程已死、后又 `--resume` 的会话，可能错过它离线期间被 GC 的广播（广播是最终一致的多消费者通道，可接受）；**私信永不丢**——`gcInboxCur` 只清 `cur/`（已读），从不碰 `new/`（未读）。
+- `.self`/`status`/`inbox` 在会话结束后残留（不再有 SessionEnd 清理）→ 不显示于 `neighbors_list`（pid 不活），无害；其深度清理仍留待 §12。
 
 ### 7.4 Windows/WSL
 `rename` 跨平台较可靠，但仍要求 neighbors 目录位于 Linux 原生文件系统（WSL 勿置 `/mnt/c`）。注册表 `~/.claude/sessions` 与 `kill(pid,0)` 同理需本机 Linux 语义。写入 README。
@@ -293,8 +293,8 @@ neighbors/
 | ping-pong 烧 token | block 无上限 | 仅他人未读才 block，平静即收敛；自律文案；Esc；未来可选上限 |
 | MCP 无 session_id | 服务器不知自己是谁 | Claude 携带 `from`（必填），漏填报错 |
 | **注册表跨版本脆弱** | `~/.claude/sessions` 未文档化、带版本号，平台升级可能改格式 | 用户接受；防御式解析（坏记录跳过），最坏退化为"发现不到邻居"，待插件跟进；不影响消息收发本身（收发只依赖 neighbors 目录文件） |
-| 目录增长 | broadcast/ 与 inbox cur/ 累积 | v1 YAGNI；未来 GC |
-| 残留 .self/status/inbox | 无 SessionEnd 清理 | 不显示于 list（pid 不活），无害；GC 留待 §12 |
+| 目录增长 | broadcast/ 与 inbox cur/ 累积 | **已实现 GC**：广播水位线（全员已读才删，绝不丢未读）+ cur/ 按 7 天保留期；SessionStart 惰性触发 |
+| 残留 .self/status/inbox | 无 SessionEnd 清理 | 不显示于 list（pid 不活），无害；深度清理留待 §12 |
 | 跨平台 | WSL/跨界路径、kill(pid,0) 语义 | 要求 Linux fs，写入 README |
 | 历史淹没新会话 | 新会话补历史 | 广播游标置当前最大；新别名 inbox 天然空；resume 保留游标 |
 
@@ -306,5 +306,5 @@ neighbors/
 
 - `userConfig`：续跑上限、是否回显自己广播、节流间隔。
 - 用 `CLAUDE_ENV_FILE` 在 SessionStart 缓存 `NEIGHBORS_DIR`，免去热钩子每进程一次 git 调用。
-- 目录 GC：按所有活跃会话广播游标最小值清 `broadcast/`；按时间清 `cur/`、清死会话的 `.self/status/inbox`。
+- 目录 GC 深化：清死会话的 `.self/status/inbox`（注意与 resume 的取舍）；广播 GC 增加按时间的保留下限，使离线后短期内 resume 的会话仍能拿到广播。（广播水位线 GC 与 `cur/` 保留期**已实现**，见 §7.3。）
 - `/neighbors` 斜杠命令；以 skill 提供用法；已读回执、@提及。
