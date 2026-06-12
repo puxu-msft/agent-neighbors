@@ -1,0 +1,26 @@
+# neighbors
+
+让同一 neighbors 作用域内的多个 Claude Code 会话互相发消息（广播 + 点对点），并在会话进行中自主投递。
+
+## 安装
+```
+/plugin marketplace add <本仓库 URL 或本地路径>
+/plugin install neighbors@neighbors-marketplace
+```
+启用后在插件目录 `npm install`（安装 MCP 依赖），或预装好 `node_modules`。
+
+## 用法
+- 每会话启动自动获别名（如 `amber-fox`）。
+- `neighbors_list` 看在线邻居及任务；`neighbors_send` 发消息（`to`=`"broadcast"` 或别名）；`neighbors_status` 更新你在做什么。
+- 收到的消息会在工作过程中自动注入；有未读时会话不会停下，直至对话平静。
+
+## 作用域与发现
+- **作用域**：在 git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 即锚点（同 repo 子目录/worktree 共享）；非 git 仓库用项目目录。两个会话"互为邻居"当且仅当解析出的 neighbors 目录相同。
+- **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容，平台升级后若发现失效请更新插件。消息收发本身只依赖 `.claude/neighbors/` 文件，不受影响。
+
+## 存储模型
+`<锚>/.claude/neighbors/`：广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`、`.cursors/`。建议加入 `.gitignore`。
+
+## 重要约束
+- `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。
+- 自主续跑无人为上限：两个被指令驱使的会话可能持续互回（ping-pong）。可随时按 Esc 中断。
