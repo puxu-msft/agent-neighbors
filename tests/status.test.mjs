@@ -1,0 +1,27 @@
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ensureDirs } from '../scripts/lib/paths.mjs'
+import { setStatus, getStatus, listWithStatus } from '../scripts/lib/status.mjs'
+import { registerActive } from './helpers.mjs'
+
+beforeEach(() => {
+  process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
+  process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
+  delete process.env.NEIGHBORS_DIR
+  ensureDirs()
+})
+test('set/get 覆盖', () => {
+  setStatus('amber-fox', '实现登录'); assert.equal(getStatus('amber-fox').text, '实现登录')
+  setStatus('amber-fox', '改为审查'); assert.equal(getStatus('amber-fox').text, '改为审查')
+})
+test('get 不存在 null', () => assert.equal(getStatus('nobody'), null))
+test('listWithStatus 联表活跃邻居与状态', () => {
+  registerActive('amber-fox', 's1'); registerActive('jade-owl', 's2')
+  setStatus('amber-fox', '正在写测试')
+  const list = listWithStatus()
+  assert.equal(list.find((x) => x.alias === 'amber-fox').text, '正在写测试')
+  assert.equal(list.find((x) => x.alias === 'jade-owl').text, null)
+})
