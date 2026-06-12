@@ -1,12 +1,12 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp } from '../scripts/lib/paths.mjs'
+import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir } from '../scripts/lib/paths.mjs'
 import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
 import { writeCursor } from '../scripts/lib/cursor.mjs'
-import { gcBroadcast, gcInboxCur } from '../scripts/lib/gc.mjs'
+import { gc, gcBroadcast, gcInboxCur } from '../scripts/lib/gc.mjs'
 import { registerActive } from './helpers.mjs'
 
 beforeEach(() => {
@@ -45,4 +45,15 @@ test('gcInboxCur 删除超过保留期的已读私信，保留新近的', () => 
   utimesSync(join(inboxCur('amber-fox'), '01NEW.json'), now / 1000, now / 1000)
   gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
   assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
+})
+test('gc() 编排器：执行广播+cur GC 且永不抛出', () => {
+  for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
+  registerActive('amber-fox', 's1'); writeCursor('s1', { broadcast: '01B' })
+  assert.doesNotThrow(() => gc(1_000_000_000_000))
+  assert.equal(listMessages(broadcastDir()).length, 0) // 01A,01B 都已读 → 清空
+})
+test('gcInboxCur 跳过非法别名目录，不崩溃', () => {
+  // 构造一个非法别名目录（含 assertAlias 拒绝的字符），gcInboxCur 应跳过它
+  mkdirSync(join(neighborsDir(), 'inbox', 'Bad!Alias', 'cur'), { recursive: true })
+  assert.doesNotThrow(() => gcInboxCur(1_000_000_000_000, 1000))
 })
