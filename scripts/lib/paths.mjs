@@ -2,6 +2,17 @@ import { mkdirSync, existsSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
+const ALIAS_RE = /^[a-z0-9-]+$/
+const SID_RE = /^[A-Za-z0-9_-]+$/
+export function assertAlias(alias) {
+  if (typeof alias !== 'string' || !ALIAS_RE.test(alias)) throw new Error(`非法别名（仅允许小写字母数字与连字符）：${alias}`)
+  return alias
+}
+export function assertSid(sid) {
+  if (typeof sid !== 'string' || !SID_RE.test(sid)) throw new Error(`非法 session_id：${sid}`)
+  return sid
+}
+
 function envStartDir() {
   return process.env.NEIGHBORS_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd()
 }
@@ -34,13 +45,13 @@ export function neighborsDir() {
 }
 export function broadcastDir() { return join(neighborsDir(), 'broadcast') }
 export function broadcastTmpDir() { return join(broadcastDir(), '.tmp') }
-export function inboxDir(alias) { return join(neighborsDir(), 'inbox', alias) }
+export function inboxDir(alias) { return join(neighborsDir(), 'inbox', assertAlias(alias)) }
 export function inboxNew(alias) { return join(inboxDir(alias), 'new') }
 export function inboxCur(alias) { return join(inboxDir(alias), 'cur') }
 export function inboxTmp(alias) { return join(inboxDir(alias), 'tmp') }
-export function statusFile(alias) { return join(neighborsDir(), 'status', `${alias}.json`) }
-export function selfFile(sid) { return join(neighborsDir(), '.self', `${sid}.json`) }
-export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${sid}.json`) }
+export function statusFile(alias) { return join(neighborsDir(), 'status', `${assertAlias(alias)}.json`) }
+export function selfFile(sid) { return join(neighborsDir(), '.self', `${assertSid(sid)}.json`) }
+export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.json`) }
 export function ensureDirs() {
   for (const p of [broadcastTmpDir(), join(neighborsDir(), 'status'),
     join(neighborsDir(), '.self'), join(neighborsDir(), '.cursors')]) {

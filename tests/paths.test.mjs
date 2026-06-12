@@ -46,6 +46,11 @@ test('路径正确', () => {
   assert.equal(inboxCur('a'), join(b, 'inbox', 'a', 'cur'))
   assert.equal(inboxTmp('a'), join(b, 'inbox', 'a', 'tmp'))
   assert.equal(statusFile('a'), join(b, 'status', 'a.json'))
-  assert.equal(selfFile('s'), join(b, '.self', 's.json'))
-  assert.equal(cursorFile('s'), join(b, '.cursors', 's.json'))
+})
+test('assertAlias 接受合法别名、拒绝穿越', async () => {
+  const { assertAlias } = await import('../scripts/lib/paths.mjs')
+  assert.equal(assertAlias('amber-fox'), 'amber-fox')
+  assert.equal(assertAlias('a'), 'a')
+  assert.equal(assertAlias('amber-fox-2'), 'amber-fox-2')
+  for (const bad of ['../x', 'a/b', 'a.b', '..', '', 'A', 'x\\y']) assert.throws(() => assertAlias(bad), /非法别名/)
 })

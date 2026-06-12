@@ -55,6 +55,15 @@ test('neighbors_read 合并广播+自己信箱，as 决定是否读私信，且�
   assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
 })
+test('安全：neighbors_status 的 from 含路径穿越被拒，且不写出目录外', async () => {
+  await assert.rejects(() => handlers.neighbors_status({ from: '../../../../../../tmp/PWNED', text: 'x' }), /非法别名/)
+})
+test('安全：neighbors_read 的 as 含路径穿越被拒', async () => {
+  await assert.rejects(() => handlers.neighbors_read({ as: '../../../../etc/x' }), /非法别名/)
+})
+test('安全：neighbors_send 的 to 含路径穿越被拒', async () => {
+  await assert.rejects(() => handlers.neighbors_send({ from: 'amber-fox', to: '../../../tmp/evil', body: 'x' }), /非法别名/)
+})
 test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
   const server = buildServer()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()
