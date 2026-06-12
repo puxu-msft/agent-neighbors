@@ -20,6 +20,8 @@
   "enabledPlugins": {
     "ecc@ecc": true,
     "claude-api@anthropic-agent-skills": true,
-    "superpowers@superpowers-marketplace": true
+    "superpowers@superpowers-marketplace": true,
+    "hookify@claude-plugins-official": true,
+    "serena@claude-plugins-official": true
   }
 }
