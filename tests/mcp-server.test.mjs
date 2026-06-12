@@ -36,3 +36,23 @@ test('status 更新后 list 呈现', async () => {
   const t = await handlers.neighbors_list({})
   assert.match(t, /amber-fox/); assert.match(t, /正在写测试/)
 })
+test('neighbors_read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
+  // 直接构造消息文件
+  const { writeMessage } = await import('../scripts/lib/store.mjs')
+  const { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, ensureInbox } = await import('../scripts/lib/paths.mjs')
+  const { listMessages } = await import('../scripts/lib/store.mjs')
+  ensureInbox('amber-fox')
+  writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01A', ts: 't', from: 'jade-owl', to: 'broadcast', body: '广播1', reply_to: null })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信1', reply_to: null })
+  // 不带 as：只读广播
+  const onlyBroadcast = await handlers.neighbors_read({})
+  assert.match(onlyBroadcast, /广播1/)
+  assert.doesNotMatch(onlyBroadcast, /私信1/)
+  // 带 as：广播 + 私信
+  const both = await handlers.neighbors_read({ as: 'amber-fox' })
+  assert.match(both, /广播1/)
+  assert.match(both, /私信1/)
+  // 只读不移动：私信仍在 new，cur 为空
+  assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
+  assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
+})
