@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, broadcastDir, inboxNew } from '../scripts/lib/paths.mjs'
 import { listMessages } from '../scripts/lib/store.mjs'
-import { handlers } from '../mcp/neighbors-server.mjs'
+import { handlers, buildServer } from '../mcp/neighbors-server.mjs'
 import { registerActive } from './helpers.mjs'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
@@ -55,4 +57,18 @@ test('neighbors_read 合并广播+自己信箱，as 决定是否读私信，且�
   // 只读不移动：私信仍在 new，cur 为空
   assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
+})
+test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
+  const server = buildServer()
+  const [clientT, serverT] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'test', version: '0' })
+  await Promise.all([server.connect(serverT), client.connect(clientT)])
+  const { tools } = await client.listTools()
+  assert.deepEqual(
+    tools.map((t) => t.name).sort(),
+    ['neighbors_list', 'neighbors_read', 'neighbors_send', 'neighbors_status'])
+  const res = await client.callTool({ name: 'neighbors_send', arguments: { from: 'amber-fox', to: 'broadcast', body: 'hi-mcp' } })
+  assert.match(res.content[0].text, /已发送/)
+  assert.equal(listMessages(broadcastDir())[0].body, 'hi-mcp')
+  await client.close()
 })

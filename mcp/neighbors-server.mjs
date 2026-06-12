@@ -49,7 +49,7 @@ function isMain() {
   if (!process.argv[1]) return false
   try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]) } catch { return false }
 }
-if (isMain()) {
+export function buildServer() {
   const server = new McpServer({ name: 'neighbors', version: '0.1.0' })
   server.registerTool('neighbors_send',
     { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。',
@@ -66,5 +66,8 @@ if (isMain()) {
     { description: '手动查看广播或你自己信箱的最近消息（不影响自动投递）。as 填你的别名以读取私信。',
       inputSchema: { as: z.string().optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.neighbors_read(a) }] }))
-  await server.connect(new StdioServerTransport())
+  return server
+}
+if (isMain()) {
+  await buildServer().connect(new StdioServerTransport())
 }
