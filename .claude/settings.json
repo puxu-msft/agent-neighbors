@@ -4,7 +4,22 @@
       "Read(//**)",
       "Skill"
     ],
-    "additionalDirectories": [
-    ]
+    "additionalDirectories": []
+  },
+  "extraKnownMarketplaces": {
+    "ecc": {
+      "source": { "source": "github", "repo": "affaan-m/ECC" }
+    },
+    "anthropic-agent-skills": {
+      "source": { "source": "github", "repo": "anthropics/skills" }
+    },
+    "superpowers-marketplace": {
+      "source": { "source": "github", "repo": "obra/superpowers-marketplace" }
+    }
+  },
+  "enabledPlugins": {
+    "ecc@ecc": true,
+    "claude-api@anthropic-agent-skills": true,
+    "superpowers@superpowers-marketplace": true
   }
 }
