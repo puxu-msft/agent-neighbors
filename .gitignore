@@ -1,3 +1,6 @@
 node_modules/
 .DS_Store
 *.log
+
+# neighbors 运行时数据（跨会话消息）
+.claude/neighbors/
