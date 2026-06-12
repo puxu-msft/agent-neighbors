@@ -1,0 +1,34 @@
+import { broadcastDir, inboxNew, inboxCur } from './paths.mjs'
+import { listMessages, moveMessage } from './store.mjs'
+import { readCursor, writeCursor } from './cursor.mjs'
+
+const REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）'
+
+export function collectUnread(sid, alias) {
+  const cur = readCursor(sid)
+  const bMsgs = []
+  let maxB = cur.broadcast
+  for (const m of listMessages(broadcastDir())) {
+    if (!m.id) continue
+    if (maxB === null || m.id > maxB) maxB = m.id
+    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) bMsgs.push(m)
+  }
+  const iMsgs = []
+  const inboxIds = []
+  for (const m of listMessages(inboxNew(alias))) {
+    if (!m.id || m.from === alias) continue
+    iMsgs.push(m); inboxIds.push(m.id)
+  }
+  const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  function commit() {
+    const persisted = readCursor(sid).broadcast
+    const broadcast = (persisted === null || (maxB !== null && maxB > persisted)) ? maxB : persisted
+    writeCursor(sid, { broadcast })
+    for (const id of inboxIds) moveMessage(inboxNew(alias), inboxCur(alias), id)
+  }
+  return { messages, commit }
+}
+export function formatMessages(messages) {
+  const lines = messages.map((m) => `[${m.from}→${m.to === 'broadcast' ? '广播' : '你'}] ${m.body}`)
+  return `📨 来自邻居的新消息：\n${lines.join('\n')}\n${REMINDER}`
+}

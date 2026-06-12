@@ -1,0 +1,34 @@
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../scripts/lib/paths.mjs'
+import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
+import { collectUnread, formatMessages } from '../scripts/lib/deliver.mjs'
+
+beforeEach(() => {
+  process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
+  delete process.env.NEIGHBORS_DIR
+  ensureDirs(); ensureInbox('amber-fox')
+})
+const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
+
+test('取广播 id>游标 他人 + 私信 new 全部，排除自己', () => {
+  writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
+  writeMessage(broadcastDir(), broadcastTmpDir(), msg('01B', 'amber-fox', 'broadcast', '自己'))
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  assert.deepEqual(collectUnread('s1', 'amber-fox').messages.map((m) => m.id).sort(), ['01A', '01C'])
+})
+test('commit 推进游标 + new→cur，二次为空（幂等）', () => {
+  writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  const r = collectUnread('s1', 'amber-fox'); r.commit()
+  assert.equal(listMessages(inboxNew('amber-fox')).length, 0)
+  assert.equal(listMessages(inboxCur('amber-fox')).length, 1)
+  assert.equal(collectUnread('s1', 'amber-fox').messages.length, 0)
+})
+test('formatMessages 含来源与自律提醒', () => {
+  const t = formatMessages([msg('01A', 'jade-owl', 'broadcast', 'hello')])
+  assert.match(t, /jade-owl/); assert.match(t, /hello/); assert.match(t, /不要为了回复/)
+})
