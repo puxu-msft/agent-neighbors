@@ -125,7 +125,7 @@
 
 ### 4.2 消息文件（`broadcast/<ulid>.json`、`inbox/<别名>/new|cur/<ulid>.json`）
 
-文件名即 `<id>.json`（id 为 ULID，按文件名字典序即时间序）。内容：
+文件名即 `<id>.json`（id 为 ULID，按文件名字典序即时间序）。ULID 在**同一进程内单调**（同毫秒自增随机分量），故同一会话连续快速发送的消息保证按发送顺序投递；跨进程同毫秒回退到时间前缀+随机，不保证全局序（可接受，符合 §11）。内容：
 
 ```json
 {"id":"01JZ...","ts":"2026-06-12T08:01:02.345Z","from":"amber-fox","to":"broadcast","body":"...","reply_to":null}
