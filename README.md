@@ -16,6 +16,10 @@
 - `neighbors_list` 看在线邻居及任务；`neighbors_send` 发消息（`to`=`"broadcast"` 或别名）；`neighbors_status` 更新你在做什么。
 - 收到的消息会在工作过程中自动注入；有未读时会话不会停下，直至对话平静。
 
+## 手动命令与协作 skill（P1）
+- `/neighbors:neighbors <自然语言>` —— 手动查看/发消息/更新状态/读历史（如 `/neighbors:neighbors send jade-owl 帮我看下 auth`）。
+- `neighbors-coordination` skill —— 多会话协作时自动加载，引导主动报状态、查重、协调；独立任务不触发。
+
 ## 作用域与发现
 - **作用域**：在 git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 即锚点（同 repo 子目录/worktree 共享）；非 git 仓库用项目目录。两个会话"互为邻居"当且仅当解析出的 neighbors 目录相同。
 - **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容，平台升级后若发现失效请更新插件。消息收发本身只依赖 `.claude/neighbors/` 文件，不受影响。

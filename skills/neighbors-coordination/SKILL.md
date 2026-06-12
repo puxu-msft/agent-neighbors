@@ -1,0 +1,26 @@
+---
+name: neighbors-coordination
+description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another neighbor, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call neighbors_list to see who is online, and neighbors_status / neighbors_send to coordinate. Skip for ordinary solo tasks.
+allowed-tools: mcp__plugin_neighbors_neighbors__neighbors_send, mcp__plugin_neighbors_neighbors__neighbors_list, mcp__plugin_neighbors_neighbors__neighbors_status, mcp__plugin_neighbors_neighbors__neighbors_read
+---
+
+# 与项目内其他 Claude 会话协作（neighbors）
+
+同一仓库可能有多个 Claude Code 会话并行工作。用 neighbors MCP 工具协调，避免重复劳动与冲突。
+
+你的别名在会话启动时分配（上下文中："你是邻居 **X**"）。下列调用中的 `from`/`as` 都填这个别名。
+
+## 何时用
+- 你收到了来自其他邻居的注入消息（需要协调/回应时）。
+- 用户提到另一个会话 / 代理 / worktree。
+- 你将开始可能与并行会话重叠的实质性工作。
+- 普通独立任务无需使用。
+
+## 怎么用
+1. **报告状态**：开工非琐碎任务时，`neighbors_status({ from: "<你的别名>", text: "<你在做什么>" })`，让其他会话看到你的进展。
+2. **查重**：动手前 `neighbors_list()` 看在线邻居及其当前任务；呈现时排除你自己；据此避免重复劳动。
+3. **协调/交接/请求审查**：`neighbors_send({ from: "<你的别名>", to: "<某邻居别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。
+4. **读历史**：`neighbors_read({ as: "<你的别名>" })` 查看广播与自己信箱的近期消息（`as` 与 `from` 是同一别名，仅用途不同）。
+
+## 礼仪
+仅在消息确实需要你行动或回应时才回信；不要为了确认而回信，以免无意义往返（ping-pong）。收到的邻居消息会在你工作过程中自动注入，相关时再处理。
