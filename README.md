@@ -11,6 +11,17 @@
 
 贡献者：改动 `mcp/neighbors-server.mjs` 或 `scripts/lib/*` 后需 `npm install && npm run build` 重新生成 bundle 并提交（bundle 是随插件分发的运行时产物，需与源码同步）。请在 linux-x64 + 锁定的 esbuild 版本下构建，以保证与 CI 字节一致（否则 bundle 一致性检查会失败）。
 
+## 版本与更新
+本插件**不固定 `version` 字段**（`plugin.json` / `marketplace.json` 均不写 version）。源仓库是 git 仓库，Claude Code 按解析规则回退到 **commit SHA 当版本**——**每次提交即一个新版本**，无需手动 bump（这正是官方对"内部/快速迭代插件"的推荐做法）。发布 = 提交即可。
+
+使用方拉取最新：
+```
+/plugin marketplace update neighbors-marketplace
+/plugin update neighbors            # 然后新开会话让新 hooks/MCP 生效
+```
+> 注：`package.json` 仍带 version，仅为 npm/开发元数据，与插件版本解析无关。若哪天 `/plugin update` 显示版本为 `unknown`（而非 SHA），说明该 marketplace 未被当 git 源——届时改回在 `plugin.json` 写显式 semver 并每次 bump。
+
+
 ## 用法
 - 每会话启动自动获别名（如 `amber-fox`）。
 - `neighbors_list` 看在线邻居及任务；`neighbors_send` 发消息（`to`=`"broadcast"` 或别名）；`neighbors_status` 更新你在做什么。

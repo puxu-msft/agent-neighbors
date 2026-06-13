@@ -7,8 +7,7 @@
     {
       "name": "neighbors",
       "source": "./",
-      "description": "同项目跨会话消息插件",
-      "version": "0.2.0"
+      "description": "同项目跨会话消息插件"
     }
   ]
 }
