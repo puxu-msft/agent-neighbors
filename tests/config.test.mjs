@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { continuationCap } from '../scripts/lib/config.mjs'
+import { continuationCap, neighborsScope } from '../scripts/lib/config.mjs'
 
 const K = 'CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP'
 
@@ -23,4 +23,22 @@ test('plugin.json 声明 CONTINUATION_CAP 与解析器一致', () => {
   assert.ok(c, 'userConfig.CONTINUATION_CAP 必须存在')
   assert.equal(c.type, 'number')
   assert.equal(c.default, 0)
+})
+
+test('neighborsScope 防御式解析', () => {
+  const K = 'CLAUDE_PLUGIN_OPTION_SCOPE'
+  delete process.env[K]; assert.equal(neighborsScope(), 'worktree')
+  process.env[K] = 'repo'; assert.equal(neighborsScope(), 'repo')
+  process.env[K] = 'REPO'; assert.equal(neighborsScope(), 'repo')
+  process.env[K] = ' repo '; assert.equal(neighborsScope(), 'repo')
+  process.env[K] = 'worktree'; assert.equal(neighborsScope(), 'worktree')
+  process.env[K] = 'xyz'; assert.equal(neighborsScope(), 'worktree')
+  delete process.env[K]
+})
+test('plugin.json 声明 SCOPE 与解析器一致', () => {
+  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const c = p.userConfig?.SCOPE
+  assert.ok(c, 'userConfig.SCOPE 必须存在')
+  assert.equal(c.type, 'string')
+  assert.equal(c.default, 'worktree')
 })

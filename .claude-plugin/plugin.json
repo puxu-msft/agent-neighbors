@@ -10,6 +10,12 @@
       "default": 0,
       "min": 0,
       "max": 100
+    },
+    "SCOPE": {
+      "type": "string",
+      "title": "作用域 (Scope)",
+      "description": "neighbors 作用域：\"worktree\"（默认，按当前工作树/目录锚定）或 \"repo\"（同一 git 仓库的所有 worktree 共享一个 neighbors 空间，需各参与 worktree 都设为 repo）。",
+      "default": "worktree"
     }
   }
 }
