@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { continuationCap, neighborsScope } from '../scripts/lib/config.mjs'
+import { continuationCap, neighborsScope, broadcastMinInterval } from '../scripts/lib/config.mjs'
 
 const K = 'CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP'
 
@@ -41,4 +41,22 @@ test('plugin.json 声明 SCOPE 与解析器一致', () => {
   assert.ok(c, 'userConfig.SCOPE 必须存在')
   assert.equal(c.type, 'string')
   assert.equal(c.default, 'worktree')
+})
+
+test('broadcastMinInterval 防御式解析（秒；默认 0=不限）', () => {
+  const K = 'CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL'
+  delete process.env[K]; assert.equal(broadcastMinInterval(), 0)
+  process.env[K] = '30'; assert.equal(broadcastMinInterval(), 30)
+  process.env[K] = '0'; assert.equal(broadcastMinInterval(), 0)
+  process.env[K] = 'abc'; assert.equal(broadcastMinInterval(), 0)
+  process.env[K] = '-5'; assert.equal(broadcastMinInterval(), 0)
+  process.env[K] = ' 12 '; assert.equal(broadcastMinInterval(), 12)
+  delete process.env[K]
+})
+test('plugin.json 声明 BROADCAST_MIN_INTERVAL 与解析器一致', () => {
+  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const c = p.userConfig?.BROADCAST_MIN_INTERVAL
+  assert.ok(c, 'userConfig.BROADCAST_MIN_INTERVAL 必须存在')
+  assert.equal(c.type, 'number')
+  assert.equal(c.default, 0)
 })

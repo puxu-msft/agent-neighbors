@@ -47,6 +47,7 @@
 ## 配置（可选）
 - `CONTINUATION_CAP`（数字，默认 0=不限）：无用户介入时 Stop 连续自动续跑的上限。设为 N>0 时，每 N 跳插入一次停下交还用户，防 ping-pong 烧 token；未读消息留待下次活动投递，不丢。安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.CONTINUATION_CAP`。
 - `SCOPE`（字符串，默认 `worktree`）：`worktree` 按当前工作树/目录锚定；`repo` 让**同一 git 仓库的所有 worktree** 共享一个 neighbors 空间。注意：跨 worktree 互通需**每个参与 worktree 的会话都设为 `repo`**（混合作用域只部分互通）。
+- `BROADCAST_MIN_INTERVAL`（数字秒，默认 0=不限）：同一会话两次广播的最小间隔。设为 N>0 时，过于频繁的广播被拒（提示等待），防多会话刷屏；**点对点不受此限**。默认无限制。属协作场景的自律限制（`from` 自报，非对抗防御）。
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。

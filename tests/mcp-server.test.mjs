@@ -39,6 +39,21 @@ test('send 拒绝过长 body（边界校验，防注入膨胀）', async () => {
   // 上限内放行
   assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(8000) }), /已发送/)
 })
+test('send 广播限频：设 BROADCAST_MIN_INTERVAL 后过频被拒；点对点不受限', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL = '60'
+  try {
+    assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '一' }), /已发送/)
+    await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: '二' }), /过于频繁|等/)
+    registerActive('jade-owl', 's2') // 点对点不受广播限频影响
+    assert.match(await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '私' }), /已发送/)
+  } finally {
+    delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL
+  }
+})
+test('send 广播默认不限频', async () => {
+  await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '1' })
+  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '2' }), /已发送/)
+})
 test('status 更新后 list 呈现', async () => {
   registerActive('amber-fox', 's1')
   await handlers.status({ from: 'amber-fox', text: '正在写测试' })

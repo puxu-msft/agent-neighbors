@@ -21113,6 +21113,10 @@ import { execFileSync } from "node:child_process";
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
 }
+function broadcastMinInterval() {
+  const n = parseInt(process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 // scripts/lib/paths.mjs
 var ALIAS_RE = /^[a-z0-9-]+$/;
@@ -21331,6 +21335,20 @@ function listWithStatus() {
   });
 }
 
+// scripts/lib/ratelimit.mjs
+function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
+  if (!(minIntervalSec > 0)) return 0;
+  let last = 0;
+  for (const m of messages) {
+    if (m.from !== from) continue;
+    const t = Date.parse(m.ts);
+    if (!Number.isNaN(t) && t > last) last = t;
+  }
+  if (last === 0) return 0;
+  const elapsed = (nowMs - last) / 1e3;
+  return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
+}
+
 // scripts/lib/ulid.mjs
 import { randomBytes } from "node:crypto";
 var ENC = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -21379,6 +21397,11 @@ var handlers = {
     if (text.length > MAX_BODY) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${MAX_BODY} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\u540E\u518D\u53D1\u3002`);
     const row = { id: ulid2(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
     if (to === "broadcast") {
+      const min = broadcastMinInterval();
+      if (min > 0) {
+        const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min);
+        if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
+      }
       writeMessage(broadcastDir(), broadcastTmpDir(), row);
       return `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
     }

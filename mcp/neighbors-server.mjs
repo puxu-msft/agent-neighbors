@@ -7,6 +7,8 @@ import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlia
 import { writeMessage, listMessages, shortRef } from '../scripts/lib/store.mjs'
 import { onlineAliases } from '../scripts/lib/sessions.mjs'
 import { setStatus, listWithStatus, formatAge } from '../scripts/lib/status.mjs'
+import { broadcastMinInterval } from '../scripts/lib/config.mjs'
+import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
 
 // 消息体上限：防止一条巨型消息写入文件并注入到每个收件人的上下文（边界校验）。
@@ -20,7 +22,14 @@ export const handlers = {
     const text = body ?? ''
     if (text.length > MAX_BODY) throw new Error(`消息过长（${text.length}>${MAX_BODY} 字符）；请精简或拆分后再发。`)
     const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
-    if (to === 'broadcast') { writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。` }
+    if (to === 'broadcast') {
+      const min = broadcastMinInterval()
+      if (min > 0) {
+        const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min)
+        if (wait > 0) throw new Error(`广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`)
+      }
+      writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。`
+    }
     assertAlias(to)
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
     writeMessage(inboxNew(to), inboxTmp(to), row)

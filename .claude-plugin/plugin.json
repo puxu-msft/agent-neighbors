@@ -15,6 +15,13 @@
       "title": "作用域 (Scope)",
       "description": "neighbors 作用域：\"worktree\"（默认，按当前工作树/目录锚定）或 \"repo\"（同一 git 仓库的所有 worktree 共享一个 neighbors 空间，需各参与 worktree 都设为 repo）。",
       "default": "worktree"
+    },
+    "BROADCAST_MIN_INTERVAL": {
+      "type": "number",
+      "title": "广播最小间隔秒数 (Broadcast min interval)",
+      "description": "同一会话两次广播之间的最小间隔秒数；0 = 不限（默认）。设为 N>0 时，过于频繁的广播会被拒（提示等待 N 秒），防多会话刷屏；点对点不受此限。",
+      "default": 0,
+      "min": 0
     }
   }
 }
