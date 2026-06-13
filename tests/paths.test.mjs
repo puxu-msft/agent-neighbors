@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { mkdtempSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -14,6 +14,7 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
   process.env.NEIGHBORS_PROJECT_DIR = dir
   delete process.env.NEIGHBORS_DIR
+  delete process.env.CLAUDE_PLUGIN_OPTION_SCOPE
 })
 
 test('非 git：neighborsDir = startDir/.claude/neighbors', () => {
@@ -53,4 +54,38 @@ test('assertAlias 接受合法别名、拒绝穿越', async () => {
   assert.equal(assertAlias('a'), 'a')
   assert.equal(assertAlias('amber-fox-2'), 'amber-fox-2')
   for (const bad of ['../x', 'a/b', 'a.b', '..', '', 'A', 'x\\y']) assert.throws(() => assertAlias(bad), /非法别名/)
+})
+
+function makeRepoWithWorktree() {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'repo-')))
+  execFileSync('git', ['-C', repo, 'init', '-q'])
+  execFileSync('git', ['-C', repo, 'config', 'user.email', 'a@b.c'])
+  execFileSync('git', ['-C', repo, 'config', 'user.name', 't'])
+  writeFileSync(join(repo, 'f'), 'x')
+  execFileSync('git', ['-C', repo, 'add', '.'])
+  execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'init'])
+  const wt = join(realpathSync(mkdtempSync(join(tmpdir(), 'wt-'))), 'feature')
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, '-b', 'feature'])
+  return { repo, wt }
+}
+
+test('SCOPE=repo：worktree 与主仓库锚定到同一 repo 根', () => {
+  const { repo, wt } = makeRepoWithWorktree()
+  process.env.CLAUDE_PLUGIN_OPTION_SCOPE = 'repo'
+  const expected = join(repo, '.claude', 'neighbors')
+  assert.equal(neighborsDirFor(wt), expected)
+  assert.equal(neighborsDirFor(repo), expected)
+  delete process.env.CLAUDE_PLUGIN_OPTION_SCOPE
+})
+
+test('SCOPE 默认(worktree)：worktree 锚自身', () => {
+  const { wt } = makeRepoWithWorktree()
+  assert.equal(neighborsDirFor(wt), join(wt, '.claude', 'neighbors'))
+})
+
+test('SCOPE=repo 但非 git → 回退默认 startDir', () => {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
+  process.env.CLAUDE_PLUGIN_OPTION_SCOPE = 'repo'
+  assert.equal(neighborsDirFor(d), join(d, '.claude', 'neighbors'))
+  delete process.env.CLAUDE_PLUGIN_OPTION_SCOPE
 })

@@ -1,6 +1,7 @@
-import { mkdirSync, existsSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { mkdirSync, existsSync, realpathSync } from 'node:fs'
+import { join, relative, sep, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { neighborsScope } from './config.mjs'
 
 const ALIAS_RE = /^[a-z0-9-]+$/
 const SID_RE = /^[A-Za-z0-9_-]+$/
@@ -22,6 +23,14 @@ function gitRoot(dir) {
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null
   } catch { return null }
 }
+// repo 作用域锚点：git 公共目录（worktree 指向主仓库 .git）的父 = 仓库根，主检出与所有 worktree 一致。
+function gitCommonRoot(dir) {
+  try {
+    const cd = execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    return cd ? realpathSync(dirname(cd)) : null
+  } catch { return null }
+}
 function firstClaudeAlong(root, end) {
   const rel = relative(root, end)
   if (rel.startsWith('..')) return null
@@ -32,6 +41,11 @@ function firstClaudeAlong(root, end) {
   return null
 }
 export function neighborsDirFor(startDir) {
+  if (neighborsScope() === 'repo') {
+    const root = gitCommonRoot(startDir)
+    if (root) return join(root, '.claude', 'neighbors') // repo 作用域：仓库公共根，整库共享（不走 firstClaudeAlong）
+    // 非 git → 落到默认逻辑
+  }
   const root = gitRoot(startDir)
   if (root) return join(firstClaudeAlong(root, startDir) || root, '.claude', 'neighbors')
   return join(startDir, '.claude', 'neighbors')
@@ -39,8 +53,9 @@ export function neighborsDirFor(startDir) {
 const _cache = new Map()
 export function neighborsDir() {
   if (process.env.NEIGHBORS_DIR) return process.env.NEIGHBORS_DIR
-  const key = envStartDir()
-  if (!_cache.has(key)) _cache.set(key, neighborsDirFor(key))
+  const start = envStartDir()
+  const key = `${neighborsScope()}|${start}`
+  if (!_cache.has(key)) _cache.set(key, neighborsDirFor(start))
   return _cache.get(key)
 }
 export function broadcastDir() { return join(neighborsDir(), 'broadcast') }
