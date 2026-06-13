@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, realpathSync } from 'node:fs'
+import { mkdtempSync, existsSync, realpathSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -47,4 +47,13 @@ test('重入复用别名', () => {
   const a1 = aliasOf(runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' }))
   const a2 = aliasOf(runHook('on-session-start.mjs', { session_id: 'sidA', source: 'resume' }))
   assert.equal(a1, a2)
+})
+
+test('resume 刷新 .self mtime（H1：使陈旧门对活会话有效）', () => {
+  runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' })
+  const sf = join(dir, '.claude/neighbors/.self/sidA.json')
+  const old = (Date.now() - 31 * 86400 * 1000) / 1000
+  utimesSync(sf, old, old)
+  runHook('on-session-start.mjs', { session_id: 'sidA', source: 'resume' })
+  assert.ok(Date.now() - statSync(sf).mtimeMs < 60_000, 'resume 后 .self mtime 应刷新为近期')
 })

@@ -12,16 +12,13 @@ if (!sid) process.exit(0)
 
 let alias = readSelf(sid)?.alias
 if (!alias) {
-  // 首次：仅写 .self（使本会话可被发现/可达，自建 .self/）。
   alias = generateAlias(onlineAliases().map((o) => o.alias))
-  writeSelf(sid, alias)
-  // 仅当已有广播需防"加入即被历史淹没"时才建游标；空项目不建。
   const maxB = maxId(broadcastDir())
   if (maxB !== null) writeCursor(sid, { broadcast: maxB })
 }
-// resume：保留既有别名/游标，无需创建任何东西。
+writeSelf(sid, alias) // 总是写：首启登记 + resume 刷新 mtime（仍只触及 .self，足迹不变）
 
-try { gc() } catch {}
+try { gc(Date.now(), sid) } catch {}
 
 const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +
   `\`neighbors_list\` 查看在线邻居及其当前任务；` +

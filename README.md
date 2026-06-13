@@ -31,6 +31,8 @@
 
 惰性创建：会话只在实际写入时创建文件/目录；只启动不收发、不设状态的会话仅登记 `.self/<sid>.json`（如有历史广播再加一个游标），不留占位文件。
 
+死会话清理：会话进程死亡且逾 30 天无任何启动时，其残留元数据（`.self`/游标/状态/信箱）在他人 SessionStart 时被清；活会话、当前会话、近期会话与被复用的别名均受保护。
+
 ## 配置（可选）
 - `CONTINUATION_CAP`（数字，默认 0=不限）：无用户介入时 Stop 连续自动续跑的上限。设为 N>0 时，每 N 跳插入一次停下交还用户，防 ping-pong 烧 token；未读消息留待下次活动投递，不丢。安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.CONTINUATION_CAP`。
 

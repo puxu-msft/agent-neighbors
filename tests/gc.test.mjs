@@ -1,12 +1,15 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, realpathSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, utimesSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir } from '../scripts/lib/paths.mjs'
+import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir, selfFile, cursorFile, contFile, statusFile, inboxNew, inboxDir } from '../scripts/lib/paths.mjs'
 import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
 import { writeCursor } from '../scripts/lib/cursor.mjs'
-import { gc, gcBroadcast, gcInboxCur } from '../scripts/lib/gc.mjs'
+import { gc, gcBroadcast, gcInboxCur, gcDeadSessions } from '../scripts/lib/gc.mjs'
+import { writeSelf } from '../scripts/lib/identity.mjs'
+import { setStatus } from '../scripts/lib/status.mjs'
+import { bumpChain } from '../scripts/lib/contchain.mjs'
 import { registerActive } from './helpers.mjs'
 
 beforeEach(() => {
@@ -56,4 +59,69 @@ test('gcInboxCur 跳过非法别名目录，不崩溃', () => {
   // 构造一个非法别名目录（含 assertAlias 拒绝的字符），gcInboxCur 应跳过它
   mkdirSync(join(neighborsDir(), 'inbox', 'Bad!Alias', 'cur'), { recursive: true })
   assert.doesNotThrow(() => gcInboxCur(1_000_000_000_000, 1000))
+})
+
+const DAY = 86400 * 1000
+const NOW = 1_000_000_000_000
+const ageSelf = (sid, daysAgo) => { const s = (NOW - daysAgo * DAY) / 1000; utimesSync(selfFile(sid), s, s) }
+function seedDead(sid, alias) {
+  writeSelf(sid, alias)
+  writeCursor(sid, { broadcast: '01A' })
+  bumpChain(sid) // .cursors/<sid>.cont.json
+  setStatus(alias, 'x')
+  ensureInbox(alias)
+  writeMessage(inboxNew(alias), inboxTmp(alias), { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
+}
+
+test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', () => {
+  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+  registerActive('amber-fox', 'liveSid') // 注册表非空
+  gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  assert.ok(!existsSync(selfFile('deadSid')))
+  assert.ok(!existsSync(cursorFile('deadSid')))
+  assert.ok(!existsSync(contFile('deadSid')))
+  assert.ok(!existsSync(statusFile('dead-fox')))
+  assert.ok(!existsSync(inboxDir('dead-fox')))
+  assert.ok(existsSync(selfFile('liveSid')))
+})
+
+test('gcDeadSessions 死但未逾保留期 → 保留', () => {
+  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
+  registerActive('amber-fox', 'liveSid')
+  gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  assert.ok(existsSync(selfFile('deadSid')))
+})
+
+test('gcDeadSessions 注册表空 → 整体跳过', () => {
+  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+  gcDeadSessions(NOW, 30 * DAY, null) // 未 registerActive → active 空
+  assert.ok(existsSync(selfFile('deadSid')))
+})
+
+test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', () => {
+  seedDead('curSid', 'violet-crane'); ageSelf('curSid', 31)
+  registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
+  gcDeadSessions(NOW, 30 * DAY, 'curSid')
+  assert.ok(existsSync(selfFile('curSid')))
+  assert.ok(existsSync(cursorFile('curSid')))
+  assert.ok(existsSync(inboxDir('violet-crane')))
+})
+
+test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', () => {
+  seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
+  registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
+  setStatus('amber-fox', 'live') // 属活会话
+  gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  assert.ok(!existsSync(selfFile('deadSid')))   // sid 键删
+  assert.ok(existsSync(statusFile('amber-fox'))) // 别名键保留
+  assert.ok(existsSync(inboxDir('amber-fox')))
+})
+
+test('gc(now,currentSid) 编排器：清死会话、留 currentSid', () => {
+  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+  writeSelf('curSid', 'violet-crane'); ageSelf('curSid', 31)
+  registerActive('amber-fox', 'otherLive')
+  gc(NOW, 'curSid') // 默认 30 天
+  assert.ok(!existsSync(selfFile('deadSid')))
+  assert.ok(existsSync(selfFile('curSid')))
 })
