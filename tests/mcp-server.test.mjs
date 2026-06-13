@@ -64,6 +64,12 @@ test('安全：neighbors_read 的 as 含路径穿越被拒', async () => {
 test('安全：neighbors_send 的 to 含路径穿越被拒', async () => {
   await assert.rejects(() => handlers.neighbors_send({ from: 'amber-fox', to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
+test('懒创建：list/read 空项目不抛错；send 自建落盘', async () => {
+  assert.match(await handlers.neighbors_list({}), /没有其他在线邻居/)
+  assert.match(await handlers.neighbors_read({ as: 'amber-fox' }), /没有消息/)
+  await handlers.neighbors_send({ from: 'amber-fox', to: 'broadcast', body: 'hi' })
+  assert.equal(listMessages(broadcastDir())[0].body, 'hi')
+})
 test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
   const server = buildServer()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()

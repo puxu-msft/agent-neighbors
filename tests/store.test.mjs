@@ -42,3 +42,21 @@ test('maxId 取最大文件名 ULID', () => {
   assert.equal(maxId(broadcastDir()), '01C')
   assert.equal(maxId(join(broadcastDir(), 'empty')), null)
 })
+test('writeMessage 自建目标/临时目录（无需预建）', () => {
+  const d = join(broadcastDir(), 'sub') // 故意用未创建的子目录
+  const t = join(d, '.tmp')
+  writeMessage(d, t, { id: '01A', body: 'x' })
+  assert.deepEqual(listMessages(d).map((m) => m.id), ['01A'])
+})
+test('atomicWriteJson 自建父目录', () => {
+  const f = join(broadcastDir(), 'deep', 'x.json')
+  atomicWriteJson(f, { ok: 1 })
+  assert.deepEqual(readJson(f), { ok: 1 })
+})
+test('moveMessage 自建目标目录（私信去重载荷性）', () => {
+  const from = join(broadcastDir(), 'mNew'); const to = join(broadcastDir(), 'mCur')
+  writeMessage(from, join(from, '.tmp'), { id: '01A', body: 'x' })
+  assert.equal(moveMessage(from, to, '01A'), true) // to 不存在也应自建并成功
+  assert.equal(listMessages(from).length, 0)
+  assert.equal(listMessages(to).length, 1)
+})

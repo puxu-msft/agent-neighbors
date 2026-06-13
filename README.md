@@ -29,6 +29,8 @@
 
 会话启动时惰性 GC（best-effort）：广播按"所有活跃会话都已读"的水位线清理（绝不删未读）；已读私信 `cur/` 按 7 天保留期清理。私信未读（`new/`）永不被清。
 
+惰性创建：会话只在实际写入时创建文件/目录；只启动不收发、不设状态的会话仅登记 `.self/<sid>.json`（如有历史广播再加一个游标），不留占位文件。
+
 ## 配置（可选）
 - `CONTINUATION_CAP`（数字，默认 0=不限）：无用户介入时 Stop 连续自动续跑的上限。设为 N>0 时，每 N 跳插入一次停下交还用户，防 ping-pong 烧 token；未读消息留待下次活动投递，不丢。安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.CONTINUATION_CAP`。
 

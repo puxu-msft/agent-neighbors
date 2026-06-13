@@ -53,12 +53,14 @@ export function statusFile(alias) { return join(neighborsDir(), 'status', `${ass
 export function selfFile(sid) { return join(neighborsDir(), '.self', `${assertSid(sid)}.json`) }
 export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.json`) }
 export function contFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.cont.json`) }
+// 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
 export function ensureDirs() {
   for (const p of [broadcastTmpDir(), join(neighborsDir(), 'status'),
     join(neighborsDir(), '.self'), join(neighborsDir(), '.cursors')]) {
     mkdirSync(p, { recursive: true })
   }
 }
+// 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
 export function ensureInbox(alias) {
   for (const p of [inboxTmp(alias), inboxNew(alias), inboxCur(alias)]) mkdirSync(p, { recursive: true })
 }

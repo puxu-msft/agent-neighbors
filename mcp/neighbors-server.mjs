@@ -3,7 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync } from 'node:fs'
-import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
+import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
 import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
 import { onlineAliases } from '../scripts/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../scripts/lib/status.mjs'
@@ -11,7 +11,6 @@ import { ulid } from '../scripts/lib/ulid.mjs'
 
 export const handlers = {
   async neighbors_send({ from, to, body, reply_to = null }) {
-    ensureDirs()
     if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
     if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
     assertAlias(from)
@@ -19,29 +18,25 @@ export const handlers = {
     if (to === 'broadcast') { writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。` }
     assertAlias(to)
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 neighbors_list 查看。`)
-    ensureInbox(to)
     writeMessage(inboxNew(to), inboxTmp(to), row)
     return `已发送给 ${to}（id=${row.id}）。`
   },
   async neighbors_list() {
-    ensureDirs()
     const list = listWithStatus()
     if (list.length === 0) return '当前没有其他在线邻居。'
     return list.map((x) => `- ${x.alias}：${x.text ?? '（无任务简述）'}`).join('\n')
   },
   async neighbors_status({ from, text }) {
-    ensureDirs()
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
     assertAlias(from)
     setStatus(from, text ?? '')
     return `已更新 ${from} 的任务简述。`
   },
   async neighbors_read({ as = null, channel = 'all', limit = 20 }) {
-    ensureDirs()
     if (as) assertAlias(as)
     const out = []
     if (channel === 'all' || channel === 'broadcast') out.push(...listMessages(broadcastDir()))
-    if ((channel === 'all' || channel === 'inbox') && as) { ensureInbox(as); out.push(...listMessages(inboxNew(as)), ...listMessages(inboxCur(as))) }
+    if ((channel === 'all' || channel === 'inbox') && as) { out.push(...listMessages(inboxNew(as)), ...listMessages(inboxCur(as))) }
     out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     const n = Number.isInteger(limit) && limit > 0 ? limit : 20
     const recent = out.slice(-n)

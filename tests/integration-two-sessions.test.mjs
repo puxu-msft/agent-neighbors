@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox } from '../scripts/lib/paths.mjs'
+import { ensureDirs, ensureInbox, inboxNew, inboxTmp, inboxCur } from '../scripts/lib/paths.mjs'
+import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
 import { writeCursor, readCursor } from '../scripts/lib/cursor.mjs'
 import { collectUnread } from '../scripts/lib/deliver.mjs'
 import { handlers } from '../mcp/neighbors-server.mjs'
@@ -38,4 +39,13 @@ test('resume 保留广播游标不丢积压', async () => {
   await handlers.neighbors_send({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
   writeCursor('sidA', readCursor('sidA'))
   assert.deepEqual(poll('sidA', 'amber-fox'), ['b1', 'b2'])
+})
+test('私信无预建 inbox 也恰好投递一次（去重靠 new→cur 移动）', () => {
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'hi', reply_to: null })
+  const r = collectUnread('s1', 'amber-fox')
+  assert.deepEqual(r.messages.map((m) => m.body), ['hi'])
+  r.commit()
+  assert.equal(listMessages(inboxNew('amber-fox')).length, 0)
+  assert.equal(listMessages(inboxCur('amber-fox')).length, 1)
+  assert.equal(collectUnread('s1', 'amber-fox').messages.length, 0) // 不重投
 })

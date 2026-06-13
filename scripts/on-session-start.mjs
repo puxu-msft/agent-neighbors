@@ -1,9 +1,8 @@
-import { ensureDirs, ensureInbox, broadcastDir } from './lib/paths.mjs'
+import { broadcastDir } from './lib/paths.mjs'
 import { maxId } from './lib/store.mjs'
-import { readCursor, writeCursor } from './lib/cursor.mjs'
+import { writeCursor } from './lib/cursor.mjs'
 import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
-import { setStatus } from './lib/status.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 
@@ -11,18 +10,16 @@ const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
 
-ensureDirs()
 let alias = readSelf(sid)?.alias
 if (!alias) {
+  // 首次：仅写 .self（使本会话可被发现/可达，自建 .self/）。
   alias = generateAlias(onlineAliases().map((o) => o.alias))
   writeSelf(sid, alias)
-  ensureInbox(alias)
-  setStatus(alias, '（尚未设置任务简述）')
-  writeCursor(sid, { broadcast: maxId(broadcastDir()) })
-} else {
-  ensureInbox(alias)
-  writeCursor(sid, readCursor(sid))
+  // 仅当已有广播需防"加入即被历史淹没"时才建游标；空项目不建。
+  const maxB = maxId(broadcastDir())
+  if (maxB !== null) writeCursor(sid, { broadcast: maxB })
 }
+// resume：保留既有别名/游标，无需创建任何东西。
 
 try { gc() } catch {}
 

@@ -21180,24 +21180,13 @@ function statusFile(alias) {
 function selfFile(sid) {
   return join(neighborsDir(), ".self", `${assertSid(sid)}.json`);
 }
-function ensureDirs() {
-  for (const p of [
-    broadcastTmpDir(),
-    join(neighborsDir(), "status"),
-    join(neighborsDir(), ".self"),
-    join(neighborsDir(), ".cursors")
-  ]) {
-    mkdirSync(p, { recursive: true });
-  }
-}
-function ensureInbox(alias) {
-  for (const p of [inboxTmp(alias), inboxNew(alias), inboxCur(alias)]) mkdirSync(p, { recursive: true });
-}
 
 // scripts/lib/store.mjs
-import { writeFileSync, renameSync, readFileSync, readdirSync } from "node:fs";
-import { join as join2 } from "node:path";
+import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { join as join2, dirname } from "node:path";
 function writeMessage(dir, tmpDir, obj) {
+  mkdirSync2(tmpDir, { recursive: true });
+  mkdirSync2(dir, { recursive: true });
   const name = `${obj.id}.json`;
   const tmp = join2(tmpDir, name);
   writeFileSync(tmp, JSON.stringify(obj));
@@ -21220,6 +21209,7 @@ function listMessages(dir) {
   return out;
 }
 function atomicWriteJson(file, obj) {
+  mkdirSync2(dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(obj));
   renameSync(tmp, file);
@@ -21342,7 +21332,6 @@ function ulid2(now = Date.now()) {
 // mcp/neighbors-server.mjs
 var handlers = {
   async neighbors_send({ from, to, body, reply_to = null }) {
-    ensureDirs();
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
     assertAlias(from);
@@ -21353,30 +21342,25 @@ var handlers = {
     }
     assertAlias(to);
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 neighbors_list \u67E5\u770B\u3002`);
-    ensureInbox(to);
     writeMessage(inboxNew(to), inboxTmp(to), row);
     return `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
   },
   async neighbors_list() {
-    ensureDirs();
     const list = listWithStatus();
     if (list.length === 0) return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
     return list.map((x) => `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}`).join("\n");
   },
   async neighbors_status({ from, text }) {
-    ensureDirs();
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     assertAlias(from);
     setStatus(from, text ?? "");
     return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
   },
   async neighbors_read({ as = null, channel = "all", limit = 20 }) {
-    ensureDirs();
     if (as) assertAlias(as);
     const out = [];
     if (channel === "all" || channel === "broadcast") out.push(...listMessages(broadcastDir()));
     if ((channel === "all" || channel === "inbox") && as) {
-      ensureInbox(as);
       out.push(...listMessages(inboxNew(as)), ...listMessages(inboxCur(as)));
     }
     out.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

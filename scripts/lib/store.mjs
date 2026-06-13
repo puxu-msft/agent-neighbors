@@ -1,7 +1,9 @@
-import { writeFileSync, renameSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync } from 'node:fs'
+import { join, dirname } from 'node:path'
 
 export function writeMessage(dir, tmpDir, obj) {
+  mkdirSync(tmpDir, { recursive: true })
+  mkdirSync(dir, { recursive: true })
   const name = `${obj.id}.json`
   const tmp = join(tmpDir, name)
   writeFileSync(tmp, JSON.stringify(obj))
@@ -18,9 +20,10 @@ export function listMessages(dir) {
 }
 export function moveMessage(fromDir, toDir, id) {
   const name = `${id}.json`
-  try { renameSync(join(fromDir, name), join(toDir, name)); return true } catch { return false }
+  try { mkdirSync(toDir, { recursive: true }); renameSync(join(fromDir, name), join(toDir, name)); return true } catch { return false }
 }
 export function atomicWriteJson(file, obj) {
+  mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp.${process.pid}`
   writeFileSync(tmp, JSON.stringify(obj))
   renameSync(tmp, file)
