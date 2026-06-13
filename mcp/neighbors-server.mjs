@@ -9,12 +9,17 @@ import { onlineAliases } from '../scripts/lib/sessions.mjs'
 import { setStatus, listWithStatus, formatAge } from '../scripts/lib/status.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
 
+// 消息体上限：防止一条巨型消息写入文件并注入到每个收件人的上下文（边界校验）。
+const MAX_BODY = 8000
+
 export const handlers = {
   async send({ from, to, body, reply_to = null }) {
     if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
     if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
     assertAlias(from)
-    const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: body ?? '', reply_to }
+    const text = body ?? ''
+    if (text.length > MAX_BODY) throw new Error(`消息过长（${text.length}>${MAX_BODY} 字符）；请精简或拆分后再发。`)
+    const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
     if (to === 'broadcast') { writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。` }
     assertAlias(to)
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
@@ -45,7 +50,12 @@ export const handlers = {
     const n = Number.isInteger(limit) && limit > 0 ? limit : 20
     const recent = out.slice(-n)
     if (recent.length === 0) return '没有消息。'
-    return recent.map((m) => `[${m.from}→${m.to === 'broadcast' ? '广播' : m.to}] ${m.body}`).join('\n')
+    const now = Date.now()
+    return recent.map((m) => {
+      const age = formatAge(m.ts, now)
+      const head = `${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${age ? ` · ${age}` : ''}`
+      return `[${head}] ${m.body}`
+    }).join('\n')
   },
 }
 
@@ -56,7 +66,7 @@ function isMain() {
 export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
-    { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。',
+    { description: '向邻居发送消息（body 上限 8000 字符，过长请精简或拆分）。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。',
       inputSchema: { from: z.string(), to: z.string(), body: z.string(), reply_to: z.string().nullable().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',

@@ -21366,12 +21366,15 @@ function ulid2(now = Date.now()) {
 }
 
 // mcp/neighbors-server.mjs
+var MAX_BODY = 8e3;
 var handlers = {
   async send({ from, to, body, reply_to = null }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
     assertAlias(from);
-    const row = { id: ulid2(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: body ?? "", reply_to };
+    const text = body ?? "";
+    if (text.length > MAX_BODY) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${MAX_BODY} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\u540E\u518D\u53D1\u3002`);
+    const row = { id: ulid2(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
     if (to === "broadcast") {
       writeMessage(broadcastDir(), broadcastTmpDir(), row);
       return `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
@@ -21407,7 +21410,12 @@ var handlers = {
     const n = Number.isInteger(limit) && limit > 0 ? limit : 20;
     const recent = out.slice(-n);
     if (recent.length === 0) return "\u6CA1\u6709\u6D88\u606F\u3002";
-    return recent.map((m) => `[${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}] ${m.body}`).join("\n");
+    const now = Date.now();
+    return recent.map((m) => {
+      const age = formatAge(m.ts, now);
+      const head = `${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${age ? ` \xB7 ${age}` : ""}`;
+      return `[${head}] ${m.body}`;
+    }).join("\n");
   }
 };
 function isMain() {
@@ -21423,7 +21431,7 @@ function buildServer() {
   server.registerTool(
     "send",
     {
-      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002',
+      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\uFF08body \u4E0A\u9650 8000 \u5B57\u7B26\uFF0C\u8FC7\u957F\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\uFF09\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002',
       inputSchema: { from: external_exports.string(), to: external_exports.string(), body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })

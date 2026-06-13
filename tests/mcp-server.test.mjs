@@ -32,6 +32,13 @@ test('send 目标不在线报错', async () => {
 test('send 缺 from 报错', async () => {
   await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /from/)
 })
+test('send 拒绝过长 body（边界校验，防注入膨胀）', async () => {
+  await assert.rejects(
+    () => handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(8001) }),
+    /过长|超出|精简/)
+  // 上限内放行
+  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(8000) }), /已发送/)
+})
 test('status 更新后 list 呈现', async () => {
   registerActive('amber-fox', 's1')
   await handlers.status({ from: 'amber-fox', text: '正在写测试' })
@@ -66,6 +73,13 @@ test('read 合并广播+自己信箱，as 决定是否读私信，且只读不�
   // 只读不移动：私信仍在 new，cur 为空
   assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
+})
+test('read 显示消息年龄（reuse formatAge）', async () => {
+  const fresh = new Date().toISOString()
+  writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01Z', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '新鲜广播', reply_to: null })
+  const t = await handlers.read({})
+  assert.match(t, /新鲜广播/)
+  assert.match(t, /刚刚/)
 })
 test('安全：status 的 from 含路径穿越被拒，且不写出目录外', async () => {
   await assert.rejects(() => handlers.status({ from: '../../../../../../tmp/PWNED', text: 'x' }), /非法别名/)
