@@ -21309,6 +21309,18 @@ function setStatus(alias, text) {
 function getStatus(alias) {
   return readJson(statusFile(alias));
 }
+function formatAge(tsISO, nowMs) {
+  if (!tsISO) return null;
+  const t = Date.parse(tsISO);
+  if (Number.isNaN(t)) return null;
+  const sec = Math.floor((nowMs - t) / 1e3);
+  if (sec < 60) return "\u521A\u521A";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} \u5206\u949F\u524D`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} \u5C0F\u65F6\u524D`;
+  return `${Math.floor(hr / 24)} \u5929\u524D`;
+}
 function listWithStatus() {
   return onlineAliases().map((o) => {
     const s = getStatus(o.alias);
@@ -21372,7 +21384,11 @@ var handlers = {
   async list() {
     const list = listWithStatus();
     if (list.length === 0) return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
-    return list.map((x) => `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}`).join("\n");
+    const now = Date.now();
+    return list.map((x) => {
+      const age = formatAge(x.statusTs, now);
+      return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${age ? `\uFF08${age}\uFF09` : ""}`;
+    }).join("\n");
   },
   async status({ from, text }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
@@ -21414,7 +21430,7 @@ function buildServer() {
   );
   server.registerTool(
     "list",
-    { description: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u5176\u4ED6\u90BB\u5C45\u53CA\u5176\u6B63\u5728\u505A\u4EC0\u4E48\u3002", inputSchema: {} },
+    { description: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u5176\u4ED6\u90BB\u5C45\u3001\u5404\u81EA\u6B63\u5728\u505A\u4EC0\u4E48\u3001\u4EE5\u53CA\u72B6\u6001\u65B0\u9C9C\u5EA6\uFF08\u5982\u201C5 \u5206\u949F\u524D\u201D\uFF0C\u4FBF\u4E8E\u5224\u65AD\u72B6\u6001\u662F\u5426\u5DF2\u8FC7\u65F6\uFF09\u3002", inputSchema: {} },
     async () => ({ content: [{ type: "text", text: await handlers.list({}) }] })
   );
   server.registerTool(

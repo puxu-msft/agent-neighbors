@@ -6,7 +6,7 @@ import { realpathSync } from 'node:fs'
 import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
 import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
 import { onlineAliases } from '../scripts/lib/sessions.mjs'
-import { setStatus, listWithStatus } from '../scripts/lib/status.mjs'
+import { setStatus, listWithStatus, formatAge } from '../scripts/lib/status.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
 
 export const handlers = {
@@ -24,7 +24,11 @@ export const handlers = {
   async list() {
     const list = listWithStatus()
     if (list.length === 0) return '当前没有其他在线邻居。'
-    return list.map((x) => `- ${x.alias}：${x.text ?? '（无任务简述）'}`).join('\n')
+    const now = Date.now()
+    return list.map((x) => {
+      const age = formatAge(x.statusTs, now)
+      return `- ${x.alias}：${x.text ?? '（无任务简述）'}${age ? `（${age}）` : ''}`
+    }).join('\n')
   },
   async status({ from, text }) {
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
@@ -56,7 +60,7 @@ export function buildServer() {
       inputSchema: { from: z.string(), to: z.string(), body: z.string(), reply_to: z.string().nullable().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
-    { description: '列出当前在线的其他邻居及其正在做什么。', inputSchema: {} },
+    { description: '列出当前在线的其他邻居、各自正在做什么、以及状态新鲜度（如“5 分钟前”，便于判断状态是否已过时）。', inputSchema: {} },
     async () => ({ content: [{ type: 'text', text: await handlers.list({}) }] }))
   server.registerTool('status',
     { description: '更新你当前正在做什么的简述，供其他邻居查看。from 必须填你的本会话别名。',

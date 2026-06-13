@@ -38,6 +38,18 @@ test('status 更新后 list 呈现', async () => {
   const t = await handlers.list({})
   assert.match(t, /amber-fox/); assert.match(t, /正在写测试/)
 })
+test('list 显示状态新鲜度（刚设的状态标“刚刚”）', async () => {
+  registerActive('amber-fox', 's1')
+  await handlers.status({ from: 'amber-fox', text: '改 auth' })
+  const t = await handlers.list({})
+  assert.match(t, /amber-fox：改 auth（刚刚）/)
+})
+test('list 对无状态邻居不加新鲜度后缀', async () => {
+  registerActive('jade-owl', 's2')
+  const t = await handlers.list({})
+  assert.match(t, /jade-owl：（无任务简述）/)
+  assert.doesNotMatch(t, /（无任务简述）（/)
+})
 test('read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
   // 直接构造消息文件
   ensureInbox('amber-fox')
