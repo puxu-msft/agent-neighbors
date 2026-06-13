@@ -21245,6 +21245,9 @@ function readJson(file) {
     return null;
   }
 }
+function shortRef(id) {
+  return typeof id === "string" && id.length > 6 ? id.slice(-6) : id ?? "";
+}
 
 // scripts/lib/sessions.mjs
 import { readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
@@ -21413,7 +21416,8 @@ var handlers = {
     const now = Date.now();
     return recent.map((m) => {
       const age = formatAge(m.ts, now);
-      const head = `${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${age ? ` \xB7 ${age}` : ""}`;
+      const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
+      const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${age ? ` \xB7 ${age}` : ""}${reply}`;
       return `[${head}] ${m.body}`;
     }).join("\n");
   }
@@ -21431,7 +21435,7 @@ function buildServer() {
   server.registerTool(
     "send",
     {
-      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\uFF08body \u4E0A\u9650 8000 \u5B57\u7B26\uFF0C\u8FC7\u957F\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\uFF09\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002',
+      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\uFF08body \u4E0A\u9650 8000 \u5B57\u7B26\uFF0C\u8FC7\u957F\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\uFF09\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002',
       inputSchema: { from: external_exports.string(), to: external_exports.string(), body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })

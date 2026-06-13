@@ -32,3 +32,8 @@ test('formatMessages 含来源与自律提醒', () => {
   const t = formatMessages([msg('01A', 'jade-owl', 'broadcast', 'hello')])
   assert.match(t, /jade-owl/); assert.match(t, /hello/); assert.match(t, /不要为了回复/)
 })
+test('formatMessages 显示 #编号与回复标记（线程化）', () => {
+  const t = formatMessages([{ id: '01ABCDEF234567', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 're', reply_to: '01ZZZZZZ999999' }])
+  assert.match(t, /#234567/, '应显示消息自身短号')
+  assert.match(t, /↩#999999/, '应显示回复标记')
+})

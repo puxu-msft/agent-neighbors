@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync } from 'node:fs'
 import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
-import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
+import { writeMessage, listMessages, shortRef } from '../scripts/lib/store.mjs'
 import { onlineAliases } from '../scripts/lib/sessions.mjs'
 import { setStatus, listWithStatus, formatAge } from '../scripts/lib/status.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
@@ -53,7 +53,8 @@ export const handlers = {
     const now = Date.now()
     return recent.map((m) => {
       const age = formatAge(m.ts, now)
-      const head = `${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${age ? ` · ${age}` : ''}`
+      const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
+      const head = `#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${age ? ` · ${age}` : ''}${reply}`
       return `[${head}] ${m.body}`
     }).join('\n')
   },
@@ -66,7 +67,7 @@ function isMain() {
 export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
-    { description: '向邻居发送消息（body 上限 8000 字符，过长请精简或拆分）。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。',
+    { description: '向邻居发送消息（body 上限 8000 字符，过长请精简或拆分）。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。',
       inputSchema: { from: z.string(), to: z.string(), body: z.string(), reply_to: z.string().nullable().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',

@@ -81,6 +81,14 @@ test('read 显示消息年龄（reuse formatAge）', async () => {
   assert.match(t, /新鲜广播/)
   assert.match(t, /刚刚/)
 })
+test('read 显示 #编号与回复标记（线程化）', async () => {
+  const fresh = new Date().toISOString()
+  writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '原帖', reply_to: null })
+  writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01ABCDEFZZ9999', ts: fresh, from: 'amber-fox', to: 'broadcast', body: '回帖', reply_to: '01ABCDEF234567' })
+  const t = await handlers.read({})
+  assert.match(t, /#234567/, '原帖应有自身短号')
+  assert.match(t, /↩#234567/, '回帖应标注回复了 #234567')
+})
 test('安全：status 的 from 含路径穿越被拒，且不写出目录外', async () => {
   await assert.rejects(() => handlers.status({ from: '../../../../../../tmp/PWNED', text: 'x' }), /非法别名/)
 })

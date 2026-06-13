@@ -4,7 +4,7 @@ import { mkdtempSync, existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../scripts/lib/paths.mjs'
-import { writeMessage, listMessages, moveMessage, atomicWriteJson, readJson, maxId } from '../scripts/lib/store.mjs'
+import { writeMessage, listMessages, moveMessage, atomicWriteJson, readJson, maxId, shortRef } from '../scripts/lib/store.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
@@ -18,6 +18,13 @@ test('writeMessage 原子写 + listMessages 按 id 升序', () => {
   assert.ok(existsSync(join(broadcastDir(), '01A.json')))
 })
 test('listMessages 目录不存在返回 []', () => assert.deepEqual(listMessages(join(broadcastDir(), 'no')), []))
+test('shortRef 取末 6 位（短 id 原样，空→空串）', () => {
+  assert.equal(shortRef('01HXYZABCDEF234567'), '234567')
+  assert.equal(shortRef('01A'), '01A')
+  assert.equal(shortRef(''), '')
+  assert.equal(shortRef(null), '')
+  assert.equal(shortRef(undefined), '')
+})
 test('大 body 完整写回（无行长上限）', () => {
   const big = 'x'.repeat(20000)
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01A', body: big })

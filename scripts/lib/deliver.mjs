@@ -1,5 +1,5 @@
 import { broadcastDir, inboxNew, inboxCur } from './paths.mjs'
-import { listMessages, moveMessage } from './store.mjs'
+import { listMessages, moveMessage, shortRef } from './store.mjs'
 import { readCursor, writeCursor } from './cursor.mjs'
 
 const REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）'
@@ -29,6 +29,9 @@ export function collectUnread(sid, alias) {
   return { messages, commit }
 }
 export function formatMessages(messages) {
-  const lines = messages.map((m) => `[${m.from}→${m.to === 'broadcast' ? '广播' : '你'}] ${m.body}`)
+  const lines = messages.map((m) => {
+    const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
+    return `[#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : '你'}${reply}] ${m.body}`
+  })
   return `📨 来自邻居的新消息：\n${lines.join('\n')}\n${REMINDER}`
 }
