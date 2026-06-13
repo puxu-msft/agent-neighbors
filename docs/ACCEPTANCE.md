@@ -57,4 +57,4 @@ skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 现为 `mcp__
 
 ---
 
-发现与预期不符时：回到对应模块（hooks=`scripts/`、工具=`mcp/`、作用域/发现=`scripts/lib/{paths,sessions}.mjs`），按 `docs/superpowers/specs/2026-06-12-neighbors-design.md` 核对。
+发现与预期不符时：回到对应模块（hooks=`scripts/`、工具=`mcp/`、作用域/发现=`scripts/lib/{paths,sessions}.mjs`），先对照当前架构 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)；逐特性的时点设计见 [`docs/archive/`](archive/)。

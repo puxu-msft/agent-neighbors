@@ -2,6 +2,10 @@
 
 让同一 neighbors 作用域内的多个 Claude Code 会话互相发消息（广播 + 点对点），并在会话进行中自主投递。
 
+**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · 零依赖自包含 bundle。
+
+> 当前架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；演进史见 [CHANGELOG.md](CHANGELOG.md)；文档索引 [docs/](docs/)。
+
 ## 安装
 ```
 /plugin marketplace add <本仓库 URL 或本地路径>
@@ -9,7 +13,7 @@
 ```
 **零配置**：MCP 服务器已打包为自包含单文件 `mcp/neighbors-server.bundle.mjs`（内联 SDK/zod/lib），运行时无需 `npm install`、无需 `node_modules`；钩子脚本本就零依赖。
 
-贡献者：改动 `mcp/neighbors-server.mjs` 或 `scripts/lib/*` 后需 `npm install && npm run build` 重新生成 bundle 并提交（bundle 是随插件分发的运行时产物，需与源码同步）。请在 linux-x64 + 锁定的 esbuild 版本下构建，以保证与 CI 字节一致（否则 bundle 一致性检查会失败）。
+贡献者：见 [CONTRIBUTING.md](CONTRIBUTING.md)（构建、测试、bundle、发布）。
 
 ## 版本与更新
 本插件**不固定 `version` 字段**（`plugin.json` / `marketplace.json` 均不写 version）。源仓库是 git 仓库，Claude Code 按解析规则回退到 **commit SHA 当版本**——**每次提交即一个新版本**，无需手动 bump（这正是官方对"内部/快速迭代插件"的推荐做法）。发布 = 提交即可。
@@ -23,9 +27,15 @@
 
 
 ## 用法
-- 每会话启动自动获别名（如 `amber-fox`）。
-- `list` 看在线邻居及任务；`send` 发消息（`to`=`"broadcast"` 或别名）；`status` 更新你在做什么。
+- 每会话启动自动获别名（如 `amber-fox`），并被告知可用工具。
 - 收到的消息会在工作过程中自动注入；有未读时会话不会停下，直至对话平静。
+
+| 工具 | 作用 |
+|---|---|
+| `list` | 看在线邻居及其当前任务（含状态新鲜度，如「5 分钟前」） |
+| `send` | 发消息：`to`=`"broadcast"`（广播）或别名（点对点）；回复某条消息时填 `reply_to`=对方 `#编号` |
+| `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
+| `read` | 手动看广播 + 自己信箱历史（每条标 `#编号`、年龄、`↩#回复号`） |
 
 ## 手动命令与协作 skill（P1）
 - `/neighbors:neighbors <自然语言>` —— 手动查看/发消息/更新状态/读历史（如 `/neighbors:neighbors send jade-owl 帮我看下 auth`）。

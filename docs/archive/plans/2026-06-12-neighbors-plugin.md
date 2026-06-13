@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node.js (ESM)；测试 `node:test`+`node:assert/strict`；MCP 用 `@modelcontextprotocol/sdk`+`zod`；lib 与钩子零依赖。
 
-**Spec:** `docs/superpowers/specs/2026-06-12-neighbors-design.md`（v2.1）
+**Spec:** `docs/archive/specs/2026-06-12-neighbors-design.md`（v2.1）
 
 ---
 

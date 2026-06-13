@@ -4,7 +4,7 @@
 
 **Goal:** 清"死 + 逾 30 天未启动"会话残留元数据；**绝不删当前/活会话**（currentSid + activeSids + 每启刷新 mtime + 注册表空跳过四重保护）。
 
-**Spec:** `docs/superpowers/specs/2026-06-13-neighbors-dead-session-gc-design.md`（已评审修订，含 C1/H1/M1 修复）
+**Spec:** `docs/archive/specs/2026-06-13-neighbors-dead-session-gc-design.md`（已评审修订，含 C1/H1/M1 修复）
 
 **不改**：MCP/bundle、其余 lib、hooks.json。
 

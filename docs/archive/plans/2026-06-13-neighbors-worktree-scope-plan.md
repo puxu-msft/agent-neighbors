@@ -4,7 +4,7 @@
 
 **Goal:** 加 opt-in `SCOPE=repo`，使同一 git 仓库的多 worktree 会话共享一个 neighbors 空间；默认 `worktree`（现行为）不变。
 
-**Spec:** `docs/superpowers/specs/2026-06-13-neighbors-worktree-scope-design.md`（已评审修订，含 CRITICAL-1 的 `.mcp.json` 转发 + 双侧 opt-in）
+**Spec:** `docs/archive/specs/2026-06-13-neighbors-worktree-scope-design.md`（已评审修订，含 CRITICAL-1 的 `.mcp.json` 转发 + 双侧 opt-in）
 
 **关键**：`paths.mjs` 改 → 必 `npm run build` 重建 bundle；`.mcp.json` 加 `${user_config.SCOPE}` 转发保证 MCP 一致。
 

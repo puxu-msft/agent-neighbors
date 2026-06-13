@@ -1,0 +1,50 @@
+# Changelog
+
+本项目以 **commit SHA** 版本化（`plugin.json`/`marketplace.json` 不写 `version`），无 tag 发布——每次提交即一个新版本（见 [README「版本与更新」](README.md#版本与更新)）。下表按**能力**归类记录演进，便于了解"现在有什么、变过什么"；逐特性的时点设计见 [`docs/archive/`](docs/archive/)。日期均为 2026-06。
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/)；分类：Added 新增 / Changed 变更 / Fixed 修复 / Security 安全。
+
+---
+
+## 核心能力（初始落地，06-12）
+
+- **跨会话消息**：同一仓库内并发的 Claude Code 会话间**广播**与**点对点**通信。
+- **file-per-message 存储**：广播 `broadcast/<ulid>.json`；私信 maildir `inbox/<别名>/{new,cur}`（移动表达已读）。
+- **事件驱动自主投递**：SessionStart / PostToolUse / Stop 三钩子读未读并注入收件会话上下文，无需用户转述；Stop 在有未读时 `block` 续跑。
+- **身份与发现**：SessionStart 生成可读别名（`.self`）；靠 `~/.claude/sessions` 进程注册表 + pid 验活判断在线。
+- **作用域**：git 仓库锚定（从 git 根向 cwd 的第一个 `.claude`）。
+- **零配置安装**：MCP 服务器 esbuild 打包为自包含 bundle，运行时零依赖。
+- MCP 工具、ULID、原子写、广播游标等基础设施。
+
+## 增强与演进（06-13）
+
+### Added
+- **协作 skill + `/neighbors` 手动命令**：多会话协作时自动加载，引导报状态/查重/协调。
+- **目录 GC**（SessionStart 惰性触发）：广播水位线清理（全员已读才删，绝不删未读）、已读私信 `cur/` 7 天保留、**死会话**残留元数据 30 天清理（活/当前/近期会话与复用别名受保护）。
+- **可配置项**（`userConfig` + 防御式解析 + `.mcp.json` 转发）：
+  - `CONTINUATION_CAP`（默认 0=不限）——Stop 自动续跑上限，防 ping-pong 烧 token，命中上限不丢未读。
+  - `SCOPE`（默认 `worktree`）——`repo` 让同仓库所有 worktree 共享一个 neighbors 空间。
+  - `BROADCAST_MIN_INTERVAL`（默认 0=不限）——广播最小间隔，过频被拒，点对点不受限。
+- **状态新鲜度**：`list` 每条状态附相对时间（`刚刚`/`N 分钟前`…）；**诚实状态**引导（任务转向/完成/收尾时更新）。
+- **消息年龄与线程化**：`read`/投递每条标 `#编号`（ULID 末 6 位）与年龄；`reply_to` 显示 `↩#编号`（激活原休眠字段）。
+- **注册表韧性降级**：注册表疑似因平台升级失效时，`list` 给显式提示（收发不受影响）。
+
+### Changed
+- **MCP 工具更名（破坏性）**：去 leaf 前缀 + server `neighbors`→`chat`。工具 id 由 `mcp__plugin_neighbors_neighbors__neighbors_send` 变为 **`mcp__plugin_neighbors_chat__send`**（及 `list`/`status`/`read`）。升级安装方需重装。
+- **SHA 自动版本化**：移除固定 `version` 字段，改由 commit SHA 当版本——提交即新版本，无需手动 bump（根因：旧的固定 `0.1.0` 导致已安装副本静默卡旧）。
+- **惰性创建**：会话只在实际写入时建文件/目录，不再留占位 inbox/status/游标。
+- **存储模型**（设计期）：由按行追加 jsonl 改为 file-per-message（原子性 + 已读标记）。
+- **依赖最新化**：`zod` 3.25→**4.4.3**（SDK 声明支持 `^4.0`）、`@modelcontextprotocol/sdk`→1.29.0、`esbuild`→0.28.1。
+
+### Fixed
+- **ULID 同进程单调**：修复同毫秒消息乱序投递（含一处 flaky 测试根因）。
+- **store 写原语自建目录**：惰性创建基础；`moveMessage` 建 `cur` 防私信无限重投。
+
+### Security
+- **路径穿越校验**：`from`/`to`/`as` 别名与 session_id 严格白名单（`assertAlias`/`assertSid`），防写出 neighbors 目录外。
+- **消息体上限**：`send` 拒收 >8000 字符 body，防巨型消息注入每个收件人上下文。
+
+### 工程
+- CI（GitHub Actions）：Node 22/24 矩阵 + 测试 + bundle 一致性 + `npm audit`。
+- 自包含 bundle + 一致性守卫测试（`tests/bundle-freshness.test.mjs`）。
+- 测试覆盖 108 项（截至本次文档重构）。

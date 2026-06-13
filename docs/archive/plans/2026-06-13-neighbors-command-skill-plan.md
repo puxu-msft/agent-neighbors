@@ -6,7 +6,7 @@
 
 **Architecture:** 纯插件资产（markdown），自动发现，不改任何运行时代码。命令=NL 直通（非前缀分发），skill=按具体信号自动触发。加一个轻量资产校验测试。
 
-**Spec:** `docs/superpowers/specs/2026-06-13-neighbors-command-skill-design.md`（已评审修订）
+**Spec:** `docs/archive/specs/2026-06-13-neighbors-command-skill-design.md`（已评审修订）
 
 ---
 

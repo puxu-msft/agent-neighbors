@@ -4,7 +4,7 @@
 
 **Goal:** 任何文件/目录只在实际写入时创建。do-nothing 会话仅落 `.self/<sid>.json`（+ 有历史广播时的游标）。
 
-**Spec:** `docs/superpowers/specs/2026-06-13-neighbors-lazy-creation-design.md`（已评审修订）
+**Spec:** `docs/archive/specs/2026-06-13-neighbors-lazy-creation-design.md`（已评审修订）
 
 **载荷性提醒**：移除 `ensureInbox` 后，`moveMessage` 内 `mkdirSync(toDir)` 是**必须**的（私信去重靠 new→cur 物理移动；缺则无限重投）。Task 1 必含。
 

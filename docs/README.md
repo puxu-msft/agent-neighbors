@@ -1,13 +1,24 @@
-# 想法
+# Neighbors 文档
 
-用户希望设计一个 claude plugin + plugin marketplace，该插件允许在无需人工介入的情况下，AI Agent 会话向同项目的其他 AI Agent 会话发送消息。可以是广播，可以是点对点消息。
+| 文档 | 内容 |
+|---|---|
+| [`../README.md`](../README.md) | 项目入口：安装、用法、配置、约束（**先看这个**） |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | **当前实现**的单一权威：存储/发现/钩子/工具/GC/配置/线程化/限频/韧性 |
+| [`../CHANGELOG.md`](../CHANGELOG.md) | 按能力归类的演进史（SHA 版本化） |
+| [`ACCEPTANCE.md`](ACCEPTANCE.md) | 真机验收清单（单测/CI 之外的集成点） |
+| [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：构建、测试、bundle、发布 |
+| [`archive/`](archive/) | 设计归档（时点快照，仅供溯源；以 ARCHITECTURE 为准） |
 
-基本思路：
-- 发送者通过写入 project-level .claude/neighbors/xxx.jsonl 文件投递消息。如 “@apple 我 banana 要修改 a.rs 了，如果你也要改，等我完成后通知你”
-- 接收者通过 hook 监听 project-level .claude/neighbors/ 目录下的消息文件，收到消息后在下一次发往模型的上下文中附上消息内容。
+## 快速定位代码
 
-# 原则
-
-- 文档、注释等用中文
-- 全面设计，可以采用标准 superpowers workflow 逐步规划
-- 随时引入 subagent audit/review/check design/plan/doc/impl./fix，注意保持怀疑态度，对报告内容复核后再决定是否采纳
+| 关注点 | 文件 |
+|---|---|
+| 路径解析 / 作用域锚定 | `scripts/lib/paths.mjs` |
+| 存储（file-per-message / maildir / 原子写） | `scripts/lib/store.mjs` |
+| 在线发现 / 注册表韧性 | `scripts/lib/sessions.mjs` |
+| 投递 / 未读收集 / 渲染 | `scripts/lib/deliver.mjs` |
+| GC（广播水位线 / cur / 死会话） | `scripts/lib/gc.mjs` |
+| 配置解析 | `scripts/lib/config.mjs` |
+| 限频 | `scripts/lib/ratelimit.mjs` |
+| 钩子 | `scripts/on-{session-start,post-tool-use,stop}.mjs` |
+| MCP 工具（chat: send/list/status/read） | `mcp/neighbors-server.mjs` |

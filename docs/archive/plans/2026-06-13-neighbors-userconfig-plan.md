@@ -4,7 +4,7 @@
 
 **Goal:** 加 `userConfig.CONTINUATION_CAP`（默认 0=不限），给 Stop 续跑一个可选刹车；默认完全保持现有无上限行为。
 
-**Spec:** `docs/superpowers/specs/2026-06-13-neighbors-userconfig-design.md`（已评审修订）
+**Spec:** `docs/archive/specs/2026-06-13-neighbors-userconfig-design.md`（已评审修订）
 
 **不改**：deliver.mjs、on-post-tool-use.mjs、MCP/.mcp.json/hooks.json/bundle。echo 已砍。
 
