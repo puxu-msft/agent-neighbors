@@ -249,13 +249,13 @@ git commit -m "fix: MCP 处理器去 eager ensureDirs/ensureInbox（懒创建）
 
 **Files:** Modify `README.md`（可选一句）
 
-- [ ] **Step 1: 手验 do-nothing 足迹** —— 模拟一个只启动不操作的会话，确认只落 `.self`：
+- [ ] **Step 1: 手验 do-nothing 足迹** —— 模拟一个只启动不操作的会话（**必须设 env 指向临时目录，勿污染本仓库**），确认只落 `.self`：
 ```bash
-P=$(mktemp -d); node scripts/on-session-start.mjs <<< '{"session_id":"solo","source":"startup"}' >/dev/null \
-  && env NEIGHBORS_PROJECT_DIR="$P" CLAUDE_PROJECT_DIR="$P" NEIGHBORS_DIR='' node scripts/on-session-start.mjs <<< '{"session_id":"solo","source":"startup"}' >/dev/null; \
-  find "$P/.claude/neighbors" -mindepth 1 2>/dev/null | sed "s#$P##"; rm -rf "$P"
+P=$(mktemp -d); env NEIGHBORS_PROJECT_DIR="$P" CLAUDE_PROJECT_DIR="$P" CLAUDE_CONFIG_DIR="$P/cfg" NEIGHBORS_DIR='' \
+  node scripts/on-session-start.mjs <<< '{"session_id":"solo","source":"startup"}' >/dev/null; \
+  find "$P/.claude/neighbors" -mindepth 1 | sed "s#$P##" | sort; rm -rf "$P"
 ```
-预期仅：`/.claude/neighbors/.self`、`/.claude/neighbors/.self/solo.json`（无 status/inbox/broadcast/.cursors）。
+预期仅：`/.claude/neighbors/.self` 与 `/.claude/neighbors/.self/solo.json`（无 status/inbox/broadcast/.cursors）。
 
 - [ ] **Step 2: README** —— 在「## 存储模型」补一句：
 ```markdown
