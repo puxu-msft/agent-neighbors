@@ -17,16 +17,16 @@
 
 ## 2. MCP 服务器就绪
 
-- [ ] 新会话中能看到 neighbors MCP 工具（`neighbors_send/list/status/read`）。
-- [ ] SessionStart 注入了身份：上下文出现"你是邻居 **<别名>**"。
+- [x] **已真机验证**：新会话中 neighbors MCP 工具可用（`neighbors_send/list/status/read`）。
+- [x] **已真机验证**：SessionStart 注入身份（出现"你是邻居 **violet-crane**"），`neighbors:neighbors-coordination` skill 自动加载。
+- [x] **顺带验证 pid 活性发现**：磁盘存在一个已死会话 `indigo-fox` 的残留 `.self`/inbox/status，但 `neighbors_list` 仅显示在线的 `violet-crane`——死会话被正确排除（残留元数据即 §12 延后清理项）。
 
 ## 3. 验收保留项 1 —— 真实工具 id（更新 allowed-tools）
 
 skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 目前是证据导向猜测 `mcp__plugin_neighbors_neighbors__*`。
 
-- [ ] 实际调用一次 `neighbors_list`，从权限提示或 `/context`/工具列表中记下**真实工具 id**。
-- [ ] 若真实 id ≠ `mcp__plugin_neighbors_neighbors__neighbors_*`，把 SKILL.md 的 `allowed-tools` 改为真实 id（四个工具）。改后该 skill 调用免权限提示；不改也只是首次每工具一次提示，不影响功能。
-- [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `scripts/lib/config.mjs`。
+- [x] **已真机验证（2026-06-13，会话 violet-crane）**：插件安装后真实工具 id = `mcp__plugin_neighbors_neighbors__neighbors_{list,send,status,read}`，**与 allowed-tools 猜测完全一致 → 无需修改**。`neighbors_list/status/read` 实测可用，`status` 写入并被后续 `list` 读回。
+- [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `scripts/lib/config.mjs`。（注：本会话的 Bash 子进程未携带该 env，需在 neighbors 钩子内确认。）
 
 ## 4. 验收保留项 2 —— 命令与 skill 加载/触发
 
