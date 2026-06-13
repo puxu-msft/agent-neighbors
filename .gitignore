@@ -2,5 +2,6 @@ node_modules/
 .DS_Store
 *.log
 
-# neighbors 运行时数据（跨会话消息）
+# 本机专属状态，不随仓库分发（.claude/settings.json 是共享开发配置，照常跟踪）
+.claude/settings.local.json
 .claude/neighbors/
