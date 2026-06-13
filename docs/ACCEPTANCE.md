@@ -26,6 +26,7 @@ skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 目前是证�
 
 - [ ] 实际调用一次 `neighbors_list`，从权限提示或 `/context`/工具列表中记下**真实工具 id**。
 - [ ] 若真实 id ≠ `mcp__plugin_neighbors_neighbors__neighbors_*`，把 SKILL.md 的 `allowed-tools` 改为真实 id（四个工具）。改后该 skill 调用免权限提示；不改也只是首次每工具一次提示，不影响功能。
+- [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `scripts/lib/config.mjs`。
 
 ## 4. 验收保留项 2 —— 命令与 skill 加载/触发
 

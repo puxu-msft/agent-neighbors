@@ -29,6 +29,9 @@
 
 会话启动时惰性 GC（best-effort）：广播按"所有活跃会话都已读"的水位线清理（绝不删未读）；已读私信 `cur/` 按 7 天保留期清理。私信未读（`new/`）永不被清。
 
+## 配置（可选）
+- `CONTINUATION_CAP`（数字，默认 0=不限）：无用户介入时 Stop 连续自动续跑的上限。设为 N>0 时，每 N 跳插入一次停下交还用户，防 ping-pong 烧 token；未读消息留待下次活动投递，不丢。安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.CONTINUATION_CAP`。
+
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。
-- 自主续跑无人为上限：两个被指令驱使的会话可能持续互回（ping-pong）。可随时按 Esc 中断。
+- 自主续跑默认无人为上限：两个被指令驱使的会话可能持续互回（ping-pong）。可设 `CONTINUATION_CAP` 限制，或随时按 Esc 中断。
