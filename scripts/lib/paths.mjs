@@ -52,6 +52,7 @@ export function inboxTmp(alias) { return join(inboxDir(alias), 'tmp') }
 export function statusFile(alias) { return join(neighborsDir(), 'status', `${assertAlias(alias)}.json`) }
 export function selfFile(sid) { return join(neighborsDir(), '.self', `${assertSid(sid)}.json`) }
 export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.json`) }
+export function contFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.cont.json`) }
 export function ensureDirs() {
   for (const p of [broadcastTmpDir(), join(neighborsDir(), 'status'),
     join(neighborsDir(), '.self'), join(neighborsDir(), '.cursors')]) {
