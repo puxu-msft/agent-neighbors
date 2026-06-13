@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { realpathSync } from 'node:fs'
 import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
 import { writeMessage, listMessages, shortRef } from '../scripts/lib/store.mjs'
-import { onlineAliases } from '../scripts/lib/sessions.mjs'
+import { onlineAliases, registryLooksStale } from '../scripts/lib/sessions.mjs'
 import { setStatus, listWithStatus, formatAge } from '../scripts/lib/status.mjs'
 import { broadcastMinInterval } from '../scripts/lib/config.mjs'
 import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
@@ -37,7 +37,10 @@ export const handlers = {
   },
   async list() {
     const list = listWithStatus()
-    if (list.length === 0) return '当前没有其他在线邻居。'
+    if (list.length === 0) {
+      if (registryLooksStale()) return '（在线发现可能已失效：注册表里有会话文件但均无法识别，疑因平台升级改了格式。消息收发不受影响；若持续，请更新 neighbors 插件。）'
+      return '当前没有其他在线邻居。'
+    }
     const now = Date.now()
     return list.map((x) => {
       const age = formatAge(x.statusTs, now)

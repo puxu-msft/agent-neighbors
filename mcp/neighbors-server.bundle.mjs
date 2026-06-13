@@ -21268,17 +21268,20 @@ function isAlive(pid) {
     return e.code === "EPERM";
   }
 }
-function activeSessions() {
+function scanRegistry() {
   const dir = join3(claudeConfigDir(), "sessions");
   let names;
   try {
     names = readdirSync2(dir);
   } catch {
-    return [];
+    return { active: [], jsonFiles: 0, shaped: 0 };
   }
-  const out = [];
+  const active = [];
+  let jsonFiles = 0;
+  let shaped = 0;
   for (const n of names) {
     if (!n.endsWith(".json")) continue;
+    jsonFiles++;
     let rec;
     try {
       rec = JSON.parse(readFileSync2(join3(dir, n), "utf8"));
@@ -21286,10 +21289,18 @@ function activeSessions() {
       continue;
     }
     if (!rec || !rec.sessionId || typeof rec.pid !== "number") continue;
+    shaped++;
     if (!isAlive(rec.pid)) continue;
-    out.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
+    active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
   }
-  return out;
+  return { active, jsonFiles, shaped };
+}
+function activeSessions() {
+  return scanRegistry().active;
+}
+function registryLooksStale() {
+  const { jsonFiles, shaped } = scanRegistry();
+  return jsonFiles > 0 && shaped === 0;
 }
 function onlineAliases() {
   const ours = neighborsDir();
@@ -21412,7 +21423,10 @@ var handlers = {
   },
   async list() {
     const list = listWithStatus();
-    if (list.length === 0) return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
+    if (list.length === 0) {
+      if (registryLooksStale()) return "\uFF08\u5728\u7EBF\u53D1\u73B0\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
+      return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
+    }
     const now = Date.now();
     return list.map((x) => {
       const age = formatAge(x.statusTs, now);

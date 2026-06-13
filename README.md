@@ -33,7 +33,7 @@
 
 ## 作用域与发现
 - **作用域**：默认在 git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 即锚点（同一工作树的子目录共享）；非 git 仓库用项目目录。两个会话"互为邻居"当且仅当解析出的 neighbors 目录相同。**同一仓库的不同 worktree 默认彼此隔离**——要让它们互通，把 `SCOPE` 设为 `repo`（见「配置（可选）」）。
-- **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容，平台升级后若发现失效请更新插件。消息收发本身只依赖 `.claude/neighbors/` 文件，不受影响。
+- **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容。**就地格式变更会被探测**：若注册表里有会话文件却无一可识别，`list` 会给出"在线发现可能已失效，请更新插件"的降级提示（整目录被移走/改名则无法探测，按"无人"处理）。无论如何，**消息收发只依赖 `.claude/neighbors/` 文件，不受发现失效影响**。
 
 ## 存储模型
 `<锚>/.claude/neighbors/`：广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`、`.cursors/`。建议加入 `.gitignore`。

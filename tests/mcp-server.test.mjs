@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, ensureInbox } from '../scripts/lib/paths.mjs'
@@ -71,6 +71,14 @@ test('list 对无状态邻居不加新鲜度后缀', async () => {
   const t = await handlers.list({})
   assert.match(t, /jade-owl：（无任务简述）/)
   assert.doesNotMatch(t, /（无任务简述）（/)
+})
+test('list 在注册表疑似格式失效时给出降级提示', async () => {
+  const sdir = join(process.env.CLAUDE_CONFIG_DIR, 'sessions')
+  mkdirSync(sdir, { recursive: true })
+  writeFileSync(join(sdir, 'weird.json'), JSON.stringify({ nope: 1 })) // 无合规记录
+  const t = await handlers.list({})
+  assert.match(t, /在线发现.*失效|更新插件/)
+  assert.match(t, /收发不受影响|不受影响/)
 })
 test('read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
   // 直接构造消息文件

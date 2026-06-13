@@ -1,11 +1,11 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs } from '../scripts/lib/paths.mjs'
 import { writeSelf } from '../scripts/lib/identity.mjs'
-import { activeSessions, onlineAliases } from '../scripts/lib/sessions.mjs'
+import { activeSessions, onlineAliases, registryLooksStale } from '../scripts/lib/sessions.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
 let proj
@@ -16,6 +16,11 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
   ensureDirs()
 })
+function writeRegistry(name, content) {
+  const sdir = join(process.env.CLAUDE_CONFIG_DIR, 'sessions')
+  mkdirSync(sdir, { recursive: true })
+  writeFileSync(join(sdir, name), content)
+}
 test('onlineAliases 只返回 活跃+同作用域+有.self 的别名', () => {
   registerActive('jade-owl', 'sidJade')
   const other = realpathSync(mkdtempSync(join(tmpdir(), 'other-')))
@@ -28,4 +33,22 @@ test('注册表目录不存在 → 空', () => {
   process.env.CLAUDE_CONFIG_DIR = join(proj, 'nonexistent')
   assert.deepEqual(activeSessions(), [])
   assert.deepEqual(onlineAliases(), [])
+})
+test('registryLooksStale：无目录 → false（按"无人"处理，非格式坏）', () => {
+  process.env.CLAUDE_CONFIG_DIR = join(proj, 'nonexistent')
+  assert.equal(registryLooksStale(), false)
+})
+test('registryLooksStale：有合规记录 → false', () => {
+  registerActive('jade-owl', 'sidJade')
+  assert.equal(registryLooksStale(), false)
+})
+test('registryLooksStale：仅有无法识别的 json → true（疑似平台格式变更）', () => {
+  writeRegistry('weird-1.json', JSON.stringify({ session_id: 'x', PID: 1 })) // 字段名变了
+  writeRegistry('weird-2.json', 'not json at all')
+  assert.equal(registryLooksStale(), true)
+})
+test('registryLooksStale：混入一条合规记录 → false（部分可用不算坏）', () => {
+  writeRegistry('weird.json', JSON.stringify({ nope: 1 }))
+  registerActive('jade-owl', 'sidJade')
+  assert.equal(registryLooksStale(), false)
 })
