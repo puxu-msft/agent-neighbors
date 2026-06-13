@@ -1076,12 +1076,12 @@ var require_util = __commonJS({
     }
     exports.alwaysValidSchema = alwaysValidSchema;
     function checkUnknownRules(it, schema = it.schema) {
-      const { opts, self } = it;
+      const { opts, self: self2 } = it;
       if (!opts.strictSchema)
         return;
       if (typeof schema === "boolean")
         return;
-      const rules = self.RULES.keywords;
+      const rules = self2.RULES.keywords;
       for (const key in schema) {
         if (!rules[key])
           checkStrictMode(it, `unknown keyword: "${key}"`);
@@ -1467,8 +1467,8 @@ var require_applicability = __commonJS({
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.shouldUseRule = exports.shouldUseGroup = exports.schemaHasRulesForType = void 0;
-    function schemaHasRulesForType({ schema, self }, type) {
-      const group = self.RULES.types[type];
+    function schemaHasRulesForType({ schema, self: self2 }, type) {
+      const group = self2.RULES.types[type];
       return group && group !== true && shouldUseGroup(schema, group);
     }
     exports.schemaHasRulesForType = schemaHasRulesForType;
@@ -1933,7 +1933,7 @@ var require_keyword = __commonJS({
       return !schemaType.length || schemaType.some((st) => st === "array" ? Array.isArray(schema) : st === "object" ? schema && typeof schema == "object" && !Array.isArray(schema) : typeof schema == st || allowUndefined && typeof schema == "undefined");
     }
     exports.validSchemaType = validSchemaType;
-    function validateKeywordUsage({ schema, opts, self, errSchemaPath }, def, keyword) {
+    function validateKeywordUsage({ schema, opts, self: self2, errSchemaPath }, def, keyword) {
       if (Array.isArray(def.keyword) ? !def.keyword.includes(keyword) : def.keyword !== keyword) {
         throw new Error("ajv implementation error");
       }
@@ -1944,9 +1944,9 @@ var require_keyword = __commonJS({
       if (def.validateSchema) {
         const valid = def.validateSchema(schema[keyword]);
         if (!valid) {
-          const msg = `keyword "${keyword}" value is invalid at path "${errSchemaPath}": ` + self.errorsText(def.validateSchema.errors);
+          const msg = `keyword "${keyword}" value is invalid at path "${errSchemaPath}": ` + self2.errorsText(def.validateSchema.errors);
           if (opts.validateSchema === "log")
-            self.logger.error(msg);
+            self2.logger.error(msg);
           else
             throw new Error(msg);
         }
@@ -2413,11 +2413,11 @@ var require_validate = __commonJS({
       }
       (0, boolSchema_1.boolOrEmptySchema)(it, valid);
     }
-    function schemaCxtHasRules({ schema, self }) {
+    function schemaCxtHasRules({ schema, self: self2 }) {
       if (typeof schema == "boolean")
         return !schema;
       for (const key in schema)
-        if (self.RULES.all[key])
+        if (self2.RULES.all[key])
           return true;
       return false;
     }
@@ -2446,9 +2446,9 @@ var require_validate = __commonJS({
       schemaKeywords(it, types, !checkedTypes, errsCount);
     }
     function checkRefsAndKeywords(it) {
-      const { schema, errSchemaPath, opts, self } = it;
-      if (schema.$ref && opts.ignoreKeywordsWithRef && (0, util_1.schemaHasRulesButRef)(schema, self.RULES)) {
-        self.logger.warn(`$ref: keywords ignored in schema at path "${errSchemaPath}"`);
+      const { schema, errSchemaPath, opts, self: self2 } = it;
+      if (schema.$ref && opts.ignoreKeywordsWithRef && (0, util_1.schemaHasRulesButRef)(schema, self2.RULES)) {
+        self2.logger.warn(`$ref: keywords ignored in schema at path "${errSchemaPath}"`);
       }
     }
     function checkNoDefault(it) {
@@ -2494,8 +2494,8 @@ var require_validate = __commonJS({
         gen.assign((0, codegen_1._)`${evaluated}.items`, items);
     }
     function schemaKeywords(it, types, typeErrors, errsCount) {
-      const { gen, schema, data, allErrors, opts, self } = it;
-      const { RULES } = self;
+      const { gen, schema, data, allErrors, opts, self: self2 } = it;
+      const { RULES } = self2;
       if (schema.$ref && (opts.ignoreKeywordsWithRef || !(0, util_1.schemaHasRulesButRef)(schema, RULES))) {
         gen.block(() => keywordCode(it, "$ref", RULES.all.$ref.definition));
         return;
@@ -4565,11 +4565,11 @@ var require_ref = __commonJS({
       schemaType: "string",
       code(cxt) {
         const { gen, schema: $ref, it } = cxt;
-        const { baseId, schemaEnv: env, validateName, opts, self } = it;
+        const { baseId, schemaEnv: env, validateName, opts, self: self2 } = it;
         const { root } = env;
         if (($ref === "#" || $ref === "#/") && baseId === root.baseId)
           return callRootRef();
-        const schOrEnv = compile_1.resolveRef.call(self, root, baseId, $ref);
+        const schOrEnv = compile_1.resolveRef.call(self2, root, baseId, $ref);
         if (schOrEnv === void 0)
           throw new ref_error_1.default(it.opts.uriResolver, baseId, $ref);
         if (schOrEnv instanceof compile_1.SchemaEnv)
@@ -6097,7 +6097,7 @@ var require_format = __commonJS({
       error: error51,
       code(cxt, ruleType) {
         const { gen, data, $data, schema, schemaCode, it } = cxt;
-        const { opts, errSchemaPath, schemaEnv, self } = it;
+        const { opts, errSchemaPath, schemaEnv, self: self2 } = it;
         if (!opts.validateFormats)
           return;
         if ($data)
@@ -6106,7 +6106,7 @@ var require_format = __commonJS({
           validateFormat();
         function validate$DataFormat() {
           const fmts = gen.scopeValue("formats", {
-            ref: self.formats,
+            ref: self2.formats,
             code: opts.code.formats
           });
           const fDef = gen.const("fDef", (0, codegen_1._)`${fmts}[${schemaCode}]`);
@@ -6126,7 +6126,7 @@ var require_format = __commonJS({
           }
         }
         function validateFormat() {
-          const formatDef = self.formats[schema];
+          const formatDef = self2.formats[schema];
           if (!formatDef) {
             unknownFormat();
             return;
@@ -6138,7 +6138,7 @@ var require_format = __commonJS({
             cxt.pass(validCondition());
           function unknownFormat() {
             if (opts.strictSchema === false) {
-              self.logger.warn(unknownMsg());
+              self2.logger.warn(unknownMsg());
               return;
             }
             throw new Error(unknownMsg());
@@ -6801,17 +6801,17 @@ var require_limit = __commonJS({
       error: error51,
       code(cxt) {
         const { gen, data, schemaCode, keyword, it } = cxt;
-        const { opts, self } = it;
+        const { opts, self: self2 } = it;
         if (!opts.validateFormats)
           return;
-        const fCxt = new ajv_1.KeywordCxt(it, self.RULES.all.format.definition, "format");
+        const fCxt = new ajv_1.KeywordCxt(it, self2.RULES.all.format.definition, "format");
         if (fCxt.$data)
           validate$DataFormat();
         else
           validateFormat();
         function validate$DataFormat() {
           const fmts = gen.scopeValue("formats", {
-            ref: self.formats,
+            ref: self2.formats,
             code: opts.code.formats
           });
           const fmt = gen.const("fmt", (0, codegen_1._)`${fmts}[${fCxt.schemaCode}]`);
@@ -6819,7 +6819,7 @@ var require_limit = __commonJS({
         }
         function validateFormat() {
           const format = fCxt.schema;
-          const fmtDef = self.formats[format];
+          const fmtDef = self2.formats[format];
           if (!fmtDef || fmtDef === true)
             return;
           if (typeof fmtDef != "object" || fmtDef instanceof RegExp || typeof fmtDef.compare != "function") {
@@ -31165,8 +31165,8 @@ function onlineAliases() {
       continue;
     }
     if (nd !== ours) continue;
-    const self = readJson(selfFile(s.sessionId));
-    if (self?.alias) out.push({ alias: self.alias, sid: s.sessionId, joinedAt: self.ts });
+    const self2 = readJson(selfFile(s.sessionId));
+    if (self2?.alias) out.push({ alias: self2.alias, sid: s.sessionId, joinedAt: self2.ts });
   }
   return out;
 }
@@ -31211,41 +31211,140 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
 }
 
-// scripts/lib/ulid.mjs
-import { randomBytes } from "node:crypto";
-var ENC = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-var lastTime = -1;
-var lastRand = null;
-function freshRand() {
-  const rb = randomBytes(16);
-  return Array.from(rb, (b) => b % 32);
+// node_modules/ulid/dist/node/index.js
+import crypto from "node:crypto";
+var ENCODING = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+var ENCODING_LEN = 32;
+var RANDOM_LEN = 16;
+var TIME_LEN = 10;
+var TIME_MAX = 281474976710655;
+var ULIDErrorCode;
+(function(ULIDErrorCode2) {
+  ULIDErrorCode2["Base32IncorrectEncoding"] = "B32_ENC_INVALID";
+  ULIDErrorCode2["DecodeTimeInvalidCharacter"] = "DEC_TIME_CHAR";
+  ULIDErrorCode2["DecodeTimeValueMalformed"] = "DEC_TIME_MALFORMED";
+  ULIDErrorCode2["EncodeTimeNegative"] = "ENC_TIME_NEG";
+  ULIDErrorCode2["EncodeTimeSizeExceeded"] = "ENC_TIME_SIZE_EXCEED";
+  ULIDErrorCode2["EncodeTimeValueMalformed"] = "ENC_TIME_MALFORMED";
+  ULIDErrorCode2["PRNGDetectFailure"] = "PRNG_DETECT";
+  ULIDErrorCode2["ULIDInvalid"] = "ULID_INVALID";
+  ULIDErrorCode2["Unexpected"] = "UNEXPECTED";
+  ULIDErrorCode2["UUIDInvalid"] = "UUID_INVALID";
+})(ULIDErrorCode || (ULIDErrorCode = {}));
+var ULIDError = class extends Error {
+  constructor(errorCode, message) {
+    super(`${message} (${errorCode})`);
+    this.name = "ULIDError";
+    this.code = errorCode;
+  }
+};
+function randomChar(prng) {
+  const randomPosition = Math.floor(prng() * ENCODING_LEN) % ENCODING_LEN;
+  return ENCODING.charAt(randomPosition);
 }
-function incRand(r) {
-  const out = r.slice();
-  for (let i = 15; i >= 0; i--) {
-    if (out[i] === 31) {
-      out[i] = 0;
-    } else {
-      out[i] += 1;
-      break;
+function replaceCharAt(str, index, char) {
+  if (index > str.length - 1) {
+    return str;
+  }
+  return str.substr(0, index) + char + str.substr(index + 1);
+}
+function incrementBase32(str) {
+  let done = void 0, index = str.length, char, charIndex, output = str;
+  const maxCharIndex = ENCODING_LEN - 1;
+  while (!done && index-- >= 0) {
+    char = output[index];
+    charIndex = ENCODING.indexOf(char);
+    if (charIndex === -1) {
+      throw new ULIDError(ULIDErrorCode.Base32IncorrectEncoding, "Incorrectly encoded string");
     }
+    if (charIndex === maxCharIndex) {
+      output = replaceCharAt(output, index, ENCODING[0]);
+      continue;
+    }
+    done = replaceCharAt(output, index, ENCODING[charIndex + 1]);
   }
-  return out;
+  if (typeof done === "string") {
+    return done;
+  }
+  throw new ULIDError(ULIDErrorCode.Base32IncorrectEncoding, "Failed incrementing string");
 }
-function ulid3(now = Date.now()) {
-  const t = Math.floor(now);
-  let rand;
-  if (t === lastTime && lastRand) rand = incRand(lastRand);
-  else rand = freshRand();
-  lastTime = t;
-  lastRand = rand;
-  let tt = t;
-  const time3 = new Array(10);
-  for (let i = 9; i >= 0; i--) {
-    time3[i] = ENC[tt % 32];
-    tt = Math.floor(tt / 32);
+function detectPRNG(root) {
+  const rootLookup = detectRoot();
+  const globalCrypto = rootLookup && (rootLookup.crypto || rootLookup.msCrypto) || (typeof crypto !== "undefined" ? crypto : null);
+  if (typeof globalCrypto?.getRandomValues === "function") {
+    return () => {
+      const buffer = new Uint8Array(1);
+      globalCrypto.getRandomValues(buffer);
+      return buffer[0] / 256;
+    };
+  } else if (typeof globalCrypto?.randomBytes === "function") {
+    return () => globalCrypto.randomBytes(1).readUInt8() / 256;
+  } else if (crypto?.randomBytes) {
+    return () => crypto.randomBytes(1).readUInt8() / 256;
   }
-  return time3.join("") + rand.map((x) => ENC[x]).join("");
+  throw new ULIDError(ULIDErrorCode.PRNGDetectFailure, "Failed to find a reliable PRNG");
+}
+function detectRoot() {
+  if (inWebWorker())
+    return self;
+  if (typeof window !== "undefined") {
+    return window;
+  }
+  if (typeof global !== "undefined") {
+    return global;
+  }
+  if (typeof globalThis !== "undefined") {
+    return globalThis;
+  }
+  return null;
+}
+function encodeRandom(len, prng) {
+  let str = "";
+  for (; len > 0; len--) {
+    str = randomChar(prng) + str;
+  }
+  return str;
+}
+function encodeTime(now, len = TIME_LEN) {
+  if (isNaN(now)) {
+    throw new ULIDError(ULIDErrorCode.EncodeTimeValueMalformed, `Time must be a number: ${now}`);
+  } else if (now > TIME_MAX) {
+    throw new ULIDError(ULIDErrorCode.EncodeTimeSizeExceeded, `Cannot encode a time larger than ${TIME_MAX}: ${now}`);
+  } else if (now < 0) {
+    throw new ULIDError(ULIDErrorCode.EncodeTimeNegative, `Time must be positive: ${now}`);
+  } else if (Number.isInteger(now) === false) {
+    throw new ULIDError(ULIDErrorCode.EncodeTimeValueMalformed, `Time must be an integer: ${now}`);
+  }
+  let mod, str = "";
+  for (let currentLen = len; currentLen > 0; currentLen--) {
+    mod = now % ENCODING_LEN;
+    str = ENCODING.charAt(mod) + str;
+    now = (now - mod) / ENCODING_LEN;
+  }
+  return str;
+}
+function inWebWorker() {
+  return typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope;
+}
+function monotonicFactory(prng) {
+  const currentPRNG = prng || detectPRNG();
+  let lastTime = 0, lastRandom;
+  return function _ulid2(seedTime) {
+    const seed = !seedTime || isNaN(seedTime) ? Date.now() : seedTime;
+    if (seed <= lastTime) {
+      const incrementedRandom = lastRandom = incrementBase32(lastRandom);
+      return encodeTime(lastTime, TIME_LEN) + incrementedRandom;
+    }
+    lastTime = seed;
+    const newRandom = lastRandom = encodeRandom(RANDOM_LEN, currentPRNG);
+    return encodeTime(seed, TIME_LEN) + newRandom;
+  };
+}
+
+// scripts/lib/ulid.mjs
+var factory = monotonicFactory();
+function ulid3(now = Date.now()) {
+  return factory(now);
 }
 
 // mcp/neighbors-server.mjs
@@ -31310,6 +31409,7 @@ var handlers = {
     }).join("\n");
   }
 };
+var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
 function isMain() {
   if (!process.argv[1]) return false;
   try {
@@ -31324,7 +31424,7 @@ function buildServer() {
     "send",
     {
       description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\uFF08body \u4E0A\u9650 8000 \u5B57\u7B26\uFF0C\u8FC7\u957F\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\uFF09\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002',
-      inputSchema: { from: external_exports.string(), to: external_exports.string(), body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
+      inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
   );
@@ -31337,7 +31437,7 @@ function buildServer() {
     "status",
     {
       description: "\u66F4\u65B0\u4F60\u5F53\u524D\u6B63\u5728\u505A\u4EC0\u4E48\u7684\u7B80\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002from \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002",
-      inputSchema: { from: external_exports.string(), text: external_exports.string() }
+      inputSchema: { from: aliasField, text: external_exports.string() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
   );
@@ -31345,7 +31445,7 @@ function buildServer() {
     "read",
     {
       description: "\u624B\u52A8\u67E5\u770B\u5E7F\u64AD\u6216\u4F60\u81EA\u5DF1\u4FE1\u7BB1\u7684\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\u3002",
-      inputSchema: { as: external_exports.string().optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
+      inputSchema: { as: aliasField.optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
   );

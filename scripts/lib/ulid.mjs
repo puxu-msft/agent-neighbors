@@ -1,31 +1,11 @@
-import { randomBytes } from 'node:crypto'
-const ENC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ' // Crockford base32
+import { monotonicFactory } from 'ulid'
 
-let lastTime = -1
-let lastRand = null // Array(16) of 0..31
+// 官方 ulid 的单调工厂：同进程内严格单调递增；同毫秒自增随机分量，
+// 且即便 now 回拨（NTP/时钟调整）也绝不产生更小 id——修正手写版在时钟回拨下会乱序的隐患
+// （广播游标依赖 id 字典序，乱序会漏投）。仅 MCP 引用此模块，库只进 MCP bundle。
+const factory = monotonicFactory()
 
-function freshRand() {
-  const rb = randomBytes(16)
-  return Array.from(rb, (b) => b % 32)
-}
-// 同毫秒内对随机分量做 base32 自增，保证单调递增（标准 ULID 单调性）。
-function incRand(r) {
-  const out = r.slice()
-  for (let i = 15; i >= 0; i--) {
-    if (out[i] === 31) { out[i] = 0 } else { out[i] += 1; break }
-  }
-  return out
-}
-// 26 字符 ULID：10 时间(48bit ms) + 16 随机；同进程内单调（同毫秒自增随机分量），跨毫秒按时间前缀字典序可比。
+// 26 字符 Crockford base32 ULID。保留可注入 now 的签名（测试用）。
 export function ulid(now = Date.now()) {
-  const t = Math.floor(now)
-  let rand
-  if (t === lastTime && lastRand) rand = incRand(lastRand)
-  else rand = freshRand()
-  lastTime = t
-  lastRand = rand
-  let tt = t
-  const time = new Array(10)
-  for (let i = 9; i >= 0; i--) { time[i] = ENC[tt % 32]; tt = Math.floor(tt / 32) }
-  return time.join('') + rand.map((x) => ENC[x]).join('')
+  return factory(now)
 }

@@ -3,6 +3,7 @@ import { join, relative, sep, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { neighborsScope } from './config.mjs'
 
+// 零依赖白名单校验（防路径穿越）。paths.mjs 被钩子裸跑加载，故不引 npm 依赖。
 const ALIAS_RE = /^[a-z0-9-]+$/
 const SID_RE = /^[A-Za-z0-9_-]+$/
 export function assertAlias(alias) {

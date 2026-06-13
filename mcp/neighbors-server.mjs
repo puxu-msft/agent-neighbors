@@ -72,6 +72,10 @@ export const handlers = {
   },
 }
 
+// MCP 边界校验：zod 已在 MCP bundle 内，用 .regex() 在协议层就拒掉非法别名（结构化报错，
+// 与 handler 里的 assertAlias 路径穿越防御互为纵深）。to 的别名正则同时容纳 "broadcast"。
+const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
+
 function isMain() {
   if (!process.argv[1]) return false
   try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]) } catch { return false }
@@ -80,18 +84,18 @@ export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
     { description: '向邻居发送消息（body 上限 8000 字符，过长请精简或拆分）。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。',
-      inputSchema: { from: z.string(), to: z.string(), body: z.string(), reply_to: z.string().nullable().optional() } },
+      inputSchema: { from: aliasField, to: aliasField, body: z.string(), reply_to: z.string().nullable().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
     { description: '列出当前在线的其他邻居、各自正在做什么、以及状态新鲜度（如“5 分钟前”，便于判断状态是否已过时）。', inputSchema: {} },
     async () => ({ content: [{ type: 'text', text: await handlers.list({}) }] }))
   server.registerTool('status',
     { description: '更新你当前正在做什么的简述，供其他邻居查看。from 必须填你的本会话别名。',
-      inputSchema: { from: z.string(), text: z.string() } },
+      inputSchema: { from: aliasField, text: z.string() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
   server.registerTool('read',
     { description: '手动查看广播或你自己信箱的最近消息（不影响自动投递）。as 填你的别名以读取私信。',
-      inputSchema: { as: z.string().optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().int().positive().optional() } },
+      inputSchema: { as: aliasField.optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().int().positive().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
   return server
 }

@@ -34,7 +34,11 @@
 - **SHA 自动版本化**：移除固定 `version` 字段，改由 commit SHA 当版本——提交即新版本，无需手动 bump（根因：旧的固定 `0.1.0` 导致已安装副本静默卡旧）。
 - **惰性创建**：会话只在实际写入时建文件/目录，不再留占位 inbox/status/游标。
 - **存储模型**（设计期）：由按行追加 jsonl 改为 file-per-message（原子性 + 已读标记）。
-- **依赖最新化**：`zod` 3.25→**4.4.3**（SDK 声明支持 `^4.0`）、`@modelcontextprotocol/sdk`→1.29.0、`esbuild`→0.28.1。
+- **依赖最新化与库采用**：`zod` 3.25→**4.4.3**（SDK 声明支持 `^4.0`）、`@modelcontextprotocol/sdk`→1.29.0、`esbuild`→0.28.1。
+  - **ULID 改用官方 `ulid`**（`monotonicFactory`）替代手写实现——除规范合规外，**修正了时钟回拨下会产生更小 id 的隐患**（广播游标依赖 id 字典序）。仅 MCP 引用，库只进 MCP bundle。
+  - **MCP 输入边界用 zod `.regex()` 收口别名**（`from`/`to`/`as`），与 handler 的 `assertAlias` 路径穿越防御互为纵深。
+  - 评估后**不引入 write-file-atomic**：它是 CJS，打进 ESM bundle 会运行时崩（`Dynamic require`/`ERR_AMBIGUOUS_MODULE_SYNTAX`），而其 fsync 持久化对易逝协调消息收益边际；保留手写 `tmp`+`rename`（纯 `node:fs`，已原子）。`scripts/lib/*` 维持零依赖，钩子继续裸跑不打包。
+  - 新增**执行级 bundle 冒烟测试**：从打包产物取 `buildServer` 经 MCP 协议实跑 `send`（字节比对测不出的运行时崩，此测能拦）。
 
 ### Fixed
 - **ULID 同进程单调**：修复同毫秒消息乱序投递（含一处 flaky 测试根因）。
