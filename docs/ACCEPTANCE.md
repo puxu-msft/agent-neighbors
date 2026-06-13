@@ -43,6 +43,7 @@ skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 目前是证�
 - [ ] B 回信 A → A 若"想停下"，Stop 钩子 block 续跑并注入 B 的消息。
 - [ ] 双方无新消息后各自自然停止（收敛，不 ping-pong）。
 - [ ] 关闭 B 的进程 → 稍后 A `neighbors_list` 不再显示 B（pid 验活下线）。
+- [ ] 跨 worktree（设 `SCOPE=repo`）：在同一 repo 的两个 worktree 各开会话，`neighbors_list` 能互见、互发可达。并确认 MCP 子进程确有 `CLAUDE_PLUGIN_OPTION_SCOPE`（`/proc/<mcp-pid>/environ` 或权限提示）。
 
 ## 6. GC 与安全（可选抽查）
 

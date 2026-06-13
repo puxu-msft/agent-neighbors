@@ -21102,12 +21102,19 @@ var StdioServerTransport = class {
 
 // mcp/neighbors-server.mjs
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { realpathSync as realpathSync2 } from "node:fs";
 
 // scripts/lib/paths.mjs
-import { mkdirSync, existsSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { mkdirSync, existsSync, realpathSync } from "node:fs";
+import { join, relative, sep, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
+
+// scripts/lib/config.mjs
+function neighborsScope() {
+  return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
+}
+
+// scripts/lib/paths.mjs
 var ALIAS_RE = /^[a-z0-9-]+$/;
 var SID_RE = /^[A-Za-z0-9_-]+$/;
 function assertAlias(alias) {
@@ -21132,6 +21139,18 @@ function gitRoot(dir) {
     return null;
   }
 }
+function gitCommonRoot(dir) {
+  try {
+    const cd = execFileSync(
+      "git",
+      ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+    ).trim();
+    return cd ? realpathSync(dirname(cd)) : null;
+  } catch {
+    return null;
+  }
+}
 function firstClaudeAlong(root, end) {
   const rel = relative(root, end);
   if (rel.startsWith("..")) return null;
@@ -21145,6 +21164,10 @@ function firstClaudeAlong(root, end) {
   return null;
 }
 function neighborsDirFor(startDir) {
+  if (neighborsScope() === "repo") {
+    const root2 = gitCommonRoot(startDir);
+    if (root2) return join(root2, ".claude", "neighbors");
+  }
   const root = gitRoot(startDir);
   if (root) return join(firstClaudeAlong(root, startDir) || root, ".claude", "neighbors");
   return join(startDir, ".claude", "neighbors");
@@ -21152,8 +21175,9 @@ function neighborsDirFor(startDir) {
 var _cache = /* @__PURE__ */ new Map();
 function neighborsDir() {
   if (process.env.NEIGHBORS_DIR) return process.env.NEIGHBORS_DIR;
-  const key = envStartDir();
-  if (!_cache.has(key)) _cache.set(key, neighborsDirFor(key));
+  const start = envStartDir();
+  const key = `${neighborsScope()}|${start}`;
+  if (!_cache.has(key)) _cache.set(key, neighborsDirFor(start));
   return _cache.get(key);
 }
 function broadcastDir() {
@@ -21183,7 +21207,7 @@ function selfFile(sid) {
 
 // scripts/lib/store.mjs
 import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2 } from "node:fs";
-import { join as join2, dirname } from "node:path";
+import { join as join2, dirname as dirname2 } from "node:path";
 function writeMessage(dir, tmpDir, obj) {
   mkdirSync2(tmpDir, { recursive: true });
   mkdirSync2(dir, { recursive: true });
@@ -21209,7 +21233,7 @@ function listMessages(dir) {
   return out;
 }
 function atomicWriteJson(file, obj) {
-  mkdirSync2(dirname(file), { recursive: true });
+  mkdirSync2(dirname2(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(obj));
   renameSync(tmp, file);
@@ -21373,7 +21397,7 @@ var handlers = {
 function isMain() {
   if (!process.argv[1]) return false;
   try {
-    return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]);
+    return fileURLToPath(import.meta.url) === realpathSync2(process.argv[1]);
   } catch {
     return false;
   }

@@ -1,1 +1,14 @@
-{ "mcpServers": { "neighbors": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/neighbors-server.bundle.mjs"], "env": { "NEIGHBORS_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}" } } } }
+{
+  "mcpServers": {
+    "neighbors": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/mcp/neighbors-server.bundle.mjs"
+      ],
+      "env": {
+        "NEIGHBORS_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}",
+        "CLAUDE_PLUGIN_OPTION_SCOPE": "${user_config.SCOPE}"
+      }
+    }
+  }
+}

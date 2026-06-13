@@ -21,7 +21,7 @@
 - `neighbors-coordination` skill —— 多会话协作时自动加载，引导主动报状态、查重、协调；独立任务不触发。
 
 ## 作用域与发现
-- **作用域**：在 git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 即锚点（同 repo 子目录/worktree 共享）；非 git 仓库用项目目录。两个会话"互为邻居"当且仅当解析出的 neighbors 目录相同。
+- **作用域**：默认在 git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 即锚点（同一工作树的子目录共享）；非 git 仓库用项目目录。两个会话"互为邻居"当且仅当解析出的 neighbors 目录相同。**同一仓库的不同 worktree 默认彼此隔离**——要让它们互通，把 `SCOPE` 设为 `repo`（见「配置（可选）」）。
 - **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容，平台升级后若发现失效请更新插件。消息收发本身只依赖 `.claude/neighbors/` 文件，不受影响。
 
 ## 存储模型
@@ -35,6 +35,7 @@
 
 ## 配置（可选）
 - `CONTINUATION_CAP`（数字，默认 0=不限）：无用户介入时 Stop 连续自动续跑的上限。设为 N>0 时，每 N 跳插入一次停下交还用户，防 ping-pong 烧 token；未读消息留待下次活动投递，不丢。安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.CONTINUATION_CAP`。
+- `SCOPE`（字符串，默认 `worktree`）：`worktree` 按当前工作树/目录锚定；`repo` 让**同一 git 仓库的所有 worktree** 共享一个 neighbors 空间。注意：跨 worktree 互通需**每个参与 worktree 的会话都设为 `repo`**（混合作用域只部分互通）。
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。
