@@ -1,0 +1,26 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { continuationCap } from '../scripts/lib/config.mjs'
+
+const K = 'CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP'
+
+test('continuationCap 防御式解析', () => {
+  delete process.env[K]; assert.equal(continuationCap(), 0)
+  process.env[K] = '5'; assert.equal(continuationCap(), 5)
+  process.env[K] = '0'; assert.equal(continuationCap(), 0)
+  process.env[K] = 'abc'; assert.equal(continuationCap(), 0)
+  process.env[K] = '-3'; assert.equal(continuationCap(), 0)
+  process.env[K] = '5.9'; assert.equal(continuationCap(), 5)
+  process.env[K] = ' 7 '; assert.equal(continuationCap(), 7)
+  process.env[K] = '999'; assert.equal(continuationCap(), 999)
+  delete process.env[K]
+})
+
+test('plugin.json 声明 CONTINUATION_CAP 与解析器一致', () => {
+  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const c = p.userConfig?.CONTINUATION_CAP
+  assert.ok(c, 'userConfig.CONTINUATION_CAP 必须存在')
+  assert.equal(c.type, 'number')
+  assert.equal(c.default, 0)
+})

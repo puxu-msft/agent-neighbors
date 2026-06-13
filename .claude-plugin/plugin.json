@@ -1,1 +1,15 @@
-{ "name": "neighbors", "version": "0.1.0", "description": "同项目跨会话消息：广播与点对点，事件驱动自主投递。" }
+{
+  "name": "neighbors",
+  "version": "0.1.0",
+  "description": "同项目跨会话消息：广播与点对点，事件驱动自主投递。",
+  "userConfig": {
+    "CONTINUATION_CAP": {
+      "type": "number",
+      "title": "续跑上限 (Continuation cap)",
+      "description": "无用户介入时 Stop 钩子连续自动续跑的最大次数；0 = 不限（默认，保持纯自主）。达到上限后停下交还用户，未读消息留待下次活动投递（不丢）。",
+      "default": 0,
+      "min": 0,
+      "max": 100
+    }
+  }
+}
