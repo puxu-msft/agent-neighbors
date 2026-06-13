@@ -50,7 +50,7 @@ function isMain() {
   try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]) } catch { return false }
 }
 export function buildServer() {
-  const server = new McpServer({ name: 'neighbors', version: '0.1.0' })
+  const server = new McpServer({ name: 'neighbors', version: '0.2.0' })
   server.registerTool('neighbors_send',
     { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。',
       inputSchema: { from: z.string(), to: z.string(), body: z.string(), reply_to: z.string().nullable().optional() } },

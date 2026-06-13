@@ -1,6 +1,6 @@
 {
   "name": "neighbors",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "同项目跨会话消息：广播与点对点，事件驱动自主投递。",
   "userConfig": {
     "CONTINUATION_CAP": {
