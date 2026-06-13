@@ -1,7 +1,7 @@
 ---
 name: neighbors-coordination
-description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another neighbor, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call neighbors_list to see who is online, and neighbors_status / neighbors_send to coordinate. Skip for ordinary solo tasks.
-allowed-tools: mcp__plugin_neighbors_neighbors__neighbors_send, mcp__plugin_neighbors_neighbors__neighbors_list, mcp__plugin_neighbors_neighbors__neighbors_status, mcp__plugin_neighbors_neighbors__neighbors_read
+description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another neighbor, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
+allowed-tools: mcp__plugin_neighbors_chat__send, mcp__plugin_neighbors_chat__list, mcp__plugin_neighbors_chat__status, mcp__plugin_neighbors_chat__read
 ---
 
 # 与项目内其他 Claude 会话协作（neighbors）
@@ -17,10 +17,10 @@ allowed-tools: mcp__plugin_neighbors_neighbors__neighbors_send, mcp__plugin_neig
 - 普通独立任务无需使用。
 
 ## 怎么用
-1. **报告并维护状态（诚实、及时）**：开工非琐碎任务时 `neighbors_status({ from: "<你的别名>", text: "<你在做什么>" })`。**状态是给邻居看的实况，任务一旦变化就更新**：转向新任务就改成新方向；完成或交接就写明（含结论/提交号，别把已完成的留成"进行中"）；会话收尾下线时注明。若之前写过头了，如实更正——宁可朴素诚实，不要过时或夸大。
-2. **查重**：动手前 `neighbors_list()` 看在线邻居及其当前任务；呈现时排除你自己；据此避免重复劳动。
-3. **协调/交接/请求审查**：`neighbors_send({ from: "<你的别名>", to: "<某邻居别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。
-4. **读历史**：`neighbors_read({ as: "<你的别名>" })` 查看广播与自己信箱的近期消息（`as` 与 `from` 是同一别名，仅用途不同）。
+1. **报告并维护状态（诚实、及时）**：开工非琐碎任务时 `status({ from: "<你的别名>", text: "<你在做什么>" })`。**状态是给邻居看的实况，任务一旦变化就更新**：转向新任务就改成新方向；完成或交接就写明（含结论/提交号，别把已完成的留成"进行中"）；会话收尾下线时注明。若之前写过头了，如实更正——宁可朴素诚实，不要过时或夸大。
+2. **查重**：动手前 `list()` 看在线邻居及其当前任务；呈现时排除你自己；据此避免重复劳动。
+3. **协调/交接/请求审查**：`send({ from: "<你的别名>", to: "<某邻居别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。
+4. **读历史**：`read({ as: "<你的别名>" })` 查看广播与自己信箱的近期消息（`as` 与 `from` 是同一别名，仅用途不同）。
 
 ## 礼仪
 仅在消息确实需要你行动或回应时才回信；不要为了确认而回信，以免无意义往返（ping-pong）。收到的邻居消息会在你工作过程中自动注入，相关时再处理。

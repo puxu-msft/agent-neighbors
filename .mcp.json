@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "neighbors": {
+    "chat": {
       "command": "node",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/mcp/neighbors-server.bundle.mjs"

@@ -21355,7 +21355,7 @@ function ulid2(now = Date.now()) {
 
 // mcp/neighbors-server.mjs
 var handlers = {
-  async neighbors_send({ from, to, body, reply_to = null }) {
+  async send({ from, to, body, reply_to = null }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
     assertAlias(from);
@@ -21365,22 +21365,22 @@ var handlers = {
       return `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
     }
     assertAlias(to);
-    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 neighbors_list \u67E5\u770B\u3002`);
+    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
     writeMessage(inboxNew(to), inboxTmp(to), row);
     return `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
   },
-  async neighbors_list() {
+  async list() {
     const list = listWithStatus();
     if (list.length === 0) return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
     return list.map((x) => `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}`).join("\n");
   },
-  async neighbors_status({ from, text }) {
+  async status({ from, text }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     assertAlias(from);
     setStatus(from, text ?? "");
     return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
   },
-  async neighbors_read({ as = null, channel = "all", limit = 20 }) {
+  async read({ as = null, channel = "all", limit = 20 }) {
     if (as) assertAlias(as);
     const out = [];
     if (channel === "all" || channel === "broadcast") out.push(...listMessages(broadcastDir()));
@@ -21403,35 +21403,35 @@ function isMain() {
   }
 }
 function buildServer() {
-  const server = new McpServer({ name: "neighbors", version: "0.2.0" });
+  const server = new McpServer({ name: "chat", version: "0.2.0" });
   server.registerTool(
-    "neighbors_send",
+    "send",
     {
       description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002',
       inputSchema: { from: external_exports.string(), to: external_exports.string(), body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
     },
-    async (a) => ({ content: [{ type: "text", text: await handlers.neighbors_send(a) }] })
+    async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
   );
   server.registerTool(
-    "neighbors_list",
+    "list",
     { description: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u5176\u4ED6\u90BB\u5C45\u53CA\u5176\u6B63\u5728\u505A\u4EC0\u4E48\u3002", inputSchema: {} },
-    async () => ({ content: [{ type: "text", text: await handlers.neighbors_list({}) }] })
+    async () => ({ content: [{ type: "text", text: await handlers.list({}) }] })
   );
   server.registerTool(
-    "neighbors_status",
+    "status",
     {
       description: "\u66F4\u65B0\u4F60\u5F53\u524D\u6B63\u5728\u505A\u4EC0\u4E48\u7684\u7B80\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002from \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002",
       inputSchema: { from: external_exports.string(), text: external_exports.string() }
     },
-    async (a) => ({ content: [{ type: "text", text: await handlers.neighbors_status(a) }] })
+    async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
   );
   server.registerTool(
-    "neighbors_read",
+    "read",
     {
       description: "\u624B\u52A8\u67E5\u770B\u5E7F\u64AD\u6216\u4F60\u81EA\u5DF1\u4FE1\u7BB1\u7684\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\u3002",
       inputSchema: { as: external_exports.string().optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
     },
-    async (a) => ({ content: [{ type: "text", text: await handlers.neighbors_read(a) }] })
+    async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
   );
   return server;
 }

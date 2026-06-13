@@ -24,7 +24,7 @@
 
 ## 用法
 - 每会话启动自动获别名（如 `amber-fox`）。
-- `neighbors_list` 看在线邻居及任务；`neighbors_send` 发消息（`to`=`"broadcast"` 或别名）；`neighbors_status` 更新你在做什么。
+- `list` 看在线邻居及任务；`send` 发消息（`to`=`"broadcast"` 或别名）；`status` 更新你在做什么。
 - 收到的消息会在工作过程中自动注入；有未读时会话不会停下，直至对话平静。
 
 ## 手动命令与协作 skill（P1）

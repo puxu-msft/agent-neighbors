@@ -10,29 +10,29 @@ import { setStatus, listWithStatus } from '../scripts/lib/status.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
 
 export const handlers = {
-  async neighbors_send({ from, to, body, reply_to = null }) {
+  async send({ from, to, body, reply_to = null }) {
     if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
     if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
     assertAlias(from)
     const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: body ?? '', reply_to }
     if (to === 'broadcast') { writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。` }
     assertAlias(to)
-    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 neighbors_list 查看。`)
+    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
     writeMessage(inboxNew(to), inboxTmp(to), row)
     return `已发送给 ${to}（id=${row.id}）。`
   },
-  async neighbors_list() {
+  async list() {
     const list = listWithStatus()
     if (list.length === 0) return '当前没有其他在线邻居。'
     return list.map((x) => `- ${x.alias}：${x.text ?? '（无任务简述）'}`).join('\n')
   },
-  async neighbors_status({ from, text }) {
+  async status({ from, text }) {
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
     assertAlias(from)
     setStatus(from, text ?? '')
     return `已更新 ${from} 的任务简述。`
   },
-  async neighbors_read({ as = null, channel = 'all', limit = 20 }) {
+  async read({ as = null, channel = 'all', limit = 20 }) {
     if (as) assertAlias(as)
     const out = []
     if (channel === 'all' || channel === 'broadcast') out.push(...listMessages(broadcastDir()))
@@ -50,22 +50,22 @@ function isMain() {
   try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]) } catch { return false }
 }
 export function buildServer() {
-  const server = new McpServer({ name: 'neighbors', version: '0.2.0' })
-  server.registerTool('neighbors_send',
+  const server = new McpServer({ name: 'chat', version: '0.2.0' })
+  server.registerTool('send',
     { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。',
       inputSchema: { from: z.string(), to: z.string(), body: z.string(), reply_to: z.string().nullable().optional() } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.neighbors_send(a) }] }))
-  server.registerTool('neighbors_list',
+    async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
+  server.registerTool('list',
     { description: '列出当前在线的其他邻居及其正在做什么。', inputSchema: {} },
-    async () => ({ content: [{ type: 'text', text: await handlers.neighbors_list({}) }] }))
-  server.registerTool('neighbors_status',
+    async () => ({ content: [{ type: 'text', text: await handlers.list({}) }] }))
+  server.registerTool('status',
     { description: '更新你当前正在做什么的简述，供其他邻居查看。from 必须填你的本会话别名。',
       inputSchema: { from: z.string(), text: z.string() } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.neighbors_status(a) }] }))
-  server.registerTool('neighbors_read',
+    async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
+  server.registerTool('read',
     { description: '手动查看广播或你自己信箱的最近消息（不影响自动投递）。as 填你的别名以读取私信。',
       inputSchema: { as: z.string().optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().int().positive().optional() } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.neighbors_read(a) }] }))
+    async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
   return server
 }
 if (isMain()) {

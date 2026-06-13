@@ -17,57 +17,57 @@ beforeEach(() => {
   ensureDirs()
 })
 test('send 广播写文件', async () => {
-  assert.match(await handlers.neighbors_send({ from: 'amber-fox', to: 'broadcast', body: 'hi' }), /已发送/)
+  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'hi' }), /已发送/)
   const rows = listMessages(broadcastDir())
   assert.equal(rows.length, 1); assert.equal(rows[0].body, 'hi'); assert.ok(rows[0].id)
 })
 test('send 点对点校验在线并写 inbox/new', async () => {
   registerActive('jade-owl', 's2')
-  await handlers.neighbors_send({ from: 'amber-fox', to: 'jade-owl', body: '私信' })
+  await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '私信' })
   assert.equal(listMessages(inboxNew('jade-owl'))[0].body, '私信')
 })
 test('send 目标不在线报错', async () => {
-  await assert.rejects(() => handlers.neighbors_send({ from: 'amber-fox', to: 'ghost', body: 'x' }), /不在线|不存在/)
+  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'ghost', body: 'x' }), /不在线|不存在/)
 })
 test('send 缺 from 报错', async () => {
-  await assert.rejects(() => handlers.neighbors_send({ to: 'broadcast', body: 'x' }), /from/)
+  await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /from/)
 })
 test('status 更新后 list 呈现', async () => {
   registerActive('amber-fox', 's1')
-  await handlers.neighbors_status({ from: 'amber-fox', text: '正在写测试' })
-  const t = await handlers.neighbors_list({})
+  await handlers.status({ from: 'amber-fox', text: '正在写测试' })
+  const t = await handlers.list({})
   assert.match(t, /amber-fox/); assert.match(t, /正在写测试/)
 })
-test('neighbors_read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
+test('read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
   // 直接构造消息文件
   ensureInbox('amber-fox')
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01A', ts: 't', from: 'jade-owl', to: 'broadcast', body: '广播1', reply_to: null })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信1', reply_to: null })
   // 不带 as：只读广播
-  const onlyBroadcast = await handlers.neighbors_read({})
+  const onlyBroadcast = await handlers.read({})
   assert.match(onlyBroadcast, /广播1/)
   assert.doesNotMatch(onlyBroadcast, /私信1/)
   // 带 as：广播 + 私信
-  const both = await handlers.neighbors_read({ as: 'amber-fox' })
+  const both = await handlers.read({ as: 'amber-fox' })
   assert.match(both, /广播1/)
   assert.match(both, /私信1/)
   // 只读不移动：私信仍在 new，cur 为空
   assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
 })
-test('安全：neighbors_status 的 from 含路径穿越被拒，且不写出目录外', async () => {
-  await assert.rejects(() => handlers.neighbors_status({ from: '../../../../../../tmp/PWNED', text: 'x' }), /非法别名/)
+test('安全：status 的 from 含路径穿越被拒，且不写出目录外', async () => {
+  await assert.rejects(() => handlers.status({ from: '../../../../../../tmp/PWNED', text: 'x' }), /非法别名/)
 })
-test('安全：neighbors_read 的 as 含路径穿越被拒', async () => {
-  await assert.rejects(() => handlers.neighbors_read({ as: '../../../../etc/x' }), /非法别名/)
+test('安全：read 的 as 含路径穿越被拒', async () => {
+  await assert.rejects(() => handlers.read({ as: '../../../../etc/x' }), /非法别名/)
 })
-test('安全：neighbors_send 的 to 含路径穿越被拒', async () => {
-  await assert.rejects(() => handlers.neighbors_send({ from: 'amber-fox', to: '../../../tmp/evil', body: 'x' }), /非法别名/)
+test('安全：send 的 to 含路径穿越被拒', async () => {
+  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
 test('懒创建：list/read 空项目不抛错；send 自建落盘', async () => {
-  assert.match(await handlers.neighbors_list({}), /没有其他在线邻居/)
-  assert.match(await handlers.neighbors_read({ as: 'amber-fox' }), /没有消息/)
-  await handlers.neighbors_send({ from: 'amber-fox', to: 'broadcast', body: 'hi' })
+  assert.match(await handlers.list({}), /没有其他在线邻居/)
+  assert.match(await handlers.read({ as: 'amber-fox' }), /没有消息/)
+  await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'hi' })
   assert.equal(listMessages(broadcastDir())[0].body, 'hi')
 })
 test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
@@ -78,8 +78,8 @@ test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['neighbors_list', 'neighbors_read', 'neighbors_send', 'neighbors_status'])
-  const res = await client.callTool({ name: 'neighbors_send', arguments: { from: 'amber-fox', to: 'broadcast', body: 'hi-mcp' } })
+    ['list', 'read', 'send', 'status'])
+  const res = await client.callTool({ name: 'send', arguments: { from: 'amber-fox', to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal(listMessages(broadcastDir())[0].body, 'hi-mcp')
   await client.close()
