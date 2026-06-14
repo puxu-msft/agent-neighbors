@@ -22,9 +22,9 @@ jobs:
         # Node >= 21 required for `node --test` glob expansion of "tests/**/*.test.mjs".
         node-version: ['22', '24']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
@@ -45,9 +45,9 @@ jobs:
     # 独立 job：与测试失败可区分；保持阻断（安全优先，曾据此拦下 esbuild 高危告警）。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: 'npm'
