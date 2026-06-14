@@ -25,6 +25,11 @@ test('shortRef 取末 6 位（短 id 原样，空→空串）', () => {
   assert.equal(shortRef(null), '')
   assert.equal(shortRef(undefined), '')
 })
+test('moveMessage 拒绝含路径穿越的 id（返回 false，不动文件系统）', () => {
+  assert.equal(moveMessage(broadcastDir(), join(broadcastDir(), 'cur'), '../evil'), false)
+  assert.equal(moveMessage(broadcastDir(), join(broadcastDir(), 'cur'), 'a/b'), false)
+  assert.equal(moveMessage(broadcastDir(), join(broadcastDir(), 'cur'), 123), false)
+})
 test('大 body 完整写回（无行长上限）', () => {
   const big = 'x'.repeat(20000)
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01A', body: big })

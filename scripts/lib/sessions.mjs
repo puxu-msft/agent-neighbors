@@ -26,7 +26,7 @@ function scanRegistry() {
     jsonFiles++
     let rec
     try { rec = JSON.parse(readFileSync(join(dir, n), 'utf8')) } catch { continue }
-    if (!rec || !rec.sessionId || typeof rec.pid !== 'number') continue
+    if (!rec || !rec.sessionId || !Number.isInteger(rec.pid) || rec.pid <= 0) continue
     shaped++
     if (!isAlive(rec.pid)) continue
     active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd })

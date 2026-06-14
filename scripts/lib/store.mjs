@@ -19,6 +19,7 @@ export function listMessages(dir) {
   return out
 }
 export function moveMessage(fromDir, toDir, id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) return false // 防 id 含路径穿越字符
   const name = `${id}.json`
   try { mkdirSync(toDir, { recursive: true }); renameSync(join(fromDir, name), join(toDir, name)); return true } catch { return false }
 }

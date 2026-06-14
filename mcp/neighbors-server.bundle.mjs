@@ -31139,7 +31139,7 @@ function scanRegistry() {
     } catch {
       continue;
     }
-    if (!rec || !rec.sessionId || typeof rec.pid !== "number") continue;
+    if (!rec || !rec.sessionId || !Number.isInteger(rec.pid) || rec.pid <= 0) continue;
     shaped++;
     if (!isAlive(rec.pid)) continue;
     active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
@@ -31368,6 +31368,7 @@ function ulid3(now = Date.now()) {
 
 // mcp/neighbors-server.mjs
 var MAX_BODY = 8e3;
+var MAX_STATUS = 2e3;
 var handlers = {
   async send({ from, to, body, reply_to = null }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
@@ -31386,6 +31387,7 @@ var handlers = {
       return `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
     }
     assertAlias(to);
+    if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
     writeMessage(inboxNew(to), inboxTmp(to), row);
     return `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
@@ -31407,7 +31409,9 @@ ${lines.join("\n")}`;
   async status({ from, text }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     assertAlias(from);
-    setStatus(from, text ?? "");
+    const t = text ?? "";
+    if (t.length > MAX_STATUS) throw new Error(`\u72B6\u6001\u8FC7\u957F\uFF08${t.length}>${MAX_STATUS} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\u3002`);
+    setStatus(from, t);
     return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
   },
   async read({ as = null, channel = "all", limit = 20 }) {

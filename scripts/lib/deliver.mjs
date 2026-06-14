@@ -10,14 +10,14 @@ export function collectUnread(sid, alias) {
   const bMsgs = []
   let maxB = cur.broadcast
   for (const m of listMessages(broadcastDir())) {
-    if (!m.id) continue
+    if (typeof m.id !== 'string' || !m.id) continue
     if (maxB === null || m.id > maxB) maxB = m.id
     if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) bMsgs.push(m)
   }
   const iMsgs = []
   const inboxIds = []
   for (const m of listMessages(inboxNew(alias))) {
-    if (!m.id || m.from === alias) continue
+    if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
     iMsgs.push(m); inboxIds.push(m.id)
   }
   const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

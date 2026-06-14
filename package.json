@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --test --experimental-test-coverage \"tests/**/*.test.mjs\"",
+    "test": "node --test --experimental-test-coverage --test-coverage-exclude=\"**/*.bundle.mjs\" --test-coverage-exclude=\"tests/**\" \"tests/**/*.test.mjs\"",
     "build": "node scripts/build-bundle.mjs"
   },
   "devDependencies": {

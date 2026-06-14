@@ -14,6 +14,8 @@ import { ulid } from '../scripts/lib/ulid.mjs'
 
 // 消息体上限：防止一条巨型消息写入文件并注入到每个收件人的上下文（边界校验）。
 const MAX_BODY = 8000
+// 状态上限：状态会注入到每个邻居的 list 输出，同属"注入膨胀"面，故也设界（比 body 小，状态是一行任务简述）。
+const MAX_STATUS = 2000
 
 export const handlers = {
   async send({ from, to, body, reply_to = null }) {
@@ -32,6 +34,7 @@ export const handlers = {
       writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。`
     }
     assertAlias(to)
+    if (to === from) throw new Error('to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
     writeMessage(inboxNew(to), inboxTmp(to), row)
     return `已发送给 ${to}（id=${row.id}）。`
@@ -52,7 +55,9 @@ export const handlers = {
   async status({ from, text }) {
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
     assertAlias(from)
-    setStatus(from, text ?? '')
+    const t = text ?? ''
+    if (t.length > MAX_STATUS) throw new Error(`状态过长（${t.length}>${MAX_STATUS} 字符）；请精简为一行任务简述。`)
+    setStatus(from, t)
     return `已更新 ${from} 的任务简述。`
   },
   async read({ as = null, channel = 'all', limit = 20 }) {

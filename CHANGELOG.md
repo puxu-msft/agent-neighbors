@@ -52,4 +52,4 @@
 ### 工程
 - CI（GitHub Actions）：Node 22/24 矩阵 + 测试 + bundle 一致性 + `npm audit`。
 - 自包含 bundle + 一致性守卫测试（`tests/bundle-freshness.test.mjs`）。
-- 测试覆盖 108 项（截至本次文档重构）。
+- 测试覆盖充分（`node:test`，含执行级 bundle 冒烟与各 lib 的边界用例）。

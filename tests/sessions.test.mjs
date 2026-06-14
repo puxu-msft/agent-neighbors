@@ -52,3 +52,8 @@ test('registryLooksStale：混入一条合规记录 → false（部分可用不�
   registerActive('jade-owl', 'sidJade')
   assert.equal(registryLooksStale(), false)
 })
+test('非法 pid（负数/非整数）记录被跳过', () => {
+  writeRegistry('neg.json', JSON.stringify({ sessionId: 'sidNeg', pid: -1, cwd: proj }))
+  writeRegistry('float.json', JSON.stringify({ sessionId: 'sidFloat', pid: 3.14, cwd: proj }))
+  assert.deepEqual(activeSessions(), [], '负/非整 pid 不计入活跃（不传给 process.kill）')
+})
