@@ -6,7 +6,8 @@ import { realpathSync } from 'node:fs'
 import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
 import { writeMessage, listMessages, shortRef } from '../scripts/lib/store.mjs'
 import { onlineAliases, registryLooksStale } from '../scripts/lib/sessions.mjs'
-import { setStatus, listWithStatus, formatAge } from '../scripts/lib/status.mjs'
+import { setStatus, listWithStatus } from '../scripts/lib/status.mjs'
+import { timeLabel, nowStamp } from '../scripts/lib/timefmt.mjs'
 import { broadcastMinInterval } from '../scripts/lib/config.mjs'
 import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
@@ -42,10 +43,11 @@ export const handlers = {
       return '当前没有其他在线邻居。'
     }
     const now = Date.now()
-    return list.map((x) => {
-      const age = formatAge(x.statusTs, now)
-      return `- ${x.alias}：${x.text ?? '（无任务简述）'}${age ? `（${age}）` : ''}`
-    }).join('\n')
+    const lines = list.map((x) => {
+      const label = timeLabel(x.statusTs, now)
+      return `- ${x.alias}：${x.text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`
+    })
+    return `当前时间 ${nowStamp(now)}。在线邻居：\n${lines.join('\n')}`
   },
   async status({ from, text }) {
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
@@ -63,12 +65,13 @@ export const handlers = {
     const recent = out.slice(-n)
     if (recent.length === 0) return '没有消息。'
     const now = Date.now()
-    return recent.map((m) => {
-      const age = formatAge(m.ts, now)
+    const lines = recent.map((m) => {
+      const label = timeLabel(m.ts, now)
       const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
-      const head = `#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${age ? ` · ${age}` : ''}${reply}`
+      const head = `#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${label ? ` · ${label}` : ''}${reply}`
       return `[${head}] ${m.body}`
-    }).join('\n')
+    })
+    return `当前时间 ${nowStamp(now)}。\n${lines.join('\n')}`
   },
 }
 

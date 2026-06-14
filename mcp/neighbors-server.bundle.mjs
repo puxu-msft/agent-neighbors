@@ -31178,6 +31178,15 @@ function setStatus(alias, text) {
 function getStatus(alias) {
   return readJson(statusFile(alias));
 }
+function listWithStatus() {
+  return onlineAliases().map((o) => {
+    const s = getStatus(o.alias);
+    return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
+  });
+}
+
+// scripts/lib/timefmt.mjs
+var pad2 = (n) => String(n).padStart(2, "0");
 function formatAge(tsISO, nowMs) {
   if (!tsISO) return null;
   const t = Date.parse(tsISO);
@@ -31190,11 +31199,21 @@ function formatAge(tsISO, nowMs) {
   if (hr < 24) return `${hr} \u5C0F\u65F6\u524D`;
   return `${Math.floor(hr / 24)} \u5929\u524D`;
 }
-function listWithStatus() {
-  return onlineAliases().map((o) => {
-    const s = getStatus(o.alias);
-    return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
-  });
+function clockOf(tsISO) {
+  const t = Date.parse(tsISO ?? "");
+  if (Number.isNaN(t)) return "";
+  const d = new Date(t);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function nowStamp(nowMs) {
+  const d = new Date(nowMs);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function timeLabel(tsISO, nowMs) {
+  const abs = clockOf(tsISO);
+  if (!abs) return "";
+  const rel = formatAge(tsISO, nowMs);
+  return rel ? `${rel}\xB7${abs}` : abs;
 }
 
 // scripts/lib/ratelimit.mjs
@@ -31378,10 +31397,12 @@ var handlers = {
       return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
     }
     const now = Date.now();
-    return list.map((x) => {
-      const age = formatAge(x.statusTs, now);
-      return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${age ? `\uFF08${age}\uFF09` : ""}`;
-    }).join("\n");
+    const lines = list.map((x) => {
+      const label = timeLabel(x.statusTs, now);
+      return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${label ? `\uFF08${label}\uFF09` : ""}`;
+    });
+    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002\u5728\u7EBF\u90BB\u5C45\uFF1A
+${lines.join("\n")}`;
   },
   async status({ from, text }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
@@ -31401,12 +31422,14 @@ var handlers = {
     const recent = out.slice(-n);
     if (recent.length === 0) return "\u6CA1\u6709\u6D88\u606F\u3002";
     const now = Date.now();
-    return recent.map((m) => {
-      const age = formatAge(m.ts, now);
+    const lines = recent.map((m) => {
+      const label = timeLabel(m.ts, now);
       const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-      const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${age ? ` \xB7 ${age}` : ""}${reply}`;
+      const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${label ? ` \xB7 ${label}` : ""}${reply}`;
       return `[${head}] ${m.body}`;
-    }).join("\n");
+    });
+    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002
+${lines.join("\n")}`;
   }
 };
 var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");

@@ -60,11 +60,12 @@ test('status 更新后 list 呈现', async () => {
   const t = await handlers.list({})
   assert.match(t, /amber-fox/); assert.match(t, /正在写测试/)
 })
-test('list 显示状态新鲜度（刚设的状态标“刚刚”）', async () => {
+test('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   registerActive('amber-fox', 's1')
   await handlers.status({ from: 'amber-fox', text: '改 auth' })
   const t = await handlers.list({})
-  assert.match(t, /amber-fox：改 auth（刚刚）/)
+  assert.match(t, /^当前时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2}。在线邻居：/, '带当前时间锚点')
+  assert.match(t, /amber-fox：改 auth（刚刚·\d{2}-\d{2} \d{2}:\d{2}）/, '相对·绝对双时间')
 })
 test('list 对无状态邻居不加新鲜度后缀', async () => {
   registerActive('jade-owl', 's2')
@@ -97,12 +98,13 @@ test('read 合并广播+自己信箱，as 决定是否读私信，且只读不�
   assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
 })
-test('read 显示消息年龄（reuse formatAge）', async () => {
+test('read 显示消息相对·绝对时间 + 当前时间锚点', async () => {
   const fresh = new Date().toISOString()
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01Z', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '新鲜广播', reply_to: null })
   const t = await handlers.read({})
+  assert.match(t, /^当前时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2}。/, '带当前时间锚点')
   assert.match(t, /新鲜广播/)
-  assert.match(t, /刚刚/)
+  assert.match(t, /· 刚刚·\d{2}-\d{2} \d{2}:\d{2}/, '相对·绝对双时间')
 })
 test('read 显示 #编号与回复标记（线程化）', async () => {
   const fresh = new Date().toISOString()
