@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
 import {
-  realpathSync, mkdirSync, readdirSync, copyFileSync, rmSync, existsSync,
+  realpathSync, mkdirSync, readdirSync, copyFileSync, rmSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -31,21 +31,31 @@ export function buildBundle(extra = {}) {
   return build({ ...BUILD_OPTIONS, ...extra })
 }
 
-// 把 common/lib 镜像到 plugins/neighbors/scripts/lib：先删除目标里已不在源中的陈旧文件，
-// 再逐个复制，保证目标是源的精确字节副本（freshness 测试以此为断言）。
+// 递归列出 lib 下所有 .mjs 的相对路径（含子目录，如 storage/index.mjs、storage/fs/kv.mjs）。
+// build 与 freshness 测试共用，保证"源集合"单一定义。
+export function listLibFiles(dir, prefix = '') {
+  const out = []
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${e.name}` : e.name
+    if (e.isDirectory()) out.push(...listLibFiles(join(dir, e.name), rel))
+    else if (e.name.endsWith('.mjs')) out.push(rel)
+  }
+  return out
+}
+
+// 把 common/lib 递归镜像到 plugins/neighbors/scripts/lib（含 storage/ 子树）：
+// 先整体删除目标再逐文件复制，保证目标是源的精确字节副本、无陈旧（freshness 测试以此为断言）。
 export function assembleLib() {
   const srcDir = abs(LIB_SRC)
   const destDir = abs(LIB_DEST)
-  mkdirSync(destDir, { recursive: true })
-  const srcFiles = readdirSync(srcDir).filter((f) => f.endsWith('.mjs'))
-  const srcSet = new Set(srcFiles)
-  if (existsSync(destDir)) {
-    for (const f of readdirSync(destDir)) {
-      if (!srcSet.has(f)) rmSync(join(destDir, f), { force: true })
-    }
+  rmSync(destDir, { recursive: true, force: true })
+  const files = listLibFiles(srcDir)
+  for (const rel of files) {
+    const dest = join(destDir, rel)
+    mkdirSync(dirname(dest), { recursive: true })
+    copyFileSync(join(srcDir, rel), dest)
   }
-  for (const f of srcFiles) copyFileSync(join(srcDir, f), join(destDir, f))
-  return srcFiles
+  return files
 }
 
 function isMain() {

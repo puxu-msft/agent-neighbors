@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  readFileSync, mkdtempSync, realpathSync, readdirSync, writeFileSync, cpSync, rmSync,
+  readFileSync, mkdtempSync, realpathSync, writeFileSync, cpSync, rmSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildBundle, ENTRIES, LIB_SRC, LIB_DEST } from '../build/build.mjs'
+import { buildBundle, ENTRIES, LIB_SRC, LIB_DEST, listLibFiles } from '../build/build.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { buildServer } from '../plugins/neighbors/mcp/neighbors-server.bundle.mjs'
@@ -25,17 +25,17 @@ for (const [entry, out] of ENTRIES) {
 }
 
 // (b) 生成的裸 lib 副本必须与 common/lib 字节一致：捕获“改了 common/lib 没重新 assemble”。
-test(`生成的 ${LIB_DEST} 与 ${LIB_SRC} 字节一致（若失败请运行 npm run build 并提交）`, () => {
+test(`生成的 ${LIB_DEST} 与 ${LIB_SRC} 字节一致（递归，若失败请运行 npm run build 并提交）`, () => {
   const srcDir = abs(LIB_SRC)
   const destDir = abs(LIB_DEST)
-  const srcFiles = readdirSync(srcDir).filter((f) => f.endsWith('.mjs')).sort()
-  const destFiles = readdirSync(destDir).filter((f) => f.endsWith('.mjs')).sort()
-  assert.deepEqual(destFiles, srcFiles, '裸副本的文件集合须与 common/lib 完全一致（无陈旧/缺失）')
-  for (const f of srcFiles) {
+  const srcFiles = listLibFiles(srcDir).sort()
+  const destFiles = listLibFiles(destDir).sort()
+  assert.deepEqual(destFiles, srcFiles, '裸副本（含子目录）须与 common/lib 完全一致')
+  for (const rel of srcFiles) {
     assert.equal(
-      readFileSync(join(destDir, f), 'utf8'),
-      readFileSync(join(srcDir, f), 'utf8'),
-      `${f} 字节须与 common/lib 一致`,
+      readFileSync(join(destDir, rel), 'utf8'),
+      readFileSync(join(srcDir, rel), 'utf8'),
+      `${rel} 字节须与 common/lib 一致`,
     )
   }
 })
