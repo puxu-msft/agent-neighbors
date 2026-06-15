@@ -40,6 +40,6 @@ test('formatMessages 显示 #编号与回复标记（线程化）', () => {
 test('formatMessages 带当前时间锚点 + 有效 ts 标相对·绝对', () => {
   const fresh = new Date().toISOString()
   const t = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
-  assert.match(t, /新消息（当前 \d{4}-\d{2}-\d{2} \d{2}:\d{2}）：/, '头部当前时间锚点')
-  assert.match(t, /· 刚刚·\d{2}-\d{2} \d{2}:\d{2}/, '消息相对·绝对双时间')
+  assert.match(t, /新消息（当前 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）：/, '头部当前时间锚点')
+  assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '消息精简绝对时间')
 })

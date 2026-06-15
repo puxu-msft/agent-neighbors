@@ -6148,11 +6148,11 @@ var require_format = __commonJS({
           }
           function getFormat(fmtDef) {
             const code = fmtDef instanceof RegExp ? (0, codegen_1.regexpCode)(fmtDef) : opts.code.formats ? (0, codegen_1._)`${opts.code.formats}${(0, codegen_1.getProperty)(schema)}` : void 0;
-            const fmt = gen.scopeValue("formats", { key: schema, ref: fmtDef, code });
+            const fmt2 = gen.scopeValue("formats", { key: schema, ref: fmtDef, code });
             if (typeof fmtDef == "object" && !(fmtDef instanceof RegExp)) {
-              return [fmtDef.type || "string", fmtDef.validate, (0, codegen_1._)`${fmt}.validate`];
+              return [fmtDef.type || "string", fmtDef.validate, (0, codegen_1._)`${fmt2}.validate`];
             }
-            return ["string", fmtDef, fmt];
+            return ["string", fmtDef, fmt2];
           }
           function validCondition() {
             if (typeof formatDef == "object" && !(formatDef instanceof RegExp) && formatDef.async) {
@@ -6814,8 +6814,8 @@ var require_limit = __commonJS({
             ref: self2.formats,
             code: opts.code.formats
           });
-          const fmt = gen.const("fmt", (0, codegen_1._)`${fmts}[${fCxt.schemaCode}]`);
-          cxt.fail$data((0, codegen_1.or)((0, codegen_1._)`typeof ${fmt} != "object"`, (0, codegen_1._)`${fmt} instanceof RegExp`, (0, codegen_1._)`typeof ${fmt}.compare != "function"`, compareCode(fmt)));
+          const fmt2 = gen.const("fmt", (0, codegen_1._)`${fmts}[${fCxt.schemaCode}]`);
+          cxt.fail$data((0, codegen_1.or)((0, codegen_1._)`typeof ${fmt2} != "object"`, (0, codegen_1._)`${fmt2} instanceof RegExp`, (0, codegen_1._)`typeof ${fmt2}.compare != "function"`, compareCode(fmt2)));
         }
         function validateFormat() {
           const format = fCxt.schema;
@@ -6825,15 +6825,15 @@ var require_limit = __commonJS({
           if (typeof fmtDef != "object" || fmtDef instanceof RegExp || typeof fmtDef.compare != "function") {
             throw new Error(`"${keyword}": format "${format}" does not define "compare" function`);
           }
-          const fmt = gen.scopeValue("formats", {
+          const fmt2 = gen.scopeValue("formats", {
             key: format,
             ref: fmtDef,
             code: opts.code.formats ? (0, codegen_1._)`${opts.code.formats}${(0, codegen_1.getProperty)(format)}` : void 0
           });
-          cxt.fail$data(compareCode(fmt));
+          cxt.fail$data(compareCode(fmt2));
         }
-        function compareCode(fmt) {
-          return (0, codegen_1._)`${fmt}.compare(${data}, ${schemaCode}) ${KWDs[keyword].fail} 0`;
+        function compareCode(fmt2) {
+          return (0, codegen_1._)`${fmt2}.compare(${data}, ${schemaCode}) ${KWDs[keyword].fail} 0`;
         }
       },
       dependencies: ["format"]
@@ -31219,33 +31219,24 @@ function listWithStatus() {
 
 // scripts/lib/timefmt.mjs
 var pad2 = (n) => String(n).padStart(2, "0");
-function formatAge(tsISO, nowMs) {
-  if (!tsISO) return null;
-  const t = Date.parse(tsISO);
-  if (Number.isNaN(t)) return null;
-  const sec = Math.floor((nowMs - t) / 1e3);
-  if (sec < 60) return "\u521A\u521A";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} \u5206\u949F\u524D`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} \u5C0F\u65F6\u524D`;
-  return `${Math.floor(hr / 24)} \u5929\u524D`;
+var yearNeeded = (nowMs) => {
+  const m = new Date(nowMs).getMonth();
+  return m === 0 || m === 11;
+};
+function fmt(d, nowMs) {
+  const yr = yearNeeded(nowMs) ? `${d.getFullYear()}-` : "";
+  return `${yr}${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
-function clockOf(tsISO) {
+function clockOf(tsISO, nowMs = Date.now()) {
   const t = Date.parse(tsISO ?? "");
   if (Number.isNaN(t)) return "";
-  const d = new Date(t);
-  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return fmt(new Date(t), nowMs);
 }
 function nowStamp(nowMs) {
-  const d = new Date(nowMs);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return fmt(new Date(nowMs), nowMs);
 }
 function timeLabel(tsISO, nowMs) {
-  const abs = clockOf(tsISO);
-  if (!abs) return "";
-  const rel = formatAge(tsISO, nowMs);
-  return rel ? `${rel}\xB7${abs}` : abs;
+  return clockOf(tsISO, nowMs);
 }
 
 // scripts/lib/ratelimit.mjs

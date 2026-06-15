@@ -1,34 +1,28 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { formatAge, clockOf, nowStamp, timeLabel } from '../scripts/lib/timefmt.mjs'
+import { clockOf, nowStamp, timeLabel } from '../scripts/lib/timefmt.mjs'
 
-const now = Date.parse('2026-06-13T12:00:00.000Z')
+const ABS = /^(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/ // [YYYY-]MM-DD HH:MM:SS
 
-test('formatAge 相对时间（纯函数，注入 now）', () => {
-  assert.equal(formatAge(null, now), null, '无 ts → null')
-  assert.equal(formatAge('not-a-date', now), null, '非法 ts → null')
-  assert.equal(formatAge(new Date(now - 30_000).toISOString(), now), '刚刚')
-  assert.equal(formatAge(new Date(now).toISOString(), now), '刚刚')
-  assert.equal(formatAge(new Date(now + 10_000).toISOString(), now), '刚刚', '时钟偏移/未来 → 刚刚')
-  assert.equal(formatAge(new Date(now - 5 * 60_000).toISOString(), now), '5 分钟前')
-  assert.equal(formatAge(new Date(now - 59 * 60_000).toISOString(), now), '59 分钟前')
-  assert.equal(formatAge(new Date(now - 3 * 3_600_000).toISOString(), now), '3 小时前')
-  assert.equal(formatAge(new Date(now - 2 * 86_400_000).toISOString(), now), '2 天前')
+test('clockOf 精简绝对（含秒，跨年才带年份）；非法→空', () => {
+  const now = Date.now()
+  assert.match(clockOf(new Date(now).toISOString(), now), ABS)
+  assert.equal(clockOf(null, now), '')
+  assert.equal(clockOf('bad', now), '')
 })
-
-// 绝对时间用本地 TZ，故断言结构（避免跨机/CI 的 TZ 漂移），不钉死具体值。
-test('clockOf 绝对本地 MM-DD HH:MM；非法→空', () => {
-  assert.match(clockOf(new Date(now).toISOString()), /^\d{2}-\d{2} \d{2}:\d{2}$/)
-  assert.equal(clockOf(null), '')
-  assert.equal(clockOf('bad'), '')
+test('clockOf 年份随 now 月份：1/12 月带年份，其余不带', () => {
+  const ts = '2026-06-15T08:00:00.000Z'
+  assert.match(clockOf(ts, Date.parse('2026-01-10T12:00:00Z')), /^\d{4}-/, '1 月带年份')
+  assert.match(clockOf(ts, Date.parse('2026-12-10T12:00:00Z')), /^\d{4}-/, '12 月带年份')
+  assert.doesNotMatch(clockOf(ts, Date.parse('2026-06-10T12:00:00Z')), /^\d{4}-/, '6 月不带年份')
 })
-test('nowStamp 当前 YYYY-MM-DD HH:MM', () => {
-  assert.match(nowStamp(now), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+test('nowStamp 精简绝对（含秒）', () => {
+  assert.match(nowStamp(Date.now()), ABS)
 })
-test('timeLabel 相对·绝对；非法 ts → 空', () => {
-  const fresh = new Date(now - 30_000).toISOString()
-  assert.match(timeLabel(fresh, now), /^刚刚·\d{2}-\d{2} \d{2}:\d{2}$/)
-  assert.match(timeLabel(new Date(now - 5 * 60_000).toISOString(), now), /^5 分钟前·\d{2}-\d{2} \d{2}:\d{2}$/)
-  assert.equal(timeLabel('bad', now), '', '非法 ts → 空（调用方不加）')
+test('timeLabel = 精简绝对（不再相对）；非法→空', () => {
+  const now = Date.now()
+  assert.match(timeLabel(new Date(now).toISOString(), now), ABS)
+  assert.doesNotMatch(timeLabel(new Date(now - 5 * 60_000).toISOString(), now), /分钟前|刚刚/)
+  assert.equal(timeLabel('bad', now), '')
   assert.equal(timeLabel(null, now), '')
 })

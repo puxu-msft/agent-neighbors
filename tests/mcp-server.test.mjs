@@ -80,8 +80,8 @@ test('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   registerActive('amber-fox', 's1')
   await handlers.status({ from: 'amber-fox', text: '改 auth' })
   const t = await handlers.list({})
-  assert.match(t, /^当前时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2}。在线邻居：/, '带当前时间锚点')
-  assert.match(t, /amber-fox：改 auth（刚刚·\d{2}-\d{2} \d{2}:\d{2}）/, '相对·绝对双时间')
+  assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。在线邻居：/, '带当前时间锚点')
+  assert.match(t, /amber-fox：改 auth（(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）/, '精简绝对时间')
 })
 test('list 对无状态邻居不加新鲜度后缀', async () => {
   registerActive('jade-owl', 's2')
@@ -118,9 +118,9 @@ test('read 显示消息相对·绝对时间 + 当前时间锚点', async () => {
   const fresh = new Date().toISOString()
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01Z', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '新鲜广播', reply_to: null })
   const t = await handlers.read({})
-  assert.match(t, /^当前时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2}。/, '带当前时间锚点')
+  assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。/, '带当前时间锚点')
   assert.match(t, /新鲜广播/)
-  assert.match(t, /· 刚刚·\d{2}-\d{2} \d{2}:\d{2}/, '相对·绝对双时间')
+  assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '精简绝对时间')
 })
 test('read 显示 #编号与回复标记（线程化）', async () => {
   const fresh = new Date().toISOString()
