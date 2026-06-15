@@ -5,6 +5,7 @@ import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
+import { gcLocks } from './lib/locks.mjs'
 import { nowStamp } from './lib/timefmt.mjs'
 import { idleWatchEnabled } from './lib/config.mjs'
 import { watcherLive } from './lib/watch.mjs'
@@ -22,6 +23,7 @@ if (!alias) {
 writeSelf(sid, alias) // 总是写：首启登记 + resume 刷新 mtime（仍只触及 .self，足迹不变）
 
 try { gc(Date.now(), sid) } catch {}
+try { gcLocks() } catch {}
 
 const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +
   `\`list\` 查看在线邻居及其当前任务；` +

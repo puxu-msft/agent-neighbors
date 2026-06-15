@@ -28,6 +28,12 @@ export const heartbeatTtl = () => intOption('HEARTBEAT_TTL', 30)
 // 锁租约：持有者 beat 超此秒数未刷新 → 视同遗弃可回收（beat 自动续约的窗口）。默认 1800（分钟级）。
 export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
 
+// liveness 兜底超时（秒，强制非 0；0/非法 → 默认）。
+export const lockWaitTimeout = () => intOption('LOCK_WAIT_TIMEOUT', 120)
+export const requestDefaultTimeout = () => intOption('REQUEST_DEFAULT_TIMEOUT', 300)
+// 每会话并存 transient watcher 上限。
+export const maxTransientWatchers = () => intOption('MAX_TRANSIENT_WATCHERS', 4)
+
 // 作用域（分类型，非数值）：repo / worktree（默认）。
 export function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'repo' ? 'repo' : 'worktree'

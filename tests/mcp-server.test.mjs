@@ -145,7 +145,7 @@ test('懒创建：list/read 空项目不抛错；send 自建落盘', async () =>
   await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'hi' })
   assert.equal(listMessages(broadcastDir())[0].body, 'hi')
 })
-test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
+test('buildServer 注册 7 个工具并经 MCP 协议可调用', async () => {
   const server = buildServer()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'test', version: '0' })
@@ -153,7 +153,7 @@ test('buildServer 注册 4 个工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'read', 'send', 'status'])
+    ['list', 'lock_acquire', 'lock_list', 'lock_release', 'read', 'send', 'status'])
   const res = await client.callTool({ name: 'send', arguments: { from: 'amber-fox', to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal(listMessages(broadcastDir())[0].body, 'hi-mcp')

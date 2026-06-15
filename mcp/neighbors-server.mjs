@@ -11,6 +11,7 @@ import { timeLabel, nowStamp } from '../scripts/lib/timefmt.mjs'
 import { broadcastMinInterval, messageMaxChars, statusMaxChars } from '../scripts/lib/config.mjs'
 import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
+import { lockAcquire, lockRelease, lockList } from '../scripts/lib/locks.mjs'
 
 export const handlers = {
   async send({ from, to, body, reply_to = null }) {
@@ -75,11 +76,38 @@ export const handlers = {
     })
     return `当前时间 ${nowStamp(now)}。\n${lines.join('\n')}`
   },
+  async lock_acquire({ resource, wait = false, ttl_s, note, from }) {
+    if (!from) throw new Error('缺少 from：请填入本会话别名。')
+    assertAlias(from)
+    let r
+    try { r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+    if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock_release(resource="${r.resource}", from="${from}")。`
+    const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
+    if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
+    return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock_acquire(resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
+  },
+  async lock_release({ resource, from }) {
+    if (!from) throw new Error('缺少 from。')
+    assertAlias(from)
+    let r
+    try { r = lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+    if (r.released) return `✅ 已释放 ${r.resource}。`
+    if (r.reason === 'not-found') return `${r.resource} 当前无人持有，无需释放。`
+    return `未释放：${r.resource} 由 ${r.holder} 持有，非你（${from}）所持。`
+  },
+  async lock_list() {
+    const ls = lockList()
+    if (ls.length === 0) return '当前没有活动的资源锁。'
+    const lines = ls.map((l) => `- ${l.resource} ← ${l.holder}（${l.state}${l.note ? `；${l.note}` : ''}）`)
+    return `当前时间 ${nowStamp(Date.now())}。活动资源锁：\n${lines.join('\n')}`
+  },
 }
 
 // MCP 边界校验：zod 已在 MCP bundle 内，用 .regex() 在协议层就拒掉非法别名（结构化报错，
 // 与 handler 里的 assertAlias 路径穿越防御互为纵深）。to 的别名正则同时容纳 "broadcast"。
 const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
+// 锁资源前缀：协议层先拒控制字符/反斜杠/绝对路径前导；canonicalizeResource 再做 normalize + 逃逸断言。
+const resourceField = z.string().min(1).max(256).regex(/^[A-Za-z0-9._/-]+$/, 'resource 仅允许字母数字与 . _ / -（仓库相对路径前缀）')
 
 function isMain() {
   if (!process.argv[1]) return false
@@ -102,6 +130,17 @@ export function buildServer() {
     { description: '手动查看广播或你自己信箱的最近消息（不影响自动投递）。as 填你的别名以读取私信。',
       inputSchema: { as: aliasField.optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().int().positive().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
+  server.registerTool('lock_acquire',
+    { description: '认领一个资源区段（路径前缀，advisory 协作锁）以避让并发编辑。from 必填本会话别名；被占且 wait=true 时返回“武装等待”指令。返回以 ✅/❌ 明示你是否持有——仅 ✅ 才可进入该区段。',
+      inputSchema: { resource: resourceField, wait: z.boolean().optional(), ttl_s: z.number().int().nonnegative().optional(), note: z.string().max(200).optional(), from: aliasField } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.lock_acquire(a) }] }))
+  server.registerTool('lock_release',
+    { description: '释放你持有的资源区段锁（仅持有者可释放）。from 必填本会话别名。',
+      inputSchema: { resource: resourceField, from: aliasField } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.lock_release(a) }] }))
+  server.registerTool('lock_list',
+    { description: '列出当前所有活动的资源区段锁及其持有者与状态。', inputSchema: {} },
+    async () => ({ content: [{ type: 'text', text: await handlers.lock_list({}) }] }))
   return server
 }
 if (isMain()) {

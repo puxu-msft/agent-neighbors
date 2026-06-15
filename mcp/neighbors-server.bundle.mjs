@@ -11927,22 +11927,22 @@ function treeifyError(error51, mapper = (issue2) => issue2.message) {
   return result;
 }
 function toDotPath(_path) {
-  const segs = [];
+  const segs2 = [];
   const path = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
   for (const seg of path) {
     if (typeof seg === "number")
-      segs.push(`[${seg}]`);
+      segs2.push(`[${seg}]`);
     else if (typeof seg === "symbol")
-      segs.push(`[${JSON.stringify(String(seg))}]`);
+      segs2.push(`[${JSON.stringify(String(seg))}]`);
     else if (/[^\w$]/.test(seg))
-      segs.push(`[${JSON.stringify(seg)}]`);
+      segs2.push(`[${JSON.stringify(seg)}]`);
     else {
-      if (segs.length)
-        segs.push(".");
-      segs.push(seg);
+      if (segs2.length)
+        segs2.push(".");
+      segs2.push(seg);
     }
   }
-  return segs.join("");
+  return segs2.join("");
 }
 function prettifyError(error51) {
   const lines = [];
@@ -30968,6 +30968,8 @@ function intOption(key, def = 0) {
 var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
 var statusMaxChars = () => intOption("STATUS_MAX_CHARS");
+var heartbeatTtl = () => intOption("HEARTBEAT_TTL", 30);
+var lockHoldTtl = () => intOption("LOCK_HOLD_TTL", 1800);
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
 }
@@ -30982,6 +30984,17 @@ function assertAlias(alias) {
 function assertSid(sid) {
   if (typeof sid !== "string" || !SID_RE.test(sid)) throw new Error(`\u975E\u6CD5 session_id\uFF1A${sid}`);
   return sid;
+}
+function canonicalizeResource(raw) {
+  if (typeof raw !== "string") throw new Error("resource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+  const s0 = raw.trim();
+  if (!s0) throw new Error("resource \u4E0D\u80FD\u4E3A\u7A7A");
+  if (!/^[A-Za-z0-9._/\\-]+$/.test(s0)) throw new Error(`resource \u542B\u975E\u6CD5\u5B57\u7B26\uFF1A${raw}`);
+  if (s0.replace(/\\/g, "/").startsWith("/")) throw new Error("resource \u5FC5\u987B\u662F\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\uFF08\u4E0D\u53EF\u7EDD\u5BF9\uFF09");
+  const s = posix.normalize(s0.replace(/\\/g, "/")).replace(/\/+$/, "");
+  if (s === "" || s === ".") throw new Error("resource \u4E0D\u80FD\u662F\u4ED3\u5E93\u6839");
+  if (s === ".." || s.startsWith("../")) throw new Error("resource \u4E0D\u53EF\u9003\u51FA\u4ED3\u5E93");
+  return s;
 }
 function envStartDir() {
   return process.env.NEIGHBORS_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -31062,6 +31075,12 @@ function statusFile(alias) {
 function selfFile(sid) {
   return join(neighborsDir(), ".self", `${assertSid(sid)}.json`);
 }
+function locksDir() {
+  return join(neighborsDir(), "locks");
+}
+function lockCapDir() {
+  return join(locksDir(), ".cap");
+}
 
 // scripts/lib/store.mjs
 import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2 } from "node:fs";
@@ -31095,6 +31114,16 @@ function atomicWriteJson(file2, obj) {
   const tmp = `${file2}.tmp.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(obj));
   renameSync(tmp, file2);
+}
+function createJsonExclusive(file2, obj) {
+  mkdirSync2(dirname2(file2), { recursive: true });
+  try {
+    writeFileSync(file2, JSON.stringify(obj), { flag: "wx" });
+    return true;
+  } catch (e) {
+    if (e.code === "EEXIST") return false;
+    throw e;
+  }
 }
 function readJson(file2) {
   try {
@@ -31369,6 +31398,157 @@ function ulid3(now = Date.now()) {
   return factory(now);
 }
 
+// scripts/lib/locks.mjs
+import { createHash } from "node:crypto";
+import { readdirSync as readdirSync3, renameSync as renameSync2, unlinkSync, mkdirSync as mkdirSync3 } from "node:fs";
+import { join as join4 } from "node:path";
+
+// scripts/lib/lockoverlap.mjs
+function segs(canonical) {
+  return canonical.split("/");
+}
+function isPrefix(p, q) {
+  return p.length <= q.length && p.every((s, i) => s === q[i]);
+}
+function conflict(a, b) {
+  const pa = segs(a), pb = segs(b);
+  return isPrefix(pa, pb) || isPrefix(pb, pa);
+}
+
+// scripts/lib/identity.mjs
+function readSelf(sid) {
+  return readJson(selfFile(sid));
+}
+
+// scripts/lib/heartbeat.mjs
+function lastBeatMs(alias) {
+  const matches = onlineAliases().filter((o) => o.alias === alias);
+  let best = null;
+  for (const m of matches) {
+    const bt = readSelf(m.sid)?.beat_ts;
+    if (!bt) continue;
+    const ms = Date.parse(bt);
+    if (!Number.isNaN(ms) && (best === null || ms > best)) best = ms;
+  }
+  return best;
+}
+function aliveState(alias) {
+  const beat = lastBeatMs(alias);
+  if (beat === null) return "DEAD";
+  return Date.now() - beat < heartbeatTtl() * 1e3 ? "ENGAGED" : "AMBIGUOUS";
+}
+
+// scripts/lib/locks.mjs
+var capSeq = 0;
+function lockId(canonical) {
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+function lockPath(id) {
+  return join4(locksDir(), `${id}.json`);
+}
+function listLocks() {
+  let names;
+  try {
+    names = readdirSync3(locksDir());
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    const rec = readJson(join4(locksDir(), n));
+    if (rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string") out.push({ id: n.slice(0, -5), ...rec });
+  }
+  return out;
+}
+function reclaimable(rec, now = Date.now()) {
+  const beat = lastBeatMs(rec.holder_alias);
+  if (beat === null) return true;
+  const holdMs = lockHoldTtl() * 1e3;
+  if (holdMs > 0 && now - beat >= holdMs) return true;
+  if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
+  return false;
+}
+function steal(id) {
+  try {
+    mkdirSync3(lockCapDir(), { recursive: true });
+    const cap = join4(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
+    renameSync2(lockPath(id), cap);
+    try {
+      unlinkSync(cap);
+    } catch {
+    }
+  } catch {
+  }
+}
+function overlapsCanon(resA, canonB) {
+  let ca;
+  try {
+    ca = canonicalizeResource(resA);
+  } catch {
+    return false;
+  }
+  return conflict(ca, canonB);
+}
+var keyOf = (r) => `${r.acquired_ts}|${r.id}`;
+function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
+  const canonical = canonicalizeResource(resource);
+  const id = lockId(canonical);
+  for (let attempt = 0; attempt < 16; attempt++) {
+    let live = null;
+    for (const rec2 of listLocks()) {
+      if (!overlapsCanon(rec2.resource, canonical)) continue;
+      if (reclaimable(rec2)) {
+        steal(rec2.id);
+        continue;
+      }
+      live = rec2;
+      break;
+    }
+    if (live) {
+      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
+      return { held: false, resource: canonical, holder: live.holder_alias, holderState: aliveState(live.holder_alias), conflictResource: live.resource };
+    }
+    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS };
+    if (note) rec.note = String(note);
+    if (!createJsonExclusive(lockPath(id), rec)) continue;
+    const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id });
+    const rivals = listLocks().filter((r) => r.id !== id && !reclaimable(r) && overlapsCanon(r.resource, canonical));
+    if (rivals.some((r) => keyOf(r) < mineKey)) {
+      try {
+        unlinkSync(lockPath(id));
+      } catch {
+      }
+      ;
+      continue;
+    }
+    return { held: true, resource: canonical, holder: holderAlias };
+  }
+  return { held: false, resource: canonical, error: "retry-exhausted" };
+}
+function lockRelease(resource, holderAlias) {
+  const canonical = canonicalizeResource(resource);
+  const id = lockId(canonical);
+  const rec = readJson(lockPath(id));
+  if (!rec) return { released: false, reason: "not-found", resource: canonical };
+  if (rec.holder_alias !== holderAlias) return { released: false, reason: "not-holder", holder: rec.holder_alias, resource: canonical };
+  try {
+    unlinkSync(lockPath(id));
+  } catch {
+  }
+  return { released: true, resource: canonical };
+}
+function lockList() {
+  return listLocks().filter((r) => !reclaimable(r)).map((r) => ({
+    resource: r.resource,
+    holder: r.holder_alias,
+    state: aliveState(r.holder_alias),
+    acquired_ts: r.acquired_ts,
+    ttl_s: r.ttl_s || 0,
+    note: r.note
+  }));
+}
+
 // mcp/neighbors-server.mjs
 var handlers = {
   async send({ from, to, body, reply_to = null }) {
@@ -31437,9 +31617,46 @@ ${lines.join("\n")}`;
     });
     return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002
 ${lines.join("\n")}`;
+  },
+  async lock_acquire({ resource, wait = false, ttl_s, note, from }) {
+    if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
+    assertAlias(from);
+    let r;
+    try {
+      r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note });
+    } catch (e) {
+      throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
+    }
+    if (r.held) return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${r.resource}${r.reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock_release(resource="${r.resource}", from="${from}")\u3002`;
+    const base = `\u274C \u4F60\u672A\u6301\u6709 ${r.resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${r.holder}\uFF08${r.holderState}\uFF09\u3002`;
+    if (!wait) return `${base} \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002`;
+    return `${base}
+\u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${r.resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002
+\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock_acquire(resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
+  },
+  async lock_release({ resource, from }) {
+    if (!from) throw new Error("\u7F3A\u5C11 from\u3002");
+    assertAlias(from);
+    let r;
+    try {
+      r = lockRelease(resource, from);
+    } catch (e) {
+      throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
+    }
+    if (r.released) return `\u2705 \u5DF2\u91CA\u653E ${r.resource}\u3002`;
+    if (r.reason === "not-found") return `${r.resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`;
+    return `\u672A\u91CA\u653E\uFF1A${r.resource} \u7531 ${r.holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
+  },
+  async lock_list() {
+    const ls = lockList();
+    if (ls.length === 0) return "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
+    const lines = ls.map((l) => `- ${l.resource} \u2190 ${l.holder}\uFF08${l.state}${l.note ? `\uFF1B${l.note}` : ""}\uFF09`);
+    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(Date.now())}\u3002\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
+${lines.join("\n")}`;
   }
 };
 var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
+var resourceField = external_exports.string().min(1).max(256).regex(/^[A-Za-z0-9._/-]+$/, "resource \u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u4E0E . _ / -\uFF08\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\u524D\u7F00\uFF09");
 function isMain() {
   if (!process.argv[1]) return false;
   try {
@@ -31478,6 +31695,27 @@ function buildServer() {
       inputSchema: { as: aliasField.optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
+  );
+  server.registerTool(
+    "lock_acquire",
+    {
+      description: "\u8BA4\u9886\u4E00\u4E2A\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u4EE5\u907F\u8BA9\u5E76\u53D1\u7F16\u8F91\u3002from \u5FC5\u586B\u672C\u4F1A\u8BDD\u522B\u540D\uFF1B\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u4F60\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002",
+      inputSchema: { resource: resourceField, wait: external_exports.boolean().optional(), ttl_s: external_exports.number().int().nonnegative().optional(), note: external_exports.string().max(200).optional(), from: aliasField }
+    },
+    async (a) => ({ content: [{ type: "text", text: await handlers.lock_acquire(a) }] })
+  );
+  server.registerTool(
+    "lock_release",
+    {
+      description: "\u91CA\u653E\u4F60\u6301\u6709\u7684\u8D44\u6E90\u533A\u6BB5\u9501\uFF08\u4EC5\u6301\u6709\u8005\u53EF\u91CA\u653E\uFF09\u3002from \u5FC5\u586B\u672C\u4F1A\u8BDD\u522B\u540D\u3002",
+      inputSchema: { resource: resourceField, from: aliasField }
+    },
+    async (a) => ({ content: [{ type: "text", text: await handlers.lock_release(a) }] })
+  );
+  server.registerTool(
+    "lock_list",
+    { description: "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002", inputSchema: {} },
+    async () => ({ content: [{ type: "text", text: await handlers.lock_list({}) }] })
   );
   return server;
 }
