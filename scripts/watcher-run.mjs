@@ -23,9 +23,10 @@ const responder = flag('--responder')
 const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
 const stamp = () => new Date().toISOString()
 const tickMs = Math.max(1000, Math.floor((heartbeatTtl() * 1000) / 4)) // transient tick：复查谓词 + 打拍 + 早退
-// 全模式优雅信号处理：收到终止信号即 exit 0（→ harness 记 completed 而非 killed），ambient 顺带清 pidfile。
-// 会话退出/重启强杀我们的 watcher 时也走优雅退出，降噪（A 方案：降噪非真零，终态卡片仍由 harness 渲染）。
-for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { try { clearWatchPid(sid) } catch { /* noop */ } ; process.exit(0) })
+// 全模式优雅信号处理：收到终止信号即 exit 0（→ harness 记 completed 而非 killed）。
+// 仅 ambient 模式清自己的 pidfile——transient（--reply-to/--lock-free）与 ambient 共用同一 sid 的
+// pidfile，若 transient 在此误清会抹掉仍存活的 ambient 的 pidfile（独立审计实测复现的 bug）。
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (!lockRes && !replyTo) { try { clearWatchPid(sid) } catch { /* noop */ } } process.exit(0) })
 
 // ── transient：等锁释放（一次性）──
 if (lockRes) {
