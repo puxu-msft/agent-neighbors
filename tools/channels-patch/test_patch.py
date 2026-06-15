@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""channels-patch 单元测试（stdlib unittest，零依赖）。
+
+运行::
+
+    python3 -m unittest discover -s tools/channels-patch -p 'test_*.py' -v
+    # 或
+    python3 tools/channels-patch/test_patch.py
+
+纯函数测试用合成的、模拟 2.1.175 结构的 JS 字节串，不依赖真实 250MB 二进制。
+若本机存在可检测到的 Claude Code 二进制，会额外跑一个只读的 --check 冒烟测试。
+"""
+
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location("patch", Path(__file__).with_name("patch.py"))
+patch = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(patch)
+
+
+# 一段模拟 2.1.175 channel 决策函数的最小合成源码（门禁层次与真机一致）。
+DECISION_JS = (
+    'function x7$(H,$,q){'
+    'if(!$?.experimental?.["claude/channel"])'
+    'return{action:"skip",kind:"capability",reason:"server did not declare claude/channel capability"};'
+    'if(n6()!=="firstParty")'
+    'return{action:"skip",kind:"provider",reason:"channels are not available on third-party providers"};'
+    'if(!oYH())'
+    'return{action:"skip",kind:"disabled",reason:"channels feature is not currently available"};'
+    'let _=TGH(H);'
+    'if(!_)return{action:"skip",kind:"session",reason:`not in list`};'
+    'else if(!_.dev)'
+    'return{action:"skip",kind:"allowlist",reason:`server ${_.name} is not on the approved channels allowlist`};'
+    'return{action:"register"}}'
+)
+
+# 在决策函数两侧加上功能开关与 bun 标记，凑成一个“迷你 bundle”。
+def make_bundle() -> bytearray:
+    text = (
+        "// @bun @bytecode @bun-cjs\n"
+        'function oYH(){return w$("tengu_harbor",!1)}'
+        'function hV4(){return w$("tengu_harbor_permissions",!1)}'
+        + DECISION_JS
+    )
+    return bytearray(text.encode("latin-1"))
+
+
+class BraceMatcherTests(unittest.TestCase):
+    def test_simple(self):
+        t = "a{b}c"
+        self.assertEqual(patch.find_matching_brace(t, 1), 3)
+
+    def test_nested(self):
+        t = "{a{b}c}"
+        self.assertEqual(patch.find_matching_brace(t, 0), 6)
+
+    def test_ignores_brace_in_string(self):
+        t = '{a="}";b}'
+        self.assertEqual(patch.find_matching_brace(t, 0), len(t) - 1)
+
+    def test_ignores_brace_in_template(self):
+        t = "{x=`}`;y}"
+        self.assertEqual(patch.find_matching_brace(t, 0), len(t) - 1)
+
+    def test_ignores_brace_in_line_comment(self):
+        t = "{// }\n}"
+        self.assertEqual(patch.find_matching_brace(t, 0), len(t) - 1)
+
+    def test_unbalanced_returns_none(self):
+        self.assertIsNone(patch.find_matching_brace("{a", 0))
+
+    def test_non_brace_start_returns_none(self):
+        self.assertIsNone(patch.find_matching_brace("ab", 0))
+
+
+class LocatorTests(unittest.TestCase):
+    def setUp(self):
+        self.data = make_bundle()
+
+    def test_feature_flag_site(self):
+        sites = patch.locate_feature_flag_sites(self.data)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(self.data[sites[0]], patch.BYTE_TRUE)
+
+    def test_permissions_flag_site(self):
+        sites = patch.locate_permissions_flag_sites(self.data)
+        self.assertEqual(len(sites), 1)
+
+    def test_feature_flag_not_confused_by_variants(self):
+        # tengu_harbor_willow 不应被 tengu_harbor",! 锚点匹配到
+        data = bytearray(b'w$("tengu_harbor_willow",!1)')
+        self.assertEqual(patch.locate_feature_flag_sites(data), [])
+
+    def test_bun_site(self):
+        sites = patch.locate_bun_bytecode_sites(self.data)
+        self.assertEqual(len(sites), 1)
+
+    def test_decision_body_located(self):
+        bodies = patch.locate_decision_bodies(self.data)
+        self.assertEqual(len(bodies), 1)
+
+    def test_no_patched_body_when_clean(self):
+        self.assertEqual(patch.locate_patched_decision_bodies(self.data), [])
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_clean(self):
+        status, _ = patch.classify_binary(bytes(make_bundle()))
+        self.assertEqual(status, "clean")
+
+    def test_unsupported_when_no_decision(self):
+        status, _ = patch.classify_binary(b"no channel decision function here")
+        self.assertEqual(status, "unsupported")
+
+
+class ApplyPatchTests(unittest.TestCase):
+    def setUp(self):
+        self.data = make_bundle()
+        self.original_len = len(self.data)
+
+    def test_patch_is_length_preserving(self):
+        patch.apply_patch(self.data)
+        self.assertEqual(len(self.data), self.original_len)
+
+    def test_patch_collapses_gates(self):
+        patch.apply_patch(self.data)
+        text = self.data.decode("latin-1")
+        # provider / disabled / allowlist 门禁文案应被清除
+        self.assertNotIn('kind:"provider"', text)
+        self.assertNotIn('kind:"allowlist"', text)
+        self.assertNotIn(patch.FEATURE_MESSAGE, text)
+        # capability 检查与 register 保留
+        self.assertIn(patch.CAPABILITY_MARKER, text)
+        self.assertIn(patch.REGISTER_RETURN, text)
+
+    def test_feature_flag_flipped_true(self):
+        patch.apply_patch(self.data)
+        sites = patch.locate_feature_flag_sites(self.data)
+        self.assertTrue(all(self.data[s] == patch.BYTE_FALSE for s in sites))
+
+    def test_bun_flipped_to_source(self):
+        patch.apply_patch(self.data)
+        text = self.data.decode("latin-1")
+        self.assertIn("// @bun @source__", text)
+        self.assertNotIn("// @bun @bytecode", text)
+
+    def test_classify_patched_after_apply(self):
+        patch.apply_patch(self.data)
+        status, _ = patch.classify_binary(bytes(self.data))
+        self.assertEqual(status, "patched")
+
+    def test_idempotent(self):
+        patch.apply_patch(self.data)
+        snapshot = bytes(self.data)
+        # 再补一次应不报错、不改变内容
+        patch.apply_patch(self.data)
+        self.assertEqual(bytes(self.data), snapshot)
+
+    def test_unsupported_raises(self):
+        with self.assertRaises(ValueError):
+            patch.apply_patch(bytearray(b"nothing to patch"))
+
+
+class EditorExtensionDetectionTests(unittest.TestCase):
+    def test_finds_native_binary_in_fake_extension_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            native = (
+                home
+                / ".vscode-server"
+                / "extensions"
+                / "anthropic.claude-code-2.1.175-linux-x64"
+                / "resources"
+                / "native-binary"
+            )
+            native.mkdir(parents=True)
+            (native / "claude").write_bytes(b"x")  # 内容无所谓，只测路径枚举
+            cands = patch.iter_editor_extension_candidates(home)
+            self.assertIn(native / "claude", cands)
+
+    def test_ignores_non_anthropic_extensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            other = home / ".cursor" / "extensions" / "some.other-ext" / "resources" / "native-binary"
+            other.mkdir(parents=True)
+            (other / "claude").write_bytes(b"x")
+            self.assertEqual(patch.iter_editor_extension_candidates(home), [])
+
+
+class BackupPathTests(unittest.TestCase):
+    def test_plain(self):
+        self.assertEqual(patch.backup_path(Path("/a/claude")).name, "claude.bak")
+
+    def test_exe(self):
+        self.assertEqual(patch.backup_path(Path("/a/claude.exe")).name, "claude.bak")
+
+    def test_dotted_version(self):
+        self.assertEqual(patch.backup_path(Path("/a/2.1.175")).name, "2.1.175.bak")
+
+
+class LiveSmokeTest(unittest.TestCase):
+    """若本机能检测到二进制，跑一个只读的 --check 冒烟测试（永不修改文件）。"""
+
+    def test_live_check_does_not_crash(self):
+        binaries = patch.detect_binaries()
+        if not binaries:
+            self.skipTest("本机未检测到 Claude Code 二进制")
+        data = binaries[0].read_bytes()
+        status, details = patch.classify_binary(data)
+        self.assertIn(status, {"clean", "patched", "mixed", "unsupported"})
+        self.assertTrue(details)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,852 @@
+#!/usr/bin/env python3
+"""channels-patch — 让新版 Claude Code 的 ``--channels`` 在无需 claude.ai OAuth、
+且插件不在服务端 allowlist 的情况下也能启用。
+
+本工具是 neighbors 项目内重写的版本，针对 **单 bundle 结构的新版 Claude Code
+(实测 2.1.175)**，不再依赖旧补丁“二进制内含两份 JS 副本”的假设。
+
+────────────────────────────────────────────────────────────────────────
+新版 (2.1.175) 的门禁结构（逆向自实机二进制）
+────────────────────────────────────────────────────────────────────────
+
+1) 能力剥离（决策函数之前就执行）::
+
+       if (i6["claude/channel"] && (!oYH() || !b$q(pluginSource)))
+           delete i6["claude/channel"];
+
+   其中 ``oYH() = w$("tengu_harbor", !1)`` 是 GrowthBook 功能开关。开关为
+   false 时，server 声明的 ``claude/channel`` 能力会被直接删掉 → 后续决策
+   函数判定为 ``kind:"capability"`` 跳过。**所以功能开关补丁仍然必须。**
+
+2) 决策函数 ``x7$(H, $, q)`` 内的逐层 skip::
+
+       capability  : !$?.experimental?.["claude/channel"]   (协议层，保留)
+       provider    : n6() !== "firstParty"   ← 新增，挡住第三方 / API key 用户
+       disabled    : !oYH()                  ← 功能开关
+       policy      : b7$(policySettings)     ← org policy
+       session     : 不在 --channels 列表
+       marketplace : 插件来源不符
+       allowlist   : 不在 approved 列表（plugin 与 server 两处）
+
+   旧版的 OAuth ``accessToken`` 门禁在新版已不存在，由 provider 检查取代。
+
+────────────────────────────────────────────────────────────────────────
+补丁策略
+────────────────────────────────────────────────────────────────────────
+
+主策略 = **决策函数整体改写**：保留最前面的 capability 检查，把函数体后半段
+直接塌缩成 ``return{action:"register"}``，再用空格填充回原长度（等长替换，
+不改变二进制大小）。一次结构性改写即可绕过 provider / disabled / policy /
+marketplace / allowlist，且对未来在同函数内新增的门禁天然免疫。
+
+配套补丁：
+
+* feature flag   ``tengu_harbor",!1`` → ``!0``               （必须：防能力被提前剥离）
+* permissions    ``tengu_harbor_permissions",!1`` → ``!0``    （尽力）
+* bun fallback   ``// @bun @bytecode`` → ``// @bun @source__``（必须：强制运行
+  时执行被改过的 JS 源码副本，而不是预编译字节码——否则源码层改动会被忽略）
+
+所有改动都是“原地等长替换”，配合 ``.bak`` 备份 + 原子写 + 可 revert。
+
+────────────────────────────────────────────────────────────────────────
+用法
+────────────────────────────────────────────────────────────────────────
+
+    python3 patch.py                 # 自动检测并打补丁（含编辑器扩展内置二进制）
+    python3 patch.py --check         # 只分析、不改文件
+    python3 patch.py --binary <path> # 对指定二进制操作
+    python3 patch.py revert          # 从 .bak 还原
+
+免责声明：仅供学习与本项目自用研究，请勿用于你不拥有或未获授权分析的软件。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+# ── 常量（锚点一律用稳定字符串，绝不依赖混淆后的变量名） ────────────────────
+
+MIN_BINARY_SIZE = 10_000_000  # SEA 二进制下限，过滤 shell wrapper
+DECISION_WINDOW = 8_000  # 在 feature-message 附近多大范围内找决策函数体
+MAX_BLOCK_LOOKBACK = 2_500  # 从 capability 标记往前找包围块的最大回溯
+MIN_PATCH_SITES = 1  # 单 bundle = 1，旧双 bundle = 2；按实际找到的数量全部打
+
+CAPABILITY_MARKER = "claude/channel"
+FEATURE_MESSAGE = "channels feature is not currently available"
+REGISTER_RETURN = 'return{action:"register"}'
+SKIP_RETURN = 'return{action:"skip"'
+
+FEATURE_FLAG_PREFIX = b'tengu_harbor",!'
+PERMISSIONS_FLAG_PREFIX = b'tengu_harbor_permissions",!'
+
+BYTE_TRUE = 0x31  # '1' → 旧写法 !1（取反得 false，开关默认关）
+BYTE_FALSE = 0x30  # '0' → 改为 !0（取反得 true，开关默认开）
+
+BUN_TAG_PREFIX = b"// @bun "
+BUN_BYTECODE_MARKER = b"@bytecode"
+BUN_SOURCE_FALLBACK_MARKER = b"@source__"
+
+DOWNSTREAM_GATES = ('kind:"auth"', 'kind:"allowlist"', 'kind:"provider"')
+
+IS_WINDOWS = os.name == "nt"
+
+
+# ── 通用字节 / 文本工具 ────────────────────────────────────────────────────
+
+
+def find_all(data: bytes, pattern: bytes) -> list[int]:
+    """返回 data 中 pattern 的所有起始偏移。"""
+    results: list[int] = []
+    start = 0
+    while (idx := data.find(pattern, start)) != -1:
+        results.append(idx)
+        start = idx + 1
+    return results
+
+
+def find_matching_brace(text: str, open_idx: int) -> int | None:
+    """从 open_idx 处的 ``{`` 出发做花括号配对，跳过字符串 / 模板串 / 注释。
+
+    返回匹配 ``}`` 的索引；找不到返回 None。
+    """
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != "{":
+        return None
+
+    depth = 0
+    mode = "normal"
+    i = open_idx
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+
+        if mode == "normal":
+            if ch == "/" and nxt == "/":
+                mode = "line_comment"
+                i += 2
+                continue
+            if ch == "/" and nxt == "*":
+                mode = "block_comment"
+                i += 2
+                continue
+            if ch == "'":
+                mode = "single"
+            elif ch == '"':
+                mode = "double"
+            elif ch == "`":
+                mode = "template"
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+        elif mode == "single":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                mode = "normal"
+        elif mode == "double":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                mode = "normal"
+        elif mode == "template":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "`":
+                mode = "normal"
+        elif mode == "line_comment":
+            if ch == "\n":
+                mode = "normal"
+        elif mode == "block_comment":
+            if ch == "*" and nxt == "/":
+                mode = "normal"
+                i += 2
+                continue
+
+        i += 1
+    return None
+
+
+# ── 单字节锚点定位 ─────────────────────────────────────────────────────────
+
+
+def _locate_flag_sites(data: bytes, prefix: bytes) -> list[int]:
+    sites = []
+    for off in find_all(data, prefix):
+        site = off + len(prefix)
+        if site < len(data) and data[site] in (BYTE_TRUE, BYTE_FALSE):
+            sites.append(site)
+    return sites
+
+
+def locate_feature_flag_sites(data: bytes) -> list[int]:
+    """定位 ``tengu_harbor`` 功能开关默认值字节。"""
+    return _locate_flag_sites(data, FEATURE_FLAG_PREFIX)
+
+
+def locate_permissions_flag_sites(data: bytes) -> list[int]:
+    """定位 ``tengu_harbor_permissions`` 功能开关默认值字节。"""
+    return _locate_flag_sites(data, PERMISSIONS_FLAG_PREFIX)
+
+
+def locate_bun_bytecode_sites(data: bytes) -> list[int]:
+    """定位 ``// @bun @bytecode``（或已改过的 ``@source__``）标记位置。"""
+    sites = []
+    span = len(BUN_BYTECODE_MARKER)
+    for off in find_all(data, BUN_TAG_PREFIX):
+        site = off + len(BUN_TAG_PREFIX)
+        tag = data[site : site + span]
+        if tag in (BUN_BYTECODE_MARKER, BUN_SOURCE_FALLBACK_MARKER):
+            sites.append(site)
+    return sites
+
+
+# ── 决策函数定位与改写 ─────────────────────────────────────────────────────
+
+
+def find_smallest_enclosing_block(
+    text: str, marker_pos: int, capability_pos: int, register_pos: int
+) -> tuple[int, int] | None:
+    """找到同时包住 marker / capability / register 的 **最小** ``{...}`` 块。"""
+    start = max(0, capability_pos - MAX_BLOCK_LOOKBACK)
+    best: tuple[int, int] | None = None
+    for open_idx in range(capability_pos, start - 1, -1):
+        if text[open_idx] != "{":
+            continue
+        close_idx = find_matching_brace(text, open_idx)
+        if close_idx is None:
+            continue
+        if (
+            open_idx < capability_pos < close_idx
+            and open_idx < marker_pos < close_idx
+            and open_idx < register_pos < close_idx
+        ):
+            if best is None or (close_idx - open_idx) < (best[1] - best[0]):
+                best = (open_idx, close_idx)
+    return best
+
+
+def find_capability_check_end(
+    text: str, body_start: int, body_end: int, capability_pos: int
+) -> int | None:
+    """返回 capability 检查块（含其 skip-return 与尾随分号/空白）的结束位置。
+
+    这是改写时需要 **保留** 的前缀边界。
+    """
+    if_pos = text.rfind("if(", body_start, capability_pos)
+    if if_pos == -1:
+        return None
+
+    skip_pos = text.find(SKIP_RETURN, if_pos, body_end)
+    if skip_pos == -1:
+        return None
+    if CAPABILITY_MARKER not in text[if_pos:skip_pos]:
+        return None
+
+    object_open = text.find("{", skip_pos, body_end)
+    if object_open == -1:
+        return None
+    object_close = find_matching_brace(text, object_open)
+    if object_close is None or object_close >= body_end:
+        return None
+
+    end = object_close + 1
+    while end < body_end and text[end] in " ;\r\n\t":
+        end += 1
+    return end
+
+
+def locate_decision_bodies(data: bytes) -> list[tuple[int, int, int]]:
+    """定位所有可塌缩的决策函数体。
+
+    返回 ``[(body_start, body_end, capability_end)]``（按出现顺序、去重）。
+    """
+    text = data.decode("latin-1")
+    out: list[tuple[int, int, int]] = []
+    seen: set[tuple[int, int]] = set()
+
+    start = 0
+    while True:
+        marker_pos = text.find(FEATURE_MESSAGE, start)
+        if marker_pos == -1:
+            break
+        start = marker_pos + 1
+
+        window_start = max(0, marker_pos - DECISION_WINDOW)
+        window_end = min(len(text), marker_pos + DECISION_WINDOW)
+
+        capability_pos = text.rfind(CAPABILITY_MARKER, window_start, marker_pos)
+        if capability_pos == -1:
+            continue
+
+        register_pos = text.find(REGISTER_RETURN, marker_pos, window_end)
+        if register_pos == -1:
+            continue
+
+        bounds = find_smallest_enclosing_block(text, marker_pos, capability_pos, register_pos)
+        if bounds is None or bounds in seen:
+            continue
+        body_start, body_end = bounds
+
+        capability_end = find_capability_check_end(text, body_start, body_end, capability_pos)
+        if capability_end is None or capability_end >= register_pos:
+            continue
+
+        body = text[body_start + 1 : body_end]
+        if (
+            CAPABILITY_MARKER not in body
+            or FEATURE_MESSAGE not in body
+            or REGISTER_RETURN not in body
+        ):
+            continue
+
+        seen.add(bounds)
+        out.append((body_start, body_end, capability_end))
+    return out
+
+
+def locate_patched_decision_bodies(data: bytes) -> list[tuple[int, int]]:
+    """定位 **已被塌缩** 的决策函数体：仍含 capability + register，但不再含
+    下游的 feature-message / auth / allowlist / provider 文案。
+
+    用于幂等检测与改后验证。
+    """
+    text = data.decode("latin-1")
+    out: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+
+    start = 0
+    while True:
+        capability_pos = text.find(CAPABILITY_MARKER, start)
+        if capability_pos == -1:
+            break
+        start = capability_pos + 1
+
+        window_end = min(len(text), capability_pos + DECISION_WINDOW)
+        register_pos = text.find(REGISTER_RETURN, capability_pos, window_end)
+        if register_pos == -1:
+            continue
+
+        bounds = find_smallest_enclosing_block(text, capability_pos, capability_pos, register_pos)
+        if bounds is None or bounds in seen:
+            continue
+        body_start, body_end = bounds
+
+        body = text[body_start + 1 : body_end]
+        if CAPABILITY_MARKER not in body or REGISTER_RETURN not in body:
+            continue
+        if SKIP_RETURN not in body:
+            continue
+        if FEATURE_MESSAGE in body or any(g in body for g in DOWNSTREAM_GATES):
+            continue
+
+        seen.add(bounds)
+        out.append(bounds)
+    return out
+
+
+def apply_decision_rewrite(data: bytearray) -> int:
+    """执行决策函数塌缩。就地修改 data，返回改写的函数体数量。
+
+    任何一处改写后验证不通过都会抛出 ``ValueError``（调用方写盘前据此终止）。
+    """
+    bodies = locate_decision_bodies(bytes(data))
+    if not bodies:
+        return 0
+
+    text = data.decode("latin-1")
+    edits: list[tuple[int, int, str]] = []
+    for body_start, body_end, capability_end in bodies:
+        preserved = text[body_start + 1 : capability_end]
+        replacement = preserved + REGISTER_RETURN
+        original_len = body_end - body_start - 1
+        if len(replacement) > original_len:
+            raise ValueError("decision rewrite would grow the body; refusing to patch")
+        replacement = replacement.ljust(original_len, " ")
+        edits.append((body_start + 1, body_end, replacement))
+
+    # 从后往前写，避免位移影响前面的偏移。
+    for start, end, replacement in reversed(edits):
+        data[start:end] = replacement.encode("latin-1")
+
+    verify = data.decode("latin-1")
+    for body_start, body_end, _cap in bodies:
+        body = verify[body_start + 1 : body_end]
+        if (
+            CAPABILITY_MARKER not in body
+            or REGISTER_RETURN not in body
+            or FEATURE_MESSAGE in body
+            or any(g in body for g in DOWNSTREAM_GATES)
+        ):
+            raise ValueError("decision rewrite failed post-verification; refusing to patch")
+    return len(bodies)
+
+
+# ── 单字节 / 标记补丁 ──────────────────────────────────────────────────────
+
+
+def _apply_byte_sites(
+    data: bytearray,
+    sites: list[int],
+    expected: int,
+    replacement: int,
+    desc: str,
+    essential: bool,
+    log,
+) -> int:
+    """把一组单字节位点从 expected 改为 replacement；已是目标值则跳过。
+
+    若 essential 且找不到任何位点 → 抛 ValueError；否则打印 SKIP 并返回 0。
+    """
+    if len(sites) < MIN_PATCH_SITES:
+        if essential:
+            raise ValueError(f"FAIL [{desc}]: 未找到锚点")
+        log(f"  SKIP {desc} (该版本不存在)")
+        return 0
+    edits = 0
+    for site in sites:
+        actual = data[site]
+        if actual == replacement:
+            log(f"  OK {desc} @{site} (已是目标值)")
+            continue
+        if actual != expected:
+            raise ValueError(
+                f"FAIL [{desc}] @{site}: 期望 0x{expected:02x}，实际 0x{actual:02x}"
+            )
+        data[site] = replacement
+        edits += 1
+        log(f"  OK {desc} @{site}")
+    return edits
+
+
+def apply_bun_fallback(data: bytearray, log) -> int:
+    """把 ``// @bun @bytecode`` 改为 ``// @bun @source__``，强制运行时走源码副本。"""
+    sites = locate_bun_bytecode_sites(data)
+    span = len(BUN_BYTECODE_MARKER)
+    edits = 0
+    for site in sites:
+        cur = bytes(data[site : site + span])
+        if cur == BUN_SOURCE_FALLBACK_MARKER:
+            log(f"  OK bun bytecode fallback @{site} (已是目标值)")
+            continue
+        if cur != BUN_BYTECODE_MARKER:
+            continue
+        data[site : site + span] = BUN_SOURCE_FALLBACK_MARKER
+        edits += 1
+        log(f"  OK bun bytecode fallback @{site}")
+    return edits
+
+
+def apply_support_patches(data: bytearray, log) -> int:
+    """配套补丁：bun fallback + 功能开关(必须) + 权限开关(尽力)。"""
+    edits = 0
+    edits += apply_bun_fallback(data, log)
+    edits += _apply_byte_sites(
+        data, locate_feature_flag_sites(data), BYTE_TRUE, BYTE_FALSE,
+        "tengu_harbor default", essential=True, log=log,
+    )
+    edits += _apply_byte_sites(
+        data, locate_permissions_flag_sites(data), BYTE_TRUE, BYTE_FALSE,
+        "tengu_harbor_permissions default", essential=False, log=log,
+    )
+    return edits
+
+
+def apply_patch(data: bytearray, log=lambda _m: None) -> int:
+    """应用完整补丁（决策改写 + 配套）。就地修改 data，返回总改动块数。
+
+    若决策函数无法定位（且尚未补过）→ 抛 ValueError。
+    """
+    already = len(locate_patched_decision_bodies(data))
+    rewritten = apply_decision_rewrite(data)
+    if rewritten == 0 and already == 0:
+        raise ValueError("FAIL [decision]: 无法定位 channel 决策函数（版本结构可能又变了）")
+    return rewritten + apply_support_patches(data, log)
+
+
+# ── 状态分类 ───────────────────────────────────────────────────────────────
+
+
+def _classify_sites(data: bytes, sites: list[int], expected: int, replacement: int) -> str:
+    if not sites:
+        return "absent"
+    values = [data[s] for s in sites]
+    if all(v == replacement for v in values):
+        return "patched"
+    if all(v == expected for v in values):
+        return "clean"
+    return "mixed"
+
+
+def _classify_bun(data: bytes) -> tuple[str, str | None]:
+    sites = locate_bun_bytecode_sites(data)
+    if not sites:
+        return "absent", None
+    span = len(BUN_BYTECODE_MARKER)
+    values = [bytes(data[s : s + span]) for s in sites]
+    if all(v == BUN_SOURCE_FALLBACK_MARKER for v in values):
+        return "patched", f"bun bytecode fallback: patched ({len(sites)})"
+    if all(v == BUN_BYTECODE_MARKER for v in values):
+        return "clean", f"bun bytecode fallback: clean ({len(sites)})"
+    return "mixed", f"bun bytecode fallback: mixed ({len(sites)})"
+
+
+def classify_binary(data: bytes) -> tuple[str, list[str]]:
+    """判断二进制状态：clean / patched / mixed / unsupported。"""
+    details: list[str] = []
+    states: list[str] = []
+
+    patched_bodies = locate_patched_decision_bodies(data)
+    candidate_bodies = locate_decision_bodies(data)
+
+    if patched_bodies:
+        details.append(f"已塌缩的决策函数体: {len(patched_bodies)}")
+        states.append("patched")
+    elif candidate_bodies:
+        details.append(f"可塌缩的决策函数候选: {len(candidate_bodies)}")
+        states.append("clean")
+    else:
+        details.append("未找到 channel 决策函数（不支持的版本结构）")
+        return "unsupported", details
+
+    checks = [
+        ("feature flag", locate_feature_flag_sites(data), BYTE_TRUE, BYTE_FALSE, True),
+        ("permissions flag", locate_permissions_flag_sites(data), BYTE_TRUE, BYTE_FALSE, False),
+    ]
+    for desc, sites, expected, replacement, essential in checks:
+        state = _classify_sites(data, sites, expected, replacement)
+        if state == "absent":
+            details.append(f"{desc}: {'缺失(必须)' if essential else '不存在(可选)'}")
+            if essential:
+                states.append("mixed")
+            continue
+        details.append(f"{desc}: {state} ({len(sites)})")
+        states.append(state)
+
+    bun_state, bun_detail = _classify_bun(data)
+    if bun_detail:
+        details.append(bun_detail)
+        states.append(bun_state)
+
+    if states and all(s == "patched" for s in states):
+        return "patched", details
+    if states and all(s == "clean" for s in states):
+        return "clean", details
+    return "mixed", details
+
+
+# ── 二进制检测 ─────────────────────────────────────────────────────────────
+
+
+def is_claude_binary(path: Path) -> bool:
+    """对疑似 Claude Code SEA 二进制返回 True（排除 shell wrapper）。"""
+    try:
+        if not path.is_file() or path.stat().st_size < MIN_BINARY_SIZE:
+            return False
+        suffix = path.suffix.lower()
+        # 接受无扩展名、.exe、或形如 2.1.175 的点号版本文件名。
+        return suffix in {"", ".exe"} or suffix.lstrip(".").isdigit()
+    except OSError:
+        return False
+
+
+def _add_candidate(found: list[Path], seen: set[Path], candidate: Path) -> None:
+    try:
+        resolved = candidate.expanduser().resolve(strict=True)
+    except OSError:
+        return
+    if not is_claude_binary(resolved) or resolved in seen:
+        return
+    seen.add(resolved)
+    found.append(resolved)
+
+
+def iter_editor_extension_candidates(home: Path) -> list[Path]:
+    """编辑器扩展内置的 native-binary（VSCode / Cursor / Windsurf / VSCodium 等）。
+
+    路径形如::
+
+        <home>/.vscode-server/extensions/anthropic.claude-code-<ver>-<plat>/
+            resources/native-binary/claude[.exe]
+    """
+    ext_roots = [
+        ".vscode/extensions",
+        ".vscode-server/extensions",
+        ".vscode-insiders/extensions",
+        ".vscode-server-insiders/extensions",
+        ".vscodium/extensions",
+        ".vscodium-server/extensions",
+        ".cursor/extensions",
+        ".cursor-server/extensions",
+        ".windsurf/extensions",
+        ".windsurf-server/extensions",
+    ]
+    bin_names = ("claude.exe", "claude") if IS_WINDOWS else ("claude",)
+    candidates: list[Path] = []
+    for rel in ext_roots:
+        root = home.joinpath(*rel.split("/"))
+        if not root.is_dir():
+            continue
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir() or not entry.name.startswith("anthropic.claude-code-"):
+                continue
+            native_dir = entry / "resources" / "native-binary"
+            for name in bin_names:
+                candidates.append(native_dir / name)
+    return candidates
+
+
+def iter_path_candidates() -> list[Path]:
+    names = ("claude.exe", "claude") if IS_WINDOWS else ("claude",)
+    candidates: list[Path] = []
+    seen_dirs: set[str] = set()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        directory = Path(entry.strip('"')).expanduser()
+        norm = str(directory).lower() if IS_WINDOWS else str(directory)
+        if norm in seen_dirs:
+            continue
+        seen_dirs.add(norm)
+        for name in names:
+            candidates.append(directory / name)
+    return candidates
+
+
+def iter_homebrew_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    for prefix in (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.linuxbrew")):
+        candidates.append(prefix / "bin/claude")
+        caskroom = prefix / "Caskroom/claude-code"
+        if caskroom.is_dir():
+            for version_dir in sorted(caskroom.iterdir()):
+                candidates.append(version_dir / "claude")
+    return candidates
+
+
+def iter_winget_candidates() -> list[Path]:
+    if not IS_WINDOWS:
+        return []
+    candidates: list[Path] = []
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        base = Path(local_appdata)
+        candidates.append(base / "Microsoft/WindowsApps/claude.exe")
+        packages = base / "Microsoft/WinGet/Packages"
+        if packages.is_dir():
+            for pkg in sorted(packages.glob("Anthropic.ClaudeCode_*")):
+                candidates.extend(sorted(pkg.rglob("claude.exe")))
+        candidates.append(base / "Programs/Anthropic/Claude Code/claude.exe")
+        candidates.append(base / "Programs/Claude Code/claude.exe")
+    program_files = os.environ.get("ProgramFiles")
+    if program_files:
+        candidates.append(Path(program_files) / "Anthropic/Claude Code/claude.exe")
+        candidates.append(Path(program_files) / "Claude Code/claude.exe")
+    return candidates
+
+
+def detect_binaries(home: Path | None = None) -> list[Path]:
+    """自动检测官方安装方式 + 编辑器扩展内置的 Claude Code 二进制。"""
+    home = home or Path.home()
+    found: list[Path] = []
+    seen: set[Path] = set()
+
+    _add_candidate(found, seen, home / ".local/bin/claude.exe")
+    _add_candidate(found, seen, home / ".local/bin/claude")
+
+    versions_dir = home / ".local/share/claude/versions"
+    if versions_dir.is_dir():
+        for entry in sorted(versions_dir.iterdir()):
+            if entry.is_file():
+                _add_candidate(found, seen, entry)
+            elif entry.is_dir():
+                _add_candidate(found, seen, entry / "claude.exe")
+                _add_candidate(found, seen, entry / "claude")
+
+    for c in iter_editor_extension_candidates(home):
+        _add_candidate(found, seen, c)
+    for c in iter_path_candidates():
+        _add_candidate(found, seen, c)
+    for c in iter_homebrew_candidates():
+        _add_candidate(found, seen, c)
+    for c in iter_winget_candidates():
+        _add_candidate(found, seen, c)
+
+    return found
+
+
+# ── 备份 / 还原 / 写盘 / 签名 ──────────────────────────────────────────────
+
+
+def backup_path(binary: Path) -> Path:
+    """``foo`` / ``foo.exe`` → ``foo.bak``；``2.1.175`` → ``2.1.175.bak``。"""
+    if binary.suffix.lower() == ".exe":
+        return binary.with_suffix(".bak")
+    if binary.suffix == "":
+        return binary.with_suffix(".bak")
+    # 点号版本文件名（如 2.1.175）：直接追加 .bak，避免误把 .175 当扩展名替换。
+    return binary.with_name(binary.name + ".bak")
+
+
+def read_source_bytes(binary: Path) -> tuple[bytes, Path, bool]:
+    """优先从 .bak（干净副本）读取；没有则从二进制本身读。"""
+    bak = backup_path(binary)
+    if bak.exists():
+        return bak.read_bytes(), bak, True
+    return binary.read_bytes(), bak, False
+
+
+def atomic_write(binary: Path, data: bytes) -> None:
+    tmp = binary.with_name(binary.name + ".patched")
+    tmp.write_bytes(data)
+    try:
+        os.chmod(tmp, os.stat(binary).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    except OSError:
+        pass
+    try:
+        os.replace(tmp, binary)
+    except PermissionError:
+        raise ValueError(
+            f"无法替换 {binary}（可能正在运行）。请关闭 Claude Code 后重试。"
+            f"补丁文件已就绪：{tmp}"
+        )
+
+
+def maybe_resign_macos(binary: Path, log) -> None:
+    if platform.system() != "Darwin":
+        return
+    codesign = shutil.which("codesign")
+    manual = f"  codesign --remove-signature {binary}\n  codesign -s - {binary}"
+    if not codesign:
+        raise ValueError(f"补丁已写入，但需要重签名且找不到 codesign。请手动执行：\n{manual}")
+    remove = subprocess.run([codesign, "--remove-signature", str(binary)], capture_output=True, text=True)
+    if remove.returncode != 0:
+        raise ValueError(
+            f"补丁已写入，但移除旧签名失败：{(remove.stderr or remove.stdout).strip()}\n手动执行：\n{manual}"
+        )
+    sign = subprocess.run([codesign, "-s", "-", str(binary)], capture_output=True, text=True)
+    if sign.returncode != 0:
+        raise ValueError(
+            f"补丁已写入，但 ad-hoc 重签名失败：{(sign.stderr or sign.stdout).strip()}\n手动执行：\n{manual}"
+        )
+    log("  OK macOS ad-hoc codesign")
+
+
+# ── 命令实现 ───────────────────────────────────────────────────────────────
+
+
+def run_check(binary: Path) -> None:
+    if not binary.exists():
+        print(f"Binary not found: {binary}")
+        return
+    data = binary.read_bytes()
+    status, details = classify_binary(data)
+    bak = backup_path(binary)
+    print(f"Status   : {status}")
+    if bak.exists():
+        print(f"Backup   : {bak}")
+    for line in details:
+        print(f"  - {line}")
+
+
+def run_patch(binary: Path) -> None:
+    if not binary.exists():
+        print(f"Binary not found: {binary}")
+        return
+
+    current = binary.read_bytes()
+    current_status, _ = classify_binary(current)
+
+    source, bak, from_backup = read_source_bytes(binary)
+    if not from_backup:
+        shutil.copy2(binary, bak)
+        source = bak.read_bytes()
+        print(f"Backup  -> {bak}")
+    elif current != source:
+        # .bak 已存在但与当前不同：当前若干净（新版本覆盖安装）→ 刷新备份。
+        if current_status == "clean":
+            shutil.copy2(binary, bak)
+            source = binary.read_bytes()
+            print(f"Backup refreshed (binary updated) -> {bak}")
+        else:
+            print("Backup exists, re-patching from clean .bak")
+    else:
+        print("Backup exists, re-patching from clean .bak")
+
+    data = bytearray(source)
+    edits = apply_patch(data, print)
+    patched = bytes(data)
+
+    if patched == current:
+        print(f"Already patched -> {binary}")
+        return
+
+    atomic_write(binary, patched)
+    maybe_resign_macos(binary, print)
+    print(f"\nPatched -> {binary} ({edits} edit block(s))")
+    print("Run:  claude --channels plugin:telegram@claude-plugins-official")
+
+
+def run_revert(binary: Path) -> None:
+    bak = backup_path(binary)
+    if not bak.exists():
+        print(f"No backup found for {binary} — nothing to revert.")
+        return
+    shutil.copy2(bak, binary)
+    print(f"Reverted -> {binary}")
+
+
+# ── CLI ────────────────────────────────────────────────────────────────────
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Patch new-version Claude Code to enable --channels (single-bundle aware)."
+    )
+    parser.add_argument("action", nargs="?", default="patch", choices=["patch", "revert"])
+    parser.add_argument("--binary", help="指定 claude 二进制路径（默认自动检测全部）")
+    parser.add_argument("--check", action="store_true", help="只分析、不修改文件")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.check and args.action == "revert":
+        print("不能同时使用 --check 与 revert。", file=sys.stderr)
+        return 2
+
+    binaries = [Path(args.binary)] if args.binary else detect_binaries()
+    if not binaries:
+        print("未能自动检测到 Claude Code 二进制。请用 --binary <path> 指定。", file=sys.stderr)
+        return 1
+
+    exit_code = 0
+    for binary in binaries:
+        print(f"\n{'=' * 60}\n{binary}\n{'=' * 60}")
+        try:
+            if args.check:
+                run_check(binary)
+            elif args.action == "revert":
+                run_revert(binary)
+            else:
+                run_patch(binary)
+        except ValueError as err:
+            print(err, file=sys.stderr)
+            exit_code = 1
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
