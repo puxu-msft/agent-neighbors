@@ -23,7 +23,10 @@ const responder = flag('--responder')
 const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
 const stamp = () => new Date().toISOString()
 const tickMs = Math.max(1000, Math.floor((heartbeatTtl() * 1000) / 4)) // transient tick：复查谓词 + 打拍 + 早退
-// 全模式优雅信号处理：收到终止信号即 exit 0（→ harness 记 completed 而非 killed）。
+// 全模式优雅信号处理：收到终止信号即清理并 exit 0（干净退出 + ambient pidfile 回收）。
+// 注：这并**不能**把会话拆除时的终态卡片变成 completed——harness 给已跟踪任务的标签按"谁停止任务"
+// 分类，拆除时由 harness 自己停止 → 一律 killed，叶子 exit 0 对其不可见（exp/exit-class 实验已证；
+// 故试图 killed→completed 的 A 方案/on-session-end 钩子已移除）。
 // 仅 ambient 模式清自己的 pidfile——transient（--reply-to/--lock-free）与 ambient 共用同一 sid 的
 // pidfile，若 transient 在此误清会抹掉仍存活的 ambient 的 pidfile（独立审计实测复现的 bug）。
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (!lockRes && !replyTo) { try { clearWatchPid(sid) } catch { /* noop */ } } process.exit(0) })
