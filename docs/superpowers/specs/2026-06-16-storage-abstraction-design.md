@@ -230,6 +230,14 @@ listFresh(): Promise<Array<{sid, alias, ...}>> // 枚举存活记录（直接扫
 ## 11. `watcher pidfile`（机器作用域）
 `claimWatchPid`（`watch.mjs:23`，O_EXCL 单例守卫）经 LockStore/KVStore 落，但守护身份须含 **`machineId`**（`{machineId, pid}` 或 Redis `SET NX EX` 租约 keyed by `{repoKey, sid, machineId}`）——裸 PID 跨机无意义（PID 4242 两机皆存在）。watcher 进程恒机器本地（唤醒本地会话），其本机 PID 存活检查合法。
 
+## §11a Windows / NTFS 注意事项（jade-vole 真机实测，exp/win-fs-poc/）
+
+FS 后端默认 POSIX 语义；以下两点使其可移植到 Win32 原生 NTFS（POSIX 零成本、不进加固分支）：
+- **rename 非可靠单胜出**：Win32 下多进程并发 `rename(同 from→同 to)` 全返回 OK 但仅 1 个落地 → `claim` 若靠 rename 单胜出会重复投递。故 `claim` 用 **O_EXCL**（`createJsonExclusive` 抢 `cur/<id>`）仲裁单一胜出，rename 不再承担仲裁。`tryCreate`（锁）本就 O_EXCL，可靠。
+- **rename 覆盖在读者持有 dest 时 EPERM**：`atomicWriteJson` 的 `rename(tmp→dest)` 在 Win32 有读者读 dest 时抛 EPERM/EACCES/EBUSY（读者侧无撕裂）。故包**短退避重试**（`renameWithRetry`）。
+- **勿放 `/mnt/c`（9p）**：9p 上 `replace` 对读者非原子（读者见瞬时 ENOENT）；neighbors 目录须在原生 NTFS 或 ext4，不在 WSL 的 `/mnt/c` 挂载下。
+- 可用原语（Win32 实测）：O_EXCL 建（单胜出可靠）、`kill(pid,0)` 验活、unlink 开着的文件（`FILE_SHARE_DELETE` 立即消失）、无读者时 rename 覆盖。
+
 ## 12. 阶段划分
 
 **阶段 1 — 接缝 + FS（无 Redis）**
