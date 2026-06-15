@@ -23,6 +23,9 @@ const responder = flag('--responder')
 const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
 const stamp = () => new Date().toISOString()
 const tickMs = Math.max(1000, Math.floor((heartbeatTtl() * 1000) / 4)) // transient tick：复查谓词 + 打拍 + 早退
+// 全模式优雅信号处理：收到终止信号即 exit 0（→ harness 记 completed 而非 killed），ambient 顺带清 pidfile。
+// 会话退出/重启强杀我们的 watcher 时也走优雅退出，降噪（A 方案：降噪非真零，终态卡片仍由 harness 渲染）。
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { try { clearWatchPid(sid) } catch { /* noop */ } ; process.exit(0) })
 
 // ── transient：等锁释放（一次性）──
 if (lockRes) {
@@ -36,7 +39,7 @@ if (lockRes) {
   console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
   console.log(`→ 下一步：${why === 'timeout'
     ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；'
-    : '锁可能已释放；'}必须再调 lock_acquire(resource="${lockRes}", from="${alias}")，仅当返回 ✅ 才可进入该区段。`)
+    : '锁可能已释放；'}必须再调 lock(op="acquire", resource="${lockRes}", from="${alias}")，仅当返回 ✅ 才可进入该区段。`)
   process.exit(0)
 }
 
@@ -68,7 +71,6 @@ if (replyTo) {
 if (watcherLive(sid)) { console.log('neighbors watcher 已存活，跳过重复武装'); process.exit(0) }
 writeWatchPid(sid)
 const cleanup = () => clearWatchPid(sid)
-for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { cleanup(); process.exit(0) })
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 cleanup()
 console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${stamp()}`)
