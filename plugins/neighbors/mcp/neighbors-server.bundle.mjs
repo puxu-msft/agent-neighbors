@@ -31086,14 +31086,15 @@ function lockCapDir() {
 import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2 } from "node:fs";
 import { join as join2, dirname as dirname2 } from "node:path";
 var RENAME_RETRY_CODES = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
-function renameWithRetry(from, to, attempts = 10) {
-  for (let i = 0; ; i++) {
+function renameWithRetry(from, to, deadlineMs = 2e3) {
+  const end = Date.now() + deadlineMs;
+  for (; ; ) {
     try {
       renameSync(from, to);
       return;
     } catch (e) {
-      if (i >= attempts || !RENAME_RETRY_CODES.has(e.code)) throw e;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + i * 5);
+      if (!RENAME_RETRY_CODES.has(e.code) || Date.now() >= end) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
 }

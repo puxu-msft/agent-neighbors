@@ -4,12 +4,14 @@ import { join, dirname } from 'node:path'
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
 // Win32/NTFS：rename(tmp→dest) 在有读者持有 dest 时瞬时抛 EPERM/EACCES/EBUSY；短退避重试（同步）。
 // POSIX：rename 原子覆盖，永不进重试分支（零成本）。详见 spec「Windows 注意事项」。
-export function renameWithRetry(from, to, attempts = 10) {
-  for (let i = 0; ; i++) {
+export function renameWithRetry(from, to, deadlineMs = 2000) {
+  const end = Date.now() + deadlineMs
+  for (;;) {
     try { renameSync(from, to); return }
     catch (e) {
-      if (i >= attempts || !RENAME_RETRY_CODES.has(e.code)) throw e
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + i * 5) // 同步退避 ~5..50ms
+      // 无条件重试到 deadline（去 graceful-fs 的 dest-ENOENT 守卫——我们是 replace-existing，dest 恒在，graceful-fs 会一 stat 就放弃）。
+      if (!RENAME_RETRY_CODES.has(e.code) || Date.now() >= end) throw e
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20) // 同步退避 20ms，读者释放句柄即成
     }
   }
 }
