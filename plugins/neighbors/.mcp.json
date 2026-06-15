@@ -3,7 +3,7 @@
     "chat": {
       "command": "node",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT:-${CLAUDE_PROJECT_DIR}}/mcp/neighbors-server.bundle.mjs"
+        "${CLAUDE_PLUGIN_ROOT}/mcp/neighbors-server.bundle.mjs"
       ],
       "env": {
         "NEIGHBORS_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}",
