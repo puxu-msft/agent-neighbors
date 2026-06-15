@@ -1,56 +1,65 @@
 #!/usr/bin/env python3
-"""channels-patch — 让新版 Claude Code 的 ``--channels`` 在无需 claude.ai OAuth、
-且插件不在服务端 allowlist 的情况下也能启用。
+"""channels-patch — 让新版 Claude Code 的 ``--channels`` 在 **无需 claude.ai
+OAuth、不受 provider / allowlist 限制** 的情况下也能启用，对 ``plugin:`` 与
+``server:`` 两种通道都生效。
 
 本工具是 neighbors 项目内重写的版本，针对 **单 bundle 结构的新版 Claude Code
 (实测 2.1.175)**，不再依赖旧补丁“二进制内含两份 JS 副本”的假设。
+完整说明见同目录 ``README.md``。
 
 ────────────────────────────────────────────────────────────────────────
-新版 (2.1.175) 的门禁结构（逆向自实机二进制）
+门禁结构（逆向自 2.1.175 实机二进制），分两段
 ────────────────────────────────────────────────────────────────────────
 
-1) 能力剥离（决策函数之前就执行）::
+1) 决策函数 ``x7$(serverName, capabilities, pluginSource)`` 内的逐层 skip::
 
-       if (i6["claude/channel"] && (!oYH() || !b$q(pluginSource)))
-           delete i6["claude/channel"];
-
-   其中 ``oYH() = w$("tengu_harbor", !1)`` 是 GrowthBook 功能开关。开关为
-   false 时，server 声明的 ``claude/channel`` 能力会被直接删掉 → 后续决策
-   函数判定为 ``kind:"capability"`` 跳过。**所以功能开关补丁仍然必须。**
-
-2) 决策函数 ``x7$(H, $, q)`` 内的逐层 skip::
-
-       capability  : !$?.experimental?.["claude/channel"]   (协议层，保留)
+       capability  : !caps?.experimental?.["claude/channel"]   (协议层，保留)
        provider    : n6() !== "firstParty"   ← 新增，挡住第三方 / API key 用户
-       disabled    : !oYH()                  ← 功能开关
+       disabled    : !oYH()                  ← 功能开关 tengu_harbor
        policy      : b7$(policySettings)     ← org policy
-       session     : 不在 --channels 列表
+       session     : server 不在 --channels 列表
        marketplace : 插件来源不符
-       allowlist   : 不在 approved 列表（plugin 与 server 两处）
+       allowlist   : 不在 approved 列表（plugin 与 server 各一处）
 
    旧版的 OAuth ``accessToken`` 门禁在新版已不存在，由 provider 检查取代。
 
+2) 决策函数 **之前** 的能力剥离::
+
+       if (i6["claude/channel"] && (!oYH() || !b$q(u8.config.pluginSource)))
+           delete i6["claude/channel"];
+
+   ``oYH()`` (功能开关) 为 false，**或** ``b$q(pluginSource)`` 为 false 时，
+   server 声明的 ``claude/channel`` 能力会被直接删掉 → 决策函数随即判
+   ``kind:"capability"`` 跳过。对 ``server:`` 型(非插件)通道 pluginSource 为空
+   → ``b$q`` 恒 false → 无论功能开关如何都被删。**所以功能开关补丁必须，且单靠
+   决策改写救不了 server: 通道。**
+
 ────────────────────────────────────────────────────────────────────────
-补丁策略
+补丁集
 ────────────────────────────────────────────────────────────────────────
 
 主策略 = **决策函数整体改写**：保留最前面的 capability 检查，把函数体后半段
 直接塌缩成 ``return{action:"register"}``，再用空格填充回原长度（等长替换，
 不改变二进制大小）。一次结构性改写即可绕过 provider / disabled / policy /
-marketplace / allowlist，且对未来在同函数内新增的门禁天然免疫。
+session / marketplace / allowlist，且对未来在同函数内新增的门禁天然免疫。
 
-配套补丁：
+配套补丁（按需就地等长替换）：
 
 * feature flag   ``tengu_harbor",!1`` → ``!0``               （必须：防能力被提前剥离）
 * permissions    ``tengu_harbor_permissions",!1`` → ``!0``    （尽力）
 * bun fallback   ``// @bun @bytecode`` → ``// @bun @source__``（必须：强制运行
   时执行被改过的 JS 源码副本，而不是预编译字节码——否则源码层改动会被忽略）
 * cap-strip      能力剥离条件 ``(!oYH()||!b$q(pluginSource))`` 的 ``||`` → ``&&``
-  （尽力，新版才有）：让 ``server:`` 型（非插件）通道的 ``claude/channel`` 能力
-  不被提前剥离。功能开关补丁已让 ``oYH()`` 为 true，故 ``(false && …)`` 恒假 →
-  能力永不删；插件路径行为不变。
+  （尽力，新版才有）：功能开关补丁已让 ``oYH()`` 为 true，故 ``(false && …)``
+  恒假 → 能力永不被剥离。**这是支持 server: 通道的关键**；插件路径行为不变
+  （插件时 ``b$q`` 为 true，原本就不删），``b$q`` 全二进制仅此一处调用，无外溢。
 
-所有改动都是“原地等长替换”，配合 ``.bak`` 备份 + 原子写 + 可 revert。
+打全后单个新版二进制共 9 个 edit block。所有改动都是“原地等长替换”，配合
+``.bak`` 备份 + 原子写 + 可 revert。各通道类型的效果：
+
+       通道类型     仅决策改写        决策改写 + cap-strip(本工具)
+       plugin:      register          register
+       server:      仍 skip:capability  register
 
 ────────────────────────────────────────────────────────────────────────
 用法
@@ -60,6 +69,11 @@ marketplace / allowlist，且对未来在同函数内新增的门禁天然免疫
     python3 patch.py --check         # 只分析、不改文件
     python3 patch.py --binary <path> # 对指定二进制操作
     python3 patch.py revert          # 从 .bak 还原
+
+打补丁后（注意：通道注册只在真实 TTY 触发，-p 打印模式不触发）::
+
+    claude --channels plugin:telegram@claude-plugins-official   # 插件通道
+    claude --channels server:channel                            # 手动配置的 MCP server
 
 免责声明：仅供学习与本项目自用研究，请勿用于你不拥有或未获授权分析的软件。
 """
