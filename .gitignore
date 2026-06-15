@@ -6,5 +6,5 @@ node_modules/
 .claude/settings.local.json
 .claude/neighbors/
 
-# 逆向研究的原始二进制提取片段（Anthropic 专有，仅本地；分析结论见 exp/.../findings/*.md）
-exp/notify-mechanism/findings/*.txt
+# 逆向研究的原始二进制提取片段（Anthropic 专有，仅本地；分析结论见 exp/*/findings/*.md）
+exp/*/findings/*.txt
