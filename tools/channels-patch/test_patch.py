@@ -225,6 +225,20 @@ class BackupPathTests(unittest.TestCase):
         self.assertEqual(patch.backup_path(Path("/a/2.1.175")).name, "2.1.175.bak")
 
 
+class RunPatchGuardTests(unittest.TestCase):
+    def test_refuses_when_patched_without_clean_backup(self):
+        # 已打补丁 + 无 .bak → 必须拒绝，且不得创建 .bak（避免毒化还原源）
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            data = make_bundle()
+            patch.apply_patch(data)  # 先做成已补丁状态
+            binary.write_bytes(bytes(data))
+            patch.run_patch(binary)
+            self.assertFalse(patch.backup_path(binary).exists(), "不应创建 .bak")
+            # 二进制内容未被改动
+            self.assertEqual(binary.read_bytes(), bytes(data))
+
+
 class LiveSmokeTest(unittest.TestCase):
     """若本机能检测到二进制，跑一个只读的 --check 冒烟测试（永不修改文件）。"""
 

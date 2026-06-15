@@ -858,6 +858,13 @@ def run_patch(binary: Path) -> None:
     current = binary.read_bytes()
     current_status, _ = classify_binary(current)
 
+    # 已打补丁但没有干净 .bak：拒绝操作。否则会把已补过的二进制复制成 .bak，
+    # 毒化还原源（revert 会还原出一个被补过的版本）。
+    if current_status == "patched" and not backup_path(binary).exists():
+        print(f"Already patched -> {binary}")
+        print("没有干净的 .bak，未做任何改动（避免把已补过的二进制当成备份源）。")
+        return
+
     source, bak, from_backup = read_source_bytes(binary)
     if not from_backup:
         shutil.copy2(binary, bak)
