@@ -29,6 +29,12 @@ export function atomicWriteJson(file, obj) {
   writeFileSync(tmp, JSON.stringify(obj))
   renameSync(tmp, file)
 }
+// O_EXCL 原子建（锁获取用）：存在即返回 false 不覆盖；区别于 atomicWriteJson（覆盖语义）。POC 实测原子独占。
+export function createJsonExclusive(file, obj) {
+  mkdirSync(dirname(file), { recursive: true })
+  try { writeFileSync(file, JSON.stringify(obj), { flag: 'wx' }); return true }
+  catch (e) { if (e.code === 'EEXIST') return false; throw e }
+}
 export function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null }
 }

@@ -1,5 +1,5 @@
 import { mkdirSync, existsSync, realpathSync } from 'node:fs'
-import { join, relative, sep, dirname } from 'node:path'
+import { join, relative, sep, dirname, posix } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { neighborsScope } from './config.mjs'
 
@@ -13,6 +13,18 @@ export function assertAlias(alias) {
 export function assertSid(sid) {
   if (typeof sid !== 'string' || !SID_RE.test(sid)) throw new Error(`非法 session_id：${sid}`)
   return sid
+}
+// 锁资源前缀规范化（单点；acquire/release/overlap/哈希全走它）。白名单 → normalize → normalize 后才验逃逸。
+export function canonicalizeResource(raw) {
+  if (typeof raw !== 'string') throw new Error('resource 必须是字符串')
+  const s0 = raw.trim()
+  if (!s0) throw new Error('resource 不能为空')
+  if (!/^[A-Za-z0-9._/\\-]+$/.test(s0)) throw new Error(`resource 含非法字符：${raw}`)
+  if (s0.replace(/\\/g, '/').startsWith('/')) throw new Error('resource 必须是仓库相对路径（不可绝对）')
+  const s = posix.normalize(s0.replace(/\\/g, '/')).replace(/\/+$/, '')
+  if (s === '' || s === '.') throw new Error('resource 不能是仓库根')
+  if (s === '..' || s.startsWith('../')) throw new Error('resource 不可逃出仓库')
+  return s
 }
 
 function envStartDir() {

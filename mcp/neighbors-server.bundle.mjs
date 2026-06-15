@@ -30957,7 +30957,7 @@ import { realpathSync as realpathSync2 } from "node:fs";
 
 // scripts/lib/paths.mjs
 import { mkdirSync, existsSync, realpathSync } from "node:fs";
-import { join, relative, sep, dirname } from "node:path";
+import { join, relative, sep, dirname, posix } from "node:path";
 import { execFileSync } from "node:child_process";
 
 // scripts/lib/config.mjs
