@@ -156,6 +156,7 @@
 - **一般化条件 watcher（`runCondition`）**：注入谓词 + watchDirs + 周期 tick（驱动早退/打拍）。ambient 未读（§8）无 tick、保持空闲零开销；transient 等锁/等应答带 tick、一次性、不 re-arm（"继续等"=重调工具）。`watcher-run.mjs` 三模式：默认 ambient、`--lock-free <res>`、`--reply-to <id> [--responder <a>]`。
 - **资源区段锁（advisory，A2）**：`locks/<lockId>.json`，`lockId=sha256(canonicalizeResource).slice(16)`（哈希文件名免穿越）。获取 = 扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测 `exp/lock-poc/`；曾据此推翻会双持有的 `rename+读回校验`）**。重叠按分段前缀（`src/au` 不撞 `src/auth`，`lockoverlap.mjs`）。租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者（`from==holder_alias`）可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底 + 改协调提示）。
 - **同步请求/应答**：`send(expects_reply:true)` 标记 + 返回 `--reply-to` 武装指令；reply watcher 扫 `inbox/{new,cur}`（防投递 `commit()` 移走漏判），应答到达 / 超时 / 对端 DEAD 早退唤醒。
+  - **reply 匹配按 `shortRef` 粒度（契约）**：agent 全程只见 `#xxxxxx`（ULID 末 6 位，§6）并据此线程化 `reply_to`，而 watcher 武装传入的 `reqId` 是完整 ULID——`hasReply` 与 watcher reply-预览过滤两处均按 `shortRef(a)===shortRef(b)` 归一比较（否则 6 位≠26 位永不命中）。`broadcast+expects_reply` 无 `--responder` 兜底时**全靠 `hasReply`**：归一后线程化回复即命中，死角消除。**残留（by design）**：回复方完全不线程化 `reply_to` 的 broadcast 回复仍无法匹配（无内容兜底）。
 - **LLM 契约（防误闯临界区）**：`lock(op="acquire")` 以 ✅/❌ 明示是否持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 `lock(op="acquire")` 确认 ✅ 才可进入——此强约定写进工具返回文案本身。
 - **FS 契约**：锁/心跳依赖本地 POSIX 原子 `O_EXCL`+`rename`；NFS/overlay/WSL DrvFs 不保证（同 §13）。
 
