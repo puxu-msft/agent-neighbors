@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { handlers } from '../plugins/neighbors/mcp/neighbors-server.mjs'
 
@@ -90,9 +90,10 @@ test('hooks.json：SessionStart 与 Stop 各含一条 asyncRewake 命令（含�
 })
 
 // 裸层 install-by-copy 安全性：从每个钩子/守望入口出发计算传递 import 闭包，
-// 闭包内每个 import 必须是 node: 内建或 ./ 同目录相对——不得有 ../ 或裸包，
-// 否则随插件复制安装时会找不到模块。（注：common/lib 镜像里有未被钩子加载的文件如
-// ulid.mjs/send-core.mjs，它们只服务于已打包的 MCP server，故按闭包而非整目录扫描。）
+// 闭包内每个 import 必须是 node: 内建或解析后仍落在 scripts/ 树内的相对路径——不得逃出 scripts/
+// 或为裸包，否则随插件复制安装时会找不到模块。（注：common/lib 镜像里有未被钩子加载的文件如
+// ulid.mjs/send-core.mjs，它们只服务于已打包的 MCP server，故按闭包而非整目录扫描。storage/
+// 子树内部用 ../ 引用同树文件，解析后仍在 scripts/lib 内，故安全。）
 test('钩子入口传递闭包无跨目录/裸包 import（裸层自包含）', () => {
   const scriptsDir = join(ROOT, CORE, 'scripts')
   const entries = ['on-session-start', 'on-post-tool-use', 'on-stop', 'watcher-run', 'idle-rewake']
@@ -107,8 +108,12 @@ test('钩子入口传递闭包无跨目录/裸包 import（裸层自包含）', 
       const spec = m[1]
       if (spec.startsWith('node:')) continue
       if (spec.startsWith('.')) {
-        if (!spec.startsWith('./')) { offenders.push(`${file}: ${spec}（须为 ./ 同目录相对）`); continue }
-        visit(join(dirname(file), spec))
+        const resolved = join(dirname(file), spec)
+        const relToScripts = relative(scriptsDir, resolved)
+        if (relToScripts.startsWith('..') || isAbsolute(relToScripts)) {
+          offenders.push(`${file}: ${spec}（解析后逃出 scripts/ 树）`); continue
+        }
+        visit(resolved)
         continue
       }
       offenders.push(`${file}: ${spec}（裸包，裸层不可用）`)

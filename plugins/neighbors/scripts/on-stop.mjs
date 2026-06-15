@@ -21,19 +21,19 @@ const display = dedup ? messages.filter((m) => !channelPushed(sid, m)) : message
 // commit（推进已推消息读状态，防堆积）、重置续跑链、放行（不为 channel 已交付的消息 block/续跑）。
 if (display.length === 0) {
   if (messages.length > 0) commit()
-  resetChain(sid)
+  await resetChain(sid)
   process.exit(0)
 }
 
 // 续跑上限（默认 0=不限）：达上限则不投递、不 block，留未读待下次活动投递（不丢），重置链并停下交还用户。
 const cap = continuationCap()
-if (cap > 0 && readChain(sid) >= cap) {
-  resetChain(sid)
+if (cap > 0 && await readChain(sid) >= cap) {
+  await resetChain(sid)
   process.exit(0)
 }
 
 commit()
-bumpChain(sid)
+await bumpChain(sid)
 const reason = `${formatMessages(display)}\n` +
   '以上邻居消息需要你关注；若确实需要行动或回应则处理，若无需回应则可直接结束，不要为了回复而回复。'
 process.stdout.write(JSON.stringify({ decision: 'block', reason }))
