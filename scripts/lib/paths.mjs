@@ -85,6 +85,9 @@ export function contFile(sid) { return join(neighborsDir(), '.cursors', `${asser
 export function watchDir() { return join(neighborsDir(), '.watch') }
 export function watchPidFile(sid) { return join(watchDir(), `${assertSid(sid)}.pid`) }
 export function nudgeFile(sid) { return join(watchDir(), `${assertSid(sid)}.nudge`) }
+// 资源区段锁存储：locks/<lockId>.json；.cap 子目录存捕获-rename 的中转名（A2 偷锁）。
+export function locksDir() { return join(neighborsDir(), 'locks') }
+export function lockCapDir() { return join(locksDir(), '.cap') }
 // 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
 export function ensureDirs() {
   for (const p of [broadcastTmpDir(), join(neighborsDir(), 'status'),

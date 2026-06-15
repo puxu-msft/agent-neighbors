@@ -25,6 +25,9 @@ export const idleWatchTimeout = () => intOption('IDLE_WATCH_TIMEOUT')
 // 心跳新鲜窗口（秒，liveness 类）：beat 在此窗口内 = ENGAGED。默认 30（容长工具调用）；0/非法 → 默认。
 export const heartbeatTtl = () => intOption('HEARTBEAT_TTL', 30)
 
+// 锁租约：持有者 beat 超此秒数未刷新 → 视同遗弃可回收（beat 自动续约的窗口）。默认 1800（分钟级）。
+export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
+
 // 作用域（分类型，非数值）：repo / worktree（默认）。
 export function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'repo' ? 'repo' : 'worktree'

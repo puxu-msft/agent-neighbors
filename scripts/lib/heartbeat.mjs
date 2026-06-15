@@ -13,15 +13,22 @@ export function beat(sid, state = 'active') {
   atomicWriteJson(selfFile(sid), { ...self, beat_ts: new Date().toISOString(), state })
 }
 
-// 三态存活：ENGAGED(beat 新鲜) | AMBIGUOUS(pid 活但 beat 陈旧:空闲/卡死) | DEAD(无存活会话持此别名)。
-export function aliveState(alias) {
-  const matches = onlineAliases().filter((o) => o.alias === alias) // 已 pid 验活 + 同作用域
-  if (matches.length === 0) return 'DEAD'
-  const ttlMs = heartbeatTtl() * 1000
-  const now = Date.now()
+// 某别名最新一次心跳的 epoch ms（取所有存活会话中最新者）；null = 无存活会话持此别名（DEAD）。
+export function lastBeatMs(alias) {
+  const matches = onlineAliases().filter((o) => o.alias === alias)
+  let best = null
   for (const m of matches) {
     const bt = readSelf(m.sid)?.beat_ts
-    if (bt && now - Date.parse(bt) < ttlMs) return 'ENGAGED'
+    if (!bt) continue
+    const ms = Date.parse(bt)
+    if (!Number.isNaN(ms) && (best === null || ms > best)) best = ms
   }
-  return 'AMBIGUOUS'
+  return best
+}
+
+// 三态存活：ENGAGED(beat 新鲜) | AMBIGUOUS(pid 活但 beat 陈旧:空闲/卡死) | DEAD(无存活会话持此别名)。
+export function aliveState(alias) {
+  const beat = lastBeatMs(alias)
+  if (beat === null) return 'DEAD'
+  return Date.now() - beat < heartbeatTtl() * 1000 ? 'ENGAGED' : 'AMBIGUOUS'
 }
