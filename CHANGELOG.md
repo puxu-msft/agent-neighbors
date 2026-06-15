@@ -96,3 +96,15 @@
 
 ### Added
 - **stderr 诊断旁路**：`lock`/`send` 把详情（持有者、状态、ttl、`expects_reply`、消息 id/长度…）写 `process.stderr` → Claude Code 收进 MCP server 日志（`--debug` 可见、落盘），**0 模型上下文 token**；给模型的 `content` 维持精简单行。默认开，`NEIGHBORS_DIAG=0` 静音（测试用）。⚠️ 严格只写 stderr——stdout 是 JSON-RPC 通道。
+
+## idle 唤醒退出降噪 · watcher 生命周期硬化（06-15）
+
+> 多数源于一次独立对抗审计：揪出 transient/ambient 共享 pidfile 的误删、单例 check-then-act 竞态、以及 watcher 孤儿可永存的隐患（并修正了"会话退出静默"等几处把假设当结论的过度断言）。
+
+### Changed
+- **会话退出降噪（SessionEnd 优雅终止）**：会话结束时 SessionEnd 钩子按 pidfile 精确 SIGTERM 本会话 ambient watcher；watcher 全模式优雅信号处理（SIGTERM/INT/HUP → exit 0），把后台任务终态从刺眼的 `killed` 降为 `completed`。**降噪非真零**——harness 仍为已跟踪任务渲染终态卡片（真零需"退出时无常驻任务"）；真实主动退出时会话已消失、通知本就不呈现。SessionEnd **不做 /proc 宽匹配扫描**（曾误杀任何 cmdline 含 `watcher-run.mjs`+sid 的进程，如一条 grep）。
+- **单例 pidfile 原子认领**：`watcherLive 检查 → 写入` 两步合一为 `claimWatchPid`（`wx`/O_EXCL 原子认领：空则建、存活持有者认输、死/坏持有者夺取，wx 仲裁并发夺取），闭合致同会话重复 ambient watcher 的 check-then-act 竞态；复用已 POC 验证的 `wx` 原语。
+
+### Fixed
+- **transient 误删 ambient 的 pidfile**：watcher 全模式信号处理器原在所有模式 `clearWatchPid(sid)`，而 transient（`--reply-to`/`--lock-free`）与 ambient 共用同一 sid 的 pidfile——被信号终止的 transient 会抹掉**仍存活的** ambient 的 pidfile → 下次 `watcherLive` 误判未武装 → 叠加单例竞态起重复 ambient。改为**仅 ambient 模式清自己的 pidfile**。
+- **watcher 孤儿可永存**：ambient watcher 原仅靠外部杀手终止；若终止信号被进程包装层（如 Volta shim）拦下不转发、或 SessionEnd 未跑到，真 node 叶子成孤儿、`fs.watch` 挂到 `IDLE_WATCH_TIMEOUT`（默认 `0`=永不）。新增 60s 低频 **orphan-guard**：父会话不在 PID 注册表（`activeSessions` 验活，**连续 2 拍**防瞬时抖动误杀；注册表疑似失效则保守不杀）→ `why=session-gone` 静默自终止。孤儿上界从 ∞ 收敛到 ≤120s，idle 仍近零开销（每分钟一次轻量注册表查 + 顺带兜 `fs.watch` 漏边沿）。

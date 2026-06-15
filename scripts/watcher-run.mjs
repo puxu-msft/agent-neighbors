@@ -5,7 +5,7 @@
 //   <sid> <alias> --reply-to <reqId> [--responder <alias>]   → transient：等应答（一次性，不 re-arm）
 import { aliasForSession } from './lib/identity.mjs'
 import { idleWatchTimeout, lockWaitTimeout, requestDefaultTimeout, heartbeatTtl } from './lib/config.mjs'
-import { runWatcher, runCondition, watcherLive, writeWatchPid, clearWatchPid } from './lib/watch.mjs'
+import { runWatcher, runCondition, claimWatchPid, clearWatchPid } from './lib/watch.mjs'
 import { beat, aliveState } from './lib/heartbeat.mjs'
 import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
 import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
@@ -69,11 +69,12 @@ if (replyTo) {
 }
 
 // ── ambient：未读（idle 唤醒，单例 + re-arm）──
-if (watcherLive(sid)) { console.log('neighbors watcher 已存活，跳过重复武装'); process.exit(0) }
-writeWatchPid(sid)
+if (!claimWatchPid(sid)) { console.log('neighbors watcher 已存活，跳过重复武装'); process.exit(0) }
 const cleanup = () => clearWatchPid(sid)
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 cleanup()
+// orphan-guard 触发：父会话已离线，无人可唤醒——静默自终止回收，不输出 re-arm 引导。
+if (why === 'session-gone') process.exit(0)
 console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${stamp()}`)
 if (why !== 'timeout') {
   try {

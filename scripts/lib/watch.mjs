@@ -3,6 +3,10 @@
 import { watch as fsWatch, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { broadcastDir, inboxNew, watchDir, watchPidFile, nudgeFile } from './paths.mjs'
 import { hasUnread } from './deliver.mjs'
+import { activeSessions, registryLooksStale } from './sessions.mjs'
+
+// 父会话离线后 idle watcher 的自终止巡检间隔（连续 2 拍判离线方退出，防注册表瞬时抖动误杀活会话）。
+const ORPHAN_CHECK_MS = 60000
 
 // pidfile 单例验活：pid 存活→true。死/缺/坏 sid 一律 false（kill(pid,0) 抛 ESRCH）。
 export function watcherLive(sid) {
@@ -13,9 +17,20 @@ export function watcherLive(sid) {
     return true
   } catch { return false }
 }
-export function writeWatchPid(sid, pid = process.pid) {
+// 原子认领单例 pidfile（O_EXCL）：空→true 并写入本 pid；被存活持有者占用→false（认输，跳过重复武装）；
+// 持有者已死/坏→夺取（unlink 后再 wx，O_EXCL 仍仲裁并发夺取，至多一人成功）。
+// 闭合「watcherLive 检查 → 写入」的 check-then-act 竞态（曾致同会话重复 ambient watcher）。
+export function claimWatchPid(sid, pid = process.pid) {
   mkdirSync(watchDir(), { recursive: true })
-  writeFileSync(watchPidFile(sid), String(pid))
+  try {
+    writeFileSync(watchPidFile(sid), String(pid), { flag: 'wx' })
+    return true
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e
+    if (watcherLive(sid)) return false
+    try { rmSync(watchPidFile(sid)) } catch { /* 并发夺取者已删 */ }
+    try { writeFileSync(watchPidFile(sid), String(pid), { flag: 'wx' }); return true } catch { return false }
+  }
 }
 export function clearWatchPid(sid) { try { rmSync(watchPidFile(sid)) } catch { /* 已不在 */ } }
 
@@ -69,11 +84,21 @@ export function runCondition(sid, {
   })
 }
 
-// ambient idle 唤醒（unread）：构建在 runCondition 上，无 tick（保持 §8 空闲零开销、行为不变）。
-export function runWatcher(sid, alias, { timeoutMs = 0 } = {}) {
+// 父会话是否仍在线（PID 注册表存活）；注册表疑似失效时保守视为在线，不误杀活会话的 watcher。
+function sessionOnline(sid) {
+  if (activeSessions().some((s) => s.sessionId === sid)) return true
+  return registryLooksStale()
+}
+
+// ambient idle 唤醒（unread）：构建在 runCondition 上。低频 orphan-guard tick（默认 60s）使父会话离线后
+// 自终止回收孤儿——idle 仍近零开销（每分钟一次轻量注册表查 + 顺带兜 fs.watch 漏边沿）。
+export function runWatcher(sid, alias, { timeoutMs = 0, orphanCheckMs = ORPHAN_CHECK_MS } = {}) {
+  let strikes = 0
   return runCondition(sid, {
     watchDirs: [inboxNew(alias), broadcastDir()],
     predicate: () => hasUnread(sid, alias),
-    timeoutMs, whyPreexisting: 'preexisting', whyMet: 'fs.watch',
+    timeoutMs, tickMs: orphanCheckMs,
+    onTick: () => { strikes = sessionOnline(sid) ? 0 : strikes + 1; return strikes >= 2 ? 'session-gone' : null },
+    whyPreexisting: 'preexisting', whyMet: 'fs.watch',
   })
 }
