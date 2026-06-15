@@ -3,27 +3,93 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readChanCursor, writeChanCursor } from '../common/lib/chancursor.mjs'
+import { readChanCursor, writeChanCursor, channelPushed } from '../common/lib/chancursor.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'chancur-')))
   delete process.env.NEIGHBORS_DIR
 })
 
-test('缺省读取 → {broadcast:null, inbox:null}', () => {
-  assert.deepEqual(readChanCursor('sid-A'), { broadcast: null, inbox: null })
+const FULL_NULL = { broadcast: null, inbox: null, broadcastBase: null, inboxBase: null }
+
+test('缺省读取 → 四字段全 null', () => {
+  assert.deepEqual(readChanCursor('sid-A'), FULL_NULL)
 })
 
-test('写入/读取 round-trip', () => {
-  writeChanCursor('sid-A', { broadcast: '01B', inbox: '01C' })
-  assert.deepEqual(readChanCursor('sid-A'), { broadcast: '01B', inbox: '01C' })
+test('写入/读取 round-trip（含 Base 字段）', () => {
+  writeChanCursor('sid-A', { broadcast: '01B', inbox: '01C', broadcastBase: '00B', inboxBase: '00C' })
+  assert.deepEqual(readChanCursor('sid-A'),
+    { broadcast: '01B', inbox: '01C', broadcastBase: '00B', inboxBase: '00C' })
 })
 
 test('部分字段缺省补 null', () => {
   writeChanCursor('sid-A', { broadcast: '01B' })
-  assert.deepEqual(readChanCursor('sid-A'), { broadcast: '01B', inbox: null })
+  assert.deepEqual(readChanCursor('sid-A'),
+    { broadcast: '01B', inbox: null, broadcastBase: null, inboxBase: null })
 })
 
 test('坏文件/未知 sid 安全降级为缺省', () => {
-  assert.deepEqual(readChanCursor('unknown-sid'), { broadcast: null, inbox: null })
+  assert.deepEqual(readChanCursor('unknown-sid'), FULL_NULL)
+})
+
+// ── channelPushed：推送区间判定。Base < id ≤ cursor ⟺ channel 已推送。 ──
+const SID = 'sid-pushed'
+const bmsg = (id) => ({ id, to: 'broadcast', from: 'x', body: 'b' })
+const imsg = (id) => ({ id, to: 'amber-fox', from: 'x', body: 'i' })
+
+test('Base 为 null（channel 从未启动）→ channelPushed 一律 false（绝不误抑制）', () => {
+  // cursor 即便非 null，只要 Base=null 就视为未推
+  writeChanCursor(SID, { broadcast: '05', inbox: '05', broadcastBase: null, inboxBase: null })
+  assert.equal(channelPushed(SID, bmsg('03')), false)
+  assert.equal(channelPushed(SID, imsg('03')), false)
+})
+
+test('广播：精确边界（== Base 不算推送，== cursor 算推送）', () => {
+  writeChanCursor(SID, { broadcast: '20', inbox: null, broadcastBase: '10', inboxBase: null })
+  assert.equal(channelPushed(SID, bmsg('10')), false, 'id==Base 是积压，不算推送')
+  assert.equal(channelPushed(SID, bmsg('11')), true, 'Base+1 在区间内')
+  assert.equal(channelPushed(SID, bmsg('20')), true, 'id==cursor 算推送（含上界）')
+  assert.equal(channelPushed(SID, bmsg('21')), false, '> cursor 尚未推送')
+  assert.equal(channelPushed(SID, bmsg('05')), false, '< Base 积压')
+})
+
+test('信箱：精确边界，且与广播字段互不串用', () => {
+  writeChanCursor(SID, { broadcast: '99', inbox: '20', broadcastBase: '90', inboxBase: '10' })
+  // 私信消息只看 inbox 字段
+  assert.equal(channelPushed(SID, imsg('10')), false, 'inbox id==Base 积压')
+  assert.equal(channelPushed(SID, imsg('15')), true, 'inbox 区间内')
+  assert.equal(channelPushed(SID, imsg('20')), true, 'inbox id==cursor 推送')
+  assert.equal(channelPushed(SID, imsg('21')), false, 'inbox > cursor 未推')
+  // 一条私信 id=95 落在广播区间内但 inbox 区间外 → 必须 false（不串用广播字段）
+  assert.equal(channelPushed(SID, imsg('95')), false, '私信绝不借广播 Base/cursor 判定')
+  // 一条广播 id=15 落在 inbox 区间内但广播区间外 → false
+  assert.equal(channelPushed(SID, bmsg('15')), false, '广播绝不借 inbox 字段判定')
+})
+
+test('cursor 为 null 但 Base 非 null（init 后尚未推任何）→ 全 false', () => {
+  writeChanCursor(SID, { broadcast: null, inbox: null, broadcastBase: '10', inboxBase: '10' })
+  assert.equal(channelPushed(SID, bmsg('11')), false, 'cursor null：无上界 → 未推')
+  assert.equal(channelPushed(SID, imsg('11')), false)
+})
+
+test('坏消息（无 id）→ false', () => {
+  writeChanCursor(SID, { broadcast: '20', inbox: '20', broadcastBase: '10', inboxBase: '10' })
+  assert.equal(channelPushed(SID, { to: 'broadcast' }), false)
+  assert.equal(channelPushed(SID, null), false)
+})
+
+// ── 无丢失/无重复不变式（穷举）：跨 id ≤ Base / Base<id≤cursor / id>cursor 三段 × 广播/私信。 ──
+test('穷举不变式：每条消息恰好"推送"或"未推送"，分区互斥且全覆盖', () => {
+  writeChanCursor(SID, { broadcast: '30', inbox: '30', broadcastBase: '10', inboxBase: '10' })
+  const ids = ['05', '10', '11', '20', '30', '31', '40'] // 跨三段含两边界
+  for (const id of ids) {
+    for (const m of [bmsg(id), imsg(id)]) {
+      const pushed = channelPushed(SID, m)
+      // display = 未推送（钩子显示）；pushed = channel 已显示。二者必互斥（布尔天然）。
+      const inPushRange = id > '10' && id <= '30'
+      assert.equal(pushed, inPushRange, `id=${id} ${m.to} 推送判定须与区间 (Base,cursor] 一致`)
+      // 不变式：每条消息要么 pushed、要么由钩子显示（!pushed）——绝不"既非推送又非显示"。
+      assert.equal(pushed || !pushed, true)
+    }
+  }
 })

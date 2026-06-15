@@ -9,6 +9,8 @@ import { writeMessage, listMessages } from '../common/lib/store.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
 import { writeCursor, readCursor } from '../common/lib/cursor.mjs'
 import { collectUnread } from '../common/lib/deliver.mjs'
+import { writeChannelLive } from '../common/lib/channelmark.mjs'
+import { writeChanCursor } from '../common/lib/chancursor.mjs'
 
 let dir
 beforeEach(() => {
@@ -65,4 +67,45 @@ test('续跑上限：广播 cap=2 命中上限不推进游标(不丢)', () => {
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP).trim(), '')
   assert.equal(readCursor('sidA').broadcast, '01B')
   assert.deepEqual(collectUnread('sidA', 'amber-fox').messages.map((m) => m.body), ['b3'])
+})
+
+// ── 内容去重（channel 模式标记新鲜时）──
+function seedChannelLive(sid, chan) {
+  writeChannelLive(sid, 'channel')
+  writeChanCursor(sid, chan)
+}
+
+test('channel 模式：全部未读都已被 channel 推送 → Stop 不 block，commit，重置链', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  // 私信 01A 落在 (Base=00, cursor=01A] = 已推送 → display 空
+  seedChannelLive('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'already'))
+  const out = runHook({ session_id: 'sidA', stop_hook_active: false }).trim()
+  assert.equal(out, '', 'channel 已交付 → 不 block/不续跑')
+  assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), [], '仍须 commit（移出 new）')
+})
+
+test('channel 模式：部分未读未被推送 → Stop block 且只注入 display 子集', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  seedChannelLive('sidA', { broadcast: null, inbox: '02', broadcastBase: null, inboxBase: '01' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('00', 'backlog'))  // 显示
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('02', 'pushed'))   // 抑制
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('03', 'notyet'))   // 显示
+  const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
+  assert.equal(p.decision, 'block')
+  assert.match(p.reason, /backlog/)
+  assert.match(p.reason, /notyet/)
+  assert.doesNotMatch(p.reason, /pushed/, '已推送不进 block reason')
+  // 全部 commit（含已推送 02）→ new 清空
+  assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), [])
+})
+
+test('auto 模式（marker=auto）→ 不去重，已推送也照常 block（Step-1 行为保留）', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  writeChannelLive('sidA', 'auto')
+  writeChanCursor('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'would-be-pushed'))
+  const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
+  assert.equal(p.decision, 'block')
+  assert.match(p.reason, /would-be-pushed/)
 })

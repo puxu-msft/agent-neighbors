@@ -4,10 +4,12 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../common/lib/paths.mjs'
-import { writeMessage } from '../common/lib/store.mjs'
+import { ensureDirs, ensureInbox, inboxNew, inboxTmp, broadcastDir, broadcastTmpDir } from '../common/lib/paths.mjs'
+import { writeMessage, listMessages } from '../common/lib/store.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
 import { writeCursor } from '../common/lib/cursor.mjs'
+import { writeChannelLive } from '../common/lib/channelmark.mjs'
+import { writeChanCursor } from '../common/lib/chancursor.mjs'
 
 let dir
 beforeEach(() => {
@@ -44,4 +46,65 @@ test('agent 模式 + watcher 未武装 → 无未读也注入 re-arm 提醒（�
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent' }))
   assert.match(p.hookSpecificOutput.additionalContext, /watcher 未武装/)
   assert.match(p.hookSpecificOutput.additionalContext, /watcher-run\.mjs/)
+})
+
+// ── 内容去重（channel 模式标记新鲜时）──
+const pm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'amber-fox', body, reply_to: null })
+const bm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null })
+function seedChannelLive(sid, chan) {
+  writeChannelLive(sid, 'channel')
+  writeChanCursor(sid, chan)
+}
+
+test('channel 模式：channel 已推送的私信被抑制（不注入），但仍 commit（移出 new）', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  // Base=00, cursor=01A → 01A 落在 (Base,cursor] = 已推送
+  seedChannelLive('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'already-pushed'))
+  const out = runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF).trim()
+  assert.equal(out, '', '已推送消息不应再注入')
+  assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), [], '但仍须 commit（移出 new，不堆积）')
+})
+
+test('channel 模式：积压(id≤Base)与尚未推送(id>cursor)仍注入；已推送的被剔除', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  seedChannelLive('sidA', { broadcast: null, inbox: '02', broadcastBase: null, inboxBase: '01' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('00', 'backlog'))   // ≤ Base → 显示
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('02', 'pushed'))    // (Base,cursor] → 抑制
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('03', 'not-yet'))   // > cursor → 显示
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  const ctx = p.hookSpecificOutput.additionalContext
+  assert.match(ctx, /backlog/, '积压须注入')
+  assert.match(ctx, /not-yet/, '尚未推送须注入')
+  assert.doesNotMatch(ctx, /pushed/, '已推送须抑制')
+  // 三条都 commit（含已推送的 02）→ new 清空
+  assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), [])
+})
+
+test('channel 模式：广播去重独立于私信字段', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  seedChannelLive('sidA', { broadcast: '02', inbox: null, broadcastBase: '01', inboxBase: null })
+  writeMessage(broadcastDir(), broadcastTmpDir(), bm('02', 'bcast-pushed'))
+  writeMessage(broadcastDir(), broadcastTmpDir(), bm('03', 'bcast-new'))
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  const ctx = p.hookSpecificOutput.additionalContext
+  assert.doesNotMatch(ctx, /bcast-pushed/, '已推送广播须抑制')
+  assert.match(ctx, /bcast-new/, '未推广播须注入')
+})
+
+test('auto 模式（marker=auto）→ 不去重，全部注入（Step-1 行为保留）', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  writeChannelLive('sidA', 'auto') // 非 channel
+  writeChanCursor('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'would-be-pushed'))
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  assert.match(p.hookSpecificOutput.additionalContext, /would-be-pushed/, 'auto 模式绝不抑制')
+})
+
+test('无标记 → 不去重，全部注入（保守）', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  writeChanCursor('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'no-marker'))
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  assert.match(p.hookSpecificOutput.additionalContext, /no-marker/, '无标记不抑制')
 })

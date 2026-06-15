@@ -9,6 +9,7 @@ import { listMessages, writeMessage } from '../common/lib/store.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
 import { buildChannelServer, pump } from '../plugins/neighbors-channel/mcp/channel-server.mjs'
 import { writeChannelLive, channelLive } from '../common/lib/channelmark.mjs'
+import { readChanCursor, writeChanCursor } from '../common/lib/chancursor.mjs'
 import { deliveryMode } from '../common/lib/config.mjs'
 import { registerActive } from './helpers.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -144,11 +145,29 @@ test('存活标记原语：deliveryMode≠hooks 时 writeChannelLive 写出新�
   assert.equal(channelLive(sid), true, 'auto 模式应写出新鲜存活标记')
 })
 
+test('pump 推进 cursor 但原样保留 init 写下的 Base（基线永不变）', () => {
+  const sid = 'sid-base'
+  writeSelf(sid, 'amber-fox')
+  ensureInbox('amber-fox')
+  // 模拟 main() init：Base = inbox 当前 max，cursor = 同值；broadcast 侧留 null。
+  writeChanCursor(sid, { broadcast: null, inbox: '00BASE', broadcastBase: null, inboxBase: '00BASE' })
+  // init 后到来的新私信 id > Base → 泵应推送并推进 cursor，但 Base 不动。
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
+    { id: '01NEW', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'after-init', reply_to: null })
+  const server = buildChannelServer()
+  spyNotifications(server)
+  pump(server, sid, 'amber-fox')
+  const c = readChanCursor(sid)
+  assert.equal(c.inbox, '01NEW', '泵应把 inbox cursor 推进到新消息')
+  assert.equal(c.inboxBase, '00BASE', 'Base 必须原样保留（永不变）')
+  assert.equal(c.broadcastBase, null, '未触及的 Base 也须保留')
+})
+
 test('hooks 模式：channel-server 不写标记（源中以 deliveryMode()!==hooks 守卫）', () => {
   const src = readFileSync(
     join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors-channel', 'mcp', 'channel-server.mjs'),
     'utf8')
   assert.match(src, /import\s*\{\s*writeChannelLive\s*\}\s*from\s*['"][^'"]*channelmark\.mjs['"]/, '应 import writeChannelLive')
   assert.match(src, /deliveryMode\(\)\s*!==\s*['"]hooks['"]/, '应以 deliveryMode()!==hooks 守卫写标记')
-  assert.match(src, /writeChannelLive\(sid\)/, '应调用 writeChannelLive(sid)')
+  assert.match(src, /writeChannelLive\(sid,\s*deliveryMode\(\)\)/, '应调用 writeChannelLive(sid, deliveryMode())')
 })

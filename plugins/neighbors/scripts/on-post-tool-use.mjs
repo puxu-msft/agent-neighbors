@@ -4,6 +4,8 @@ import { readStdin } from './lib/stdin.mjs'
 import { idleWatchEnabled, idleWakeMode } from './lib/config.mjs'
 import { watcherLive, shouldNudge } from './lib/watch.mjs'
 import { beat } from './lib/heartbeat.mjs'
+import { channelMode } from './lib/channelmark.mjs'
+import { channelPushed } from './lib/chancursor.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -13,14 +15,21 @@ if (!alias) process.exit(0)
 beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）
 
 const { messages, commit } = collectUnread(sid, alias)
+// 内容去重（仅 EXPLICIT channel 模式，env-agnostic 读标记）：channel 已推送的消息不再经钩子重复注入，
+// 但仍 commit（推进读状态，否则已推消息会堆积）。display = 积压 + 尚未推送（仍须钩子显示）。
+// auto/无标记 → channelMode!=='channel' → display=全部（Step-1 行为，绝不抑制）。
+const dedup = channelMode(sid) === 'channel'
+const display = dedup ? messages.filter((m) => !channelPushed(sid, m)) : messages
 // 仅旧版 agent 模式：watcher 已死且启用时，活动期顺带提醒 re-arm（节流，避免刷屏）。
 // hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装，无需 agent 介入。
 let needArm = false
 if (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid)) needArm = shouldNudge(sid)
-if (messages.length === 0 && !needArm) process.exit(0)
+// 有未读就必须 commit（含 channel 已推送的，否则它们永远 unread 堆积）；显示与否另算。
+if (messages.length > 0) commit()
+if (display.length === 0 && !needArm) process.exit(0)
 
 let ctx = ''
-if (messages.length > 0) { commit(); ctx = formatMessages(messages) }
+if (display.length > 0) ctx = formatMessages(display)
 if (needArm) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
   ctx += (ctx ? '\n\n' : '') +

@@ -6,7 +6,7 @@ import { mkdtempSync, realpathSync, utimesSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { channelLiveFile } from '../common/lib/paths.mjs'
-import { writeChannelLive, channelLive } from '../common/lib/channelmark.mjs'
+import { writeChannelLive, channelLive, channelMode } from '../common/lib/channelmark.mjs'
 
 const SID = 's-chan-mark'
 
@@ -17,7 +17,7 @@ beforeEach(() => {
 })
 
 test('writeChannelLive 后 channelLive → true（新鲜）', () => {
-  writeChannelLive(SID)
+  writeChannelLive(SID, 'channel')
   assert.equal(existsSync(channelLiveFile(SID)), true, '应写出标记文件')
   assert.equal(channelLive(SID), true)
 })
@@ -27,7 +27,7 @@ test('标记缺失 → channelLive false（保守，让钩子继续武装）', (
 })
 
 test('标记陈旧（mtime 早于 TTL）→ channelLive false', () => {
-  writeChannelLive(SID)
+  writeChannelLive(SID, 'channel')
   const f = channelLiveFile(SID)
   const past = (Date.now() - 90_000) / 1000 // now-90s，越过 60s TTL
   utimesSync(f, past, past)
@@ -36,4 +36,29 @@ test('标记陈旧（mtime 早于 TTL）→ channelLive false', () => {
 
 test('坏 sid → channelLive false（不抛，assertSid 异常被吞）', () => {
   assert.equal(channelLive('bad sid!'), false)
+})
+
+test('channelMode 新鲜时返回承载的 mode（round-trip channel/auto）', () => {
+  writeChannelLive(SID, 'channel')
+  assert.equal(channelMode(SID), 'channel')
+  writeChannelLive(SID, 'auto')
+  assert.equal(channelMode(SID), 'auto')
+})
+
+test('channelMode 默认 mode=auto', () => {
+  writeChannelLive(SID)
+  assert.equal(channelMode(SID), 'auto')
+})
+
+test('channelMode 陈旧（mtime 越过 TTL）→ null', () => {
+  writeChannelLive(SID, 'channel')
+  const f = channelLiveFile(SID)
+  const past = (Date.now() - 90_000) / 1000
+  utimesSync(f, past, past)
+  assert.equal(channelMode(SID), null)
+})
+
+test('channelMode 缺失/坏 sid → null', () => {
+  assert.equal(channelMode('s-never-written'), null)
+  assert.equal(channelMode('bad sid!'), null)
 })

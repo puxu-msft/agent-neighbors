@@ -19,7 +19,7 @@
     "DELIVERY_MODE": {
       "type": "string",
       "title": "投递模式 (Delivery mode)",
-      "description": "唤醒去重协调：\"auto\"（默认）= channel server 在运行时，本插件的 idle-rewake 让位、由 channel 推送负责唤醒，避免双重（内容-less）唤醒；\"channel\" = 强制让位；\"hooks\" = 忽略 channel、始终由 idle-rewake 唤醒。安全：让位只抑制冗余唤醒，绝不丢消息——内容仍经 channel 推送与下次活动的生命周期钩子投递。",
+      "description": "投递去重协调：\"auto\"（默认）= channel server 在运行时，本插件的 idle-rewake 让位、由 channel 推送负责唤醒，仅去重（内容-less）唤醒；\"channel\" = 强制让位，并额外做内容去重——channel 已推送的消息不再经生命周期钩子（PostToolUse/Stop）重复注入（避免同一邻居消息既以 <channel> 事件、又以 📨 钩子注入显示两次），但仍 commit 推进读状态；\"hooks\" = 忽略 channel、始终由 idle-rewake 唤醒。安全：每条消息恰好显示一次（经 channel 或钩子，绝不为零）——积压与尚未推送的消息仍由钩子投递。",
       "default": "auto"
     },
     "BROADCAST_MIN_INTERVAL": {

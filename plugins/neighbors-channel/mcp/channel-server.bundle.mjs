@@ -31187,11 +31187,21 @@ import { mkdirSync as mkdirSync3 } from "node:fs";
 import { dirname as dirname3 } from "node:path";
 function readChanCursor(sid) {
   const c = readJson(chanCursorFile(sid));
-  return { broadcast: c?.broadcast ?? null, inbox: c?.inbox ?? null };
+  return {
+    broadcast: c?.broadcast ?? null,
+    inbox: c?.inbox ?? null,
+    broadcastBase: c?.broadcastBase ?? null,
+    inboxBase: c?.inboxBase ?? null
+  };
 }
 function writeChanCursor(sid, cur) {
   mkdirSync3(dirname3(chanCursorFile(sid)), { recursive: true });
-  atomicWriteJson(chanCursorFile(sid), { broadcast: cur.broadcast ?? null, inbox: cur.inbox ?? null });
+  atomicWriteJson(chanCursorFile(sid), {
+    broadcast: cur.broadcast ?? null,
+    inbox: cur.inbox ?? null,
+    broadcastBase: cur.broadcastBase ?? null,
+    inboxBase: cur.inboxBase ?? null
+  });
 }
 
 // common/lib/sessions.mjs
@@ -31452,13 +31462,13 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
 }
 
 // common/lib/channelmark.mjs
-import { writeFileSync as writeFileSync2, statSync, mkdirSync as mkdirSync4 } from "node:fs";
+import { writeFileSync as writeFileSync2, statSync, readFileSync as readFileSync3, mkdirSync as mkdirSync4 } from "node:fs";
 import { dirname as dirname4 } from "node:path";
-function writeChannelLive(sid) {
+function writeChannelLive(sid, mode = "auto") {
   try {
     const f = channelLiveFile(sid);
     mkdirSync4(dirname4(f), { recursive: true });
-    writeFileSync2(f, String(Date.now()));
+    writeFileSync2(f, String(mode));
   } catch {
   }
 }
@@ -31509,7 +31519,7 @@ function pump(server, sid, alias) {
     }).catch(() => {
     });
   }
-  writeChanCursor(sid, { broadcast: maxB, inbox: maxI });
+  writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase });
 }
 function buildChannelServer() {
   const server = new McpServer(
@@ -31547,8 +31557,10 @@ async function main() {
   const alias = await resolveAlias(sid);
   if (!alias) return;
   const markChannelLive = deliveryMode() !== "hooks";
-  if (markChannelLive) writeChannelLive(sid);
-  writeChanCursor(sid, { broadcast: maxId(broadcastDir()), inbox: maxInboxId(alias) });
+  if (markChannelLive) writeChannelLive(sid, deliveryMode());
+  const baseB = maxId(broadcastDir());
+  const baseI = maxInboxId(alias);
+  writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI });
   let timer = null;
   const debouncedPump = () => {
     if (timer) return;
@@ -31566,7 +31578,7 @@ async function main() {
     }
   }
   setInterval(() => {
-    if (markChannelLive) writeChannelLive(sid);
+    if (markChannelLive) writeChannelLive(sid, deliveryMode());
     pump(server, sid, alias);
   }, 3e4).unref?.();
   pump(server, sid, alias);

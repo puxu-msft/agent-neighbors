@@ -70,7 +70,8 @@ export function pump(server, sid, alias) {
       params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
     }).catch(() => { /* 推送 best-effort：未启用 channel / 传输异常时静默丢弃，不崩溃 */ })
   }
-  writeChanCursor(sid, { broadcast: maxB, inbox: maxI })
+  // 推进游标但原样保留 init 写下的 Base（基线永不变——钩子靠它划分积压 vs 已推送）。
+  writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase })
 }
 
 export function buildChannelServer() {
@@ -106,9 +107,13 @@ async function main() {
   // operational(别名已就绪)且非 hooks 模式：写存活标记,令核心插件 idle-rewake 让位(去重内容-less 唤醒)。
   // 仅协调 WAKE——不碰消息文件/游标/commit;标记由下方 30s tick 持续刷新(< 60s TTL),server 死后转陈旧钩子恢复。
   const markChannelLive = deliveryMode() !== 'hooks'
-  if (markChannelLive) writeChannelLive(sid)
+  if (markChannelLive) writeChannelLive(sid, deliveryMode())
   // 把游标初始化到当前 max，避免重放积压（生命周期钩子已负责投递历史消息）。
-  writeChanCursor(sid, { broadcast: maxId(broadcastDir()), inbox: maxInboxId(alias) })
+  // 同时写下 Base 基线（= 此刻 max）——init 写一次，此后泵只推进 cursor、原样保留 Base。
+  // 钩子据 Base 划分：id ≤ Base 为积压（钩子投递）；Base < id ≤ cursor 为 channel 已推（钩子去重）。
+  const baseB = maxId(broadcastDir())
+  const baseI = maxInboxId(alias)
+  writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI })
   // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null
   const debouncedPump = () => {
@@ -122,7 +127,7 @@ async function main() {
   }
   // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙；顺带刷新存活标记保持新鲜（< 60s TTL）。
   setInterval(() => {
-    if (markChannelLive) writeChannelLive(sid)
+    if (markChannelLive) writeChannelLive(sid, deliveryMode())
     pump(server, sid, alias)
   }, 30000).unref?.()
   pump(server, sid, alias)
