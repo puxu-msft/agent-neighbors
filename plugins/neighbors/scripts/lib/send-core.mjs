@@ -1,7 +1,7 @@
 // send-core：消息发送的单一实现，供 chat 的 send 工具与 channel 的 reply 工具共用。
 // 仅依赖 common/lib（node:-only + 本目录模块），install-by-copy 安全。
-import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, assertAlias } from './paths.mjs'
-import { writeMessage, listMessages } from './store.mjs'
+import { assertAlias } from './paths.mjs'
+import { getMessageStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
@@ -22,15 +22,15 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
   if (to === 'broadcast') {
     const min = broadcastMinInterval()
     if (min > 0) {
-      const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min)
+      const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: 'broadcast' }), from, Date.now(), min)
       if (wait > 0) throw new Error(`广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`)
     }
-    writeMessage(broadcastDir(), broadcastTmpDir(), row); base = `已发送广播（id=${row.id}）。`
+    await getMessageStore().publish({ kind: 'broadcast' }, row); base = `已发送广播（id=${row.id}）。`
   } else {
     assertAlias(to)
     if (to === from) throw new Error('to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
-    writeMessage(inboxNew(to), inboxTmp(to), row); base = `已发送给 ${to}（id=${row.id}）。`
+    await getMessageStore().publish({ kind: 'inbox', alias: to, box: 'new' }, row); base = `已发送给 ${to}（id=${row.id}）。`
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
   if (!expects_reply) return base

@@ -31144,6 +31144,21 @@ function readJson(file2) {
     return null;
   }
 }
+function maxId(dir) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  let m = null;
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    const id = n.slice(0, -5);
+    if (m === null || id > m) m = id;
+  }
+  return m;
+}
 function shortRef(id) {
   return typeof id === "string" && id.length > 6 ? id.slice(-6) : id ?? "";
 }
@@ -31402,6 +31417,72 @@ function lockList() {
   }));
 }
 
+// common/lib/storage/fs/message.mjs
+import { join as join5 } from "node:path";
+import { unlinkSync as unlinkSync2 } from "node:fs";
+var ID_RE = /^[A-Za-z0-9_-]+$/;
+function loc(channel) {
+  if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
+  if (channel.kind === "inbox") {
+    const box = channel.box || "new";
+    return { dir: box === "cur" ? inboxCur(channel.alias) : inboxNew(channel.alias), tmp: inboxTmp(channel.alias) };
+  }
+  throw new Error(`\u672A\u77E5 channel\uFF1A${JSON.stringify(channel)}`);
+}
+function createFsMessageStore() {
+  return {
+    // FS 排序令牌 = msg.id（单机单时钟）。返回 order 以统一契约（Redis 阶段返回 seq）。
+    async publish(channel, msg) {
+      const { dir, tmp } = loc(channel);
+      writeMessage(dir, tmp, msg);
+      return { order: msg.id };
+    },
+    async list(channel) {
+      const { dir } = loc(channel);
+      return listMessages(dir).map((m) => ({ ...m, _order: m.id }));
+    },
+    async maxId(channel) {
+      const { dir } = loc(channel);
+      return maxId(dir);
+    },
+    // 单一胜出：用 O_EXCL 抢建 cur/<id>（Win32 rename 非可靠单胜出，createJsonExclusive 在 Win32+POSIX 皆原子独占）。
+    // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
+    async claim(alias, id) {
+      if (!ID_RE.test(id)) return false;
+      const src = join5(inboxNew(alias), `${id}.json`);
+      const dst = join5(inboxCur(alias), `${id}.json`);
+      const msg = readJson(src);
+      if (!msg) return false;
+      const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
+      try {
+        unlinkSync2(src);
+      } catch {
+      }
+      return won;
+    }
+  };
+}
+
+// common/lib/storage/index.mjs
+function backendFor(port) {
+  const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
+  const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || "").toLowerCase();
+  return per || g;
+}
+function pick2(port, fsMake) {
+  const b = backendFor(port);
+  if (b !== "fs") throw new Error(`\u9636\u6BB5 1 \u4EC5\u652F\u6301 fs \u540E\u7AEF\uFF08${port}=${b}\uFF09\uFF1BRedis \u5728\u9636\u6BB5 2`);
+  return fsMake();
+}
+var singletons = /* @__PURE__ */ new Map();
+function singleton(name, make) {
+  if (!singletons.has(name)) singletons.set(name, make());
+  return singletons.get(name);
+}
+function getMessageStore() {
+  return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
+}
+
 // common/lib/ratelimit.mjs
 function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   if (!(minIntervalSec > 0)) return 0;
@@ -31577,16 +31658,16 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
   if (to === "broadcast") {
     const min = broadcastMinInterval();
     if (min > 0) {
-      const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min);
+      const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: "broadcast" }), from, Date.now(), min);
       if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
     }
-    writeMessage(broadcastDir(), broadcastTmpDir(), row);
+    await getMessageStore().publish({ kind: "broadcast" }, row);
     base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
   } else {
     assertAlias(to);
     if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
     if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
-    writeMessage(inboxNew(to), inboxTmp(to), row);
+    await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
     base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
