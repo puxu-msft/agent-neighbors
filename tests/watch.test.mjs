@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, watchPidFile, watchDir } from '../scripts/lib/paths.mjs'
-import { writeMessage } from '../scripts/lib/store.mjs'
-import { hasUnread } from '../scripts/lib/deliver.mjs'
-import { runWatcher, watcherLive, claimWatchPid, clearWatchPid, shouldNudge } from '../scripts/lib/watch.mjs'
+import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, watchPidFile, watchDir } from '../common/lib/paths.mjs'
+import { writeMessage } from '../common/lib/store.mjs'
+import { hasUnread } from '../common/lib/deliver.mjs'
+import { runWatcher, watcherLive, claimWatchPid, clearWatchPid, shouldNudge } from '../common/lib/watch.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))

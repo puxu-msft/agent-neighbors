@@ -4,8 +4,8 @@ import { mkdtempSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { ensureDirs, broadcastDir } from '../scripts/lib/paths.mjs'
-import { listMessages } from '../scripts/lib/store.mjs'
+import { ensureDirs, broadcastDir } from '../common/lib/paths.mjs'
+import { listMessages } from '../common/lib/store.mjs'
 
 let dir
 beforeEach(() => {
@@ -16,9 +16,9 @@ beforeEach(() => {
 test('5 进程各写 50 条，共 250 文件无丢失无半写', async () => {
   const worker = join(dir, 'worker.mjs')
   writeFileSync(worker, `
-import { writeMessage } from '${join(process.cwd(), 'scripts/lib/store.mjs')}'
-import { broadcastDir, broadcastTmpDir } from '${join(process.cwd(), 'scripts/lib/paths.mjs')}'
-import { ulid } from '${join(process.cwd(), 'scripts/lib/ulid.mjs')}'
+import { writeMessage } from '${join(process.cwd(), 'common/lib/store.mjs')}'
+import { broadcastDir, broadcastTmpDir } from '${join(process.cwd(), 'common/lib/paths.mjs')}'
+import { ulid } from '${join(process.cwd(), 'common/lib/ulid.mjs')}'
 const from = process.argv[2], n = Number(process.argv[3])
 for (let i = 0; i < n; i++) writeMessage(broadcastDir(), broadcastTmpDir(), { id: ulid(), from, to: 'broadcast', body: 'x'.repeat(2000) })
 `)

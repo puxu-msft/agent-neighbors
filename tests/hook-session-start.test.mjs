@@ -4,9 +4,9 @@ import { mkdtempSync, existsSync, realpathSync, statSync, utimesSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { broadcastDir, broadcastTmpDir } from '../scripts/lib/paths.mjs'
-import { writeMessage } from '../scripts/lib/store.mjs'
-import { readCursor } from '../scripts/lib/cursor.mjs'
+import { broadcastDir, broadcastTmpDir } from '../common/lib/paths.mjs'
+import { writeMessage } from '../common/lib/store.mjs'
+import { readCursor } from '../common/lib/cursor.mjs'
 
 let dir, cfg
 beforeEach(() => {
@@ -16,7 +16,7 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
 })
 function runHook(script, input) {
-  return execFileSync('node', [join(process.cwd(), 'scripts', script)], {
+  return execFileSync('node', [join(process.cwd(), 'plugins', 'neighbors', 'scripts', script)], {
     input: JSON.stringify(input),
     env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, CLAUDE_CONFIG_DIR: cfg, NEIGHBORS_DIR: '' },
     encoding: 'utf8',

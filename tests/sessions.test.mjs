@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs } from '../scripts/lib/paths.mjs'
-import { writeSelf } from '../scripts/lib/identity.mjs'
-import { activeSessions, onlineAliases, registryLooksStale } from '../scripts/lib/sessions.mjs'
+import { ensureDirs } from '../common/lib/paths.mjs'
+import { writeSelf } from '../common/lib/identity.mjs'
+import { activeSessions, onlineAliases, registryLooksStale } from '../common/lib/sessions.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
 let proj

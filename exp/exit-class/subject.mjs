@@ -5,7 +5,7 @@
 // 使一次真实拆除里能分开测两个量——harness 标签（通知）× 叶子退出实情（本日志）。
 import { writeFileSync, appendFileSync, rmSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { watchPidFile, watchDir } from '../../scripts/lib/paths.mjs'
+import { watchPidFile, watchDir } from '../../common/lib/paths.mjs'
 
 const sid = process.argv[2]
 const logFile = process.argv[3]

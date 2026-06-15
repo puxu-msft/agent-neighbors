@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../scripts/lib/paths.mjs'
-import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
-import { collectUnread, formatMessages } from '../scripts/lib/deliver.mjs'
+import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../common/lib/paths.mjs'
+import { writeMessage, listMessages } from '../common/lib/store.mjs'
+import { collectUnread, formatMessages } from '../common/lib/deliver.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))

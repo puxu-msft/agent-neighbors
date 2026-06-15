@@ -3,12 +3,12 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
-import { broadcastDir, inboxNew, inboxCur } from '../scripts/lib/paths.mjs'
-import { listMessages, maxId } from '../scripts/lib/store.mjs'
-import { maxInboxId, formatMessages } from '../scripts/lib/deliver.mjs'
-import { aliasForSession } from '../scripts/lib/identity.mjs'
-import { readChanCursor, writeChanCursor } from '../scripts/lib/chancursor.mjs'
-import { handlers } from './neighbors-server.mjs'
+import { broadcastDir, inboxNew, inboxCur } from '../../../common/lib/paths.mjs'
+import { listMessages, maxId } from '../../../common/lib/store.mjs'
+import { maxInboxId, formatMessages } from '../../../common/lib/deliver.mjs'
+import { aliasForSession } from '../../../common/lib/identity.mjs'
+import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
+import { sendMessage } from '../../../common/lib/send-core.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
@@ -75,7 +75,7 @@ export function buildChannelServer() {
   const server = new McpServer(
     { name: 'channel', version: '0.1.0' },
     { capabilities: { experimental: { 'claude/channel': {} } }, instructions: INSTRUCTIONS })
-  // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 handlers.send。
+  // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 send-core.sendMessage。
   server.registerTool('reply',
     { description: '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。',
       inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional() } },
@@ -83,7 +83,7 @@ export function buildChannelServer() {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
       const from = await resolveAlias(sid, replyResolveBudget())
       if (!from) throw new Error('本会话别名尚未就绪，请稍后重试。')
-      return { content: [{ type: 'text', text: await handlers.send({ from, to, body, reply_to: reply_to ?? null }) }] }
+      return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null }) }] }
     })
   return server
 }

@@ -4,11 +4,11 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { ensureDirs, ensureInbox, inboxNew, inboxTmp, broadcastDir, broadcastTmpDir } from '../scripts/lib/paths.mjs'
-import { writeMessage, listMessages } from '../scripts/lib/store.mjs'
-import { writeSelf } from '../scripts/lib/identity.mjs'
-import { writeCursor, readCursor } from '../scripts/lib/cursor.mjs'
-import { collectUnread } from '../scripts/lib/deliver.mjs'
+import { ensureDirs, ensureInbox, inboxNew, inboxTmp, broadcastDir, broadcastTmpDir } from '../common/lib/paths.mjs'
+import { writeMessage, listMessages } from '../common/lib/store.mjs'
+import { writeSelf } from '../common/lib/identity.mjs'
+import { writeCursor, readCursor } from '../common/lib/cursor.mjs'
+import { collectUnread } from '../common/lib/deliver.mjs'
 
 let dir
 beforeEach(() => {
@@ -17,7 +17,7 @@ beforeEach(() => {
   ensureDirs()
 })
 function runHook(input, extraEnv = {}) {
-  return execFileSync('node', [join(process.cwd(), 'scripts/on-stop.mjs')], {
+  return execFileSync('node', [join(process.cwd(), 'plugins/neighbors/scripts/on-stop.mjs')], {
     input: JSON.stringify(input),
     env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, NEIGHBORS_DIR: '', ...extraEnv },
     encoding: 'utf8',

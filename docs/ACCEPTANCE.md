@@ -27,7 +27,7 @@ skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 现为 `mcp__
 
 - [x] **历史真机验证（2026-06-13，会话 violet-crane，更名前）**：彼时真实 id = `mcp__plugin_neighbors_neighbors__neighbors_{list,send,status,read}`，**证实 id 结构 = `mcp__plugin_<插件名>_<.mcp.json server key>__<registerTool 名>`**。
 - [ ] **更名后需复验**：现 server key=`chat`、registerTool 名去前缀 → 按上述结构推导新 id = `mcp__plugin_neighbors_chat__{send,list,status,read}`，已据此更新 `allowed-tools`。重装后真机确认实际 id 与之一致（结构确定，风险低）。
-- [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `scripts/lib/config.mjs`。（注：本会话的 Bash 子进程未携带该 env，需在 neighbors 钩子内确认。）
+- [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `common/lib/config.mjs`。（注：本会话的 Bash 子进程未携带该 env，需在 neighbors 钩子内确认。）
 
 ## 4. 验收保留项 2 —— 命令与 skill 加载/触发
 

@@ -35,11 +35,11 @@ jobs:
       - name: Test suite
         run: npm test
 
-      - name: Bundle freshness (rebuild must produce no diff)
+      - name: Bundle + naked-lib freshness (rebuild must produce no diff)
         run: |
-          npm run build
-          git diff --exit-code -- mcp/neighbors-server.bundle.mjs \
-            || (echo "::error::提交的 bundle 与源码不一致，请运行 npm run build 并提交" && exit 1)
+          node build/build.mjs
+          git diff --exit-code -- plugins/ common/ \
+            || (echo "::error::提交的 bundle / 裸 lib 副本与源码不一致，请运行 npm run build 并提交" && exit 1)
 
   audit:
     # 独立 job：与测试失败可区分；保持阻断（安全优先，曾据此拦下 esbuild 高危告警）。

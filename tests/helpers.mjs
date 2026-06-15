@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { writeSelf } from '../scripts/lib/identity.mjs'
-import { claudeConfigDir } from '../scripts/lib/sessions.mjs'
+import { writeSelf } from '../common/lib/identity.mjs'
+import { claudeConfigDir } from '../common/lib/sessions.mjs'
 
 let seq = 0
 // 模拟一个活跃同作用域会话：写 .self（sid→alias）+ 在 PID 注册表写一条 alive 记录（pid=本进程）。

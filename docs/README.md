@@ -14,12 +14,15 @@
 
 | 关注点 | 文件 |
 |---|---|
-| 路径解析 / 作用域锚定 | `scripts/lib/paths.mjs` |
-| 存储（file-per-message / maildir / 原子写） | `scripts/lib/store.mjs` |
-| 在线发现 / 注册表韧性 | `scripts/lib/sessions.mjs` |
-| 投递 / 未读收集 / 渲染 | `scripts/lib/deliver.mjs` |
-| GC（广播水位线 / cur / 死会话） | `scripts/lib/gc.mjs` |
-| 配置解析 | `scripts/lib/config.mjs` |
-| 限频 | `scripts/lib/ratelimit.mjs` |
-| 钩子 | `scripts/on-{session-start,post-tool-use,stop}.mjs` |
-| MCP 工具（chat: send/list/status/read） | `mcp/neighbors-server.mjs` |
+| 路径解析 / 作用域锚定 | `common/lib/paths.mjs` |
+| 存储（file-per-message / maildir / 原子写） | `common/lib/store.mjs` |
+| 在线发现 / 注册表韧性 | `common/lib/sessions.mjs` |
+| 投递 / 未读收集 / 渲染 | `common/lib/deliver.mjs` |
+| 发送核心（写消息，两 server 共用） | `common/lib/send-core.mjs` |
+| GC（广播水位线 / cur / 死会话） | `common/lib/gc.mjs` |
+| 配置解析 | `common/lib/config.mjs` |
+| 限频 | `common/lib/ratelimit.mjs` |
+| 钩子 | `plugins/neighbors/scripts/on-{session-start,post-tool-use,stop}.mjs` |
+| idle 唤醒 / watcher | `plugins/neighbors/scripts/{idle-rewake,watcher-run}.mjs` |
+| MCP 工具（chat: send/list/status/read/lock） | `plugins/neighbors/mcp/neighbors-server.mjs` |
+| channel 实时推送（研究预览，push + reply） | `plugins/neighbors-channel/mcp/channel-server.mjs` |

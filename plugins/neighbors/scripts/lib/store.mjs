@@ -1,0 +1,55 @@
+import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+
+export function writeMessage(dir, tmpDir, obj) {
+  mkdirSync(tmpDir, { recursive: true })
+  mkdirSync(dir, { recursive: true })
+  const name = `${obj.id}.json`
+  const tmp = join(tmpDir, name)
+  writeFileSync(tmp, JSON.stringify(obj))
+  renameSync(tmp, join(dir, name))
+}
+export function listMessages(dir) {
+  let names
+  try { names = readdirSync(dir) } catch { return [] }
+  const out = []
+  for (const n of names.filter((x) => x.endsWith('.json')).sort()) {
+    try { out.push(JSON.parse(readFileSync(join(dir, n), 'utf8'))) } catch { /* 跳过坏文件 */ }
+  }
+  return out
+}
+export function moveMessage(fromDir, toDir, id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) return false // 防 id 含路径穿越字符
+  const name = `${id}.json`
+  try { mkdirSync(toDir, { recursive: true }); renameSync(join(fromDir, name), join(toDir, name)); return true } catch { return false }
+}
+export function atomicWriteJson(file, obj) {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp.${process.pid}`
+  writeFileSync(tmp, JSON.stringify(obj))
+  renameSync(tmp, file)
+}
+// O_EXCL 原子建（锁获取用）：存在即返回 false 不覆盖；区别于 atomicWriteJson（覆盖语义）。POC 实测原子独占。
+export function createJsonExclusive(file, obj) {
+  mkdirSync(dirname(file), { recursive: true })
+  try { writeFileSync(file, JSON.stringify(obj), { flag: 'wx' }); return true }
+  catch (e) { if (e.code === 'EEXIST') return false; throw e }
+}
+export function readJson(file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null }
+}
+export function maxId(dir) {
+  let names
+  try { names = readdirSync(dir) } catch { return null }
+  let m = null
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue
+    const id = n.slice(0, -5)
+    if (m === null || id > m) m = id
+  }
+  return m
+}
+// 消息短引用：取 ULID 末 6 位作为人类可引用的编号（线程化用）。短 id 原样；空→''。
+export function shortRef(id) {
+  return typeof id === 'string' && id.length > 6 ? id.slice(-6) : (id ?? '')
+}

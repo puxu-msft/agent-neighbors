@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import {
   neighborsDir, neighborsDirFor, ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir,
   inboxNew, inboxCur, inboxTmp, statusFile, selfFile, cursorFile,
-} from '../scripts/lib/paths.mjs'
+} from '../common/lib/paths.mjs'
 
 let dir
 beforeEach(() => {
@@ -49,7 +49,7 @@ test('路径正确', () => {
   assert.equal(statusFile('a'), join(b, 'status', 'a.json'))
 })
 test('assertAlias 接受合法别名、拒绝穿越', async () => {
-  const { assertAlias } = await import('../scripts/lib/paths.mjs')
+  const { assertAlias } = await import('../common/lib/paths.mjs')
   assert.equal(assertAlias('amber-fox'), 'amber-fox')
   assert.equal(assertAlias('a'), 'a')
   assert.equal(assertAlias('amber-fox-2'), 'amber-fox-2')

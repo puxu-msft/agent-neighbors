@@ -8,12 +8,12 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
-import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../scripts/lib/paths.mjs'
-import { writeMessage } from '../scripts/lib/store.mjs'
-import { claimWatchPid, watcherLive } from '../scripts/lib/watch.mjs'
+import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../common/lib/paths.mjs'
+import { writeMessage } from '../common/lib/store.mjs'
+import { claimWatchPid, watcherLive } from '../common/lib/watch.mjs'
 import { registerActive } from './helpers.mjs'
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'idle-rewake.mjs')
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors', 'scripts', 'idle-rewake.mjs')
 const ALIAS = 'amber-fox'
 const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
 

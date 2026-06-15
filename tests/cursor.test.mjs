@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs } from '../scripts/lib/paths.mjs'
-import { readCursor, writeCursor } from '../scripts/lib/cursor.mjs'
+import { ensureDirs } from '../common/lib/paths.mjs'
+import { readCursor, writeCursor } from '../common/lib/cursor.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))

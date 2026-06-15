@@ -6,8 +6,13 @@
   "plugins": [
     {
       "name": "neighbors",
-      "source": "./",
+      "source": "./plugins/neighbors",
       "description": "同项目跨会话消息插件"
+    },
+    {
+      "name": "neighbors-channel",
+      "source": "./plugins/neighbors-channel",
+      "description": "邻居消息实时推送(channel,研究预览)"
     }
   ]
 }

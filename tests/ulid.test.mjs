@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ulid } from '../scripts/lib/ulid.mjs'
+import { ulid } from '../common/lib/ulid.mjs'
 test('26 字符 Crockford', () => assert.match(ulid(), /^[0-9A-HJKMNP-TV-Z]{26}$/))
 test('递增时间 → 递增 id', () => {
   const a = ulid(1000)

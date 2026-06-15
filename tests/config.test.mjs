@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, idleWakeMode } from '../scripts/lib/config.mjs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, idleWakeMode } from '../common/lib/config.mjs'
+
+const CORE_PLUGIN_JSON = join(dirname(dirname(fileURLToPath(import.meta.url))), 'plugins/neighbors/.claude-plugin/plugin.json')
 
 const K = 'CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP'
 
@@ -18,7 +22,7 @@ test('continuationCap 防御式解析', () => {
 })
 
 test('plugin.json 声明 CONTINUATION_CAP 与解析器一致', () => {
-  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const p = JSON.parse(readFileSync(CORE_PLUGIN_JSON, 'utf8'))
   const c = p.userConfig?.CONTINUATION_CAP
   assert.ok(c, 'userConfig.CONTINUATION_CAP 必须存在')
   assert.equal(c.type, 'number')
@@ -36,7 +40,7 @@ test('neighborsScope 防御式解析', () => {
   delete process.env[K]
 })
 test('plugin.json 声明 SCOPE 与解析器一致', () => {
-  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const p = JSON.parse(readFileSync(CORE_PLUGIN_JSON, 'utf8'))
   const c = p.userConfig?.SCOPE
   assert.ok(c, 'userConfig.SCOPE 必须存在')
   assert.equal(c.type, 'string')
@@ -54,7 +58,7 @@ test('broadcastMinInterval 防御式解析（秒；默认 0=不限）', () => {
   delete process.env[K]
 })
 test('plugin.json 声明 BROADCAST_MIN_INTERVAL 与解析器一致', () => {
-  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const p = JSON.parse(readFileSync(CORE_PLUGIN_JSON, 'utf8'))
   const c = p.userConfig?.BROADCAST_MIN_INTERVAL
   assert.ok(c, 'userConfig.BROADCAST_MIN_INTERVAL 必须存在')
   assert.equal(c.type, 'number')
@@ -73,7 +77,7 @@ test('messageMaxChars / statusMaxChars 防御式解析（默认 0=不限）', ()
   }
 })
 test('plugin.json 声明 MESSAGE_MAX_CHARS / STATUS_MAX_CHARS（number，default 0）', () => {
-  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  const p = JSON.parse(readFileSync(CORE_PLUGIN_JSON, 'utf8'))
   for (const K of ['MESSAGE_MAX_CHARS', 'STATUS_MAX_CHARS']) {
     const c = p.userConfig?.[K]
     assert.ok(c, `userConfig.${K} 必须存在`)

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs } from '../scripts/lib/paths.mjs'
-import { generateAlias, writeSelf, readSelf, aliasForSession } from '../scripts/lib/identity.mjs'
-import { ADJECTIVES, ANIMALS } from '../scripts/lib/aliases.mjs'
+import { ensureDirs } from '../common/lib/paths.mjs'
+import { generateAlias, writeSelf, readSelf, aliasForSession } from '../common/lib/identity.mjs'
+import { ADJECTIVES, ANIMALS } from '../common/lib/aliases.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))

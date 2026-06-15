@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { canonicalizeResource } from '../scripts/lib/paths.mjs'
-import { conflict, isPrefix } from '../scripts/lib/lockoverlap.mjs'
-import { createJsonExclusive, readJson } from '../scripts/lib/store.mjs'
+import { canonicalizeResource } from '../common/lib/paths.mjs'
+import { conflict, isPrefix } from '../common/lib/lockoverlap.mjs'
+import { createJsonExclusive, readJson } from '../common/lib/store.mjs'
 
 test('canonicalizeResource：规范化', () => {
   assert.equal(canonicalizeResource('src/auth/'), 'src/auth')

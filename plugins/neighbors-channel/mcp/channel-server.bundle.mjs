@@ -11927,22 +11927,22 @@ function treeifyError(error51, mapper = (issue2) => issue2.message) {
   return result;
 }
 function toDotPath(_path) {
-  const segs2 = [];
+  const segs = [];
   const path = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
   for (const seg of path) {
     if (typeof seg === "number")
-      segs2.push(`[${seg}]`);
+      segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
-      segs2.push(`[${JSON.stringify(String(seg))}]`);
+      segs.push(`[${JSON.stringify(String(seg))}]`);
     else if (/[^\w$]/.test(seg))
-      segs2.push(`[${JSON.stringify(seg)}]`);
+      segs.push(`[${JSON.stringify(seg)}]`);
     else {
-      if (segs2.length)
-        segs2.push(".");
-      segs2.push(seg);
+      if (segs.length)
+        segs.push(".");
+      segs.push(seg);
     }
   }
-  return segs2.join("");
+  return segs.join("");
 }
 function prettifyError(error51) {
   const lines = [];
@@ -30951,30 +30951,27 @@ var StdioServerTransport = class {
   }
 };
 
-// mcp/channel-server.mjs
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { realpathSync as realpathSync3, mkdirSync as mkdirSync5, watch as fsWatch } from "node:fs";
+// plugins/neighbors-channel/mcp/channel-server.mjs
+import { fileURLToPath } from "node:url";
+import { realpathSync as realpathSync2, mkdirSync as mkdirSync4, watch as fsWatch } from "node:fs";
 
-// scripts/lib/paths.mjs
+// common/lib/paths.mjs
 import { mkdirSync, existsSync, realpathSync } from "node:fs";
 import { join, relative, sep, dirname, posix } from "node:path";
 import { execFileSync } from "node:child_process";
 
-// scripts/lib/config.mjs
+// common/lib/config.mjs
 function intOption(key, def = 0) {
   const n = parseInt(process.env[`CLAUDE_PLUGIN_OPTION_${key}`] ?? "", 10);
   return Number.isFinite(n) && n > 0 ? n : def;
 }
 var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
-var statusMaxChars = () => intOption("STATUS_MAX_CHARS");
-var heartbeatTtl = () => intOption("HEARTBEAT_TTL", 30);
-var lockHoldTtl = () => intOption("LOCK_HOLD_TTL", 1800);
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
 }
 
-// scripts/lib/paths.mjs
+// common/lib/paths.mjs
 var ALIAS_RE = /^[a-z0-9-]+$/;
 var SID_RE = /^[A-Za-z0-9_-]+$/;
 function assertAlias(alias) {
@@ -30984,17 +30981,6 @@ function assertAlias(alias) {
 function assertSid(sid) {
   if (typeof sid !== "string" || !SID_RE.test(sid)) throw new Error(`\u975E\u6CD5 session_id\uFF1A${sid}`);
   return sid;
-}
-function canonicalizeResource(raw) {
-  if (typeof raw !== "string") throw new Error("resource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
-  const s0 = raw.trim();
-  if (!s0) throw new Error("resource \u4E0D\u80FD\u4E3A\u7A7A");
-  if (!/^[A-Za-z0-9._/\\-]+$/.test(s0)) throw new Error(`resource \u542B\u975E\u6CD5\u5B57\u7B26\uFF1A${raw}`);
-  if (s0.replace(/\\/g, "/").startsWith("/")) throw new Error("resource \u5FC5\u987B\u662F\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\uFF08\u4E0D\u53EF\u7EDD\u5BF9\uFF09");
-  const s = posix.normalize(s0.replace(/\\/g, "/")).replace(/\/+$/, "");
-  if (s === "" || s === ".") throw new Error("resource \u4E0D\u80FD\u662F\u4ED3\u5E93\u6839");
-  if (s === ".." || s.startsWith("../")) throw new Error("resource \u4E0D\u53EF\u9003\u51FA\u4ED3\u5E93");
-  return s;
 }
 function envStartDir() {
   return process.env.NEIGHBORS_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -31069,23 +31055,14 @@ function inboxCur(alias) {
 function inboxTmp(alias) {
   return join(inboxDir(alias), "tmp");
 }
-function statusFile(alias) {
-  return join(neighborsDir(), "status", `${assertAlias(alias)}.json`);
-}
 function selfFile(sid) {
   return join(neighborsDir(), ".self", `${assertSid(sid)}.json`);
 }
 function chanCursorFile(sid) {
   return join(neighborsDir(), ".cursors", `${assertSid(sid)}.chan.json`);
 }
-function locksDir() {
-  return join(neighborsDir(), "locks");
-}
-function lockCapDir() {
-  return join(locksDir(), ".cap");
-}
 
-// scripts/lib/store.mjs
+// common/lib/store.mjs
 import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2 } from "node:fs";
 import { join as join2, dirname as dirname2 } from "node:path";
 function writeMessage(dir, tmpDir, obj) {
@@ -31118,16 +31095,6 @@ function atomicWriteJson(file2, obj) {
   writeFileSync(tmp, JSON.stringify(obj));
   renameSync(tmp, file2);
 }
-function createJsonExclusive(file2, obj) {
-  mkdirSync2(dirname2(file2), { recursive: true });
-  try {
-    writeFileSync(file2, JSON.stringify(obj), { flag: "wx" });
-    return true;
-  } catch (e) {
-    if (e.code === "EEXIST") return false;
-    throw e;
-  }
-}
 function readJson(file2) {
   try {
     return JSON.parse(readFileSync(file2, "utf8"));
@@ -31154,7 +31121,7 @@ function shortRef(id) {
   return typeof id === "string" && id.length > 6 ? id.slice(-6) : id ?? "";
 }
 
-// scripts/lib/timefmt.mjs
+// common/lib/timefmt.mjs
 var pad2 = (n) => String(n).padStart(2, "0");
 var yearNeeded = (nowMs) => {
   const m = new Date(nowMs).getMonth();
@@ -31176,7 +31143,7 @@ function timeLabel(tsISO, nowMs) {
   return clockOf(tsISO, nowMs);
 }
 
-// scripts/lib/deliver.mjs
+// common/lib/deliver.mjs
 var REMINDER = "\uFF08\u4EC5\u5728\u6D88\u606F\u786E\u5B9E\u9700\u8981\u4F60\u884C\u52A8\u6216\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u65E0\u9700\u5904\u7406\u5219\u7EE7\u7EED\u624B\u5934\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u4E3A\u4E86\u56DE\u590D\u800C\u56DE\u590D\u3002\uFF09";
 function maxInboxId(alias) {
   let mx = "";
@@ -31200,7 +31167,7 @@ ${lines.join("\n")}
 ${REMINDER}`;
 }
 
-// scripts/lib/identity.mjs
+// common/lib/identity.mjs
 function readSelf(sid) {
   return readJson(selfFile(sid));
 }
@@ -31208,7 +31175,7 @@ function aliasForSession(sid) {
   return readSelf(sid)?.alias ?? null;
 }
 
-// scripts/lib/chancursor.mjs
+// common/lib/chancursor.mjs
 import { mkdirSync as mkdirSync3 } from "node:fs";
 import { dirname as dirname3 } from "node:path";
 function readChanCursor(sid) {
@@ -31220,11 +31187,7 @@ function writeChanCursor(sid, cur) {
   atomicWriteJson(chanCursorFile(sid), { broadcast: cur.broadcast ?? null, inbox: cur.inbox ?? null });
 }
 
-// mcp/neighbors-server.mjs
-import { fileURLToPath } from "node:url";
-import { realpathSync as realpathSync2 } from "node:fs";
-
-// scripts/lib/sessions.mjs
+// common/lib/sessions.mjs
 import { readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
 import { join as join3 } from "node:path";
 import { homedir } from "node:os";
@@ -31269,10 +31232,6 @@ function scanRegistry() {
 function activeSessions() {
   return scanRegistry().active;
 }
-function registryLooksStale() {
-  const { jsonFiles, shaped } = scanRegistry();
-  return jsonFiles > 0 && shaped === 0;
-}
 function onlineAliases() {
   const ours = neighborsDir();
   const out = [];
@@ -31291,21 +31250,7 @@ function onlineAliases() {
   return out;
 }
 
-// scripts/lib/status.mjs
-function setStatus(alias, text) {
-  atomicWriteJson(statusFile(alias), { alias, text, ts: (/* @__PURE__ */ new Date()).toISOString() });
-}
-function getStatus(alias) {
-  return readJson(statusFile(alias));
-}
-function listWithStatus() {
-  return onlineAliases().map((o) => {
-    const s = getStatus(o.alias);
-    return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
-  });
-}
-
-// scripts/lib/ratelimit.mjs
+// common/lib/ratelimit.mjs
 function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   if (!(minIntervalSec > 0)) return 0;
   let last = 0;
@@ -31449,159 +31394,13 @@ function monotonicFactory(prng) {
   };
 }
 
-// scripts/lib/ulid.mjs
+// common/lib/ulid.mjs
 var factory = monotonicFactory();
 function ulid3(now = Date.now()) {
   return factory(now);
 }
 
-// scripts/lib/locks.mjs
-import { createHash } from "node:crypto";
-import { readdirSync as readdirSync3, renameSync as renameSync2, unlinkSync, mkdirSync as mkdirSync4 } from "node:fs";
-import { join as join4 } from "node:path";
-
-// scripts/lib/lockoverlap.mjs
-function segs(canonical) {
-  return canonical.split("/");
-}
-function isPrefix(p, q) {
-  return p.length <= q.length && p.every((s, i) => s === q[i]);
-}
-function conflict(a, b) {
-  const pa = segs(a), pb = segs(b);
-  return isPrefix(pa, pb) || isPrefix(pb, pa);
-}
-
-// scripts/lib/heartbeat.mjs
-function lastBeatMs(alias) {
-  const matches = onlineAliases().filter((o) => o.alias === alias);
-  let best = null;
-  for (const m of matches) {
-    const bt = readSelf(m.sid)?.beat_ts;
-    if (!bt) continue;
-    const ms = Date.parse(bt);
-    if (!Number.isNaN(ms) && (best === null || ms > best)) best = ms;
-  }
-  return best;
-}
-function aliveState(alias) {
-  const beat = lastBeatMs(alias);
-  if (beat === null) return "DEAD";
-  return Date.now() - beat < heartbeatTtl() * 1e3 ? "ENGAGED" : "AMBIGUOUS";
-}
-
-// scripts/lib/locks.mjs
-var capSeq = 0;
-function lockId(canonical) {
-  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
-}
-function lockPath(id) {
-  return join4(locksDir(), `${id}.json`);
-}
-function listLocks() {
-  let names;
-  try {
-    names = readdirSync3(locksDir());
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const n of names) {
-    if (!n.endsWith(".json")) continue;
-    const rec = readJson(join4(locksDir(), n));
-    if (rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string") out.push({ id: n.slice(0, -5), ...rec });
-  }
-  return out;
-}
-function reclaimable(rec, now = Date.now()) {
-  const beat = lastBeatMs(rec.holder_alias);
-  if (beat === null) return true;
-  const holdMs = lockHoldTtl() * 1e3;
-  if (holdMs > 0 && now - beat >= holdMs) return true;
-  if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
-  return false;
-}
-function steal(id) {
-  try {
-    mkdirSync4(lockCapDir(), { recursive: true });
-    const cap = join4(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
-    renameSync2(lockPath(id), cap);
-    try {
-      unlinkSync(cap);
-    } catch {
-    }
-  } catch {
-  }
-}
-function overlapsCanon(resA, canonB) {
-  let ca;
-  try {
-    ca = canonicalizeResource(resA);
-  } catch {
-    return false;
-  }
-  return conflict(ca, canonB);
-}
-var keyOf = (r) => `${r.acquired_ts}|${r.id}`;
-function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
-  const canonical = canonicalizeResource(resource);
-  const id = lockId(canonical);
-  for (let attempt = 0; attempt < 16; attempt++) {
-    let live = null;
-    for (const rec2 of listLocks()) {
-      if (!overlapsCanon(rec2.resource, canonical)) continue;
-      if (reclaimable(rec2)) {
-        steal(rec2.id);
-        continue;
-      }
-      live = rec2;
-      break;
-    }
-    if (live) {
-      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
-      return { held: false, resource: canonical, holder: live.holder_alias, holderState: aliveState(live.holder_alias), conflictResource: live.resource };
-    }
-    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS };
-    if (note) rec.note = String(note);
-    if (!createJsonExclusive(lockPath(id), rec)) continue;
-    const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id });
-    const rivals = listLocks().filter((r) => r.id !== id && !reclaimable(r) && overlapsCanon(r.resource, canonical));
-    if (rivals.some((r) => keyOf(r) < mineKey)) {
-      try {
-        unlinkSync(lockPath(id));
-      } catch {
-      }
-      ;
-      continue;
-    }
-    return { held: true, resource: canonical, holder: holderAlias };
-  }
-  return { held: false, resource: canonical, error: "retry-exhausted" };
-}
-function lockRelease(resource, holderAlias) {
-  const canonical = canonicalizeResource(resource);
-  const id = lockId(canonical);
-  const rec = readJson(lockPath(id));
-  if (!rec) return { released: false, reason: "not-found", resource: canonical };
-  if (rec.holder_alias !== holderAlias) return { released: false, reason: "not-holder", holder: rec.holder_alias, resource: canonical };
-  try {
-    unlinkSync(lockPath(id));
-  } catch {
-  }
-  return { released: true, resource: canonical };
-}
-function lockList() {
-  return listLocks().filter((r) => !reclaimable(r)).map((r) => ({
-    resource: r.resource,
-    holder: r.holder_alias,
-    state: aliveState(r.holder_alias),
-    acquired_ts: r.acquired_ts,
-    ttl_s: r.ttl_s || 0,
-    note: r.note
-  }));
-}
-
-// mcp/neighbors-server.mjs
+// common/lib/diag.mjs
 function diag(line) {
   if (process.env.NEIGHBORS_DIAG !== "0") {
     try {
@@ -31611,190 +31410,43 @@ function diag(line) {
     }
   }
 }
-function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
-  if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
+
+// common/lib/send-core.mjs
+async function sendMessage({ from, to, body, reply_to = null, expects_reply = false }) {
+  if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
+  if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
   assertAlias(from);
-  let r;
-  try {
-    r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note });
-  } catch (e) {
-    throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
+  const text = body ?? "";
+  const max = messageMaxChars();
+  if (max > 0 && text.length > max) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`);
+  const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
+  if (expects_reply) row.expects_reply = true;
+  let base;
+  if (to === "broadcast") {
+    const min = broadcastMinInterval();
+    if (min > 0) {
+      const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min);
+      if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
+    }
+    writeMessage(broadcastDir(), broadcastTmpDir(), row);
+    base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
+  } else {
+    assertAlias(to);
+    if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
+    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
+    writeMessage(inboxNew(to), inboxTmp(to), row);
+    base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
   }
-  diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? " reentrant=1" : ""}${r.held ? "" : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ""}${wait ? " wait=1" : ""}`);
-  if (r.held) return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${r.resource}${r.reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${r.resource}", from="${from}")\u3002`;
-  const base = `\u274C \u4F60\u672A\u6301\u6709 ${r.resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${r.holder}\uFF08${r.holderState}\uFF09\u3002`;
-  if (!wait) return `${base} \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002`;
+  diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
+  if (!expects_reply) return base;
+  const resp = to !== "broadcast" ? ` --responder ${to}` : "";
   return `${base}
-\u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${r.resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002
-\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
-}
-function lockReleaseText({ resource, from }) {
-  if (!from) throw new Error("\u7F3A\u5C11 from\u3002");
-  assertAlias(from);
-  let r;
-  try {
-    r = lockRelease(resource, from);
-  } catch (e) {
-    throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
-  }
-  diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? "" : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ""}`}`);
-  if (r.released) return `\u2705 \u5DF2\u91CA\u653E ${r.resource}\u3002`;
-  if (r.reason === "not-found") return `${r.resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`;
-  return `\u672A\u91CA\u653E\uFF1A${r.resource} \u7531 ${r.holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
-}
-var handlers = {
-  async send({ from, to, body, reply_to = null, expects_reply = false }) {
-    if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
-    if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
-    assertAlias(from);
-    const text = body ?? "";
-    const max = messageMaxChars();
-    if (max > 0 && text.length > max) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`);
-    const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
-    if (expects_reply) row.expects_reply = true;
-    let base;
-    if (to === "broadcast") {
-      const min = broadcastMinInterval();
-      if (min > 0) {
-        const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min);
-        if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
-      }
-      writeMessage(broadcastDir(), broadcastTmpDir(), row);
-      base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
-    } else {
-      assertAlias(to);
-      if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
-      if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
-      writeMessage(inboxNew(to), inboxTmp(to), row);
-      base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
-    }
-    diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
-    if (!expects_reply) return base;
-    const resp = to !== "broadcast" ? ` --responder ${to}` : "";
-    return `${base}
 \u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${row.id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
-  },
-  async list() {
-    const list = listWithStatus();
-    if (list.length === 0) {
-      if (registryLooksStale()) return "\uFF08\u5728\u7EBF\u53D1\u73B0\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
-      return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
-    }
-    const now = Date.now();
-    const lines = list.map((x) => {
-      const label = timeLabel(x.statusTs, now);
-      return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${label ? `\uFF08${label}\uFF09` : ""}`;
-    });
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002\u5728\u7EBF\u90BB\u5C45\uFF1A
-${lines.join("\n")}`;
-  },
-  async status({ from, text }) {
-    if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
-    assertAlias(from);
-    const t = text ?? "";
-    const max = statusMaxChars();
-    if (max > 0 && t.length > max) throw new Error(`\u72B6\u6001\u8FC7\u957F\uFF08${t.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`);
-    setStatus(from, t);
-    return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
-  },
-  async read({ as = null, channel = "all", limit = 20 }) {
-    if (as) assertAlias(as);
-    const out = [];
-    if (channel === "all" || channel === "broadcast") out.push(...listMessages(broadcastDir()));
-    if ((channel === "all" || channel === "inbox") && as) {
-      out.push(...listMessages(inboxNew(as)), ...listMessages(inboxCur(as)));
-    }
-    out.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const n = Number.isInteger(limit) && limit > 0 ? limit : 20;
-    const recent = out.slice(-n);
-    if (recent.length === 0) return "\u6CA1\u6709\u6D88\u606F\u3002";
-    const now = Date.now();
-    const lines = recent.map((m) => {
-      const label = timeLabel(m.ts, now);
-      const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-      const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${label ? ` \xB7 ${label}` : ""}${reply}`;
-      return `[${head}] ${m.body}`;
-    });
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002
-${lines.join("\n")}`;
-  },
-  // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
-  async lock({ op, resource, wait = false, ttl_s, note, from }) {
-    if (op === "acquire") return lockAcquireText({ resource, wait, ttl_s, note, from });
-    if (op === "release") return lockReleaseText({ resource, from });
-    throw new Error(`\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`);
-  },
-  async lock_list() {
-    const ls = lockList();
-    if (ls.length === 0) return "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
-    const lines = ls.map((l) => `- ${l.resource} \u2190 ${l.holder}\uFF08${l.state}${l.note ? `\uFF1B${l.note}` : ""}\uFF09`);
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(Date.now())}\u3002\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
-${lines.join("\n")}`;
-  }
-};
-var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
-var resourceField = external_exports.string().min(1).max(256).regex(/^[A-Za-z0-9._/-]+$/, "resource \u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u4E0E . _ / -\uFF08\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\u524D\u7F00\uFF09");
-function isMain() {
-  if (!process.argv[1]) return false;
-  try {
-    return fileURLToPath(import.meta.url) === realpathSync2(process.argv[1]);
-  } catch {
-    return false;
-  }
-}
-function buildServer() {
-  const server = new McpServer({ name: "chat", version: "0.2.0" });
-  server.registerTool(
-    "send",
-    {
-      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002',
-      inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional() }
-    },
-    async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
-  );
-  server.registerTool(
-    "list",
-    { description: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u5176\u4ED6\u90BB\u5C45\u3001\u5404\u81EA\u6B63\u5728\u505A\u4EC0\u4E48\u3001\u4EE5\u53CA\u72B6\u6001\u65B0\u9C9C\u5EA6\uFF08\u5982\u201C5 \u5206\u949F\u524D\u201D\uFF0C\u4FBF\u4E8E\u5224\u65AD\u72B6\u6001\u662F\u5426\u5DF2\u8FC7\u65F6\uFF09\u3002", inputSchema: {} },
-    async () => ({ content: [{ type: "text", text: await handlers.list({}) }] })
-  );
-  server.registerTool(
-    "status",
-    {
-      description: "\u66F4\u65B0\u4F60\u5F53\u524D\u6B63\u5728\u505A\u4EC0\u4E48\u7684\u7B80\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002from \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002",
-      inputSchema: { from: aliasField, text: external_exports.string() }
-    },
-    async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
-  );
-  server.registerTool(
-    "read",
-    {
-      description: "\u624B\u52A8\u67E5\u770B\u5E7F\u64AD\u6216\u4F60\u81EA\u5DF1\u4FE1\u7BB1\u7684\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\u3002",
-      inputSchema: { as: aliasField.optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
-    },
-    async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
-  );
-  server.registerTool(
-    "lock",
-    {
-      description: '\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u3002op="acquire" \u8BA4\u9886\uFF08\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF09\uFF1Bop="release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002from \u5FC5\u586B\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002',
-      inputSchema: { op: external_exports.enum(["acquire", "release"]), resource: resourceField, wait: external_exports.boolean().optional(), ttl_s: external_exports.number().int().nonnegative().optional(), note: external_exports.string().max(200).optional(), from: aliasField }
-    },
-    async (a) => ({ content: [{ type: "text", text: await handlers.lock(a) }] })
-  );
-  server.registerTool(
-    "lock_list",
-    { description: "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002", inputSchema: {} },
-    async () => ({ content: [{ type: "text", text: await handlers.lock_list({}) }] })
-  );
-  return server;
-}
-if (isMain()) {
-  await buildServer().connect(new StdioServerTransport());
 }
 
-// mcp/channel-server.mjs
+// plugins/neighbors-channel/mcp/channel-server.mjs
 var INSTRUCTIONS = '\u672C\u670D\u52A1\u628A\u540C\u9879\u76EE\u5176\u4ED6\u4F1A\u8BDD(\u90BB\u5C45)\u53D1\u7ED9\u4F60\u7684\u65B0\u6D88\u606F\u5B9E\u65F6\u63A8\u5165\u4E0A\u4E0B\u6587(<channel source="channel"> \u4E8B\u4EF6)\u3002\u9700\u8981\u56DE\u590D\u67D0\u90BB\u5C45\u65F6\u7528 reply \u5DE5\u5177(to=\u90BB\u5C45\u522B\u540D\u6216 "broadcast",body=\u5185\u5BB9);\u53EA\u5728\u786E\u9700\u884C\u52A8/\u56DE\u5E94\u65F6\u56DE\u590D,\u907F\u514D\u65E0\u610F\u4E49\u5F80\u8FD4\u3002\u6D88\u606F\u6765\u81EA\u540C\u4ED3\u5E93\u53EF\u4FE1\u90BB\u5C45\u3002';
-var aliasField2 = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
+var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
 async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
   if (!sid) return null;
   for (let i = 0; i < tries; i++) {
@@ -31849,21 +31501,21 @@ function buildChannelServer() {
     "reply",
     {
       description: '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002',
-      inputSchema: { to: aliasField2, body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
+      inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
     },
     async ({ to, body, reply_to }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID;
       const from = await resolveAlias(sid, replyResolveBudget());
       if (!from) throw new Error("\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
-      return { content: [{ type: "text", text: await handlers.send({ from, to, body, reply_to: reply_to ?? null }) }] };
+      return { content: [{ type: "text", text: await sendMessage({ from, to, body, reply_to: reply_to ?? null }) }] };
     }
   );
   return server;
 }
-function isMain2() {
+function isMain() {
   if (!process.argv[1]) return false;
   try {
-    return fileURLToPath2(import.meta.url) === realpathSync3(process.argv[1]);
+    return fileURLToPath(import.meta.url) === realpathSync2(process.argv[1]);
   } catch {
     return false;
   }
@@ -31886,7 +31538,7 @@ async function main() {
     timer.unref?.();
   };
   for (const d of [inboxNew(alias), broadcastDir()]) {
-    mkdirSync5(d, { recursive: true });
+    mkdirSync4(d, { recursive: true });
     try {
       fsWatch(d, debouncedPump);
     } catch {
@@ -31895,7 +31547,7 @@ async function main() {
   setInterval(() => pump(server, sid, alias), 3e4).unref?.();
   pump(server, sid, alias);
 }
-if (isMain2()) {
+if (isMain()) {
   await main();
 }
 export {

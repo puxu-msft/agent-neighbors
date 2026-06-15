@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { handlers } from '../mcp/neighbors-server.mjs'
+import { handlers } from '../plugins/neighbors/mcp/neighbors-server.mjs'
 import { registerActive } from './helpers.mjs'
 
 beforeEach(() => {

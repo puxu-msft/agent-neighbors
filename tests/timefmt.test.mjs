@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clockOf, nowStamp, timeLabel } from '../scripts/lib/timefmt.mjs'
+import { clockOf, nowStamp, timeLabel } from '../common/lib/timefmt.mjs'
 
 const ABS = /^(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/ // [YYYY-]MM-DD HH:MM:SS
 

@@ -7,7 +7,7 @@ import { mkdtempSync, realpathSync, existsSync, writeFileSync, mkdirSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { watchPidFile, watchDir } from '../scripts/lib/paths.mjs'
+import { watchPidFile, watchDir } from '../common/lib/paths.mjs'
 
 let dir
 beforeEach(() => {
@@ -25,7 +25,7 @@ test('transient watcher 收到 SIGTERM 不删同 sid 的 ambient pidfile', async
 
   // 起一个 transient reply watcher（同 sid），它会阻塞等应答（首 tick=7.5s，远晚于下方 SIGTERM）
   const child = spawn('node', [
-    join(process.cwd(), 'scripts/watcher-run.mjs'),
+    join(process.cwd(), 'plugins/neighbors/scripts/watcher-run.mjs'),
     sid, 'tester', '--reply-to', 'BOGUSREQ', '--responder', 'nobody',
   ], {
     env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, NEIGHBORS_DIR: '' },

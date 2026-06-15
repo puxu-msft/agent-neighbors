@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
+import { broadcastWaitSeconds } from '../common/lib/ratelimit.mjs'
 
 const now = Date.parse('2026-06-13T12:00:00.000Z')
 const m = (from, ts) => ({ from, ts })

@@ -4,10 +4,10 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../scripts/lib/paths.mjs'
-import { writeMessage } from '../scripts/lib/store.mjs'
-import { writeSelf } from '../scripts/lib/identity.mjs'
-import { writeCursor } from '../scripts/lib/cursor.mjs'
+import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../common/lib/paths.mjs'
+import { writeMessage } from '../common/lib/store.mjs'
+import { writeSelf } from '../common/lib/identity.mjs'
+import { writeCursor } from '../common/lib/cursor.mjs'
 
 let dir
 beforeEach(() => {
@@ -16,7 +16,7 @@ beforeEach(() => {
   ensureDirs()
 })
 function runHook(input, extraEnv = {}) {
-  return execFileSync('node', [join(process.cwd(), 'scripts/on-post-tool-use.mjs')], {
+  return execFileSync('node', [join(process.cwd(), 'plugins/neighbors/scripts/on-post-tool-use.mjs')], {
     input: JSON.stringify(input),
     env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, NEIGHBORS_DIR: '', ...extraEnv },
     encoding: 'utf8',

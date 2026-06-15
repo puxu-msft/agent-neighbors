@@ -3,19 +3,15 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync } from 'node:fs'
-import { broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur, assertAlias } from '../scripts/lib/paths.mjs'
-import { writeMessage, listMessages, shortRef } from '../scripts/lib/store.mjs'
-import { onlineAliases, registryLooksStale } from '../scripts/lib/sessions.mjs'
-import { setStatus, listWithStatus } from '../scripts/lib/status.mjs'
-import { timeLabel, nowStamp } from '../scripts/lib/timefmt.mjs'
-import { broadcastMinInterval, messageMaxChars, statusMaxChars } from '../scripts/lib/config.mjs'
-import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
-import { ulid } from '../scripts/lib/ulid.mjs'
-import { lockAcquire, lockRelease, lockList } from '../scripts/lib/locks.mjs'
-
-// 诊断旁路：详情走 stderr → Claude Code 收进 MCP server 日志（`--debug` 可见、落盘），0 模型上下文 token。
-// 默认开；置 NEIGHBORS_DIAG=0 静音（如测试）。⚠️ stdout 是 JSON-RPC 通道，严禁写——只用 stderr。
-function diag(line) { if (process.env.NEIGHBORS_DIAG !== '0') { try { process.stderr.write(`[neighbors] ${line}\n`) } catch { /* noop */ } } }
+import { broadcastDir, inboxNew, inboxCur, assertAlias } from '../../../common/lib/paths.mjs'
+import { listMessages, shortRef } from '../../../common/lib/store.mjs'
+import { registryLooksStale } from '../../../common/lib/sessions.mjs'
+import { setStatus, listWithStatus } from '../../../common/lib/status.mjs'
+import { timeLabel, nowStamp } from '../../../common/lib/timefmt.mjs'
+import { statusMaxChars } from '../../../common/lib/config.mjs'
+import { lockAcquire, lockRelease, lockList } from '../../../common/lib/locks.mjs'
+import { sendMessage } from '../../../common/lib/send-core.mjs'
+import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
 // handlers 的键须与已注册工具名一一对应（plugin-assets 测试以此为真值来源防漂移）。
@@ -42,34 +38,9 @@ function lockReleaseText({ resource, from }) {
 }
 
 export const handlers = {
-  async send({ from, to, body, reply_to = null, expects_reply = false }) {
-    if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
-    if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
-    assertAlias(from)
-    const text = body ?? ''
-    const max = messageMaxChars() // 0=不限（默认信任）
-    if (max > 0 && text.length > max) throw new Error(`消息过长（${text.length}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。`)
-    const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
-    if (expects_reply) row.expects_reply = true
-    let base
-    if (to === 'broadcast') {
-      const min = broadcastMinInterval()
-      if (min > 0) {
-        const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min)
-        if (wait > 0) throw new Error(`广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`)
-      }
-      writeMessage(broadcastDir(), broadcastTmpDir(), row); base = `已发送广播（id=${row.id}）。`
-    } else {
-      assertAlias(to)
-      if (to === from) throw new Error('to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
-      if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
-      writeMessage(inboxNew(to), inboxTmp(to), row); base = `已发送给 ${to}（id=${row.id}）。`
-    }
-    diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
-    if (!expects_reply) return base
-    const resp = to !== 'broadcast' ? ` --responder ${to}` : ''
-    return `${base}\n期待回应。要等应答被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${row.id}${resp}  ，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问或继续。`
-  },
+  // 薄委托：发送逻辑唯一实现在 common/lib/send-core.mjs（channel 的 reply 也走它）。
+  // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
+  async send(a) { return sendMessage(a) },
   async list() {
     const list = listWithStatus()
     if (list.length === 0) {
