@@ -14,7 +14,7 @@ import { ulid } from '../scripts/lib/ulid.mjs'
 import { lockAcquire, lockRelease, lockList } from '../scripts/lib/locks.mjs'
 
 export const handlers = {
-  async send({ from, to, body, reply_to = null }) {
+  async send({ from, to, body, reply_to = null, expects_reply = false }) {
     if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
     if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
     assertAlias(from)
@@ -22,19 +22,24 @@ export const handlers = {
     const max = messageMaxChars() // 0=不限（默认信任）
     if (max > 0 && text.length > max) throw new Error(`消息过长（${text.length}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。`)
     const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
+    if (expects_reply) row.expects_reply = true
+    let base
     if (to === 'broadcast') {
       const min = broadcastMinInterval()
       if (min > 0) {
         const wait = broadcastWaitSeconds(listMessages(broadcastDir()), from, Date.now(), min)
         if (wait > 0) throw new Error(`广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`)
       }
-      writeMessage(broadcastDir(), broadcastTmpDir(), row); return `已发送广播（id=${row.id}）。`
+      writeMessage(broadcastDir(), broadcastTmpDir(), row); base = `已发送广播（id=${row.id}）。`
+    } else {
+      assertAlias(to)
+      if (to === from) throw new Error('to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
+      if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
+      writeMessage(inboxNew(to), inboxTmp(to), row); base = `已发送给 ${to}（id=${row.id}）。`
     }
-    assertAlias(to)
-    if (to === from) throw new Error('to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
-    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
-    writeMessage(inboxNew(to), inboxTmp(to), row)
-    return `已发送给 ${to}（id=${row.id}）。`
+    if (!expects_reply) return base
+    const resp = to !== 'broadcast' ? ` --responder ${to}` : ''
+    return `${base}\n期待回应。要等应答被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${row.id}${resp}  ，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问或继续。`
   },
   async list() {
     const list = listWithStatus()
@@ -117,7 +122,7 @@ export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
     { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。',
-      inputSchema: { from: aliasField, to: aliasField, body: z.string(), reply_to: z.string().nullable().optional() } },
+      inputSchema: { from: aliasField, to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), expects_reply: z.boolean().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
     { description: '列出当前在线的其他邻居、各自正在做什么、以及状态新鲜度（如“5 分钟前”，便于判断状态是否已过时）。', inputSchema: {} },

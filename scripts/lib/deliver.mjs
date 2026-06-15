@@ -55,7 +55,8 @@ export function formatMessages(messages) {
   const lines = messages.map((m) => {
     const label = timeLabel(m.ts, now)
     const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
-    return `[#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : '你'}${label ? ` · ${label}` : ''}${reply}] ${m.body}`
+    const await_ = m.expects_reply ? ' ⏳期待回应(无相关信息可不回，发起方会超时自决)' : ''
+    return `[#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : '你'}${label ? ` · ${label}` : ''}${reply}${await_}] ${m.body}`
   })
   return `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：\n${lines.join('\n')}\n${REMINDER}`
 }

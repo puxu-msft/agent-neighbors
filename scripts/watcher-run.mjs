@@ -1,21 +1,68 @@
-// idle-watcher 入口：由会话以 Bash(run_in_background) 武装。退出 → harness 注入 task-notification 唤醒会话。
+// watcher 入口：由会话以 Bash(run_in_background) 武装；退出 → harness task-notification 唤醒会话。
+// 模式：
+//   <sid> <alias>                                            → ambient 未读（idle 唤醒，单例 + re-arm）
+//   <sid> <alias> --lock-free <resource>                     → transient：等锁释放（一次性，不 re-arm）
+//   <sid> <alias> --reply-to <reqId> [--responder <alias>]   → transient：等应答（一次性，不 re-arm）
 import { aliasForSession } from './lib/identity.mjs'
-import { idleWatchTimeout } from './lib/config.mjs'
-import { runWatcher, watcherLive, writeWatchPid, clearWatchPid } from './lib/watch.mjs'
+import { idleWatchTimeout, lockWaitTimeout, requestDefaultTimeout, heartbeatTtl } from './lib/config.mjs'
+import { runWatcher, runCondition, watcherLive, writeWatchPid, clearWatchPid } from './lib/watch.mjs'
+import { beat, aliveState } from './lib/heartbeat.mjs'
+import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
+import { hasReply } from './lib/deliver.mjs'
+import { lockFree } from './lib/locks.mjs'
 
-const sid = process.argv[2]
-const alias = process.argv[3] || aliasForSession(sid)
-if (!sid || !alias) { console.error('usage: watcher-run.mjs <sid> <alias>'); process.exit(2) }
+const argv = process.argv.slice(2)
+const sid = argv[0]
+const alias = argv[1] || aliasForSession(sid)
+if (!sid || !alias) { console.error('usage: watcher-run.mjs <sid> <alias> [--lock-free <res> | --reply-to <id> [--responder <alias>]]'); process.exit(2) }
+const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
+const lockRes = flag('--lock-free')
+const replyTo = flag('--reply-to')
+const responder = flag('--responder')
+const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
+const stamp = () => new Date().toISOString()
+const tickMs = Math.max(1000, Math.floor((heartbeatTtl() * 1000) / 4)) // transient tick：复查谓词 + 打拍 + 早退
+
+// ── transient：等锁释放（一次性）──
+if (lockRes) {
+  const { why } = await runCondition(sid, {
+    watchDirs: [locksDir()],
+    predicate: () => { try { return lockFree(lockRes) } catch { return true } },
+    timeoutMs: lockWaitTimeout() * 1000, tickMs,
+    onTick: () => { beat(sid, 'waiting'); return null }, // 持有者死 → lockFree 真 → predicate 命中（无需单列 holder-gone）
+    whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',
+  })
+  console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
+  console.log(`→ 下一步：${why === 'timeout'
+    ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；'
+    : '锁可能已释放；'}必须再调 lock_acquire(resource="${lockRes}", from="${alias}")，仅当返回 ✅ 才可进入该区段。`)
+  process.exit(0)
+}
+
+// ── transient：等应答（一次性）──
+if (replyTo) {
+  const { why } = await runCondition(sid, {
+    watchDirs: [inboxNew(alias), inboxCur(alias)],
+    predicate: () => hasReply(alias, replyTo),
+    timeoutMs: requestDefaultTimeout() * 1000, tickMs,
+    onTick: () => { beat(sid, 'waiting'); return responder && aliveState(responder) === 'DEAD' ? 'responder-gone' : null },
+    whyPreexisting: 'reply-arrived', whyMet: 'reply-arrived',
+  })
+  console.log(`NEIGHBORS_WATCH_FIRE cond=reply reqId=${replyTo} why=${why} at=${stamp()}`)
+  console.log(`→ 下一步：${why === 'reply-arrived' ? '应答已到，将随后自动注入，直接阅读处理。'
+    : why === 'responder-gone' ? '对端已下线，无应答；自行决定重问 / 继续 / 放弃。'
+    : '等待超时，暂无应答；自行决定重问 / 继续 / 放弃。'}`)
+  process.exit(0)
+}
+
+// ── ambient：未读（idle 唤醒，单例 + re-arm）──
 if (watcherLive(sid)) { console.log('neighbors watcher 已存活，跳过重复武装'); process.exit(0) }
-
 writeWatchPid(sid)
 const cleanup = () => clearWatchPid(sid)
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { cleanup(); process.exit(0) })
-
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 cleanup()
-const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
-console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${new Date().toISOString()}`)
+console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${stamp()}`)
 console.log('⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：')
 console.log(`   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`)
 process.exit(0)
