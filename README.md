@@ -33,9 +33,12 @@
 | 工具 | 作用 |
 |---|---|
 | `list` | 看在线邻居及其当前任务（含状态新鲜度，如「5 分钟前」） |
-| `send` | 发消息：`to`=`"broadcast"`（广播）或别名（点对点）；回复某条消息时填 `reply_to`=对方 `#编号` |
+| `send` | 发消息：`to`=`"broadcast"`（广播）或别名（点对点）；回复某条消息时填 `reply_to`=对方 `#编号`；`expects_reply: true` 表示期待回应（配合 watcher 等应答唤醒） |
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `read` | 手动看广播 + 自己信箱历史（每条标 `#编号`、年龄、`↩#回复号`） |
+| `lock_acquire` | 认领资源区段（路径前缀，advisory 协作锁）避让并发编辑；`wait: true` 被占时返回等待武装指令。**仅返回 ✅ 才算持有** |
+| `lock_release` | 释放你持有的区段锁（仅持有者可释放） |
+| `lock_list` | 列出当前所有活动区段锁及持有者 |
 
 ## idle 唤醒（守望，默认开）
 默认会话被引导在**空闲（等待用户输入）时也能收到邻居消息**：会话以后台任务武装一个**事件驱动 watcher**（`scripts/watcher-run.mjs`），阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），有新消息即退出 → Claude Code 的 `task-notification` 唤醒该 idle 会话 → 现有钩子投递消息内容。
@@ -44,6 +47,15 @@
 - **武装/re-arm**：SessionStart 首次武装；活动期 PostToolUse 在 watcher 未存活时节流提醒（默认 5 分钟一次）；每次被唤醒后由 watcher 输出引导重启。`.watch/<sid>.pid` 单例防重复武装。
 - **降级**：re-arm 依赖会话主动重启 watcher，偶有遗漏 = 优雅退回原状（消息不丢，下次活动照常投递）。是 best-effort 的一声"叮"，非保证送达。
 - **关闭**：设 `IDLE_WATCH=0`。
+
+## 资源区段锁与同步请求（协作避让，advisory）
+并发会话改同一代码库时，可认领路径前缀避让冲突，并可发出"期待回应"的同步请求。
+
+- **区段锁**：`lock_acquire(resource="src/auth/", from="<别名>")` 认领前缀（含子区段冲突）。被占且 `wait: true` 时返回武装指令——以 `run_in_background` 跑你的 watcher 命令并追加 `--lock-free "src/auth/"`，被唤醒后**必须再 `lock_acquire` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）。完成即 `lock_release`。**advisory**：靠协作自律，非强制隔离。
+- **租约（免手动续期）**：持有者活动期心跳自动续约；持有者崩溃（DEAD）或长时间无活动（超 `LOCK_HOLD_TTL`）→ 锁视同遗弃可被回收。
+- **同步请求**：`send(..., expects_reply: true)` 后按返回指令追加 `--reply-to <id>` 武装等应答的 watcher；应答到达 / 超时 / 对端下线时被唤醒。
+- **心跳三态**：会话存活分 ENGAGED（近期活动）/ AMBIGUOUS（在但空闲）/ DEAD（进程没了），驱动锁回收与请求早退。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态）。
+- **承重原语经实测**：锁获取（`wx`）与偷锁（捕获-rename）经并发 POC 验证（`exp/lock-poc/`）；仅本地 POSIX FS（非 NFS/WSL DrvFs）保证原子性。
 
 ## 手动命令与协作 skill（P1）
 - `/neighbors:neighbors <自然语言>` —— 手动查看/发消息/更新状态/读历史（如 `/neighbors:neighbors send jade-owl 帮我看下 auth`）。
@@ -54,7 +66,7 @@
 - **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容。**就地格式变更会被探测**：若注册表里有会话文件却无一可识别，`list` 会给出"在线发现可能已失效，请更新插件"的降级提示（整目录被移走/改名则无法探测，按"无人"处理）。无论如何，**消息收发只依赖 `.claude/neighbors/` 文件，不受发现失效影响**。
 
 ## 存储模型
-`<锚>/.claude/neighbors/`：广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`、`.cursors/`。建议加入 `.gitignore`。
+`<锚>/.claude/neighbors/`：广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`（含心跳 `beat_ts`/`state`）、`.cursors/`、`locks/`（区段锁）。建议加入 `.gitignore`。
 
 会话启动时惰性 GC（best-effort）：广播按"所有活跃会话都已读"的水位线清理（绝不删未读）；已读私信 `cur/` 按 7 天保留期清理。私信未读（`new/`）永不被清。
 
@@ -74,6 +86,11 @@
 | `STATUS_MAX_CHARS` | 数字 | `0`=不限 | 状态 text 字符上限（状态注入每个邻居的 list）。N>0 时超长被拒。 |
 | `IDLE_WATCH` | 开关 | **开** | idle 唤醒能力开关（见上「idle 唤醒」）。设 `0`/`false`/`off` 关闭。**注：这是能力开关、默认开，与上面"限制类默认 0=关"的约定不同。** |
 | `IDLE_WATCH_TIMEOUT` | 数字秒 | `0`=不超时 | watcher 自退出超时。`0`=纯事件驱动（默认）；N>0 时每 N 秒退出一次作保活脉冲（空唤醒一次→re-arm），用于规避后台任务可能的时长上限。 |
+| `HEARTBEAT_TTL` | 数字秒 | `30` | 心跳新鲜窗口（**liveness 类，强制非 0**）：beat 在此窗口内 = ENGAGED。默认容长工具调用。 |
+| `LOCK_HOLD_TTL` | 数字秒 | `1800` | 锁租约窗口：持有者超此秒数无活动（beat 未刷）→ 锁视同遗弃可回收。 |
+| `LOCK_WAIT_TIMEOUT` | 数字秒 | `120` | 等锁的兜底唤醒超时（**liveness 类，强制非 0**），独立于锁租约。 |
+| `REQUEST_DEFAULT_TIMEOUT` | 数字秒 | `300` | 等应答的兜底唤醒超时（**liveness 类，强制非 0**）。 |
+| `MAX_TRANSIENT_WATCHERS` | 数字 | `4` | 每会话并存的临时 watcher（等锁/等应答）上限。 |
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。

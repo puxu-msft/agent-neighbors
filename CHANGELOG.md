@@ -66,3 +66,21 @@
 - **可配置项**（沿用 `userConfig` + `intOption`）：
   - `IDLE_WATCH`（**默认开**，能力开关，设 `0`/`false`/`off` 关）。
   - `IDLE_WATCH_TIMEOUT`（默认 `0`=不超时纯事件驱动；N>0 作保活脉冲，规避后台任务潜在时长上限）。
+
+## 资源区段锁 · 心跳 · 同步请求（06-15）
+
+> 详尽设计、5 路 audit + 3 路复审、A2 承重原语 POC 见 [`docs/archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md`](docs/archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
+
+### Added
+- **资源区段锁（advisory，A2）**：`lock_acquire`/`lock_release`/`lock_list` 工具，认领路径前缀避让并发编辑（含子区段重叠冲突）。获取用 `wx` 原子建 + 重叠 verify-min 去重；偷陈旧锁用**捕获-rename（源独占）**——二者经并发 POC 实测（`exp/lock-poc/`，并据此推翻了一版会半数双持有的 `rename+读回校验`）。`wait` 返回武装 `--lock-free` watcher 的指令；唤醒（lock-maybe-free）只表示"可再试"、须再 `lock_acquire` 确认 ✅ 才算持有。
+- **心跳与三态存活（寄生 `.self`，不另起目录）**：`beat_ts`/`state` 字段；`aliveState` 给 ENGAGED/AMBIGUOUS/DEAD（beat 新鲜度 × pid 验活）。活动期 hook 打拍、等待期 transient watcher tick 打拍；驱动锁租约**自动续约**（持有者活动即续，DEAD 或超 `LOCK_HOLD_TTL` 遗弃则可回收）与请求 `responder-gone` 早退。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态）。
+- **同步请求/应答**：`send(expects_reply:true)` 标记 + 返回 `--reply-to` 武装指令；transient reply watcher 扫 `new∪cur`（防 PostToolUse `commit()` 移走应答漏判），应答到达 / 超时 / 对端下线唤醒。
+- **一般化条件 watcher**：`watch.mjs` 抽出业务无关 `runCondition`（注入谓词 + 周期 tick 驱动早退/打拍）；ambient 未读 watcher 在其上重建、行为/why 不变、保持空闲零开销。
+- **配置**：`HEARTBEAT_TTL`(30)/`LOCK_HOLD_TTL`(1800)/`LOCK_WAIT_TIMEOUT`(120)/`REQUEST_DEFAULT_TIMEOUT`(300)/`MAX_TRANSIENT_WATCHERS`(4)。**liveness 类兜底超时强制非 0**（0=挂死，与"限制类 0=关"约定相反，单列一类）。
+- **承重原语 POC** 入仓（`exp/lock-poc/`，含 `wx`/`mkdir`/`rename-源`/`fs.watch-unlink` 实测）。
+
+### Security
+- 锁资源单点 `canonicalizeResource`（白名单 + `normalize` 后验逃逸）+ 分段边界重叠（`src/au` 不撞 `src/auth`）；`lockId=sha256(canonical).slice(16)` 哈希文件名免穿越；`lock_release` 校验 `from==holder_alias`；锁/心跳依赖本地 POSIX FS 原子 `O_EXCL`+`rename`（NFS/overlay/WSL DrvFs 不保证）。
+
+### 设计过程（值得记录）
+- 方案经五视角 audit（架构/并发/活性/安全/API）+ 三路心跳复审，逐版收敛：v1→v4 砍掉死锁检测器/独立心跳目录/全员常态打拍等过度设计；活性复审揪出"纯事件驱动致 `*-gone` 早退空头支票"，促成周期 tick。**承重锁原语经 POC 推翻了一版设计选择**（`rename+读回校验` 实测半数双持有 → 改捕获-rename）。
