@@ -6,6 +6,8 @@ import { onlineAliases } from './lib/sessions.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 import { nowStamp } from './lib/timefmt.mjs'
+import { idleWatchEnabled } from './lib/config.mjs'
+import { watcherLive } from './lib/watch.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -28,4 +30,12 @@ const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MC
   `注意：仅在消息确实需要你行动或回应时才回复；无需处理的消息不要回信，以免无意义往返。` +
   `（会话启动时间 ${nowStamp(Date.now())}；list/read 与收到的消息均标注相对+绝对时间，并附"当前时间"锚点，可据此判断新旧。）`
 
-process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx } }))
+let additionalContext = ctx
+if (idleWatchEnabled() && !watcherLive(sid)) {
+  const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
+  additionalContext += `\n\n【idle 唤醒】为使你在等待用户输入（idle）时也能收到邻居消息，请立刻用后台任务武装 watcher：` +
+    `以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}` +
+    `  。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`
+}
+
+process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }))

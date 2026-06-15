@@ -14,6 +14,14 @@ export const messageMaxChars = () => intOption('MESSAGE_MAX_CHARS')
 // 状态 text 字符上限；0=不限（默认，信任）。
 export const statusMaxChars = () => intOption('STATUS_MAX_CHARS')
 
+// idle-watcher：默认开启（公司/并发员工模型——唤醒 idle 会话收消息）；设 0/false/off 显式关闭。
+export function idleWatchEnabled() {
+  const v = (process.env.CLAUDE_PLUGIN_OPTION_IDLE_WATCH ?? '').trim().toLowerCase()
+  return v !== '0' && v !== 'false' && v !== 'off'
+}
+// watcher 自退出超时（秒）；0=不超时（纯事件驱动，默认）。非 0 时仅作保活脉冲。
+export const idleWatchTimeout = () => intOption('IDLE_WATCH_TIMEOUT')
+
 // 作用域（分类型，非数值）：repo / worktree（默认）。
 export function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'repo' ? 'repo' : 'worktree'

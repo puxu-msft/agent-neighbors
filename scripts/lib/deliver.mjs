@@ -29,6 +29,19 @@ export function collectUnread(sid, alias) {
   }
   return { messages, commit }
 }
+// 纯只读：本会话是否存在未读（广播 id>游标且他人发 / inbox/new 有他人消息）。供 watcher 阻塞判定。
+export function hasUnread(sid, alias) {
+  const cur = readCursor(sid)
+  for (const m of listMessages(broadcastDir())) {
+    if (typeof m.id !== 'string' || !m.id) continue
+    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) return true
+  }
+  for (const m of listMessages(inboxNew(alias))) {
+    if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
+    return true
+  }
+  return false
+}
 export function formatMessages(messages) {
   const now = Date.now()
   const lines = messages.map((m) => {

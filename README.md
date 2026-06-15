@@ -2,7 +2,7 @@
 
 让同一 neighbors 作用域内的多个 Claude Code 会话互相发消息（广播 + 点对点），并在会话进行中自主投递。
 
-**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · 零依赖自包含 bundle。
+**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（事件驱动 watcher，默认开，可关）· 零依赖自包含 bundle。
 
 > 当前架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；演进史见 [CHANGELOG.md](CHANGELOG.md)；文档索引 [docs/](docs/)。
 
@@ -37,6 +37,14 @@
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `read` | 手动看广播 + 自己信箱历史（每条标 `#编号`、年龄、`↩#回复号`） |
 
+## idle 唤醒（守望，默认开）
+默认会话被引导在**空闲（等待用户输入）时也能收到邻居消息**：会话以后台任务武装一个**事件驱动 watcher**（`scripts/watcher-run.mjs`），阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），有新消息即退出 → Claude Code 的 `task-notification` 唤醒该 idle 会话 → 现有钩子投递消息内容。
+
+- **职责分离**：唤醒走"后台任务完成→task-notification"，内容仍走现有 PostToolUse/Stop 投递；watcher 只"叫醒"、不搬运内容。
+- **武装/re-arm**：SessionStart 首次武装；活动期 PostToolUse 在 watcher 未存活时节流提醒（默认 5 分钟一次）；每次被唤醒后由 watcher 输出引导重启。`.watch/<sid>.pid` 单例防重复武装。
+- **降级**：re-arm 依赖会话主动重启 watcher，偶有遗漏 = 优雅退回原状（消息不丢，下次活动照常投递）。是 best-effort 的一声"叮"，非保证送达。
+- **关闭**：设 `IDLE_WATCH=0`。
+
 ## 手动命令与协作 skill（P1）
 - `/neighbors:neighbors <自然语言>` —— 手动查看/发消息/更新状态/读历史（如 `/neighbors:neighbors send jade-owl 帮我看下 auth`）。
 - `neighbors-coordination` skill —— 多会话协作时自动加载，引导主动报状态、查重、协调；独立任务不触发。
@@ -64,6 +72,8 @@
 | `BROADCAST_MIN_INTERVAL` | 数字秒 | `0`=不限 | 同一会话两次广播的最小间隔。N>0 时过频广播被拒（提示等待），防刷屏；**点对点不受此限**。协作自律（`from` 自报，非对抗防御）。 |
 | `MESSAGE_MAX_CHARS` | 数字 | `0`=不限 | 单条消息 body 字符上限。N>0 时超长被拒，防巨型消息注入每个收件人上下文。 |
 | `STATUS_MAX_CHARS` | 数字 | `0`=不限 | 状态 text 字符上限（状态注入每个邻居的 list）。N>0 时超长被拒。 |
+| `IDLE_WATCH` | 开关 | **开** | idle 唤醒能力开关（见上「idle 唤醒」）。设 `0`/`false`/`off` 关闭。**注：这是能力开关、默认开，与上面"限制类默认 0=关"的约定不同。** |
+| `IDLE_WATCH_TIMEOUT` | 数字秒 | `0`=不超时 | watcher 自退出超时。`0`=纯事件驱动（默认）；N>0 时每 N 秒退出一次作保活脉冲（空唤醒一次→re-arm），用于规避后台任务可能的时长上限。 |
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。

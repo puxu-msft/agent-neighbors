@@ -55,3 +55,14 @@
 - CI（GitHub Actions）：Node 22/24 矩阵 + 测试 + bundle 一致性 + `npm audit`。
 - 自包含 bundle + 一致性守卫测试（`tests/bundle-freshness.test.mjs`）。
 - 测试覆盖充分（`node:test`，含执行级 bundle 冒烟与各 lib 的边界用例）。
+
+## idle 唤醒 / 跨会话守望（06-15）
+
+### Added
+- **idle 唤醒（默认开）**：会话空闲（等待用户输入）时也能被邻居消息唤醒，补上"待命的邻居收不到叮"这一缺口。新增事件驱动 watcher（`scripts/watcher-run.mjs` + `scripts/lib/watch.mjs`）：以后台任务阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），有未读即退出 → 触发 Claude Code 的 `task-notification` 唤醒 idle 会话 → 现有钩子投递内容。**唤醒走"后台任务完成"，内容走原投递路径**，职责分离、改动面小。
+  - 机制源自对 Claude Code 内部统一注入模型的逆向（`queuedCommands` 队列 + `tN$` 渲染层 + `origin.kind`）：`task-notification` 是本地唯一可达的唤醒 kind；`peer`/`coordinator` 由服务端 CCR 注入、客户端不可伪造。研究存档见 `exp/notify-mechanism/`（方法矩阵、机制剖析 `SUMMARY.md` 与提取脚本入仓；逆向原始片段仅本地不入仓）。
+  - **武装/re-arm**：SessionStart 注入首次武装指令；PostToolUse 在 watcher 未存活时节流提醒（默认 5 分钟一次）；每次唤醒后由 watcher 输出引导重启。pidfile 单例（`.watch/<sid>.pid`）防重复武装。
+  - **降级**：re-arm 依赖会话主动重启 watcher，漏掉 = 优雅退回原状（消息不丢）；best-effort 的一声"叮"，非保证送达。
+- **可配置项**（沿用 `userConfig` + `intOption`）：
+  - `IDLE_WATCH`（**默认开**，能力开关，设 `0`/`false`/`off` 关）。
+  - `IDLE_WATCH_TIMEOUT`（默认 `0`=不超时纯事件驱动；N>0 作保活脉冲，规避后台任务潜在时长上限）。

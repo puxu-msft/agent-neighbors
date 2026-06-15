@@ -5,3 +5,6 @@ node_modules/
 # 本机专属状态，不随仓库分发（.claude/settings.json 是共享开发配置，照常跟踪）
 .claude/settings.local.json
 .claude/neighbors/
+
+# 逆向研究的原始二进制提取片段（Anthropic 专有，仅本地；分析结论见 exp/.../findings/*.md）
+exp/notify-mechanism/findings/*.txt
