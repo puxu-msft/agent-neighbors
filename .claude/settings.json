@@ -7,21 +7,25 @@
     "additionalDirectories": []
   },
   "extraKnownMarketplaces": {
+    "anthropic-agent-skills": {
+      "source": { "source": "github", "repo": "anthropics/skills" }
+    },
     "ecc": {
       "source": { "source": "github", "repo": "affaan-m/ECC" }
     },
-    "anthropic-agent-skills": {
-      "source": { "source": "github", "repo": "anthropics/skills" }
+    "neighbors-marketplace": {
+      "source": { "source": "directory", "path": "." }
     },
     "superpowers-marketplace": {
       "source": { "source": "github", "repo": "obra/superpowers-marketplace" }
     }
   },
   "enabledPlugins": {
-    "ecc@ecc": true,
     "claude-api@anthropic-agent-skills": true,
-    "superpowers@superpowers-marketplace": true,
+    "ecc@ecc": true,
     "hookify@claude-plugins-official": true,
-    "serena@claude-plugins-official": true
+    "neighbors@neighbors-marketplace": true,
+    "serena@claude-plugins-official": true,
+    "superpowers@superpowers-marketplace": true
   }
 }
