@@ -1046,3 +1046,11 @@ git commit -m "fix(storage): 修正适配器以保持既有套件全绿"
 
 - **Plan 1B — Consumer cutover:** rewire `cursor/chancursor/contchain/store/deliver/send-core/locks/heartbeat/sessions/identity/gc/watch/channel-server` and the hooks onto the ports; land the intentional behavior changes (seq token migration, liveness enumeration inversion + addressability `!=DEAD`, alias atomic claim + gcDeadSessions reaping, GC ts/wide-window, async mutex around `lockAcquire`/`commit`, hook await-before-emit); update bundles + `bundle-freshness`. Written once 1A's interfaces are merged.
 - **Plan 2 — Redis + cross-machine:** Redis adapters (publish-Lua `seq=INCR`, lease compare-and-delete, server-`TIME` liveness-Lua, keyspace WatchPort + poll fallback), cross-machine `repoKey`, hook connection lifecycle, replay the contract harness against Redis, plus the dual-namespace cross-machine integration test.
+
+## Plan 2 entry criteria (from Plan 1A final review — NOT 1A blockers)
+
+These were flagged by the whole-increment review as parity-gate weaknesses to resolve *before* the Redis adapters land, so the shared contracts are a real cross-backend gate:
+
+1. **Make `keys.mjs` `NS` load-bearing.** Today `fs/kv.mjs` `fileFor`/`dirFor` hardcode the namespace literals (`self`/`cursor`/`chan`/`cont`/`status`) in switches rather than referencing `NS` from `keys.mjs`, so the "single vocabulary" can silently diverge. Route KV adapters' namespace validation through `kvKey`/`NS` (or have contracts construct keys via `kvKey`) so a typo is caught.
+2. **Pin `casNumber` typing.** The FS impl is value-generic CAS (`!==`) but the name implies numeric; a Redis Lua/`WATCH` impl may enforce numeric `expect`. Add a contract case fixing the coercion/typing behavior (or rename to `cas`) so FS and Redis are forced to agree.
+3. **Liveness seed parity:** the Redis liveness wirer must supply a `seed(sid, alias)` equivalent to FS `writeSelf`, and the `age < 2000ms` assertion must hold under server-`TIME`.
