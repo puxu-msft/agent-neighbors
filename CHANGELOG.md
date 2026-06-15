@@ -79,6 +79,10 @@
 - **配置**：`HEARTBEAT_TTL`(30)/`LOCK_HOLD_TTL`(1800)/`LOCK_WAIT_TIMEOUT`(120)/`REQUEST_DEFAULT_TIMEOUT`(300)/`MAX_TRANSIENT_WATCHERS`(4)。**liveness 类兜底超时强制非 0**（0=挂死，与"限制类 0=关"约定相反，单列一类）。
 - **承重原语 POC** 入仓（`exp/lock-poc/`，含 `wx`/`mkdir`/`rename-源`/`fs.watch-unlink` 实测）。
 
+### Changed
+- **时间渲染精简**：去掉"几分钟前"相对形式，`list`/`read`/投递统一渲染**精简绝对时间**「[YYYY-]MM-DD HH:MM:SS」（含秒；仅 1/12 月跨年边界带年份）；移除 `formatAge`；watcher 触发行仍用 ISO 日志戳。
+- **唤醒输出自带内容**：watcher 触发时 peek 未读/应答进自身 stdout（不 commit），使 task-notification 唤醒后读 output 即见"谁/说了什么"。
+
 ### Security
 - 锁资源单点 `canonicalizeResource`（白名单 + `normalize` 后验逃逸）+ 分段边界重叠（`src/au` 不撞 `src/auth`）；`lockId=sha256(canonical).slice(16)` 哈希文件名免穿越；`lock_release` 校验 `from==holder_alias`；锁/心跳依赖本地 POSIX FS 原子 `O_EXCL`+`rename`（NFS/overlay/WSL DrvFs 不保证）。
 
