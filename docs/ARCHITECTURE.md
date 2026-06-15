@@ -39,9 +39,10 @@
 | `broadcast/<ulid>.json` | 广播消息（一文件一条） | 单调 ULID 命名 → 文件名即时间序 |
 | `inbox/<别名>/{tmp,new,cur}/` | 点对点（maildir） | `new`=未读、`cur`=已读；投递即 `new→cur` 移动 |
 | `status/<别名>.json` | 每会话任务简述 | 原子覆盖，只存最新（含 `ts`） |
-| `.self/<sid>.json` | sid→别名 映射 | SessionStart 登记，可达性来源 |
+| `.self/<sid>.json` | sid→别名 映射（+ 心跳 `beat_ts`/`state`） | SessionStart 登记；可达性 + 存活来源 |
 | `.cursors/<sid>.json` | 该会话广播已读水位 | 广播按游标推进；`.cont.json` 为续跑链计数 |
 | `.watch/<sid>.pid` | idle-watcher 单例 pid | 防重复武装；同目录 `.nudge` 为 re-arm 提醒的节流打点（§8） |
+| `locks/<lockId>.json` | 资源区段锁（A2，§11） | `wx` 原子建；持有别名 + 租约；`.cap` 子目录存捕获-rename 中转 |
 
 - **原子写**：先写 `tmp/` 再 `rename` 进目标目录（同卷原子）。
 - **消息体**：`{ id(ULID), ts(ISO), from, to, body, reply_to }`。`body` 默认不限长度，可设 `MESSAGE_MAX_CHARS` 上限（§10，默认 0=不限，信任）。
@@ -60,10 +61,11 @@
 
 | 工具 | 作用 | 要点 |
 |---|---|---|
-| `send` | 发消息 | `to`=`"broadcast"` 或别名；`from` 必填；`reply_to` 可填对方消息 `#编号` 表线程；body 默认不限（可设 `MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频 |
+| `send` | 发消息 | `to`=`"broadcast"` 或别名；`from` 必填；`reply_to` 可填对方消息 `#编号` 表线程；`expects_reply` 标记期待回应（§11）；body 默认不限（可设 `MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频 |
 | `list` | 列在线邻居 | 每条附状态**相对·绝对双时间**（`5 分钟前·06-15 14:32`）+ 顶部"当前时间"锚点；注册表疑似失效时给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；建议任务转向/完成时诚实更新 |
 | `read` | 手动看广播+自己信箱历史 | 每条标 `#编号`、相对·绝对时间、`↩#回复号` + 顶部"当前时间"锚点；**不移动、不推进游标** |
+| `lock_acquire` / `lock_release` / `lock_list` | 资源区段锁（§11） | 认领/释放/列出路径前缀 advisory 协作锁；`lock_acquire` 以 ✅/❌ 明示是否持有 |
 
 - **线程化**：`read`/投递的每条消息前缀 `#xxxxxx`（ULID 末 6 位，`shortRef`）；有 `reply_to` 则显示 `↩#xxxxxx`。短号在同一视图内可对照（不解析父消息内容）。
 - **时间信息**：消息（`ts`+ULID）与状态（`ts`）内部均带时间；对外 `list`/`read`/投递统一用 `timefmt.mjs` 渲染"相对·绝对"双时间，并各带一个 fresh 的"当前时间"锚点（取渲染时 `Date.now()`，不陈旧）；SessionStart 注入会话启动时间。
@@ -107,17 +109,34 @@
 | `STATUS_MAX_CHARS` | number | `0`=不限 | 状态 text 字符上限（注入每个邻居 list）；N>0 时超长被拒 |
 | `IDLE_WATCH` | bool | **开** | idle 唤醒开关（§8）；`0`/`false`/`off` 关。**能力开关、默认开，与"限制类默认 0=关"约定不同** |
 | `IDLE_WATCH_TIMEOUT` | number 秒 | `0`=不超时 | watcher 自退出超时；0=纯事件驱动，N>0 作保活脉冲（规避后台任务潜在时长上限） |
+| `HEARTBEAT_TTL` | number 秒 | `30` | 心跳新鲜窗口（§11）；beat 在此内=ENGAGED。**liveness 类，强制非 0** |
+| `LOCK_HOLD_TTL` | number 秒 | `1800` | 锁租约窗口：持有者超此无活动 → 遗弃可回收 |
+| `LOCK_WAIT_TIMEOUT` | number 秒 | `120` | 等锁兜底唤醒超时（**liveness，强制非 0**，独立于租约） |
+| `REQUEST_DEFAULT_TIMEOUT` | number 秒 | `300` | 等应答兜底唤醒超时（**liveness，强制非 0**） |
+| `MAX_TRANSIENT_WATCHERS` | number | `4` | 每会话并存的临时 watcher（等锁/等应答）上限 |
 
 - 机制：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 环境变量到达钩子（继承）与 MCP（`.mcp.json` 的 `${user_config.KEY}` 显式转发——`SCOPE`/`BROADCAST_MIN_INTERVAL`/`MESSAGE_MAX_CHARS`/`STATUS_MAX_CHARS` 在 MCP 内生效故转发；`CONTINUATION_CAP`/`IDLE_WATCH`/`IDLE_WATCH_TIMEOUT` 仅钩子用，靠继承）。解析**防御式**：空/非法/越界 → 安全默认。
 
-## 11. 打包与版本
+## 11. 资源区段锁、心跳与同步协作（`scripts/lib/{locks,heartbeat,lockoverlap}.mjs`、`watcher-run.mjs`）
+
+并发会话改同一代码库时的协作原语，均建在「心跳 + 一般化条件 watcher」上。设计与 audit/POC 见 [docs/archive/specs/2026-06-15-…](archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
+
+- **心跳与三态存活（寄生 `.self`）**：`.self` 扩 `beat_ts`/`state(active|waiting)`，活动期 hook 打拍、等待期 transient watcher tick 打拍（纯空闲不打拍）。`aliveState(alias)` 据 beat 新鲜度 × pid 验活给 **ENGAGED**（近期活动）/ **AMBIGUOUS**（pid 活但 beat 陈旧：空闲/卡死，保守视活）/ **DEAD**（无存活会话）。**天花板**：心跳证进程存活、非"循环在推进"（空闲≡卡死，进程层同态），空闲覆盖靠 pid 兜底。
+- **一般化条件 watcher（`runCondition`）**：注入谓词 + watchDirs + 周期 tick（驱动早退/打拍）。ambient 未读（§8）无 tick、保持空闲零开销；transient 等锁/等应答带 tick、一次性、不 re-arm（"继续等"=重调工具）。`watcher-run.mjs` 三模式：默认 ambient、`--lock-free <res>`、`--reply-to <id> [--responder <a>]`。
+- **资源区段锁（advisory，A2）**：`locks/<lockId>.json`，`lockId=sha256(canonicalizeResource).slice(16)`（哈希文件名免穿越）。获取 = 扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测 `exp/lock-poc/`；曾据此推翻会双持有的 `rename+读回校验`）**。重叠按分段前缀（`src/au` 不撞 `src/auth`，`lockoverlap.mjs`）。租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者（`from==holder_alias`）可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底 + 改协调提示）。
+- **同步请求/应答**：`send(expects_reply:true)` 标记 + 返回 `--reply-to` 武装指令；reply watcher 扫 `inbox/{new,cur}`（防投递 `commit()` 移走漏判），应答到达 / 超时 / 对端 DEAD 早退唤醒。
+- **LLM 契约（防误闯临界区）**：`lock_acquire` 以 ✅/❌ 明示是否持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 `lock_acquire` 确认 ✅ 才可进入——此强约定写进工具返回文案本身。
+- **FS 契约**：锁/心跳依赖本地 POSIX 原子 `O_EXCL`+`rename`；NFS/overlay/WSL DrvFs 不保证（同 §13）。
+
+## 12. 打包与版本
 
 - MCP 服务器打包为自包含单文件 `mcp/neighbors-server.bundle.mjs`（esbuild 内联 SDK/zod/lib）→ 运行时**零依赖**，无需 `npm install`。改 `mcp/*.mjs` 或 `scripts/lib/*` 后须 `npm run build` 重建并提交；`tests/bundle-freshness.test.mjs` + CI 守护一致性。钩子脚本（含 `watcher-run.mjs`、`lib/watch.mjs`）零依赖、裸跑不打包。
 - **版本**：`plugin.json`/`marketplace.json` 不写 `version` → Claude Code 以 **commit SHA** 当版本，每次提交即新版本（详见根 README「版本与更新」）。
 
-## 12. 约束与非目标
+## 13. 约束与非目标
 
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须在 Linux 原生文件系统（WSL 勿放 `/mnt/c`）——依赖 `rename` 原子性与 `process.kill` 验活。
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名自报、可伪造；限频等是协作自律，非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式；平台升级可能失效（§5 给显式降级），但收发不受影响。
 - **idle 唤醒为 best-effort**：依赖会话自武装 + re-arm（§8），且唤醒底座是 Claude Code 的 `task-notification`（未文档化内部机制，随版本可能变）；漏 re-arm 或机制变更则退回"下次活动才收到"，消息不丢，非保证送达。
+- **subagent 非邻居**：经 Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，故不能作为可寻址的独立通信方（至多借宿主身份单向代发）。决策为不加支持，边界与可行方案详见 [SUBAGENT.md](SUBAGENT.md)。
