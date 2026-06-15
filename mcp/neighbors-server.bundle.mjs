@@ -30961,12 +30961,15 @@ import { join, relative, sep, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 
 // scripts/lib/config.mjs
+function intOption(key, def = 0) {
+  const n = parseInt(process.env[`CLAUDE_PLUGIN_OPTION_${key}`] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : def;
+}
+var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
+var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
+var statusMaxChars = () => intOption("STATUS_MAX_CHARS");
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
-}
-function broadcastMinInterval() {
-  const n = parseInt(process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 // scripts/lib/paths.mjs
@@ -31367,15 +31370,14 @@ function ulid3(now = Date.now()) {
 }
 
 // mcp/neighbors-server.mjs
-var MAX_BODY = 8e3;
-var MAX_STATUS = 2e3;
 var handlers = {
   async send({ from, to, body, reply_to = null }) {
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
     assertAlias(from);
     const text = body ?? "";
-    if (text.length > MAX_BODY) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${MAX_BODY} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\u540E\u518D\u53D1\u3002`);
+    const max = messageMaxChars();
+    if (max > 0 && text.length > max) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`);
     const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
     if (to === "broadcast") {
       const min = broadcastMinInterval();
@@ -31410,7 +31412,8 @@ ${lines.join("\n")}`;
     if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
     assertAlias(from);
     const t = text ?? "";
-    if (t.length > MAX_STATUS) throw new Error(`\u72B6\u6001\u8FC7\u957F\uFF08${t.length}>${MAX_STATUS} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\u3002`);
+    const max = statusMaxChars();
+    if (max > 0 && t.length > max) throw new Error(`\u72B6\u6001\u8FC7\u957F\uFF08${t.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`);
     setStatus(from, t);
     return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
   },
@@ -31450,7 +31453,7 @@ function buildServer() {
   server.registerTool(
     "send",
     {
-      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\uFF08body \u4E0A\u9650 8000 \u5B57\u7B26\uFF0C\u8FC7\u957F\u8BF7\u7CBE\u7B80\u6216\u62C6\u5206\uFF09\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002',
+      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002',
       inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })

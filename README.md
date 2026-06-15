@@ -55,9 +55,15 @@
 死会话清理：会话进程死亡且逾 30 天无任何启动时，其残留元数据（`.self`/游标/状态/信箱）在他人 SessionStart 时被清；活会话、当前会话、近期会话与被复用的别名均受保护。
 
 ## 配置（可选）
-- `CONTINUATION_CAP`（数字，默认 0=不限）：无用户介入时 Stop 连续自动续跑的上限。设为 N>0 时，每 N 跳插入一次停下交还用户，防 ping-pong 烧 token；未读消息留待下次活动投递，不丢。安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.CONTINUATION_CAP`。
-- `SCOPE`（字符串，默认 `worktree`）：`worktree` 按当前工作树/目录锚定；`repo` 让**同一 git 仓库的所有 worktree** 共享一个 neighbors 空间。注意：跨 worktree 互通需**每个参与 worktree 的会话都设为 `repo`**（混合作用域只部分互通）。
-- `BROADCAST_MIN_INTERVAL`（数字秒，默认 0=不限）：同一会话两次广播的最小间隔。设为 N>0 时，过于频繁的广播被拒（提示等待），防多会话刷屏；**点对点不受此限**。默认无限制。属协作场景的自律限制（`from` 自报，非对抗防御）。
+**约定：项目默认信任 AI Agent，所有数值型限制默认 `0 = 不限/关闭`，均为 opt-in。** 统一经 userConfig 设置：安装时按提示填写，或在 `settings.json` 的 `pluginConfigs.<plugin>.options.<KEY>`。
+
+| 键 | 类型 | 默认 | 作用 |
+|---|---|---|---|
+| `CONTINUATION_CAP` | 数字 | `0`=不限 | 无用户介入时 Stop 连续自动续跑上限。N>0 则每 N 跳停下交还用户，防 ping-pong 烧 token；未读留待下次活动投递（不丢）。 |
+| `SCOPE` | 字符串 | `worktree` | `repo` 让**同一 git 仓库的所有 worktree** 共享一个 neighbors 空间（需各参与 worktree 都设 `repo`，混合作用域只部分互通）。 |
+| `BROADCAST_MIN_INTERVAL` | 数字秒 | `0`=不限 | 同一会话两次广播的最小间隔。N>0 时过频广播被拒（提示等待），防刷屏；**点对点不受此限**。协作自律（`from` 自报，非对抗防御）。 |
+| `MESSAGE_MAX_CHARS` | 数字 | `0`=不限 | 单条消息 body 字符上限。N>0 时超长被拒，防巨型消息注入每个收件人上下文。 |
+| `STATUS_MAX_CHARS` | 数字 | `0`=不限 | 状态 text 字符上限（状态注入每个邻居的 list）。N>0 时超长被拒。 |
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。

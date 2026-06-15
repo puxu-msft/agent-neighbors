@@ -22,6 +22,20 @@
       "description": "同一会话两次广播之间的最小间隔秒数；0 = 不限（默认）。设为 N>0 时，过于频繁的广播会被拒（提示等待 N 秒），防多会话刷屏；点对点不受此限。",
       "default": 0,
       "min": 0
+    },
+    "MESSAGE_MAX_CHARS": {
+      "type": "number",
+      "title": "消息体上限 (Message max chars)",
+      "description": "单条消息 body 的最大字符数；0 = 不限（默认，项目默认信任 AI Agent）。设为 N>0 时，超长消息被拒（防巨型消息注入每个收件人上下文）。",
+      "default": 0,
+      "min": 0
+    },
+    "STATUS_MAX_CHARS": {
+      "type": "number",
+      "title": "状态上限 (Status max chars)",
+      "description": "状态 text 的最大字符数；0 = 不限（默认，信任）。状态会注入每个邻居的 list 输出，设为 N>0 可防注入膨胀。",
+      "default": 0,
+      "min": 0
     }
   }
 }

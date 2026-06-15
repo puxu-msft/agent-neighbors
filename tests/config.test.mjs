@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { continuationCap, neighborsScope, broadcastMinInterval } from '../scripts/lib/config.mjs'
+import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars } from '../scripts/lib/config.mjs'
 
 const K = 'CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP'
 
@@ -59,4 +59,25 @@ test('plugin.json 声明 BROADCAST_MIN_INTERVAL 与解析器一致', () => {
   assert.ok(c, 'userConfig.BROADCAST_MIN_INTERVAL 必须存在')
   assert.equal(c.type, 'number')
   assert.equal(c.default, 0)
+})
+
+test('messageMaxChars / statusMaxChars 防御式解析（默认 0=不限）', () => {
+  for (const [fn, K] of [[messageMaxChars, 'MESSAGE_MAX_CHARS'], [statusMaxChars, 'STATUS_MAX_CHARS']]) {
+    const E = `CLAUDE_PLUGIN_OPTION_${K}`
+    delete process.env[E]; assert.equal(fn(), 0, `${K} 默认 0`)
+    process.env[E] = '500'; assert.equal(fn(), 500)
+    process.env[E] = '0'; assert.equal(fn(), 0)
+    process.env[E] = 'abc'; assert.equal(fn(), 0)
+    process.env[E] = '-5'; assert.equal(fn(), 0)
+    delete process.env[E]
+  }
+})
+test('plugin.json 声明 MESSAGE_MAX_CHARS / STATUS_MAX_CHARS（number，default 0）', () => {
+  const p = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8'))
+  for (const K of ['MESSAGE_MAX_CHARS', 'STATUS_MAX_CHARS']) {
+    const c = p.userConfig?.[K]
+    assert.ok(c, `userConfig.${K} 必须存在`)
+    assert.equal(c.type, 'number')
+    assert.equal(c.default, 0)
+  }
 })

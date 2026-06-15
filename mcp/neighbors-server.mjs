@@ -8,14 +8,9 @@ import { writeMessage, listMessages, shortRef } from '../scripts/lib/store.mjs'
 import { onlineAliases, registryLooksStale } from '../scripts/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../scripts/lib/status.mjs'
 import { timeLabel, nowStamp } from '../scripts/lib/timefmt.mjs'
-import { broadcastMinInterval } from '../scripts/lib/config.mjs'
+import { broadcastMinInterval, messageMaxChars, statusMaxChars } from '../scripts/lib/config.mjs'
 import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
-
-// 消息体上限：防止一条巨型消息写入文件并注入到每个收件人的上下文（边界校验）。
-const MAX_BODY = 8000
-// 状态上限：状态会注入到每个邻居的 list 输出，同属"注入膨胀"面，故也设界（比 body 小，状态是一行任务简述）。
-const MAX_STATUS = 2000
 
 export const handlers = {
   async send({ from, to, body, reply_to = null }) {
@@ -23,7 +18,8 @@ export const handlers = {
     if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
     assertAlias(from)
     const text = body ?? ''
-    if (text.length > MAX_BODY) throw new Error(`消息过长（${text.length}>${MAX_BODY} 字符）；请精简或拆分后再发。`)
+    const max = messageMaxChars() // 0=不限（默认信任）
+    if (max > 0 && text.length > max) throw new Error(`消息过长（${text.length}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。`)
     const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
     if (to === 'broadcast') {
       const min = broadcastMinInterval()
@@ -56,7 +52,8 @@ export const handlers = {
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
     assertAlias(from)
     const t = text ?? ''
-    if (t.length > MAX_STATUS) throw new Error(`状态过长（${t.length}>${MAX_STATUS} 字符）；请精简为一行任务简述。`)
+    const max = statusMaxChars() // 0=不限（默认信任）
+    if (max > 0 && t.length > max) throw new Error(`状态过长（${t.length}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`)
     setStatus(from, t)
     return `已更新 ${from} 的任务简述。`
   },
@@ -91,7 +88,7 @@ function isMain() {
 export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
-    { description: '向邻居发送消息（body 上限 8000 字符，过长请精简或拆分）。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。',
+    { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。',
       inputSchema: { from: aliasField, to: aliasField, body: z.string(), reply_to: z.string().nullable().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',

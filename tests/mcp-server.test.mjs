@@ -32,19 +32,28 @@ test('send 目标不在线报错', async () => {
 test('send 缺 from 报错', async () => {
   await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /from/)
 })
-test('send 拒绝过长 body（边界校验，防注入膨胀）', async () => {
-  await assert.rejects(
-    () => handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(8001) }),
-    /过长|超出|精简/)
-  // 上限内放行
-  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(8000) }), /已发送/)
+test('send 默认不限 body 长度（信任）；设 MESSAGE_MAX_CHARS 后过长被拒', async () => {
+  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(50000) }), /已发送/)
+  process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS = '100'
+  try {
+    await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(101) }), /过长|精简|拆分/)
+    assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(100) }), /已发送/)
+  } finally {
+    delete process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS
+  }
 })
 test('send 拒绝自发自收（to===from）', async () => {
   await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'amber-fox', body: 'x' }), /自己|self|自发自收/)
 })
-test('status 拒绝过长文本（与 body 同属注入膨胀面）', async () => {
-  await assert.rejects(() => handlers.status({ from: 'amber-fox', text: 'x'.repeat(2001) }), /过长|精简/)
-  assert.match(await handlers.status({ from: 'amber-fox', text: 'x'.repeat(2000) }), /已更新/)
+test('status 默认不限长度（信任）；设 STATUS_MAX_CHARS 后过长被拒', async () => {
+  assert.match(await handlers.status({ from: 'amber-fox', text: 'x'.repeat(50000) }), /已更新/)
+  process.env.CLAUDE_PLUGIN_OPTION_STATUS_MAX_CHARS = '100'
+  try {
+    await assert.rejects(() => handlers.status({ from: 'amber-fox', text: 'x'.repeat(101) }), /过长|精简/)
+    assert.match(await handlers.status({ from: 'amber-fox', text: 'x'.repeat(100) }), /已更新/)
+  } finally {
+    delete process.env.CLAUDE_PLUGIN_OPTION_STATUS_MAX_CHARS
+  }
 })
 test('send 广播限频：设 BROADCAST_MIN_INTERVAL 后过频被拒；点对点不受限', async () => {
   process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL = '60'

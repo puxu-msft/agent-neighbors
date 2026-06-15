@@ -39,7 +39,7 @@
 | `.cursors/<sid>.json` | 该会话广播已读水位 | 广播按游标推进；`.cont.json` 为续跑链计数 |
 
 - **原子写**：先写 `tmp/` 再 `rename` 进目标目录（同卷原子）。
-- **消息体**：`{ id(ULID), ts(ISO), from, to, body, reply_to }`。`body` 上限 8000 字符（`send` 边界校验，防注入膨胀）。
+- **消息体**：`{ id(ULID), ts(ISO), from, to, body, reply_to }`。`body` 默认不限长度，可设 `MESSAGE_MAX_CHARS` 上限（§9，默认 0=不限，信任）。
 - **惰性创建**：只在实际写入时建目录/文件；只启动不收发、不设状态的会话仅登记 `.self`（有历史广播再加一个游标），不留占位。
 
 ## 5. 身份与在线发现（`identity.mjs`、`sessions.mjs`、`aliases.mjs`）
@@ -55,7 +55,7 @@
 
 | 工具 | 作用 | 要点 |
 |---|---|---|
-| `send` | 发消息 | `to`=`"broadcast"` 或别名；`from` 必填；`reply_to` 可填对方消息 `#编号` 表线程；body≤8000；广播受 `BROADCAST_MIN_INTERVAL` 限频 |
+| `send` | 发消息 | `to`=`"broadcast"` 或别名；`from` 必填；`reply_to` 可填对方消息 `#编号` 表线程；body 默认不限（可设 `MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频 |
 | `list` | 列在线邻居 | 每条附状态**相对·绝对双时间**（`5 分钟前·06-15 14:32`）+ 顶部"当前时间"锚点；注册表疑似失效时给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；建议任务转向/完成时诚实更新 |
 | `read` | 手动看广播+自己信箱历史 | 每条标 `#编号`、相对·绝对时间、`↩#回复号` + 顶部"当前时间"锚点；**不移动、不推进游标** |
@@ -78,13 +78,17 @@
 
 ## 9. 配置（`scripts/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发）
 
+**约定：项目默认信任 AI Agent，所有数值型限制默认 `0 = 不限/关闭`，均为 opt-in。** 数值项统一经 `config.mjs` 的 `intOption(key, def)` 防御式解析（空/非法/负 → 默认）。
+
 | 键 | 类型 | 默认 | 作用 |
 |---|---|---|---|
 | `CONTINUATION_CAP` | number | `0`=不限 | Stop 无人介入时连续自动续跑上限；N>0 则每 N 跳停下交还用户，防 ping-pong |
 | `SCOPE` | string | `worktree` | `repo` 让同仓库所有 worktree 共享一个 neighbors 空间 |
 | `BROADCAST_MIN_INTERVAL` | number 秒 | `0`=不限 | 同一会话两次广播的最小间隔；过频被拒（提示等待），点对点不受限 |
+| `MESSAGE_MAX_CHARS` | number | `0`=不限 | 单条消息 body 字符上限；N>0 时超长被拒（防注入膨胀） |
+| `STATUS_MAX_CHARS` | number | `0`=不限 | 状态 text 字符上限（注入每个邻居 list）；N>0 时超长被拒 |
 
-- 机制：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 环境变量到达钩子（继承）与 MCP（`.mcp.json` 的 `${user_config.KEY}` 显式转发）。解析**防御式**：空/非法/越界 → 安全默认。
+- 机制：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 环境变量到达钩子（继承）与 MCP（`.mcp.json` 的 `${user_config.KEY}` 显式转发——`SCOPE`/`BROADCAST_MIN_INTERVAL`/`MESSAGE_MAX_CHARS`/`STATUS_MAX_CHARS` 在 MCP 内生效故转发；`CONTINUATION_CAP` 仅钩子用，靠继承）。解析**防御式**：空/非法/越界 → 安全默认。
 
 ## 10. 打包与版本
 

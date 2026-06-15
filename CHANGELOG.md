@@ -21,10 +21,12 @@
 ### Added
 - **协作 skill + `/neighbors` 手动命令**：多会话协作时自动加载，引导报状态/查重/协调。
 - **目录 GC**（SessionStart 惰性触发）：广播水位线清理（全员已读才删，绝不删未读）、已读私信 `cur/` 7 天保留、**死会话**残留元数据 30 天清理（活/当前/近期会话与复用别名受保护）。
-- **可配置项**（`userConfig` + 防御式解析 + `.mcp.json` 转发）：
+- **可配置项**（`userConfig` + 统一 `intOption` 防御式解析 + `.mcp.json` 转发；**约定 0=不限/关闭，opt-in，项目默认信任 AI Agent**）：
   - `CONTINUATION_CAP`（默认 0=不限）——Stop 自动续跑上限，防 ping-pong 烧 token，命中上限不丢未读。
   - `SCOPE`（默认 `worktree`）——`repo` 让同仓库所有 worktree 共享一个 neighbors 空间。
   - `BROADCAST_MIN_INTERVAL`（默认 0=不限）——广播最小间隔，过频被拒，点对点不受限。
+  - `MESSAGE_MAX_CHARS`（默认 0=不限）——单条 body 字符上限，N>0 时超长被拒。
+  - `STATUS_MAX_CHARS`（默认 0=不限）——状态字符上限（注入每个邻居 list），N>0 时超长被拒。
 - **状态新鲜度**：`list` 每条状态附相对时间（`刚刚`/`N 分钟前`…）；**诚实状态**引导（任务转向/完成/收尾时更新）。
 - **消息年龄与线程化**：`read`/投递每条标 `#编号`（ULID 末 6 位）与年龄；`reply_to` 显示 `↩#编号`（激活原休眠字段）。
 - **全面时间信息**：消息与状态在 `list`/`read`/自动投递均标注**相对·绝对双时间**（如 `5 分钟前·06-15 14:32`），且各处附一个 fresh 的**"当前时间"锚点**；SessionStart 注入会话启动时间。让会话既能判断新旧、又能把相对时间绝对化（投递积压/续跑场景尤其有用）。纯时间渲染收敛到零依赖 `scripts/lib/timefmt.mjs`（`formatAge`/`clockOf`/`nowStamp`/`timeLabel`）。
@@ -47,7 +49,7 @@
 
 ### Security
 - **路径穿越校验**：`from`/`to`/`as` 别名与 session_id 严格白名单（`assertAlias`/`assertSid`），防写出 neighbors 目录外。
-- **消息体上限**：`send` 拒收 >8000 字符 body，防巨型消息注入每个收件人上下文。
+- **消息体/状态上限（opt-in）**：`MESSAGE_MAX_CHARS`/`STATUS_MAX_CHARS` 可设上限防注入膨胀；**默认 0=不限**（项目默认信任 AI Agent，见上「可配置项」）。
 
 ### 工程
 - CI（GitHub Actions）：Node 22/24 矩阵 + 测试 + bundle 一致性 + `npm audit`。
