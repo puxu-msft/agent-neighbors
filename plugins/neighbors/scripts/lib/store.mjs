@@ -1,6 +1,19 @@
 import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+// Win32/NTFS：rename(tmp→dest) 在有读者持有 dest 时瞬时抛 EPERM/EACCES/EBUSY；短退避重试（同步）。
+// POSIX：rename 原子覆盖，永不进重试分支（零成本）。详见 spec「Windows 注意事项」。
+export function renameWithRetry(from, to, attempts = 10) {
+  for (let i = 0; ; i++) {
+    try { renameSync(from, to); return }
+    catch (e) {
+      if (i >= attempts || !RENAME_RETRY_CODES.has(e.code)) throw e
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + i * 5) // 同步退避 ~5..50ms
+    }
+  }
+}
+
 export function writeMessage(dir, tmpDir, obj) {
   mkdirSync(tmpDir, { recursive: true })
   mkdirSync(dir, { recursive: true })
@@ -27,7 +40,7 @@ export function atomicWriteJson(file, obj) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp.${process.pid}`
   writeFileSync(tmp, JSON.stringify(obj))
-  renameSync(tmp, file)
+  renameWithRetry(tmp, file)
 }
 // O_EXCL 原子建（锁获取用）：存在即返回 false 不覆盖；区别于 atomicWriteJson（覆盖语义）。POC 实测原子独占。
 export function createJsonExclusive(file, obj) {

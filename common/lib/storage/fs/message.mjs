@@ -1,7 +1,10 @@
 // common/lib/storage/fs/message.mjs
 import { join } from 'node:path'
-import { writeMessage, listMessages, moveMessage, maxId, readJson, atomicWriteJson } from '../../store.mjs'
+import { unlinkSync } from 'node:fs'
+import { writeMessage, listMessages, maxId, readJson, createJsonExclusive } from '../../store.mjs'
 import { broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../../paths.mjs'
+
+const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含路径穿越字符
 
 function loc(channel) {
   if (channel.kind === 'broadcast') return { dir: broadcastDir(), tmp: broadcastTmpDir() }
@@ -18,15 +21,17 @@ export function createFsMessageStore() {
     async publish(channel, msg) { const { dir, tmp } = loc(channel); writeMessage(dir, tmp, msg); return { order: msg.id } },
     async list(channel) { const { dir } = loc(channel); return listMessages(dir).map((m) => ({ ...m, _order: m.id })) },
     async maxId(channel) { const { dir } = loc(channel); return maxId(dir) },
+    // 单一胜出：用 O_EXCL 抢建 cur/<id>（Win32 rename 非可靠单胜出，createJsonExclusive 在 Win32+POSIX 皆原子独占）。
+    // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
     async claim(alias, id) {
-      const ok = moveMessage(inboxNew(alias), inboxCur(alias), id) // 原子 rename：单一胜出者
-      if (!ok) return false
-      try { // 胜出者补盖 claimed_ts（缺失时）
-        const p = join(inboxCur(alias), `${id}.json`)
-        const m = readJson(p)
-        if (m && !m.claimed_ts) atomicWriteJson(p, { ...m, claimed_ts: new Date().toISOString() })
-      } catch { /* best-effort；GC 迁移期对缺失 claimed_ts 回退 mtime */ }
-      return true
+      if (!ID_RE.test(id)) return false
+      const src = join(inboxNew(alias), `${id}.json`)
+      const dst = join(inboxCur(alias), `${id}.json`)
+      const msg = readJson(src)
+      if (!msg) return false // 已被认领 / 不存在
+      const won = createJsonExclusive(dst, { ...msg, claimed_ts: new Date().toISOString() })
+      try { unlinkSync(src) } catch { /* 已移走/ENOENT 忽略 */ }
+      return won
     },
   }
 }

@@ -32,4 +32,12 @@ export function messageContract(test, label, getStore) {
     await s.publish(B, { id: '01A', from: 'x', body: 'ok' })
     assert.equal((await s.list(B)).length >= 1, true)
   })
+  test(`[${label}] 并发 claim 仅一个胜出（O_EXCL 仲裁）`, async () => {
+    const s = getStore()
+    await s.publish({ kind: 'inbox', alias: 'bob', box: 'new' }, { id: '01C', from: 'x', body: 'hi' })
+    const r = await Promise.all([s.claim('bob', '01C'), s.claim('bob', '01C'), s.claim('bob', '01C')])
+    assert.equal(r.filter(Boolean).length, 1, '并发 claim 应只有一个胜出')
+    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'cur' })).map((m) => m.id), ['01C'])
+    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'new' })).map((m) => m.id), [])
+  })
 }
