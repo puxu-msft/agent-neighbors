@@ -59,7 +59,8 @@ claim(alias, id): Promise<boolean>            // 信箱 new→cur；单一胜出
 - `channel = {kind:'broadcast'} | {kind:'inbox', alias, box:'new'|'cur'}`
 - **`box` 是一等寻址维**：跨进程 channel pump 读 `cur`（`channel-server.mjs:56`），claim 后须在 `cur` 仍可列。`maxId` 支持 inbox new∪cur 联合（`maxInboxId`，`deliver.mjs:54`）。
 - **契约**：`list` 逐成员 parse + try/catch 跳坏、**永不抛**（一条坏 JSON 不得让整次 `ZRANGE`/`readdir` 返空——否则未读全失或误授锁，§5.4）。
-- **claim 定位（Redis）**：member = **完整 ULID**（字典序 = 时间序，§5.4），payload 存 id-keyed `HASH`（或并行 `id→member` 索引）；`claim` = Lua `ZREM new + ZADD cur + HSET claimed_ts`，原子单胜出。**不**把 payload 塞进 ZSET member（否则按 id 定位退化为 O(n) 扫描）。
+- **排序令牌 = 后端赋的 `seq`，与身份解耦**（§5.4）：ULID 仍是**身份/幂等键**（文件名、`reply_to`、`shortRef` 只等值比较）；**有序性由 `seq` 承载**。`publish` 返回/记录该 `seq`；`list`/`maxId`/游标全在 `seq` 空间比较。
+- **claim 定位（Redis）**：ZSET `score = seq`、`member = 完整 ULID`（身份）；读端 `ZRANGEBYSCORE`；payload 存 id-keyed `HASH`（含 `seq`）。`claim` = Lua `ZREM new + ZADD cur(原 seq) + HSET claimed_ts`，原子单胜出，**seq 随消息带入 cur**（保 cur 内有序）。
 
 ### 4.2 `LockStore`（仅存储原语）
 ```
@@ -125,12 +126,16 @@ listFresh(): Promise<Array<{sid, alias, ...}>> // 枚举存活记录（直接扫
 - `cursor` 推进：`casNumber(expect=persisted, next=max)`，单调。
 - `contchain.bumpChain`（`contchain.mjs`）：`incr`。**说明**：当前是单写者（仅 Stop 钩子、per-sid，`contchain.mjs:5`），无既有竞态；改 `incr` 是为**消除 §5.1 异步让步点引入的新交错风险**的硬化，非修既有 bug。
 
-### 5.4 排序与 ZSET：score/member 必须源自 ULID；跨机有界
-ULID（官方 `monotonicFactory`，Crockford base32，48 位时间前缀，`ulid.mjs`）**同进程内**字典序 ≡ 生成序、时钟回拨安全。广播游标 `m.id > cur.broadcast`、`maxId` 依赖此。
-- Redis channel 用 **`ZADD 0 + ZRANGEBYLEX`，member = 完整 ULID**（全等 score 下按 member 字典序 = ULID 序）。**撤销**「score = 解码时间前缀」选项——同毫秒两 ULID 时间前缀相同 → score 相等 → 退回 member 字典序，唯有「member=完整 ULID」才满足同毫秒序，故时间前缀方案过不了本节契约测试。
-- **绝不**用独立时钟（`Date.now()` at publish）作 score。
-- **跨机告诫**：`ulid.mjs` 的单调仅**同进程**保证；两机墙钟偏移下 B 机可铸出时间前缀小于 A 已发消息的 ULID → 排到广播游标之下 → **漏投**。故跨机消息**有序性依赖 NTP**（skew ≪ 同毫秒粒度无法保证，但广播游标是「全作者最大值水位」，乱序只重排展示、配合 §6a 时间权威与 §6 GC 宽窗不丢未读）。契约测试须含**跨机/跨进程**乱序用例，不仅同进程同毫秒。
-- 契约测试：同毫秒两 ULID，断言 `list()`/`maxId()` 序与 FS 字节序逐字一致。
+### 5.4 排序：单权威逻辑序列（撤销 NTP 依赖）
+排序令牌与消息身份**解耦**。ULID 仍为身份/幂等键（文件名、`reply_to`、`shortRef` 线程化——皆**仅等值比较**，不比大小）；**有序性改由 `seq` 承载**。
+
+- **为何不需 Lamport/向量/HLC**：本架构所有因果边（广播→回复、请求→应答、`hasFromAfter` 的 read-then-write，`watcher-run.mjs:52`）**皆经共享存储写入**——存储是唯一同步点，写入到达序已支配全部因果序（无绕过存储的带外消息通道）。故单权威序列即足。
+- **Redis**：publish Lua 内**单权威递增** `seq = INCR k; ZADD channel seq member; HSET payload`（原子、单 RTT、**intra-port 不违 §5.5**）；读端 `ZRANGEBYSCORE`。这同时**简化**了 ZSET（扔掉 `ZADD 0`/`ZRANGEBYLEX`/同毫秒字典序那套）。
+- **FS**：单机单时钟，`seq` 由本机单调来源（计数器文件 CAS，或继续用墙钟 ULID 序——FS 不跨机、无 skew，二者皆可）。
+- **令牌空间整体迁移**（半 ULID 半 seq 比较是 bug）：广播游标 `m > cur`（`deliver.mjs:15`）、`maxId`、**`maxInboxId`/`sinceId`（reply watcher 基线，`watcher-run.mjs:52`、`deliver.mjs:54`）**、展示排序、**`gcBroadcast` 水位与广播文件命名（`gc.mjs:28`，文件名也用 seq）** 全走 `seq`。线程化/去重（`reply_to`/文件名身份）不受影响。
+- **failover seq 回退**：Redis failover/replica 提升可能回退重用 seq——缓解：计数器与消息**同一原子 Lua / 同一 AOF** 持久化，存活消息的 seq 必随之存活（不弱于 ULID 的静默时钟偏移，且为可检测事件）。
+- **不引 HLC**；若日后要「有序又近真实时间」，把 score 升级为服务端 `TIME`-major + INCR-minor 平局，向后兼容、仍非 HLC。
+- 契约测试：跨进程/跨机乱序到达下 `list()` 序 = `seq` 升序；同权威下严格全序。
 
 ### 5.5 弱保证作为跨后端契约
 `commit()` 的「游标(KV)写 + claim(Message)移」本就非原子，靠**幂等再收集**容错。契约测试须钉**最弱共同保证**：「partial-commit 后 re-collect 不丢不重」。**禁止** Redis 用 MULTI 跨端口「改得更原子」而与 FS 发散。claim 后 `cur` 须仍可列（§4.1 box 契约），单列入测试。
@@ -154,10 +159,11 @@ ULID（官方 `monotonicFactory`，Crockford base32，48 位时间前缀，`ulid
 
 ### 6a 时间权威（CRITICAL，防时钟偏移）
 `beat_ts` 由各机墙钟写，`now - beat_ts` 跨机减两机墙钟 → skew 下**早偷活锁 / 僵尸不回收**。**禁止跨机减墙钟**：
-- **Redis**：beat 与「now」取**同一权威** —— `LivenessStore` 用**服务端 `redis.call('TIME')`**（Lua）盖 beat 时戳并算 `freshness`，或用 **`PEXPIRE` 租约**（liveness = 键是否存在，beat = 续期），由 Redis 单时钟裁决，彻底消去两机墙钟相减。
+- **Redis**：beat 与「now」取**同一权威** —— `LivenessStore` 用**服务端 `redis.call('TIME')`**（Lua）盖 beat 时戳并算 `freshness`（返回 `ageMs`），由 Redis 单时钟裁决，彻底消去两机墙钟相减。
+- **不用 `PEXPIRE` 存在式租约**：它只给「在/不在」二态，喂不出 `freshness` 的 `ageMs` → 撑不起三态 ENGAGED/AMBIGUOUS/DEAD（`reclaimable` 也需分级 TTL）。故 liveness 必须用「服务端 TIME 算 ageMs」，不可退化为存在式。
 - **FS**：单机单时钟，无需改；**共享 FS 跨机 liveness 显式不支持**。
 - **skew 预算**：要求 `heartbeatTtl`/`SESSION_DEAD_TTL ≫ max skew`；连接探测测 client↔server skew，超预算 `diag` 告警。
-- 这是 D6/D7 的**隐藏需求**：§8 须列「liveness-Lua（服务端时间）」。
+- **两个独立单权威**：`seq`（§5.4，定序）与服务端 `TIME`（liveness 时长）是**两套互不相干的单权威**——seq 排消息、TIME 计 beat，皆不跨机减墙钟。这是 D6/D7 的隐藏需求；§8 须列「liveness-Lua（服务端时间）」。
 
 ### 6b 保活归属（三套 idle 机制，§4.4）
 | 机制 | 保活 | 实现 |
@@ -166,6 +172,10 @@ ULID（官方 `monotonicFactory`，Crockford base32，48 位时间前缀，`ulid
 | rewake（asyncRewake exit-2） | 无需 | harness 驱动，不 beat |
 | watcher（后台阻塞） | **需** | `onTick` beat；ambient 须补 beat |
 - watcher 恒与会话**同机** → orphan-guard 用**本机 PID** 合法（这一处 PID 用法跨机仍有效）→ 父死则 orphan-guard 杀 watcher → beat 停 → 会话转 DEAD。「会 beat 的孤儿撑活死会话」被截断（解 Finding 3）。
+
+### 6c 可寻址 ≠ ENGAGED（CRITICAL，独立 trace 挖出）
+独立 trace 证实：今天**无任何唤醒/投递机制看 beat 新鲜度**，它们靠进程存活；而 channels（MCP 同驻 push）/ rewake（asyncRewake）两条路**自身不 beat**。一旦 beat 化，若把「在线」一律绑死 ENGAGED 窄窗，则**只用 channels 或只用 rewake 的空闲会话**会被 `sendMessage` 在线门（`send-core.mjs:30`）判离线 → **P2P 消息上游拒写**、orphan-guard 自杀——明明可被唤醒却不可寻址。
+**规则**：把「**可寻址/可唤醒**」与「**ENGAGED/beat 新鲜**」解耦。`send` 在线门、orphan-guard、投递判 **`aliveState != DEAD`（宽窗 `sessionDeadTtl`，AMBIGUOUS 仍可寻址）**，**非** ENGAGED。与 §9 GC 宽窗、§6.0 枚举反转**同一条原则**：DEAD 才视为不可达。仅「需立即活动证明」处（如锁 ENGAGED 显示）用窄窗。
 
 ## 7. 寻址与跨机仓库身份
 
@@ -185,7 +195,7 @@ ULID（官方 `monotonicFactory`，Crockford base32，48 位时间前缀，`ulid
 - **跨机 `repoKey` 须跨机稳定**：本地路径各异，取根提交哈希（`git rev-list --max-parents=0 HEAD`）/ remote URL / 显式 `CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE`（显式优先）。
 
 ### 7a 别名跨机唯一（CRITICAL，原 spec 漏判）
-`generateAlias`（`identity.mjs:6`）只对**本机** `onlineAliases()` 去重；去 PID 门后两机独立生成必撞 → 同一 `inbox/<alias>` 被两会话 claim、`lastBeatMs(alias)` 掩盖对方死活。**修**：别名分配改**原子认领** —— `LockStore.tryCreate({ns:'alias', id:name}, {sid})`，撞则换名重试；释放/GC 时清认领键。`sid` 为平台 UUID（`paths.mjs:14` 仅校验形状），**全局唯一作为不变量声明并断言**。
+`generateAlias`（`identity.mjs:6`）只对**本机** `onlineAliases()` 去重；去 PID 门后两机独立生成必撞 → 同一 `inbox/<alias>` 被两会话 claim、`lastBeatMs(alias)` 掩盖对方死活。**修**：别名分配改**原子认领** —— `LockStore.tryCreate({ns:'alias', id:name}, {sid})`，撞则换名重试。**认领键的回收必须挂到 `gcDeadSessions`**（`gc.mjs:54`）：清死会话状态时一并删其 alias 认领键，否则崩溃后别名**永久泄漏不可复用**。`sid` 为平台 UUID（`paths.mjs:14` 仅校验形状），**全局唯一作为不变量声明并断言**。
 
 ## 8. 适配器实现
 
@@ -202,17 +212,20 @@ ULID（官方 `monotonicFactory`，Crockford base32，48 位时间前缀，`ulid
 ## 9. GC（两后端同构，显式 ts + 宽窗）
 
 撤销 `statSync().mtimeMs` 依赖；并修正 beat 化对 GC 的连带影响：
-- **`gcBroadcast`（CRITICAL）**：水位线须用 **`aliveState != DEAD`（宽窗 `sessionDeadTtl`）** 的会话集，**非** ENGAGED 窄窗——否则「beat 陈旧但活着」的远端会话（长工具调用/skew）被漏掉，其未读广播被删 → **永久丢未读**（违反 `gc.mjs:11,13` 不变量）。接受：真崩溃的远端会到 `sessionDeadTtl` 才不再钉住广播。
-- `gcDeadSessions`：保留期判定用 `.self` 内容 `beat_ts`（§6a 权威时长）；`activeSids` 护栏改 beat 门宽窗（非 PID），避免误删 beat-陈旧-但活的远端会话整份状态。
+- **`gcBroadcast`（CRITICAL）**：水位线须用 **`aliveState != DEAD`（宽窗 `sessionDeadTtl`）** 的会话集，**非** ENGAGED 窄窗——否则「beat 陈旧但活着」的远端会话（长工具调用/skew）被漏掉，其未读广播被删 → **永久丢未读**（违反 `gc.mjs:11,13` 不变量）。接受：真崩溃的远端会到 `sessionDeadTtl` 才不再钉住广播。**水位与广播文件命名须在 `seq` 空间**（§5.4），否则 `gc.mjs:28` 的文件名比较跨令牌空间会静默删错。
+- `gcDeadSessions`：保留期判定用 `.self` 内容 `beat_ts`（§6a 权威时长）；`activeSids` 护栏改 beat 门宽窗（非 PID），避免误删 beat-陈旧-但活的远端会话整份状态；**并须清死会话的 alias 认领键**（§7a，防别名永久泄漏）。
 - `gcInboxCur`：用 `claim` 盖的 `claimed_ts`（保留「按移入 cur 时间保留」语义）。**迁移**：`claimed_ts` 是新字段，已在 `cur` 的旧消息缺失 → 迁移期对缺失者回退 mtime。
 - 领域 GC 走端口 `list`+ts+`delete`，FS/Redis 行为一致、可契约测试；Redis 可额外叠 `EXPIRE` 作纵深防御，**真相源是显式 ts/宽窗**。
 
 ## 10. 后端选择（按端口混搭，D8）/ 配置 / 钩子降级
 
 - `common/lib/storage/index.mjs` 导出 `getMessageStore()/getLockStore()/getKvStore()/getWatchPort()/getLivenessStore()`（各单例）。
-- **按端口选择**：`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`（全局默认 `fs`）+ 可选每端口覆盖 `..._BACKEND_MESSAGES|LOCKS|KV|WATCH|LIVENESS`。混搭安全，因端口间**无跨端口原子性要求**（§5.5）。典型混搭：热 KV/liveness 走 FS（避钩子延迟）、消息走 Redis。
+- **按端口选择**：`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`（全局默认 `fs`）+ 可选每端口覆盖 `..._BACKEND_MESSAGES|LOCKS|KV|WATCH|LIVENESS`。混搭安全的前提是端口间**无跨端口原子性要求**（§5.5），但**两条硬约束**（违反即双写者/脑裂）：
+  - **跨机后端必须 liveness 同源**：`reclaimable` 用 LivenessStore 判**远端**锁/会话死活；若 LockStore/MessageStore 是跨机后端而 LivenessStore 走 FS，则 FS 无远端记录 → `freshness` 返 null → 远端锁立即可偷（§6.0 双写者经混搭复活）。故 **LockStore/MessageStore 若跨机，LivenessStore 必须同为该跨机后端**。
+  - **MessageStore 同 repoKey 跨机一致**：同一 `repoKey` 下所有机器的 MessageStore 后端必须相同；否则两机消息互不可见（脑裂）。混搭指**端口间**混搭，非「同 repoKey 按机器分裂 MessageStore」。
+  - 安全的典型混搭：全 Redis（跨机）；或全 FS（单机）；单机内可把热 KV/liveness 与消息分置以调延迟，但跨机时三者（消息/锁/liveness）须同后端。
 - 其它配置：`..._REDIS_URL`、`..._NEIGHBORS_NAMESPACE`、`..._SESSION_DEAD_TTL`。
-- **Redis 客户端生命周期（钩子）**：一次性进程必须 `finally` 显式 `await client.quit()`；**connect 死线**（≤500ms）+ 超时 `socket.destroy()`（用户态 `Promise.race` 取消不了内核 SYN 超时，须显式毁套接字）；失败优雅降级（`diag` + 跳过依赖存储的动作，**绝不抛异常卡死会话**）。PostToolUse 每工具调用都触发——Redis KV 有每调用网络税，故**钩子优先走 FS**（D8 混搭天然缓解），或 beat 走 fire-and-forget 有界丢失。
+- **Redis 客户端生命周期（钩子）**：一次性进程必须 `finally` 显式 `await client.quit()`；**connect 死线**（≤500ms）+ 超时 `socket.destroy()`（用户态 `Promise.race` 取消不了内核 SYN 超时，须显式毁套接字）；失败优雅降级（`diag` + 跳过依赖存储的动作，**绝不抛异常卡死会话**）。PostToolUse 每工具调用都触发——Redis 有每调用网络税：**单机**可把热 KV/liveness 留 FS 缓解；**跨机**（liveness 必 Redis，§10 约束）则 `beat` 走 fire-and-forget 有界丢失 + 连接复用不可得时接受该税。
 
 ## 11. `watcher pidfile`（机器作用域）
 `claimWatchPid`（`watch.mjs:23`，O_EXCL 单例守卫）经 LockStore/KVStore 落，但守护身份须含 **`machineId`**（`{machineId, pid}` 或 Redis `SET NX EX` 租约 keyed by `{repoKey, sid, machineId}`）——裸 PID 跨机无意义（PID 4242 两机皆存在）。watcher 进程恒机器本地（唤醒本地会话），其本机 PID 存活检查合法。
@@ -221,17 +234,17 @@ ULID（官方 `monotonicFactory`，Crockford base32，48 位时间前缀，`ulid
 
 **阶段 1 — 接缝 + FS（无 Redis）**
 1. 五端口 + `keys.mjs` + 进程内 async 互斥工具。
-2. 调用点改异步；消灭 RMW（§5.3）；`lockAcquire`/`commit` 串行化（§5.1）；锁加随机 `lease`（§5.2）。
-3. FS 适配器实现五端口；GC 改 ts + 宽窗（§9）；liveness 枚举反转 + 时间权威（FS 单时钟）+ 本机 PID 快路径（§6/§6a）；别名原子认领（§7a）；ambient watcher 补 beat（§6b）；WatchPort 承载 `runCondition` 全契约（§4.4）。
+2. 调用点改异步；消灭 RMW（§5.3）；`lockAcquire`/`commit` 串行化（§5.1）；锁加随机 `lease`（§5.2）；排序令牌迁 `seq` 空间（§5.4，含 `maxInboxId`/`sinceId`/`gcBroadcast` 文件名）。
+3. FS 适配器实现五端口；GC 改 ts + 宽窗 + 清 alias 认领键（§9）；liveness 枚举反转 + 时间权威（FS 单时钟）+ 本机 PID 快路径（§6/§6a）；**可寻址≠ENGAGED 解耦**（§6c，`send`/orphan/投递判 `!=DEAD`）；别名原子认领（§7a）；ambient watcher 补 beat（§6b）；WatchPort 承载 `runCondition` 全契约（§4.4）。
 4. 更新 `build/build.mjs` 纳入 `storage/`；`bundle-freshness.test.mjs` 守新鲜。
-5. **契约测试**每端口一套，FS 全绿：弱保证（§5.5）、同毫秒+跨进程 ULID 序（§5.4）、list 跳坏永不抛、claim 后 cur 可列、acquire 往返预算、steal-ABA（lease）、别名认领竞态。
+5. **契约测试**每端口一套，FS 全绿：弱保证（§5.5）、跨进程乱序下 `seq` 升序（§5.4）、list 跳坏永不抛、claim 后 cur 可列、acquire 往返预算、steal-ABA（lease）、别名认领竞态、可寻址≠ENGAGED（空闲非 beat 会话仍可被 `send`，§6c）。
 > 注：liveness PID→beat、别名认领、GC 宽窗均为**有意的、可测的行为变更**，非「零变更」；其余对外语义不变。
 
 **阶段 2 — Redis（含跨机）**
-1. 动态 import 客户端；五端口 Redis 适配器（§8）；按端口工厂接线（D8）。
-2. 跨机 `repoKey` 身份（§7）；keyspace 通知 + 复查 + 轮询兜底（§4.4）；liveness-Lua 时间权威（§6a）；钩子连接生命周期（§10）。
+1. 动态 import 客户端；五端口 Redis 适配器（§8，消息 `seq=INCR` 折进 publish Lua）；按端口工厂接线（D8 + 跨机同源约束 §10）。
+2. 跨机 `repoKey` 身份（§7）；keyspace 通知 + 复查 + 轮询兜底（§4.4）；liveness-Lua 服务端 TIME 三态（§6a）；钩子连接生命周期（§10）。
 3. **同一套契约测试**跑 Redis 全绿。
-4. **双命名空间跨机集成测试**：两 namespaced 客户端模拟两机 + 注入时钟 skew，验证消息有序/锁不被误偷/liveness/唤醒/GC 不丢未读/别名不撞 跨「机」成立。
+4. **双命名空间跨机集成测试**：两 namespaced 客户端模拟两机 + 注入时钟 skew，验证 `seq` 全序/锁不被误偷/liveness/唤醒/GC 不丢未读/别名不撞/空闲会话仍可寻址 跨「机」成立。
 
 ## 13. 受影响文件（非穷举）
 
