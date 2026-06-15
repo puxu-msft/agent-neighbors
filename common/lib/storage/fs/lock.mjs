@@ -1,0 +1,45 @@
+// common/lib/storage/fs/lock.mjs
+import { readdirSync, unlinkSync, renameSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { createJsonExclusive, readJson } from '../../store.mjs'
+import { locksDir, lockCapDir } from '../../paths.mjs'
+
+const ID_RE = /^[A-Za-z0-9_-]+$/
+function lockPath(id) { if (!ID_RE.test(id)) throw new Error(`非法 lockId：${id}`); return join(locksDir(), `${id}.json`) }
+let capSeq = 0
+// 捕获-rename 删：把 lockPath 原子搬到 stealer 唯一名再删；并发偷者只有一个 rename 成功，余者 ENOENT。
+function captureUnlink(id) {
+  const cap = join(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`)
+  try { mkdirSync(lockCapDir(), { recursive: true }); renameSync(lockPath(id), cap) }
+  catch (e) { if (e.code === 'ENOENT') return; throw e }
+  try { unlinkSync(cap) } catch { /* noop */ }
+}
+
+export function createFsLockStore() {
+  return {
+    async tryCreate(id, rec) { return createJsonExclusive(lockPath(id), rec) },
+    async read(id) { return readJson(lockPath(id)) },
+    async list() {
+      let names
+      try { names = readdirSync(locksDir()) } catch { return [] }
+      const out = []
+      for (const n of names) {
+        if (!n.endsWith('.json')) continue
+        const rec = readJson(join(locksDir(), n))
+        if (rec) out.push({ id: n.slice(0, -5), ...rec })
+      }
+      return out
+    },
+    async remove(id, lease) {
+      const rec = readJson(lockPath(id))
+      if (!rec) return
+      if (lease != null && rec.lease !== lease) return // 非持有者不可释放
+      captureUnlink(id)
+    },
+    async steal(id, lease) {
+      const rec = readJson(lockPath(id))
+      if (rec && lease != null && rec.lease !== lease) return // 仅删观测到的那一代（防 ABA）
+      captureUnlink(id)
+    },
+  }
+}
