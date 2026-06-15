@@ -1,10 +1,10 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, realpathSync } from 'node:fs'
+import { mkdtempSync, existsSync, realpathSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../common/lib/paths.mjs'
-import { writeMessage, listMessages, moveMessage, atomicWriteJson, readJson, maxId, shortRef } from '../common/lib/store.mjs'
+import { writeMessage, listMessages, moveMessage, atomicWriteJson, readJson, maxId, shortRef, renameWithRetry } from '../common/lib/store.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
@@ -71,4 +71,20 @@ test('moveMessage 自建目标目录（私信去重载荷性）', () => {
   assert.equal(moveMessage(from, to, '01A'), true) // to 不存在也应自建并成功
   assert.equal(listMessages(from).length, 0)
   assert.equal(listMessages(to).length, 1)
+})
+test('renameWithRetry：正常重命名成功（POSIX 首次即成）', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nb-rwr-')))
+  const tmp = join(dir, 'a.tmp'); const dst = join(dir, 'a.json')
+  writeFileSync(tmp, '{"x":1}')
+  renameWithRetry(tmp, dst)
+  assert.equal(readFileSync(dst, 'utf8'), '{"x":1}')
+})
+test('renameWithRetry：非瞬时错误（ENOENT 源）立即抛、不重试', () => {
+  assert.throws(() => renameWithRetry(join(tmpdir(), 'nb-nope-src'), join(tmpdir(), 'nb-nope-dst')), /ENOENT/)
+})
+test('atomicWriteJson 走 renameWithRetry 仍原子落盘', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nb-aw-')))
+  const f = join(dir, 'k.json')
+  atomicWriteJson(f, { a: 1 })
+  assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { a: 1 })
 })
