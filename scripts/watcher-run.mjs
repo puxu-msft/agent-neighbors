@@ -8,7 +8,8 @@ import { idleWatchTimeout, lockWaitTimeout, requestDefaultTimeout, heartbeatTtl 
 import { runWatcher, runCondition, watcherLive, writeWatchPid, clearWatchPid } from './lib/watch.mjs'
 import { beat, aliveState } from './lib/heartbeat.mjs'
 import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
-import { hasReply } from './lib/deliver.mjs'
+import { hasReply, collectUnread, formatMessages } from './lib/deliver.mjs'
+import { listMessages } from './lib/store.mjs'
 import { lockFree } from './lib/locks.mjs'
 
 const argv = process.argv.slice(2)
@@ -49,6 +50,12 @@ if (replyTo) {
     whyPreexisting: 'reply-arrived', whyMet: 'reply-arrived',
   })
   console.log(`NEIGHBORS_WATCH_FIRE cond=reply reqId=${replyTo} why=${why} at=${stamp()}`)
+  if (why === 'reply-arrived') {
+    try {
+      const r = [...listMessages(inboxNew(alias)), ...listMessages(inboxCur(alias))].filter((m) => m && m.reply_to === replyTo)
+      if (r.length) console.log(`—— 应答预览 ——\n${r.map((m) => `${m.from}: ${m.body}`).join('\n')}`)
+    } catch { /* noop */ }
+  }
   console.log(`→ 下一步：${why === 'reply-arrived' ? '应答已到，将随后自动注入，直接阅读处理。'
     : why === 'responder-gone' ? '对端已下线，无应答；自行决定重问 / 继续 / 放弃。'
     : '等待超时，暂无应答；自行决定重问 / 继续 / 放弃。'}`)
@@ -63,6 +70,12 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { clean
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 cleanup()
 console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${stamp()}`)
+if (why !== 'timeout') {
+  try {
+    const { messages } = collectUnread(sid, alias) // 仅 peek，不 commit：让唤醒输出自描述（是谁/说了什么）；正式投递+提交仍由下个动作的 PostToolUse 完成
+    if (messages.length) console.log(`—— 未读预览（${messages.length} 条，正式投递仍由你下个动作的钩子完成）——\n${formatMessages(messages)}`)
+  } catch { /* noop */ }
+}
 console.log('⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：')
 console.log(`   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`)
 process.exit(0)
