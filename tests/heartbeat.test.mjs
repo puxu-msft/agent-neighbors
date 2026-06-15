@@ -1,0 +1,49 @@
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { writeSelf, readSelf } from '../scripts/lib/identity.mjs'
+import { selfFile } from '../scripts/lib/paths.mjs'
+import { atomicWriteJson } from '../scripts/lib/store.mjs'
+import { beat, aliveState } from '../scripts/lib/heartbeat.mjs'
+import { registerActive, registerRaw } from './helpers.mjs'
+
+beforeEach(() => {
+  process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
+  process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
+  delete process.env.NEIGHBORS_DIR
+})
+
+test('writeSelf 播种 beat_ts/state；beat 刷新且保留身份', () => {
+  writeSelf('s1', 'amber-fox')
+  const a = readSelf('s1')
+  assert.equal(a.alias, 'amber-fox'); assert.ok(a.beat_ts); assert.equal(a.state, 'active')
+  beat('s1', 'waiting')
+  const b = readSelf('s1')
+  assert.equal(b.alias, 'amber-fox'); assert.equal(b.session_id, 's1')
+  assert.equal(b.state, 'waiting'); assert.ok(Date.parse(b.beat_ts) >= Date.parse(a.beat_ts))
+})
+
+test('beat：.self 不存在则 no-op（不创建）', () => {
+  beat('ghost', 'active')
+  assert.equal(readSelf('ghost'), null)
+})
+
+test('aliveState：活 + beat 新鲜 → ENGAGED', () => {
+  registerActive('amber-fox', 's1')
+  assert.equal(aliveState('amber-fox'), 'ENGAGED')
+})
+
+test('aliveState：pid 活但 beat 陈旧 → AMBIGUOUS', () => {
+  registerActive('amber-fox', 's1')
+  const self = readSelf('s1')
+  atomicWriteJson(selfFile('s1'), { ...self, beat_ts: new Date(Date.now() - 3600_000).toISOString() })
+  assert.equal(aliveState('amber-fox'), 'AMBIGUOUS')
+})
+
+test('aliveState：无存活会话持此别名 → DEAD', () => {
+  writeSelf('s1', 'amber-fox')
+  registerRaw('s1', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30) // 几乎不可能存在的 pid
+  assert.equal(aliveState('amber-fox'), 'DEAD')
+})

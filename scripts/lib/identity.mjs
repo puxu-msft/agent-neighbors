@@ -13,7 +13,8 @@ export function generateAlias(existing) {
   return `${ADJECTIVES[0]}-${ANIMALS[randomInt(ANIMALS.length)]}-${randomInt(100000)}`
 }
 export function writeSelf(sid, alias) {
-  atomicWriteJson(selfFile(sid), { alias, session_id: sid, ts: new Date().toISOString() })
+  const now = new Date().toISOString()
+  atomicWriteJson(selfFile(sid), { alias, session_id: sid, ts: now, beat_ts: now, state: 'active' })
 }
 export function readSelf(sid) { return readJson(selfFile(sid)) }
 export function aliasForSession(sid) { return readSelf(sid)?.alias ?? null }

@@ -3,12 +3,14 @@ import { collectUnread, formatMessages } from './lib/deliver.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { idleWatchEnabled } from './lib/config.mjs'
 import { watcherLive, shouldNudge } from './lib/watch.mjs'
+import { beat } from './lib/heartbeat.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
 const alias = aliasForSession(sid)
 if (!alias) process.exit(0)
+beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）
 
 const { messages, commit } = collectUnread(sid, alias)
 // watcher 已死且启用时，活动期顺带提醒 re-arm（节流，避免刷屏）。
