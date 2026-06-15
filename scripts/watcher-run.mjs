@@ -8,7 +8,7 @@ import { idleWatchTimeout, lockWaitTimeout, requestDefaultTimeout, heartbeatTtl 
 import { runWatcher, runCondition, watcherLive, writeWatchPid, clearWatchPid } from './lib/watch.mjs'
 import { beat, aliveState } from './lib/heartbeat.mjs'
 import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
-import { hasReply, collectUnread, formatMessages } from './lib/deliver.mjs'
+import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
 import { listMessages } from './lib/store.mjs'
 import { lockFree } from './lib/locks.mjs'
 
@@ -42,9 +42,11 @@ if (lockRes) {
 
 // ── transient：等应答（一次性）──
 if (replyTo) {
+  const sinceId = maxInboxId(alias) // 基线：放宽匹配只认基线之后的新消息
   const { why } = await runCondition(sid, {
     watchDirs: [inboxNew(alias), inboxCur(alias)],
-    predicate: () => hasReply(alias, replyTo),
+    // 精确 reply_to 匹配，或（已知应答方时）对端发来任何新消息——容错未线程化的应答
+    predicate: () => hasReply(alias, replyTo) || (responder ? hasFromAfter(alias, responder, sinceId) : false),
     timeoutMs: requestDefaultTimeout() * 1000, tickMs,
     onTick: () => { beat(sid, 'waiting'); return responder && aliveState(responder) === 'DEAD' ? 'responder-gone' : null },
     whyPreexisting: 'reply-arrived', whyMet: 'reply-arrived',

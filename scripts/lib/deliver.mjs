@@ -50,6 +50,21 @@ export function hasReply(alias, reqId) {
   }
   return false
 }
+// 信箱(new∪cur)当前最大消息 id（基线，供 reply-watcher 判"新"）；空则 ''。
+export function maxInboxId(alias) {
+  let mx = ''
+  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
+    for (const m of listMessages(dir)) { if (m && typeof m.id === 'string' && m.id > mx) mx = m.id }
+  }
+  return mx
+}
+// 信箱(new∪cur)是否有来自 from、且 id>sinceId 的新消息（容错应答方未线程化 reply_to 的情况）。
+export function hasFromAfter(alias, from, sinceId) {
+  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
+    for (const m of listMessages(dir)) { if (m && m.from === from && typeof m.id === 'string' && m.id > sinceId) return true }
+  }
+  return false
+}
 export function formatMessages(messages) {
   const now = Date.now()
   const lines = messages.map((m) => {
