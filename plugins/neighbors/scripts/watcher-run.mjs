@@ -9,7 +9,7 @@ import { runWatcher, runCondition, claimWatchPid, clearWatchPid } from './lib/wa
 import { beat, aliveState } from './lib/heartbeat.mjs'
 import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
 import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
-import { listMessages } from './lib/store.mjs'
+import { listMessages, shortRef } from './lib/store.mjs'
 import { lockFree } from './lib/locks.mjs'
 
 const argv = process.argv.slice(2)
@@ -61,7 +61,7 @@ if (replyTo) {
   console.log(`NEIGHBORS_WATCH_FIRE cond=reply reqId=${replyTo} why=${why} at=${stamp()}`)
   if (why === 'reply-arrived') {
     try {
-      const r = [...listMessages(inboxNew(alias)), ...listMessages(inboxCur(alias))].filter((m) => m && m.reply_to === replyTo)
+      const r = [...listMessages(inboxNew(alias)), ...listMessages(inboxCur(alias))].filter((m) => m && m.reply_to && shortRef(m.reply_to) === shortRef(replyTo))
       if (r.length) console.log(`—— 应答预览 ——\n${r.map((m) => `${m.from}: ${m.body}`).join('\n')}`)
     } catch { /* noop */ }
   }
