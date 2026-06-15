@@ -13,6 +13,34 @@ import { broadcastWaitSeconds } from '../scripts/lib/ratelimit.mjs'
 import { ulid } from '../scripts/lib/ulid.mjs'
 import { lockAcquire, lockRelease, lockList } from '../scripts/lib/locks.mjs'
 
+// 诊断旁路：详情走 stderr → Claude Code 收进 MCP server 日志（`--debug` 可见、落盘），0 模型上下文 token。
+// 默认开；置 NEIGHBORS_DIAG=0 静音（如测试）。⚠️ stdout 是 JSON-RPC 通道，严禁写——只用 stderr。
+function diag(line) { if (process.env.NEIGHBORS_DIAG !== '0') { try { process.stderr.write(`[neighbors] ${line}\n`) } catch { /* noop */ } } }
+
+// 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
+// handlers 的键须与已注册工具名一一对应（plugin-assets 测试以此为真值来源防漂移）。
+function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
+  if (!from) throw new Error('缺少 from：请填入本会话别名。')
+  assertAlias(from)
+  let r
+  try { r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+  diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
+  if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${r.resource}", from="${from}")。`
+  const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
+  if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
+  return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
+}
+function lockReleaseText({ resource, from }) {
+  if (!from) throw new Error('缺少 from。')
+  assertAlias(from)
+  let r
+  try { r = lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+  diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
+  if (r.released) return `✅ 已释放 ${r.resource}。`
+  if (r.reason === 'not-found') return `${r.resource} 当前无人持有，无需释放。`
+  return `未释放：${r.resource} 由 ${r.holder} 持有，非你（${from}）所持。`
+}
+
 export const handlers = {
   async send({ from, to, body, reply_to = null, expects_reply = false }) {
     if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
@@ -37,6 +65,7 @@ export const handlers = {
       if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
       writeMessage(inboxNew(to), inboxTmp(to), row); base = `已发送给 ${to}（id=${row.id}）。`
     }
+    diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
     if (!expects_reply) return base
     const resp = to !== 'broadcast' ? ` --responder ${to}` : ''
     return `${base}\n期待回应。要等应答被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${row.id}${resp}  ，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问或继续。`
@@ -81,24 +110,11 @@ export const handlers = {
     })
     return `当前时间 ${nowStamp(now)}。\n${lines.join('\n')}`
   },
-  async lock_acquire({ resource, wait = false, ttl_s, note, from }) {
-    if (!from) throw new Error('缺少 from：请填入本会话别名。')
-    assertAlias(from)
-    let r
-    try { r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
-    if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock_release(resource="${r.resource}", from="${from}")。`
-    const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
-    if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
-    return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock_acquire(resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
-  },
-  async lock_release({ resource, from }) {
-    if (!from) throw new Error('缺少 from。')
-    assertAlias(from)
-    let r
-    try { r = lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
-    if (r.released) return `✅ 已释放 ${r.resource}。`
-    if (r.reason === 'not-found') return `${r.resource} 当前无人持有，无需释放。`
-    return `未释放：${r.resource} 由 ${r.holder} 持有，非你（${from}）所持。`
+  // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
+  async lock({ op, resource, wait = false, ttl_s, note, from }) {
+    if (op === 'acquire') return lockAcquireText({ resource, wait, ttl_s, note, from })
+    if (op === 'release') return lockReleaseText({ resource, from })
+    throw new Error(`未知 op="${op ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。`)
   },
   async lock_list() {
     const ls = lockList()
@@ -135,14 +151,10 @@ export function buildServer() {
     { description: '手动查看广播或你自己信箱的最近消息（不影响自动投递）。as 填你的别名以读取私信。',
       inputSchema: { as: aliasField.optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().int().positive().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
-  server.registerTool('lock_acquire',
-    { description: '认领一个资源区段（路径前缀，advisory 协作锁）以避让并发编辑。from 必填本会话别名；被占且 wait=true 时返回“武装等待”指令。返回以 ✅/❌ 明示你是否持有——仅 ✅ 才可进入该区段。',
-      inputSchema: { resource: resourceField, wait: z.boolean().optional(), ttl_s: z.number().int().nonnegative().optional(), note: z.string().max(200).optional(), from: aliasField } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.lock_acquire(a) }] }))
-  server.registerTool('lock_release',
-    { description: '释放你持有的资源区段锁（仅持有者可释放）。from 必填本会话别名。',
-      inputSchema: { resource: resourceField, from: aliasField } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.lock_release(a) }] }))
+  server.registerTool('lock',
+    { description: '认领/释放资源区段（路径前缀，advisory 协作锁）。op="acquire" 认领（被占且 wait=true 时返回“武装等待”指令）；op="release" 释放（仅持有者可）。from 必填本会话别名。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入该区段。查看活动锁用只读 lock_list。',
+      inputSchema: { op: z.enum(['acquire', 'release']), resource: resourceField, wait: z.boolean().optional(), ttl_s: z.number().int().nonnegative().optional(), note: z.string().max(200).optional(), from: aliasField } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
   server.registerTool('lock_list',
     { description: '列出当前所有活动的资源区段锁及其持有者与状态。', inputSchema: {} },
     async () => ({ content: [{ type: 'text', text: await handlers.lock_list({}) }] }))

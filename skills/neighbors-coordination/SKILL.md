@@ -1,7 +1,7 @@
 ---
 name: neighbors-coordination
 description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another neighbor, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
-allowed-tools: mcp__plugin_neighbors_chat__send, mcp__plugin_neighbors_chat__list, mcp__plugin_neighbors_chat__status, mcp__plugin_neighbors_chat__read, mcp__plugin_neighbors_chat__lock_acquire, mcp__plugin_neighbors_chat__lock_release, mcp__plugin_neighbors_chat__lock_list
+allowed-tools: mcp__plugin_neighbors_chat__send, mcp__plugin_neighbors_chat__list, mcp__plugin_neighbors_chat__status, mcp__plugin_neighbors_chat__read, mcp__plugin_neighbors_chat__lock, mcp__plugin_neighbors_chat__lock_list
 ---
 
 # 与项目内其他 Claude 会话协作（neighbors）

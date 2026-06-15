@@ -36,9 +36,8 @@
 | `send` | 发消息：`to`=`"broadcast"`（广播）或别名（点对点）；回复某条消息时填 `reply_to`=对方 `#编号`；`expects_reply: true` 表示期待回应（配合 watcher 等应答唤醒） |
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `read` | 手动看广播 + 自己信箱历史（每条标 `#编号`、年龄、`↩#回复号`） |
-| `lock_acquire` | 认领资源区段（路径前缀，advisory 协作锁）避让并发编辑；`wait: true` 被占时返回等待武装指令。**仅返回 ✅ 才算持有** |
-| `lock_release` | 释放你持有的区段锁（仅持有者可释放） |
-| `lock_list` | 列出当前所有活动区段锁及持有者 |
+| `lock` | 认领/释放资源区段（路径前缀，advisory 协作锁）：`op="acquire"` 认领（`wait: true` 被占时返回等待武装指令，**仅返回 ✅ 才算持有**）；`op="release"` 释放（仅持有者可）。acquire/release 同一授权单元 |
+| `lock_list` | （只读）列出当前所有活动区段锁及持有者 |
 
 ## idle 唤醒（守望，默认开）
 默认会话被引导在**空闲（等待用户输入）时也能收到邻居消息**：会话以后台任务武装一个**事件驱动 watcher**（`scripts/watcher-run.mjs`），阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），有新消息即退出 → Claude Code 的 `task-notification` 唤醒该 idle 会话 → 现有钩子投递消息内容。
@@ -51,7 +50,7 @@
 ## 资源区段锁与同步请求（协作避让，advisory）
 并发会话改同一代码库时，可认领路径前缀避让冲突，并可发出"期待回应"的同步请求。
 
-- **区段锁**：`lock_acquire(resource="src/auth/", from="<别名>")` 认领前缀（含子区段冲突）。被占且 `wait: true` 时返回武装指令——以 `run_in_background` 跑你的 watcher 命令并追加 `--lock-free "src/auth/"`，被唤醒后**必须再 `lock_acquire` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）。完成即 `lock_release`。**advisory**：靠协作自律，非强制隔离。
+- **区段锁**：`lock(op="acquire", resource="src/auth/", from="<别名>")` 认领前缀（含子区段冲突）。被占且 `wait: true` 时返回武装指令——以 `run_in_background` 跑你的 watcher 命令并追加 `--lock-free "src/auth/"`，被唤醒后**必须再 `lock(op="acquire", …)` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）。完成即 `lock(op="release", …)`。**advisory**：靠协作自律，非强制隔离。
 - **租约（免手动续期）**：持有者活动期心跳自动续约；持有者崩溃（DEAD）或长时间无活动（超 `LOCK_HOLD_TTL`）→ 锁视同遗弃可被回收。
 - **同步请求**：`send(..., expects_reply: true)` 后按返回指令追加 `--reply-to <id>` 武装等应答的 watcher；应答到达 / 超时 / 对端下线时被唤醒。
 - **心跳三态**：会话存活分 ENGAGED（近期活动）/ AMBIGUOUS（在但空闲）/ DEAD（进程没了），驱动锁回收与请求早退。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态）。

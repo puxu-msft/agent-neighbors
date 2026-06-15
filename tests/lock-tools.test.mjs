@@ -12,34 +12,43 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
 })
 
-test('lock_acquire 持有 → ✅；同资源他人 → ❌ 含持有者', async () => {
+// 合并工具：acquire/release 经单一 lock(op=...) 入口；查看用只读 lock_list。
+const acquire = (a) => handlers.lock({ op: 'acquire', ...a })
+const release = (a) => handlers.lock({ op: 'release', ...a })
+
+test('lock acquire 持有 → ✅（含释放指引）；同资源他人 → ❌ 含持有者', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
-  const a = await handlers.lock_acquire({ resource: 'src/auth/', from: 'amber-fox' })
-  assert.match(a, /✅/); assert.match(a, /src\/auth/)
-  const b = await handlers.lock_acquire({ resource: 'src/auth', from: 'jade-owl' })
+  const a = await acquire({ resource: 'src/auth/', from: 'amber-fox' })
+  assert.match(a, /✅/); assert.match(a, /src\/auth/); assert.match(a, /lock\(op="release"/)
+  const b = await acquire({ resource: 'src/auth', from: 'jade-owl' })
   assert.match(b, /❌/); assert.match(b, /amber-fox/)
 })
-test('lock_acquire wait=true → 武装指令 + 强约定“仍未持有”', async () => {
+test('lock acquire wait=true → 武装指令 + 强约定“仍未持有”（引导再 acquire）', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
-  await handlers.lock_acquire({ resource: 'src/auth', from: 'amber-fox' })
-  const b = await handlers.lock_acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
+  await acquire({ resource: 'src/auth', from: 'amber-fox' })
+  const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
   assert.match(b, /--lock-free "src\/auth"/)
   assert.match(b, /仍未持有/)
+  assert.match(b, /lock\(op="acquire"/)
 })
-test('lock_release 持有者可、非持有者不可', async () => {
+test('lock release 持有者可、非持有者不可', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
-  await handlers.lock_acquire({ resource: 'src/auth', from: 'amber-fox' })
-  assert.match(await handlers.lock_release({ resource: 'src/auth', from: 'jade-owl' }), /未释放/)
-  assert.match(await handlers.lock_release({ resource: 'src/auth', from: 'amber-fox' }), /已释放/)
+  await acquire({ resource: 'src/auth', from: 'amber-fox' })
+  assert.match(await release({ resource: 'src/auth', from: 'jade-owl' }), /未释放/)
+  assert.match(await release({ resource: 'src/auth', from: 'amber-fox' }), /已释放/)
 })
 test('lock_list 空/有', async () => {
   registerActive('amber-fox', 'sA')
   assert.match(await handlers.lock_list(), /没有活动的资源锁/)
-  await handlers.lock_acquire({ resource: 'src/auth', from: 'amber-fox', note: '改登录' })
+  await acquire({ resource: 'src/auth', from: 'amber-fox', note: '改登录' })
   const l = await handlers.lock_list()
   assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)
 })
-test('lock_acquire 非法 resource → 抛', async () => {
+test('lock acquire 非法 resource → 抛', async () => {
   registerActive('amber-fox', 'sA')
-  await assert.rejects(() => handlers.lock_acquire({ resource: '../escape', from: 'amber-fox' }))
+  await assert.rejects(() => acquire({ resource: '../escape', from: 'amber-fox' }))
+})
+test('lock 未知 op → 抛（引导用 acquire/release，查看用 lock_list）', async () => {
+  registerActive('amber-fox', 'sA')
+  await assert.rejects(() => handlers.lock({ op: 'list', resource: 'src/auth', from: 'amber-fox' }), /未知 op/)
 })

@@ -65,7 +65,7 @@
 | `list` | 列在线邻居 | 每条附状态**精简绝对时间**（`06-15 14:32:07`，含秒；跨年边界月才带年份）+ 顶部"当前时间"锚点；注册表疑似失效时给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；建议任务转向/完成时诚实更新 |
 | `read` | 手动看广播+自己信箱历史 | 每条标 `#编号`、精简绝对时间、`↩#回复号` + 顶部"当前时间"锚点；**不移动、不推进游标** |
-| `lock_acquire` / `lock_release` / `lock_list` | 资源区段锁（§11） | 认领/释放/列出路径前缀 advisory 协作锁；`lock_acquire` 以 ✅/❌ 明示是否持有 |
+| `lock` / `lock_list` | 资源区段锁（§11） | `lock(op="acquire"\|"release")` 认领/释放路径前缀 advisory 协作锁（acquire/release 合并为一授权单元），以 ✅/❌ 明示是否持有；只读 `lock_list` 列出活动锁 |
 
 - **线程化**：`read`/投递的每条消息前缀 `#xxxxxx`（ULID 末 6 位，`shortRef`）；有 `reply_to` 则显示 `↩#xxxxxx`。短号在同一视图内可对照（不解析父消息内容）。
 - **时间信息**：消息（`ts`+ULID）与状态（`ts`）内部均带时间；对外 `list`/`read`/投递统一用 `timefmt.mjs` 渲染**精简绝对时间**（`[YYYY-]MM-DD HH:MM:SS`，含秒；仅 1/12 月跨年边界带年份，不用"几分钟前"相对形式），并各带一个 fresh 的"当前时间"锚点（取渲染时 `Date.now()`，不陈旧）；SessionStart 注入会话启动时间。watcher 触发行用 ISO（日志戳）。
@@ -125,7 +125,7 @@
 - **一般化条件 watcher（`runCondition`）**：注入谓词 + watchDirs + 周期 tick（驱动早退/打拍）。ambient 未读（§8）无 tick、保持空闲零开销；transient 等锁/等应答带 tick、一次性、不 re-arm（"继续等"=重调工具）。`watcher-run.mjs` 三模式：默认 ambient、`--lock-free <res>`、`--reply-to <id> [--responder <a>]`。
 - **资源区段锁（advisory，A2）**：`locks/<lockId>.json`，`lockId=sha256(canonicalizeResource).slice(16)`（哈希文件名免穿越）。获取 = 扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测 `exp/lock-poc/`；曾据此推翻会双持有的 `rename+读回校验`）**。重叠按分段前缀（`src/au` 不撞 `src/auth`，`lockoverlap.mjs`）。租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者（`from==holder_alias`）可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底 + 改协调提示）。
 - **同步请求/应答**：`send(expects_reply:true)` 标记 + 返回 `--reply-to` 武装指令；reply watcher 扫 `inbox/{new,cur}`（防投递 `commit()` 移走漏判），应答到达 / 超时 / 对端 DEAD 早退唤醒。
-- **LLM 契约（防误闯临界区）**：`lock_acquire` 以 ✅/❌ 明示是否持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 `lock_acquire` 确认 ✅ 才可进入——此强约定写进工具返回文案本身。
+- **LLM 契约（防误闯临界区）**：`lock(op="acquire")` 以 ✅/❌ 明示是否持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 `lock(op="acquire")` 确认 ✅ 才可进入——此强约定写进工具返回文案本身。
 - **FS 契约**：锁/心跳依赖本地 POSIX 原子 `O_EXCL`+`rename`；NFS/overlay/WSL DrvFs 不保证（同 §13）。
 
 ## 12. 打包与版本

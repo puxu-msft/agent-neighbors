@@ -88,3 +88,11 @@
 
 ### 设计过程（值得记录）
 - 方案经五视角 audit（架构/并发/活性/安全/API）+ 三路心跳复审，逐版收敛：v1→v4 砍掉死锁检测器/独立心跳目录/全员常态打拍等过度设计；活性复审揪出"纯事件驱动致 `*-gone` 早退空头支票"，促成周期 tick。**承重锁原语经 POC 推翻了一版设计选择**（`rename+读回校验` 实测半数双持有 → 改捕获-rename）。
+
+## 工具面收敛 · 诊断旁路（06-15）
+
+### Changed
+- **锁工具合并**：`lock_acquire`/`lock_release` 收敛为单一 `lock(op="acquire"|"release", …)`——二者同风险等级、是 matched pair，合为**一个授权单元**省去重复授权（per-tool 批准场景）。只读 `lock_list` 保持独立，守住"放行读、把关写"的权限边界。注册工具 7→6。内部 `lockAcquireText`/`lockReleaseText` 降为私有模块函数，使 `handlers` 键 ≡ 已注册工具名（`plugin-assets` 漂移防护的真值不变）。
+
+### Added
+- **stderr 诊断旁路**：`lock`/`send` 把详情（持有者、状态、ttl、`expects_reply`、消息 id/长度…）写 `process.stderr` → Claude Code 收进 MCP server 日志（`--debug` 可见、落盘），**0 模型上下文 token**；给模型的 `content` 维持精简单行。默认开，`NEIGHBORS_DIAG=0` 静音（测试用）。⚠️ 严格只写 stderr——stdout 是 JSON-RPC 通道。
