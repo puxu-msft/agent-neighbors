@@ -42,6 +42,14 @@ export function hasUnread(sid, alias) {
   }
   return false
 }
+// 纯只读：本会话信箱（new ∪ cur）是否已有 reply_to===reqId 的应答。供 reply watcher 判定。
+// 扫 cur 是必须的：交错的 PostToolUse commit() 会把应答从 new 移到 cur，只扫 new 会漏判。
+export function hasReply(alias, reqId) {
+  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
+    for (const m of listMessages(dir)) { if (m && m.reply_to === reqId) return true }
+  }
+  return false
+}
 export function formatMessages(messages) {
   const now = Date.now()
   const lines = messages.map((m) => {
