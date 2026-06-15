@@ -9,6 +9,8 @@ import { maxInboxId, formatMessages } from '../../../common/lib/deliver.mjs'
 import { aliasForSession } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
+import { writeChannelLive } from '../../../common/lib/channelmark.mjs'
+import { deliveryMode } from '../../../common/lib/config.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
@@ -101,6 +103,10 @@ async function main() {
   await server.connect(new StdioServerTransport())
   const alias = await resolveAlias(sid)
   if (!alias) return // 别名未就绪：服务器保持连接，reply 懒解析；不武装监听。
+  // operational(别名已就绪)且非 hooks 模式：写存活标记,令核心插件 idle-rewake 让位(去重内容-less 唤醒)。
+  // 仅协调 WAKE——不碰消息文件/游标/commit;标记由下方 30s tick 持续刷新(< 60s TTL),server 死后转陈旧钩子恢复。
+  const markChannelLive = deliveryMode() !== 'hooks'
+  if (markChannelLive) writeChannelLive(sid)
   // 把游标初始化到当前 max，避免重放积压（生命周期钩子已负责投递历史消息）。
   writeChanCursor(sid, { broadcast: maxId(broadcastDir()), inbox: maxInboxId(alias) })
   // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
@@ -114,8 +120,11 @@ async function main() {
     mkdirSync(d, { recursive: true })
     try { fsWatch(d, debouncedPump) } catch { /* 监听不可用时退化为定时兜底 */ }
   }
-  // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙。
-  setInterval(() => pump(server, sid, alias), 30000).unref?.()
+  // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙；顺带刷新存活标记保持新鲜（< 60s TTL）。
+  setInterval(() => {
+    if (markChannelLive) writeChannelLive(sid)
+    pump(server, sid, alias)
+  }, 30000).unref?.()
   pump(server, sid, alias)
 }
 

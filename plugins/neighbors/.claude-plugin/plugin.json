@@ -16,6 +16,12 @@
       "description": "neighbors 作用域：\"worktree\"（默认，按当前工作树/目录锚定）或 \"repo\"（同一 git 仓库的所有 worktree 共享一个 neighbors 空间，需各参与 worktree 都设为 repo）。",
       "default": "worktree"
     },
+    "DELIVERY_MODE": {
+      "type": "string",
+      "title": "投递模式 (Delivery mode)",
+      "description": "唤醒去重协调：\"auto\"（默认）= channel server 在运行时，本插件的 idle-rewake 让位、由 channel 推送负责唤醒，避免双重（内容-less）唤醒；\"channel\" = 强制让位；\"hooks\" = 忽略 channel、始终由 idle-rewake 唤醒。安全：让位只抑制冗余唤醒，绝不丢消息——内容仍经 channel 推送与下次活动的生命周期钩子投递。",
+      "default": "auto"
+    },
     "BROADCAST_MIN_INTERVAL": {
       "type": "number",
       "title": "广播最小间隔秒数 (Broadcast min interval)",

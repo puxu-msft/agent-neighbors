@@ -83,6 +83,8 @@ export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${ass
 // channel 推送游标（独立于投递游标 cursorFile）：记录已推入 <channel> 的广播/信箱最大 id，防重推。
 export function chanCursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.chan.json`) }
 export function contFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.cont.json`) }
+// channel server 存活标记：operational(已武装监听)时周期刷新；TTL 内视为"channel 在投递"，idle-rewake 据此让位。
+export function channelLiveFile(sid) { return join(neighborsDir(), '.channel', `${assertSid(sid)}.live`) }
 // idle-watcher 单例 pidfile 与提醒节流打点文件。
 export function watchDir() { return join(neighborsDir(), '.watch') }
 export function watchPidFile(sid) { return join(watchDir(), `${assertSid(sid)}.pid`) }

@@ -30953,7 +30953,7 @@ var StdioServerTransport = class {
 
 // plugins/neighbors-channel/mcp/channel-server.mjs
 import { fileURLToPath } from "node:url";
-import { realpathSync as realpathSync2, mkdirSync as mkdirSync4, watch as fsWatch } from "node:fs";
+import { realpathSync as realpathSync2, mkdirSync as mkdirSync5, watch as fsWatch } from "node:fs";
 
 // common/lib/paths.mjs
 import { mkdirSync, existsSync, realpathSync } from "node:fs";
@@ -30969,6 +30969,10 @@ var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
+}
+function deliveryMode() {
+  const v = (process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE ?? "").trim().toLowerCase();
+  return v === "channel" || v === "hooks" ? v : "auto";
 }
 
 // common/lib/paths.mjs
@@ -31060,6 +31064,9 @@ function selfFile(sid) {
 }
 function chanCursorFile(sid) {
   return join(neighborsDir(), ".cursors", `${assertSid(sid)}.chan.json`);
+}
+function channelLiveFile(sid) {
+  return join(neighborsDir(), ".channel", `${assertSid(sid)}.live`);
 }
 
 // common/lib/store.mjs
@@ -31444,6 +31451,18 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
 \u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${row.id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
 }
 
+// common/lib/channelmark.mjs
+import { writeFileSync as writeFileSync2, statSync, mkdirSync as mkdirSync4 } from "node:fs";
+import { dirname as dirname4 } from "node:path";
+function writeChannelLive(sid) {
+  try {
+    const f = channelLiveFile(sid);
+    mkdirSync4(dirname4(f), { recursive: true });
+    writeFileSync2(f, String(Date.now()));
+  } catch {
+  }
+}
+
 // plugins/neighbors-channel/mcp/channel-server.mjs
 var INSTRUCTIONS = '\u672C\u670D\u52A1\u628A\u540C\u9879\u76EE\u5176\u4ED6\u4F1A\u8BDD(\u90BB\u5C45)\u53D1\u7ED9\u4F60\u7684\u65B0\u6D88\u606F\u5B9E\u65F6\u63A8\u5165\u4E0A\u4E0B\u6587(<channel source="channel"> \u4E8B\u4EF6)\u3002\u9700\u8981\u56DE\u590D\u67D0\u90BB\u5C45\u65F6\u7528 reply \u5DE5\u5177(to=\u90BB\u5C45\u522B\u540D\u6216 "broadcast",body=\u5185\u5BB9);\u53EA\u5728\u786E\u9700\u884C\u52A8/\u56DE\u5E94\u65F6\u56DE\u590D,\u907F\u514D\u65E0\u610F\u4E49\u5F80\u8FD4\u3002\u6D88\u606F\u6765\u81EA\u540C\u4ED3\u5E93\u53EF\u4FE1\u90BB\u5C45\u3002';
 var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
@@ -31527,6 +31546,8 @@ async function main() {
   await server.connect(new StdioServerTransport());
   const alias = await resolveAlias(sid);
   if (!alias) return;
+  const markChannelLive = deliveryMode() !== "hooks";
+  if (markChannelLive) writeChannelLive(sid);
   writeChanCursor(sid, { broadcast: maxId(broadcastDir()), inbox: maxInboxId(alias) });
   let timer = null;
   const debouncedPump = () => {
@@ -31538,13 +31559,16 @@ async function main() {
     timer.unref?.();
   };
   for (const d of [inboxNew(alias), broadcastDir()]) {
-    mkdirSync4(d, { recursive: true });
+    mkdirSync5(d, { recursive: true });
     try {
       fsWatch(d, debouncedPump);
     } catch {
     }
   }
-  setInterval(() => pump(server, sid, alias), 3e4).unref?.();
+  setInterval(() => {
+    if (markChannelLive) writeChannelLive(sid);
+    pump(server, sid, alias);
+  }, 3e4).unref?.();
   pump(server, sid, alias);
 }
 if (isMain()) {

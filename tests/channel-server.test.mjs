@@ -1,12 +1,15 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { mkdtempSync, realpathSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../common/lib/paths.mjs'
 import { listMessages, writeMessage } from '../common/lib/store.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
 import { buildChannelServer, pump } from '../plugins/neighbors-channel/mcp/channel-server.mjs'
+import { writeChannelLive, channelLive } from '../common/lib/channelmark.mjs'
+import { deliveryMode } from '../common/lib/config.mjs'
 import { registerActive } from './helpers.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -129,4 +132,23 @@ test('别名竞态：未知 sid 无 .self → reply 抛“别名尚未就绪”'
     delete process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS
     await client.close()
   }
+})
+
+// Step 1 wake de-dup：channel server operational 时写存活标记（main() 的副作用）。main() 跑 stdio + 永驻监听，
+// 不可单元化；故在此(a)验标记原语在 deliveryMode≠hooks 下生效，(b)断言 channel-server 源确实 import+调用它，保持诚实。
+test('存活标记原语：deliveryMode≠hooks 时 writeChannelLive 写出新鲜标记', () => {
+  const sid = 'sid-live'
+  delete process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE // → auto
+  assert.notEqual(deliveryMode(), 'hooks')
+  writeChannelLive(sid)
+  assert.equal(channelLive(sid), true, 'auto 模式应写出新鲜存活标记')
+})
+
+test('hooks 模式：channel-server 不写标记（源中以 deliveryMode()!==hooks 守卫）', () => {
+  const src = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors-channel', 'mcp', 'channel-server.mjs'),
+    'utf8')
+  assert.match(src, /import\s*\{\s*writeChannelLive\s*\}\s*from\s*['"][^'"]*channelmark\.mjs['"]/, '应 import writeChannelLive')
+  assert.match(src, /deliveryMode\(\)\s*!==\s*['"]hooks['"]/, '应以 deliveryMode()!==hooks 守卫写标记')
+  assert.match(src, /writeChannelLive\(sid\)/, '应调用 writeChannelLive(sid)')
 })

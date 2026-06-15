@@ -43,3 +43,9 @@ export const maxTransientWatchers = () => intOption('MAX_TRANSIENT_WATCHERS', 4)
 export function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'repo' ? 'repo' : 'worktree'
 }
+
+// 投递/唤醒协调：auto(默认)=channel server 在跑(写了存活标记)时 idle-rewake 让位；channel=强制让位；hooks=强制不让位(忽略 channel)。
+export function deliveryMode() {
+  const v = (process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE ?? '').trim().toLowerCase()
+  return v === 'channel' || v === 'hooks' ? v : 'auto'
+}
