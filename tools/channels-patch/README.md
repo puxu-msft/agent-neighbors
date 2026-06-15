@@ -75,10 +75,19 @@ function x7$(H,$,q){
 | feature flag | `tengu_harbor",!1` → `!0` | ✅ 必须（防能力被提前剥离） |
 | permissions | `tengu_harbor_permissions",!1` → `!0` | 尽力 |
 | bun fallback | `// @bun @bytecode` → `// @bun @source__` | ✅ 必须 |
+| cap-strip | 能力剥离条件 `(!oYH() ‖ !b$q(…))` 里的 `‖`(两个竖线) → `&&` | 尽力（新版才有，支持 `server:` 通道） |
 
 > **bun fallback 为何必须**：二进制内嵌预编译的 Bun 字节码 + JS 源码两份。运行时
 > 默认走字节码，会**忽略**我们对源码的改动。把 `@bytecode` 标记改成 `@source__`
 > 后，运行时回退到（已被补过的）源码副本，补丁才会生效。
+
+> **cap-strip 为何能支持 `server:` 通道**：决策函数之前还有一行能力剥离——
+> `if(i6["claude/channel"] && (!oYH() || !b$q(pluginSource))) delete i6["claude/channel"]`。
+> 对 `server:` 型（非插件）通道，`pluginSource` 为空 → `b$q` 恒 false → `!b$q` 恒
+> true → 能力被删，决策函数随即判 `kind:"capability"` 跳过。把 `||` 改成 `&&`：功能
+> 开关补丁已让 `oYH()` 为 true → `!oYH()` 为 false → `(false && …)` 恒假 → 能力
+> 永不被剥离。插件路径行为不变（插件时 `b$q` 为 true，原本就不删）。`b$q` 在整个
+> 二进制里只被这一行用到，改动无外溢。旧版（如 2.1.83）无此行 → 该补丁自动跳过。
 
 所有改动均为**原地等长替换**，不改变二进制大小。
 

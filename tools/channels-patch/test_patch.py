@@ -44,6 +44,8 @@ def make_bundle() -> bytearray:
         "// @bun @bytecode @bun-cjs\n"
         'function oYH(){return w$("tengu_harbor",!1)}'
         'function hV4(){return w$("tengu_harbor_permissions",!1)}'
+        # 能力剥离行（新版结构），用于测试 server: 通道支持补丁
+        'if(i6["claude/channel"]&&(!oYH()||!b$q(u8.config.pluginSource)))delete i6["claude/channel"];'
         + DECISION_JS
     )
     return bytearray(text.encode("latin-1"))
@@ -99,6 +101,18 @@ class LocatorTests(unittest.TestCase):
         sites = patch.locate_bun_bytecode_sites(self.data)
         self.assertEqual(len(sites), 1)
 
+    def test_capability_strip_site(self):
+        sites = patch.locate_capability_strip_sites(self.data)
+        self.assertEqual(len(sites), 1)
+        # 锚定到的应是 `||`，且其后是 `!`
+        s = sites[0]
+        self.assertEqual(bytes(self.data[s : s + 3]), b"||!")
+
+    def test_capability_strip_absent_in_old_structure(self):
+        # 旧版（无该行）应返回空，不误配
+        old = bytearray(b'if(i6["other"])delete i6["other"];return{action:"register"}')
+        self.assertEqual(patch.locate_capability_strip_sites(old), [])
+
     def test_decision_body_located(self):
         bodies = patch.locate_decision_bodies(self.data)
         self.assertEqual(len(bodies), 1)
@@ -147,6 +161,15 @@ class ApplyPatchTests(unittest.TestCase):
         text = self.data.decode("latin-1")
         self.assertIn("// @bun @source__", text)
         self.assertNotIn("// @bun @bytecode", text)
+
+    def test_capability_strip_neutralized(self):
+        patch.apply_patch(self.data)
+        text = self.data.decode("latin-1")
+        # `||` 被改成 `&&` → 配合 oYH() 为 true，剥离条件恒假
+        self.assertIn("(!oYH()&&!b$q(", text)
+        self.assertNotIn("(!oYH()||!b$q(", text)
+        # 锚点行仍在（只改了一个运算符，等长）
+        self.assertIn('delete i6["claude/channel"]', text)
 
     def test_classify_patched_after_apply(self):
         patch.apply_patch(self.data)

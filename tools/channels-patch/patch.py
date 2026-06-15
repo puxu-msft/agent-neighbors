@@ -45,6 +45,10 @@ marketplace / allowlist，且对未来在同函数内新增的门禁天然免疫
 * permissions    ``tengu_harbor_permissions",!1`` → ``!0``    （尽力）
 * bun fallback   ``// @bun @bytecode`` → ``// @bun @source__``（必须：强制运行
   时执行被改过的 JS 源码副本，而不是预编译字节码——否则源码层改动会被忽略）
+* cap-strip      能力剥离条件 ``(!oYH()||!b$q(pluginSource))`` 的 ``||`` → ``&&``
+  （尽力，新版才有）：让 ``server:`` 型（非插件）通道的 ``claude/channel`` 能力
+  不被提前剥离。功能开关补丁已让 ``oYH()`` 为 true，故 ``(false && …)`` 恒假 →
+  能力永不删；插件路径行为不变。
 
 所有改动都是“原地等长替换”，配合 ``.bak`` 备份 + 原子写 + 可 revert。
 
@@ -92,6 +96,18 @@ BYTE_FALSE = 0x30  # '0' → 改为 !0（取反得 true，开关默认开）
 BUN_TAG_PREFIX = b"// @bun "
 BUN_BYTECODE_MARKER = b"@bytecode"
 BUN_SOURCE_FALLBACK_MARKER = b"@source__"
+
+# 能力剥离行（新版才有，2.1.175 实测；2.1.83 等旧版无此行）：
+#   if(i6["claude/channel"]&&(!oYH()||!b$q(u8.config.pluginSource)))delete i6["claude/channel"]
+# 对 server: 型（非插件）通道，pluginSource 为空 → b$q 恒 false → !b$q 恒 true →
+# 能力在决策函数之前就被删掉。把这里的 `||` 改成 `&&`：功能开关补丁已让 oYH() 为 true
+# → !oYH() 为 false → (false && !b$q(...)) 恒 false → 能力永不被剥离（server + plugin 均可）。
+# 插件路径行为不变（插件时 b$q 为 true，原本就不删）。
+CAP_STRIP_ANCHOR = b'["claude/channel"]&&('
+CAP_STRIP_TAIL = b")))delete"
+CAP_STRIP_WINDOW = 80
+PIPE_PAIR = b"||"
+AMP_PAIR = b"&&"
 
 DOWNSTREAM_GATES = ('kind:"auth"', 'kind:"allowlist"', 'kind:"provider"')
 
@@ -209,6 +225,31 @@ def locate_bun_bytecode_sites(data: bytes) -> list[int]:
         tag = data[site : site + span]
         if tag in (BUN_BYTECODE_MARKER, BUN_SOURCE_FALLBACK_MARKER):
             sites.append(site)
+    return sites
+
+
+def locate_capability_strip_sites(data: bytes) -> list[int]:
+    """定位能力剥离条件里的 ``||``（改成 ``&&`` 即可让 server: 通道的能力不被剥离）。
+
+    锚点行（新版才有）::
+
+        if(i6["claude/channel"]&&(!oYH()||!b$q(...pluginSource)))delete i6["claude/channel"]
+
+    返回指向那个 ``||``（或已改过的 ``&&``）的偏移列表。旧版无此行 → 返回空。
+    """
+    sites = []
+    alen = len(CAP_STRIP_ANCHOR)
+    for off in find_all(data, CAP_STRIP_ANCHOR):
+        start = off + alen
+        window = data[start : start + CAP_STRIP_WINDOW]
+        if CAP_STRIP_TAIL not in window:
+            continue
+        # 锚点后形如 `!oYH()||!b$q(` —— 找第一个后接 `!` 的 `||`/`&&`
+        for j in range(len(window) - 2):
+            pair = window[j : j + 2]
+            if pair in (PIPE_PAIR, AMP_PAIR) and window[j + 2 : j + 3] == b"!":
+                sites.append(start + j)
+                break
     return sites
 
 
@@ -448,8 +489,25 @@ def apply_bun_fallback(data: bytearray, log) -> int:
     return edits
 
 
+def apply_capability_strip_patch(data: bytearray, log) -> int:
+    """把能力剥离条件的 ``||`` 改成 ``&&``，让 server: 型通道的能力不被剥离。"""
+    sites = locate_capability_strip_sites(data)
+    edits = 0
+    for site in sites:
+        cur = bytes(data[site : site + 2])
+        if cur == AMP_PAIR:
+            log(f"  OK capability-strip neutralize @{site} (已是目标值)")
+            continue
+        if cur != PIPE_PAIR:
+            continue
+        data[site : site + 2] = AMP_PAIR
+        edits += 1
+        log(f"  OK capability-strip neutralize @{site}")
+    return edits
+
+
 def apply_support_patches(data: bytearray, log) -> int:
-    """配套补丁：bun fallback + 功能开关(必须) + 权限开关(尽力)。"""
+    """配套补丁：bun fallback + 功能开关(必须) + 权限开关(尽力) + 能力剥离(尽力)。"""
     edits = 0
     edits += apply_bun_fallback(data, log)
     edits += _apply_byte_sites(
@@ -460,6 +518,7 @@ def apply_support_patches(data: bytearray, log) -> int:
         data, locate_permissions_flag_sites(data), BYTE_TRUE, BYTE_FALSE,
         "tengu_harbor_permissions default", essential=False, log=log,
     )
+    edits += apply_capability_strip_patch(data, log)
     return edits
 
 
@@ -502,6 +561,18 @@ def _classify_bun(data: bytes) -> tuple[str, str | None]:
     return "mixed", f"bun bytecode fallback: mixed ({len(sites)})"
 
 
+def _classify_capability_strip(data: bytes) -> tuple[str, str | None]:
+    sites = locate_capability_strip_sites(data)
+    if not sites:
+        return "absent", None
+    values = [bytes(data[s : s + 2]) for s in sites]
+    if all(v == AMP_PAIR for v in values):
+        return "patched", f"capability-strip neutralize: patched ({len(sites)})"
+    if all(v == PIPE_PAIR for v in values):
+        return "clean", f"capability-strip neutralize: clean ({len(sites)})"
+    return "mixed", f"capability-strip neutralize: mixed ({len(sites)})"
+
+
 def classify_binary(data: bytes) -> tuple[str, list[str]]:
     """判断二进制状态：clean / patched / mixed / unsupported。"""
     details: list[str] = []
@@ -538,6 +609,11 @@ def classify_binary(data: bytes) -> tuple[str, list[str]]:
     if bun_detail:
         details.append(bun_detail)
         states.append(bun_state)
+
+    strip_state, strip_detail = _classify_capability_strip(data)
+    if strip_detail:
+        details.append(strip_detail)
+        states.append(strip_state)
 
     if states and all(s == "patched" for s in states):
         return "patched", details
