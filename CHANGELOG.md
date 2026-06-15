@@ -110,3 +110,17 @@
 ### Fixed
 - **transient 误删 ambient 的 pidfile**：watcher 全模式信号处理器原在所有模式 `clearWatchPid(sid)`，而 transient（`--reply-to`/`--lock-free`）与 ambient 共用同一 sid 的 pidfile——被信号终止的 transient 会抹掉**仍存活的** ambient 的 pidfile → 下次 `watcherLive` 误判未武装 → 叠加单例竞态起重复 ambient。改为**仅 ambient 模式清自己的 pidfile**。
 - **watcher 孤儿可永存**：ambient watcher 原仅靠外部杀手终止；若终止信号被进程包装层（如 Volta shim）拦下不转发、或无外部杀手及时终止，真 node 叶子成孤儿、`fs.watch` 挂到 `IDLE_WATCH_TIMEOUT`（默认 `0`=永不）。新增 60s 低频 **orphan-guard**：父会话不在 PID 注册表（`activeSessions` 验活，**连续 2 拍**防瞬时抖动误杀；注册表疑似失效则保守不杀）→ `why=session-gone` 静默自终止。孤儿上界从 ∞ 收敛到 ≤120s，idle 仍近零开销（每分钟一次轻量注册表查 + 顺带兜 `fs.watch` 漏边沿）。
+
+## 钩子武装 idle 唤醒（asyncRewake）· `channel` 实时推送（研究预览）（06-15）
+
+### Added
+- **钩子武装 idle 唤醒（`hook` 模式，默认）**：新增 `scripts/idle-rewake.mjs`——Stop + SessionStart 钩子以 `asyncRewake:true`（`hooks/hooks.json`）后台运行，阻塞监听本会话未读，结束时**真有未读 → `exit 2`** 触发 Claude Code 的 asyncRewake 唤醒该 idle 会话，**超时/孤儿/无别名/重复/无未读 → `exit 0`**（不唤醒）。**peek-only**：只"叫醒"、绝不 commit——正式投递+commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）**唯一拥有**，下一个动作的 PostToolUse 注入真正内容。单例认领复用 `claimWatchPid`（`wx`）。
+  - **取代 agent 自武装**：相比旧路径，关掉了"开了会话却从没 prompt"的冷启动缺口，并消除"agent 忘记 re-arm / 重启时被杀"的脆弱性——武装现由钩子 asyncRewake 自动完成，无需 agent 介入。
+  - **诚实告知（尚未实地联测）**：asyncRewake 能否真正唤醒一个**确已 idle** 的会话是**按设计验证、但尚未 live 联测**的；不奏效时以 `IDLE_WAKE_MODE=agent` 回退。`hook` 模式要求带 asyncRewake 的 Claude Code 版本（约 2.1.80+ 时代）。
+- **`channel` 实时推送服务器（研究预览）**：新增独立 MCP 服务器 `mcp/channel-server.mjs`（与 `chat` 并存、非替代），声明 Claude Code `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件），并提供两向 `reply` 工具（`to`/`body`/可选 `reply_to`；`from` 由服务器从 `CLAUDE_CODE_SESSION_ID` 解析后注入，底层复用 `chat` 的 `handlers.send`）。用独立游标 `.cursors/<sid>.chan.json`（`chancursor.mjs`）追踪已推 id，**从不 commit**（消息投递仍由生命周期钩子独占）；与钩子投递共存为"至多一次重复显示"，`DELIVERY_MODE` 去重开关列为未来跟进。
+  - **门控（诚实声明）**：研究预览，仅 Anthropic 鉴权（不支持 Bedrock/Vertex），自定义插件默认不在 channels 白名单——**只有 CC 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**；不带该标志时服务器仍连、`reply` 仍可用，但推送被**静默丢弃**（预期行为）。`neighbors-server`（`chat`）**不被替代**——`channel` 依赖它、只加"推送 + 回复"，完整工具面仍在 `chat`。
+- **可配置项**：`IDLE_WAKE_MODE`（默认 `hook`；`agent` 回退到旧版 agent 自武装 watcher，`CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE`）。`IDLE_WATCH=0` 仍完全停用 idle 唤醒（两模式均不生效）。
+
+### Changed
+- **构建产物增至两个**：`scripts/build-bundle.mjs` 改为按 `ENTRIES` 逐入口构建，现同时产出 `mcp/neighbors-server.bundle.mjs` 与 `mcp/channel-server.bundle.mjs`；`.mcp.json` 新注册 `channel` 服务器（与 `chat` 并列）。
+- **旧版 watcher 武装提醒收敛到 `agent` 模式**：`on-session-start.mjs` 的首次武装指令与 `on-post-tool-use.mjs` 的节流 re-arm 提醒现仅在 `IDLE_WAKE_MODE=agent` 时注入；默认 `hook` 模式下钩子 asyncRewake 自动武装，不再向 agent 注入武装文案。

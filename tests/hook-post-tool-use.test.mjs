@@ -35,9 +35,13 @@ test('无未读无输出（投递路径；idle-watch 关闭）', () => {
   assert.equal(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF).trim(), '')
 })
 test('未注册静默退出', () => assert.equal(runHook({ session_id: 'unknown', tool_name: 'Read' }).trim(), ''))
-test('idle-watch 默认开启 + watcher 未武装 → 无未读也注入 re-arm 提醒', () => {
+test('hook 模式（默认）+ watcher 未武装 → 无未读则无输出（re-arm 由 asyncRewake 钩子自动接管，不打扰 agent）', () => {
   writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
-  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }))
+  assert.equal(runHook({ session_id: 'sidA', tool_name: 'Read' }).trim(), '')
+})
+test('agent 模式 + watcher 未武装 → 无未读也注入 re-arm 提醒（旧版路径保留）', () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent' }))
   assert.match(p.hookSpecificOutput.additionalContext, /watcher 未武装/)
   assert.match(p.hookSpecificOutput.additionalContext, /watcher-run\.mjs/)
 })

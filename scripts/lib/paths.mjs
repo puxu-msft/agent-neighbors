@@ -80,6 +80,8 @@ export function inboxTmp(alias) { return join(inboxDir(alias), 'tmp') }
 export function statusFile(alias) { return join(neighborsDir(), 'status', `${assertAlias(alias)}.json`) }
 export function selfFile(sid) { return join(neighborsDir(), '.self', `${assertSid(sid)}.json`) }
 export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.json`) }
+// channel 推送游标（独立于投递游标 cursorFile）：记录已推入 <channel> 的广播/信箱最大 id，防重推。
+export function chanCursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.chan.json`) }
 export function contFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.cont.json`) }
 // idle-watcher 单例 pidfile 与提醒节流打点文件。
 export function watchDir() { return join(neighborsDir(), '.watch') }

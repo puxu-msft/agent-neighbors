@@ -12,14 +12,16 @@
 会话 A ──(MCP 工具 send)──▶  <锚>/.claude/neighbors/  ◀──(钩子读取并注入)── 会话 B
                               broadcast/ inbox/ status/ .self/ .cursors/ .watch/
                                           │
-                              B 空闲时：B 自武装的 watcher 监听未读 → 退出触发
-                              Claude Code 的 task-notification 唤醒 B → 钩子投递（§8）
+                              B 空闲时：B 的 idle-rewake 钩子(asyncRewake)阻塞监听未读
+                              → 真有未读 exit 2 触发 asyncRewake 唤醒 B → 钩子投递（§8）
+另：channel 服务器（研究预览）把邻居新消息实时 PUSH 进 B 的 <channel> 上下文（§6.1，从不 commit）
 在线发现：~/.claude/sessions/<pid>.json（进程注册表，pid 验活）
 ```
 
 - **写**：会话通过 MCP 工具 `send`/`status` 写入 neighbors 目录文件。
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时读未读消息并注入其上下文。
-- **唤醒**：会话空闲时自武装一个 watcher；新消息经 Claude Code 的 `task-notification` 唤醒该 idle 会话再投递（§8，默认开）。
+- **唤醒**：会话空闲时由 Stop+SessionStart 钩子以 asyncRewake 后台跑 idle-rewake；有未读即 exit 2 唤醒该 idle 会话再投递（§8，默认开）。
+- **推送（研究预览）**：可选的 `channel` 服务器在 CC 启用 development-channels 时把邻居新消息实时推入 `<channel>`（§6.1），与钩子投递共存、自身从不 commit。
 - **发现**：靠 Claude Code 的进程注册表判断"谁在线/可投递"。
 - 收发**只依赖 neighbors 目录文件**，与注册表解耦：注册表失效只影响"在线发现"，不影响已知别名间的投递与广播。
 
@@ -41,6 +43,7 @@
 | `status/<别名>.json` | 每会话任务简述 | 原子覆盖，只存最新（含 `ts`） |
 | `.self/<sid>.json` | sid→别名 映射（+ 心跳 `beat_ts`/`state`） | SessionStart 登记；可达性 + 存活来源 |
 | `.cursors/<sid>.json` | 该会话广播已读水位 | 广播按游标推进；`.cont.json` 为续跑链计数 |
+| `.cursors/<sid>.chan.json` | `channel` 推送游标（§6.1） | 独立于投递游标；记 channel 已推 id，`channel` 自管、从不 commit |
 | `.watch/<sid>.pid` | idle-watcher 单例 pid | 防重复武装；同目录 `.nudge` 为 re-arm 提醒的节流打点（§8） |
 | `locks/<lockId>.json` | 资源区段锁（A2，§11） | `wx` 原子建；持有别名 + 租约；`.cap` 子目录存捕获-rename 中转 |
 
@@ -70,25 +73,52 @@
 - **线程化**：`read`/投递的每条消息前缀 `#xxxxxx`（ULID 末 6 位，`shortRef`）；有 `reply_to` 则显示 `↩#xxxxxx`。短号在同一视图内可对照（不解析父消息内容）。
 - **时间信息**：消息（`ts`+ULID）与状态（`ts`）内部均带时间；对外 `list`/`read`/投递统一用 `timefmt.mjs` 渲染**精简绝对时间**（`[YYYY-]MM-DD HH:MM:SS`，含秒；仅 1/12 月跨年边界带年份，不用"几分钟前"相对形式），并各带一个 fresh 的"当前时间"锚点（取渲染时 `Date.now()`，不陈旧）；SessionStart 注入会话启动时间。watcher 触发行用 ISO（日志戳）。
 
+## 6.1 channel 推送服务器（研究预览；server 名 `channel`；`mcp/channel-server.mjs`）
+
+一个**独立 MCP 服务器**，与 `chat`（§6）并存、非替代。声明 Claude Code 的 `claude/channel` 能力（`capabilities.experimental['claude/channel']`），把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文，并提供两向 `reply` 工具。**依赖 `chat`**（`reply` 复用其 `handlers.send`），只在 `chat` 之上加"推送 + 回复"；完整工具面仍在 `chat`。
+
+| 工具 | 作用 | 要点 |
+|---|---|---|
+| `reply` | 回复邻居 | `to`=别名或 `"broadcast"`；`body`；可选 `reply_to`；`from` 由服务器从 `CLAUDE_CODE_SESSION_ID` 解析后**注入**（不信任模型自填），底层调 `chat` 的 `send` |
+
+- **推送泵（`pump`）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 定时兜底。扫广播 + 信箱 `new∪cur`（扫 `cur` 必须：钩子可能已 `new→cur`，靠 id 游标防重推），对 id 大于游标且 `from!==自己` 的消息逐条经 `notifications/claude/channel` 推为 `<channel source="channel">` 事件（`meta.from`/`meta.id` 成 tag 属性）。
+- **独立游标，从不 commit（不变量）**：用 `.cursors/<sid>.chan.json`（`chancursor.mjs`，缺省 `{broadcast:null,inbox:null}`）独立追踪已推 id；启动时初始化到当前 max 避免重放积压。**绝不**调 `collectUnread`/`commit`/`moveMessage`——消息的正式投递与 commit 仍由生命周期钩子（§7）**独占**。
+- **共存语义**：与钩子投递并行 = "至多一次重复显示"（同一条可能既被推送显示、又被钩子注入显示）。`DELIVERY_MODE` 去重开关是已记的未来跟进项。
+- **别名启动竞态**：`.self/<sid>.json` 由 SessionStart 钩子写，MCP 启动时可能未就绪——`resolveAlias` 轮询至非空或预算耗尽（默认 ~10s）；`reply` 也复用懒解析。先 `connect`（`reply` 立即可用），别名就绪后才武装监听。
+- **门控（研究预览）**：仅 Anthropic 鉴权（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有 CC 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**。不带该标志时服务器仍连、`reply` 仍可用，但推送被**静默丢弃**（这是预期，best-effort）。
+
+
+
 ## 7. 钩子与投递（`scripts/on-*.mjs`、`deliver.mjs`、`hooks/hooks.json`）
 
-- **SessionStart**：登记 `.self`（resume 刷新 mtime）、按需建广播游标、惰性 GC、注入身份文案（含别名、工具引导、**诚实维护状态**、自律提醒）；启用 idle 唤醒时追加首次武装指令（§8）。
-- **PostToolUse**：`collectUnread` → 有未读则注入并 `commit`（推进广播游标 + 私信 `new→cur`）；watcher 未存活时顺带节流提醒 re-arm（§8）。
+- **SessionStart**：登记 `.self`（resume 刷新 mtime）、按需建广播游标、惰性 GC、注入身份文案（含别名、工具引导、**诚实维护状态**、自律提醒）；旧版 `agent` 模式下追加首次武装指令（§8，`hook` 模式无需）。
+- **PostToolUse**：`collectUnread` → 有未读则注入并 `commit`（推进广播游标 + 私信 `new→cur`）；旧版 `agent` 模式下 watcher 未存活时顺带节流提醒 re-arm（§8，`hook` 模式无此提醒）。
 - **Stop**：无未读 → 放行并重置续跑链；有未读 → 投递并 `block` 续跑（注入消息 + 自律提醒）；受 `CONTINUATION_CAP` 约束（达上限则停下交还用户，未读留待下次活动投递，不丢）。
 - **投递语义**：事件驱动；广播按 per-会话游标、私信按 maildir 移动；`rename` 幂等（重复投递最坏重复注入一次，绝不丢）。**内容投递只发生在会话活动时**——空闲会话由 §8 的 idle 唤醒拉回活动后再由本节投递。
 
-## 8. idle 唤醒（空闲投递；`scripts/watcher-run.mjs`、`scripts/lib/watch.mjs`）
+## 8. idle 唤醒（空闲投递；`scripts/idle-rewake.mjs`、`scripts/watcher-run.mjs`、`scripts/lib/watch.mjs`）
 
-§7 的钩子只在会话**活动时**触发，故纯等用户的 idle 会话本身收不到投递。idle 唤醒补上这一环：让会话自己武装一个**事件驱动 watcher**，把"有新消息"变成对该 idle 会话的一次唤醒。
+§7 的钩子只在会话**活动时**触发，故纯等用户的 idle 会话本身收不到投递。idle 唤醒补上这一环：把"有新消息"变成对该 idle 会话的一次唤醒。两种武装方式由 `IDLE_WAKE_MODE` 选择（§10）。
 
-- **武装**：会话以 `Bash(run_in_background)` 启动 `watcher-run.mjs <sid> <alias>`。watcher 用 `fs.watch` 监听本会话 `inbox/new` 与 `broadcast/`，`hasUnread`（`deliver.mjs`，与投递同一未读判定）为真即退出（含一次 arm 后再查，闭合 TOCTOU 窗口）；`IDLE_WATCH_TIMEOUT` 可设保活脉冲（默认 0=纯事件驱动，空闲零开销）。
-- **唤醒**：watcher 是 **harness 跟踪的后台任务**，其退出触发 Claude Code 的 `task-notification` → **re-invoke 该 idle 会话**。会话醒来后的下一次工具调用即触发 PostToolUse → §7 的 `deliver` 注入真正的消息内容。
-- **职责分离**：watcher 只负责"叫醒"、不搬运内容；内容仍走 §7 既有投递路径，改动面小。
-- **单例**：`.watch/<sid>.pid`（`process.kill(pid,0)` 验活）防重复武装；退出/收信号时清理。
-- **re-arm**：唤醒后会话需重启 watcher。**hook 无法代劳启动**——只有会话经 `Bash(run_in_background)` 启动的任务才被 harness 跟踪、其退出才会唤醒；故 re-arm 是提示契约，三锚点引导：SessionStart 首次武装、watcher 退出时 stdout 自带重启指令、PostToolUse 在 watcher 未存活时节流提醒（默认 5 分钟一次，`.watch/<sid>.nudge` 打点）。
-- **降级**：漏一次 re-arm = 优雅退回 §7 的"下次活动才收到"（消息不丢）。是 best-effort 的一声"叮"，非保证送达。
-- **开关**：`IDLE_WATCH` 默认**开**，设 `0`/`false`/`off` 关（§10）。
-- **为何只能自武装**：唤醒任意 idle 交互会话只能由会话**自己**完成——经调查（`exp/notify-mechanism/`、`exp/ide-ws/`），本地不存在"外部注入 prompt 并触发回合"的通道：IDE WebSocket 方向不可外部注入且唯一注入点 `at_mentioned` 只填输入框不触发回合；SDK 控制协议仅对自己 stdio 持有的子进程有效。Claude Code 内部统一注入模型里，本地可产生的唤醒 kind 只有 `task-notification`（后台任务）与 `auto-continuation`（loop）。
+### 8.1 `hook` 模式（默认；钩子武装 asyncRewake）
+
+- **武装**：Stop 与 SessionStart 钩子声明 `asyncRewake:true`（`hooks/hooks.json`），由 Claude Code 在后台运行 `idle-rewake.mjs`——SessionStart 关掉冷启动缺口（开了会话却从没 prompt），Stop 每轮自动重武装。无需 agent 介入。
+- **exit-2 契约（唤醒）**：`idle-rewake.mjs` 复用 `runWatcher` 阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`）；结束时**真有未读（`hasUnread`）→ `exit 2`** 触发 asyncRewake 唤醒该 idle 会话；**超时/孤儿/无别名/重复/无未读 → `exit 0`**（不唤醒）。
+- **peek-only / 唯一投递方（不变量）**：`idle-rewake.mjs` 只"叫醒"、**绝不 commit**；唤醒后的下一个动作触发 PostToolUse → §7 的 `deliver` 注入并 commit 真正的消息内容。**投递+commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）唯一拥有。**
+- **单例**：`claimWatchPid(sid)`（`.watch/<sid>.pid`，`wx` 原子认领）防同会话重复武装/重唤醒；退出/收信号时清理。
+- **诚实告知（尚未实地联测）**：asyncRewake 能否真正唤醒一个**确已 idle** 的会话是**按设计验证、但尚未 live 联测**的；不奏效时以 `IDLE_WAKE_MODE=agent` 回退。要求带 asyncRewake 的 Claude Code 版本（约 2.1.80+ 时代）。
+
+### 8.2 `agent` 模式（旧版回退；agent 自武装 watcher）
+
+- 让会话以 `Bash(run_in_background)` 启动 `watcher-run.mjs <sid> <alias>`；watcher 同样 `fs.watch` 监听未读，`hasUnread` 为真即退出 → 退出触发 Claude Code 的 `task-notification` → re-invoke 该 idle 会话 → §7 投递。
+- **re-arm 提示契约**：旧版唤醒底座 `task-notification` 只跟踪"会话经 `Bash(run_in_background)` 启动的任务"，hook 无法代劳——故 re-arm 是提示契约，三锚点引导：SessionStart 首次武装、watcher 退出时 stdout 自带重启指令、PostToolUse 在 watcher 未存活时节流提醒（默认 5 分钟一次，`.watch/<sid>.nudge` 打点）。这套"agent 忘记 re-arm / 重启被杀"的脆弱性正是 `hook` 模式取代它的动机。
+
+### 8.3 共性
+
+- **降级**：唤醒漏一次 = 优雅退回 §7 的"下次活动才收到"（消息不丢）。是 best-effort 的一声"叮"，非保证送达。
+- **`IDLE_WATCH_TIMEOUT`**：可设保活脉冲（默认 0=纯事件驱动，空闲零开销）。
+- **开关**：`IDLE_WATCH` 默认**开**，设 `0`/`false`/`off` 完全关（两模式均不生效，§10）。
+- **唤醒只能由会话自身回合产生**：经调查（`exp/notify-mechanism/`、`exp/ide-ws/`），本地不存在"外部注入 prompt 并触发回合"的通道：IDE WebSocket 方向不可外部注入且唯一注入点 `at_mentioned` 只填输入框不触发回合；SDK 控制协议仅对自己 stdio 持有的子进程有效。本地可产生的唤醒 kind 只有后台任务退出（`task-notification`，旧版）与 asyncRewake（`hook` 模式）。
 
 ## 9. 垃圾回收（`scripts/lib/gc.mjs`，SessionStart 时 best-effort）
 
@@ -108,6 +138,7 @@
 | `MESSAGE_MAX_CHARS` | number | `0`=不限 | 单条消息 body 字符上限；N>0 时超长被拒（防注入膨胀） |
 | `STATUS_MAX_CHARS` | number | `0`=不限 | 状态 text 字符上限（注入每个邻居 list）；N>0 时超长被拒 |
 | `IDLE_WATCH` | bool | **开** | idle 唤醒开关（§8）；`0`/`false`/`off` 关。**能力开关、默认开，与"限制类默认 0=关"约定不同** |
+| `IDLE_WAKE_MODE` | string | `hook` | idle 唤醒方式（§8）：`hook`（默认，钩子武装 asyncRewake）/ `agent`（旧版回退，agent 自武装 watcher）；仅钩子用，靠继承 |
 | `IDLE_WATCH_TIMEOUT` | number 秒 | `0`=不超时 | watcher 自退出超时；0=纯事件驱动，N>0 作保活脉冲（规避后台任务潜在时长上限） |
 | `HEARTBEAT_TTL` | number 秒 | `30` | 心跳新鲜窗口（§11）；beat 在此内=ENGAGED。**liveness 类，强制非 0** |
 | `LOCK_HOLD_TTL` | number 秒 | `1800` | 锁租约窗口：持有者超此无活动 → 遗弃可回收 |
@@ -130,7 +161,7 @@
 
 ## 12. 打包与版本
 
-- MCP 服务器打包为自包含单文件 `mcp/neighbors-server.bundle.mjs`（esbuild 内联 SDK/zod/lib）→ 运行时**零依赖**，无需 `npm install`。改 `mcp/*.mjs` 或 `scripts/lib/*` 后须 `npm run build` 重建并提交；`tests/bundle-freshness.test.mjs` + CI 守护一致性。钩子脚本（含 `watcher-run.mjs`、`lib/watch.mjs`）零依赖、裸跑不打包。
+- MCP 服务器打包为自包含单文件 `mcp/neighbors-server.bundle.mjs` 与 `mcp/channel-server.bundle.mjs`（esbuild 按 `build-bundle.mjs` 的 `ENTRIES` 逐入口内联 SDK/zod/lib）→ 运行时**零依赖**，无需 `npm install`。`.mcp.json` 注册 `chat`（`neighbors-server`）与 `channel`（`channel-server`，§6.1）两个服务器。改 `mcp/*.mjs` 或 `scripts/lib/*` 后须 `npm run build` 重建并提交；`tests/bundle-freshness.test.mjs` + CI 守护一致性。钩子脚本（含 `idle-rewake.mjs`、`watcher-run.mjs`、`lib/watch.mjs`）零依赖、裸跑不打包。
 - **版本**：`plugin.json`/`marketplace.json` 不写 `version` → Claude Code 以 **commit SHA** 当版本，每次提交即新版本（详见根 README「版本与更新」）。
 
 ## 13. 约束与非目标
@@ -138,5 +169,6 @@
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须在 Linux 原生文件系统（WSL 勿放 `/mnt/c`）——依赖 `rename` 原子性与 `process.kill` 验活。
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名自报、可伪造；限频等是协作自律，非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式；平台升级可能失效（§5 给显式降级），但收发不受影响。
-- **idle 唤醒为 best-effort**：依赖会话自武装 + re-arm（§8），且唤醒底座是 Claude Code 的 `task-notification`（未文档化内部机制，随版本可能变）；漏 re-arm 或机制变更则退回"下次活动才收到"，消息不丢，非保证送达。
+- **idle 唤醒为 best-effort**：默认 `hook` 模式靠 Stop+SessionStart 钩子 asyncRewake 自动武装（exit 2 唤醒），其底座 asyncRewake 是 Claude Code 未文档化内部机制（随版本可能变，**且唤醒真正 idle 会话尚未 live 联测**）；旧版 `agent` 模式靠会话自武装 + re-arm（`IDLE_WAKE_MODE=agent` 回退）。任一模式漏唤醒或机制变更则退回"下次活动才收到"，消息不丢，非保证送达。
+- **`channel` 推送为研究预览**：仅 Anthropic 鉴权（不支持 Bedrock/Vertex），且**只有 CC 以 `--dangerously-load-development-channels` 启动**时推送才生效；不带标志时 `reply` 仍可用、推送静默丢弃。与钩子投递共存为"至多一次重复显示"，`channel` 自身从不 commit（投递仍由钩子独占）。机制随版本可能变。
 - **subagent 非邻居**：经 Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，故不能作为可寻址的独立通信方（至多借宿主身份单向代发）。决策为不加支持，边界与可行方案详见 [SUBAGENT.md](SUBAGENT.md)。

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars } from '../scripts/lib/config.mjs'
+import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, idleWakeMode } from '../scripts/lib/config.mjs'
 
 const K = 'CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP'
 
@@ -80,4 +80,16 @@ test('plugin.json 声明 MESSAGE_MAX_CHARS / STATUS_MAX_CHARS（number，default
     assert.equal(c.type, 'number')
     assert.equal(c.default, 0)
   }
+})
+
+test('idleWakeMode 防御式解析（默认 hook；仅 agent → agent；其余 → hook）', () => {
+  const K = 'CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE'
+  delete process.env[K]; assert.equal(idleWakeMode(), 'hook')
+  process.env[K] = 'agent'; assert.equal(idleWakeMode(), 'agent')
+  process.env[K] = 'AGENT'; assert.equal(idleWakeMode(), 'agent')
+  process.env[K] = ' agent '; assert.equal(idleWakeMode(), 'agent')
+  process.env[K] = 'hook'; assert.equal(idleWakeMode(), 'hook')
+  process.env[K] = 'xyz'; assert.equal(idleWakeMode(), 'hook')
+  process.env[K] = ''; assert.equal(idleWakeMode(), 'hook')
+  delete process.env[K]
 })

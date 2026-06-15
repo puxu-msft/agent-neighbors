@@ -7,7 +7,7 @@ import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 import { gcLocks } from './lib/locks.mjs'
 import { nowStamp } from './lib/timefmt.mjs'
-import { idleWatchEnabled } from './lib/config.mjs'
+import { idleWatchEnabled, idleWakeMode } from './lib/config.mjs'
 import { watcherLive } from './lib/watch.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
@@ -33,7 +33,8 @@ const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MC
   `（会话启动时间 ${nowStamp(Date.now())}；list/read 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`
 
 let additionalContext = ctx
-if (idleWatchEnabled() && !watcherLive(sid)) {
+// 仅旧版 agent 模式才提醒 agent 手动武装 watcher；hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装。
+if (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid)) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
   additionalContext += `\n\n【idle 唤醒】为使你在等待用户输入（idle）时也能收到邻居消息，请立刻用后台任务武装 watcher：` +
     `以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}` +

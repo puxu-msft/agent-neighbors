@@ -1,0 +1,124 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { z } from 'zod'
+import { fileURLToPath } from 'node:url'
+import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
+import { broadcastDir, inboxNew, inboxCur } from '../scripts/lib/paths.mjs'
+import { listMessages, maxId } from '../scripts/lib/store.mjs'
+import { maxInboxId, formatMessages } from '../scripts/lib/deliver.mjs'
+import { aliasForSession } from '../scripts/lib/identity.mjs'
+import { readChanCursor, writeChanCursor } from '../scripts/lib/chancursor.mjs'
+import { handlers } from './neighbors-server.mjs'
+
+// channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
+// 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
+// 推送被静默丢弃（这是预期，见 channels-reference）。本服务从不 commit 消息——只读 + 推 + 推进 .chan.json 游标。
+const INSTRUCTIONS = '本服务把同项目其他会话(邻居)发给你的新消息实时推入上下文(<channel source="channel"> 事件)。需要回复某邻居时用 reply 工具(to=邻居别名或 "broadcast",body=内容);只在确需行动/回应时回复,避免无意义往返。消息来自同仓库可信邻居。'
+
+const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
+
+// 别名启动竞态：.self/<sid>.json 由 SessionStart 钩子写，MCP server 启动时可能尚未就绪。
+// 轮询至非空或预算耗尽（默认 ~10s）；reply 也复用它做懒解析。
+async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
+  if (!sid) return null
+  for (let i = 0; i < tries; i++) {
+    const a = aliasForSession(sid)
+    if (a) return a
+    await new Promise((r) => setTimeout(r, gapMs))
+  }
+  return null
+}
+// reply 懒解析预算：默认同启动（40×250ms）；可经 env 缩短（仅供测试，免等满 10s）。
+function replyResolveBudget() {
+  const tries = Number(process.env.NEIGHBORS_CHAN_ALIAS_TRIES)
+  const gapMs = Number(process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS)
+  return {
+    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
+    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250,
+  }
+}
+
+// 推送泵：扫广播 + 信箱(new ∪ cur)，对 id 大于各自游标、且非自己发的消息逐条推入 <channel>。
+// 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；id 游标保证不重推。
+export function pump(server, sid, alias) {
+  if (!alias) return
+  const cur = readChanCursor(sid)
+  const collected = []
+  let maxB = cur.broadcast
+  let maxI = cur.inbox
+  // 广播：按 cursor.broadcast 比较
+  for (const m of listMessages(broadcastDir())) {
+    if (typeof m.id !== 'string' || !m.id) continue
+    if (maxB === null || m.id > maxB) maxB = m.id
+    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m)
+  }
+  // 信箱(new ∪ cur)：按 cursor.inbox 比较
+  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
+    for (const m of listMessages(dir)) {
+      if (typeof m.id !== 'string' || !m.id) continue
+      if (maxI === null || m.id > maxI) maxI = m.id
+      if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m)
+    }
+  }
+  collected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  for (const m of collected) {
+    // content 即 <channel> 正文（字符串）；meta 键须匹配 /^[A-Za-z0-9_]+$/（否则被静默丢弃）→ 成为 tag 属性。
+    server.server.notification({
+      method: 'notifications/claude/channel',
+      params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
+    }).catch(() => { /* 推送 best-effort：未启用 channel / 传输异常时静默丢弃，不崩溃 */ })
+  }
+  writeChanCursor(sid, { broadcast: maxB, inbox: maxI })
+}
+
+export function buildChannelServer() {
+  const server = new McpServer(
+    { name: 'channel', version: '0.1.0' },
+    { capabilities: { experimental: { 'claude/channel': {} } }, instructions: INSTRUCTIONS })
+  // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 handlers.send。
+  server.registerTool('reply',
+    { description: '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。',
+      inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional() } },
+    async ({ to, body, reply_to }) => {
+      const sid = process.env.CLAUDE_CODE_SESSION_ID
+      const from = await resolveAlias(sid, replyResolveBudget())
+      if (!from) throw new Error('本会话别名尚未就绪，请稍后重试。')
+      return { content: [{ type: 'text', text: await handlers.send({ from, to, body, reply_to: reply_to ?? null }) }] }
+    })
+  return server
+}
+
+function isMain() {
+  if (!process.argv[1]) return false
+  try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]) } catch { return false }
+}
+
+async function main() {
+  const sid = process.env.CLAUDE_CODE_SESSION_ID
+  if (!sid) process.stderr.write('[neighbors-channel] CLAUDE_CODE_SESSION_ID 未注入；推送禁用（reply 仍可用）。\n')
+  const server = buildChannelServer()
+  // 先 connect：reply 立即可用，不被别名解析阻塞。
+  await server.connect(new StdioServerTransport())
+  const alias = await resolveAlias(sid)
+  if (!alias) return // 别名未就绪：服务器保持连接，reply 懒解析；不武装监听。
+  // 把游标初始化到当前 max，避免重放积压（生命周期钩子已负责投递历史消息）。
+  writeChanCursor(sid, { broadcast: maxId(broadcastDir()), inbox: maxInboxId(alias) })
+  // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
+  let timer = null
+  const debouncedPump = () => {
+    if (timer) return
+    timer = setTimeout(() => { timer = null; pump(server, sid, alias) }, 50)
+    timer.unref?.()
+  }
+  for (const d of [inboxNew(alias), broadcastDir()]) {
+    mkdirSync(d, { recursive: true })
+    try { fsWatch(d, debouncedPump) } catch { /* 监听不可用时退化为定时兜底 */ }
+  }
+  // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙。
+  setInterval(() => pump(server, sid, alias), 30000).unref?.()
+  pump(server, sid, alias)
+}
+
+if (isMain()) {
+  await main()
+}

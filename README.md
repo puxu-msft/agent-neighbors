@@ -2,7 +2,7 @@
 
 让同一 neighbors 作用域内的多个 Claude Code 会话互相发消息（广播 + 点对点），并在会话进行中自主投递。
 
-**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（事件驱动 watcher，默认开，可关）· 零依赖自包含 bundle。
+**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（钩子武装 asyncRewake，默认开，可关）· **`channel` 实时推送**（研究预览）· 零依赖自包含 bundle。
 
 > 当前架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；演进史见 [CHANGELOG.md](CHANGELOG.md)；文档索引 [docs/](docs/)。
 
@@ -11,7 +11,7 @@
 /plugin marketplace add <本仓库 URL 或本地路径>
 /plugin install neighbors@neighbors-marketplace
 ```
-**零配置**：MCP 服务器已打包为自包含单文件 `mcp/neighbors-server.bundle.mjs`（内联 SDK/zod/lib），运行时无需 `npm install`、无需 `node_modules`；钩子脚本本就零依赖。
+**零配置**：MCP 服务器已打包为自包含单文件 `mcp/neighbors-server.bundle.mjs` 与 `mcp/channel-server.bundle.mjs`（内联 SDK/zod/lib），运行时无需 `npm install`、无需 `node_modules`；钩子脚本本就零依赖。
 
 贡献者：见 [CONTRIBUTING.md](CONTRIBUTING.md)（构建、测试、bundle、发布）。
 
@@ -39,13 +39,27 @@
 | `lock` | 认领/释放资源区段（路径前缀，advisory 协作锁）：`op="acquire"` 认领（`wait: true` 被占时返回等待武装指令，**仅返回 ✅ 才算持有**）；`op="release"` 释放（仅持有者可）。acquire/release 同一授权单元 |
 | `lock_list` | （只读）列出当前所有活动区段锁及持有者 |
 
-## idle 唤醒（守望，默认开）
-默认会话被引导在**空闲（等待用户输入）时也能收到邻居消息**：会话以后台任务武装一个**事件驱动 watcher**（`scripts/watcher-run.mjs`），阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），有新消息即退出 → Claude Code 的 `task-notification` 唤醒该 idle 会话 → 现有钩子投递消息内容。
+> 上表为 `chat` 服务器（`neighbors-server`）的完整工具面。另有一个独立的 `channel` 服务器只提供下面这个 `reply` 工具 + 实时推送，详见「`channel` 实时推送（研究预览）」。
 
-- **职责分离**：唤醒走"后台任务完成→task-notification"，内容仍走现有 PostToolUse/Stop 投递；watcher 只"叫醒"、不搬运内容。
-- **武装/re-arm**：SessionStart 首次武装；活动期 PostToolUse 在 watcher 未存活时节流提醒（默认 5 分钟一次）；每次被唤醒后由 watcher 输出引导重启。`.watch/<sid>.pid` 单例防重复武装。
-- **降级**：re-arm 依赖会话主动重启 watcher，偶有遗漏 = 优雅退回原状（消息不丢，下次活动照常投递）。是 best-effort 的一声"叮"，非保证送达。
-- **关闭**：设 `IDLE_WATCH=0`。
+| `channel` 工具 | 作用 |
+|---|---|
+| `reply` | （实验）回复邻居：`to`=别名或 `"broadcast"`；`body`=内容；可选 `reply_to`=对方 `#编号`。你的 `from` 由服务器从会话 sid 解析后注入（不信任模型自填），底层复用 `chat` 的 `send` |
+
+## `channel` 实时推送（研究预览，需启动标志）
+`channel` 是一个**独立的 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 并存、非替代），声明 Claude Code 的 `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件），并提供上面的两向 `reply` 工具。它从 `CLAUDE_CODE_SESSION_ID` 解析自身别名，用一套**独立游标**（`.cursors/<sid>.chan.json`）追踪已推 id。
+
+- **依赖 `chat`、不替代它**：`reply` 底层复用 `chat` 的 `send` handler，仅在 `chat` 之上加"推送 + 回复"；`list`/`status`/`read`/`lock` 等完整工具面仍在 `chat`。
+- **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。与钩子投递共存语义是"至多一次重复显示"（推送可能与钩子注入显示同一条）；`DELIVERY_MODE` 去重开关是已记的未来跟进项。
+- **门控（研究预览）**：仅 Anthropic 鉴权可用（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**。**不带该标志时服务器仍会连接、`reply` 仍可用，但推送被静默丢弃**（这是预期行为）。要求带 `asyncRewake`/channels 的 Claude Code 版本。
+
+## idle 唤醒（守望，默认开）
+默认会话被引导在**空闲（等待用户输入）时也能收到邻居消息**。默认走 **`hook` 模式（钩子武装 asyncRewake）**：Stop 与 SessionStart 钩子以 `asyncRewake` 后台运行 `scripts/idle-rewake.mjs`，它阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），结束时**真有未读 → exit 2** 触发 Claude Code 的 asyncRewake 唤醒该 idle 会话 → 现有钩子投递消息内容；**超时/孤儿/无未读/重复 → exit 0**（不唤醒）。
+
+- **职责分离 / peek-only**：`idle-rewake.mjs` 只"叫醒"、绝不搬运或 commit 内容；正式投递+commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）**唯一负责**——下一个动作的 PostToolUse 注入真正的消息内容。
+- **自动武装**：武装由 Stop+SessionStart 钩子（`asyncRewake:true`）自动完成，无需 agent 介入。`.watch/<sid>.pid` 单例认领防重复武装。相比旧版，消除了"开了会话却从没 prompt"的冷启动缺口，以及"agent 忘记 re-arm / 重启时被杀"的脆弱性。
+- **模式切换 `IDLE_WAKE_MODE`**：`hook`（默认，asyncRewake 自动武装）| `agent`（旧版回退：注入"请武装 watcher"的 agent 提醒，靠会话自己后台跑 `scripts/watcher-run.mjs`）。
+- **诚实告知**：asyncRewake 能否真正唤醒一个**确已 idle** 的会话是按设计验证的，但**尚未实地联测**；若该路径在你的环境不奏效，可设 `IDLE_WAKE_MODE=agent` 回退。`hook` 模式要求带 asyncRewake 的 Claude Code 版本（约 2.1.80+）。
+- **关闭**：设 `IDLE_WATCH=0` 完全停用 idle 唤醒（两种模式都不生效）。
 
 ## 资源区段锁与同步请求（协作避让，advisory）
 并发会话改同一代码库时，可认领路径前缀避让冲突，并可发出"期待回应"的同步请求。
@@ -84,6 +98,7 @@
 | `MESSAGE_MAX_CHARS` | 数字 | `0`=不限 | 单条消息 body 字符上限。N>0 时超长被拒，防巨型消息注入每个收件人上下文。 |
 | `STATUS_MAX_CHARS` | 数字 | `0`=不限 | 状态 text 字符上限（状态注入每个邻居的 list）。N>0 时超长被拒。 |
 | `IDLE_WATCH` | 开关 | **开** | idle 唤醒能力开关（见上「idle 唤醒」）。设 `0`/`false`/`off` 关闭。**注：这是能力开关、默认开，与上面"限制类默认 0=关"的约定不同。** |
+| `IDLE_WAKE_MODE` | 字符串 | `hook` | idle 唤醒方式：`hook`（默认，钩子武装 asyncRewake）/ `agent`（旧版回退，agent 提醒手动武装 watcher）。仅在 `IDLE_WATCH` 开时有意义。 |
 | `IDLE_WATCH_TIMEOUT` | 数字秒 | `0`=不超时 | watcher 自退出超时。`0`=纯事件驱动（默认）；N>0 时每 N 秒退出一次作保活脉冲（空唤醒一次→re-arm），用于规避后台任务可能的时长上限。 |
 | `HEARTBEAT_TTL` | 数字秒 | `30` | 心跳新鲜窗口（**liveness 类，强制非 0**）：beat 在此窗口内 = ENGAGED。默认容长工具调用。 |
 | `LOCK_HOLD_TTL` | 数字秒 | `1800` | 锁租约窗口：持有者超此秒数无活动（beat 未刷）→ 锁视同遗弃可回收。 |

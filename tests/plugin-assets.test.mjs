@@ -32,16 +32,35 @@ test('手动命令资产合法且仅用户触发', () => {
 })
 
 test('skill allowed-tools 与 server key + 注册工具名严格一致（防更名漂移）', () => {
-  // 真值来源：插件名（plugin.json）、server 段（.mcp.json mcpServers 键）、工具名（handlers 键）。
+  // 真值来源：插件名（plugin.json）、chat server 段（.mcp.json mcpServers.chat）、工具名（handlers 键）。
   const plugin = JSON.parse(readFileSync('.claude-plugin/plugin.json', 'utf8')).name
-  const serverKey = Object.keys(JSON.parse(readFileSync('.mcp.json', 'utf8')).mcpServers)
-  assert.equal(serverKey.length, 1, '.mcp.json 应只有一个 MCP server')
+  const servers = JSON.parse(readFileSync('.mcp.json', 'utf8')).mcpServers
+  assert.ok(servers.chat, '.mcp.json 应有 chat server')
   const expected = Object.keys(handlers)
-    .map((t) => `mcp__plugin_${plugin}_${serverKey[0]}__${t}`)
+    .map((t) => `mcp__plugin_${plugin}_chat__${t}`)
     .sort()
   const text = readFileSync('skills/neighbors-coordination/SKILL.md', 'utf8')
   const m = text.match(/\nallowed-tools:\s*(.+)/)
   assert.ok(m, 'SKILL 需有 allowed-tools')
   const actual = m[1].split(',').map((s) => s.trim()).sort()
-  assert.deepEqual(actual, expected, 'allowed-tools 必须恰好等于 mcp__plugin_<插件>_<server键>__<注册工具名>')
+  assert.deepEqual(actual, expected, 'allowed-tools 必须恰好等于 mcp__plugin_<插件>_chat__<注册工具名>')
+})
+
+test('.mcp.json：channel server 指向 channel bundle，chat 仍在', () => {
+  const servers = JSON.parse(readFileSync('.mcp.json', 'utf8')).mcpServers
+  assert.ok(servers.chat, 'chat server 应保留')
+  assert.ok(servers.chat.args.some((a) => a.includes('neighbors-server.bundle.mjs')), 'chat 仍指向 neighbors bundle')
+  assert.ok(servers.channel, '.mcp.json 应新增 channel server')
+  assert.ok(servers.channel.args.some((a) => a.includes('channel-server.bundle.mjs')), 'channel 应指向 channel-server.bundle.mjs')
+})
+
+test('hooks.json：SessionStart 与 Stop 各含一条 asyncRewake 命令（含非空 rewakeMessage，防漂移）', () => {
+  const hooks = JSON.parse(readFileSync('hooks/hooks.json', 'utf8')).hooks
+  for (const evt of ['SessionStart', 'Stop']) {
+    const cmds = (hooks[evt] ?? []).flatMap((g) => g.hooks ?? [])
+    const rewake = cmds.filter((c) => c.asyncRewake === true)
+    assert.equal(rewake.length, 1, `${evt} 应恰有一条 asyncRewake 命令`)
+    assert.ok(typeof rewake[0].rewakeMessage === 'string' && rewake[0].rewakeMessage.trim(), `${evt} 的 asyncRewake 命令需有非空 rewakeMessage`)
+    assert.match(rewake[0].command, /idle-rewake\.mjs/, `${evt} 的 asyncRewake 命令应指向 idle-rewake.mjs`)
+  }
 })

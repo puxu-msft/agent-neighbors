@@ -22,6 +22,11 @@ export function idleWatchEnabled() {
 // watcher 自退出超时（秒）；0=不超时（纯事件驱动，默认）。非 0 时仅作保活脉冲。
 export const idleWatchTimeout = () => intOption('IDLE_WATCH_TIMEOUT')
 
+// idle 唤醒方式：hook（asyncRewake 钩子武装，默认）| agent（旧版：提醒 agent 后台武装 watcher）。
+export function idleWakeMode() {
+  return (process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE ?? '').trim().toLowerCase() === 'agent' ? 'agent' : 'hook'
+}
+
 // 心跳新鲜窗口（秒，liveness 类）：beat 在此窗口内 = ENGAGED。默认 30（容长工具调用）；0/非法 → 默认。
 export const heartbeatTtl = () => intOption('HEARTBEAT_TTL', 30)
 
