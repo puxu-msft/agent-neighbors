@@ -11,10 +11,13 @@ const abs = (p) => join(ROOT, p)
 
 // MCP 服务器打包为自包含运行时产物（内联 SDK/zod/ulid，均 ESM）。
 // 钩子脚本裸跑零依赖（plugins/neighbors/scripts/* + 其 lib/* 只用 node: 内建），不打包。
+// redis 标为 external：不打进 bundle，运行时仅在选择 redis 后端时从 node_modules 加载，
+// 保持产物 FS-zero-dep / 拷贝即装。
 export const BUILD_OPTIONS = {
   bundle: true,
   platform: 'node',
   format: 'esm',
+  external: ['redis'],
 }
 
 // 共享 lib 的单一来源。assemble 时镜像复制到 neighbors 插件的 scripts/lib（钩子运行时按 ./lib 解析）。

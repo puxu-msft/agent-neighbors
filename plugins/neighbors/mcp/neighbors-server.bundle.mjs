@@ -31353,16 +31353,155 @@ function createFsLivenessStore() {
   };
 }
 
+// common/lib/storage/redis/conn.mjs
+var _client = null;
+var _connecting = null;
+async function getRedisClient() {
+  if (_client) return _client;
+  if (_connecting) return _connecting;
+  _connecting = (async () => {
+    const { createClient } = await import("redis");
+    const url2 = process.env.CLAUDE_PLUGIN_OPTION_REDIS_URL || "redis://127.0.0.1:6379";
+    const c = createClient({
+      url: url2,
+      socket: {
+        // 单次连接尝试上限，避免不可达时长时间挂起。
+        connectTimeout: 2e3,
+        // 有界重连：超过阈值返回 Error，让 connect() 快速失败（而非默认无限重试）。
+        // 这样 Redis 不可达时上层可立即降级/跳过，不会卡住 npm test。
+        reconnectStrategy: (retries) => retries >= 2 ? new Error("Redis \u4E0D\u53EF\u8FBE") : 100
+      }
+    });
+    c.on("error", () => {
+    });
+    await c.connect();
+    _client = c;
+    _connecting = null;
+    return c;
+  })();
+  try {
+    return await _connecting;
+  } catch (e) {
+    _connecting = null;
+    throw e;
+  }
+}
+function redisPrefix() {
+  const ns = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || "local").trim() || "local";
+  return `neighbors:{${ns}}:`;
+}
+
+// common/lib/storage/redis/kv.mjs
+var keyOf = ({ ns, id }) => `${redisPrefix()}kv:${ns}:${id}`;
+var scanPrefix = (ns) => `${redisPrefix()}kv:${ns}:`;
+var PATCH_LUA = `
+local s = redis.call('GET', KEYS[1])
+local o = {}
+if s then o = cjson.decode(s) end
+for i = 1, #ARGV, 2 do
+  o[ARGV[i]] = cjson.decode(ARGV[i + 1])
+end
+redis.call('SET', KEYS[1], cjson.encode(o))
+return 1
+`;
+var CAS_LUA = `
+local s = redis.call('GET', KEYS[1])
+local o = {}
+if s then o = cjson.decode(s) end
+local cur = 'null'
+if o[ARGV[1]] ~= nil then cur = cjson.encode(o[ARGV[1]]) end
+if cur == ARGV[2] then
+  o[ARGV[1]] = cjson.decode(ARGV[3])
+  redis.call('SET', KEYS[1], cjson.encode(o))
+  return 1
+end
+return 0
+`;
+var INCR_LUA = `
+local s = redis.call('GET', KEYS[1])
+local o = {}
+if s then o = cjson.decode(s) end
+local n = 0
+if type(o[ARGV[1]]) == 'number' then n = o[ARGV[1]] end
+n = n + 1
+o[ARGV[1]] = n
+redis.call('SET', KEYS[1], cjson.encode(o))
+return n
+`;
+function createRedisKvStore() {
+  return {
+    async get(key) {
+      const c = await getRedisClient();
+      const s = await c.get(keyOf(key));
+      return s ? JSON.parse(s) : null;
+    },
+    async put(key, obj) {
+      const c = await getRedisClient();
+      await c.set(keyOf(key), JSON.stringify(obj));
+    },
+    async delete(key) {
+      const c = await getRedisClient();
+      await c.del(keyOf(key));
+    },
+    async patch(key, fields) {
+      const c = await getRedisClient();
+      const argv = [];
+      for (const [f, v] of Object.entries(fields)) {
+        argv.push(f, JSON.stringify(v));
+      }
+      await c.eval(PATCH_LUA, { keys: [keyOf(key)], arguments: argv });
+    },
+    async casNumber(key, field, expect, next) {
+      const c = await getRedisClient();
+      const r = await c.eval(CAS_LUA, {
+        keys: [keyOf(key)],
+        arguments: [field, JSON.stringify(expect ?? null), JSON.stringify(next)]
+      });
+      return Number(r) === 1;
+    },
+    async incr(key, field) {
+      const c = await getRedisClient();
+      const r = await c.eval(INCR_LUA, { keys: [keyOf(key)], arguments: [field] });
+      return Number(r);
+    },
+    async list(ns) {
+      const c = await getRedisClient();
+      const prefix = scanPrefix(ns);
+      const out = [];
+      for await (const fullKey of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) {
+        const s = await c.get(fullKey);
+        if (!s) continue;
+        let obj;
+        try {
+          obj = JSON.parse(s);
+        } catch {
+          continue;
+        }
+        out.push({ id: fullKey.slice(prefix.length), obj });
+      }
+      return out;
+    }
+  };
+}
+
 // common/lib/storage/index.mjs
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
   const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || "").toLowerCase();
   return per || g;
 }
+var REDIS_MAKERS = {
+  KV: createRedisKvStore
+};
 function pick2(port, fsMake) {
   const b = backendFor(port);
-  if (b !== "fs") throw new Error(`\u9636\u6BB5 1 \u4EC5\u652F\u6301 fs \u540E\u7AEF\uFF08${port}=${b}\uFF09\uFF1BRedis \u5728\u9636\u6BB5 2`);
-  return fsMake();
+  if (b === "fs") return fsMake();
+  if (b === "redis") {
+    const make = REDIS_MAKERS[port];
+    if (!make) throw new Error(`Redis \u540E\u7AEF ${port} \u7AEF\u53E3 P2+ \u672A\u5B9E\u73B0`);
+    return make();
+  }
+  throw new Error(`\u672A\u77E5\u5B58\u50A8\u540E\u7AEF\uFF1A${port}=${b}`);
 }
 var singletons = /* @__PURE__ */ new Map();
 function singleton(name, make) {
@@ -31550,7 +31689,7 @@ function overlapsCanon(resA, canonB) {
   }
   return conflict(ca, canonB);
 }
-var keyOf = (r) => `${r.acquired_ts}|${r.id}`;
+var keyOf2 = (r) => `${r.acquired_ts}|${r.id}`;
 function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
   const canonical = canonicalizeResource(resource);
   const id = lockId(canonical);
@@ -31574,11 +31713,11 @@ function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
       const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
       if (note) rec.note = String(note);
       if (!await store.tryCreate(id, rec)) continue;
-      const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id });
+      const mineKey = keyOf2({ acquired_ts: rec.acquired_ts, id });
       const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
       const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
       const rivals = overlapping.filter((_, i) => !ovRecl[i]);
-      if (rivals.some((r) => keyOf(r) < mineKey)) {
+      if (rivals.some((r) => keyOf2(r) < mineKey)) {
         await store.remove(id, rec.lease);
         continue;
       }

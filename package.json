@@ -12,5 +12,8 @@
     "esbuild": "0.28.1",
     "ulid": "3.0.2",
     "zod": "4.4.3"
+  },
+  "optionalDependencies": {
+    "redis": "^4.7.0"
   }
 }
