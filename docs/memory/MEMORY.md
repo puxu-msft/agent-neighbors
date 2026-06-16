@@ -10,3 +10,4 @@
 - [完成时更新文档](completion-updates-docs.md) — 任务完成时不只删过时 pending 记忆，还要把完成的机制更新进常驻活文档(ARCHITECTURE/README/索引)，不留孤立 spec
 - [storage-1b 遗留跟进](storage-1b-carried-followups.md) — feat/storage-1b 状态(Plan 1B 已完成、合入 main d604b39) + 遗留：tmp-leak、claim new∩cur 对账、Redis 锁 canonical-prefix 注意(Plan 2 阻断)、测试缺口
 - [配置作用域：请求 vs 会话 vs 插件](config-scope-request-vs-session-vs-plugin.md) — 按谁决定给配置分层(per-action→请求参数，per-session→会话属性，统一策略→插件选项)；审计：REQUEST_DEFAULT_TIMEOUT→请求级，IDLE_WATCH→会话级(已交接 golden-puma)
+- [完成即回审](review-on-completion.md) — 完成任何任务(含翻译/文案/改记忆这类看着简单的)都要派独立对抗 subagent 复审，别因"太简单"跳过；是 subagent-consensus 的无条件化版
