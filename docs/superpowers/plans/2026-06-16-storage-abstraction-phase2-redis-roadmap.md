@@ -91,8 +91,14 @@ P1–P7 证明了**适配器层**后端无关，但一轮 gc 重设计的对抗�
 ### 更新后的 follow-up
 - ✅ **P6.2b**（chancursor/channel-server `_order`）：crimson-fox 收口（d3b9e1a）。
 - ✅ **gc-on-Redis**：本轮 C 完成（gc 纯域 over 端口，redis-gc 证明真回收）。
-- ⏳ **C-1（孤儿泄漏，LOW）**：`writeSelf` 与 `beat` 之间崩溃留下有 alias 无 beat_ts 的 `.self`，永不回收（无界但
-  极窄窗口）。对抗审查判 LOW/非阻断。修法:listFresh 发射 seed `ts`，gcDeadSessions 对无 beat_ts 记录用 ts 兜底年龄。
-- ⏳ **find-session-on-Redis**：`scripts/find-session.mjs` 仍 FS-直读 `.self`（readSelves），Redis 后端显示空。
-  它是辅助调试 CLI、非运行时；需后续端口化 readSelves/registry/countInbox。
+- ✅ **C-1（孤儿泄漏）**：**已根治**（143577e）。① `LivenessStore.register` 单原子操作建记录+设后端正确 beat_ts
+  → seed-then-crash 孤儿无从产生（坍缩 writeSelf→beat 两步、去 patch-merge、简化 on-session-start/registerActive）；
+  ② listFresh 发射 seed `ts` + 纳入无-beat 记录，gcDeadSessions 对无-beat 用 ts 兜底年龄 → 回收者完备（含 legacy）。
+  经独立对抗审查判生产可靠（8 向量全化解）。
+- ✅ **build.mjs bundle 漂移**（crimson-fox 揪出）：**已根治**（9475f0f write:false 与 freshness 同源 + 3c7892e
+  `absWorkingDir: ROOT` 使路径注释 cwd 无关）→ 任何 cwd/checkout 构建 bundle 字节确定性，不再每次 FF 产漂移。
+- ✅ **find-session 时间炸弹**（预存）：**已根治**（26f3d07）——`now` 依赖注入贯穿 lockList/lockFree/lockHolder/
+  gcLocks→reclaimable，find-session 显示与 reclaimable 同时钟、确定性，根除整类（非补丁）。
+- ⏳ **find-session-on-Redis**：`scripts/find-session.mjs` 仍 FS-直读 `.self`（readSelves）/registry/countInbox，
+  Redis 后端显示空。它是辅助调试 CLI、非运行时；需后续端口化使其后端无关。
 - ⏳ **claim new∩cur 对账**：崩溃窗口边缘（wx-create-cur 后 unlink-new）。
