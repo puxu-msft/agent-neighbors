@@ -35,9 +35,18 @@ if (display.length === 0 && !needArm && resolved.length === 0) process.exit(0)
 let ctx = ''
 if (display.length > 0) ctx = formatMessages(display)
 if (resolved.length > 0) {
-  const lines = resolved.map((r) => `• ${r.resource}（${r.outcome === 'timeout' ? '等待超时' : '可能已释放'}）`).join('\n')
-  ctx += (ctx ? '\n\n' : '') +
-    `🔓 你在等的区段锁有进展：\n${lines}\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。`
+  // 区分 lock-free（有 resource）与 reply 超时（有 reqId、无 resource）。
+  const locks = resolved.filter((r) => r.resource)
+  const replies = resolved.filter((r) => !r.resource && r.reqId)
+  if (locks.length > 0) {
+    const lines = locks.map((r) => `• ${r.resource}（${r.outcome === 'timeout' ? '等待超时' : '可能已释放'}）`).join('\n')
+    ctx += (ctx ? '\n\n' : '') +
+      `🔓 你在等的区段锁有进展：\n${lines}\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。`
+  }
+  if (replies.length > 0) {
+    ctx += (ctx ? '\n\n' : '') +
+      `⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。`
+  }
 }
 if (needArm) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')

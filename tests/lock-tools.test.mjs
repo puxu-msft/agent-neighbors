@@ -46,6 +46,13 @@ test('lock acquire wait=true（agent 模式）→ watcher-run --lock-free 武装
   assert.match(b, /仍未持有/)
   assert.match(b, /lock\(op="acquire"/)
 })
+test('lock acquire wait=true（hook 默认但无 sid）→ sid 守卫回退 watcher-run 文案', async () => {
+  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  // beforeEach 已 delete CLAUDE_CODE_SESSION_ID → hook 模式但 sid 不可得 → canArmHookWait=false
+  await acquire({ resource: 'src/auth', from: 'amber-fox' })
+  const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
+  assert.match(b, /--lock-free "src\/auth"/, 'sid 缺 → 回退 agent 文案（不写错址 wait）')
+})
 test('lock release 持有者可、非持有者不可', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
   await acquire({ resource: 'src/auth', from: 'amber-fox' })

@@ -127,3 +127,11 @@ test('.resolved(timeout) → 注入“等待超时”', async () => {
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   assert.match(p.hookSpecificOutput.additionalContext, /等待超时/)
 })
+
+test('.resolved reply(timeout，无 resource) → 注入“应答超时，自行决定”，不误用 lock 文案', async () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeResolved('sidA', 'reply-x', { reqId: '01ABC', responder: 'jade-owl', outcome: 'timeout' })
+  const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
+  assert.match(ctx, /应答.*超时|超时.*自行决定/)
+  assert.doesNotMatch(ctx, /区段锁|lock\(op/) // reply 标记不应触发 lock re-acquire 文案
+})

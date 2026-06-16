@@ -148,9 +148,9 @@ test('waitsWouldWake：reply 满足 → true', async () => {
   assert.equal(await waitsWouldWake('sid-A', 'me', { ...nfDeps, hasReply: async () => true }, 1000), true)
 })
 
-test('waitsWouldWake：reply 过期 → false（静默不唤醒）', async () => {
+test('waitsWouldWake：reply 过期 → true（超时也唤醒，对齐 agent watcher-run 消灭 hang）', async () => {
   await writeWait('sid-A', replyWait({ id: 'reply-a', deadline: 500 }))
-  assert.equal(await waitsWouldWake('sid-A', 'me', nfDeps, 1000), false)
+  assert.equal(await waitsWouldWake('sid-A', 'me', nfDeps, 1000), true)
 })
 
 // ── hasLockWait（channel 让位优先级：有未过期 lock-wait 则不让位） ──
@@ -194,12 +194,14 @@ test('settleWaits：reply 满足 → woke + 删 wait，不写 resolved（消息�
   assert.deepEqual(await drainResolved('sid-A'), [])
 })
 
-test('settleWaits：reply 过期 → 静默移除，不 woke 不写 resolved', async () => {
-  await writeWait('sid-A', replyWait({ id: 'reply-a', deadline: 500 }))
+test('settleWaits：reply 过期 → 写 resolved(timeout) + 删 + woke（超时唤醒提示自行决定）', async () => {
+  await writeWait('sid-A', replyWait({ id: 'reply-a', responder: 'bob', deadline: 500 }))
   const { woke } = await settleWaits('sid-A', 'me', nfDeps, 1000)
-  assert.equal(woke, false)
+  assert.equal(woke, true)
   assert.deepEqual(await readWaits('sid-A'), [])
-  assert.deepEqual(await drainResolved('sid-A'), [])
+  const res = await drainResolved('sid-A')
+  assert.equal(res.length, 1)
+  assert.equal(res[0].outcome, 'timeout'); assert.equal(res[0].reqId, '01ABCDEFGHQ17M0K'); assert.equal(res[0].responder, 'bob')
 })
 
 test('settleWaits：未决 wait 保留，不 woke、不写标记', async () => {
