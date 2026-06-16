@@ -184,5 +184,5 @@
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名自报、可伪造；限频等是协作自律，非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式；平台升级可能失效（§5 给显式降级），但收发不受影响。
 - **idle 唤醒为 best-effort**：默认 `hook` 模式靠 Stop+SessionStart 钩子 asyncRewake 自动武装（exit 2 唤醒），其底座 asyncRewake 是 Claude Code 未文档化内部机制（随版本可能变，**且唤醒真正 idle 会话尚未 live 联测**）；旧版 `agent` 模式靠会话自武装 + re-arm（`IDLE_WAKE_MODE=agent` 回退）。任一模式漏唤醒或机制变更则退回"下次活动才收到"，消息不丢，非保证送达。
-- **`channel` 推送为研究预览**：仅 Anthropic 鉴权（不支持 Bedrock/Vertex），且**只有 CC 以 `--dangerously-load-development-channels` 启动**时推送才生效；不带标志时 `reply` 仍可用、推送静默丢弃。与钩子投递共存为"至多一次重复显示"，`channel` 自身从不 commit（投递仍由钩子独占）。机制随版本可能变。
+- **`channel` 推送为研究预览**：仅 Anthropic 鉴权（不支持 Bedrock/Vertex），且**只有 CC 以 `--dangerously-load-development-channels` 启动**时推送才生效；不带标志时 `reply` 仍可用、推送静默丢弃。**默认 `DELIVERY_MODE=channel`（启用本插件即断言）→ 内容去重**，channel 已推消息不再经钩子重注入（缺标志未真送达者应设 `hooks` 或停用插件）；`channel` 自身从不 commit（投递仍由钩子独占）。机制随版本可能变。
 - **subagent 非邻居**：经 Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，故不能作为可寻址的独立通信方（至多借宿主身份单向代发）。决策为不加支持，边界与可行方案详见 [SUBAGENT.md](SUBAGENT.md)。
