@@ -46,10 +46,10 @@
 | `reply` | （实验）回复邻居：`to`=别名或 `"broadcast"`；`body`=内容；可选 `reply_to`=对方 `#编号`。你的 `from` 由服务器从会话 sid 解析后注入（不信任模型自填），底层复用 `chat` 的 `send` |
 
 ## `channel` 实时推送（研究预览，需启动标志）
-`channel` 是一个**独立的 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 并存、非替代），声明 Claude Code 的 `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件），并提供上面的两向 `reply` 工具。它从 `CLAUDE_CODE_SESSION_ID` 解析自身别名，用一套**独立游标**（`.cursors/<sid>.chan.json`）追踪已推 id。
+`channel` 是一个**独立的 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 并存、非替代），声明 Claude Code 的 `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件），并提供上面的两向 `reply` 工具。它从 `CLAUDE_CODE_SESSION_ID` 解析自身别名，用一套**独立游标**（`.cursors/<sid>.chan.json`）追踪已推 `_order` 令牌（FS 下 `_order===id`，Redis 下 `=seq` 抗跨机时钟偏移）。
 
 - **依赖 `chat`、不替代它**：`reply` 底层复用 `chat` 的 `send` handler，仅在 `chat` 之上加"推送 + 回复"；`list`/`status`/`read`/`lock` 等完整工具面仍在 `chat`。
-- **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。与钩子投递共存语义是"至多一次重复显示"（推送可能与钩子注入显示同一条）；`DELIVERY_MODE` 去重开关是已记的未来跟进项。
+- **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。**默认 `DELIVERY_MODE=channel`（启用本插件即断言「用 channel 投递」）→ 内容去重**：channel 已推送的消息不再经钩子重复注入（消除"同一邻居消息既以 `<channel>` 事件、又以 📨 钩子注入显示两次"），但仍 commit 推进读状态、不丢。设 `auto` 退回不去重（保守，会重复显示）；`hooks` 忽略 channel。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以「插件启用」作断言；未正确启动 channel 的用户应设 `hooks` 或停用本插件。
 - **门控（研究预览）**：仅 Anthropic 鉴权可用（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**。**不带该标志时服务器仍会连接、`reply` 仍可用，但推送被静默丢弃**（这是预期行为）。要求带 `asyncRewake`/channels 的 Claude Code 版本。
 
 ## idle 唤醒（守望，默认开）

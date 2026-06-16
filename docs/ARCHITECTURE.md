@@ -43,7 +43,7 @@
 | `status/<别名>.json` | 每会话任务简述 | 原子覆盖，只存最新（含 `ts`） |
 | `.self/<sid>.json` | sid→别名 映射（+ 心跳 `beat_ts`/`state`） | SessionStart 登记；可达性 + 存活来源 |
 | `.cursors/<sid>.json` | 该会话广播已读水位 | 广播按游标推进；`.cont.json` 为续跑链计数 |
-| `.cursors/<sid>.chan.json` | `channel` 推送游标（§6.1） | 独立于投递游标；记 channel 已推 id，`channel` 自管、从不 commit |
+| `.cursors/<sid>.chan.json` | `channel` 推送游标（§6.1） | 独立于投递游标；记 channel 已推 `_order` 令牌，`channel` 自管、从不 commit |
 | `.watch/<sid>.pid` | idle-watcher 单例 pid | 防重复武装；同目录 `.nudge` 为 re-arm 提醒的节流打点（§8） |
 | `locks/<lockId>.json` | 资源区段锁（A2，§11） | `wx` 原子建；持有别名 + 租约；`.cap` 子目录存捕获-rename 中转 |
 | `.waits/<sid>/<id>.json` | `hook` 模式 transient lock/reply 等待（§8.4） | handler 武装写入；`idle-rewake` 复合谓词据此唤醒；`.resolved/` 子目录存 lock-free/reply 超时的唤醒呈现标记 |
@@ -84,8 +84,8 @@
 
 - **推送泵（`pump`）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 定时兜底。扫广播 + 信箱 `new∪cur`（扫 `cur` 必须：钩子可能已 `new→cur`，靠 `_order` 游标防重推），对 `_order` 大于游标且 `from!==自己` 的消息逐条经 `notifications/claude/channel` 推为 `<channel source="channel">` 事件（`meta.from`/`meta.id` 成 tag 属性）。
 - **广播防惊群（`m.wake`）**：channel 推送=唤醒 idle 不可分（接收侧无 hook 拦截、推送即触发回合）。故 pump **仅推 `wake:true` 广播**（`broadcastShouldWake`，与 `hasUnread` §8 共用谓词，单点化防漂移）；`wake:false` 广播**不推不醒**，由钩子在会话**活动时**经 `collectUnread` 投递（不丢、只是不打断 idle）。私信不受此门、始终推送/唤醒。**命门**：广播游标水位（`maxB`）推进**与 wake 无关**——必须无条件越过 `wake:false` 广播，否则游标卡死、后续 `wake:true` 区间错乱。配套 `channelPushed`（`chancursor.mjs`）对 `wake:false` 广播恒返 false（它不经 channel、钩子全权投递），化解单值游标无法表达"稀疏跳过"的丢消息冲突。
-- **独立游标，从不 commit（不变量）**：用 `.cursors/<sid>.chan.json`（`chancursor.mjs`，缺省 `{broadcast:null,inbox:null}`）独立追踪已推 id；启动时初始化到当前 max 避免重放积压。**绝不**调 `collectUnread`/`commit`/`moveMessage`——消息的正式投递与 commit 仍由生命周期钩子（§7）**独占**。
-- **共存语义**：与钩子投递并行 = "至多一次重复显示"（同一条可能既被推送显示、又被钩子注入显示）。`DELIVERY_MODE` 去重开关是已记的未来跟进项。
+- **独立游标，从不 commit（不变量）**：用 `.cursors/<sid>.chan.json`（`chancursor.mjs`，缺省 `{broadcast:null,inbox:null}`）独立追踪已推 `_order` 令牌（FS 下 `_order===id`，Redis 下 `=seq` 抗跨机时钟偏移，与 `deliver`/`pump` 一致）；启动时初始化到当前 max 避免重放积压。**绝不**调 `collectUnread`/`commit`/`moveMessage`——消息的正式投递与 commit 仍由生命周期钩子（§7）**独占**。
+- **去重共存语义（`DELIVERY_MODE`）**：与钩子投递并行本会"同一条既被推送、又被钩子注入"重复显示。**默认 `DELIVERY_MODE=channel`（启用 `neighbors-channel` 插件即断言「用 channel 投递」）**→ `on-stop`/`on-post-tool-use` 两处去重门控（`channelMode==='channel'`）抑制 channel 已推消息的钩子重注入（按 `channelPushed` 区间判定），但仍 `commit` 推进读状态、不丢。`auto` 退回不去重（保守）；`hooks` 忽略 channel。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以「插件启用」作 Tier1 断言；未正确启动 channel 者设 `hooks` 或停用插件。
 - **别名启动竞态**：`.self/<sid>.json` 由 SessionStart 钩子写，MCP 启动时可能未就绪——`resolveAlias` 轮询至非空或预算耗尽（默认 ~10s）；`reply` 也复用懒解析。先 `connect`（`reply` 立即可用），别名就绪后才武装监听。
 - **门控（研究预览）**：仅 Anthropic 鉴权（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有 CC 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**。不带该标志时服务器仍连、`reply` 仍可用，但推送被**静默丢弃**（这是预期，best-effort）。
 

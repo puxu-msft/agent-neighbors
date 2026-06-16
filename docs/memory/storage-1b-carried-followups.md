@@ -14,7 +14,6 @@ metadata:
 本记忆只留**仍活着的 follow-up**：
 
 - ⏳ **claim new∩cur 对账**：崩溃窗口边缘情形（wx-create-cur 后 unlink-new），仍未做。
-- ⏳ **P6.2b chancursor/channel-server `_order` 跨机迁移**：channel 推送游标仍按 `m.id` 比较，跨机应迁 `_order`；纠缠 crimson-fox 的 channel-dedup 收口。
 - 🔧 **gc-on-Redis（进行中，scarlet-heron）**：`gc.mjs` 完全 FS 耦合 → Redis 后端 gc 为 no-op（死元数据/已读广播永不回收 = 存储泄漏，非正确性）。G1 端口基础 delete+listInboxAliases 已提交（`3dcce61`）；G2 gc 域重写在与用户敲定「抽象优先」完整设计。scarlet-heron 落地后自行更新/移除本条。
 - ⚠️ **helpers 暗坑（操作性告警，留着有用）**：`tests/helpers.mjs` 的 `registerActive`/`localPidLiveness` 在 `CLAUDE_CONFIG_DIR` 未设时读真实 `~/.claude/sessions` → 活性判定不确定。**任何用 `aliveState` 的测试必须设干净临时 `CLAUDE_CONFIG_DIR` + `NEIGHBORS_PROJECT_DIR`**。
 - 🔧 **status.mjs 未端口化**：`status.mjs` FS 直写未走存储端口 = 跨机状态不同步缺口（scarlet-heron 可能在 G2 一并修）。

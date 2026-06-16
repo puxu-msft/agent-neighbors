@@ -124,3 +124,11 @@
 ### Changed
 - **构建产物增至两个**：`scripts/build-bundle.mjs` 改为按 `ENTRIES` 逐入口构建，现同时产出 `mcp/neighbors-server.bundle.mjs` 与 `mcp/channel-server.bundle.mjs`；`.mcp.json` 新注册 `channel` 服务器（与 `chat` 并列）。
 - **旧版 watcher 武装提醒收敛到 `agent` 模式**：`on-session-start.mjs` 的首次武装指令与 `on-post-tool-use.mjs` 的节流 re-arm 提醒现仅在 `IDLE_WAKE_MODE=agent` 时注入；默认 `hook` 模式下钩子 asyncRewake 自动武装，不再向 agent 注入武装文案。
+
+---
+
+## `channel` 投递硬化：默认去重 · `_order` 游标（06-16）
+
+### Changed
+- **`channel` 默认开内容去重（启用即断言）**：`neighbors-channel` 插件 `DELIVERY_MODE` 默认 `auto`→`channel`。启用本插件即断言「本会话用 channel 实时推送投递」，故默认抑制重复——channel 已推送的消息不再经生命周期钩子（PostToolUse/Stop）重复注入，消除"同一邻居消息既以 `<channel>` 事件、又以 📨 钩子注入显示两次"；仍 `commit` 推进读状态、不丢。先前「至多一次重复显示」+「`DELIVERY_MODE` 去重为未来跟进」就此收口。`on-stop`/`on-post-tool-use` 两处去重门控（`channelMode==='channel'`）**零改**——只翻默认值。自动检测推送落地不可行（fire-and-forget、接收侧无 hook 在 agent 消费 `<channel>` 时触发），故以「插件启用」作 Tier1 断言；未正确启动 channel（缺 `--dangerously-load-development-channels`）者应设 `DELIVERY_MODE=hooks` 或停用插件，以免去重抑制实际未送达的消息。
+- **`channel` 推送游标 `id`→`_order` 令牌（跨机正确，P6.2b）**：`chancursor.channelPushed` 区间判定、`channel-server.pump` 游标推进/排序、init 基线全部由 `msg.id` 改 MessageStore 的 `_order` 令牌（与 `deliver` 投递路径一致）；init 基线经 `getMessageStore().maxId()` 端口化（修 Redis 抽象泄漏）。FS 下 `_order===id` → 行为零变化、旧游标零迁移；Redis 下 `_order=seq`（服务端 INCR 单权威）→ 跨机抗 ULID 内嵌墙钟偏移错序。
