@@ -6,22 +6,26 @@ import { timeLabel, nowStamp } from './timefmt.mjs'
 
 const REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）'
 
+// 排序/游标一律按 MessageStore 的 _order 令牌（不透明、单调递增的到达序），不再按 msg.id。
+// FS 后端 _order===id（单机单时钟，行为零变化、旧游标零迁移）；Redis 后端 _order=seq（服务端 INCR 单权威，
+// 跨机正确——ULID 内嵌各机墙钟会因偏移错序，seq 不会）。单部署内 _order 类型一致（FS 全串 / Redis 全数值），
+// 故朴素 > / < 可比，无需跨类型比较器（切换消息后端需重置游标，属部署级操作，不在此处兜底）。
 export async function collectUnread(sid, alias) {
   const cur = await readCursor(sid)
   const bMsgs = []
   let maxB = cur.broadcast
   for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-    if (typeof m.id !== 'string' || !m.id) continue
-    if (maxB === null || m.id > maxB) maxB = m.id
-    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) bMsgs.push(m)
+    if (m._order == null) continue
+    if (maxB === null || m._order > maxB) maxB = m._order
+    if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) bMsgs.push(m)
   }
   const iMsgs = []
   const inboxIds = []
   for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
-    if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
+    if (typeof m.id !== 'string' || !m.id || m.from === alias) continue // m.id（字符串）仍用于 claim
     iMsgs.push(m); inboxIds.push(m.id)
   }
-  const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
   async function commit() {
     return withKeyLock(`commit:${sid}`, async () => {
       const persisted = (await readCursor(sid)).broadcast
@@ -38,8 +42,8 @@ export async function collectUnread(sid, alias) {
 export async function hasUnread(sid, alias) {
   const cur = await readCursor(sid)
   for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-    if (typeof m.id !== 'string' || !m.id || !m.wake) continue // 广播仅 wake:true 才唤醒（请求级，防惊群）
-    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) return true
+    if (m._order == null || !m.wake) continue // 广播仅 wake:true 才唤醒（请求级，防惊群）
+    if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) return true
   }
   for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
     if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
@@ -58,18 +62,19 @@ export async function hasReply(alias, reqId) {
   }
   return false
 }
-// 信箱(new∪cur)当前最大消息 id（基线，供 reply-watcher 判"新"）；空则 ''。
+// 信箱(new∪cur)当前最大 _order 令牌（基线，供 reply-watcher 判"新"）；空则 ''（'' 作 -∞：
+// 任一后端下 m._order > '' 恒真——FS 串比较 / Redis 数值 > 0）。返回值被 send-core 不透明透传作 sinceId。
 export async function maxInboxId(alias) {
   let mx = ''
   for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && typeof m.id === 'string' && m.id > mx) mx = m.id }
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m._order != null && m._order > mx) mx = m._order }
   }
   return mx
 }
-// 信箱(new∪cur)是否有来自 from、且 id>sinceId 的新消息（容错应答方未线程化 reply_to 的情况）。
+// 信箱(new∪cur)是否有来自 from、且 _order>sinceId 的新消息（容错应答方未线程化 reply_to 的情况）。
 export async function hasFromAfter(alias, from, sinceId) {
   for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m.from === from && typeof m.id === 'string' && m.id > sinceId) return true }
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m.from === from && m._order != null && m._order > sinceId) return true }
   }
   return false
 }

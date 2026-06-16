@@ -1,5 +1,4 @@
-import { broadcastDir } from './lib/paths.mjs'
-import { maxId } from './lib/store.mjs'
+import { getMessageStore } from './lib/storage/index.mjs'
 import { writeCursor } from './lib/cursor.mjs'
 import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
@@ -17,7 +16,9 @@ if (!sid) process.exit(0)
 let alias = readSelf(sid)?.alias
 if (!alias) {
   alias = generateAlias((await onlineAliases()).map((o) => o.alias))
-  const maxB = maxId(broadcastDir())
+  // 经 MessageStore 端口取广播最大 _order 作初始游标基线（不再直接扫 broadcastDir——那是 FS 私有、
+  // Redis 后端下无文件会算错基线致新会话误判全部广播为未读）。FS 下 _order===id，行为零变化。
+  const maxB = await getMessageStore().maxId({ kind: 'broadcast' })
   if (maxB !== null) await writeCursor(sid, { broadcast: maxB })
 }
 writeSelf(sid, alias) // 总是写：首启登记 + resume 刷新 mtime（仍只触及 .self，足迹不变）

@@ -120,3 +120,12 @@ t('同 id 异 holder：sameId held=false 报现持有者', async () => {
   assert.equal(r.held, false)
   assert.equal(r.holder, 'h1')
 })
+
+t('异形记录跳过（有 resource 无 holder_alias，镜像 isLockRec）→ 重叠 acquire 仍 held（与 FS parity）', async () => {
+  const store = getLockStore()
+  // 半写/外部写：lock 前缀下一条有 resource 但缺 holder_alias 的记录。JS isLockRec 丢弃它；
+  // 若 Lua guard 不镜像（只查 resource）会把它当活冲突 → 域层 retry-exhausted。guard 修复后应跳过。
+  await store.tryCreate('bad', { resource: 'src/a', lease: 'Lx', acquired_ts: new Date(Date.now()).toISOString(), ttl_s: 0 })
+  const r = await acq(store, 'mine', 'src/a/b', 'h2', [])
+  assert.equal(r.held, true, '异形记录应被跳过，不阻塞合法获取')
+})

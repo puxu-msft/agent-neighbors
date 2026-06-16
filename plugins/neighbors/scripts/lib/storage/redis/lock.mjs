@@ -45,7 +45,9 @@ return 1
 // acquireExclusive：原子提交。ARGV[1]=lock 前缀；[2]=myId；[3]=myRecJSON；[4]=canonical；
 // [5]=stealsJSON([{id,lease}])；[6]=myHolderAlias。返回 JSON：
 //   {held=true[,reentrant=true]} | {held=false,holder,conflictResource,conflictId[,sameId=true]}
-// 流程（单线程原子）：KEYS 枚举本前缀全部锁键 → 逐键 GET+decode（跳过无 resource 字段者，如别名认领记录）
+// 流程（单线程原子）：KEYS 枚举本前缀全部锁键 → 逐键 GET+decode（跳过非锁记录：缺 resource 或 holder_alias
+//   字符串字段者，如别名认领记录/半写/外部写——此 guard 与 JS isLockRec 严格镜像，否则异形记录会被 Lua 当活冲突
+//   而 JS 丢弃 → 域层重试至 retry-exhausted，与 FS 分歧）
 //   → conflict(canonical, rec.resource) 命中重叠时：若 id∈steals 且 lease 匹配 → DEL（lease 守卫偷可回收者）；
 //   否则即活冲突 → 立即返回 held=false（中止，未建己）。无残留重叠 → SET myKey NX 建己。
 // NX 失败＝同 canonical 被并发占：GET 之，holder==我 → reentrant；否则报该 holder。
@@ -81,7 +83,7 @@ for _, k in ipairs(keys) do
   local v = redis.call('GET', k)
   if v then
     local ok, rec = pcall(cjson.decode, v)
-    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and conflict(rec.resource, canonical) then
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.resource, canonical) then
       local lease = stealMap[id]
       if lease ~= nil and rec.lease == lease then
         redis.call('DEL', k)  -- 偷可回收者（含我自己同 canonical 的 DEAD 旧锁——故不跳过 myId）

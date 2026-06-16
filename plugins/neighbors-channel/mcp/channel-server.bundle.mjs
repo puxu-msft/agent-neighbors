@@ -31661,7 +31661,7 @@ for _, k in ipairs(keys) do
   local v = redis.call('GET', k)
   if v then
     local ok, rec = pcall(cjson.decode, v)
-    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and conflict(rec.resource, canonical) then
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.resource, canonical) then
       local lease = stealMap[id]
       if lease ~= nil and rec.lease == lease then
         redis.call('DEL', k)  -- \u5077\u53EF\u56DE\u6536\u8005\uFF08\u542B\u6211\u81EA\u5DF1\u540C canonical \u7684 DEAD \u65E7\u9501\u2014\u2014\u6545\u4E0D\u8DF3\u8FC7 myId\uFF09
@@ -32004,7 +32004,7 @@ async function maxInboxId(alias) {
   let mx = "";
   for (const box of ["new", "cur"]) {
     for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
-      if (m && typeof m.id === "string" && m.id > mx) mx = m.id;
+      if (m && m._order != null && m._order > mx) mx = m._order;
     }
   }
   return mx;
