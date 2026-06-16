@@ -31574,6 +31574,82 @@ function createRedisMessageStore() {
   };
 }
 
+// common/lib/storage/redis/lock.mjs
+var ID_RE4 = /^[A-Za-z0-9_-]+$/;
+function keyOf2(id) {
+  if (!ID_RE4.test(id)) throw new Error(`\u975E\u6CD5 lockId\uFF1A${id}`);
+  return `${redisPrefix()}lock:${id}`;
+}
+var scanPrefix2 = () => `${redisPrefix()}lock:`;
+var REMOVE_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local r = cjson.decode(v)
+if ARGV[1] ~= '' and r.lease ~= ARGV[2] then return 0 end
+redis.call('DEL', KEYS[1])
+return 1
+`;
+var STEAL_LUA = `
+local v = redis.call('GET', KEYS[1])
+if v then
+  local r = cjson.decode(v)
+  if ARGV[1] ~= '' and r.lease ~= ARGV[2] then return 0 end
+end
+redis.call('DEL', KEYS[1])
+return 1
+`;
+function createRedisLockStore() {
+  return {
+    // SET key JSON NX：首建返回 'OK'→true；已存在返回 null→false。
+    async tryCreate(id, rec) {
+      const c = await getRedisClient();
+      const r = await c.set(keyOf2(id), JSON.stringify(rec), { NX: true });
+      return r === "OK";
+    },
+    async read(id) {
+      const c = await getRedisClient();
+      const s = await c.get(keyOf2(id));
+      return s ? JSON.parse(s) : null;
+    },
+    // SCAN ${prefix}lock:*，逐键 GET+parse，返回 [{id, ...rec}]；跳过不可解析，永不抛。
+    async list() {
+      const c = await getRedisClient();
+      const prefix = scanPrefix2();
+      const out = [];
+      for await (const fullKey of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) {
+        const s = await c.get(fullKey);
+        if (!s) continue;
+        let rec;
+        try {
+          rec = JSON.parse(s);
+        } catch {
+          continue;
+        }
+        out.push({ id: fullKey.slice(prefix.length), ...rec });
+      }
+      return out;
+    },
+    // lease 守卫删除：lease nullish → 强删；否则仅当 rec.lease 匹配才删（非持有者不可释放）。
+    async remove(id, lease) {
+      const c = await getRedisClient();
+      const hasLease = lease != null;
+      await c.eval(REMOVE_LUA, {
+        keys: [keyOf2(id)],
+        arguments: [hasLease ? "1" : "", hasLease ? String(lease) : ""]
+      });
+    },
+    // ABA 安全 + 幂等 ensure-gone：观测到的那代 lease 匹配（或缺失/lease nullish）才删。
+    async steal(id, lease) {
+      const c = await getRedisClient();
+      const hasLease = lease != null;
+      await c.eval(STEAL_LUA, {
+        keys: [keyOf2(id)],
+        arguments: [hasLease ? "1" : "", hasLease ? String(lease) : ""]
+      });
+    }
+  };
+}
+
 // common/lib/storage/index.mjs
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
@@ -31582,7 +31658,8 @@ function backendFor(port) {
 }
 var REDIS_MAKERS = {
   KV: createRedisKvStore,
-  MESSAGES: createRedisMessageStore
+  MESSAGES: createRedisMessageStore,
+  LOCKS: createRedisLockStore
 };
 function pick2(port, fsMake) {
   const b = backendFor(port);
@@ -31780,7 +31857,7 @@ function overlapsCanon(resA, canonB) {
   }
   return conflict(ca, canonB);
 }
-var keyOf2 = (r) => `${r.acquired_ts}|${r.id}`;
+var keyOf3 = (r) => `${r.acquired_ts}|${r.id}`;
 function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
   const canonical = canonicalizeResource(resource);
   const id = lockId(canonical);
@@ -31804,11 +31881,11 @@ function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
       const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
       if (note) rec.note = String(note);
       if (!await store.tryCreate(id, rec)) continue;
-      const mineKey = keyOf2({ acquired_ts: rec.acquired_ts, id });
+      const mineKey = keyOf3({ acquired_ts: rec.acquired_ts, id });
       const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
       const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
       const rivals = overlapping.filter((_, i) => !ovRecl[i]);
-      if (rivals.some((r) => keyOf2(r) < mineKey)) {
+      if (rivals.some((r) => keyOf3(r) < mineKey)) {
         await store.remove(id, rec.lease);
         continue;
       }

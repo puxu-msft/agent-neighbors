@@ -10,6 +10,7 @@ import { createFsWatchPort } from './fs/watch.mjs'
 // 故静态导入它对 FS 路径仍是零依赖——redis 包只在某方法首次运行时才加载。
 import { createRedisKvStore } from './redis/kv.mjs'
 import { createRedisMessageStore } from './redis/message.mjs'
+import { createRedisLockStore } from './redis/lock.mjs'
 
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'fs').toLowerCase()
@@ -20,6 +21,7 @@ function backendFor(port) {
 const REDIS_MAKERS = {
   KV: createRedisKvStore,
   MESSAGES: createRedisMessageStore,
+  LOCKS: createRedisLockStore,
 }
 function pick(port, fsMake) {
   const b = backendFor(port)

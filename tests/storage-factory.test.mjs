@@ -16,20 +16,21 @@ test('默认 fs：各端口返回对象，单例稳定', () => {
   assert.equal(typeof getLivenessStore().beat, 'function')
   assert.equal(typeof getWatchPort().waitForChange, 'function')
 })
-test('选择 redis：未实现端口抛 P2+；KV/MESSAGES 端口返回适配器', () => {
+test('选择 redis：未实现端口抛 P2+；KV/MESSAGES/LOCKS 端口返回适配器', () => {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
   __resetStores()
-  // 未实现端口（LOCKS）抛 P2+ 未实现。
-  assert.throws(() => getLockStore(), /P2\+ 未实现/)
-  // 已实现端口（KV/MESSAGES）同步返回 Redis 适配器对象（连接懒建，此处不触发 IO）。
+  // 未实现端口（LIVENESS）抛 P2+ 未实现。
+  assert.throws(() => getLivenessStore(), /P2\+ 未实现/)
+  // 已实现端口（KV/MESSAGES/LOCKS）同步返回 Redis 适配器对象（连接懒建，此处不触发 IO）。
   assert.equal(typeof getKvStore().get, 'function')
   assert.equal(typeof getMessageStore().publish, 'function')
+  assert.equal(typeof getLockStore().tryCreate, 'function')
 })
 test('每端口覆盖优先于全局', () => {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
-  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_LOCKS = 'redis'
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_LIVENESS = 'redis'
   __resetStores()
-  // LOCKS 覆盖为 redis（P2+ 未实现）抛错；KV 仍走全局 fs 默认。
-  assert.throws(() => getLockStore(), /P2\+ 未实现/)
+  // LIVENESS 覆盖为 redis（P2+ 未实现）抛错；KV 仍走全局 fs 默认。
+  assert.throws(() => getLivenessStore(), /P2\+ 未实现/)
   assert.equal(typeof getKvStore().get, 'function')
 })
