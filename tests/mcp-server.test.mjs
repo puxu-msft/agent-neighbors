@@ -7,6 +7,7 @@ import { ensureDirs, broadcastDir, broadcastTmpDir, inboxNew, inboxTmp, inboxCur
 import { listMessages, writeMessage } from '../common/lib/store.mjs'
 import { handlers, buildServer } from '../plugins/neighbors/mcp/neighbors-server.mjs'
 import { registerActive } from './helpers.mjs'
+import { noNeighbors, noMessages } from '../common/lib/messages.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
@@ -101,7 +102,7 @@ test('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   await registerActive('amber-fox', 's1')
   await handlers.status({ text: '改 auth' })
   const t = await handlers.list({})
-  assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。在线邻居：/, '带当前时间锚点')
+  assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。/, '带当前时间锚点（时间戳格式是契约；头部措辞不钉）')
   assert.match(t, /amber-fox：改 auth（(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）/, '精简绝对时间')
 })
 test('list 对无状态邻居不加新鲜度后缀', async () => {
@@ -159,8 +160,8 @@ test('安全：send 的 to 含路径穿越被拒', async () => {
   await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
 test('懒创建：list/read 空项目不抛错；send 自建落盘', async () => {
-  assert.match(await handlers.list({}), /没有其他在线邻居/)
-  assert.match(await handlers.read({ as: 'amber-fox' }), /没有消息/)
+  assert.equal(await handlers.list({}), noNeighbors())
+  assert.equal(await handlers.read({ as: 'amber-fox' }), noMessages())
   await registerActive('amber-fox', 's1') // send 前建发方 sid→别名映射
   await handlers.send({ to: 'broadcast', body: 'hi' })
   assert.equal(listMessages(broadcastDir())[0].body, 'hi')

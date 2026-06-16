@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handlers } from '../plugins/neighbors/mcp/neighbors-server.mjs'
+import { noActiveLocks } from '../common/lib/messages.mjs'
 import { registerActive } from './helpers.mjs'
 
 beforeEach(() => {
@@ -64,7 +65,7 @@ test('lock release 持有者可、非持有者不可', async () => {
 })
 test('lock_list 空/有', async () => {
   await registerActive('amber-fox', 'sA')
-  assert.match(await handlers.lock_list(), /没有活动的资源锁/)
+  assert.equal(await handlers.lock_list(), noActiveLocks())
   await asAlias('sA', () => acquire({ resource: 'src/auth', note: '改登录' }))
   const l = await handlers.lock_list()
   assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)

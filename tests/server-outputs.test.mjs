@@ -8,6 +8,7 @@ import { writeMessage } from '../common/lib/store.mjs'
 import { handlers } from '../plugins/neighbors/mcp/neighbors-server.mjs'
 import { sendMessage } from '../common/lib/send-core.mjs'
 import { registerActive } from './helpers.mjs'
+import { noNeighbors, noMessages, noActiveLocks } from '../common/lib/messages.mjs'
 
 // neighbors-server handler 输出的**行为 / 结构**断言（非逐字钉死展示文案）：
 // 报错判别类别 / 抛出，成功判行为，行格式只钉结构骨架（分隔符 `[#…→…]` / `←` / `↩#` / 字段存在），
@@ -36,8 +37,8 @@ async function asAlias(alias, sid, fn) {
 }
 
 // ── list ──
-test('list 空态：告知无其他在线邻居', async () => {
-  assert.match(await handlers.list({}), /没有其他在线邻居/)
+test('list 空态：返回无邻居消息（行为：选对消息，措辞自由可改）', async () => {
+  assert.equal(await handlers.list({}), noNeighbors())
 })
 test('list 把在线邻居逐行列出（结构：每邻居一行）', async () => {
   await registerActive('jade-owl', 's2')
@@ -61,8 +62,8 @@ test('status 过长 → 抛错', async () => {
 })
 
 // ── read ──
-test('read 空态：告知没有消息', async () => {
-  assert.match(await handlers.read({}), /没有消息/)
+test('read 空态：返回无消息（行为：选对消息）', async () => {
+  assert.equal(await handlers.read({}), noMessages())
 })
 test('read 行格式结构骨架（#编号 / from→to / 回复标记 / body）', async () => {
   ensureInbox('amber-fox')
@@ -93,8 +94,8 @@ test('lock acquire 非法 resource → 抛错', async () => {
 })
 
 // ── lock_list ──
-test('lock_list 空态：告知无活动锁', async () => {
-  assert.match(await handlers.lock_list(), /没有活动的资源锁/)
+test('lock_list 空态：返回无活动锁（行为：选对消息）', async () => {
+  assert.equal(await handlers.lock_list(), noActiveLocks())
 })
 test('lock_list 行格式结构骨架（- resource ← holder；含 note / 无 note 两支）', async () => {
   await asAlias('amber-fox', 'sA', () => handlers.lock({ op: 'acquire', resource: 'src/auth', note: '改登录' }))
