@@ -11,7 +11,7 @@ import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
 import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
 import { listMessages, shortRef } from './lib/store.mjs'
 import { lockFree } from './lib/locks.mjs'
-import { lockFreeNextStep, replyNextStep, REPLY_PREVIEW_HEAD, unreadPreviewHead, WATCHER_ALREADY_LIVE, AMBIENT_REARM_INTRO, ambientRearmCmd } from './lib/messages.mjs'
+import { lockFreeNextStep, replyNextStep, replyPreviewHead, unreadPreviewHead, watcherAlreadyLive, ambientRearmIntro, ambientRearmCmd } from './lib/messages.mjs'
 
 const argv = process.argv.slice(2)
 const sid = argv[0]
@@ -42,7 +42,7 @@ if (lockRes) {
     whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',
   })
   console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
-  console.log(lockFreeNextStep(why, lockRes, alias))
+  console.log(lockFreeNextStep({ why, resource: lockRes, alias }))
   process.exit(0)
 }
 
@@ -61,7 +61,7 @@ if (replyTo) {
   if (why === 'reply-arrived') {
     try {
       const r = [...listMessages(inboxNew(alias)), ...listMessages(inboxCur(alias))].filter((m) => m && m.reply_to && shortRef(m.reply_to) === shortRef(replyTo))
-      if (r.length) console.log(`${REPLY_PREVIEW_HEAD}\n${r.map((m) => `${m.from}: ${m.body}`).join('\n')}`)
+      if (r.length) console.log(`${replyPreviewHead()}\n${r.map((m) => `${m.from}: ${m.body}`).join('\n')}`)
     } catch { /* noop */ }
   }
   console.log(replyNextStep(why))
@@ -69,7 +69,7 @@ if (replyTo) {
 }
 
 // ── ambient：未读（idle 唤醒，单例 + re-arm）──
-if (!claimWatchPid(sid)) { console.log(WATCHER_ALREADY_LIVE); process.exit(0) }
+if (!claimWatchPid(sid)) { console.log(watcherAlreadyLive()); process.exit(0) }
 const cleanup = () => clearWatchPid(sid)
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 cleanup()
@@ -82,6 +82,6 @@ if (why !== 'timeout') {
     if (messages.length) console.log(`${unreadPreviewHead(messages.length)}\n${formatMessages(messages)}`)
   } catch { /* noop */ }
 }
-console.log(AMBIENT_REARM_INTRO)
-console.log(ambientRearmCmd(root, sid, alias))
+console.log(ambientRearmIntro())
+console.log(ambientRearmCmd({ root, sid, alias }))
 process.exit(0)

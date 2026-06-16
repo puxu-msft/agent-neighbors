@@ -6,7 +6,7 @@ import { onlineAliases } from './lib/sessions.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 import { gcLocks } from './lib/locks.mjs'
-import { PERSONA_REPLY_NOTE, personaIntro, PERSONA_LIST, personaSend, PERSONA_STATUS, PERSONA_LOCK, PERSONA_READ, personaStartAnchor, personaIdleArmHint } from './lib/messages.mjs'
+import { personaBlock, personaReplyNote, personaStartAnchor, personaIdleArmHint } from './lib/messages.mjs'
 import { idleWatchEnabled, idleWakeMode } from './lib/config.mjs'
 import { watcherLive } from './lib/watch.mjs'
 
@@ -33,14 +33,10 @@ await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 /
 try { await gc(Date.now(), sid) } catch {}
 try { await gcLocks() } catch {}
 
-const ctx = personaIntro(alias) + PERSONA_LIST + personaSend(alias) + PERSONA_STATUS + PERSONA_LOCK + PERSONA_READ +
-  PERSONA_REPLY_NOTE + personaStartAnchor(Date.now())
-
-let additionalContext = ctx
 // 仅旧版 agent 模式才提醒 agent 手动武装 watcher；hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装。
-if (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid)) {
-  const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
-  additionalContext += `\n\n` + personaIdleArmHint(root, sid, alias)
-}
+const idleArm = (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid))
+  ? personaIdleArmHint({ root: (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, ''), sid, alias })
+  : null
+const additionalContext = personaBlock({ alias, replyNote: personaReplyNote(), anchor: personaStartAnchor(Date.now()), idleArm })
 
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }))

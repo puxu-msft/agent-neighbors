@@ -7,7 +7,7 @@ import { beat } from './lib/heartbeat.mjs'
 import { channelMode } from './lib/channelmark.mjs'
 import { channelPushed } from './lib/chancursor.mjs'
 import { drainResolved } from './lib/waits.mjs'
-import { lockProgressLine, lockProgressInjection, REPLY_TIMEOUT_INJECTION, watcherNotArmedHint } from './lib/messages.mjs'
+import { lockProgressLine, lockProgressInjection, replyTimeoutInjection, watcherNotArmedHint } from './lib/messages.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -40,16 +40,16 @@ if (resolved.length > 0) {
   const locks = resolved.filter((r) => r.resource)
   const replies = resolved.filter((r) => !r.resource && r.reqId)
   if (locks.length > 0) {
-    const lines = locks.map((r) => lockProgressLine(r.resource, r.outcome))
+    const lines = locks.map((r) => lockProgressLine({ resource: r.resource, outcome: r.outcome }))
     ctx += (ctx ? '\n\n' : '') + lockProgressInjection(lines)
   }
   if (replies.length > 0) {
-    ctx += (ctx ? '\n\n' : '') + REPLY_TIMEOUT_INJECTION
+    ctx += (ctx ? '\n\n' : '') + replyTimeoutInjection()
   }
 }
 if (needArm) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
-  ctx += (ctx ? '\n\n' : '') + watcherNotArmedHint(root, sid, alias)
+  ctx += (ctx ? '\n\n' : '') + watcherNotArmedHint({ root, sid, alias })
 }
 if (!ctx) process.exit(0)
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: ctx } }))
