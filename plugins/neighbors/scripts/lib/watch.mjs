@@ -3,8 +3,9 @@
 // fs.watch 监听循环已下沉至 WatchPort（storage/fs/watch.mjs）；本模块只做语义编排（why 映射 + orphan-guard + ambient beat）与 pidfile 单例。
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { broadcastDir, inboxNew, watchDir, watchPidFile, nudgeFile } from './paths.mjs'
+import { broadcastDir, inboxNew, watchDir, watchPidFile, nudgeFile, locksDir } from './paths.mjs'
 import { hasUnread } from './deliver.mjs'
+import { waitsWouldWake } from './waits.mjs'
 import { activeSessions, registryLooksStale } from './sessions.mjs'
 import { getWatchPort } from './storage/index.mjs'
 import { beat } from './heartbeat.mjs'
@@ -91,11 +92,15 @@ function sessionOnline(sid) {
 // ambient idle 唤醒（unread）：构建在 runCondition 上。低频 orphan-guard tick（默认 60s）使父会话离线后
 // 自终止回收孤儿——idle 仍近零开销（每分钟一次轻量注册表查 + 顺带兜 fs.watch 漏边沿）。
 // §6b：ambient watcher 的 onTick 顺带刷本会话心跳（state=waiting），使纯靠 ambient 的空闲会话在 beat-based liveness 下保持新鲜。
-export function runWatcher(sid, alias, { timeoutMs = 0, orphanCheckMs = ORPHAN_CHECK_MS } = {}) {
+// waitDeps（hook 模式 idle-rewake 传入 {lockFree,hasReply,hasFromAfter}）：复合谓词额外纳入 .waits 的 reply/lock-free 唤醒，
+// 并把 locksDir 加入监听（lock 释放即触发复查）。agent 路径（watcher-run）不传 → null → 退化为纯 ambient 未读，byte-identical。
+export function runWatcher(sid, alias, { timeoutMs = 0, orphanCheckMs = ORPHAN_CHECK_MS, waitDeps = null } = {}) {
   let strikes = 0
+  const watchDirs = [inboxNew(alias), broadcastDir()]
+  if (waitDeps) watchDirs.push(locksDir())
   return runCondition(sid, {
-    watchDirs: [inboxNew(alias), broadcastDir()],
-    predicate: () => hasUnread(sid, alias),
+    watchDirs,
+    predicate: async () => (await hasUnread(sid, alias)) || (waitDeps ? await waitsWouldWake(sid, alias, waitDeps) : false),
     timeoutMs, tickMs: orphanCheckMs,
     onTick: async () => {
       await beat(sid, 'waiting')                       // §6b ambient 心跳：每拍刷新本会话存活

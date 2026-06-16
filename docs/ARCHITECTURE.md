@@ -46,6 +46,7 @@
 | `.cursors/<sid>.chan.json` | `channel` 推送游标（§6.1） | 独立于投递游标；记 channel 已推 id，`channel` 自管、从不 commit |
 | `.watch/<sid>.pid` | idle-watcher 单例 pid | 防重复武装；同目录 `.nudge` 为 re-arm 提醒的节流打点（§8） |
 | `locks/<lockId>.json` | 资源区段锁（A2，§11） | `wx` 原子建；持有别名 + 租约；`.cap` 子目录存捕获-rename 中转 |
+| `.waits/<sid>/<id>.json` | `hook` 模式 transient lock/reply 等待（§8.4） | handler 武装写入；`idle-rewake` 复合谓词据此唤醒；`.resolved/` 子目录存 lock-free/reply 超时的唤醒呈现标记 |
 
 - **原子写**：先写 `tmp/` 再 `rename` 进目标目录（同卷原子）。
 - **消息体**：`{ id(ULID), ts(ISO), from, to, body, reply_to }`。`body` 默认不限长度，可设 `MESSAGE_MAX_CHARS` 上限（§10，默认 0=不限，信任）。
@@ -103,7 +104,7 @@
 ### 8.1 `hook` 模式（默认；钩子武装 asyncRewake）
 
 - **武装**：Stop 与 SessionStart 钩子声明 `asyncRewake:true`（`hooks/hooks.json`），由 Claude Code 在后台运行 `idle-rewake.mjs`——SessionStart 关掉冷启动缺口（开了会话却从没 prompt），Stop 每轮自动重武装。无需 agent 介入。
-- **exit-2 契约（唤醒）**：`idle-rewake.mjs` 复用 `runWatcher` 阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`）；结束时**真有未读（`hasUnread`）→ `exit 2`** 触发 asyncRewake 唤醒该 idle 会话；**超时/孤儿/无别名/重复/无未读 → `exit 0`**（不唤醒）。
+- **exit-2 契约（唤醒）**：`idle-rewake.mjs` 经 `runWatcher` 阻塞监听（`fs.watch` 盯 `inbox/new`+`broadcast`，`hook` 模式下还加 `locks/`）；结束时**有未读（`hasUnread`）或任一 transient `.waits` 满足/过期（复合谓词，§8.4）→ `exit 2`** 触发 asyncRewake 唤醒该 idle 会话；**超时/孤儿/无别名/重复/无命中 → `exit 0`**（不唤醒）。
 - **peek-only / 唯一投递方（不变量）**：`idle-rewake.mjs` 只"叫醒"、**绝不 commit**；唤醒后的下一个动作触发 PostToolUse → §7 的 `deliver` 注入并 commit 真正的消息内容。**投递+commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）唯一拥有。**
 - **单例**：`claimWatchPid(sid)`（`.watch/<sid>.pid`，`wx` 原子认领）防同会话重复武装/重唤醒；退出/收信号时清理。
 - **诚实告知（尚未实地联测）**：asyncRewake 能否真正唤醒一个**确已 idle** 的会话是**按设计验证、但尚未 live 联测**的；不奏效时以 `IDLE_WAKE_MODE=agent` 回退。要求带 asyncRewake 的 Claude Code 版本（约 2.1.80+ 时代）。
@@ -119,6 +120,17 @@
 - **`IDLE_WATCH_TIMEOUT`**：可设保活脉冲（默认 0=纯事件驱动，空闲零开销）。
 - **开关**：`IDLE_WATCH` 默认**开**，设 `0`/`false`/`off` 完全关（两模式均不生效，§10）。
 - **唤醒只能由会话自身回合产生**：经调查（`exp/notify-mechanism/`、`exp/ide-ws/`），本地不存在"外部注入 prompt 并触发回合"的通道：IDE WebSocket 方向不可外部注入且唯一注入点 `at_mentioned` 只填输入框不触发回合；SDK 控制协议仅对自己 stdio 持有的子进程有效。本地可产生的唤醒 kind 只有后台任务退出（`task-notification`，旧版）与 asyncRewake（`hook` 模式）。
+
+### 8.4 `hook` 模式的 transient lock/reply 等待（`.waits` + 复合谓词）
+
+`lock(wait=true)` / `send(expects_reply)` 的"等待被唤醒"在 `hook` 模式（默认）下不再依赖 agent 武装 `watcher-run`（§8.2 那套是 `agent` 回退）——此前的缺陷是 hook 模式根本不自动武装这两条等待、返回的 `watcher-run` 指令是悬空引用。现统一到 `.waits` 记录 + idle-rewake 复合谓词（`scripts/lib/waits.mjs`）：
+
+- **handler 武装**：MCP server（`lockAcquireText` / `sendMessage`，进程有 `CLAUDE_CODE_SESSION_ID`）在 `hook` 模式写一条 `.waits/<sid>/<id>.json`（lock：`{kind:'lock-free',resource,deadline}`；reply：`{kind:'reply',reqId,responder,sinceId,deadline}`，`deadline=now+LOCK_WAIT_TIMEOUT|REQUEST_DEFAULT_TIMEOUT`，handler 算入、hook 不重算），返回「结束本回合即可，自动唤醒」文案——**无 Bash 悬空引用**。sid 不可得 / 超 `MAX_TRANSIENT_WATCHERS` → 回退 `agent` 文案（`canArmHookWait`，不写错址 wait）。
+- **复合谓词**：`idle-rewake.mjs` 经 `runWatcher` 的 `waitDeps` 把谓词从纯 `hasUnread` 扩为 `hasUnread || waitsWouldWake`——lock 满足=`lockFree(res)`、reply 满足=`hasReply || hasFromAfter`、**任一 wait 过期也唤醒**。退出前 `settleWaits` 收尾：满足/过期的 wait 写 `.resolved` 标记 → 删 wait（**先写标记再删**，崩溃则安全重触发不丢）。`waitDeps=null`（agent 路径）时谓词字节退化为原 ambient `hasUnread`，无回归。
+- **唤醒呈现**：reply 到达=真未读消息由 §7 正常注入；lock-free 满足/过期、reply 超时无消息可推 → `.resolved/<id>.json` 标记，下个 PostToolUse 排空（读后删、仅一次）按 `resource` 有无注入「区段可再试 / 等待超时」或「应答超时，自行决定」。
+- **channel 让位 × lock-wait 优先级**：`channel` 投递活跃时 idle-rewake 通常让位（§6.1），但**有未过期 lock-wait 时即使 channel 活也保持武装**——channel 永不投递 lock-free（无消息可推）。
+- **reply 超时也唤醒**：对称 lock-free、对齐 `agent` 模式 `watcher-run` 超时唤醒，消灭 `expects_reply` 发起方 hang-forever。
+- 设计、验收项与对抗复审结论见 [docs/lock-reply-hook-unification.md](lock-reply-hook-unification.md)。
 
 ## 9. 垃圾回收（`scripts/lib/gc.mjs`，SessionStart 时 best-effort）
 
@@ -153,9 +165,9 @@
 并发会话改同一代码库时的协作原语，均建在「心跳 + 一般化条件 watcher」上。设计与 audit/POC 见 [docs/archive/specs/2026-06-15-…](archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
 
 - **心跳与三态存活（寄生 `.self`）**：`.self` 扩 `beat_ts`/`state(active|waiting)`，活动期 hook 打拍、等待期 transient watcher tick 打拍（纯空闲不打拍）。`aliveState(alias)` 据 beat 新鲜度 × pid 验活给 **ENGAGED**（近期活动）/ **AMBIGUOUS**（pid 活但 beat 陈旧：空闲/卡死，保守视活）/ **DEAD**（无存活会话）。**天花板**：心跳证进程存活、非"循环在推进"（空闲≡卡死，进程层同态），空闲覆盖靠 pid 兜底。
-- **一般化条件 watcher（`runCondition`）**：注入谓词 + watchDirs + 周期 tick（驱动早退/打拍）。ambient 未读（§8）无 tick、保持空闲零开销；transient 等锁/等应答带 tick、一次性、不 re-arm（"继续等"=重调工具）。`watcher-run.mjs` 三模式：默认 ambient、`--lock-free <res>`、`--reply-to <id> [--responder <a>]`。
+- **一般化条件 watcher（`runCondition`）**：注入谓词 + watchDirs + 周期 tick（驱动早退/打拍）。ambient 未读（§8）无 tick、保持空闲零开销；transient 等锁/等应答带 tick、一次性、不 re-arm（"继续等"=重调工具）。`hook` 模式（默认）这些 transient 等待经 `.waits` 记录融入 idle-rewake 复合谓词（§8.4）；`agent` 回退经 `watcher-run.mjs` 三模式：默认 ambient、`--lock-free <res>`、`--reply-to <id> [--responder <a>]`。
 - **资源区段锁（advisory，A2）**：`locks/<lockId>.json`，`lockId=sha256(canonicalizeResource).slice(16)`（哈希文件名免穿越）。获取 = 扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测 `exp/lock-poc/`；曾据此推翻会双持有的 `rename+读回校验`）**。重叠按分段前缀（`src/au` 不撞 `src/auth`，`lockoverlap.mjs`）。租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者（`from==holder_alias`）可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底 + 改协调提示）。
-- **同步请求/应答**：`send(expects_reply:true)` 标记 + 返回 `--reply-to` 武装指令；reply watcher 扫 `inbox/{new,cur}`（防投递 `commit()` 移走漏判），应答到达 / 超时 / 对端 DEAD 早退唤醒。
+- **同步请求/应答**：`send(expects_reply:true)` 标记消息；`hook` 模式（默认）自动写 `.waits` reply 记录、由 idle-rewake 复合谓词唤醒（§8.4），`agent` 回退返回 `--reply-to` 武装指令。reply 匹配扫 `inbox/{new,cur}`（防投递 `commit()` 移走漏判），应答到达 / 超时 / 对端 DEAD 唤醒（`hook` 超时也唤醒，提示自行决定）。
   - **reply 匹配按 `shortRef` 粒度（契约）**：agent 全程只见 `#xxxxxx`（ULID 末 6 位，§6）并据此线程化 `reply_to`，而 watcher 武装传入的 `reqId` 是完整 ULID——`hasReply` 与 watcher reply-预览过滤两处均按 `shortRef(a)===shortRef(b)` 归一比较（否则 6 位≠26 位永不命中）。`broadcast+expects_reply` 无 `--responder` 兜底时**全靠 `hasReply`**：归一后线程化回复即命中，死角消除。**残留（by design）**：回复方完全不线程化 `reply_to` 的 broadcast 回复仍无法匹配（无内容兜底）。
 - **LLM 契约（防误闯临界区）**：`lock(op="acquire")` 以 ✅/❌ 明示是否持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 `lock(op="acquire")` 确认 ✅ 才可进入——此强约定写进工具返回文案本身。
 - **FS 契约**：锁/心跳依赖本地 POSIX 原子 `O_EXCL`+`rename`；NFS/overlay/WSL DrvFs 不保证（同 §13）。

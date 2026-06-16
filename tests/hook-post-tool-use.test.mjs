@@ -10,6 +10,7 @@ import { writeSelf } from '../common/lib/identity.mjs'
 import { writeCursor } from '../common/lib/cursor.mjs'
 import { writeChannelLive } from '../common/lib/channelmark.mjs'
 import { writeChanCursor } from '../common/lib/chancursor.mjs'
+import { writeResolved } from '../common/lib/waits.mjs'
 
 let dir
 beforeEach(() => {
@@ -107,4 +108,30 @@ test('无标记 → 不去重，全部注入（保守）', () => {
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'no-marker'))
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   assert.match(p.hookSpecificOutput.additionalContext, /no-marker/, '无标记不抑制')
+})
+
+// ── lock-free 唤醒呈现（.resolved 标记，idle-rewake settle 写入）──
+test('.resolved(maybe-free) → 注入 re-acquire 指引并排空（仅注入一次）', async () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'maybe-free' })
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  const ctx = p.hookSpecificOutput.additionalContext
+  assert.match(ctx, /src\/auth/); assert.match(ctx, /可能已释放/)
+  assert.match(ctx, /仍未持有/); assert.match(ctx, /lock\(op="acquire"/)
+  assert.equal(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF).trim(), '', '已排空 → 第二次无输出')
+})
+
+test('.resolved(timeout) → 注入“等待超时”', async () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'timeout' })
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  assert.match(p.hookSpecificOutput.additionalContext, /等待超时/)
+})
+
+test('.resolved reply(timeout，无 resource) → 注入“应答超时，自行决定”，不误用 lock 文案', async () => {
+  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeResolved('sidA', 'reply-x', { reqId: '01ABC', responder: 'jade-owl', outcome: 'timeout' })
+  const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
+  assert.match(ctx, /应答.*超时|超时.*自行决定/)
+  assert.doesNotMatch(ctx, /区段锁|lock\(op/) // reply 标记不应触发 lock re-acquire 文案
 })

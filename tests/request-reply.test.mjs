@@ -13,29 +13,54 @@ beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
   delete process.env.NEIGHBORS_DIR
+  delete process.env.CLAUDE_CODE_SESSION_ID          // 隔离：hook 武装需 sid，默认清空
+  delete process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE
 })
 
-test('send expects_reply → 写 expects_reply + 返回 --reply-to/--responder 武装指令', async () => {
+test('send expects_reply（hook 默认 + sid）→ 写 .waits 自动唤醒文案（无 Bash），消息含 expects_reply', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  process.env.CLAUDE_CODE_SESSION_ID = 'sA'
+  try {
+    const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
+    assert.match(r, /结束本回合即可/)
+    assert.doesNotMatch(r, /--reply-to|--responder|watcher-run|run_in_background/) // 无 Bash 悬空引用
+    const msgs = listMessages(inboxNew('jade-owl'))
+    assert.equal(msgs.length, 1); assert.equal(msgs[0].expects_reply, true)
+    assert.equal(await hasReply('jade-owl', 'nope'), false)
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
+})
+test('send expects_reply（agent 模式）→ --reply-to/--responder watcher-run 指令 byte-unchanged', async () => {
+  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
   const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
   assert.match(r, /--reply-to /)
   assert.match(r, /--responder jade-owl/)
-  const msgs = listMessages(inboxNew('jade-owl'))
-  assert.equal(msgs.length, 1); assert.equal(msgs[0].expects_reply, true)
-  assert.equal(await hasReply('jade-owl', 'nope'), false)
 })
-test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply', async () => {
+test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply；#4：回执 id 用 shortRef', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
   const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: 'hi' })
   assert.match(r, /已发送给 jade-owl/); assert.doesNotMatch(r, /--reply-to/)
-  assert.equal(listMessages(inboxNew('jade-owl'))[0].expects_reply, undefined)
+  const msg = listMessages(inboxNew('jade-owl'))[0]
+  assert.equal(msg.expects_reply, undefined)
+  assert.match(r, new RegExp(`id=${shortRef(msg.id)}）`)) // #4：回执用 shortRef（与显示 #编号一致）
+  assert.doesNotMatch(r, new RegExp(`id=${msg.id}）`))   // 非完整 ULID
 })
-test('formatMessages 标注期待回应（中性，可不回）', () => {
+test('formatMessages 标注期待回应（中性，可不回）；A4：不含“发起方会超时自决”不恒真承诺', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: 't', from: 'x', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
   assert.match(t, /期待回应/); assert.match(t, /可不回/)
+  assert.doesNotMatch(t, /超时自决|发起方会/) // A4：删收件方看不到、不恒真的发起方行为承诺
 })
-test('send 广播 expects_reply → 武装指令无 --responder', async () => {
+test('send 广播 expects_reply（hook 默认 + sid）→ 自动唤醒文案无 Bash', async () => {
   registerActive('amber-fox', 'sA')
+  process.env.CLAUDE_CODE_SESSION_ID = 'sA'
+  try {
+    const r = await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
+    assert.match(r, /结束本回合即可/); assert.doesNotMatch(r, /--reply-to|--responder/)
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
+})
+test('send 广播 expects_reply（agent 模式）→ 武装指令含 --reply-to 无 --responder', async () => {
+  registerActive('amber-fox', 'sA')
+  process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
   const r = await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
   assert.match(r, /--reply-to /); assert.doesNotMatch(r, /--responder/)
 })

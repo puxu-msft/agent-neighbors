@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process'
 import { ensureDirs, ensureInbox, inboxNew, inboxTmp, watchPidFile, channelLiveFile } from '../common/lib/paths.mjs'
 import { writeMessage } from '../common/lib/store.mjs'
 import { claimWatchPid, watcherLive } from '../common/lib/watch.mjs'
+import { writeWait, readWaits, drainResolved } from '../common/lib/waits.mjs'
 import { writeChannelLive } from '../common/lib/channelmark.mjs'
 import { registerActive } from './helpers.mjs'
 
@@ -46,6 +47,31 @@ test('有未读 → exit 2（触发 asyncRewake 唤醒）', async () => {
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('01C', 'jade-owl', ALIAS, 'hi'))
   const code = await runRewake('s-unread', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 2)
+})
+
+// ── 复合谓词端到端（验证 idle-rewake 真传了 {lockFree,hasReply,hasFromAfter} dep，而非仅单元 mock）──
+test('lock-free wait 满足（无冲突锁）→ exit 2（无消息也唤醒，证明 lockFree dep 接线）', async () => {
+  registerActive(ALIAS, 's-lock')
+  await writeWait('s-lock', { id: 'lock-x', kind: 'lock-free', resource: 'src/x', deadline: 9e15 })
+  const code = await runRewake('s-lock', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
+  assert.equal(code, 2)
+})
+
+test('channel 存活 + 有 lock-wait → 不让位（§2e override）：lock-free 满足 → exit 2', async () => {
+  registerActive(ALIAS, 's-lockchan')
+  writeChannelLive('s-lockchan', 'channel') // 标记新鲜：无 lock-wait 时本应让位 exit 0
+  await writeWait('s-lockchan', { id: 'lock-x', kind: 'lock-free', resource: 'src/x', deadline: 9e15 })
+  const code = await runRewake('s-lockchan', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
+  assert.equal(code, 2, 'hasLockWait override：channel 永不投递 lock-free，必须自盯')
+})
+
+test('reply wait 过期 → exit 2 且 settleWaits 删 wait + 写 .resolved(timeout)（端到端真 deps）', async () => {
+  registerActive(ALIAS, 's-replyto')
+  await writeWait('s-replyto', { id: 'reply-x', kind: 'reply', reqId: '01ABC', deadline: 1 }) // 已过期
+  const code = await runRewake('s-replyto', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
+  assert.equal(code, 2, 'reply 超时也唤醒')
+  assert.deepEqual(await readWaits('s-replyto'), [], 'settle 删了过期 wait')
+  assert.equal((await drainResolved('s-replyto'))[0]?.outcome, 'timeout', 'settle 写了 reply timeout 标记')
 })
 
 test('无消息 + 短超时 → exit 0（不唤醒）', async () => {

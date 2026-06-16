@@ -1,14 +1,14 @@
 ---
 name: fix-all-comparison-sites
-description: "When fixing a normalized-key / id-granularity bug, fix EVERY comparison site, not just the obvious one"
-metadata: 
+description: 修归一化键 / id 粒度类 bug 时，要修每一处比较点，不只是显眼那处
+metadata:
   node_type: memory
   type: feedback
   originSessionId: ab97a108-a888-4e3d-9ff9-978cfad2fd29
 ---
 
-A bug rooted in comparing values at the wrong granularity (e.g. full ULID vs 6-char `shortRef`) usually recurs at more than one comparison site. Fix all of them, or the fix is half-applied and silently broken at the missed site.
+根源在于"在错误粒度上比较值"的 bug（如完整 ULID vs 6 位 `shortRef`），通常在不止一处比较点复发。要全修，否则方案半生效、在漏掉的那处静默失效。
 
-**Why:** In the neighbors reply-matching fix (2026-06-16), the obvious site was `deliver.mjs::hasReply` (`m.reply_to === reqId`). An adversarial reviewer found a second identical `m.reply_to === replyTo` at `watcher-run.mjs:64` (the reply *preview* filter). Fixing only the first made the watcher *wake* correctly but the preview silently empty for the exact case being fixed.
+**Why:** neighbors reply 匹配修复中（2026-06-16），显眼点是 `deliver.mjs::hasReply`（`m.reply_to === reqId`）。对抗复审者发现第二处一模一样的 `m.reply_to === replyTo` 在 `watcher-run.mjs:64`（reply *预览*过滤）。只修第一处会让 watcher 正确*唤醒*、但预览在正被修复的那个场景下静默空白。
 
-**How to apply:** When you change one equality/normalization, `grep` for the same compared field/value across the codebase and fix every occurrence consistently. Prefer routing them through one shared normalizer. Lean on an independent reviewer to find the sites you missed ([[subagent-consensus-before-reporting]]).
+**How to apply:** 改一处相等/归一化时，`grep` 全仓搜同一被比较的字段/值，逐处一致地修。最好让它们走同一个归一化函数。靠独立复审者帮你找到漏掉的点（[[subagent-consensus-before-reporting]]）。

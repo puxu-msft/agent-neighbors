@@ -29141,21 +29141,21 @@ var Protocol = class {
    * the error appropriately (e.g., by failing the task, logging, etc.). The Protocol layer
    * simply propagates the error.
    */
-  async _enqueueTaskMessage(taskId, message, sessionId) {
+  async _enqueueTaskMessage(taskId, message, sessionId2) {
     if (!this._taskStore || !this._taskMessageQueue) {
       throw new Error("Cannot enqueue task message: taskStore and taskMessageQueue are not configured");
     }
     const maxQueueSize = this._options?.maxTaskQueueSize;
-    await this._taskMessageQueue.enqueue(taskId, message, sessionId, maxQueueSize);
+    await this._taskMessageQueue.enqueue(taskId, message, sessionId2, maxQueueSize);
   }
   /**
    * Clears the message queue for a task and rejects any pending request resolvers.
    * @param taskId The task ID whose queue should be cleared
    * @param sessionId Optional session ID for binding the operation to a specific session
    */
-  async _clearTaskQueue(taskId, sessionId) {
+  async _clearTaskQueue(taskId, sessionId2) {
     if (this._taskMessageQueue) {
-      const messages = await this._taskMessageQueue.dequeueAll(taskId, sessionId);
+      const messages = await this._taskMessageQueue.dequeueAll(taskId, sessionId2);
       for (const message of messages) {
         if (message.type === "request" && isJSONRPCRequest(message.message)) {
           const requestId = message.message.id;
@@ -29198,7 +29198,7 @@ var Protocol = class {
       }, { once: true });
     });
   }
-  requestTaskStore(request, sessionId) {
+  requestTaskStore(request, sessionId2) {
     const taskStore = this._taskStore;
     if (!taskStore) {
       throw new Error("No task store configured");
@@ -29211,18 +29211,18 @@ var Protocol = class {
         return await taskStore.createTask(taskParams, request.id, {
           method: request.method,
           params: request.params
-        }, sessionId);
+        }, sessionId2);
       },
       getTask: async (taskId) => {
-        const task = await taskStore.getTask(taskId, sessionId);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (!task) {
           throw new McpError(ErrorCode.InvalidParams, "Failed to retrieve task: Task not found");
         }
         return task;
       },
       storeTaskResult: async (taskId, status, result) => {
-        await taskStore.storeTaskResult(taskId, status, result, sessionId);
-        const task = await taskStore.getTask(taskId, sessionId);
+        await taskStore.storeTaskResult(taskId, status, result, sessionId2);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (task) {
           const notification = TaskStatusNotificationSchema.parse({
             method: "notifications/tasks/status",
@@ -29235,18 +29235,18 @@ var Protocol = class {
         }
       },
       getTaskResult: (taskId) => {
-        return taskStore.getTaskResult(taskId, sessionId);
+        return taskStore.getTaskResult(taskId, sessionId2);
       },
       updateTaskStatus: async (taskId, status, statusMessage) => {
-        const task = await taskStore.getTask(taskId, sessionId);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (!task) {
           throw new McpError(ErrorCode.InvalidParams, `Task "${taskId}" not found - it may have been cleaned up`);
         }
         if (isTerminal(task.status)) {
           throw new McpError(ErrorCode.InvalidParams, `Cannot update task "${taskId}" from terminal status "${task.status}" to "${status}". Terminal states (completed, failed, cancelled) cannot transition to other states.`);
         }
-        await taskStore.updateTaskStatus(taskId, status, statusMessage, sessionId);
-        const updatedTask = await taskStore.getTask(taskId, sessionId);
+        await taskStore.updateTaskStatus(taskId, status, statusMessage, sessionId2);
+        const updatedTask = await taskStore.getTask(taskId, sessionId2);
         if (updatedTask) {
           const notification = TaskStatusNotificationSchema.parse({
             method: "notifications/tasks/status",
@@ -29259,7 +29259,7 @@ var Protocol = class {
         }
       },
       listTasks: (cursor) => {
-        return taskStore.listTasks(cursor, sessionId);
+        return taskStore.listTasks(cursor, sessionId2);
       }
     };
   }
@@ -29610,8 +29610,8 @@ var Server = class extends Protocol {
     this._serverInfo = _serverInfo;
     this._loggingLevels = /* @__PURE__ */ new Map();
     this.LOG_LEVEL_SEVERITY = new Map(LoggingLevelSchema.options.map((level, index) => [level, index]));
-    this.isMessageIgnored = (level, sessionId) => {
-      const currentLevel = this._loggingLevels.get(sessionId);
+    this.isMessageIgnored = (level, sessionId2) => {
+      const currentLevel = this._loggingLevels.get(sessionId2);
       return currentLevel ? this.LOG_LEVEL_SEVERITY.get(level) < this.LOG_LEVEL_SEVERITY.get(currentLevel) : false;
     };
     this._capabilities = options?.capabilities ?? {};
@@ -29954,9 +29954,9 @@ var Server = class extends Protocol {
    * @param params
    * @param sessionId optional for stateless and backward compatibility
    */
-  async sendLoggingMessage(params, sessionId) {
+  async sendLoggingMessage(params, sessionId2) {
     if (this._capabilities.logging) {
-      if (!this.isMessageIgnored(params.level, sessionId)) {
+      if (!this.isMessageIgnored(params.level, sessionId2)) {
         return this.notification({ method: "notifications/message", params });
       }
     }
@@ -30755,8 +30755,8 @@ var McpServer = class {
    * @param params
    * @param sessionId optional for stateless and backward compatibility
    */
-  async sendLoggingMessage(params, sessionId) {
-    return this.server.sendLoggingMessage(params, sessionId);
+  async sendLoggingMessage(params, sessionId2) {
+    return this.server.sendLoggingMessage(params, sessionId2);
   }
   /**
    * Sends a resource list changed event to the client, if connected.
@@ -30967,8 +30967,13 @@ function intOption(key, def = 0) {
 }
 var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
+function idleWakeMode() {
+  return (process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE ?? "").trim().toLowerCase() === "agent" ? "agent" : "hook";
+}
 var heartbeatTtl = () => intOption("HEARTBEAT_TTL", 30);
 var sessionDeadTtl = () => intOption("SESSION_DEAD_TTL", 1800);
+var requestDefaultTimeout = () => intOption("REQUEST_DEFAULT_TIMEOUT", 300);
+var maxTransientWatchers = () => intOption("MAX_TRANSIENT_WATCHERS", 4);
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
 }
@@ -31078,6 +31083,20 @@ function contFile(sid) {
 }
 function channelLiveFile(sid) {
   return join(neighborsDir(), ".channel", `${assertSid(sid)}.live`);
+}
+var WAIT_ID_RE = /^[A-Za-z0-9_-]+$/;
+function assertWaitId(id) {
+  if (typeof id !== "string" || !WAIT_ID_RE.test(id)) throw new Error(`\u975E\u6CD5 wait id\uFF08\u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u3001\u8FDE\u5B57\u7B26\u4E0E\u4E0B\u5212\u7EBF\uFF09\uFF1A${id}`);
+  return id;
+}
+function waitsDir() {
+  return join(neighborsDir(), ".waits");
+}
+function waitsSessionDir(sid) {
+  return join(waitsDir(), assertSid(sid));
+}
+function waitFile(sid, id) {
+  return join(waitsSessionDir(sid), `${assertWaitId(id)}.json`);
 }
 
 // common/lib/store.mjs
@@ -31925,7 +31944,7 @@ function formatMessages(messages) {
   const lines = messages.map((m) => {
     const label = timeLabel(m.ts, now);
     const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u4F1A\u8D85\u65F6\u81EA\u51B3)" : "";
+    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE)" : "";
     return `[#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : "\u4F60"}${label ? ` \xB7 ${label}` : ""}${reply}${await_}] ${m.body}`;
   });
   return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A
@@ -32039,6 +32058,53 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   if (last === 0) return 0;
   const elapsed = (nowMs - last) / 1e3;
   return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
+}
+
+// common/lib/waits.mjs
+import { readdirSync as readdirSync5, unlinkSync as unlinkSync4 } from "node:fs";
+import { join as join7 } from "node:path";
+function isWait(w) {
+  return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
+}
+async function writeWait(sid, wait) {
+  if (!isWait(wait)) throw new Error("wait \u987B\u542B\u5B57\u7B26\u4E32 id/kind \u4E0E\u6570\u503C deadline");
+  atomicWriteJson(waitFile(sid, wait.id), wait);
+}
+async function readWaits(sid) {
+  let names;
+  try {
+    names = readdirSync5(waitsSessionDir(sid));
+  } catch {
+    return [];
+  }
+  const dir = waitsSessionDir(sid);
+  const out = [];
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    const w = readJson(join7(dir, n));
+    if (isWait(w)) out.push(w);
+  }
+  return out;
+}
+function sessionId() {
+  return process.env.CLAUDE_CODE_SESSION_ID || null;
+}
+async function canArmHookWait(sid) {
+  if (idleWakeMode() !== "hook" || !sid) return false;
+  const cap = maxTransientWatchers();
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return false;
+  return true;
+}
+async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
+  if (!await canArmHookWait(sid)) return { armed: false };
+  const deadline = now + requestDefaultTimeout() * 1e3;
+  const w = { id, kind: "reply", reqId, deadline };
+  if (responder) {
+    w.responder = responder;
+    w.sinceId = sinceId;
+  }
+  await writeWait(sid, w);
+  return { armed: true, deadline };
 }
 
 // node_modules/ulid/dist/node/index.js
@@ -32207,16 +32273,20 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
       if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
     }
     await getMessageStore().publish({ kind: "broadcast" }, row);
-    base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
+    base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${shortRef(row.id)}\uFF09\u3002`;
   } else {
     assertAlias(to);
     if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
-    base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
+    base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${shortRef(row.id)}\uFF09\u3002`;
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
   if (!expects_reply) return base;
+  const sinceId = to !== "broadcast" ? await maxInboxId(from) : void 0;
+  const arm = await armReplyWait(sessionId(), { id: `reply-${row.id}`, reqId: row.id, responder: to !== "broadcast" ? to : void 0, sinceId });
+  if (arm.armed) return `${base}
+\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
   const resp = to !== "broadcast" ? ` --responder ${to}` : "";
   return `${base}
 \u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${row.id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;

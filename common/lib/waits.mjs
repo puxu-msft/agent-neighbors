@@ -6,6 +6,7 @@ import { readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteJson, readJson } from './store.mjs'
 import { waitsSessionDir, waitFile, waitResolvedDir, waitResolvedFile } from './paths.mjs'
+import { idleWakeMode, maxTransientWatchers, lockWaitTimeout, requestDefaultTimeout } from './config.mjs'
 
 // 合法 wait 记录：字符串 id、字符串 kind、数值 deadline（绝对 epoch ms，handler 算好写入，hook 不重算）。
 function isWait(w) { return !!w && typeof w.id === 'string' && typeof w.kind === 'string' && typeof w.deadline === 'number' }
@@ -85,4 +86,74 @@ export async function anyWaitMet(sid, alias, deps, now = Date.now()) {
     if (await waitMet(w, alias, deps)) return true
   }
   return false
+}
+
+// idle-rewake 唤醒谓词（runWatcher 复合 predicate）：任一未过期 wait 满足，或任一 wait 过期（需提示）。
+// lock-free 过期 → 提示可再试；reply 过期 → 提示超时自行决定（对称 agent watcher-run 超时也唤醒，消灭 hang-forever）。
+export async function waitsWouldWake(sid, alias, deps, now = Date.now()) {
+  for (const w of await readWaits(sid)) {
+    if (w.deadline <= now) return true
+    if (await waitMet(w, alias, deps)) return true
+  }
+  return false
+}
+
+// 是否有未过期的 lock-free wait（channel 让位优先级：有则不让位——channel 永不投递 lock-free，无消息可推）。
+export async function hasLockWait(sid, now = Date.now()) {
+  for (const w of await readWaits(sid)) if (w.kind === 'lock-free' && w.deadline > now) return true
+  return false
+}
+
+// 退出收尾：对每个满足/过期的 wait 写 resolved 标记 → 删 wait → 汇总 woke（是否应 exit 2）。
+// 顺序保证：先写标记再删 wait（崩溃则重触发=安全双发，绝不丢）。
+// lock-free 满足/过期、reply 过期 → 写 .resolved（无消息可推，靠标记呈现）；reply 满足 → 回复是真未读，
+// 靠 PostToolUse 注入故只置 woke、不写标记。所有满足/过期一律 woke（reply 超时也唤醒，对齐 agent watcher-run）。
+export async function settleWaits(sid, alias, deps, now = Date.now()) {
+  let woke = false
+  for (const w of await readWaits(sid)) {
+    const expired = w.deadline <= now
+    const met = !expired && await waitMet(w, alias, deps)
+    if (!expired && !met) continue
+    if (w.kind === 'lock-free') {
+      await writeResolved(sid, w.id, { resource: w.resource, outcome: met ? 'maybe-free' : 'timeout' })
+    } else if (w.kind === 'reply' && !met) {
+      await writeResolved(sid, w.id, { reqId: w.reqId, responder: w.responder, outcome: 'timeout' })
+    }
+    woke = true
+    await removeWait(sid, w.id)
+  }
+  return { woke }
+}
+
+// ── handler 武装决策（MCP server / send-core 用；两进程均有 CLAUDE_CODE_SESSION_ID env） ──
+
+// MCP server 进程注入的本会话 sid（缺失/空 → null → 调用方回退 agent 文案，不写错址 wait）。
+export function sessionId() { return process.env.CLAUDE_CODE_SESSION_ID || null }
+
+// 是否走 hook 模式自动武装：hook 模式（默认）+ sid 可得 + 未超每会话 cap（maxTransientWatchers）。
+// 否则调用方回退 agent watcher-run 文案（byte-unchanged，已 live 验证）。
+export async function canArmHookWait(sid) {
+  if (idleWakeMode() !== 'hook' || !sid) return false
+  const cap = maxTransientWatchers()
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return false
+  return true
+}
+
+// 武装 lock-free wait（hook 模式）：写 .waits 记录，deadline=now+lockWaitTimeout（handler 算好、hook 不重算）。
+// 不可武装 → {armed:false}（调用方拼 agent 文案）。
+export async function armLockWait(sid, { id, resource, from }, now = Date.now()) {
+  if (!(await canArmHookWait(sid))) return { armed: false }
+  const deadline = now + lockWaitTimeout() * 1000
+  await writeWait(sid, { id, kind: 'lock-free', resource, deadline, from })
+  return { armed: true, deadline }
+}
+
+// 武装 reply wait（hook 模式）：deadline=now+requestDefaultTimeout；点对点带 responder/sinceId（容错应答方未线程化）。
+export async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
+  if (!(await canArmHookWait(sid))) return { armed: false }
+  const deadline = now + requestDefaultTimeout() * 1000
+  const w = { id, kind: 'reply', reqId, deadline }
+  if (responder) { w.responder = responder; w.sinceId = sinceId }
+  await writeWait(sid, w)
+  return { armed: true, deadline }
 }
