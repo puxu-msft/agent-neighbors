@@ -107,4 +107,9 @@ P1–P7 证明了**适配器层**后端无关，但一轮 gc 重设计的对抗�
   按 beat 新鲜度纯判（新鲜=ENGAGED/宽窗=AMBIGUOUS/超窗=DEAD），与运行时跨机模型一致。实测真 Redis 可用（非 global
   found 非空 + 数值 beat 三态 + 跨 namespace global + env 复原）；FS 回归仅 1 例语义更新 + 3 例补全；新增
   `tests/contract/redis-find-session.test`（5）。独立对抗审查零 CRITICAL/HIGH/MEDIUM。全量 490/490。
-- ⏳ **claim new∩cur 对账**：崩溃窗口边缘（wx-create-cur 后 unlink-new）。
+- ✅ **claim new∩cur 对账**：**已完成**（eb8c309）。FS `claim` 是「先建 cur 再删 new」两步非原子（刻意:宁可重复
+  不可丢失）；崩在两步间 → 同一 id 同时在 new∩cur（cur=已认领=已投递）。修复（backend-agnostic，Redis 单 Lua 原子
+  claim 永不发生、恒 no-op）：`collectUnread` 对在 cur 的 new 残留**立即 claim 自愈**（幂等清 orphan new，不待 commit）
+  且不重复投递；`hasUnread` 对称排除残留（防 stranded-only 自旋唤醒 + 防 gcInboxCur 回收 cur 后 new 复活）。提取
+  `inboxCurIds` 助手共用。**两轮独立对抗审查**：首轮揪出「仅 collectUnread 去重、commit 受 messages.length 门控 →
+  stranded-only 不自愈」HIGH，改为即时自愈 + 对称去重；次轮判 CLEAN。+2 测（co-occurring + stranded-only）。全量 490/490。
