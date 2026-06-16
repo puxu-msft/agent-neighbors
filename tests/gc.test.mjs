@@ -83,7 +83,7 @@ async function seedDead(sid, alias) {
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
   await writeCursor(sid, { broadcast: '01A' })
   await bumpChain(sid) // .cursors/<sid>.cont.json
-  setStatus(alias, 'x')
+  await setStatus(alias, 'x')
   ensureInbox(alias)
   writeMessage(inboxNew(alias), inboxTmp(alias), { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
 }
@@ -136,7 +136,7 @@ test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]',
 test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', async () => {
   await seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
   await registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
-  setStatus('amber-fox', 'live') // 属活会话
+  await setStatus('amber-fox', 'live') // 属活会话
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(selfFile('deadSid')))   // sid 键删
   assert.ok(existsSync(statusFile('amber-fox'))) // 别名键保留

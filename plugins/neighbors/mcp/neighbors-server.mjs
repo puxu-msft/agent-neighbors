@@ -66,7 +66,7 @@ export const handlers = {
     const t = text ?? ''
     const max = statusMaxChars() // 0=不限（默认信任）
     if (max > 0 && t.length > max) throw new Error(`状态过长（${t.length}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`)
-    setStatus(from, t)
+    await setStatus(from, t)
     return `已更新 ${from} 的任务简述。`
   },
   async read({ as = null, channel = 'all', limit = 20 }) {

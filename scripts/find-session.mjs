@@ -147,15 +147,12 @@ export async function describeSessions({ query = null, all = false, global = fal
   }
   const statusCache = new Map()
   // alias 取自磁盘 .self，可能畸形（非 ^[a-z0-9-]+$）；getStatus→statusFile→assertAlias 会抛。
-  // 守住它：单个坏文件不能让整次列举崩（与下方 countInbox 的自守对称）。
-  const statusFor = (a) => {
-    if (!statusCache.has(a)) {
-      let s = null
-      try { s = getStatus(a) } catch { s = null }
-      statusCache.set(a, s)
-    }
-    return statusCache.get(a)
-  }
+  // getStatus 现为 async：预解析所有 matched 别名状态进 cache（逐个自守——单个坏文件/畸形别名不崩整次列举），
+  // 之后 statusFor 同步读 cache（保持下方 map 同步）。
+  await Promise.all([...new Set(matched.map((s) => s.alias))].map(async (a) => {
+    try { statusCache.set(a, await getStatus(a)) } catch { statusCache.set(a, null) }
+  }))
+  const statusFor = (a) => statusCache.get(a) ?? null
 
   const sessions = matched.map((self) => {
     const sid = self.session_id

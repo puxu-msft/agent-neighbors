@@ -31082,6 +31082,15 @@ function statusFile(alias) {
 function selfFile(sid) {
   return join(neighborsDir(), ".self", `${assertSid(sid)}.json`);
 }
+function cursorFile(sid) {
+  return join(neighborsDir(), ".cursors", `${assertSid(sid)}.json`);
+}
+function chanCursorFile(sid) {
+  return join(neighborsDir(), ".cursors", `${assertSid(sid)}.chan.json`);
+}
+function contFile(sid) {
+  return join(neighborsDir(), ".cursors", `${assertSid(sid)}.cont.json`);
+}
 function locksDir() {
   return join(neighborsDir(), "locks");
 }
@@ -31202,9 +31211,13 @@ function shortRef(id) {
 }
 
 // common/lib/sessions.mjs
-import { readdirSync as readdirSync5, readFileSync as readFileSync2 } from "node:fs";
-import { join as join6 } from "node:path";
+import { readdirSync as readdirSync6, readFileSync as readFileSync2 } from "node:fs";
+import { join as join7 } from "node:path";
 import { homedir } from "node:os";
+
+// common/lib/storage/fs/kv.mjs
+import { readdirSync as readdirSync2, unlinkSync as unlinkSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 
 // common/lib/storage/mutex.mjs
 var tails = /* @__PURE__ */ new Map();
@@ -31227,9 +31240,86 @@ async function withKeyLock(key, fn) {
   }
 }
 
+// common/lib/storage/fs/kv.mjs
+function fileFor({ ns, id }) {
+  switch (ns) {
+    case "self":
+      return selfFile(id);
+    case "cursor":
+      return cursorFile(id);
+    case "chan":
+      return chanCursorFile(id);
+    case "cont":
+      return contFile(id);
+    case "status":
+      return statusFile(id);
+    default:
+      throw new Error(`\u672A\u77E5 KV namespace\uFF1A${ns}`);
+  }
+}
+function dirFor(ns) {
+  if (ns === "self") return join3(neighborsDir(), ".self");
+  if (ns === "status") return join3(neighborsDir(), "status");
+  throw new Error(`namespace \u4E0D\u652F\u6301 list\uFF1A${ns}`);
+}
+var lockId = (k) => `kv:${k.ns}:${k.id}`;
+function createFsKvStore() {
+  return {
+    async get(key) {
+      return readJson(fileFor(key));
+    },
+    async put(key, obj) {
+      atomicWriteJson(fileFor(key), obj);
+    },
+    async delete(key) {
+      try {
+        unlinkSync2(fileFor(key));
+      } catch {
+      }
+    },
+    async patch(key, fields) {
+      return withKeyLock(lockId(key), () => {
+        const cur = readJson(fileFor(key)) || {};
+        atomicWriteJson(fileFor(key), { ...cur, ...fields });
+      });
+    },
+    async casNumber(key, field, expect, next) {
+      return withKeyLock(lockId(key), () => {
+        const cur = readJson(fileFor(key)) || {};
+        if ((cur[field] ?? null) !== expect) return false;
+        atomicWriteJson(fileFor(key), { ...cur, [field]: next });
+        return true;
+      });
+    },
+    async incr(key, field) {
+      return withKeyLock(lockId(key), () => {
+        const cur = readJson(fileFor(key)) || {};
+        const n = (Number.isFinite(cur[field]) ? cur[field] : 0) + 1;
+        atomicWriteJson(fileFor(key), { ...cur, [field]: n });
+        return n;
+      });
+    },
+    async list(ns) {
+      let names;
+      try {
+        names = readdirSync2(dirFor(ns));
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const obj = readJson(join3(dirFor(ns), n));
+        if (obj) out.push({ id: n.slice(0, -5), obj });
+      }
+      return out;
+    }
+  };
+}
+
 // common/lib/storage/fs/message.mjs
-import { join as join3 } from "node:path";
-import { unlinkSync as unlinkSync2, readdirSync as readdirSync2 } from "node:fs";
+import { join as join4 } from "node:path";
+import { unlinkSync as unlinkSync3, readdirSync as readdirSync3 } from "node:fs";
 var ID_RE = /^[A-Za-z0-9_-]+$/;
 function loc(channel) {
   if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
@@ -31259,13 +31349,13 @@ function createFsMessageStore() {
     // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
     async claim(alias, id) {
       if (!ID_RE.test(id)) return false;
-      const src = join3(inboxNew(alias), `${id}.json`);
-      const dst = join3(inboxCur(alias), `${id}.json`);
+      const src = join4(inboxNew(alias), `${id}.json`);
+      const dst = join4(inboxCur(alias), `${id}.json`);
       const msg = readJson(src);
       if (!msg) return false;
       const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
       try {
-        unlinkSync2(src);
+        unlinkSync3(src);
       } catch {
       }
       return won;
@@ -31274,14 +31364,14 @@ function createFsMessageStore() {
     async delete(channel, id) {
       if (!ID_RE.test(id)) return;
       try {
-        unlinkSync2(join3(loc(channel).dir, `${id}.json`));
+        unlinkSync3(join4(loc(channel).dir, `${id}.json`));
       } catch {
       }
     },
     // 枚举所有有信箱的别名（gcInboxCur 用）。FS：读 inbox/ 下的子目录名；不存在 → []。
     async listInboxAliases() {
       try {
-        return readdirSync2(join3(neighborsDir(), "inbox"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+        return readdirSync3(join4(neighborsDir(), "inbox"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
       } catch {
         return [];
       }
@@ -31290,16 +31380,16 @@ function createFsMessageStore() {
 }
 
 // common/lib/storage/fs/lock.mjs
-import { readdirSync as readdirSync3, unlinkSync as unlinkSync3, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
-import { join as join4 } from "node:path";
+import { readdirSync as readdirSync4, unlinkSync as unlinkSync4, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { join as join5 } from "node:path";
 var ID_RE2 = /^[A-Za-z0-9_-]+$/;
 function lockPath(id) {
   if (!ID_RE2.test(id)) throw new Error(`\u975E\u6CD5 lockId\uFF1A${id}`);
-  return join4(locksDir(), `${id}.json`);
+  return join5(locksDir(), `${id}.json`);
 }
 var capSeq = 0;
 function captureUnlink(id) {
-  const cap = join4(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
+  const cap = join5(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
   try {
     mkdirSync3(lockCapDir(), { recursive: true });
     renameSync2(lockPath(id), cap);
@@ -31308,7 +31398,7 @@ function captureUnlink(id) {
     throw e;
   }
   try {
-    unlinkSync3(cap);
+    unlinkSync4(cap);
   } catch {
   }
 }
@@ -31323,14 +31413,14 @@ function createFsLockStore() {
     async list() {
       let names;
       try {
-        names = readdirSync3(locksDir());
+        names = readdirSync4(locksDir());
       } catch {
         return [];
       }
       const out = [];
       for (const n of names) {
         if (!n.endsWith(".json")) continue;
-        const rec = readJson(join4(locksDir(), n));
+        const rec = readJson(join5(locksDir(), n));
         if (rec) out.push({ id: n.slice(0, -5), ...rec });
       }
       return out;
@@ -31350,8 +31440,8 @@ function createFsLockStore() {
 }
 
 // common/lib/storage/fs/liveness.mjs
-import { readdirSync as readdirSync4 } from "node:fs";
-import { join as join5 } from "node:path";
+import { readdirSync as readdirSync5 } from "node:fs";
+import { join as join6 } from "node:path";
 function createFsLivenessStore() {
   return {
     // 单机单时钟：beat_ts 用本机墙钟（FS 永不跨机；Redis 阶段改服务端 TIME）。
@@ -31371,7 +31461,7 @@ function createFsLivenessStore() {
     async listFresh() {
       let names;
       try {
-        names = readdirSync4(join5(neighborsDir(), ".self"));
+        names = readdirSync5(join6(neighborsDir(), ".self"));
       } catch {
         return [];
       }
@@ -32013,6 +32103,9 @@ function singleton(name, make) {
   if (!singletons.has(name)) singletons.set(name, make());
   return singletons.get(name);
 }
+function getKvStore() {
+  return singleton("kv", () => pick2("KV", createFsKvStore));
+}
 function getMessageStore() {
   return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
 }
@@ -32025,7 +32118,7 @@ function getLivenessStore() {
 
 // common/lib/sessions.mjs
 function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join6(homedir(), ".claude");
+  return process.env.CLAUDE_CONFIG_DIR || join7(homedir(), ".claude");
 }
 function isAlive(pid) {
   try {
@@ -32036,10 +32129,10 @@ function isAlive(pid) {
   }
 }
 function scanRegistry() {
-  const dir = join6(claudeConfigDir(), "sessions");
+  const dir = join7(claudeConfigDir(), "sessions");
   let names;
   try {
-    names = readdirSync5(dir);
+    names = readdirSync6(dir);
   } catch {
     return { active: [], aliveSids: /* @__PURE__ */ new Set(), deadLocalSids: /* @__PURE__ */ new Set(), jsonFiles: 0, shaped: 0 };
   }
@@ -32053,7 +32146,7 @@ function scanRegistry() {
     jsonFiles++;
     let rec;
     try {
-      rec = JSON.parse(readFileSync2(join6(dir, n), "utf8"));
+      rec = JSON.parse(readFileSync2(join7(dir, n), "utf8"));
     } catch {
       continue;
     }
@@ -32092,17 +32185,22 @@ async function onlineAliases() {
 }
 
 // common/lib/status.mjs
-function setStatus(alias, text) {
-  atomicWriteJson(statusFile(alias), { alias, text, ts: (/* @__PURE__ */ new Date()).toISOString() });
+async function setStatus(alias, text) {
+  await getKvStore().put({ ns: "status", id: alias }, { alias, text, ts: (/* @__PURE__ */ new Date()).toISOString() });
 }
-function getStatus(alias) {
-  return readJson(statusFile(alias));
+async function getStatus(alias) {
+  return getKvStore().get({ ns: "status", id: alias });
 }
 async function listWithStatus() {
-  return (await onlineAliases()).map((o) => {
-    const s = getStatus(o.alias);
+  const online = await onlineAliases();
+  return Promise.all(online.map(async (o) => {
+    let s = null;
+    try {
+      s = await getStatus(o.alias);
+    } catch {
+    }
     return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
-  });
+  }));
 }
 
 // common/lib/timefmt.mjs
@@ -32167,7 +32265,7 @@ async function aliveState(alias) {
 }
 
 // common/lib/locks.mjs
-function lockId(canonical) {
+function lockId2(canonical) {
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
 function isLockRec(rec) {
@@ -32197,7 +32295,7 @@ function overlapsCanon(resA, canonB) {
 var keyOf4 = (r) => `${r.acquired_ts}|${r.id}`;
 function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
   const canonical = canonicalizeResource(resource);
-  const id = lockId(canonical);
+  const id = lockId2(canonical);
   const store = getLockStore();
   if (typeof store.acquireExclusive === "function") return acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note });
   return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }));
@@ -32251,7 +32349,7 @@ async function acquireViaScan(store, canonical, id, holderAlias, { ttlS, note })
 }
 async function lockRelease(resource, holderAlias) {
   const canonical = canonicalizeResource(resource);
-  const id = lockId(canonical);
+  const id = lockId2(canonical);
   const store = getLockStore();
   const rec = await store.read(id);
   if (!rec) return { released: false, reason: "not-found", resource: canonical };
@@ -32274,8 +32372,8 @@ async function lockList() {
 }
 
 // common/lib/waits.mjs
-import { readdirSync as readdirSync6, unlinkSync as unlinkSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { readdirSync as readdirSync7, unlinkSync as unlinkSync5 } from "node:fs";
+import { join as join8 } from "node:path";
 function isWait(w) {
   return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
 }
@@ -32286,7 +32384,7 @@ async function writeWait(sid, wait) {
 async function readWaits(sid) {
   let names;
   try {
-    names = readdirSync6(waitsSessionDir(sid));
+    names = readdirSync7(waitsSessionDir(sid));
   } catch {
     return [];
   }
@@ -32294,7 +32392,7 @@ async function readWaits(sid) {
   const out = [];
   for (const n of names) {
     if (!n.endsWith(".json")) continue;
-    const w = readJson(join7(dir, n));
+    const w = readJson(join8(dir, n));
     if (isWait(w)) out.push(w);
   }
   return out;
@@ -32551,7 +32649,7 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   const base = `\u274C \u4F60\u672A\u6301\u6709 ${r.resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${r.holder}\uFF08${r.holderState}\uFF09\u3002`;
   if (!wait) return `${base} \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002`;
   const reAcquire = `\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
-  const arm = await armLockWait(sessionId(), { id: `lock-${lockId(r.resource)}`, resource: r.resource, from });
+  const arm = await armLockWait(sessionId(), { id: `lock-${lockId2(r.resource)}`, resource: r.resource, from });
   if (arm.armed) return `${base}
 \u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002
 ${reAcquire}`;
@@ -32599,7 +32697,7 @@ ${lines.join("\n")}`;
     const t = text ?? "";
     const max = statusMaxChars();
     if (max > 0 && t.length > max) throw new Error(`\u72B6\u6001\u8FC7\u957F\uFF08${t.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`);
-    setStatus(from, t);
+    await setStatus(from, t);
     return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
   },
   async read({ as = null, channel = "all", limit = 20 }) {

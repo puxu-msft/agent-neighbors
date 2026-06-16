@@ -172,7 +172,7 @@ test('附带未读信箱计数', async () => {
 
 test('附带状态简述与转录文件', async () => {
   writeSelf('s-s', 'jade-owl', NOW); registerAlive('s-s')
-  setStatus('jade-owl', '正在做某事')
+  await setStatus('jade-owl', '正在做某事')
   writeTranscript('s-s')
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   assert.equal(r.sessions[0].status.text, '正在做某事')
