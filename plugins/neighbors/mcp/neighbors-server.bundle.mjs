@@ -32408,9 +32408,9 @@ async function lockRelease(resource, holderAlias) {
   await store.remove(id, rec.lease);
   return { released: true, resource: canonical };
 }
-async function lockList() {
+async function lockList(now = Date.now()) {
   const recs = await listLocks();
-  const recl = await Promise.all(recs.map((r) => reclaimable(r)));
+  const recl = await Promise.all(recs.map((r) => reclaimable(r, now)));
   const live = recs.filter((_, i) => !recl[i]);
   return Promise.all(live.map(async (r) => ({
     resource: r.resource,

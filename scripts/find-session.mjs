@@ -138,9 +138,9 @@ export async function describeSessions({ query = null, all = false, global = fal
     }
   }
 
-  // 锁按持有者分组（一次 lockList，避免每会话重复扫）。
+  // 锁按持有者分组（一次 lockList，避免每会话重复扫）。now 注入 → reclaimable 用确定性时间（与 liveness 显示同时钟）。
   const lockByHolder = new Map()
-  for (const lk of await lockList()) {
+  for (const lk of await lockList(now)) {
     const arr = lockByHolder.get(lk.holder) || []
     arr.push({ resource: lk.resource, state: lk.state, note: lk.note })
     lockByHolder.set(lk.holder, arr)

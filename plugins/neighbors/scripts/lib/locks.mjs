@@ -111,9 +111,11 @@ export async function lockRelease(resource, holderAlias) {
   return { released: true, resource: canonical }
 }
 
-export async function lockList() {
+// 列出活锁。now 可注入（默认 Date.now()）：reclaimable 的时间判定用之 → 调用方（如 find-session）可传入
+// 确定性 now，消除「显示用注入 now、reclaimable 却用真实墙钟」的不一致（整类时间炸弹根治）。
+export async function lockList(now = Date.now()) {
   const recs = await listLocks()
-  const recl = await Promise.all(recs.map((r) => reclaimable(r)))
+  const recl = await Promise.all(recs.map((r) => reclaimable(r, now)))
   const live = recs.filter((_, i) => !recl[i])
   return Promise.all(live.map(async (r) => ({
     resource: r.resource, holder: r.holder_alias, state: await aliveState(r.holder_alias),
@@ -122,20 +124,20 @@ export async function lockList() {
 }
 
 // lockFree watcher 谓词：与 canonical 冲突的存活锁是否全部消失。
-export async function lockFree(resource) {
+export async function lockFree(resource, now = Date.now()) {
   const canonical = canonicalizeResource(resource)
   const overlapping = (await listLocks()).filter((r) => overlapsCanon(r.resource, canonical))
-  const recl = await Promise.all(overlapping.map((r) => reclaimable(r)))
+  const recl = await Promise.all(overlapping.map((r) => reclaimable(r, now)))
   return !overlapping.some((_, i) => !recl[i])
 }
 // 当前与 canonical 冲突的存活持有者别名（无则 null）。供 watcher holder-gone 判定。
-export async function lockHolder(resource) {
+export async function lockHolder(resource, now = Date.now()) {
   const canonical = canonicalizeResource(resource)
-  for (const r of await listLocks()) if (overlapsCanon(r.resource, canonical) && !(await reclaimable(r))) return r.holder_alias
+  for (const r of await listLocks()) if (overlapsCanon(r.resource, canonical) && !(await reclaimable(r, now))) return r.holder_alias
   return null
 }
 // GC：清所有可回收锁（lease 守护 steal）。SessionStart best-effort 调用。
-export async function gcLocks() {
+export async function gcLocks(now = Date.now()) {
   const store = getLockStore()
-  for (const r of await listLocks()) if (await reclaimable(r)) await store.steal(r.id, r.lease)
+  for (const r of await listLocks()) if (await reclaimable(r, now)) await store.steal(r.id, r.lease)
 }
