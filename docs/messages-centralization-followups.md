@@ -29,3 +29,30 @@
 
 ## 决策（已定）
 用户选 **option 2**：所有 A–H 都做。**已全部完成。**
+
+---
+
+## 双语 + 模板化增强阶段（2026-06-17，indigo-bear）
+
+> **状态：阶段0 完成（结构 + 全量 zh + en 回退）。** 全量 502/502 绿。en 内容分批补属阶段1+（见下）。
+> spec：[`docs/superpowers/specs/2026-06-17-messages-template-engine-design.md`](superpowers/specs/2026-06-17-messages-template-engine-design.md)；
+> plan：[`docs/superpowers/plans/2026-06-17-messages-bilingual-template-engine.md`](superpowers/plans/2026-06-17-messages-bilingual-template-engine.md)。
+
+在 A–H 集中化（具名目录、语境变体不揉）之上，按用户四项增强重构：
+
+- **双语（zh/en）**：每条文本一个 `{ zh, en }` 对；`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in，仅两种）全局选语言。解析器 `L({zh,en})` 取当前语言、缺 en(null) 回退 zh。**阶段0 全部 `en: null`** → 行为等同纯 zh，零 zh 字节变化（功能性测试 + 重构期 throwaway diff 守）。
+- **增强1 全函数化**：散在 handler 的装配上移为 messages.mjs 函数；纯静态导出转**访问器函数**（`DESC_SEND`→`descSend()`、`NO_NEIGHBORS`→`noNeighbors()` 等，双语下不能再作裸 const 直接读）——连静态消费者调用点都改 `X`→`X()`。
+- **增强2 解构参数**：≥2 参函数转单一解构对象（`sentP2p({from,to,id,expects_reply})`、`lockHeld({resource,from,reentrant})`、`lockFreeNextStep({why,resource,alias})` 等）；单参保持位置。
+- **增强3 模板引擎**：vendored **Eta 4.6.0**（`common/lib/vendor/eta.mjs`，零依赖纯 ESM、MIT、随镜像+bundle 管线）。多片+循环装配（`listBlock`/`readBlock`/`lockListBlock`/`deliverBatch`/`lockProgressInjection`）用 Eta 模板（`compilePair` 每语言编译一次缓存、缺 en 复用 zh 已编译函数绝不 `compile(undefined)`；`autoEscape:false`+`autoTrim:false` 保 byte-exact）；persona 纯拼接无循环 → JS 模板装配函数（`personaBlock`）。
+
+**落点**：`common/lib/{config,messages,send-core,deliver}.mjs`、`common/lib/vendor/`、两 server、三裸钩子；build 重生镜像（41 文件）+ 两 bundle。
+
+**纪律沿用 A–H**：逐文件 lock → byte-exact → 细粒度提交 → 释锁 → owner diff → 末轮独立对抗复审。**测试改为功能性**（用户定：绝不对模板文本做全量不变性常驻测试；A–H 遗留测试本就是功能性 `assert.match`，仅机械改调用签名）。新增 `tests/messages-bilingual.test.mjs`（lang/L/compilePair/双语功能/装配 byte-exact/en 回退/镜像 Eta 冒烟）。
+
+**关键坑（实施中遇到）**：Eta 默认 `autoTrim` 会吞块标签周围换行 → 装配 byte 漂移；必须 `autoTrim:false` + 显式 `<% if(i){ %>\n<% } %>` 分隔符。TDD 首个 eta 冒烟即捕获。
+
+**护栏（语境变体不揉）完好**：re-acquire 警告三变体、`deliveryReminder` vs `personaReplyNote`、`deliverLine` vs `readLine`、re-arm 三前缀（`ambientRearmCmd`/`watcherNotArmedHint`/`personaIdleArmHint`）、MISSING_FROM 谱系——各保独立单元与注释。
+
+### 阶段1+（后续，未做）
+按域分批补 en 模板文本（`{zh, en}` 的 en 侧 / Eta 模板 `.en`），**以「整装配」为分批粒度**（避免一条投递批内 zh/en 混排），每批过对应 owner 审，逐步消除 zh 回退。
+

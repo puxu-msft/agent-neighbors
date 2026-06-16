@@ -30,7 +30,7 @@
 - **`common/lib/`** = **单一真值**。所有领域逻辑（存储端口、消息流、锁、心跳、配置、文案）都在此，仅依赖 `node:` 内建 + 本目录（按需 `await import('redis')`）。
 - **`plugins/neighbors/scripts/lib/`** = 构建时由 `build/build.mjs::assembleLib` **字节镜像**自 `common/lib`（先整删再逐文件复制，含 `storage/` 子树）。**钩子裸跑**（零依赖），按 `./lib` 解析此镜像——改 `common/lib/*` 后须 `npm run build` 重镜像，`tests/bundle-freshness.test.mjs` 守一致性。**绝不手改镜像**（会被覆盖）。
 - **两个 MCP bundle**：`mcp/neighbors-server.bundle.mjs`（`chat`）、`mcp/channel-server.bundle.mjs`（`channel`），esbuild 把入口 + `common/lib` + SDK/zod 内联成自包含单文件，`external:['redis']`（保 FS 路径零依赖、拷贝即装；redis 仅运行时按需加载）。
-- **`common/lib/messages.mjs`** = **agent/用户面共享文案的单一来源**（`DELIVERY_REMINDER`、`PERSONA_REPLY_NOTE`、`EXPECTS_REPLY_MARK`、`lockReacquireWarning(res,from)` 等）：收"跨文件复用 / 约定关键 / 易漂移"的串，单点改/译/防漂移。仅在多处字节相同的串单点化；语境变体（措辞不同）留 inline。
+- **`common/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noNeighbors()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`common/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
 
 ## 4. 作用域与锚定（`common/lib/paths.mjs`）
 
