@@ -6,6 +6,8 @@ import { onlineAliases } from './sessions.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
 import { broadcastWaitSeconds } from './ratelimit.mjs'
+import { maxInboxId } from './deliver.mjs'
+import { sessionId, armReplyWait } from './waits.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
 
@@ -35,6 +37,11 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
   if (!expects_reply) return base
+  // hook 模式（默认）：写 reply .waits 记录，应答到达（走 inbox 必唤醒）或超时由 idle-rewake 复合谓词自动唤醒——无 Bash 悬空引用。
+  const sinceId = to !== 'broadcast' ? await maxInboxId(from) : undefined
+  const arm = await armReplyWait(sessionId(), { id: `reply-${row.id}`, reqId: row.id, responder: to !== 'broadcast' ? to : undefined, sinceId })
+  if (arm.armed) return `${base}\n期待回应。结束本回合即可——应答到达（或超时）会自动唤醒你；醒后应答已在信箱，直接读；超时 / 对端下线则自行决定重问或继续。`
+  // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令。
   const resp = to !== 'broadcast' ? ` --responder ${to}` : ''
   return `${base}\n期待回应。要等应答被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${row.id}${resp}  ，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问或继续。`
 }

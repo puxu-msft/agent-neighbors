@@ -6,6 +6,7 @@ import { readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteJson, readJson } from './store.mjs'
 import { waitsSessionDir, waitFile, waitResolvedDir, waitResolvedFile } from './paths.mjs'
+import { idleWakeMode, maxTransientWatchers, lockWaitTimeout, requestDefaultTimeout } from './config.mjs'
 
 // 合法 wait 记录：字符串 id、字符串 kind、数值 deadline（绝对 epoch ms，handler 算好写入，hook 不重算）。
 function isWait(w) { return !!w && typeof w.id === 'string' && typeof w.kind === 'string' && typeof w.deadline === 'number' }
@@ -121,4 +122,37 @@ export async function settleWaits(sid, alias, deps, now = Date.now()) {
     await removeWait(sid, w.id)
   }
   return { woke }
+}
+
+// ── handler 武装决策（MCP server / send-core 用；两进程均有 CLAUDE_CODE_SESSION_ID env） ──
+
+// MCP server 进程注入的本会话 sid（缺失/空 → null → 调用方回退 agent 文案，不写错址 wait）。
+export function sessionId() { return process.env.CLAUDE_CODE_SESSION_ID || null }
+
+// 是否走 hook 模式自动武装：hook 模式（默认）+ sid 可得 + 未超每会话 cap（maxTransientWatchers）。
+// 否则调用方回退 agent watcher-run 文案（byte-unchanged，已 live 验证）。
+export async function canArmHookWait(sid) {
+  if (idleWakeMode() !== 'hook' || !sid) return false
+  const cap = maxTransientWatchers()
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return false
+  return true
+}
+
+// 武装 lock-free wait（hook 模式）：写 .waits 记录，deadline=now+lockWaitTimeout（handler 算好、hook 不重算）。
+// 不可武装 → {armed:false}（调用方拼 agent 文案）。
+export async function armLockWait(sid, { id, resource, from }, now = Date.now()) {
+  if (!(await canArmHookWait(sid))) return { armed: false }
+  const deadline = now + lockWaitTimeout() * 1000
+  await writeWait(sid, { id, kind: 'lock-free', resource, deadline, from })
+  return { armed: true, deadline }
+}
+
+// 武装 reply wait（hook 模式）：deadline=now+requestDefaultTimeout；点对点带 responder/sinceId（容错应答方未线程化）。
+export async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
+  if (!(await canArmHookWait(sid))) return { armed: false }
+  const deadline = now + requestDefaultTimeout() * 1000
+  const w = { id, kind: 'reply', reqId, deadline }
+  if (responder) { w.responder = responder; w.sinceId = sinceId }
+  await writeWait(sid, w)
+  return { armed: true, deadline }
 }

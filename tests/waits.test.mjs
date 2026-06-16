@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { writeWait, readWaits, removeWait, pruneWaits, writeResolved, drainResolved, waitMet, anyWaitMet, waitsWouldWake, hasLockWait, settleWaits } from '../common/lib/waits.mjs'
+import { writeWait, readWaits, removeWait, pruneWaits, writeResolved, drainResolved, waitMet, anyWaitMet, waitsWouldWake, hasLockWait, settleWaits, sessionId, canArmHookWait, armLockWait, armReplyWait } from '../common/lib/waits.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'waits-')))
@@ -217,5 +217,71 @@ test('settleWaits：多 wait 只收尾满足者，未决保留', async () => {
   assert.deepEqual((await readWaits('sid-A')).map((w) => w.id), ['lock-pend'])
   assert.deepEqual((await drainResolved('sid-A')).map((r) => r.id), ['lock-met'])
 })
+
+// ── handler 武装决策（hook 模式写 .waits；agent/sid缺/cap超 → 回退 agent 文案） ──
+test('sessionId：读 CLAUDE_CODE_SESSION_ID，缺失 → null', () => {
+  const prev = process.env.CLAUDE_CODE_SESSION_ID
+  process.env.CLAUDE_CODE_SESSION_ID = 'sid-xyz'
+  assert.equal(sessionId(), 'sid-xyz')
+  delete process.env.CLAUDE_CODE_SESSION_ID
+  assert.equal(sessionId(), null)
+  if (prev !== undefined) process.env.CLAUDE_CODE_SESSION_ID = prev
+})
+
+test('canArmHookWait：hook 模式（默认）+ sid + 未超 cap → true', async () => {
+  assert.equal(await canArmHookWait('sid-A'), true)
+})
+
+test('canArmHookWait：sid 缺失 → false', async () => {
+  assert.equal(await canArmHookWait(null), false)
+})
+
+test('canArmHookWait：agent 模式 → false', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
+  try { assert.equal(await canArmHookWait('sid-A'), false) }
+  finally { delete process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE }
+})
+
+test('canArmHookWait：达到 cap → false', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_MAX_TRANSIENT_WATCHERS = '2'
+  try {
+    await writeWait('sid-A', lockWait({ id: 'lock-1' }))
+    await writeWait('sid-A', lockWait({ id: 'lock-2' }))
+    assert.equal(await canArmHookWait('sid-A'), false)
+  } finally { delete process.env.CLAUDE_PLUGIN_OPTION_MAX_TRANSIENT_WATCHERS }
+})
+
+test('armLockWait：可武装 → 写 lock-free wait + armed，deadline=now+lockWaitTimeout(默认120s)', async () => {
+  const arm = await armLockWait('sid-A', { id: 'lock-x', resource: 'src/a', from: 'me' }, 1000)
+  assert.equal(arm.armed, true)
+  assert.equal(arm.deadline, 1000 + 120 * 1000)
+  const w = (await readWaits('sid-A'))[0]
+  assert.deepEqual(w, { id: 'lock-x', kind: 'lock-free', resource: 'src/a', deadline: 1000 + 120000, from: 'me' })
+})
+
+test('armLockWait：agent 模式 → armed=false 不写 wait', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
+  try {
+    const arm = await armLockWait('sid-A', { id: 'lock-x', resource: 'src/a', from: 'me' }, 1000)
+    assert.equal(arm.armed, false)
+    assert.deepEqual(await readWaits('sid-A'), [])
+  } finally { delete process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE }
+})
+
+test('armReplyWait：点对点 → 写 reply wait 含 responder/sinceId，deadline=now+requestDefaultTimeout(默认300s)', async () => {
+  const arm = await armReplyWait('sid-A', { id: 'reply-x', reqId: '01ABC', responder: 'bob', sinceId: '05' }, 1000)
+  assert.equal(arm.armed, true)
+  assert.equal(arm.deadline, 1000 + 300 * 1000)
+  const w = (await readWaits('sid-A'))[0]
+  assert.deepEqual(w, { id: 'reply-x', kind: 'reply', reqId: '01ABC', deadline: 1000 + 300000, responder: 'bob', sinceId: '05' })
+})
+
+test('armReplyWait：broadcast（无 responder）→ 不含 responder/sinceId', async () => {
+  await armReplyWait('sid-A', { id: 'reply-x', reqId: '01ABC' }, 1000)
+  const w = (await readWaits('sid-A'))[0]
+  assert.equal(w.responder, undefined)
+  assert.equal(w.sinceId, undefined)
+})
+
 
 

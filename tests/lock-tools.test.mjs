@@ -10,6 +10,8 @@ beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
   delete process.env.NEIGHBORS_DIR
+  delete process.env.CLAUDE_CODE_SESSION_ID
+  delete process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE
 })
 
 // 合并工具：acquire/release 经单一 lock(op=...) 入口；查看用只读 lock_list。
@@ -23,8 +25,21 @@ test('lock acquire 持有 → ✅（含释放指引）；同资源他人 → ❌
   const b = await acquire({ resource: 'src/auth', from: 'jade-owl' })
   assert.match(b, /❌/); assert.match(b, /amber-fox/)
 })
-test('lock acquire wait=true → 武装指令 + 强约定“仍未持有”（引导再 acquire）', async () => {
+test('lock acquire wait=true（hook 默认 + sid）→ 写 .waits 自动唤醒文案（无 Bash）+ 强约定仍未持有', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  process.env.CLAUDE_CODE_SESSION_ID = 'sB'
+  try {
+    await acquire({ resource: 'src/auth', from: 'amber-fox' })
+    const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
+    assert.match(b, /结束本回合即可/)
+    assert.doesNotMatch(b, /--lock-free|watcher-run|run_in_background/) // 无 Bash 悬空引用
+    assert.match(b, /仍未持有/)
+    assert.match(b, /lock\(op="acquire"/)
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
+})
+test('lock acquire wait=true（agent 模式）→ watcher-run --lock-free 武装指令 byte-unchanged', async () => {
+  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
   await acquire({ resource: 'src/auth', from: 'amber-fox' })
   const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
   assert.match(b, /--lock-free "src\/auth"/)

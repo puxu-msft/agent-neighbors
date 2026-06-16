@@ -9,7 +9,8 @@ import { registryLooksStale } from '../../../common/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../../../common/lib/status.mjs'
 import { timeLabel, nowStamp } from '../../../common/lib/timefmt.mjs'
 import { statusMaxChars } from '../../../common/lib/config.mjs'
-import { lockAcquire, lockRelease, lockList } from '../../../common/lib/locks.mjs'
+import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
+import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
@@ -24,7 +25,12 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${r.resource}", from="${from}")。`
   const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
   if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
-  return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
+  const reAcquire = `⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
+  // hook 模式（默认）：写 .waits 记录，区段释放/超时由 idle-rewake 复合谓词自动唤醒——无需手动武装、无 Bash 悬空引用。
+  const arm = await armLockWait(sessionId(), { id: `lock-${lockId(r.resource)}`, resource: r.resource, from })
+  if (arm.armed) return `${base}\n结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。\n${reAcquire}`
+  // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令（agent 模式 SessionStart 已注入，故文案为真）。
+  return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n${reAcquire}`
 }
 async function lockReleaseText({ resource, from }) {
   if (!from) throw new Error('缺少 from。')

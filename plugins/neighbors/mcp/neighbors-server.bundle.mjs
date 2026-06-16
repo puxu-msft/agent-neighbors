@@ -29141,21 +29141,21 @@ var Protocol = class {
    * the error appropriately (e.g., by failing the task, logging, etc.). The Protocol layer
    * simply propagates the error.
    */
-  async _enqueueTaskMessage(taskId, message, sessionId) {
+  async _enqueueTaskMessage(taskId, message, sessionId2) {
     if (!this._taskStore || !this._taskMessageQueue) {
       throw new Error("Cannot enqueue task message: taskStore and taskMessageQueue are not configured");
     }
     const maxQueueSize = this._options?.maxTaskQueueSize;
-    await this._taskMessageQueue.enqueue(taskId, message, sessionId, maxQueueSize);
+    await this._taskMessageQueue.enqueue(taskId, message, sessionId2, maxQueueSize);
   }
   /**
    * Clears the message queue for a task and rejects any pending request resolvers.
    * @param taskId The task ID whose queue should be cleared
    * @param sessionId Optional session ID for binding the operation to a specific session
    */
-  async _clearTaskQueue(taskId, sessionId) {
+  async _clearTaskQueue(taskId, sessionId2) {
     if (this._taskMessageQueue) {
-      const messages = await this._taskMessageQueue.dequeueAll(taskId, sessionId);
+      const messages = await this._taskMessageQueue.dequeueAll(taskId, sessionId2);
       for (const message of messages) {
         if (message.type === "request" && isJSONRPCRequest(message.message)) {
           const requestId = message.message.id;
@@ -29198,7 +29198,7 @@ var Protocol = class {
       }, { once: true });
     });
   }
-  requestTaskStore(request, sessionId) {
+  requestTaskStore(request, sessionId2) {
     const taskStore = this._taskStore;
     if (!taskStore) {
       throw new Error("No task store configured");
@@ -29211,18 +29211,18 @@ var Protocol = class {
         return await taskStore.createTask(taskParams, request.id, {
           method: request.method,
           params: request.params
-        }, sessionId);
+        }, sessionId2);
       },
       getTask: async (taskId) => {
-        const task = await taskStore.getTask(taskId, sessionId);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (!task) {
           throw new McpError(ErrorCode.InvalidParams, "Failed to retrieve task: Task not found");
         }
         return task;
       },
       storeTaskResult: async (taskId, status, result) => {
-        await taskStore.storeTaskResult(taskId, status, result, sessionId);
-        const task = await taskStore.getTask(taskId, sessionId);
+        await taskStore.storeTaskResult(taskId, status, result, sessionId2);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (task) {
           const notification = TaskStatusNotificationSchema.parse({
             method: "notifications/tasks/status",
@@ -29235,18 +29235,18 @@ var Protocol = class {
         }
       },
       getTaskResult: (taskId) => {
-        return taskStore.getTaskResult(taskId, sessionId);
+        return taskStore.getTaskResult(taskId, sessionId2);
       },
       updateTaskStatus: async (taskId, status, statusMessage) => {
-        const task = await taskStore.getTask(taskId, sessionId);
+        const task = await taskStore.getTask(taskId, sessionId2);
         if (!task) {
           throw new McpError(ErrorCode.InvalidParams, `Task "${taskId}" not found - it may have been cleaned up`);
         }
         if (isTerminal(task.status)) {
           throw new McpError(ErrorCode.InvalidParams, `Cannot update task "${taskId}" from terminal status "${task.status}" to "${status}". Terminal states (completed, failed, cancelled) cannot transition to other states.`);
         }
-        await taskStore.updateTaskStatus(taskId, status, statusMessage, sessionId);
-        const updatedTask = await taskStore.getTask(taskId, sessionId);
+        await taskStore.updateTaskStatus(taskId, status, statusMessage, sessionId2);
+        const updatedTask = await taskStore.getTask(taskId, sessionId2);
         if (updatedTask) {
           const notification = TaskStatusNotificationSchema.parse({
             method: "notifications/tasks/status",
@@ -29259,7 +29259,7 @@ var Protocol = class {
         }
       },
       listTasks: (cursor) => {
-        return taskStore.listTasks(cursor, sessionId);
+        return taskStore.listTasks(cursor, sessionId2);
       }
     };
   }
@@ -29610,8 +29610,8 @@ var Server = class extends Protocol {
     this._serverInfo = _serverInfo;
     this._loggingLevels = /* @__PURE__ */ new Map();
     this.LOG_LEVEL_SEVERITY = new Map(LoggingLevelSchema.options.map((level, index) => [level, index]));
-    this.isMessageIgnored = (level, sessionId) => {
-      const currentLevel = this._loggingLevels.get(sessionId);
+    this.isMessageIgnored = (level, sessionId2) => {
+      const currentLevel = this._loggingLevels.get(sessionId2);
       return currentLevel ? this.LOG_LEVEL_SEVERITY.get(level) < this.LOG_LEVEL_SEVERITY.get(currentLevel) : false;
     };
     this._capabilities = options?.capabilities ?? {};
@@ -29954,9 +29954,9 @@ var Server = class extends Protocol {
    * @param params
    * @param sessionId optional for stateless and backward compatibility
    */
-  async sendLoggingMessage(params, sessionId) {
+  async sendLoggingMessage(params, sessionId2) {
     if (this._capabilities.logging) {
-      if (!this.isMessageIgnored(params.level, sessionId)) {
+      if (!this.isMessageIgnored(params.level, sessionId2)) {
         return this.notification({ method: "notifications/message", params });
       }
     }
@@ -30755,8 +30755,8 @@ var McpServer = class {
    * @param params
    * @param sessionId optional for stateless and backward compatibility
    */
-  async sendLoggingMessage(params, sessionId) {
-    return this.server.sendLoggingMessage(params, sessionId);
+  async sendLoggingMessage(params, sessionId2) {
+    return this.server.sendLoggingMessage(params, sessionId2);
   }
   /**
    * Sends a resource list changed event to the client, if connected.
@@ -30968,9 +30968,15 @@ function intOption(key, def = 0) {
 var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
 var statusMaxChars = () => intOption("STATUS_MAX_CHARS");
+function idleWakeMode() {
+  return (process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE ?? "").trim().toLowerCase() === "agent" ? "agent" : "hook";
+}
 var heartbeatTtl = () => intOption("HEARTBEAT_TTL", 30);
 var sessionDeadTtl = () => intOption("SESSION_DEAD_TTL", 1800);
 var lockHoldTtl = () => intOption("LOCK_HOLD_TTL", 1800);
+var lockWaitTimeout = () => intOption("LOCK_WAIT_TIMEOUT", 120);
+var requestDefaultTimeout = () => intOption("REQUEST_DEFAULT_TIMEOUT", 300);
+var maxTransientWatchers = () => intOption("MAX_TRANSIENT_WATCHERS", 4);
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
 }
@@ -31081,6 +31087,20 @@ function locksDir() {
 }
 function lockCapDir() {
   return join(locksDir(), ".cap");
+}
+var WAIT_ID_RE = /^[A-Za-z0-9_-]+$/;
+function assertWaitId(id) {
+  if (typeof id !== "string" || !WAIT_ID_RE.test(id)) throw new Error(`\u975E\u6CD5 wait id\uFF08\u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u3001\u8FDE\u5B57\u7B26\u4E0E\u4E0B\u5212\u7EBF\uFF09\uFF1A${id}`);
+  return id;
+}
+function waitsDir() {
+  return join(neighborsDir(), ".waits");
+}
+function waitsSessionDir(sid) {
+  return join(waitsDir(), assertSid(sid));
+}
+function waitFile(sid, id) {
+  return join(waitsSessionDir(sid), `${assertWaitId(id)}.json`);
 }
 
 // common/lib/store.mjs
@@ -31611,6 +31631,59 @@ async function lockList() {
   })));
 }
 
+// common/lib/waits.mjs
+import { readdirSync as readdirSync5, unlinkSync as unlinkSync4 } from "node:fs";
+import { join as join7 } from "node:path";
+function isWait(w) {
+  return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
+}
+async function writeWait(sid, wait) {
+  if (!isWait(wait)) throw new Error("wait \u987B\u542B\u5B57\u7B26\u4E32 id/kind \u4E0E\u6570\u503C deadline");
+  atomicWriteJson(waitFile(sid, wait.id), wait);
+}
+async function readWaits(sid) {
+  let names;
+  try {
+    names = readdirSync5(waitsSessionDir(sid));
+  } catch {
+    return [];
+  }
+  const dir = waitsSessionDir(sid);
+  const out = [];
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    const w = readJson(join7(dir, n));
+    if (isWait(w)) out.push(w);
+  }
+  return out;
+}
+function sessionId() {
+  return process.env.CLAUDE_CODE_SESSION_ID || null;
+}
+async function canArmHookWait(sid) {
+  if (idleWakeMode() !== "hook" || !sid) return false;
+  const cap = maxTransientWatchers();
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return false;
+  return true;
+}
+async function armLockWait(sid, { id, resource, from }, now = Date.now()) {
+  if (!await canArmHookWait(sid)) return { armed: false };
+  const deadline = now + lockWaitTimeout() * 1e3;
+  await writeWait(sid, { id, kind: "lock-free", resource, deadline, from });
+  return { armed: true, deadline };
+}
+async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
+  if (!await canArmHookWait(sid)) return { armed: false };
+  const deadline = now + requestDefaultTimeout() * 1e3;
+  const w = { id, kind: "reply", reqId, deadline };
+  if (responder) {
+    w.responder = responder;
+    w.sinceId = sinceId;
+  }
+  await writeWait(sid, w);
+  return { armed: true, deadline };
+}
+
 // common/lib/ratelimit.mjs
 function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   if (!(minIntervalSec > 0)) return 0;
@@ -31623,6 +31696,17 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   if (last === 0) return 0;
   const elapsed = (nowMs - last) / 1e3;
   return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
+}
+
+// common/lib/deliver.mjs
+async function maxInboxId(alias) {
+  let mx = "";
+  for (const box of ["new", "cur"]) {
+    for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
+      if (m && typeof m.id === "string" && m.id > mx) mx = m.id;
+    }
+  }
+  return mx;
 }
 
 // node_modules/ulid/dist/node/index.js
@@ -31801,6 +31885,10 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
   if (!expects_reply) return base;
+  const sinceId = to !== "broadcast" ? await maxInboxId(from) : void 0;
+  const arm = await armReplyWait(sessionId(), { id: `reply-${row.id}`, reqId: row.id, responder: to !== "broadcast" ? to : void 0, sinceId });
+  if (arm.armed) return `${base}
+\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
   const resp = to !== "broadcast" ? ` --responder ${to}` : "";
   return `${base}
 \u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${row.id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
@@ -31820,9 +31908,14 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (r.held) return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${r.resource}${r.reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${r.resource}", from="${from}")\u3002`;
   const base = `\u274C \u4F60\u672A\u6301\u6709 ${r.resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${r.holder}\uFF08${r.holderState}\uFF09\u3002`;
   if (!wait) return `${base} \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002`;
+  const reAcquire = `\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
+  const arm = await armLockWait(sessionId(), { id: `lock-${lockId(r.resource)}`, resource: r.resource, from });
+  if (arm.armed) return `${base}
+\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002
+${reAcquire}`;
   return `${base}
 \u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${r.resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002
-\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
+${reAcquire}`;
 }
 async function lockReleaseText({ resource, from }) {
   if (!from) throw new Error("\u7F3A\u5C11 from\u3002");
