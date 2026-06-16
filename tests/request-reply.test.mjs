@@ -1,4 +1,4 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,19 +9,28 @@ import { listMessages, shortRef } from '../common/lib/store.mjs'
 import { formatMessages, hasReply } from '../common/lib/deliver.mjs'
 import { registerActive } from './helpers.mjs'
 
+// send 不再收 from：发方别名由服务器从 CLAUDE_CODE_SESSION_ID 解析 .self 回填。
+// 故每个发送用例设对应发方 sid（sA→amber-fox、sB→jade-owl）+ registerActive 建映射。
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
   delete process.env.NEIGHBORS_DIR
-  delete process.env.CLAUDE_CODE_SESSION_ID          // 隔离：hook 武装需 sid，默认清空
+  delete process.env.CLAUDE_CODE_SESSION_ID          // 隔离：默认清空，各用例自设发方 sid
   delete process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE
+  process.env.NEIGHBORS_ALIAS_TRIES = '1'
+  process.env.NEIGHBORS_ALIAS_GAP_MS = '1'
+})
+afterEach(() => {
+  delete process.env.CLAUDE_CODE_SESSION_ID
+  delete process.env.NEIGHBORS_ALIAS_TRIES
+  delete process.env.NEIGHBORS_ALIAS_GAP_MS
 })
 
 test('send expects_reply（hook 默认 + sid）→ 写 .waits 自动唤醒文案（无 Bash），消息含 expects_reply', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
+    const r = await handlers.send({ to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
     assert.match(r, /结束本回合即可/)
     assert.doesNotMatch(r, /--reply-to|--responder|watcher-run|run_in_background/) // 无 Bash 悬空引用
     const msgs = listMessages(inboxNew('jade-owl'))
@@ -29,21 +38,28 @@ test('send expects_reply（hook 默认 + sid）→ 写 .waits 自动唤醒文案
     assert.equal(await hasReply('jade-owl', 'nope'), false)
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
-test('send expects_reply（agent 模式）→ --reply-to/--responder watcher-run 指令 byte-unchanged', async () => {
+test('send expects_reply（agent 模式）→ --reply-to/--responder watcher-run 指令', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
-  const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
-  assert.match(r, /--reply-to /)
-  assert.match(r, /--responder jade-owl/)
+  process.env.CLAUDE_CODE_SESSION_ID = 'sA'
+  try {
+    const r = await handlers.send({ to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
+    assert.match(r, /--reply-to /)
+    assert.match(r, /--responder jade-owl/)
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply；#4：回执 id 用 shortRef', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: 'hi' })
-  assert.match(r, /已发送给 jade-owl/); assert.doesNotMatch(r, /--reply-to/)
-  const msg = listMessages(inboxNew('jade-owl'))[0]
-  assert.equal(msg.expects_reply, undefined)
-  assert.match(r, new RegExp(`id=${shortRef(msg.id)}）`)) // #4：回执用 shortRef（与显示 #编号一致）
-  assert.doesNotMatch(r, new RegExp(`id=${msg.id}）`))   // 非完整 ULID
+  process.env.CLAUDE_CODE_SESSION_ID = 'sA'
+  try {
+    const r = await handlers.send({ to: 'jade-owl', body: 'hi' })
+    // 回执含解析出的发方别名（amber-fox）+ 收件方——不钉死动词措辞（受 from 注入设计、可演化）。
+    assert.match(r, /amber-fox/); assert.match(r, /jade-owl/); assert.doesNotMatch(r, /--reply-to/)
+    const msg = listMessages(inboxNew('jade-owl'))[0]
+    assert.equal(msg.expects_reply, undefined)
+    assert.match(r, new RegExp(`id=${shortRef(msg.id)}）`)) // #4：回执用 shortRef（与显示 #编号一致）
+    assert.doesNotMatch(r, new RegExp(`id=${msg.id}）`))   // 非完整 ULID
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 test('formatMessages 标注期待回应（中性，可不回）；A4：不含“发起方会超时自决”不恒真承诺', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: 't', from: 'x', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
@@ -54,15 +70,18 @@ test('send 广播 expects_reply（hook 默认 + sid）→ 自动唤醒文案无 
   await registerActive('amber-fox', 'sA')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    const r = await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
+    const r = await handlers.send({ to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
     assert.match(r, /结束本回合即可/); assert.doesNotMatch(r, /--reply-to|--responder/)
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 test('send 广播 expects_reply（agent 模式）→ 武装指令含 --reply-to 无 --responder', async () => {
   await registerActive('amber-fox', 'sA')
   process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
-  const r = await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
-  assert.match(r, /--reply-to /); assert.doesNotMatch(r, /--responder/)
+  process.env.CLAUDE_CODE_SESSION_ID = 'sA'
+  try {
+    const r = await handlers.send({ to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
+    assert.match(r, /--reply-to /); assert.doesNotMatch(r, /--responder/)
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 // #1 回归：agent 只见 shortRef 并 thread 短 ref 进 reply_to，而 watcher 武装传入完整 ULID reqId。
 // 修前 hasReply 全等比较（6 位 ≠ 26 位）永不命中，broadcast 期待回应（无 responder 兜底）必 timeout。
@@ -71,7 +90,10 @@ test('#1 死角回归：reply_to 存 shortRef、reqId 为完整 ULID 时 hasRepl
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   const fullId = '01ABCDEFGHJKMNPQRSTVWXYZ12' // 26 位完整 ULID 形态；shortRef → 末 6 位
   // 回复方（jade-owl）只见 shortRef，把短 ref 线程化进 reply_to
-  await handlers.send({ from: 'jade-owl', to: 'amber-fox', body: 're', reply_to: shortRef(fullId) })
+  process.env.CLAUDE_CODE_SESSION_ID = 'sB'
+  try {
+    await handlers.send({ to: 'amber-fox', body: 're', reply_to: shortRef(fullId) })
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
   assert.equal(await hasReply('amber-fox', fullId), true) // broadcast 场景同样仅靠 hasReply 命中（无 responder）
   // 反例：不同 shortRef 的 reqId 不误配
   assert.equal(await hasReply('amber-fox', '01ZZZZZZZZZZZZZZZZZZZ000000'), false)

@@ -11,14 +11,17 @@ import { timeLabel } from '../../../common/lib/timefmt.mjs'
 import { statusMaxChars } from '../../../common/lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
 import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
+import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST, lockHeld, lockNotHeld, LOCK_RETRY_HINT, LOCK_WAITS_HOOK, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, NO_NEIGHBORS, REGISTRY_STALE, ONLINE_NEIGHBORS_HEAD, listLine, MISSING_FROM_ALIAS, MISSING_FROM_SHORT, illegalResource, statusTooLong, statusUpdated, NO_MESSAGES, BROADCAST_LABEL, readLine, unknownLockOp, NO_ACTIVE_LOCKS, ACTIVE_LOCKS_HEAD, lockListLine } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST, lockHeld, lockNotHeld, LOCK_RETRY_HINT, LOCK_WAITS_HOOK, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, NO_NEIGHBORS, REGISTRY_STALE, ONLINE_NEIGHBORS_HEAD, listLine, CHANNEL_ALIAS_NOT_READY, illegalResource, statusTooLong, statusUpdated, NO_MESSAGES, BROADCAST_LABEL, readLine, unknownLockOp, NO_ACTIVE_LOCKS, ACTIVE_LOCKS_HEAD, lockListLine } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
 // handlers 的键须与已注册工具名一一对应（plugin-assets 测试以此为真值来源防漂移）。
-async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
-  if (!from) throw new Error(MISSING_FROM_ALIAS)
+async function lockAcquireText({ resource, wait = false, ttl_s, note }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
   assertAlias(from)
   let r
   try { r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(illegalResource(e.message)) }
@@ -28,13 +31,14 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (!wait) return `${base}${LOCK_RETRY_HINT}`
   const reAcquire = lockReacquireWarning(r.resource, from)
   // hook 模式（默认）：写 .waits 记录，区段释放/超时由 idle-rewake 复合谓词自动唤醒——无需手动武装、无 Bash 悬空引用。
-  const arm = await armLockWait(sessionId(), { id: `lock-${lockId(r.resource)}`, resource: r.resource, from })
+  const arm = await armLockWait(sid, { id: `lock-${lockId(r.resource)}`, resource: r.resource })
   if (arm.armed) return `${base}\n${LOCK_WAITS_HOOK}\n${reAcquire}`
   // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令（agent 模式 SessionStart 已注入，故文案为真）。
   return `${base}\n${lockWaitsAgent(r.resource)}\n${reAcquire}`
 }
-async function lockReleaseText({ resource, from }) {
-  if (!from) throw new Error(MISSING_FROM_SHORT)
+async function lockReleaseText({ resource }) {
+  const from = await resolveAlias(sessionId(), aliasResolveBudget())
+  if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
   assertAlias(from)
   let r
   try { r = await lockRelease(resource, from) } catch (e) { throw new Error(illegalResource(e.message)) }
@@ -47,7 +51,12 @@ async function lockReleaseText({ resource, from }) {
 export const handlers = {
   // 薄委托：发送逻辑唯一实现在 common/lib/send-core.mjs（channel 的 reply 也走它）。
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
-  async send(a) { return sendMessage(a) },
+  // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from），与 channel reply 对称。
+  async send(a) {
+    const from = await resolveAlias(sessionId(), aliasResolveBudget())
+    if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
+    return sendMessage({ ...a, from })
+  },
   async list() {
     const list = await listWithStatus()
     if (list.length === 0) {
@@ -58,8 +67,9 @@ export const handlers = {
     const lines = list.map((x) => listLine(x.alias, x.text, timeLabel(x.statusTs, now)))
     return `${currentTimeAnchor(now)}${ONLINE_NEIGHBORS_HEAD}\n${lines.join('\n')}`
   },
-  async status({ from, text }) {
-    if (!from) throw new Error(MISSING_FROM_ALIAS)
+  async status({ text }) {
+    const from = await resolveAlias(sessionId(), aliasResolveBudget())
+    if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
     assertAlias(from)
     const t = text ?? ''
     const max = statusMaxChars() // 0=不限（默认信任）
@@ -84,9 +94,9 @@ export const handlers = {
     return `${currentTimeAnchor(now)}\n${lines.join('\n')}`
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
-  async lock({ op, resource, wait = false, ttl_s, note, from }) {
-    if (op === 'acquire') return lockAcquireText({ resource, wait, ttl_s, note, from })
-    if (op === 'release') return lockReleaseText({ resource, from })
+  async lock({ op, resource, wait = false, ttl_s, note }) {
+    if (op === 'acquire') return lockAcquireText({ resource, wait, ttl_s, note })
+    if (op === 'release') return lockReleaseText({ resource })
     throw new Error(unknownLockOp(op))
   },
   async lock_list() {
@@ -111,14 +121,14 @@ export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
     { description: DESC_SEND,
-      inputSchema: { from: aliasField, to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), expects_reply: z.boolean().optional(), wake: z.boolean().optional() } },
+      inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), expects_reply: z.boolean().optional(), wake: z.boolean().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
     { description: DESC_LIST, inputSchema: {} },
     async () => ({ content: [{ type: 'text', text: await handlers.list({}) }] }))
   server.registerTool('status',
     { description: DESC_STATUS,
-      inputSchema: { from: aliasField, text: z.string() } },
+      inputSchema: { text: z.string() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
   server.registerTool('read',
     { description: DESC_READ,
@@ -126,7 +136,7 @@ export function buildServer() {
     async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
   server.registerTool('lock',
     { description: DESC_LOCK,
-      inputSchema: { op: z.enum(['acquire', 'release']), resource: resourceField, wait: z.boolean().optional(), ttl_s: z.number().int().nonnegative().optional(), note: z.string().max(200).optional(), from: aliasField } },
+      inputSchema: { op: z.enum(['acquire', 'release']), resource: resourceField, wait: z.boolean().optional(), ttl_s: z.number().int().nonnegative().optional(), note: z.string().max(200).optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
   server.registerTool('lock_list',
     { description: DESC_LOCK_LIST, inputSchema: {} },

@@ -87,7 +87,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 ## 6. 身份、在线发现与三态存活
 
-- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。MCP 拿不到 session_id，故 `send`/`status` 的 `from` 由会话**自带身份**回填。
+- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名（`channel` 的 `reply` 同此机制）。
 - **三态存活**（`heartbeat.mjs`）：活动期钩子打拍、等待期 transient watcher tick 打拍（纯空闲不打拍）。`aliveState(alias)` 据 beat 新鲜度 × pid 给 **ENGAGED**（近期活动）/ **AMBIGUOUS**（pid 活但 beat 陈旧：空闲/卡死，保守视活）/ **DEAD**（无存活）。天花板：心跳证进程存活、非"循环在推进"，空闲覆盖靠 pid 兜底。窗口 `HEARTBEAT_TTL`（30s，ENGAGED）/ `SESSION_DEAD_TTL`（1800s，DEAD 宽窗）。
 - **在线发现（枚举倒置）**：真值源 = `LivenessStore.listFresh()`（`sessions.mjs::onlineAliases` 筛同作用域 + 有别名 + 新鲜者）；`~/.claude/sessions/<pid>.json` 进程注册表退为**本机 DEAD 快路径**（`process.kill(pid,0)` 验活），破除"枚举依赖注册表"的循环。
 - **韧性降级**：注册表有 `.json` 却无一具期望结构（疑似平台升级改格式）→ `registryLooksStale()` 真，`list` 给"在线发现可能已失效、请更新插件"提示。收发不受影响。
@@ -218,7 +218,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 ## 15. 约束与非目标
 
 - **文件系统**（FS 后端）：`.claude/neighbors/` 与 `~/.claude/sessions/` 须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `rename` 原子性与 `process.kill` 验活。Redis 后端解除单机/同 FS 约束（跨机），代价是依赖外部 Redis。
-- **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名自报、可伪造；限频等是协作自律、非安全边界。
+- **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名由服务器从会话 sid 解析（非模型自报）、仍非对抗防御；限频等是协作自律、非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **idle 唤醒 best-effort**：`hook` 模式靠 asyncRewake（CC 未文档化内部机制，随版本可能变）；`agent` 模式靠自武装 + re-arm。漏唤醒退回"下次活动才收到"、不丢，非保证送达。
 - **`channel` 研究预览**：仅 Anthropic 鉴权、须 `--dangerously-load-development-channels` 生效；不带标志 `reply` 仍可用、推送静默丢弃。广播经 channel 唯 `wake:true`（专门惊群广播）才推/醒，`wake:false` 广播永不经 channel（§8）。`channel` 自身从不 commit。机制随版本可能变。

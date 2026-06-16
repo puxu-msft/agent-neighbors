@@ -6,7 +6,7 @@ import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../../../common/lib/paths.mjs'
 import { maxInboxId, formatMessages, broadcastShouldWake } from '../../../common/lib/deliver.mjs'
 import { getMessageStore } from '../../../common/lib/storage/index.mjs'
-import { aliasForSession } from '../../../common/lib/identity.mjs'
+import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
 import { DESC_REPLY, CHANNEL_INSTRUCTIONS, CHANNEL_ALIAS_NOT_READY } from '../../../common/lib/messages.mjs'
@@ -20,27 +20,6 @@ import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
 const INSTRUCTIONS = CHANNEL_INSTRUCTIONS
 
 const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
-
-// 别名启动竞态：.self/<sid>.json 由 SessionStart 钩子写，MCP server 启动时可能尚未就绪。
-// 轮询至非空或预算耗尽（默认 ~10s）；reply 也复用它做懒解析。
-async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
-  if (!sid) return null
-  for (let i = 0; i < tries; i++) {
-    const a = await aliasForSession(sid)
-    if (a) return a
-    await new Promise((r) => setTimeout(r, gapMs))
-  }
-  return null
-}
-// reply 懒解析预算：默认同启动（40×250ms）；可经 env 缩短（仅供测试，免等满 10s）。
-function replyResolveBudget() {
-  const tries = Number(process.env.NEIGHBORS_CHAN_ALIAS_TRIES)
-  const gapMs = Number(process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS)
-  return {
-    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
-    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250,
-  }
-}
 
 // 推送泵：扫广播 + 信箱(new ∪ cur)，对 _order 大于各自游标、且非自己发的消息逐条推入 <channel>。
 // 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；_order 游标保证不重推。
@@ -92,7 +71,7 @@ export function buildChannelServer() {
       inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), wake: z.boolean().optional() } },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
-      const from = await resolveAlias(sid, replyResolveBudget())
+      const from = await resolveAlias(sid, aliasResolveBudget())
       if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
       return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] }
     })

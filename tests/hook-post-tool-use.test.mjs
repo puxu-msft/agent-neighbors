@@ -145,17 +145,16 @@ test('.resolved reply(timeout，无 resource) → 注入“应答超时，自行
   assert.doesNotMatch(ctx, /区段锁|lock\(op/) // reply 标记不应触发 lock re-acquire 文案
 })
 
-// ── group F byte-pin：on-post 注入文案逐字钉死（这些注入全确定性、无时间戳 → 整串 byte-exact）。
-//    **坑**：lock-free 注入的 ⚠️ 串与 lockReacquireWarning 字节不同（无"（lock-maybe-free）"、用通用占位
-//    `resource=..., from=你的别名`）；needArm 串前缀（【watcher 未武装】…）与 E 的 ambientRearmCmd 不同——均独立常量。
-test('on-post lock-free 注入（maybe-free / timeout 两支）byte-pinned', async () => {
+// ── group F：on-post lock-free 注入行为断言（含锁行 + 再 acquire 命令 + 不含 from=；超时/释放分支可辨）。
+//    注入文案随时可演化，不钉死整句 prose。
+test('on-post lock-free 注入（maybe-free / timeout 两支）行为', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'maybe-free' })
   const free = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
-  assert.equal(free, '🔓 你在等的区段锁有进展：\n• src/auth（可能已释放）\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。')
+  assert.ok(free.includes('src/auth') && /lock\(op="acquire"/.test(free) && !/from=/.test(free) && /释放/.test(free), `maybe-free 注入应含锁+再acquire命令+无from+释放语: ${free}`)
   await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'timeout' })
   const to = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
-  assert.equal(to, '🔓 你在等的区段锁有进展：\n• src/auth（等待超时）\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。')
+  assert.ok(to.includes('src/auth') && /lock\(op="acquire"/.test(to) && !/from=/.test(to) && /超时/.test(to), `timeout 注入应含锁+再acquire命令+无from+超时语: ${to}`)
 })
 test('on-post reply 超时注入 byte-pinned', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })

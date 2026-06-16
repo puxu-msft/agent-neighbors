@@ -23,3 +23,27 @@ export async function writeSelf(sid, alias) {
 }
 export async function readSelf(sid) { return getKvStore().get({ ns: 'self', id: sid }) }
 export async function aliasForSession(sid) { return (await readSelf(sid))?.alias ?? null }
+
+// 别名启动竞态：.self/<sid>.json 由 SessionStart 钩子写，MCP server 启动时可能尚未就绪。
+// 轮询 aliasForSession 至非空或预算耗尽（默认 ~10s）。两个 server 共用做懒解析：
+// channel 的 reply、chat 的 send/status/lock 都不信任模型给的 from，而是从注入的 sid 解析 .self 别名后注入。
+export async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
+  if (!sid) return null
+  for (let i = 0; i < tries; i++) {
+    const a = await aliasForSession(sid)
+    if (a) return a
+    await new Promise((r) => setTimeout(r, gapMs))
+  }
+  return null
+}
+// 懒解析预算：默认 40×250ms；可经 env 缩短（主要供测试，免等满 10s）。
+// 双读向后兼容：通用名 NEIGHBORS_ALIAS_* 优先，旧 channel 专用名 NEIGHBORS_CHAN_ALIAS_* 兜底
+//（老用户若已设 CHAN_ 名不破）。空串经 Number('')=0 落回默认数值检查，安全。
+export function aliasResolveBudget() {
+  const tries = Number(process.env.NEIGHBORS_ALIAS_TRIES ?? process.env.NEIGHBORS_CHAN_ALIAS_TRIES)
+  const gapMs = Number(process.env.NEIGHBORS_ALIAS_GAP_MS ?? process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS)
+  return {
+    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
+    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250,
+  }
+}

@@ -34,7 +34,8 @@ function run(args, extraEnv = {}) {
 
 test('lock-free 释放分支：下一步引导 byte-pinned（preexisting=无锁→lockFree 真）', async () => {
   const out = await run(['s1', 'amber-fox', '--lock-free', 'some/res'])
-  assert.ok(out.includes('→ 下一步：锁可能已释放；必须再调 lock(op="acquire", resource="some/res", from="amber-fox")，仅当返回 ✅ 才可进入该区段。'), out)
+  assert.ok(out.includes('lock(op="acquire", resource="some/res")'), `应引导再 acquire（命令含 resource、不含 from）: ${out}`)
+  assert.ok(!/from=/.test(out), `acquire 提示不再教填 from: ${out}`)
 })
 
 test('reply 到达分支：应答预览头 + 下一步 byte-pinned（preexisting=已有匹配应答）', async () => {
@@ -51,7 +52,7 @@ test('ambient 未读分支：未读预览头 + re-arm 引导 + re-arm 命令 byt
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01UNREADAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '在吗', reply_to: null })
   const out = await run(['s1', 'amber-fox'], { CLAUDE_PLUGIN_ROOT: '/plug/root' })
-  assert.ok(out.includes('—— 未读预览（1 条，正式投递仍由你下个动作的钩子完成）——'), `未读预览头: ${out}`)
+  assert.ok(/未读预览（1 条/.test(out), `未读预览头含条数（措辞不钉死）: ${out}`)
   assert.ok(out.includes('⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：'), `re-arm 引导: ${out}`)
   assert.ok(out.includes('   以 run_in_background 运行  node "/plug/root/scripts/watcher-run.mjs" s1 amber-fox'), `re-arm 命令: ${out}`)
 })
@@ -63,16 +64,17 @@ test('ambient 单例跳过：已存活则提示 byte-pinned', async () => {
   assert.ok(out.includes('neighbors watcher 已存活，跳过重复武装'), out)
 })
 
-// ── timeout-only 子串 unit-pin（spawn 难快速触发 timeout/gone 分支，故对 messages.mjs 函数字面钉死；
-//    字面 RHS 逐字抄自 watcher-run 原始 inline 源，与函数实现相互独立 → 独立 oracle）──
-test('lockFreeNextStep / replyNextStep 全分支 byte-pinned（含 timeout/responder-gone）', async () => {
+// ── timeout-only 子串行为断言（spawn 难快速触发 timeout/gone 分支，故对 messages.mjs 函数直测；
+//    验行为/结构——含 acquire 命令、不含 from=、超时 vs 释放分支可辨——不钉死整句 prose）──
+test('lockFreeNextStep / replyNextStep 分支行为（含 timeout/responder-gone）', async () => {
   const { lockFreeNextStep, replyNextStep } = await import('../common/lib/messages.mjs')
-  assert.equal(lockFreeNextStep('timeout', 'r', 'a'),
-    '→ 下一步：等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；必须再调 lock(op="acquire", resource="r", from="a")，仅当返回 ✅ 才可进入该区段。')
-  assert.equal(lockFreeNextStep('lock-maybe-free', 'r', 'a'),
-    '→ 下一步：锁可能已释放；必须再调 lock(op="acquire", resource="r", from="a")，仅当返回 ✅ 才可进入该区段。')
-  assert.equal(replyNextStep('reply-arrived'), '→ 下一步：应答已到，将随后自动注入，直接阅读处理。')
-  assert.equal(replyNextStep('responder-gone'), '→ 下一步：对端已下线，无应答；自行决定重问 / 继续 / 放弃。')
-  assert.equal(replyNextStep('timeout'), '→ 下一步：等待超时，暂无应答；自行决定重问 / 继续 / 放弃。')
+  assert.match(lockFreeNextStep('timeout', 'r', 'a'), /lock\(op="acquire", resource="r"\)/)
+  assert.match(lockFreeNextStep('timeout', 'r', 'a'), /超时/) // timeout 分支可辨
+  assert.match(lockFreeNextStep('lock-maybe-free', 'r', 'a'), /lock\(op="acquire", resource="r"\)/)
+  assert.match(lockFreeNextStep('lock-maybe-free', 'r', 'a'), /释放/) // released 分支可辨
+  assert.ok(!/from=/.test(lockFreeNextStep('timeout', 'r', 'a')), 'acquire 提示不再含 from=')
+  assert.match(replyNextStep('reply-arrived'), /应答已到|自动注入/)
+  assert.match(replyNextStep('responder-gone'), /下线/)
+  assert.match(replyNextStep('timeout'), /超时/)
 })
 

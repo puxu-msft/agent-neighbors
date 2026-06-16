@@ -1,4 +1,4 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,65 +12,75 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
   delete process.env.CLAUDE_CODE_SESSION_ID
   delete process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE
+  process.env.NEIGHBORS_ALIAS_TRIES = '1' // 别名未就绪时不空轮询 10s
+  process.env.NEIGHBORS_ALIAS_GAP_MS = '1'
+})
+afterEach(() => {
+  delete process.env.CLAUDE_CODE_SESSION_ID
+  delete process.env.NEIGHBORS_ALIAS_TRIES
+  delete process.env.NEIGHBORS_ALIAS_GAP_MS
 })
 
 // 合并工具：acquire/release 经单一 lock(op=...) 入口；查看用只读 lock_list。
+// lock 不再收 from——持有者别名由服务器从 CLAUDE_CODE_SESSION_ID 解析 .self 回填。
+// asAlias 以某会话身份执行：设 sid（→resolveAlias 解析出该会话别名 + armLockWait 用同一 sid），跑完恢复。
 const acquire = (a) => handlers.lock({ op: 'acquire', ...a })
 const release = (a) => handlers.lock({ op: 'release', ...a })
+async function asAlias(sid, fn) {
+  process.env.CLAUDE_CODE_SESSION_ID = sid
+  try { return await fn() } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
+}
 
 test('lock acquire 持有 → ✅（含释放指引）；同资源他人 → ❌ 含持有者', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  const a = await acquire({ resource: 'src/auth/', from: 'amber-fox' })
+  const a = await asAlias('sA', () => acquire({ resource: 'src/auth/' }))
   assert.match(a, /✅/); assert.match(a, /src\/auth/); assert.match(a, /lock\(op="release"/)
-  const b = await acquire({ resource: 'src/auth', from: 'jade-owl' })
+  const b = await asAlias('sB', () => acquire({ resource: 'src/auth' }))
   assert.match(b, /❌/); assert.match(b, /amber-fox/)
 })
 test('lock acquire wait=true（hook 默认 + sid）→ 写 .waits 自动唤醒文案（无 Bash）+ 强约定仍未持有', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  process.env.CLAUDE_CODE_SESSION_ID = 'sB'
-  try {
-    await acquire({ resource: 'src/auth', from: 'amber-fox' })
-    const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
-    assert.match(b, /结束本回合即可/)
-    assert.doesNotMatch(b, /--lock-free|watcher-run|run_in_background/) // 无 Bash 悬空引用
-    assert.match(b, /仍未持有/)
-    assert.match(b, /lock\(op="acquire"/)
-  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
+  await asAlias('sA', () => acquire({ resource: 'src/auth' }))
+  const b = await asAlias('sB', () => acquire({ resource: 'src/auth', wait: true }))
+  assert.match(b, /结束本回合即可/)
+  assert.doesNotMatch(b, /--lock-free|watcher-run|run_in_background/) // 无 Bash 悬空引用
+  assert.match(b, /仍未持有/)
+  assert.match(b, /lock\(op="acquire"/)
 })
-test('lock acquire wait=true（agent 模式）→ watcher-run --lock-free 武装指令 byte-unchanged', async () => {
+test('lock acquire wait=true（agent 模式）→ watcher-run --lock-free 武装指令', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
-  await acquire({ resource: 'src/auth', from: 'amber-fox' })
-  const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
+  await asAlias('sA', () => acquire({ resource: 'src/auth' }))
+  const b = await asAlias('sB', () => acquire({ resource: 'src/auth', wait: true }))
   assert.match(b, /--lock-free "src\/auth"/)
   assert.match(b, /仍未持有/)
   assert.match(b, /lock\(op="acquire"/)
 })
-test('lock acquire wait=true（hook 默认但无 sid）→ sid 守卫回退 watcher-run 文案', async () => {
-  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  // beforeEach 已 delete CLAUDE_CODE_SESSION_ID → hook 模式但 sid 不可得 → canArmHookWait=false
-  await acquire({ resource: 'src/auth', from: 'amber-fox' })
-  const b = await acquire({ resource: 'src/auth', from: 'jade-owl', wait: true })
-  assert.match(b, /--lock-free "src\/auth"/, 'sid 缺 → 回退 agent 文案（不写错址 wait）')
-})
 test('lock release 持有者可、非持有者不可', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  await acquire({ resource: 'src/auth', from: 'amber-fox' })
-  assert.match(await release({ resource: 'src/auth', from: 'jade-owl' }), /未释放/)
-  assert.match(await release({ resource: 'src/auth', from: 'amber-fox' }), /已释放/)
+  await asAlias('sA', () => acquire({ resource: 'src/auth' }))
+  assert.match(await asAlias('sB', () => release({ resource: 'src/auth' })), /未释放/)
+  assert.match(await asAlias('sA', () => release({ resource: 'src/auth' })), /已释放/)
 })
 test('lock_list 空/有', async () => {
   await registerActive('amber-fox', 'sA')
   assert.match(await handlers.lock_list(), /没有活动的资源锁/)
-  await acquire({ resource: 'src/auth', from: 'amber-fox', note: '改登录' })
+  await asAlias('sA', () => acquire({ resource: 'src/auth', note: '改登录' }))
   const l = await handlers.lock_list()
   assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)
 })
 test('lock acquire 非法 resource → 抛', async () => {
   await registerActive('amber-fox', 'sA')
-  await assert.rejects(() => acquire({ resource: '../escape', from: 'amber-fox' }))
+  await assert.rejects(() => asAlias('sA', () => acquire({ resource: '../escape' })))
 })
 test('lock 未知 op → 抛（引导用 acquire/release，查看用 lock_list）', async () => {
-  await registerActive('amber-fox', 'sA')
-  await assert.rejects(() => handlers.lock({ op: 'list', resource: 'src/auth', from: 'amber-fox' }), /未知 op/)
+  // 未知 op 在分发层即拒（不触别名解析），无需 sid。
+  await assert.rejects(() => handlers.lock({ op: 'list', resource: 'src/auth' }), /未知 op/)
+})
+test('lock acquire 会话别名未就绪 → 报错', async () => {
+  // 不注册任何 .self；sid 设了但 resolveAlias 即返回 null。
+  process.env.CLAUDE_CODE_SESSION_ID = 'sX'
+  try {
+    await assert.rejects(() => acquire({ resource: 'src/auth' }), /尚未就绪|稍后重试/)
+  } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })

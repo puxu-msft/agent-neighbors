@@ -32481,6 +32481,31 @@ async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.n
   return { armed: true, deadline };
 }
 
+// common/lib/identity.mjs
+async function readSelf(sid) {
+  return getKvStore().get({ ns: "self", id: sid });
+}
+async function aliasForSession(sid) {
+  return (await readSelf(sid))?.alias ?? null;
+}
+async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
+  if (!sid) return null;
+  for (let i = 0; i < tries; i++) {
+    const a = await aliasForSession(sid);
+    if (a) return a;
+    await new Promise((r) => setTimeout(r, gapMs));
+  }
+  return null;
+}
+function aliasResolveBudget() {
+  const tries = Number(process.env.NEIGHBORS_ALIAS_TRIES ?? process.env.NEIGHBORS_CHAN_ALIAS_TRIES);
+  const gapMs = Number(process.env.NEIGHBORS_ALIAS_GAP_MS ?? process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS);
+  return {
+    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
+    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250
+  };
+}
+
 // common/lib/ratelimit.mjs
 function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   if (!(minIntervalSec > 0)) return 0;
@@ -32499,77 +32524,18 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
 function currentTimeAnchor(now) {
   return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002`;
 }
-function lockReacquireWarning(resource, from) {
-  return `\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
-}
-var DESC_SEND = '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u8D85\u65F6\u81EA\u51B3\uFF09\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u6253\u65AD idle \u4F1A\u8BDD\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\uFF1B\u82E5\u8FD9\u6761\u5E7F\u64AD\u786E\u9700\u7ACB\u5373\u5524\u9192\u5168\u4F53 idle \u63A5\u6536\u65B9\uFF0C\u8BBE wake=true\uFF08\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3001\u65E0\u9700 wake\uFF09\u3002';
-var DESC_LIST = "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u90BB\u5C45\uFF08\u542B\u4F60\u81EA\u5DF1\uFF09\u3001\u5404\u81EA\u6B63\u5728\u505A\u4EC0\u4E48\u3001\u4EE5\u53CA\u72B6\u6001\u65B0\u9C9C\u5EA6\uFF08\u5982\u201C5 \u5206\u949F\u524D\u201D\uFF0C\u4FBF\u4E8E\u5224\u65AD\u72B6\u6001\u662F\u5426\u5DF2\u8FC7\u65F6\uFF09\u3002\u5448\u73B0\u7ED9\u7528\u6237\u65F6\u6392\u9664\u4F60\u81EA\u5DF1\u3002";
-var DESC_STATUS = "\u66F4\u65B0\u4F60\u5F53\u524D\u6B63\u5728\u505A\u4EC0\u4E48\u7684\u7B80\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002from \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
-var DESC_READ = '\u624B\u52A8\u67E5\u770B\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\uFF1A\u9ED8\u8BA4 channel="all" \u5408\u5E76\u5E7F\u64AD\u4E0E\u4F60\u81EA\u5DF1\u7684\u4FE1\u7BB1\uFF1Bchannel \u53EF\u9650\u5B9A "broadcast" \u6216 "inbox"\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u3002';
-var DESC_LOCK = '\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u3002op="acquire" \u8BA4\u9886\uFF08\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF09\uFF1Bop="release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002from \u5FC5\u586B\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002';
-var DESC_LOCK_LIST = "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002";
-function sentBroadcast(id) {
-  return `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`;
-}
-function sentTo(to, id) {
-  return `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${id}\uFF09\u3002`;
-}
-var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002";
-function replyWaitsAgent(id, resp) {
-  return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
-}
-function lockHeld(resource, from, reentrant) {
-  return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${resource}", from="${from}")\u3002`;
-}
-function lockNotHeld(resource, holder, state) {
-  return `\u274C \u4F60\u672A\u6301\u6709 ${resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${holder}\uFF08${state}\uFF09\u3002`;
-}
-var LOCK_RETRY_HINT = " \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002";
-var LOCK_WAITS_HOOK = "\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002";
-function lockWaitsAgent(resource) {
-  return `\u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002`;
-}
-function lockReleased(resource) {
-  return `\u2705 \u5DF2\u91CA\u653E ${resource}\u3002`;
-}
-function lockNotFound(resource) {
-  return `${resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`;
-}
-function lockNotYours(resource, holder, from) {
-  return `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
-}
-var NO_NEIGHBORS = "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
-var REGISTRY_STALE = "\uFF08\u5728\u7EBF\u53D1\u73B0\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
-var ONLINE_NEIGHBORS_HEAD = "\u5728\u7EBF\u90BB\u5C45\uFF1A";
-var NO_STATUS_TEXT = "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09";
-function listLine(alias, text, label) {
-  return `- ${alias}\uFF1A${text ?? NO_STATUS_TEXT}${label ? `\uFF08${label}\uFF09` : ""}`;
-}
-var MISSING_FROM_ALIAS = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
-function statusTooLong(len, max) {
-  return `\u72B6\u6001\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`;
-}
-function statusUpdated(from) {
-  return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
-}
-var NO_MESSAGES = "\u6CA1\u6709\u6D88\u606F\u3002";
 var BROADCAST_LABEL = "\u5E7F\u64AD";
-function readLine({ ref, from, to, label, replyRef, body }) {
-  const lab = label ? ` \xB7 ${label}` : "";
-  const reply = replyRef ? ` \u21A9#${replyRef}` : "";
-  return `[#${ref} ${from}\u2192${to}${lab}${reply}] ${body}`;
+var DESC_SEND = '\u5411\u90BB\u5C45\u53D1\u9001\u70B9\u5BF9\u70B9\u6D88\u606F\u6216\u5E7F\u64AD\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u53EF\u5728\u8D85\u65F6\u540E\u81EA\u884C\u51B3\u5B9A\uFF09\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u6253\u65AD idle \u4F1A\u8BDD\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\uFF1B\u82E5\u8FD9\u6761\u5E7F\u64AD\u786E\u9700\u7ACB\u5373\u5524\u9192\u5168\u4F53 idle \u63A5\u6536\u65B9\uFF0C\u8BBE wake=true\uFF08\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3001\u65E0\u9700 wake\uFF09\u3002';
+var DESC_LIST = "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u90BB\u5C45\uFF08\u5305\u62EC\u4F60\u81EA\u5DF1\uFF09\u3001\u5404\u81EA\u7684\u72B6\u6001\u81EA\u8FF0\u3002";
+var DESC_STATUS = "\u66F4\u65B0\u4F60\u7684\u72B6\u6001\u81EA\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002";
+var DESC_READ = '\u624B\u52A8\u67E5\u770B\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\uFF1A\u9ED8\u8BA4 channel="all" \u5408\u5E76\u5E7F\u64AD\u4E0E\u4F60\u81EA\u5DF1\u7684\u4FE1\u7BB1\uFF1Bchannel \u53EF\u9650\u5B9A "broadcast" \u6216 "inbox"\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u3002';
+var DESC_LOCK = '\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u3002op="acquire" \u8BA4\u9886\uFF08\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF09\uFF1Bop="release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002';
+var DESC_LOCK_LIST = "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002";
+function sentBroadcast(from, id) {
+  return `${from} \u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`;
 }
-function unknownLockOp(op) {
-  return `\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`;
-}
-var MISSING_FROM_SHORT = "\u7F3A\u5C11 from\u3002";
-function illegalResource(msg) {
-  return `\u975E\u6CD5 resource\uFF1A${msg}`;
-}
-var NO_ACTIVE_LOCKS = "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
-var ACTIVE_LOCKS_HEAD = "\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A";
-function lockListLine(resource, holder, state, note) {
-  return `- ${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`;
+function sentP2p(from, to, id, expects_reply) {
+  return expects_reply ? `${from} \u5DF2\u53D1\u9001\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to} \u5E76\u8981\u6C42\u56DE\u5E94\u3002` : `${from} \u5DF2\u6295\u9012\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to}\u3002`;
 }
 var MISSING_FROM_SEND = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
 var MISSING_TO_SEND = '\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002';
@@ -32583,6 +32549,64 @@ var SEND_SELF_FORBIDDEN = "to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF
 function targetOffline(to) {
   return `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`;
 }
+var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002";
+function replyWaitsAgent(id, resp) {
+  return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u5728\u5E94\u7B54\u5230\u8FBE\u65F6\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002`;
+}
+var NO_NEIGHBORS = "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
+var REGISTRY_STALE = "\uFF08\u5728\u7EBF\u90BB\u5C45\u63A2\u6D4B\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u66F4\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
+var ONLINE_NEIGHBORS_HEAD = "\u5728\u7EBF\u90BB\u5C45\uFF1A";
+var NO_STATUS_TEXT = "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09";
+function listLine(alias, text, label) {
+  return `- ${alias}\uFF1A${text ?? NO_STATUS_TEXT}${label ? `\uFF08${label}\uFF09` : ""}`;
+}
+function statusTooLong(len, max) {
+  return `\u72B6\u6001\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`;
+}
+function statusUpdated(from) {
+  return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
+}
+var NO_MESSAGES = "\u6CA1\u6709\u6D88\u606F\u3002";
+function readLine({ ref, from, to, label, replyRef, body }) {
+  const lab = label ? ` \xB7 ${label}` : "";
+  const reply = replyRef ? ` \u21A9#${replyRef}` : "";
+  return `[#${ref} ${from}\u2192${to}${lab}${reply}] ${body}`;
+}
+function lockHeld(resource, from, reentrant) {
+  return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${resource}")\u3002`;
+}
+function lockNotHeld(resource, holder, state) {
+  return `\u274C \u4F60\u672A\u6301\u6709 ${resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${holder}\uFF08${state}\uFF09\u3002`;
+}
+var LOCK_RETRY_HINT = " \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002";
+var LOCK_WAITS_HOOK = "\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002";
+function lockWaitsAgent(resource) {
+  return `\u8981\u5728\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${resource}"\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002`;
+}
+function lockReleased(resource) {
+  return `\u2705 \u5DF2\u91CA\u653E ${resource}\u3002`;
+}
+function lockNotFound(resource) {
+  return `${resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`;
+}
+function lockNotYours(resource, holder, from) {
+  return `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
+}
+function lockReacquireWarning(resource, from) {
+  return `\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${resource}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
+}
+function unknownLockOp(op) {
+  return `\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`;
+}
+function illegalResource(msg) {
+  return `\u975E\u6CD5 resource\uFF1A${msg}`;
+}
+var NO_ACTIVE_LOCKS = "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
+var ACTIVE_LOCKS_HEAD = "\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A";
+function lockListLine(resource, holder, state, note) {
+  return `- ${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`;
+}
+var CHANNEL_ALIAS_NOT_READY = "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
 
 // common/lib/deliver.mjs
 async function maxInboxId(alias) {
@@ -32761,13 +32785,13 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
       if (wait > 0) throw new Error(broadcastTooFrequent(wait, min));
     }
     await getMessageStore().publish({ kind: "broadcast" }, row);
-    base = sentBroadcast(shortRef(row.id));
+    base = sentBroadcast(from, shortRef(row.id));
   } else {
     assertAlias(to);
     if (to === from) throw new Error(SEND_SELF_FORBIDDEN);
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to));
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
-    base = sentTo(to, shortRef(row.id));
+    base = sentP2p(from, to, shortRef(row.id), expects_reply);
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
   if (!expects_reply) return base;
@@ -32781,8 +32805,10 @@ ${replyWaitsAgent(row.id, resp)}`;
 }
 
 // plugins/neighbors/mcp/neighbors-server.mjs
-async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
-  if (!from) throw new Error(MISSING_FROM_ALIAS);
+async function lockAcquireText({ resource, wait = false, ttl_s, note }) {
+  const sid = sessionId();
+  const from = await resolveAlias(sid, aliasResolveBudget());
+  if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
   assertAlias(from);
   let r;
   try {
@@ -32795,7 +32821,7 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   const base = lockNotHeld(r.resource, r.holder, r.holderState);
   if (!wait) return `${base}${LOCK_RETRY_HINT}`;
   const reAcquire = lockReacquireWarning(r.resource, from);
-  const arm = await armLockWait(sessionId(), { id: `lock-${lockId2(r.resource)}`, resource: r.resource, from });
+  const arm = await armLockWait(sid, { id: `lock-${lockId2(r.resource)}`, resource: r.resource });
   if (arm.armed) return `${base}
 ${LOCK_WAITS_HOOK}
 ${reAcquire}`;
@@ -32803,8 +32829,9 @@ ${reAcquire}`;
 ${lockWaitsAgent(r.resource)}
 ${reAcquire}`;
 }
-async function lockReleaseText({ resource, from }) {
-  if (!from) throw new Error(MISSING_FROM_SHORT);
+async function lockReleaseText({ resource }) {
+  const from = await resolveAlias(sessionId(), aliasResolveBudget());
+  if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
   assertAlias(from);
   let r;
   try {
@@ -32820,8 +32847,11 @@ async function lockReleaseText({ resource, from }) {
 var handlers = {
   // 薄委托：发送逻辑唯一实现在 common/lib/send-core.mjs（channel 的 reply 也走它）。
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
+  // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from），与 channel reply 对称。
   async send(a) {
-    return sendMessage(a);
+    const from = await resolveAlias(sessionId(), aliasResolveBudget());
+    if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
+    return sendMessage({ ...a, from });
   },
   async list() {
     const list = await listWithStatus();
@@ -32834,8 +32864,9 @@ var handlers = {
     return `${currentTimeAnchor(now)}${ONLINE_NEIGHBORS_HEAD}
 ${lines.join("\n")}`;
   },
-  async status({ from, text }) {
-    if (!from) throw new Error(MISSING_FROM_ALIAS);
+  async status({ text }) {
+    const from = await resolveAlias(sessionId(), aliasResolveBudget());
+    if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
     assertAlias(from);
     const t = text ?? "";
     const max = statusMaxChars();
@@ -32867,9 +32898,9 @@ ${lines.join("\n")}`;
 ${lines.join("\n")}`;
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
-  async lock({ op, resource, wait = false, ttl_s, note, from }) {
-    if (op === "acquire") return lockAcquireText({ resource, wait, ttl_s, note, from });
-    if (op === "release") return lockReleaseText({ resource, from });
+  async lock({ op, resource, wait = false, ttl_s, note }) {
+    if (op === "acquire") return lockAcquireText({ resource, wait, ttl_s, note });
+    if (op === "release") return lockReleaseText({ resource });
     throw new Error(unknownLockOp(op));
   },
   async lock_list() {
@@ -32896,7 +32927,7 @@ function buildServer() {
     "send",
     {
       description: DESC_SEND,
-      inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional(), wake: external_exports.boolean().optional() }
+      inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional(), wake: external_exports.boolean().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
   );
@@ -32909,7 +32940,7 @@ function buildServer() {
     "status",
     {
       description: DESC_STATUS,
-      inputSchema: { from: aliasField, text: external_exports.string() }
+      inputSchema: { text: external_exports.string() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
   );
@@ -32925,7 +32956,7 @@ function buildServer() {
     "lock",
     {
       description: DESC_LOCK,
-      inputSchema: { op: external_exports.enum(["acquire", "release"]), resource: resourceField, wait: external_exports.boolean().optional(), ttl_s: external_exports.number().int().nonnegative().optional(), note: external_exports.string().max(200).optional(), from: aliasField }
+      inputSchema: { op: external_exports.enum(["acquire", "release"]), resource: resourceField, wait: external_exports.boolean().optional(), ttl_s: external_exports.number().int().nonnegative().optional(), note: external_exports.string().max(200).optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.lock(a) }] })
   );

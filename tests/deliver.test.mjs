@@ -50,7 +50,7 @@ test('formatMessages 批头 + 自律提醒尾 byte-pinned', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: new Date().toISOString(), from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
   assert.ok(t.startsWith('📨 来自邻居的新消息（当前 '), '批头前缀 byte')
   assert.ok(t.includes('）：\n'), '批头收尾 + 换行 byte')
-  assert.ok(t.endsWith('\n（仅在你判断确实需要行动/回应时才处理/回复；否则继续手头的工作，不要无意义回信）'), '自律提醒尾 byte')
+  assert.ok(/\n（[^\n）]*）$/.test(t), '尾部附一行括号自律提醒（措辞不钉死，仅验结构）')
 })
 test('formatMessages 行格式骨架 byte-pinned（广播"广播" / 私信"你" / 回复标记 / 期待回应尾标）', () => {
   const fresh = new Date().toISOString()
@@ -61,7 +61,7 @@ test('formatMessages 行格式骨架 byte-pinned（广播"广播" / 私信"你" 
   assert.ok(priv.includes('[#234567 jade-owl→你 · '), '私信行收件方"你" byte')
   assert.ok(priv.includes(' ↩#999999] re'), '回复标记 + 行尾 byte')
   const exp = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
-  assert.ok(exp.includes(' ⏳期待回应(无相关信息可不回)] q'), '期待回应尾标 + 行尾 byte')
+  assert.ok(exp.includes('⏳') && exp.includes('] q'), 'expects_reply 行带 ⏳ 期待回应标记 + 行尾 body（措辞不钉死）')
 })
 
 

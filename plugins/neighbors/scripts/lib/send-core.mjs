@@ -11,7 +11,7 @@ import { shortRef } from './store.mjs'
 import { sessionId, armReplyWait } from './waits.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
-import { sentBroadcast, sentTo, REPLY_WAITS_HOOK, replyWaitsAgent, MISSING_FROM_SEND, MISSING_TO_SEND, messageTooLong, broadcastTooFrequent, SEND_SELF_FORBIDDEN, targetOffline } from './messages.mjs'
+import { sentBroadcast, sentP2p, REPLY_WAITS_HOOK, replyWaitsAgent, MISSING_FROM_SEND, MISSING_TO_SEND, messageTooLong, broadcastTooFrequent, SEND_SELF_FORBIDDEN, targetOffline } from './messages.mjs'
 
 export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error(MISSING_FROM_SEND)
@@ -30,12 +30,12 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
       const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: 'broadcast' }), from, Date.now(), min)
       if (wait > 0) throw new Error(broadcastTooFrequent(wait, min))
     }
-    await getMessageStore().publish({ kind: 'broadcast' }, row); base = sentBroadcast(shortRef(row.id))
+    await getMessageStore().publish({ kind: 'broadcast' }, row); base = sentBroadcast(from, shortRef(row.id))
   } else {
     assertAlias(to)
     if (to === from) throw new Error(SEND_SELF_FORBIDDEN)
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to))
-    await getMessageStore().publish({ kind: 'inbox', alias: to, box: 'new' }, row); base = sentTo(to, shortRef(row.id))
+    await getMessageStore().publish({ kind: 'inbox', alias: to, box: 'new' }, row); base = sentP2p(from, to, shortRef(row.id), expects_reply)
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
   if (!expects_reply) return base

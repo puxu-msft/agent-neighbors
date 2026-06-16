@@ -1,4 +1,4 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,75 +10,96 @@ import { registerActive } from './helpers.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
+// send/status/lock 不再收 from：服务器从注入的 CLAUDE_CODE_SESSION_ID 经 resolveAlias 解析 .self 别名后回填。
+// 故发方测试须 (1) 设 sid（下为 's1'），(2) registerActive(别名, 's1') 建 sid→别名映射使首试命中。
+// NEIGHBORS_ALIAS_TRIES/GAP=1：未注册时不空轮询 10s（错误路径用例靠它快速返回 null）。
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
   delete process.env.NEIGHBORS_DIR
+  process.env.CLAUDE_CODE_SESSION_ID = 's1'
+  process.env.NEIGHBORS_ALIAS_TRIES = '1'
+  process.env.NEIGHBORS_ALIAS_GAP_MS = '1'
   ensureDirs()
 })
+afterEach(() => {
+  delete process.env.CLAUDE_CODE_SESSION_ID
+  delete process.env.NEIGHBORS_ALIAS_TRIES
+  delete process.env.NEIGHBORS_ALIAS_GAP_MS
+})
 test('send 广播写文件', async () => {
-  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'hi' }), /已发送/)
+  await registerActive('amber-fox', 's1')
+  assert.match(await handlers.send({ to: 'broadcast', body: 'hi' }), /已发送/)
   const rows = listMessages(broadcastDir())
   assert.equal(rows.length, 1); assert.equal(rows[0].body, 'hi'); assert.ok(rows[0].id)
+  assert.equal(rows[0].from, 'amber-fox', 'from 由服务器从 sid 解析回填')
 })
 test('send 点对点校验在线并写 inbox/new', async () => {
+  await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
-  await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '私信' })
+  await handlers.send({ to: 'jade-owl', body: '私信' })
   assert.equal(listMessages(inboxNew('jade-owl'))[0].body, '私信')
 })
 test('send 目标不在线报错', async () => {
-  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'ghost', body: 'x' }), /不在线|不存在/)
+  await registerActive('amber-fox', 's1')
+  await assert.rejects(() => handlers.send({ to: 'ghost', body: 'x' }), /不在线|不存在/)
 })
-test('send 缺 from 报错', async () => {
-  await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /from/)
+test('send 会话别名未就绪报错（不再要模型填 from）', async () => {
+  // 不注册 s1 的 .self → resolveAlias 即返回 null（TRIES=1，无轮询）。
+  await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /尚未就绪|稍后重试/)
 })
 test('send 默认不限 body 长度（信任）；设 MESSAGE_MAX_CHARS 后过长被拒', async () => {
-  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(50000) }), /已发送/)
+  await registerActive('amber-fox', 's1')
+  assert.match(await handlers.send({ to: 'broadcast', body: 'x'.repeat(50000) }), /已发送/)
   process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS = '100'
   try {
-    await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(101) }), /过长|精简|拆分/)
-    assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(100) }), /已发送/)
+    await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x'.repeat(101) }), /过长|精简|拆分/)
+    assert.match(await handlers.send({ to: 'broadcast', body: 'x'.repeat(100) }), /已发送/)
   } finally {
     delete process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS
   }
 })
 test('send 拒绝自发自收（to===from）', async () => {
-  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'amber-fox', body: 'x' }), /自己|self|自发自收/)
+  await registerActive('amber-fox', 's1')
+  await assert.rejects(() => handlers.send({ to: 'amber-fox', body: 'x' }), /自己|self|自发自收/)
 })
 test('status 默认不限长度（信任）；设 STATUS_MAX_CHARS 后过长被拒', async () => {
-  assert.match(await handlers.status({ from: 'amber-fox', text: 'x'.repeat(50000) }), /已更新/)
+  await registerActive('amber-fox', 's1')
+  assert.match(await handlers.status({ text: 'x'.repeat(50000) }), /已更新/)
   process.env.CLAUDE_PLUGIN_OPTION_STATUS_MAX_CHARS = '100'
   try {
-    await assert.rejects(() => handlers.status({ from: 'amber-fox', text: 'x'.repeat(101) }), /过长|精简/)
-    assert.match(await handlers.status({ from: 'amber-fox', text: 'x'.repeat(100) }), /已更新/)
+    await assert.rejects(() => handlers.status({ text: 'x'.repeat(101) }), /过长|精简/)
+    assert.match(await handlers.status({ text: 'x'.repeat(100) }), /已更新/)
   } finally {
     delete process.env.CLAUDE_PLUGIN_OPTION_STATUS_MAX_CHARS
   }
 })
 test('send 广播限频：设 BROADCAST_MIN_INTERVAL 后过频被拒；点对点不受限', async () => {
+  await registerActive('amber-fox', 's1')
   process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL = '60'
   try {
-    assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '一' }), /已发送/)
-    await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: '二' }), /过于频繁|等/)
+    assert.match(await handlers.send({ to: 'broadcast', body: '一' }), /已发送/)
+    await assert.rejects(() => handlers.send({ to: 'broadcast', body: '二' }), /过于频繁|等/)
     await registerActive('jade-owl', 's2') // 点对点不受广播限频影响
-    assert.match(await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '私' }), /已发送/)
+    assert.match(await handlers.send({ to: 'jade-owl', body: '私' }), /jade-owl/)
   } finally {
     delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL
   }
 })
 test('send 广播默认不限频', async () => {
-  await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '1' })
-  assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '2' }), /已发送/)
+  await registerActive('amber-fox', 's1')
+  await handlers.send({ to: 'broadcast', body: '1' })
+  assert.match(await handlers.send({ to: 'broadcast', body: '2' }), /已发送/)
 })
 test('status 更新后 list 呈现', async () => {
   await registerActive('amber-fox', 's1')
-  await handlers.status({ from: 'amber-fox', text: '正在写测试' })
+  await handlers.status({ text: '正在写测试' })
   const t = await handlers.list({})
   assert.match(t, /amber-fox/); assert.match(t, /正在写测试/)
 })
 test('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   await registerActive('amber-fox', 's1')
-  await handlers.status({ from: 'amber-fox', text: '改 auth' })
+  await handlers.status({ text: '改 auth' })
   const t = await handlers.list({})
   assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。在线邻居：/, '带当前时间锚点')
   assert.match(t, /amber-fox：改 auth（(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）/, '精简绝对时间')
@@ -94,7 +115,7 @@ test('list 在注册表疑似格式失效时给出降级提示', async () => {
   mkdirSync(sdir, { recursive: true })
   writeFileSync(join(sdir, 'weird.json'), JSON.stringify({ nope: 1 })) // 无合规记录
   const t = await handlers.list({})
-  assert.match(t, /在线发现.*失效|更新插件/)
+  assert.match(t, /失效|更新.*插件/)
   assert.match(t, /收发不受影响|不受影响/)
 })
 test('read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
@@ -130,22 +151,22 @@ test('read 显示 #编号与回复标记（线程化）', async () => {
   assert.match(t, /#234567/, '原帖应有自身短号')
   assert.match(t, /↩#234567/, '回帖应标注回复了 #234567')
 })
-test('安全：status 的 from 含路径穿越被拒，且不写出目录外', async () => {
-  await assert.rejects(() => handlers.status({ from: '../../../../../../tmp/PWNED', text: 'x' }), /非法别名/)
-})
 test('安全：read 的 as 含路径穿越被拒', async () => {
   await assert.rejects(() => handlers.read({ as: '../../../../etc/x' }), /非法别名/)
 })
 test('安全：send 的 to 含路径穿越被拒', async () => {
-  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: '../../../tmp/evil', body: 'x' }), /非法别名/)
+  await registerActive('amber-fox', 's1')
+  await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
 test('懒创建：list/read 空项目不抛错；send 自建落盘', async () => {
   assert.match(await handlers.list({}), /没有其他在线邻居/)
   assert.match(await handlers.read({ as: 'amber-fox' }), /没有消息/)
-  await handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'hi' })
+  await registerActive('amber-fox', 's1') // send 前建发方 sid→别名映射
+  await handlers.send({ to: 'broadcast', body: 'hi' })
   assert.equal(listMessages(broadcastDir())[0].body, 'hi')
 })
 test('buildServer 注册 6 个工具并经 MCP 协议可调用', async () => {
+  await registerActive('amber-fox', 's1')
   const server = buildServer()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'test', version: '0' })
@@ -154,7 +175,7 @@ test('buildServer 注册 6 个工具并经 MCP 协议可调用', async () => {
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
     ['list', 'lock', 'lock_list', 'read', 'send', 'status'])
-  const res = await client.callTool({ name: 'send', arguments: { from: 'amber-fox', to: 'broadcast', body: 'hi-mcp' } })
+  const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal(listMessages(broadcastDir())[0].body, 'hi-mcp')
   await client.close()

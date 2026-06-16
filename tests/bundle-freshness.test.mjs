@@ -10,6 +10,7 @@ import { buildBundle, ENTRIES, LIB_SRC, LIB_DEST, listLibFiles } from '../build/
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { buildServer } from '../plugins/neighbors/mcp/neighbors-server.bundle.mjs'
+import { writeSelf } from '../common/lib/identity.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const abs = (p) => join(ROOT, p)
@@ -45,13 +46,17 @@ test(`生成的 ${LIB_DEST} 与 ${LIB_SRC} 字节一致（递归，若失败请�
 test('bundle 可执行：经 MCP 协议调 send（运行打包的 ulid/zod）', async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'bsmoke-')))
   delete process.env.NEIGHBORS_DIR
+  process.env.CLAUDE_CODE_SESSION_ID = 'smoke-sid' // send 不再收 from，发方别名由服务器从 sid 解析
+  process.env.NEIGHBORS_ALIAS_TRIES = '1'
+  await writeSelf('smoke-sid', 'amber-fox')
   const server = buildServer()
   const [ct, st] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 't', version: '0' })
   await Promise.all([server.connect(st), client.connect(ct)])
-  const res = await client.callTool({ name: 'send', arguments: { from: 'amber-fox', to: 'broadcast', body: 'bundle-smoke' } })
+  const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'bundle-smoke' } })
   assert.match(res.content[0].text, /已发送/)
   await client.close()
+  delete process.env.CLAUDE_CODE_SESSION_ID; delete process.env.NEIGHBORS_ALIAS_TRIES
 })
 
 // install-by-copy 自包含证明（chat bundle，镜像下面的 channel 用例）：复制到无 sibling 临时目录仍可握手。

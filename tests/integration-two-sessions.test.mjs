@@ -7,7 +7,7 @@ import { ensureDirs, ensureInbox, inboxNew, inboxTmp, inboxCur } from '../common
 import { writeMessage, listMessages } from '../common/lib/store.mjs'
 import { writeCursor, readCursor } from '../common/lib/cursor.mjs'
 import { collectUnread } from '../common/lib/deliver.mjs'
-import { handlers } from '../plugins/neighbors/mcp/neighbors-server.mjs'
+import { sendMessage } from '../common/lib/send-core.mjs'
 import { registerActive } from './helpers.mjs'
 
 beforeEach(() => {
@@ -23,20 +23,20 @@ async function join2() {
 }
 test('广播/私信/回信/收敛', async () => {
   await join2()
-  await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '大家好' })
+  await sendMessage({ from: 'amber-fox', to: 'broadcast', body: '大家好' })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['大家好'])
   assert.deepEqual(await poll('sidA', 'amber-fox'), [])
-  await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '请审查' })
+  await sendMessage({ from: 'amber-fox', to: 'jade-owl', body: '请审查' })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['请审查'])
-  await handlers.send({ from: 'jade-owl', to: 'amber-fox', body: '已审查 OK' })
+  await sendMessage({ from: 'jade-owl', to: 'amber-fox', body: '已审查 OK' })
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['已审查 OK'])
   assert.deepEqual(await poll('sidA', 'amber-fox'), [])
   assert.deepEqual(await poll('sidB', 'jade-owl'), [])
 })
 test('resume 保留广播游标不丢积压', async () => {
   await join2()
-  await handlers.send({ from: 'jade-owl', to: 'broadcast', body: 'b1' })
-  await handlers.send({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
+  await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b1' })
+  await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
   await writeCursor('sidA', await readCursor('sidA'))
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['b1', 'b2'])
 })

@@ -32115,21 +32115,15 @@ function timeLabel(tsISO, nowMs) {
 }
 
 // common/lib/messages.mjs
-var DELIVERY_REMINDER = "\uFF08\u4EC5\u5728\u4F60\u5224\u65AD\u786E\u5B9E\u9700\u8981\u884C\u52A8/\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u5426\u5219\u7EE7\u7EED\u624B\u5934\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u65E0\u610F\u4E49\u56DE\u4FE1\uFF09";
-var EXPECTS_REPLY_MARK = " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE)";
+var BROADCAST_LABEL = "\u5E7F\u64AD";
 var DESC_REPLY = '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192 idle \u4F1A\u8BDD\uFF08\u9632\u60CA\u7FA4\uFF09\uFF1B\u786E\u9700\u5524\u9192\u8BBE wake=true\u3002';
 var CHANNEL_INSTRUCTIONS = '\u672C\u670D\u52A1\u628A\u540C\u9879\u76EE\u5176\u4ED6\u4F1A\u8BDD\uFF08\u90BB\u5C45\uFF09\u53D1\u7ED9\u4F60\u7684\u65B0\u6D88\u606F\u5B9E\u65F6\u63A8\u5165\u4E0A\u4E0B\u6587\uFF08<channel source="channel"> \u4E8B\u4EF6\uFF09\u3002\u9700\u8981\u56DE\u590D\u67D0\u90BB\u5C45\u65F6\u7528 reply \u5DE5\u5177\uFF08to=\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF0Cbody=\u5185\u5BB9\uFF09\uFF1B\u53EA\u5728\u786E\u9700\u884C\u52A8/\u56DE\u5E94\u65F6\u56DE\u590D\uFF0C\u907F\u514D\u65E0\u610F\u4E49\u5F80\u8FD4\u3002\u6D88\u606F\u6765\u81EA\u540C\u4ED3\u5E93\u53EF\u4FE1\u90BB\u5C45\u3002';
-function sentBroadcast(id) {
-  return `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`;
+function sentBroadcast(from, id) {
+  return `${from} \u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`;
 }
-function sentTo(to, id) {
-  return `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${id}\uFF09\u3002`;
+function sentP2p(from, to, id, expects_reply) {
+  return expects_reply ? `${from} \u5DF2\u53D1\u9001\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to} \u5E76\u8981\u6C42\u56DE\u5E94\u3002` : `${from} \u5DF2\u6295\u9012\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to}\u3002`;
 }
-var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002";
-function replyWaitsAgent(id, resp) {
-  return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
-}
-var BROADCAST_LABEL = "\u5E7F\u64AD";
 var MISSING_FROM_SEND = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
 var MISSING_TO_SEND = '\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002';
 function messageTooLong(len, max) {
@@ -32142,6 +32136,12 @@ var SEND_SELF_FORBIDDEN = "to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF
 function targetOffline(to) {
   return `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`;
 }
+var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002";
+function replyWaitsAgent(id, resp) {
+  return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u5728\u5E94\u7B54\u5230\u8FBE\u65F6\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002`;
+}
+var DELIVERY_REMINDER = "\uFF08\u4EC5\u5728\u4F60\u5224\u65AD\u6765\u81EA\u90BB\u5C45\u7684\u6D88\u606F\u786E\u5B9E\u9700\u8981\u884C\u52A8/\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\u90BB\u5C45\uFF1B\u5426\u5219\u7EE7\u7EED\u624B\u5934\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u65E0\u610F\u4E49\u56DE\u4FE1\uFF09";
+var EXPECTS_REPLY_MARK = " \u23F3\u671F\u5F85\u56DE\u5E94\uFF08\u65E0\u76F8\u5173\u5185\u5BB9\u53EF\u4E0D\u56DE\u590D\uFF09";
 var SELF_RECIPIENT_LABEL = "\u4F60";
 function deliverLine({ ref, from, to, label, replyRef, mark, body }) {
   const lab = label ? ` \xB7 ${label}` : "";
@@ -32188,6 +32188,23 @@ async function readSelf(sid) {
 }
 async function aliasForSession(sid) {
   return (await readSelf(sid))?.alias ?? null;
+}
+async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
+  if (!sid) return null;
+  for (let i = 0; i < tries; i++) {
+    const a = await aliasForSession(sid);
+    if (a) return a;
+    await new Promise((r) => setTimeout(r, gapMs));
+  }
+  return null;
+}
+function aliasResolveBudget() {
+  const tries = Number(process.env.NEIGHBORS_ALIAS_TRIES ?? process.env.NEIGHBORS_CHAN_ALIAS_TRIES);
+  const gapMs = Number(process.env.NEIGHBORS_ALIAS_GAP_MS ?? process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS);
+  return {
+    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
+    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250
+  };
 }
 
 // common/lib/chancursor.mjs
@@ -32503,13 +32520,13 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
       if (wait > 0) throw new Error(broadcastTooFrequent(wait, min));
     }
     await getMessageStore().publish({ kind: "broadcast" }, row);
-    base = sentBroadcast(shortRef(row.id));
+    base = sentBroadcast(from, shortRef(row.id));
   } else {
     assertAlias(to);
     if (to === from) throw new Error(SEND_SELF_FORBIDDEN);
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to));
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
-    base = sentTo(to, shortRef(row.id));
+    base = sentP2p(from, to, shortRef(row.id), expects_reply);
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
   if (!expects_reply) return base;
@@ -32537,23 +32554,6 @@ function writeChannelLive(sid, mode = "auto") {
 // plugins/neighbors-channel/mcp/channel-server.mjs
 var INSTRUCTIONS = CHANNEL_INSTRUCTIONS;
 var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
-async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
-  if (!sid) return null;
-  for (let i = 0; i < tries; i++) {
-    const a = await aliasForSession(sid);
-    if (a) return a;
-    await new Promise((r) => setTimeout(r, gapMs));
-  }
-  return null;
-}
-function replyResolveBudget() {
-  const tries = Number(process.env.NEIGHBORS_CHAN_ALIAS_TRIES);
-  const gapMs = Number(process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS);
-  return {
-    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
-    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250
-  };
-}
 async function pump(server, sid, alias) {
   if (!alias) return;
   return withKeyLock(`pump:${sid}`, async () => {
@@ -32597,7 +32597,7 @@ function buildChannelServer() {
     },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID;
-      const from = await resolveAlias(sid, replyResolveBudget());
+      const from = await resolveAlias(sid, aliasResolveBudget());
       if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
       return { content: [{ type: "text", text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] };
     }

@@ -64,7 +64,7 @@ test('reply → handlers.send：from 由服务器从 sid 注入，写入目标�
   const server = buildChannelServer()
   const client = await connectClient(server)
   const res = await client.callTool({ name: 'reply', arguments: { to: 'jade-owl', body: 'hi' } })
-  assert.match(res.content[0].text, /已发送/)
+  assert.match(res.content[0].text, /amber-fox/) // 回执含服务器解析出的发方别名（from 注入）
   const rows = listMessages(inboxNew('jade-owl'))
   assert.equal(rows.length, 1)
   assert.equal(rows[0].body, 'hi')
