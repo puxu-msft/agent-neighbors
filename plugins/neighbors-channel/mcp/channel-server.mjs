@@ -9,7 +9,7 @@ import { getMessageStore } from '../../../common/lib/storage/index.mjs'
 import { aliasForSession } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { DESC_REPLY, CHANNEL_INSTRUCTIONS } from '../../../common/lib/messages.mjs'
+import { DESC_REPLY, CHANNEL_INSTRUCTIONS, CHANNEL_ALIAS_NOT_READY } from '../../../common/lib/messages.mjs'
 import { writeChannelLive } from '../../../common/lib/channelmark.mjs'
 import { deliveryMode } from '../../../common/lib/config.mjs'
 import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
@@ -93,7 +93,7 @@ export function buildChannelServer() {
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
       const from = await resolveAlias(sid, replyResolveBudget())
-      if (!from) throw new Error('本会话别名尚未就绪，请稍后重试。')
+      if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
       return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] }
     })
   return server

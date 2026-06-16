@@ -32148,6 +32148,7 @@ function deliverLine({ ref, from, to, label, replyRef, mark, body }) {
 function deliveryBatchHead(now) {
   return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A`;
 }
+var CHANNEL_ALIAS_NOT_READY = "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
 
 // common/lib/deliver.mjs
 function broadcastShouldWake(m) {
@@ -32594,7 +32595,7 @@ function buildChannelServer() {
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID;
       const from = await resolveAlias(sid, replyResolveBudget());
-      if (!from) throw new Error("\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+      if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
       return { content: [{ type: "text", text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] };
     }
   );

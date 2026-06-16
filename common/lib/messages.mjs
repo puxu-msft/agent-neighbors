@@ -168,4 +168,8 @@ export function personaIdleArmHint(root, sid, alias) {
     `  。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`
 }
 
-// 下一阶段（待逐组锁下 byte-exact）：H channel 报错。
+// ── channel-server 报错（group H；channel-server.test byte-pin 钉死）──
+// reply 别名懒解析超预算时抛此（pump 复用 formatMessages，随 group D 已单点化）。
+export const CHANNEL_ALIAS_NOT_READY = '本会话别名尚未就绪，请稍后重试。'
+
+// 全部 A–H 组完成：所有 inline agent/用户面文本已单点化进本文件（option 2）。
