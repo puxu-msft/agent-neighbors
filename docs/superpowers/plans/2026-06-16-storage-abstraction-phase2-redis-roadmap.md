@@ -39,3 +39,27 @@ Both green (fs + redis) ⇒ the abstraction is proven backend-agnostic.
 - **P7 — Merge:** full FS+Redis green; `npm test` (Redis tests skip if no redis, run when present); merge to main (rebuild bundles canonically); notify.
 
 ## Per-milestone plan files: `docs/superpowers/plans/2026-06-16-storage-2-p{N}-<slug>.md`
+
+---
+
+## STATUS: COMPLETE（2026-06-16，已合入 main @ 8846bfe，413/413 全绿）
+
+P1–P5（5 端口 Redis 适配器 + 契约复跑）、P6（跨机）、P7（合并）全部完成：
+- **P6.0** main 并入分支（仅 docs/memory，零代码重叠）。
+- **P6.1** 锁原子 `acquireExclusive`（防跨进程双授）。**设计经对抗审查否决了全局 gate 与朴素全-Lua-重算**：
+  reclaimable/overlap 判定留 JS（端口无关、保 per-port 后端混用），仅「偷可回收 + 残留重叠即中止 + SET NX 建己」
+  由单段原子 Lua 提交。Redis 上 verify-min 是首要跨 canonical 去重（in-process mutex 跨进程零作用）。
+  含 Lua guard 镜像 isLockRec（holder_alias）+ 同 canonical DEAD 回收修复（均后台对抗审查/自审捕获）。
+- **P6.2a** 投递路径 `_order` 迁移（deliver 6 处 + on-session-start 基线端口化）。FS 下 `_order===id` 行为零变化。
+- **P6.3** 别名原子认领 §7a（自愈式：LockStore.tryCreate + aliveState 死者回收 + 启动宽限护窗）。
+- **P6.4** 跨机 repoKey（git 根提交哈希派生 namespace，跨克隆/跨机稳定）。
+- **P6.5** 双 actor 跨机集成测试（seq 抗时钟偏移 / 锁原子 / 服务端 TIME 存活 / 别名唯一 / wake）。
+- **P7** FF 合并 main，bundle 规范（worktree==main 构建），`npm install` 装 redis optionalDep，413/413 0 skip。
+
+### 延后的 follow-up（非 Redis 硬阻塞，已记录）
+1. **P6.2b**：`chancursor.mjs` + `channel-server.mjs` 的 channel 推送游标仍按 `m.id` 比较 → 跨机应迁 `_order`。
+   非硬阻塞（m.id 总是串、单机可用；跨机仅推送去重轻微毛刺）。与 crimson-fox 的 channel-dedup 纠缠，
+   宜由 dedup owner 收口时一并迁移（已点对点知会 crimson-fox）。
+2. **gc-on-Redis**：`gc.mjs` 完全 FS 耦合（readdirSync/unlinkSync）→ Redis 后端下 gc 是 no-op，死会话元数据/
+   已读广播在 Redis 永不回收（**存储泄漏，非正确性问题**）。需后续把 gc 三件套（gcBroadcast/gcInboxCur/
+   gcDeadSessions）改为经端口（LivenessStore/KVStore/MessageStore）跨后端工作。别名认领靠自愈回收，不依赖 gc。
