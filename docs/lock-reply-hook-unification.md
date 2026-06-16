@@ -61,3 +61,11 @@
 4. wait 记录 GC → 每次 hook 运行 prune + SessionStart 兜底。
 5. agent 路径回归 → snapshot 测试。
 6. `scripts/lib` 镜像漂移 → 新 `waits.mjs` 双份字节一致,freshness 测试覆盖。
+
+## 5. 后续增量(follow-up,未实现)
+
+从 scarlet-heron 的配置作用域审查交接(通用三层分层原则见记忆 `config-scope-request-vs-session-vs-plugin`,此处为 neighbors 项目落地项):
+
+- **REQUEST_DEFAULT_TIMEOUT → 请求级 `reply_timeout`**:「等应答多久」是每次 expects_reply 的属性(发起方知急/缓)。现 `armReplyWait` 用全局 `requestDefaultTimeout()` 算 deadline(已留接口);增量 = `send`/`reply` 加 `reply_timeout` 参数覆盖、全局值兜底。
+- **IDLE_WATCH → 会话级**:「本会话是否接受被唤醒」是接收方 do-not-disturb,与发送方 `wake`(请求级 `m.wake`)正交;可 SessionStart 播种为 `.self` 属性。
+- **channel pump 不遵守 `m.wake` → 广播惊群**(本会话发现,2026-06-16):`channel-server.mjs::pump`(:58-61)推广播不检查 `m.wake`,channel 模式下所有广播(含 advisory)唤醒所有 idle 会话——scarlet-heron 的防惊群在 channel 路径完全失效(已亲历验证:被一条 advisory 广播从 idle 唤醒)。注:私信经 channel **能**正确唤醒 idle(让位对私信安全,已验证);问题仅在广播绕过 `m.wake`。修复非简单加 `&& m.wake`:wake=false 广播不推会与 chancursor 游标区间去重冲突(夹在 wake=true 之间的 wake=false 广播被游标误判"已推"→ 钩子抑制 → 丢消息),需重做 pump 的「推哪些 + 游标怎么推进 + 去重怎么判」一致性;与 crimson-fox 的 Step3(channel 内容去重)同片代码,需三方协调。
