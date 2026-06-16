@@ -17,12 +17,12 @@ beforeEach(() => {
   ensureDirs()
 })
 async function poll(sid, alias) { const { messages, commit } = await collectUnread(sid, alias); await commit(); return messages.map((m) => m.body) }
-function join2() {
-  ensureInbox('amber-fox'); registerActive('amber-fox', 'sidA'); writeCursor('sidA', { broadcast: null })
-  ensureInbox('jade-owl'); registerActive('jade-owl', 'sidB'); writeCursor('sidB', { broadcast: null })
+async function join2() {
+  ensureInbox('amber-fox'); await registerActive('amber-fox', 'sidA'); writeCursor('sidA', { broadcast: null })
+  ensureInbox('jade-owl'); await registerActive('jade-owl', 'sidB'); writeCursor('sidB', { broadcast: null })
 }
 test('广播/私信/回信/收敛', async () => {
-  join2()
+  await join2()
   await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '大家好' })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['大家好'])
   assert.deepEqual(await poll('sidA', 'amber-fox'), [])
@@ -34,7 +34,7 @@ test('广播/私信/回信/收敛', async () => {
   assert.deepEqual(await poll('sidB', 'jade-owl'), [])
 })
 test('resume 保留广播游标不丢积压', async () => {
-  join2()
+  await join2()
   await handlers.send({ from: 'jade-owl', to: 'broadcast', body: 'b1' })
   await handlers.send({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
   await writeCursor('sidA', await readCursor('sidA'))

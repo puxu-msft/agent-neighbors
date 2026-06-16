@@ -11,7 +11,7 @@ import { drainResolved } from './lib/waits.mjs'
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
-const alias = aliasForSession(sid)
+const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 await beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）
 

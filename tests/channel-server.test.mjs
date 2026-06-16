@@ -58,9 +58,9 @@ test('工具列表含 reply（to/body schema）', async () => {
 
 test('reply → handlers.send：from 由服务器从 sid 注入，写入目标信箱', async () => {
   const sid = 'sid-amber'
-  writeSelf(sid, 'amber-fox')
+  await writeSelf(sid, 'amber-fox')
   process.env.CLAUDE_CODE_SESSION_ID = sid
-  registerActive('jade-owl', 'sid-jade')
+  await registerActive('jade-owl', 'sid-jade')
   const server = buildChannelServer()
   const client = await connectClient(server)
   const res = await client.callTool({ name: 'reply', arguments: { to: 'jade-owl', body: 'hi' } })
@@ -74,7 +74,7 @@ test('reply → handlers.send：from 由服务器从 sid 注入，写入目标�
 
 test('push：新邻居消息推一次；游标推进后第二次不再推', async () => {
   const sid = 'sid-amber'
-  writeSelf(sid, 'amber-fox')
+  await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信内容', reply_to: null })
@@ -92,7 +92,7 @@ test('push：新邻居消息推一次；游标推进后第二次不再推', asyn
 
 test('并发 pump 不重复推送（per-sid 串行）', async () => {
   const sid = 'sid-amber'
-  writeSelf(sid, 'amber-fox')
+  await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   // 一条广播新消息：两次重叠 pump 在加锁前都会读到同一 null 游标。
   writeMessage(broadcastDir(), broadcastTmpDir(),
@@ -107,7 +107,7 @@ test('并发 pump 不重复推送（per-sid 串行）', async () => {
 
 test('self-echo 抑制：from===自己别名的消息不推', async () => {
   const sid = 'sid-amber'
-  writeSelf(sid, 'amber-fox')
+  await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null })
@@ -119,7 +119,7 @@ test('self-echo 抑制：from===自己别名的消息不推', async () => {
 
 test('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
   const sid = 'sid-amber'
-  writeSelf(sid, 'amber-fox')
+  await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'x', reply_to: null })
@@ -162,7 +162,7 @@ test('存活标记原语：deliveryMode≠hooks 时 writeChannelLive 写出新�
 
 test('pump 推进 cursor 但原样保留 init 写下的 Base（基线永不变）', async () => {
   const sid = 'sid-base'
-  writeSelf(sid, 'amber-fox')
+  await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   // 模拟 main() init：Base = inbox 当前 max，cursor = 同值；broadcast 侧留 null。
   await writeChanCursor(sid, { broadcast: null, inbox: '00BASE', broadcastBase: null, inboxBase: '00BASE' })

@@ -3,6 +3,7 @@ import { writeCursor } from './lib/cursor.mjs'
 import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
 import { pickAndClaimAlias, claimAlias } from './lib/alias-claim.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
+import { beat } from './lib/heartbeat.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 import { gcLocks } from './lib/locks.mjs'
@@ -14,7 +15,7 @@ const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
 
-let alias = readSelf(sid)?.alias
+let alias = (await readSelf(sid))?.alias
 const firstStart = !alias
 // resume：重申自己的别名认领（幂等）；若旧别名已被他人活会话占（极少）→ 置空改挑新名。
 if (alias && !(await claimAlias(alias, sid))) alias = null
@@ -28,7 +29,8 @@ if (firstStart) {
   const maxB = await getMessageStore().maxId({ kind: 'broadcast' })
   if (maxB !== null) await writeCursor(sid, { broadcast: maxB })
 }
-writeSelf(sid, alias) // 总是写：首启登记 + resume 刷新 mtime（仍只触及 .self，足迹不变）
+await writeSelf(sid, alias) // 总是写身份记录（首启创建 / resume 合并保留 beat_ts）
+await beat(sid) // 建后端正确的 beat_ts（writeSelf 不再设）→ 会话即刻可寻址/上线
 
 try { await gc(Date.now(), sid) } catch {}
 try { await gcLocks() } catch {}

@@ -26,7 +26,7 @@ const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母
 async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
   if (!sid) return null
   for (let i = 0; i < tries; i++) {
-    const a = aliasForSession(sid)
+    const a = await aliasForSession(sid)
     if (a) return a
     await new Promise((r) => setTimeout(r, gapMs))
   }

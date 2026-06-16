@@ -25,29 +25,29 @@ function runHook(input, extraEnv = {}) {
     encoding: 'utf8',
   })
 }
-function seed() {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+async function seed() {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '有问题', reply_to: null })
 }
-test('有未读 decision:block 含提醒', () => {
-  seed()
+test('有未读 decision:block 含提醒', async () => {
+  await seed()
   const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
   assert.equal(p.decision, 'block'); assert.match(p.reason, /有问题/); assert.match(p.reason, /不要为了回复/)
 })
-test('无未读放行', () => {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+test('无未读放行', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }).trim(), '')
 })
-test('stop_hook_active 为真仍 block', () => {
-  seed(); assert.equal(JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: true })).decision, 'block')
+test('stop_hook_active 为真仍 block', async () => {
+  await seed(); assert.equal(JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: true })).decision, 'block')
 })
 
 const CAP = { CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP: '2' }
 const pm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'amber-fox', body, reply_to: null })
 const bm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null })
 
-test('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(不丢)', () => {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+test('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(不丢)', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'm1'))
   assert.equal(JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)).decision, 'block')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01B', 'm2'))
@@ -58,7 +58,7 @@ test('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(�
 })
 
 test('续跑上限：广播 cap=2 命中上限不推进游标(不丢)', async () => {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   writeMessage(broadcastDir(), broadcastTmpDir(), bm('01A', 'b1'))
   runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)
   writeMessage(broadcastDir(), broadcastTmpDir(), bm('01B', 'b2'))
@@ -75,8 +75,8 @@ function seedChannelLive(sid, chan) {
   writeChanCursor(sid, chan)
 }
 
-test('channel 模式：全部未读都已被 channel 推送 → Stop 不 block，commit，重置链', () => {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+test('channel 模式：全部未读都已被 channel 推送 → Stop 不 block，commit，重置链', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   // 私信 01A 落在 (Base=00, cursor=01A] = 已推送 → display 空
   seedChannelLive('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'already'))
@@ -85,8 +85,8 @@ test('channel 模式：全部未读都已被 channel 推送 → Stop 不 block�
   assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), [], '仍须 commit（移出 new）')
 })
 
-test('channel 模式：部分未读未被推送 → Stop block 且只注入 display 子集', () => {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+test('channel 模式：部分未读未被推送 → Stop block 且只注入 display 子集', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   seedChannelLive('sidA', { broadcast: null, inbox: '02', broadcastBase: null, inboxBase: '01' })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('00', 'backlog'))  // 显示
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('02', 'pushed'))   // 抑制
@@ -100,8 +100,8 @@ test('channel 模式：部分未读未被推送 → Stop block 且只注入 disp
   assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), [])
 })
 
-test('auto 模式（marker=auto）→ 不去重，已推送也照常 block（Step-1 行为保留）', () => {
-  writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+test('auto 模式（marker=auto）→ 不去重，已推送也照常 block（Step-1 行为保留）', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   writeChannelLive('sidA', 'auto')
   writeChanCursor('sidA', { broadcast: null, inbox: '01A', broadcastBase: null, inboxBase: '00' })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), pm('01A', 'would-be-pushed'))

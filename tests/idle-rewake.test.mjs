@@ -43,7 +43,7 @@ function runRewake(sid, extraEnv = {}) {
 }
 
 test('有未读 → exit 2（触发 asyncRewake 唤醒）', async () => {
-  registerActive(ALIAS, 's-unread') // 活跃会话 + .self（alias 可解析）
+  await registerActive(ALIAS, 's-unread') // 活跃会话 + .self（alias 可解析）
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('01C', 'jade-owl', ALIAS, 'hi'))
   const code = await runRewake('s-unread', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 2)
@@ -51,14 +51,14 @@ test('有未读 → exit 2（触发 asyncRewake 唤醒）', async () => {
 
 // ── 复合谓词端到端（验证 idle-rewake 真传了 {lockFree,hasReply,hasFromAfter} dep，而非仅单元 mock）──
 test('lock-free wait 满足（无冲突锁）→ exit 2（无消息也唤醒，证明 lockFree dep 接线）', async () => {
-  registerActive(ALIAS, 's-lock')
+  await registerActive(ALIAS, 's-lock')
   await writeWait('s-lock', { id: 'lock-x', kind: 'lock-free', resource: 'src/x', deadline: 9e15 })
   const code = await runRewake('s-lock', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
   assert.equal(code, 2)
 })
 
 test('channel 存活 + 有 lock-wait → 不让位（§2e override）：lock-free 满足 → exit 2', async () => {
-  registerActive(ALIAS, 's-lockchan')
+  await registerActive(ALIAS, 's-lockchan')
   writeChannelLive('s-lockchan', 'channel') // 标记新鲜：无 lock-wait 时本应让位 exit 0
   await writeWait('s-lockchan', { id: 'lock-x', kind: 'lock-free', resource: 'src/x', deadline: 9e15 })
   const code = await runRewake('s-lockchan', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
@@ -66,7 +66,7 @@ test('channel 存活 + 有 lock-wait → 不让位（§2e override）：lock-fre
 })
 
 test('reply wait 过期 → exit 2 且 settleWaits 删 wait + 写 .resolved(timeout)（端到端真 deps）', async () => {
-  registerActive(ALIAS, 's-replyto')
+  await registerActive(ALIAS, 's-replyto')
   await writeWait('s-replyto', { id: 'reply-x', kind: 'reply', reqId: '01ABC', deadline: 1 }) // 已过期
   const code = await runRewake('s-replyto', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
   assert.equal(code, 2, 'reply 超时也唤醒')
@@ -75,27 +75,27 @@ test('reply wait 过期 → exit 2 且 settleWaits 删 wait + 写 .resolved(time
 })
 
 test('无消息 + 短超时 → exit 0（不唤醒）', async () => {
-  registerActive(ALIAS, 's-idle')
+  await registerActive(ALIAS, 's-idle')
   const code = await runRewake('s-idle', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 0)
 })
 
 test('禁用（IDLE_WATCH=0）→ 立即 exit 0', async () => {
-  registerActive(ALIAS, 's-off')
+  await registerActive(ALIAS, 's-off')
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('01D', 'jade-owl', ALIAS, 'hi')) // 即便有未读，禁用也不唤醒
   const code = await runRewake('s-off', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH: '0' })
   assert.equal(code, 0)
 })
 
 test('agent 模式 → 立即 exit 0（不监听，让旧版 watcher-run 接管）', async () => {
-  registerActive(ALIAS, 's-agent')
+  await registerActive(ALIAS, 's-agent')
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('01E', 'jade-owl', ALIAS, 'hi'))
   const code = await runRewake('s-agent', { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent' })
   assert.equal(code, 0)
 })
 
 test('重复武装：pidfile 已被存活进程认领 → 立即 exit 0（单例去重）', async () => {
-  registerActive(ALIAS, 's-dup')
+  await registerActive(ALIAS, 's-dup')
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('01F', 'jade-owl', ALIAS, 'hi'))
   assert.equal(claimWatchPid('s-dup', process.pid), true) // 本测试进程（存活）预占 pidfile
   const code = await runRewake('s-dup', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
@@ -105,7 +105,7 @@ test('重复武装：pidfile 已被存活进程认领 → 立即 exit 0（单例
 
 // Step 1 wake de-dup：channel server 存活标记新鲜 → idle-rewake 让位（立即 exit 0，不武装、不夺 pidfile）。
 test('channel 存活标记新鲜 → 让位：立即 exit 0 且不武装（pidfile 未创建）', async () => {
-  registerActive(ALIAS, 's-chan')
+  await registerActive(ALIAS, 's-chan')
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('02A', 'jade-owl', ALIAS, 'hi')) // 即便有未读，让位也不唤醒
   writeChannelLive('s-chan') // channel server operational
   const code = await runRewake('s-chan', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
@@ -114,7 +114,7 @@ test('channel 存活标记新鲜 → 让位：立即 exit 0 且不武装（pidfi
 })
 
 test('channel 标记陈旧（越过 TTL）→ 不让位：照常武装，有未读 → exit 2', async () => {
-  registerActive(ALIAS, 's-stale')
+  await registerActive(ALIAS, 's-stale')
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('02B', 'jade-owl', ALIAS, 'hi'))
   writeChannelLive('s-stale')
   const past = (Date.now() - 90_000) / 1000 // now-90s，越过 60s TTL
@@ -124,13 +124,13 @@ test('channel 标记陈旧（越过 TTL）→ 不让位：照常武装，有未�
 })
 
 test('无标记 → 行为如旧：无消息 + 短超时 → exit 0', async () => {
-  registerActive(ALIAS, 's-nomark')
+  await registerActive(ALIAS, 's-nomark')
   const code = await runRewake('s-nomark', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 0)
 })
 
 test('DELIVERY_MODE=hooks 强制不让位：标记新鲜也照常武装，有未读 → exit 2', async () => {
-  registerActive(ALIAS, 's-forcehooks')
+  await registerActive(ALIAS, 's-forcehooks')
   writeMessage(inboxNew(ALIAS), inboxTmp(ALIAS), msg('02C', 'jade-owl', ALIAS, 'hi'))
   writeChannelLive('s-forcehooks') // 标记新鲜，但 hooks 模式忽略它
   const code = await runRewake('s-forcehooks', {

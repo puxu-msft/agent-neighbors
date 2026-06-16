@@ -9,7 +9,7 @@ import { channelPushed } from './lib/chancursor.mjs'
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
-const alias = aliasForSession(sid)
+const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 
 const { messages, commit } = await collectUnread(sid, alias)

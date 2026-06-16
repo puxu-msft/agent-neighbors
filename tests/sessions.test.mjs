@@ -22,14 +22,14 @@ function writeRegistry(name, content) {
   writeFileSync(join(sdir, name), content)
 }
 test('onlineAliases 只返回 活跃+同作用域+有.self 的别名', async () => {
-  registerActive('jade-owl', 'sidJade')
+  await registerActive('jade-owl', 'sidJade')
   // 跨作用域会话：其 .self 落在另一作用域目录（§6.0 倒置后作用域由 .self 所在目录决定，
   // 而非注册表 cwd）——切 NEIGHBORS_PROJECT_DIR 使 crimson-bear 的 .self 写入 other 作用域。
   const other = realpathSync(mkdtempSync(join(tmpdir(), 'other-')))
   process.env.NEIGHBORS_PROJECT_DIR = other
-  registerActive('crimson-bear', 'sidOther', other)
+  await registerActive('crimson-bear', 'sidOther', other)
   process.env.NEIGHBORS_PROJECT_DIR = proj
-  writeSelf('sidDead', 'dead-fox'); registerRaw('sidDead', proj, 2147483646)
+  await writeSelf('sidDead', 'dead-fox'); registerRaw('sidDead', proj, 2147483646)
   registerRaw('sidNoSelf', proj, process.pid)
   assert.deepEqual((await onlineAliases()).map((o) => o.alias).sort(), ['jade-owl'])
 })
@@ -42,8 +42,8 @@ test('registryLooksStale：无目录 → false（按"无人"处理，非格式�
   process.env.CLAUDE_CONFIG_DIR = join(proj, 'nonexistent')
   assert.equal(registryLooksStale(), false)
 })
-test('registryLooksStale：有合规记录 → false', () => {
-  registerActive('jade-owl', 'sidJade')
+test('registryLooksStale：有合规记录 → false', async () => {
+  await registerActive('jade-owl', 'sidJade')
   assert.equal(registryLooksStale(), false)
 })
 test('registryLooksStale：仅有无法识别的 json → true（疑似平台格式变更）', () => {
@@ -51,9 +51,9 @@ test('registryLooksStale：仅有无法识别的 json → true（疑似平台格
   writeRegistry('weird-2.json', 'not json at all')
   assert.equal(registryLooksStale(), true)
 })
-test('registryLooksStale：混入一条合规记录 → false（部分可用不算坏）', () => {
+test('registryLooksStale：混入一条合规记录 → false（部分可用不算坏）', async () => {
   writeRegistry('weird.json', JSON.stringify({ nope: 1 }))
-  registerActive('jade-owl', 'sidJade')
+  await registerActive('jade-owl', 'sidJade')
   assert.equal(registryLooksStale(), false)
 })
 test('非法 pid（负数/非整数）记录被跳过', () => {

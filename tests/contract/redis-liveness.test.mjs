@@ -39,10 +39,8 @@ beforeEach(async () => {
 })
 
 // seed：把 self 记录写进 Redis KV（${prefix}kv:self:${sid}），与 FS writeSelf 同义。
-// 契约同步调用 seed(...)（不 await），随后 await s.beat(...)。
-// node-redis v4 单连接 FIFO：seed 在 beat 之前被「调用」，故其 SET 命令先入写缓冲，
-// 早于 beat 的 EVAL(GET...) —— 用已连接的 probedClient 直接 set（避免内部 await 打乱时序）。
-// 返回 promise（契约虽不 await，但保留以便排错/不致未处理拒绝）。
+// 契约现 await seed(...)，随后 await s.beat(...) —— SET 在 beat 的 EVAL 前完成（比旧 FIFO 假设更稳）。
+// 返回 promise 以便契约 await（也保留 .catch 防未处理拒绝）。
 const seed = (sid, alias) =>
   probedClient
     .set(`${redisPrefix()}kv:self:${sid}`, JSON.stringify({ alias, session_id: sid }))
@@ -58,7 +56,7 @@ livenessContract(skippingTest, 'redis', () => getLivenessStore(), seed)
 // 而非客户端 Date.now()/ISO 串。校验存储的 beat_ts 是数值且贴近 client.time()（服务端 TIME）。
 skippingTest('[redis] §6a：beat_ts 为服务端 TIME（数值 epoch-ms，贴近 redis TIME，非客户端 ISO）', async () => {
   const s = getLivenessStore()
-  seed('srv1', 'bob')
+  await seed('srv1', 'bob')
   await s.beat('srv1')
 
   // 读回寄生记录，取 beat_ts。

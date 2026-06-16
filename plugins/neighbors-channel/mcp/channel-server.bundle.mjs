@@ -32082,11 +32082,11 @@ ${REMINDER}`;
 }
 
 // common/lib/identity.mjs
-function readSelf(sid) {
-  return readJson(selfFile(sid));
+async function readSelf(sid) {
+  return getKvStore().get({ ns: "self", id: sid });
 }
-function aliasForSession(sid) {
-  return readSelf(sid)?.alias ?? null;
+async function aliasForSession(sid) {
+  return (await readSelf(sid))?.alias ?? null;
 }
 
 // common/lib/chancursor.mjs
@@ -32439,7 +32439,7 @@ var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u
 async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
   if (!sid) return null;
   for (let i = 0; i < tries; i++) {
-    const a = aliasForSession(sid);
+    const a = await aliasForSession(sid);
     if (a) return a;
     await new Promise((r) => setTimeout(r, gapMs));
   }

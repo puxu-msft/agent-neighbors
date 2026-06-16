@@ -13,7 +13,7 @@ let input
 try { input = JSON.parse((await readStdin()) || '{}') } catch { process.exit(0) } // 非法 stdin → 优雅退出(不唤醒)
 const sid = input.session_id
 if (!sid || !idleWatchEnabled() || idleWakeMode() !== 'hook') process.exit(0)
-const alias = aliasForSession(sid)
+const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 // 复合谓词依赖：lock-free（locks）+ reply（deliver）。idle-rewake 组装，注入给 runWatcher/settleWaits。
 const waitDeps = { lockFree, hasReply, hasFromAfter }

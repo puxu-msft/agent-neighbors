@@ -22,14 +22,14 @@ const bmsg = (id) => ({ id, ts: 't', from: 'x', to: 'broadcast', body: 'b', repl
 
 test('gcBroadcast 删除所有活跃会话已读过的广播，保留未读', async () => {
   for (const id of ['01A', '01B', '01C']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })  // 读到 01B
-  registerActive('jade-owl', 's2'); await writeCursor('s2', { broadcast: '01C' })   // 读到 01C
+  await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })  // 读到 01B
+  await registerActive('jade-owl', 's2'); await writeCursor('s2', { broadcast: '01C' })   // 读到 01C
   await gcBroadcast()  // watermark = min(01B,01C) = 01B → 删 01A,01B 留 01C
   assert.deepEqual(listMessages(broadcastDir()).map((m) => m.id), ['01C'])
 })
 test('gcBroadcast 任一活跃会话游标为 null 则不删', async () => {
   for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: null })
+  await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: null })
   await gcBroadcast()
   assert.equal(listMessages(broadcastDir()).length, 2)
 })
@@ -62,7 +62,7 @@ test('gcInboxCur 缺 claimed_ts 回退 mtime（legacy 兜底）', () => {
 })
 test('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
   for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })
+  await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })
   await assert.doesNotReject(() => gc(1_000_000_000_000))
   assert.equal(listMessages(broadcastDir()).length, 0) // 01A,01B 都已读 → 清空
 })
@@ -77,7 +77,7 @@ const NOW = 1_000_000_000_000
 // §9：保留年龄改读 .self CONTENT 的 beat_ts，故 fixture 改写内容戳（相对测试 NOW）而非文件 mtime。
 const ageSelf = (sid, daysAgo) => { const s = readJson(selfFile(sid)); atomicWriteJson(selfFile(sid), { ...s, beat_ts: new Date(NOW - daysAgo * DAY).toISOString() }) }
 async function seedDead(sid, alias) {
-  writeSelf(sid, alias)
+  await writeSelf(sid, alias)
   // §6.0 倒置后“在线”由 listFresh(.self beat) + 本机 PID 快路径判定：写一条死 PID 注册表项，
   // 使该会话经 deadLocalSids 快路径被判为 DEAD（保旧单机 FS 语义：无活 PID = 死），其别名键方可被 GC 清理。
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
@@ -90,7 +90,7 @@ async function seedDead(sid, alias) {
 
 test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
-  registerActive('amber-fox', 'liveSid') // 注册表非空
+  await registerActive('amber-fox', 'liveSid') // 注册表非空
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(selfFile('deadSid')))
   assert.ok(!existsSync(cursorFile('deadSid')))
@@ -102,7 +102,7 @@ test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', asyn
 
 test('gcDeadSessions 死但未逾保留期 → 保留', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
-  registerActive('amber-fox', 'liveSid')
+  await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(existsSync(selfFile('deadSid')))
 })
@@ -113,7 +113,7 @@ test('gcDeadSessions 缺 beat_ts 回退 mtime（legacy 兜底）', async () => {
   const sf = selfFile('deadSid')
   const s = readJson(sf); delete s.beat_ts; atomicWriteJson(sf, s) // 抹掉内容戳
   const old = (NOW - 31 * DAY) / 1000; utimesSync(sf, old, old) // 文件 mtime 置 31 天前
-  registerActive('amber-fox', 'liveSid')
+  await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(sf), '缺 beat_ts 应按 mtime 判逾期并清理')
 })
@@ -126,7 +126,7 @@ test('gcDeadSessions 注册表空 → 整体跳过', async () => {
 
 test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', async () => {
   await seedDead('curSid', 'violet-crane'); ageSelf('curSid', 31)
-  registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
+  await registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
   await gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(existsSync(selfFile('curSid')))
   assert.ok(existsSync(cursorFile('curSid')))
@@ -135,7 +135,7 @@ test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]',
 
 test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', async () => {
   await seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
-  registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
+  await registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
   setStatus('amber-fox', 'live') // 属活会话
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(selfFile('deadSid')))   // sid 键删
@@ -145,8 +145,8 @@ test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键'
 
 test('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
-  writeSelf('curSid', 'violet-crane'); ageSelf('curSid', 31)
-  registerActive('amber-fox', 'otherLive')
+  await writeSelf('curSid', 'violet-crane'); ageSelf('curSid', 31)
+  await registerActive('amber-fox', 'otherLive')
   await gc(NOW, 'curSid') // 默认 30 天
   assert.ok(!existsSync(selfFile('deadSid')))
   assert.ok(existsSync(selfFile('curSid')))

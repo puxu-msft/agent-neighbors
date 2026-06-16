@@ -22,7 +22,7 @@ test('send 广播写文件', async () => {
   assert.equal(rows.length, 1); assert.equal(rows[0].body, 'hi'); assert.ok(rows[0].id)
 })
 test('send 点对点校验在线并写 inbox/new', async () => {
-  registerActive('jade-owl', 's2')
+  await registerActive('jade-owl', 's2')
   await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '私信' })
   assert.equal(listMessages(inboxNew('jade-owl'))[0].body, '私信')
 })
@@ -60,7 +60,7 @@ test('send 广播限频：设 BROADCAST_MIN_INTERVAL 后过频被拒；点对点
   try {
     assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '一' }), /已发送/)
     await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: '二' }), /过于频繁|等/)
-    registerActive('jade-owl', 's2') // 点对点不受广播限频影响
+    await registerActive('jade-owl', 's2') // 点对点不受广播限频影响
     assert.match(await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '私' }), /已发送/)
   } finally {
     delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL
@@ -71,20 +71,20 @@ test('send 广播默认不限频', async () => {
   assert.match(await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '2' }), /已发送/)
 })
 test('status 更新后 list 呈现', async () => {
-  registerActive('amber-fox', 's1')
+  await registerActive('amber-fox', 's1')
   await handlers.status({ from: 'amber-fox', text: '正在写测试' })
   const t = await handlers.list({})
   assert.match(t, /amber-fox/); assert.match(t, /正在写测试/)
 })
 test('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
-  registerActive('amber-fox', 's1')
+  await registerActive('amber-fox', 's1')
   await handlers.status({ from: 'amber-fox', text: '改 auth' })
   const t = await handlers.list({})
   assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。在线邻居：/, '带当前时间锚点')
   assert.match(t, /amber-fox：改 auth（(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）/, '精简绝对时间')
 })
 test('list 对无状态邻居不加新鲜度后缀', async () => {
-  registerActive('jade-owl', 's2')
+  await registerActive('jade-owl', 's2')
   const t = await handlers.list({})
   assert.match(t, /jade-owl：（无任务简述）/)
   assert.doesNotMatch(t, /（无任务简述）（/)

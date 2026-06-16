@@ -18,7 +18,7 @@ beforeEach(() => {
 })
 
 test('send expects_reply（hook 默认 + sid）→ 写 .waits 自动唤醒文案（无 Bash），消息含 expects_reply', async () => {
-  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
     const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
@@ -30,14 +30,14 @@ test('send expects_reply（hook 默认 + sid）→ 写 .waits 自动唤醒文案
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 test('send expects_reply（agent 模式）→ --reply-to/--responder watcher-run 指令 byte-unchanged', async () => {
-  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
   const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
   assert.match(r, /--reply-to /)
   assert.match(r, /--responder jade-owl/)
 })
 test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply；#4：回执 id 用 shortRef', async () => {
-  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: 'hi' })
   assert.match(r, /已发送给 jade-owl/); assert.doesNotMatch(r, /--reply-to/)
   const msg = listMessages(inboxNew('jade-owl'))[0]
@@ -51,7 +51,7 @@ test('formatMessages 标注期待回应（中性，可不回）；A4：不含“
   assert.doesNotMatch(t, /超时自决|发起方会/) // A4：删收件方看不到、不恒真的发起方行为承诺
 })
 test('send 广播 expects_reply（hook 默认 + sid）→ 自动唤醒文案无 Bash', async () => {
-  registerActive('amber-fox', 'sA')
+  await registerActive('amber-fox', 'sA')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
     const r = await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
@@ -59,7 +59,7 @@ test('send 广播 expects_reply（hook 默认 + sid）→ 自动唤醒文案无 
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 test('send 广播 expects_reply（agent 模式）→ 武装指令含 --reply-to 无 --responder', async () => {
-  registerActive('amber-fox', 'sA')
+  await registerActive('amber-fox', 'sA')
   process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE = 'agent'
   const r = await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
   assert.match(r, /--reply-to /); assert.doesNotMatch(r, /--responder/)
@@ -68,7 +68,7 @@ test('send 广播 expects_reply（agent 模式）→ 武装指令含 --reply-to 
 // 修前 hasReply 全等比较（6 位 ≠ 26 位）永不命中，broadcast 期待回应（无 responder 兜底）必 timeout。
 // 修后两侧归一到 shortRef → 命中。本测试钉死短-vs-全场景；写成 ≤6 字符全等则修前也会过，无回归价值。
 test('#1 死角回归：reply_to 存 shortRef、reqId 为完整 ULID 时 hasReply 命中', async () => {
-  registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
+  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   const fullId = '01ABCDEFGHJKMNPQRSTVWXYZ12' // 26 位完整 ULID 形态；shortRef → 末 6 位
   // 回复方（jade-owl）只见 shortRef，把短 ref 线程化进 reply_to
   await handlers.send({ from: 'jade-owl', to: 'amber-fox', body: 're', reply_to: shortRef(fullId) })

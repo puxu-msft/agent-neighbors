@@ -44,7 +44,7 @@ test('过 grace + 持有者 DEAD（无 .self）→ 他人回收得手', async ()
 })
 
 test('过 grace + 持有者活（registerActive）→ 他人被挡', async () => {
-  registerActive('amber-fox', 's1') // 活 pid + 新鲜 beat → aliveState ENGAGED
+  await registerActive('amber-fox', 's1') // 活 pid + 新鲜 beat → aliveState ENGAGED
   await claimAlias('amber-fox', 's1', T0)
   assert.equal(await claimAlias('amber-fox', 's2', T0 + GRACE + 1), false, '活持有者别名不可被偷')
   assert.equal((await claimRec('amber-fox')).sid, 's1')
@@ -59,7 +59,7 @@ test('releaseAlias：持有者释放→记录消失；非持有者→no-op', asy
 })
 
 test('pickAndClaimAlias：避开活会话占用的别名，返回可认领者', async () => {
-  registerActive('amber-fox', 's1')
+  await registerActive('amber-fox', 's1')
   await claimAlias('amber-fox', 's1', T0) // amber-fox 被活会话占
   // generateAlias 桩：首个给被占的 amber-fox，之后给 free-newt
   let n = 0

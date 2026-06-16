@@ -41,9 +41,9 @@ test('base 与 -2..-99 后缀全冲突时触发穷尽回退', () => {
   assert.match(a, /^[a-z]+-[a-z]+-\d+$/)
   assert.ok(!all.has(a))
 })
-test('self 往返', () => {
-  writeSelf('s1', 'amber-fox')
-  assert.equal(readSelf('s1').alias, 'amber-fox')
-  assert.equal(aliasForSession('s1'), 'amber-fox')
-  assert.equal(aliasForSession('nope'), null)
+test('self 往返', async () => {
+  await writeSelf('s1', 'amber-fox')
+  assert.equal((await readSelf('s1')).alias, 'amber-fox')
+  assert.equal(await aliasForSession('s1'), 'amber-fox')
+  assert.equal(await aliasForSession('nope'), null)
 })

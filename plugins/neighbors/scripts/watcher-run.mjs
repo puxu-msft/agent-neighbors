@@ -14,7 +14,7 @@ import { lockFree } from './lib/locks.mjs'
 
 const argv = process.argv.slice(2)
 const sid = argv[0]
-const alias = argv[1] || aliasForSession(sid)
+const alias = argv[1] || await aliasForSession(sid)
 if (!sid || !alias) { console.error('usage: watcher-run.mjs <sid> <alias> [--lock-free <res> | --reply-to <id> [--responder <alias>]]'); process.exit(2) }
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
 const lockRes = flag('--lock-free')
