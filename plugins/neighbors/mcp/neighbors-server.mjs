@@ -12,7 +12,7 @@ import { statusMaxChars } from '../../../common/lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
 import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST, lockHeld, lockNotHeld, LOCK_RETRY_HINT, LOCK_WAITS_HOOK, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
@@ -23,15 +23,15 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   let r
   try { r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
   diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
-  if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${r.resource}", from="${from}")。`
-  const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
-  if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
+  if (r.held) return lockHeld(r.resource, from, r.reentrant)
+  const base = lockNotHeld(r.resource, r.holder, r.holderState)
+  if (!wait) return `${base}${LOCK_RETRY_HINT}`
   const reAcquire = lockReacquireWarning(r.resource, from)
   // hook 模式（默认）：写 .waits 记录，区段释放/超时由 idle-rewake 复合谓词自动唤醒——无需手动武装、无 Bash 悬空引用。
   const arm = await armLockWait(sessionId(), { id: `lock-${lockId(r.resource)}`, resource: r.resource, from })
-  if (arm.armed) return `${base}\n结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。\n${reAcquire}`
+  if (arm.armed) return `${base}\n${LOCK_WAITS_HOOK}\n${reAcquire}`
   // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令（agent 模式 SessionStart 已注入，故文案为真）。
-  return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n${reAcquire}`
+  return `${base}\n${lockWaitsAgent(r.resource)}\n${reAcquire}`
 }
 async function lockReleaseText({ resource, from }) {
   if (!from) throw new Error('缺少 from。')
@@ -39,9 +39,9 @@ async function lockReleaseText({ resource, from }) {
   let r
   try { r = await lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
   diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
-  if (r.released) return `✅ 已释放 ${r.resource}。`
-  if (r.reason === 'not-found') return `${r.resource} 当前无人持有，无需释放。`
-  return `未释放：${r.resource} 由 ${r.holder} 持有，非你（${from}）所持。`
+  if (r.released) return lockReleased(r.resource)
+  if (r.reason === 'not-found') return lockNotFound(r.resource)
+  return lockNotYours(r.resource, r.holder, from)
 }
 
 export const handlers = {

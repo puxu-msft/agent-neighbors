@@ -32515,6 +32515,26 @@ var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u
 function replyWaitsAgent(id, resp) {
   return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
 }
+function lockHeld(resource, from, reentrant) {
+  return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${resource}", from="${from}")\u3002`;
+}
+function lockNotHeld(resource, holder, state) {
+  return `\u274C \u4F60\u672A\u6301\u6709 ${resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${holder}\uFF08${state}\uFF09\u3002`;
+}
+var LOCK_RETRY_HINT = " \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002";
+var LOCK_WAITS_HOOK = "\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002";
+function lockWaitsAgent(resource) {
+  return `\u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002`;
+}
+function lockReleased(resource) {
+  return `\u2705 \u5DF2\u91CA\u653E ${resource}\u3002`;
+}
+function lockNotFound(resource) {
+  return `${resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`;
+}
+function lockNotYours(resource, holder, from) {
+  return `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
+}
 
 // common/lib/deliver.mjs
 async function maxInboxId(alias) {
@@ -32723,16 +32743,16 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
     throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
   }
   diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? " reentrant=1" : ""}${r.held ? "" : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ""}${wait ? " wait=1" : ""}`);
-  if (r.held) return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${r.resource}${r.reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${r.resource}", from="${from}")\u3002`;
-  const base = `\u274C \u4F60\u672A\u6301\u6709 ${r.resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${r.holder}\uFF08${r.holderState}\uFF09\u3002`;
-  if (!wait) return `${base} \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002`;
+  if (r.held) return lockHeld(r.resource, from, r.reentrant);
+  const base = lockNotHeld(r.resource, r.holder, r.holderState);
+  if (!wait) return `${base}${LOCK_RETRY_HINT}`;
   const reAcquire = lockReacquireWarning(r.resource, from);
   const arm = await armLockWait(sessionId(), { id: `lock-${lockId2(r.resource)}`, resource: r.resource, from });
   if (arm.armed) return `${base}
-\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002
+${LOCK_WAITS_HOOK}
 ${reAcquire}`;
   return `${base}
-\u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${r.resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002
+${lockWaitsAgent(r.resource)}
 ${reAcquire}`;
 }
 async function lockReleaseText({ resource, from }) {
@@ -32745,9 +32765,9 @@ async function lockReleaseText({ resource, from }) {
     throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
   }
   diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? "" : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ""}`}`);
-  if (r.released) return `\u2705 \u5DF2\u91CA\u653E ${r.resource}\u3002`;
-  if (r.reason === "not-found") return `${r.resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`;
-  return `\u672A\u91CA\u653E\uFF1A${r.resource} \u7531 ${r.holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
+  if (r.released) return lockReleased(r.resource);
+  if (r.reason === "not-found") return lockNotFound(r.resource);
+  return lockNotYours(r.resource, r.holder, from);
 }
 var handlers = {
   // 薄委托：发送逻辑唯一实现在 common/lib/send-core.mjs（channel 的 reply 也走它）。

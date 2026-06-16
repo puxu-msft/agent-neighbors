@@ -45,4 +45,19 @@ export function sentTo(to, id) { return `已发送给 ${to}（id=${id}）。` }
 export const REPLY_WAITS_HOOK = '期待回应。结束本回合即可——应答到达（或超时）会自动唤醒你；醒后应答已在信箱，直接读；超时 / 对端下线则自行决定重问或继续。'
 export function replyWaitsAgent(id, resp) { return `期待回应。要等应答被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${id}${resp}  ，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问或继续。` }
 
-// 下一阶段（待逐组锁下 byte-exact）：B2 send-core 报错、C neighbors-server lock_release/lock_list/list/status/read、D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
+// ── 锁工具文案（group C；lock-tools.test 钉死）──
+export function lockHeld(resource, from, reentrant) {
+  return `✅ 你现在持有 ${resource}${reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${resource}", from="${from}")。`
+}
+export function lockNotHeld(resource, holder, state) { return `❌ 你未持有 ${resource}；当前持有者 ${holder}（${state}）。` }
+export const LOCK_RETRY_HINT = ' 可稍后重试，或改用不冲突的区段 / 广播协调。' // 接 lockNotHeld 之后（不 wait 时）
+// 锁等待**两版语境变体**（别揉）：hook 自动唤醒 vs agent watcher-run 回退（含 --lock-free，snapshot 钉死）。
+export const LOCK_WAITS_HOOK = '结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。'
+export function lockWaitsAgent(resource) {
+  return `要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${resource}"  ，然后结束本回合。`
+}
+export function lockReleased(resource) { return `✅ 已释放 ${resource}。` }
+export function lockNotFound(resource) { return `${resource} 当前无人持有，无需释放。` }
+export function lockNotYours(resource, holder, from) { return `未释放：${resource} 由 ${holder} 持有，非你（${from}）所持。` }
+
+// 下一阶段（待逐组锁下 byte-exact）：B2 send-core 报错、C2 list/status/read 输出、D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
