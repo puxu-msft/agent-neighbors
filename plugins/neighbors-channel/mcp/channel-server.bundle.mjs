@@ -32595,15 +32595,18 @@ var targetOffline = (to) => L({ zh: `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u57
 var replyWaitsHook = () => L({ zh: "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002", en: null });
 var replyWaitsAgent = ({ id, resp }) => L({ zh: `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u5728\u5E94\u7B54\u5230\u8FBE\u65F6\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002`, en: null });
 var LIST_TPL = compilePair({
-  zh: "<%= it.anchor %>\u5728\u7EBF\u90BB\u5C45\uFF1A\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.alias %>\uFF1A<%= r.text == null ? '\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09' : r.text %><% if(r.label){ %>\uFF08<%= r.label %>\uFF09<% } %><% }) %>",
+  zh: `<%= it.anchor %>\u5728\u7EBF\u90BB\u5C45\uFF1A
+<%= it.body %>`,
   en: null
 });
 var READ_TPL = compilePair({
-  zh: "<%= it.anchor %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>",
+  zh: `<%= it.anchor %>
+<%= it.body %>`,
   en: null
 });
 var LOCK_LIST_TPL = compilePair({
-  zh: "<%= it.anchor %>\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.resource %> \u2190 <%= r.holder %>\uFF08<%= r.state %><% if(r.note){ %>\uFF1B<%= r.note %><% } %>\uFF09<% }) %>",
+  zh: `<%= it.anchor %>\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
+<%= it.body %>`,
   en: null
 });
 var deliveryReminder = () => L({ zh: "\uFF08\u4EC5\u5728\u4F60\u5224\u65AD\u6765\u81EA\u90BB\u5C45\u7684\u6D88\u606F\u786E\u5B9E\u9700\u8981\u884C\u52A8/\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\u90BB\u5C45\uFF1B\u5426\u5219\u7EE7\u7EED\u624B\u5934\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u65E0\u610F\u4E49\u56DE\u4FE1\uFF09", en: null });
@@ -32615,12 +32618,16 @@ var deliverLine = ({ ref, from, to, label, replyRef, mark, body }) => L({
 });
 var deliveryBatchHead = (now) => L({ zh: `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A`, en: null });
 var DELIVER_BATCH_TPL = compilePair({
-  zh: "<%= it.head %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n<%= it.reminder %>",
+  zh: `<%= it.head %>
+<%= it.body %>
+<%= it.reminder %>`,
   en: null
 });
-var deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, lines, reminder });
+var deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, body: lines.join("\n"), reminder });
 var LOCK_PROGRESS_TPL = compilePair({
-  zh: '\u{1F513} \u4F60\u5728\u7B49\u7684\u533A\u6BB5\u9501\u6709\u8FDB\u5C55\uFF1A\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002',
+  zh: `\u{1F513} \u4F60\u5728\u7B49\u7684\u533A\u6BB5\u9501\u6709\u8FDB\u5C55\uFF1A
+<%= it.body %>
+\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
   en: null
 });
 var channelAliasNotReady = () => L({ zh: "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", en: null });

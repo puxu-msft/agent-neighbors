@@ -33007,11 +33007,16 @@ var replyWaitsHook = () => L({ zh: "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u
 var replyWaitsAgent = ({ id, resp }) => L({ zh: `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u5728\u5E94\u7B54\u5230\u8FBE\u65F6\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002`, en: null });
 var noNeighbors = () => L({ zh: "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002", en: null });
 var registryStale = () => L({ zh: "\uFF08\u5728\u7EBF\u90BB\u5C45\u63A2\u6D4B\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u66F4\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09", en: null });
-var LIST_TPL = compilePair({
-  zh: "<%= it.anchor %>\u5728\u7EBF\u90BB\u5C45\uFF1A\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.alias %>\uFF1A<%= r.text == null ? '\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09' : r.text %><% if(r.label){ %>\uFF08<%= r.label %>\uFF09<% } %><% }) %>",
+var listRow = ({ alias, text, label }) => L({
+  zh: `- ${alias}\uFF1A${text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${label ? `\uFF08${label}\uFF09` : ""}`,
   en: null
 });
-var listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, rows });
+var LIST_TPL = compilePair({
+  zh: `<%= it.anchor %>\u5728\u7EBF\u90BB\u5C45\uFF1A
+<%= it.body %>`,
+  en: null
+});
+var listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, body: rows.map(listRow).join("\n") });
 var statusTooLong = ({ len, max }) => L({ zh: `\u72B6\u6001\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`, en: null });
 var statusUpdated = (from) => L({ zh: `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`, en: null });
 var noMessages = () => L({ zh: "\u6CA1\u6709\u6D88\u606F\u3002", en: null });
@@ -33020,10 +33025,11 @@ var readLine = ({ ref, from, to, label, replyRef, body }) => L({
   en: null
 });
 var READ_TPL = compilePair({
-  zh: "<%= it.anchor %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>",
+  zh: `<%= it.anchor %>
+<%= it.body %>`,
   en: null
 });
-var readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, lines });
+var readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join("\n") });
 var lockHeld = ({ resource, from, reentrant }) => L({ zh: `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${resource}")\u3002`, en: null });
 var lockNotHeld = ({ resource, holder, state }) => L({ zh: `\u274C \u4F60\u672A\u6301\u6709 ${resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${holder}\uFF08${state}\uFF09\u3002`, en: null });
 var lockRetryHint = () => L({ zh: " \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002", en: null });
@@ -33036,17 +33042,26 @@ var lockReacquireWarning = ({ resource, from }) => L({ zh: `\u26A0\uFE0F \u88AB\
 var unknownLockOp = (op) => L({ zh: `\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`, en: null });
 var illegalResource = (msg) => L({ zh: `\u975E\u6CD5 resource\uFF1A${msg}`, en: null });
 var noActiveLocks = () => L({ zh: "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002", en: null });
-var LOCK_LIST_TPL = compilePair({
-  zh: "<%= it.anchor %>\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.resource %> \u2190 <%= r.holder %>\uFF08<%= r.state %><% if(r.note){ %>\uFF1B<%= r.note %><% } %>\uFF09<% }) %>",
+var lockListRow = ({ resource, holder, state, note }) => L({
+  zh: `- ${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`,
   en: null
 });
-var lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { anchor, rows });
+var LOCK_LIST_TPL = compilePair({
+  zh: `<%= it.anchor %>\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
+<%= it.body %>`,
+  en: null
+});
+var lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { anchor, body: rows.map(lockListRow).join("\n") });
 var DELIVER_BATCH_TPL = compilePair({
-  zh: "<%= it.head %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n<%= it.reminder %>",
+  zh: `<%= it.head %>
+<%= it.body %>
+<%= it.reminder %>`,
   en: null
 });
 var LOCK_PROGRESS_TPL = compilePair({
-  zh: '\u{1F513} \u4F60\u5728\u7B49\u7684\u533A\u6BB5\u9501\u6709\u8FDB\u5C55\uFF1A\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002',
+  zh: `\u{1F513} \u4F60\u5728\u7B49\u7684\u533A\u6BB5\u9501\u6709\u8FDB\u5C55\uFF1A
+<%= it.body %>
+\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
   en: null
 });
 var channelAliasNotReady = () => L({ zh: "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", en: null });

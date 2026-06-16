@@ -2,13 +2,15 @@
 //
 // 双语机制（见 §双语机制）：每条文本一个 { zh, en } 对，运行时由 config.lang() 选（zh 默认/en opt-in，仅两种）。
 //   - 解析器 L({zh,en}) 取当前语言字符串，缺 en(undefined/null) 回退 zh（支撑 en 分批补）。
-//   - Eta 装配（compilePair）：多片+循环的装配点用 Eta 模板（每语言一份、各编译一次缓存，缺 en 复用 zh 已编译函数，
-//     绝不 compile(undefined)）。eta 配置 autoEscape:false（输出 markdown/纯文本）+ autoTrim:false（byte-exact）。
+//   - Eta 装配（compilePair）：多片装配点用 Eta **多行模板**（每语言一份、各编译一次缓存，缺 en 复用 zh 已编译函数，
+//     绝不 compile(undefined)）。模板写成可读多行 backtick 字面量、只做布局+`<%= %>` 插值孔（anchor/head/body/reminder）；
+//     行循环不进模板——在装配函数里 `rows.map(rowFn).join('\n')` 预渲染成 body。eta 配 autoEscape:false（输出 markdown/纯文本）
+//     + autoTrim:false（模板里的真换行 1:1 映射输出换行，byte-exact 可控；不靠引擎吞换行）。
 //
 // 决策框架（每条文本逐条判定）：
 //   - 纯静态 → { zh,en } 对 + 访问器函数 `x()`（双语下不能再作裸 const 直接读）。
 //   - 带变量、if-else 嵌套 ≤2 层 → JS 文本函数（解构参数 + L({zh,en})），叶子内联、不抽。
-//   - 多片+循环装配 → Eta 模板（compilePair）；纯拼接无循环（persona）→ JS 模板字面装配函数。
+//   - 多片装配 → Eta 多行模板（compilePair，布局 + 插值孔；行循环在装配函数 join）；纯拼接无循环（persona）→ JS 模板字面装配函数。
 //   - **语境变体绝不揉**（按语言各自适用）：近义孪生变体逐字节分立、各带"别并"注释——
 //     re-acquire 警告三变体 / 自律提醒两变体(DELIVERY_REMINDER vs PERSONA_REPLY_NOTE) /
 //     行格式两变体(deliverLine vs readLine) / re-arm 三前缀 / MISSING_FROM 谱系。
@@ -21,7 +23,7 @@ import { Eta } from './vendor/eta.mjs'
 // ════════ 双语机制（唯一解析器 + Eta 引擎） ════════
 // L：取当前语言字符串，缺 en(undefined/null)回退 zh。
 export const L = ({ zh, en }) => (lang() === 'en' && en != null ? en : zh)
-// Eta：autoEscape 关(markdown/纯文本)、autoTrim 关(byte-exact，否则块标签会吞换行)。
+// Eta：autoEscape 关(markdown/纯文本)、autoTrim 关(模板真换行 1:1 映射输出，byte-exact 可控；多行模板靠真换行而非引擎吞换行)。
 const eta = new Eta({ autoEscape: false, autoTrim: false })
 // compilePair：编译一次缓存；en 缺失复用 zh 已编译函数（绝不 compile(undefined)，否则模块加载即崩）。
 export const compilePair = ({ zh, en }) => { const z = eta.compile(zh); return { zh: z, en: en != null ? eta.compile(en) : z } }
@@ -67,12 +69,17 @@ export const replyWaitsAgent = ({ id, resp }) => L({ zh: `期待回应。要在�
 // —— list：空态 / 注册表失效降级 / 装配（含无状态占位，行格式内联进模板） ——
 export const noNeighbors = () => L({ zh: '当前没有其他在线邻居。', en: null })
 export const registryStale = () => L({ zh: '（在线邻居探测可能已失效：注册表里有会话文件但均无法识别，疑因平台升级更改了格式。消息收发不受影响；若持续，请更新 neighbors 插件。）', en: null })
-// listBlock：anchor + "在线邻居：" 头 + 每邻居一行（行格式内联：- alias：text（无任务简述占位）（label?））。
-const LIST_TPL = compilePair({
-  zh: '<%= it.anchor %>在线邻居：\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.alias %>：<%= r.text == null ? \'（无任务简述）\' : r.text %><% if(r.label){ %>（<%= r.label %>）<% } %><% }) %>',
+// listBlock：anchor + "在线邻居：" 头 + 每邻居一行。行格式 = 具名双语 helper；模板只管多行布局，行循环在装配函数 join。
+const listRow = ({ alias, text, label }) => L({
+  zh: `- ${alias}：${text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`,
   en: null,
 })
-export const listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, rows })
+const LIST_TPL = compilePair({
+  zh: `<%= it.anchor %>在线邻居：
+<%= it.body %>`,
+  en: null,
+})
+export const listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, body: rows.map(listRow).join('\n') })
 
 // —— status：过长 / 成功 ——
 export const statusTooLong = ({ len, max }) => L({ zh: `状态过长（${len}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`, en: null })
@@ -84,12 +91,13 @@ export const readLine = ({ ref, from, to, label, replyRef, body }) => L({
   zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}] ${body}`,
   en: null,
 })
-// readBlock：anchor + 每条一行（行由 readLine 预渲染）。
+// readBlock：anchor + 每条一行（行由 readLine 预渲染）。模板多行布局，行 join 在装配函数。
 const READ_TPL = compilePair({
-  zh: '<%= it.anchor %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>',
+  zh: `<%= it.anchor %>
+<%= it.body %>`,
   en: null,
 })
-export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, lines })
+export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join('\n') })
 
 // —— lock acquire/release：文案 + 错误 + op 错误 ——
 export const lockHeld = ({ resource, from, reentrant }) => L({ zh: `✅ 你现在持有 ${resource}${reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${resource}")。`, en: null })
@@ -109,11 +117,17 @@ export const illegalResource = (msg) => L({ zh: `非法 resource：${msg}`, en: 
 
 // —— lock_list：空态 / 装配（行格式内联，含 note 可选支） ——
 export const noActiveLocks = () => L({ zh: '当前没有活动的资源锁。', en: null })
-const LOCK_LIST_TPL = compilePair({
-  zh: '<%= it.anchor %>活动资源锁：\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.resource %> ← <%= r.holder %>（<%= r.state %><% if(r.note){ %>；<%= r.note %><% } %>）<% }) %>',
+// lockListBlock：anchor + "活动资源锁：" 头 + 每锁一行。行格式 = 具名双语 helper；模板多行布局。
+const lockListRow = ({ resource, holder, state, note }) => L({
+  zh: `- ${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）`,
   en: null,
 })
-export const lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { anchor, rows })
+const LOCK_LIST_TPL = compilePair({
+  zh: `<%= it.anchor %>活动资源锁：
+<%= it.body %>`,
+  en: null,
+})
+export const lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { anchor, body: rows.map(lockListRow).join('\n') })
 
 // ════════ deliver / formatMessages（deliver.mjs：投递批推入会话上下文） ════════
 // 自律提醒（投递批尾）——与 persona 的 PERSONA_REPLY_NOTE 是**两版语境变体**（scarlet-heron：非纯漂移，别并成一句）。
@@ -126,12 +140,14 @@ export const deliverLine = ({ ref, from, to, label, replyRef, mark, body }) => L
   en: null,
 })
 export const deliveryBatchHead = (now) => L({ zh: `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：`, en: null })
-// deliverBatch：head + 每条一行（行由 deliverLine 预渲染）+ reminder 尾。
+// deliverBatch：head + 每条一行（行由 deliverLine 预渲染）+ reminder 尾。模板多行布局，行 join 在装配函数。
 const DELIVER_BATCH_TPL = compilePair({
-  zh: '<%= it.head %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n<%= it.reminder %>',
+  zh: `<%= it.head %>
+<%= it.body %>
+<%= it.reminder %>`,
   en: null,
 })
-export const deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, lines, reminder })
+export const deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, body: lines.join('\n'), reminder })
 
 // ════════ watcher-run 输出（watcher-run.mjs：transient/ambient 唤醒后的"下一步"与预览） ════════
 // lock-free "下一步"（timeout vs released 两子句；与 lockReacquireWarning / lockProgressInjection 是不同变体，别并）。
@@ -154,10 +170,12 @@ export const ambientRearmCmd = ({ root, sid, alias }) => L({ zh: `   以 run_in_
 export const lockProgressLine = ({ resource, outcome }) => L({ zh: `• ${resource}（${outcome === 'timeout' ? '等待超时' : '可能已释放'}）`, en: null })
 // **坑：此 ⚠️ 串与 lockReacquireWarning / lockFreeNextStep 字节不同**——聚合多锁、无单一 resource，用通用占位 `resource=...`，独立勿并。
 const LOCK_PROGRESS_TPL = compilePair({
-  zh: '🔓 你在等的区段锁有进展：\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(op="acquire", resource=...)，仅当返回 ✅ 才可进入该区段。',
+  zh: `🔓 你在等的区段锁有进展：
+<%= it.body %>
+⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(op="acquire", resource=...)，仅当返回 ✅ 才可进入该区段。`,
   en: null,
 })
-export const lockProgressInjection = (lines) => renderBlock(LOCK_PROGRESS_TPL, { lines })
+export const lockProgressInjection = (lines) => renderBlock(LOCK_PROGRESS_TPL, { body: lines.join('\n') })
 export const replyTimeoutInjection = () => L({ zh: '⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。', en: null }) // reply 超时注入（另一支，独立存）
 // needArm（旧 agent 模式）re-arm 提醒——前缀【watcher 未武装】…与 ambientRearmCmd / personaIdleArmHint 各不同，独立。
 export const watcherNotArmedHint = ({ root, sid, alias }) => L({ zh: `【watcher 未武装】若希望你 idle 时也能被邻居消息唤醒，请以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`, en: null })
