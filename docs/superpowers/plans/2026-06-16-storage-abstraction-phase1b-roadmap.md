@@ -97,3 +97,12 @@ M0 first (isolated, de-risks pipeline). M1→M2 (KV before Message, since cursor
 
 ## Per-milestone plan files (authored at execution time)
 `docs/superpowers/plans/2026-06-16-storage-1b-m{N}-<slug>.md`
+
+---
+
+## STATUS: COMPLETE（Plan 1B 已交付）
+
+- **已合入 `main`（`d604b39`），298/298 全绿，build 干净。** M0–M7 全部完成（所有 consumer 切到 5 个 async storage 端口 + Win32 加固 + liveness §6.0 倒置 + watcher 机器域 pidfile + bundle 装配）。
+- **tmp-leak 已修**（`atomicWriteJson`/`renameWithRetry` 在最终 throw 前 `unlinkSync(tmp)`，commit `0835bf7`）。
+- **M6 中提到的 §7a 别名原子认领 + gcDeadSessions 回收别名键，实际推迟到了 Plan 2**：别名原子认领已在 Plan 2 P6.3 完成（`common/lib/alias-claim.mjs`，自愈式）；gc 的后端无关化在 Plan 2 后续「生产收尾」里做（见 phase2 roadmap）。
+- **已知缺陷（Plan 1B/2 遗留，生产收尾中修复）**：M4 的 LivenessStore 适配器已交付并契约证明，但**消费者播种路径 `writeSelf` 未端口化**（仍 FS 直写 `.self`）→ Redis 后端下生产环境 self 记录不落 Redis、liveness 全空。修复（writeSelf/readSelf → KVStore ns `self`）在 phase2 「生产收尾」A 步进行。详见 `2026-06-16-storage-abstraction-phase2-redis-roadmap.md`。
