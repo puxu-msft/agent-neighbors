@@ -51,7 +51,7 @@ test('agent 模式 + watcher 未武装 → 无未读也注入 re-arm 提醒（�
 
 // ── 内容去重（channel 模式标记新鲜时）──
 const pm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'amber-fox', body, reply_to: null })
-const bm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null })
+const bm = (id, body, wake = true) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null, ...(wake ? { wake: true } : {}) }) // 默认 wake:true——经 channel 推送的广播必 wake:true
 function seedChannelLive(sid, chan) {
   writeChannelLive(sid, 'channel')
   writeChanCursor(sid, chan)
@@ -91,6 +91,15 @@ test('channel 模式：广播去重独立于私信字段', async () => {
   const ctx = p.hookSpecificOutput.additionalContext
   assert.doesNotMatch(ctx, /bcast-pushed/, '已推送广播须抑制')
   assert.match(ctx, /bcast-new/, '未推广播须注入')
+})
+
+test('channel 模式：wake=false 广播不被抑制（不经 channel、钩子全权投递，绝不丢）', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  // 02 落在 channel 推送区间(01<02≤02)，但 wake=false → channelPushed 恒 false → 钩子须显示（不丢）
+  seedChannelLive('sidA', { broadcast: '02', inbox: null, broadcastBase: '01', inboxBase: null })
+  writeMessage(broadcastDir(), broadcastTmpDir(), bm('02', 'silent-bcast', false))
+  const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
+  assert.match(p.hookSpecificOutput.additionalContext, /silent-bcast/, 'wake=false 广播即便落在 channel 区间，也须经钩子显示（不经 channel、不丢）')
 })
 
 test('auto 模式（marker=auto）→ 不去重，全部注入（Step-1 行为保留）', async () => {

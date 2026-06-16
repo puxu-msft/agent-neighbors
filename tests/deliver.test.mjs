@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../common/lib/paths.mjs'
 import { writeMessage, listMessages } from '../common/lib/store.mjs'
-import { collectUnread, formatMessages } from '../common/lib/deliver.mjs'
+import { collectUnread, formatMessages, broadcastShouldWake, hasUnread } from '../common/lib/deliver.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
@@ -42,4 +42,33 @@ test('formatMessages 带当前时间锚点 + 有效 ts 标相对·绝对', () =>
   const t = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
   assert.match(t, /新消息（当前 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）：/, '头部当前时间锚点')
   assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '消息精简绝对时间')
+})
+
+// ── broadcastShouldWake（共享谓词：广播是否应唤醒/推送 = 有 _order 且 wake=true。
+//    只判 wake 资格，不含 from!==alias——那是按收件人 alias 的、留各调用点 hasUnread/pump，谓词不并入） ──
+test('broadcastShouldWake：wake=true 且有 _order → true', () => {
+  assert.equal(broadcastShouldWake({ _order: '01', wake: true }), true)
+})
+test('broadcastShouldWake：wake 缺失（默认不唤醒，防惊群）→ false', () => {
+  assert.equal(broadcastShouldWake({ _order: '01' }), false)
+})
+test('broadcastShouldWake：无 _order（坏消息）→ false', () => {
+  assert.equal(broadcastShouldWake({ wake: true }), false)
+})
+test('broadcastShouldWake：null → false', () => {
+  assert.equal(broadcastShouldWake(null), false)
+})
+
+// ── hasUnread × wake（broadcastShouldWake 重构后等价：广播仅 wake:true 唤醒；私信始终唤醒） ──
+test('hasUnread：wake=false 广播不唤醒（防惊群）', async () => {
+  writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
+  assert.equal(await hasUnread('s1', 'amber-fox'), false)
+})
+test('hasUnread：wake=true 广播唤醒', async () => {
+  writeMessage(broadcastDir(), broadcastTmpDir(), { ...msg('01A', 'jade-owl', 'broadcast', 'hi'), wake: true })
+  assert.equal(await hasUnread('s1', 'amber-fox'), true)
+})
+test('hasUnread：私信始终唤醒（无关 wake）', async () => {
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  assert.equal(await hasUnread('s1', 'amber-fox'), true)
 })

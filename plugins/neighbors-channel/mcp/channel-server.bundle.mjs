@@ -32074,6 +32074,9 @@ function timeLabel(tsISO, nowMs) {
 
 // common/lib/deliver.mjs
 var REMINDER = "\uFF08\u4EC5\u5728\u6D88\u606F\u786E\u5B9E\u9700\u8981\u4F60\u884C\u52A8\u6216\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u65E0\u9700\u5904\u7406\u5219\u7EE7\u7EED\u624B\u5934\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u4E3A\u4E86\u56DE\u590D\u800C\u56DE\u590D\u3002\uFF09";
+function broadcastShouldWake(m) {
+  return !!(m && m._order != null && m.wake);
+}
 async function maxInboxId(alias) {
   let mx = "";
   for (const box of ["new", "cur"]) {
@@ -32478,7 +32481,7 @@ async function pump(server, sid, alias) {
     for (const m of await getMessageStore().list({ kind: "broadcast" })) {
       if (m._order == null) continue;
       if (maxB === null || m._order > maxB) maxB = m._order;
-      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) collected.push(m);
+      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias && broadcastShouldWake(m)) collected.push(m);
     }
     for (const box of ["new", "cur"]) {
       for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {

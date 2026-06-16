@@ -96,7 +96,7 @@ test('并发 pump 不重复推送（per-sid 串行）', async () => {
   ensureInbox('amber-fox')
   // 一条广播新消息：两次重叠 pump 在加锁前都会读到同一 null 游标。
   writeMessage(broadcastDir(), broadcastTmpDir(),
-    { id: '01OVL', ts: 't', from: 'jade-owl', to: 'broadcast', body: '并发广播', reply_to: null })
+    { id: '01OVL', ts: 't', from: 'jade-owl', to: 'broadcast', body: '并发广播', reply_to: null, wake: true })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
   // 不在两次之间 await：若无锁，两个泵都先读旧游标→各推一次→重复（len===2）。
@@ -196,4 +196,34 @@ test('插件默认 DELIVERY_MODE=channel（启用 channel 插件即断言→默�
     'utf8'))
   assert.equal(pj.userConfig.DELIVERY_MODE.default, 'channel',
     '启用 neighbors-channel 即断言用 channel 投递 → 默认 channel（mark=channel → 钩子去重，消除重复显示）')
+})
+
+// ── 惊群修复：pump 广播仅推 wake=true（防 channel 路径惊群），但 maxB 水位与 wake 解耦（命门：必须越过 wake=false 广播，否则游标卡死） ──
+const bcast = (id, body, wake) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null, ...(wake ? { wake: true } : {}) })
+
+test('pump：wake=false 广播不推（防惊群），但 cursor.broadcast 仍推进越过其 _order（防卡死）', async () => {
+  const sid = 'sid-wakemix'
+  writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  // A wake=true、B wake=false（夹心）、C wake=true
+  writeMessage(broadcastDir(), broadcastTmpDir(), bcast('01A', 'A-wake', true))
+  writeMessage(broadcastDir(), broadcastTmpDir(), bcast('01B', 'B-silent', false))
+  writeMessage(broadcastDir(), broadcastTmpDir(), bcast('01C', 'C-wake', true))
+  const server = buildChannelServer()
+  const sent = spyNotifications(server)
+  await pump(server, sid, 'amber-fox')
+  assert.deepEqual(sent.map((n) => n.params.meta.id).sort(), ['01A', '01C'], '只推 wake=true 广播 A/C，不推 wake=false 的 B（防惊群）')
+  const c = await readChanCursor(sid)
+  assert.equal(c.broadcast, '01C', 'maxB 命门：cursor.broadcast 推进到所有广播 max（越过未推的 B），否则游标卡死')
+})
+
+test('pump：纯 wake=false 广播 → 一条不推，cursor 仍推进到其 _order（水位与 wake 无关）', async () => {
+  const sid = 'sid-silent'
+  writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  writeMessage(broadcastDir(), broadcastTmpDir(), bcast('01S', 'silent', false))
+  const server = buildChannelServer()
+  const sent = spyNotifications(server)
+  await pump(server, sid, 'amber-fox')
+  assert.equal(sent.length, 0, 'wake=false 广播不推（防惊群）')
+  const c = await readChanCursor(sid)
+  assert.equal(c.broadcast, '01S', 'cursor 仍推进越过它（防卡死）')
 })
