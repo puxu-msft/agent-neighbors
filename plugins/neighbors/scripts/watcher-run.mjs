@@ -49,11 +49,11 @@ if (lockRes) {
 
 // ── transient：等应答（一次性）──
 if (replyTo) {
-  const sinceId = maxInboxId(alias) // 基线：放宽匹配只认基线之后的新消息
+  const sinceId = await maxInboxId(alias) // 基线：放宽匹配只认基线之后的新消息
   const { why } = await runCondition(sid, {
     watchDirs: [inboxNew(alias), inboxCur(alias)],
     // 精确 reply_to 匹配，或（已知应答方时）对端发来任何新消息——容错未线程化的应答
-    predicate: () => hasReply(alias, replyTo) || (responder ? hasFromAfter(alias, responder, sinceId) : false),
+    predicate: async () => (await hasReply(alias, replyTo)) || (responder ? await hasFromAfter(alias, responder, sinceId) : false),
     timeoutMs: requestDefaultTimeout() * 1000, tickMs,
     onTick: () => { beat(sid, 'waiting'); return responder && aliveState(responder) === 'DEAD' ? 'responder-gone' : null },
     whyPreexisting: 'reply-arrived', whyMet: 'reply-arrived',
@@ -81,7 +81,7 @@ if (why === 'session-gone') process.exit(0)
 console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${stamp()}`)
 if (why !== 'timeout') {
   try {
-    const { messages } = collectUnread(sid, alias) // 仅 peek，不 commit：让唤醒输出自描述（是谁/说了什么）；正式投递+提交仍由下个动作的 PostToolUse 完成
+    const { messages } = await collectUnread(sid, alias) // 仅 peek，不 commit：让唤醒输出自描述（是谁/说了什么）；正式投递+提交仍由下个动作的 PostToolUse 完成
     if (messages.length) console.log(`—— 未读预览（${messages.length} 条，正式投递仍由你下个动作的钩子完成）——\n${formatMessages(messages)}`)
   } catch { /* noop */ }
 }

@@ -20,22 +20,22 @@ beforeEach(() => {
 })
 const bmsg = (id) => ({ id, ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
 
-test('gcBroadcast 删除所有活跃会话已读过的广播，保留未读', () => {
+test('gcBroadcast 删除所有活跃会话已读过的广播，保留未读', async () => {
   for (const id of ['01A', '01B', '01C']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  registerActive('amber-fox', 's1'); writeCursor('s1', { broadcast: '01B' })  // 读到 01B
-  registerActive('jade-owl', 's2'); writeCursor('s2', { broadcast: '01C' })   // 读到 01C
-  gcBroadcast()  // watermark = min(01B,01C) = 01B → 删 01A,01B 留 01C
+  registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })  // 读到 01B
+  registerActive('jade-owl', 's2'); await writeCursor('s2', { broadcast: '01C' })   // 读到 01C
+  await gcBroadcast()  // watermark = min(01B,01C) = 01B → 删 01A,01B 留 01C
   assert.deepEqual(listMessages(broadcastDir()).map((m) => m.id), ['01C'])
 })
-test('gcBroadcast 任一活跃会话游标为 null 则不删', () => {
+test('gcBroadcast 任一活跃会话游标为 null 则不删', async () => {
   for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  registerActive('amber-fox', 's1'); writeCursor('s1', { broadcast: null })
-  gcBroadcast()
+  registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: null })
+  await gcBroadcast()
   assert.equal(listMessages(broadcastDir()).length, 2)
 })
-test('gcBroadcast 无活跃会话则不删', () => {
+test('gcBroadcast 无活跃会话则不删', async () => {
   for (const id of ['01A']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  gcBroadcast()
+  await gcBroadcast()
   assert.equal(listMessages(broadcastDir()).length, 1)
 })
 test('gcInboxCur 删除超过保留期的已读私信，保留新近的', () => {
@@ -49,10 +49,10 @@ test('gcInboxCur 删除超过保留期的已读私信，保留新近的', () => 
   gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
   assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
 })
-test('gc() 编排器：执行广播+cur GC 且永不抛出', () => {
+test('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
   for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  registerActive('amber-fox', 's1'); writeCursor('s1', { broadcast: '01B' })
-  assert.doesNotThrow(() => gc(1_000_000_000_000))
+  registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })
+  await assert.doesNotReject(() => gc(1_000_000_000_000))
   assert.equal(listMessages(broadcastDir()).length, 0) // 01A,01B 都已读 → 清空
 })
 test('gcInboxCur 跳过非法别名目录，不崩溃', () => {
@@ -64,17 +64,17 @@ test('gcInboxCur 跳过非法别名目录，不崩溃', () => {
 const DAY = 86400 * 1000
 const NOW = 1_000_000_000_000
 const ageSelf = (sid, daysAgo) => { const s = (NOW - daysAgo * DAY) / 1000; utimesSync(selfFile(sid), s, s) }
-function seedDead(sid, alias) {
+async function seedDead(sid, alias) {
   writeSelf(sid, alias)
-  writeCursor(sid, { broadcast: '01A' })
-  bumpChain(sid) // .cursors/<sid>.cont.json
+  await writeCursor(sid, { broadcast: '01A' })
+  await bumpChain(sid) // .cursors/<sid>.cont.json
   setStatus(alias, 'x')
   ensureInbox(alias)
   writeMessage(inboxNew(alias), inboxTmp(alias), { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
 }
 
-test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', () => {
-  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', async () => {
+  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
   registerActive('amber-fox', 'liveSid') // 注册表非空
   gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(selfFile('deadSid')))
@@ -85,21 +85,21 @@ test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', () =
   assert.ok(existsSync(selfFile('liveSid')))
 })
 
-test('gcDeadSessions 死但未逾保留期 → 保留', () => {
-  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
+test('gcDeadSessions 死但未逾保留期 → 保留', async () => {
+  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
   registerActive('amber-fox', 'liveSid')
   gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(existsSync(selfFile('deadSid')))
 })
 
-test('gcDeadSessions 注册表空 → 整体跳过', () => {
-  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+test('gcDeadSessions 注册表空 → 整体跳过', async () => {
+  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
   gcDeadSessions(NOW, 30 * DAY, null) // 未 registerActive → active 空
   assert.ok(existsSync(selfFile('deadSid')))
 })
 
-test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', () => {
-  seedDead('curSid', 'violet-crane'); ageSelf('curSid', 31)
+test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', async () => {
+  await seedDead('curSid', 'violet-crane'); ageSelf('curSid', 31)
   registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
   gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(existsSync(selfFile('curSid')))
@@ -107,8 +107,8 @@ test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]',
   assert.ok(existsSync(inboxDir('violet-crane')))
 })
 
-test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', () => {
-  seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
+test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', async () => {
+  await seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
   registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
   setStatus('amber-fox', 'live') // 属活会话
   gcDeadSessions(NOW, 30 * DAY, 'liveSid')
@@ -117,11 +117,11 @@ test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键'
   assert.ok(existsSync(inboxDir('amber-fox')))
 })
 
-test('gc(now,currentSid) 编排器：清死会话、留 currentSid', () => {
-  seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+test('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () => {
+  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
   writeSelf('curSid', 'violet-crane'); ageSelf('curSid', 31)
   registerActive('amber-fox', 'otherLive')
-  gc(NOW, 'curSid') // 默认 30 天
+  await gc(NOW, 'curSid') // 默认 30 天
   assert.ok(!existsSync(selfFile('deadSid')))
   assert.ok(existsSync(selfFile('curSid')))
 })

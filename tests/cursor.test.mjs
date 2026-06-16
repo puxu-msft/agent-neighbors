@@ -11,6 +11,6 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
   ensureDirs()
 })
-test('未初始化 {broadcast:null}', () => assert.deepEqual(readCursor('s1'), { broadcast: null }))
-test('写读往返', () => { writeCursor('s1', { broadcast: '01A' }); assert.deepEqual(readCursor('s1'), { broadcast: '01A' }) })
-test('按 sid 隔离', () => { writeCursor('s1', { broadcast: '01A' }); assert.deepEqual(readCursor('s2'), { broadcast: null }) })
+test('未初始化 {broadcast:null}', async () => assert.deepEqual(await readCursor('s1'), { broadcast: null }))
+test('写读往返', async () => { await writeCursor('s1', { broadcast: '01A' }); assert.deepEqual(await readCursor('s1'), { broadcast: '01A' }) })
+test('按 sid 隔离', async () => { await writeCursor('s1', { broadcast: '01A' }); assert.deepEqual(await readCursor('s2'), { broadcast: null }) })

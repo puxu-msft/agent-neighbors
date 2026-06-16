@@ -35,27 +35,27 @@ test('runCondition：tick 复查谓词命中（+ onTick 打拍副作用在跑）
   assert.equal(r.why, 'met'); assert.ok(ticks >= 1, 'onTick 应已执行（打拍点）')
 })
 
-test('hasReply：new 或 cur 有 reply_to===reqId 即真', () => {
-  assert.equal(hasReply('amber-fox', '01REQ'), false)
+test('hasReply：new 或 cur 有 reply_to===reqId 即真', async () => {
+  assert.equal(await hasReply('amber-fox', '01REQ'), false)
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('02A', '01REQ'))
-  assert.equal(hasReply('amber-fox', '01REQ'), true)
-  assert.equal(hasReply('amber-fox', 'other'), false)
+  assert.equal(await hasReply('amber-fox', '01REQ'), true)
+  assert.equal(await hasReply('amber-fox', 'other'), false)
 })
-test('hasReply：应答已被移到 cur 仍能判出（不漏）', () => {
+test('hasReply：应答已被移到 cur 仍能判出（不漏）', async () => {
   writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), msg('02B', '01REQ'))
-  assert.equal(hasReply('amber-fox', '01REQ'), true)
+  assert.equal(await hasReply('amber-fox', '01REQ'), true)
 })
-test('maxInboxId：取 new∪cur 最大 id；空→空串', () => {
-  assert.equal(maxInboxId('amber-fox'), '')
+test('maxInboxId：取 new∪cur 最大 id；空→空串', async () => {
+  assert.equal(await maxInboxId('amber-fox'), '')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '03A', ts: 't', from: 'x', to: 'amber-fox', body: 'a', reply_to: null })
   writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '03Z', ts: 't', from: 'y', to: 'amber-fox', body: 'b', reply_to: null })
-  assert.equal(maxInboxId('amber-fox'), '03Z')
+  assert.equal(await maxInboxId('amber-fox'), '03Z')
 })
-test('hasFromAfter：对端 sinceId 之后的新消息触发（容错未线程化应答）', () => {
+test('hasFromAfter：对端 sinceId 之后的新消息触发（容错未线程化应答）', async () => {
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '04A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '旧', reply_to: null })
-  const since = maxInboxId('amber-fox')
-  assert.equal(hasFromAfter('amber-fox', 'jade-owl', since), false, '无更新消息')
+  const since = await maxInboxId('amber-fox')
+  assert.equal(await hasFromAfter('amber-fox', 'jade-owl', since), false, '无更新消息')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '04B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '新(未线程化)', reply_to: null })
-  assert.equal(hasFromAfter('amber-fox', 'jade-owl', since), true, '对端发来新消息即触发')
-  assert.equal(hasFromAfter('amber-fox', 'other', since), false, '别人发的不算')
+  assert.equal(await hasFromAfter('amber-fox', 'jade-owl', since), true, '对端发来新消息即触发')
+  assert.equal(await hasFromAfter('amber-fox', 'other', since), false, '别人发的不算')
 })

@@ -22,7 +22,7 @@ test('send expects_reply → 写 expects_reply + 返回 --reply-to/--responder �
   assert.match(r, /--responder jade-owl/)
   const msgs = listMessages(inboxNew('jade-owl'))
   assert.equal(msgs.length, 1); assert.equal(msgs[0].expects_reply, true)
-  assert.equal(hasReply('jade-owl', 'nope'), false)
+  assert.equal(await hasReply('jade-owl', 'nope'), false)
 })
 test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')

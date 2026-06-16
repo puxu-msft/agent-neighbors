@@ -36,11 +36,11 @@ test('登记身份并注入；不创建占位 inbox/status/cursor', () => {
   assert.ok(!existsSync(join(base, '.cursors/sidA.json')), '空项目无广播 → 不建游标')
 })
 
-test('已有广播时建游标防淹没', () => {
+test('已有广播时建游标防淹没', async () => {
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01A', ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
   runHook('on-session-start.mjs', { session_id: 'sidB', source: 'startup' })
   assert.ok(existsSync(join(dir, '.claude/neighbors/.cursors/sidB.json')))
-  assert.equal(readCursor('sidB').broadcast, '01A')
+  assert.equal((await readCursor('sidB')).broadcast, '01A')
 })
 
 test('重入复用别名', () => {

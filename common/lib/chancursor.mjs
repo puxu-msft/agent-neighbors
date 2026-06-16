@@ -1,7 +1,4 @@
-import { readJson, atomicWriteJson } from './store.mjs'
-import { chanCursorFile } from './paths.mjs'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { getKvStore } from './storage/index.mjs'
 
 // channel 推送游标：与投递游标（cursor.mjs）完全独立。channel-server 只读它 + 推送 + 推进自己，
 // 从不调 collectUnread/commit/moveMessage——消息 commit 仍由生命周期钩子独占。
@@ -11,8 +8,8 @@ import { dirname } from 'node:path'
 //     基线划分"积压 vs 推送"：id ≤ Base 是启动前的积压（channel 从不推，钩子负责投递）；
 //     Base < id ≤ cursor 是 channel 已推送（钩子去重抑制）。
 // 缺省（无文件/坏文件）→ 四字段全 null：Base=null 表示 channel 从未启动（channelPushed 一律 false，绝不误抑制）。
-export function readChanCursor(sid) {
-  const c = readJson(chanCursorFile(sid))
+export async function readChanCursor(sid) {
+  const c = await getKvStore().get({ ns: 'chan', id: sid })
   return {
     broadcast: c?.broadcast ?? null,
     inbox: c?.inbox ?? null,
@@ -20,9 +17,8 @@ export function readChanCursor(sid) {
     inboxBase: c?.inboxBase ?? null,
   }
 }
-export function writeChanCursor(sid, cur) {
-  mkdirSync(dirname(chanCursorFile(sid)), { recursive: true })
-  atomicWriteJson(chanCursorFile(sid), {
+export async function writeChanCursor(sid, cur) {
+  await getKvStore().put({ ns: 'chan', id: sid }, {
     broadcast: cur.broadcast ?? null,
     inbox: cur.inbox ?? null,
     broadcastBase: cur.broadcastBase ?? null,
@@ -34,9 +30,9 @@ export function writeChanCursor(sid, cur) {
 //   广播消息（m.to==='broadcast'）按 broadcast 字段比较；其余（私信）按 inbox 字段比较。
 //   推送区间：Base < m.id ≤ cursor。区间外（id ≤ Base 积压 / id > cursor 尚未推）→ false，钩子照常显示。
 // 安全：Base 为 null（channel 从未启动）→ false（没推过任何东西，钩子全权投递，绝不误抑制丢显示）。
-export function channelPushed(sid, m) {
+export async function channelPushed(sid, m) {
   if (!m || typeof m.id !== 'string' || !m.id) return false
-  const c = readChanCursor(sid)
+  const c = await readChanCursor(sid)
   const isBroadcast = m.to === 'broadcast'
   const base = isBroadcast ? c.broadcastBase : c.inboxBase
   const cursor = isBroadcast ? c.broadcast : c.inbox

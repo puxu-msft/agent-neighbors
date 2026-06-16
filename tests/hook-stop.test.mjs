@@ -57,7 +57,7 @@ test('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(�
   assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id), ['01C'])
 })
 
-test('续跑上限：广播 cap=2 命中上限不推进游标(不丢)', () => {
+test('续跑上限：广播 cap=2 命中上限不推进游标(不丢)', async () => {
   writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   writeMessage(broadcastDir(), broadcastTmpDir(), bm('01A', 'b1'))
   runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)
@@ -65,8 +65,8 @@ test('续跑上限：广播 cap=2 命中上限不推进游标(不丢)', () => {
   runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)
   writeMessage(broadcastDir(), broadcastTmpDir(), bm('01C', 'b3'))
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP).trim(), '')
-  assert.equal(readCursor('sidA').broadcast, '01B')
-  assert.deepEqual(collectUnread('sidA', 'amber-fox').messages.map((m) => m.body), ['b3'])
+  assert.equal((await readCursor('sidA')).broadcast, '01B')
+  assert.deepEqual((await collectUnread('sidA', 'amber-fox')).messages.map((m) => m.body), ['b3'])
 })
 
 // ── 内容去重（channel 模式标记新鲜时）──

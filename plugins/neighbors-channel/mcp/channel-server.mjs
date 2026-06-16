@@ -3,9 +3,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
-import { broadcastDir, inboxNew, inboxCur } from '../../../common/lib/paths.mjs'
-import { listMessages, maxId } from '../../../common/lib/store.mjs'
+import { broadcastDir, inboxNew } from '../../../common/lib/paths.mjs'
+import { maxId } from '../../../common/lib/store.mjs'
 import { maxInboxId, formatMessages } from '../../../common/lib/deliver.mjs'
+import { getMessageStore } from '../../../common/lib/storage/index.mjs'
 import { aliasForSession } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
@@ -42,21 +43,21 @@ function replyResolveBudget() {
 
 // 推送泵：扫广播 + 信箱(new ∪ cur)，对 id 大于各自游标、且非自己发的消息逐条推入 <channel>。
 // 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；id 游标保证不重推。
-export function pump(server, sid, alias) {
+export async function pump(server, sid, alias) {
   if (!alias) return
-  const cur = readChanCursor(sid)
+  const cur = await readChanCursor(sid)
   const collected = []
   let maxB = cur.broadcast
   let maxI = cur.inbox
   // 广播：按 cursor.broadcast 比较
-  for (const m of listMessages(broadcastDir())) {
+  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
     if (typeof m.id !== 'string' || !m.id) continue
     if (maxB === null || m.id > maxB) maxB = m.id
     if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m)
   }
   // 信箱(new ∪ cur)：按 cursor.inbox 比较
-  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
-    for (const m of listMessages(dir)) {
+  for (const box of ['new', 'cur']) {
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) {
       if (typeof m.id !== 'string' || !m.id) continue
       if (maxI === null || m.id > maxI) maxI = m.id
       if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m)
@@ -71,7 +72,7 @@ export function pump(server, sid, alias) {
     }).catch(() => { /* 推送 best-effort：未启用 channel / 传输异常时静默丢弃，不崩溃 */ })
   }
   // 推进游标但原样保留 init 写下的 Base（基线永不变——钩子靠它划分积压 vs 已推送）。
-  writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase })
+  await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase })
 }
 
 export function buildChannelServer() {
@@ -112,13 +113,13 @@ async function main() {
   // 同时写下 Base 基线（= 此刻 max）——init 写一次，此后泵只推进 cursor、原样保留 Base。
   // 钩子据 Base 划分：id ≤ Base 为积压（钩子投递）；Base < id ≤ cursor 为 channel 已推（钩子去重）。
   const baseB = maxId(broadcastDir())
-  const baseI = maxInboxId(alias)
-  writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI })
+  const baseI = await maxInboxId(alias)
+  await writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI })
   // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null
   const debouncedPump = () => {
     if (timer) return
-    timer = setTimeout(() => { timer = null; pump(server, sid, alias) }, 50)
+    timer = setTimeout(() => { timer = null; pump(server, sid, alias).catch(() => {}) }, 50)
     timer.unref?.()
   }
   for (const d of [inboxNew(alias), broadcastDir()]) {
@@ -128,9 +129,9 @@ async function main() {
   // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙；顺带刷新存活标记保持新鲜（< 60s TTL）。
   setInterval(() => {
     if (markChannelLive) writeChannelLive(sid, deliveryMode())
-    pump(server, sid, alias)
+    pump(server, sid, alias).catch(() => {})
   }, 30000).unref?.()
-  pump(server, sid, alias)
+  pump(server, sid, alias).catch(() => {})
 }
 
 if (isMain()) {

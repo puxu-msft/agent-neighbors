@@ -1,42 +1,45 @@
-import { broadcastDir, inboxNew, inboxCur } from './paths.mjs'
-import { listMessages, moveMessage, shortRef } from './store.mjs'
+import { shortRef } from './store.mjs'
+import { getMessageStore } from './storage/index.mjs'
+import { withKeyLock } from './storage/mutex.mjs'
 import { readCursor, writeCursor } from './cursor.mjs'
 import { timeLabel, nowStamp } from './timefmt.mjs'
 
 const REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）'
 
-export function collectUnread(sid, alias) {
-  const cur = readCursor(sid)
+export async function collectUnread(sid, alias) {
+  const cur = await readCursor(sid)
   const bMsgs = []
   let maxB = cur.broadcast
-  for (const m of listMessages(broadcastDir())) {
+  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
     if (typeof m.id !== 'string' || !m.id) continue
     if (maxB === null || m.id > maxB) maxB = m.id
     if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) bMsgs.push(m)
   }
   const iMsgs = []
   const inboxIds = []
-  for (const m of listMessages(inboxNew(alias))) {
+  for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
     if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
     iMsgs.push(m); inboxIds.push(m.id)
   }
   const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  function commit() {
-    const persisted = readCursor(sid).broadcast
-    const broadcast = (persisted === null || (maxB !== null && maxB > persisted)) ? maxB : persisted
-    writeCursor(sid, { broadcast })
-    for (const id of inboxIds) moveMessage(inboxNew(alias), inboxCur(alias), id)
+  async function commit() {
+    return withKeyLock(`commit:${sid}`, async () => {
+      const persisted = (await readCursor(sid)).broadcast
+      const broadcast = (persisted === null || (maxB !== null && maxB > persisted)) ? maxB : persisted
+      await writeCursor(sid, { broadcast })
+      for (const id of inboxIds) await getMessageStore().claim(alias, id)
+    })
   }
   return { messages, commit }
 }
 // 纯只读：本会话是否存在未读（广播 id>游标且他人发 / inbox/new 有他人消息）。供 watcher 阻塞判定。
-export function hasUnread(sid, alias) {
-  const cur = readCursor(sid)
-  for (const m of listMessages(broadcastDir())) {
+export async function hasUnread(sid, alias) {
+  const cur = await readCursor(sid)
+  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
     if (typeof m.id !== 'string' || !m.id) continue
     if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) return true
   }
-  for (const m of listMessages(inboxNew(alias))) {
+  for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
     if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
     return true
   }
@@ -44,24 +47,24 @@ export function hasUnread(sid, alias) {
 }
 // 纯只读：本会话信箱（new ∪ cur）是否已有 reply_to===reqId 的应答。供 reply watcher 判定。
 // 扫 cur 是必须的：交错的 PostToolUse commit() 会把应答从 new 移到 cur，只扫 new 会漏判。
-export function hasReply(alias, reqId) {
-  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
-    for (const m of listMessages(dir)) { if (m && m.reply_to === reqId) return true }
+export async function hasReply(alias, reqId) {
+  for (const box of ['new', 'cur']) {
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m.reply_to === reqId) return true }
   }
   return false
 }
 // 信箱(new∪cur)当前最大消息 id（基线，供 reply-watcher 判"新"）；空则 ''。
-export function maxInboxId(alias) {
+export async function maxInboxId(alias) {
   let mx = ''
-  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
-    for (const m of listMessages(dir)) { if (m && typeof m.id === 'string' && m.id > mx) mx = m.id }
+  for (const box of ['new', 'cur']) {
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && typeof m.id === 'string' && m.id > mx) mx = m.id }
   }
   return mx
 }
 // 信箱(new∪cur)是否有来自 from、且 id>sinceId 的新消息（容错应答方未线程化 reply_to 的情况）。
-export function hasFromAfter(alias, from, sinceId) {
-  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
-    for (const m of listMessages(dir)) { if (m && m.from === from && typeof m.id === 'string' && m.id > sinceId) return true }
+export async function hasFromAfter(alias, from, sinceId) {
+  for (const box of ['new', 'cur']) {
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m.from === from && typeof m.id === 'string' && m.id > sinceId) return true }
   }
   return false
 }

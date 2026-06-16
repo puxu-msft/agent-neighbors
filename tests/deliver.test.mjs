@@ -14,19 +14,19 @@ beforeEach(() => {
 })
 const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
 
-test('取广播 id>游标 他人 + 私信 new 全部，排除自己', () => {
+test('取广播 id>游标 他人 + 私信 new 全部，排除自己', async () => {
   writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
   writeMessage(broadcastDir(), broadcastTmpDir(), msg('01B', 'amber-fox', 'broadcast', '自己'))
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01C', 'jade-owl', 'amber-fox', '私信'))
-  assert.deepEqual(collectUnread('s1', 'amber-fox').messages.map((m) => m.id).sort(), ['01A', '01C'])
+  assert.deepEqual((await collectUnread('s1', 'amber-fox')).messages.map((m) => m.id).sort(), ['01A', '01C'])
 })
-test('commit 推进游标 + new→cur，二次为空（幂等）', () => {
+test('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
   writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01C', 'jade-owl', 'amber-fox', '私信'))
-  const r = collectUnread('s1', 'amber-fox'); r.commit()
+  const r = await collectUnread('s1', 'amber-fox'); await r.commit()
   assert.equal(listMessages(inboxNew('amber-fox')).length, 0)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 1)
-  assert.equal(collectUnread('s1', 'amber-fox').messages.length, 0)
+  assert.equal((await collectUnread('s1', 'amber-fox')).messages.length, 0)
 })
 test('formatMessages 含来源与自律提醒', () => {
   const t = formatMessages([msg('01A', 'jade-owl', 'broadcast', 'hello')])

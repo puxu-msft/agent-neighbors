@@ -21,4 +21,4 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { try {
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 clearWatchPid(sid)
 // 真有未读 → exit 2 触发 asyncRewake 唤醒；超时/孤儿/无未读 → exit 0（不唤醒）。投递+commit 仍由下个动作的 PostToolUse 完成（本启动器只 peek，绝不 commit）。
-process.exit(hasUnread(sid, alias) ? 2 : 0)
+process.exit(await hasUnread(sid, alias) ? 2 : 0)

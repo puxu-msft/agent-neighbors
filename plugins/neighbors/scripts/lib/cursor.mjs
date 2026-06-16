@@ -1,9 +1,7 @@
-import { cursorFile } from './paths.mjs'
-import { atomicWriteJson, readJson } from './store.mjs'
-export function readCursor(sid) {
-  const c = readJson(cursorFile(sid))
-  return { broadcast: c?.broadcast ?? null }
+import { getKvStore } from './storage/index.mjs'
+export async function readCursor(sid) {
+  return { broadcast: (await getKvStore().get({ ns: 'cursor', id: sid }))?.broadcast ?? null }
 }
-export function writeCursor(sid, cursor) {
-  atomicWriteJson(cursorFile(sid), { broadcast: cursor.broadcast ?? null })
+export async function writeCursor(sid, cursor) {
+  await getKvStore().put({ ns: 'cursor', id: sid }, { broadcast: cursor.broadcast ?? null })
 }

@@ -80,13 +80,13 @@ test('push：新邻居消息推一次；游标推进后第二次不再推', asyn
     { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信内容', reply_to: null })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
-  pump(server, sid, 'amber-fox')
+  await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1, '应推一条')
   assert.equal(sent[0].method, 'notifications/claude/channel')
   assert.match(sent[0].params.content, /私信内容/)
   assert.equal(sent[0].params.meta.from, 'jade-owl')
   assert.equal(sent[0].params.meta.id, '01B')
-  pump(server, sid, 'amber-fox')
+  await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1, '游标已推进，第二次不再推')
 })
 
@@ -98,7 +98,7 @@ test('self-echo 抑制：from===自己别名的消息不推', async () => {
     { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
-  pump(server, sid, 'amber-fox')
+  await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 0, '自己发的不应推')
 })
 
@@ -110,7 +110,7 @@ test('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
     { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'x', reply_to: null })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
-  pump(server, sid, 'amber-fox')
+  await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1)
   for (const k of Object.keys(sent[0].params.meta)) {
     assert.match(k, /^[A-Za-z0-9_]+$/, `meta 键 ${k} 须仅含字母数字下划线`)
@@ -145,19 +145,19 @@ test('存活标记原语：deliveryMode≠hooks 时 writeChannelLive 写出新�
   assert.equal(channelLive(sid), true, 'auto 模式应写出新鲜存活标记')
 })
 
-test('pump 推进 cursor 但原样保留 init 写下的 Base（基线永不变）', () => {
+test('pump 推进 cursor 但原样保留 init 写下的 Base（基线永不变）', async () => {
   const sid = 'sid-base'
   writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   // 模拟 main() init：Base = inbox 当前 max，cursor = 同值；broadcast 侧留 null。
-  writeChanCursor(sid, { broadcast: null, inbox: '00BASE', broadcastBase: null, inboxBase: '00BASE' })
+  await writeChanCursor(sid, { broadcast: null, inbox: '00BASE', broadcastBase: null, inboxBase: '00BASE' })
   // init 后到来的新私信 id > Base → 泵应推送并推进 cursor，但 Base 不动。
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01NEW', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'after-init', reply_to: null })
   const server = buildChannelServer()
   spyNotifications(server)
-  pump(server, sid, 'amber-fox')
-  const c = readChanCursor(sid)
+  await pump(server, sid, 'amber-fox')
+  const c = await readChanCursor(sid)
   assert.equal(c.inbox, '01NEW', '泵应把 inbox cursor 推进到新消息')
   assert.equal(c.inboxBase, '00BASE', 'Base 必须原样保留（永不变）')
   assert.equal(c.broadcastBase, null, '未触及的 Base 也须保留')

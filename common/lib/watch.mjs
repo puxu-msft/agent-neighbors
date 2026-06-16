@@ -65,22 +65,25 @@ export function runCondition(sid, {
       if (ticker) clearInterval(ticker)
       resolve({ why })
     }
-    if (predicate()) return finish(whyPreexisting)
-    const onChange = () => { if (!done && predicate()) finish(whyMet) }
-    for (const dir of watchDirs) {
-      try { mkdirSync(dir, { recursive: true }) } catch { /* noop */ }
-      try { watchers.push(fsWatch(dir, onChange)) } catch { /* 平台不支持则退化为 tick/timeout 兜底 */ }
+    const arm = async () => {
+      if (await predicate()) return finish(whyPreexisting)
+      const onChange = async () => { if (!done && await predicate()) finish(whyMet) }
+      for (const dir of watchDirs) {
+        try { mkdirSync(dir, { recursive: true }) } catch { /* noop */ }
+        try { watchers.push(fsWatch(dir, onChange)) } catch { /* 平台不支持则退化为 tick/timeout 兜底 */ }
+      }
+      onChange() // arm 后复查，闭合「首次检查 → arm」TOCTOU 窗口
+      if (tickMs > 0 && onTick) {
+        ticker = setInterval(async () => {
+          if (done) return
+          const why = await onTick()      // 早退判定（responder-gone/holder-gone）+ 打拍副作用
+          if (why) return finish(why)
+          onChange()                // tick 也复查 predicate，兜 inotify 边沿合并 / 非单调谓词
+        }, tickMs)
+      }
+      if (timeoutMs > 0) timer = setTimeout(() => finish('timeout'), timeoutMs)
     }
-    onChange() // arm 后复查，闭合「首次检查 → arm」TOCTOU 窗口
-    if (tickMs > 0 && onTick) {
-      ticker = setInterval(() => {
-        if (done) return
-        const why = onTick()      // 早退判定（responder-gone/holder-gone）+ 打拍副作用
-        if (why) return finish(why)
-        onChange()                // tick 也复查 predicate，兜 inotify 边沿合并 / 非单调谓词
-      }, tickMs)
-    }
-    if (timeoutMs > 0) timer = setTimeout(() => finish('timeout'), timeoutMs)
+    arm()
   })
 }
 

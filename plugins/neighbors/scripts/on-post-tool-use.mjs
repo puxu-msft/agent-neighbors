@@ -14,18 +14,19 @@ const alias = aliasForSession(sid)
 if (!alias) process.exit(0)
 beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）
 
-const { messages, commit } = collectUnread(sid, alias)
+const { messages, commit } = await collectUnread(sid, alias)
 // 内容去重（仅 EXPLICIT channel 模式，env-agnostic 读标记）：channel 已推送的消息不再经钩子重复注入，
 // 但仍 commit（推进读状态，否则已推消息会堆积）。display = 积压 + 尚未推送（仍须钩子显示）。
 // auto/无标记 → channelMode!=='channel' → display=全部（Step-1 行为，绝不抑制）。
 const dedup = channelMode(sid) === 'channel'
-const display = dedup ? messages.filter((m) => !channelPushed(sid, m)) : messages
+const pushedFlags = dedup ? await Promise.all(messages.map((m) => channelPushed(sid, m))) : []
+const display = dedup ? messages.filter((_, i) => !pushedFlags[i]) : messages
 // 仅旧版 agent 模式：watcher 已死且启用时，活动期顺带提醒 re-arm（节流，避免刷屏）。
 // hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装，无需 agent 介入。
 let needArm = false
 if (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid)) needArm = shouldNudge(sid)
 // 有未读就必须 commit（含 channel 已推送的，否则它们永远 unread 堆积）；显示与否另算。
-if (messages.length > 0) commit()
+if (messages.length > 0) await commit()
 if (display.length === 0 && !needArm) process.exit(0)
 
 let ctx = ''

@@ -18,11 +18,11 @@ let alias = readSelf(sid)?.alias
 if (!alias) {
   alias = generateAlias(onlineAliases().map((o) => o.alias))
   const maxB = maxId(broadcastDir())
-  if (maxB !== null) writeCursor(sid, { broadcast: maxB })
+  if (maxB !== null) await writeCursor(sid, { broadcast: maxB })
 }
 writeSelf(sid, alias) // 总是写：首启登记 + resume 刷新 mtime（仍只触及 .self，足迹不变）
 
-try { gc(Date.now(), sid) } catch {}
+try { await gc(Date.now(), sid) } catch {}
 try { gcLocks() } catch {}
 
 const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +

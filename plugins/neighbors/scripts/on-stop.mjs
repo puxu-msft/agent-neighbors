@@ -12,15 +12,16 @@ if (!sid) process.exit(0)
 const alias = aliasForSession(sid)
 if (!alias) process.exit(0)
 
-const { messages, commit } = collectUnread(sid, alias)
+const { messages, commit } = await collectUnread(sid, alias)
 // 内容去重（仅 EXPLICIT channel 模式）：channel 已推送的消息不再经钩子 block/注入，但仍须 commit（推进读状态）。
 // display = 积压 + 尚未推送（钩子负责显示并据此 block/续跑）。auto/无标记 → display=全部（Step-1 行为）。
 const dedup = channelMode(sid) === 'channel'
-const display = dedup ? messages.filter((m) => !channelPushed(sid, m)) : messages
+const pushedFlags = dedup ? await Promise.all(messages.map((m) => channelPushed(sid, m))) : []
+const display = dedup ? messages.filter((_, i) => !pushedFlags[i]) : messages
 // 无须钩子显示的未读（全空，或全被 channel 推过）→ 视同"无未读待投递"：
 // commit（推进已推消息读状态，防堆积）、重置续跑链、放行（不为 channel 已交付的消息 block/续跑）。
 if (display.length === 0) {
-  if (messages.length > 0) commit()
+  if (messages.length > 0) await commit()
   await resetChain(sid)
   process.exit(0)
 }
@@ -32,7 +33,7 @@ if (cap > 0 && await readChain(sid) >= cap) {
   process.exit(0)
 }
 
-commit()
+await commit()
 await bumpChain(sid)
 const reason = `${formatMessages(display)}\n` +
   '以上邻居消息需要你关注；若确实需要行动或回应则处理，若无需回应则可直接结束，不要为了回复而回复。'

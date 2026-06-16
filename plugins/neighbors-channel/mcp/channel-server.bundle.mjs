@@ -30953,7 +30953,7 @@ var StdioServerTransport = class {
 
 // plugins/neighbors-channel/mcp/channel-server.mjs
 import { fileURLToPath } from "node:url";
-import { realpathSync as realpathSync2, mkdirSync as mkdirSync5, watch as fsWatch } from "node:fs";
+import { realpathSync as realpathSync2, mkdirSync as mkdirSync4, watch as fsWatch } from "node:fs";
 
 // common/lib/paths.mjs
 import { mkdirSync, existsSync, realpathSync } from "node:fs";
@@ -31059,11 +31059,20 @@ function inboxCur(alias) {
 function inboxTmp(alias) {
   return join(inboxDir(alias), "tmp");
 }
+function statusFile(alias) {
+  return join(neighborsDir(), "status", `${assertAlias(alias)}.json`);
+}
 function selfFile(sid) {
   return join(neighborsDir(), ".self", `${assertSid(sid)}.json`);
 }
+function cursorFile(sid) {
+  return join(neighborsDir(), ".cursors", `${assertSid(sid)}.json`);
+}
 function chanCursorFile(sid) {
   return join(neighborsDir(), ".cursors", `${assertSid(sid)}.chan.json`);
+}
+function contFile(sid) {
+  return join(neighborsDir(), ".cursors", `${assertSid(sid)}.cont.json`);
 }
 function channelLiveFile(sid) {
   return join(neighborsDir(), ".channel", `${assertSid(sid)}.live`);
@@ -31151,85 +31160,111 @@ function shortRef(id) {
   return typeof id === "string" && id.length > 6 ? id.slice(-6) : id ?? "";
 }
 
-// common/lib/timefmt.mjs
-var pad2 = (n) => String(n).padStart(2, "0");
-var yearNeeded = (nowMs) => {
-  const m = new Date(nowMs).getMonth();
-  return m === 0 || m === 11;
-};
-function fmt(d, nowMs) {
-  const yr = yearNeeded(nowMs) ? `${d.getFullYear()}-` : "";
-  return `${yr}${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-}
-function clockOf(tsISO, nowMs = Date.now()) {
-  const t = Date.parse(tsISO ?? "");
-  if (Number.isNaN(t)) return "";
-  return fmt(new Date(t), nowMs);
-}
-function nowStamp(nowMs) {
-  return fmt(new Date(nowMs), nowMs);
-}
-function timeLabel(tsISO, nowMs) {
-  return clockOf(tsISO, nowMs);
-}
+// common/lib/storage/fs/kv.mjs
+import { readdirSync as readdirSync2, unlinkSync } from "node:fs";
+import { join as join3 } from "node:path";
 
-// common/lib/deliver.mjs
-var REMINDER = "\uFF08\u4EC5\u5728\u6D88\u606F\u786E\u5B9E\u9700\u8981\u4F60\u884C\u52A8\u6216\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u65E0\u9700\u5904\u7406\u5219\u7EE7\u7EED\u624B\u5934\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u4E3A\u4E86\u56DE\u590D\u800C\u56DE\u590D\u3002\uFF09";
-function maxInboxId(alias) {
-  let mx = "";
-  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
-    for (const m of listMessages(dir)) {
-      if (m && typeof m.id === "string" && m.id > mx) mx = m.id;
-    }
+// common/lib/storage/mutex.mjs
+var tails = /* @__PURE__ */ new Map();
+async function withKeyLock(key, fn) {
+  const prev = tails.get(key) ?? Promise.resolve();
+  let release;
+  const mine = new Promise((res) => {
+    release = res;
+  });
+  tails.set(key, mine);
+  try {
+    await prev;
+  } catch {
   }
-  return mx;
-}
-function formatMessages(messages) {
-  const now = Date.now();
-  const lines = messages.map((m) => {
-    const label = timeLabel(m.ts, now);
-    const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u4F1A\u8D85\u65F6\u81EA\u51B3)" : "";
-    return `[#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : "\u4F60"}${label ? ` \xB7 ${label}` : ""}${reply}${await_}] ${m.body}`;
-  });
-  return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A
-${lines.join("\n")}
-${REMINDER}`;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (tails.get(key) === mine) tails.delete(key);
+  }
 }
 
-// common/lib/identity.mjs
-function readSelf(sid) {
-  return readJson(selfFile(sid));
+// common/lib/storage/fs/kv.mjs
+function fileFor({ ns, id }) {
+  switch (ns) {
+    case "self":
+      return selfFile(id);
+    case "cursor":
+      return cursorFile(id);
+    case "chan":
+      return chanCursorFile(id);
+    case "cont":
+      return contFile(id);
+    case "status":
+      return statusFile(id);
+    default:
+      throw new Error(`\u672A\u77E5 KV namespace\uFF1A${ns}`);
+  }
 }
-function aliasForSession(sid) {
-  return readSelf(sid)?.alias ?? null;
+function dirFor(ns) {
+  if (ns === "self") return join3(neighborsDir(), ".self");
+  if (ns === "status") return join3(neighborsDir(), "status");
+  throw new Error(`namespace \u4E0D\u652F\u6301 list\uFF1A${ns}`);
 }
-
-// common/lib/chancursor.mjs
-import { mkdirSync as mkdirSync3 } from "node:fs";
-import { dirname as dirname3 } from "node:path";
-function readChanCursor(sid) {
-  const c = readJson(chanCursorFile(sid));
+var lockId = (k) => `kv:${k.ns}:${k.id}`;
+function createFsKvStore() {
   return {
-    broadcast: c?.broadcast ?? null,
-    inbox: c?.inbox ?? null,
-    broadcastBase: c?.broadcastBase ?? null,
-    inboxBase: c?.inboxBase ?? null
+    async get(key) {
+      return readJson(fileFor(key));
+    },
+    async put(key, obj) {
+      atomicWriteJson(fileFor(key), obj);
+    },
+    async delete(key) {
+      try {
+        unlinkSync(fileFor(key));
+      } catch {
+      }
+    },
+    async patch(key, fields) {
+      return withKeyLock(lockId(key), () => {
+        const cur = readJson(fileFor(key)) || {};
+        atomicWriteJson(fileFor(key), { ...cur, ...fields });
+      });
+    },
+    async casNumber(key, field, expect, next) {
+      return withKeyLock(lockId(key), () => {
+        const cur = readJson(fileFor(key)) || {};
+        if ((cur[field] ?? null) !== expect) return false;
+        atomicWriteJson(fileFor(key), { ...cur, [field]: next });
+        return true;
+      });
+    },
+    async incr(key, field) {
+      return withKeyLock(lockId(key), () => {
+        const cur = readJson(fileFor(key)) || {};
+        const n = (Number.isFinite(cur[field]) ? cur[field] : 0) + 1;
+        atomicWriteJson(fileFor(key), { ...cur, [field]: n });
+        return n;
+      });
+    },
+    async list(ns) {
+      let names;
+      try {
+        names = readdirSync2(dirFor(ns));
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const obj = readJson(join3(dirFor(ns), n));
+        if (obj) out.push({ id: n.slice(0, -5), obj });
+      }
+      return out;
+    }
   };
-}
-function writeChanCursor(sid, cur) {
-  mkdirSync3(dirname3(chanCursorFile(sid)), { recursive: true });
-  atomicWriteJson(chanCursorFile(sid), {
-    broadcast: cur.broadcast ?? null,
-    inbox: cur.inbox ?? null,
-    broadcastBase: cur.broadcastBase ?? null,
-    inboxBase: cur.inboxBase ?? null
-  });
 }
 
 // common/lib/storage/fs/message.mjs
-import { join as join3 } from "node:path";
-import { unlinkSync } from "node:fs";
+import { join as join4 } from "node:path";
+import { unlinkSync as unlinkSync2 } from "node:fs";
 var ID_RE = /^[A-Za-z0-9_-]+$/;
 function loc(channel) {
   if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
@@ -31259,13 +31294,13 @@ function createFsMessageStore() {
     // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
     async claim(alias, id) {
       if (!ID_RE.test(id)) return false;
-      const src = join3(inboxNew(alias), `${id}.json`);
-      const dst = join3(inboxCur(alias), `${id}.json`);
+      const src = join4(inboxNew(alias), `${id}.json`);
+      const dst = join4(inboxCur(alias), `${id}.json`);
       const msg = readJson(src);
       if (!msg) return false;
       const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
       try {
-        unlinkSync(src);
+        unlinkSync2(src);
       } catch {
       }
       return won;
@@ -31289,16 +31324,92 @@ function singleton(name, make) {
   if (!singletons.has(name)) singletons.set(name, make());
   return singletons.get(name);
 }
+function getKvStore() {
+  return singleton("kv", () => pick2("KV", createFsKvStore));
+}
 function getMessageStore() {
   return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
 }
 
+// common/lib/timefmt.mjs
+var pad2 = (n) => String(n).padStart(2, "0");
+var yearNeeded = (nowMs) => {
+  const m = new Date(nowMs).getMonth();
+  return m === 0 || m === 11;
+};
+function fmt(d, nowMs) {
+  const yr = yearNeeded(nowMs) ? `${d.getFullYear()}-` : "";
+  return `${yr}${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function clockOf(tsISO, nowMs = Date.now()) {
+  const t = Date.parse(tsISO ?? "");
+  if (Number.isNaN(t)) return "";
+  return fmt(new Date(t), nowMs);
+}
+function nowStamp(nowMs) {
+  return fmt(new Date(nowMs), nowMs);
+}
+function timeLabel(tsISO, nowMs) {
+  return clockOf(tsISO, nowMs);
+}
+
+// common/lib/deliver.mjs
+var REMINDER = "\uFF08\u4EC5\u5728\u6D88\u606F\u786E\u5B9E\u9700\u8981\u4F60\u884C\u52A8\u6216\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u65E0\u9700\u5904\u7406\u5219\u7EE7\u7EED\u624B\u5934\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u4E3A\u4E86\u56DE\u590D\u800C\u56DE\u590D\u3002\uFF09";
+async function maxInboxId(alias) {
+  let mx = "";
+  for (const box of ["new", "cur"]) {
+    for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
+      if (m && typeof m.id === "string" && m.id > mx) mx = m.id;
+    }
+  }
+  return mx;
+}
+function formatMessages(messages) {
+  const now = Date.now();
+  const lines = messages.map((m) => {
+    const label = timeLabel(m.ts, now);
+    const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
+    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u4F1A\u8D85\u65F6\u81EA\u51B3)" : "";
+    return `[#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : "\u4F60"}${label ? ` \xB7 ${label}` : ""}${reply}${await_}] ${m.body}`;
+  });
+  return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A
+${lines.join("\n")}
+${REMINDER}`;
+}
+
+// common/lib/identity.mjs
+function readSelf(sid) {
+  return readJson(selfFile(sid));
+}
+function aliasForSession(sid) {
+  return readSelf(sid)?.alias ?? null;
+}
+
+// common/lib/chancursor.mjs
+async function readChanCursor(sid) {
+  const c = await getKvStore().get({ ns: "chan", id: sid });
+  return {
+    broadcast: c?.broadcast ?? null,
+    inbox: c?.inbox ?? null,
+    broadcastBase: c?.broadcastBase ?? null,
+    inboxBase: c?.inboxBase ?? null
+  };
+}
+async function writeChanCursor(sid, cur) {
+  await getKvStore().put({ ns: "chan", id: sid }, {
+    broadcast: cur.broadcast ?? null,
+    inbox: cur.inbox ?? null,
+    broadcastBase: cur.broadcastBase ?? null,
+    inboxBase: cur.inboxBase ?? null
+  });
+}
+
 // common/lib/sessions.mjs
-import { readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
-import { join as join4 } from "node:path";
+import { readdirSync as readdirSync3, readFileSync as readFileSync2 } from "node:fs";
+import { join as join5 } from "node:path";
 import { homedir } from "node:os";
 function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join4(homedir(), ".claude");
+  return process.env.CLAUDE_CONFIG_DIR || join5(homedir(), ".claude");
 }
 function isAlive(pid) {
   try {
@@ -31309,10 +31420,10 @@ function isAlive(pid) {
   }
 }
 function scanRegistry() {
-  const dir = join4(claudeConfigDir(), "sessions");
+  const dir = join5(claudeConfigDir(), "sessions");
   let names;
   try {
-    names = readdirSync2(dir);
+    names = readdirSync3(dir);
   } catch {
     return { active: [], jsonFiles: 0, shaped: 0 };
   }
@@ -31324,7 +31435,7 @@ function scanRegistry() {
     jsonFiles++;
     let rec;
     try {
-      rec = JSON.parse(readFileSync2(join4(dir, n), "utf8"));
+      rec = JSON.parse(readFileSync2(join5(dir, n), "utf8"));
     } catch {
       continue;
     }
@@ -31551,12 +31662,12 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
 }
 
 // common/lib/channelmark.mjs
-import { writeFileSync as writeFileSync2, statSync, readFileSync as readFileSync3, mkdirSync as mkdirSync4 } from "node:fs";
-import { dirname as dirname4 } from "node:path";
+import { writeFileSync as writeFileSync2, statSync, readFileSync as readFileSync3, mkdirSync as mkdirSync3 } from "node:fs";
+import { dirname as dirname3 } from "node:path";
 function writeChannelLive(sid, mode = "auto") {
   try {
     const f = channelLiveFile(sid);
-    mkdirSync4(dirname4(f), { recursive: true });
+    mkdirSync3(dirname3(f), { recursive: true });
     writeFileSync2(f, String(mode));
   } catch {
   }
@@ -31582,19 +31693,19 @@ function replyResolveBudget() {
     gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250
   };
 }
-function pump(server, sid, alias) {
+async function pump(server, sid, alias) {
   if (!alias) return;
-  const cur = readChanCursor(sid);
+  const cur = await readChanCursor(sid);
   const collected = [];
   let maxB = cur.broadcast;
   let maxI = cur.inbox;
-  for (const m of listMessages(broadcastDir())) {
+  for (const m of await getMessageStore().list({ kind: "broadcast" })) {
     if (typeof m.id !== "string" || !m.id) continue;
     if (maxB === null || m.id > maxB) maxB = m.id;
     if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m);
   }
-  for (const dir of [inboxNew(alias), inboxCur(alias)]) {
-    for (const m of listMessages(dir)) {
+  for (const box of ["new", "cur"]) {
+    for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
       if (typeof m.id !== "string" || !m.id) continue;
       if (maxI === null || m.id > maxI) maxI = m.id;
       if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m);
@@ -31608,7 +31719,7 @@ function pump(server, sid, alias) {
     }).catch(() => {
     });
   }
-  writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase });
+  await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase });
 }
 function buildChannelServer() {
   const server = new McpServer(
@@ -31648,19 +31759,20 @@ async function main() {
   const markChannelLive = deliveryMode() !== "hooks";
   if (markChannelLive) writeChannelLive(sid, deliveryMode());
   const baseB = maxId(broadcastDir());
-  const baseI = maxInboxId(alias);
-  writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI });
+  const baseI = await maxInboxId(alias);
+  await writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI });
   let timer = null;
   const debouncedPump = () => {
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
-      pump(server, sid, alias);
+      pump(server, sid, alias).catch(() => {
+      });
     }, 50);
     timer.unref?.();
   };
   for (const d of [inboxNew(alias), broadcastDir()]) {
-    mkdirSync5(d, { recursive: true });
+    mkdirSync4(d, { recursive: true });
     try {
       fsWatch(d, debouncedPump);
     } catch {
@@ -31668,9 +31780,11 @@ async function main() {
   }
   setInterval(() => {
     if (markChannelLive) writeChannelLive(sid, deliveryMode());
-    pump(server, sid, alias);
+    pump(server, sid, alias).catch(() => {
+    });
   }, 3e4).unref?.();
-  pump(server, sid, alias);
+  pump(server, sid, alias).catch(() => {
+  });
 }
 if (isMain()) {
   await main();

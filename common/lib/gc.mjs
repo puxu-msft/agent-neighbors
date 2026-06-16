@@ -11,12 +11,12 @@ const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claud
 // 删除所有活跃会话都已读过的广播（文件名 id <= 活跃游标最小值）。
 // 任一活跃会话游标为 null（=尚未读任何广播）或无活跃会话 → 不删，保证绝不丢未读。
 // 不变量：水位线只读"活会话"游标（onlineAliases→readCursor）；切勿改为扫描全部 .cursors，否则死会话游标会污染水位线。
-export function gcBroadcast() {
+export async function gcBroadcast() {
   const actives = onlineAliases()
   if (actives.length === 0) return
   let watermark = null
   for (const a of actives) {
-    const c = readCursor(a.sid).broadcast
+    const c = (await readCursor(a.sid)).broadcast
     if (c === null) return
     if (watermark === null || c < watermark) watermark = c
   }
@@ -76,8 +76,8 @@ export function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSION_RETE
 }
 
 // 会话启动时惰性 GC，best-effort，绝不抛出影响启动。
-export function gc(now = Date.now(), currentSid = null) {
+export async function gc(now = Date.now(), currentSid = null) {
   try { gcDeadSessions(now, undefined, currentSid) } catch { /* ignore */ }
-  try { gcBroadcast() } catch { /* ignore */ }
+  try { await gcBroadcast() } catch { /* ignore */ }
   try { gcInboxCur(now) } catch { /* ignore */ }
 }
