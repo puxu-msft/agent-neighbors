@@ -1,5 +1,6 @@
 // common/lib/storage/redis/conn.mjs
 // 懒加载单例 node-redis v4 客户端 + 键前缀。仅在选择 redis 后端时被加载/连接。
+import { execFileSync } from 'node:child_process'
 let _client = null
 let _connecting = null
 
@@ -34,11 +35,32 @@ export async function getRedisClient() {
   }
 }
 
-// 键前缀（P1：namespace 由 env 或默认；P6 改 cross-machine repoKey）。
-// {ns} 哈希标签使同一 namespace 的键落在同一 cluster slot（便于未来 Lua 多键原子操作）。
+// 键前缀的 namespace = 跨机稳定的 repoKey（§7 跨机）：
+//  1) 显式 CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE（部署级覆盖；不缓存，使测试可逐文件切换）；
+//  2) 否则派生 git 根提交哈希（同一仓库的所有克隆/机器一致——本地路径不行：各机路径不同会各自成一命名空间）；
+//  3) 再否则 'local' 兜底（非 git / git 不可用）。派生结果缓存一次（git 子进程开销）。
+let _repoKey = null
+function repoKey() {
+  const explicit = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || '').trim()
+  if (explicit) return explicit
+  if (_repoKey) return _repoKey
+  let key = 'local'
+  try {
+    const dir = process.env.NEIGHBORS_PROJECT_DIR || process.cwd()
+    const out = execFileSync('git', ['-C', dir, 'rev-list', '--max-parents=0', 'HEAD'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    }).trim().split('\n').filter(Boolean).pop() // 多根仓库取最后一个 → 确定性
+    if (out && /^[0-9a-f]{7,40}$/.test(out)) key = out.slice(0, 16)
+  } catch { /* 非 git / git 不可用 → local 兜底 */ }
+  _repoKey = key
+  return key
+}
+// 测试用：清缓存的 git 派生 repoKey（切换 NEIGHBORS_PROJECT_DIR / 验证派生分支时）。
+export function __resetRepoKey() { _repoKey = null }
+
+// 键前缀。{ns} 哈希标签使同一 namespace 的键落在同一 cluster slot（便于未来 Lua 多键原子操作）。
 export function redisPrefix() {
-  const ns = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || 'local').trim() || 'local'
-  return `neighbors:{${ns}}:`
+  return `neighbors:{${repoKey()}}:`
 }
 
 // 测试/关闭用：断开并清空单例。

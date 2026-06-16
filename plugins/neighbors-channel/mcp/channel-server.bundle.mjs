@@ -31386,6 +31386,7 @@ function createFsLivenessStore() {
 }
 
 // common/lib/storage/redis/conn.mjs
+import { execFileSync as execFileSync2 } from "node:child_process";
 var _client = null;
 var _connecting = null;
 async function getRedisClient() {
@@ -31418,9 +31419,27 @@ async function getRedisClient() {
     throw e;
   }
 }
+var _repoKey = null;
+function repoKey() {
+  const explicit = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || "").trim();
+  if (explicit) return explicit;
+  if (_repoKey) return _repoKey;
+  let key = "local";
+  try {
+    const dir = process.env.NEIGHBORS_PROJECT_DIR || process.cwd();
+    const out = execFileSync2("git", ["-C", dir, "rev-list", "--max-parents=0", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2e3
+    }).trim().split("\n").filter(Boolean).pop();
+    if (out && /^[0-9a-f]{7,40}$/.test(out)) key = out.slice(0, 16);
+  } catch {
+  }
+  _repoKey = key;
+  return key;
+}
 function redisPrefix() {
-  const ns = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || "local").trim() || "local";
-  return `neighbors:{${ns}}:`;
+  return `neighbors:{${repoKey()}}:`;
 }
 
 // common/lib/storage/redis/kv.mjs
