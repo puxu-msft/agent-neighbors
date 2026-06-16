@@ -31695,31 +31695,33 @@ function replyResolveBudget() {
 }
 async function pump(server, sid, alias) {
   if (!alias) return;
-  const cur = await readChanCursor(sid);
-  const collected = [];
-  let maxB = cur.broadcast;
-  let maxI = cur.inbox;
-  for (const m of await getMessageStore().list({ kind: "broadcast" })) {
-    if (typeof m.id !== "string" || !m.id) continue;
-    if (maxB === null || m.id > maxB) maxB = m.id;
-    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m);
-  }
-  for (const box of ["new", "cur"]) {
-    for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
+  return withKeyLock(`pump:${sid}`, async () => {
+    const cur = await readChanCursor(sid);
+    const collected = [];
+    let maxB = cur.broadcast;
+    let maxI = cur.inbox;
+    for (const m of await getMessageStore().list({ kind: "broadcast" })) {
       if (typeof m.id !== "string" || !m.id) continue;
-      if (maxI === null || m.id > maxI) maxI = m.id;
-      if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m);
+      if (maxB === null || m.id > maxB) maxB = m.id;
+      if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m);
     }
-  }
-  collected.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  for (const m of collected) {
-    server.server.notification({
-      method: "notifications/claude/channel",
-      params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } }
-    }).catch(() => {
-    });
-  }
-  await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase });
+    for (const box of ["new", "cur"]) {
+      for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
+        if (typeof m.id !== "string" || !m.id) continue;
+        if (maxI === null || m.id > maxI) maxI = m.id;
+        if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m);
+      }
+    }
+    collected.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    for (const m of collected) {
+      server.server.notification({
+        method: "notifications/claude/channel",
+        params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } }
+      }).catch(() => {
+      });
+    }
+    await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase });
+  });
 }
 function buildChannelServer() {
   const server = new McpServer(

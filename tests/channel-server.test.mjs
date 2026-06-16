@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureDirs, ensureInbox, inboxNew, inboxTmp } from '../common/lib/paths.mjs'
+import { ensureDirs, ensureInbox, inboxNew, inboxTmp, broadcastDir, broadcastTmpDir } from '../common/lib/paths.mjs'
 import { listMessages, writeMessage } from '../common/lib/store.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
 import { buildChannelServer, pump } from '../plugins/neighbors-channel/mcp/channel-server.mjs'
@@ -88,6 +88,21 @@ test('push：新邻居消息推一次；游标推进后第二次不再推', asyn
   assert.equal(sent[0].params.meta.id, '01B')
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1, '游标已推进，第二次不再推')
+})
+
+test('并发 pump 不重复推送（per-sid 串行）', async () => {
+  const sid = 'sid-amber'
+  writeSelf(sid, 'amber-fox')
+  ensureInbox('amber-fox')
+  // 一条广播新消息：两次重叠 pump 在加锁前都会读到同一 null 游标。
+  writeMessage(broadcastDir(), broadcastTmpDir(),
+    { id: '01OVL', ts: 't', from: 'jade-owl', to: 'broadcast', body: '并发广播', reply_to: null })
+  const server = buildChannelServer()
+  const sent = spyNotifications(server)
+  // 不在两次之间 await：若无锁，两个泵都先读旧游标→各推一次→重复（len===2）。
+  await Promise.all([pump(server, sid, 'amber-fox'), pump(server, sid, 'amber-fox')])
+  const pushed = sent.filter((n) => n.params?.meta?.id === '01OVL')
+  assert.equal(pushed.length, 1, '同一消息在并发下应恰好推一次（per-sid 锁串行）')
 })
 
 test('self-echo 抑制：from===自己别名的消息不推', async () => {

@@ -12,6 +12,7 @@ import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.
 import { sendMessage } from '../../../common/lib/send-core.mjs'
 import { writeChannelLive } from '../../../common/lib/channelmark.mjs'
 import { deliveryMode } from '../../../common/lib/config.mjs'
+import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
@@ -45,34 +46,39 @@ function replyResolveBudget() {
 // 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；id 游标保证不重推。
 export async function pump(server, sid, alias) {
   if (!alias) return
-  const cur = await readChanCursor(sid)
-  const collected = []
-  let maxB = cur.broadcast
-  let maxI = cur.inbox
-  // 广播：按 cursor.broadcast 比较
-  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-    if (typeof m.id !== 'string' || !m.id) continue
-    if (maxB === null || m.id > maxB) maxB = m.id
-    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m)
-  }
-  // 信箱(new ∪ cur)：按 cursor.inbox 比较
-  for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) {
+  // 经 per-sid 锁串行所有泵运行：M2b 后 pump 在 read(readChanCursor)→write(writeChanCursor) 间有 await，
+  // 三处 fire-and-forget 调用可能交错——两次运行读到同一游标、推送同批消息造成重复注入。
+  // 锁让同 sid 的并发调用排队而非交错；锁实例进程内全局，覆盖三处调用点。
+  return withKeyLock(`pump:${sid}`, async () => {
+    const cur = await readChanCursor(sid)
+    const collected = []
+    let maxB = cur.broadcast
+    let maxI = cur.inbox
+    // 广播：按 cursor.broadcast 比较
+    for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
       if (typeof m.id !== 'string' || !m.id) continue
-      if (maxI === null || m.id > maxI) maxI = m.id
-      if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m)
+      if (maxB === null || m.id > maxB) maxB = m.id
+      if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m)
     }
-  }
-  collected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  for (const m of collected) {
-    // content 即 <channel> 正文（字符串）；meta 键须匹配 /^[A-Za-z0-9_]+$/（否则被静默丢弃）→ 成为 tag 属性。
-    server.server.notification({
-      method: 'notifications/claude/channel',
-      params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
-    }).catch(() => { /* 推送 best-effort：未启用 channel / 传输异常时静默丢弃，不崩溃 */ })
-  }
-  // 推进游标但原样保留 init 写下的 Base（基线永不变——钩子靠它划分积压 vs 已推送）。
-  await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase })
+    // 信箱(new ∪ cur)：按 cursor.inbox 比较
+    for (const box of ['new', 'cur']) {
+      for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) {
+        if (typeof m.id !== 'string' || !m.id) continue
+        if (maxI === null || m.id > maxI) maxI = m.id
+        if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m)
+      }
+    }
+    collected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    for (const m of collected) {
+      // content 即 <channel> 正文（字符串）；meta 键须匹配 /^[A-Za-z0-9_]+$/（否则被静默丢弃）→ 成为 tag 属性。
+      server.server.notification({
+        method: 'notifications/claude/channel',
+        params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
+      }).catch(() => { /* 推送 best-effort：未启用 channel / 传输异常时静默丢弃，不崩溃 */ })
+    }
+    // 推进游标但原样保留 init 写下的 Base（基线永不变——钩子靠它划分积压 vs 已推送）。
+    await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase })
+  })
 }
 
 export function buildChannelServer() {
