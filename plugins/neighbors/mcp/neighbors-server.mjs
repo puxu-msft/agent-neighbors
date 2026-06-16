@@ -12,6 +12,7 @@ import { statusMaxChars } from '../../../common/lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
 import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
+import { lockReacquireWarning } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
@@ -25,7 +26,7 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${r.resource}", from="${from}")。`
   const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
   if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
-  const reAcquire = `⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
+  const reAcquire = lockReacquireWarning(r.resource, from)
   // hook 模式（默认）：写 .waits 记录，区段释放/超时由 idle-rewake 复合谓词自动唤醒——无需手动武装、无 Bash 悬空引用。
   const arm = await armLockWait(sessionId(), { id: `lock-${lockId(r.resource)}`, resource: r.resource, from })
   if (arm.armed) return `${base}\n结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。\n${reAcquire}`

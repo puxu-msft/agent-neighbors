@@ -19,10 +19,12 @@ export function currentTimeAnchor(now) {
   return `当前时间 ${nowStamp(now)}。`
 }
 
-// 锁 re-acquire 强约定（防误闯临界区）：被唤醒（lock-maybe-free）只表示"可以再试"、仍未持有——必须再 acquire、仅 ✅ 才可进入。
-// 原散在 neighbors-server.mjs(lockAcquireText 的 reAcquire) / on-post-tool-use.mjs 的同款全文，单点化最值（watcher-run 的"下一步"是更短的另一串，不并入）。
+// 锁 re-acquire 强约定（防误闯临界区）：被唤醒（lock-maybe-free）只表示“可以再试”、仍未持有——必须再 acquire、仅 ✅ 才可进入。
+// 原为 neighbors-server.mjs(lockAcquireText 的 reAcquire) 的 const，单点化到此（byte 对齐 neighbors-server:28，含全角引号）。
+// 注：on-post-tool-use 的 lock-free 注入是**另一条**更短的通用占位串（resource=..., from=你的别名、无"lock-maybe-free"），
+// watcher-run 的"下一步"又是第三条——均与本串字节不同，是语境变体，**不并入**（保各自措辞、守 byte）。
 export function lockReacquireWarning(resource, from) {
-  return `⚠️ 被唤醒（lock-maybe-free）只表示"可以再试"、你**仍未持有**——必须再次 lock(op="acquire", resource="${resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
+  return `⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
 }
 
 // 下一阶段（golden-puma reply/lock 域，待其 review 后 wire）：reply/lock 两版 .waits 自动唤醒引导
