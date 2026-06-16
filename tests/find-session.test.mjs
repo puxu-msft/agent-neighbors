@@ -75,11 +75,33 @@ test('DEAD：无存活 pid', async () => {
   assert.equal(r.sessions[0].online, false)
 })
 
-test('DEAD：注册表完全无记录', async () => {
+// 端口化后 liveness 对齐运行时 aliveStateFromRec（跨机语义）：无本机注册表记录时按 beat 新鲜度纯判——
+// 新鲜=ENGAGED、heartbeatTtl~sessionDeadTtl 宽窗内=AMBIGUOUS、超宽窗/无 beat=DEAD。
+// （旧 FS 行为是「无注册表 → 恒 DEAD」；端口化后对齐运行时，使 Redis 跨机会话——有新鲜心跳但本机无 PID——不被误判离线。）
+test('无注册表 + 心跳新鲜 → ENGAGED（对齐运行时跨机语义）', async () => {
   writeSelf('s-norec', 'jade-owl', NOW)
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
-  assert.equal(r.sessions[0].liveness, 'DEAD')
+  assert.equal(r.sessions[0].liveness, 'ENGAGED')
   assert.equal(r.sessions[0].registry, null)
+})
+
+test('无注册表 + 心跳陈旧但宽窗内 → AMBIGUOUS', async () => {
+  writeSelf('s-norec2', 'jade-owl', NOW - 60_000) // 60s：超 30s heartbeatTtl、未超 1800s sessionDeadTtl
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.equal(r.sessions[0].liveness, 'AMBIGUOUS')
+  assert.equal(r.sessions[0].registry, null)
+})
+
+test('无注册表 + 超宽窗 → DEAD', async () => {
+  writeSelf('s-norec3', 'jade-owl', NOW - 3_600_000) // 1h：超 1800s sessionDeadTtl
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.equal(r.sessions[0].liveness, 'DEAD')
+})
+
+test('无注册表 + 无 beat → DEAD', async () => {
+  atomicWriteJson(selfFile('s-norec4'), { alias: 'jade-owl', session_id: 's-norec4', ts: new Date(NOW).toISOString() })
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.equal(r.sessions[0].liveness, 'DEAD')
 })
 
 test('心跳缺失但 pid 活 → AMBIGUOUS（非 ENGAGED）', async () => {

@@ -9,12 +9,13 @@
 // 本模块自有（scanRegistry 只给存活子集），与之刻意分离：这里要全字段 + 含死会话。
 import { readdirSync, readFileSync, statSync, existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { neighborsDir, neighborsDirFor, inboxNew, assertSid } from '../common/lib/paths.mjs'
-import { claudeConfigDir, registryLooksStale } from '../common/lib/sessions.mjs'
+import { neighborsDir, neighborsDirFor, assertSid } from '../common/lib/paths.mjs'
+import { claudeConfigDir, registryLooksStale, localPidLiveness, aliveStateFromRec } from '../common/lib/sessions.mjs'
 import { readJson } from '../common/lib/store.mjs'
+import { getKvStore, getMessageStore, backendFor } from '../common/lib/storage/index.mjs'
+import { repoKeyFor } from '../common/lib/storage/redis/conn.mjs'
 import { getStatus } from '../common/lib/status.mjs'
 import { lockList } from '../common/lib/locks.mjs'
-import { heartbeatTtl } from '../common/lib/config.mjs'
 import { clockOf, nowStamp } from '../common/lib/timefmt.mjs'
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
@@ -33,10 +34,6 @@ const FILTERS = {
 
 // ---------- 底层读取 ----------
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
-}
 // session id → 注册表全字段记录（含死会话；仅要求 shape 合规：sessionId + 整数 pid）。
 function readRegistry(configDir) {
   const dir = join(configDir, 'sessions')
@@ -51,23 +48,30 @@ function readRegistry(configDir) {
   }
   return map
 }
-// 读某 neighbors 目录下的全部 .self 记录（仅保留 session_id + alias 齐备者）。
-function readSelves(nd) {
-  const dir = join(nd, '.self')
-  let names
-  try { names = readdirSync(dir) } catch { return [] }
+// 经 KVStore 'self' 枚举本 namespace 全部 self 记录（后端无关：FS 读 .self 目录、Redis SCAN kv:self 前缀）。
+// 仅保留 session_id + alias 齐备者；session_id 取自存储、可能畸形 → 统一 assertSid 守门（畸形即丢弃，
+// 使所有下游（findTranscript 拼 <sid>.jsonl、reg.get(sid) 等）都拿不到越界 sid。正常记录必过，故只挡恶意/损坏）。
+async function listSelves() {
   const out = []
-  for (const n of names) {
-    if (!n.endsWith('.json')) continue
-    const rec = readJson(join(dir, n))
+  for (const { obj: rec } of await getKvStore().list('self')) {
     if (!rec?.session_id || !rec?.alias) continue
-    // session_id 取自磁盘，可能畸形；这里是唯一枚举入口，统一按 assertSid 守门——畸形即丢弃，
-    // 使所有下游（findTranscript 拼 <sid>.jsonl、reg.get(sid) 等）都拿不到越界 sid。正常 .self 必过
-    // （selfFile 写入时已 assertSid），故只挡恶意/损坏文件。
     try { assertSid(rec.session_id) } catch { continue }
     out.push(rec)
   }
   return out
+}
+// global + Redis 专用：按会话 cwd 定位其工作区 namespace（repoKeyFor），临时切到该 namespace 经端口读 self，读后复原。
+// 隔离安全:只对本机注册表已知的 cwd 派生前缀（绝不盲扫无关工作区）。用显式-namespace 分支（不缓存、即时生效、
+// adapters 每方法现读 redisPrefix → 无需 __resetStores/__resetRepoKey）。env 进程级串行变更,一次性 CLI 可接受。
+async function readSelfInNamespace(cwd, sid) {
+  const saved = process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+  try {
+    process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = repoKeyFor(cwd || '')
+    return await getKvStore().get({ ns: 'self', id: sid })
+  } catch { return null } finally {
+    if (saved === undefined) delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+    else process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = saved
+  }
 }
 // 跨所有 projects 目录按 <sid>.jsonl 定位转录（worktree 的 cwd 也落到主项目 slug）。
 function findTranscript(configDir, sid) {
@@ -80,18 +84,19 @@ function findTranscript(configDir, sid) {
   }
   return null
 }
-// 三态存活（注入 now，确定性）：DEAD(无活 pid) | ENGAGED(心跳新鲜) | AMBIGUOUS(pid 活但心跳陈旧/缺失)。
-function livenessOf(registry, beatTs, now) {
-  if (!registry || !isPidAlive(registry.pid)) return 'DEAD'
-  const ttlMs = heartbeatTtl() * 1000
-  const bt = Date.parse(beatTs ?? '')
-  if (Number.isNaN(bt)) return 'AMBIGUOUS'
-  return now - bt < ttlMs ? 'ENGAGED' : 'AMBIGUOUS'
+// beat_ts 解析：兼容 Redis 服务端 epoch-ms 数值 与 FS ISO 串；缺失/无效 → null。
+function parseBeat(bt) {
+  if (typeof bt === 'number') return Number.isFinite(bt) ? bt : null
+  const ms = Date.parse(bt ?? '')
+  return Number.isNaN(ms) ? null : ms
 }
-function countInbox(alias) {
-  try { return readdirSync(inboxNew(alias)).filter((n) => n.endsWith('.json')).length } catch { return 0 }
+// 注入 now − beat → ageMs（喂运行时 aliveStateFromRec：与运行时同一存活分类，且 now 可注入保测试确定性）；无 beat → null。
+const ageOf = (beatTs, now) => { const b = parseBeat(beatTs); return b === null ? null : now - b }
+// 信箱未读计数：经 MessageStore（后端无关）。畸形别名 → 0（list 内 assertAlias 抛，吞掉）。
+async function countInbox(alias) {
+  try { return (await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })).length } catch { return 0 }
 }
-const beatMs = (d) => Date.parse(d.self?.beat_ts || d.self?.ts || '') || 0
+const beatMs = (d) => parseBeat(d.self?.beat_ts ?? d.self?.ts) ?? 0
 
 // ---------- 数据层 ----------
 
@@ -99,19 +104,25 @@ const beatMs = (d) => Date.parse(d.self?.beat_ts || d.self?.ts || '') || 0
 export async function describeSessions({ query = null, all = false, global = false, filter = null, now = Date.now() } = {}) {
   const configDir = claudeConfigDir()
   const reg = readRegistry(configDir)
+  // 本机 PID 快路径集（一次扫描），与运行时同源；喂 aliveStateFromRec 做存活分类（叠加注入 now 算的 beat 年龄）。
+  const { aliveSids, deadLocalSids } = localPidLiveness()
 
   if (global) {
     // 跨项目：以注册表为枚举源（只含有记录的会话；纯离线的跨项目会话无索引可枚举，故不含）。
+    // self 富化按后端分流：FS 直读各项目 .self（零变化）；Redis 按各会话 cwd 的工作区 namespace 经端口读（隔离安全）。
+    const kvRedis = backendFor('KV') === 'redis'
     const sessions = []
     for (const rec of reg.values()) {
       const sid = rec.sessionId
       // sid 来自磁盘注册表；统一在枚举入口 assertSid 守门——畸形即整条跳过，防 .self 读取与
-      // findTranscript 拼出越界路径（与非 global 的 readSelves 对称）。
+      // findTranscript 拼出越界路径（与非 global 的 listSelves 对称）。
       try { assertSid(sid) } catch { continue }
       let nd = null
       try { nd = neighborsDirFor(rec.cwd || '') } catch { nd = null }
-      const self = nd ? readJson(join(nd, '.self', `${sid}.json`)) : null
-      const liveness = livenessOf(rec, self?.beat_ts, now)
+      const self = kvRedis
+        ? await readSelfInNamespace(rec.cwd, sid)
+        : (nd ? readJson(join(nd, '.self', `${sid}.json`)) : null)
+      const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self?.beat_ts, now) }, aliveSids, deadLocalSids)
       sessions.push({
         alias: self?.alias ?? null, sessionId: sid, self, registry: rec, liveness,
         online: liveness !== 'DEAD', transcript: findTranscript(configDir, sid),
@@ -123,7 +134,7 @@ export async function describeSessions({ query = null, all = false, global = fal
   }
 
   const nd = neighborsDir()
-  const selves = readSelves(nd)
+  const selves = await listSelves()
   let mode = 'alias'
   let matched
   if (all) {
@@ -146,23 +157,26 @@ export async function describeSessions({ query = null, all = false, global = fal
     lockByHolder.set(lk.holder, arr)
   }
   const statusCache = new Map()
+  const inboxCache = new Map()
   // alias 取自磁盘 .self，可能畸形（非 ^[a-z0-9-]+$）；getStatus→statusFile→assertAlias 会抛。
-  // getStatus 现为 async：预解析所有 matched 别名状态进 cache（逐个自守——单个坏文件/畸形别名不崩整次列举），
-  // 之后 statusFor 同步读 cache（保持下方 map 同步）。
+  // getStatus/countInbox 现为 async：单次 Promise.all 预解析所有 matched 别名的状态 + 未读计数进 cache
+  // （逐个自守——单个坏文件/畸形别名不崩整次列举），之后 statusFor/inboxFor 同步读 cache（保持下方 map 同步）。
   await Promise.all([...new Set(matched.map((s) => s.alias))].map(async (a) => {
     try { statusCache.set(a, await getStatus(a)) } catch { statusCache.set(a, null) }
+    inboxCache.set(a, await countInbox(a))
   }))
   const statusFor = (a) => statusCache.get(a) ?? null
+  const inboxFor = (a) => inboxCache.get(a) ?? 0
 
   const sessions = matched.map((self) => {
     const sid = self.session_id
     const registry = reg.get(sid) || null
-    const liveness = livenessOf(registry, self.beat_ts, now)
+    const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self.beat_ts, now) }, aliveSids, deadLocalSids)
     return {
       alias: self.alias, sessionId: sid, self, registry, liveness,
       online: liveness !== 'DEAD', transcript: findTranscript(configDir, sid),
       status: statusFor(self.alias), locks: lockByHolder.get(self.alias) || [],
-      inboxUnread: countInbox(self.alias),
+      inboxUnread: inboxFor(self.alias),
     }
   })
   return finalize({ neighborsDir: nd, mode, query, registryStale: registryLooksStale() }, sessions, filter)
@@ -380,7 +394,7 @@ export async function runCli(argv, { now = Date.now() } = {}) {
     if (opts.all || opts.global) err = opts.filter ? `没有符合「${opts.filter}」的会话。` : (opts.global ? 'PID 注册表中没有任何会话记录。' : '本项目没有任何会话记录。')
     else if (result.mode === 'session') err = `未找到 session id「${opts.query}」的会话。`
     else {
-      const known = [...new Set(readSelves(neighborsDir()).map((s) => s.alias))].sort()
+      const known = [...new Set((await listSelves()).map((s) => s.alias))].sort()
       err = `未找到别名「${opts.query}」的会话。` + (known.length ? `\n本项目已知别名：${known.join('、')}` : '')
     }
     if (result.neighborsDir) err += `\nneighbors 目录：${result.neighborsDir}`

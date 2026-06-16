@@ -31454,14 +31454,14 @@ async function getRedisClient() {
     throw e;
   }
 }
-var _repoKey = null;
-function repoKey() {
+var _repoKeyCache = /* @__PURE__ */ new Map();
+function repoKeyFor(cwd) {
   const explicit = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || "").trim();
   if (explicit) return explicit;
-  if (_repoKey) return _repoKey;
+  const dir = cwd || process.env.NEIGHBORS_PROJECT_DIR || process.cwd();
+  if (_repoKeyCache.has(dir)) return _repoKeyCache.get(dir);
   let key = "local";
   try {
-    const dir = process.env.NEIGHBORS_PROJECT_DIR || process.cwd();
     const out = execFileSync2("git", ["-C", dir, "rev-list", "--max-parents=0", "HEAD"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -31470,8 +31470,11 @@ function repoKey() {
     if (out && /^[0-9a-f]{7,40}$/.test(out)) key = out.slice(0, 16);
   } catch {
   }
-  _repoKey = key;
+  _repoKeyCache.set(dir, key);
   return key;
+}
+function repoKey() {
+  return repoKeyFor(process.env.NEIGHBORS_PROJECT_DIR || process.cwd());
 }
 function redisPrefix() {
   return `neighbors:{${repoKey()}}:`;

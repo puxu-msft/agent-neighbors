@@ -14,7 +14,9 @@ import { createRedisLockStore } from './redis/lock.mjs'
 import { createRedisLivenessStore } from './redis/liveness.mjs'
 import { createRedisWatchPort } from './redis/watch.mjs'
 
-function backendFor(port) {
+// 某端口当前选定的后端（'fs'|'redis'）。导出供需按后端分支的调用方（如 find-session global 路径决定
+// self 读取走 FS 目录还是 Redis 跨 namespace 循环）。
+export function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'fs').toLowerCase()
   const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || '').toLowerCase()
   return per || g

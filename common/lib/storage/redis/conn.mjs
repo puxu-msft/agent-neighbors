@@ -38,25 +38,31 @@ export async function getRedisClient() {
 // 键前缀的 namespace = 跨机稳定的 repoKey（§7 跨机）：
 //  1) 显式 CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE（部署级覆盖；不缓存，使测试可逐文件切换）；
 //  2) 否则派生 git 根提交哈希（同一仓库的所有克隆/机器一致——本地路径不行：各机路径不同会各自成一命名空间）；
-//  3) 再否则 'local' 兜底（非 git / git 不可用）。派生结果缓存一次（git 子进程开销）。
-let _repoKey = null
-function repoKey() {
+//  3) 再否则 'local' 兜底（非 git / git 不可用）。按 cwd 缓存（git 子进程开销）。
+// per-cwd 缓存:find-session global 模式跨多个项目 cwd 派生 namespace 时,避免每条注册表 cwd 都 fork 一次 git。
+const _repoKeyCache = new Map()
+// 给定 cwd 派生跨机稳定 repoKey（导出供跨 namespace 调用方,如 find-session global 按各会话 cwd 定位其 namespace）。
+export function repoKeyFor(cwd) {
   const explicit = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || '').trim()
-  if (explicit) return explicit
-  if (_repoKey) return _repoKey
+  if (explicit) return explicit // 部署级覆盖:所有 cwd 归一到此 namespace（不缓存、现读）
+  const dir = cwd || process.env.NEIGHBORS_PROJECT_DIR || process.cwd()
+  if (_repoKeyCache.has(dir)) return _repoKeyCache.get(dir)
   let key = 'local'
   try {
-    const dir = process.env.NEIGHBORS_PROJECT_DIR || process.cwd()
     const out = execFileSync('git', ['-C', dir, 'rev-list', '--max-parents=0', 'HEAD'], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
     }).trim().split('\n').filter(Boolean).pop() // 多根仓库取最后一个 → 确定性
     if (out && /^[0-9a-f]{7,40}$/.test(out)) key = out.slice(0, 16)
   } catch { /* 非 git / git 不可用 → local 兜底 */ }
-  _repoKey = key
+  _repoKeyCache.set(dir, key)
   return key
 }
+// 当前进程的 namespace = repoKeyFor(本进程 cwd)。
+function repoKey() {
+  return repoKeyFor(process.env.NEIGHBORS_PROJECT_DIR || process.cwd())
+}
 // 测试用：清缓存的 git 派生 repoKey（切换 NEIGHBORS_PROJECT_DIR / 验证派生分支时）。
-export function __resetRepoKey() { _repoKey = null }
+export function __resetRepoKey() { _repoKeyCache.clear() }
 
 // 键前缀。{ns} 哈希标签使同一 namespace 的键落在同一 cluster slot（便于未来 Lua 多键原子操作）。
 export function redisPrefix() {
