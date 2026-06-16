@@ -31,7 +31,9 @@ export async function gcBroadcast() {
   }
 }
 
-// 删除各别名 cur/ 中 mtime 超过保留期的已读私信（cur/ 仅供历史回看，过期可清）。
+// 删除各别名 cur/ 中超过保留期的已读私信（cur/ 仅供历史回看，过期可清）。
+// §9：保留年龄按 CONTENT 时间戳（claim 时的 O_EXCL 戳 claimed_ts）算，跨后端一致（Redis 无 per-record mtime）；
+// 旧记录缺/坏 claimed_ts → 回退 statSync(p).mtimeMs（legacy 兜底）。
 export function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_MS) {
   let aliases
   try { aliases = readdirSync(join(neighborsDir(), 'inbox')) } catch { return }
@@ -43,7 +45,11 @@ export function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_MS) {
     for (const f of files) {
       if (!f.endsWith('.json')) continue
       const p = join(dir, f)
-      try { if (now - statSync(p).mtimeMs > retentionMs) unlinkSync(p) } catch { /* 忽略 */ }
+      try {
+        const ms = Date.parse(readJson(p)?.claimed_ts)
+        const ageBase = Number.isNaN(ms) ? statSync(p).mtimeMs : ms // 内容戳缺/坏 → mtime 兜底（legacy）
+        if (now - ageBase > retentionMs) unlinkSync(p)
+      } catch { /* 忽略 */ }
     }
   }
 }
@@ -63,10 +69,15 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     const sid = n.slice(0, -5)
     if (sid === currentSid) continue
     if (activeSids.has(sid)) continue
-    let sf, st
-    try { sf = selfFile(sid); st = statSync(sf) } catch { continue }
-    if (now - st.mtimeMs <= retentionMs) continue
-    const alias = readJson(sf)?.alias
+    let sf, self
+    try { sf = selfFile(sid); self = readJson(sf) } catch { continue }
+    // §9：保留年龄按 .self CONTENT 的 beat_ts 算（跨后端一致）；缺/坏 → 回退 statSync(sf).mtimeMs（legacy）。
+    let ageBase
+    const bms = Date.parse(self?.beat_ts)
+    if (Number.isNaN(bms)) { try { ageBase = statSync(sf).mtimeMs } catch { continue } }
+    else ageBase = bms
+    if (now - ageBase <= retentionMs) continue
+    const alias = self?.alias
     for (const f of [sf, cursorFile(sid), contFile(sid)]) { try { unlinkSync(f) } catch { /* 不存在忽略 */ } }
     if (alias && !activeAliases.has(alias)) { // try/catch 兼防非法别名 assertAlias 抛错
       try { unlinkSync(statusFile(alias)) } catch {}

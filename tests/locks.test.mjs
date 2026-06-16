@@ -7,6 +7,7 @@ import { writeSelf, readSelf } from '../common/lib/identity.mjs'
 import { selfFile } from '../common/lib/paths.mjs'
 import { atomicWriteJson } from '../common/lib/store.mjs'
 import { lockAcquire, lockRelease, lockList, lockFree, lockHolder, gcLocks } from '../common/lib/locks.mjs'
+import { onlineAliases } from '../common/lib/sessions.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
 beforeEach(() => {
@@ -45,6 +46,17 @@ test('持有者 DEAD → 锁被回收，他人可获', async () => {
   assert.equal((await lockAcquire('src/auth', 'ghost')).held, true) // ghost 建锁（建后即 DEAD）
   online('amber-fox', 'sA')
   assert.equal((await lockAcquire('src/auth', 'amber-fox')).held, true, 'DEAD 持有者锁应被回收')
+})
+test('纯-beat DEAD（无注册表项 + beat_ts 超 SESSION_DEAD_TTL）→ 锁被回收 [M4 跨机分支]', async () => {
+  // §6.0 跨机/无本机 PID 快路径：持有者只有 .self（listFresh 可见），但注册表无任何记录（无 PID）。
+  // beat_ts 老于 sessionDeadTtl（默认 1800s）→ aliveStateFromRec 走 (aliveSids✗ ∧ deadLocalSids✗ ∧ ageMs≥宽窗) → DEAD。
+  // 锁定 M4 dead-pid fixture 未覆盖的纯 beat 分支：分类 DEAD ⇒ 排除 onlineAliases ⇒ 锁可回收。
+  writeSelf('sFar', 'phantom') // 仅 .self，无 registerRaw/registerActive → 无 PID 注册表项
+  assert.equal((await lockAcquire('src/auth', 'phantom')).held, true) // 建锁（此刻 beat 新鲜）
+  ageBeat('sFar', 3600_000) // beat_ts 改为 1 小时前，超默认 1800s 宽窗 → 纯-beat DEAD
+  assert.deepEqual(await onlineAliases(), [], 'phantom 应被排除出可寻址集（DEAD）')
+  online('amber-fox', 'sA')
+  assert.equal((await lockAcquire('src/auth', 'amber-fox')).held, true, '纯-beat DEAD 持有者锁应被回收')
 })
 test('遗弃：持有者 beat 超 LOCK_HOLD_TTL → 回收', async () => {
   online('amber-fox', 'sA'); online('jade-owl', 'sB')

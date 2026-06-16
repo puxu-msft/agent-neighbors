@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, realpathSync, utimesSync, existsSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir, selfFile, cursorFile, contFile, statusFile, inboxNew, inboxDir } from '../common/lib/paths.mjs'
-import { writeMessage, listMessages } from '../common/lib/store.mjs'
+import { writeMessage, listMessages, atomicWriteJson, readJson } from '../common/lib/store.mjs'
 import { writeCursor } from '../common/lib/cursor.mjs'
 import { gc, gcBroadcast, gcInboxCur, gcDeadSessions } from '../common/lib/gc.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
@@ -38,15 +38,26 @@ test('gcBroadcast 无活跃会话则不删', async () => {
   await gcBroadcast()
   assert.equal(listMessages(broadcastDir()).length, 1)
 })
-test('gcInboxCur 删除超过保留期的已读私信，保留新近的', () => {
+test('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', () => {
+  // §9：保留年龄改读 CONTENT claimed_ts（跨后端一致），故 fixture 用内容戳而非 mtime 模拟年龄。
   ensureInbox('amber-fox')
-  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null })
+  const now = 1_000_000_000_000
+  const oldTs = new Date(now - 10 * 24 * 3600 * 1000).toISOString() // 10 天前
+  const newTs = new Date(now).toISOString()
+  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null, claimed_ts: oldTs })
+  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null, claimed_ts: newTs })
+  gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
+  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
+})
+test('gcInboxCur 缺 claimed_ts 回退 mtime（legacy 兜底）', () => {
+  ensureInbox('amber-fox')
+  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null }) // 无 claimed_ts
   writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null })
   const now = 1_000_000_000_000
-  const old = (now - 10 * 24 * 3600 * 1000) / 1000   // 10 天前（秒）
+  const old = (now - 10 * 24 * 3600 * 1000) / 1000
   utimesSync(join(inboxCur('amber-fox'), '01OLD.json'), old, old)
   utimesSync(join(inboxCur('amber-fox'), '01NEW.json'), now / 1000, now / 1000)
-  gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
+  gcInboxCur(now, 7 * 24 * 3600 * 1000)
   assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
 })
 test('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
@@ -63,7 +74,8 @@ test('gcInboxCur 跳过非法别名目录，不崩溃', () => {
 
 const DAY = 86400 * 1000
 const NOW = 1_000_000_000_000
-const ageSelf = (sid, daysAgo) => { const s = (NOW - daysAgo * DAY) / 1000; utimesSync(selfFile(sid), s, s) }
+// §9：保留年龄改读 .self CONTENT 的 beat_ts，故 fixture 改写内容戳（相对测试 NOW）而非文件 mtime。
+const ageSelf = (sid, daysAgo) => { const s = readJson(selfFile(sid)); atomicWriteJson(selfFile(sid), { ...s, beat_ts: new Date(NOW - daysAgo * DAY).toISOString() }) }
 async function seedDead(sid, alias) {
   writeSelf(sid, alias)
   // §6.0 倒置后“在线”由 listFresh(.self beat) + 本机 PID 快路径判定：写一条死 PID 注册表项，
@@ -93,6 +105,17 @@ test('gcDeadSessions 死但未逾保留期 → 保留', async () => {
   registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(existsSync(selfFile('deadSid')))
+})
+
+test('gcDeadSessions 缺 beat_ts 回退 mtime（legacy 兜底）', async () => {
+  // §9 兜底：.self 内容无 beat_ts（legacy 记录）→ 保留年龄回退 statSync(sf).mtimeMs。
+  await seedDead('deadSid', 'dead-fox')
+  const sf = selfFile('deadSid')
+  const s = readJson(sf); delete s.beat_ts; atomicWriteJson(sf, s) // 抹掉内容戳
+  const old = (NOW - 31 * DAY) / 1000; utimesSync(sf, old, old) // 文件 mtime 置 31 天前
+  registerActive('amber-fox', 'liveSid')
+  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  assert.ok(!existsSync(sf), '缺 beat_ts 应按 mtime 判逾期并清理')
 })
 
 test('gcDeadSessions 注册表空 → 整体跳过', async () => {
