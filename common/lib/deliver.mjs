@@ -47,9 +47,12 @@ export async function hasUnread(sid, alias) {
 }
 // 纯只读：本会话信箱（new ∪ cur）是否已有 reply_to===reqId 的应答。供 reply watcher 判定。
 // 扫 cur 是必须的：交错的 PostToolUse commit() 会把应答从 new 移到 cur，只扫 new 会漏判。
+// shortRef 粒度比较：agent 全程只见 shortRef(末6位)，回复方写入的 reply_to 即短 ref，
+// 而 watcher 武装传入的 reqId 是完整 ULID——两侧归一到 shortRef 才能命中（含 broadcast 期待回应，
+// 此时无 responder 兜底，全靠本函数）。null/空 reply_to 经 m.reply_to 守卫短路，不会误配。
 export async function hasReply(alias, reqId) {
   for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m.reply_to === reqId) return true }
+    for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) { if (m && m.reply_to && shortRef(m.reply_to) === shortRef(reqId)) return true }
   }
   return false
 }

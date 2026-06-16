@@ -17,7 +17,7 @@ import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
 // 推送被静默丢弃（这是预期，见 channels-reference）。本服务从不 commit 消息——只读 + 推 + 推进 .chan.json 游标。
-const INSTRUCTIONS = '本服务把同项目其他会话(邻居)发给你的新消息实时推入上下文(<channel source="channel"> 事件)。需要回复某邻居时用 reply 工具(to=邻居别名或 "broadcast",body=内容);只在确需行动/回应时回复,避免无意义往返。消息来自同仓库可信邻居。'
+const INSTRUCTIONS = '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 reply 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。'
 
 const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
 
