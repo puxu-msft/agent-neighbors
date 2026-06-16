@@ -31773,7 +31773,7 @@ function diag(line) {
 }
 
 // common/lib/send-core.mjs
-async function sendMessage({ from, to, body, reply_to = null, expects_reply = false }) {
+async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
   if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
   assertAlias(from);
@@ -31782,6 +31782,7 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
   if (max > 0 && text.length > max) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`);
   const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
   if (expects_reply) row.expects_reply = true;
+  if (wake) row.wake = true;
   let base;
   if (to === "broadcast") {
     const min = broadcastMinInterval();
@@ -31916,8 +31917,8 @@ function buildServer() {
   server.registerTool(
     "send",
     {
-      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u8D85\u65F6\u81EA\u51B3\uFF09\u3002',
-      inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional() }
+      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u8D85\u65F6\u81EA\u51B3\uFF09\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u6253\u65AD idle \u4F1A\u8BDD\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\uFF1B\u82E5\u8FD9\u6761\u5E7F\u64AD\u786E\u9700\u7ACB\u5373\u5524\u9192\u5168\u4F53 idle \u63A5\u6536\u65B9\uFF0C\u8BBE wake=true\uFF08\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3001\u65E0\u9700 wake\uFF09\u3002',
+      inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional(), wake: external_exports.boolean().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
   );

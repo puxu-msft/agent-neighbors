@@ -20,18 +20,16 @@ test('hasUnread：私信 new 有他人消息 → true，空 → false', async ()
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01C', 'jade-owl', 'amber-fox', 'hi'))
   assert.equal(await hasUnread('s1', 'amber-fox'), true)
 })
-test('hasUnread：广播默认不触发唤醒（避免惊群）', async () => {
+test('hasUnread：无 wake 标记的广播不触发唤醒（避免惊群）', async () => {
   writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
-  assert.equal(await hasUnread('s1', 'amber-fox'), false) // 默认广播不 idle 唤醒
+  assert.equal(await hasUnread('s1', 'amber-fox'), false) // 广播默认不 idle 唤醒
 })
-test('hasUnread：BROADCAST_IDLE_WAKE 开启时广播他人 id>游标算未读，自己发的不算', async () => {
-  process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_IDLE_WAKE = '1'
-  try {
-    writeMessage(broadcastDir(), broadcastTmpDir(), msg('01B', 'amber-fox', 'broadcast', '自己'))
-    assert.equal(await hasUnread('s1', 'amber-fox'), false)
-    writeMessage(broadcastDir(), broadcastTmpDir(), msg('01A', 'jade-owl', 'broadcast', 'hi'))
-    assert.equal(await hasUnread('s1', 'amber-fox'), true)
-  } finally { delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_IDLE_WAKE }
+test('hasUnread：标 wake:true 的广播他人 id>游标算未读，自己发的不算', async () => {
+  const wmsg = (id, from) => ({ ...msg(id, from, 'broadcast', 'hi'), wake: true })
+  writeMessage(broadcastDir(), broadcastTmpDir(), wmsg('01B', 'amber-fox'))
+  assert.equal(await hasUnread('s1', 'amber-fox'), false) // 自己发的不算
+  writeMessage(broadcastDir(), broadcastTmpDir(), wmsg('01A', 'jade-owl'))
+  assert.equal(await hasUnread('s1', 'amber-fox'), true)
 })
 test('watcherLive：自身 pid→存活；死 pid→否；clear 后→否', () => {
   assert.equal(watcherLive('s1'), false)

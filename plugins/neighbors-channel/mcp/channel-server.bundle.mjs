@@ -31694,7 +31694,7 @@ function diag(line) {
 }
 
 // common/lib/send-core.mjs
-async function sendMessage({ from, to, body, reply_to = null, expects_reply = false }) {
+async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
   if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
   assertAlias(from);
@@ -31703,6 +31703,7 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
   if (max > 0 && text.length > max) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`);
   const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
   if (expects_reply) row.expects_reply = true;
+  if (wake) row.wake = true;
   let base;
   if (to === "broadcast") {
     const min = broadcastMinInterval();
@@ -31796,14 +31797,14 @@ function buildChannelServer() {
   server.registerTool(
     "reply",
     {
-      description: '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002',
-      inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional() }
+      description: '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192 idle \u4F1A\u8BDD\uFF08\u9632\u60CA\u7FA4\uFF09\uFF1B\u786E\u9700\u5524\u9192\u8BBE wake=true\u3002',
+      inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), wake: external_exports.boolean().optional() }
     },
-    async ({ to, body, reply_to }) => {
+    async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID;
       const from = await resolveAlias(sid, replyResolveBudget());
       if (!from) throw new Error("\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
-      return { content: [{ type: "text", text: await sendMessage({ from, to, body, reply_to: reply_to ?? null }) }] };
+      return { content: [{ type: "text", text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] };
     }
   );
   return server;

@@ -9,7 +9,7 @@ import { broadcastWaitSeconds } from './ratelimit.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
 
-export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false }) {
+export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error('缺少 from：请填入你在 SessionStart 收到的本会话别名。')
   if (!to) throw new Error('缺少 to：填 "broadcast" 或某邻居别名。')
   assertAlias(from)
@@ -18,6 +18,7 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
   if (max > 0 && text.length > max) throw new Error(`消息过长（${text.length}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。`)
   const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
   if (expects_reply) row.expects_reply = true
+  if (wake) row.wake = true // 请求级：标记该广播应唤醒 idle 接收方（私信本就唤醒，此标记主要用于广播）
   let base
   if (to === 'broadcast') {
     const min = broadcastMinInterval()

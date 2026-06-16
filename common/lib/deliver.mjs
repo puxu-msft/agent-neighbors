@@ -3,7 +3,6 @@ import { getMessageStore } from './storage/index.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 import { readCursor, writeCursor } from './cursor.mjs'
 import { timeLabel, nowStamp } from './timefmt.mjs'
-import { broadcastIdleWake } from './config.mjs'
 
 const REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）'
 
@@ -34,15 +33,13 @@ export async function collectUnread(sid, alias) {
   return { messages, commit }
 }
 // 纯只读：本会话是否有"值得唤醒"的未读。供 watcher 阻塞判定。
-// 定向私信(inbox/new 他人消息)始终算；广播默认不算（惊群——见 config.broadcastIdleWake），仅开启时才算。
+// 定向私信(inbox/new 他人消息)始终唤醒；广播默认不唤醒（惊群），仅发送时标 wake:true 的广播才唤醒（请求级 m.wake）。
 // 注：这是「唤醒」判定，非「投递」；广播投递仍由 collectUnread/channel 推送负责，不受此门影响。
 export async function hasUnread(sid, alias) {
-  if (broadcastIdleWake()) {
-    const cur = await readCursor(sid)
-    for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-      if (typeof m.id !== 'string' || !m.id) continue
-      if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) return true
-    }
+  const cur = await readCursor(sid)
+  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
+    if (typeof m.id !== 'string' || !m.id || !m.wake) continue // 广播仅 wake:true 才唤醒（请求级，防惊群）
+    if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) return true
   }
   for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
     if (typeof m.id !== 'string' || !m.id || m.from === alias) continue

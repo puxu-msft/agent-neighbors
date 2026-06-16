@@ -87,13 +87,13 @@ export function buildChannelServer() {
     { capabilities: { experimental: { 'claude/channel': {} } }, instructions: INSTRUCTIONS })
   // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 send-core.sendMessage。
   server.registerTool('reply',
-    { description: '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。',
-      inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional() } },
-    async ({ to, body, reply_to }) => {
+    { description: '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。广播默认不唤醒 idle 会话（防惊群）；确需唤醒设 wake=true。',
+      inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), wake: z.boolean().optional() } },
+    async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
       const from = await resolveAlias(sid, replyResolveBudget())
       if (!from) throw new Error('本会话别名尚未就绪，请稍后重试。')
-      return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null }) }] }
+      return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] }
     })
   return server
 }
