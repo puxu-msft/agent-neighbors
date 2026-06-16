@@ -32072,8 +32072,11 @@ function timeLabel(tsISO, nowMs) {
   return clockOf(tsISO, nowMs);
 }
 
+// common/lib/messages.mjs
+var DELIVERY_REMINDER = "\uFF08\u4EC5\u5728\u6D88\u606F\u786E\u5B9E\u9700\u8981\u4F60\u884C\u52A8\u6216\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u65E0\u9700\u5904\u7406\u5219\u7EE7\u7EED\u624B\u5934\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u4E3A\u4E86\u56DE\u590D\u800C\u56DE\u590D\u3002\uFF09";
+var EXPECTS_REPLY_MARK = " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE)";
+
 // common/lib/deliver.mjs
-var REMINDER = "\uFF08\u4EC5\u5728\u6D88\u606F\u786E\u5B9E\u9700\u8981\u4F60\u884C\u52A8\u6216\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\uFF1B\u65E0\u9700\u5904\u7406\u5219\u7EE7\u7EED\u624B\u5934\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u4E3A\u4E86\u56DE\u590D\u800C\u56DE\u590D\u3002\uFF09";
 function broadcastShouldWake(m) {
   return !!(m && m._order != null && m.wake);
 }
@@ -32091,12 +32094,12 @@ function formatMessages(messages) {
   const lines = messages.map((m) => {
     const label = timeLabel(m.ts, now);
     const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE)" : "";
+    const await_ = m.expects_reply ? EXPECTS_REPLY_MARK : "";
     return `[#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : "\u4F60"}${label ? ` \xB7 ${label}` : ""}${reply}${await_}] ${m.body}`;
   });
   return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A
 ${lines.join("\n")}
-${REMINDER}`;
+${DELIVERY_REMINDER}`;
 }
 
 // common/lib/identity.mjs

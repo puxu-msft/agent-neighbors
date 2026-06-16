@@ -3,8 +3,7 @@ import { getMessageStore } from './storage/index.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 import { readCursor, writeCursor } from './cursor.mjs'
 import { timeLabel, nowStamp } from './timefmt.mjs'
-
-const REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）'
+import { DELIVERY_REMINDER, EXPECTS_REPLY_MARK } from './messages.mjs'
 
 // 排序/游标一律按 MessageStore 的 _order 令牌（不透明、单调递增的到达序），不再按 msg.id。
 // FS 后端 _order===id（单机单时钟，行为零变化、旧游标零迁移）；Redis 后端 _order=seq（服务端 INCR 单权威，
@@ -89,8 +88,8 @@ export function formatMessages(messages) {
   const lines = messages.map((m) => {
     const label = timeLabel(m.ts, now)
     const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
-    const await_ = m.expects_reply ? ' ⏳期待回应(无相关信息可不回)' : ''
+    const await_ = m.expects_reply ? EXPECTS_REPLY_MARK : ''
     return `[#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : '你'}${label ? ` · ${label}` : ''}${reply}${await_}] ${m.body}`
   })
-  return `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：\n${lines.join('\n')}\n${REMINDER}`
+  return `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：\n${lines.join('\n')}\n${DELIVERY_REMINDER}`
 }
