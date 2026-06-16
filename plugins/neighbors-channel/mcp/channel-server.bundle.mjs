@@ -31749,6 +31749,106 @@ function createRedisLivenessStore() {
   };
 }
 
+// common/lib/storage/redis/watch.mjs
+function createRedisWatchPort() {
+  return {
+    waitForChange({ targets = [], predicate = () => false, onTick = () => null, tickMs = 1e3, timeoutMs = 0, signal } = {}) {
+      return new Promise((resolve) => {
+        let done = false;
+        let tickTimer = null;
+        let toTimer = null;
+        let sub = null;
+        const onAbort = () => finish("aborted");
+        const finish = (why) => {
+          if (done) return;
+          done = true;
+          if (tickTimer) clearInterval(tickTimer);
+          if (toTimer) clearTimeout(toTimer);
+          if (signal) signal.removeEventListener?.("abort", onAbort);
+          if (sub) {
+            const s = sub;
+            sub = null;
+            (async () => {
+              try {
+                await s.unsubscribe();
+              } catch {
+              }
+              try {
+                await s.pUnsubscribe();
+              } catch {
+              }
+              try {
+                await s.quit();
+              } catch {
+              }
+            })();
+          }
+          resolve({ why });
+        };
+        const check2 = async () => {
+          try {
+            if (!done && await predicate()) finish("change");
+          } catch {
+          }
+        };
+        const arm = async () => {
+          try {
+            if (await predicate()) return finish("preexisting");
+          } catch {
+          }
+          if (done) return;
+          if (signal) {
+            if (signal.aborted) return finish("aborted");
+            signal.addEventListener?.("abort", onAbort);
+          }
+          if (targets.length) {
+            try {
+              const base = await getRedisClient();
+              try {
+                await base.configSet("notify-keyspace-events", "KEA");
+              } catch {
+              }
+              sub = base.duplicate();
+              sub.on("error", () => {
+              });
+              await sub.connect();
+              const onNotif = () => {
+                check2();
+              };
+              for (const key of targets) {
+                await sub.subscribe(`__keyspace@0__:${key}`, onNotif);
+              }
+              if (done) return;
+              await check2();
+              if (done) return;
+            } catch {
+              if (sub) {
+                try {
+                  await sub.quit();
+                } catch {
+                }
+                sub = null;
+              }
+            }
+          }
+          tickTimer = setInterval(async () => {
+            if (done) return;
+            let early = null;
+            try {
+              early = await onTick();
+            } catch {
+            }
+            if (early) return finish(early);
+            await check2();
+          }, Math.max(100, tickMs));
+          if (timeoutMs > 0) toTimer = setTimeout(() => finish("timeout"), timeoutMs);
+        };
+        arm();
+      });
+    }
+  };
+}
+
 // common/lib/storage/index.mjs
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
@@ -31759,7 +31859,8 @@ var REDIS_MAKERS = {
   KV: createRedisKvStore,
   MESSAGES: createRedisMessageStore,
   LOCKS: createRedisLockStore,
-  LIVENESS: createRedisLivenessStore
+  LIVENESS: createRedisLivenessStore,
+  WATCH: createRedisWatchPort
 };
 function pick2(port, fsMake) {
   const b = backendFor(port);

@@ -12,18 +12,20 @@ import { createRedisKvStore } from './redis/kv.mjs'
 import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
 import { createRedisLivenessStore } from './redis/liveness.mjs'
+import { createRedisWatchPort } from './redis/watch.mjs'
 
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'fs').toLowerCase()
   const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || '').toLowerCase()
   return per || g
 }
-// 每端口的 redis 构造器（仅已实现端口；其余在后续里程碑补齐）。
+// 每端口的 redis 构造器（P5 起 5 端口全实现）。
 const REDIS_MAKERS = {
   KV: createRedisKvStore,
   MESSAGES: createRedisMessageStore,
   LOCKS: createRedisLockStore,
   LIVENESS: createRedisLivenessStore,
+  WATCH: createRedisWatchPort,
 }
 function pick(port, fsMake) {
   const b = backendFor(port)
