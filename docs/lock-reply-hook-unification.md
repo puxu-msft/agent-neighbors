@@ -1,7 +1,7 @@
 # Lock/Reply 等待 → asyncRewake 钩子统一(设计 spec)
 
-> 状态:**设计就绪,实现暂缓**(等 scarlet-heron 的 storage 抽象重构合回后,在新结构上实施)。归属:golden-puma。
-> 经独立架构 subagent 设计 + cobalt-raven 多轮对抗审计强化。本文是 post-merge 实施的可核验依据。
+> 状态:**已实现并验证**(storage 抽象合回后在新 async 结构上实施;commit 16070d7→8b0e9bf,全量 352/352 绿)。归属:golden-puma。
+> 经独立架构 subagent 设计 + cobalt-raven 多轮对抗审计 + **实现后独立对抗复审**(发现并修复 reply-超时 hang-forever)强化。本文与实现一致,可核验。
 
 ## 1. 问题(根因,非文案)
 
@@ -23,31 +23,35 @@
 - `idleWakeMode()==='hook'`(默认):写 wait 记录 + 返回「结束本回合即可,满足时自动唤醒;醒后再 re-check/re-acquire」——**不引用任何 Bash/watcher-run**。sid 不可得 → 回退 agent 文案(不写错址 wait)。cap 超 `maxTransientWatchers()` → 回退 agent 文案。
 - `agent` 模式:**byte-unchanged**(现 watcher-run 指令,已 live 验证,绝不回归;snapshot 测试钉死)。
 
-**(c) 复合 asyncRewake 谓词**(扩 `idle-rewake.mjs`):
-- 谓词 = `hasUnread(sid,alias) || anyWaitMet(sid,alias)`;lock 满足=`lockFree(res)`,reply 满足=`hasReply(alias,reqId) || (responder ? hasFromAfter(alias,responder,sinceId) : false)`(**复用 cobalt-raven e21131a 已归一到 shortRef 的 hasReply**)。
+**(c) 复合 asyncRewake 谓词**(扩 `idle-rewake.mjs`,经 `runWatcher` 的 `waitDeps` 参数接入;agent 路径不传 → byte-identical):
+- 唤醒谓词 `waitsWouldWake` = `hasUnread(sid,alias) || (任一未过期 wait 满足) || (任一 wait 过期)`;lock 满足=`lockFree(res)`,reply 满足=`hasReply(alias,reqId) || (responder ? hasFromAfter(alias,responder,sinceId) : false)`(**复用 cobalt-raven e21131a 已归一到 shortRef 的 hasReply**)。
 - `watchDirs += locksDir()`(为 lock-free)。
-- `onTick`:有 wait 待定 → `beat(sid,'waiting')`(租约续);prune 过期;responder-DEAD → 静默解析移除。
-- 退出码:`exit 2` iff(有未读 OR 任一 wait 当前满足 OR 任一 lock-wait 刚过期写了提示标记);否则 `exit 0`。退出前移除已满足/过期 wait。**先写 resolved 标记再删 wait**(崩溃则重触发=安全双发,绝不丢)。
+- `onTick`:`beat(sid,'waiting')`(租约续) + orphan-guard;wait GC 由退出收尾 + SessionStart prune 兜底。
+- 退出码:`exit 2` iff(有未读 OR 任一 wait 满足 OR **任一 wait 过期**);否则 `exit 0`。退出前 `settleWaits` 收尾:对满足/过期的 wait 写 resolved 标记(lock-free 满足/过期、reply 过期)→ 删 wait → 定 woke。**先写 resolved 标记再删 wait**(崩溃则重触发=安全双发,绝不丢)。
 
 **(d) 唤醒原因呈现**(asyncRewake 的 rewakeMessage 是静态的):
-- reply 满足 → 回复是真未读消息,由 PostToolUse **正常注入**(无需额外)。
-- lock-free 满足/过期 → hook 写 `.waits/<sid>/.resolved/<id>.json`(resource+outcome=maybe-free|timeout);`on-post-tool-use.mjs` 排空(读后删)并注入 re-acquire 指引(**复用 watcher-run 的 live 文案**),仅注入一次。
-- `rewakeMessage` 改为通用复合提示(可能有消息/锁/应答进展,查看随后注入)。
+- reply 满足 → 回复是真未读消息,由 PostToolUse **正常注入**(无需额外标记)。
+- lock-free 满足/过期、**reply 过期** → `settleWaits` 写 `.waits/<sid>/.resolved/<id>.json`;`on-post-tool-use.mjs` 排空(读后删)按 `resource` 有无区分注入:lock-free → re-acquire 指引(**复用 watcher-run live 文案**)、reply 超时 → 「⏳应答超时,自行决定重问/继续/放弃」。仅注入一次。
+- **reply 超时也唤醒**(实现后对抗复审修正):此前设计让 reply 过期静默,但 agent 模式 `watcher-run` 超时同样 task-notification 唤醒+提示——hook 静默会与 agent 不一致且留下 `expects_reply` 发起方 hang-forever(正是本功能要消灭的缺陷)。故 reply 过期对称 lock-free 唤醒。
 
 **(e) channel 让位 × lock-wait 优先级**:`standDown = deliveryMode()!=='hooks' && channelLive(sid)`,但 **`standDown && !hasLockWait` 才 exit 0**——有 lock-wait 待定时即使 channel 活也保持武装(channel 永不投递 lock-free,无消息可推)。
 
-**(f) A4 准确性修复**:删掉 `deliver.mjs` 给收件方的「发起方会超时自决」**不恒真**承诺(默认模式发起方根本武装不了 watcher),收敛为已核实事实(如「⏳发起方在等你回应」)。
+**(f) A4 准确性修复**:删掉 `deliver.mjs::formatMessages` 给收件方的「发起方会超时自决」**不恒真**承诺,收敛为已核实事实「⏳期待回应(无相关信息可不回)」(只陈述 `expects_reply` 意图 + 可不回 norm,不替发起方承诺其行为状态)。
 
-## 3. 验收项(post-merge 可核验)
+## 3. 验收项(已全部满足并经独立复审确认)
 
-- [ ] **#1** reply_to 粒度:`hasReply` 按 shortRef 命中(cobalt-raven `e21131a` 已做,本设计复用,不重做)。
-- [ ] **#3 功能**:hook 模式下 `lock(wait=true)`/`send(expects_reply)` 写 `.waits` 记录;`idle-rewake` 复合谓词在 lock-free/reply-arrived 时 `exit 2` 唤醒;**无 watcher-run 悬空引用**;删 `neighbors-server:27` 的「(SessionStart/提醒里给过)」**假断言**。
-- [ ] **#4**:`send` 回执用 shortRef;`send-core:38` / `neighbors-server:27` 反馈串改为 `.waits` 语义(无 Bash)。
-- [ ] **A4**:删 `deliver.mjs:73` 收件方「发起方会超时自决」假承诺,收敛为已核实事实。
-- [ ] **无回归**:agent 模式文案 byte-unchanged(snapshot 钉死);ambient 未读唤醒不变。
-- [ ] **无丢失**:wait 满足恰唤醒一次并移除;过期不永久唤醒(`anyWaitMet` 只认 `now<deadline`);多重 wait OR 复合;心跳续租;先写 resolved 标记再删 wait。
-- [ ] **sid 守卫**:sid 不可得 → 回退 agent 文案(不写错址 wait)。
-- [ ] **by-design 残留**:回复方**完全不线程化** reply_to 的 broadcast 回复仍不匹配(无 responder 兜底)——超出 shortRef 归一范围;若要兜需启发式(broadcast 带 responder 集合 / 基线后任意新消息),记为**可选**。
+- [x] **#1** reply_to 粒度:`hasReply` 按 shortRef 命中(cobalt-raven `e21131a` 复用);`request-reply.test` 钉死短-vs-全 ULID。
+- [x] **#3 功能**:hook 模式 `lock(wait=true)`/`send(expects_reply)` 写 `.waits`(`d8c0348`);`idle-rewake` 复合谓词在 lock-free/reply-arrived/超时 `exit 2`(`3d7636d`/`8b0e9bf`);**无 watcher-run 悬空引用**;「(SessionStart/提醒里给过)」假断言**作用域收窄到 agent 回退分支**(那里 SessionStart 确已注入 → 为真),hook 文案不含。
+- [x] **#4**:`send` 回执用 shortRef(`fcde826`);反馈串 hook 模式无 Bash(`d8c0348`)。
+- [x] **A4**:删收件方「发起方会超时自决」假承诺,收敛为「⏳期待回应(无相关信息可不回)」(`9f33be9`)。
+- [x] **无回归**:agent watcher-run 指令后缀 byte-identical;`runWatcher` waitDeps=null 退化为原 ambient(watchDirs/predicate 一致);`watcher-run.mjs` 零 waits 依赖;agent 文案由 agent-模式测试覆盖。
+- [x] **无丢失**:wait 满足/过期恰唤醒一次并移除;过期不永久(settle 删);多 wait OR;心跳续租;先写 resolved 再删 wait。
+- [x] **sid 守卫**:sid 不可得 → 回退 agent 文案(不写错址 wait);handler 级测试覆盖(`lock-tools.test`)。
+- [x] **reply 超时唤醒**(实现后对抗复审新增):reply 过期对称 lock-free 唤醒 + 写 resolved(timeout),消灭 hang-forever、对齐 agent(`8b0e9bf`)。
+- [x] **idle-rewake E2E**(复审补):子进程武装真 `.waits` → 验复合谓词真接线(非 mock) + settle 端到端 + `hasLockWait` override。
+- [ ] **by-design 残留**(仍可选,未做):回复方完全不线程化的 broadcast 回复无 responder 兜底;`hasFromAfter` 对 responder 任意新 DM 都满足(过宽,与 agent watcher-run 同款容错,spec 认可)。
+
+> 实现后经独立对抗 subagent 复审(源码级,非仅 commit message):CRITICAL(reply-超时 hang-forever)/ HIGH(idle-rewake E2E 盲区)/ MEDIUM(sid 守卫测试)全部解决,测试为行为级非 mock 级,tool-description 与 LOW 判断确认 sound。**结论:可宣告完成。全量 352/352 绿。**
 
 ## 4. 风险(架构师已排序)
 
