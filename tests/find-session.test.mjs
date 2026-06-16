@@ -153,7 +153,7 @@ test('filter=online 留 ENGAGED+AMBIGUOUS（pid 活）', async () => {
 // ---------- 协作上下文：锁 / 信箱 / 状态 / 转录 ----------
 
 test('附带该别名持有的锁', async () => {
-  writeSelf('s-l', 'jade-owl', NOW); registerAlive('s-l')
+  writeSelf('s-l', 'jade-owl', Date.now()); registerAlive('s-l') // 锁持有者须按真实时钟新鲜（reclaimable 用 Date.now()，非传入 now）
   const got = await lockAcquire('common/lib/foo.mjs', 'jade-owl')
   assert.equal(got.held, true)
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
