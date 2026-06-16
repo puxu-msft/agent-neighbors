@@ -1,4 +1,4 @@
-import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync } from 'node:fs'
+import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -22,7 +22,8 @@ export function writeMessage(dir, tmpDir, obj) {
   const name = `${obj.id}.json`
   const tmp = join(tmpDir, name)
   writeFileSync(tmp, JSON.stringify(obj))
-  renameSync(tmp, join(dir, name))
+  try { renameSync(tmp, join(dir, name)) }
+  catch (e) { try { unlinkSync(tmp) } catch { /* noop */ } throw e } // 抛错清 tmp，防泄漏
 }
 export function listMessages(dir) {
   let names
@@ -42,7 +43,8 @@ export function atomicWriteJson(file, obj) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp.${process.pid}`
   writeFileSync(tmp, JSON.stringify(obj))
-  renameWithRetry(tmp, file)
+  try { renameWithRetry(tmp, file) }
+  catch (e) { try { unlinkSync(tmp) } catch { /* noop */ } throw e } // 抛错清 tmp，防泄漏（jade-vole）
 }
 // O_EXCL 原子建（锁获取用）：存在即返回 false 不覆盖；区别于 atomicWriteJson（覆盖语义）。POC 实测原子独占。
 export function createJsonExclusive(file, obj) {

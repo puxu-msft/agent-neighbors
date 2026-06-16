@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, realpathSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, existsSync, realpathSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../common/lib/paths.mjs'
@@ -87,4 +87,11 @@ test('atomicWriteJson 走 renameWithRetry 仍原子落盘', () => {
   const f = join(dir, 'k.json')
   atomicWriteJson(f, { a: 1 })
   assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { a: 1 })
+})
+test('atomicWriteJson rename 抛错时清理 tmp（不泄漏，jade-vole）', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nb-leak-')))
+  const target = join(dir, 'isdir')
+  mkdirSync(target) // 目标是目录 → rename(file→dir) 抛 EISDIR（非重试码，立即抛）
+  assert.throws(() => atomicWriteJson(target, { a: 1 }))
+  assert.equal(existsSync(`${target}.tmp.${process.pid}`), false, '抛错后 tmp 应被清理')
 })

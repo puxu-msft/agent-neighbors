@@ -31084,7 +31084,7 @@ function lockCapDir() {
 }
 
 // common/lib/store.mjs
-import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { writeFileSync, renameSync, readFileSync, readdirSync, mkdirSync as mkdirSync2, unlinkSync } from "node:fs";
 import { join as join2, dirname as dirname2 } from "node:path";
 var RENAME_RETRY_CODES = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
 function renameWithRetry(from, to, deadlineMs = 2e3) {
@@ -31105,7 +31105,15 @@ function writeMessage(dir, tmpDir, obj) {
   const name = `${obj.id}.json`;
   const tmp = join2(tmpDir, name);
   writeFileSync(tmp, JSON.stringify(obj));
-  renameSync(tmp, join2(dir, name));
+  try {
+    renameSync(tmp, join2(dir, name));
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+    }
+    throw e;
+  }
 }
 function listMessages(dir) {
   let names;
@@ -31127,7 +31135,15 @@ function atomicWriteJson(file2, obj) {
   mkdirSync2(dirname2(file2), { recursive: true });
   const tmp = `${file2}.tmp.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(obj));
-  renameWithRetry(tmp, file2);
+  try {
+    renameWithRetry(tmp, file2);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+    }
+    throw e;
+  }
 }
 function createJsonExclusive(file2, obj) {
   mkdirSync2(dirname2(file2), { recursive: true });
@@ -31193,7 +31209,7 @@ async function withKeyLock(key, fn) {
 
 // common/lib/storage/fs/message.mjs
 import { join as join3 } from "node:path";
-import { unlinkSync } from "node:fs";
+import { unlinkSync as unlinkSync2 } from "node:fs";
 var ID_RE = /^[A-Za-z0-9_-]+$/;
 function loc(channel) {
   if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
@@ -31229,7 +31245,7 @@ function createFsMessageStore() {
       if (!msg) return false;
       const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
       try {
-        unlinkSync(src);
+        unlinkSync2(src);
       } catch {
       }
       return won;
@@ -31238,7 +31254,7 @@ function createFsMessageStore() {
 }
 
 // common/lib/storage/fs/lock.mjs
-import { readdirSync as readdirSync2, unlinkSync as unlinkSync2, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { readdirSync as readdirSync2, unlinkSync as unlinkSync3, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
 import { join as join4 } from "node:path";
 var ID_RE2 = /^[A-Za-z0-9_-]+$/;
 function lockPath(id) {
@@ -31256,7 +31272,7 @@ function captureUnlink(id) {
     throw e;
   }
   try {
-    unlinkSync2(cap);
+    unlinkSync3(cap);
   } catch {
   }
 }
