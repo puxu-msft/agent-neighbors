@@ -18,6 +18,9 @@ export const BUILD_OPTIONS = {
   platform: 'node',
   format: 'esm',
   external: ['redis'],
+  // 路径注释恒相对 ROOT（=本 checkout 根、node_modules 所在），与进程 cwd 无关 → bundle 字节确定性、
+  // 跨 cwd/checkout 不漂移（根治:从外来 cwd 跑 build.mjs 时 esbuild 默认按 cwd 注路径 → node_modules 漂成 ../../../）。
+  absWorkingDir: ROOT,
 }
 
 // 共享 lib 的单一来源。assemble 时镜像复制到 neighbors 插件的 scripts/lib（钩子运行时按 ./lib 解析）。
