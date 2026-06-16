@@ -7,6 +7,7 @@ import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxNew, inbox
 import { writeMessage } from '../common/lib/store.mjs'
 import { hasUnread } from '../common/lib/deliver.mjs'
 import { runWatcher, watcherLive, claimWatchPid, clearWatchPid, shouldNudge } from '../common/lib/watch.mjs'
+import { writeWait } from '../common/lib/waits.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
@@ -80,4 +81,28 @@ test('runWatcher：父会话不在注册表 → orphan-guard 自终止（session
 test('shouldNudge：首次 true，紧接着 false（节流）', () => {
   assert.equal(shouldNudge('s1', 60000), true)
   assert.equal(shouldNudge('s1', 60000), false)
+})
+
+// ── 复合谓词（waitDeps）：hook 模式 idle-rewake 把 .waits 的 reply/lock-free 纳入唤醒 ──
+const lw = (over = {}) => ({ id: 'lock-x', kind: 'lock-free', resource: 'src/a', deadline: 9e15, ...over })
+
+test('runWatcher + waitDeps：已满足 lock-free wait → 立即 preexisting（无消息也唤醒）', async () => {
+  await writeWait('s1', lw())
+  const deps = { lockFree: async () => true, hasReply: async () => false, hasFromAfter: async () => false }
+  const r = await runWatcher('s1', 'amber-fox', { timeoutMs: 1000, waitDeps: deps })
+  assert.equal(r.why, 'preexisting')
+})
+
+test('runWatcher + waitDeps：无未读且 wait 未满足 → timeout（不误唤醒）', async () => {
+  await writeWait('s1', lw())
+  const deps = { lockFree: async () => false, hasReply: async () => false, hasFromAfter: async () => false }
+  const r = await runWatcher('s1', 'amber-fox', { timeoutMs: 150, waitDeps: deps })
+  assert.equal(r.why, 'timeout')
+})
+
+test('runWatcher + waitDeps：lock-free 过期 → preexisting（需提示 timeout，仍唤醒）', async () => {
+  await writeWait('s1', lw({ deadline: 1 }))
+  const deps = { lockFree: async () => false, hasReply: async () => false, hasFromAfter: async () => false }
+  const r = await runWatcher('s1', 'amber-fox', { timeoutMs: 1000, waitDeps: deps })
+  assert.equal(r.why, 'preexisting')
 })

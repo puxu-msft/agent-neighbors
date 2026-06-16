@@ -86,3 +86,39 @@ export async function anyWaitMet(sid, alias, deps, now = Date.now()) {
   }
   return false
 }
+
+// idle-rewake 唤醒谓词（runWatcher 复合 predicate）：任一未过期 wait 满足，或 lock-free wait 过期（需提示 timeout）。
+// reply 过期静默不唤醒（发起方自行决定重问/继续）。比 anyWaitMet 多「lock-free 过期也唤醒」一条。
+export async function waitsWouldWake(sid, alias, deps, now = Date.now()) {
+  for (const w of await readWaits(sid)) {
+    if (w.deadline <= now) { if (w.kind === 'lock-free') return true; continue }
+    if (await waitMet(w, alias, deps)) return true
+  }
+  return false
+}
+
+// 是否有未过期的 lock-free wait（channel 让位优先级：有则不让位——channel 永不投递 lock-free，无消息可推）。
+export async function hasLockWait(sid, now = Date.now()) {
+  for (const w of await readWaits(sid)) if (w.kind === 'lock-free' && w.deadline > now) return true
+  return false
+}
+
+// 退出收尾：对每个满足/过期的 wait 写 resolved 标记（lock-free）→ 删 wait → 汇总 woke（是否应 exit 2）。
+// 顺序保证：先写标记再删 wait（崩溃则重触发=安全双发，绝不丢）。
+// reply 满足靠消息（PostToolUse）注入故只置 woke、不写标记；reply 过期静默移除（不 woke、不标记）。
+export async function settleWaits(sid, alias, deps, now = Date.now()) {
+  let woke = false
+  for (const w of await readWaits(sid)) {
+    const expired = w.deadline <= now
+    const met = !expired && await waitMet(w, alias, deps)
+    if (!expired && !met) continue
+    if (w.kind === 'lock-free') {
+      await writeResolved(sid, w.id, { resource: w.resource, outcome: met ? 'maybe-free' : 'timeout' })
+      woke = true
+    } else if (w.kind === 'reply' && met) {
+      woke = true
+    }
+    await removeWait(sid, w.id)
+  }
+  return { woke }
+}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { writeWait, readWaits, removeWait, pruneWaits, writeResolved, drainResolved, waitMet, anyWaitMet } from '../common/lib/waits.mjs'
+import { writeWait, readWaits, removeWait, pruneWaits, writeResolved, drainResolved, waitMet, anyWaitMet, waitsWouldWake, hasLockWait, settleWaits } from '../common/lib/waits.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'waits-')))
@@ -129,4 +129,93 @@ test('anyWaitMet：已过期(deadline<=now)的 wait 即使满足也不计（防�
 test('anyWaitMet：无 wait → false', async () => {
   assert.equal(await anyWaitMet('sid-A', 'me', {}, 1000), false)
 })
+
+const nfDeps = { lockFree: async () => false, hasReply: async () => false, hasFromAfter: async () => false }
+
+// ── waitsWouldWake（idle-rewake 唤醒谓词：满足 || lock-free 过期；reply 过期静默） ──
+test('waitsWouldWake：lock-free 满足 → true', async () => {
+  await writeWait('sid-A', lockWait({ resource: 'src/a' }))
+  assert.equal(await waitsWouldWake('sid-A', 'me', { ...nfDeps, lockFree: async () => true }, 1000), true)
+})
+
+test('waitsWouldWake：lock-free 过期 → true（需提示 timeout）', async () => {
+  await writeWait('sid-A', lockWait({ resource: 'src/a', deadline: 500 }))
+  assert.equal(await waitsWouldWake('sid-A', 'me', nfDeps, 1000), true)
+})
+
+test('waitsWouldWake：reply 满足 → true', async () => {
+  await writeWait('sid-A', replyWait({ id: 'reply-a' }))
+  assert.equal(await waitsWouldWake('sid-A', 'me', { ...nfDeps, hasReply: async () => true }, 1000), true)
+})
+
+test('waitsWouldWake：reply 过期 → false（静默不唤醒）', async () => {
+  await writeWait('sid-A', replyWait({ id: 'reply-a', deadline: 500 }))
+  assert.equal(await waitsWouldWake('sid-A', 'me', nfDeps, 1000), false)
+})
+
+// ── hasLockWait（channel 让位优先级：有未过期 lock-wait 则不让位） ──
+test('hasLockWait：有未过期 lock-free wait → true', async () => {
+  await writeWait('sid-A', lockWait({ resource: 'src/a' }))
+  assert.equal(await hasLockWait('sid-A', 1000), true)
+})
+
+test('hasLockWait：仅 reply wait → false（reply 走 inbox/channel，不需抑制让位）', async () => {
+  await writeWait('sid-A', replyWait({ id: 'reply-a' }))
+  assert.equal(await hasLockWait('sid-A', 1000), false)
+})
+
+test('hasLockWait：lock-free 已过期 → false', async () => {
+  await writeWait('sid-A', lockWait({ resource: 'src/a', deadline: 500 }))
+  assert.equal(await hasLockWait('sid-A', 1000), false)
+})
+
+// ── settleWaits（退出收尾：写 resolved → 删 wait → 定 woke；先写标记再删保证不丢） ──
+test('settleWaits：lock-free 满足 → 写 resolved(maybe-free) + 删 wait + woke', async () => {
+  await writeWait('sid-A', lockWait({ id: 'lock-a', resource: 'src/a' }))
+  const { woke } = await settleWaits('sid-A', 'me', { ...nfDeps, lockFree: async () => true }, 1000)
+  assert.equal(woke, true)
+  assert.deepEqual(await readWaits('sid-A'), [])
+  assert.deepEqual(await drainResolved('sid-A'), [{ id: 'lock-a', resource: 'src/a', outcome: 'maybe-free' }])
+})
+
+test('settleWaits：lock-free 过期 → 写 resolved(timeout) + 删 + woke', async () => {
+  await writeWait('sid-A', lockWait({ id: 'lock-a', resource: 'src/a', deadline: 500 }))
+  const { woke } = await settleWaits('sid-A', 'me', nfDeps, 1000)
+  assert.equal(woke, true)
+  assert.equal((await drainResolved('sid-A'))[0].outcome, 'timeout')
+  assert.deepEqual(await readWaits('sid-A'), [])
+})
+
+test('settleWaits：reply 满足 → woke + 删 wait，不写 resolved（消息自然注入）', async () => {
+  await writeWait('sid-A', replyWait({ id: 'reply-a' }))
+  const { woke } = await settleWaits('sid-A', 'me', { ...nfDeps, hasReply: async () => true }, 1000)
+  assert.equal(woke, true)
+  assert.deepEqual(await readWaits('sid-A'), [])
+  assert.deepEqual(await drainResolved('sid-A'), [])
+})
+
+test('settleWaits：reply 过期 → 静默移除，不 woke 不写 resolved', async () => {
+  await writeWait('sid-A', replyWait({ id: 'reply-a', deadline: 500 }))
+  const { woke } = await settleWaits('sid-A', 'me', nfDeps, 1000)
+  assert.equal(woke, false)
+  assert.deepEqual(await readWaits('sid-A'), [])
+  assert.deepEqual(await drainResolved('sid-A'), [])
+})
+
+test('settleWaits：未决 wait 保留，不 woke、不写标记', async () => {
+  await writeWait('sid-A', lockWait({ id: 'lock-a', resource: 'src/a' }))
+  const { woke } = await settleWaits('sid-A', 'me', nfDeps, 1000)
+  assert.equal(woke, false)
+  assert.deepEqual((await readWaits('sid-A')).map((w) => w.id), ['lock-a'])
+  assert.deepEqual(await drainResolved('sid-A'), [])
+})
+
+test('settleWaits：多 wait 只收尾满足者，未决保留', async () => {
+  await writeWait('sid-A', lockWait({ id: 'lock-met', resource: 'src/met' }))
+  await writeWait('sid-A', lockWait({ id: 'lock-pend', resource: 'src/pend' }))
+  await settleWaits('sid-A', 'me', { ...nfDeps, lockFree: async (r) => r === 'src/met' }, 1000)
+  assert.deepEqual((await readWaits('sid-A')).map((w) => w.id), ['lock-pend'])
+  assert.deepEqual((await drainResolved('sid-A')).map((r) => r.id), ['lock-met'])
+})
+
 
