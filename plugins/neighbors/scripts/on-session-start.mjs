@@ -1,6 +1,7 @@
 import { getMessageStore } from './lib/storage/index.mjs'
 import { writeCursor } from './lib/cursor.mjs'
 import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
+import { pickAndClaimAlias, claimAlias } from './lib/alias-claim.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
@@ -14,8 +15,14 @@ const sid = input.session_id
 if (!sid) process.exit(0)
 
 let alias = readSelf(sid)?.alias
-if (!alias) {
-  alias = generateAlias((await onlineAliases()).map((o) => o.alias))
+const firstStart = !alias
+// resume：重申自己的别名认领（幂等）；若旧别名已被他人活会话占（极少）→ 置空改挑新名。
+if (alias && !(await claimAlias(alias, sid))) alias = null
+// 首启 OR resume-被占 → 原子认领一个新别名（§7a：generateAlias 选候选 + LockStore.tryCreate 跨机互斥，
+// 挡住并发竞态选到同名；被死者占则自愈回收）。
+if (!alias) alias = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid)
+// 初始游标基线仅首启写（resume 保留既有游标，不回退已读进度）。
+if (firstStart) {
   // 经 MessageStore 端口取广播最大 _order 作初始游标基线（不再直接扫 broadcastDir——那是 FS 私有、
   // Redis 后端下无文件会算错基线致新会话误判全部广播为未读）。FS 下 _order===id，行为零变化。
   const maxB = await getMessageStore().maxId({ kind: 'broadcast' })
