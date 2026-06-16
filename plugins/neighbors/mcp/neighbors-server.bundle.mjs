@@ -31577,6 +31577,11 @@ redis.call('ZADD', KEYS[3], seq, id)
 redis.call('HSET', KEYS[4], id, cjson.encode(m))
 return 1
 `;
+var DELETE_LUA = `
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+return 1
+`;
 function createRedisMessageStore() {
   return {
     // 返回 { order: seq }（数值令牌，与 list 的 _order 一致）。
@@ -31626,13 +31631,13 @@ function createRedisMessageStore() {
       });
       return Number(r) === 1;
     },
-    // 删除单条消息（gc 用）。ZREM z + HDEL h；幂等（不存在则 no-op）。id 非法 → no-op。
+    // 删除单条消息（gc 用）。单 Lua ZREM+HDEL 原子（避免 z/h 半删空洞：ZREM 后 HDEL 前的 list 会
+    // 漏掉 z 成员而 h 字段悬挂 → 永不被枚举/回收的 HASH 泄漏）。幂等（不存在则 no-op）。id 非法 → no-op。
     async delete(channel, id) {
       if (!ID_RE3.test(id)) return;
       const c = await getRedisClient();
       const base = baseOf(channel);
-      await c.zRem(zKey(base), String(id));
-      await c.hDel(hKey(base), String(id));
+      await c.eval(DELETE_LUA, { keys: [zKey(base), hKey(base)], arguments: [String(id)] });
     },
     // 枚举所有有信箱的别名（gcInboxCur 用）。SCAN msg:inbox:*:z → 取 alias 段（别名无冒号，故前缀后首段即别名）。
     async listInboxAliases() {
