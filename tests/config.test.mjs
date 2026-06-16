@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, idleWakeMode } from '../common/lib/config.mjs'
+import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, idleWakeMode, broadcastIdleWake } from '../common/lib/config.mjs'
 
 const CORE_PLUGIN_JSON = join(dirname(dirname(fileURLToPath(import.meta.url))), 'plugins/neighbors/.claude-plugin/plugin.json')
 
@@ -95,5 +95,15 @@ test('idleWakeMode 防御式解析（默认 hook；仅 agent → agent；其余 
   process.env[K] = 'hook'; assert.equal(idleWakeMode(), 'hook')
   process.env[K] = 'xyz'; assert.equal(idleWakeMode(), 'hook')
   process.env[K] = ''; assert.equal(idleWakeMode(), 'hook')
+  delete process.env[K]
+})
+test('broadcastIdleWake 默认关（避免惊群）；1/true/on 开启，其余关', () => {
+  const K = 'CLAUDE_PLUGIN_OPTION_BROADCAST_IDLE_WAKE'
+  delete process.env[K]; assert.equal(broadcastIdleWake(), false)
+  process.env[K] = '1'; assert.equal(broadcastIdleWake(), true)
+  process.env[K] = 'true'; assert.equal(broadcastIdleWake(), true)
+  process.env[K] = 'ON'; assert.equal(broadcastIdleWake(), true)
+  process.env[K] = '0'; assert.equal(broadcastIdleWake(), false)
+  process.env[K] = 'xyz'; assert.equal(broadcastIdleWake(), false)
   delete process.env[K]
 })

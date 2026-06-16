@@ -48,6 +48,13 @@ export function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'repo' ? 'repo' : 'worktree'
 }
 
+// 广播是否触发 idle 唤醒：默认关（避免惊群——一条广播叫醒全体 idle 会话）；设 1/true/on 时广播也唤醒 idle。
+// 不影响投递：广播仍在会话下次活跃(collectUnread)与 channel 推送中送达，只是默认不打断 idle。定向私信始终唤醒。
+export function broadcastIdleWake() {
+  const v = (process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_IDLE_WAKE ?? '').trim().toLowerCase()
+  return v === '1' || v === 'true' || v === 'on'
+}
+
 // 投递/唤醒协调：auto(默认)=channel server 在跑(写了存活标记)时 idle-rewake 让位；channel=强制让位；hooks=强制不让位(忽略 channel)。
 export function deliveryMode() {
   const v = (process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE ?? '').trim().toLowerCase()
