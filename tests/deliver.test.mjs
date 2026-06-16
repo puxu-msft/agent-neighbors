@@ -44,6 +44,27 @@ test('formatMessages 带当前时间锚点 + 有效 ts 标相对·绝对', () =>
   assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '消息精简绝对时间')
 })
 
+// ── group D byte-pin：formatMessages 批头/行格式/尾提醒的静态骨架逐字钉死（提取前验抄录、提取后验 byte）。
+//    **行格式是 read(readLine) 的变体**：deliver 收件方用"你"（广播仍"广播"）、且带 expects_reply 尾标——分开未并。
+test('formatMessages 批头 + 自律提醒尾 byte-pinned', () => {
+  const t = formatMessages([{ id: '01ABCDEF234567', ts: new Date().toISOString(), from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
+  assert.ok(t.startsWith('📨 来自邻居的新消息（当前 '), '批头前缀 byte')
+  assert.ok(t.includes('）：\n'), '批头收尾 + 换行 byte')
+  assert.ok(t.endsWith('\n（仅在你判断确实需要行动/回应时才处理/回复；否则继续手头的工作，不要无意义回信）'), '自律提醒尾 byte')
+})
+test('formatMessages 行格式骨架 byte-pinned（广播"广播" / 私信"你" / 回复标记 / 期待回应尾标）', () => {
+  const fresh = new Date().toISOString()
+  const bc = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
+  assert.ok(bc.includes('[#234567 jade-owl→广播 · '), '广播行前缀 + 收件方"广播" byte')
+  assert.ok(bc.includes('] hi'), '行尾 + body byte')
+  const priv = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: 're', reply_to: '01ZZZZZZ999999' }])
+  assert.ok(priv.includes('[#234567 jade-owl→你 · '), '私信行收件方"你" byte')
+  assert.ok(priv.includes(' ↩#999999] re'), '回复标记 + 行尾 byte')
+  const exp = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
+  assert.ok(exp.includes(' ⏳期待回应(无相关信息可不回)] q'), '期待回应尾标 + 行尾 byte')
+})
+
+
 // ── broadcastShouldWake（共享谓词：广播是否应唤醒/推送 = 有 _order 且 wake=true。
 //    只判 wake 资格，不含 from!==alias——那是按收件人 alias 的、留各调用点 hasUnread/pump，谓词不并入） ──
 test('broadcastShouldWake：wake=true 且有 _order → true', () => {

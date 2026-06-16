@@ -101,4 +101,15 @@ export function broadcastTooFrequent(wait, min) { return `广播过于频繁：�
 export const SEND_SELF_FORBIDDEN = 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。'
 export function targetOffline(to) { return `目标邻居 "${to}" 不在线或不存在；先用 list 查看。` }
 
-// 下一阶段（待逐组锁下 byte-exact）：D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
+// ── deliver formatMessages（group D；deliver.test 子串 + byte-pin 钉死）──
+// **行格式是 C2 read(readLine) 的变体**：deliver 收件方用"你"（广播仍 BROADCAST_LABEL）、且带 expects_reply 尾标——
+// 按 owner 决定分开不并（read 用真实 to、无 mark）。BROADCAST_LABEL/EXPECTS_REPLY_MARK 为真共享、复用上方常量。
+export const SELF_RECIPIENT_LABEL = '你' // deliver 行内 m.to===本会话 的收件方显示名
+export function deliverLine({ ref, from, to, label, replyRef, mark, body }) {
+  const lab = label ? ` · ${label}` : ''
+  const reply = replyRef ? ` ↩#${replyRef}` : ''
+  return `[#${ref} ${from}→${to}${lab}${reply}${mark}] ${body}`
+}
+export function deliveryBatchHead(now) { return `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：` }
+
+// 下一阶段（待逐组锁下 byte-exact）：E watcher-run、F on-post、G persona、H channel 报错。

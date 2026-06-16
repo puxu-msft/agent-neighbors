@@ -32126,6 +32126,7 @@ var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u
 function replyWaitsAgent(id, resp) {
   return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u7B49\u5E94\u7B54\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE\u6216\u7EE7\u7EED\u3002`;
 }
+var BROADCAST_LABEL = "\u5E7F\u64AD";
 var MISSING_FROM_SEND = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
 var MISSING_TO_SEND = '\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002';
 function messageTooLong(len, max) {
@@ -32137,6 +32138,15 @@ function broadcastTooFrequent(wait, min) {
 var SEND_SELF_FORBIDDEN = "to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002";
 function targetOffline(to) {
   return `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`;
+}
+var SELF_RECIPIENT_LABEL = "\u4F60";
+function deliverLine({ ref, from, to, label, replyRef, mark, body }) {
+  const lab = label ? ` \xB7 ${label}` : "";
+  const reply = replyRef ? ` \u21A9#${replyRef}` : "";
+  return `[#${ref} ${from}\u2192${to}${lab}${reply}${mark}] ${body}`;
+}
+function deliveryBatchHead(now) {
+  return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A`;
 }
 
 // common/lib/deliver.mjs
@@ -32154,13 +32164,16 @@ async function maxInboxId(alias) {
 }
 function formatMessages(messages) {
   const now = Date.now();
-  const lines = messages.map((m) => {
-    const label = timeLabel(m.ts, now);
-    const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-    const await_ = m.expects_reply ? EXPECTS_REPLY_MARK : "";
-    return `[#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : "\u4F60"}${label ? ` \xB7 ${label}` : ""}${reply}${await_}] ${m.body}`;
-  });
-  return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A
+  const lines = messages.map((m) => deliverLine({
+    ref: shortRef(m.id),
+    from: m.from,
+    to: m.to === "broadcast" ? BROADCAST_LABEL : SELF_RECIPIENT_LABEL,
+    label: timeLabel(m.ts, now),
+    replyRef: m.reply_to ? shortRef(m.reply_to) : "",
+    mark: m.expects_reply ? EXPECTS_REPLY_MARK : "",
+    body: m.body
+  }));
+  return `${deliveryBatchHead(now)}
 ${lines.join("\n")}
 ${DELIVERY_REMINDER}`;
 }

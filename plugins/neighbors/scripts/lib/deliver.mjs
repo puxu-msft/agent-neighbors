@@ -2,8 +2,8 @@ import { shortRef } from './store.mjs'
 import { getMessageStore } from './storage/index.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 import { readCursor, writeCursor } from './cursor.mjs'
-import { timeLabel, nowStamp } from './timefmt.mjs'
-import { DELIVERY_REMINDER, EXPECTS_REPLY_MARK } from './messages.mjs'
+import { timeLabel } from './timefmt.mjs'
+import { DELIVERY_REMINDER, EXPECTS_REPLY_MARK, BROADCAST_LABEL, SELF_RECIPIENT_LABEL, deliverLine, deliveryBatchHead } from './messages.mjs'
 
 // 排序/游标一律按 MessageStore 的 _order 令牌（不透明、单调递增的到达序），不再按 msg.id。
 // FS 后端 _order===id（单机单时钟，行为零变化、旧游标零迁移）；Redis 后端 _order=seq（服务端 INCR 单权威，
@@ -85,11 +85,11 @@ export async function hasFromAfter(alias, from, sinceId) {
 }
 export function formatMessages(messages) {
   const now = Date.now()
-  const lines = messages.map((m) => {
-    const label = timeLabel(m.ts, now)
-    const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
-    const await_ = m.expects_reply ? EXPECTS_REPLY_MARK : ''
-    return `[#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : '你'}${label ? ` · ${label}` : ''}${reply}${await_}] ${m.body}`
-  })
-  return `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：\n${lines.join('\n')}\n${DELIVERY_REMINDER}`
+  const lines = messages.map((m) => deliverLine({
+    ref: shortRef(m.id), from: m.from,
+    to: m.to === 'broadcast' ? BROADCAST_LABEL : SELF_RECIPIENT_LABEL,
+    label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '',
+    mark: m.expects_reply ? EXPECTS_REPLY_MARK : '', body: m.body,
+  }))
+  return `${deliveryBatchHead(now)}\n${lines.join('\n')}\n${DELIVERY_REMINDER}`
 }
