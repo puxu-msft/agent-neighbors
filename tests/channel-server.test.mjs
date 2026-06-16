@@ -186,3 +186,14 @@ test('hooks 模式：channel-server 不写标记（源中以 deliveryMode()!==ho
   assert.match(src, /deliveryMode\(\)\s*!==\s*['"]hooks['"]/, '应以 deliveryMode()!==hooks 守卫写标记')
   assert.match(src, /writeChannelLive\(sid,\s*deliveryMode\(\)\)/, '应调用 writeChannelLive(sid, deliveryMode())')
 })
+
+// Step 3：启用 channel 插件即断言「本会话用 channel 推送投递」→ 默认开内容去重。
+// 自动检测推送落地不可能（fire-and-forget、接收侧无 hook），故用「插件启用」作 Tier1 断言：
+// plugin.json 默认 DELIVERY_MODE=channel → channel server 写 mark=channel → on-stop/post-tool-use 去重。
+test('插件默认 DELIVERY_MODE=channel（启用 channel 插件即断言→默认内容去重）', () => {
+  const pj = JSON.parse(readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors-channel', '.claude-plugin', 'plugin.json'),
+    'utf8'))
+  assert.equal(pj.userConfig.DELIVERY_MODE.default, 'channel',
+    '启用 neighbors-channel 即断言用 channel 投递 → 默认 channel（mark=channel → 钩子去重，消除重复显示）')
+})

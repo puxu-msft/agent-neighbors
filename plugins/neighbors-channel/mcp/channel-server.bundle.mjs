@@ -32476,18 +32476,18 @@ async function pump(server, sid, alias) {
     let maxB = cur.broadcast;
     let maxI = cur.inbox;
     for (const m of await getMessageStore().list({ kind: "broadcast" })) {
-      if (typeof m.id !== "string" || !m.id) continue;
-      if (maxB === null || m.id > maxB) maxB = m.id;
-      if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m);
+      if (m._order == null) continue;
+      if (maxB === null || m._order > maxB) maxB = m._order;
+      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) collected.push(m);
     }
     for (const box of ["new", "cur"]) {
       for (const m of await getMessageStore().list({ kind: "inbox", alias, box })) {
-        if (typeof m.id !== "string" || !m.id) continue;
-        if (maxI === null || m.id > maxI) maxI = m.id;
-        if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m);
+        if (m._order == null) continue;
+        if (maxI === null || m._order > maxI) maxI = m._order;
+        if ((cur.inbox === null || m._order > cur.inbox) && m.from !== alias) collected.push(m);
       }
     }
-    collected.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    collected.sort((a, b) => a._order < b._order ? -1 : a._order > b._order ? 1 : 0);
     for (const m of collected) {
       server.server.notification({
         method: "notifications/claude/channel",
@@ -32535,7 +32535,7 @@ async function main() {
   if (!alias) return;
   const markChannelLive = deliveryMode() !== "hooks";
   if (markChannelLive) writeChannelLive(sid, deliveryMode());
-  const baseB = maxId(broadcastDir());
+  const baseB = await getMessageStore().maxId({ kind: "broadcast" });
   const baseI = await maxInboxId(alias);
   await writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI });
   let timer = null;
