@@ -9,7 +9,7 @@ import { getMessageStore } from '../../../common/lib/storage/index.mjs'
 import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { DESC_REPLY, CHANNEL_INSTRUCTIONS, CHANNEL_ALIAS_NOT_READY } from '../../../common/lib/messages.mjs'
+import { descReply, channelInstructions, channelAliasNotReady } from '../../../common/lib/messages.mjs'
 import { writeChannelLive } from '../../../common/lib/channelmark.mjs'
 import { deliveryMode } from '../../../common/lib/config.mjs'
 import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
@@ -17,7 +17,6 @@ import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
 // 推送被静默丢弃（这是预期，见 channels-reference）。本服务从不 commit 消息——只读 + 推 + 推进 .chan.json 游标。
-const INSTRUCTIONS = CHANNEL_INSTRUCTIONS
 
 const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
 
@@ -64,15 +63,15 @@ export async function pump(server, sid, alias) {
 export function buildChannelServer() {
   const server = new McpServer(
     { name: 'channel', version: '0.1.0' },
-    { capabilities: { experimental: { 'claude/channel': {} } }, instructions: INSTRUCTIONS })
+    { capabilities: { experimental: { 'claude/channel': {} } }, instructions: channelInstructions() })
   // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 send-core.sendMessage。
   server.registerTool('reply',
-    { description: DESC_REPLY,
+    { description: descReply(),
       inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), wake: z.boolean().optional() } },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
       const from = await resolveAlias(sid, aliasResolveBudget())
-      if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY)
+      if (!from) throw new Error(channelAliasNotReady())
       return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] }
     })
   return server
