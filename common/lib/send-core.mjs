@@ -11,15 +11,15 @@ import { shortRef } from './store.mjs'
 import { sessionId, armReplyWait } from './waits.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
-import { sentBroadcast, sentP2p, REPLY_WAITS_HOOK, replyWaitsAgent, MISSING_FROM_SEND, MISSING_TO_SEND, messageTooLong, broadcastTooFrequent, SEND_SELF_FORBIDDEN, targetOffline } from './messages.mjs'
+import { sentBroadcast, sentP2p, replyWaitsHook, replyWaitsAgent, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline } from './messages.mjs'
 
 export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
-  if (!from) throw new Error(MISSING_FROM_SEND)
-  if (!to) throw new Error(MISSING_TO_SEND)
+  if (!from) throw new Error(missingFromSend())
+  if (!to) throw new Error(missingToSend())
   assertAlias(from)
   const text = body ?? ''
   const max = messageMaxChars() // 0=不限（默认信任）
-  if (max > 0 && text.length > max) throw new Error(messageTooLong(text.length, max))
+  if (max > 0 && text.length > max) throw new Error(messageTooLong({ len: text.length, max }))
   const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
   if (expects_reply) row.expects_reply = true
   if (wake) row.wake = true // 请求级：标记该广播应唤醒 idle 接收方（私信本就唤醒，此标记主要用于广播）
@@ -28,22 +28,22 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
     const min = broadcastMinInterval()
     if (min > 0) {
       const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: 'broadcast' }), from, Date.now(), min)
-      if (wait > 0) throw new Error(broadcastTooFrequent(wait, min))
+      if (wait > 0) throw new Error(broadcastTooFrequent({ wait, min }))
     }
-    await getMessageStore().publish({ kind: 'broadcast' }, row); base = sentBroadcast(from, shortRef(row.id))
+    await getMessageStore().publish({ kind: 'broadcast' }, row); base = sentBroadcast({ from, id: shortRef(row.id) })
   } else {
     assertAlias(to)
-    if (to === from) throw new Error(SEND_SELF_FORBIDDEN)
+    if (to === from) throw new Error(sendSelfForbidden())
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to))
-    await getMessageStore().publish({ kind: 'inbox', alias: to, box: 'new' }, row); base = sentP2p(from, to, shortRef(row.id), expects_reply)
+    await getMessageStore().publish({ kind: 'inbox', alias: to, box: 'new' }, row); base = sentP2p({ from, to, id: shortRef(row.id), expects_reply })
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
   if (!expects_reply) return base
   // hook 模式（默认）：写 reply .waits 记录，应答到达（走 inbox 必唤醒）或超时由 idle-rewake 复合谓词自动唤醒——无 Bash 悬空引用。
   const sinceId = to !== 'broadcast' ? await maxInboxId(from) : undefined
   const arm = await armReplyWait(sessionId(), { id: `reply-${row.id}`, reqId: row.id, responder: to !== 'broadcast' ? to : undefined, sinceId })
-  if (arm.armed) return `${base}\n${REPLY_WAITS_HOOK}`
+  if (arm.armed) return `${base}\n${replyWaitsHook()}`
   // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令。
   const resp = to !== 'broadcast' ? ` --responder ${to}` : ''
-  return `${base}\n${replyWaitsAgent(row.id, resp)}`
+  return `${base}\n${replyWaitsAgent({ id: row.id, resp })}`
 }
