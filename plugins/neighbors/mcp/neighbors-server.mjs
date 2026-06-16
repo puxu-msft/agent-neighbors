@@ -12,7 +12,7 @@ import { statusMaxChars } from '../../../common/lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
 import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
@@ -115,26 +115,26 @@ function isMain() {
 export function buildServer() {
   const server = new McpServer({ name: 'chat', version: '0.2.0' })
   server.registerTool('send',
-    { description: '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。若确需对方回应，设 expects_reply=true（消息会标注“期待回应”；对方无相关信息时可不回，发起方超时自决）。广播默认不打断 idle 会话（避免惊群）；若这条广播确需立即唤醒全体 idle 接收方，设 wake=true（私信始终唤醒、无需 wake）。',
+    { description: DESC_SEND,
       inputSchema: { from: aliasField, to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), expects_reply: z.boolean().optional(), wake: z.boolean().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
-    { description: '列出当前在线的邻居（含你自己）、各自正在做什么、以及状态新鲜度（如“5 分钟前”，便于判断状态是否已过时）。呈现给用户时排除你自己。', inputSchema: {} },
+    { description: DESC_LIST, inputSchema: {} },
     async () => ({ content: [{ type: 'text', text: await handlers.list({}) }] }))
   server.registerTool('status',
-    { description: '更新你当前正在做什么的简述，供其他邻居查看。from 必须填你的本会话别名。',
+    { description: DESC_STATUS,
       inputSchema: { from: aliasField, text: z.string() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
   server.registerTool('read',
-    { description: '手动查看最近消息（不影响自动投递）：默认 channel="all" 合并广播与你自己的信箱；channel 可限定 "broadcast" 或 "inbox"。as 填你的别名以读取私信（inbox）。',
+    { description: DESC_READ,
       inputSchema: { as: aliasField.optional(), channel: z.enum(['all', 'broadcast', 'inbox']).optional(), limit: z.number().int().positive().optional() } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
   server.registerTool('lock',
-    { description: '认领/释放资源区段（路径前缀，advisory 协作锁）。op="acquire" 认领（被占且 wait=true 时返回“武装等待”指令）；op="release" 释放（仅持有者可）。from 必填本会话别名。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入该区段。查看活动锁用只读 lock_list。',
+    { description: DESC_LOCK,
       inputSchema: { op: z.enum(['acquire', 'release']), resource: resourceField, wait: z.boolean().optional(), ttl_s: z.number().int().nonnegative().optional(), note: z.string().max(200).optional(), from: aliasField } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
   server.registerTool('lock_list',
-    { description: '列出当前所有活动的资源区段锁及其持有者与状态。', inputSchema: {} },
+    { description: DESC_LOCK_LIST, inputSchema: {} },
     async () => ({ content: [{ type: 'text', text: await handlers.lock_list({}) }] }))
   return server
 }

@@ -27,5 +27,16 @@ export function lockReacquireWarning(resource, from) {
   return `⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
 }
 
-// 下一阶段（golden-puma reply/lock 域，待其 review 后 wire）：reply/lock 两版 .waits 自动唤醒引导
-// （措辞不同，按 golden-puma 要求分两常量或 waitsEndTurn(kind)，保各自措辞）；send/reply 描述里 #编号 提示亦各异，按需再议。
+// ── 工具描述（registerTool 的 description；静态串、翻译/审计价值高）──
+// 此前无测试覆盖描述文本，故 byte 由 tests/tool-descriptions.test.mjs 钉死（防漂移 + 单点化 oracle）。
+export const DESC_SEND = '向邻居发送消息。to 填 "broadcast"（广播）或某邻居别名（点对点）；from 必须填你的本会话别名。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。若确需对方回应，设 expects_reply=true（消息会标注“期待回应”；对方无相关信息时可不回，发起方超时自决）。广播默认不打断 idle 会话（避免惊群）；若这条广播确需立即唤醒全体 idle 接收方，设 wake=true（私信始终唤醒、无需 wake）。'
+export const DESC_LIST = '列出当前在线的邻居（含你自己）、各自正在做什么、以及状态新鲜度（如“5 分钟前”，便于判断状态是否已过时）。呈现给用户时排除你自己。'
+export const DESC_STATUS = '更新你当前正在做什么的简述，供其他邻居查看。from 必须填你的本会话别名。'
+export const DESC_READ = '手动查看最近消息（不影响自动投递）：默认 channel="all" 合并广播与你自己的信箱；channel 可限定 "broadcast" 或 "inbox"。as 填你的别名以读取私信（inbox）。'
+export const DESC_LOCK = '认领/释放资源区段（路径前缀，advisory 协作锁）。op="acquire" 认领（被占且 wait=true 时返回“武装等待”指令）；op="release" 释放（仅持有者可）。from 必填本会话别名。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入该区段。查看活动锁用只读 lock_list。'
+export const DESC_LOCK_LIST = '列出当前所有活动的资源区段锁及其持有者与状态。'
+export const DESC_REPLY = '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。广播默认不唤醒 idle 会话（防惊群）；确需唤醒设 wake=true。' // channel-server
+export const CHANNEL_INSTRUCTIONS = '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 reply 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。' // channel-server 的 server instructions
+
+// 下一阶段（B/C/F golden-puma reply/lock 域、D/E/G scarlet-heron deliver/watch/session-start 域，逐组锁下 byte-exact）：
+// send-core 返回/两版 waits、neighbors-server lock_release/lock_list 文案、on-post 注入、deliver 行格式、watcher-run 输出、persona 其余。语境变体存具名常量、不强并。

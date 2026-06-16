@@ -9,6 +9,7 @@ import { getMessageStore } from '../../../common/lib/storage/index.mjs'
 import { aliasForSession } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
+import { DESC_REPLY, CHANNEL_INSTRUCTIONS } from '../../../common/lib/messages.mjs'
 import { writeChannelLive } from '../../../common/lib/channelmark.mjs'
 import { deliveryMode } from '../../../common/lib/config.mjs'
 import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
@@ -16,7 +17,7 @@ import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
 // 推送被静默丢弃（这是预期，见 channels-reference）。本服务从不 commit 消息——只读 + 推 + 推进 .chan.json 游标。
-const INSTRUCTIONS = '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 reply 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。'
+const INSTRUCTIONS = CHANNEL_INSTRUCTIONS
 
 const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
 
@@ -87,7 +88,7 @@ export function buildChannelServer() {
     { capabilities: { experimental: { 'claude/channel': {} } }, instructions: INSTRUCTIONS })
   // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 send-core.sendMessage。
   server.registerTool('reply',
-    { description: '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。广播默认不唤醒 idle 会话（防惊群）；确需唤醒设 wake=true。',
+    { description: DESC_REPLY,
       inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), wake: z.boolean().optional() } },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
