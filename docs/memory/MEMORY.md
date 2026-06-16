@@ -31,6 +31,7 @@
 - [多会话 neighbors 协调闭环](multi-session-neighbors-coordination-loop.md) — 共享树多 agent：开工设状态/碰共享文件前预告区域/落绿即提交/同文件 filtered-patch/共享资源(输出目录/锁/外部)串行化/交接确认归属
 - [channel 推送恒可用（已打补丁）](channels-always-available-patched.md) — 用户给 CC 打了补丁，claude/channel 推送恒落地；本环境别再纠结 allowlist/flag 门控
 - [配置作用域：请求 vs 会话 vs 插件](config-scope-request-vs-session-vs-plugin.md) — 按谁决定给配置分层：per-action→请求参数，per-session→会话属性，统一策略→插件选项(通用原则；本项目审计已迁 lock/reply spec §5)
+- [项目根 .mcp.json 路径变量](mcp-json-project-dir-default.md) — 项目根 .mcp.json 引用项目内脚本须用 `${CLAUDE_PROJECT_DIR:-.}/`，裸 `${CLAUDE_PROJECT_DIR}` 只在插件 .mcp.json 自动替换，否则 -32000 Connection closed
 
 ## 项目知识 / 状态
 
