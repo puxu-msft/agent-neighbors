@@ -63,3 +63,36 @@ P1–P5（5 端口 Redis 适配器 + 契约复跑）、P6（跨机）、P7（合
 2. **gc-on-Redis**：`gc.mjs` 完全 FS 耦合（readdirSync/unlinkSync）→ Redis 后端下 gc 是 no-op，死会话元数据/
    已读广播在 Redis 永不回收（**存储泄漏，非正确性问题**）。需后续把 gc 三件套（gcBroadcast/gcInboxCur/
    gcDeadSessions）改为经端口（LivenessStore/KVStore/MessageStore）跨后端工作。别名认领靠自愈回收，不依赖 gc。
+
+---
+
+## 生产收尾（Production Wrap，A/B/C/D）—— Redis 后端真正生产可用
+
+P1–P7 证明了**适配器层**后端无关，但一轮 gc 重设计的对抗审计意外挖出一个**已合入 main 的 Plan 2 生产级缺陷**，
+故追加这一轮把 Redis 后端做到端到端生产可用。每步经独立 subagent 全面审计 + 对抗复审、达成共识后实施。
+
+**头号缺陷（已修）**：`writeSelf` 旧版 FS 直写 `.self`、从不经端口 → Redis 后端下生产环境 self 记录只落 FS、
+不落 Redis，而 Redis liveness 读 `kv:self:*` → `listFresh`/`onlineAliases`/`aliveState` 生产**全空**、liveness
+根本不工作（契约/集成测试靠 raw client 种 `kv:self` 才绿，掩盖了此洞）。即:适配器对，但**消费者播种路径未端口化**。
+
+- **D** — Redis `MessageStore.delete` 改单 Lua（ZREM+HDEL 原子；对抗审查 #6：两次 await 半删致 HASH 悬挂泄漏）。
+- **A** — self 记录端口化（`writeSelf`/`readSelf`/`aliasForSession` async，经 KVStore ns `self`，patch 合并保 resume
+  beat_ts，**不再设 beat_ts**→由 beat 建后端正确格式）。async 涟漪:6 钩子 + helpers + ~20 测试。**修复后 Redis
+  liveness 生产端到端可用**（+3 生产路径证明）。对抗审查判定生产可靠（并修了 channel-server Promise-as-alias 潜伏 bug）。
+- **B** — status 端口化（`setStatus`/`getStatus` async，经 KVStore ns `status`；Redis 跨机状态同步；listWithStatus
+  Promise.all + 畸形别名自守；find-session 预解析）。+2 Redis 证明。
+- **C** — gc 后端无关化（纯域 over 端口）+ `MessageStore.deleteInbox`。gcDeadSessions **驱动自 listFresh 的
+  server-clock ageMs**（结构性消除对抗审查两个 CRITICAL：`Date.parse(数值 beat_ts)`=NaN 永不回收 / 跨机时钟偏移
+  误杀活会话）；删序 self 作哨兵；加 chan 回收；异型 _order 守卫；去 mtime 兜底。gc.test 重写 + redis-gc 4（**含
+  跨机活会话不误杀**）。对抗审查判定生产可靠。
+
+**全量 442/442**（A/B/C/D + crimson-fox P6.2b/Tier2 + golden-puma 惊群修复 + cobalt-raven 记忆，已 reconcile）。
+
+### 更新后的 follow-up
+- ✅ **P6.2b**（chancursor/channel-server `_order`）：crimson-fox 收口（d3b9e1a）。
+- ✅ **gc-on-Redis**：本轮 C 完成（gc 纯域 over 端口，redis-gc 证明真回收）。
+- ⏳ **C-1（孤儿泄漏，LOW）**：`writeSelf` 与 `beat` 之间崩溃留下有 alias 无 beat_ts 的 `.self`，永不回收（无界但
+  极窄窗口）。对抗审查判 LOW/非阻断。修法:listFresh 发射 seed `ts`，gcDeadSessions 对无 beat_ts 记录用 ts 兜底年龄。
+- ⏳ **find-session-on-Redis**：`scripts/find-session.mjs` 仍 FS-直读 `.self`（readSelves），Redis 后端显示空。
+  它是辅助调试 CLI、非运行时；需后续端口化 readSelves/registry/countInbox。
+- ⏳ **claim new∩cur 对账**：崩溃窗口边缘（wx-create-cur 后 unlink-new）。
