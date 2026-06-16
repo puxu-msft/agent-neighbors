@@ -38,5 +38,11 @@ export const DESC_LOCK_LIST = '列出当前所有活动的资源区段锁及其�
 export const DESC_REPLY = '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。广播默认不唤醒 idle 会话（防惊群）；确需唤醒设 wake=true。' // channel-server
 export const CHANNEL_INSTRUCTIONS = '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 reply 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。' // channel-server 的 server instructions
 
-// 下一阶段（B/C/F golden-puma reply/lock 域、D/E/G scarlet-heron deliver/watch/session-start 域，逐组锁下 byte-exact）：
-// send-core 返回/两版 waits、neighbors-server lock_release/lock_list 文案、on-post 注入、deliver 行格式、watcher-run 输出、persona 其余。语境变体存具名常量、不强并。
+// ── send-core 返回 + reply 等待引导（group B；request-reply.test 钉死子串）──
+export function sentBroadcast(id) { return `已发送广播（id=${id}）。` }
+export function sentTo(to, id) { return `已发送给 ${to}（id=${id}）。` }
+// reply 等待**两版语境变体**（golden-puma：务必分常量、别揉）：hook 自动唤醒 vs agent watcher-run 回退（含 --reply-to，agent snapshot 钉死子串）。
+export const REPLY_WAITS_HOOK = '期待回应。结束本回合即可——应答到达（或超时）会自动唤醒你；醒后应答已在信箱，直接读；超时 / 对端下线则自行决定重问或继续。'
+export function replyWaitsAgent(id, resp) { return `期待回应。要等应答被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${id}${resp}  ，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问或继续。` }
+
+// 下一阶段（待逐组锁下 byte-exact）：B2 send-core 报错、C neighbors-server lock_release/lock_list/list/status/read、D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
