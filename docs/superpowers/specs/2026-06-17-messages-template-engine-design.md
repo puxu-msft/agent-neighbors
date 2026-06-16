@@ -143,7 +143,7 @@ Eta 经 `new Function(...)` 编译模板，`renderString` 每次重编译——�
 ```js
 import { Eta } from './vendor/eta.mjs'
 import { lang } from './config.mjs'
-const eta = new Eta({ autoEscape: false })  // 输出 markdown/纯文本,绝不 HTML 转义
+const eta = new Eta({ autoEscape: false, autoTrim: false })  // 输出 markdown/纯文本绝不 HTML 转义;autoTrim:false 防块标签吞换行(byte-exact)
 // en 缺失 → 复用 zh 已编译函数(永不 compile(undefined));各语言各编译一次
 const compilePair = ({ zh, en }) => { const z = eta.compile(zh); return { zh: z, en: en != null ? eta.compile(en) : z } }
 const pick = (compiled) => compiled[lang()] ?? compiled.zh
