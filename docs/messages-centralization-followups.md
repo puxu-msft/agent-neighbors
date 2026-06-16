@@ -1,14 +1,12 @@
 # 文本模板化（messages.mjs）——可选待办
 
-> **状态：可选 / 未决。** agent/用户面文本的"统一位置"`common/lib/messages.mjs` 已建成并接入了**真正有去重/防漂移价值**的串（见下"已完成"）。本文件列出**剩余仍 inline 的 agent 面文本**——把它们也搬进 `messages.mjs` 属 **option 2（穷尽目录）**：价值是"翻译/审计时一处看全"，**代价是局部性下降**（串与其逻辑分家）+ 热文件 byte 风险。多数是**单用语境变体、非跨文件重复**，故收益主要是目录化、非去重。**是否做、做多少，由用户/各域 owner 定。**
+> **状态：进行中（option 2，用户决定做全 A–H）。** agent/用户面文本的"统一位置"`common/lib/messages.mjs` 正逐域接入。**用户认为 A–H 都值得做进模板**（统一管理/审计/翻译目录），代价（局部性下降 + 热文件 byte 风险）已知并接受。逐域 owner 协调、byte-exact、测试为 oracle、语境变体存具名常量。
 
 ## 已完成（messages.mjs 已接入，均 byte 不变、owner review 过）
-- `DELIVERY_REMINDER` / `PERSONA_REPLY_NOTE`（消除 deliver 批尾 vs persona 两处措辞漂移）— `deliver.mjs`、`on-session-start.mjs`（c353c49）
+- `DELIVERY_REMINDER` / `PERSONA_REPLY_NOTE`（两语境变体）— `deliver.mjs`、`on-session-start.mjs`（c353c49）；**措辞后经用户精炼**为更紧的一致版本（e724b18，演示一处改、两处同步生效）。
 - `EXPECTS_REPLY_MARK`（⏳ 尾标，A4 中性措辞）— `deliver.mjs`
 - `lockReacquireWarning(resource, from)`（锁 re-acquire 强约定，canonical 形）— `neighbors-server.mjs`（26ea86b）
-
-## 立即可清的小尾巴
-- **`currentTimeAnchor(now)` 已定义但未 wire**（`messages.mjs:18`）。`neighbors-server.mjs` 的 `list`/`read` 仍 inline `当前时间 ${nowStamp(now)}。`。**决定二选一**：① wire list/read 用它（byte 不变）；② 或删掉这个未用导出。当前是 dead export。
+- `currentTimeAnchor(now)` — `neighbors-server.mjs` 的 `list`/`read`/`lock_list` 三处已 wire（e724b18，byte 不变；不再是 dead export）。
 
 ## 剩余 inline（option-2 穷尽范围，按域/owner 分组）
 
@@ -50,6 +48,6 @@
 4. **共享树纪律**：锁、细粒度 pathspec 提交、改完 diff 给 owner review。
 5. **判断保留 inline**：与本地校验强耦合的一次性报错（B 的多数）抽离反伤可读性,建议留原处。
 
-## 决策
-- **option 1（推荐,默认）**：到此收口。`messages.mjs` 作活目录,新增**共享**串往里加;上面单用变体留 inline。
-- **option 2**：要"所有 agent 面文本进一处便于整体翻译/审计"则按本清单逐域穷尽搬迁(纯目录化)。
+## 决策（已定）
+- 用户选 **option 2**：**所有 agent 面文本（A–H）都搬进 `messages.mjs`**，便于整体翻译/审计管理。逐域 owner 协调推进；与本地校验强耦合的一次性报错若抽离明显伤可读性，提取时存具名常量并就近注释。
+- 进度：见上"已完成"；A–H 逐组接入中。
