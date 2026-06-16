@@ -31484,6 +31484,96 @@ function createRedisKvStore() {
   };
 }
 
+// common/lib/storage/redis/message.mjs
+var ID_RE3 = /^[A-Za-z0-9_-]+$/;
+function baseOf(channel) {
+  const p = redisPrefix();
+  if (channel.kind === "broadcast") return `${p}msg:broadcast`;
+  if (channel.kind === "inbox") {
+    const box = channel.box || "new";
+    return `${p}msg:inbox:${channel.alias}:${box}`;
+  }
+  throw new Error(`\u672A\u77E5 channel\uFF1A${JSON.stringify(channel)}`);
+}
+var zKey = (base) => `${base}:z`;
+var hKey = (base) => `${base}:h`;
+var seqKey = () => `${redisPrefix()}msg:seq`;
+var PUBLISH_LUA = `
+local seq = redis.call('INCR', KEYS[1])
+local id = ARGV[1]
+redis.call('ZADD', KEYS[2], seq, id)
+local m = cjson.decode(ARGV[2])
+m._order = seq
+redis.call('HSET', KEYS[3], id, cjson.encode(m))
+return seq
+`;
+var CLAIM_LUA = `
+local id = ARGV[1]
+local seq = redis.call('ZSCORE', KEYS[1], id)
+if seq == false then return 0 end
+local raw = redis.call('HGET', KEYS[2], id)
+if raw == false then return 0 end
+redis.call('ZREM', KEYS[1], id)
+redis.call('HDEL', KEYS[2], id)
+local m = cjson.decode(raw)
+m.claimed_ts = ARGV[2]
+m._order = tonumber(seq)
+redis.call('ZADD', KEYS[3], seq, id)
+redis.call('HSET', KEYS[4], id, cjson.encode(m))
+return 1
+`;
+function createRedisMessageStore() {
+  return {
+    // 返回 { order: seq }（数值令牌，与 list 的 _order 一致）。
+    async publish(channel, msg) {
+      const c = await getRedisClient();
+      const base = baseOf(channel);
+      const seq = await c.eval(PUBLISH_LUA, {
+        keys: [seqKey(), zKey(base), hKey(base)],
+        arguments: [String(msg.id), JSON.stringify(msg)]
+      });
+      return { order: Number(seq) };
+    },
+    // 按 seq 升序取 id（ZRANGEBYSCORE），再 HMGET 取消息体；逐条解析（跳过坏记录、永不抛）。
+    async list(channel) {
+      const c = await getRedisClient();
+      const base = baseOf(channel);
+      const ids = await c.zRangeByScore(zKey(base), "-inf", "+inf");
+      if (!ids.length) return [];
+      const vals = await c.hmGet(hKey(base), ids);
+      const out = [];
+      for (const v of vals) {
+        if (!v) continue;
+        try {
+          out.push(JSON.parse(v));
+        } catch {
+        }
+      }
+      return out;
+    },
+    // 最大 seq（ZRANGE -1 -1 WITHSCORES）即最后一条的 _order；空通道 → null。
+    async maxId(channel) {
+      const c = await getRedisClient();
+      const base = baseOf(channel);
+      const top = await c.zRangeWithScores(zKey(base), -1, -1);
+      if (!top.length) return null;
+      return Number(top[0].score);
+    },
+    // 单胜出原子 claim：new→cur。并发由 Lua 原子性仲裁（exactly-one 返回 1）。
+    async claim(alias, id) {
+      if (!ID_RE3.test(id)) return false;
+      const c = await getRedisClient();
+      const newBase = baseOf({ kind: "inbox", alias, box: "new" });
+      const curBase = baseOf({ kind: "inbox", alias, box: "cur" });
+      const r = await c.eval(CLAIM_LUA, {
+        keys: [zKey(newBase), hKey(newBase), zKey(curBase), hKey(curBase)],
+        arguments: [String(id), (/* @__PURE__ */ new Date()).toISOString()]
+      });
+      return Number(r) === 1;
+    }
+  };
+}
+
 // common/lib/storage/index.mjs
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
@@ -31491,7 +31581,8 @@ function backendFor(port) {
   return per || g;
 }
 var REDIS_MAKERS = {
-  KV: createRedisKvStore
+  KV: createRedisKvStore,
+  MESSAGES: createRedisMessageStore
 };
 function pick2(port, fsMake) {
   const b = backendFor(port);

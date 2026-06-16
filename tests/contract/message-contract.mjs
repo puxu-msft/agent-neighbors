@@ -1,20 +1,48 @@
 // tests/contract/message-contract.mjs
+// 后端无关的 MessageStore 契约。两个后端共同保证的语义：
+//   消息以「到达/因果全序」返回，每条携带一个不透明、单调递增的 _order 令牌
+//   （FS=msg.id，Redis=server INCR seq）。生产路径下 send-core 在 publish 时
+//   总是铸造单调 ULID，故 id 序 == 到达序 == _order 序。
+// 因此契约只断言这一共享语义（单调 publish 保序 + _order 严格递增 + claim 单胜出），
+// 不依赖任一后端的令牌具体形态（不断言 _order === 某个 id 字符串——那是 FS 特有的）。
 import assert from 'node:assert/strict'
+
+// 令牌比较：兼容 string（FS id 词法序）与 number（Redis seq 数值序）。
+// 同类型直接比较；混用时回退到字符串比较（契约内单后端不会混型，仅为稳健）。
+function orderCmp(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0
+}
 
 export function messageContract(test, label, getStore) {
   const B = { kind: 'broadcast' }
-  test(`[${label}] publish 返回 order；list 按 _order 升序`, async () => {
+
+  test(`[${label}] 单调 publish 保序：list 按 id 升序返回，_order 严格递增`, async () => {
     const s = getStore()
-    await s.publish(B, { id: '01B', from: 'x', body: 'two' })
+    // 单调递增的 id，按序 publish（生产语义：ULID 单调铸造）。
     await s.publish(B, { id: '01A', from: 'x', body: 'one' })
-    assert.deepEqual((await s.list(B)).map((m) => m._order), ['01A', '01B'])
+    await s.publish(B, { id: '01B', from: 'x', body: 'two' })
+    await s.publish(B, { id: '01C', from: 'x', body: 'three' })
+    const list = await s.list(B)
+    // 按 publish/id 序返回。
+    assert.deepEqual(list.map((m) => m.id), ['01A', '01B', '01C'])
+    // _order 严格递增（每个 > 前一个），不假设其等于任何 id 字符串。
+    const o = list.map((m) => m._order)
+    for (let i = 1; i < o.length; i++) {
+      assert.ok(orderCmp(o[i - 1], o[i]) < 0, `_order 应严格递增：${o[i - 1]} !< ${o[i]}`)
+    }
   })
-  test(`[${label}] maxId 返回最大 order；空通道返回 null`, async () => {
+
+  test(`[${label}] maxId 返回最后一条的 _order；空通道返回 null`, async () => {
     const s = getStore()
     assert.equal(await s.maxId(B), null)
     await s.publish(B, { id: '01A', from: 'x', body: 'a' })
-    assert.equal(await s.maxId(B), '01A')
+    await s.publish(B, { id: '01B', from: 'x', body: 'b' })
+    const list = await s.list(B)
+    // maxId == 最大令牌 == 最后一条的 _order（FS 为最大 id，Redis 为最大 seq）。
+    assert.deepEqual(await s.maxId(B), list[list.length - 1]._order)
   })
+
   test(`[${label}] claim 单一胜出者：new→cur，二次 claim 为 false`, async () => {
     const s = getStore()
     const inboxNew = { kind: 'inbox', alias: 'bob', box: 'new' }
@@ -27,12 +55,14 @@ export function messageContract(test, label, getStore) {
     assert.deepEqual(cur.map((m) => m.id), ['01A'])
     assert.ok(cur[0].claimed_ts, 'claim 应盖 claimed_ts')
   })
+
   test(`[${label}] list 跳过坏记录、永不抛`, async () => {
     const s = getStore()
     await s.publish(B, { id: '01A', from: 'x', body: 'ok' })
     assert.equal((await s.list(B)).length >= 1, true)
   })
-  test(`[${label}] 并发 claim 仅一个胜出（O_EXCL 仲裁）`, async () => {
+
+  test(`[${label}] 并发 claim 仅一个胜出（原子仲裁）`, async () => {
     const s = getStore()
     await s.publish({ kind: 'inbox', alias: 'bob', box: 'new' }, { id: '01C', from: 'x', body: 'hi' })
     const r = await Promise.all([s.claim('bob', '01C'), s.claim('bob', '01C'), s.claim('bob', '01C')])

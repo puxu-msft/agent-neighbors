@@ -7,7 +7,12 @@
 import { test, beforeEach, after } from 'node:test'
 import { kvContract } from './kv-contract.mjs'
 import { getKvStore, __resetStores } from '../../common/lib/storage/index.mjs'
-import { __closeRedis, __flushRedis, getRedisClient } from '../../common/lib/storage/redis/conn.mjs'
+import { __closeRedis, __flushRedisNamespace, getRedisClient } from '../../common/lib/storage/redis/conn.mjs'
+
+// 独立 namespace：多个 Redis 契约文件并行跑、共享同一 DB 时，靠各自 namespace 前缀隔离键空间，
+// 清理只删本前缀（__flushRedisNamespace），不 flushDb 全库，避免跨文件互相清空。
+const NS = 'test-kv'
+process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
 
 // 顶层探测：尝试连接；不可达则 redisUp=false，整套契约跳过。
 let redisUp = false
@@ -19,14 +24,17 @@ try {
 }
 
 after(async () => {
+  if (redisUp) await __flushRedisNamespace()
   await __closeRedis()
   delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
 })
 
 beforeEach(async () => {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
   __resetStores()
-  if (redisUp) await __flushRedis()
+  if (redisUp) await __flushRedisNamespace()
 })
 
 // node:test 包装器：每个契约 test 注入 { skip }，Redis 不可达时跳过而非失败。

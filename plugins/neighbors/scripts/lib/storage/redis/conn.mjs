@@ -55,3 +55,14 @@ export async function __flushRedis() {
   const c = await getRedisClient()
   await c.flushDb()
 }
+
+// 测试用：仅删当前 namespace 前缀下的键（不动整库）。
+// 多个 Redis 契约测试文件并行跑、共享同一 DB 时，用各自独立 namespace + 本函数做隔离清理，
+// 避免 flushDb 跨文件互相清空（node:test 各文件独立进程并行执行）。
+export async function __flushRedisNamespace() {
+  const c = await getRedisClient()
+  const prefix = redisPrefix()
+  const keys = []
+  for await (const k of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 500 })) keys.push(k)
+  if (keys.length) await c.del(keys)
+}

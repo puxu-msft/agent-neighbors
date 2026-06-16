@@ -9,6 +9,7 @@ import { createFsWatchPort } from './fs/watch.mjs'
 // 注意：./redis/kv.mjs 不在顶层 import redis 包（conn.mjs 内 await import('redis')），
 // 故静态导入它对 FS 路径仍是零依赖——redis 包只在某方法首次运行时才加载。
 import { createRedisKvStore } from './redis/kv.mjs'
+import { createRedisMessageStore } from './redis/message.mjs'
 
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'fs').toLowerCase()
@@ -18,6 +19,7 @@ function backendFor(port) {
 // 每端口的 redis 构造器（仅已实现端口；其余在后续里程碑补齐）。
 const REDIS_MAKERS = {
   KV: createRedisKvStore,
+  MESSAGES: createRedisMessageStore,
 }
 function pick(port, fsMake) {
   const b = backendFor(port)

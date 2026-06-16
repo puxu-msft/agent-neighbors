@@ -16,13 +16,14 @@ test('默认 fs：各端口返回对象，单例稳定', () => {
   assert.equal(typeof getLivenessStore().beat, 'function')
   assert.equal(typeof getWatchPort().waitForChange, 'function')
 })
-test('选择 redis：未实现端口抛 P2+；KV 端口返回适配器', () => {
+test('选择 redis：未实现端口抛 P2+；KV/MESSAGES 端口返回适配器', () => {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
   __resetStores()
-  // 未实现端口（MESSAGES）抛 P2+ 未实现。
-  assert.throws(() => getMessageStore(), /P2\+ 未实现/)
-  // 已实现端口（KV）同步返回 Redis 适配器对象（连接懒建，此处不触发 IO）。
+  // 未实现端口（LOCKS）抛 P2+ 未实现。
+  assert.throws(() => getLockStore(), /P2\+ 未实现/)
+  // 已实现端口（KV/MESSAGES）同步返回 Redis 适配器对象（连接懒建，此处不触发 IO）。
   assert.equal(typeof getKvStore().get, 'function')
+  assert.equal(typeof getMessageStore().publish, 'function')
 })
 test('每端口覆盖优先于全局', () => {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
