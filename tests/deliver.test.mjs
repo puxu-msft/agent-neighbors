@@ -69,24 +69,24 @@ test('formatMessages 带当前时间锚点 + 有效 ts 标相对·绝对', () =>
   assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '消息精简绝对时间')
 })
 
-// ── group D byte-pin：formatMessages 批头/行格式/尾提醒的静态骨架逐字钉死（提取前验抄录、提取后验 byte）。
-//    **行格式是 read(readLine) 的变体**：deliver 收件方用"你"（广播仍"广播"）、且带 expects_reply 尾标——分开未并。
-test('formatMessages 批头 + 自律提醒尾 byte-pinned', () => {
+// ── group D：formatMessages 批头/行格式/尾提醒的**结构骨架**（措辞 prose 不钉死，仅验结构）。
+//    行格式是 read(readLine) 的变体：deliver 收件方用"你"（广播用"广播"）、且带 expects_reply 尾标。
+test('formatMessages 批头结构（📨 起 + 「）：」收尾 + 尾附一行括号提醒）', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: new Date().toISOString(), from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
-  assert.ok(t.startsWith('📨 来自邻居的新消息（当前 '), '批头前缀 byte')
-  assert.ok(t.includes('）：\n'), '批头收尾 + 换行 byte')
+  assert.ok(t.startsWith('📨'), '批头以 📨 起')
+  assert.ok(t.includes('）：\n'), '批头以「）：」+换行收尾（时间锚点结构）')
   assert.ok(/\n（[^\n）]*）$/.test(t), '尾部附一行括号自律提醒（措辞不钉死，仅验结构）')
 })
-test('formatMessages 行格式骨架 byte-pinned（广播"广播" / 私信"你" / 回复标记 / 期待回应尾标）', () => {
+test('formatMessages 行格式结构骨架（#编号 / from→收件方 / 回复标记 / expects_reply 标记 / body）', () => {
   const fresh = new Date().toISOString()
   const bc = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
-  assert.ok(bc.includes('[#234567 jade-owl→广播 · '), '广播行前缀 + 收件方"广播" byte')
-  assert.ok(bc.includes('] hi'), '行尾 + body byte')
+  assert.match(bc, /\[#234567 jade-owl→.+\] hi/, '广播行：[# 短号 from→收件方 … ] body 结构')
   const priv = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: 're', reply_to: '01ZZZZZZ999999' }])
-  assert.ok(priv.includes('[#234567 jade-owl→你 · '), '私信行收件方"你" byte')
-  assert.ok(priv.includes(' ↩#999999] re'), '回复标记 + 行尾 byte')
+  assert.match(priv, /\[#234567 jade-owl→.+ ↩#999999\] re/, '私信行 + 回复标记结构')
+  // 收件方标签按 to 映射（广播 vs 私信收件方）应**不同**——验映射行为，具体措辞不钉死。
+  assert.notEqual(bc.match(/jade-owl→(.+?) · /)[1], priv.match(/jade-owl→(.+?) · /)[1], '广播与私信的收件方标签应不同')
   const exp = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
-  assert.ok(exp.includes('⏳') && exp.includes('] q'), 'expects_reply 行带 ⏳ 期待回应标记 + 行尾 body（措辞不钉死）')
+  assert.ok(exp.includes('⏳') && exp.includes('] q'), 'expects_reply 行带 ⏳ 标记 + body（措辞不钉死）')
 })
 
 

@@ -156,16 +156,12 @@ test('on-post lock-free 注入（maybe-free / timeout 两支）行为', async ()
   const to = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
   assert.ok(to.includes('src/auth') && /lock\(op="acquire"/.test(to) && !/from=/.test(to) && /超时/.test(to), `timeout 注入应含锁+再acquire命令+无from+超时语: ${to}`)
 })
-test('on-post reply 超时注入 byte-pinned', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
-  await writeResolved('sidA', 'reply-x', { reqId: '01ABC', responder: 'jade-owl', outcome: 'timeout' })
-  const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
-  assert.equal(ctx, '⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。')
-})
-test('on-post needArm（agent 模式）re-arm 提醒 byte-pinned', async () => {
+// reply 超时注入的行为已由上面 ".resolved reply(timeout) → 注入应答超时" 覆盖，不再 byte-pin 整句。
+test('on-post needArm（agent 模式）注入 re-arm 命令（结构，措辞不钉死）', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' },
     { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent', CLAUDE_PLUGIN_ROOT: '/plug/root' })).hookSpecificOutput.additionalContext
-  assert.equal(ctx, '【watcher 未武装】若希望你 idle 时也能被邻居消息唤醒，请以 run_in_background 运行  node "/plug/root/scripts/watcher-run.mjs" sidA amber-fox')
+  assert.match(ctx, /未武装/, 'needArm 提醒')
+  assert.match(ctx, /node "\/plug\/root\/scripts\/watcher-run\.mjs" sidA amber-fox/, 're-arm 命令结构（含正确 root/sid/alias）')
 })
 

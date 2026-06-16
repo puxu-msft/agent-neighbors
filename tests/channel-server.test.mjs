@@ -142,7 +142,7 @@ test('别名竞态：未知 sid 无 .self → reply 抛“别名尚未就绪”'
   try {
     const res = await client.callTool({ name: 'reply', arguments: { to: 'jade-owl', body: 'hi' } })
     assert.ok(res.isError, '别名未就绪时 reply 应返回错误结果')
-    assert.ok(res.content[0].text.includes('本会话别名尚未就绪，请稍后重试。'), `byte-pin（容 MCP envelope）: ${res.content[0].text}`)
+    assert.match(res.content[0].text, /尚未就绪|稍后重试/, `别名未就绪应抛错: ${res.content[0].text}`)
   } finally {
     delete process.env.NEIGHBORS_CHAN_ALIAS_TRIES
     delete process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS

@@ -1,6 +1,7 @@
-// watcher-run.mjs 输出 byte-pin（group E 的独立 oracle）：watcher-run 此前无任何测试覆盖其 console 输出。
-// 用 spawn 跑**preexisting 分支**（即时 resolve、无超时/tick 等待）端到端钉死 wiring + 非超时串；
-// timeout-only 子串（lock 超时 / reply 超时 / responder-gone）由 messages.mjs 函数的字面 unit-pin 覆盖（见末段）。
+// watcher-run.mjs 输出的**行为 / 结构**断言：watcher-run 此前无任何测试覆盖其 console 输出。
+// 用 spawn 跑 preexisting 分支（即时 resolve、无超时/tick 等待）端到端验各分支真的跑通 + 关键命令/标记/字段在；
+// timeout-only 分支（lock 超时 / reply 超时 / responder-gone）对 messages.mjs 函数直测。
+// 展示文案 prose（下一步引导/预览头/re-arm 措辞）随时可改、不钉死——见 [[tests-assert-behavior-not-template-prose]]。
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -32,36 +33,36 @@ function run(args, extraEnv = {}) {
   })
 }
 
-test('lock-free 释放分支：下一步引导 byte-pinned（preexisting=无锁→lockFree 真）', async () => {
+test('lock-free 释放分支：引导再 acquire（preexisting=无锁→lockFree 真）', async () => {
   const out = await run(['s1', 'amber-fox', '--lock-free', 'some/res'])
   assert.ok(out.includes('lock(op="acquire", resource="some/res")'), `应引导再 acquire（命令含 resource、不含 from）: ${out}`)
   assert.ok(!/from=/.test(out), `acquire 提示不再教填 from: ${out}`)
 })
 
-test('reply 到达分支：应答预览头 + 下一步 byte-pinned（preexisting=已有匹配应答）', async () => {
+test('reply 到达分支：应答预览 + 引导（preexisting=已有匹配应答）', async () => {
   ensureInbox('amber-fox')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01REPLYAAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '好的', reply_to: '01ABCDEF234567' })
   const out = await run(['s1', 'amber-fox', '--reply-to', '01ABCDEF234567'])
-  assert.ok(out.includes('—— 应答预览 ——\njade-owl: 好的'), `预览头: ${out}`)
-  assert.ok(out.includes('→ 下一步：应答已到，将随后自动注入，直接阅读处理。'), `下一步: ${out}`)
+  assert.match(out, /jade-owl: 好的/, `应答预览含 发方:内容（结构，措辞不钉死）: ${out}`)
+  assert.match(out, /应答已到|自动注入/, `引导提示应答已到（措辞不钉死）: ${out}`)
 })
 
-test('ambient 未读分支：未读预览头 + re-arm 引导 + re-arm 命令 byte-pinned（preexisting=有私信）', async () => {
+test('ambient 未读分支：未读预览 + re-arm 引导/命令（preexisting=有私信）', async () => {
   ensureInbox('amber-fox')
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
     { id: '01UNREADAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '在吗', reply_to: null })
   const out = await run(['s1', 'amber-fox'], { CLAUDE_PLUGIN_ROOT: '/plug/root' })
   assert.ok(/未读预览（1 条/.test(out), `未读预览头含条数（措辞不钉死）: ${out}`)
-  assert.ok(out.includes('⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：'), `re-arm 引导: ${out}`)
-  assert.ok(out.includes('   以 run_in_background 运行  node "/plug/root/scripts/watcher-run.mjs" s1 amber-fox'), `re-arm 命令: ${out}`)
+  assert.match(out, /重新武装/, `re-arm 引导（措辞不钉死）: ${out}`)
+  assert.match(out, /node "\/plug\/root\/scripts\/watcher-run\.mjs" s1 amber-fox/, `re-arm 命令结构（含正确 root/sid/alias）: ${out}`)
 })
 
-test('ambient 单例跳过：已存活则提示 byte-pinned', async () => {
+test('ambient 单例跳过：已存活则跳过重复武装', async () => {
   mkdirSync(watchDir(), { recursive: true })
   writeFileSync(watchPidFile('s1'), JSON.stringify({ machineId: hostname(), pid: process.pid }))
   const out = await run(['s1', 'amber-fox'])
-  assert.ok(out.includes('neighbors watcher 已存活，跳过重复武装'), out)
+  assert.match(out, /已存活|跳过/, out)
 })
 
 // ── timeout-only 子串行为断言（spawn 难快速触发 timeout/gone 分支，故对 messages.mjs 函数直测；
