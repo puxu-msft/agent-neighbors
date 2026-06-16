@@ -32535,6 +32535,39 @@ function lockNotFound(resource) {
 function lockNotYours(resource, holder, from) {
   return `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`;
 }
+var NO_NEIGHBORS = "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
+var REGISTRY_STALE = "\uFF08\u5728\u7EBF\u53D1\u73B0\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
+var ONLINE_NEIGHBORS_HEAD = "\u5728\u7EBF\u90BB\u5C45\uFF1A";
+var NO_STATUS_TEXT = "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09";
+function listLine(alias, text, label) {
+  return `- ${alias}\uFF1A${text ?? NO_STATUS_TEXT}${label ? `\uFF08${label}\uFF09` : ""}`;
+}
+var MISSING_FROM_ALIAS = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
+function statusTooLong(len, max) {
+  return `\u72B6\u6001\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`;
+}
+function statusUpdated(from) {
+  return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
+}
+var NO_MESSAGES = "\u6CA1\u6709\u6D88\u606F\u3002";
+var BROADCAST_LABEL = "\u5E7F\u64AD";
+function readLine({ ref, from, to, label, replyRef, body }) {
+  const lab = label ? ` \xB7 ${label}` : "";
+  const reply = replyRef ? ` \u21A9#${replyRef}` : "";
+  return `[#${ref} ${from}\u2192${to}${lab}${reply}] ${body}`;
+}
+function unknownLockOp(op) {
+  return `\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`;
+}
+var MISSING_FROM_SHORT = "\u7F3A\u5C11 from\u3002";
+function illegalResource(msg) {
+  return `\u975E\u6CD5 resource\uFF1A${msg}`;
+}
+var NO_ACTIVE_LOCKS = "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
+var ACTIVE_LOCKS_HEAD = "\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A";
+function lockListLine(resource, holder, state, note) {
+  return `- ${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`;
+}
 
 // common/lib/deliver.mjs
 async function maxInboxId(alias) {
@@ -32734,13 +32767,13 @@ ${replyWaitsAgent(row.id, resp)}`;
 
 // plugins/neighbors/mcp/neighbors-server.mjs
 async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
-  if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
+  if (!from) throw new Error(MISSING_FROM_ALIAS);
   assertAlias(from);
   let r;
   try {
     r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note });
   } catch (e) {
-    throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
+    throw new Error(illegalResource(e.message));
   }
   diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? " reentrant=1" : ""}${r.held ? "" : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ""}${wait ? " wait=1" : ""}`);
   if (r.held) return lockHeld(r.resource, from, r.reentrant);
@@ -32756,13 +32789,13 @@ ${lockWaitsAgent(r.resource)}
 ${reAcquire}`;
 }
 async function lockReleaseText({ resource, from }) {
-  if (!from) throw new Error("\u7F3A\u5C11 from\u3002");
+  if (!from) throw new Error(MISSING_FROM_SHORT);
   assertAlias(from);
   let r;
   try {
     r = await lockRelease(resource, from);
   } catch (e) {
-    throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
+    throw new Error(illegalResource(e.message));
   }
   diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? "" : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ""}`}`);
   if (r.released) return lockReleased(r.resource);
@@ -32778,25 +32811,22 @@ var handlers = {
   async list() {
     const list = await listWithStatus();
     if (list.length === 0) {
-      if (registryLooksStale()) return "\uFF08\u5728\u7EBF\u53D1\u73B0\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
-      return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";
+      if (registryLooksStale()) return REGISTRY_STALE;
+      return NO_NEIGHBORS;
     }
     const now = Date.now();
-    const lines = list.map((x) => {
-      const label = timeLabel(x.statusTs, now);
-      return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${label ? `\uFF08${label}\uFF09` : ""}`;
-    });
-    return `${currentTimeAnchor(now)}\u5728\u7EBF\u90BB\u5C45\uFF1A
+    const lines = list.map((x) => listLine(x.alias, x.text, timeLabel(x.statusTs, now)));
+    return `${currentTimeAnchor(now)}${ONLINE_NEIGHBORS_HEAD}
 ${lines.join("\n")}`;
   },
   async status({ from, text }) {
-    if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
+    if (!from) throw new Error(MISSING_FROM_ALIAS);
     assertAlias(from);
     const t = text ?? "";
     const max = statusMaxChars();
-    if (max > 0 && t.length > max) throw new Error(`\u72B6\u6001\u8FC7\u957F\uFF08${t.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`);
+    if (max > 0 && t.length > max) throw new Error(statusTooLong(t.length, max));
     await setStatus(from, t);
-    return `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`;
+    return statusUpdated(from);
   },
   async read({ as = null, channel = "all", limit = 20 }) {
     if (as) assertAlias(as);
@@ -32808,14 +32838,16 @@ ${lines.join("\n")}`;
     out.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const n = Number.isInteger(limit) && limit > 0 ? limit : 20;
     const recent = out.slice(-n);
-    if (recent.length === 0) return "\u6CA1\u6709\u6D88\u606F\u3002";
+    if (recent.length === 0) return NO_MESSAGES;
     const now = Date.now();
-    const lines = recent.map((m) => {
-      const label = timeLabel(m.ts, now);
-      const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-      const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${label ? ` \xB7 ${label}` : ""}${reply}`;
-      return `[${head}] ${m.body}`;
-    });
+    const lines = recent.map((m) => readLine({
+      ref: shortRef(m.id),
+      from: m.from,
+      to: m.to === "broadcast" ? BROADCAST_LABEL : m.to,
+      label: timeLabel(m.ts, now),
+      replyRef: m.reply_to ? shortRef(m.reply_to) : "",
+      body: m.body
+    }));
     return `${currentTimeAnchor(now)}
 ${lines.join("\n")}`;
   },
@@ -32823,13 +32855,13 @@ ${lines.join("\n")}`;
   async lock({ op, resource, wait = false, ttl_s, note, from }) {
     if (op === "acquire") return lockAcquireText({ resource, wait, ttl_s, note, from });
     if (op === "release") return lockReleaseText({ resource, from });
-    throw new Error(`\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`);
+    throw new Error(unknownLockOp(op));
   },
   async lock_list() {
     const ls = await lockList();
-    if (ls.length === 0) return "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
-    const lines = ls.map((l) => `- ${l.resource} \u2190 ${l.holder}\uFF08${l.state}${l.note ? `\uFF1B${l.note}` : ""}\uFF09`);
-    return `${currentTimeAnchor(Date.now())}\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
+    if (ls.length === 0) return NO_ACTIVE_LOCKS;
+    const lines = ls.map((l) => lockListLine(l.resource, l.holder, l.state, l.note));
+    return `${currentTimeAnchor(Date.now())}${ACTIVE_LOCKS_HEAD}
 ${lines.join("\n")}`;
   }
 };

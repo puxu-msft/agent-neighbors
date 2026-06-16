@@ -60,4 +60,36 @@ export function lockReleased(resource) { return `✅ 已释放 ${resource}。` }
 export function lockNotFound(resource) { return `${resource} 当前无人持有，无需释放。` }
 export function lockNotYours(resource, holder, from) { return `未释放：${resource} 由 ${holder} 持有，非你（${from}）所持。` }
 
-// 下一阶段（待逐组锁下 byte-exact）：B2 send-core 报错、C2 list/status/read 输出、D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
+// ── neighbors-server list/status/read/lock_list 输出（group C2；mcp-server.test 子串 + server-outputs.test 逐字钉死）──
+// list：空态 / 注册表失效降级 / 在线邻居头 / 行格式（含无状态占位）。
+export const NO_NEIGHBORS = '当前没有其他在线邻居。'
+export const REGISTRY_STALE = '（在线发现可能已失效：注册表里有会话文件但均无法识别，疑因平台升级改了格式。消息收发不受影响；若持续，请更新 neighbors 插件。）'
+export const ONLINE_NEIGHBORS_HEAD = '在线邻居：' // 接 currentTimeAnchor(now) 之后
+const NO_STATUS_TEXT = '（无任务简述）' // list 行内 text 缺省占位
+export function listLine(alias, text, label) {
+  return `- ${alias}：${text ?? NO_STATUS_TEXT}${label ? `（${label}）` : ''}`
+}
+// status：缺 from（**与 lock acquire 共用同一句**，真去重单点化）/ 过长 / 成功。
+export const MISSING_FROM_ALIAS = '缺少 from：请填入本会话别名。'
+export function statusTooLong(len, max) { return `状态过长（${len}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。` }
+export function statusUpdated(from) { return `已更新 ${from} 的任务简述。` }
+// read：空态 / 行格式骨架（含广播显示名、回复标记）。**注意 deliver(D) 行格式近似但用"你"且带 mark——是另一变体，别并。**
+export const NO_MESSAGES = '没有消息。'
+export const BROADCAST_LABEL = '广播' // m.to === 'broadcast' 的收件方显示名
+export function readLine({ ref, from, to, label, replyRef, body }) {
+  const lab = label ? ` · ${label}` : ''
+  const reply = replyRef ? ` ↩#${replyRef}` : ''
+  return `[#${ref} ${from}→${to}${lab}${reply}] ${body}`
+}
+// lock op 错误 + acquire/release 报错（真去重：MISSING_FROM_ALIAS 与 illegalResource 各跨两处单点化）。
+export function unknownLockOp(op) { return `未知 op="${op ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。` }
+export const MISSING_FROM_SHORT = '缺少 from。' // lock release 专用（与 MISSING_FROM_ALIAS 是不同变体，别并）
+export function illegalResource(msg) { return `非法 resource：${msg}` } // lock acquire/release 共用
+// lock_list：空态 / 活动锁头 / 行格式（含 note 可选支）。
+export const NO_ACTIVE_LOCKS = '当前没有活动的资源锁。'
+export const ACTIVE_LOCKS_HEAD = '活动资源锁：' // 接 currentTimeAnchor(now) 之后
+export function lockListLine(resource, holder, state, note) {
+  return `- ${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）`
+}
+
+// 下一阶段（待逐组锁下 byte-exact）：B2 send-core 报错、D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。

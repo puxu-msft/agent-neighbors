@@ -12,16 +12,16 @@ import { statusMaxChars } from '../../../common/lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
 import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST, lockHeld, lockNotHeld, LOCK_RETRY_HINT, LOCK_WAITS_HOOK, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, DESC_SEND, DESC_LIST, DESC_STATUS, DESC_READ, DESC_LOCK, DESC_LOCK_LIST, lockHeld, lockNotHeld, LOCK_RETRY_HINT, LOCK_WAITS_HOOK, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, NO_NEIGHBORS, REGISTRY_STALE, ONLINE_NEIGHBORS_HEAD, listLine, MISSING_FROM_ALIAS, MISSING_FROM_SHORT, illegalResource, statusTooLong, statusUpdated, NO_MESSAGES, BROADCAST_LABEL, readLine, unknownLockOp, NO_ACTIVE_LOCKS, ACTIVE_LOCKS_HEAD, lockListLine } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
 // handlers 的键须与已注册工具名一一对应（plugin-assets 测试以此为真值来源防漂移）。
 async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
-  if (!from) throw new Error('缺少 from：请填入本会话别名。')
+  if (!from) throw new Error(MISSING_FROM_ALIAS)
   assertAlias(from)
   let r
-  try { r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+  try { r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(illegalResource(e.message)) }
   diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
   if (r.held) return lockHeld(r.resource, from, r.reentrant)
   const base = lockNotHeld(r.resource, r.holder, r.holderState)
@@ -34,10 +34,10 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   return `${base}\n${lockWaitsAgent(r.resource)}\n${reAcquire}`
 }
 async function lockReleaseText({ resource, from }) {
-  if (!from) throw new Error('缺少 from。')
+  if (!from) throw new Error(MISSING_FROM_SHORT)
   assertAlias(from)
   let r
-  try { r = await lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+  try { r = await lockRelease(resource, from) } catch (e) { throw new Error(illegalResource(e.message)) }
   diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
   if (r.released) return lockReleased(r.resource)
   if (r.reason === 'not-found') return lockNotFound(r.resource)
@@ -51,24 +51,21 @@ export const handlers = {
   async list() {
     const list = await listWithStatus()
     if (list.length === 0) {
-      if (registryLooksStale()) return '（在线发现可能已失效：注册表里有会话文件但均无法识别，疑因平台升级改了格式。消息收发不受影响；若持续，请更新 neighbors 插件。）'
-      return '当前没有其他在线邻居。'
+      if (registryLooksStale()) return REGISTRY_STALE
+      return NO_NEIGHBORS
     }
     const now = Date.now()
-    const lines = list.map((x) => {
-      const label = timeLabel(x.statusTs, now)
-      return `- ${x.alias}：${x.text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`
-    })
-    return `${currentTimeAnchor(now)}在线邻居：\n${lines.join('\n')}`
+    const lines = list.map((x) => listLine(x.alias, x.text, timeLabel(x.statusTs, now)))
+    return `${currentTimeAnchor(now)}${ONLINE_NEIGHBORS_HEAD}\n${lines.join('\n')}`
   },
   async status({ from, text }) {
-    if (!from) throw new Error('缺少 from：请填入本会话别名。')
+    if (!from) throw new Error(MISSING_FROM_ALIAS)
     assertAlias(from)
     const t = text ?? ''
     const max = statusMaxChars() // 0=不限（默认信任）
-    if (max > 0 && t.length > max) throw new Error(`状态过长（${t.length}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`)
+    if (max > 0 && t.length > max) throw new Error(statusTooLong(t.length, max))
     await setStatus(from, t)
-    return `已更新 ${from} 的任务简述。`
+    return statusUpdated(from)
   },
   async read({ as = null, channel = 'all', limit = 20 }) {
     if (as) assertAlias(as)
@@ -78,27 +75,25 @@ export const handlers = {
     out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     const n = Number.isInteger(limit) && limit > 0 ? limit : 20
     const recent = out.slice(-n)
-    if (recent.length === 0) return '没有消息。'
+    if (recent.length === 0) return NO_MESSAGES
     const now = Date.now()
-    const lines = recent.map((m) => {
-      const label = timeLabel(m.ts, now)
-      const reply = m.reply_to ? ` ↩#${shortRef(m.reply_to)}` : ''
-      const head = `#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${label ? ` · ${label}` : ''}${reply}`
-      return `[${head}] ${m.body}`
-    })
+    const lines = recent.map((m) => readLine({
+      ref: shortRef(m.id), from: m.from, to: m.to === 'broadcast' ? BROADCAST_LABEL : m.to,
+      label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '', body: m.body,
+    }))
     return `${currentTimeAnchor(now)}\n${lines.join('\n')}`
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
   async lock({ op, resource, wait = false, ttl_s, note, from }) {
     if (op === 'acquire') return lockAcquireText({ resource, wait, ttl_s, note, from })
     if (op === 'release') return lockReleaseText({ resource, from })
-    throw new Error(`未知 op="${op ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。`)
+    throw new Error(unknownLockOp(op))
   },
   async lock_list() {
     const ls = await lockList()
-    if (ls.length === 0) return '当前没有活动的资源锁。'
-    const lines = ls.map((l) => `- ${l.resource} ← ${l.holder}（${l.state}${l.note ? `；${l.note}` : ''}）`)
-    return `${currentTimeAnchor(Date.now())}活动资源锁：\n${lines.join('\n')}`
+    if (ls.length === 0) return NO_ACTIVE_LOCKS
+    const lines = ls.map((l) => lockListLine(l.resource, l.holder, l.state, l.note))
+    return `${currentTimeAnchor(Date.now())}${ACTIVE_LOCKS_HEAD}\n${lines.join('\n')}`
   },
 }
 
