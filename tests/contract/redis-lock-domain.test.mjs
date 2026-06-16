@@ -6,6 +6,9 @@
 // beat_ts 用数值 epoch-ms（与 §6a Redis 服务端 TIME 形态一致）。
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { lockAcquire } from '../../common/lib/locks.mjs'
 import { __resetStores } from '../../common/lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../common/lib/storage/redis/conn.mjs'
@@ -26,6 +29,10 @@ after(async () => {
 beforeEach(async () => {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
   process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
+  // 隔离本机 PID registry（clean temp dirs）→ localPidLiveness 读空注册表，aliveState 纯按 Redis beat 判定
+  // （确定性；否则读真实 ~/.claude registry 会令活性判定不确定 → 偶发误判 DEAD → 误回收）。
+  process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
+  process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
 })
