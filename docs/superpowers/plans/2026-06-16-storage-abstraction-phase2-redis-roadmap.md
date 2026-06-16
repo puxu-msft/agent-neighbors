@@ -99,6 +99,12 @@ P1–P7 证明了**适配器层**后端无关，但一轮 gc 重设计的对抗�
   `absWorkingDir: ROOT` 使路径注释 cwd 无关）→ 任何 cwd/checkout 构建 bundle 字节确定性，不再每次 FF 产漂移。
 - ✅ **find-session 时间炸弹**（预存）：**已根治**（26f3d07）——`now` 依赖注入贯穿 lockList/lockFree/lockHolder/
   gcLocks→reclaimable，find-session 显示与 reclaimable 同时钟、确定性，根除整类（非补丁）。
-- ⏳ **find-session-on-Redis**：`scripts/find-session.mjs` 仍 FS-直读 `.self`（readSelves）/registry/countInbox，
-  Redis 后端显示空。它是辅助调试 CLI、非运行时；需后续端口化使其后端无关。
+- ✅ **find-session-on-Redis**：**已完成**（ba643d2）。describeSessions 端口化后端无关——非 global：listSelves
+  (`KVStore.list('self')`) + countInbox(`MessageStore`) + liveness 复用运行时 `aliveStateFromRec`/`localPidLiveness`
+  （`parseBeat` 兼容 Redis 数值 beat_ts / FS ISO，now 仍注入）；global：`conn.mjs` 导出 `repoKeyFor(cwd)`（per-cwd Map
+  缓存）+ `index.mjs` 导出 `backendFor`，Redis 按各会话 cwd 的工作区 namespace 经端口读 self（`readSelfInNamespace`，
+  env try/finally 复原，**隔离安全:只本机注册表已知 cwd、绝不盲扫无关工作区**）。刻意语义对齐:无本机有效 PID 的会话
+  按 beat 新鲜度纯判（新鲜=ENGAGED/宽窗=AMBIGUOUS/超窗=DEAD），与运行时跨机模型一致。实测真 Redis 可用（非 global
+  found 非空 + 数值 beat 三态 + 跨 namespace global + env 复原）；FS 回归仅 1 例语义更新 + 3 例补全；新增
+  `tests/contract/redis-find-session.test`（5）。独立对抗审查零 CRITICAL/HIGH/MEDIUM。全量 490/490。
 - ⏳ **claim new∩cur 对账**：崩溃窗口边缘（wx-create-cur 后 unlink-new）。
