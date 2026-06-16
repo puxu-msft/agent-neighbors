@@ -54,3 +54,8 @@ export function deliveryMode() {
   const v = (process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE ?? '').trim().toLowerCase()
   return v === 'channel' || v === 'hooks' ? v : 'auto'
 }
+
+// agent/用户面文本语言（部署级全局）：zh 默认；en opt-in。仅此两种（见 messages.mjs 双语机制）。
+export function lang() {
+  return (process.env.CLAUDE_PLUGIN_OPTION_LANG ?? '').trim().toLowerCase() === 'en' ? 'en' : 'zh'
+}
