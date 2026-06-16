@@ -8,8 +8,8 @@
 import { nowStamp } from './timefmt.mjs'
 
 // 自律提醒——两个**语境变体**（scarlet-heron 指明：非纯漂移，别并成一句）：
-export const DELIVERY_REMINDER = '（仅在消息确实需要你行动或回应时才处理/回复；无需处理则继续手头工作，不要为了回复而回复。）' // deliver.mjs formatMessages 投递批尾
-export const PERSONA_REPLY_NOTE = '注意：仅在消息确实需要你行动或回应时才回复；无需处理的消息不要回信，以免无意义往返。' // on-session-start persona 介绍
+export const DELIVERY_REMINDER = '（仅在你判断确实需要行动/回应时才处理/回复；否则继续手头的工作，不要无意义回信）' // deliver.mjs formatMessages 投递批尾
+export const PERSONA_REPLY_NOTE = '注意：仅在你判断确实需要行动/回应时才处理/回复；否则继续手头的工作，不要无意义回信。' // on-session-start persona 介绍
 
 // 期待回应尾标：formatMessages 给收件方每条带 expects_reply 的消息加；A4 修复后中性措辞（**不含**"超时自决"不恒真承诺）。
 export const EXPECTS_REPLY_MARK = ' ⏳期待回应(无相关信息可不回)'

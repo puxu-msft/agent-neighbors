@@ -32454,6 +32454,9 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
 }
 
 // common/lib/messages.mjs
+function currentTimeAnchor(now) {
+  return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002`;
+}
 function lockReacquireWarning(resource, from) {
   return `\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
 }
@@ -32708,7 +32711,7 @@ var handlers = {
       const label = timeLabel(x.statusTs, now);
       return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${label ? `\uFF08${label}\uFF09` : ""}`;
     });
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002\u5728\u7EBF\u90BB\u5C45\uFF1A
+    return `${currentTimeAnchor(now)}\u5728\u7EBF\u90BB\u5C45\uFF1A
 ${lines.join("\n")}`;
   },
   async status({ from, text }) {
@@ -32738,7 +32741,7 @@ ${lines.join("\n")}`;
       const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${label ? ` \xB7 ${label}` : ""}${reply}`;
       return `[${head}] ${m.body}`;
     });
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002
+    return `${currentTimeAnchor(now)}
 ${lines.join("\n")}`;
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
@@ -32751,7 +32754,7 @@ ${lines.join("\n")}`;
     const ls = await lockList();
     if (ls.length === 0) return "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
     const lines = ls.map((l) => `- ${l.resource} \u2190 ${l.holder}\uFF08${l.state}${l.note ? `\uFF1B${l.note}` : ""}\uFF09`);
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(Date.now())}\u3002\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
+    return `${currentTimeAnchor(Date.now())}\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
 ${lines.join("\n")}`;
   }
 };

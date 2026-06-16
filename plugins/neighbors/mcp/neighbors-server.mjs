@@ -7,12 +7,12 @@ import { broadcastDir, inboxNew, inboxCur, assertAlias } from '../../../common/l
 import { listMessages, shortRef } from '../../../common/lib/store.mjs'
 import { registryLooksStale } from '../../../common/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../../../common/lib/status.mjs'
-import { timeLabel, nowStamp } from '../../../common/lib/timefmt.mjs'
+import { timeLabel } from '../../../common/lib/timefmt.mjs'
 import { statusMaxChars } from '../../../common/lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
 import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
@@ -59,7 +59,7 @@ export const handlers = {
       const label = timeLabel(x.statusTs, now)
       return `- ${x.alias}：${x.text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`
     })
-    return `当前时间 ${nowStamp(now)}。在线邻居：\n${lines.join('\n')}`
+    return `${currentTimeAnchor(now)}在线邻居：\n${lines.join('\n')}`
   },
   async status({ from, text }) {
     if (!from) throw new Error('缺少 from：请填入本会话别名。')
@@ -86,7 +86,7 @@ export const handlers = {
       const head = `#${shortRef(m.id)} ${m.from}→${m.to === 'broadcast' ? '广播' : m.to}${label ? ` · ${label}` : ''}${reply}`
       return `[${head}] ${m.body}`
     })
-    return `当前时间 ${nowStamp(now)}。\n${lines.join('\n')}`
+    return `${currentTimeAnchor(now)}\n${lines.join('\n')}`
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
   async lock({ op, resource, wait = false, ttl_s, note, from }) {
@@ -98,7 +98,7 @@ export const handlers = {
     const ls = await lockList()
     if (ls.length === 0) return '当前没有活动的资源锁。'
     const lines = ls.map((l) => `- ${l.resource} ← ${l.holder}（${l.state}${l.note ? `；${l.note}` : ''}）`)
-    return `当前时间 ${nowStamp(Date.now())}。活动资源锁：\n${lines.join('\n')}`
+    return `${currentTimeAnchor(Date.now())}活动资源锁：\n${lines.join('\n')}`
   },
 }
 
