@@ -1,8 +1,13 @@
 // common/lib/storage/redis/lock.mjs
-// LockStore 的 Redis 适配器（端口原语；不含跨进程双发/verify-min 域逻辑，那是 P6）。
+// LockStore 的 Redis 适配器（端口原语 + P6 原子 acquireExclusive）。
 // 每个锁存为单个 JSON 字符串：${prefix}lock:${id}。
 // tryCreate 用 SET NX；remove/steal 的 lease 守卫用单条 Lua EVAL（GET→cjson 比对 lease→DEL）。
 // 与 FS LockStore 语义逐条对齐（lock-contract 是仲裁者）。
+//
+// acquireExclusive（P6 防跨进程双授）：单段原子 Lua 把「重叠扫描 + 偷可回收者 + 残留重叠即中止 + SET NX 建己」
+// 一次性提交（Redis 单线程 → 中间无并发 create 交错）。reclaimable 判定在 JS（端口无关、保 per-port 混用），
+// 经 steals=[{id,lease}] 传入；Lua 仅在 lease 匹配时偷（ABA 守卫），任何残留重叠（含并发新建、非本次预判可回收者）
+// 即中止 → 域层重扫重判。conflict() 在 Lua 内镜像（与 lockoverlap.conflict 同语义，有 parity 测试守漂移）。
 import { getRedisClient, redisPrefix } from './conn.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含异常字符（与 FS lockPath 守卫对齐）
@@ -35,6 +40,66 @@ if v then
 end
 redis.call('DEL', KEYS[1])
 return 1
+`
+
+// acquireExclusive：原子提交。ARGV[1]=lock 前缀；[2]=myId；[3]=myRecJSON；[4]=canonical；
+// [5]=stealsJSON([{id,lease}])；[6]=myHolderAlias。返回 JSON：
+//   {held=true[,reentrant=true]} | {held=false,holder,conflictResource,conflictId[,sameId=true]}
+// 流程（单线程原子）：KEYS 枚举本前缀全部锁键 → 逐键 GET+decode（跳过无 resource 字段者，如别名认领记录）
+//   → conflict(canonical, rec.resource) 命中重叠时：若 id∈steals 且 lease 匹配 → DEL（lease 守卫偷可回收者）；
+//   否则即活冲突 → 立即返回 held=false（中止，未建己）。无残留重叠 → SET myKey NX 建己。
+// NX 失败＝同 canonical 被并发占：GET 之，holder==我 → reentrant；否则报该 holder。
+// conflict()/isPrefix()/segs() 镜像 common/lib/lockoverlap.mjs（边界感知分段前缀；parity 测试守漂移）。
+const ACQUIRE_LUA = `
+local prefix = ARGV[1]
+local myId = ARGV[2]
+local myKey = prefix .. myId
+local canonical = ARGV[4]
+local myAlias = ARGV[6]
+local steals = cjson.decode(ARGV[5])
+local stealMap = {}
+for _, s in ipairs(steals) do stealMap[s.id] = s.lease end
+
+local function segs(s)
+  local t = {}
+  for part in string.gmatch(s, '[^/]+') do t[#t + 1] = part end
+  return t
+end
+local function isPrefix(p, q)
+  if #p > #q then return false end
+  for i = 1, #p do if p[i] ~= q[i] then return false end end
+  return true
+end
+local function conflict(a, b)
+  local pa, pb = segs(a), segs(b)
+  return isPrefix(pa, pb) or isPrefix(pb, pa)
+end
+
+local keys = redis.call('KEYS', prefix .. '*')
+for _, k in ipairs(keys) do
+  local id = string.sub(k, #prefix + 1)
+  local v = redis.call('GET', k)
+  if v then
+    local ok, rec = pcall(cjson.decode, v)
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and conflict(rec.resource, canonical) then
+      local lease = stealMap[id]
+      if lease ~= nil and rec.lease == lease then
+        redis.call('DEL', k)  -- 偷可回收者（含我自己同 canonical 的 DEAD 旧锁——故不跳过 myId）
+      elseif id == myId and rec.holder_alias == myAlias then
+        return cjson.encode({ held = true, reentrant = true })
+      else
+        return cjson.encode({ held = false, holder = rec.holder_alias, conflictResource = rec.resource, conflictId = id, sameId = (id == myId) or nil })
+      end
+    end
+  end
+end
+local created = redis.call('SET', myKey, ARGV[3], 'NX')
+if created then return cjson.encode({ held = true }) end
+-- 防御：原子内上方 loop 已处理 myKey（偷/reentrant/冲突），此处理论不可达。
+local mine = redis.call('GET', myKey)
+local mrec = cjson.decode(mine)
+if mrec.holder_alias == myAlias then return cjson.encode({ held = true, reentrant = true }) end
+return cjson.encode({ held = false, holder = mrec.holder_alias, conflictResource = mrec.resource, conflictId = myId, sameId = true })
 `
 
 export function createRedisLockStore() {
@@ -81,6 +146,22 @@ export function createRedisLockStore() {
         keys: [keyOf(id)],
         arguments: [hasLease ? '1' : '', hasLease ? String(lease) : ''],
       })
+    },
+    // P6 原子获取：域层先在 JS 算出重叠中的可回收者（端口无关 reclaimable，保 per-port 混用），
+    // 经 steals=[{id,lease}] 传入；本 Lua 原子完成「偷可回收 + 残留重叠即中止 + SET NX 建己」。
+    // 存在即说明该后端支持原子提交 → 域层 lockAcquire 走此路（绕开 in-process mutex/verify-min）。
+    async acquireExclusive({ id, rec, canonical, holderAlias, steals = [] }) {
+      keyOf(id) // 校验 id 形态（与其它原语一致，非法即抛）
+      const c = await getRedisClient()
+      const out = await c.eval(ACQUIRE_LUA, {
+        keys: [],
+        arguments: [
+          scanPrefix(), id, JSON.stringify(rec), canonical,
+          JSON.stringify(steals.map((s) => ({ id: s.id, lease: String(s.lease) }))),
+          String(holderAlias),
+        ],
+      })
+      return JSON.parse(out)
     },
   }
 }

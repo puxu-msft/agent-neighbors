@@ -35,39 +35,69 @@ function overlapsCanon(resA, canonB) {
 }
 const keyOf = (r) => `${r.acquired_ts}|${r.id}` // 总序：早 acquired_ts 优先，同则 id 字典序
 
-// 获取（A2 重试循环）。返回 {held, resource, holder, holderState?, conflictResource?, reentrant?}。
-// 整个重试循环在 withKeyLock(acquire:id) 内串行：保证 create 与随后 re-list 之间无同资源异步交错。
+// 获取。返回 {held, resource, holder, holderState?, conflictResource?, reentrant?}。
+// 后端能力分支：
+//  · 支持原子提交的后端（Redis 暴露 acquireExclusive）→ 走 acquireViaAtomic：reclaimable/overlap 判定留 JS
+//    （端口无关、保 per-port 混用），仅「偷可回收 + 残留重叠即中止 + 建己」由后端单段原子提交，
+//    天然消除跨进程双授，无需 in-process mutex/verify-min。
+//  · 否则（FS 同机）→ 走 acquireViaScan：整个重试循环在 withKeyLock(acquire:id) 内串行 + verify-min 总序去重。
 export function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
   const canonical = canonicalizeResource(resource)
   const id = lockId(canonical)
   const store = getLockStore()
-  return withKeyLock(`acquire:${id}`, async () => {
-    for (let attempt = 0; attempt < 16; attempt++) {
-      // 1) 扫重叠：回收可回收者（lease 守护 steal），记下首个存活冲突
-      let live = null
-      for (const rec of await listLocks()) {
-        if (!overlapsCanon(rec.resource, canonical)) continue
-        if (await reclaimable(rec)) { await store.steal(rec.id, rec.lease); continue }
-        live = rec; break
-      }
-      if (live) {
-        if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true }
-        return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource }
-      }
-      // 2) 无存活冲突 → tryCreate 原子建（带 lease 代次）
-      const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
-      if (note) rec.note = String(note)
-      if (!(await store.tryCreate(id, rec))) continue // EEXIST：被重占 → 重读循环
-      // 3) 重叠 verify-min（不同 id 但重叠的并发创建去重）：有更优先的重叠存活锁 → 我让位（删己锁，安全），退避
-      const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id })
-      const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical))
-      const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)))
-      const rivals = overlapping.filter((_, i) => !ovRecl[i])
-      if (rivals.some((r) => keyOf(r) < mineKey)) { await store.remove(id, rec.lease); continue }
-      return { held: true, resource: canonical, holder: holderAlias }
+  if (typeof store.acquireExclusive === 'function') return acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note })
+  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }))
+}
+
+// 原子后端路径（Redis）：每轮在 JS 算重叠 + 端口无关 reclaimable → 把可回收者作 steals 传入原子 Lua。
+// Lua 原子完成 偷可回收 + 残留重叠即中止 + SET NX 建己。held=false 时区分：
+//  · 该冲突 id 在我本轮扫描内且被判活 → 真冲突，报告（含 holderState）；
+//  · 否则（并发新建 / lease 已变 / 我判可回收但 Lua 时已非那代）→ 重扫重判（至多多一轮即收敛）。
+async function acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note }) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const overlapping = (await listLocks()).filter((r) => overlapsCanon(r.resource, canonical))
+    const recl = await Promise.all(overlapping.map((r) => reclaimable(r)))
+    const steals = overlapping.filter((_, i) => recl[i]).map((r) => ({ id: r.id, lease: r.lease }))
+    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
+    if (note) rec.note = String(note)
+    const res = await store.acquireExclusive({ id, rec, canonical, holderAlias, steals })
+    if (res.held) return { held: true, resource: canonical, holder: holderAlias, reentrant: res.reentrant || undefined }
+    const judgedLive = overlapping.some((r) => r.id === res.conflictId) && !steals.some((s) => s.id === res.conflictId)
+    if (judgedLive || res.sameId) {
+      return { held: false, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource }
     }
-    return { held: false, resource: canonical, error: 'retry-exhausted' }
-  })
+    // 并发新建 / 可回收性已变 → 重扫（下一轮要么判活报告、要么可偷）
+  }
+  return { held: false, resource: canonical, error: 'retry-exhausted' }
+}
+
+// 同机后端路径（FS）：A2 重试循环在 withKeyLock(acquire:id) 内串行：保证 create 与随后 re-list 之间无同资源异步交错。
+async function acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    // 1) 扫重叠：回收可回收者（lease 守护 steal），记下首个存活冲突
+    let live = null
+    for (const rec of await listLocks()) {
+      if (!overlapsCanon(rec.resource, canonical)) continue
+      if (await reclaimable(rec)) { await store.steal(rec.id, rec.lease); continue }
+      live = rec; break
+    }
+    if (live) {
+      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true }
+      return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource }
+    }
+    // 2) 无存活冲突 → tryCreate 原子建（带 lease 代次）
+    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
+    if (note) rec.note = String(note)
+    if (!(await store.tryCreate(id, rec))) continue // EEXIST：被重占 → 重读循环
+    // 3) 重叠 verify-min（不同 id 但重叠的并发创建去重）：有更优先的重叠存活锁 → 我让位（删己锁，安全），退避
+    const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id })
+    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical))
+    const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)))
+    const rivals = overlapping.filter((_, i) => !ovRecl[i])
+    if (rivals.some((r) => keyOf(r) < mineKey)) { await store.remove(id, rec.lease); continue }
+    return { held: true, resource: canonical, holder: holderAlias }
+  }
+  return { held: false, resource: canonical, error: 'retry-exhausted' }
 }
 
 export async function lockRelease(resource, holderAlias) {

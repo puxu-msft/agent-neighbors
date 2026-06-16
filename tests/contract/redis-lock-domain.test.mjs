@@ -1,0 +1,90 @@
+// tests/contract/redis-lock-domain.test.mjs
+// P6.1 域层集成：lockAcquire 在 backend=redis 下经工厂路由到 acquireViaAtomic，
+// 且 reclaimable（经 Redis LivenessStore）正确驱动 steals —— 活持有者挡、DEAD 者被回收、reentrant。
+// 验证 JS↔Lua 整合（steals 计算 + held/冲突/holderState 映射 + 工厂路由），补足适配器层 8 测试之上的整合面。
+// 种子：raw client 直写 kv:self:${sid}（liveness 寄生同一记录）；localhost 下 client≈server 时钟，
+// beat_ts 用数值 epoch-ms（与 §6a Redis 服务端 TIME 形态一致）。
+import { test, beforeEach, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { lockAcquire } from '../../common/lib/locks.mjs'
+import { __resetStores } from '../../common/lib/storage/index.mjs'
+import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../common/lib/storage/redis/conn.mjs'
+
+const NS = 'test-lock-dom'
+process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
+
+let redisUp = false
+try { await getRedisClient(); redisUp = true } catch { redisUp = false }
+
+after(async () => {
+  if (redisUp) await __flushRedisNamespace()
+  await __closeRedis()
+  delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+})
+
+beforeEach(async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
+  __resetStores()
+  if (redisUp) await __flushRedisNamespace()
+})
+
+const skipReason = redisUp ? false : 'Redis 不可达，跳过'
+const t = (name, fn) => test(name, { skip: skipReason }, fn)
+
+// 种子一条 self 记录（liveness 寄生）：ageMs=0 → 新鲜 ENGAGED；ageMs 极大 → DEAD（可回收）。
+const plant = async (sid, alias, ageMs = 0) => {
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}kv:self:${sid}`, JSON.stringify({ alias, session_id: sid, state: 'active', beat_ts: Date.now() - ageMs }))
+}
+
+t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async () => {
+  await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
+  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
+  const r = await lockAcquire('src/auth/login', 'h2')
+  assert.equal(r.held, false)
+  assert.equal(r.holder, 'h1')
+  assert.equal(r.conflictResource, 'src/auth')
+})
+
+t('DEAD 持有者被回收：死者持锁 → 活者经 steals 偷得', async () => {
+  await plant('s1', 'h1', 3_000_000) // 远超 sessionDeadTtl/lockHoldTtl → DEAD → reclaimable
+  assert.equal((await lockAcquire('src/auth', 'h1')).held, true) // 死者建锁（建后即 DEAD）
+  await plant('s2', 'h2', 0)
+  assert.equal((await lockAcquire('src/auth/login', 'h2')).held, true, 'DEAD 持有者的重叠锁应被回收')
+})
+
+t('DEAD 同资源回收：死者持 src/auth → 活者取同一 src/auth held（同 canonical 回收，曾漏）', async () => {
+  await plant('s1', 'h1', 3_000_000)
+  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
+  await plant('s2', 'h2', 0)
+  const r = await lockAcquire('src/auth', 'h2') // 完全相同的资源（同 lockId）
+  assert.equal(r.held, true, 'DEAD 持有者的同 canonical 锁也应被回收（非报冲突）')
+})
+
+t('reentrant：活持有者重取同资源 → held reentrant（NX 失败→holder 自检）', async () => {
+  await plant('s1', 'h1', 0)
+  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
+  const r = await lockAcquire('src/auth', 'h1')
+  assert.equal(r.held, true)
+  assert.equal(r.reentrant, true)
+})
+
+t('不重叠并持：活两持有者各取不相交区段均 held', async () => {
+  await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
+  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
+  assert.equal((await lockAcquire('src/api', 'h2')).held, true)
+})
+
+t('并发竞速：两活持有者并发抢重叠区段 → 恰一胜（acquireViaAtomic 重试收敛）', async () => {
+  await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
+  const [a, b] = await Promise.all([
+    lockAcquire('src/auth', 'h1'),
+    lockAcquire('src/auth/login', 'h2'),
+  ])
+  const winners = [a, b].filter((r) => r.held)
+  assert.equal(winners.length, 1, `应恰 1 胜，实得 ${winners.length}`)
+  const loser = [a, b].find((r) => !r.held)
+  assert.ok(loser.holder, '败者应报现持有者')
+})

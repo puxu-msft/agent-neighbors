@@ -31618,6 +31618,57 @@ end
 redis.call('DEL', KEYS[1])
 return 1
 `;
+var ACQUIRE_LUA = `
+local prefix = ARGV[1]
+local myId = ARGV[2]
+local myKey = prefix .. myId
+local canonical = ARGV[4]
+local myAlias = ARGV[6]
+local steals = cjson.decode(ARGV[5])
+local stealMap = {}
+for _, s in ipairs(steals) do stealMap[s.id] = s.lease end
+
+local function segs(s)
+  local t = {}
+  for part in string.gmatch(s, '[^/]+') do t[#t + 1] = part end
+  return t
+end
+local function isPrefix(p, q)
+  if #p > #q then return false end
+  for i = 1, #p do if p[i] ~= q[i] then return false end end
+  return true
+end
+local function conflict(a, b)
+  local pa, pb = segs(a), segs(b)
+  return isPrefix(pa, pb) or isPrefix(pb, pa)
+end
+
+local keys = redis.call('KEYS', prefix .. '*')
+for _, k in ipairs(keys) do
+  local id = string.sub(k, #prefix + 1)
+  local v = redis.call('GET', k)
+  if v then
+    local ok, rec = pcall(cjson.decode, v)
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and conflict(rec.resource, canonical) then
+      local lease = stealMap[id]
+      if lease ~= nil and rec.lease == lease then
+        redis.call('DEL', k)  -- \u5077\u53EF\u56DE\u6536\u8005\uFF08\u542B\u6211\u81EA\u5DF1\u540C canonical \u7684 DEAD \u65E7\u9501\u2014\u2014\u6545\u4E0D\u8DF3\u8FC7 myId\uFF09
+      elseif id == myId and rec.holder_alias == myAlias then
+        return cjson.encode({ held = true, reentrant = true })
+      else
+        return cjson.encode({ held = false, holder = rec.holder_alias, conflictResource = rec.resource, conflictId = id, sameId = (id == myId) or nil })
+      end
+    end
+  end
+end
+local created = redis.call('SET', myKey, ARGV[3], 'NX')
+if created then return cjson.encode({ held = true }) end
+-- \u9632\u5FA1\uFF1A\u539F\u5B50\u5185\u4E0A\u65B9 loop \u5DF2\u5904\u7406 myKey\uFF08\u5077/reentrant/\u51B2\u7A81\uFF09\uFF0C\u6B64\u5904\u7406\u8BBA\u4E0D\u53EF\u8FBE\u3002
+local mine = redis.call('GET', myKey)
+local mrec = cjson.decode(mine)
+if mrec.holder_alias == myAlias then return cjson.encode({ held = true, reentrant = true }) end
+return cjson.encode({ held = false, holder = mrec.holder_alias, conflictResource = mrec.resource, conflictId = myId, sameId = true })
+`;
 function createRedisLockStore() {
   return {
     // SET key JSON NX：首建返回 'OK'→true；已存在返回 null→false。
@@ -31666,6 +31717,25 @@ function createRedisLockStore() {
         keys: [keyOf2(id)],
         arguments: [hasLease ? "1" : "", hasLease ? String(lease) : ""]
       });
+    },
+    // P6 原子获取：域层先在 JS 算出重叠中的可回收者（端口无关 reclaimable，保 per-port 混用），
+    // 经 steals=[{id,lease}] 传入；本 Lua 原子完成「偷可回收 + 残留重叠即中止 + SET NX 建己」。
+    // 存在即说明该后端支持原子提交 → 域层 lockAcquire 走此路（绕开 in-process mutex/verify-min）。
+    async acquireExclusive({ id, rec, canonical, holderAlias, steals = [] }) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      const out = await c.eval(ACQUIRE_LUA, {
+        keys: [],
+        arguments: [
+          scanPrefix2(),
+          id,
+          JSON.stringify(rec),
+          canonical,
+          JSON.stringify(steals.map((s) => ({ id: s.id, lease: String(s.lease) }))),
+          String(holderAlias)
+        ]
+      });
+      return JSON.parse(out);
     }
   };
 }
@@ -32070,37 +32140,55 @@ function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
   const canonical = canonicalizeResource(resource);
   const id = lockId(canonical);
   const store = getLockStore();
-  return withKeyLock(`acquire:${id}`, async () => {
-    for (let attempt = 0; attempt < 16; attempt++) {
-      let live = null;
-      for (const rec2 of await listLocks()) {
-        if (!overlapsCanon(rec2.resource, canonical)) continue;
-        if (await reclaimable(rec2)) {
-          await store.steal(rec2.id, rec2.lease);
-          continue;
-        }
-        live = rec2;
-        break;
-      }
-      if (live) {
-        if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
-        return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
-      }
-      const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
-      if (note) rec.note = String(note);
-      if (!await store.tryCreate(id, rec)) continue;
-      const mineKey = keyOf4({ acquired_ts: rec.acquired_ts, id });
-      const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
-      const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
-      const rivals = overlapping.filter((_, i) => !ovRecl[i]);
-      if (rivals.some((r) => keyOf4(r) < mineKey)) {
-        await store.remove(id, rec.lease);
+  if (typeof store.acquireExclusive === "function") return acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note });
+  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }));
+}
+async function acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note }) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const overlapping = (await listLocks()).filter((r) => overlapsCanon(r.resource, canonical));
+    const recl = await Promise.all(overlapping.map((r) => reclaimable(r)));
+    const steals = overlapping.filter((_, i) => recl[i]).map((r) => ({ id: r.id, lease: r.lease }));
+    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+    if (note) rec.note = String(note);
+    const res = await store.acquireExclusive({ id, rec, canonical, holderAlias, steals });
+    if (res.held) return { held: true, resource: canonical, holder: holderAlias, reentrant: res.reentrant || void 0 };
+    const judgedLive = overlapping.some((r) => r.id === res.conflictId) && !steals.some((s) => s.id === res.conflictId);
+    if (judgedLive || res.sameId) {
+      return { held: false, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource };
+    }
+  }
+  return { held: false, resource: canonical, error: "retry-exhausted" };
+}
+async function acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    let live = null;
+    for (const rec2 of await listLocks()) {
+      if (!overlapsCanon(rec2.resource, canonical)) continue;
+      if (await reclaimable(rec2)) {
+        await store.steal(rec2.id, rec2.lease);
         continue;
       }
-      return { held: true, resource: canonical, holder: holderAlias };
+      live = rec2;
+      break;
     }
-    return { held: false, resource: canonical, error: "retry-exhausted" };
-  });
+    if (live) {
+      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
+      return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
+    }
+    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+    if (note) rec.note = String(note);
+    if (!await store.tryCreate(id, rec)) continue;
+    const mineKey = keyOf4({ acquired_ts: rec.acquired_ts, id });
+    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
+    const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
+    const rivals = overlapping.filter((_, i) => !ovRecl[i]);
+    if (rivals.some((r) => keyOf4(r) < mineKey)) {
+      await store.remove(id, rec.lease);
+      continue;
+    }
+    return { held: true, resource: canonical, holder: holderAlias };
+  }
+  return { held: false, resource: canonical, error: "retry-exhausted" };
 }
 async function lockRelease(resource, holderAlias) {
   const canonical = canonicalizeResource(resource);
