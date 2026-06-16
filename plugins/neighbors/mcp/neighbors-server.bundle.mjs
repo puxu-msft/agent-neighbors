@@ -31650,6 +31650,92 @@ function createRedisLockStore() {
   };
 }
 
+// common/lib/storage/redis/liveness.mjs
+var keyOf3 = (sid) => `${redisPrefix()}kv:self:${sid}`;
+var scanPrefix3 = () => `${redisPrefix()}kv:self:`;
+var BEAT_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local r = cjson.decode(v)
+for i = 1, #ARGV, 2 do
+  r[ARGV[i]] = cjson.decode(ARGV[i + 1])
+end
+local t = redis.call('TIME')
+r.beat_ts = t[1] * 1000 + math.floor(t[2] / 1000)
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
+`;
+var FRESHNESS_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return -1 end
+local r = cjson.decode(v)
+if not r.beat_ts then return -1 end
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+return now - r.beat_ts
+`;
+var LIST_FRESH_LUA = `
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+local out = {}
+for i = 1, #KEYS do
+  local v = redis.call('GET', KEYS[i])
+  if v then
+    local ok, r = pcall(cjson.decode, v)
+    if ok and r.alias ~= nil and r.beat_ts ~= nil then
+      out[#out + 1] = ARGV[i]
+      out[#out + 1] = r.alias
+      out[#out + 1] = r.beat_ts
+      out[#out + 1] = now - r.beat_ts
+    end
+  end
+end
+return out
+`;
+function createRedisLivenessStore() {
+  return {
+    // beat：寄生 kv:self:sid；fields 合并 + 服务端 TIME 盖 beat_ts。记录缺失 no-op。
+    async beat(sid, fields = {}) {
+      const c = await getRedisClient();
+      const argv = [];
+      for (const [f, v] of Object.entries(fields)) {
+        argv.push(f, JSON.stringify(v));
+      }
+      await c.eval(BEAT_LUA, { keys: [keyOf3(sid)], arguments: argv });
+    },
+    // freshness：服务端单时钟 age；-1（缺失/无 beat_ts）→ null。
+    async freshness(sid) {
+      const c = await getRedisClient();
+      const r = await c.eval(FRESHNESS_LUA, { keys: [keyOf3(sid)], arguments: [] });
+      const age = Number(r);
+      return age < 0 ? null : age;
+    },
+    // listFresh：SCAN 收键 → 单 Lua 在一个服务端 TIME 快照下产出全部记录的 age。
+    async listFresh() {
+      const c = await getRedisClient();
+      const prefix = scanPrefix3();
+      const keys = [];
+      const sids = [];
+      for await (const fullKey of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) {
+        keys.push(fullKey);
+        sids.push(fullKey.slice(prefix.length));
+      }
+      if (keys.length === 0) return [];
+      const flat = await c.eval(LIST_FRESH_LUA, { keys, arguments: sids });
+      const out = [];
+      for (let i = 0; i < flat.length; i += 4) {
+        out.push({
+          sid: flat[i],
+          alias: flat[i + 1],
+          beat_ts: Number(flat[i + 2]),
+          ageMs: Number(flat[i + 3])
+        });
+      }
+      return out;
+    }
+  };
+}
+
 // common/lib/storage/index.mjs
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
@@ -31659,7 +31745,8 @@ function backendFor(port) {
 var REDIS_MAKERS = {
   KV: createRedisKvStore,
   MESSAGES: createRedisMessageStore,
-  LOCKS: createRedisLockStore
+  LOCKS: createRedisLockStore,
+  LIVENESS: createRedisLivenessStore
 };
 function pick2(port, fsMake) {
   const b = backendFor(port);
@@ -31857,7 +31944,7 @@ function overlapsCanon(resA, canonB) {
   }
   return conflict(ca, canonB);
 }
-var keyOf3 = (r) => `${r.acquired_ts}|${r.id}`;
+var keyOf4 = (r) => `${r.acquired_ts}|${r.id}`;
 function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
   const canonical = canonicalizeResource(resource);
   const id = lockId(canonical);
@@ -31881,11 +31968,11 @@ function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
       const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
       if (note) rec.note = String(note);
       if (!await store.tryCreate(id, rec)) continue;
-      const mineKey = keyOf3({ acquired_ts: rec.acquired_ts, id });
+      const mineKey = keyOf4({ acquired_ts: rec.acquired_ts, id });
       const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
       const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
       const rivals = overlapping.filter((_, i) => !ovRecl[i]);
-      if (rivals.some((r) => keyOf3(r) < mineKey)) {
+      if (rivals.some((r) => keyOf4(r) < mineKey)) {
         await store.remove(id, rec.lease);
         continue;
       }

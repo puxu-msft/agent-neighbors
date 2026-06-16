@@ -11,6 +11,7 @@ import { createFsWatchPort } from './fs/watch.mjs'
 import { createRedisKvStore } from './redis/kv.mjs'
 import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
+import { createRedisLivenessStore } from './redis/liveness.mjs'
 
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'fs').toLowerCase()
@@ -22,6 +23,7 @@ const REDIS_MAKERS = {
   KV: createRedisKvStore,
   MESSAGES: createRedisMessageStore,
   LOCKS: createRedisLockStore,
+  LIVENESS: createRedisLivenessStore,
 }
 function pick(port, fsMake) {
   const b = backendFor(port)
