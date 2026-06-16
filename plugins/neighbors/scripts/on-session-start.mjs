@@ -3,7 +3,6 @@ import { writeCursor } from './lib/cursor.mjs'
 import { generateAlias, writeSelf, readSelf } from './lib/identity.mjs'
 import { pickAndClaimAlias, claimAlias } from './lib/alias-claim.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
-import { beat } from './lib/heartbeat.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 import { gcLocks } from './lib/locks.mjs'
@@ -30,8 +29,7 @@ if (firstStart) {
   const maxB = await getMessageStore().maxId({ kind: 'broadcast' })
   if (maxB !== null) await writeCursor(sid, { broadcast: maxB })
 }
-await writeSelf(sid, alias) // 总是写身份记录（首启创建 / resume 合并保留 beat_ts）
-await beat(sid) // 建后端正确的 beat_ts（writeSelf 不再设）→ 会话即刻可寻址/上线
+await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 / resume 刷新）→ 会话即刻可寻址/上线
 
 try { await gc(Date.now(), sid) } catch {}
 try { await gcLocks() } catch {}

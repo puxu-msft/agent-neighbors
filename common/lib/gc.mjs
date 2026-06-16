@@ -63,7 +63,11 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
   for (const rec of await getLivenessStore().listFresh()) {
     const sid = rec.sid
     if (sid === currentSid || activeSids.has(sid)) continue // 本会话 / 本机活 PID → 保留
-    if (rec.ageMs === null || rec.ageMs <= retentionMs) continue // server-clock 仍新鲜（含跨机活会话）→ 保留
+    // 年龄:有 beat → server-clock ageMs（权威）；无 beat（legacy seed-then-crash 孤儿，①后不再新产生）→ 用 seed ts
+    // 兜底（②:回收者完备，任何无-beat_ts 记录终能回收、不永久不可回收）。ts 用客户端墙钟，但 retention(30d)远大于偏移。
+    let age = rec.ageMs
+    if (age === null) { const seed = Date.parse(rec.ts); age = Number.isNaN(seed) ? null : now - seed }
+    if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
     const alias = rec.alias
     if (alias && !activeAliases.has(alias)) { // 别名未被活会话复用 → 连别名键一起清
       try { await kv.delete({ ns: 'status', id: alias }) } catch { /* 畸形别名忽略 */ }

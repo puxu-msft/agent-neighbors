@@ -15,14 +15,14 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
 })
 
-test('writeSelf 播种身份/state（不含 beat_ts）；beat 建 beat_ts 并保留身份', async () => {
+test('writeSelf（register）原子播种身份 + beat_ts；beat 刷新保留身份', async () => {
   await writeSelf('s1', 'amber-fox')
   const a = await readSelf('s1')
-  assert.equal(a.alias, 'amber-fox'); assert.equal(a.beat_ts, undefined, 'writeSelf 不再设 beat_ts'); assert.equal(a.state, 'active')
+  assert.equal(a.alias, 'amber-fox'); assert.ok(a.beat_ts, 'register 原子建 beat_ts（无 seed-then-crash 窗口）'); assert.equal(a.state, 'active')
   await beat('s1', 'waiting')
   const b = await readSelf('s1')
   assert.equal(b.alias, 'amber-fox'); assert.equal(b.session_id, 's1')
-  assert.equal(b.state, 'waiting'); assert.ok(b.beat_ts, 'beat 建立 beat_ts')
+  assert.equal(b.state, 'waiting'); assert.ok(b.beat_ts, 'beat 刷新 beat_ts')
 })
 
 test('beat：.self 不存在则 no-op（不创建）', async () => {

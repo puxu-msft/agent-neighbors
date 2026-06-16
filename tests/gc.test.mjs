@@ -102,13 +102,22 @@ test('gcDeadSessions 死但未逾保留期（server-clock ageMs<=retention）→
   assert.ok(existsSync(selfFile('deadSid')))
 })
 
-test('gcDeadSessions 缺 beat_ts → 保留（不再 mtime 兜底；listFresh ageMs=null → 不回收）', async () => {
+test('gcDeadSessions 缺 beat_ts 但 ts 新 → 保留（C-1 ②:ts 兜底，新孤儿不误回收）', async () => {
   await seedDead('deadSid', 'dead-fox')
   const sf = selfFile('deadSid')
-  const s = readJson(sf); delete s.beat_ts; atomicWriteJson(sf, s) // 抹掉内容戳
+  const s = readJson(sf); delete s.beat_ts; s.ts = new Date(NOW).toISOString(); atomicWriteJson(sf, s) // 无 beat_ts、ts 新
   await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(existsSync(sf), '缺 beat_ts → ageMs=null → 保守保留')
+  assert.ok(existsSync(sf), '缺 beat_ts 但 ts 新 → ts 兜底年龄<retention → 保留')
+})
+
+test('gcDeadSessions 缺 beat_ts 且 ts 旧 → 回收（C-1 ②:ts 兜底使回收者完备，孤儿终被回收）', async () => {
+  await seedDead('deadSid', 'dead-fox')
+  const sf = selfFile('deadSid')
+  const s = readJson(sf); delete s.beat_ts; s.ts = new Date(NOW - 31 * DAY).toISOString(); atomicWriteJson(sf, s) // 无 beat_ts、ts 旧
+  await registerActive('amber-fox', 'liveSid')
+  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  assert.ok(!existsSync(sf), '缺 beat_ts 且 ts 旧 → ts 兜底年龄>retention → 回收（孤儿不再永久泄漏）')
 })
 
 test('gcDeadSessions 注册表空 → 整体跳过', async () => {

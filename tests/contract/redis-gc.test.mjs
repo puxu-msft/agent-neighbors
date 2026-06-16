@@ -85,3 +85,22 @@ t('gcDeadSessions：跨机活会话(server-clock 仍新鲜,无本机 PID)→ 保
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.ok(await c.get(`${redisPrefix()}kv:self:remoteSid`), 'server-clock 新鲜 → 即便无本机 PID 也保留(跨机活会话)')
 })
+
+t('gcDeadSessions：无 beat_ts 孤儿(ts 旧)→ ts 兜底回收(C-1 ②，回收者完备)', async () => {
+  const c = await getRedisClient()
+  await registerActive('live-fox', 'liveSid')
+  // 孤儿:有 alias/ts(旧)、无 beat_ts(模拟 seed-then-crash legacy；①后不再新产生，②保证 legacy 终被回收)
+  await c.set(`${redisPrefix()}kv:self:orphanSid`, JSON.stringify({ alias: 'orphan-fox', session_id: 'orphanSid', ts: new Date(Date.now() - 31 * DAY).toISOString() }))
+  registerRaw('orphanSid', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
+  await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
+  assert.equal(await c.get(`${redisPrefix()}kv:self:orphanSid`), null, '无 beat_ts 但 ts 旧 → listFresh 纳入(ageMs null)→ gc ts 兜底回收')
+})
+
+t('gcDeadSessions：无 beat_ts 孤儿(ts 新)→ 保留(新孤儿不误回收)', async () => {
+  const c = await getRedisClient()
+  await registerActive('live-fox', 'liveSid')
+  await c.set(`${redisPrefix()}kv:self:orphanSid`, JSON.stringify({ alias: 'orphan-fox', session_id: 'orphanSid', ts: new Date(Date.now()).toISOString() }))
+  registerRaw('orphanSid', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
+  await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
+  assert.ok(await c.get(`${redisPrefix()}kv:self:orphanSid`), '无 beat_ts 但 ts 新 → ts 兜底年龄<retention → 保留')
+})

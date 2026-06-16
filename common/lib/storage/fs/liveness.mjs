@@ -15,6 +15,14 @@ export function createFsLivenessStore() {
         atomicWriteJson(selfFile(sid), { ...cur, ...fields, beat_ts: new Date().toISOString() })
       })
     },
+    // 原子登记会话：单次 atomicWriteJson 建/覆盖 .self 记录 + 即时设 beat_ts —— **无「有记录但无 beat_ts」窗口**
+    // （根因消除 seed-then-crash 孤儿）。与 beat 区别：beat 缺记录则 no-op（只刷新已存在者）；register 总建（含初始
+    // beat），用于会话首登记 / resume 刷新。覆盖语义：resume 时 beat_ts 刷为此刻（会话此刻活着，比保留旧 beat 更正确）。
+    async register(sid, fields = {}) {
+      return withKeyLock(`self:${sid}`, () => {
+        atomicWriteJson(selfFile(sid), { ...fields, beat_ts: new Date().toISOString() })
+      })
+    },
     async freshness(sid) {
       const bt = readJson(selfFile(sid))?.beat_ts
       if (!bt) return null

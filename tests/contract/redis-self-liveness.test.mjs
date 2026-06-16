@@ -8,7 +8,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeSelf, readSelf } from '../../common/lib/identity.mjs'
-import { beat, aliveState } from '../../common/lib/heartbeat.mjs'
+import { aliveState } from '../../common/lib/heartbeat.mjs'
 import { onlineAliases } from '../../common/lib/sessions.mjs'
 import { __resetStores } from '../../common/lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../common/lib/storage/redis/conn.mjs'
@@ -37,30 +37,26 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-t('writeSelf 经端口落 Redis kv:self（非 FS）', async () => {
+t('writeSelf（register）经端口落 Redis kv:self（非 FS）+ 即设服务端 beat_ts', async () => {
   await writeSelf('sid1', 'amber-fox')
   const c = await getRedisClient()
   const raw = await c.get(`${redisPrefix()}kv:self:sid1`)
   assert.ok(raw, 'self 记录应真落 Redis kv:self')
   const rec = JSON.parse(raw)
   assert.equal(rec.alias, 'amber-fox')
-  assert.equal(rec.beat_ts, undefined, 'writeSelf 不设 beat_ts（由 beat 单独建立）')
+  assert.equal(typeof rec.beat_ts, 'number', 'register 原子设服务端数值 beat_ts（无 seed-then-crash 孤儿窗口）')
   assert.deepEqual(await readSelf('sid1'), rec, 'readSelf 经端口读同一记录')
 })
 
-t('writeSelf+beat → onlineAliases/aliveState 见会话 ENGAGED（生产 liveness 端到端）', async () => {
-  await writeSelf('sid1', 'amber-fox')
-  // beat 前:无 beat_ts → DEAD（干净 null，非 Lua 报错）
-  assert.equal(await aliveState('amber-fox'), 'DEAD', 'beat 前无 beat_ts → DEAD')
-  await beat('sid1')
+t('writeSelf（register）即时建 beat_ts → onlineAliases/aliveState 见会话 ENGAGED（生产 liveness 端到端）', async () => {
+  await writeSelf('sid1', 'amber-fox') // register 含初始 beat → 无需单独 beat
   const online = await onlineAliases()
-  assert.ok(online.some((o) => o.alias === 'amber-fox'), 'beat 后 onlineAliases 应见该会话')
-  assert.equal(await aliveState('amber-fox'), 'ENGAGED', 'fresh server-TIME beat → ENGAGED')
+  assert.ok(online.some((o) => o.alias === 'amber-fox'), 'writeSelf 后即见该会话')
+  assert.equal(await aliveState('amber-fox'), 'ENGAGED', 'register 的 fresh server-TIME beat → ENGAGED')
 })
 
-t('resume：writeSelf 二次（patch 合并）保留既有 beat_ts → 仍 ENGAGED（不回退 DEAD）', async () => {
-  await writeSelf('sid1', 'amber-fox')
-  await beat('sid1') // 建 beat_ts
-  await writeSelf('sid1', 'amber-fox') // resume 再写：patch 合并应保留 beat_ts
-  assert.equal(await aliveState('amber-fox'), 'ENGAGED', 'resume 写不应抹掉 beat_ts 致 DEAD')
+t('resume：writeSelf（register）二次 → 覆盖刷新 beat_ts、仍 ENGAGED（不回退 DEAD）', async () => {
+  await writeSelf('sid1', 'amber-fox') // 首次:register 建记录 + beat_ts
+  await writeSelf('sid1', 'amber-fox') // resume:register 覆盖、刷新 beat_ts 为此刻（会话此刻活着）
+  assert.equal(await aliveState('amber-fox'), 'ENGAGED', 'resume register 刷新 beat_ts → ENGAGED')
 })

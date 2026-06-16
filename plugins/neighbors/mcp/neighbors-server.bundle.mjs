@@ -31460,6 +31460,14 @@ function createFsLivenessStore() {
         atomicWriteJson(selfFile(sid), { ...cur, ...fields, beat_ts: (/* @__PURE__ */ new Date()).toISOString() });
       });
     },
+    // 原子登记会话：单次 atomicWriteJson 建/覆盖 .self 记录 + 即时设 beat_ts —— **无「有记录但无 beat_ts」窗口**
+    // （根因消除 seed-then-crash 孤儿）。与 beat 区别：beat 缺记录则 no-op（只刷新已存在者）；register 总建（含初始
+    // beat），用于会话首登记 / resume 刷新。覆盖语义：resume 时 beat_ts 刷为此刻（会话此刻活着，比保留旧 beat 更正确）。
+    async register(sid, fields = {}) {
+      return withKeyLock(`self:${sid}`, () => {
+        atomicWriteJson(selfFile(sid), { ...fields, beat_ts: (/* @__PURE__ */ new Date()).toISOString() });
+      });
+    },
     async freshness(sid) {
       const bt = readJson(selfFile(sid))?.beat_ts;
       if (!bt) return null;
@@ -31919,6 +31927,16 @@ r.beat_ts = t[1] * 1000 + math.floor(t[2] / 1000)
 redis.call('SET', KEYS[1], cjson.encode(r))
 return 1
 `;
+var REGISTER_LUA = `
+local r = {}
+for i = 1, #ARGV, 2 do
+  r[ARGV[i]] = cjson.decode(ARGV[i + 1])
+end
+local t = redis.call('TIME')
+r.beat_ts = t[1] * 1000 + math.floor(t[2] / 1000)
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
+`;
 var FRESHNESS_LUA = `
 local v = redis.call('GET', KEYS[1])
 if not v then return -1 end
@@ -31936,11 +31954,17 @@ for i = 1, #KEYS do
   local v = redis.call('GET', KEYS[i])
   if v then
     local ok, r = pcall(cjson.decode, v)
-    if ok and r.alias ~= nil and r.beat_ts ~= nil then
+    if ok and r.alias ~= nil then
       out[#out + 1] = ARGV[i]
       out[#out + 1] = r.alias
-      out[#out + 1] = r.beat_ts
-      out[#out + 1] = now - r.beat_ts
+      out[#out + 1] = r.ts or ''
+      if r.beat_ts ~= nil then
+        out[#out + 1] = r.beat_ts
+        out[#out + 1] = now - r.beat_ts
+      else
+        out[#out + 1] = -1
+        out[#out + 1] = -1
+      end
     end
   end
 end
@@ -31956,6 +31980,15 @@ function createRedisLivenessStore() {
         argv.push(f, JSON.stringify(v));
       }
       await c.eval(BEAT_LUA, { keys: [keyOf3(sid)], arguments: argv });
+    },
+    // register：原子建/覆盖记录 + 即时服务端 TIME beat_ts（无窗口；根因消除孤儿）。会话首登记/resume 刷新。
+    async register(sid, fields = {}) {
+      const c = await getRedisClient();
+      const argv = [];
+      for (const [f, v] of Object.entries(fields)) {
+        argv.push(f, JSON.stringify(v));
+      }
+      await c.eval(REGISTER_LUA, { keys: [keyOf3(sid)], arguments: argv });
     },
     // freshness：服务端单时钟 age；-1（缺失/无 beat_ts）→ null。
     async freshness(sid) {
@@ -31977,12 +32010,15 @@ function createRedisLivenessStore() {
       if (keys.length === 0) return [];
       const flat = await c.eval(LIST_FRESH_LUA, { keys, arguments: sids });
       const out = [];
-      for (let i = 0; i < flat.length; i += 4) {
+      for (let i = 0; i < flat.length; i += 5) {
+        const beatRaw = Number(flat[i + 3]);
+        const ageRaw = Number(flat[i + 4]);
         out.push({
           sid: flat[i],
           alias: flat[i + 1],
-          beat_ts: Number(flat[i + 2]),
-          ageMs: Number(flat[i + 3])
+          ts: flat[i + 2] || null,
+          beat_ts: beatRaw === -1 ? null : beatRaw,
+          ageMs: ageRaw === -1 ? null : ageRaw
         });
       }
       return out;

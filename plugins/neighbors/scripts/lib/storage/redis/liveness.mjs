@@ -30,6 +30,20 @@ redis.call('SET', KEYS[1], cjson.encode(r))
 return 1
 `
 
+// register：单 EVAL 建/覆盖记录（逐字段 decode）+ 服务端 TIME 设 beat_ts → SET。**无「有记录无 beat_ts」窗口**
+// （根因消除 seed-then-crash 孤儿）。与 beat 区别：beat 缺记录则 no-op；register 总建（含初始 beat）。
+// ARGV = [field1, valueJson1, ...]。注：fields 恒非空（alias 等）→ cjson.encode 产出 object 非空表。
+const REGISTER_LUA = `
+local r = {}
+for i = 1, #ARGV, 2 do
+  r[ARGV[i]] = cjson.decode(ARGV[i + 1])
+end
+local t = redis.call('TIME')
+r.beat_ts = t[1] * 1000 + math.floor(t[2] / 1000)
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
+`
+
 // freshness：GET → 无则 -1；decode → 无 beat_ts 则 -1；
 // 否则 now（服务端 TIME，epoch-ms）- beat_ts，返回 age（ms）。
 // now 与 beat_ts 同为服务端时间 → 单时钟，无偏移。
@@ -44,10 +58,10 @@ return now - r.beat_ts
 `
 
 // listFresh：单 Lua 跑遍传入的全部 self 键（KEYS），TIME 只读一次（单服务端时间快照），
-// 对每个键返回 {sid, alias, beat_ts, ageMs} 的扁平四元组序列：
-//   [sid1, alias1, beat_ts1, age1, sid2, alias2, ...]
-// 无 alias / 不可 decode / 无 beat_ts 的记录跳过（与 FS listFresh 跳过无 alias 对齐）。
-// ARGV[i] = 对应 KEYS[i] 的 sid（裸 sid，免得在 Lua 里剥前缀）。
+// 对每个键返回 {sid, alias, ts, beat_ts, ageMs} 的扁平五元组序列（含 seed ts，供 gc 对无-beat 记录兜底回收）：
+//   [sid1, alias1, ts1, beat_ts1, age1, sid2, ...]
+// 无 alias / 不可 decode 的记录跳过；**无 beat_ts 的记录仍纳入**（beat_ts/age 哨兵 -1→JS 映射 null），
+// 与 FS listFresh 对齐——使 gc 看得到 seed-then-crash 孤儿、用 ts 兜底回收（②）。
 const LIST_FRESH_LUA = `
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
@@ -56,11 +70,17 @@ for i = 1, #KEYS do
   local v = redis.call('GET', KEYS[i])
   if v then
     local ok, r = pcall(cjson.decode, v)
-    if ok and r.alias ~= nil and r.beat_ts ~= nil then
+    if ok and r.alias ~= nil then
       out[#out + 1] = ARGV[i]
       out[#out + 1] = r.alias
-      out[#out + 1] = r.beat_ts
-      out[#out + 1] = now - r.beat_ts
+      out[#out + 1] = r.ts or ''
+      if r.beat_ts ~= nil then
+        out[#out + 1] = r.beat_ts
+        out[#out + 1] = now - r.beat_ts
+      else
+        out[#out + 1] = -1
+        out[#out + 1] = -1
+      end
     end
   end
 end
@@ -77,6 +97,15 @@ export function createRedisLivenessStore() {
         argv.push(f, JSON.stringify(v))
       }
       await c.eval(BEAT_LUA, { keys: [keyOf(sid)], arguments: argv })
+    },
+    // register：原子建/覆盖记录 + 即时服务端 TIME beat_ts（无窗口；根因消除孤儿）。会话首登记/resume 刷新。
+    async register(sid, fields = {}) {
+      const c = await getRedisClient()
+      const argv = []
+      for (const [f, v] of Object.entries(fields)) {
+        argv.push(f, JSON.stringify(v))
+      }
+      await c.eval(REGISTER_LUA, { keys: [keyOf(sid)], arguments: argv })
     },
     // freshness：服务端单时钟 age；-1（缺失/无 beat_ts）→ null。
     async freshness(sid) {
@@ -98,12 +127,15 @@ export function createRedisLivenessStore() {
       if (keys.length === 0) return []
       const flat = await c.eval(LIST_FRESH_LUA, { keys, arguments: sids })
       const out = []
-      for (let i = 0; i < flat.length; i += 4) {
+      for (let i = 0; i < flat.length; i += 5) {
+        const beatRaw = Number(flat[i + 3])
+        const ageRaw = Number(flat[i + 4])
         out.push({
           sid: flat[i],
           alias: flat[i + 1],
-          beat_ts: Number(flat[i + 2]),
-          ageMs: Number(flat[i + 3]),
+          ts: flat[i + 2] || null,
+          beat_ts: beatRaw === -1 ? null : beatRaw,
+          ageMs: ageRaw === -1 ? null : ageRaw,
         })
       }
       return out

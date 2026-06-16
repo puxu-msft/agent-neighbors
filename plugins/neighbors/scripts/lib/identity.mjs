@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { getKvStore } from './storage/index.mjs'
+import { getKvStore, getLivenessStore } from './storage/index.mjs'
 import { ADJECTIVES, ANIMALS } from './aliases.mjs'
 
 export function generateAlias(existing) {
@@ -12,13 +12,14 @@ export function generateAlias(existing) {
   return `${ADJECTIVES[0]}-${ANIMALS[randomInt(ANIMALS.length)]}-${randomInt(100000)}`
 }
 
-// 写本会话身份记录，经 KVStore ns 'self'（后端无关）。用 patch 合并：首启创建、resume 保留既有 beat_ts。
-// 关键：**不含 beat_ts**——存活由 LivenessStore.beat 单独建立（写后端正确的 beat_ts：FS=ISO 墙钟 / Redis=服务端
-// TIME 数值）。writeSelf 无从知道后端时间权威；无 beat_ts 时 freshness 干净返回 null（而非 ISO 串令 Redis Lua
-// 算术报错）。这也修复了「writeSelf 旧版 FS 直写 .self → Redis 后端下 self 记录不落 Redis、liveness 生产全空」。
+// 写本会话身份记录并即时建立存活，经 LivenessStore.register（**单次原子操作:建记录 + 设后端正确 beat_ts**）。
+// 关键(C-1 根因修复):identity 播种与 liveness 建立合一原子化——记录从不存在「有 alias 无 beat_ts」的中间态，
+// 故 seed-then-crash 孤儿无从产生（旧版 writeSelf 不设 beat_ts、由随后单独 beat 建，两步之间崩溃留孤儿且永不回收）。
+// register 写后端正确格式的 beat_ts（FS=ISO / Redis=服务端数值），解决了「writeSelf 后端无关、无从知道格式」的初衷。
+// 覆盖语义:resume 再调即刷新 beat_ts 为此刻（会话此刻活着，比保留旧 beat 更正确）。
 export async function writeSelf(sid, alias) {
   const now = new Date().toISOString()
-  await getKvStore().patch({ ns: 'self', id: sid }, { alias, session_id: sid, ts: now, state: 'active' })
+  await getLivenessStore().register(sid, { alias, session_id: sid, ts: now, state: 'active' })
 }
 export async function readSelf(sid) { return getKvStore().get({ ns: 'self', id: sid }) }
 export async function aliasForSession(sid) { return (await readSelf(sid))?.alias ?? null }
