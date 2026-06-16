@@ -97,3 +97,38 @@ test('lock_list 行格式 + 活动资源锁头 byte-pinned（有 note / 无 note
   const noNote = await handlers.lock_list()
   assert.ok(noNote.split('\n').includes('- src/db ← amber-fox（ENGAGED）'), '无 note 行 byte')
 })
+
+// ── send-core 报错（group B2；经 handlers.send → sendMessage 触发）──
+test('send 缺 from → byte-pinned 报错（与 C2 MISSING_FROM_ALIAS 是不同变体）', async () => {
+  await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }),
+    (e) => e.message === '缺少 from：请填入你在 SessionStart 收到的本会话别名。')
+})
+test('send 缺 to → byte-pinned 报错', async () => {
+  await assert.rejects(() => handlers.send({ from: 'amber-fox', body: 'x' }),
+    (e) => e.message === '缺少 to：填 "broadcast" 或某邻居别名。')
+})
+test('send 消息过长 → byte-pinned 报错', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS = '10'
+  try {
+    await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: 'x'.repeat(11) }),
+      (e) => e.message === '消息过长（11>10 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。')
+  } finally { delete process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS }
+})
+test('send 广播过频 → 静态骨架 byte-pinned（${wait} 动态）', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL = '60'
+  try {
+    await handlers.send({ from: 'amber-fox', to: 'broadcast', body: '1' })
+    await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'broadcast', body: '2' }),
+      (e) => e.message.startsWith('广播过于频繁：请再等约 ')
+        && e.message.includes('s（已设 60s 最小间隔）；紧急可改用点对点。'))
+  } finally { delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL }
+})
+test('send 自发自收 → byte-pinned 报错', async () => {
+  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'amber-fox', body: 'x' }),
+    (e) => e.message === 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
+})
+test('send 目标不在线 → byte-pinned 报错', async () => {
+  await assert.rejects(() => handlers.send({ from: 'amber-fox', to: 'ghost', body: 'x' }),
+    (e) => e.message === '目标邻居 "ghost" 不在线或不存在；先用 list 查看。')
+})
+

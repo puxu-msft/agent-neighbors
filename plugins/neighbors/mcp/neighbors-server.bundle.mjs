@@ -32568,6 +32568,18 @@ var ACTIVE_LOCKS_HEAD = "\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A";
 function lockListLine(resource, holder, state, note) {
   return `- ${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`;
 }
+var MISSING_FROM_SEND = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
+var MISSING_TO_SEND = '\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002';
+function messageTooLong(len, max) {
+  return `\u6D88\u606F\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`;
+}
+function broadcastTooFrequent(wait, min) {
+  return `\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`;
+}
+var SEND_SELF_FORBIDDEN = "to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002";
+function targetOffline(to) {
+  return `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`;
+}
 
 // common/lib/deliver.mjs
 async function maxInboxId(alias) {
@@ -32729,12 +32741,12 @@ function diag(line) {
 
 // common/lib/send-core.mjs
 async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
-  if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
-  if (!to) throw new Error('\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002');
+  if (!from) throw new Error(MISSING_FROM_SEND);
+  if (!to) throw new Error(MISSING_TO_SEND);
   assertAlias(from);
   const text = body ?? "";
   const max = messageMaxChars();
-  if (max > 0 && text.length > max) throw new Error(`\u6D88\u606F\u8FC7\u957F\uFF08${text.length}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`);
+  if (max > 0 && text.length > max) throw new Error(messageTooLong(text.length, max));
   const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
   if (expects_reply) row.expects_reply = true;
   if (wake) row.wake = true;
@@ -32743,14 +32755,14 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
     const min = broadcastMinInterval();
     if (min > 0) {
       const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: "broadcast" }), from, Date.now(), min);
-      if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
+      if (wait > 0) throw new Error(broadcastTooFrequent(wait, min));
     }
     await getMessageStore().publish({ kind: "broadcast" }, row);
     base = sentBroadcast(shortRef(row.id));
   } else {
     assertAlias(to);
-    if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
-    if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
+    if (to === from) throw new Error(SEND_SELF_FORBIDDEN);
+    if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to));
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
     base = sentTo(to, shortRef(row.id));
   }

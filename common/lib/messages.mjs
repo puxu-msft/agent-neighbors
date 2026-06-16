@@ -92,4 +92,13 @@ export function lockListLine(resource, holder, state, note) {
   return `- ${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）`
 }
 
-// 下一阶段（待逐组锁下 byte-exact）：B2 send-core 报错、D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
+// ── send-core 报错（group B2；mcp-server/ratelimit/request-reply.test 触发，server-outputs.test 逐字钉死）──
+// **注意**：send 的 `缺少 from` 引导去 SessionStart 取别名，与 C2 的 MISSING_FROM_ALIAS 措辞不同——不同变体，别并。
+export const MISSING_FROM_SEND = '缺少 from：请填入你在 SessionStart 收到的本会话别名。'
+export const MISSING_TO_SEND = '缺少 to：填 "broadcast" 或某邻居别名。'
+export function messageTooLong(len, max) { return `消息过长（${len}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。` }
+export function broadcastTooFrequent(wait, min) { return `广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。` }
+export const SEND_SELF_FORBIDDEN = 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。'
+export function targetOffline(to) { return `目标邻居 "${to}" 不在线或不存在；先用 list 查看。` }
+
+// 下一阶段（待逐组锁下 byte-exact）：D deliver 行格式、E watcher-run、F on-post、G persona、H channel 报错。
