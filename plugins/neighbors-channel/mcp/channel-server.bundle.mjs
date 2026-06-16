@@ -30967,6 +30967,8 @@ function intOption(key, def = 0) {
 }
 var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
+var heartbeatTtl = () => intOption("HEARTBEAT_TTL", 30);
+var sessionDeadTtl = () => intOption("SESSION_DEAD_TTL", 1800);
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
 }
@@ -31308,6 +31310,46 @@ function createFsMessageStore() {
   };
 }
 
+// common/lib/storage/fs/liveness.mjs
+import { readdirSync as readdirSync3 } from "node:fs";
+import { join as join5 } from "node:path";
+function createFsLivenessStore() {
+  return {
+    // 单机单时钟：beat_ts 用本机墙钟（FS 永不跨机；Redis 阶段改服务端 TIME）。
+    async beat(sid, fields = {}) {
+      return withKeyLock(`self:${sid}`, () => {
+        const cur = readJson(selfFile(sid));
+        if (!cur) return;
+        atomicWriteJson(selfFile(sid), { ...cur, ...fields, beat_ts: (/* @__PURE__ */ new Date()).toISOString() });
+      });
+    },
+    async freshness(sid) {
+      const bt = readJson(selfFile(sid))?.beat_ts;
+      if (!bt) return null;
+      const ms = Date.parse(bt);
+      return Number.isNaN(ms) ? null : Date.now() - ms;
+    },
+    async listFresh() {
+      let names;
+      try {
+        names = readdirSync3(join5(neighborsDir(), ".self"));
+      } catch {
+        return [];
+      }
+      const now = Date.now();
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const self2 = readJson(selfFile(n.slice(0, -5)));
+        if (!self2?.alias) continue;
+        const ms = self2.beat_ts ? Date.parse(self2.beat_ts) : NaN;
+        out.push({ sid: n.slice(0, -5), alias: self2.alias, ts: self2.ts ?? null, beat_ts: self2.beat_ts ?? null, ageMs: Number.isNaN(ms) ? null : now - ms });
+      }
+      return out;
+    }
+  };
+}
+
 // common/lib/storage/index.mjs
 function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
@@ -31329,6 +31371,9 @@ function getKvStore() {
 }
 function getMessageStore() {
   return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
+}
+function getLivenessStore() {
+  return singleton("liveness", () => pick2("LIVENESS", createFsLivenessStore));
 }
 
 // common/lib/timefmt.mjs
@@ -31405,11 +31450,11 @@ async function writeChanCursor(sid, cur) {
 }
 
 // common/lib/sessions.mjs
-import { readdirSync as readdirSync3, readFileSync as readFileSync2 } from "node:fs";
-import { join as join5 } from "node:path";
+import { readdirSync as readdirSync4, readFileSync as readFileSync2 } from "node:fs";
+import { join as join6 } from "node:path";
 import { homedir } from "node:os";
 function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join5(homedir(), ".claude");
+  return process.env.CLAUDE_CONFIG_DIR || join6(homedir(), ".claude");
 }
 function isAlive(pid) {
   try {
@@ -31420,14 +31465,16 @@ function isAlive(pid) {
   }
 }
 function scanRegistry() {
-  const dir = join5(claudeConfigDir(), "sessions");
+  const dir = join6(claudeConfigDir(), "sessions");
   let names;
   try {
-    names = readdirSync3(dir);
+    names = readdirSync4(dir);
   } catch {
-    return { active: [], jsonFiles: 0, shaped: 0 };
+    return { active: [], aliveSids: /* @__PURE__ */ new Set(), deadLocalSids: /* @__PURE__ */ new Set(), jsonFiles: 0, shaped: 0 };
   }
   const active = [];
+  const aliveSids = /* @__PURE__ */ new Set();
+  const deadLocalSids = /* @__PURE__ */ new Set();
   let jsonFiles = 0;
   let shaped = 0;
   for (const n of names) {
@@ -31435,36 +31482,38 @@ function scanRegistry() {
     jsonFiles++;
     let rec;
     try {
-      rec = JSON.parse(readFileSync2(join5(dir, n), "utf8"));
+      rec = JSON.parse(readFileSync2(join6(dir, n), "utf8"));
     } catch {
       continue;
     }
     if (!rec || !rec.sessionId || !Number.isInteger(rec.pid) || rec.pid <= 0) continue;
     shaped++;
-    if (!isAlive(rec.pid)) continue;
-    active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
-  }
-  return { active, jsonFiles, shaped };
-}
-function activeSessions() {
-  return scanRegistry().active;
-}
-function onlineAliases() {
-  const ours = neighborsDir();
-  const out = [];
-  for (const s of activeSessions()) {
-    if (!s.cwd) continue;
-    let nd;
-    try {
-      nd = neighborsDirFor(s.cwd);
-    } catch {
+    if (!isAlive(rec.pid)) {
+      deadLocalSids.add(rec.sessionId);
       continue;
     }
-    if (nd !== ours) continue;
-    const self2 = readJson(selfFile(s.sessionId));
-    if (self2?.alias) out.push({ alias: self2.alias, sid: s.sessionId, joinedAt: self2.ts });
+    aliveSids.add(rec.sessionId);
+    active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
   }
-  return out;
+  return { active, aliveSids, deadLocalSids, jsonFiles, shaped };
+}
+function localPidLiveness() {
+  const { aliveSids, deadLocalSids } = scanRegistry();
+  return { aliveSids, deadLocalSids };
+}
+function aliveStateFromRec(rec, aliveSids, deadLocalSids) {
+  if (deadLocalSids.has(rec.sid)) return "DEAD";
+  const fresh = rec.ageMs !== null && rec.ageMs < heartbeatTtl() * 1e3;
+  if (aliveSids.has(rec.sid)) return fresh ? "ENGAGED" : "AMBIGUOUS";
+  if (rec.ageMs === null) return "DEAD";
+  if (fresh) return "ENGAGED";
+  if (rec.ageMs < sessionDeadTtl() * 1e3) return "AMBIGUOUS";
+  return "DEAD";
+}
+async function onlineAliases() {
+  const fresh = await getLivenessStore().listFresh();
+  const { aliveSids, deadLocalSids } = localPidLiveness();
+  return fresh.filter((rec) => aliveStateFromRec(rec, aliveSids, deadLocalSids) !== "DEAD").map((rec) => ({ alias: rec.alias, sid: rec.sid, joinedAt: rec.ts ?? rec.joinedAt ?? null }));
 }
 
 // common/lib/ratelimit.mjs
@@ -31650,7 +31699,7 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
   } else {
     assertAlias(to);
     if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
-    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
+    if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
     base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
   }

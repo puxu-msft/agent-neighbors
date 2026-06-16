@@ -16,7 +16,7 @@ if (!sid) process.exit(0)
 
 let alias = readSelf(sid)?.alias
 if (!alias) {
-  alias = generateAlias(onlineAliases().map((o) => o.alias))
+  alias = generateAlias((await onlineAliases()).map((o) => o.alias))
   const maxB = maxId(broadcastDir())
   if (maxB !== null) await writeCursor(sid, { broadcast: maxB })
 }

@@ -29,7 +29,7 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
   } else {
     assertAlias(to)
     if (to === from) throw new Error('to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。')
-    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
+    if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(`目标邻居 "${to}" 不在线或不存在；先用 list 查看。`)
     await getMessageStore().publish({ kind: 'inbox', alias: to, box: 'new' }, row); base = `已发送给 ${to}（id=${row.id}）。`
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)

@@ -42,7 +42,7 @@ export const handlers = {
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
   async send(a) { return sendMessage(a) },
   async list() {
-    const list = listWithStatus()
+    const list = await listWithStatus()
     if (list.length === 0) {
       if (registryLooksStale()) return '（在线发现可能已失效：注册表里有会话文件但均无法识别，疑因平台升级改了格式。消息收发不受影响；若持续，请更新 neighbors 插件。）'
       return '当前没有其他在线邻居。'

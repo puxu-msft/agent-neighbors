@@ -31,7 +31,7 @@ export function createFsLivenessStore() {
         const self = readJson(selfFile(n.slice(0, -5)))
         if (!self?.alias) continue
         const ms = self.beat_ts ? Date.parse(self.beat_ts) : NaN
-        out.push({ sid: n.slice(0, -5), alias: self.alias, beat_ts: self.beat_ts ?? null, ageMs: Number.isNaN(ms) ? null : now - ms })
+        out.push({ sid: n.slice(0, -5), alias: self.alias, ts: self.ts ?? null, beat_ts: self.beat_ts ?? null, ageMs: Number.isNaN(ms) ? null : now - ms })
       }
       return out
     },

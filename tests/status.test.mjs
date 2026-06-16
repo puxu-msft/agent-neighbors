@@ -18,10 +18,10 @@ test('set/get 覆盖', () => {
   setStatus('amber-fox', '改为审查'); assert.equal(getStatus('amber-fox').text, '改为审查')
 })
 test('get 不存在 null', () => assert.equal(getStatus('nobody'), null))
-test('listWithStatus 联表活跃邻居与状态（含 statusTs）', () => {
+test('listWithStatus 联表活跃邻居与状态（含 statusTs）', async () => {
   registerActive('amber-fox', 's1'); registerActive('jade-owl', 's2')
   setStatus('amber-fox', '正在写测试')
-  const list = listWithStatus()
+  const list = await listWithStatus()
   const a = list.find((x) => x.alias === 'amber-fox')
   assert.equal(a.text, '正在写测试')
   assert.ok(a.statusTs, '有状态者带 statusTs')

@@ -37,7 +37,7 @@ if (lockRes) {
     watchDirs: [locksDir()],
     predicate: async () => { try { return await lockFree(lockRes) } catch { return true } },
     timeoutMs: lockWaitTimeout() * 1000, tickMs,
-    onTick: () => { beat(sid, 'waiting'); return null }, // 持有者死 → lockFree 真 → predicate 命中（无需单列 holder-gone）
+    onTick: async () => { await beat(sid, 'waiting'); return null }, // 持有者死 → lockFree 真 → predicate 命中（无需单列 holder-gone）
     whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',
   })
   console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
@@ -55,7 +55,7 @@ if (replyTo) {
     // 精确 reply_to 匹配，或（已知应答方时）对端发来任何新消息——容错未线程化的应答
     predicate: async () => (await hasReply(alias, replyTo)) || (responder ? await hasFromAfter(alias, responder, sinceId) : false),
     timeoutMs: requestDefaultTimeout() * 1000, tickMs,
-    onTick: () => { beat(sid, 'waiting'); return responder && aliveState(responder) === 'DEAD' ? 'responder-gone' : null },
+    onTick: async () => { await beat(sid, 'waiting'); return responder && (await aliveState(responder)) === 'DEAD' ? 'responder-gone' : null },
     whyPreexisting: 'reply-arrived', whyMet: 'reply-arrived',
   })
   console.log(`NEIGHBORS_WATCH_FIRE cond=reply reqId=${replyTo} why=${why} at=${stamp()}`)

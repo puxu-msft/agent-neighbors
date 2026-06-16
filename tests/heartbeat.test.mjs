@@ -15,35 +15,35 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
 })
 
-test('writeSelf 播种 beat_ts/state；beat 刷新且保留身份', () => {
+test('writeSelf 播种 beat_ts/state；beat 刷新且保留身份', async () => {
   writeSelf('s1', 'amber-fox')
   const a = readSelf('s1')
   assert.equal(a.alias, 'amber-fox'); assert.ok(a.beat_ts); assert.equal(a.state, 'active')
-  beat('s1', 'waiting')
+  await beat('s1', 'waiting')
   const b = readSelf('s1')
   assert.equal(b.alias, 'amber-fox'); assert.equal(b.session_id, 's1')
   assert.equal(b.state, 'waiting'); assert.ok(Date.parse(b.beat_ts) >= Date.parse(a.beat_ts))
 })
 
-test('beat：.self 不存在则 no-op（不创建）', () => {
-  beat('ghost', 'active')
+test('beat：.self 不存在则 no-op（不创建）', async () => {
+  await beat('ghost', 'active')
   assert.equal(readSelf('ghost'), null)
 })
 
-test('aliveState：活 + beat 新鲜 → ENGAGED', () => {
+test('aliveState：活 + beat 新鲜 → ENGAGED', async () => {
   registerActive('amber-fox', 's1')
-  assert.equal(aliveState('amber-fox'), 'ENGAGED')
+  assert.equal(await aliveState('amber-fox'), 'ENGAGED')
 })
 
-test('aliveState：pid 活但 beat 陈旧 → AMBIGUOUS', () => {
+test('aliveState：pid 活但 beat 陈旧 → AMBIGUOUS', async () => {
   registerActive('amber-fox', 's1')
   const self = readSelf('s1')
   atomicWriteJson(selfFile('s1'), { ...self, beat_ts: new Date(Date.now() - 3600_000).toISOString() })
-  assert.equal(aliveState('amber-fox'), 'AMBIGUOUS')
+  assert.equal(await aliveState('amber-fox'), 'AMBIGUOUS')
 })
 
-test('aliveState：无存活会话持此别名 → DEAD', () => {
+test('aliveState：无存活会话持此别名 → DEAD', async () => {
   writeSelf('s1', 'amber-fox')
   registerRaw('s1', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30) // 几乎不可能存在的 pid
-  assert.equal(aliveState('amber-fox'), 'DEAD')
+  assert.equal(await aliveState('amber-fox'), 'DEAD')
 })

@@ -10,7 +10,7 @@ import { gc, gcBroadcast, gcInboxCur, gcDeadSessions } from '../common/lib/gc.mj
 import { writeSelf } from '../common/lib/identity.mjs'
 import { setStatus } from '../common/lib/status.mjs'
 import { bumpChain } from '../common/lib/contchain.mjs'
-import { registerActive } from './helpers.mjs'
+import { registerActive, registerRaw } from './helpers.mjs'
 
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
@@ -66,6 +66,9 @@ const NOW = 1_000_000_000_000
 const ageSelf = (sid, daysAgo) => { const s = (NOW - daysAgo * DAY) / 1000; utimesSync(selfFile(sid), s, s) }
 async function seedDead(sid, alias) {
   writeSelf(sid, alias)
+  // §6.0 倒置后“在线”由 listFresh(.self beat) + 本机 PID 快路径判定：写一条死 PID 注册表项，
+  // 使该会话经 deadLocalSids 快路径被判为 DEAD（保旧单机 FS 语义：无活 PID = 死），其别名键方可被 GC 清理。
+  registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
   await writeCursor(sid, { broadcast: '01A' })
   await bumpChain(sid) // .cursors/<sid>.cont.json
   setStatus(alias, 'x')
@@ -76,7 +79,7 @@ async function seedDead(sid, alias) {
 test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
   registerActive('amber-fox', 'liveSid') // 注册表非空
-  gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(selfFile('deadSid')))
   assert.ok(!existsSync(cursorFile('deadSid')))
   assert.ok(!existsSync(contFile('deadSid')))
@@ -88,20 +91,20 @@ test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', asyn
 test('gcDeadSessions 死但未逾保留期 → 保留', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
   registerActive('amber-fox', 'liveSid')
-  gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(existsSync(selfFile('deadSid')))
 })
 
 test('gcDeadSessions 注册表空 → 整体跳过', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
-  gcDeadSessions(NOW, 30 * DAY, null) // 未 registerActive → active 空
+  await gcDeadSessions(NOW, 30 * DAY, null) // 未 registerActive → active 空
   assert.ok(existsSync(selfFile('deadSid')))
 })
 
 test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', async () => {
   await seedDead('curSid', 'violet-crane'); ageSelf('curSid', 31)
   registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
-  gcDeadSessions(NOW, 30 * DAY, 'curSid')
+  await gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(existsSync(selfFile('curSid')))
   assert.ok(existsSync(cursorFile('curSid')))
   assert.ok(existsSync(inboxDir('violet-crane')))
@@ -111,7 +114,7 @@ test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键'
   await seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
   registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
   setStatus('amber-fox', 'live') // 属活会话
-  gcDeadSessions(NOW, 30 * DAY, 'liveSid')
+  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!existsSync(selfFile('deadSid')))   // sid 键删
   assert.ok(existsSync(statusFile('amber-fox'))) // 别名键保留
   assert.ok(existsSync(inboxDir('amber-fox')))

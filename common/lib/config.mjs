@@ -30,6 +30,10 @@ export function idleWakeMode() {
 // 心跳新鲜窗口（秒，liveness 类）：beat 在此窗口内 = ENGAGED。默认 30（容长工具调用）；0/非法 → 默认。
 export const heartbeatTtl = () => intOption('HEARTBEAT_TTL', 30)
 
+// liveness DEAD 判定宽窗（秒）：跨机 / 无本机 PID 快路径时，按 beat 新鲜度兜底判 DEAD 的上限。
+// 须 ≫ heartbeatTtl：beat 超此窗口未刷新且无活 PID → DEAD。默认 1800（分钟级）；0/非法 → 默认。
+export const sessionDeadTtl = () => intOption('SESSION_DEAD_TTL', 1800)
+
 // 锁租约：持有者 beat 超此秒数未刷新 → 视同遗弃可回收（beat 自动续约的窗口）。默认 1800（分钟级）。
 export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
 

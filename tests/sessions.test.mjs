@@ -21,18 +21,22 @@ function writeRegistry(name, content) {
   mkdirSync(sdir, { recursive: true })
   writeFileSync(join(sdir, name), content)
 }
-test('onlineAliases 只返回 活跃+同作用域+有.self 的别名', () => {
+test('onlineAliases 只返回 活跃+同作用域+有.self 的别名', async () => {
   registerActive('jade-owl', 'sidJade')
+  // 跨作用域会话：其 .self 落在另一作用域目录（§6.0 倒置后作用域由 .self 所在目录决定，
+  // 而非注册表 cwd）——切 NEIGHBORS_PROJECT_DIR 使 crimson-bear 的 .self 写入 other 作用域。
   const other = realpathSync(mkdtempSync(join(tmpdir(), 'other-')))
+  process.env.NEIGHBORS_PROJECT_DIR = other
   registerActive('crimson-bear', 'sidOther', other)
+  process.env.NEIGHBORS_PROJECT_DIR = proj
   writeSelf('sidDead', 'dead-fox'); registerRaw('sidDead', proj, 2147483646)
   registerRaw('sidNoSelf', proj, process.pid)
-  assert.deepEqual(onlineAliases().map((o) => o.alias).sort(), ['jade-owl'])
+  assert.deepEqual((await onlineAliases()).map((o) => o.alias).sort(), ['jade-owl'])
 })
-test('注册表目录不存在 → 空', () => {
+test('注册表目录不存在 → 空', async () => {
   process.env.CLAUDE_CONFIG_DIR = join(proj, 'nonexistent')
   assert.deepEqual(activeSessions(), [])
-  assert.deepEqual(onlineAliases(), [])
+  assert.deepEqual(await onlineAliases(), [])
 })
 test('registryLooksStale：无目录 → false（按"无人"处理，非格式坏）', () => {
   process.env.CLAUDE_CONFIG_DIR = join(proj, 'nonexistent')

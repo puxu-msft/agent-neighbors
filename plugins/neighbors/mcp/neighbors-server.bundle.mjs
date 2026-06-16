@@ -30969,6 +30969,7 @@ var broadcastMinInterval = () => intOption("BROADCAST_MIN_INTERVAL");
 var messageMaxChars = () => intOption("MESSAGE_MAX_CHARS");
 var statusMaxChars = () => intOption("STATUS_MAX_CHARS");
 var heartbeatTtl = () => intOption("HEARTBEAT_TTL", 30);
+var sessionDeadTtl = () => intOption("SESSION_DEAD_TTL", 1800);
 var lockHoldTtl = () => intOption("LOCK_HOLD_TTL", 1800);
 function neighborsScope() {
   return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? "").trim().toLowerCase() === "repo" ? "repo" : "worktree";
@@ -31165,11 +31166,206 @@ function shortRef(id) {
 }
 
 // common/lib/sessions.mjs
-import { readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { readdirSync as readdirSync4, readFileSync as readFileSync2 } from "node:fs";
+import { join as join6 } from "node:path";
 import { homedir } from "node:os";
+
+// common/lib/storage/mutex.mjs
+var tails = /* @__PURE__ */ new Map();
+async function withKeyLock(key, fn) {
+  const prev = tails.get(key) ?? Promise.resolve();
+  let release;
+  const mine = new Promise((res) => {
+    release = res;
+  });
+  tails.set(key, mine);
+  try {
+    await prev;
+  } catch {
+  }
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (tails.get(key) === mine) tails.delete(key);
+  }
+}
+
+// common/lib/storage/fs/message.mjs
+import { join as join3 } from "node:path";
+import { unlinkSync } from "node:fs";
+var ID_RE = /^[A-Za-z0-9_-]+$/;
+function loc(channel) {
+  if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
+  if (channel.kind === "inbox") {
+    const box = channel.box || "new";
+    return { dir: box === "cur" ? inboxCur(channel.alias) : inboxNew(channel.alias), tmp: inboxTmp(channel.alias) };
+  }
+  throw new Error(`\u672A\u77E5 channel\uFF1A${JSON.stringify(channel)}`);
+}
+function createFsMessageStore() {
+  return {
+    // FS 排序令牌 = msg.id（单机单时钟）。返回 order 以统一契约（Redis 阶段返回 seq）。
+    async publish(channel, msg) {
+      const { dir, tmp } = loc(channel);
+      writeMessage(dir, tmp, msg);
+      return { order: msg.id };
+    },
+    async list(channel) {
+      const { dir } = loc(channel);
+      return listMessages(dir).map((m) => ({ ...m, _order: m.id }));
+    },
+    async maxId(channel) {
+      const { dir } = loc(channel);
+      return maxId(dir);
+    },
+    // 单一胜出：用 O_EXCL 抢建 cur/<id>（Win32 rename 非可靠单胜出，createJsonExclusive 在 Win32+POSIX 皆原子独占）。
+    // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
+    async claim(alias, id) {
+      if (!ID_RE.test(id)) return false;
+      const src = join3(inboxNew(alias), `${id}.json`);
+      const dst = join3(inboxCur(alias), `${id}.json`);
+      const msg = readJson(src);
+      if (!msg) return false;
+      const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
+      try {
+        unlinkSync(src);
+      } catch {
+      }
+      return won;
+    }
+  };
+}
+
+// common/lib/storage/fs/lock.mjs
+import { readdirSync as readdirSync2, unlinkSync as unlinkSync2, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { join as join4 } from "node:path";
+var ID_RE2 = /^[A-Za-z0-9_-]+$/;
+function lockPath(id) {
+  if (!ID_RE2.test(id)) throw new Error(`\u975E\u6CD5 lockId\uFF1A${id}`);
+  return join4(locksDir(), `${id}.json`);
+}
+var capSeq = 0;
+function captureUnlink(id) {
+  const cap = join4(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
+  try {
+    mkdirSync3(lockCapDir(), { recursive: true });
+    renameSync2(lockPath(id), cap);
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  try {
+    unlinkSync2(cap);
+  } catch {
+  }
+}
+function createFsLockStore() {
+  return {
+    async tryCreate(id, rec) {
+      return createJsonExclusive(lockPath(id), rec);
+    },
+    async read(id) {
+      return readJson(lockPath(id));
+    },
+    async list() {
+      let names;
+      try {
+        names = readdirSync2(locksDir());
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const rec = readJson(join4(locksDir(), n));
+        if (rec) out.push({ id: n.slice(0, -5), ...rec });
+      }
+      return out;
+    },
+    async remove(id, lease) {
+      const rec = readJson(lockPath(id));
+      if (!rec) return;
+      if (lease != null && rec.lease !== lease) return;
+      captureUnlink(id);
+    },
+    async steal(id, lease) {
+      const rec = readJson(lockPath(id));
+      if (rec && lease != null && rec.lease !== lease) return;
+      captureUnlink(id);
+    }
+  };
+}
+
+// common/lib/storage/fs/liveness.mjs
+import { readdirSync as readdirSync3 } from "node:fs";
+import { join as join5 } from "node:path";
+function createFsLivenessStore() {
+  return {
+    // 单机单时钟：beat_ts 用本机墙钟（FS 永不跨机；Redis 阶段改服务端 TIME）。
+    async beat(sid, fields = {}) {
+      return withKeyLock(`self:${sid}`, () => {
+        const cur = readJson(selfFile(sid));
+        if (!cur) return;
+        atomicWriteJson(selfFile(sid), { ...cur, ...fields, beat_ts: (/* @__PURE__ */ new Date()).toISOString() });
+      });
+    },
+    async freshness(sid) {
+      const bt = readJson(selfFile(sid))?.beat_ts;
+      if (!bt) return null;
+      const ms = Date.parse(bt);
+      return Number.isNaN(ms) ? null : Date.now() - ms;
+    },
+    async listFresh() {
+      let names;
+      try {
+        names = readdirSync3(join5(neighborsDir(), ".self"));
+      } catch {
+        return [];
+      }
+      const now = Date.now();
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const self2 = readJson(selfFile(n.slice(0, -5)));
+        if (!self2?.alias) continue;
+        const ms = self2.beat_ts ? Date.parse(self2.beat_ts) : NaN;
+        out.push({ sid: n.slice(0, -5), alias: self2.alias, ts: self2.ts ?? null, beat_ts: self2.beat_ts ?? null, ageMs: Number.isNaN(ms) ? null : now - ms });
+      }
+      return out;
+    }
+  };
+}
+
+// common/lib/storage/index.mjs
+function backendFor(port) {
+  const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
+  const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || "").toLowerCase();
+  return per || g;
+}
+function pick2(port, fsMake) {
+  const b = backendFor(port);
+  if (b !== "fs") throw new Error(`\u9636\u6BB5 1 \u4EC5\u652F\u6301 fs \u540E\u7AEF\uFF08${port}=${b}\uFF09\uFF1BRedis \u5728\u9636\u6BB5 2`);
+  return fsMake();
+}
+var singletons = /* @__PURE__ */ new Map();
+function singleton(name, make) {
+  if (!singletons.has(name)) singletons.set(name, make());
+  return singletons.get(name);
+}
+function getMessageStore() {
+  return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
+}
+function getLockStore() {
+  return singleton("lock", () => pick2("LOCKS", createFsLockStore));
+}
+function getLivenessStore() {
+  return singleton("liveness", () => pick2("LIVENESS", createFsLivenessStore));
+}
+
+// common/lib/sessions.mjs
 function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join3(homedir(), ".claude");
+  return process.env.CLAUDE_CONFIG_DIR || join6(homedir(), ".claude");
 }
 function isAlive(pid) {
   try {
@@ -31180,14 +31376,16 @@ function isAlive(pid) {
   }
 }
 function scanRegistry() {
-  const dir = join3(claudeConfigDir(), "sessions");
+  const dir = join6(claudeConfigDir(), "sessions");
   let names;
   try {
-    names = readdirSync2(dir);
+    names = readdirSync4(dir);
   } catch {
-    return { active: [], jsonFiles: 0, shaped: 0 };
+    return { active: [], aliveSids: /* @__PURE__ */ new Set(), deadLocalSids: /* @__PURE__ */ new Set(), jsonFiles: 0, shaped: 0 };
   }
   const active = [];
+  const aliveSids = /* @__PURE__ */ new Set();
+  const deadLocalSids = /* @__PURE__ */ new Set();
   let jsonFiles = 0;
   let shaped = 0;
   for (const n of names) {
@@ -31195,40 +31393,42 @@ function scanRegistry() {
     jsonFiles++;
     let rec;
     try {
-      rec = JSON.parse(readFileSync2(join3(dir, n), "utf8"));
+      rec = JSON.parse(readFileSync2(join6(dir, n), "utf8"));
     } catch {
       continue;
     }
     if (!rec || !rec.sessionId || !Number.isInteger(rec.pid) || rec.pid <= 0) continue;
     shaped++;
-    if (!isAlive(rec.pid)) continue;
+    if (!isAlive(rec.pid)) {
+      deadLocalSids.add(rec.sessionId);
+      continue;
+    }
+    aliveSids.add(rec.sessionId);
     active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
   }
-  return { active, jsonFiles, shaped };
+  return { active, aliveSids, deadLocalSids, jsonFiles, shaped };
 }
-function activeSessions() {
-  return scanRegistry().active;
+function localPidLiveness() {
+  const { aliveSids, deadLocalSids } = scanRegistry();
+  return { aliveSids, deadLocalSids };
 }
 function registryLooksStale() {
   const { jsonFiles, shaped } = scanRegistry();
   return jsonFiles > 0 && shaped === 0;
 }
-function onlineAliases() {
-  const ours = neighborsDir();
-  const out = [];
-  for (const s of activeSessions()) {
-    if (!s.cwd) continue;
-    let nd;
-    try {
-      nd = neighborsDirFor(s.cwd);
-    } catch {
-      continue;
-    }
-    if (nd !== ours) continue;
-    const self2 = readJson(selfFile(s.sessionId));
-    if (self2?.alias) out.push({ alias: self2.alias, sid: s.sessionId, joinedAt: self2.ts });
-  }
-  return out;
+function aliveStateFromRec(rec, aliveSids, deadLocalSids) {
+  if (deadLocalSids.has(rec.sid)) return "DEAD";
+  const fresh = rec.ageMs !== null && rec.ageMs < heartbeatTtl() * 1e3;
+  if (aliveSids.has(rec.sid)) return fresh ? "ENGAGED" : "AMBIGUOUS";
+  if (rec.ageMs === null) return "DEAD";
+  if (fresh) return "ENGAGED";
+  if (rec.ageMs < sessionDeadTtl() * 1e3) return "AMBIGUOUS";
+  return "DEAD";
+}
+async function onlineAliases() {
+  const fresh = await getLivenessStore().listFresh();
+  const { aliveSids, deadLocalSids } = localPidLiveness();
+  return fresh.filter((rec) => aliveStateFromRec(rec, aliveSids, deadLocalSids) !== "DEAD").map((rec) => ({ alias: rec.alias, sid: rec.sid, joinedAt: rec.ts ?? rec.joinedAt ?? null }));
 }
 
 // common/lib/status.mjs
@@ -31238,8 +31438,8 @@ function setStatus(alias, text) {
 function getStatus(alias) {
   return readJson(statusFile(alias));
 }
-function listWithStatus() {
-  return onlineAliases().map((o) => {
+async function listWithStatus() {
+  return (await onlineAliases()).map((o) => {
     const s = getStatus(o.alias);
     return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
   });
@@ -31282,177 +31482,28 @@ function conflict(a, b) {
   return isPrefix(pa, pb) || isPrefix(pb, pa);
 }
 
-// common/lib/identity.mjs
-function readSelf(sid) {
-  return readJson(selfFile(sid));
-}
-
 // common/lib/heartbeat.mjs
-function lastBeatMs(alias) {
-  const matches = onlineAliases().filter((o) => o.alias === alias);
-  let best = null;
-  for (const m of matches) {
-    const bt = readSelf(m.sid)?.beat_ts;
-    if (!bt) continue;
-    const ms = Date.parse(bt);
-    if (!Number.isNaN(ms) && (best === null || ms > best)) best = ms;
+async function lastBeatMs(alias) {
+  const fresh = await getLivenessStore().listFresh();
+  let minAge = null;
+  for (const r of fresh) {
+    if (r.alias !== alias || r.ageMs === null) continue;
+    if (minAge === null || r.ageMs < minAge) minAge = r.ageMs;
+  }
+  return minAge === null ? null : Date.now() - minAge;
+}
+async function aliveState(alias) {
+  const fresh = await getLivenessStore().listFresh();
+  const recs = fresh.filter((r) => r.alias === alias);
+  if (!recs.length) return "DEAD";
+  const { aliveSids, deadLocalSids } = localPidLiveness();
+  let best = "DEAD";
+  for (const r of recs) {
+    const s = aliveStateFromRec(r, aliveSids, deadLocalSids);
+    if (s === "ENGAGED") return "ENGAGED";
+    if (s === "AMBIGUOUS") best = "AMBIGUOUS";
   }
   return best;
-}
-function aliveState(alias) {
-  const beat = lastBeatMs(alias);
-  if (beat === null) return "DEAD";
-  return Date.now() - beat < heartbeatTtl() * 1e3 ? "ENGAGED" : "AMBIGUOUS";
-}
-
-// common/lib/storage/mutex.mjs
-var tails = /* @__PURE__ */ new Map();
-async function withKeyLock(key, fn) {
-  const prev = tails.get(key) ?? Promise.resolve();
-  let release;
-  const mine = new Promise((res) => {
-    release = res;
-  });
-  tails.set(key, mine);
-  try {
-    await prev;
-  } catch {
-  }
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (tails.get(key) === mine) tails.delete(key);
-  }
-}
-
-// common/lib/storage/fs/message.mjs
-import { join as join4 } from "node:path";
-import { unlinkSync } from "node:fs";
-var ID_RE = /^[A-Za-z0-9_-]+$/;
-function loc(channel) {
-  if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
-  if (channel.kind === "inbox") {
-    const box = channel.box || "new";
-    return { dir: box === "cur" ? inboxCur(channel.alias) : inboxNew(channel.alias), tmp: inboxTmp(channel.alias) };
-  }
-  throw new Error(`\u672A\u77E5 channel\uFF1A${JSON.stringify(channel)}`);
-}
-function createFsMessageStore() {
-  return {
-    // FS 排序令牌 = msg.id（单机单时钟）。返回 order 以统一契约（Redis 阶段返回 seq）。
-    async publish(channel, msg) {
-      const { dir, tmp } = loc(channel);
-      writeMessage(dir, tmp, msg);
-      return { order: msg.id };
-    },
-    async list(channel) {
-      const { dir } = loc(channel);
-      return listMessages(dir).map((m) => ({ ...m, _order: m.id }));
-    },
-    async maxId(channel) {
-      const { dir } = loc(channel);
-      return maxId(dir);
-    },
-    // 单一胜出：用 O_EXCL 抢建 cur/<id>（Win32 rename 非可靠单胜出，createJsonExclusive 在 Win32+POSIX 皆原子独占）。
-    // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
-    async claim(alias, id) {
-      if (!ID_RE.test(id)) return false;
-      const src = join4(inboxNew(alias), `${id}.json`);
-      const dst = join4(inboxCur(alias), `${id}.json`);
-      const msg = readJson(src);
-      if (!msg) return false;
-      const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
-      try {
-        unlinkSync(src);
-      } catch {
-      }
-      return won;
-    }
-  };
-}
-
-// common/lib/storage/fs/lock.mjs
-import { readdirSync as readdirSync3, unlinkSync as unlinkSync2, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
-import { join as join5 } from "node:path";
-var ID_RE2 = /^[A-Za-z0-9_-]+$/;
-function lockPath(id) {
-  if (!ID_RE2.test(id)) throw new Error(`\u975E\u6CD5 lockId\uFF1A${id}`);
-  return join5(locksDir(), `${id}.json`);
-}
-var capSeq = 0;
-function captureUnlink(id) {
-  const cap = join5(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
-  try {
-    mkdirSync3(lockCapDir(), { recursive: true });
-    renameSync2(lockPath(id), cap);
-  } catch (e) {
-    if (e.code === "ENOENT") return;
-    throw e;
-  }
-  try {
-    unlinkSync2(cap);
-  } catch {
-  }
-}
-function createFsLockStore() {
-  return {
-    async tryCreate(id, rec) {
-      return createJsonExclusive(lockPath(id), rec);
-    },
-    async read(id) {
-      return readJson(lockPath(id));
-    },
-    async list() {
-      let names;
-      try {
-        names = readdirSync3(locksDir());
-      } catch {
-        return [];
-      }
-      const out = [];
-      for (const n of names) {
-        if (!n.endsWith(".json")) continue;
-        const rec = readJson(join5(locksDir(), n));
-        if (rec) out.push({ id: n.slice(0, -5), ...rec });
-      }
-      return out;
-    },
-    async remove(id, lease) {
-      const rec = readJson(lockPath(id));
-      if (!rec) return;
-      if (lease != null && rec.lease !== lease) return;
-      captureUnlink(id);
-    },
-    async steal(id, lease) {
-      const rec = readJson(lockPath(id));
-      if (rec && lease != null && rec.lease !== lease) return;
-      captureUnlink(id);
-    }
-  };
-}
-
-// common/lib/storage/index.mjs
-function backendFor(port) {
-  const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || "fs").toLowerCase();
-  const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || "").toLowerCase();
-  return per || g;
-}
-function pick2(port, fsMake) {
-  const b = backendFor(port);
-  if (b !== "fs") throw new Error(`\u9636\u6BB5 1 \u4EC5\u652F\u6301 fs \u540E\u7AEF\uFF08${port}=${b}\uFF09\uFF1BRedis \u5728\u9636\u6BB5 2`);
-  return fsMake();
-}
-var singletons = /* @__PURE__ */ new Map();
-function singleton(name, make) {
-  if (!singletons.has(name)) singletons.set(name, make());
-  return singletons.get(name);
-}
-function getMessageStore() {
-  return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
-}
-function getLockStore() {
-  return singleton("lock", () => pick2("LOCKS", createFsLockStore));
 }
 
 // common/lib/locks.mjs
@@ -31465,8 +31516,9 @@ function isLockRec(rec) {
 async function listLocks() {
   return (await getLockStore().list()).filter(isLockRec);
 }
-function reclaimable(rec, now = Date.now()) {
-  const beat = lastBeatMs(rec.holder_alias);
+async function reclaimable(rec, now = Date.now()) {
+  if (await aliveState(rec.holder_alias) === "DEAD") return true;
+  const beat = await lastBeatMs(rec.holder_alias);
   if (beat === null) return true;
   const holdMs = lockHoldTtl() * 1e3;
   if (holdMs > 0 && now - beat >= holdMs) return true;
@@ -31492,7 +31544,7 @@ function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
       let live = null;
       for (const rec2 of await listLocks()) {
         if (!overlapsCanon(rec2.resource, canonical)) continue;
-        if (reclaimable(rec2)) {
+        if (await reclaimable(rec2)) {
           await store.steal(rec2.id, rec2.lease);
           continue;
         }
@@ -31501,13 +31553,15 @@ function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
       }
       if (live) {
         if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
-        return { held: false, resource: canonical, holder: live.holder_alias, holderState: aliveState(live.holder_alias), conflictResource: live.resource };
+        return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
       }
       const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
       if (note) rec.note = String(note);
       if (!await store.tryCreate(id, rec)) continue;
       const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id });
-      const rivals = (await listLocks()).filter((r) => r.id !== id && !reclaimable(r) && overlapsCanon(r.resource, canonical));
+      const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
+      const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
+      const rivals = overlapping.filter((_, i) => !ovRecl[i]);
       if (rivals.some((r) => keyOf(r) < mineKey)) {
         await store.remove(id, rec.lease);
         continue;
@@ -31528,14 +31582,17 @@ async function lockRelease(resource, holderAlias) {
   return { released: true, resource: canonical };
 }
 async function lockList() {
-  return (await listLocks()).filter((r) => !reclaimable(r)).map((r) => ({
+  const recs = await listLocks();
+  const recl = await Promise.all(recs.map((r) => reclaimable(r)));
+  const live = recs.filter((_, i) => !recl[i]);
+  return Promise.all(live.map(async (r) => ({
     resource: r.resource,
     holder: r.holder_alias,
-    state: aliveState(r.holder_alias),
+    state: await aliveState(r.holder_alias),
     acquired_ts: r.acquired_ts,
     ttl_s: r.ttl_s || 0,
     note: r.note
-  }));
+  })));
 }
 
 // common/lib/ratelimit.mjs
@@ -31721,7 +31778,7 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
   } else {
     assertAlias(to);
     if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
-    if (!onlineAliases().some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
+    if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
     base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
   }
@@ -31771,7 +31828,7 @@ var handlers = {
     return sendMessage(a);
   },
   async list() {
-    const list = listWithStatus();
+    const list = await listWithStatus();
     if (list.length === 0) {
       if (registryLooksStale()) return "\uFF08\u5728\u7EBF\u53D1\u73B0\u53EF\u80FD\u5DF2\u5931\u6548\uFF1A\u6CE8\u518C\u8868\u91CC\u6709\u4F1A\u8BDD\u6587\u4EF6\u4F46\u5747\u65E0\u6CD5\u8BC6\u522B\uFF0C\u7591\u56E0\u5E73\u53F0\u5347\u7EA7\u6539\u4E86\u683C\u5F0F\u3002\u6D88\u606F\u6536\u53D1\u4E0D\u53D7\u5F71\u54CD\uFF1B\u82E5\u6301\u7EED\uFF0C\u8BF7\u66F4\u65B0 neighbors \u63D2\u4EF6\u3002\uFF09";
       return "\u5F53\u524D\u6CA1\u6709\u5176\u4ED6\u5728\u7EBF\u90BB\u5C45\u3002";

@@ -12,7 +12,7 @@ const sid = input.session_id
 if (!sid) process.exit(0)
 const alias = aliasForSession(sid)
 if (!alias) process.exit(0)
-beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）
+await beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）
 
 const { messages, commit } = await collectUnread(sid, alias)
 // 内容去重（仅 EXPLICIT channel 模式，env-agnostic 读标记）：channel 已推送的消息不再经钩子重复注入，
