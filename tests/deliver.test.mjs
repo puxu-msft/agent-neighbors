@@ -28,6 +28,31 @@ test('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
   assert.equal(listMessages(inboxCur('amber-fox')).length, 1)
   assert.equal((await collectUnread('s1', 'amber-fox')).messages.length, 0)
 })
+test('崩溃残留对账：new∩cur 的 id 不重复投递，但仍 claim 清掉残留 new（FS claim 两步崩溃自愈）', async () => {
+  // 模拟 FS claim 崩在「建 cur 后、删 new 前」：同一 id 同时在 new∩cur（cur=已认领=已投递过）。
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01S', 'jade-owl', 'amber-fox', '残留'))
+  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { ...msg('01S', 'jade-owl', 'amber-fox', '残留'), claimed_ts: 't' })
+  // 另有一条正常未认领的 new。
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01N', 'jade-owl', 'amber-fox', '新'))
+  const r = await collectUnread('s1', 'amber-fox')
+  assert.deepEqual(r.messages.map((m) => m.id).sort(), ['01N'], '残留(已认领)不重复投递；正常新消息照投')
+  // 残留 01S 在 collectUnread 内即被自愈清掉（不待 commit）；只剩正常 01N 待 commit。
+  assert.deepEqual(listMessages(inboxNew('amber-fox')).map((m) => m.id).sort(), ['01N'], '残留 new 即时自愈，仅留正常 new')
+  await r.commit()
+  assert.equal(listMessages(inboxNew('amber-fox')).length, 0, 'commit 后 new 清空')
+  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id).sort(), ['01N', '01S'], '两 id 均在 cur')
+})
+test('崩溃残留对账·stranded-only：不投递、hasUnread 不误唤醒、即时自愈（不待 commit/不靠后续消息）', async () => {
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), msg('01S', 'jade-owl', 'amber-fox', '残留'))
+  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { ...msg('01S', 'jade-owl', 'amber-fox', '残留'), claimed_ts: 't' })
+  // hasUnread 与 collectUnread 投递判定对称：残留=已认领=非真未读 → 不唤醒（防自旋唤醒回归）。
+  assert.equal(await hasUnread('s1', 'amber-fox'), false, 'stranded-only 不应被判为未读')
+  const r = await collectUnread('s1', 'amber-fox')
+  assert.equal(r.messages.length, 0, '残留不投递')
+  // 即时自愈：collectUnread 内已 claim 清掉 orphan new（不待 commit、不靠后续消息）→ 杜绝 gcInboxCur 回收 cur 后 new 复活。
+  assert.equal(listMessages(inboxNew('amber-fox')).length, 0, '残留 new 即时自愈清掉')
+  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01S'], 'cur 保留(已认领历史，待 gc 按 claimed_ts 回收)')
+})
 test('formatMessages 含来源与自律提醒', () => {
   const t = formatMessages([msg('01A', 'jade-owl', 'broadcast', 'hello')])
   assert.match(t, /jade-owl/); assert.match(t, /hello/); assert.match(t, /不要无意义回信/)

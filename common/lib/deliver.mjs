@@ -9,6 +9,10 @@ import { DELIVERY_REMINDER, EXPECTS_REPLY_MARK, BROADCAST_LABEL, SELF_RECIPIENT_
 // FS 后端 _order===id（单机单时钟，行为零变化、旧游标零迁移）；Redis 后端 _order=seq（服务端 INCR 单权威，
 // 跨机正确——ULID 内嵌各机墙钟会因偏移错序，seq 不会）。单部署内 _order 类型一致（FS 全串 / Redis 全数值），
 // 故朴素 > / < 可比，无需跨类型比较器（切换消息后端需重置游标，属部署级操作，不在此处兜底）。
+// 信箱 cur（已认领）的 id 集——供 new∩cur 崩溃残留对账（collectUnread 自愈 + hasUnread 不误唤醒）。
+async function inboxCurIds(alias) {
+  return new Set((await getMessageStore().list({ kind: 'inbox', alias, box: 'cur' })).map((m) => m && m.id).filter(Boolean))
+}
 export async function collectUnread(sid, alias) {
   const cur = await readCursor(sid)
   const bMsgs = []
@@ -20,8 +24,15 @@ export async function collectUnread(sid, alias) {
   }
   const iMsgs = []
   const inboxIds = []
+  // 崩溃残留对账：FS claim 是「先建 cur 再删 new」两步（非原子，刻意宁可重复不可丢失）；若崩在两步之间，
+  // 同一 id 会同时留在 new∩cur（cur=已认领=已投递过）。这类残留**立即 claim 自愈**（幂等：cur 已存在 → claim 只
+  // 幂等清掉 orphan new、不动 cur、不影响投递），且**不重复投递**。立即清而非留待 commit——否则 stranded-only 下
+  // commit 因 messages.length===0 被调用点门控跳过 → 残留 new 既会自旋唤醒 hasUnread、又会在 gcInboxCur 回收 cur 后
+  // 令 new 复活重投。Redis claim 是单 Lua 原子搬移、永不 new∩cur，故此支恒不入（curIds 与 new 不相交）。
+  const curIds = await inboxCurIds(alias)
   for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
     if (typeof m.id !== 'string' || !m.id || m.from === alias) continue // m.id（字符串）仍用于 claim
+    if (curIds.has(m.id)) { await getMessageStore().claim(alias, m.id); continue } // 残留：立即自愈清 orphan new，不投递
     iMsgs.push(m); inboxIds.push(m.id)
   }
   const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
@@ -50,11 +61,13 @@ export async function hasUnread(sid, alias) {
     if (!broadcastShouldWake(m)) continue // 广播仅 wake:true 才唤醒（请求级，防惊群；与 pump 共用谓词）
     if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) return true
   }
-  for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {
-    if (typeof m.id !== 'string' || !m.id || m.from === alias) continue
-    return true
-  }
-  return false
+  const news = (await getMessageStore().list({ kind: 'inbox', alias, box: 'new' }))
+    .filter((m) => typeof m.id === 'string' && m.id && m.from !== alias)
+  if (!news.length) return false
+  // 排除 new∩cur 残留（已认领、非真未读）——与 collectUnread 投递判定对称，防 stranded-only 残留自旋唤醒。
+  // 仅在确有候选 new 时才扫 cur（轮询热路径，省空信箱的开销）。Redis 下 curIds 与 new 不相交，恒不影响结果。
+  const curIds = await inboxCurIds(alias)
+  return news.some((m) => !curIds.has(m.id))
 }
 // 纯只读：本会话信箱（new ∪ cur）是否已有 reply_to===reqId 的应答。供 reply watcher 判定。
 // 扫 cur 是必须的：交错的 PostToolUse commit() 会把应答从 new 移到 cur，只扫 new 会漏判。
