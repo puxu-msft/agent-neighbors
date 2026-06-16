@@ -64,28 +64,42 @@ export function lang() {
 
 整部署一种语言，所有 render 点读同一 `lang()`。tool 描述 / server instructions 在注册时读一次；persona/deliver/server 输出/watcher 在各自调用时读。
 
-### 3.2 文本单元的三种形态（每种都按语言成对）
+### 3.2 文本单元的两种形态（每种都按语言成对）
 
-| 形态 | 写法 | 例 |
-|---|---|---|
-| **静态对** | `{ zh:'…', en:'…' }` + 解析器 `tr(pair)` | `NO_NEIGHBORS`、`DESC_*` |
-| **函数**（带变量；分支逻辑 ≤2 层留 JS） | `({…}) => lang()==='en' ? \`…\` : \`…\`` 或 `tr({zh:fn, en:fn})` | `sentP2p`、`lockFreeNextStep` |
-| **Eta 装配模板**（多片：头+循环+尾） | 每语言一份模板串，**各自编译一次缓存**，按 `lang()` 选 | `deliverBatch`、`listBlock`、persona |
-
-解析器（唯一新增的薄机制）：
+统一为**唯一解析器 `L({zh, en})`**（返回当前语言字符串，缺 en 回退 zh），消除歧义：
 
 ```js
 import { lang } from './config.mjs'
-// 静态对:缺 en 回退 zh(支持 en 分批补)
-const tr = (pair) => pair[lang()] ?? pair.zh
-export const noNeighbors = () => tr(NO_NEIGHBORS)
+// 唯一解析器:取当前语言文本,缺 en(undefined/null)回退 zh —— 支撑 en 分批补
+export const L = ({ zh, en }) => (lang() === 'en' && en != null ? en : zh)
 ```
 
-**「不同模板用不同变量」**：函数/Eta 形态下，调用方传一个数据对象，每语言模板**各取所需**——zh 用 `it.from`，en 可用 `it.from`+`it.to` 不同语序，互不牵制。无需统一变量签名。
+| 形态 | 写法 | 例 |
+|---|---|---|
+| **静态 / 简单函数** | 用 `L({zh, en})` 返回字符串。静态：`() => L(PAIR)`；函数：`({…}) => L({ zh:\`…\`, en:\`…\` })`（分支逻辑 ≤2 层留 JS、各语言模板字面各取所需变量） | `noNeighbors`、`sentP2p`、`lockFreeNextStep` |
+| **Eta 装配模板**（多片：头+循环+尾） | 每语言一份模板串，经 `compilePair` **各自编译一次缓存**（见 §4），按 `lang()` 选、缺 en 回退 zh 的**已编译函数** | `deliverBatch`、`listBlock`、persona |
+
+```js
+// 静态
+const NO_NEIGHBORS = { zh: '当前没有其他在线邻居。', en: 'No other neighbors online.' }
+export const noNeighbors = () => L(NO_NEIGHBORS)
+// 简单函数(各语言模板字面、各取所需变量)
+export const sentP2p = ({ from, to, id, expects_reply }) => L({
+  zh: expects_reply ? `${from} 已发送消息（id=${id}）给 ${to} 并要求回应。` : `${from} 已投递消息（id=${id}）给 ${to}。`,
+  en: expects_reply ? `${from} sent message (id=${id}) to ${to}, awaiting reply.` : `${from} delivered message (id=${id}) to ${to}.`,
+})
+```
+
+**「不同模板用不同变量」**：每语言模板字面**各取所需**——zh 用 `${from}`，en 可换语序用 `${from}`+`${to}`，互不牵制。无需统一变量签名（数据对象是超集，各语言取子集）。**唯一约定：解析器只有 `L`（字符串）与 `compilePair`（Eta），不混用、不再有第三种 `tr` 变体。**
 
 ### 3.3 静态 const → 访问器的连带影响
 
-双语下文本不能再作裸 `const` 被直接读（locale 在调用时才定），故现有静态导出（`DESC_*`、`NO_NEIGHBORS`、`PERSONA_LIST` 等）改为**访问器函数**（`descSend()` / `noNeighbors()`）或暴露 pair 对象由调用方 `tr(...)`。**这扩大了调用点改动面**（连静态消费者也改）——纳入 §10 与工作量评估。统一用访问器函数，调用点 `X` → `X()`。
+双语下文本不能再作裸 `const` 被直接读（locale 在调用时才定），故现有静态导出（`DESC_*`、`NO_NEIGHBORS`、`PERSONA_LIST` 等）改为**访问器函数**（`descSend()` / `noNeighbors()`，内部 `L(PAIR)`）。**这扩大了调用点改动面**（连静态消费者也改 `X`→`X()`），纳入 §10 与工作量评估。
+
+两处需特别处理（非「函数表」能机械覆盖）：
+
+- **`channel-server.mjs:20` 模块级 `const INSTRUCTIONS = CHANNEL_INSTRUCTIONS`**：机械改成 `const INSTRUCTIONS = channelInstructions()` 会在**模块加载时**读一次 `lang()`、把 locale 冻结在 import 时刻。这对本设计**可接受**（`lang()` 是部署级全局 env，进程启动前已定），但须显式改为**在注册点 [channel-server.mjs:67](../../../plugins/neighbors-channel/mcp/channel-server.mjs#L67) 处调 `channelInstructions()`**、不留模块级 const，语义最清晰。
+- **tool 描述 / server instructions 的 lang() 读取时机**：`DESC_*`/`DESC_REPLY`/`CHANNEL_INSTRUCTIONS` 在 `buildServer()` 注册时被调用一次。MCP 客户端会缓存注册时的 tool 列表，故**会话中途改 `lang()` 不影响已注册描述**——这是 `lang()` 作部署级全局的预期语义，非 bug。访问器每调用读 env 无害（注册点本就只调一次）。**勿把「读一次」理解为有缓存机制**：是「调用点恰只发生一次」，非设计保证。
 
 ### 3.4 `别并` 护栏（每语言各自适用）
 
@@ -117,28 +131,32 @@ persona 6 句正文（intro/list/send/status/lock/read）无别处孪生，可�
 
 裸钩子侧无 node_modules，故不能 `import 'eta'`。引入方式：
 
-- `common/lib/vendor/eta.mjs` ← Eta `dist/index.mjs`（零依赖纯 ESM）。`import { Eta } from './vendor/eta.mjs'`。
-- `common/lib/vendor/eta.LICENSE`（MIT 全文，合规必需）+ `vendor/README.md`（钉版本 4.6.0、来源、勿手改）。
-- `scripts/vendor-eta.mjs`（可选）：可复现刷新脚本。
+- `common/lib/vendor/eta.mjs` ← Eta `dist/index.mjs`（零依赖纯 ESM）。`import { Eta } from './vendor/eta.mjs'`。**文件顶部加 MIT 归属注释**（Eta 4.6.0, MIT, © eta-dev）——因 `assembleLib()` 只镜像 `.mjs`（[build.mjs:47](../../../build/build.mjs#L47) 过滤 `.endsWith('.mjs')`），LICENSE/README **不进**裸钩子镜像树，故归属须内嵌进 eta.mjs 本身，使镜像副本也合规。
+- `common/lib/vendor/eta.LICENSE`（MIT 全文）+ `vendor/README.md`（钉版本 4.6.0、来源、勿手改）——仅存于源 `common/lib/vendor/`（不被 `.mjs`-only 镜像复制，可接受：源仓库已含全文）。
+- `scripts/vendor-eta.mjs`（可选）：可复现刷新脚本（拷 dist/index.mjs + 注入 MIT 头 + 写 LICENSE/README）。
 - 可行性（已对抗复审证实）：eta `dist/index.mjs` 仅 import `node:fs`/`node:path`、无第三方依赖、无动态 require、无顶层 FS 读；`assembleLib()` 递归镜像 vendor/；esbuild 内联进 server bundle。仅用字符串 API（不碰 Eta 文件加载）。可选优化：若 `eta/core`（fs-free）ESM 可用，vendoring core 减体积（实现时验）。
 
-### 用法（编译一次缓存；autoEscape 关；按语言选）
+### 用法（编译一次缓存；en 缺失安全回退；autoEscape 关）
 
-Eta 经 `new Function(...)` 编译模板，`renderString` 每次重编译——故**模块加载时 `eta.compile` 一次、缓存**，且**每语言各编译一份**：
+Eta 经 `new Function(...)` 编译模板，`renderString` 每次重编译——故**模块加载时编译一次、缓存**。**关键安全点（C1）：en 模板可能尚未补（§11 阶段0）`undefined`，而 `eta.compile(undefined)` 会在模块加载时同步抛、拖垮所有 server/hook。** 故用 `compilePair` 守护：en 缺失时复用 zh 的已编译函数，**绝不 `compile(undefined)`**：
 
 ```js
 import { Eta } from './vendor/eta.mjs'
+import { lang } from './config.mjs'
 const eta = new Eta({ autoEscape: false })  // 输出 markdown/纯文本,绝不 HTML 转义
+// en 缺失 → 复用 zh 已编译函数(永不 compile(undefined));各语言各编译一次
+const compilePair = ({ zh, en }) => { const z = eta.compile(zh); return { zh: z, en: en != null ? eta.compile(en) : z } }
+const pick = (compiled) => compiled[lang()] ?? compiled.zh
+
 const LIST_TPL = {
   zh: '<%= it.anchor %>在线邻居：\n<% it.rows.forEach(r=>{ %>- <%= r.alias %>：<%= r.text %><% if(r.label){ %>（<%= r.label %>）<% } %>\n<% }) %>',
   en: '<%= it.anchor %>Online neighbors:\n<% it.rows.forEach(r=>{ %>- <%= r.alias %>: <%= r.text %><% if(r.label){ %> (<%= r.label %>)<% } %>\n<% }) %>',
 }
-const renderList = { zh: eta.compile(LIST_TPL.zh), en: eta.compile(LIST_TPL.en) }  // 各编译一次
-export function listBlock({ anchor, rows }) {
-  const r = renderList[lang()] ?? renderList.zh   // 缺 en 回退 zh
-  return r.call(eta, { anchor, rows })
-}
+const renderList = compilePair(LIST_TPL)              // en 未补时 renderList.en === renderList.zh
+export function listBlock({ anchor, rows }) { return pick(renderList).call(eta, { anchor, rows }) }
 ```
+
+**风险#7 修正：** en 缺失下系统正常的前提**仅靠 `compilePair` 守护**——直接 `eta.compile(LIST_TPL.en)` 会崩。实现必须用 `compilePair`，不得展开成裸双 compile。
 
 ---
 
@@ -155,7 +173,7 @@ export function listBlock({ anchor, rows }) {
 | `lockHeld(resource,from,reentrant)` | `lockHeld({resource,from,reentrant})` | neighbors-server.mjs:29 |
 | `lockNotHeld(resource,holder,state)` | `lockNotHeld({resource,holder,state})` | neighbors-server.mjs:30 |
 | `lockNotYours(resource,holder,from)` | `lockNotYours({resource,holder,from})` | neighbors-server.mjs:48 |
-| `lockProgressLine(resource,outcome)` | `lockProgressLine({resource,outcome})`（outcome 三元=branchy，保持具名、模板引用） | on-post-tool-use.mjs:43 |
+| `lockProgressLine(resource,outcome)` | `lockProgressLine({resource,outcome})`——**签名照样解构**；因 outcome 三元=branchy 故仍是 JS 函数（非 Eta 模板）、被装配模板 `<%= it.line %>` 引用 | on-post-tool-use.mjs:43 |
 | `listLine(alias,text,label)` | 行格式内联进 list 装配（5.2-C） | neighbors-server.mjs:67 |
 | `lockListLine(resource,holder,state,note)` | 行格式内联进 lock_list 装配 | neighbors-server.mjs:105 |
 | `lockFreeNextStep(why,resource,alias)` | `lockFreeNextStep({why,resource,alias})` | watcher-run.mjs:45 |
@@ -186,7 +204,7 @@ export function listBlock({ anchor, rows }) {
 - 新增 `common/lib/vendor/` + config.mjs 加 `lang()` → `assembleLib()` 自动镜像。
 - server bundle 经 esbuild 重新内联 eta + 改写后 messages → 字节变化；`npm run build` 重生 `*.bundle.mjs` + 镜像并**一并提交**。
   - neighbors-server 直接用 Eta-装配 → bundle 含 Eta。
-  - channel-server 只直接 import 静态访问器；经 deliver 的 `deliverBatch` **间接**吃 Eta——**Eta 进 channel bundle 当且仅当 deliver templatize**。若实现保留 `formatMessages` 为纯 JS（亦可），channel bundle 不含 Eta，须使 §6 描述与实际一致。
+  - channel-server 只直接 import 静态访问器；但经 deliver 的 `deliverBatch`（§5.2-B 拟 templatize、被 channel pump [channel-server.mjs:56](../../../plugins/neighbors-channel/mcp/channel-server.mjs#L56) 与 watcher 预览复用）**间接**吃 Eta。**决策（L1，不留 TODO）：templatize `deliverBatch` → 两个 bundle 都含 Eta，接受此增量**（Eta 极小）。不为省 channel bundle 而保留 `formatMessages` 纯 JS 的分叉。
 - bundle-freshness 测试照常守（bundle==rebuild）。
 - 体积：Eta 极小；裸钩子侧 messages 经 tree-shake 不进 server bundle 属预期。
 - 运行时：模板**编译一次缓存**（§4），每语言一份编译结果。
@@ -205,9 +223,11 @@ export function listBlock({ anchor, rows }) {
   - `sentP2p`：含 from/to/id；expects_reply 真/假产出不同；**zh 与 en 下各自渲染、均含关键变量**。
   - `deliverBatch`/`listBlock`：N→N 行、含 head/reminder、broadcast 用 `BROADCAST_LABEL`；zh/en 各跑一遍。
   - 锁文案：held→✅、not-held→❌。
+- **zh-locale 既有套件（H2 显式认账）**：约 10 个测试文件断言中文输出子串（`server-outputs.test.mjs:40,65,97`、`hook-session-start.test.mjs:25,65,66,68`、`hook-post-tool-use`/`deliver`/`mcp-server`/`lock-tools`/`request-reply`/`locks`/`waits`）。它们今天绿仅因 `lang()` 默认 zh——重构后**显式视作 zh-locale 套件**（zh 是默认，可接受），但须在测试注释标注此耦合，勿当语言无关。
+- **en 覆盖（补 H2 缺口，不只 3 个函数）**：对**每个 Eta 装配**（`listBlock`/`deliverBatch`/`personaBlock`/lockProgress）与代表性简单函数，加 `lang()=en` 下的**结构性冒烟**：断言行数/分隔/含插值变量、`autoEscape:false` 不转义、**en 模板可编译且渲染不抛**。这道 gate 专防 en 模板空白/结构 bug（throwaway diff 只覆盖 zh、不及 en）。
 - **机械改签名用例**：`watcher-run-output.test.mjs:72` 等位置参数调用 → 解构对象。
 - **vendored eta 冒烟** + **裸钩子 spawn 跑 Eta-渲染路径冒烟**（证实无 node_modules 裸钩子能渲染）。
-- **重构期 throwaway 核验**（不提交）：main vs 重构分支跑代表性输入 diff，确认 zh 输出无非预期变化（en 为新增，不比对旧基线）。
+- **重构期 throwaway 核验**（不提交）：main vs 重构分支跑代表性输入 diff，确认 **zh** 输出无非预期变化（en 为新增、无旧基线，故 en 正确性靠上面的结构冒烟 + 作者补词时人工核对，**不靠 diff**）。
 - bundle-freshness 保留。
 
 ---
@@ -220,7 +240,7 @@ export function listBlock({ anchor, rows }) {
 4. **三副本一致性**：唯一真源 `common/lib`，镜像整体重生，勿手改镜像/bundle。
 5. **裸钩子 node≥20 + `new Function`**：核心 JS、fs/path 内建，裸侧可用；§7 spawn 冒烟实证。
 6. **每调用重编译回归**：§4 编译一次缓存（每语言一份）。
-7. **en 分批补的半成品态**：缺 en 回退 zh（§3.1），系统在 en 未齐时仍正常。
+7. **en 分批补的半成品态**：静态/简单函数缺 en 经 `L()` 回退 zh；**Eta 装配缺 en 必须经 `compilePair` 守护回退**（裸 `eta.compile(undefined)` 会模块加载即崩——见 §4 C1）。两者落实后系统在 en 未齐时正常。
 8. **与在途工作重叠**（§9）：spec-first、严格门控、逐域 owner 审。
 
 ---
@@ -271,7 +291,7 @@ export function listBlock({ anchor, rows }) {
 
 ### 分期（用户定「先建结构，en 分批补」）
 - **阶段 0（结构）**：vendor Eta + config `lang()` + `tr` 解析器 + messages 全量双语骨架（zh 为现有文本、en 暂可缺→回退 zh）+ 全调用点改造 + build + 测试。系统此时 zh 行为不变、en opt-in 时回退 zh。
-- **阶段 1+（en 内容）**：按域分批补 en 模板文本（每批过对应 owner 审），逐步消除 zh 回退。
+- **阶段 1+（en 内容）**：按域分批补 en 模板文本（每批过对应 owner 审），逐步消除 zh 回退。**原子性（M2）：每批必须把一个完整装配的全部片一起补**（如 `deliverBatch` 的 head + `deliverLine` + `DELIVERY_REMINDER` 同批译完），**绝不**让一条投递批里 en 头 + zh 行 + zh 尾混排——否则迁移中途产出可见破碎的双语批。以「整装配」为分批粒度，不以「单串」。
 
 ### 完成收尾（活文档纪律）
 - 决策框架（§3）+ 双语机制固化进 `messages.mjs` 头注释。
