@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, realpathSync, utimesSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir, selfFile, cursorFile, contFile, statusFile, inboxNew, inboxDir } from '../common/lib/paths.mjs'
@@ -38,27 +38,22 @@ test('gcBroadcast 无活跃会话则不删', async () => {
   await gcBroadcast()
   assert.equal(listMessages(broadcastDir()).length, 1)
 })
-test('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', () => {
-  // §9：保留年龄改读 CONTENT claimed_ts（跨后端一致），故 fixture 用内容戳而非 mtime 模拟年龄。
+test('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', async () => {
+  // 保留年龄按 CONTENT claimed_ts（跨后端一致、now 可控），故 fixture 用内容戳模拟年龄。
   ensureInbox('amber-fox')
   const now = 1_000_000_000_000
   const oldTs = new Date(now - 10 * 24 * 3600 * 1000).toISOString() // 10 天前
   const newTs = new Date(now).toISOString()
   writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null, claimed_ts: oldTs })
   writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null, claimed_ts: newTs })
-  gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
+  await gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
   assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
 })
-test('gcInboxCur 缺 claimed_ts 回退 mtime（legacy 兜底）', () => {
+test('gcInboxCur 缺 claimed_ts → 保守保留（不再 mtime 兜底）', async () => {
   ensureInbox('amber-fox')
   writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null }) // 无 claimed_ts
-  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null })
-  const now = 1_000_000_000_000
-  const old = (now - 10 * 24 * 3600 * 1000) / 1000
-  utimesSync(join(inboxCur('amber-fox'), '01OLD.json'), old, old)
-  utimesSync(join(inboxCur('amber-fox'), '01NEW.json'), now / 1000, now / 1000)
-  gcInboxCur(now, 7 * 24 * 3600 * 1000)
-  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
+  await gcInboxCur(1_000_000_000_000, 7 * 24 * 3600 * 1000)
+  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01OLD'], '缺 content-ts → 保留（不再按 mtime 回收）')
 })
 test('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
   for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
@@ -66,20 +61,20 @@ test('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
   await assert.doesNotReject(() => gc(1_000_000_000_000))
   assert.equal(listMessages(broadcastDir()).length, 0) // 01A,01B 都已读 → 清空
 })
-test('gcInboxCur 跳过非法别名目录，不崩溃', () => {
+test('gcInboxCur 跳过非法别名目录，不崩溃', async () => {
   // 构造一个非法别名目录（含 assertAlias 拒绝的字符），gcInboxCur 应跳过它
   mkdirSync(join(neighborsDir(), 'inbox', 'Bad!Alias', 'cur'), { recursive: true })
-  assert.doesNotThrow(() => gcInboxCur(1_000_000_000_000, 1000))
+  await assert.doesNotReject(() => gcInboxCur(1_000_000_000_000, 1000))
 })
 
 const DAY = 86400 * 1000
 const NOW = 1_000_000_000_000
-// §9：保留年龄改读 .self CONTENT 的 beat_ts，故 fixture 改写内容戳（相对测试 NOW）而非文件 mtime。
-const ageSelf = (sid, daysAgo) => { const s = readJson(selfFile(sid)); atomicWriteJson(selfFile(sid), { ...s, beat_ts: new Date(NOW - daysAgo * DAY).toISOString() }) }
+// gcDeadSessions 年龄取自 LivenessStore.listFresh() 的 server-clock ageMs（FS 下 = 真实 Date.now()-beat_ts），
+// 故 fixture 的 beat_ts 须相对**真实 now**（非测试 NOW 常量）才能让 ageMs 反映预期年龄。
+const ageSelf = (sid, daysAgo) => { const s = readJson(selfFile(sid)); atomicWriteJson(selfFile(sid), { ...s, beat_ts: new Date(Date.now() - daysAgo * DAY).toISOString() }) }
 async function seedDead(sid, alias) {
   await writeSelf(sid, alias)
-  // §6.0 倒置后“在线”由 listFresh(.self beat) + 本机 PID 快路径判定：写一条死 PID 注册表项，
-  // 使该会话经 deadLocalSids 快路径被判为 DEAD（保旧单机 FS 语义：无活 PID = 死），其别名键方可被 GC 清理。
+  // §6.0：写一条死 PID 注册表项，使该会话经 deadLocalSids 快路径被判为 DEAD（无活 PID = 死）。
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
   await writeCursor(sid, { broadcast: '01A' })
   await bumpChain(sid) // .cursors/<sid>.cont.json
@@ -88,7 +83,7 @@ async function seedDead(sid, alias) {
   writeMessage(inboxNew(alias), inboxTmp(alias), { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
 }
 
-test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', async () => {
+test('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/inbox），活会话保留', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
   await registerActive('amber-fox', 'liveSid') // 注册表非空
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
@@ -96,26 +91,24 @@ test('gcDeadSessions 清死+逾期会话全部元数据，活会话保留', asyn
   assert.ok(!existsSync(cursorFile('deadSid')))
   assert.ok(!existsSync(contFile('deadSid')))
   assert.ok(!existsSync(statusFile('dead-fox')))
-  assert.ok(!existsSync(inboxDir('dead-fox')))
+  assert.ok(!existsSync(inboxDir('dead-fox')))   // deleteInbox（含 new/ 未认领消息）
   assert.ok(existsSync(selfFile('liveSid')))
 })
 
-test('gcDeadSessions 死但未逾保留期 → 保留', async () => {
+test('gcDeadSessions 死但未逾保留期（server-clock ageMs<=retention）→ 保留', async () => {
   await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
   await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(existsSync(selfFile('deadSid')))
 })
 
-test('gcDeadSessions 缺 beat_ts 回退 mtime（legacy 兜底）', async () => {
-  // §9 兜底：.self 内容无 beat_ts（legacy 记录）→ 保留年龄回退 statSync(sf).mtimeMs。
+test('gcDeadSessions 缺 beat_ts → 保留（不再 mtime 兜底；listFresh ageMs=null → 不回收）', async () => {
   await seedDead('deadSid', 'dead-fox')
   const sf = selfFile('deadSid')
   const s = readJson(sf); delete s.beat_ts; atomicWriteJson(sf, s) // 抹掉内容戳
-  const old = (NOW - 31 * DAY) / 1000; utimesSync(sf, old, old) // 文件 mtime 置 31 天前
   await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(!existsSync(sf), '缺 beat_ts 应按 mtime 判逾期并清理')
+  assert.ok(existsSync(sf), '缺 beat_ts → ageMs=null → 保守保留')
 })
 
 test('gcDeadSessions 注册表空 → 整体跳过', async () => {

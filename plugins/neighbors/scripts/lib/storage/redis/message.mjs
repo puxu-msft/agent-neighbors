@@ -137,5 +137,12 @@ export function createRedisMessageStore() {
       }
       return [...set]
     },
+    // 整箱删（gcDeadSessions 回收死会话信箱用）：del 该别名 new+cur 的 z/h 四键。幂等。
+    async deleteInbox(alias) {
+      const c = await getRedisClient()
+      const nb = baseOf({ kind: 'inbox', alias, box: 'new' })
+      const cb = baseOf({ kind: 'inbox', alias, box: 'cur' })
+      await c.del([zKey(nb), hKey(nb), zKey(cb), hKey(cb)])
+    },
   }
 }

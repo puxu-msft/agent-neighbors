@@ -103,4 +103,17 @@ export function messageContract(test, label, getStore) {
     const aliases = (await s.listInboxAliases()).sort()
     assert.deepEqual(aliases, ['amber-fox', 'jade-owl'], '去重的别名集（含连字符别名）')
   })
+
+  test(`[${label}] deleteInbox：整箱删（new+cur）；只删指定别名；幂等`, async () => {
+    const s = getStore()
+    await s.publish({ kind: 'inbox', alias: 'amy', box: 'new' }, { id: '01A', from: 'x', body: 'n' })
+    await s.publish({ kind: 'inbox', alias: 'amy', box: 'cur' }, { id: '01B', from: 'x', body: 'c' })
+    await s.publish({ kind: 'inbox', alias: 'bob', box: 'new' }, { id: '01C', from: 'x', body: 'b' })
+    await s.deleteInbox('amy')
+    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'amy', box: 'new' })).map((m) => m.id), [], 'amy new 清空')
+    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'amy', box: 'cur' })).map((m) => m.id), [], 'amy cur 清空')
+    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'new' })).map((m) => m.id), ['01C'], 'bob 不受影响')
+    await s.deleteInbox('amy') // 幂等
+    await s.deleteInbox('nonexist') // 不存在 no-op
+  })
 }

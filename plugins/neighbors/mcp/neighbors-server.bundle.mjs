@@ -31319,7 +31319,7 @@ function createFsKvStore() {
 
 // common/lib/storage/fs/message.mjs
 import { join as join4 } from "node:path";
-import { unlinkSync as unlinkSync3, readdirSync as readdirSync3 } from "node:fs";
+import { unlinkSync as unlinkSync3, readdirSync as readdirSync3, rmSync } from "node:fs";
 var ID_RE = /^[A-Za-z0-9_-]+$/;
 function loc(channel) {
   if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
@@ -31374,6 +31374,14 @@ function createFsMessageStore() {
         return readdirSync3(join4(neighborsDir(), "inbox"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
       } catch {
         return [];
+      }
+    },
+    // 整箱删（gcDeadSessions 回收死会话信箱用）：删该别名 new+cur+tmp 全部。原子-ish（单 rmSync）+ 顺带清空目录。
+    // 别名非法 → no-op（inboxDir 内部 assertAlias 抛，吞掉）。幂等：不存在则 no-op。
+    async deleteInbox(alias) {
+      try {
+        rmSync(inboxDir(alias), { recursive: true, force: true });
+      } catch {
       }
     }
   };
@@ -31739,6 +31747,13 @@ function createRedisMessageStore() {
         if (alias) set2.add(alias);
       }
       return [...set2];
+    },
+    // 整箱删（gcDeadSessions 回收死会话信箱用）：del 该别名 new+cur 的 z/h 四键。幂等。
+    async deleteInbox(alias) {
+      const c = await getRedisClient();
+      const nb = baseOf({ kind: "inbox", alias, box: "new" });
+      const cb = baseOf({ kind: "inbox", alias, box: "cur" });
+      await c.del([zKey(nb), hKey(nb), zKey(cb), hKey(cb)]);
     }
   };
 }

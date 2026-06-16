@@ -1,88 +1,76 @@
-import { readdirSync, unlinkSync, statSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
-import { broadcastDir, inboxCur, neighborsDir, selfFile, cursorFile, contFile, statusFile, inboxDir } from './paths.mjs'
+import { getMessageStore, getKvStore, getLivenessStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
 import { readCursor } from './cursor.mjs'
-import { readJson } from './store.mjs'
 
 const CUR_RETENTION_MS = 7 * 24 * 60 * 60 * 1000 // 7 天
 const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claude Code transcript 可 resume 期一致）
 
-// 删除所有活跃会话都已读过的广播（文件名 id <= 活跃游标最小值）。
-// 任一活跃会话游标为 null（=尚未读任何广播）或无活跃会话 → 不删，保证绝不丢未读。
-// 不变量：水位线只读"活会话"游标（onlineAliases→readCursor）；切勿改为扫描全部 .cursors，否则死会话游标会污染水位线。
+// 后端无关的 gc：纯域逻辑 over 端口（MessageStore/KVStore/LivenessStore）+ 注册表，绝不碰 FS 物理细节
+// （无 readdir/unlink/rmSync/mtime）。物理清理封装在适配器内（如 deleteInbox 的 rmSync）。年龄一律按内容时间戳
+// /server-clock，不再用文件 mtime（§9 早已以 content-ts 为主；mtime 仅是 legacy 兜底，端口化后彻底移除）。
+
+// 删所有活跃会话都已读过的广播（_order <= 活跃游标最小值）。经 MessageStore.list/delete。
+// 不变量：水位线只取**活会话**游标（onlineAliases→readCursor，绝不扫全部 .cursors——死会话游标会污染水位线）；
+// 任一活会话游标为 null（尚未读任何广播）或无活会话 → 不删（绝不丢未读）。
+// 异型 _order 守卫：活会话游标若混型（部分串 / 部分数值，如部署切换消息后端却未重置游标）→ 跳过（min 无意义、防误删）。
 export async function gcBroadcast() {
   const actives = await onlineAliases()
   if (actives.length === 0) return
-  let watermark = null
+  const cursors = []
   for (const a of actives) {
     const c = (await readCursor(a.sid)).broadcast
-    if (c === null) return
-    if (watermark === null || c < watermark) watermark = c
+    if (c === null) return // 有活会话尚未读任何广播 → 不删
+    cursors.push(c)
   }
-  if (watermark === null) return
-  let names
-  try { names = readdirSync(broadcastDir()) } catch { return }
-  for (const n of names) {
-    if (!n.endsWith('.json')) continue
-    if (n.slice(0, -5) <= watermark) {
-      try { unlinkSync(join(broadcastDir(), n)) } catch { /* 并发删除/竞态忽略 */ }
-    }
+  if (new Set(cursors.map((c) => typeof c)).size > 1) return // 混型游标 → 跳过（部署级：切后端需重置游标）
+  let watermark = cursors[0]
+  for (const c of cursors) if (c < watermark) watermark = c
+  const ms = getMessageStore()
+  for (const m of await ms.list({ kind: 'broadcast' })) {
+    if (m._order != null && typeof m._order === typeof watermark && m._order <= watermark) await ms.delete({ kind: 'broadcast' }, m.id)
   }
 }
 
-// 删除各别名 cur/ 中超过保留期的已读私信（cur/ 仅供历史回看，过期可清）。
-// §9：保留年龄按 CONTENT 时间戳（claim 时的 O_EXCL 戳 claimed_ts）算，跨后端一致（Redis 无 per-record mtime）；
-// 旧记录缺/坏 claimed_ts → 回退 statSync(p).mtimeMs（legacy 兜底）。
-export function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_MS) {
-  let aliases
-  try { aliases = readdirSync(join(neighborsDir(), 'inbox')) } catch { return }
-  for (const alias of aliases) {
-    let dir
-    try { dir = inboxCur(alias) } catch { continue } // 非法别名目录跳过
-    let files
-    try { files = readdirSync(dir) } catch { continue }
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue
-      const p = join(dir, f)
-      try {
-        const ms = Date.parse(readJson(p)?.claimed_ts)
-        const ageBase = Number.isNaN(ms) ? statSync(p).mtimeMs : ms // 内容戳缺/坏 → mtime 兜底（legacy）
-        if (now - ageBase > retentionMs) unlinkSync(p)
-      } catch { /* 忽略 */ }
-    }
+// 删各别名 cur/ 中超保留期的已读私信（按 CONTENT claimed_ts，跨后端一致）。经 listInboxAliases + list + delete。
+// claim 在两后端均原子盖 claimed_ts（ISO），故新记录恒有；缺 claimed_ts（pre-§9 legacy）→ 保守保留（不再 mtime 兜底）。
+// 注：cur 回收按 claim 年龄、与别名存活无关——回收的是"超期已读历史"，活会话的超期历史也清（与原行为一致）。
+export async function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_MS) {
+  const ms = getMessageStore()
+  for (const alias of await ms.listInboxAliases()) {
+    try {
+      const cur = { kind: 'inbox', alias, box: 'cur' }
+      for (const m of await ms.list(cur)) {
+        const t = Date.parse(m && m.claimed_ts)
+        if (!Number.isNaN(t) && now - t > retentionMs) await ms.delete(cur, m.id)
+      }
+    } catch { /* 非法别名（assertAlias 抛）/读错 → 跳过该别名，不崩整次 GC */ }
   }
 }
 
-// 清"死 + 逾保留期"会话元数据。安全：跳过 currentSid（运行本钩子者）；注册表空则整体跳过；
-// 按 sid 删（排除 currentSid 后）安全；按别名删需该别名当前无活会话占用。
-// 注意：activeSids 全局（保护任何项目的活会话）；activeAliases 仅本项目作用域（只删本项目命名空间）——有意非对称。
+// 清"死 + 逾保留期"会话元数据。**驱动自 LivenessStore.listFresh()**（server-clock ageMs，跨后端一致——
+// 无 Date.parse(beat_ts) 的数值/ISO 歧义，跨机时钟偏移安全：fresh-by-server-clock 即活，无需本机 PID 可见）。
+// 安全不变量：① 跳过 currentSid；② 注册表空 → 整体跳过（无从判定谁活）；③ 保护"活会话"=本机活 PID（activeSids，
+// 全局，保护任何项目）∪ server-clock 仍新鲜（ageMs<=retention，含跨机活会话）；④ activeAliases（本项目作用域）
+// 复用的别名 → 只删 sid 键、保别名键（status/inbox）。删序：别名数据先于 sid 键，self **最后**删（清理哨兵——
+// 崩溃中断下轮 listFresh 仍见 self → 幂等重清）。now 参数仅签名兼容，年龄取自 listFresh（server-clock 权威）。
 export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSION_RETENTION_MS, currentSid = null) {
   const active = activeSessions()
-  if (active.length === 0) return
+  if (active.length === 0) return // 注册表空 → 整体跳过（安全）
   const activeSids = new Set(active.map((s) => s.sessionId))
   const activeAliases = new Set((await onlineAliases()).map((o) => o.alias))
-  let names
-  try { names = readdirSync(join(neighborsDir(), '.self')) } catch { return }
-  for (const n of names) {
-    if (!n.endsWith('.json')) continue
-    const sid = n.slice(0, -5)
-    if (sid === currentSid) continue
-    if (activeSids.has(sid)) continue
-    let sf, self
-    try { sf = selfFile(sid); self = readJson(sf) } catch { continue }
-    // §9：保留年龄按 .self CONTENT 的 beat_ts 算（跨后端一致）；缺/坏 → 回退 statSync(sf).mtimeMs（legacy）。
-    let ageBase
-    const bms = Date.parse(self?.beat_ts)
-    if (Number.isNaN(bms)) { try { ageBase = statSync(sf).mtimeMs } catch { continue } }
-    else ageBase = bms
-    if (now - ageBase <= retentionMs) continue
-    const alias = self?.alias
-    for (const f of [sf, cursorFile(sid), contFile(sid)]) { try { unlinkSync(f) } catch { /* 不存在忽略 */ } }
-    if (alias && !activeAliases.has(alias)) { // try/catch 兼防非法别名 assertAlias 抛错
-      try { unlinkSync(statusFile(alias)) } catch {}
-      try { rmSync(inboxDir(alias), { recursive: true, force: true }) } catch {}
+  const kv = getKvStore()
+  const ms = getMessageStore()
+  for (const rec of await getLivenessStore().listFresh()) {
+    const sid = rec.sid
+    if (sid === currentSid || activeSids.has(sid)) continue // 本会话 / 本机活 PID → 保留
+    if (rec.ageMs === null || rec.ageMs <= retentionMs) continue // server-clock 仍新鲜（含跨机活会话）→ 保留
+    const alias = rec.alias
+    if (alias && !activeAliases.has(alias)) { // 别名未被活会话复用 → 连别名键一起清
+      try { await kv.delete({ ns: 'status', id: alias }) } catch { /* 畸形别名忽略 */ }
+      try { await ms.deleteInbox(alias) } catch { /* 忽略 */ }
     }
+    for (const ns of ['cursor', 'chan', 'cont']) await kv.delete({ ns, id: sid })
+    await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
   }
 }
 
@@ -90,5 +78,5 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
 export async function gc(now = Date.now(), currentSid = null) {
   try { await gcDeadSessions(now, undefined, currentSid) } catch { /* ignore */ }
   try { await gcBroadcast() } catch { /* ignore */ }
-  try { gcInboxCur(now) } catch { /* ignore */ }
+  try { await gcInboxCur(now) } catch { /* ignore */ }
 }

@@ -1,8 +1,8 @@
 // common/lib/storage/fs/message.mjs
 import { join } from 'node:path'
-import { unlinkSync, readdirSync } from 'node:fs'
+import { unlinkSync, readdirSync, rmSync } from 'node:fs'
 import { writeMessage, listMessages, maxId, readJson, createJsonExclusive } from '../../store.mjs'
-import { broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp, neighborsDir } from '../../paths.mjs'
+import { broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp, inboxDir, neighborsDir } from '../../paths.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含路径穿越字符
 
@@ -42,6 +42,11 @@ export function createFsMessageStore() {
     async listInboxAliases() {
       try { return readdirSync(join(neighborsDir(), 'inbox'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) }
       catch { return [] }
+    },
+    // 整箱删（gcDeadSessions 回收死会话信箱用）：删该别名 new+cur+tmp 全部。原子-ish（单 rmSync）+ 顺带清空目录。
+    // 别名非法 → no-op（inboxDir 内部 assertAlias 抛，吞掉）。幂等：不存在则 no-op。
+    async deleteInbox(alias) {
+      try { rmSync(inboxDir(alias), { recursive: true, force: true }) } catch { /* 非法别名/ENOENT 忽略 */ }
     },
   }
 }
