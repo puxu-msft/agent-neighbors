@@ -144,3 +144,29 @@ test('.resolved reply(timeout，无 resource) → 注入“应答超时，自行
   assert.match(ctx, /应答.*超时|超时.*自行决定/)
   assert.doesNotMatch(ctx, /区段锁|lock\(op/) // reply 标记不应触发 lock re-acquire 文案
 })
+
+// ── group F byte-pin：on-post 注入文案逐字钉死（这些注入全确定性、无时间戳 → 整串 byte-exact）。
+//    **坑**：lock-free 注入的 ⚠️ 串与 lockReacquireWarning 字节不同（无"（lock-maybe-free）"、用通用占位
+//    `resource=..., from=你的别名`）；needArm 串前缀（【watcher 未武装】…）与 E 的 ambientRearmCmd 不同——均独立常量。
+test('on-post lock-free 注入（maybe-free / timeout 两支）byte-pinned', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'maybe-free' })
+  const free = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
+  assert.equal(free, '🔓 你在等的区段锁有进展：\n• src/auth（可能已释放）\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。')
+  await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'timeout' })
+  const to = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
+  assert.equal(to, '🔓 你在等的区段锁有进展：\n• src/auth（等待超时）\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。')
+})
+test('on-post reply 超时注入 byte-pinned', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  await writeResolved('sidA', 'reply-x', { reqId: '01ABC', responder: 'jade-owl', outcome: 'timeout' })
+  const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
+  assert.equal(ctx, '⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。')
+})
+test('on-post needArm（agent 模式）re-arm 提醒 byte-pinned', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
+  const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' },
+    { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent', CLAUDE_PLUGIN_ROOT: '/plug/root' })).hookSpecificOutput.additionalContext
+  assert.equal(ctx, '【watcher 未武装】若希望你 idle 时也能被邻居消息唤醒，请以 run_in_background 运行  node "/plug/root/scripts/watcher-run.mjs" sidA amber-fox')
+})
+

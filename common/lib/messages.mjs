@@ -133,4 +133,20 @@ export const WATCHER_ALREADY_LIVE = 'neighbors watcher 已存活，跳过重复�
 export const AMBIENT_REARM_INTRO = '⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：'
 export function ambientRearmCmd(root, sid, alias) { return `   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}` }
 
-// 下一阶段（待逐组锁下 byte-exact）：F on-post、G persona、H channel 报错。
+// ── on-post-tool-use 注入（group F；hook-post-tool-use.test 子串 + byte-pin 钉死）──
+// lock-free resolved 注入。**坑：此 ⚠️ 串与 lockReacquireWarning 字节不同**——on-post 聚合多锁、无单一 resource 可插值，
+// 故用通用占位 `resource=..., from=你的别名`、且无"（lock-maybe-free）"——独立常量、勿与 lockReacquireWarning/E 的 lockFreeNextStep 并。
+export function lockProgressLine(resource, outcome) {
+  return `• ${resource}（${outcome === 'timeout' ? '等待超时' : '可能已释放'}）`
+}
+export function lockProgressInjection(lockLines) {
+  return `🔓 你在等的区段锁有进展：\n${lockLines.join('\n')}\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。`
+}
+// reply 超时注入（另一支，独立存）。
+export const REPLY_TIMEOUT_INJECTION = '⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。'
+// needArm（旧 agent 模式）re-arm 提醒——前缀【watcher 未武装】…与 E 的 ambientRearmCmd 不同，独立函数。
+export function watcherNotArmedHint(root, sid, alias) {
+  return `【watcher 未武装】若希望你 idle 时也能被邻居消息唤醒，请以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`
+}
+
+// 下一阶段（待逐组锁下 byte-exact）：G persona、H channel 报错。

@@ -7,6 +7,7 @@ import { beat } from './lib/heartbeat.mjs'
 import { channelMode } from './lib/channelmark.mjs'
 import { channelPushed } from './lib/chancursor.mjs'
 import { drainResolved } from './lib/waits.mjs'
+import { lockProgressLine, lockProgressInjection, REPLY_TIMEOUT_INJECTION, watcherNotArmedHint } from './lib/messages.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -39,19 +40,16 @@ if (resolved.length > 0) {
   const locks = resolved.filter((r) => r.resource)
   const replies = resolved.filter((r) => !r.resource && r.reqId)
   if (locks.length > 0) {
-    const lines = locks.map((r) => `• ${r.resource}（${r.outcome === 'timeout' ? '等待超时' : '可能已释放'}）`).join('\n')
-    ctx += (ctx ? '\n\n' : '') +
-      `🔓 你在等的区段锁有进展：\n${lines}\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。`
+    const lines = locks.map((r) => lockProgressLine(r.resource, r.outcome))
+    ctx += (ctx ? '\n\n' : '') + lockProgressInjection(lines)
   }
   if (replies.length > 0) {
-    ctx += (ctx ? '\n\n' : '') +
-      `⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。`
+    ctx += (ctx ? '\n\n' : '') + REPLY_TIMEOUT_INJECTION
   }
 }
 if (needArm) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
-  ctx += (ctx ? '\n\n' : '') +
-    `【watcher 未武装】若希望你 idle 时也能被邻居消息唤醒，请以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`
+  ctx += (ctx ? '\n\n' : '') + watcherNotArmedHint(root, sid, alias)
 }
 if (!ctx) process.exit(0)
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: ctx } }))
