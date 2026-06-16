@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
 import {
-  realpathSync, mkdirSync, readdirSync, copyFileSync, rmSync,
+  realpathSync, mkdirSync, readdirSync, copyFileSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -70,7 +70,12 @@ if (isMain()) {
   const copied = assembleLib()
   console.log(`assembled ${LIB_DEST} (${copied.length} files)`)
   for (const [entry, out] of ENTRIES) {
-    await buildBundle({ entryPoints: [abs(entry)], outfile: abs(out) })
+    // 与 bundle-freshness 测试同源构建（write:false → outputFiles[0].text → writeFileSync），保证
+    // `npm run build` 的产物字节 == freshness 比对的字节、与 cwd 无关。
+    // （历史坑:用 esbuild `outfile` 会按 outfile 相对目录注路径注释，与 freshness 的 write:false 在某些
+    //  cwd/esbuild 版本下漂移 → 谁跑 build+提交就引入 freshness 失败。统一为 write:false 根治。）
+    const result = await buildBundle({ entryPoints: [abs(entry)], write: false })
+    writeFileSync(abs(out), result.outputFiles[0].text)
     console.log(`built ${out}`)
   }
 }
