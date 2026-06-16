@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../../../common/lib/paths.mjs'
-import { maxId } from '../../../common/lib/store.mjs'
 import { maxInboxId, formatMessages } from '../../../common/lib/deliver.mjs'
 import { getMessageStore } from '../../../common/lib/storage/index.mjs'
 import { aliasForSession } from '../../../common/lib/identity.mjs'
@@ -42,8 +41,8 @@ function replyResolveBudget() {
   }
 }
 
-// 推送泵：扫广播 + 信箱(new ∪ cur)，对 id 大于各自游标、且非自己发的消息逐条推入 <channel>。
-// 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；id 游标保证不重推。
+// 推送泵：扫广播 + 信箱(new ∪ cur)，对 _order 大于各自游标、且非自己发的消息逐条推入 <channel>。
+// 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；_order 游标保证不重推。
 export async function pump(server, sid, alias) {
   if (!alias) return
   // 经 per-sid 锁串行所有泵运行：M2b 后 pump 在 read(readChanCursor)→write(writeChanCursor) 间有 await，
@@ -54,21 +53,21 @@ export async function pump(server, sid, alias) {
     const collected = []
     let maxB = cur.broadcast
     let maxI = cur.inbox
-    // 广播：按 cursor.broadcast 比较
+    // 广播：按 cursor.broadcast 比较（_order 令牌；FS 下 ===id，Redis 下 =seq 抗跨机时钟偏移，与 deliver/chancursor 一致）
     for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-      if (typeof m.id !== 'string' || !m.id) continue
-      if (maxB === null || m.id > maxB) maxB = m.id
-      if ((cur.broadcast === null || m.id > cur.broadcast) && m.from !== alias) collected.push(m)
+      if (m._order == null) continue
+      if (maxB === null || m._order > maxB) maxB = m._order
+      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) collected.push(m)
     }
     // 信箱(new ∪ cur)：按 cursor.inbox 比较
     for (const box of ['new', 'cur']) {
       for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) {
-        if (typeof m.id !== 'string' || !m.id) continue
-        if (maxI === null || m.id > maxI) maxI = m.id
-        if ((cur.inbox === null || m.id > cur.inbox) && m.from !== alias) collected.push(m)
+        if (m._order == null) continue
+        if (maxI === null || m._order > maxI) maxI = m._order
+        if ((cur.inbox === null || m._order > cur.inbox) && m.from !== alias) collected.push(m)
       }
     }
-    collected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    collected.sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
     for (const m of collected) {
       // content 即 <channel> 正文（字符串）；meta 键须匹配 /^[A-Za-z0-9_]+$/（否则被静默丢弃）→ 成为 tag 属性。
       server.server.notification({
@@ -117,8 +116,9 @@ async function main() {
   if (markChannelLive) writeChannelLive(sid, deliveryMode())
   // 把游标初始化到当前 max，避免重放积压（生命周期钩子已负责投递历史消息）。
   // 同时写下 Base 基线（= 此刻 max）——init 写一次，此后泵只推进 cursor、原样保留 Base。
-  // 钩子据 Base 划分：id ≤ Base 为积压（钩子投递）；Base < id ≤ cursor 为 channel 已推（钩子去重）。
-  const baseB = maxId(broadcastDir())
+  // 钩子据 Base 划分：_order ≤ Base 为积压（钩子投递）；Base < _order ≤ cursor 为 channel 已推（钩子去重）。
+  // 经 MessageStore 端口取广播最大 _order（不再直接扫 broadcastDir——FS 私有，Redis 后端无文件会算错基线）。FS 下 _order===id。
+  const baseB = await getMessageStore().maxId({ kind: 'broadcast' })
   const baseI = await maxInboxId(alias)
   await writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI })
   // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。

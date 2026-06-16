@@ -32,10 +32,11 @@ test('坏文件/未知 sid 安全降级为缺省', async () => {
   assert.deepEqual(await readChanCursor('unknown-sid'), FULL_NULL)
 })
 
-// ── channelPushed：推送区间判定。Base < id ≤ cursor ⟺ channel 已推送。 ──
+// ── channelPushed：推送区间判定。Base < _order ≤ cursor ⟺ channel 已推送。 ──
+// 消息携带 _order 令牌（FS 下 ===id）；测试用 _order=id 构造，断言与旧 id 语义一致。
 const SID = 'sid-pushed'
-const bmsg = (id) => ({ id, to: 'broadcast', from: 'x', body: 'b' })
-const imsg = (id) => ({ id, to: 'amber-fox', from: 'x', body: 'i' })
+const bmsg = (id) => ({ id, _order: id, to: 'broadcast', from: 'x', body: 'b' })
+const imsg = (id) => ({ id, _order: id, to: 'amber-fox', from: 'x', body: 'i' })
 
 test('Base 为 null（channel 从未启动）→ channelPushed 一律 false（绝不误抑制）', async () => {
   // cursor 即便非 null，只要 Base=null 就视为未推
@@ -72,9 +73,10 @@ test('cursor 为 null 但 Base 非 null（init 后尚未推任何）→ 全 fals
   assert.equal(await channelPushed(SID, imsg('11')), false)
 })
 
-test('坏消息（无 id）→ false', async () => {
+test('坏消息（无 _order 令牌）→ false', async () => {
   await writeChanCursor(SID, { broadcast: '20', inbox: '20', broadcastBase: '10', inboxBase: '10' })
-  assert.equal(await channelPushed(SID, { to: 'broadcast' }), false)
+  assert.equal(await channelPushed(SID, { to: 'broadcast' }), false, '无 _order → 不判已推')
+  assert.equal(await channelPushed(SID, { id: '15', to: 'broadcast' }), false, '有 id 但无 _order 令牌 → 仍 false（迁移后只认 _order）')
   assert.equal(await channelPushed(SID, null), false)
 })
 
