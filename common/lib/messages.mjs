@@ -112,4 +112,25 @@ export function deliverLine({ ref, from, to, label, replyRef, mark, body }) {
 }
 export function deliveryBatchHead(now) { return `📨 来自邻居的新消息（当前 ${nowStamp(now)}）：` }
 
-// 下一阶段（待逐组锁下 byte-exact）：E watcher-run、F on-post、G persona、H channel 报错。
+// ── watcher-run 输出（group E；watcher-run-output.test spawn 钉死 preexisting 分支 + 下方 unit-pin 钉死 timeout 子串）──
+// lock-free "下一步"（timeout vs released 两子句；注：与 lockReacquireWarning/F on-post 的 lock-free 注入是不同变体，别并）。
+export function lockFreeNextStep(why, resource, alias) {
+  const head = why === 'timeout'
+    ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；'
+    : '锁可能已释放；'
+  return `→ 下一步：${head}必须再调 lock(op="acquire", resource="${resource}", from="${alias}")，仅当返回 ✅ 才可进入该区段。`
+}
+// reply "下一步"（reply-arrived / responder-gone / timeout 三子句）。
+export function replyNextStep(why) {
+  const tail = why === 'reply-arrived' ? '应答已到，将随后自动注入，直接阅读处理。'
+    : why === 'responder-gone' ? '对端已下线，无应答；自行决定重问 / 继续 / 放弃。'
+    : '等待超时，暂无应答；自行决定重问 / 继续 / 放弃。'
+  return `→ 下一步：${tail}`
+}
+export const REPLY_PREVIEW_HEAD = '—— 应答预览 ——' // 接 \n + 各 `${from}: ${body}` 行
+export function unreadPreviewHead(count) { return `—— 未读预览（${count} 条，正式投递仍由你下个动作的钩子完成）——` }
+export const WATCHER_ALREADY_LIVE = 'neighbors watcher 已存活，跳过重复武装' // ambient 单例：被占则跳过
+export const AMBIENT_REARM_INTRO = '⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：'
+export function ambientRearmCmd(root, sid, alias) { return `   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}` }
+
+// 下一阶段（待逐组锁下 byte-exact）：F on-post、G persona、H channel 报错。

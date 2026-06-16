@@ -11,6 +11,7 @@ import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
 import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
 import { listMessages, shortRef } from './lib/store.mjs'
 import { lockFree } from './lib/locks.mjs'
+import { lockFreeNextStep, replyNextStep, REPLY_PREVIEW_HEAD, unreadPreviewHead, WATCHER_ALREADY_LIVE, AMBIENT_REARM_INTRO, ambientRearmCmd } from './lib/messages.mjs'
 
 const argv = process.argv.slice(2)
 const sid = argv[0]
@@ -41,9 +42,7 @@ if (lockRes) {
     whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',
   })
   console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
-  console.log(`→ 下一步：${why === 'timeout'
-    ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；'
-    : '锁可能已释放；'}必须再调 lock(op="acquire", resource="${lockRes}", from="${alias}")，仅当返回 ✅ 才可进入该区段。`)
+  console.log(lockFreeNextStep(why, lockRes, alias))
   process.exit(0)
 }
 
@@ -62,17 +61,15 @@ if (replyTo) {
   if (why === 'reply-arrived') {
     try {
       const r = [...listMessages(inboxNew(alias)), ...listMessages(inboxCur(alias))].filter((m) => m && m.reply_to && shortRef(m.reply_to) === shortRef(replyTo))
-      if (r.length) console.log(`—— 应答预览 ——\n${r.map((m) => `${m.from}: ${m.body}`).join('\n')}`)
+      if (r.length) console.log(`${REPLY_PREVIEW_HEAD}\n${r.map((m) => `${m.from}: ${m.body}`).join('\n')}`)
     } catch { /* noop */ }
   }
-  console.log(`→ 下一步：${why === 'reply-arrived' ? '应答已到，将随后自动注入，直接阅读处理。'
-    : why === 'responder-gone' ? '对端已下线，无应答；自行决定重问 / 继续 / 放弃。'
-    : '等待超时，暂无应答；自行决定重问 / 继续 / 放弃。'}`)
+  console.log(replyNextStep(why))
   process.exit(0)
 }
 
 // ── ambient：未读（idle 唤醒，单例 + re-arm）──
-if (!claimWatchPid(sid)) { console.log('neighbors watcher 已存活，跳过重复武装'); process.exit(0) }
+if (!claimWatchPid(sid)) { console.log(WATCHER_ALREADY_LIVE); process.exit(0) }
 const cleanup = () => clearWatchPid(sid)
 const { why } = await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000 })
 cleanup()
@@ -82,9 +79,9 @@ console.log(`NEIGHBORS_WATCH_FIRE why=${why} at=${stamp()}`)
 if (why !== 'timeout') {
   try {
     const { messages } = await collectUnread(sid, alias) // 仅 peek，不 commit：让唤醒输出自描述（是谁/说了什么）；正式投递+提交仍由下个动作的 PostToolUse 完成
-    if (messages.length) console.log(`—— 未读预览（${messages.length} 条，正式投递仍由你下个动作的钩子完成）——\n${formatMessages(messages)}`)
+    if (messages.length) console.log(`${unreadPreviewHead(messages.length)}\n${formatMessages(messages)}`)
   } catch { /* noop */ }
 }
-console.log('⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：')
-console.log(`   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`)
+console.log(AMBIENT_REARM_INTRO)
+console.log(ambientRearmCmd(root, sid, alias))
 process.exit(0)
