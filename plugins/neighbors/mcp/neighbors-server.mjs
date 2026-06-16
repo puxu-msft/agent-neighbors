@@ -15,22 +15,22 @@ import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
 // handlers 的键须与已注册工具名一一对应（plugin-assets 测试以此为真值来源防漂移）。
-function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
+async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (!from) throw new Error('缺少 from：请填入本会话别名。')
   assertAlias(from)
   let r
-  try { r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+  try { r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note }) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
   diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
   if (r.held) return `✅ 你现在持有 ${r.resource}${r.reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${r.resource}", from="${from}")。`
   const base = `❌ 你未持有 ${r.resource}；当前持有者 ${r.holder}（${r.holderState}）。`
   if (!wait) return `${base} 可稍后重试，或改用不冲突的区段 / 广播协调。`
   return `${base}\n要等其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${r.resource}"  ，然后结束本回合。\n⚠️ 被唤醒（lock-maybe-free）只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource="${r.resource}", from="${from}")，仅当返回 ✅ 才可进入该区段。`
 }
-function lockReleaseText({ resource, from }) {
+async function lockReleaseText({ resource, from }) {
   if (!from) throw new Error('缺少 from。')
   assertAlias(from)
   let r
-  try { r = lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
+  try { r = await lockRelease(resource, from) } catch (e) { throw new Error(`非法 resource：${e.message}`) }
   diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
   if (r.released) return `✅ 已释放 ${r.resource}。`
   if (r.reason === 'not-found') return `${r.resource} 当前无人持有，无需释放。`
@@ -88,7 +88,7 @@ export const handlers = {
     throw new Error(`未知 op="${op ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。`)
   },
   async lock_list() {
-    const ls = lockList()
+    const ls = await lockList()
     if (ls.length === 0) return '当前没有活动的资源锁。'
     const lines = ls.map((l) => `- ${l.resource} ← ${l.holder}（${l.state}${l.note ? `；${l.note}` : ''}）`)
     return `当前时间 ${nowStamp(Date.now())}。活动资源锁：\n${lines.join('\n')}`

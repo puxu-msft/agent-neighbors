@@ -23,7 +23,7 @@ if (!alias) {
 writeSelf(sid, alias) // 总是写：首启登记 + resume 刷新 mtime（仍只触及 .self，足迹不变）
 
 try { await gc(Date.now(), sid) } catch {}
-try { gcLocks() } catch {}
+try { await gcLocks() } catch {}
 
 const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +
   `\`list\` 查看在线邻居及其当前任务；` +

@@ -35,7 +35,7 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (!
 if (lockRes) {
   const { why } = await runCondition(sid, {
     watchDirs: [locksDir()],
-    predicate: () => { try { return lockFree(lockRes) } catch { return true } },
+    predicate: async () => { try { return await lockFree(lockRes) } catch { return true } },
     timeoutMs: lockWaitTimeout() * 1000, tickMs,
     onTick: () => { beat(sid, 'waiting'); return null }, // 持有者死 → lockFree 真 → predicate 命中（无需单列 holder-gone）
     whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',

@@ -31268,9 +31268,7 @@ function timeLabel(tsISO, nowMs) {
 }
 
 // common/lib/locks.mjs
-import { createHash } from "node:crypto";
-import { readdirSync as readdirSync3, renameSync as renameSync2, unlinkSync, mkdirSync as mkdirSync3 } from "node:fs";
-import { join as join4 } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 
 // common/lib/lockoverlap.mjs
 function segs(canonical) {
@@ -31307,120 +31305,30 @@ function aliveState(alias) {
   return Date.now() - beat < heartbeatTtl() * 1e3 ? "ENGAGED" : "AMBIGUOUS";
 }
 
-// common/lib/locks.mjs
-var capSeq = 0;
-function lockId(canonical) {
-  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
-}
-function lockPath(id) {
-  return join4(locksDir(), `${id}.json`);
-}
-function listLocks() {
-  let names;
+// common/lib/storage/mutex.mjs
+var tails = /* @__PURE__ */ new Map();
+async function withKeyLock(key, fn) {
+  const prev = tails.get(key) ?? Promise.resolve();
+  let release;
+  const mine = new Promise((res) => {
+    release = res;
+  });
+  tails.set(key, mine);
   try {
-    names = readdirSync3(locksDir());
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const n of names) {
-    if (!n.endsWith(".json")) continue;
-    const rec = readJson(join4(locksDir(), n));
-    if (rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string") out.push({ id: n.slice(0, -5), ...rec });
-  }
-  return out;
-}
-function reclaimable(rec, now = Date.now()) {
-  const beat = lastBeatMs(rec.holder_alias);
-  if (beat === null) return true;
-  const holdMs = lockHoldTtl() * 1e3;
-  if (holdMs > 0 && now - beat >= holdMs) return true;
-  if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
-  return false;
-}
-function steal(id) {
-  try {
-    mkdirSync3(lockCapDir(), { recursive: true });
-    const cap = join4(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
-    renameSync2(lockPath(id), cap);
-    try {
-      unlinkSync(cap);
-    } catch {
-    }
+    await prev;
   } catch {
   }
-}
-function overlapsCanon(resA, canonB) {
-  let ca;
   try {
-    ca = canonicalizeResource(resA);
-  } catch {
-    return false;
+    return await fn();
+  } finally {
+    release();
+    if (tails.get(key) === mine) tails.delete(key);
   }
-  return conflict(ca, canonB);
-}
-var keyOf = (r) => `${r.acquired_ts}|${r.id}`;
-function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
-  const canonical = canonicalizeResource(resource);
-  const id = lockId(canonical);
-  for (let attempt = 0; attempt < 16; attempt++) {
-    let live = null;
-    for (const rec2 of listLocks()) {
-      if (!overlapsCanon(rec2.resource, canonical)) continue;
-      if (reclaimable(rec2)) {
-        steal(rec2.id);
-        continue;
-      }
-      live = rec2;
-      break;
-    }
-    if (live) {
-      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
-      return { held: false, resource: canonical, holder: live.holder_alias, holderState: aliveState(live.holder_alias), conflictResource: live.resource };
-    }
-    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS };
-    if (note) rec.note = String(note);
-    if (!createJsonExclusive(lockPath(id), rec)) continue;
-    const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id });
-    const rivals = listLocks().filter((r) => r.id !== id && !reclaimable(r) && overlapsCanon(r.resource, canonical));
-    if (rivals.some((r) => keyOf(r) < mineKey)) {
-      try {
-        unlinkSync(lockPath(id));
-      } catch {
-      }
-      ;
-      continue;
-    }
-    return { held: true, resource: canonical, holder: holderAlias };
-  }
-  return { held: false, resource: canonical, error: "retry-exhausted" };
-}
-function lockRelease(resource, holderAlias) {
-  const canonical = canonicalizeResource(resource);
-  const id = lockId(canonical);
-  const rec = readJson(lockPath(id));
-  if (!rec) return { released: false, reason: "not-found", resource: canonical };
-  if (rec.holder_alias !== holderAlias) return { released: false, reason: "not-holder", holder: rec.holder_alias, resource: canonical };
-  try {
-    unlinkSync(lockPath(id));
-  } catch {
-  }
-  return { released: true, resource: canonical };
-}
-function lockList() {
-  return listLocks().filter((r) => !reclaimable(r)).map((r) => ({
-    resource: r.resource,
-    holder: r.holder_alias,
-    state: aliveState(r.holder_alias),
-    acquired_ts: r.acquired_ts,
-    ttl_s: r.ttl_s || 0,
-    note: r.note
-  }));
 }
 
 // common/lib/storage/fs/message.mjs
-import { join as join5 } from "node:path";
-import { unlinkSync as unlinkSync2 } from "node:fs";
+import { join as join4 } from "node:path";
+import { unlinkSync } from "node:fs";
 var ID_RE = /^[A-Za-z0-9_-]+$/;
 function loc(channel) {
   if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
@@ -31450,16 +31358,76 @@ function createFsMessageStore() {
     // 胜出者把 {...msg, claimed_ts} 原子写入 cur（无 claimed_ts 缺失窗口）；无论胜负都幂等清掉 new/<id>。
     async claim(alias, id) {
       if (!ID_RE.test(id)) return false;
-      const src = join5(inboxNew(alias), `${id}.json`);
-      const dst = join5(inboxCur(alias), `${id}.json`);
+      const src = join4(inboxNew(alias), `${id}.json`);
+      const dst = join4(inboxCur(alias), `${id}.json`);
       const msg = readJson(src);
       if (!msg) return false;
       const won = createJsonExclusive(dst, { ...msg, claimed_ts: (/* @__PURE__ */ new Date()).toISOString() });
       try {
-        unlinkSync2(src);
+        unlinkSync(src);
       } catch {
       }
       return won;
+    }
+  };
+}
+
+// common/lib/storage/fs/lock.mjs
+import { readdirSync as readdirSync3, unlinkSync as unlinkSync2, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { join as join5 } from "node:path";
+var ID_RE2 = /^[A-Za-z0-9_-]+$/;
+function lockPath(id) {
+  if (!ID_RE2.test(id)) throw new Error(`\u975E\u6CD5 lockId\uFF1A${id}`);
+  return join5(locksDir(), `${id}.json`);
+}
+var capSeq = 0;
+function captureUnlink(id) {
+  const cap = join5(lockCapDir(), `${id}.${process.pid}.${Date.now()}.${capSeq++}`);
+  try {
+    mkdirSync3(lockCapDir(), { recursive: true });
+    renameSync2(lockPath(id), cap);
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  try {
+    unlinkSync2(cap);
+  } catch {
+  }
+}
+function createFsLockStore() {
+  return {
+    async tryCreate(id, rec) {
+      return createJsonExclusive(lockPath(id), rec);
+    },
+    async read(id) {
+      return readJson(lockPath(id));
+    },
+    async list() {
+      let names;
+      try {
+        names = readdirSync3(locksDir());
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const rec = readJson(join5(locksDir(), n));
+        if (rec) out.push({ id: n.slice(0, -5), ...rec });
+      }
+      return out;
+    },
+    async remove(id, lease) {
+      const rec = readJson(lockPath(id));
+      if (!rec) return;
+      if (lease != null && rec.lease !== lease) return;
+      captureUnlink(id);
+    },
+    async steal(id, lease) {
+      const rec = readJson(lockPath(id));
+      if (rec && lease != null && rec.lease !== lease) return;
+      captureUnlink(id);
     }
   };
 }
@@ -31482,6 +31450,92 @@ function singleton(name, make) {
 }
 function getMessageStore() {
   return singleton("message", () => pick2("MESSAGES", createFsMessageStore));
+}
+function getLockStore() {
+  return singleton("lock", () => pick2("LOCKS", createFsLockStore));
+}
+
+// common/lib/locks.mjs
+function lockId(canonical) {
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+function isLockRec(rec) {
+  return rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string";
+}
+async function listLocks() {
+  return (await getLockStore().list()).filter(isLockRec);
+}
+function reclaimable(rec, now = Date.now()) {
+  const beat = lastBeatMs(rec.holder_alias);
+  if (beat === null) return true;
+  const holdMs = lockHoldTtl() * 1e3;
+  if (holdMs > 0 && now - beat >= holdMs) return true;
+  if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
+  return false;
+}
+function overlapsCanon(resA, canonB) {
+  let ca;
+  try {
+    ca = canonicalizeResource(resA);
+  } catch {
+    return false;
+  }
+  return conflict(ca, canonB);
+}
+var keyOf = (r) => `${r.acquired_ts}|${r.id}`;
+function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
+  const canonical = canonicalizeResource(resource);
+  const id = lockId(canonical);
+  const store = getLockStore();
+  return withKeyLock(`acquire:${id}`, async () => {
+    for (let attempt = 0; attempt < 16; attempt++) {
+      let live = null;
+      for (const rec2 of await listLocks()) {
+        if (!overlapsCanon(rec2.resource, canonical)) continue;
+        if (reclaimable(rec2)) {
+          await store.steal(rec2.id, rec2.lease);
+          continue;
+        }
+        live = rec2;
+        break;
+      }
+      if (live) {
+        if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
+        return { held: false, resource: canonical, holder: live.holder_alias, holderState: aliveState(live.holder_alias), conflictResource: live.resource };
+      }
+      const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+      if (note) rec.note = String(note);
+      if (!await store.tryCreate(id, rec)) continue;
+      const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id });
+      const rivals = (await listLocks()).filter((r) => r.id !== id && !reclaimable(r) && overlapsCanon(r.resource, canonical));
+      if (rivals.some((r) => keyOf(r) < mineKey)) {
+        await store.remove(id, rec.lease);
+        continue;
+      }
+      return { held: true, resource: canonical, holder: holderAlias };
+    }
+    return { held: false, resource: canonical, error: "retry-exhausted" };
+  });
+}
+async function lockRelease(resource, holderAlias) {
+  const canonical = canonicalizeResource(resource);
+  const id = lockId(canonical);
+  const store = getLockStore();
+  const rec = await store.read(id);
+  if (!rec) return { released: false, reason: "not-found", resource: canonical };
+  if (rec.holder_alias !== holderAlias) return { released: false, reason: "not-holder", holder: rec.holder_alias, resource: canonical };
+  await store.remove(id, rec.lease);
+  return { released: true, resource: canonical };
+}
+async function lockList() {
+  return (await listLocks()).filter((r) => !reclaimable(r)).map((r) => ({
+    resource: r.resource,
+    holder: r.holder_alias,
+    state: aliveState(r.holder_alias),
+    acquired_ts: r.acquired_ts,
+    ttl_s: r.ttl_s || 0,
+    note: r.note
+  }));
 }
 
 // common/lib/ratelimit.mjs
@@ -31679,12 +31733,12 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
 }
 
 // plugins/neighbors/mcp/neighbors-server.mjs
-function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
+async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (!from) throw new Error("\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u672C\u4F1A\u8BDD\u522B\u540D\u3002");
   assertAlias(from);
   let r;
   try {
-    r = lockAcquire(resource, from, { ttlS: ttl_s || 0, note });
+    r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note });
   } catch (e) {
     throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
   }
@@ -31696,12 +31750,12 @@ function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
 \u8981\u7B49\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${r.resource}"  \uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002
 \u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
 }
-function lockReleaseText({ resource, from }) {
+async function lockReleaseText({ resource, from }) {
   if (!from) throw new Error("\u7F3A\u5C11 from\u3002");
   assertAlias(from);
   let r;
   try {
-    r = lockRelease(resource, from);
+    r = await lockRelease(resource, from);
   } catch (e) {
     throw new Error(`\u975E\u6CD5 resource\uFF1A${e.message}`);
   }
@@ -31767,7 +31821,7 @@ ${lines.join("\n")}`;
     throw new Error(`\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`);
   },
   async lock_list() {
-    const ls = lockList();
+    const ls = await lockList();
     if (ls.length === 0) return "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
     const lines = ls.map((l) => `- ${l.resource} \u2190 ${l.holder}\uFF08${l.state}${l.note ? `\uFF1B${l.note}` : ""}\uFF09`);
     return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(Date.now())}\u3002\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
