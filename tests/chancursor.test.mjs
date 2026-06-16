@@ -35,7 +35,7 @@ test('坏文件/未知 sid 安全降级为缺省', async () => {
 // ── channelPushed：推送区间判定。Base < _order ≤ cursor ⟺ channel 已推送。 ──
 // 消息携带 _order 令牌（FS 下 ===id）；测试用 _order=id 构造，断言与旧 id 语义一致。
 const SID = 'sid-pushed'
-const bmsg = (id) => ({ id, _order: id, to: 'broadcast', from: 'x', body: 'b' })
+const bmsg = (id, wake = true) => ({ id, _order: id, to: 'broadcast', from: 'x', body: 'b', wake }) // 默认 wake:true——只有 wake:true 广播才被 channel 推、才进推送区间
 const imsg = (id) => ({ id, _order: id, to: 'amber-fox', from: 'x', body: 'i' })
 
 test('Base 为 null（channel 从未启动）→ channelPushed 一律 false（绝不误抑制）', async () => {
@@ -94,4 +94,16 @@ test('穷举不变式：每条消息恰好"推送"或"未推送"，分区互斥�
       assert.equal(pushed || !pushed, true)
     }
   }
+})
+
+// ── wake 守卫：wake=false 广播不经 channel（pump 不推），channelPushed 恒 false（钩子全权投递、绝不抑制丢显示）。 ──
+// 化解单值游标无法表达"稀疏跳过"：wake=false 广播夹在 wake=true 之间时 maxB 越过它，但此守卫令其恒 false → 钩子照显，不丢。
+test('广播 wake=false → channelPushed 恒 false（即便落在 (Base,cursor] 区间内）', async () => {
+  await writeChanCursor(SID, { broadcast: '30', inbox: '30', broadcastBase: '10', inboxBase: '10' })
+  assert.equal(await channelPushed(SID, bmsg('20', false)), false, 'wake=false 广播即便区间内也不算已推')
+  assert.equal(await channelPushed(SID, bmsg('20', true)), true, '同 id wake=true → 正常区间判定 true')
+  assert.equal(await channelPushed(SID, bmsg('05', false)), false, 'wake=false 且 <Base → false')
+  assert.equal(await channelPushed(SID, bmsg('40', false)), false, 'wake=false 且 >cursor → false')
+  // 私信不受 wake 守卫影响（私信始终经 channel、按区间判定）
+  assert.equal(await channelPushed(SID, imsg('20')), true, '私信区间内 → true（无关 wake）')
 })

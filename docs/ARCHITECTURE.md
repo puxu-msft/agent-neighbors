@@ -82,7 +82,8 @@
 |---|---|---|
 | `reply` | 回复邻居 | `to`=别名或 `"broadcast"`；`body`；可选 `reply_to`；`from` 由服务器从 `CLAUDE_CODE_SESSION_ID` 解析后**注入**（不信任模型自填），底层调 `chat` 的 `send` |
 
-- **推送泵（`pump`）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 定时兜底。扫广播 + 信箱 `new∪cur`（扫 `cur` 必须：钩子可能已 `new→cur`，靠 id 游标防重推），对 id 大于游标且 `from!==自己` 的消息逐条经 `notifications/claude/channel` 推为 `<channel source="channel">` 事件（`meta.from`/`meta.id` 成 tag 属性）。
+- **推送泵（`pump`）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 定时兜底。扫广播 + 信箱 `new∪cur`（扫 `cur` 必须：钩子可能已 `new→cur`，靠 `_order` 游标防重推），对 `_order` 大于游标且 `from!==自己` 的消息逐条经 `notifications/claude/channel` 推为 `<channel source="channel">` 事件（`meta.from`/`meta.id` 成 tag 属性）。
+- **广播防惊群（`m.wake`）**：channel 推送=唤醒 idle 不可分（接收侧无 hook 拦截、推送即触发回合）。故 pump **仅推 `wake:true` 广播**（`broadcastShouldWake`，与 `hasUnread` §8 共用谓词，单点化防漂移）；`wake:false` 广播**不推不醒**，由钩子在会话**活动时**经 `collectUnread` 投递（不丢、只是不打断 idle）。私信不受此门、始终推送/唤醒。**命门**：广播游标水位（`maxB`）推进**与 wake 无关**——必须无条件越过 `wake:false` 广播，否则游标卡死、后续 `wake:true` 区间错乱。配套 `channelPushed`（`chancursor.mjs`）对 `wake:false` 广播恒返 false（它不经 channel、钩子全权投递），化解单值游标无法表达"稀疏跳过"的丢消息冲突。
 - **独立游标，从不 commit（不变量）**：用 `.cursors/<sid>.chan.json`（`chancursor.mjs`，缺省 `{broadcast:null,inbox:null}`）独立追踪已推 id；启动时初始化到当前 max 避免重放积压。**绝不**调 `collectUnread`/`commit`/`moveMessage`——消息的正式投递与 commit 仍由生命周期钩子（§7）**独占**。
 - **共存语义**：与钩子投递并行 = "至多一次重复显示"（同一条可能既被推送显示、又被钩子注入显示）。`DELIVERY_MODE` 去重开关是已记的未来跟进项。
 - **别名启动竞态**：`.self/<sid>.json` 由 SessionStart 钩子写，MCP 启动时可能未就绪——`resolveAlias` 轮询至非空或预算耗尽（默认 ~10s）；`reply` 也复用懒解析。先 `connect`（`reply` 立即可用），别名就绪后才武装监听。

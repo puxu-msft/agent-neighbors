@@ -36,13 +36,19 @@ export async function collectUnread(sid, alias) {
   }
   return { messages, commit }
 }
+// 共享谓词：广播是否应「唤醒/经 channel 推送」= 有 _order 且 wake=true（请求级，防惊群）。
+// 只判 wake 资格——`from!==alias`（不唤醒自己发的广播）是按收件人 alias 的、留在各调用点（hasUnread/pump），
+// 不并入本谓词。hasUnread（agent/hook fallback 唤醒）与 channel-server pump（channel 推送=唤醒）共用此谓词，
+// 单点化避免 `!m.wake` 散写漂移。注：这是「唤醒」资格，非「投递」——投递由 collectUnread/钩子负责、不看 wake。
+export function broadcastShouldWake(m) { return !!(m && m._order != null && m.wake) }
+
 // 纯只读：本会话是否有"值得唤醒"的未读。供 watcher 阻塞判定。
 // 定向私信(inbox/new 他人消息)始终唤醒；广播默认不唤醒（惊群），仅发送时标 wake:true 的广播才唤醒（请求级 m.wake）。
 // 注：这是「唤醒」判定，非「投递」；广播投递仍由 collectUnread/channel 推送负责，不受此门影响。
 export async function hasUnread(sid, alias) {
   const cur = await readCursor(sid)
   for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-    if (m._order == null || !m.wake) continue // 广播仅 wake:true 才唤醒（请求级，防惊群）
+    if (!broadcastShouldWake(m)) continue // 广播仅 wake:true 才唤醒（请求级，防惊群；与 pump 共用谓词）
     if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) return true
   }
   for (const m of await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })) {

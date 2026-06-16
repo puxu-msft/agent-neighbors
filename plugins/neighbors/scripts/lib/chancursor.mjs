@@ -33,6 +33,7 @@ export async function writeChanCursor(sid, cur) {
 // 安全：Base 为 null（channel 从未启动）→ false（没推过任何东西，钩子全权投递，绝不误抑制丢显示）。
 export async function channelPushed(sid, m) {
   if (!m || m._order == null) return false
+  if (m.to === 'broadcast' && !m.wake) return false // wake=false 广播不经 channel（pump 不推它）→ 钩子全权投递，永不算"已推"（化解单值游标无法表达"稀疏跳过"的丢消息冲突）
   const c = await readChanCursor(sid)
   const isBroadcast = m.to === 'broadcast'
   const base = isBroadcast ? c.broadcastBase : c.inboxBase

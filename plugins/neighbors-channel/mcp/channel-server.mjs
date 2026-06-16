@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../../../common/lib/paths.mjs'
-import { maxInboxId, formatMessages } from '../../../common/lib/deliver.mjs'
+import { maxInboxId, formatMessages, broadcastShouldWake } from '../../../common/lib/deliver.mjs'
 import { getMessageStore } from '../../../common/lib/storage/index.mjs'
 import { aliasForSession } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
@@ -56,8 +56,9 @@ export async function pump(server, sid, alias) {
     // 广播：按 cursor.broadcast 比较（_order 令牌；FS 下 ===id，Redis 下 =seq 抗跨机时钟偏移，与 deliver/chancursor 一致）
     for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
       if (m._order == null) continue
-      if (maxB === null || m._order > maxB) maxB = m._order
-      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias) collected.push(m)
+      if (maxB === null || m._order > maxB) maxB = m._order // 命门：水位推进与 wake 无关——必须无条件越过 wake=false 广播，否则游标卡死、后续 wake=true 区间错乱
+      // 仅推 wake=true 广播（channel 推送=唤醒；wake=false 广播不推不醒，由钩子在会话活动时投递，防惊群）。与 hasUnread 共用 broadcastShouldWake 谓词。
+      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias && broadcastShouldWake(m)) collected.push(m)
     }
     // 信箱(new ∪ cur)：按 cursor.inbox 比较
     for (const box of ['new', 'cur']) {
