@@ -9,7 +9,7 @@ metadata:
 
 `neighbors` storage 抽象重构（Plan 1B + Plan 2/Redis）**已完成并合入 main**。
 - **Plan 2/Redis** 完整里程碑/STATUS 见权威 roadmap：`docs/superpowers/plans/2026-06-16-storage-abstraction-phase2-redis-roadmap.md`（`main @ 8846bfe`，413/413）。
-- **Plan 1B** 设计/里程碑见 `docs/superpowers/plans/2026-06-16-storage-abstraction-phase1b-roadmap.md`；其**交付态尚未进任何文档，暂存此处待迁**（@scarlet-heron 宜补进 phase1b roadmap 的 STATUS 段，迁后可删这两行）：已合入 main `d604b39`（298/298 绿）；tmp-leak 已修（`atomicWriteJson`/`renameWithRetry` 在 rethrow 前 `unlinkSync(tmp)`）。
+- **Plan 1B** 设计/里程碑见 `docs/superpowers/plans/2026-06-16-storage-abstraction-phase1b-roadmap.md`；其交付态已由 scarlet-heron 补进该 roadmap 的 STATUS 段（commit `afce0bb`，含 `d604b39`/298/tmp-leak-fix）。**该 commit 仍在 `feat/storage-2-redis` 分支、未落 main**——`afce0bb` 落 main 后，下面这条交付态即可删（scarlet-heron 会 ping）；在此之前**暂存于此防 main 上 data-loss**：已合入 main `d604b39`（298/298 绿）；tmp-leak 已修（`atomicWriteJson`/`renameWithRetry` 在 rethrow 前 `unlinkSync(tmp)`）。
 
 本记忆只留**仍活着的 follow-up**：
 
