@@ -50,6 +50,7 @@
 
 - **依赖 `chat`、不替代它**：`reply` 底层复用 `chat` 的 `send` handler，仅在 `chat` 之上加"推送 + 回复"；`list`/`status`/`read`/`lock` 等完整工具面仍在 `chat`。
 - **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。**默认 `DELIVERY_MODE=channel`（启用本插件即断言「用 channel 投递」）→ 内容去重**：channel 已推送的消息不再经钩子重复注入（消除"同一邻居消息既以 `<channel>` 事件、又以 📨 钩子注入显示两次"），但仍 commit 推进读状态、不丢。设 `auto` 退回不去重（保守，会重复显示）；`hooks` 忽略 channel。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以「插件启用」作断言；未正确启动 channel 的用户应设 `hooks` 或停用本插件。
+- **广播防惊群（`wake`）**：channel 推送=唤醒 idle 不可分。私信经 channel 定向唤醒；**`wake:true` 广播 = 专门的"惊群广播"**（发送方有意唤醒全体接收方）经 channel 推送/唤醒；**`wake:false` 普通广播不经 channel**（不打断 idle、由钩子在会话活动时投递、不丢）。要唤醒就发私信，或显式 `send(..., wake: true)` 发惊群广播。
 - **门控（研究预览）**：仅 Anthropic 鉴权可用（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**。**不带该标志时服务器仍会连接、`reply` 仍可用，但推送被静默丢弃**（这是预期行为）。要求带 `asyncRewake`/channels 的 Claude Code 版本。
 
 ## idle 唤醒（守望，默认开）
@@ -64,9 +65,9 @@
 ## 资源区段锁与同步请求（协作避让，advisory）
 并发会话改同一代码库时，可认领路径前缀避让冲突，并可发出"期待回应"的同步请求。
 
-- **区段锁**：`lock(op="acquire", resource="src/auth/", from="<别名>")` 认领前缀（含子区段冲突）。被占且 `wait: true` 时返回武装指令——以 `run_in_background` 跑你的 watcher 命令并追加 `--lock-free "src/auth/"`，被唤醒后**必须再 `lock(op="acquire", …)` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）。完成即 `lock(op="release", …)`。**advisory**：靠协作自律，非强制隔离。
+- **区段锁**：`lock(op="acquire", resource="src/auth/", from="<别名>")` 认领前缀（含子区段冲突）。被占且 `wait: true` 时：**`hook` 模式（默认）自动武装等待**——返回「结束本回合即可，区段释放或超时会自动唤醒你」（无需手动跑命令）；`agent` 回退模式才返回 `run_in_background` + `--lock-free` 武装指令。被唤醒后**必须再 `lock(op="acquire", …)` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）。完成即 `lock(op="release", …)`。**advisory**：靠协作自律，非强制隔离。
 - **租约（免手动续期）**：持有者活动期心跳自动续约；持有者崩溃（DEAD）或长时间无活动（超 `LOCK_HOLD_TTL`）→ 锁视同遗弃可被回收。
-- **同步请求**：`send(..., expects_reply: true)` 后按返回指令追加 `--reply-to <id>` 武装等应答的 watcher；应答到达 / 超时 / 对端下线时被唤醒。
+- **同步请求**：`send(..., expects_reply: true)`；**`hook` 模式（默认）自动武装等应答**（结束本回合即可），`agent` 回退返回 `--reply-to` 武装指令。应答到达 / 超时 / 对端下线时被唤醒（超时也唤醒、提示自行决定）。
 - **心跳三态**：会话存活分 ENGAGED（近期活动）/ AMBIGUOUS（在但空闲）/ DEAD（进程没了），驱动锁回收与请求早退。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态）。
 - **承重原语经实测**：锁获取（`wx`）与偷锁（捕获-rename）经并发 POC 验证（`exp/lock-poc/`）；仅本地 POSIX FS（非 NFS/WSL DrvFs）保证原子性。
 
@@ -79,7 +80,7 @@
 - **在线发现**：读取 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活）。该文件为 Claude Code 内部、未文档化、随版本可能变化；本插件不追求强跨版本兼容。**就地格式变更会被探测**：若注册表里有会话文件却无一可识别，`list` 会给出"在线发现可能已失效，请更新插件"的降级提示（整目录被移走/改名则无法探测，按"无人"处理）。无论如何，**消息收发只依赖 `.claude/neighbors/` 文件，不受发现失效影响**。
 
 ## 存储模型
-`<锚>/.claude/neighbors/`：广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`（含心跳 `beat_ts`/`state`）、`.cursors/`、`locks/`（区段锁）。建议加入 `.gitignore`。
+领域逻辑 over **存储抽象层**（5 端口 KV/Message/Lock/Liveness/Watch）。**默认 FS 后端**（零依赖、拷贝即装）：`<锚>/.claude/neighbors/`——广播 `broadcast/<id>.json`；私信 maildir `inbox/<别名>/{new,cur}`；另有 `status/`、`.self/`（别名，存活心跳另存）、`.cursors/`、`locks/`（区段锁）、`.waits/`（hook 等待）。建议加入 `.gitignore`。**可选 Redis 后端**（设环境变量 `STORAGE_BACKEND=redis` + `REDIS_URL`）解除单机约束、支持跨机。排序/投递游标一律按 **`_order` 令牌**（FS 下 `_order===id`，Redis 下 `=` 服务端 INCR seq、抗跨机时钟偏移）。详见 [ARCHITECTURE §5 存储抽象层](docs/ARCHITECTURE.md)。
 
 会话启动时惰性 GC（best-effort）：广播按"所有活跃会话都已读"的水位线清理（绝不删未读）；已读私信 `cur/` 按 7 天保留期清理。私信未读（`new/`）永不被清。
 
@@ -101,10 +102,14 @@
 | `IDLE_WAKE_MODE` | 字符串 | `hook` | idle 唤醒方式：`hook`（默认，钩子武装 asyncRewake）/ `agent`（旧版回退，agent 提醒手动武装 watcher）。仅在 `IDLE_WATCH` 开时有意义。 |
 | `IDLE_WATCH_TIMEOUT` | 数字秒 | `0`=不超时 | watcher 自退出超时。`0`=纯事件驱动（默认）；N>0 时每 N 秒退出一次作保活脉冲（空唤醒一次→re-arm），用于规避后台任务可能的时长上限。 |
 | `HEARTBEAT_TTL` | 数字秒 | `30` | 心跳新鲜窗口（**liveness 类，强制非 0**）：beat 在此窗口内 = ENGAGED。默认容长工具调用。 |
+| `SESSION_DEAD_TTL` | 数字秒 | `1800` | beat 陈旧判 DEAD 的宽窗（跨机 / 无本机 PID 快路径时兜底，**liveness 类**）。 |
 | `LOCK_HOLD_TTL` | 数字秒 | `1800` | 锁租约窗口：持有者超此秒数无活动（beat 未刷）→ 锁视同遗弃可回收。 |
 | `LOCK_WAIT_TIMEOUT` | 数字秒 | `120` | 等锁的兜底唤醒超时（**liveness 类，强制非 0**），独立于锁租约。 |
 | `REQUEST_DEFAULT_TIMEOUT` | 数字秒 | `300` | 等应答的兜底唤醒超时（**liveness 类，强制非 0**）。 |
 | `MAX_TRANSIENT_WATCHERS` | 数字 | `4` | 每会话并存的临时 watcher（等锁/等应答）上限。 |
+| `DELIVERY_MODE` | 字符串 | `auto`＊ | channel 投递去重：`auto`（不去重，保守）/ `channel`（channel 已推则钩子去重，消除"既推送又注入"的重复显示）/ `hooks`（忽略 channel）。＊核心 `neighbors` 插件默认 `auto`；**`neighbors-channel` 插件默认 `channel`**（启用即断言用 channel 投递，见「`channel` 实时推送」）。 |
+
+> **存储/路径环境变量**（非 userConfig、靠进程环境继承）：`STORAGE_BACKEND`（`fs`/`redis`，默认 `fs`）、`STORAGE_BACKEND_<PORT>`（逐端口覆盖）、`REDIS_URL`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）。Redis 后端当前不经 userConfig 转发，须手动 export 环境变量。
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。

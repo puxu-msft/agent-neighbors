@@ -32492,6 +32492,20 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
   return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
 }
 
+// common/lib/messages.mjs
+function currentTimeAnchor(now) {
+  return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002`;
+}
+function lockReacquireWarning(resource, from) {
+  return `\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
+}
+var DESC_SEND = '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u8D85\u65F6\u81EA\u51B3\uFF09\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u6253\u65AD idle \u4F1A\u8BDD\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\uFF1B\u82E5\u8FD9\u6761\u5E7F\u64AD\u786E\u9700\u7ACB\u5373\u5524\u9192\u5168\u4F53 idle \u63A5\u6536\u65B9\uFF0C\u8BBE wake=true\uFF08\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3001\u65E0\u9700 wake\uFF09\u3002';
+var DESC_LIST = "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u90BB\u5C45\uFF08\u542B\u4F60\u81EA\u5DF1\uFF09\u3001\u5404\u81EA\u6B63\u5728\u505A\u4EC0\u4E48\u3001\u4EE5\u53CA\u72B6\u6001\u65B0\u9C9C\u5EA6\uFF08\u5982\u201C5 \u5206\u949F\u524D\u201D\uFF0C\u4FBF\u4E8E\u5224\u65AD\u72B6\u6001\u662F\u5426\u5DF2\u8FC7\u65F6\uFF09\u3002\u5448\u73B0\u7ED9\u7528\u6237\u65F6\u6392\u9664\u4F60\u81EA\u5DF1\u3002";
+var DESC_STATUS = "\u66F4\u65B0\u4F60\u5F53\u524D\u6B63\u5728\u505A\u4EC0\u4E48\u7684\u7B80\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002from \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
+var DESC_READ = '\u624B\u52A8\u67E5\u770B\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\uFF1A\u9ED8\u8BA4 channel="all" \u5408\u5E76\u5E7F\u64AD\u4E0E\u4F60\u81EA\u5DF1\u7684\u4FE1\u7BB1\uFF1Bchannel \u53EF\u9650\u5B9A "broadcast" \u6216 "inbox"\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u3002';
+var DESC_LOCK = '\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u3002op="acquire" \u8BA4\u9886\uFF08\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF09\uFF1Bop="release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002from \u5FC5\u586B\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002';
+var DESC_LOCK_LIST = "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002";
+
 // common/lib/deliver.mjs
 async function maxInboxId(alias) {
   let mx = "";
@@ -32702,7 +32716,7 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note, from }) {
   if (r.held) return `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${r.resource}${r.reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${r.resource}", from="${from}")\u3002`;
   const base = `\u274C \u4F60\u672A\u6301\u6709 ${r.resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${r.holder}\uFF08${r.holderState}\uFF09\u3002`;
   if (!wait) return `${base} \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002`;
-  const reAcquire = `\u26A0\uFE0F \u88AB\u5524\u9192\uFF08lock-maybe-free\uFF09\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\u3001\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${r.resource}", from="${from}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`;
+  const reAcquire = lockReacquireWarning(r.resource, from);
   const arm = await armLockWait(sessionId(), { id: `lock-${lockId2(r.resource)}`, resource: r.resource, from });
   if (arm.armed) return `${base}
 \u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002
@@ -32742,7 +32756,7 @@ var handlers = {
       const label = timeLabel(x.statusTs, now);
       return `- ${x.alias}\uFF1A${x.text ?? "\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09"}${label ? `\uFF08${label}\uFF09` : ""}`;
     });
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002\u5728\u7EBF\u90BB\u5C45\uFF1A
+    return `${currentTimeAnchor(now)}\u5728\u7EBF\u90BB\u5C45\uFF1A
 ${lines.join("\n")}`;
   },
   async status({ from, text }) {
@@ -32772,7 +32786,7 @@ ${lines.join("\n")}`;
       const head = `#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : m.to}${label ? ` \xB7 ${label}` : ""}${reply}`;
       return `[${head}] ${m.body}`;
     });
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002
+    return `${currentTimeAnchor(now)}
 ${lines.join("\n")}`;
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
@@ -32785,7 +32799,7 @@ ${lines.join("\n")}`;
     const ls = await lockList();
     if (ls.length === 0) return "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002";
     const lines = ls.map((l) => `- ${l.resource} \u2190 ${l.holder}\uFF08${l.state}${l.note ? `\uFF1B${l.note}` : ""}\uFF09`);
-    return `\u5F53\u524D\u65F6\u95F4 ${nowStamp(Date.now())}\u3002\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
+    return `${currentTimeAnchor(Date.now())}\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A
 ${lines.join("\n")}`;
   }
 };
@@ -32804,20 +32818,20 @@ function buildServer() {
   server.registerTool(
     "send",
     {
-      description: '\u5411\u90BB\u5C45\u53D1\u9001\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\uFF1Bfrom \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u8D85\u65F6\u81EA\u51B3\uFF09\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u6253\u65AD idle \u4F1A\u8BDD\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\uFF1B\u82E5\u8FD9\u6761\u5E7F\u64AD\u786E\u9700\u7ACB\u5373\u5524\u9192\u5168\u4F53 idle \u63A5\u6536\u65B9\uFF0C\u8BBE wake=true\uFF08\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3001\u65E0\u9700 wake\uFF09\u3002',
+      description: DESC_SEND,
       inputSchema: { from: aliasField, to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional(), wake: external_exports.boolean().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
   );
   server.registerTool(
     "list",
-    { description: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u90BB\u5C45\uFF08\u542B\u4F60\u81EA\u5DF1\uFF09\u3001\u5404\u81EA\u6B63\u5728\u505A\u4EC0\u4E48\u3001\u4EE5\u53CA\u72B6\u6001\u65B0\u9C9C\u5EA6\uFF08\u5982\u201C5 \u5206\u949F\u524D\u201D\uFF0C\u4FBF\u4E8E\u5224\u65AD\u72B6\u6001\u662F\u5426\u5DF2\u8FC7\u65F6\uFF09\u3002\u5448\u73B0\u7ED9\u7528\u6237\u65F6\u6392\u9664\u4F60\u81EA\u5DF1\u3002", inputSchema: {} },
+    { description: DESC_LIST, inputSchema: {} },
     async () => ({ content: [{ type: "text", text: await handlers.list({}) }] })
   );
   server.registerTool(
     "status",
     {
-      description: "\u66F4\u65B0\u4F60\u5F53\u524D\u6B63\u5728\u505A\u4EC0\u4E48\u7684\u7B80\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002from \u5FC5\u987B\u586B\u4F60\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002",
+      description: DESC_STATUS,
       inputSchema: { from: aliasField, text: external_exports.string() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
@@ -32825,7 +32839,7 @@ function buildServer() {
   server.registerTool(
     "read",
     {
-      description: '\u624B\u52A8\u67E5\u770B\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\uFF1A\u9ED8\u8BA4 channel="all" \u5408\u5E76\u5E7F\u64AD\u4E0E\u4F60\u81EA\u5DF1\u7684\u4FE1\u7BB1\uFF1Bchannel \u53EF\u9650\u5B9A "broadcast" \u6216 "inbox"\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u3002',
+      description: DESC_READ,
       inputSchema: { as: aliasField.optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
@@ -32833,14 +32847,14 @@ function buildServer() {
   server.registerTool(
     "lock",
     {
-      description: '\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u3002op="acquire" \u8BA4\u9886\uFF08\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF09\uFF1Bop="release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002from \u5FC5\u586B\u672C\u4F1A\u8BDD\u522B\u540D\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002',
+      description: DESC_LOCK,
       inputSchema: { op: external_exports.enum(["acquire", "release"]), resource: resourceField, wait: external_exports.boolean().optional(), ttl_s: external_exports.number().int().nonnegative().optional(), note: external_exports.string().max(200).optional(), from: aliasField }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.lock(a) }] })
   );
   server.registerTool(
     "lock_list",
-    { description: "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002", inputSchema: {} },
+    { description: DESC_LOCK_LIST, inputSchema: {} },
     async () => ({ content: [{ type: "text", text: await handlers.lock_list({}) }] })
   );
   return server;

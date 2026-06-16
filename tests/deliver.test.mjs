@@ -30,7 +30,7 @@ test('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
 })
 test('formatMessages 含来源与自律提醒', () => {
   const t = formatMessages([msg('01A', 'jade-owl', 'broadcast', 'hello')])
-  assert.match(t, /jade-owl/); assert.match(t, /hello/); assert.match(t, /不要为了回复/)
+  assert.match(t, /jade-owl/); assert.match(t, /hello/); assert.match(t, /不要无意义回信/)
 })
 test('formatMessages 显示 #编号与回复标记（线程化）', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 're', reply_to: '01ZZZZZZ999999' }])
