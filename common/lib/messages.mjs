@@ -67,8 +67,8 @@ export const replyWaitsHook = () => L({ zh: '期待回应。结束本回合即�
 export const replyWaitsAgent = ({ id, resp }) => L({ zh: `期待回应。要在应答到达时被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${id}${resp}，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问 / 继续 / 放弃。`, en: null })
 
 // —— list：空态 / 注册表失效降级 / 装配（含无状态占位，行格式内联进模板） ——
-export const noNeighbors = () => L({ zh: '当前没有其他在线邻居。', en: null })
-export const registryStale = () => L({ zh: '（在线邻居探测可能已失效：注册表里有会话文件但均无法识别，疑因平台升级更改了格式。消息收发不受影响；若持续，请更新 neighbors 插件。）', en: null })
+export const noNeighbors = () => L({ zh: '当前没有邻居在线。', en: null })
+export const registryStale = () => L({ zh: '（在线邻居探测机制可能已失效：注册表里有会话文件但均无法识别（Claude Code 升级更改了格式？）。邻居消息的收发不受影响；若持续，请更新 neighbors 插件。）', en: null })
 // listBlock：anchor + "在线邻居：" 头 + 每邻居一行。行格式 = 具名双语 helper；模板只管多行布局，行循环在装配函数 join。
 const listRow = ({ alias, text, label }) => L({
   zh: `- ${alias}：${text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`,
@@ -170,7 +170,7 @@ export const ambientRearmCmd = ({ root, sid, alias }) => L({ zh: `   以 run_in_
 export const lockProgressLine = ({ resource, outcome }) => L({ zh: `• ${resource}（${outcome === 'timeout' ? '等待超时' : '可能已释放'}）`, en: null })
 // **坑：此 ⚠️ 串与 lockReacquireWarning / lockFreeNextStep 字节不同**——聚合多锁、无单一 resource，用通用占位 `resource=...`，独立勿并。
 const LOCK_PROGRESS_TPL = compilePair({
-  zh: `🔓 你在等的区段锁有进展：
+  zh: `🔓 你关注的区段锁有变化：
 <%= it.body %>
 ⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(op="acquire", resource=...)，仅当返回 ✅ 才可进入该区段。`,
   en: null,

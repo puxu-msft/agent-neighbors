@@ -32625,7 +32625,7 @@ var DELIVER_BATCH_TPL = compilePair({
 });
 var deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, body: lines.join("\n"), reminder });
 var LOCK_PROGRESS_TPL = compilePair({
-  zh: `\u{1F513} \u4F60\u5728\u7B49\u7684\u533A\u6BB5\u9501\u6709\u8FDB\u5C55\uFF1A
+  zh: `\u{1F513} \u4F60\u5173\u6CE8\u7684\u533A\u6BB5\u9501\u6709\u53D8\u5316\uFF1A
 <%= it.body %>
 \u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
   en: null
