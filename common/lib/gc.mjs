@@ -67,7 +67,7 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     const alias = rec.alias
     if (alias && !activeAliases.has(alias)) { // 别名未被活会话复用 → 连别名键一起清
       try { await kv.delete({ ns: 'status', id: alias }) } catch { /* 畸形别名忽略 */ }
-      try { await ms.deleteInbox(alias) } catch { /* 忽略 */ }
+      try { await ms.deleteInbox(alias) } catch { /* 忽略 */ } // 须单操作（FS 单 rmSync / Redis 单 DEL）：崩溃幂等 + 别名复用保护依赖于此，勿拆成多 await
     }
     for (const ns of ['cursor', 'chan', 'cont']) await kv.delete({ ns, id: sid })
     await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
