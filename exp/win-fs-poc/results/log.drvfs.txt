@@ -1,0 +1,14 @@
+
+══ Windows FS POC ══ [drvfs]  platform=linux node=v24.12.0
+   scratch=/mnt/c/Users/xp/AppData/Local/Temp/neighbors-fs-poc-drvfs/scratch
+   ✅ T1_oexcl_race                PASS  {"N":8,"winners":1,"losers":7,"allLosersEEXIST":true,"sampleErr":"EEXIST"}
+   ✅ T2_capture_rename_race       PASS  {"N":8,"winners":1,"losers":7,"allLosersENOENT":true,"sampleErr":"ENOENT"}
+   ✅ T3_overwrite_rename          PASS  {"replacedValue":1}
+   ✅ T4_rename_over_open_reader   PASS  {"openedInTime":true,"renameOverOpen":{"ok":true},"holder":{"ok":true,"firstLen":7,"after":"READ_AFTER_ERR:ENODATA"},"finalValue":99}
+   ❌ T5_read_during_replace       FAIL  {"writes":162,"writeErr":null,"reader":{"ok":true,"reads":236,"torn":0,"empty":0,"enoent":2,"seen":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,…
+   ✅ T6_kill_pid0                 PASS  {"aliveDetected":true,"deadIsESRCH":true,"ghostRejected":true}
+   ✅ T7_unlink_open_reader        PASS  {"unlinkOverOpen":{"ok":true},"goneImmediately":true,"holder":{"ok":true,"firstLen":7,"after":""}}
+   ✅ T8_claim_race_fixed_dest     PASS  {"N":8,"reportedOk":1,"landedInCur":1}
+   ─────
+   ❌ 有失败项 → 原始结果 /mnt/c/Users/xp/AppData/Local/Temp/neighbors-fs-poc-drvfs/scratch/results/result.drvfs.json
+

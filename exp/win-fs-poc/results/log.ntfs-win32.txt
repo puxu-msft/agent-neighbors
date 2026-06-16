@@ -1,0 +1,14 @@
+
+══ Windows FS POC ══ [ntfs-win32]  platform=win32 node=v24.14.1
+   scratch=C:\Users\puxu\AppData\Local\Temp\neighbors-fs-poc\scratch
+   ✅ T1_oexcl_race                PASS  {"N":8,"winners":1,"losers":7,"allLosersEEXIST":true,"sampleErr":"EEXIST"}
+   ❌ T2_capture_rename_race       FAIL  {"N":8,"winners":8,"losers":0,"allLosersENOENT":true,"sampleErr":null}
+   ✅ T3_overwrite_rename          PASS  {"replacedValue":1}
+   ❌ T4_rename_over_open_reader   FAIL  {"openedInTime":true,"renameOverOpen":{"ok":false,"err":"EPERM"},"holder":{"ok":true,"firstLen":7,"after":""},"finalValue":0}
+   ❌ T5_read_during_replace       FAIL  {"writes":37,"writeErr":"EPERM","reader":{"ok":true,"reads":3338,"torn":0,"empty":0,"enoent":0,"seen":[36]}}
+   ✅ T6_kill_pid0                 PASS  {"aliveDetected":true,"deadIsESRCH":true,"ghostRejected":true}
+   ✅ T7_unlink_open_reader        PASS  {"unlinkOverOpen":{"ok":true},"goneImmediately":true,"holder":{"ok":true,"firstLen":7,"after":""}}
+   ❌ T8_claim_race_fixed_dest     FAIL  {"N":8,"reportedOk":8,"landedInCur":1}
+   ─────
+   ❌ 有失败项 → 原始结果 C:\Users\puxu\AppData\Local\Temp\neighbors-fs-poc\scratch\results\result.ntfs-win32.json
+

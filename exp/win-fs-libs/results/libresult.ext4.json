@@ -1,0 +1,70 @@
+{
+  "meta": {
+    "label": "ext4",
+    "platform": "linux",
+    "node": "v24.12.0"
+  },
+  "results": {
+    "R1a_proper-lockfile_single-winner": {
+      "lib": "proper-lockfile",
+      "N": 8,
+      "winners": 1,
+      "losers": 7,
+      "pass": true,
+      "sampleErr": "ELOCKED"
+    },
+    "R1b_lockfile_single-winner": {
+      "lib": "lockfile",
+      "N": 8,
+      "winners": 1,
+      "losers": 7,
+      "pass": true,
+      "sampleErr": "EEXIST"
+    },
+    "R2a_write-file-atomic_plain": {
+      "variant": "wfa",
+      "openedInTime": true,
+      "write": {
+        "ok": true
+      },
+      "finalValue": 99,
+      "pass": true
+    },
+    "R2b_write-file-atomic_gracefulfs": {
+      "variant": "wfa-graceful",
+      "openedInTime": true,
+      "write": {
+        "ok": true
+      },
+      "finalValue": 99,
+      "pass": true
+    },
+    "R2c_graceful-fs_rename_direct": {
+      "variant": "graceful-rename",
+      "openedInTime": true,
+      "write": {
+        "ok": true
+      },
+      "finalValue": 99,
+      "pass": true
+    },
+    "R2d_write-file-atomic_SYNC": {
+      "variant": "wfa-sync",
+      "openedInTime": true,
+      "write": {
+        "ok": true
+      },
+      "finalValue": 99,
+      "pass": true
+    },
+    "R2e_fast-write-atomic": {
+      "variant": "fwa",
+      "openedInTime": true,
+      "write": {
+        "ok": true
+      },
+      "finalValue": 99,
+      "pass": true
+    }
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "meta": {
+    "label": "ntfs-win32",
+    "platform": "win32",
+    "node": "v24.14.1",
+    "dir": "C:\\Users\\puxu\\AppData\\Local\\Temp\\neighbors-fs-poc\\scratch",
+    "ts": "2026-06-15T18:27:51.698Z"
+  },
+  "results": {
+    "T1_oexcl_race": {
+      "N": 8,
+      "winners": 1,
+      "losers": 7,
+      "allLosersEEXIST": true,
+      "pass": true,
+      "sampleErr": "EEXIST"
+    },
+    "T2_capture_rename_race": {
+      "N": 8,
+      "winners": 8,
+      "losers": 0,
+      "allLosersENOENT": true,
+      "pass": false,
+      "sampleErr": null
+    },
+    "T3_overwrite_rename": {
+      "pass": true,
+      "replacedValue": 1
+    },
+    "T4_rename_over_open_reader": {
+      "openedInTime": true,
+      "renameOverOpen": {
+        "ok": false,
+        "err": "EPERM"
+      },
+      "holder": {
+        "ok": true,
+        "firstLen": 7,
+        "after": ""
+      },
+      "finalValue": 0,
+      "pass": false,
+      "note": "Win32 若 mut.ok=false 即共享冲突暴露"
+    },
+    "T5_read_during_replace": {
+      "writes": 37,
+      "writeErr": "EPERM",
+      "reader": {
+        "ok": true,
+        "reads": 3338,
+        "torn": 0,
+        "empty": 0,
+        "enoent": 0,
+        "seen": [
+          36
+        ]
+      },
+      "pass": false,
+      "note": "torn/empty/enoent>0 即读者看到撕裂/中间态"
+    },
+    "T6_kill_pid0": {
+      "aliveDetected": true,
+      "deadIsESRCH": true,
+      "ghostRejected": true,
+      "pass": true
+    },
+    "T7_unlink_open_reader": {
+      "unlinkOverOpen": {
+        "ok": true
+      },
+      "goneImmediately": true,
+      "holder": {
+        "ok": true,
+        "firstLen": 7,
+        "after": ""
+      },
+      "pass": true,
+      "note": "Win32 若 ok=false 即删除被开句柄阻塞；goneImmediately=false 为 POSIX-delete 延迟"
+    },
+    "T8_claim_race_fixed_dest": {
+      "N": 8,
+      "reportedOk": 8,
+      "landedInCur": 1,
+      "pass": false,
+      "note": "reportedOk>1 而 landed=1 即 rename 非可靠单胜出 → 消息重复投递"
+    }
+  }
+}

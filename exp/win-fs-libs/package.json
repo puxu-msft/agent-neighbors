@@ -1,0 +1,1 @@
+{"name":"win-fs-libs","private":true,"type":"module","dependencies":{"fast-write-atomic":"^0.4.0","graceful-fs":"^4.2.11","lockfile":"^1.0.4","proper-lockfile":"^4.1.2","write-file-atomic":"^7.0.1"}}
