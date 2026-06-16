@@ -1,0 +1,88 @@
+// transient lock/reply 等待记录：默认 hook 模式下，handler（MCP server / send-core，有 CLAUDE_CODE_SESSION_ID）
+// 写入 .waits/<sid>/<id>.json，idle-rewake 的复合 asyncRewake 谓词读取并据此判定唤醒、超期 GC。
+// 纯存储 + 注入式判定（waitMet 接受 deps，便于单测、避免硬耦合 locks/deliver）。
+// 仅依赖 common/lib（node:-only），install-by-copy 安全。
+import { readdirSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { atomicWriteJson, readJson } from './store.mjs'
+import { waitsSessionDir, waitFile, waitResolvedDir, waitResolvedFile } from './paths.mjs'
+
+// 合法 wait 记录：字符串 id、字符串 kind、数值 deadline（绝对 epoch ms，handler 算好写入，hook 不重算）。
+function isWait(w) { return !!w && typeof w.id === 'string' && typeof w.kind === 'string' && typeof w.deadline === 'number' }
+
+// 写入/覆盖一条 wait（同 id 幂等重武装）。deadline 由调用方（handler）算好传入。
+export async function writeWait(sid, wait) {
+  if (!isWait(wait)) throw new Error('wait 须含字符串 id/kind 与数值 deadline')
+  atomicWriteJson(waitFile(sid, wait.id), wait)
+}
+
+// 读本会话全部 wait（滤 .resolved 子目录、tmp、畸形）。无目录 → 空数组。
+export async function readWaits(sid) {
+  let names
+  try { names = readdirSync(waitsSessionDir(sid)) } catch { return [] }
+  const dir = waitsSessionDir(sid)
+  const out = []
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue
+    const w = readJson(join(dir, n))
+    if (isWait(w)) out.push(w)
+  }
+  return out
+}
+
+// 删除单条 wait（不存在静默）。满足/过期后由 idle-rewake 调用（先写 resolved 标记再删，崩溃则安全重触发）。
+export async function removeWait(sid, id) {
+  try { unlinkSync(waitFile(sid, id)) } catch { /* 不存在忽略 */ }
+}
+
+// 删除已过期（deadline<=now）的 wait，返回被删 id。每次 hook 运行 prune + SessionStart 兜底，防记录堆积。
+export async function pruneWaits(sid, now = Date.now()) {
+  const removed = []
+  for (const w of await readWaits(sid)) {
+    if (w.deadline <= now) { await removeWait(sid, w.id); removed.push(w.id) }
+  }
+  return removed
+}
+
+// 写 lock-free 唤醒呈现标记：.resolved/<id>.json（含 id 便于 drain 后定位）。
+// lock-free 满足无消息可推，靠此标记 + PostToolUse 注入 re-acquire 指引（先写标记→再删 wait 保证不丢）。
+export async function writeResolved(sid, id, payload) {
+  atomicWriteJson(waitResolvedFile(sid, id), { id, ...payload })
+}
+
+// 排空 .resolved 标记（读后删，仅注入一次）。on-post-tool-use 调用。
+export async function drainResolved(sid) {
+  let names
+  try { names = readdirSync(waitResolvedDir(sid)) } catch { return [] }
+  const dir = waitResolvedDir(sid)
+  const out = []
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue
+    const r = readJson(join(dir, n))
+    if (r) out.push(r)
+    try { unlinkSync(join(dir, n)) } catch { /* noop */ }
+  }
+  return out
+}
+
+// 单条 wait 是否满足。deps={lockFree,hasReply,hasFromAfter} 注入（便于单测、解耦 locks/deliver）。
+// reply：先看 hasReply（reply_to 命中，shortRef 归一）；未中且有 responder 时容错 hasFromAfter（应答方未线程化）。
+// broadcast 期待回应无 responder 兜底 → 仅靠 hasReply（by-design，见 spec §3）。
+export async function waitMet(wait, alias, deps) {
+  if (wait.kind === 'lock-free') return !!(await deps.lockFree(wait.resource))
+  if (wait.kind === 'reply') {
+    if (await deps.hasReply(alias, wait.reqId)) return true
+    return wait.responder ? !!(await deps.hasFromAfter(alias, wait.responder, wait.sinceId)) : false
+  }
+  return false
+}
+
+// 复合谓词：任一未过期 wait 当前满足。idle-rewake 用 hasUnread(...)||anyWaitMet(...) 决定 exit 2。
+// 过期（deadline<=now）的 wait 不计（防永久唤醒；由 pruneWaits 清理）。
+export async function anyWaitMet(sid, alias, deps, now = Date.now()) {
+  for (const w of await readWaits(sid)) {
+    if (w.deadline <= now) continue
+    if (await waitMet(w, alias, deps)) return true
+  }
+  return false
+}

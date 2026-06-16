@@ -92,6 +92,18 @@ export function nudgeFile(sid) { return join(watchDir(), `${assertSid(sid)}.nudg
 // 资源区段锁存储：locks/<lockId>.json；.cap 子目录存捕获-rename 的中转名（A2 偷锁）。
 export function locksDir() { return join(neighborsDir(), 'locks') }
 export function lockCapDir() { return join(locksDir(), '.cap') }
+// transient lock/reply 等待记录：.waits/<sid>/<id>.json；.resolved 子目录存 lock-free 唤醒呈现标记。
+// wait id 形如 lock-<16hex> / reply-<ref>，白名单守卫防穿越（同 SID/ALIAS 风格）。
+const WAIT_ID_RE = /^[A-Za-z0-9_-]+$/
+export function assertWaitId(id) {
+  if (typeof id !== 'string' || !WAIT_ID_RE.test(id)) throw new Error(`非法 wait id（仅允许字母数字、连字符与下划线）：${id}`)
+  return id
+}
+export function waitsDir() { return join(neighborsDir(), '.waits') }
+export function waitsSessionDir(sid) { return join(waitsDir(), assertSid(sid)) }
+export function waitFile(sid, id) { return join(waitsSessionDir(sid), `${assertWaitId(id)}.json`) }
+export function waitResolvedDir(sid) { return join(waitsSessionDir(sid), '.resolved') }
+export function waitResolvedFile(sid, id) { return join(waitResolvedDir(sid), `${assertWaitId(id)}.json`) }
 // 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
 export function ensureDirs() {
   for (const p of [broadcastTmpDir(), join(neighborsDir(), 'status'),
