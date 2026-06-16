@@ -31301,7 +31301,7 @@ function createFsKvStore() {
 
 // common/lib/storage/fs/message.mjs
 import { join as join4 } from "node:path";
-import { unlinkSync as unlinkSync3 } from "node:fs";
+import { unlinkSync as unlinkSync3, readdirSync as readdirSync3 } from "node:fs";
 var ID_RE = /^[A-Za-z0-9_-]+$/;
 function loc(channel) {
   if (channel.kind === "broadcast") return { dir: broadcastDir(), tmp: broadcastTmpDir() };
@@ -31341,12 +31341,28 @@ function createFsMessageStore() {
       } catch {
       }
       return won;
+    },
+    // 删除单条消息（gc 用）。幂等：不存在则 no-op。id 非法 → no-op（防穿越）。
+    async delete(channel, id) {
+      if (!ID_RE.test(id)) return;
+      try {
+        unlinkSync3(join4(loc(channel).dir, `${id}.json`));
+      } catch {
+      }
+    },
+    // 枚举所有有信箱的别名（gcInboxCur 用）。FS：读 inbox/ 下的子目录名；不存在 → []。
+    async listInboxAliases() {
+      try {
+        return readdirSync3(join4(neighborsDir(), "inbox"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+      } catch {
+        return [];
+      }
     }
   };
 }
 
 // common/lib/storage/fs/liveness.mjs
-import { readdirSync as readdirSync3 } from "node:fs";
+import { readdirSync as readdirSync4 } from "node:fs";
 import { join as join5 } from "node:path";
 function createFsLivenessStore() {
   return {
@@ -31367,7 +31383,7 @@ function createFsLivenessStore() {
     async listFresh() {
       let names;
       try {
-        names = readdirSync3(join5(neighborsDir(), ".self"));
+        names = readdirSync4(join5(neighborsDir(), ".self"));
       } catch {
         return [];
       }
@@ -31621,6 +31637,25 @@ function createRedisMessageStore() {
         arguments: [String(id), (/* @__PURE__ */ new Date()).toISOString()]
       });
       return Number(r) === 1;
+    },
+    // 删除单条消息（gc 用）。ZREM z + HDEL h；幂等（不存在则 no-op）。id 非法 → no-op。
+    async delete(channel, id) {
+      if (!ID_RE2.test(id)) return;
+      const c = await getRedisClient();
+      const base = baseOf(channel);
+      await c.zRem(zKey(base), String(id));
+      await c.hDel(hKey(base), String(id));
+    },
+    // 枚举所有有信箱的别名（gcInboxCur 用）。SCAN msg:inbox:*:z → 取 alias 段（别名无冒号，故前缀后首段即别名）。
+    async listInboxAliases() {
+      const c = await getRedisClient();
+      const pre = `${redisPrefix()}msg:inbox:`;
+      const set2 = /* @__PURE__ */ new Set();
+      for await (const k of c.scanIterator({ MATCH: `${pre}*:z`, COUNT: 200 })) {
+        const alias = k.slice(pre.length).split(":")[0];
+        if (alias) set2.add(alias);
+      }
+      return [...set2];
     }
   };
 }
@@ -32069,7 +32104,7 @@ async function writeChanCursor(sid, cur) {
 }
 
 // common/lib/sessions.mjs
-import { readdirSync as readdirSync4, readFileSync as readFileSync2 } from "node:fs";
+import { readdirSync as readdirSync5, readFileSync as readFileSync2 } from "node:fs";
 import { join as join6 } from "node:path";
 import { homedir } from "node:os";
 function claudeConfigDir() {
@@ -32087,7 +32122,7 @@ function scanRegistry() {
   const dir = join6(claudeConfigDir(), "sessions");
   let names;
   try {
-    names = readdirSync4(dir);
+    names = readdirSync5(dir);
   } catch {
     return { active: [], aliveSids: /* @__PURE__ */ new Set(), deadLocalSids: /* @__PURE__ */ new Set(), jsonFiles: 0, shaped: 0 };
   }
@@ -32150,7 +32185,7 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
 }
 
 // common/lib/waits.mjs
-import { readdirSync as readdirSync5, unlinkSync as unlinkSync4 } from "node:fs";
+import { readdirSync as readdirSync6, unlinkSync as unlinkSync4 } from "node:fs";
 import { join as join7 } from "node:path";
 function isWait(w) {
   return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
@@ -32162,7 +32197,7 @@ async function writeWait(sid, wait) {
 async function readWaits(sid) {
   let names;
   try {
-    names = readdirSync5(waitsSessionDir(sid));
+    names = readdirSync6(waitsSessionDir(sid));
   } catch {
     return [];
   }

@@ -111,5 +111,24 @@ export function createRedisMessageStore() {
       })
       return Number(r) === 1
     },
+    // 删除单条消息（gc 用）。ZREM z + HDEL h；幂等（不存在则 no-op）。id 非法 → no-op。
+    async delete(channel, id) {
+      if (!ID_RE.test(id)) return
+      const c = await getRedisClient()
+      const base = baseOf(channel)
+      await c.zRem(zKey(base), String(id))
+      await c.hDel(hKey(base), String(id))
+    },
+    // 枚举所有有信箱的别名（gcInboxCur 用）。SCAN msg:inbox:*:z → 取 alias 段（别名无冒号，故前缀后首段即别名）。
+    async listInboxAliases() {
+      const c = await getRedisClient()
+      const pre = `${redisPrefix()}msg:inbox:`
+      const set = new Set()
+      for await (const k of c.scanIterator({ MATCH: `${pre}*:z`, COUNT: 200 })) {
+        const alias = k.slice(pre.length).split(':')[0]
+        if (alias) set.add(alias)
+      }
+      return [...set]
+    },
   }
 }

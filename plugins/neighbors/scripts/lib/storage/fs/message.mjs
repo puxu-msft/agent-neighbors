@@ -1,8 +1,8 @@
 // common/lib/storage/fs/message.mjs
 import { join } from 'node:path'
-import { unlinkSync } from 'node:fs'
+import { unlinkSync, readdirSync } from 'node:fs'
 import { writeMessage, listMessages, maxId, readJson, createJsonExclusive } from '../../store.mjs'
-import { broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp } from '../../paths.mjs'
+import { broadcastDir, broadcastTmpDir, inboxNew, inboxCur, inboxTmp, neighborsDir } from '../../paths.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含路径穿越字符
 
@@ -32,6 +32,16 @@ export function createFsMessageStore() {
       const won = createJsonExclusive(dst, { ...msg, claimed_ts: new Date().toISOString() })
       try { unlinkSync(src) } catch { /* 已移走/ENOENT 忽略 */ }
       return won
+    },
+    // 删除单条消息（gc 用）。幂等：不存在则 no-op。id 非法 → no-op（防穿越）。
+    async delete(channel, id) {
+      if (!ID_RE.test(id)) return
+      try { unlinkSync(join(loc(channel).dir, `${id}.json`)) } catch { /* ENOENT 忽略 */ }
+    },
+    // 枚举所有有信箱的别名（gcInboxCur 用）。FS：读 inbox/ 下的子目录名；不存在 → []。
+    async listInboxAliases() {
+      try { return readdirSync(join(neighborsDir(), 'inbox'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) }
+      catch { return [] }
     },
   }
 }

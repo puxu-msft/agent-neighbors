@@ -70,4 +70,37 @@ export function messageContract(test, label, getStore) {
     assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'cur' })).map((m) => m.id), ['01C'])
     assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'new' })).map((m) => m.id), [])
   })
+
+  test(`[${label}] delete：移除单条消息；幂等（再删 no-op）；非法 id no-op`, async () => {
+    const s = getStore()
+    await s.publish(B, { id: '01A', from: 'x', body: 'a' })
+    await s.publish(B, { id: '01B', from: 'x', body: 'b' })
+    await s.delete(B, '01A')
+    assert.deepEqual((await s.list(B)).map((m) => m.id), ['01B'], '删后只剩 01B')
+    await s.delete(B, '01A') // 幂等
+    await s.delete(B, 'nonexist')
+    await s.delete(B, '../evil') // 非法 id → no-op，不抛
+    assert.deepEqual((await s.list(B)).map((m) => m.id), ['01B'])
+  })
+
+  test(`[${label}] delete：分别作用于 inbox new/cur 各自的 box`, async () => {
+    const s = getStore()
+    const nw = { kind: 'inbox', alias: 'amy', box: 'new' }
+    const cur = { kind: 'inbox', alias: 'amy', box: 'cur' }
+    await s.publish(nw, { id: '01A', from: 'x', body: 'n' })
+    await s.publish(cur, { id: '01B', from: 'x', body: 'c' })
+    await s.delete(cur, '01B')
+    assert.deepEqual((await s.list(nw)).map((m) => m.id), ['01A'], 'new 不受 cur 删除影响')
+    assert.deepEqual((await s.list(cur)).map((m) => m.id), [])
+  })
+
+  test(`[${label}] listInboxAliases：枚举有信箱的别名（去重）；无信箱 → []`, async () => {
+    const s = getStore()
+    assert.deepEqual(await s.listInboxAliases(), [])
+    await s.publish({ kind: 'inbox', alias: 'amber-fox', box: 'new' }, { id: '01A', from: 'x', body: 'a' })
+    await s.publish({ kind: 'inbox', alias: 'amber-fox', box: 'cur' }, { id: '01B', from: 'x', body: 'b' })
+    await s.publish({ kind: 'inbox', alias: 'jade-owl', box: 'new' }, { id: '01C', from: 'x', body: 'c' })
+    const aliases = (await s.listInboxAliases()).sort()
+    assert.deepEqual(aliases, ['amber-fox', 'jade-owl'], '去重的别名集（含连字符别名）')
+  })
 }
