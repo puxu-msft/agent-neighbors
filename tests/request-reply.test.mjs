@@ -36,11 +36,14 @@ test('send expects_reply（agent 模式）→ --reply-to/--responder watcher-run
   assert.match(r, /--reply-to /)
   assert.match(r, /--responder jade-owl/)
 })
-test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply', async () => {
+test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply；#4：回执 id 用 shortRef', async () => {
   registerActive('amber-fox', 'sA'); registerActive('jade-owl', 'sB')
   const r = await handlers.send({ from: 'amber-fox', to: 'jade-owl', body: 'hi' })
   assert.match(r, /已发送给 jade-owl/); assert.doesNotMatch(r, /--reply-to/)
-  assert.equal(listMessages(inboxNew('jade-owl'))[0].expects_reply, undefined)
+  const msg = listMessages(inboxNew('jade-owl'))[0]
+  assert.equal(msg.expects_reply, undefined)
+  assert.match(r, new RegExp(`id=${shortRef(msg.id)}）`)) // #4：回执用 shortRef（与显示 #编号一致）
+  assert.doesNotMatch(r, new RegExp(`id=${msg.id}）`))   // 非完整 ULID
 })
 test('formatMessages 标注期待回应（中性，可不回）；A4：不含“发起方会超时自决”不恒真承诺', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: 't', from: 'x', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])

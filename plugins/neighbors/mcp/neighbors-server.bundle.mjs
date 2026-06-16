@@ -31875,13 +31875,13 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
       if (wait > 0) throw new Error(`\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`);
     }
     await getMessageStore().publish({ kind: "broadcast" }, row);
-    base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${row.id}\uFF09\u3002`;
+    base = `\u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${shortRef(row.id)}\uFF09\u3002`;
   } else {
     assertAlias(to);
     if (to === from) throw new Error("to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002");
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(`\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`);
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
-    base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${row.id}\uFF09\u3002`;
+    base = `\u5DF2\u53D1\u9001\u7ED9 ${to}\uFF08id=${shortRef(row.id)}\uFF09\u3002`;
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
   if (!expects_reply) return base;
