@@ -32821,7 +32821,7 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note }) {
   const base = lockNotHeld(r.resource, r.holder, r.holderState);
   if (!wait) return `${base}${LOCK_RETRY_HINT}`;
   const reAcquire = lockReacquireWarning(r.resource, from);
-  const arm = await armLockWait(sid, { id: `lock-${lockId2(r.resource)}`, resource: r.resource });
+  const arm = await armLockWait(sid, { id: `lock-${lockId2(r.resource)}`, resource: r.resource, from });
   if (arm.armed) return `${base}
 ${LOCK_WAITS_HOOK}
 ${reAcquire}`;

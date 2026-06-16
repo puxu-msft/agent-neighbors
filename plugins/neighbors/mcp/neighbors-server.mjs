@@ -31,7 +31,8 @@ async function lockAcquireText({ resource, wait = false, ttl_s, note }) {
   if (!wait) return `${base}${LOCK_RETRY_HINT}`
   const reAcquire = lockReacquireWarning(r.resource, from)
   // hook 模式（默认）：写 .waits 记录，区段释放/超时由 idle-rewake 复合谓词自动唤醒——无需手动武装、无 Bash 悬空引用。
-  const arm = await armLockWait(sid, { id: `lock-${lockId(r.resource)}`, resource: r.resource })
+  // from = 服务器解析出的本会话别名（等锁方身份），随 wait 记录留存供诊断。
+  const arm = await armLockWait(sid, { id: `lock-${lockId(r.resource)}`, resource: r.resource, from })
   if (arm.armed) return `${base}\n${LOCK_WAITS_HOOK}\n${reAcquire}`
   // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令（agent 模式 SessionStart 已注入，故文案为真）。
   return `${base}\n${lockWaitsAgent(r.resource)}\n${reAcquire}`
