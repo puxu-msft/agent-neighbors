@@ -6,8 +6,7 @@ import { onlineAliases } from './lib/sessions.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
 import { gcLocks } from './lib/locks.mjs'
-import { nowStamp } from './lib/timefmt.mjs'
-import { PERSONA_REPLY_NOTE } from './lib/messages.mjs'
+import { PERSONA_REPLY_NOTE, personaIntro, PERSONA_LIST, personaSend, PERSONA_STATUS, PERSONA_LOCK, PERSONA_READ, personaStartAnchor, personaIdleArmHint } from './lib/messages.mjs'
 import { idleWatchEnabled, idleWakeMode } from './lib/config.mjs'
 import { watcherLive } from './lib/watch.mjs'
 
@@ -34,22 +33,14 @@ await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 /
 try { await gc(Date.now(), sid) } catch {}
 try { await gcLocks() } catch {}
 
-const ctx = `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +
-  `\`list\` 查看在线邻居及其当前任务；` +
-  `\`send\` 发送消息（\`to\` 填 "broadcast" 或某邻居别名，\`from\` 必须填 "${alias}"）；` +
-  `\`status\` 更新你正在做什么——任务转向、完成、交接或下线时请诚实改它，别给邻居留过时的"进行中"；` +
-  `\`lock\`/\`lock_list\` 认领/查看区段锁，开工前避免与邻居改同一文件；` +
-  `\`read\` 手动翻看广播/私信历史（一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。` +
-  PERSONA_REPLY_NOTE +
-  `（会话启动时间 ${nowStamp(Date.now())}；list/read 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`
+const ctx = personaIntro(alias) + PERSONA_LIST + personaSend(alias) + PERSONA_STATUS + PERSONA_LOCK + PERSONA_READ +
+  PERSONA_REPLY_NOTE + personaStartAnchor(Date.now())
 
 let additionalContext = ctx
 // 仅旧版 agent 模式才提醒 agent 手动武装 watcher；hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装。
 if (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid)) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
-  additionalContext += `\n\n【idle 唤醒】为使你在等待用户输入（idle）时也能收到邻居消息，请立刻用后台任务武装 watcher：` +
-    `以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}` +
-    `  。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`
+  additionalContext += `\n\n` + personaIdleArmHint(root, sid, alias)
 }
 
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }))
