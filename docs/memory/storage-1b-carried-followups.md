@@ -7,7 +7,11 @@ metadata:
   originSessionId: e3d32aad-0d8c-4288-90f0-700751906181
 ---
 
-`neighbors` storage 抽象重构（Plan 1B + Plan 2/Redis）**已完成并合入 main**。完整里程碑、设计、交付明细、过程教训见**权威 roadmap**：`docs/superpowers/plans/2026-06-16-storage-abstraction-phase2-redis-roadmap.md` 的 STATUS 段（`main @ 8846bfe`，413/413）。本记忆只留**仍活着的 follow-up**：
+`neighbors` storage 抽象重构（Plan 1B + Plan 2/Redis）**已完成并合入 main**。
+- **Plan 2/Redis** 完整里程碑/STATUS 见权威 roadmap：`docs/superpowers/plans/2026-06-16-storage-abstraction-phase2-redis-roadmap.md`（`main @ 8846bfe`，413/413）。
+- **Plan 1B** 设计/里程碑见 `docs/superpowers/plans/2026-06-16-storage-abstraction-phase1b-roadmap.md`；其**交付态尚未进任何文档，暂存此处待迁**（@scarlet-heron 宜补进 phase1b roadmap 的 STATUS 段，迁后可删这两行）：已合入 main `d604b39`（298/298 绿）；tmp-leak 已修（`atomicWriteJson`/`renameWithRetry` 在 rethrow 前 `unlinkSync(tmp)`）。
+
+本记忆只留**仍活着的 follow-up**：
 
 - ⏳ **claim new∩cur 对账**：崩溃窗口边缘情形（wx-create-cur 后 unlink-new），仍未做。
 - ⏳ **P6.2b chancursor/channel-server `_order` 跨机迁移**：channel 推送游标仍按 `m.id` 比较，跨机应迁 `_order`；纠缠 crimson-fox 的 channel-dedup 收口。
