@@ -31449,7 +31449,7 @@ function formatMessages(messages) {
   const lines = messages.map((m) => {
     const label = timeLabel(m.ts, now);
     const reply = m.reply_to ? ` \u21A9#${shortRef(m.reply_to)}` : "";
-    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u4F1A\u8D85\u65F6\u81EA\u51B3)" : "";
+    const await_ = m.expects_reply ? " \u23F3\u671F\u5F85\u56DE\u5E94(\u65E0\u76F8\u5173\u4FE1\u606F\u53EF\u4E0D\u56DE)" : "";
     return `[#${shortRef(m.id)} ${m.from}\u2192${m.to === "broadcast" ? "\u5E7F\u64AD" : "\u4F60"}${label ? ` \xB7 ${label}` : ""}${reply}${await_}] ${m.body}`;
   });
   return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A

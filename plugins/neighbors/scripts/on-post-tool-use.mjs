@@ -6,6 +6,7 @@ import { watcherLive, shouldNudge } from './lib/watch.mjs'
 import { beat } from './lib/heartbeat.mjs'
 import { channelMode } from './lib/channelmark.mjs'
 import { channelPushed } from './lib/chancursor.mjs'
+import { drainResolved } from './lib/waits.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -21,16 +22,23 @@ const { messages, commit } = await collectUnread(sid, alias)
 const dedup = channelMode(sid) === 'channel'
 const pushedFlags = dedup ? await Promise.all(messages.map((m) => channelPushed(sid, m))) : []
 const display = dedup ? messages.filter((_, i) => !pushedFlags[i]) : messages
+// lock-free 唤醒呈现：idle-rewake settle 时写的 .resolved 标记（区段释放/等待超时）。读后删，仅注入一次。
+const resolved = await drainResolved(sid)
 // 仅旧版 agent 模式：watcher 已死且启用时，活动期顺带提醒 re-arm（节流，避免刷屏）。
 // hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装，无需 agent 介入。
 let needArm = false
 if (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid)) needArm = shouldNudge(sid)
 // 有未读就必须 commit（含 channel 已推送的，否则它们永远 unread 堆积）；显示与否另算。
 if (messages.length > 0) await commit()
-if (display.length === 0 && !needArm) process.exit(0)
+if (display.length === 0 && !needArm && resolved.length === 0) process.exit(0)
 
 let ctx = ''
 if (display.length > 0) ctx = formatMessages(display)
+if (resolved.length > 0) {
+  const lines = resolved.map((r) => `• ${r.resource}（${r.outcome === 'timeout' ? '等待超时' : '可能已释放'}）`).join('\n')
+  ctx += (ctx ? '\n\n' : '') +
+    `🔓 你在等的区段锁有进展：\n${lines}\n⚠️ 被唤醒只表示“可以再试”、你**仍未持有**——必须再次 lock(op="acquire", resource=..., from=你的别名)，仅当返回 ✅ 才可进入该区段。`
+}
 if (needArm) {
   const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
   ctx += (ctx ? '\n\n' : '') +

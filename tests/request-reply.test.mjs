@@ -42,9 +42,10 @@ test('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply'
   assert.match(r, /已发送给 jade-owl/); assert.doesNotMatch(r, /--reply-to/)
   assert.equal(listMessages(inboxNew('jade-owl'))[0].expects_reply, undefined)
 })
-test('formatMessages 标注期待回应（中性，可不回）', () => {
+test('formatMessages 标注期待回应（中性，可不回）；A4：不含“发起方会超时自决”不恒真承诺', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: 't', from: 'x', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
   assert.match(t, /期待回应/); assert.match(t, /可不回/)
+  assert.doesNotMatch(t, /超时自决|发起方会/) // A4：删收件方看不到、不恒真的发起方行为承诺
 })
 test('send 广播 expects_reply（hook 默认 + sid）→ 自动唤醒文案无 Bash', async () => {
   registerActive('amber-fox', 'sA')
