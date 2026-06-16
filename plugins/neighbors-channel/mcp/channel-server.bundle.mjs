@@ -3228,8 +3228,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path) {
-      let input = path;
+    function removeDotSegments(path2) {
+      let input = path2;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3481,8 +3481,8 @@ var require_schemes = __commonJS({
         wsComponent.secure = void 0;
       }
       if (wsComponent.resourceName) {
-        const [path, query] = wsComponent.resourceName.split("?");
-        wsComponent.path = path && path !== "/" ? path : void 0;
+        const [path2, query] = wsComponent.resourceName.split("?");
+        wsComponent.path = path2 && path2 !== "/" ? path2 : void 0;
         wsComponent.query = query;
         wsComponent.resourceName = void 0;
       }
@@ -3637,59 +3637,59 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse4(serialize(uri, options), options);
       }
       return uri;
     }
     function resolve(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
-      const resolved = resolveComponent(parse3(baseURI, schemelessOptions), parse3(relativeURI, schemelessOptions), schemelessOptions, true);
+      const resolved = resolveComponent(parse4(baseURI, schemelessOptions), parse4(relativeURI, schemelessOptions), schemelessOptions, true);
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative2, options, skipNormalization) {
+    function resolveComponent(base, relative3, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative2 = parse3(serialize(relative2, options), options);
+        base = parse4(serialize(base, options), options);
+        relative3 = parse4(serialize(relative3, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative2.scheme) {
-        target.scheme = relative2.scheme;
-        target.userinfo = relative2.userinfo;
-        target.host = relative2.host;
-        target.port = relative2.port;
-        target.path = removeDotSegments(relative2.path || "");
-        target.query = relative2.query;
+      if (!options.tolerant && relative3.scheme) {
+        target.scheme = relative3.scheme;
+        target.userinfo = relative3.userinfo;
+        target.host = relative3.host;
+        target.port = relative3.port;
+        target.path = removeDotSegments(relative3.path || "");
+        target.query = relative3.query;
       } else {
-        if (relative2.userinfo !== void 0 || relative2.host !== void 0 || relative2.port !== void 0) {
-          target.userinfo = relative2.userinfo;
-          target.host = relative2.host;
-          target.port = relative2.port;
-          target.path = removeDotSegments(relative2.path || "");
-          target.query = relative2.query;
+        if (relative3.userinfo !== void 0 || relative3.host !== void 0 || relative3.port !== void 0) {
+          target.userinfo = relative3.userinfo;
+          target.host = relative3.host;
+          target.port = relative3.port;
+          target.path = removeDotSegments(relative3.path || "");
+          target.query = relative3.query;
         } else {
-          if (!relative2.path) {
+          if (!relative3.path) {
             target.path = base.path;
-            if (relative2.query !== void 0) {
-              target.query = relative2.query;
+            if (relative3.query !== void 0) {
+              target.query = relative3.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative2.path[0] === "/") {
-              target.path = removeDotSegments(relative2.path);
+            if (relative3.path[0] === "/") {
+              target.path = removeDotSegments(relative3.path);
             } else {
               if ((base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0) && !base.path) {
-                target.path = "/" + relative2.path;
+                target.path = "/" + relative3.path;
               } else if (!base.path) {
-                target.path = relative2.path;
+                target.path = relative3.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative2.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative3.path;
               }
               target.path = removeDotSegments(target.path);
             }
-            target.query = relative2.query;
+            target.query = relative3.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -3697,7 +3697,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative2.fragment;
+      target.fragment = relative3.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -3874,7 +3874,7 @@ var require_fast_uri = __commonJS({
       }
       return { parsed, malformedAuthorityOrPort };
     }
-    function parse3(uri, opts) {
+    function parse4(uri, opts) {
       return parseWithStatus(uri, opts).parsed;
     }
     function normalizeString(uri, opts) {
@@ -3903,7 +3903,7 @@ var require_fast_uri = __commonJS({
       resolveComponent,
       equal,
       serialize,
-      parse: parse3
+      parse: parse4
     };
     module.exports = fastUri;
     module.exports.default = fastUri;
@@ -6875,12 +6875,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs, exportName) {
+    function addFormats(ajv, list, fs2, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs[f]);
+        ajv.addFormat(f, fs2[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7247,8 +7247,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path, errorMaps, issueData } = params;
-  const fullPath = [...path, ...issueData.path || []];
+  const { data, path: path2, errorMaps, issueData } = params;
+  const fullPath = [...path2, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7363,11 +7363,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path, key) {
+  constructor(parent, value, path2, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path;
+    this._path = path2;
     this._key = key;
   }
   get path() {
@@ -11287,10 +11287,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path) {
-  if (!path)
+function getElementAtPath(obj, path2) {
+  if (!path2)
     return obj;
-  return path.reduce((acc, key) => acc?.[key], obj);
+  return path2.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11699,11 +11699,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path, issues) {
+function prefixIssues(path2, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path);
+    iss.path.unshift(path2);
     return iss;
   });
 }
@@ -11850,16 +11850,16 @@ function flattenError(error51, mapper = (issue2) => issue2.message) {
 }
 function formatError(error51, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error52, path = []) => {
+  const processError = (error52, path2 = []) => {
     for (const issue2 of error52.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path2, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path2, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path2, ...issue2.path]);
       } else {
-        const fullpath = [...path, ...issue2.path];
+        const fullpath = [...path2, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -11886,17 +11886,17 @@ function formatError(error51, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error51, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error52, path = []) => {
+  const processError = (error52, path2 = []) => {
     var _a3, _b;
     for (const issue2 of error52.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path2, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path2, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path2, ...issue2.path]);
       } else {
-        const fullpath = [...path, ...issue2.path];
+        const fullpath = [...path2, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -11928,8 +11928,8 @@ function treeifyError(error51, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path) {
+  const path2 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path2) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -25054,13 +25054,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path = ref.slice(1).split("/").filter(Boolean);
-  if (path.length === 0) {
+  const path2 = ref.slice(1).split("/").filter(Boolean);
+  if (path2.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path[0] === defsKey) {
-    const key = path[1];
+  if (path2[0] === defsKey) {
+    const key = path2[1];
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -30981,6 +30981,9 @@ function deliveryMode() {
   const v = (process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE ?? "").trim().toLowerCase();
   return v === "channel" || v === "hooks" ? v : "auto";
 }
+function lang() {
+  return (process.env.CLAUDE_PLUGIN_OPTION_LANG ?? "").trim().toLowerCase() === "en" ? "en" : "zh";
+}
 
 // common/lib/paths.mjs
 var ALIAS_RE = /^[a-z0-9-]+$/;
@@ -32114,44 +32117,513 @@ function timeLabel(tsISO, nowMs) {
   return clockOf(tsISO, nowMs);
 }
 
+// common/lib/vendor/eta.mjs
+import * as fs from "node:fs";
+import * as path from "node:path";
+var EtaError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "Eta Error";
+  }
+};
+var EtaParseError = class extends EtaError {
+  constructor(message) {
+    super(message);
+    this.name = "EtaParser Error";
+  }
+};
+var EtaRuntimeError = class extends EtaError {
+  constructor(message) {
+    super(message);
+    this.name = "EtaRuntime Error";
+  }
+};
+var EtaFileResolutionError = class extends EtaError {
+  constructor(message) {
+    super(message);
+    this.name = "EtaFileResolution Error";
+  }
+};
+var EtaNameResolutionError = class extends EtaError {
+  constructor(message) {
+    super(message);
+    this.name = "EtaNameResolution Error";
+  }
+};
+function ParseErr(message, str, indx) {
+  const whitespace = str.slice(0, indx).split(/\n/);
+  const lineNo = whitespace.length;
+  const colNo = whitespace[lineNo - 1].length + 1;
+  message += " at line " + lineNo + " col " + colNo + ":\n\n  " + str.split(/\n/)[lineNo - 1] + "\n  " + Array(colNo).join(" ") + "^";
+  throw new EtaParseError(message);
+}
+function RuntimeErr(originalError, str, lineNo, path$1) {
+  const lines = str.split("\n");
+  const start = Math.max(lineNo - 3, 0);
+  const end = Math.min(lines.length, lineNo + 3);
+  const filename = path$1;
+  const context = lines.slice(start, end).map((line, i) => {
+    const curr = i + start + 1;
+    return (curr === lineNo ? " >> " : "    ") + curr + "| " + line;
+  }).join("\n");
+  const err = new EtaRuntimeError((filename ? filename + ":" + lineNo + "\n" : "line " + lineNo + "\n") + context + "\n\n" + originalError.message);
+  err.name = originalError.name;
+  err.cause = originalError;
+  throw err;
+}
+function readFile(path$1) {
+  let res = "";
+  try {
+    res = fs.readFileSync(path$1, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") throw new EtaFileResolutionError(`Could not find template: ${path$1}`);
+    else throw err;
+  }
+  return res;
+}
+function resolvePath(templatePath, options) {
+  let resolvedFilePath = "";
+  const views = this.config.views;
+  if (!views) throw new EtaFileResolutionError("Views directory is not defined");
+  const baseFilePath = options?.filepath;
+  const defaultExtension = this.config.defaultExtension === void 0 ? ".eta" : this.config.defaultExtension;
+  const cacheIndex = JSON.stringify({
+    filename: baseFilePath,
+    path: templatePath,
+    views: this.config.views
+  });
+  templatePath += path.extname(templatePath) ? "" : defaultExtension;
+  if (baseFilePath) {
+    if (this.config.cacheFilepaths && this.filepathCache[cacheIndex]) return this.filepathCache[cacheIndex];
+    if (absolutePathRegExp.exec(templatePath)?.length) {
+      const formattedPath = templatePath.replace(/^\/*|^\\*/, "");
+      resolvedFilePath = path.join(views, formattedPath);
+    } else resolvedFilePath = path.join(path.dirname(baseFilePath), templatePath);
+  } else resolvedFilePath = path.join(views, templatePath);
+  if (dirIsChild(views, resolvedFilePath)) {
+    if (baseFilePath && this.config.cacheFilepaths) this.filepathCache[cacheIndex] = resolvedFilePath;
+    return resolvedFilePath;
+  } else throw new EtaFileResolutionError(`Template '${templatePath}' is not in the views directory`);
+}
+function dirIsChild(parent, dir) {
+  const relative3 = path.relative(parent, dir);
+  return relative3 && !relative3.startsWith("..") && !path.isAbsolute(relative3);
+}
+var absolutePathRegExp = /^\\|^\//;
+var AsyncFunction = (async () => {
+}).constructor;
+function compile(str, options) {
+  const config2 = this.config;
+  const ctor = options?.async ? AsyncFunction : Function;
+  try {
+    return new ctor(config2.varName, "options", this.compileToString.call(this, str, options));
+  } catch (e) {
+    if (e instanceof SyntaxError) throw new EtaParseError("Bad template syntax\n\n" + e.message + "\n" + Array(e.message.length + 1).join("=") + "\n" + this.compileToString.call(this, str, options) + "\n");
+    else throw e;
+  }
+}
+function compileToString(str, options) {
+  const config2 = this.config;
+  const isAsync2 = options?.async;
+  const compileBody$1 = this.compileBody;
+  const buffer = this.parse.call(this, str);
+  let res = `${config2.functionHeader}
+let include = (__eta_t, __eta_d) => this.render(__eta_t, {...${config2.varName}, ...(__eta_d ?? {})}, options);
+let includeAsync = (__eta_t, __eta_d) => this.renderAsync(__eta_t, {...${config2.varName}, ...(__eta_d ?? {})}, options);
+
+let __eta = {res: "", e: this.config.escapeFunction, f: this.config.filterFunction, blocks: {}${config2.debug ? ', line: 1, templateStr: "' + str.replace(/\\|"/g, "\\$&").replace(/\r\n|\n|\r/g, "\\n") + '"' : ""}};
+
+function layout(path, data) {
+  __eta.layout = path;
+  __eta.layoutData = data;
+}${config2.debug ? "try {" : ""}${config2.useWith ? "with(" + config2.varName + "||{}){" : ""}
+
+function ${config2.outputFunctionName}(s){__eta.res+=s;}
+function capture(fn){const s=__eta.res;__eta.res='';try{fn();return __eta.res}finally{__eta.res=s;}}
+async function captureAsync(fn){const s=__eta.res;__eta.res='';try{await fn();return __eta.res}finally{__eta.res=s;}}
+function block(name,fn){if(__eta.layout){if(fn){__eta.blocks[name]=capture(fn);}return '';}const b=${config2.varName}.__blocks||{};if(name in b){return b[name];}return fn?capture(fn):'';}
+async function blockAsync(name,fn){if(__eta.layout){if(fn){__eta.blocks[name]=await captureAsync(fn);}return '';}const b=${config2.varName}.__blocks||{};if(name in b){return b[name];}return fn?await captureAsync(fn):'';}
+
+${compileBody$1.call(this, buffer)}
+if (__eta.layout) {
+  __eta.res = ${isAsync2 ? "await includeAsync" : "include"} (__eta.layout, {...${config2.varName}, body: __eta.res, ...__eta.layoutData, __blocks: __eta.blocks});
+}
+${config2.useWith ? "}" : ""}${config2.debug ? "} catch (e) { this.RuntimeErr(e, __eta.templateStr, __eta.line, options.filepath) }" : ""}
+return __eta.res;
+`;
+  if (config2.plugins) for (let i = 0; i < config2.plugins.length; i++) {
+    const plugin = config2.plugins[i];
+    if (plugin.processFnString) res = plugin.processFnString(res, config2);
+  }
+  return res;
+}
+function compileBody(buff) {
+  const config2 = this.config;
+  let i = 0;
+  const buffLength = buff.length;
+  let returnStr = "";
+  for (; i < buffLength; i++) {
+    const currentBlock = buff[i];
+    if (typeof currentBlock === "string") returnStr += "__eta.res+='" + currentBlock + "';\n";
+    else {
+      const type = currentBlock.t;
+      let content = currentBlock.val || "";
+      if (config2.debug) returnStr += "__eta.line=" + currentBlock.lineNo + "\n";
+      if (type === "r") {
+        if (config2.autoFilter) content = "__eta.f(" + content + ")";
+        returnStr += "__eta.res+=" + content + ";\n";
+      } else if (type === "i") {
+        if (config2.autoFilter) content = "__eta.f(" + content + ")";
+        if (config2.autoEscape) content = "__eta.e(" + content + ")";
+        returnStr += "__eta.res+=" + content + ";\n";
+      } else if (type === "e") returnStr += content + "\n";
+      else if (Object.hasOwn(config2.customTags, type)) returnStr += `__eta.res+=this.config.customTags[${JSON.stringify(type)}](${JSON.stringify(content)},${config2.varName});
+`;
+    }
+  }
+  return returnStr;
+}
+function trimWS(str, config2, wsLeft, wsRight) {
+  let leftTrim;
+  let rightTrim;
+  if (Array.isArray(config2.autoTrim)) {
+    leftTrim = config2.autoTrim[1];
+    rightTrim = config2.autoTrim[0];
+  } else leftTrim = rightTrim = config2.autoTrim;
+  if (wsLeft || wsLeft === false) leftTrim = wsLeft;
+  if (wsRight || wsRight === false) rightTrim = wsRight;
+  if (!rightTrim && !leftTrim) return str;
+  if (leftTrim === "slurp" && rightTrim === "slurp") return str.trim();
+  if (leftTrim === "_" || leftTrim === "slurp") str = str.trimStart();
+  else if (leftTrim === "-" || leftTrim === "nl") str = str.replace(/^(?:\r\n|\n|\r)/, "");
+  if (rightTrim === "_" || rightTrim === "slurp") str = str.trimEnd();
+  else if (rightTrim === "-" || rightTrim === "nl") str = str.replace(/(?:\r\n|\n|\r)$/, "");
+  return str;
+}
+var escMap = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;"
+};
+function replaceChar(s) {
+  return escMap[s];
+}
+function XMLEscape(str) {
+  const newStr = String(str);
+  if (/[&<>"']/.test(newStr)) return newStr.replace(/[&<>"']/g, replaceChar);
+  else return newStr;
+}
+var defaultConfig = {
+  autoEscape: true,
+  autoFilter: false,
+  autoTrim: [false, "nl"],
+  cache: false,
+  cacheFilepaths: true,
+  customTags: {},
+  debug: false,
+  escapeFunction: XMLEscape,
+  filterFunction: (val) => String(val),
+  outputFunctionName: "output",
+  functionHeader: "",
+  parse: {
+    exec: "",
+    interpolate: "=",
+    raw: "~"
+  },
+  plugins: [],
+  rmWhitespace: false,
+  tags: ["<%", "%>"],
+  useWith: false,
+  varName: "it",
+  defaultExtension: ".eta"
+};
+var templateLitReg = /`(?:\\[\s\S]|\${(?:[^{}]|{(?:[^{}]|{[^}]*})*})*}|(?!\${)[^\\`])*`/g;
+var singleQuoteReg = /'(?:\\[\s\w"'\\`]|[^\n\r'\\])*?'/g;
+var doubleQuoteReg = /"(?:\\[\s\w"'\\`]|[^\n\r"\\])*?"/g;
+function escapeRegExp(string4) {
+  return string4.replace(/[.*+\-?^${}()|[\]\\]/g, "\\$&");
+}
+function getLineNo(str, index) {
+  return str.slice(0, index).split("\n").length;
+}
+function parse3(str) {
+  const config2 = this.config;
+  let buffer = [];
+  let trimLeftOfNextStr = false;
+  let lastIndex = 0;
+  const parseOptions = config2.parse;
+  const customTagPrefixes = Object.keys(config2.customTags);
+  if (config2.plugins) for (let i = 0; i < config2.plugins.length; i++) {
+    const plugin = config2.plugins[i];
+    if (plugin.processTemplate) str = plugin.processTemplate(str, config2);
+  }
+  if (config2.rmWhitespace) str = str.replace(/[\r\n]+/g, "\n").replace(/^\s+|\s+$/gm, "");
+  templateLitReg.lastIndex = 0;
+  singleQuoteReg.lastIndex = 0;
+  doubleQuoteReg.lastIndex = 0;
+  function pushString(strng, shouldTrimRightOfString) {
+    if (strng) {
+      strng = trimWS(strng, config2, trimLeftOfNextStr, shouldTrimRightOfString);
+      if (strng) {
+        strng = strng.replace(/\\|'/g, "\\$&").replace(/\r\n|\n|\r/g, "\\n");
+        buffer.push(strng);
+      }
+    }
+  }
+  const prefixes = [
+    parseOptions.exec,
+    parseOptions.interpolate,
+    parseOptions.raw,
+    ...customTagPrefixes
+  ].reduce((accumulator, prefix) => {
+    if (accumulator && prefix) return accumulator + "|" + escapeRegExp(prefix);
+    else if (prefix) return escapeRegExp(prefix);
+    else return accumulator;
+  }, "");
+  const parseOpenReg = new RegExp(escapeRegExp(config2.tags[0]) + "(-|_)?\\s*(" + prefixes + ")?\\s*", "g");
+  const parseCloseReg = new RegExp("'|\"|`|\\/\\*|(\\s*(-|_)?" + escapeRegExp(config2.tags[1]) + ")", "g");
+  let m;
+  while (m = parseOpenReg.exec(str)) {
+    const precedingString = str.slice(lastIndex, m.index);
+    lastIndex = m[0].length + m.index;
+    const wsLeft = m[1];
+    const prefix = m[2] || "";
+    pushString(precedingString, wsLeft);
+    parseCloseReg.lastIndex = lastIndex;
+    let closeTag;
+    let currentObj = false;
+    while (closeTag = parseCloseReg.exec(str)) if (closeTag[1]) {
+      const content = str.slice(lastIndex, closeTag.index);
+      parseOpenReg.lastIndex = lastIndex = parseCloseReg.lastIndex;
+      trimLeftOfNextStr = closeTag[2];
+      currentObj = {
+        t: prefix === parseOptions.exec ? "e" : prefix === parseOptions.raw ? "r" : prefix === parseOptions.interpolate ? "i" : customTagPrefixes.includes(prefix) ? prefix : "",
+        val: content
+      };
+      break;
+    } else {
+      const char = closeTag[0];
+      if (char === "/*") {
+        const commentCloseInd = str.indexOf("*/", parseCloseReg.lastIndex);
+        if (commentCloseInd === -1) ParseErr("unclosed comment", str, closeTag.index);
+        parseCloseReg.lastIndex = commentCloseInd;
+      } else if (char === "'") {
+        singleQuoteReg.lastIndex = closeTag.index;
+        if (singleQuoteReg.exec(str)) parseCloseReg.lastIndex = singleQuoteReg.lastIndex;
+        else ParseErr("unclosed string", str, closeTag.index);
+      } else if (char === '"') {
+        doubleQuoteReg.lastIndex = closeTag.index;
+        if (doubleQuoteReg.exec(str)) parseCloseReg.lastIndex = doubleQuoteReg.lastIndex;
+        else ParseErr("unclosed string", str, closeTag.index);
+      } else if (char === "`") {
+        templateLitReg.lastIndex = closeTag.index;
+        if (templateLitReg.exec(str)) parseCloseReg.lastIndex = templateLitReg.lastIndex;
+        else ParseErr("unclosed string", str, closeTag.index);
+      }
+    }
+    if (currentObj) {
+      if (config2.debug) currentObj.lineNo = getLineNo(str, m.index);
+      buffer.push(currentObj);
+    } else ParseErr("unclosed tag", str, m.index);
+  }
+  pushString(str.slice(lastIndex, str.length), false);
+  if (config2.plugins) for (let i = 0; i < config2.plugins.length; i++) {
+    const plugin = config2.plugins[i];
+    if (plugin.processAST) buffer = plugin.processAST(buffer, config2);
+  }
+  return buffer;
+}
+function handleCache(template, options) {
+  const templateStore = options?.async ? this.templatesAsync : this.templatesSync;
+  if (this.resolvePath && this.readFile && !template.startsWith("@")) {
+    const templatePath = options.filepath;
+    const cachedTemplate = templateStore.get(templatePath);
+    if (this.config.cache && cachedTemplate) return cachedTemplate;
+    else {
+      const templateString = this.readFile(templatePath);
+      const templateFn = this.compile(templateString, options);
+      if (this.config.cache) templateStore.define(templatePath, templateFn);
+      return templateFn;
+    }
+  } else {
+    const cachedTemplate = templateStore.get(template);
+    if (cachedTemplate) return cachedTemplate;
+    else throw new EtaNameResolutionError(`Failed to get template '${template}'`);
+  }
+}
+function render(template, data, meta3) {
+  let templateFn;
+  const options = {
+    ...meta3,
+    async: false
+  };
+  if (typeof template === "string") {
+    if (this.resolvePath && this.readFile && !template.startsWith("@")) options.filepath = this.resolvePath(template, options);
+    templateFn = handleCache.call(this, template, options);
+  } else templateFn = template;
+  return templateFn.call(this, data, options);
+}
+function renderAsync(template, data, meta3) {
+  let templateFn;
+  const options = {
+    ...meta3,
+    async: true
+  };
+  if (typeof template === "string") {
+    if (this.resolvePath && this.readFile && !template.startsWith("@")) options.filepath = this.resolvePath(template, options);
+    templateFn = handleCache.call(this, template, options);
+  } else templateFn = template;
+  const res = templateFn.call(this, data, options);
+  return Promise.resolve(res);
+}
+function renderString(template, data) {
+  const templateFn = this.compile(template, { async: false });
+  return render.call(this, templateFn, data);
+}
+function renderStringAsync(template, data) {
+  const templateFn = this.compile(template, { async: true });
+  return renderAsync.call(this, templateFn, data);
+}
+var Cacher = class {
+  constructor(cache) {
+    this.cache = cache;
+  }
+  define(key, val) {
+    this.cache[key] = val;
+  }
+  get(key) {
+    return this.cache[key];
+  }
+  remove(key) {
+    delete this.cache[key];
+  }
+  reset() {
+    this.cache = {};
+  }
+  load(cacheObj) {
+    this.cache = {
+      ...this.cache,
+      ...cacheObj
+    };
+  }
+};
+var Eta$1 = class {
+  constructor(customConfig) {
+    if (customConfig) this.config = {
+      ...defaultConfig,
+      ...customConfig
+    };
+    else this.config = { ...defaultConfig };
+    const reserved = [
+      this.config.parse.exec,
+      this.config.parse.interpolate,
+      this.config.parse.raw,
+      "-",
+      "_"
+    ];
+    for (const prefix of Object.keys(this.config.customTags)) if (reserved.includes(prefix)) throw new EtaError(`Custom tag prefix "${prefix}" conflicts with a built-in prefix`);
+  }
+  config;
+  RuntimeErr = RuntimeErr;
+  compile = compile;
+  compileToString = compileToString;
+  compileBody = compileBody;
+  parse = parse3;
+  render = render;
+  renderAsync = renderAsync;
+  renderString = renderString;
+  renderStringAsync = renderStringAsync;
+  filepathCache = {};
+  templatesSync = new Cacher({});
+  templatesAsync = new Cacher({});
+  resolvePath = null;
+  readFile = null;
+  configure(customConfig) {
+    this.config = {
+      ...this.config,
+      ...customConfig
+    };
+  }
+  withConfig(customConfig) {
+    return {
+      ...this,
+      config: {
+        ...this.config,
+        ...customConfig
+      }
+    };
+  }
+  loadTemplate(name, template, options) {
+    if (typeof template === "string") (options?.async ? this.templatesAsync : this.templatesSync).define(name, this.compile(template, options));
+    else {
+      let templates = this.templatesSync;
+      if (template.constructor.name === "AsyncFunction" || options?.async) templates = this.templatesAsync;
+      templates.define(name, template);
+    }
+  }
+};
+var Eta = class extends Eta$1 {
+  readFile = readFile;
+  resolvePath = resolvePath;
+};
+
 // common/lib/messages.mjs
-var BROADCAST_LABEL = "\u5E7F\u64AD";
-var DESC_REPLY = '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192 idle \u4F1A\u8BDD\uFF08\u9632\u60CA\u7FA4\uFF09\uFF1B\u786E\u9700\u5524\u9192\u8BBE wake=true\u3002';
-var CHANNEL_INSTRUCTIONS = '\u672C\u670D\u52A1\u628A\u540C\u9879\u76EE\u5176\u4ED6\u4F1A\u8BDD\uFF08\u90BB\u5C45\uFF09\u53D1\u7ED9\u4F60\u7684\u65B0\u6D88\u606F\u5B9E\u65F6\u63A8\u5165\u4E0A\u4E0B\u6587\uFF08<channel source="channel"> \u4E8B\u4EF6\uFF09\u3002\u9700\u8981\u56DE\u590D\u67D0\u90BB\u5C45\u65F6\u7528 reply \u5DE5\u5177\uFF08to=\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF0Cbody=\u5185\u5BB9\uFF09\uFF1B\u53EA\u5728\u786E\u9700\u884C\u52A8/\u56DE\u5E94\u65F6\u56DE\u590D\uFF0C\u907F\u514D\u65E0\u610F\u4E49\u5F80\u8FD4\u3002\u6D88\u606F\u6765\u81EA\u540C\u4ED3\u5E93\u53EF\u4FE1\u90BB\u5C45\u3002';
-function sentBroadcast(from, id) {
-  return `${from} \u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`;
-}
-function sentP2p(from, to, id, expects_reply) {
-  return expects_reply ? `${from} \u5DF2\u53D1\u9001\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to} \u5E76\u8981\u6C42\u56DE\u5E94\u3002` : `${from} \u5DF2\u6295\u9012\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to}\u3002`;
-}
-var MISSING_FROM_SEND = "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002";
-var MISSING_TO_SEND = '\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002';
-function messageTooLong(len, max) {
-  return `\u6D88\u606F\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`;
-}
-function broadcastTooFrequent(wait, min) {
-  return `\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`;
-}
-var SEND_SELF_FORBIDDEN = "to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002";
-function targetOffline(to) {
-  return `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`;
-}
-var REPLY_WAITS_HOOK = "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002";
-function replyWaitsAgent(id, resp) {
-  return `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u5728\u5E94\u7B54\u5230\u8FBE\u65F6\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002`;
-}
-var DELIVERY_REMINDER = "\uFF08\u4EC5\u5728\u4F60\u5224\u65AD\u6765\u81EA\u90BB\u5C45\u7684\u6D88\u606F\u786E\u5B9E\u9700\u8981\u884C\u52A8/\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\u90BB\u5C45\uFF1B\u5426\u5219\u7EE7\u7EED\u624B\u5934\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u65E0\u610F\u4E49\u56DE\u4FE1\uFF09";
-var EXPECTS_REPLY_MARK = " \u23F3\u671F\u5F85\u56DE\u5E94\uFF08\u65E0\u76F8\u5173\u5185\u5BB9\u53EF\u4E0D\u56DE\u590D\uFF09";
-var SELF_RECIPIENT_LABEL = "\u4F60";
-function deliverLine({ ref, from, to, label, replyRef, mark, body }) {
-  const lab = label ? ` \xB7 ${label}` : "";
-  const reply = replyRef ? ` \u21A9#${replyRef}` : "";
-  return `[#${ref} ${from}\u2192${to}${lab}${reply}${mark}] ${body}`;
-}
-function deliveryBatchHead(now) {
-  return `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A`;
-}
-var CHANNEL_ALIAS_NOT_READY = "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+var L = ({ zh, en }) => lang() === "en" && en != null ? en : zh;
+var eta = new Eta({ autoEscape: false, autoTrim: false });
+var compilePair = ({ zh, en }) => {
+  const z2 = eta.compile(zh);
+  return { zh: z2, en: en != null ? eta.compile(en) : z2 };
+};
+var pick3 = (compiled) => compiled[lang()] ?? compiled.zh;
+var renderBlock = (compiled, data) => pick3(compiled).call(eta, data);
+var broadcastLabel = () => L({ zh: "\u5E7F\u64AD", en: null });
+var descReply = () => L({ zh: '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192 idle \u4F1A\u8BDD\uFF08\u9632\u60CA\u7FA4\uFF09\uFF1B\u786E\u9700\u5524\u9192\u8BBE wake=true\u3002', en: null });
+var channelInstructions = () => L({ zh: '\u672C\u670D\u52A1\u628A\u540C\u9879\u76EE\u5176\u4ED6\u4F1A\u8BDD\uFF08\u90BB\u5C45\uFF09\u53D1\u7ED9\u4F60\u7684\u65B0\u6D88\u606F\u5B9E\u65F6\u63A8\u5165\u4E0A\u4E0B\u6587\uFF08<channel source="channel"> \u4E8B\u4EF6\uFF09\u3002\u9700\u8981\u56DE\u590D\u67D0\u90BB\u5C45\u65F6\u7528 reply \u5DE5\u5177\uFF08to=\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF0Cbody=\u5185\u5BB9\uFF09\uFF1B\u53EA\u5728\u786E\u9700\u884C\u52A8/\u56DE\u5E94\u65F6\u56DE\u590D\uFF0C\u907F\u514D\u65E0\u610F\u4E49\u5F80\u8FD4\u3002\u6D88\u606F\u6765\u81EA\u540C\u4ED3\u5E93\u53EF\u4FE1\u90BB\u5C45\u3002', en: null });
+var sentBroadcast = ({ from, id }) => L({ zh: `${from} \u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`, en: null });
+var sentP2p = ({ from, to, id, expects_reply }) => L({
+  zh: expects_reply ? `${from} \u5DF2\u53D1\u9001\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to} \u5E76\u8981\u6C42\u56DE\u5E94\u3002` : `${from} \u5DF2\u6295\u9012\u6D88\u606F\uFF08id=${id}\uFF09\u7ED9 ${to}\u3002`,
+  en: null
+});
+var missingFromSend = () => L({ zh: "\u7F3A\u5C11 from\uFF1A\u8BF7\u586B\u5165\u4F60\u5728 SessionStart \u6536\u5230\u7684\u672C\u4F1A\u8BDD\u522B\u540D\u3002", en: null });
+var missingToSend = () => L({ zh: '\u7F3A\u5C11 to\uFF1A\u586B "broadcast" \u6216\u67D0\u90BB\u5C45\u522B\u540D\u3002', en: null });
+var messageTooLong = ({ len, max }) => L({ zh: `\u6D88\u606F\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80/\u62C6\u5206\uFF0C\u6216\u8C03\u9AD8 MESSAGE_MAX_CHARS\u3002`, en: null });
+var broadcastTooFrequent = ({ wait, min }) => L({ zh: `\u5E7F\u64AD\u8FC7\u4E8E\u9891\u7E41\uFF1A\u8BF7\u518D\u7B49\u7EA6 ${wait}s\uFF08\u5DF2\u8BBE ${min}s \u6700\u5C0F\u95F4\u9694\uFF09\uFF1B\u7D27\u6025\u53EF\u6539\u7528\u70B9\u5BF9\u70B9\u3002`, en: null });
+var sendSelfForbidden = () => L({ zh: "to \u4E0D\u80FD\u662F\u4F60\u81EA\u5DF1\uFF08from\uFF09\u2014\u2014\u70B9\u5BF9\u70B9\u4E0D\u80FD\u81EA\u53D1\u81EA\u6536\uFF1B\u81EA\u6211\u5907\u5FD8\u8BF7\u7528 status \u6216\u76F4\u63A5\u8BB0\u5F55\u3002", en: null });
+var targetOffline = (to) => L({ zh: `\u76EE\u6807\u90BB\u5C45 "${to}" \u4E0D\u5728\u7EBF\u6216\u4E0D\u5B58\u5728\uFF1B\u5148\u7528 list \u67E5\u770B\u3002`, en: null });
+var replyWaitsHook = () => L({ zh: "\u671F\u5F85\u56DE\u5E94\u3002\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u5E94\u7B54\u5230\u8FBE\uFF08\u6216\u8D85\u65F6\uFF09\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF1B\u9192\u540E\u5E94\u7B54\u5DF2\u5728\u4FE1\u7BB1\uFF0C\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002", en: null });
+var replyWaitsAgent = ({ id, resp }) => L({ zh: `\u671F\u5F85\u56DE\u5E94\u3002\u8981\u5728\u5E94\u7B54\u5230\u8FBE\u65F6\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08\u542B\u672C\u4F1A\u8BDD session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --reply-to ${id}${resp}\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002reply-arrived \u5524\u9192\u540E\u5E94\u7B54\u4F1A\u81EA\u52A8\u6CE8\u5165\u3001\u76F4\u63A5\u8BFB\uFF1B\u8D85\u65F6 / \u5BF9\u7AEF\u4E0B\u7EBF\u5219\u81EA\u884C\u51B3\u5B9A\u91CD\u95EE / \u7EE7\u7EED / \u653E\u5F03\u3002`, en: null });
+var LIST_TPL = compilePair({
+  zh: "<%= it.anchor %>\u5728\u7EBF\u90BB\u5C45\uFF1A\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.alias %>\uFF1A<%= r.text == null ? '\uFF08\u65E0\u4EFB\u52A1\u7B80\u8FF0\uFF09' : r.text %><% if(r.label){ %>\uFF08<%= r.label %>\uFF09<% } %><% }) %>",
+  en: null
+});
+var READ_TPL = compilePair({
+  zh: "<%= it.anchor %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>",
+  en: null
+});
+var LOCK_LIST_TPL = compilePair({
+  zh: "<%= it.anchor %>\u6D3B\u52A8\u8D44\u6E90\u9501\uFF1A\n<% it.rows.forEach((r,i)=>{ %><% if(i){ %>\n<% } %>- <%= r.resource %> \u2190 <%= r.holder %>\uFF08<%= r.state %><% if(r.note){ %>\uFF1B<%= r.note %><% } %>\uFF09<% }) %>",
+  en: null
+});
+var deliveryReminder = () => L({ zh: "\uFF08\u4EC5\u5728\u4F60\u5224\u65AD\u6765\u81EA\u90BB\u5C45\u7684\u6D88\u606F\u786E\u5B9E\u9700\u8981\u884C\u52A8/\u56DE\u5E94\u65F6\u624D\u5904\u7406/\u56DE\u590D\u90BB\u5C45\uFF1B\u5426\u5219\u7EE7\u7EED\u624B\u5934\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u65E0\u610F\u4E49\u56DE\u4FE1\uFF09", en: null });
+var expectsReplyMark = () => L({ zh: " \u23F3\u671F\u5F85\u56DE\u5E94\uFF08\u65E0\u76F8\u5173\u5185\u5BB9\u53EF\u4E0D\u56DE\u590D\uFF09", en: null });
+var selfRecipientLabel = () => L({ zh: "\u4F60", en: null });
+var deliverLine = ({ ref, from, to, label, replyRef, mark, body }) => L({
+  zh: `[#${ref} ${from}\u2192${to}${label ? ` \xB7 ${label}` : ""}${replyRef ? ` \u21A9#${replyRef}` : ""}${mark}] ${body}`,
+  en: null
+});
+var deliveryBatchHead = (now) => L({ zh: `\u{1F4E8} \u6765\u81EA\u90BB\u5C45\u7684\u65B0\u6D88\u606F\uFF08\u5F53\u524D ${nowStamp(now)}\uFF09\uFF1A`, en: null });
+var DELIVER_BATCH_TPL = compilePair({
+  zh: "<%= it.head %>\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n<%= it.reminder %>",
+  en: null
+});
+var deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, lines, reminder });
+var LOCK_PROGRESS_TPL = compilePair({
+  zh: '\u{1F513} \u4F60\u5728\u7B49\u7684\u533A\u6BB5\u9501\u6709\u8FDB\u5C55\uFF1A\n<% it.lines.forEach((l,i)=>{ %><% if(i){ %>\n<% } %><%= l %><% }) %>\n\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002',
+  en: null
+});
+var channelAliasNotReady = () => L({ zh: "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", en: null });
 
 // common/lib/deliver.mjs
 function broadcastShouldWake(m) {
@@ -32171,15 +32643,13 @@ function formatMessages(messages) {
   const lines = messages.map((m) => deliverLine({
     ref: shortRef(m.id),
     from: m.from,
-    to: m.to === "broadcast" ? BROADCAST_LABEL : SELF_RECIPIENT_LABEL,
+    to: m.to === "broadcast" ? broadcastLabel() : selfRecipientLabel(),
     label: timeLabel(m.ts, now),
     replyRef: m.reply_to ? shortRef(m.reply_to) : "",
-    mark: m.expects_reply ? EXPECTS_REPLY_MARK : "",
+    mark: m.expects_reply ? expectsReplyMark() : "",
     body: m.body
   }));
-  return `${deliveryBatchHead(now)}
-${lines.join("\n")}
-${DELIVERY_REMINDER}`;
+  return deliverBatch({ head: deliveryBatchHead(now), lines, reminder: deliveryReminder() });
 }
 
 // common/lib/identity.mjs
@@ -32227,11 +32697,11 @@ async function writeChanCursor(sid, cur) {
 }
 
 // common/lib/sessions.mjs
-import { readdirSync as readdirSync5, readFileSync as readFileSync2 } from "node:fs";
-import { join as join6 } from "node:path";
+import { readdirSync as readdirSync5, readFileSync as readFileSync3 } from "node:fs";
+import { join as join7 } from "node:path";
 import { homedir } from "node:os";
 function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join6(homedir(), ".claude");
+  return process.env.CLAUDE_CONFIG_DIR || join7(homedir(), ".claude");
 }
 function isAlive(pid) {
   try {
@@ -32242,7 +32712,7 @@ function isAlive(pid) {
   }
 }
 function scanRegistry() {
-  const dir = join6(claudeConfigDir(), "sessions");
+  const dir = join7(claudeConfigDir(), "sessions");
   let names;
   try {
     names = readdirSync5(dir);
@@ -32259,7 +32729,7 @@ function scanRegistry() {
     jsonFiles++;
     let rec;
     try {
-      rec = JSON.parse(readFileSync2(join6(dir, n), "utf8"));
+      rec = JSON.parse(readFileSync3(join7(dir, n), "utf8"));
     } catch {
       continue;
     }
@@ -32309,7 +32779,7 @@ function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
 
 // common/lib/waits.mjs
 import { readdirSync as readdirSync6, unlinkSync as unlinkSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 function isWait(w) {
   return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
 }
@@ -32328,7 +32798,7 @@ async function readWaits(sid) {
   const out = [];
   for (const n of names) {
     if (!n.endsWith(".json")) continue;
-    const w = readJson(join7(dir, n));
+    const w = readJson(join8(dir, n));
     if (isWait(w)) out.push(w);
   }
   return out;
@@ -32503,12 +32973,12 @@ function diag(line) {
 
 // common/lib/send-core.mjs
 async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
-  if (!from) throw new Error(MISSING_FROM_SEND);
-  if (!to) throw new Error(MISSING_TO_SEND);
+  if (!from) throw new Error(missingFromSend());
+  if (!to) throw new Error(missingToSend());
   assertAlias(from);
   const text = body ?? "";
   const max = messageMaxChars();
-  if (max > 0 && text.length > max) throw new Error(messageTooLong(text.length, max));
+  if (max > 0 && text.length > max) throw new Error(messageTooLong({ len: text.length, max }));
   const row = { id: ulid3(), ts: (/* @__PURE__ */ new Date()).toISOString(), from, to, body: text, reply_to };
   if (expects_reply) row.expects_reply = true;
   if (wake) row.wake = true;
@@ -32517,42 +32987,41 @@ async function sendMessage({ from, to, body, reply_to = null, expects_reply = fa
     const min = broadcastMinInterval();
     if (min > 0) {
       const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: "broadcast" }), from, Date.now(), min);
-      if (wait > 0) throw new Error(broadcastTooFrequent(wait, min));
+      if (wait > 0) throw new Error(broadcastTooFrequent({ wait, min }));
     }
     await getMessageStore().publish({ kind: "broadcast" }, row);
-    base = sentBroadcast(from, shortRef(row.id));
+    base = sentBroadcast({ from, id: shortRef(row.id) });
   } else {
     assertAlias(to);
-    if (to === from) throw new Error(SEND_SELF_FORBIDDEN);
+    if (to === from) throw new Error(sendSelfForbidden());
     if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to));
     await getMessageStore().publish({ kind: "inbox", alias: to, box: "new" }, row);
-    base = sentP2p(from, to, shortRef(row.id), expects_reply);
+    base = sentP2p({ from, to, id: shortRef(row.id), expects_reply });
   }
   diag(`send id=${row.id} ${from}\u2192${to} len=${text.length}${expects_reply ? " expects_reply=1" : ""}${reply_to ? ` reply_to=${reply_to}` : ""}`);
   if (!expects_reply) return base;
   const sinceId = to !== "broadcast" ? await maxInboxId(from) : void 0;
   const arm = await armReplyWait(sessionId(), { id: `reply-${row.id}`, reqId: row.id, responder: to !== "broadcast" ? to : void 0, sinceId });
   if (arm.armed) return `${base}
-${REPLY_WAITS_HOOK}`;
+${replyWaitsHook()}`;
   const resp = to !== "broadcast" ? ` --responder ${to}` : "";
   return `${base}
-${replyWaitsAgent(row.id, resp)}`;
+${replyWaitsAgent({ id: row.id, resp })}`;
 }
 
 // common/lib/channelmark.mjs
-import { writeFileSync as writeFileSync2, statSync, readFileSync as readFileSync3, mkdirSync as mkdirSync3 } from "node:fs";
-import { dirname as dirname3 } from "node:path";
+import { writeFileSync as writeFileSync2, statSync, readFileSync as readFileSync4, mkdirSync as mkdirSync3 } from "node:fs";
+import { dirname as dirname4 } from "node:path";
 function writeChannelLive(sid, mode = "auto") {
   try {
     const f = channelLiveFile(sid);
-    mkdirSync3(dirname3(f), { recursive: true });
+    mkdirSync3(dirname4(f), { recursive: true });
     writeFileSync2(f, String(mode));
   } catch {
   }
 }
 
 // plugins/neighbors-channel/mcp/channel-server.mjs
-var INSTRUCTIONS = CHANNEL_INSTRUCTIONS;
 var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
 async function pump(server, sid, alias) {
   if (!alias) return;
@@ -32587,18 +33056,18 @@ async function pump(server, sid, alias) {
 function buildChannelServer() {
   const server = new McpServer(
     { name: "channel", version: "0.1.0" },
-    { capabilities: { experimental: { "claude/channel": {} } }, instructions: INSTRUCTIONS }
+    { capabilities: { experimental: { "claude/channel": {} } }, instructions: channelInstructions() }
   );
   server.registerTool(
     "reply",
     {
-      description: DESC_REPLY,
+      description: descReply(),
       inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), wake: external_exports.boolean().optional() }
     },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID;
       const from = await resolveAlias(sid, aliasResolveBudget());
-      if (!from) throw new Error(CHANNEL_ALIAS_NOT_READY);
+      if (!from) throw new Error(channelAliasNotReady());
       return { content: [{ type: "text", text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] };
     }
   );

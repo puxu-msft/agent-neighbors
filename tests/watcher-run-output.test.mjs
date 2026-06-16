@@ -69,11 +69,11 @@ test('ambient 单例跳过：已存活则跳过重复武装', async () => {
 //    验行为/结构——含 acquire 命令、不含 from=、超时 vs 释放分支可辨——不钉死整句 prose）──
 test('lockFreeNextStep / replyNextStep 分支行为（含 timeout/responder-gone）', async () => {
   const { lockFreeNextStep, replyNextStep } = await import('../common/lib/messages.mjs')
-  assert.match(lockFreeNextStep('timeout', 'r', 'a'), /lock\(op="acquire", resource="r"\)/)
-  assert.match(lockFreeNextStep('timeout', 'r', 'a'), /超时/) // timeout 分支可辨
-  assert.match(lockFreeNextStep('lock-maybe-free', 'r', 'a'), /lock\(op="acquire", resource="r"\)/)
-  assert.match(lockFreeNextStep('lock-maybe-free', 'r', 'a'), /释放/) // released 分支可辨
-  assert.ok(!/from=/.test(lockFreeNextStep('timeout', 'r', 'a')), 'acquire 提示不再含 from=')
+  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', alias: 'a' }), /lock\(op="acquire", resource="r"\)/)
+  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', alias: 'a' }), /超时/) // timeout 分支可辨
+  assert.match(lockFreeNextStep({ why: 'lock-maybe-free', resource: 'r', alias: 'a' }), /lock\(op="acquire", resource="r"\)/)
+  assert.match(lockFreeNextStep({ why: 'lock-maybe-free', resource: 'r', alias: 'a' }), /释放/) // released 分支可辨
+  assert.ok(!/from=/.test(lockFreeNextStep({ why: 'timeout', resource: 'r', alias: 'a' })), 'acquire 提示不再含 from=')
   assert.match(replyNextStep('reply-arrived'), /应答已到|自动注入/)
   assert.match(replyNextStep('responder-gone'), /下线/)
   assert.match(replyNextStep('timeout'), /超时/)

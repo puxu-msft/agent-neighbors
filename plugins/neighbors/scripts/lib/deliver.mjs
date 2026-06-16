@@ -3,7 +3,7 @@ import { getMessageStore } from './storage/index.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 import { readCursor, writeCursor } from './cursor.mjs'
 import { timeLabel } from './timefmt.mjs'
-import { DELIVERY_REMINDER, EXPECTS_REPLY_MARK, BROADCAST_LABEL, SELF_RECIPIENT_LABEL, deliverLine, deliveryBatchHead } from './messages.mjs'
+import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel, deliverLine, deliveryBatchHead, deliverBatch } from './messages.mjs'
 
 // 排序/游标一律按 MessageStore 的 _order 令牌（不透明、单调递增的到达序），不再按 msg.id。
 // FS 后端 _order===id（单机单时钟，行为零变化、旧游标零迁移）；Redis 后端 _order=seq（服务端 INCR 单权威，
@@ -100,9 +100,9 @@ export function formatMessages(messages) {
   const now = Date.now()
   const lines = messages.map((m) => deliverLine({
     ref: shortRef(m.id), from: m.from,
-    to: m.to === 'broadcast' ? BROADCAST_LABEL : SELF_RECIPIENT_LABEL,
+    to: m.to === 'broadcast' ? broadcastLabel() : selfRecipientLabel(),
     label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '',
-    mark: m.expects_reply ? EXPECTS_REPLY_MARK : '', body: m.body,
+    mark: m.expects_reply ? expectsReplyMark() : '', body: m.body,
   }))
-  return `${deliveryBatchHead(now)}\n${lines.join('\n')}\n${DELIVERY_REMINDER}`
+  return deliverBatch({ head: deliveryBatchHead(now), lines, reminder: deliveryReminder() })
 }

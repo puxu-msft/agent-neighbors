@@ -115,6 +115,19 @@ test('en fallback: lang=en renders all blocks without throw (en pending → zh)'
   })
 })
 
+// ════════ Task 11: mirrored (bare-hook) copy renders Eta blocks (vendored eta, lib-only deps) ════════
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+test('mirrored lib renders an Eta-assembled block (vendored eta works in bare-hook tree)', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const mirror = 'plugins/neighbors/scripts/lib/messages.mjs' // build 镜像（裸钩子运行时按 ./lib 解析的同一副本）
+  const code = `import('./${mirror}').then(m=>process.stdout.write(m.listBlock({anchor:'A',rows:[{alias:'x',text:'t',label:'5m'}]})))`
+  const out = execFileSync('node', ['--input-type=module', '-e', code], { cwd: root, encoding: 'utf8' })
+  assert.equal(out, 'A在线邻居：\n- x：t（5m）') // 镜像 + vendored eta 渲染 == 源
+})
+
 test('vendored eta: renders interpolation + loop, autoEscape+autoTrim off (byte-exact)', () => {
   const eta = new Eta({ autoEscape: false, autoTrim: false })
   const fn = eta.compile('<%= it.h %>\n<% it.rows.forEach(r=>{ %>- <%= r %>\n<% }) %>')
