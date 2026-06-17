@@ -2,6 +2,7 @@
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { getKvStore, getMessageStore, getLockStore, getLivenessStore, getWatchPort, backendFor, __resetStores } from '../lib/storage/index.mjs'
+import { redisUrl } from '../lib/storage/redis/conn.mjs'
 
 beforeEach(() => {
   delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
@@ -40,4 +41,20 @@ test('每端口覆盖优先于全局', () => {
   // WATCH 覆盖为 redis（已实现）返回 Redis 适配器；KV 仍走全局 fs 默认。
   assert.equal(typeof getWatchPort().waitForChange, 'function')
   assert.equal(typeof getKvStore().get, 'function')
+})
+test('STORAGE_BACKEND 单旋钮吃 scheme：url 形式 → backendFor redis + redisUrl 取内联地址；非 url → 默认地址', () => {
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis://myhost:6380'
+  assert.equal(backendFor('KV'), 'redis')
+  assert.equal(redisUrl(), 'redis://myhost:6380')
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'rediss://secure:6390' // TLS scheme 同归 redis
+  assert.equal(backendFor('KV'), 'redis')
+  assert.equal(redisUrl(), 'rediss://secure:6390')
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis' // 无 url → 默认本地地址
+  assert.equal(backendFor('KV'), 'redis')
+  assert.equal(redisUrl(), 'redis://127.0.0.1:6379')
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs' // fs → fs（redisUrl 不参与连接，仍回落默认）
+  assert.equal(backendFor('KV'), 'fs')
+  delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND // 未设 → 默认 redis + 默认地址
+  assert.equal(backendFor('KV'), 'redis')
+  assert.equal(redisUrl(), 'redis://127.0.0.1:6379')
 })

@@ -4,13 +4,20 @@ import { execFileSync } from 'node:child_process'
 let _client = null
 let _connecting = null
 
+// 从 STORAGE_BACKEND 解析 redis 连接 url：值为 url 形式（含 '://'，如 redis://host:port、rediss://…）直接用；
+// 否则（'redis'/'fs'/空 等非 url 值）回落默认本地地址。合并后 redis 地址内联进 STORAGE_BACKEND 的 scheme，无独立 REDIS_URL。
+export function redisUrl() {
+  const raw = process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || ''
+  return raw.includes('://') ? raw : 'redis://127.0.0.1:6379'
+}
+
 // 懒连接单例：首次调用建连，后续复用。并发首调共享同一个连接 promise，避免重复 connect。
 export async function getRedisClient() {
   if (_client) return _client
   if (_connecting) return _connecting
   _connecting = (async () => {
     const { createClient } = await import('redis')
-    const url = process.env.CLAUDE_PLUGIN_OPTION_REDIS_URL || 'redis://127.0.0.1:6379'
+    const url = redisUrl()
     const c = createClient({
       url,
       socket: {

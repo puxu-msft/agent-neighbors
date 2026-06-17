@@ -14,14 +14,15 @@ import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
 import { createRedisLivenessStore } from './redis/liveness.mjs'
 import { createRedisWatchPort } from './redis/watch.mjs'
-import { getRedisClient } from './redis/conn.mjs'
+import { getRedisClient, redisUrl } from './redis/conn.mjs'
 
 // 某端口当前选定的后端（'fs'|'redis'）。导出供需按后端分支的调用方（如 find-session global 路径决定
 // self 读取走 FS 目录还是 Redis 跨 namespace 循环）。
 export function backendFor(port) {
   const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'redis').toLowerCase()
   const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || '').toLowerCase()
-  return per || g
+  // 单旋钮吃 scheme：'fs' → fs；其余（'redis' / 'redis://…' / 'rediss://…'）一律规范化为 redis。
+  return (per || g) === 'fs' ? 'fs' : 'redis'
 }
 // 每端口的 redis 构造器（P5 起 5 端口全实现）。
 const REDIS_MAKERS = {
@@ -58,7 +59,7 @@ export function __resetStores() { singletons.clear() }
 export async function assertBackendReady() {
   const usesRedis = Object.keys(REDIS_MAKERS).some((p) => backendFor(p) === 'redis')
   if (!usesRedis) return
-  const url = process.env.CLAUDE_PLUGIN_OPTION_REDIS_URL || 'redis://127.0.0.1:6379'
+  const url = redisUrl()
   try {
     await getRedisClient()
   } catch (e) {
