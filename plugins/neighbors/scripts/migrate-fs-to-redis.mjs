@@ -102,3 +102,43 @@ export function applyEnv(o) {
 export function liveSessionsFrom(recs, aliveSids, deadLocalSids) {
   return recs.filter((r) => aliveStateFromRec(r, aliveSids, deadLocalSids) !== 'DEAD')
 }
+
+import { pathToFileURL } from 'node:url'
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  applyEnv(opts) // ← 必须在下面动态 import 之前
+
+  // env 设好后才动态 import 真适配器(避免任何过早的 env 固化)
+  const { createFsMessageStore } = await import('../lib/storage/fs/message.mjs')
+  const { createFsKvStore } = await import('../lib/storage/fs/kv.mjs')
+  const { createFsLivenessStore } = await import('../lib/storage/fs/liveness.mjs')
+  const { createRedisMessageStore } = await import('../lib/storage/redis/message.mjs')
+  const { createRedisKvStore } = await import('../lib/storage/redis/kv.mjs')
+  const { getRedisClient, redisUrl, __closeRedis } = await import('../lib/storage/redis/conn.mjs')
+  const { localPidLiveness } = await import('../lib/sessions.mjs')
+
+  // 预检 1:Redis 连通
+  try { await getRedisClient() }
+  catch (e) { console.error(`✗ Redis 不可达(${redisUrl()}):${e?.message || e}`); process.exit(1) }
+
+  // 预检 2:源 quiescent(对源 fs liveness 句柄判活,绕单例)
+  const recs = await createFsLivenessStore().listFresh()
+  const { aliveSids, deadLocalSids } = localPidLiveness()
+  const live = liveSessionsFrom(recs, aliveSids, deadLocalSids)
+  if (live.length && !opts.force) {
+    console.error(`✗ 源有 ${live.length} 个活会话(${live.map((r) => r.alias).join(', ')})。先停所有会话再迁,或 --force 越过。`)
+    await __closeRedis(); process.exit(1)
+  }
+  if (live.length) console.error(`⚠️ --force:忽略 ${live.length} 个活会话;并发迁移可能致广播投递乱序/别名冲突。`)
+
+  const source = { message: createFsMessageStore(), kv: createFsKvStore() }
+  const target = { message: createRedisMessageStore(), kv: createRedisKvStore() }
+  console.error(opts.dryRun ? '【dry-run】只报不写' : '开始迁移…')
+  const report = await migrateFsToRedis({ source, target, dryRun: opts.dryRun, log: (m) => console.error('  ' + m) })
+  console.log(JSON.stringify(report, null, 2))
+  await __closeRedis()
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isMain) main().catch((e) => { console.error(e); process.exit(1) })
