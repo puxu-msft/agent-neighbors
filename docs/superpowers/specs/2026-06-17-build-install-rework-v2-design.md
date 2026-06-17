@@ -16,6 +16,8 @@ supersedes: 2026-06-17-build-install-rework-design.md（该 v1 已 FALSIFIED，�
 > 4. **ensure-deps 自包含锁**:§4b 的 pid+TTL 锁就地 node: 实现(未复用 lib/locks.mjs),因 ensure-deps 是「让依赖可用」的命门引导路径,与 lib 解耦避免未来 lib 第三方蔓延把它拖崩;install-mutex 语义本就异于 advisory 资源锁。
 > 5. **build/ 删除**:留作与 scarlet-heron(build/ 域)对齐后的收尾(改造后 build.mjs 已死、无 test/CI 引用)。
 >
+> **后续(2026-06-17,提交 `fc8d9a0`)——默认 runtime 切 bun + resolution 改锚定 PLUGIN_DATA**:在 C′ 落地之上,把默认运行时从 node 切到 **bun**(兼容 node):`plugin.json` 加 userConfig `RUNTIME`(默认 `"bun"`、可设 `"node"`),`.mcp.json` 与 `hooks.json` 的 `command` 改用 `${user_config.RUNTIME}`——零配置即 bun,设 `RUNTIME=node` 即整体切回。**resolution 从 `NODE_PATH` 改为锚定 `${CLAUDE_PLUGIN_DATA}`**:实测 **bun 的 `createRequire().resolve` 不认 `NODE_PATH`**(node 认、bun 不认),故 `_deps.mjs` 改把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找解析 SDK/zod(node + bun 双通,带探测+回落),`.mcp.json` **删除 `NODE_PATH`**。依赖安装仍用 npm(`ensure-deps` 的 `npm ci --omit=dev` 不变,运行时只决定 JS 怎么执行)。测试双 runtime:`npm test`=`bun test tests/`(默认)、`npm run test:node`=`node --test`(兼容);`bun test` 完整兼容现有 `node:test` 套件(567 全 pass、零重写),钩子/worker 脚本 spawn 改 `process.execPath`(各自自测)。CI 加矩阵 `test-node`(22/24)+ `test-bun`。
+>
 > 下文 §1–§9 为原始设计(C′ 方向正确,细节以本实施记录为准)。
 
 # 构建/安装改造 v2

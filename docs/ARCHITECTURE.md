@@ -31,12 +31,14 @@
 
 - **`plugins/neighbors/lib/`** = **单一真值**。所有领域逻辑（存储端口、消息流、锁、心跳、配置、文案）都在此，仅依赖 `node:` 内建 + 本目录（按需 `await import('redis')`）。**不再有 `common/`、不再有 `scripts/lib/` 镜像、不再有 bundle**——钩子按 `../lib` 直接解析此唯一真源、拷贝即跑、无需 install。
 - **钩子真零第三方**：`scripts/*.mjs`（`on-*`、`idle-rewake`、`watcher-run`、`ensure-deps`）只用 `node:` 内建 + `../lib`。`ulid` 已 vendor 进 `lib/vendor/ulid.mjs`（随 `eta` 先例），`redis` 仅 `await import('redis')` 懒加载。故钩子无需任何 `node_modules`。
-- **运行时依赖（C′）**：运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）由 **SessionStart 首位钩子 `scripts/ensure-deps.mjs`** 用 `npm ci --omit=dev` 装进 **`${CLAUDE_PLUGIN_DATA}/node_modules`**（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次；失败清半成品 + 非零退出）。`.mcp.json` 设 `NODE_PATH=${CLAUDE_PLUGIN_DATA}/node_modules`。
-- **MCP server 入口三段拆分**（命门：实测裸 ESM `import` 不走 `NODE_PATH`）：
+- **运行时：默认 bun、兼容 node**：MCP server 与钩子脚本由 `plugin.json` userConfig `RUNTIME`（默认 `"bun"`、可设 `"node"`）选 JS 运行时；`.mcp.json` 与 `hooks.json` 的 `command` 用 `${user_config.RUNTIME}`——零配置即 bun，设 `RUNTIME=node` 即整体切回 node。代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时只决定 JS 怎么执行，**不决定包管理器**——依赖安装始终走 npm（见下）。
+- **运行时依赖（C′）**：运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）由 **SessionStart 首位钩子 `scripts/ensure-deps.mjs`** 用 `npm ci --omit=dev`（单一 `package-lock.json`，两 runtime 的 `node_modules` 解析一致）装进 **`${CLAUDE_PLUGIN_DATA}/node_modules`**（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次；失败清半成品 + 非零退出）。
+- **依赖解析锚定 `${CLAUDE_PLUGIN_DATA}`（不再靠 `NODE_PATH`）**：`mcp/_deps.mjs` 把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}`（`node_modules` 实际所在），走**标准 `node_modules` 树查找**解析 SDK/zod，再以 `file://` URL 动态 import。命门：**bun 的 `createRequire().resolve` 不认 `NODE_PATH`**（node 认、bun 不认），裸 ESM `import` 两 runtime 都不走 `NODE_PATH`——锚定标准树查找则 node + bun 双通。`.mcp.json` 已**删除 `NODE_PATH`**。`_deps` 带探测+回落（`CLAUDE_PLUGIN_DATA` 非本插件依赖根时回落本文件锚点 → 仓库 `node_modules`，dev/test 安全）。
+- **MCP server 入口三段拆分**（命门：裸 ESM `import` 两 runtime 都不走 `NODE_PATH`）：
   - `mcp/neighbors-server.mjs` / `mcp/channel-server.mjs` = `node:` 零依赖 **bootstrap**——轮询等依赖就绪哨兵，再动态 `import` 真实现（CC 与 SessionStart 并发起 MCP 的时序竞态由 bootstrap 在 CC ~30s 连接预算内等待哨兵化解）。
-  - `mcp/_deps.mjs` = 用 `createRequire().resolve`（走 `NODE_PATH`，含进程启动后才建的目录）+ `import(pathToFileURL())` 解析 SDK/zod 的 shim。
+  - `mcp/_deps.mjs` = 用锚定 `${CLAUDE_PLUGIN_DATA}` 的 `createRequire().resolve`（标准 `node_modules` 树查找，含进程启动后才建的目录）+ `import(pathToFileURL())` 解析 SDK/zod 的 shim。
   - `mcp/neighbors-server.impl.mjs` / `channel-server.impl.mjs` = 真实现（从 `_deps` 取 SDK/zod，导出 `buildServer`/`handlers`/`runStdio`/`runChannel`）。
-- **本地 dev**：`cd plugins/neighbors && npm install` 后 `npm test`（测试在 `plugins/neighbors/tests/`，从插件内 `node_modules` 解析依赖）。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、依赖在仓库 `node_modules`。
+- **本地 dev**：`cd plugins/neighbors && npm install` 后 `npm test`（默认 `bun test`）或 `npm run test:node`（`node --test`，兼容）；测试在 `plugins/neighbors/tests/`，从插件内 `node_modules` 解析依赖。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、依赖在仓库 `node_modules`。
 - **`plugins/neighbors/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noNeighbors()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`plugins/neighbors/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
 
 ## 4. 作用域与锚定（`plugins/neighbors/lib/paths.mjs`）
@@ -217,11 +219,14 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 **存储/路径 env（非 config.mjs、非 userConfig，靠进程环境继承）**：`STORAGE_BACKEND` / `STORAGE_BACKEND_<PORT>`（fs/redis，默认 fs）、`REDIS_URL`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）。
 
 - **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（环境继承）与 MCP（`.mcp.json` 的 `${user_config.KEY}` 显式转发——MCP 内生效的项才转发；仅钩子用的靠继承）。`STORAGE_BACKEND` 当前**两者皆不转发**，Redis 后端须手动 export 环境变量（§5 部署现状）。
+- **`RUNTIME`（特例 userConfig）**：不经 `config.mjs`、不作 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮，而是直接在 `.mcp.json`/`hooks.json` 的 `command` 字段以 `${user_config.RUNTIME}` 展开——决定 MCP server 与钩子脚本用哪个 JS 运行时执行（默认 `bun`、可设 `node`）。见 §14。
 
-## 14. 依赖装载与版本
+## 14. 运行时、依赖装载与版本
 
-- **运行时依赖装载（C′）**：MCP server 入口为 `node:` 零依赖 bootstrap（`mcp/neighbors-server.mjs`/`channel-server.mjs`），等 `ensure-deps.mjs` 把 `@modelcontextprotocol/sdk`/`zod`（`redis` 可选）`npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（哨兵就绪）后，动态 import `*.impl.mjs` 真实现；SDK/zod 经 `mcp/_deps.mjs` 的 `createRequire().resolve`（走 `NODE_PATH`）+ `import(fileURL())` 解析（裸 ESM `import` 不走 `NODE_PATH`）。`.mcp.json` 设 `NODE_PATH=${CLAUDE_PLUGIN_DATA}/node_modules` 并注册 `chat`/`channel` 两服务器。**无 bundle、无 esbuild、无 `npm run build`**。
+- **运行时（默认 bun、兼容 node）**：MCP server 与钩子脚本的 JS 运行时由 `plugin.json` userConfig `RUNTIME`（默认 `"bun"`、可设 `"node"`）选定；`.mcp.json` 与 `hooks.json` 的 `command` 均用 `${user_config.RUNTIME}`——零配置即用 bun，设 `RUNTIME=node` 即整体切回 node。代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时只决定 JS 怎么执行，不决定包管理器。
+- **运行时依赖装载（C′）**：MCP server 入口为 `node:` 零依赖 bootstrap（`mcp/neighbors-server.mjs`/`channel-server.mjs`），等 `ensure-deps.mjs` 把 `@modelcontextprotocol/sdk`/`zod`（`redis` 可选）`npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（哨兵就绪）后，动态 import `*.impl.mjs` 真实现；SDK/zod 经 `mcp/_deps.mjs` 锚定 `${CLAUDE_PLUGIN_DATA}` 的 `createRequire().resolve`（标准 `node_modules` 树查找）+ `import(fileURL())` 解析。**依赖解析不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——锚定标准树查找则双通；`.mcp.json` 已删除 `NODE_PATH`、只注册 `chat`/`channel` 两服务器。依赖安装始终用 npm（单一 `package-lock.json`，两 runtime 解析一致）。**无 bundle、无 esbuild、无 `npm run build`**。
 - **钩子零打包**：钩子脚本（`scripts/on-*.mjs`、`idle-rewake.mjs`、`watcher-run.mjs`、`ensure-deps.mjs`）只用 `node:` + `../lib`（`ulid` 已 vendor，`redis` 懒加载），拷贝即跑、不需 install、不打包。改 `lib/*` 或 `mcp/*.mjs` 后直接提交即可——**无派生物需重建**（曾有的 2 bundle + 42 `scripts/lib/` 镜像 + `bundle-freshness.test.mjs` 均已删除）。
+- **测试与 CI（双 runtime）**：`npm test` = `bun test tests/`（默认 bun）；`npm run test:node` = `node --test`（兼容）。`bun test` 完整兼容现有 `node:test` 套件（567 全 pass、零重写）。钩子/worker 的脚本子进程 spawn 用 `process.execPath`（node-test 下 node、bun-test 下 bun，各自自测）。CI 矩阵 `test-node`（Node 22/24）+ `test-bun`（bun），双 runtime 都证明。
 - **版本**：`plugin.json`/`marketplace.json` 不写 `version` → CC 以 **commit SHA** 当版本，每次提交即新版本。
 
 ## 15. 约束与非目标

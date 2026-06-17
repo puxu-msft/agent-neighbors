@@ -2,7 +2,7 @@
 
 ## 前置
 
-- **Node ≥ 22**（CI 跑 22/24）。
+- **运行时：默认 bun、兼容 node**。MCP server 与钩子脚本默认用 **bun** 执行（userConfig `RUNTIME`，默认 `"bun"`、可设 `"node"`）。本地开发两者皆可：`bun test`（默认）或 `node --test`（须 **Node ≥ 22**，CI 跑 22/24）。依赖安装始终走 npm（须有 npm）。
 - **Linux 原生文件系统**：`.claude/neighbors/` 与 `~/.claude/sessions/` 依赖 `rename` 原子性与 `process.kill` 验活；WSL 勿放 `/mnt/c`。
 - 整个 Node 项目在 `plugins/neighbors/` 下。开发请 `cd plugins/neighbors` 再装依赖：`npm install`。
 
@@ -10,13 +10,16 @@
 
 ```bash
 cd plugins/neighbors
-npm install              # 安装开发 + 运行时依赖到 plugins/neighbors/node_modules
-npm test                 # node --test，全部用例 + 覆盖率（从插件内 node_modules 解析依赖）
+npm install              # npm 安装开发 + 运行时依赖到 plugins/neighbors/node_modules
+npm test                 # 默认 bun test tests/（全部用例）
+npm run test:node        # 兼容：node --test（含覆盖率）
 ```
+
+两 runtime 都从插件内 `node_modules` 解析依赖。`bun test` 完整兼容现有 `node:test` 套件（567 全 pass、零重写）。CI 跑双 runtime 矩阵：`test-node`（Node 22/24）+ `test-bun`（bun）。
 
 领域逻辑的唯一真源是 `plugins/neighbors/lib/*`（仅 `node:` 内建、零第三方依赖；`redis` 仅 `await import('redis')` 懒加载）。**无构建步骤、无 `npm run build`、无 bundle、无 `scripts/lib/` 镜像**——曾有的 2 个 esbuild bundle + 42 个 `scripts/lib/` 镜像（共 44 派生物）连同 `bundle-freshness.test.mjs` 已全部删除。改 `lib/*` 或 `mcp/*.mjs` 后直接提交即可，无派生物需重建。
 
-**运行时依赖范式（C′）**：运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）在生产由 SessionStart 首位钩子 `scripts/ensure-deps.mjs` 用 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次），`.mcp.json` 设 `NODE_PATH` 指向它。MCP server 入口三段拆分：`mcp/*-server.mjs` = `node:` 零依赖 bootstrap（等哨兵就绪 → 动态 import 真实现）；`mcp/_deps.mjs` = `createRequire().resolve`（走 `NODE_PATH`）+ `import(fileURL())` 解析 SDK/zod（裸 ESM `import` 不走 `NODE_PATH`）；`mcp/*-server.impl.mjs` = 真实现。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、从仓库 `node_modules` 解析。
+**运行时与依赖范式（C′）**：运行时由 userConfig `RUNTIME`（默认 `bun`、可设 `node`）选定，`.mcp.json` 与 `hooks.json` 的 `command` 用 `${user_config.RUNTIME}` 展开；代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）在生产由 SessionStart 首位钩子 `scripts/ensure-deps.mjs` 用 `npm ci --omit=dev`（单一 `package-lock.json`，两 runtime 解析一致）装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次）。**依赖解析锚定 `${CLAUDE_PLUGIN_DATA}`、不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——故 `mcp/_deps.mjs` 把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找解析 SDK/zod，`.mcp.json` 已删除 `NODE_PATH`。MCP server 入口三段拆分：`mcp/*-server.mjs` = `node:` 零依赖 bootstrap（等哨兵就绪 → 动态 import 真实现）；`mcp/_deps.mjs` = 锚定解析 shim（带探测+回落）；`mcp/*-server.impl.mjs` = 真实现。无 `CLAUDE_PLUGIN_DATA` 时 `_deps` 回落本文件锚点、从仓库 `node_modules` 解析。
 
 钩子脚本（`scripts/on-*.mjs`、`idle-rewake.mjs`、`watcher-run.mjs`、`ensure-deps.mjs`）零第三方依赖（`ulid` 已 vendor 进 `lib/vendor/`、`redis` 懒加载），拷贝即跑、无需 install、不打包。`find-session.{mjs,sh}` 诊断 CLI 在 `plugins/neighbors/scripts/`。
 

@@ -13,6 +13,8 @@
 ```
 **安装即用**：marketplace cache 整拷 `plugins/neighbors/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）在每次会话启动时由首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 自动 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带自愈锁 + lockfile 哨兵，只装一次），MCP server 等依赖就绪后再加载真实现；钩子脚本本身零第三方依赖（`ulid` 已 vendor、`redis` 懒加载），拷贝即跑。
 
+**运行时：默认 bun、兼容 node**。MCP server 与钩子脚本默认用 **bun** 执行（启动更快）；代码两 runtime 通用，把 userConfig `RUNTIME` 设为 `node` 即整体切回 node（适合无 bun 的环境）。依赖安装始终走 npm，运行时只决定 JS 怎么执行。
+
 贡献者：见 [CONTRIBUTING.md](CONTRIBUTING.md)（构建、测试、依赖范式、发布）。
 
 ## 版本与更新
@@ -89,6 +91,7 @@
 
 | 键 | 类型 | 默认 | 作用 |
 |---|---|---|---|
+| `RUNTIME` | 字符串 | `bun` | 运行 MCP server 与钩子脚本的 JS 运行时可执行名：`bun`（默认，启动更快）或 `node`。代码两 runtime 通用；无 bun 的环境设为 `node`。须在 PATH 中可用。依赖安装始终走 npm，与此无关。 |
 | `CONTINUATION_CAP` | 数字 | `0`=不限 | 无用户介入时 Stop 连续自动续跑上限。N>0 则每 N 跳停下交还用户，防 ping-pong 烧 token；未读留待下次活动投递（不丢）。 |
 | `SCOPE` | 字符串 | `worktree` | `repo` 让**同一 git 仓库的所有 worktree** 共享一个 neighbors 空间（需各参与 worktree 都设 `repo`，混合作用域只部分互通）。 |
 | `BROADCAST_MIN_INTERVAL` | 数字秒 | `0`=不限 | 同一会话两次广播的最小间隔。N>0 时过频广播被拒（提示等待），防刷屏；**点对点不受此限**。协作自律（发方别名由服务器按会话解析、非对抗防御）。 |
