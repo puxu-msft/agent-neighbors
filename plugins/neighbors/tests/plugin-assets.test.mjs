@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { handlers } from '../mcp/neighbors-server.impl.mjs'
@@ -98,12 +98,17 @@ test('钩子入口传递闭包无逃出插件/裸包静态 import（裸层自包
     .map((n) => join(scriptsDir, `${n}.mjs`))
   const seen = new Set()
   const offenders = []
+  // redis 后端经 `await import('redis')` 懒加载（可选依赖、由后端选择守卫），非裸层硬依赖 → 放行。
+  const SANCTIONED_BARE = new Set(['redis'])
+  // 三种 import 形式都查，防 side-effect `import 'x'` 与动态 `import('x')` 绕过守卫：
+  //   静态 `import … from 'spec'` / 副作用 `import 'spec'` → 组1；动态 `import('spec')`/`await import('spec')` → 组2。
+  const IMPORT_RE = /(?:from\s*|import\s*)['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g
   const visit = (file) => {
     if (seen.has(file)) return
     seen.add(file)
     const src = readFileSync(file, 'utf8')
-    for (const m of src.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
-      const spec = m[1]
+    for (const m of src.matchAll(IMPORT_RE)) {
+      const spec = m[1] ?? m[2]
       if (spec.startsWith('node:')) continue
       if (spec.startsWith('.')) {
         const resolved = join(dirname(file), spec)
@@ -111,9 +116,11 @@ test('钩子入口传递闭包无逃出插件/裸包静态 import（裸层自包
         if (relToPlugin.startsWith('..') || isAbsolute(relToPlugin)) {
           offenders.push(`${file}: ${spec}（解析后逃出插件根）`); continue
         }
-        visit(resolved)
+        // 仅递归存在的相对文件（动态 import 的相对路径可能运行时拼接/可选）。
+        if (existsSync(resolved)) visit(resolved)
         continue
       }
+      if (SANCTIONED_BARE.has(spec)) continue
       offenders.push(`${file}: ${spec}（裸包，裸层不可用）`)
     }
   }
