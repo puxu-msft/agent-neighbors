@@ -1,6 +1,7 @@
 import { getMessageStore, getKvStore, getLivenessStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
 import { readCursor } from './cursor.mjs'
+import { isClaimReclaimable } from './alias-claim.mjs'
 
 const CUR_RETENTION_MS = 7 * 24 * 60 * 60 * 1000 // 7 天
 const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claude Code transcript 可 resume 期一致）
@@ -78,9 +79,23 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
   }
 }
 
+// 兜底回收死别名认领（ns:alias）。复用 alias-claim 的 isClaimReclaimable + lease 守卫删除,与自愈回收逐字
+// 同级（FS advisory / Redis 强原子）。**list 驱动**（非 listFresh 迭代）→ 够到孤儿认领:claim 后崩溃未
+// writeSelf 者（认领键存在、永无 .self → listFresh 永不产出）、或 self 已被 gcDeadSessions 删除的残留键。
+// lease 守卫保别名复用:被新会话以新 lease 重认领 → casDelete 不符 → no-op。幂等:已被偷/已删 → no-op。
+export async function gcAliasClaims(now = Date.now()) {
+  const kv = getKvStore()
+  for (const { id: alias, obj } of await kv.list('alias')) {
+    if (await isClaimReclaimable(obj, alias, now)) {
+      try { await kv.casDelete({ ns: 'alias', id: alias }, 'lease', obj.lease) } catch { /* 畸形/并发已删忽略 */ }
+    }
+  }
+}
+
 // 会话启动时惰性 GC，best-effort，绝不抛出影响启动。
 export async function gc(now = Date.now(), currentSid = null) {
   try { await gcDeadSessions(now, undefined, currentSid) } catch { /* ignore */ }
   try { await gcBroadcast() } catch { /* ignore */ }
   try { await gcInboxCur(now) } catch { /* ignore */ }
+  try { await gcAliasClaims(now) } catch { /* ignore */ }
 }

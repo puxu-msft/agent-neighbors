@@ -6,8 +6,11 @@ import { join } from 'node:path'
 import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir, selfFile, cursorFile, contFile, statusFile, inboxNew, inboxDir } from '../lib/paths.mjs'
 import { writeMessage, listMessages, atomicWriteJson, readJson } from '../lib/store.mjs'
 import { writeCursor } from '../lib/cursor.mjs'
-import { gc, gcBroadcast, gcInboxCur, gcDeadSessions } from '../lib/gc.mjs'
+import { gc, gcBroadcast, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
 import { writeSelf } from '../lib/identity.mjs'
+import { claimAlias } from '../lib/alias-claim.mjs'
+import { getKvStore } from '../lib/storage/index.mjs'
+import { kvKey } from '../lib/storage/keys.mjs'
 import { setStatus } from '../lib/status.mjs'
 import { bumpChain } from '../lib/contchain.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
@@ -152,4 +155,39 @@ test('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () =>
   await gc(NOW, 'curSid') // 默认 30 天
   assert.ok(!existsSync(selfFile('deadSid')))
   assert.ok(existsSync(selfFile('curSid')))
+})
+
+// ── gcAliasClaims：别名认领兜底回收（docs §4，修现状 releaseAlias 无调用方泄漏）──
+const CLAIM_T0 = 1_700_000_000_000
+const CLAIM_GRACE = 60_000
+const aliasRec = (alias) => getKvStore().get(kvKey('alias', alias))
+
+test('gcAliasClaims 回收孤儿认领（claim 后崩溃未 writeSelf：无 .self → DEAD、过 grace）', async () => {
+  await claimAlias('amber-fox', 's1', CLAIM_T0) // 仅认领,从不 writeSelf → 孤儿（listFresh 永够不到）
+  assert.ok(await aliasRec('amber-fox'), '认领键应存在')
+  await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 1) // 过 grace + DEAD → list 驱动回收
+  assert.equal(await aliasRec('amber-fox'), null, '孤儿认领应被兜底回收')
+})
+
+test('gcAliasClaims 保留活会话认领（registerActive → ENGAGED）', async () => {
+  await registerActive('amber-fox', 's1') // 活 .self
+  await claimAlias('amber-fox', 's1', CLAIM_T0)
+  await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 1) // 过 grace 但持有者活 → 保留
+  assert.ok(await aliasRec('amber-fox'), '活会话认领不可被回收')
+})
+
+test('gcAliasClaims 启动宽限内不回收（护 claim→writeSelf 空窗，即便暂无 .self）', async () => {
+  await claimAlias('amber-fox', 's1', CLAIM_T0)
+  await gcAliasClaims(CLAIM_T0 + 5000) // grace 内 → 不回收
+  assert.ok(await aliasRec('amber-fox'), 'grace 内认领应保留')
+})
+
+test('gcAliasClaims lease 守卫保别名复用：现持有者活则不删（读 fresh lease）', async () => {
+  await claimAlias('amber-fox', 's1', CLAIM_T0) // s1 孤儿（无 .self）
+  // 过 grace,此刻 amber-fox 仍 DEAD（无 self）→ s2 自愈回收并以新 lease 重认领
+  assert.equal(await claimAlias('amber-fox', 's2', CLAIM_T0 + CLAIM_GRACE + 1), true)
+  assert.equal((await aliasRec('amber-fox')).sid, 's2', '现持有者应为 s2（新 lease）')
+  await registerActive('amber-fox', 's2') // s2 赢得认领后登记为活会话
+  await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 2) // s2 活 → isClaimReclaimable=false → 不删
+  assert.equal((await aliasRec('amber-fox'))?.sid, 's2', 's2 活认领应保留')
 })
