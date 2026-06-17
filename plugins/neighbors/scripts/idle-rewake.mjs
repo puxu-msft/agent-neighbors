@@ -8,11 +8,13 @@ import { hasUnread, hasReply, hasFromAfter } from '../lib/deliver.mjs'
 import { lockFree, lockHeldByMe } from '../lib/locks.mjs'
 import { settleWaits, hasLockWait } from '../lib/waits.mjs'
 import { channelLive } from '../lib/channelmark.mjs'
+import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 let input
 try { input = JSON.parse((await readStdin()) || '{}') } catch { process.exit(0) } // 非法 stdin → 优雅退出(不唤醒)
 const sid = input.session_id
 if (!sid || !idleWatchEnabled() || idleWakeMode() !== 'hook') process.exit(0)
+await assertBackendOrExit('idle-rewake') // 配 redis 但不可达 → 优雅退出，绝不在 watch 轮询里 hang
 const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 // 复合谓词依赖：lock-free（locks）+ lock-held-by-me（交接，F1）+ reply（deliver）。idle-rewake 组装，注入给 runWatcher/settleWaits。

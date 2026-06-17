@@ -4,7 +4,7 @@ import { McpServer, StdioServerTransport } from './_deps.mjs'
 import { mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../lib/paths.mjs'
 import { maxInboxId, formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
-import { getMessageStore } from '../lib/storage/index.mjs'
+import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { resolveAlias } from '../lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../lib/chancursor.mjs'
 import { channelInstructions } from '../lib/messages.mjs'
@@ -67,6 +67,13 @@ export function buildChannelServer() {
 
 // 由 bootstrap(channel-server.mjs)在依赖就绪后调用：连 stdio + 武装监听推送泵。
 export async function runChannel() {
+  // 启动期 fail-fast：配为 redis 但不可达时打印清晰原因并非零退出（终止 server，避免带病运行/无效调用）。
+  try {
+    await assertBackendReady()
+  } catch (e) {
+    process.stderr.write(`[neighbors channel] ${e.message}\n`)
+    process.exit(1)
+  }
   const sid = process.env.CLAUDE_CODE_SESSION_ID
   if (!sid) process.stderr.write('[neighbors channel] CLAUDE_CODE_SESSION_ID 未注入；推送禁用。\n')
   const server = buildChannelServer()

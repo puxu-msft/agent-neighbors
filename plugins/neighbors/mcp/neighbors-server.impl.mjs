@@ -3,7 +3,7 @@
 import { McpServer, StdioServerTransport, z } from './_deps.mjs'
 import { assertAlias, canonicalizeTarget } from '../lib/paths.mjs'
 import { shortRef } from '../lib/store.mjs'
-import { getMessageStore } from '../lib/storage/index.mjs'
+import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { repliedRefsBy } from '../lib/deliver.mjs'
 import { selectMessages } from '../lib/querycore.mjs'
 import { registryLooksStale } from '../lib/sessions.mjs'
@@ -249,5 +249,12 @@ export function buildServer() {
 
 // 由 bootstrap(neighbors-server.mjs)在依赖就绪后调用：连 stdio 传输启动 chat MCP server。
 export async function runStdio() {
+  // 启动期 fail-fast：配为 redis 但不可达时打印清晰原因并非零退出（终止 server，避免带病运行/无效调用）。
+  try {
+    await assertBackendReady()
+  } catch (e) {
+    process.stderr.write(`[neighbors] ${e.message}\n`)
+    process.exit(1)
+  }
   await buildServer().connect(new StdioServerTransport())
 }

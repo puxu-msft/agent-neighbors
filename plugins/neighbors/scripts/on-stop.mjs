@@ -5,10 +5,12 @@ import { readChain, bumpChain, resetChain } from '../lib/contchain.mjs'
 import { readStdin } from '../lib/stdin.mjs'
 import { channelMode } from '../lib/channelmark.mjs'
 import { channelPushed } from '../lib/chancursor.mjs'
+import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
+await assertBackendOrExit('on-stop') // 配 redis 但不可达 → 优雅退出，不阻塞会话
 const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 

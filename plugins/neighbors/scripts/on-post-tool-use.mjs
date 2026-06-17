@@ -8,10 +8,12 @@ import { channelMode } from '../lib/channelmark.mjs'
 import { channelPushed } from '../lib/chancursor.mjs'
 import { drainResolved } from '../lib/waits.mjs'
 import { lockProgressLine, lockProgressInjection, lockHandedToYou, replyTimeoutInjection, watcherNotArmedHint } from '../lib/messages.mjs'
+import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
+await assertBackendOrExit('on-post-tool-use') // 配 redis 但不可达 → 优雅退出，不阻塞会话
 const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 await beat(sid, 'active') // 活动期心跳：每次工具调用刷新存活（近免费）

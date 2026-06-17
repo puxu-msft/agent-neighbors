@@ -12,11 +12,13 @@ import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } fro
 import { listMessages, shortRef } from '../lib/store.mjs'
 import { lockFree, lockHeldByMe } from '../lib/locks.mjs'
 import { lockFreeNextStep, lockHandedToYou, replyNextStep, replyPreviewHead, unreadPreviewHead, watcherAlreadyLive, ambientRearmIntro, ambientRearmCmd } from '../lib/messages.mjs'
+import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 const argv = process.argv.slice(2)
 const sid = argv[0]
 const alias = argv[1] || await aliasForSession(sid)
 if (!sid || !alias) { console.error('usage: watcher-run.mjs <sid> <alias> [--lock-free <res> | --reply-to <id> [--responder <alias>]]'); process.exit(2) }
+await assertBackendOrExit('watcher-run') // 配 redis 但不可达 → 优雅退出，绝不在 watch 轮询里 hang
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
 const lockRes = flag('--lock-free')
 const lockNs = flag('--lock-ns') || 'path' // 锁命名空间（缺省 path，兼容旧武装命令）

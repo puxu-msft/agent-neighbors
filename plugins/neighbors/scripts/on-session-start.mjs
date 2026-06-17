@@ -9,10 +9,12 @@ import { gcLocks, gcLockSubs } from '../lib/locks.mjs'
 import { personaBlock, personaReplyNote, personaStartAnchor, personaIdleArmHint } from '../lib/messages.mjs'
 import { idleWatchEnabled, idleWakeMode } from '../lib/config.mjs'
 import { watcherLive } from '../lib/watch.mjs'
+import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
 if (!sid) process.exit(0)
+await assertBackendOrExit('on-session-start') // 配 redis 但不可达 → 优雅退出，不阻塞会话启动
 
 let alias = (await readSelf(sid))?.alias
 const firstStart = !alias

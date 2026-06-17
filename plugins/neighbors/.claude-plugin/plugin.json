@@ -48,6 +48,18 @@
       "description": "状态 text 的最大字符数；0 = 不限（默认，信任）。状态会注入每个邻居的 list 输出，设为 N>0 可防注入膨胀。",
       "default": 0,
       "min": 0
+    },
+    "STORAGE_BACKEND": {
+      "type": "string",
+      "title": "存储后端 (Storage backend)",
+      "description": "持久化后端：\"redis\"（默认，主路径，解除单机约束、支持跨机、原生 pub/sub 实时推送）或 \"fs\"（二等回退，零依赖单机文件后端，无需 redis 服务）。配为 redis 但连不上时 MCP server 启动即失败终止、钩子快速退出（不带病运行、不挂起）；没有 redis 服务请设为 fs。",
+      "default": "redis"
+    },
+    "REDIS_URL": {
+      "type": "string",
+      "title": "Redis 连接 URL (Redis URL)",
+      "description": "STORAGE_BACKEND=redis 时的连接地址；默认 \"redis://127.0.0.1:6379\"。",
+      "default": "redis://127.0.0.1:6379"
     }
   }
 }

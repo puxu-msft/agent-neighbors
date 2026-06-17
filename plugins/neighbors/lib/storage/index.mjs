@@ -1,6 +1,7 @@
 // common/lib/storage/index.mjs
-// 后端工厂：按端口选择（全局默认 fs，可每端口覆盖）。FS 为默认零依赖路径；
-// redis 仅在被选中时加载（其适配器方法内部懒连接，模块本身不导入 redis 包）。
+// 后端工厂：按端口选择（全局默认 redis，可每端口覆盖）。Redis 为默认/主路径（跨机·原生 pub-sub）；
+// FS 为二等公民——零依赖单机后端，须显式配置 STORAGE_BACKEND=fs 回退（测试默认也走 fs）。
+// redis 适配器静态 import 但零依赖：模块本身不导入 redis 包，其方法内部懒连接（首次运行才 import('redis')）。
 import { createFsKvStore } from './fs/kv.mjs'
 import { createFsMessageStore } from './fs/message.mjs'
 import { createFsLockStore } from './fs/lock.mjs'
@@ -13,11 +14,12 @@ import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
 import { createRedisLivenessStore } from './redis/liveness.mjs'
 import { createRedisWatchPort } from './redis/watch.mjs'
+import { getRedisClient } from './redis/conn.mjs'
 
 // 某端口当前选定的后端（'fs'|'redis'）。导出供需按后端分支的调用方（如 find-session global 路径决定
 // self 读取走 FS 目录还是 Redis 跨 namespace 循环）。
 export function backendFor(port) {
-  const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'fs').toLowerCase()
+  const g = (process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND || 'redis').toLowerCase()
   const per = (process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${port}`] || '').toLowerCase()
   return per || g
 }
@@ -49,3 +51,17 @@ export function getLivenessStore() { return singleton('liveness', () => pick('LI
 export function getWatchPort() { return singleton('watch', () => pick('WATCH', createFsWatchPort)) }
 // 测试用：清单例（切换 env/tmpdir 后调用）。
 export function __resetStores() { singletons.clear() }
+
+// 启动期后端健康检查：任一端口选 redis 则探测一次连接。配错（redis 不可达）即抛带清晰信息的错误，
+// 供 MCP server（connect 前调用 → fail-fast 终止）与 hook 入口（早期调用 → 快速失败退出，不带病、不 hang）使用。
+// 仅在被调用时才触发 redis 包加载与连接（getRedisClient 内 await import('redis')），保持模块零依赖契约。
+export async function assertBackendReady() {
+  const usesRedis = Object.keys(REDIS_MAKERS).some((p) => backendFor(p) === 'redis')
+  if (!usesRedis) return
+  const url = process.env.CLAUDE_PLUGIN_OPTION_REDIS_URL || 'redis://127.0.0.1:6379'
+  try {
+    await getRedisClient()
+  } catch (e) {
+    throw new Error(`STORAGE_BACKEND=redis 但 Redis 不可达（${url}）：${e?.message || e}。请启动 Redis，或将 STORAGE_BACKEND 设为 fs 回退到本地文件后端。`)
+  }
+}
