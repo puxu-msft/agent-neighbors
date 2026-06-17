@@ -19,3 +19,29 @@ export async function migrateBroadcast(source, target, dryRun) {
   }
   return { migrated, skipped }
 }
+
+// 信箱:每别名 new∪cur 按 id 去重(cur 胜=已认领/已读),合并后按 ULID 升序各归箱 publish。
+// cur 直接 publish 保 claimed_ts(PUBLISH_LUA 只覆盖 _order);_order 重铸——游标全部重建、gcInboxCur 按 claimed_ts 回收,无害。
+export async function migrateInbox(source, target, dryRun) {
+  const aliases = await source.message.listInboxAliases()
+  let nMig = 0, nSkip = 0, cMig = 0, cSkip = 0
+  for (const alias of aliases) {
+    const cur = await source.message.list({ kind: 'inbox', alias, box: 'cur' })
+    let neu = await source.message.list({ kind: 'inbox', alias, box: 'new' })
+    const curIds = new Set(cur.map((m) => m.id))
+    neu = neu.filter((m) => !curIds.has(m.id)) // new∩cur 崩溃残留:已认领 → cur 胜,丢 new 副本
+    const existCur = new Set((await target.message.list({ kind: 'inbox', alias, box: 'cur' })).map((m) => m.id))
+    const existNew = new Set((await target.message.list({ kind: 'inbox', alias, box: 'new' })).map((m) => m.id))
+    const merged = [
+      ...cur.map((m) => ({ m, box: 'cur' })),
+      ...neu.map((m) => ({ m, box: 'new' })),
+    ].sort((a, b) => byUlidIdAsc(a.m, b.m))
+    for (const { m, box } of merged) {
+      const exist = box === 'cur' ? existCur : existNew
+      if (exist.has(m.id)) { box === 'cur' ? cSkip++ : nSkip++; continue }
+      if (!dryRun) await target.message.publish({ kind: 'inbox', alias, box }, m)
+      box === 'cur' ? cMig++ : nMig++
+    }
+  }
+  return { aliases: aliases.length, new: { migrated: nMig, skipped: nSkip }, cur: { migrated: cMig, skipped: cSkip } }
+}

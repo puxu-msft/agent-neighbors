@@ -2,6 +2,7 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { migrateBroadcast } from '../scripts/migrate-fs-to-redis.mjs'
+import { migrateInbox } from '../scripts/migrate-fs-to-redis.mjs'
 
 // 内存 fake MessageStore：按 channelKey 存数组;publish 盖递增 _order(模拟 Redis INCR seq)。
 function fakeMessageStore() {
@@ -47,4 +48,37 @@ test('广播跳已存 id(按 id 去重)', async () => {
   assert.deepEqual(r, { migrated: 1, skipped: 1 })
   const ids = (await target.message.list({ kind: 'broadcast' })).map((m) => m.id).sort()
   assert.deepEqual(ids, ['01HZA', '01HZB'])
+})
+
+test('信箱 new/cur 各归正确箱、cur 保留 claimed_ts、按 ULID 升序', async () => {
+  await source.message.publish({ kind: 'inbox', alias: 'amber-fox', box: 'new' }, { id: '01N2', body: 'unread' })
+  await source.message.publish({ kind: 'inbox', alias: 'amber-fox', box: 'cur' }, { id: '01C1', body: 'read', claimed_ts: '2026-06-01T00:00:00.000Z' })
+  const r = await migrateInbox(source, target, false)
+  assert.equal(r.aliases, 1)
+  assert.deepEqual(r.new, { migrated: 1, skipped: 0 })
+  assert.deepEqual(r.cur, { migrated: 1, skipped: 0 })
+  const cur = await target.message.list({ kind: 'inbox', alias: 'amber-fox', box: 'cur' })
+  assert.equal(cur.length, 1)
+  assert.equal(cur[0].claimed_ts, '2026-06-01T00:00:00.000Z', 'cur 的 claimed_ts 必须原样保留')
+  const neu = await target.message.list({ kind: 'inbox', alias: 'amber-fox', box: 'new' })
+  assert.deepEqual(neu.map((m) => m.id), ['01N2'])
+})
+
+test('new∩cur 残留:同 id 既在 new 又在 cur → cur 胜、new 副本不写', async () => {
+  await source.message.publish({ kind: 'inbox', alias: 'a', box: 'new' }, { id: '01X', body: 'dup-new' })
+  await source.message.publish({ kind: 'inbox', alias: 'a', box: 'cur' }, { id: '01X', body: 'dup-cur', claimed_ts: '2026-06-01T00:00:00.000Z' })
+  const r = await migrateInbox(source, target, false)
+  assert.deepEqual(r.new, { migrated: 0, skipped: 0 }, 'new 里的残留副本不写')
+  assert.deepEqual(r.cur, { migrated: 1, skipped: 0 })
+  const neu = await target.message.list({ kind: 'inbox', alias: 'a', box: 'new' })
+  assert.equal(neu.length, 0, 'new 箱不应有该 id')
+  const cur = await target.message.list({ kind: 'inbox', alias: 'a', box: 'cur' })
+  assert.equal(cur[0].body, 'dup-cur')
+})
+
+test('信箱跳已存 id(按箱分别去重)', async () => {
+  await source.message.publish({ kind: 'inbox', alias: 'a', box: 'new' }, { id: '01N', body: 'n' })
+  await target.message.publish({ kind: 'inbox', alias: 'a', box: 'new' }, { id: '01N', body: 'old' })
+  const r = await migrateInbox(source, target, false)
+  assert.deepEqual(r.new, { migrated: 0, skipped: 1 })
 })
