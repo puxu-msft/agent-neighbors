@@ -44,7 +44,7 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 // ════════ Task 4/5: accessors + simple functions ════════
 import {
   noNeighbors, descList, broadcastLabel, deliveryReminder,
-  descSend, descStatus, descRead, descLock,
+  descSend, descStatus, descQuery, descLock,
   sentBroadcast, sentP2p, lockHeld, lockNotYours, lockFreeNextStep, messageTooLong,
 } from '../common/lib/messages.mjs'
 
@@ -60,7 +60,7 @@ test('structured tool descriptions: summary + per-param describes (all non-empty
   const cases = [
     [descSend, ['to', 'body', 'reply_to', 'expects_reply', 'wake']],
     [descStatus, ['text']],
-    [descRead, ['as', 'channel', 'limit']],
+    [descQuery, ['channel', 'as', 'sender', 'unanswered', 'contains', 'before', 'after', 'offset', 'limit']],
     [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note', 'notify', 'to']],
   ]
   for (const [f, params] of cases) {
@@ -87,7 +87,7 @@ test('simple functions: destructured params, vars wired, branch differs', () => 
 })
 
 // ════════ Eta 装配块：结构性断言（合成输入，不钉中文措辞——文本自由可改） ════════
-import { listBlock, readBlock, lockListBlock, deliverBatch, lockProgressInjection, personaBlock } from '../common/lib/messages.mjs'
+import { listBlock, queryBlock, lockListBlock, deliverBatch, lockProgressInjection, personaBlock } from '../common/lib/messages.mjs'
 
 test('listBlock: structure — anchor head + one line per row, optional label, null-text placeholder', () => {
   const out = listBlock({ anchor: 'A|', rows: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }] })
@@ -115,7 +115,7 @@ test('lockListBlock: structure — anchor head + one line per lock, optional not
 })
 
 test('readBlock: structure — anchor + one line per msg (synthetic)', () => {
-  assert.deepEqual(readBlock({ anchor: 'A|', lines: ['x', 'y'] }).split('\n'), ['A|', 'x', 'y'])
+  assert.deepEqual(queryBlock({ anchor: 'A|', lines: ['x', 'y'], footer: '' }).split('\n'), ['A|', 'x', 'y'])
 })
 
 test('lockProgressInjection: structure — head + body lines + reacquire-command warning (synthetic body)', () => {
@@ -128,7 +128,7 @@ test('lockProgressInjection: structure — head + body lines + reacquire-command
 test('personaBlock: structure — alias wired, tool names listed, replyNote+anchor tail, optional idleArm', () => {
   const out = personaBlock({ alias: 'me', replyNote: 'RN', anchor: 'AN', idleArm: null })
   assert.ok(out.includes('me')) // alias 接线
-  assert.match(out, /`list`.*`send`.*`status`.*`lock`.*`read`/s) // 工具名清单（MCP 工具名=API 契约）
+  assert.match(out, /`list`.*`send`.*`status`.*`lock`.*`query`/s) // 工具名清单（MCP 工具名=API 契约）
   assert.ok(out.endsWith('RNAN')) // replyNote→anchor 装配顺序（合成值）
   assert.ok(personaBlock({ alias: 'me', replyNote: 'RN', anchor: 'AN', idleArm: 'IA' }).endsWith('RNAN\n\nIA')) // idleArm 条件追加
 })

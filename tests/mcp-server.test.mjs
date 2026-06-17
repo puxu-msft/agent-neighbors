@@ -119,49 +119,49 @@ test('list 在注册表疑似格式失效时给出降级提示', async () => {
   assert.match(t, /失效|更新.*插件/)
   assert.match(t, /收发不受影响|不受影响/)
 })
-test('read 合并广播+自己信箱，as 决定是否读私信，且只读不移动', async () => {
+test('query 按渠道定界：broadcast 只出广播 / inbox 只出私信，且只读不移动', async () => {
   // 直接构造消息文件
   ensureInbox('amber-fox')
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01A', ts: 't', from: 'jade-owl', to: 'broadcast', body: '广播1', reply_to: null })
   writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信1', reply_to: null })
-  // 不带 as：只读广播
-  const onlyBroadcast = await handlers.read({})
+  // broadcast 渠道：只读广播
+  const onlyBroadcast = await handlers.query({ channel: 'broadcast' })
   assert.match(onlyBroadcast, /广播1/)
   assert.doesNotMatch(onlyBroadcast, /私信1/)
-  // 带 as：广播 + 私信
-  const both = await handlers.read({ as: 'amber-fox' })
-  assert.match(both, /广播1/)
-  assert.match(both, /私信1/)
+  // inbox 渠道（带 as）：只读私信
+  const inbox = await handlers.query({ channel: 'inbox', as: 'amber-fox' })
+  assert.match(inbox, /私信1/)
+  assert.doesNotMatch(inbox, /广播1/)
   // 只读不移动：私信仍在 new，cur 为空
   assert.equal(listMessages(inboxNew('amber-fox')).length, 1)
   assert.equal(listMessages(inboxCur('amber-fox')).length, 0)
 })
-test('read 显示消息相对·绝对时间 + 当前时间锚点', async () => {
+test('query 显示消息相对·绝对时间 + 当前时间锚点', async () => {
   const fresh = new Date().toISOString()
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01Z', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '新鲜广播', reply_to: null })
-  const t = await handlers.read({})
+  const t = await handlers.query({ channel: 'broadcast' })
   assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。/, '带当前时间锚点')
   assert.match(t, /新鲜广播/)
   assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '精简绝对时间')
 })
-test('read 显示 #编号与回复标记（线程化）', async () => {
+test('query 显示 #编号与回复标记（线程化）', async () => {
   const fresh = new Date().toISOString()
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '原帖', reply_to: null })
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01ABCDEFZZ9999', ts: fresh, from: 'amber-fox', to: 'broadcast', body: '回帖', reply_to: '01ABCDEF234567' })
-  const t = await handlers.read({})
+  const t = await handlers.query({ channel: 'broadcast' })
   assert.match(t, /#234567/, '原帖应有自身短号')
   assert.match(t, /↩#234567/, '回帖应标注回复了 #234567')
 })
-test('安全：read 的 as 含路径穿越被拒', async () => {
-  await assert.rejects(() => handlers.read({ as: '../../../../etc/x' }), /非法别名/)
+test('安全：query 的 as 含路径穿越被拒', async () => {
+  await assert.rejects(() => handlers.query({ channel: 'broadcast', as: '../../../../etc/x' }), /非法别名/)
 })
 test('安全：send 的 to 含路径穿越被拒', async () => {
   await registerActive('amber-fox', 's1')
   await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
-test('懒创建：list/read 空项目不抛错；send 自建落盘', async () => {
+test('懒创建：list/query 空项目不抛错；send 自建落盘', async () => {
   assert.equal(await handlers.list({}), noNeighbors())
-  assert.equal(await handlers.read({ as: 'amber-fox' }), noMessages())
+  assert.equal(await handlers.query({ channel: 'inbox', as: 'amber-fox' }), noMessages())
   await registerActive('amber-fox', 's1') // send 前建发方 sid→别名映射
   await handlers.send({ to: 'broadcast', body: 'hi' })
   assert.equal(listMessages(broadcastDir())[0].body, 'hi')
@@ -175,7 +175,7 @@ test('buildServer 注册 6 个工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'lock', 'lock_list', 'read', 'send', 'status'])
+    ['list', 'lock', 'lock_list', 'query', 'send', 'status'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal(listMessages(broadcastDir())[0].body, 'hi-mcp')

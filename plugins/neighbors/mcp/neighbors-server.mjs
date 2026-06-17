@@ -3,8 +3,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync } from 'node:fs'
-import { broadcastDir, inboxNew, inboxCur, assertAlias, canonicalizeTarget } from '../../../common/lib/paths.mjs'
-import { listMessages, shortRef } from '../../../common/lib/store.mjs'
+import { assertAlias, canonicalizeTarget } from '../../../common/lib/paths.mjs'
+import { shortRef } from '../../../common/lib/store.mjs'
+import { getMessageStore } from '../../../common/lib/storage/index.mjs'
+import { repliedRefsBy } from '../../../common/lib/deliver.mjs'
+import { selectMessages } from '../../../common/lib/querycore.mjs'
 import { registryLooksStale } from '../../../common/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../../../common/lib/status.mjs'
 import { timeLabel } from '../../../common/lib/timefmt.mjs'
@@ -13,7 +16,7 @@ import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscr
 import { sessionId, armLockWait, removeWait, readWaits } from '../../../common/lib/waits.mjs'
 import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descRead, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, readLine, readBlock, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockSubscribeNoArm, lockHandedTo } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockSubscribeNoArm, lockHandedTo } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
@@ -147,21 +150,45 @@ export const handlers = {
     await setStatus(from, t)
     return statusUpdated(from)
   },
-  async read({ as = null, channel = 'all', limit = 20 }) {
-    if (as) assertAlias(as)
-    const out = []
-    if (channel === 'all' || channel === 'broadcast') out.push(...listMessages(broadcastDir()))
-    if ((channel === 'all' || channel === 'inbox') && as) { out.push(...listMessages(inboxNew(as)), ...listMessages(inboxCur(as))) }
-    out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    const n = Number.isInteger(limit) && limit > 0 ? limit : 20
-    const recent = out.slice(-n)
-    if (recent.length === 0) return noMessages()
+  async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {
+    if (before && after) throw new Error(queryCursorConflict())
+    // 视角：留空=自己（与 send 同源解析）。inbox 渠道决定看谁的信箱；unanswered 以此为应回复者。
+    const viewer = as || await resolveAlias(sessionId(), aliasResolveBudget())
+    if (viewer) assertAlias(viewer)
+    if (sender) assertAlias(sender)
+    const lim = Math.min(Math.max(Number.isInteger(limit) ? limit : 20, 1), 100)
+    const ms = getMessageStore()
+    // 定界
+    let scoped
+    if (channel === 'inbox') {
+      if (!viewer) throw new Error(channelAliasNotReady())
+      scoped = [
+        ...await ms.list({ kind: 'inbox', alias: viewer, box: 'new' }),
+        ...await ms.list({ kind: 'inbox', alias: viewer, box: 'cur' }),
+      ]
+      // new∩cur 残留去重（崩溃残留：同 id 可能并存）——按 id 保一条
+      const seen = new Set(); scoped = scoped.filter((m) => m && m.id && !seen.has(m.id) && seen.add(m.id))
+    } else {
+      scoped = await ms.list({ kind: 'broadcast' })
+    }
+    // unanswered 需要 as 已回复集（仅当启用时扫，扫候选发件人 + 广播）
+    let repliedRefs = null
+    if (unanswered) {
+      const senders = [...new Set(scoped.filter((m) => m && m.expects_reply === true && m.from !== viewer).map((m) => m.from))]
+      repliedRefs = await repliedRefsBy(viewer, senders)
+    }
+    const r = selectMessages(scoped, { sender, contains, unanswered, viewer, repliedRefs, before, after, offset, limit: lim })
+    if (r.error === 'not-found') throw new Error(queryRefNotFound(r.ref))
+    if (r.error === 'ambiguous') throw new Error(queryRefAmbiguous(r.ref))
+    if (r.page.length === 0) return noMessages()
     const now = Date.now()
-    const lines = recent.map((m) => readLine({
-      ref: shortRef(m.id), from: m.from, to: m.to === 'broadcast' ? broadcastLabel() : m.to,
+    const lines = r.page.map((m) => queryLine({
+      ref: shortRef(m.id), from: m.from,
+      to: m.to === 'broadcast' ? broadcastLabel() : m.to,
       label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '', body: m.body,
     }))
-    return readBlock({ anchor: currentTimeAnchor(now), lines })
+    const footer = r.footerDir ? queryPageFooter({ dir: r.footerDir, channel, ref: r.footerRef }) : ''
+    return queryBlock({ anchor: currentTimeAnchor(now), lines, footer })
   },
   // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
@@ -210,11 +237,11 @@ export function buildServer() {
     { description: dStatus.summary,
       inputSchema: { text: z.string().describe(dStatus.params.text) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
-  const dRead = descRead()
-  server.registerTool('read',
-    { description: dRead.summary,
-      inputSchema: { as: aliasField.optional().describe(dRead.params.as), channel: z.enum(['all', 'broadcast', 'inbox']).optional().describe(dRead.params.channel), limit: z.number().int().positive().optional().describe(dRead.params.limit) } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.read(a) }] }))
+  const dQuery = descQuery()
+  server.registerTool('query',
+    { description: dQuery.summary,
+      inputSchema: { channel: z.enum(['broadcast', 'inbox']).describe(dQuery.params.channel), as: aliasField.optional().describe(dQuery.params.as), sender: aliasField.optional().describe(dQuery.params.sender), unanswered: z.boolean().optional().describe(dQuery.params.unanswered), contains: z.string().optional().describe(dQuery.params.contains), before: z.string().optional().describe(dQuery.params.before), after: z.string().optional().describe(dQuery.params.after), offset: z.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: z.number().int().positive().optional().describe(dQuery.params.limit) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.query(a) }] }))
   const dLock = descLock()
   server.registerTool('lock',
     { description: dLock.summary,

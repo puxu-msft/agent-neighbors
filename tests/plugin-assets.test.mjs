@@ -24,7 +24,7 @@ test('协作 skill 资产合法且自动可触发', () => {
   assert.match(fm, /\nname:\s*\S+/, 'skill 需有非空 name')
   assert.match(fm, /\ndescription:\s*\S+/, 'skill 需有非空 description')
   assert.doesNotMatch(fm, /disable-model-invocation:\s*true/, 'skill 不应禁用模型触发（需自动）')
-  for (const tool of ['send', 'list', 'status', 'read']) {
+  for (const tool of ['send', 'list', 'status', 'query']) {
     assert.ok(text.includes(tool), `skill 正文应提及 ${tool}`)
   }
 })
@@ -34,7 +34,7 @@ test('手动命令资产合法且仅用户触发', () => {
   const { fm } = frontmatter(text)
   assert.match(fm, /\ndescription:\s*\S+/, '命令需有非空 description')
   assert.match(fm, /\ndisable-model-invocation:\s*true(\s|$)/, '命令应 disable-model-invocation: true（布尔）')
-  for (const tool of ['send', 'list', 'status', 'read']) {
+  for (const tool of ['send', 'list', 'status', 'query']) {
     assert.ok(text.includes(tool), `命令正文应提及 ${tool}`)
   }
 })

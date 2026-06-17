@@ -61,20 +61,42 @@ test('status 过长 → 抛错', async () => {
   } finally { delete process.env.CLAUDE_PLUGIN_OPTION_STATUS_MAX_CHARS }
 })
 
-// ── read ──
-test('read 空态：返回无消息（行为：选对消息）', async () => {
-  assert.equal(await handlers.read({}), noMessages())
+// ── query ──
+test('query 空态：返回无消息', async () => {
+  assert.equal(await asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'broadcast' })), noMessages())
 })
-test('read 行格式结构骨架（#编号 / from→to / 回复标记 / body）', async () => {
-  ensureInbox('amber-fox')
+test('query broadcast 行结构骨架（#编号 / from→to / 回复标记 / body）', async () => {
   const fresh = new Date().toISOString()
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '原帖', reply_to: null })
   writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01ABCDEFZZ9999', ts: fresh, from: 'amber-fox', to: 'broadcast', body: '回帖', reply_to: '01ABCDEF234567' })
-  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01ABCDEFPRIV01', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '私信', reply_to: null })
-  const t = await handlers.read({ as: 'amber-fox' })
-  assert.match(t, /\[#234567 jade-owl→/, '广播行：[# 短号 from→ 结构')
-  assert.match(t, /↩#234567\] 回帖/, '回复标记 + 行尾 + body')
-  assert.match(t, /jade-owl→amber-fox/, '私信行：真实收件方')
+  const t = await asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'broadcast' }))
+  assert.match(t, /\[#234567 jade-owl→/, '广播行结构')
+  assert.match(t, /↩#234567\] 回帖/, '回复标记 + body')
+})
+test('query inbox 渠道只出私信、用真实收件方', async () => {
+  ensureInbox('amber-fox')
+  const fresh = new Date().toISOString()
+  writeMessage(broadcastDir(), broadcastTmpDir(), { id: '01BCAST0000001', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '广播', reply_to: null })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01PRIV00000001', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '私信', reply_to: null })
+  const t = await asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'inbox' }))
+  assert.match(t, /jade-owl→amber-fox/, 'inbox 行用真实收件方')
+  assert.ok(!t.includes('广播'), 'inbox 渠道不混广播')
+})
+test('query before/after 互斥 → 抛错', async () => {
+  await assert.rejects(
+    () => asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'broadcast', before: 'x', after: 'y' })),
+    /before 与 after/)
+})
+test('query unanswered：只剩 as 未回复的求回应私信', async () => {
+  ensureInbox('amber-fox')
+  const fresh = new Date().toISOString()
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01Q1AAAAAAAAAA', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '问1', reply_to: null, expects_reply: true })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), { id: '01Q2BBBBBBBBBB', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '问2', reply_to: null, expects_reply: true })
+  ensureInbox('jade-owl')
+  writeMessage(inboxNew('jade-owl'), inboxTmp('jade-owl'), { id: '01R2CCCCCCCCCC', ts: fresh, from: 'amber-fox', to: 'jade-owl', body: '答2', reply_to: '01Q2BBBBBBBBBB' })
+  const t = await asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'inbox', unanswered: true }))
+  assert.match(t, /问1/, 'q1 未回 → 保留')
+  assert.ok(!t.includes('问2'), 'q2 已回 → 排除')
 })
 
 // ── lock action 错误 ──

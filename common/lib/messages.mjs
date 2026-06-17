@@ -270,11 +270,11 @@ export const personaBlock = ({ alias, replyNote, anchor, idleArm }) => L({
 \`send\` 发送消息（\`to\` 填 "broadcast" 或某邻居别名）；
 \`status\` 更新你正在做什么——任务转向、完成、交接或下线时请诚实改它，别给邻居留过时的"进行中"；
 \`lock\`/\`lock_list\` 认领/查看区段锁，开工前避免与邻居改同一文件；
-\`read\` 手动翻看广播/私信历史（一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。
+\`query\` 查广播/私信历史（按渠道，可分页/过滤；一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。
 ${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
   en: null,
 })
-export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/read 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
+export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/query 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
 // idle-arm（旧 agent 模式）：与 watcherNotArmedHint / ambientRearmCmd 前缀不同——独立函数（护栏④）。
 export const personaIdleArmHint = ({ root, sid, alias }) => L({
   zh: `为使你处于 idle 状态（等待用户输入时）也能收到邻居消息，请立刻用后台任务武装 watcher。具体方法是：以 run_in_background 运行 \`node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}\`。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`,
