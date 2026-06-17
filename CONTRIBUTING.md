@@ -4,18 +4,21 @@
 
 - **Node ≥ 22**（CI 跑 22/24）。
 - **Linux 原生文件系统**：`.claude/neighbors/` 与 `~/.claude/sessions/` 依赖 `rename` 原子性与 `process.kill` 验活；WSL 勿放 `/mnt/c`。
-- 安装开发依赖：`npm install`（仅开发期需要——运行时零依赖，见下）。
+- 整个 Node 项目在 `plugins/neighbors/` 下。开发请 `cd plugins/neighbors` 再装依赖：`npm install`。
 
 ## 开发循环
 
 ```bash
-npm test                 # node --test，全部用例 + 覆盖率
-npm run build            # 重建自包含 bundle（见下）
+cd plugins/neighbors
+npm install              # 安装开发 + 运行时依赖到 plugins/neighbors/node_modules
+npm test                 # node --test，全部用例 + 覆盖率（从插件内 node_modules 解析依赖）
 ```
 
-共享 lib 的唯一真源是 `common/lib/*`（仅 node: 内建、零依赖）。改动 `common/lib/*` 或任一 `plugins/neighbors/mcp/*.mjs` 后**必须** `npm run build` 并提交——构建会 (1) 把 `common/lib` 装配成 `plugins/neighbors/scripts/lib/`（**生成物，勿手改**；核心插件的钩子运行时按 `./lib` 加载它），(2) esbuild 把两个 server 打成自包含的 `plugins/neighbors/mcp/neighbors-server.bundle.mjs`（`chat`）与 `plugins/neighbors/mcp/channel-server.bundle.mjs`（`channel`）（内联 SDK/zod/common-lib，运行时零依赖）。`tests/bundle-freshness.test.mjs` + CI 守护两个 bundle 及 `plugins/neighbors/scripts/lib` 拷贝与源码字节一致；漂移即红。请在 **linux-x64 + 锁定依赖版本**下构建以保证字节可复现。
+领域逻辑的唯一真源是 `plugins/neighbors/lib/*`（仅 `node:` 内建、零第三方依赖；`redis` 仅 `await import('redis')` 懒加载）。**无构建步骤、无 `npm run build`、无 bundle、无 `scripts/lib/` 镜像**——曾有的 2 个 esbuild bundle + 42 个 `scripts/lib/` 镜像（共 44 派生物）连同 `bundle-freshness.test.mjs` 已全部删除。改 `lib/*` 或 `mcp/*.mjs` 后直接提交即可，无派生物需重建。
 
-钩子脚本（`plugins/neighbors/scripts/on-*.mjs`）零依赖，无需打包。
+**运行时依赖范式（C′）**：运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）在生产由 SessionStart 首位钩子 `scripts/ensure-deps.mjs` 用 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次），`.mcp.json` 设 `NODE_PATH` 指向它。MCP server 入口三段拆分：`mcp/*-server.mjs` = `node:` 零依赖 bootstrap（等哨兵就绪 → 动态 import 真实现）；`mcp/_deps.mjs` = `createRequire().resolve`（走 `NODE_PATH`）+ `import(fileURL())` 解析 SDK/zod（裸 ESM `import` 不走 `NODE_PATH`）；`mcp/*-server.impl.mjs` = 真实现。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、从仓库 `node_modules` 解析。
+
+钩子脚本（`scripts/on-*.mjs`、`idle-rewake.mjs`、`watcher-run.mjs`、`ensure-deps.mjs`）零第三方依赖（`ulid` 已 vendor 进 `lib/vendor/`、`redis` 懒加载），拷贝即跑、无需 install、不打包。`find-session.{mjs,sh}` 诊断 CLI 在 `plugins/neighbors/scripts/`。
 
 ## 测试约定
 

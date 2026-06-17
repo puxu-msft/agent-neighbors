@@ -7,21 +7,21 @@
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 按能力归类的演进史（SHA 版本化） |
 | [`ACCEPTANCE.md`](ACCEPTANCE.md) | 真机验收清单（单测/CI 之外的集成点） |
 | [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 neighbors 的边界：为何非邻居、探索发现、可行方案及取舍（决策：不加支持） |
-| [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：构建、测试、bundle、发布 |
+| [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：依赖范式、测试、发布 |
 | [`archive/`](archive/) | 设计归档（时点快照，仅供溯源；以 ARCHITECTURE 为准） |
 
 ## 快速定位代码
 
 | 关注点 | 文件 |
 |---|---|
-| 路径解析 / 作用域锚定 | `common/lib/paths.mjs` |
-| 存储（file-per-message / maildir / 原子写） | `common/lib/store.mjs` |
-| 在线发现 / 注册表韧性 | `common/lib/sessions.mjs` |
-| 投递 / 未读收集 / 渲染 | `common/lib/deliver.mjs` |
-| 发送核心（写消息，两 server 共用） | `common/lib/send-core.mjs` |
-| GC（广播水位线 / cur / 死会话） | `common/lib/gc.mjs` |
-| 配置解析 | `common/lib/config.mjs` |
-| 限频 | `common/lib/ratelimit.mjs` |
+| 路径解析 / 作用域锚定 | `plugins/neighbors/lib/paths.mjs` |
+| 存储（file-per-message / maildir / 原子写） | `plugins/neighbors/lib/store.mjs` |
+| 在线发现 / 注册表韧性 | `plugins/neighbors/lib/sessions.mjs` |
+| 投递 / 未读收集 / 渲染 | `plugins/neighbors/lib/deliver.mjs` |
+| 发送核心（写消息，两 server 共用） | `plugins/neighbors/lib/send-core.mjs` |
+| GC（广播水位线 / cur / 死会话） | `plugins/neighbors/lib/gc.mjs` |
+| 配置解析 | `plugins/neighbors/lib/config.mjs` |
+| 限频 | `plugins/neighbors/lib/ratelimit.mjs` |
 | 钩子 | `plugins/neighbors/scripts/on-{session-start,post-tool-use,stop}.mjs` |
 | idle 唤醒 / watcher | `plugins/neighbors/scripts/{idle-rewake,watcher-run}.mjs` |
 | MCP 工具（chat: send/list/status/query/lock） | `plugins/neighbors/mcp/neighbors-server.mjs` |

@@ -1,6 +1,6 @@
 # Neighbors 架构（当前实现）
 
-> 本文是**当前实现**的单一权威说明。源码真值在 `common/lib/`；`docs/archive/` 下的设计/计划是逐特性的**时点快照**（含已被取代的命名与方案），仅供溯源，与本文冲突时以本文为准。
+> 本文是**当前实现**的单一权威说明。源码真值在 `plugins/neighbors/lib/`；`docs/archive/` 下的设计/计划是逐特性的**时点快照**（含已被取代的命名与方案），仅供溯源，与本文冲突时以本文为准。
 
 ## 1. 目标
 
@@ -25,14 +25,21 @@
 - **发现**：靠 `LivenessStore` 的心跳新鲜度判断"谁在线/可投递"，进程注册表退为本机 DEAD 快路径（§6）。
 - 收发**只依赖存储层**，与进程注册表解耦：注册表失效只影响"在线发现"，不影响已知别名间的投递。
 
-## 3. 源码布局与构建
+## 3. 源码布局与依赖范式（C′）
 
-- **`common/lib/`** = **单一真值**。所有领域逻辑（存储端口、消息流、锁、心跳、配置、文案）都在此，仅依赖 `node:` 内建 + 本目录（按需 `await import('redis')`）。
-- **`plugins/neighbors/scripts/lib/`** = 构建时由 `build/build.mjs::assembleLib` **字节镜像**自 `common/lib`（先整删再逐文件复制，含 `storage/` 子树）。**钩子裸跑**（零依赖），按 `./lib` 解析此镜像——改 `common/lib/*` 后须 `npm run build` 重镜像，`tests/bundle-freshness.test.mjs` 守一致性。**绝不手改镜像**（会被覆盖）。
-- **两个 MCP bundle**（同属 `neighbors` 插件）：`mcp/neighbors-server.bundle.mjs`（`chat`）、`mcp/channel-server.bundle.mjs`（`channel`），esbuild 把入口 + `common/lib` + SDK/zod 内联成自包含单文件，`external:['redis']`（保 FS 路径零依赖、拷贝即装；redis 仅运行时按需加载）。
-- **`common/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noNeighbors()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`common/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
+整个 Node 项目下沉进 **`plugins/neighbors/`**（`package.json`+`package-lock.json`、`lib/`、`mcp/`、`scripts/`、`tests/` 全在其内）；仓库根主要保留 marketplace 壳（`.claude-plugin/marketplace.json`）、`docs/`、`.github/`、`CHANGELOG.md`、根 `scripts/`（`reload-plugins.sh` 等少量 dev 工具）。marketplace cache 整拷 `plugins/neighbors/` 即自包含，无穿出 plugin root 的引用。
 
-## 4. 作用域与锚定（`common/lib/paths.mjs`）
+- **`plugins/neighbors/lib/`** = **单一真值**。所有领域逻辑（存储端口、消息流、锁、心跳、配置、文案）都在此，仅依赖 `node:` 内建 + 本目录（按需 `await import('redis')`）。**不再有 `common/`、不再有 `scripts/lib/` 镜像、不再有 bundle**——钩子按 `../lib` 直接解析此唯一真源、拷贝即跑、无需 install。
+- **钩子真零第三方**：`scripts/*.mjs`（`on-*`、`idle-rewake`、`watcher-run`、`ensure-deps`）只用 `node:` 内建 + `../lib`。`ulid` 已 vendor 进 `lib/vendor/ulid.mjs`（随 `eta` 先例），`redis` 仅 `await import('redis')` 懒加载。故钩子无需任何 `node_modules`。
+- **运行时依赖（C′）**：运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）由 **SessionStart 首位钩子 `scripts/ensure-deps.mjs`** 用 `npm ci --omit=dev` 装进 **`${CLAUDE_PLUGIN_DATA}/node_modules`**（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次；失败清半成品 + 非零退出）。`.mcp.json` 设 `NODE_PATH=${CLAUDE_PLUGIN_DATA}/node_modules`。
+- **MCP server 入口三段拆分**（命门：实测裸 ESM `import` 不走 `NODE_PATH`）：
+  - `mcp/neighbors-server.mjs` / `mcp/channel-server.mjs` = `node:` 零依赖 **bootstrap**——轮询等依赖就绪哨兵，再动态 `import` 真实现（CC 与 SessionStart 并发起 MCP 的时序竞态由 bootstrap 在 CC ~30s 连接预算内等待哨兵化解）。
+  - `mcp/_deps.mjs` = 用 `createRequire().resolve`（走 `NODE_PATH`，含进程启动后才建的目录）+ `import(pathToFileURL())` 解析 SDK/zod 的 shim。
+  - `mcp/neighbors-server.impl.mjs` / `channel-server.impl.mjs` = 真实现（从 `_deps` 取 SDK/zod，导出 `buildServer`/`handlers`/`runStdio`/`runChannel`）。
+- **本地 dev**：`cd plugins/neighbors && npm install` 后 `npm test`（测试在 `plugins/neighbors/tests/`，从插件内 `node_modules` 解析依赖）。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、依赖在仓库 `node_modules`。
+- **`plugins/neighbors/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noNeighbors()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`plugins/neighbors/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
+
+## 4. 作用域与锚定（`plugins/neighbors/lib/paths.mjs`）
 
 两个会话"互为邻居" ⟺ 解析出的 neighbors 锚相同（Redis 后端则 ⟺ namespace 相同，§5）。
 
@@ -41,7 +48,7 @@
 
 FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
-## 5. 存储抽象层（`common/lib/storage/`）
+## 5. 存储抽象层（`plugins/neighbors/lib/storage/`）
 
 领域逻辑全部 over **5 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，按配置选后端。**FS 是默认零依赖后端；Redis 是可选跨机后端**。
 
@@ -164,7 +171,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 - **降级**：唤醒漏一次 = 优雅退回"下次活动才收到"（不丢）。best-effort 的一声"叮"。
 - **唤醒只能由会话自身回合产生**：本地无"外部注入 prompt 触发回合"通道（`exp/notify-mechanism/`、`exp/ide-ws/` 调查）；可产生的唤醒只有后台任务退出（`task-notification`，agent）与 asyncRewake（hook）。channel 推送（§8）是第三条、由 CC 平台触发回合。
 
-## 11. 资源区段锁、心跳与同步协作（`common/lib/{locks,heartbeat,lockoverlap,alias-claim}.mjs`）
+## 11. 资源区段锁、心跳与同步协作（`plugins/neighbors/lib/{locks,heartbeat,lockoverlap,alias-claim}.mjs`）
 
 并发会话改同一代码库时的协作原语，建在「LivenessStore 心跳 + WatchPort 条件等待」上。设计与 POC 见 [docs/archive/specs/2026-06-15-…](archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
 
@@ -177,7 +184,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
   - **reply 匹配按 `shortRef` 粒度（契约）**：agent 全程只见 `#xxxxxx`（末 6 位）并据此线程化 `reply_to`，而 watcher 武装传完整 ULID `reqId`——`hasReply` 两侧归一 `shortRef` 才命中。`broadcast+expects_reply` 无 responder 兜底时全靠 `hasReply`。**残留（by design）**：回复方完全不线程化的 broadcast 回复无法匹配。
 - **LLM 契约（防误闯临界区）**：`lock(action="acquire")` 以 ✅/❌ 明示持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 acquire 确认 ✅ 才可进入——写进工具返回文案（`lockReacquireWarning`，§3）。**例外：被交接**（`release(notify="one")`）时 `handed` 唤醒表示你**已持有**，直接进、绝不重抢（`lockHandedToYou`，与 `lockReacquireWarning` 反语义、独立勿并）。
 
-## 12. 垃圾回收（`common/lib/gc.mjs`，SessionStart best-effort）
+## 12. 垃圾回收（`plugins/neighbors/lib/gc.mjs`，SessionStart best-effort）
 
 **后端无关、纯领域 over 端口**（无 readdir/unlink）：
 
@@ -185,7 +192,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 - **私信 `cur/`**：已读按 `claimed_ts` 7 天保留期清；未读（`new/`）永不清。
 - **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/游标/状态/信箱/`.watch`，self 最后删作哨兵）；活/当前/近期/被复用别名受保护。
 
-## 13. 配置（`common/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
+## 13. 配置（`plugins/neighbors/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
 
 **约定：项目默认信任 AI Agent，数值型*限制*默认 `0=不限/关闭`、均 opt-in；能力开关（`IDLE_WATCH`）/ liveness 类（强制非 0）单独说明。** 数值项经 `intOption(key,def)` 防御式解析（空/非法/负 → 默认）。
 
@@ -211,10 +218,10 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 - **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（环境继承）与 MCP（`.mcp.json` 的 `${user_config.KEY}` 显式转发——MCP 内生效的项才转发；仅钩子用的靠继承）。`STORAGE_BACKEND` 当前**两者皆不转发**，Redis 后端须手动 export 环境变量（§5 部署现状）。
 
-## 14. 打包与版本
+## 14. 依赖装载与版本
 
-- MCP 服务器打包为自包含 `mcp/neighbors-server.bundle.mjs`、`mcp/channel-server.bundle.mjs`（esbuild 按 `build/build.mjs` 的 `ENTRIES` 逐入口内联 SDK/zod/`common/lib`，**`external:['redis']`**——FS 路径零依赖、拷贝即装，redis 仅运行时按需加载）。`.mcp.json` 注册 `chat`/`channel` 两服务器。
-- 改 `common/lib/*` 或 `mcp/*.mjs` 后须 `npm run build`（`assembleLib` 镜像 + 重建两 bundle）并提交；`tests/bundle-freshness.test.mjs` 守一致性。钩子脚本（`idle-rewake.mjs`/`watcher-run.mjs`/`lib/*`）零依赖、裸跑不打包。
+- **运行时依赖装载（C′）**：MCP server 入口为 `node:` 零依赖 bootstrap（`mcp/neighbors-server.mjs`/`channel-server.mjs`），等 `ensure-deps.mjs` 把 `@modelcontextprotocol/sdk`/`zod`（`redis` 可选）`npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（哨兵就绪）后，动态 import `*.impl.mjs` 真实现；SDK/zod 经 `mcp/_deps.mjs` 的 `createRequire().resolve`（走 `NODE_PATH`）+ `import(fileURL())` 解析（裸 ESM `import` 不走 `NODE_PATH`）。`.mcp.json` 设 `NODE_PATH=${CLAUDE_PLUGIN_DATA}/node_modules` 并注册 `chat`/`channel` 两服务器。**无 bundle、无 esbuild、无 `npm run build`**。
+- **钩子零打包**：钩子脚本（`scripts/on-*.mjs`、`idle-rewake.mjs`、`watcher-run.mjs`、`ensure-deps.mjs`）只用 `node:` + `../lib`（`ulid` 已 vendor，`redis` 懒加载），拷贝即跑、不需 install、不打包。改 `lib/*` 或 `mcp/*.mjs` 后直接提交即可——**无派生物需重建**（曾有的 2 bundle + 42 `scripts/lib/` 镜像 + `bundle-freshness.test.mjs` 均已删除）。
 - **版本**：`plugin.json`/`marketplace.json` 不写 `version` → CC 以 **commit SHA** 当版本，每次提交即新版本。
 
 ## 15. 约束与非目标

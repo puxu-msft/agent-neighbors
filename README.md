@@ -2,7 +2,7 @@
 
 让同一 neighbors 作用域内的多个 Claude Code 会话互相发消息（广播 + 点对点），并在会话进行中自主投递。
 
-**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（钩子武装 asyncRewake，默认开，可关）· **`channel` 实时推送**（插件内置第二 server，需启动标志）· 零依赖自包含 bundle。
+**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（钩子武装 asyncRewake，默认开，可关）· **`channel` 实时推送**（插件内置第二 server，需启动标志）· 自包含插件（marketplace 整拷即用，运行时依赖按需自动装入 `${CLAUDE_PLUGIN_DATA}`，钩子零第三方依赖）。
 
 > 当前架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；演进史见 [CHANGELOG.md](CHANGELOG.md)；文档索引 [docs/](docs/)。
 
@@ -11,9 +11,9 @@
 /plugin marketplace add <本仓库 URL 或本地路径>
 /plugin install neighbors@neighbors-marketplace
 ```
-**零配置**：MCP 服务器已打包为自包含单文件 `mcp/neighbors-server.bundle.mjs` 与 `mcp/channel-server.bundle.mjs`（内联 SDK/zod/lib），运行时无需 `npm install`、无需 `node_modules`；钩子脚本本就零依赖。
+**安装即用**：marketplace cache 整拷 `plugins/neighbors/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）在每次会话启动时由首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 自动 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带自愈锁 + lockfile 哨兵，只装一次），MCP server 等依赖就绪后再加载真实现；钩子脚本本身零第三方依赖（`ulid` 已 vendor、`redis` 懒加载），拷贝即跑。
 
-贡献者：见 [CONTRIBUTING.md](CONTRIBUTING.md)（构建、测试、bundle、发布）。
+贡献者：见 [CONTRIBUTING.md](CONTRIBUTING.md)（构建、测试、依赖范式、发布）。
 
 ## 版本与更新
 本插件**不固定 `version` 字段**（`plugin.json` / `marketplace.json` 均不写 version）。源仓库是 git 仓库，Claude Code 按解析规则回退到 **commit SHA 当版本**——**每次提交即一个新版本**，无需手动 bump（这正是官方对"内部/快速迭代插件"的推荐做法）。发布 = 提交即可。
