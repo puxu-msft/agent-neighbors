@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { migrateBroadcast } from '../scripts/migrate-fs-to-redis.mjs'
 import { migrateInbox } from '../scripts/migrate-fs-to-redis.mjs'
 import { migrateStatus, migrateFsToRedis } from '../scripts/migrate-fs-to-redis.mjs'
+import { parseArgs, applyEnv } from '../scripts/migrate-fs-to-redis.mjs'
 
 // 内存 fake MessageStore：按 channelKey 存数组;publish 盖递增 _order(模拟 Redis INCR seq)。
 function fakeMessageStore() {
@@ -138,4 +139,29 @@ test('重跑全 skip(幂等)', async () => {
   assert.deepEqual(second.broadcast, { migrated: 0, skipped: 1 })
   assert.deepEqual(second.inbox.new, { migrated: 0, skipped: 1 })
   assert.deepEqual(second.status, { migrated: 0, skipped: 1 })
+})
+
+test('parseArgs 解析 flag(空格与 = 两式)', () => {
+  assert.deepEqual(parseArgs(['--to', 'redis://h:6379', '--namespace', 'ns', '--from', '/d', '--dry-run', '--force']),
+    { to: 'redis://h:6379', namespace: 'ns', from: '/d', dryRun: true, force: true })
+  assert.deepEqual(parseArgs(['--to=rediss://h', '--dry-run']),
+    { to: 'rediss://h', dryRun: true, force: false })
+})
+
+test('applyEnv 把 flag 落到正确的 CLAUDE_PLUGIN_OPTION_* env;缺 --to 抛错', () => {
+  const saved = { ...process.env }
+  try {
+    delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+    delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+    delete process.env.NEIGHBORS_DIR
+    applyEnv({ to: 'redis://h:6379', namespace: 'ns', from: '/src' })
+    assert.equal(process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND, 'redis://h:6379')
+    assert.equal(process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE, 'ns')
+    assert.equal(process.env.NEIGHBORS_DIR, '/src')
+    assert.throws(() => applyEnv({ namespace: 'x' }), /--to/)
+  } finally {
+    for (const k of ['CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND', 'CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE', 'NEIGHBORS_DIR']) {
+      if (k in saved) process.env[k] = saved[k]; else delete process.env[k]
+    }
+  }
 })

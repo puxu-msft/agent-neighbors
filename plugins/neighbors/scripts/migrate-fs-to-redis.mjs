@@ -70,3 +70,28 @@ export async function migrateFsToRedis({ source, target, dryRun = false, log = (
   log(`status: +${status.migrated} ~${status.skipped}`)
   return { broadcast, inbox, status, dryRun }
 }
+
+// ── CLI ───────────────────────────────────────────────────────────────────
+export function parseArgs(argv) {
+  const o = { dryRun: false, force: false }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--dry-run') o.dryRun = true
+    else if (a === '--force') o.force = true
+    else if (a === '--to') o.to = argv[++i]
+    else if (a === '--namespace') o.namespace = argv[++i]
+    else if (a === '--from') o.from = argv[++i]
+    else if (a.startsWith('--to=')) o.to = a.slice(5)
+    else if (a.startsWith('--namespace=')) o.namespace = a.slice(12)
+    else if (a.startsWith('--from=')) o.from = a.slice(7)
+  }
+  return o
+}
+
+// 设 env 必须在动态 import 任何 storage 模块之前(conn 惰性读 env、缓存 client/repoKey)。
+export function applyEnv(o) {
+  if (!o.to) throw new Error('--to <redis-url> 必填(目标 Redis,吃 redis:// / rediss:// scheme)')
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = o.to
+  if (o.namespace) process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = o.namespace
+  if (o.from) process.env.NEIGHBORS_DIR = o.from
+}
