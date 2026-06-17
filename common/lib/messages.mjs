@@ -245,4 +245,4 @@ export const personaIdleArmHint = ({ root, sid, alias }) => L({
 })
 
 // ════════ channel-server 报错（channel-server.mjs） ════════
-export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // reply 别名懒解析超预算时抛
+export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // chat 的 send/status/read/lock 别名懒解析超预算时抛
