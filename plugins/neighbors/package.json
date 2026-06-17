@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "test": "bun test tests/",
-    "test:node": "node --test --experimental-test-coverage --test-coverage-exclude=\"tests/**\" \"tests/**/*.test.mjs\""
+    "test:node": "node --import ./tests/_setup.mjs --test --experimental-test-coverage --test-coverage-exclude=\"tests/**\" \"tests/**/*.test.mjs\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",

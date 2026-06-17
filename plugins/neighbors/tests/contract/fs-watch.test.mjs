@@ -11,7 +11,7 @@ beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'nb-watch-')))
   process.env.NEIGHBORS_PROJECT_DIR = base
   delete process.env.NEIGHBORS_DIR
-  delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
   __resetStores()
 })
 watchContract(

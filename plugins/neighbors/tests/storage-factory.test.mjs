@@ -1,14 +1,15 @@
 // tests/storage-factory.test.mjs
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { getKvStore, getMessageStore, getLockStore, getLivenessStore, getWatchPort, __resetStores } from '../lib/storage/index.mjs'
+import { getKvStore, getMessageStore, getLockStore, getLivenessStore, getWatchPort, backendFor, __resetStores } from '../lib/storage/index.mjs'
 
 beforeEach(() => {
   delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
   for (const p of ['MESSAGES', 'LOCKS', 'KV', 'LIVENESS', 'WATCH']) delete process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${p}`]
   __resetStores()
 })
-test('默认 fs：各端口返回对象，单例稳定', () => {
+test('默认 redis：backendFor 返回 redis，各端口返回适配器，单例稳定（连接懒建，此处不触发 IO）', () => {
+  assert.equal(backendFor('KV'), 'redis')
   const a = getKvStore(); const b = getKvStore()
   assert.equal(a, b)
   assert.equal(typeof getMessageStore().publish, 'function')
@@ -16,10 +17,10 @@ test('默认 fs：各端口返回对象，单例稳定', () => {
   assert.equal(typeof getLivenessStore().beat, 'function')
   assert.equal(typeof getWatchPort().waitForChange, 'function')
 })
-test('选择 redis：5 端口全实现，各端口返回适配器（连接懒建，此处不触发 IO）', () => {
-  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+test('显式选择 fs（二等回退）：backendFor 返回 fs，各端口返回 fs 适配器', () => {
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
   __resetStores()
-  // P5 起 5 端口全实现 —— pick() 的「P2+ 未实现」抛错对任何端口都不再可达。
+  assert.equal(backendFor('KV'), 'fs')
   assert.equal(typeof getKvStore().get, 'function')
   assert.equal(typeof getMessageStore().publish, 'function')
   assert.equal(typeof getLockStore().tryCreate, 'function')

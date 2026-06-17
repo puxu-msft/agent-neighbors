@@ -9,7 +9,7 @@ import { getKvStore, __resetStores } from '../../lib/storage/index.mjs'
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-kv-')))
   delete process.env.NEIGHBORS_DIR
-  delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
   __resetStores()
 })
 kvContract(test, 'fs', () => getKvStore())

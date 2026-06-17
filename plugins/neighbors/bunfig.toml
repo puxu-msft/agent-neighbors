@@ -1,0 +1,3 @@
+[test]
+# 测试默认在零依赖 fs 后端上跑（见 tests/_setup.mjs）；redis 端口正确性由 contract/redis-* 显式覆盖。
+preload = ["./tests/_setup.mjs"]

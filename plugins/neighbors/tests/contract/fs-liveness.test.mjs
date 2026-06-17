@@ -10,7 +10,7 @@ import { writeSelf } from '../../lib/identity.mjs'
 beforeEach(() => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-live-')))
   delete process.env.NEIGHBORS_DIR
-  delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
   __resetStores()
 })
 livenessContract(test, 'fs', () => getLivenessStore(), (sid, alias) => writeSelf(sid, alias))
