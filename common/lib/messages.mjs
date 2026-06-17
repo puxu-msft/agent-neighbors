@@ -54,14 +54,6 @@ export const descStatus = () => ({
   summary: L({ zh: '更新你的状态自述，供其他邻居查看。', en: null }),
   params: { text: L({ zh: '自述内容。', en: null }) },
 })
-export const descRead = () => ({
-  summary: L({ zh: '查看最近消息。这不影响邻居消息的自动投递。', en: null }),
-  params: {
-    as: L({ zh: '你的别名；读取私信（inbox）时必填。', en: null }),
-    channel: L({ zh: '范围："all"（默认，广播+你的信箱）/ "broadcast" / "inbox"。', en: null }),
-    limit: L({ zh: '返回最近多少条（默认 20）。', en: null }),
-  },
-})
 export const descLock = () => ({
   summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 lock_list。', en: null }),
   params: {
@@ -115,19 +107,8 @@ export const listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, b
 export const statusTooLong = ({ len, max }) => L({ zh: `状态过长（${len}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`, en: null })
 export const statusUpdated = (from) => L({ zh: `已更新 ${from} 的任务简述。`, en: null })
 
-// —— read：空态 / 行格式（护栏③：与 deliverLine 是变体，别并）+ 装配 ——
+// —— query 空态（noMessages，query 复用）——
 export const noMessages = () => L({ zh: '没有消息。', en: null })
-export const readLine = ({ ref, from, to, label, replyRef, body }) => L({
-  zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}] ${body}`,
-  en: null,
-})
-// readBlock：anchor + 每条一行（行由 readLine 预渲染）。模板多行布局，行 join 在装配函数。
-const READ_TPL = compilePair({
-  zh: `<%= it.anchor %>
-<%= it.body %>`,
-  en: null,
-})
-export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join('\n') })
 
 // —— query：历史查询（与 deliverLine 是变体，别并：真实 to、无 mark；待回应由 unanswered 过滤在集合层表达，不逐行标）——
 export const descQuery = () => ({
