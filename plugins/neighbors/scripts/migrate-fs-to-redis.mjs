@@ -3,6 +3,8 @@
 // core 纯、后端无关(只用注入的 source/target 端口句柄,绝不调 getMessageStore() 单例);
 // CLI 在 main() 设 env 后才动态 import 真适配器。设计:docs/superpowers/specs/2026-06-18-fs-to-redis-migration-design.md
 
+import { kvKey } from '../lib/storage/keys.mjs'
+
 // ULID 定长 26 字符,字典序==时间序。
 const byUlidIdAsc = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
@@ -44,4 +46,27 @@ export async function migrateInbox(source, target, dryRun) {
     }
   }
   return { aliases: aliases.length, new: { migrated: nMig, skipped: nSkip }, cur: { migrated: cMig, skipped: cSkip } }
+}
+
+// status:createIfAbsent 天然幂等(已存返 false 跳过);ts 随整对象写入不丢。语义=已有同别名则保留目标值。
+export async function migrateStatus(source, target, dryRun) {
+  let migrated = 0, skipped = 0
+  for (const { id: alias, obj } of await source.kv.list('status')) {
+    let wrote
+    if (dryRun) wrote = !(await target.kv.get(kvKey('status', alias)))      // 注意 await
+    else wrote = await target.kv.createIfAbsent(kvKey('status', alias), obj) // 注意 await
+    wrote ? migrated++ : skipped++
+  }
+  return { migrated, skipped }
+}
+
+// 编排:广播 → 信箱 → status,逐段 log,返回结构化 report。
+export async function migrateFsToRedis({ source, target, dryRun = false, log = () => {} }) {
+  const broadcast = await migrateBroadcast(source, target, dryRun)
+  log(`广播: +${broadcast.migrated} ~${broadcast.skipped}`)
+  const inbox = await migrateInbox(source, target, dryRun)
+  log(`信箱(${inbox.aliases} 别名): new +${inbox.new.migrated} ~${inbox.new.skipped} / cur +${inbox.cur.migrated} ~${inbox.cur.skipped}`)
+  const status = await migrateStatus(source, target, dryRun)
+  log(`status: +${status.migrated} ~${status.skipped}`)
+  return { broadcast, inbox, status, dryRun }
 }

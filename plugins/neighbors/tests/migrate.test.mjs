@@ -3,6 +3,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { migrateBroadcast } from '../scripts/migrate-fs-to-redis.mjs'
 import { migrateInbox } from '../scripts/migrate-fs-to-redis.mjs'
+import { migrateStatus, migrateFsToRedis } from '../scripts/migrate-fs-to-redis.mjs'
 
 // 内存 fake MessageStore：按 channelKey 存数组;publish 盖递增 _order(模拟 Redis INCR seq)。
 function fakeMessageStore() {
@@ -81,4 +82,60 @@ test('信箱跳已存 id(按箱分别去重)', async () => {
   await target.message.publish({ kind: 'inbox', alias: 'a', box: 'new' }, { id: '01N', body: 'old' })
   const r = await migrateInbox(source, target, false)
   assert.deepEqual(r.new, { migrated: 0, skipped: 1 })
+})
+
+// 内存 fake KVStore:按 `${ns}:${id}` 存;createIfAbsent 已存返 false;list(ns) 列该 ns。
+function fakeKvStore() {
+  const m = new Map()
+  const k = (key) => `${key.ns}:${key.id}`
+  return {
+    _m: m,
+    async get(key) { return m.has(k(key)) ? m.get(k(key)) : null },
+    async createIfAbsent(key, obj) { if (m.has(k(key))) return false; m.set(k(key), obj); return true },
+    async list(ns) { const out = []; for (const [kk, obj] of m) { const [n, ...rest] = kk.split(':'); if (n === ns) out.push({ id: rest.join(':'), obj }) } return out },
+  }
+}
+
+test('status 含 ts 完整迁移、createIfAbsent 跳已存', async () => {
+  source.kv = fakeKvStore(); target.kv = fakeKvStore()
+  await source.kv.createIfAbsent({ ns: 'status', id: 'amber-fox' }, { alias: 'amber-fox', text: '干活', ts: '2026-06-01T00:00:00.000Z' })
+  await source.kv.createIfAbsent({ ns: 'status', id: 'blue-jay' }, { alias: 'blue-jay', text: '审查', ts: '2026-06-02T00:00:00.000Z' })
+  await target.kv.createIfAbsent({ ns: 'status', id: 'blue-jay' }, { alias: 'blue-jay', text: '目标已有', ts: 'x' }) // 冲突
+  const r = await migrateStatus(source, target, false)
+  assert.deepEqual(r, { migrated: 1, skipped: 1 })
+  assert.deepEqual(await target.kv.get({ ns: 'status', id: 'amber-fox' }), { alias: 'amber-fox', text: '干活', ts: '2026-06-01T00:00:00.000Z' })
+  assert.equal((await target.kv.get({ ns: 'status', id: 'blue-jay' })).text, '目标已有', '已存不覆盖')
+})
+
+test('dry-run 零写、report 计数正确', async () => {
+  source.kv = fakeKvStore(); target.kv = fakeKvStore()
+  await source.message.publish({ kind: 'broadcast' }, { id: '01A', body: 'x' })
+  await source.kv.createIfAbsent({ ns: 'status', id: 'a' }, { alias: 'a', text: 't', ts: 'z' })
+  const report = await migrateFsToRedis({ source, target, dryRun: true, log: () => {} })
+  assert.equal(report.dryRun, true)
+  assert.deepEqual(report.broadcast, { migrated: 1, skipped: 0 })
+  assert.deepEqual(report.status, { migrated: 1, skipped: 0 })
+  assert.equal((await target.message.list({ kind: 'broadcast' })).length, 0, 'dry-run 不写消息')
+  assert.equal((await target.kv.list('status')).length, 0, 'dry-run 不写 status')
+})
+
+test('dry-run 预测目标已有 status → 计 skipped(不误报 migrated)', async () => {
+  source.kv = fakeKvStore(); target.kv = fakeKvStore()
+  await source.kv.createIfAbsent({ ns: 'status', id: 'a' }, { alias: 'a', text: 'src', ts: 'z' })
+  await target.kv.createIfAbsent({ ns: 'status', id: 'a' }, { alias: 'a', text: 'tgt', ts: 'y' }) // 目标已有
+  const r = await migrateStatus(source, target, true)
+  assert.deepEqual(r, { migrated: 0, skipped: 1 }, 'dry-run 应预测已存为 skip')
+  assert.equal((await target.kv.get({ ns: 'status', id: 'a' })).text, 'tgt', 'dry-run 不改目标')
+})
+
+test('重跑全 skip(幂等)', async () => {
+  source.kv = fakeKvStore(); target.kv = fakeKvStore()
+  await source.message.publish({ kind: 'broadcast' }, { id: '01A', body: 'x' })
+  await source.message.publish({ kind: 'inbox', alias: 'a', box: 'new' }, { id: '01N', body: 'n' })
+  await source.kv.createIfAbsent({ ns: 'status', id: 'a' }, { alias: 'a', text: 't', ts: 'z' })
+  await migrateFsToRedis({ source, target, dryRun: false, log: () => {} })
+  const second = await migrateFsToRedis({ source, target, dryRun: false, log: () => {} })
+  assert.deepEqual(second.broadcast, { migrated: 0, skipped: 1 })
+  assert.deepEqual(second.inbox.new, { migrated: 0, skipped: 1 })
+  assert.deepEqual(second.status, { migrated: 0, skipped: 1 })
 })
