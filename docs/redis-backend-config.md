@@ -126,4 +126,29 @@ redis-cli keys 'neighbors:{<repoKey>}:*'
 
 ---
 
-> 配置项权威表见 [README.md](../README.md) 的 userConfig 表；架构与端口语义见 [ARCHITECTURE.md](ARCHITECTURE.md) §5（存储抽象层）/§13（配置）。
+## 9. 从 FS 迁移既有数据
+
+此前用 FS 后端(`STORAGE_BACKEND=fs`)积累过消息/状态,切到 Redis 时用一次性脚本 `plugins/neighbors/scripts/migrate-fs-to-redis.mjs` 把**持久用户数据**带过去,不丢历史。
+
+**先停掉所有会话**(脚本会预检源无活会话,有活会话默认拒绝),然后:
+
+```bash
+# 先 dry-run 预览(只报不写)
+node plugins/neighbors/scripts/migrate-fs-to-redis.mjs --to redis://127.0.0.1:6379 --dry-run
+# 确认无误后实迁
+node plugins/neighbors/scripts/migrate-fs-to-redis.mjs --to redis://127.0.0.1:6379
+```
+
+| flag | 作用 |
+|---|---|
+| `--to <url>`（必填） | 目标 Redis,吃 `redis://` / `rediss://` scheme |
+| `--namespace <ns>` | 覆盖目标键前缀(否则按 git 根派生,同仓库即身份对齐) |
+| `--from <dir>` | 覆盖源 FS neighbors 目录(默认 `<锚>/.claude/neighbors`) |
+| `--dry-run` | 只报不写 |
+| `--force` | 越过「源有活会话」预检(危险:并发迁移可能致投递乱序/别名冲突) |
+
+**搬**:广播历史、信箱(未读 `new`/已读 `cur`,保留 `claimed_ts`)、`status`(含 `ts`)。**幂等**——按消息 id / 别名去重,可重跑(已存即跳)。**不搬**:cursor/chan/cont/self/liveness/锁/订阅/waits/watch 等瞬态状态(会话重启时 SessionStart 自动重建)与别名认领(停机下全部可回收)。消息排序令牌 `_order` 跨后端必然由 Redis 的 `seq` 重铸(按 ULID 升序 publish 保相对序);游标全部重建,故无副作用。
+
+---
+
+> 配置项权威表见 [README.md](../README.md) 的 userConfig 表;架构与端口语义见 [ARCHITECTURE.md](ARCHITECTURE.md) §5(存储抽象层)/§13(配置)。

@@ -96,6 +96,10 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 - **跨机正确性**（Redis）：① `_order=seq` 全序；② liveness 全部时间取服务端 `redis.call('TIME')`（单时钟）；③ 键前缀 namespace=跨机稳定 **repoKey**（`NEIGHBORS_NAMESPACE` || git 根提交哈希前 16 hex || `local`），`{repoKey}` 哈希标签使同 namespace 键落同 slot；④ publish/claim/lock 全单 Lua 原子（Redis 单线程仲裁）。
 - **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `.self`。
 
+### 5.4 FS → Redis 数据迁移（一次性管理工具）
+
+`plugins/neighbors/scripts/migrate-fs-to-redis.mjs` 把 FS 后端的**持久用户数据**(广播历史、信箱 new/cur 保 `claimed_ts`、status 含 `ts`)幂等迁移到 Redis。core 后端无关——纯函数 `migrateFsToRedis({source,target,dryRun,log})` 只操作注入的 Message/KV 端口句柄、绝不调 `getXStore()` 单例(单例同进程只认一个后端);CLI `main()` 先设 `CLAUDE_PLUGIN_OPTION_*` env 再**动态 import** 适配器(该间接静态 import 链全惰性,加载时不固化 env)。**只搬持久数据**;cursor/chan/cont/self/liveness/locks/locksub/waits/watch 等瞬态状态不搬(SessionStart 自重建),alias 认领亦不搬(强制 quiescent 下全部可回收)。消息 `_order` 跨后端必然重铸为 Redis seq(按 ULID 升序 publish 保相对序;游标全部重建,故无害);幂等按 id/别名去重、可重跑。两道预检:Redis 连通 + 源无活会话(对源 fs liveness 句柄套 `aliveStateFromRec` 判活,`--force` 越过)。用法见 [redis-backend-config.md](redis-backend-config.md) §9。
+
 ## 6. 身份、在线发现与三态存活
 
 - **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。
