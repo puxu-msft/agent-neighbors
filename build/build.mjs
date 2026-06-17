@@ -30,7 +30,7 @@ export const LIB_DEST = 'plugins/neighbors/scripts/lib'
 // 待构建的 MCP 入口 → 产物映射（DRY：freshness 测试从此导入，不再复制表）。
 export const ENTRIES = [
   ['plugins/neighbors/mcp/neighbors-server.mjs', 'plugins/neighbors/mcp/neighbors-server.bundle.mjs'],
-  ['plugins/neighbors-channel/mcp/channel-server.mjs', 'plugins/neighbors-channel/mcp/channel-server.bundle.mjs'],
+  ['plugins/neighbors/mcp/channel-server.mjs', 'plugins/neighbors/mcp/channel-server.bundle.mjs'],
 ]
 
 export function buildBundle(extra = {}) {

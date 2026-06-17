@@ -1,24 +1,21 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../../../common/lib/paths.mjs'
 import { maxInboxId, formatMessages, broadcastShouldWake } from '../../../common/lib/deliver.mjs'
 import { getMessageStore } from '../../../common/lib/storage/index.mjs'
-import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
+import { resolveAlias } from '../../../common/lib/identity.mjs'
 import { readChanCursor, writeChanCursor } from '../../../common/lib/chancursor.mjs'
-import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { descReply, channelInstructions, channelAliasNotReady } from '../../../common/lib/messages.mjs'
+import { channelInstructions } from '../../../common/lib/messages.mjs'
 import { writeChannelLive } from '../../../common/lib/channelmark.mjs'
 import { deliveryMode } from '../../../common/lib/config.mjs'
 import { withKeyLock } from '../../../common/lib/storage/mutex.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
-// 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连、reply 仍可用，
+// 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，
 // 推送被静默丢弃（这是预期，见 channels-reference）。本服务从不 commit 消息——只读 + 推 + 推进 .chan.json 游标。
-
-const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
+// 纯推送泵：不注册任何 MCP 工具（回复邻居走 chat server 的 send）。
 
 // 推送泵：扫广播 + 信箱(new ∪ cur)，对 _order 大于各自游标、且非自己发的消息逐条推入 <channel>。
 // 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；_order 游标保证不重推。
@@ -64,17 +61,7 @@ export function buildChannelServer() {
   const server = new McpServer(
     { name: 'channel', version: '0.1.0' },
     { capabilities: { experimental: { 'claude/channel': {} } }, instructions: channelInstructions() })
-  // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 send-core.sendMessage。
-  const dReply = descReply()
-  server.registerTool('reply',
-    { description: dReply.summary,
-      inputSchema: { to: aliasField.describe(dReply.params.to), body: z.string().describe(dReply.params.body), reply_to: z.string().nullable().optional().describe(dReply.params.reply_to), wake: z.boolean().optional().describe(dReply.params.wake) } },
-    async ({ to, body, reply_to, wake }) => {
-      const sid = process.env.CLAUDE_CODE_SESSION_ID
-      const from = await resolveAlias(sid, aliasResolveBudget())
-      if (!from) throw new Error(channelAliasNotReady())
-      return { content: [{ type: 'text', text: await sendMessage({ from, to, body, reply_to: reply_to ?? null, wake }) }] }
-    })
+  // 纯推送泵：不注册任何工具。server 仅声明 claude/channel 能力 + instructions；reply 已折叠进 chat 的 send。
   return server
 }
 
@@ -85,12 +72,12 @@ function isMain() {
 
 async function main() {
   const sid = process.env.CLAUDE_CODE_SESSION_ID
-  if (!sid) process.stderr.write('[neighbors-channel] CLAUDE_CODE_SESSION_ID 未注入；推送禁用（reply 仍可用）。\n')
+  if (!sid) process.stderr.write('[neighbors channel] CLAUDE_CODE_SESSION_ID 未注入；推送禁用。\n')
   const server = buildChannelServer()
-  // 先 connect：reply 立即可用，不被别名解析阻塞。
+  // 先 connect 再做别名解析与监听武装（连接不被别名解析阻塞）。
   await server.connect(new StdioServerTransport())
   const alias = await resolveAlias(sid)
-  if (!alias) return // 别名未就绪：服务器保持连接，reply 懒解析；不武装监听。
+  if (!alias) return // 别名未就绪：服务器保持连接；不武装监听。
   // operational(别名已就绪)且非 hooks 模式：写存活标记,令核心插件 idle-rewake 让位(去重内容-less 唤醒)。
   // 仅协调 WAKE——不碰消息文件/游标/commit;标记由下方 30s tick 持续刷新(< 60s TTL),server 死后转陈旧钩子恢复。
   const markChannelLive = deliveryMode() !== 'hooks'

@@ -44,7 +44,7 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 // ════════ Task 4/5: accessors + simple functions ════════
 import {
   noNeighbors, descList, broadcastLabel, deliveryReminder,
-  descSend, descStatus, descRead, descLock, descReply,
+  descSend, descStatus, descRead, descLock,
   sentBroadcast, sentP2p, lockHeld, lockNotYours, lockFreeNextStep, messageTooLong,
 } from '../common/lib/messages.mjs'
 
@@ -62,7 +62,6 @@ test('structured tool descriptions: summary + per-param describes (all non-empty
     [descStatus, ['text']],
     [descRead, ['as', 'channel', 'limit']],
     [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note', 'notify', 'to']],
-    [descReply, ['to', 'body', 'reply_to', 'wake']],
   ]
   for (const [f, params] of cases) {
     const d = f()

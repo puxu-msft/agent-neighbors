@@ -76,16 +76,7 @@ export const descLock = () => ({
   },
 })
 export const descLockList = () => L({ zh: '列出当前所有活动的资源区段锁及其持有者与状态。', en: null }) // 无参
-export const descReply = () => ({
-  summary: L({ zh: '回复邻居消息。你的别名由服务器自动注入。', en: null }),
-  params: {
-    to: L({ zh: '邻居别名，或 "broadcast"。', en: null }),
-    body: L({ zh: '回复内容。', en: null }),
-    reply_to: L({ zh: '可选：被回消息的 #编号。', en: null }),
-    wake: L({ zh: '广播默认不唤醒 idle 会话（防惊群）；设 true 唤醒。', en: null }),
-  },
-}) // channel-server
-export const channelInstructions = () => L({ zh: '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 reply 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。', en: null }) // channel-server 的 server instructions
+export const channelInstructions = () => L({ zh: '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 send 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。', en: null }) // channel-server 的 server instructions
 
 // ════════ chat MCP server（neighbors-server.mjs：send/list/status/read/lock/lock_list） ════════
 

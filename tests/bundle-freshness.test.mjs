@@ -83,12 +83,12 @@ test('chat bundle 运行时自包含：复制到孤立临时目录仍可握手�
 })
 
 // install-by-copy 自包含证明：把 channel bundle 复制到无任何 sibling（无 common/、无 ../）的临时目录，
-// 从那里 import 并经 MCP 握手 list-tools。能通过即证明 bundle 未泄漏任何 `../` 运行时依赖。
+// 从那里 import 并经 MCP 握手协商能力。能通过即证明 bundle 未泄漏任何 `../` 运行时依赖。
 test('channel bundle 运行时自包含：复制到孤立临时目录仍可握手（install-by-copy 安全）', async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'chan-iso-')))
   try {
     const copied = join(dir, 'channel-server.bundle.mjs')
-    cpSync(abs('plugins/neighbors-channel/mcp/channel-server.bundle.mjs'), copied)
+    cpSync(abs('plugins/neighbors/mcp/channel-server.bundle.mjs'), copied)
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }))
     const mod = await import(`file://${copied}`)
     assert.equal(typeof mod.buildChannelServer, 'function', 'bundle 应导出 buildChannelServer')
@@ -96,8 +96,9 @@ test('channel bundle 运行时自包含：复制到孤立临时目录仍可握�
     const [ct, st] = InMemoryTransport.createLinkedPair()
     const client = new Client({ name: 't', version: '0' })
     await Promise.all([server.connect(st), client.connect(ct)])
-    const tools = await client.listTools()
-    assert.ok(tools.tools.some((t) => t.name === 'reply'), '隔离运行的 channel bundle 应注册 reply 工具')
+    const caps = client.getServerCapabilities()
+    assert.ok(caps.experimental && caps.experimental['claude/channel'], '隔离运行的 channel bundle 应协商出 claude/channel 能力')
+    assert.ok(!caps.tools, '纯推送泵不注册 tools 能力')
     await client.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })

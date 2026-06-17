@@ -19,8 +19,8 @@
     "DELIVERY_MODE": {
       "type": "string",
       "title": "投递模式 (Delivery mode)",
-      "description": "投递去重协调：\"auto\"（默认）= channel server 在运行时，本插件的 idle-rewake 让位、由 channel 推送负责唤醒，仅去重（内容-less）唤醒；\"channel\" = 强制让位，并额外做内容去重——channel 已推送的消息不再经生命周期钩子（PostToolUse/Stop）重复注入（避免同一邻居消息既以 <channel> 事件、又以 📨 钩子注入显示两次），但仍 commit 推进读状态；\"hooks\" = 忽略 channel、始终由 idle-rewake 唤醒。安全：每条消息恰好显示一次（经 channel 或钩子，绝不为零）——积压与尚未推送的消息仍由钩子投递。",
-      "default": "auto"
+      "description": "投递去重协调（默认 channel：本插件内置 channel 推送 server，把邻居新消息实时推入 <channel>）：\"channel\"（默认）= channel 已推送的消息不再经生命周期钩子（PostToolUse/Stop）重复注入（避免同一邻居消息既以 <channel> 事件、又以 📨 钩子注入显示两次），但仍 commit 推进读状态；\"auto\" = idle-rewake 让位但不做内容去重（保守，会重复显示；仅在你不确定推送是否落地时用）；\"hooks\" = 忽略 channel、始终由 idle-rewake 唤醒。前提：channel 推送须真生效（CC 带 --dangerously-load-development-channels 或等效补丁）；若推送不生效请改 \"hooks\"，以免去重抑制了实际未送达的消息。安全：每条消息恰好显示一次（经 channel 或钩子，绝不为零）——积压与尚未推送的消息仍由钩子投递。",
+      "default": "channel"
     },
     "BROADCAST_MIN_INTERVAL": {
       "type": "number",

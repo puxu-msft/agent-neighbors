@@ -5,13 +5,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureDirs, ensureInbox, inboxNew, inboxTmp, broadcastDir, broadcastTmpDir } from '../common/lib/paths.mjs'
-import { listMessages, writeMessage } from '../common/lib/store.mjs'
+import { writeMessage } from '../common/lib/store.mjs'
 import { writeSelf } from '../common/lib/identity.mjs'
-import { buildChannelServer, pump } from '../plugins/neighbors-channel/mcp/channel-server.mjs'
+import { buildChannelServer, pump } from '../plugins/neighbors/mcp/channel-server.mjs'
 import { writeChannelLive, channelLive } from '../common/lib/channelmark.mjs'
 import { readChanCursor, writeChanCursor } from '../common/lib/chancursor.mjs'
 import { deliveryMode } from '../common/lib/config.mjs'
-import { registerActive } from './helpers.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
@@ -45,30 +44,11 @@ test('handshake：协商能力含 experimental claude/channel', async () => {
   await client.close()
 })
 
-test('工具列表含 reply（to/body schema）', async () => {
+test('零工具：纯推送泵不注册 tools 能力（reply 已折叠进 chat 的 send）', async () => {
   const server = buildChannelServer()
   const client = await connectClient(server)
-  const { tools } = await client.listTools()
-  const reply = tools.find((t) => t.name === 'reply')
-  assert.ok(reply, '应注册 reply 工具')
-  assert.ok(reply.inputSchema.properties.to, 'reply 应有 to 字段')
-  assert.ok(reply.inputSchema.properties.body, 'reply 应有 body 字段')
-  await client.close()
-})
-
-test('reply → handlers.send：from 由服务器从 sid 注入，写入目标信箱', async () => {
-  const sid = 'sid-amber'
-  await writeSelf(sid, 'amber-fox')
-  process.env.CLAUDE_CODE_SESSION_ID = sid
-  await registerActive('jade-owl', 'sid-jade')
-  const server = buildChannelServer()
-  const client = await connectClient(server)
-  const res = await client.callTool({ name: 'reply', arguments: { to: 'jade-owl', body: 'hi' } })
-  assert.match(res.content[0].text, /amber-fox/) // 回执含服务器解析出的发方别名（from 注入）
-  const rows = listMessages(inboxNew('jade-owl'))
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].body, 'hi')
-  assert.equal(rows[0].from, 'amber-fox')
+  const caps = client.getServerCapabilities()
+  assert.ok(!caps.tools, 'channel server 不应协商 tools 能力（无任何工具注册）')
   await client.close()
 })
 
@@ -132,22 +112,14 @@ test('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
   }
 })
 
-test('别名竞态：未知 sid 无 .self → reply 抛“别名尚未就绪”', async () => {
+test('别名竞态：未知 sid 无 .self → pump 无别名直接返回（不推、不崩）', async () => {
   const sid = 'sid-nobody'
   process.env.CLAUDE_CODE_SESSION_ID = sid
-  process.env.NEIGHBORS_CHAN_ALIAS_TRIES = '2'
-  process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS = '5'
   const server = buildChannelServer()
-  const client = await connectClient(server)
-  try {
-    const res = await client.callTool({ name: 'reply', arguments: { to: 'jade-owl', body: 'hi' } })
-    assert.ok(res.isError, '别名未就绪时 reply 应返回错误结果')
-    assert.match(res.content[0].text, /尚未就绪|稍后重试/, `别名未就绪应抛错: ${res.content[0].text}`)
-  } finally {
-    delete process.env.NEIGHBORS_CHAN_ALIAS_TRIES
-    delete process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS
-    await client.close()
-  }
+  const sent = spyNotifications(server)
+  // 别名未就绪：main() 会 resolveAlias 失败而早退；pump 拿不到 alias 也应安全空转。
+  await pump(server, sid, null)
+  assert.equal(sent.length, 0, '无别名时不应推送')
 })
 
 // Step 1 wake de-dup：channel server operational 时写存活标记（main() 的副作用）。main() 跑 stdio + 永驻监听，
@@ -180,22 +152,22 @@ test('pump 推进 cursor 但原样保留 init 写下的 Base（基线永不变�
 
 test('hooks 模式：channel-server 不写标记（源中以 deliveryMode()!==hooks 守卫）', () => {
   const src = readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors-channel', 'mcp', 'channel-server.mjs'),
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors', 'mcp', 'channel-server.mjs'),
     'utf8')
   assert.match(src, /import\s*\{\s*writeChannelLive\s*\}\s*from\s*['"][^'"]*channelmark\.mjs['"]/, '应 import writeChannelLive')
   assert.match(src, /deliveryMode\(\)\s*!==\s*['"]hooks['"]/, '应以 deliveryMode()!==hooks 守卫写标记')
   assert.match(src, /writeChannelLive\(sid,\s*deliveryMode\(\)\)/, '应调用 writeChannelLive(sid, deliveryMode())')
 })
 
-// Step 3：启用 channel 插件即断言「本会话用 channel 推送投递」→ 默认开内容去重。
-// 自动检测推送落地不可能（fire-and-forget、接收侧无 hook），故用「插件启用」作 Tier1 断言：
+// Step 3：channel 推送投递 → 默认开内容去重（DELIVERY_MODE 旋钮默认 channel）。
+// 自动检测推送落地不可能（fire-and-forget、接收侧无 hook），故以默认 channel 断言：
 // plugin.json 默认 DELIVERY_MODE=channel → channel server 写 mark=channel → on-stop/post-tool-use 去重。
-test('插件默认 DELIVERY_MODE=channel（启用 channel 插件即断言→默认内容去重）', () => {
+test('插件默认 DELIVERY_MODE=channel（合并后单插件默认内容去重）', () => {
   const pj = JSON.parse(readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors-channel', '.claude-plugin', 'plugin.json'),
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'neighbors', '.claude-plugin', 'plugin.json'),
     'utf8'))
   assert.equal(pj.userConfig.DELIVERY_MODE.default, 'channel',
-    '启用 neighbors-channel 即断言用 channel 投递 → 默认 channel（mark=channel → 钩子去重，消除重复显示）')
+    '合并后 neighbors 插件默认 channel（mark=channel → 钩子去重，消除重复显示）')
 })
 
 // ── 惊群修复：pump 广播仅推 wake=true（防 channel 路径惊群），但 maxB 水位与 wake 解耦（命门：必须越过 wake=false 广播，否则游标卡死） ──

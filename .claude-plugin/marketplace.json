@@ -7,12 +7,7 @@
     {
       "name": "neighbors",
       "source": "./plugins/neighbors",
-      "description": "Agent 会话间通信 (基于 AsyncRewake)"
-    },
-    {
-      "name": "neighbors-channel",
-      "source": "./plugins/neighbors-channel",
-      "description": "Agent 会话间通信 (基于 Claude Channels)"
+      "description": "Agent 会话间通信：钩子自主投递 + 可选 channel 实时推送"
     }
   ]
 }

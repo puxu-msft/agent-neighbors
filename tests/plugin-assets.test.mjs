@@ -10,7 +10,6 @@ const read = (p) => readFileSync(join(ROOT, p), 'utf8')
 const readJson = (p) => JSON.parse(read(p))
 
 const CORE = 'plugins/neighbors'
-const CHANNEL = 'plugins/neighbors-channel'
 
 function frontmatter(text) {
   assert.ok(text.startsWith('---\n'), 'frontmatter 必须以 --- 开头')
@@ -55,27 +54,25 @@ test('skill allowed-tools 与 server key + 注册工具名严格一致（防更�
   assert.deepEqual(actual, expected, 'allowed-tools 必须恰好等于 mcp__plugin_<插件>_chat__<注册工具名>')
 })
 
-test('核心 .mcp.json 仅含 chat；channel 插件 .mcp.json 仅含 channel（双插件边界）', () => {
-  const core = readJson(`${CORE}/.mcp.json`).mcpServers
-  assert.deepEqual(Object.keys(core).sort(), ['chat'], '核心插件只暴露 chat server')
-  assert.ok(core.chat.args.some((a) => a.includes('neighbors-server.bundle.mjs')), 'chat 指向 neighbors bundle')
-
-  const chan = readJson(`${CHANNEL}/.mcp.json`).mcpServers
-  assert.deepEqual(Object.keys(chan).sort(), ['channel'], 'channel 插件只暴露 channel server')
-  assert.ok(chan.channel.args.some((a) => a.includes('channel-server.bundle.mjs')), 'channel 指向 channel-server bundle')
+test('合并后单 .mcp.json 含 chat + channel（两 server 同插件）', () => {
+  const servers = readJson(`${CORE}/.mcp.json`).mcpServers
+  assert.deepEqual(Object.keys(servers).sort(), ['channel', 'chat'], '合并插件暴露 chat + channel 两 server')
+  assert.ok(servers.chat.args.some((a) => a.includes('neighbors-server.bundle.mjs')), 'chat 指向 neighbors bundle')
+  assert.ok(servers.channel.args.some((a) => a.includes('channel-server.bundle.mjs')), 'channel 指向 channel-server bundle')
 })
 
-test('channel 插件 plugin.json 命名正确且 userConfig 为其 .mcp.json 引用的子集', () => {
-  const manifest = readJson(`${CHANNEL}/.claude-plugin/plugin.json`)
-  assert.equal(manifest.name, 'neighbors-channel', 'channel 插件名须为 neighbors-channel')
-  assert.match(manifest.description ?? '', /\S/, 'channel 插件需有非空 description')
+test('neighbors plugin.json userConfig 为其 .mcp.json 所有 ${user_config} 引用的超集（含 channel 的 DELIVERY_MODE）', () => {
+  const manifest = readJson(`${CORE}/.claude-plugin/plugin.json`)
+  assert.equal(manifest.name, 'neighbors', '合并后唯一插件名须为 neighbors')
+  assert.match(manifest.description ?? '', /\S/, '插件需有非空 description')
   // .mcp.json 里以 ${user_config.KEY} 引用的键必须都在 plugin.json.userConfig 中声明。
-  const mcpText = read(`${CHANNEL}/.mcp.json`)
+  const mcpText = read(`${CORE}/.mcp.json`)
   const referenced = [...mcpText.matchAll(/\$\{user_config\.([A-Z_]+)\}/g)].map((m) => m[1])
   const declared = new Set(Object.keys(manifest.userConfig ?? {}))
   for (const key of referenced) {
-    assert.ok(declared.has(key), `channel plugin.json.userConfig 须声明 ${key}（被 .mcp.json 引用）`)
+    assert.ok(declared.has(key), `neighbors plugin.json.userConfig 须声明 ${key}（被 .mcp.json 引用）`)
   }
+  assert.ok(referenced.includes('DELIVERY_MODE'), 'channel server 段应引用 DELIVERY_MODE（去重旋钮）')
 })
 
 test('hooks.json：SessionStart 与 Stop 各含一条 asyncRewake 命令（含非空 rewakeMessage，防漂移）', () => {
