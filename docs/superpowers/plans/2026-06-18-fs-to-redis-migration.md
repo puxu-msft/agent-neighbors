@@ -288,6 +288,15 @@ test('dry-run 零写、report 计数正确', async () => {
   assert.equal((await target.kv.list('status')).length, 0, 'dry-run 不写 status')
 })
 
+test('dry-run 预测目标已有 status → 计 skipped(不误报 migrated)', async () => {
+  source.kv = fakeKvStore(); target.kv = fakeKvStore()
+  await source.kv.createIfAbsent({ ns: 'status', id: 'a' }, { alias: 'a', text: 'src', ts: 'z' })
+  await target.kv.createIfAbsent({ ns: 'status', id: 'a' }, { alias: 'a', text: 'tgt', ts: 'y' }) // 目标已有
+  const r = await migrateStatus(source, target, true)
+  assert.deepEqual(r, { migrated: 0, skipped: 1 }, 'dry-run 应预测已存为 skip')
+  assert.equal((await target.kv.get({ ns: 'status', id: 'a' })).text, 'tgt', 'dry-run 不改目标')
+})
+
 test('重跑全 skip(幂等)', async () => {
   source.kv = fakeKvStore(); target.kv = fakeKvStore()
   await source.message.publish({ kind: 'broadcast' }, { id: '01A', body: 'x' })
@@ -730,7 +739,7 @@ git commit -m "docs: document fs→redis migration script in ARCHITECTURE and re
 
 ## 完成判据
 
-- `npx bun test tests/migrate.test.mjs` 14 测试全绿(core + CLI 纯函数)。
+- `bun test tests/migrate.test.mjs` 14 测试全绿(core + CLI 纯函数)。
 - `npx bun test tests/contract/redis-migrate.test.mjs`:有 redis 真断言全绿、无 redis 干净 skip。
 - `npx bun test` 全量无回归。
 - `node scripts/migrate-fs-to-redis.mjs --to redis://… --dry-run` 在真部署上跑出合理 report。

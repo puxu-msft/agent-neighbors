@@ -32,7 +32,7 @@ neighbors 插件的存储层有 FS / Redis 两套后端(ARCHITECTURE §5)。Redi
 
 单文件 `plugins/neighbors/scripts/migrate-fs-to-redis.mjs`:
 
-- **导出纯函数 `migrateFsToRedis({ source, target, dryRun, log })`** —— 只依赖注入的 `source`/`target`(各含 `message`、`kv` 端口句柄;core 不需 liveness,quiescent 预检在 `main()` 里独立做),**零静态 storage import**,返回结构化 report。后端无关 ⇒ 用内存 fake stores 即可完整单测,无需真 Redis。
+- **导出纯函数 `migrateFsToRedis({ source, target, dryRun, log })`** —— **core 自身不 import 任何 storage**(只操作注入的 `source`/`target` 句柄,各含 `message`、`kv` 端口;core 不需 liveness,quiescent 预检在 `main()` 里独立做),返回结构化 report。后端无关 ⇒ 用内存 fake stores 即可完整单测,无需真 Redis。
 - **`main()`(由 argv 守卫触发)** —— 解析 flag → 设 env → 动态 import 真适配器 → 预检 → 调 core → 打印 report。
 
 **为何单文件、不放 `lib/`:** `lib/` 被钩子/MCP import 图触达且整目录 install-by-copy;迁移是一次性管理工具,不该进运行时分发面,也不该污染 `index.mjs` 苦心维护的「FS 路径零依赖」契约。`scripts/lib/` 镜像已被 ARCHITECTURE §3 删除、不可复活。新建的 `scripts/migrate-*.mjs` 不在 `hooks.json` 的 import 图内(`hooks.json` 只触达 `on-session-start`/`on-post-tool-use`/`on-stop` 及 `ensure-deps`/`idle-rewake`,均不 import migrate),测试从 `scripts/` import 导出函数即可。
@@ -41,7 +41,8 @@ neighbors 插件的存储层有 FS / Redis 两套后端(ARCHITECTURE §5)。Redi
 
 ### 3.1 加载顺序(命门)
 
-conn.mjs 缓存 `repoKey` 与 redis client,且 `redisUrl()`/`repoKeyFor()` 在模块方法首次运行时读 env。因此 **env 必须在 import 任何 storage 模块之前设好**。实现:`main()` 顶部从 argv 设 env,然后**动态 `await import()`** 适配器构造器(`createFs*Store`/`createRedis*Store`)。导出的纯函数本身无 storage 静态 import,故模块加载时不会过早固化 env。
+conn.mjs 缓存 `repoKey` 与 redis client,且 `redisUrl()`/`repoKeyFor()` 在模块方法**首次运行时**读 env(非模块加载时)。因此真正的不变量是 **env 必须在适配器的第一次方法调用之前设好**。实现:`main()` 顶部从 argv 设 env,然后才**动态 `await import()`** 适配器构造器(`createFs*Store`/`createRedis*Store`)并调用其方法——belt-and-suspenders。
+**注意一处间接静态 import:** CLI 顶部为 `liveSessionsFrom` 静态 import 了 `lib/sessions.mjs` 的 `aliveStateFromRec`,而 sessions.mjs 顶层静态 import `storage/index.mjs`(再静态 import 全部适配器与 conn)。这条链**已核实顶层全惰性**——conn/index/适配器/config 顶层均不读 env、不建连、不固化 `repoKey`(只在函数体内、被调用时才读)。故脚本加载时该静态链零副作用,`main()` 设 env 后首次调用方法时 env 已就位,命门不破。
 
 ## 4. CLI
 
