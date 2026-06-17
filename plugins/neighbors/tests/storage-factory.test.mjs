@@ -1,10 +1,16 @@
 // tests/storage-factory.test.mjs
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { getKvStore, getMessageStore, getLockStore, getLivenessStore, getWatchPort, backendFor, __resetStores } from '../lib/storage/index.mjs'
 
 beforeEach(() => {
   delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  for (const p of ['MESSAGES', 'LOCKS', 'KV', 'LIVENESS', 'WATCH']) delete process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${p}`]
+  __resetStores()
+})
+// bun 单进程跑全套时，本文件用例会残留 STORAGE_BACKEND/per-port（如 WATCH=redis）；统一恢复测试基线 fs，避免污染后续文件。
+after(() => {
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs'
   for (const p of ['MESSAGES', 'LOCKS', 'KV', 'LIVENESS', 'WATCH']) delete process.env[`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_${p}`]
   __resetStores()
 })

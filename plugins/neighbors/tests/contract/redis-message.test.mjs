@@ -27,7 +27,7 @@ try {
 after(async () => {
   if (redisUp) await __flushRedisNamespace()
   await __closeRedis()
-  delete process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs' // 恢复测试基线 fs（bun 单进程：delete→undefined 会让后续测试落新默认 redis 而污染）
   delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
 })
 
