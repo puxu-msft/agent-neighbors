@@ -41,4 +41,20 @@ export function kvContract(test, label, getStore) {
     const ids = (await s.list('status')).map((e) => e.id).sort()
     assert.deepEqual(ids, ['a', 'b'])
   })
+  test(`[${label}] createIfAbsent：首建 true 落盘；已存在 false 不覆盖`, async () => {
+    const s = getStore()
+    assert.equal(await s.createIfAbsent({ ns: 'status', id: 'a' }, { v: 1, lease: 'L1' }), true)
+    assert.deepEqual(await s.get({ ns: 'status', id: 'a' }), { v: 1, lease: 'L1' })
+    assert.equal(await s.createIfAbsent({ ns: 'status', id: 'a' }, { v: 2, lease: 'L2' }), false)
+    assert.equal((await s.get({ ns: 'status', id: 'a' })).v, 1) // 不覆盖既有
+  })
+  test(`[${label}] casDelete：缺失→false；字段不符→false 不删；匹配→删返回 true`, async () => {
+    const s = getStore()
+    assert.equal(await s.casDelete({ ns: 'status', id: 'ghost' }, 'lease', 'L1'), false) // 缺失早退
+    await s.createIfAbsent({ ns: 'status', id: 'a' }, { v: 1, lease: 'L1' })
+    assert.equal(await s.casDelete({ ns: 'status', id: 'a' }, 'lease', 'WRONG'), false) // 守卫不符
+    assert.deepEqual(await s.get({ ns: 'status', id: 'a' }), { v: 1, lease: 'L1' }) // 未删
+    assert.equal(await s.casDelete({ ns: 'status', id: 'a' }, 'lease', 'L1'), true) // 匹配→删
+    assert.equal(await s.get({ ns: 'status', id: 'a' }), null)
+  })
 }

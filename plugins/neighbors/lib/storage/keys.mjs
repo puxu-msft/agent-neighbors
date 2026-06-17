@@ -1,6 +1,6 @@
 // common/lib/storage/keys.mjs
 // 逻辑键词汇：阶段 1 锁定 namespace 与 Redis 键编码（FS 适配器按 ns 映射到既有路径）。
-export const NS = Object.freeze({ self: 'self', cursor: 'cursor', chan: 'chan', cont: 'cont', status: 'status' })
+export const NS = Object.freeze({ self: 'self', cursor: 'cursor', chan: 'chan', cont: 'cont', status: 'status', alias: 'alias' })
 
 export function kvKey(ns, id) {
   if (!Object.values(NS).includes(ns)) throw new Error(`未知 KV namespace：${ns}`)

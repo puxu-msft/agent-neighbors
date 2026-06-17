@@ -108,6 +108,10 @@ export function channelLiveFile(sid) { return join(neighborsDir(), '.channel', `
 export function watchDir() { return join(neighborsDir(), '.watch') }
 export function watchPidFile(sid) { return join(watchDir(), `${assertSid(sid)}.pid`) }
 export function nudgeFile(sid) { return join(watchDir(), `${assertSid(sid)}.nudge`) }
+// 别名原子认领存储（§7a）：.claims/<alias>.json,经 KVStore 的 ns:alias。独立键空间,与资源锁物理隔离
+// （不再寄生 locksDir）；createIfAbsent 跨机互斥 + casDelete lease 守卫回收。
+export function aliasClaimDir() { return join(neighborsDir(), '.claims') }
+export function aliasClaimFile(alias) { return join(aliasClaimDir(), `${assertAlias(alias)}.json`) }
 // 资源区段锁存储：locks/<lockId>.json；.cap 子目录存捕获-rename 的中转名（A2 偷锁）。
 export function locksDir() { return join(neighborsDir(), 'locks') }
 export function lockCapDir() { return join(locksDir(), '.cap') }

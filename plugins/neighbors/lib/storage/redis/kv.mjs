@@ -50,6 +50,21 @@ redis.call('SET', KEYS[1], cjson.encode(o))
 return n
 `
 
+// casDelete：GET → 无则 0（缺失早退,非贯穿 DEL）→ decode → 比较 o[field]（cjson 重编码）与 expectJson →
+// 相等则 DEL 返回 1,否则 0。单段 EVAL 原子（Redis 单线程,强原子,无 read-then-delete 窗口）。
+const CASDELETE_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local o = cjson.decode(v)
+local cur = 'null'
+if o[ARGV[1]] ~= nil then cur = cjson.encode(o[ARGV[1]]) end
+if cur == ARGV[2] then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+`
+
 export function createRedisKvStore() {
   return {
     async get(key) {
@@ -64,6 +79,18 @@ export function createRedisKvStore() {
     async delete(key) {
       const c = await getRedisClient()
       await c.del(keyOf(key))
+    },
+    // 原子「缺失即建」：SET key JSON NX。首建 'OK'→true；已存在 null→false。跨进程/跨机互斥。
+    async createIfAbsent(key, rec) {
+      const c = await getRedisClient()
+      const r = await c.set(keyOf(key), JSON.stringify(rec), { NX: true })
+      return r === 'OK'
+    },
+    // CAS 删除（字段守卫）：缺失→false 早退；rec[field]≠expect→false；匹配→DEL 返回 true。单段 Lua 强原子。
+    async casDelete(key, field, expect) {
+      const c = await getRedisClient()
+      const r = await c.eval(CASDELETE_LUA, { keys: [keyOf(key)], arguments: [field, JSON.stringify(expect ?? null)] })
+      return Number(r) === 1
     },
     async patch(key, fields) {
       const c = await getRedisClient()
