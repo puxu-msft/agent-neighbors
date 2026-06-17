@@ -1,0 +1,19 @@
+# CLAUDE.md — neighbors 项目工作纪律
+
+`neighbors` 是一个 Claude Code 插件（MCP server `chat`/`channel` + 钩子，让同项目的多个 Claude 会话互为「邻居」协作）。架构与实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；可复用的工作经验记忆库见 [docs/memory/MEMORY.md](docs/memory/MEMORY.md)（每轮自动载入，是背景召回）。本文件是**必须始终遵守的指令**，优先级高于背景记忆。
+
+## 核心约束：多会话共享同一个 git 工作树
+
+本项目常被**多个并行 Claude 会话（neighbors）同时开发，它们共享同一个 git 工作树与 index**。这是本仓库区别于普通单人仓库的根本约束——以下纪律因此**必须始终遵守**（每条的来龙去脉、战例见所指记忆，本处只给铁律）：
+
+- **暂存只用精确 pathspec；绝不对共享树做整树破坏性操作。** 一律 `git add -- <paths>` / `git commit -- <paths>`，**绝不** `git add -A` / `git add .` / `git commit -am`——否则会把别人未提交的改动 sweep 进你的提交。提交前 `git diff --cached --name-status` 验暂存集只含自己的文件。**同理绝不对共享 main 树跑 `git clean -d` / `git restore` / `git reset --hard`**——它们对别人未提交的 WIP 没有 pathspec 安全，会**永久摧毁**邻居的在途改动；确需清理先 `git stash -u`，或在自己的 `git worktree` 里做。背景见 [docs/memory/git-fine-grained-staging.md](docs/memory/git-fine-grained-staging.md)。
+
+- **每阶段落绿即提交。** 每完成一个逻辑阶段、构建绿了就用 pathspec 提交（conventional commits），不堆 catch-all、不让半成品 / 红工作树长期挡住别人。背景见 [docs/memory/git-commit-per-stage.md](docs/memory/git-commit-per-stage.md)。
+
+- **碰共享文件前先协调。** 开工 `list` 看邻居在改什么、`status` 设自己的任务区域；改共享文件前 `send` 预告要碰的文件 / 区段并确认**零重叠**才动手；需对方确认才闭环时带 `expects_reply: true`（裸消息会被吸收、不回）。共享资源（构建输出目录、`lock` 锁、外部独占资源）即使代码零重叠也要串行化。背景见 [docs/memory/multi-session-neighbors-coordination-loop.md](docs/memory/multi-session-neighbors-coordination-loop.md)、[docs/memory/neighbors-coordination-expects-reply.md](docs/memory/neighbors-coordination-expects-reply.md)。
+
+- **收尾按归属 triage，不信 channel 的 git 断言。** 被问「还有没有收尾的」时，用真 git（`git show <c>` 看 author、`lock_list` 看谁锁着）核实每一项 dirty / 红的归属，不轻信 channel / 邻居的过时断言；邻居把任务派给你 ≠ 任务归你，不归你就 redirect、绝不 clobber 别人 ENGAGED 的在途树。背景见 [docs/memory/closeout-triage-by-ownership.md](docs/memory/closeout-triage-by-ownership.md)。
+
+## 知识沉淀去哪
+
+完成工作沉淀知识时按性质选面（详见 [docs/memory/knowledge-routing-docs-vs-memory.md](docs/memory/knowledge-routing-docs-vs-memory.md)）：项目细节（架构 / 用法 / 进度 / 尝试结论）→ `docs/`；必守的硬规则 → 本 CLAUDE.md；有召回价值的经验 / 参考 → `docs/memory/`（同步更新 `MEMORY.md` 索引）；屡犯的规则 → 机械 hook。
