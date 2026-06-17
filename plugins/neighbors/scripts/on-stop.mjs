@@ -1,10 +1,10 @@
-import { aliasForSession } from './lib/identity.mjs'
-import { collectUnread, formatMessages } from './lib/deliver.mjs'
-import { continuationCap } from './lib/config.mjs'
-import { readChain, bumpChain, resetChain } from './lib/contchain.mjs'
-import { readStdin } from './lib/stdin.mjs'
-import { channelMode } from './lib/channelmark.mjs'
-import { channelPushed } from './lib/chancursor.mjs'
+import { aliasForSession } from '../lib/identity.mjs'
+import { collectUnread, formatMessages } from '../lib/deliver.mjs'
+import { continuationCap } from '../lib/config.mjs'
+import { readChain, bumpChain, resetChain } from '../lib/contchain.mjs'
+import { readStdin } from '../lib/stdin.mjs'
+import { channelMode } from '../lib/channelmark.mjs'
+import { channelPushed } from '../lib/chancursor.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id

@@ -1,6 +1,7 @@
 {
   "hooks": {
     "SessionStart": [{ "hooks": [
+      { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-deps.mjs\"" },
       { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/on-session-start.mjs\"" },
       { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/idle-rewake.mjs\"", "asyncRewake": true, "rewakeSummary": "邻居消息唤醒", "rewakeMessage": "⟳ 有邻居消息到达（你 idle 时被唤醒）。正式投递会在你下一个动作的钩子完成;先查看并按需处理,无需回应的消息不必回复。" }
     ] }],

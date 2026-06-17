@@ -1,13 +1,13 @@
-import { aliasForSession } from './lib/identity.mjs'
-import { collectUnread, formatMessages } from './lib/deliver.mjs'
-import { readStdin } from './lib/stdin.mjs'
-import { idleWatchEnabled, idleWakeMode } from './lib/config.mjs'
-import { watcherLive, shouldNudge } from './lib/watch.mjs'
-import { beat } from './lib/heartbeat.mjs'
-import { channelMode } from './lib/channelmark.mjs'
-import { channelPushed } from './lib/chancursor.mjs'
-import { drainResolved } from './lib/waits.mjs'
-import { lockProgressLine, lockProgressInjection, lockHandedToYou, replyTimeoutInjection, watcherNotArmedHint } from './lib/messages.mjs'
+import { aliasForSession } from '../lib/identity.mjs'
+import { collectUnread, formatMessages } from '../lib/deliver.mjs'
+import { readStdin } from '../lib/stdin.mjs'
+import { idleWatchEnabled, idleWakeMode } from '../lib/config.mjs'
+import { watcherLive, shouldNudge } from '../lib/watch.mjs'
+import { beat } from '../lib/heartbeat.mjs'
+import { channelMode } from '../lib/channelmark.mjs'
+import { channelPushed } from '../lib/chancursor.mjs'
+import { drainResolved } from '../lib/waits.mjs'
+import { lockProgressLine, lockProgressInjection, lockHandedToYou, replyTimeoutInjection, watcherNotArmedHint } from '../lib/messages.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id

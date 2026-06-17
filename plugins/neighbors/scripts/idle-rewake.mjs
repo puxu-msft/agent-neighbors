@@ -1,13 +1,13 @@
 // hook 武装的 ambient idle 唤醒路径：由 CC 以 asyncRewake 后台运行（SessionStart 冷启 + Stop 每轮重武装）。
 // 阻塞监听本会话未读 + transient lock/reply 等待（.waits），结束时有未读或 wait 满足/超时 → exit 2 唤醒；否则 exit 0。
-import { readStdin } from './lib/stdin.mjs'
-import { aliasForSession } from './lib/identity.mjs'
-import { idleWatchEnabled, idleWatchTimeout, idleWakeMode, deliveryMode } from './lib/config.mjs'
-import { runWatcher, claimWatchPid, clearWatchPid } from './lib/watch.mjs'
-import { hasUnread, hasReply, hasFromAfter } from './lib/deliver.mjs'
-import { lockFree, lockHeldByMe } from './lib/locks.mjs'
-import { settleWaits, hasLockWait } from './lib/waits.mjs'
-import { channelLive } from './lib/channelmark.mjs'
+import { readStdin } from '../lib/stdin.mjs'
+import { aliasForSession } from '../lib/identity.mjs'
+import { idleWatchEnabled, idleWatchTimeout, idleWakeMode, deliveryMode } from '../lib/config.mjs'
+import { runWatcher, claimWatchPid, clearWatchPid } from '../lib/watch.mjs'
+import { hasUnread, hasReply, hasFromAfter } from '../lib/deliver.mjs'
+import { lockFree, lockHeldByMe } from '../lib/locks.mjs'
+import { settleWaits, hasLockWait } from '../lib/waits.mjs'
+import { channelLive } from '../lib/channelmark.mjs'
 
 let input
 try { input = JSON.parse((await readStdin()) || '{}') } catch { process.exit(0) } // 非法 stdin → 优雅退出(不唤醒)

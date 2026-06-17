@@ -13,6 +13,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 项目已自包含于 plugins/neighbors/（package.json/lib/mcp/scripts/tests 全在其内）。
+defaults:
+  run:
+    working-directory: plugins/neighbors
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,18 +33,13 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
+          cache-dependency-path: plugins/neighbors/package-lock.json
 
       - name: Install (clean, from lockfile)
         run: npm ci
 
       - name: Test suite
         run: npm test
-
-      - name: Bundle + naked-lib freshness (rebuild must produce no diff)
-        run: |
-          node build/build.mjs
-          git diff --exit-code -- plugins/ common/ \
-            || (echo "::error::提交的 bundle / 裸 lib 副本与源码不一致，请运行 npm run build 并提交" && exit 1)
 
   audit:
     # 独立 job：与测试失败可区分；保持阻断（安全优先，曾据此拦下 esbuild 高危告警）。
@@ -51,6 +51,7 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
+          cache-dependency-path: plugins/neighbors/package-lock.json
 
       - name: Install (clean, from lockfile)
         run: npm ci

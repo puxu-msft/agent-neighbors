@@ -3,15 +3,15 @@
 //   <sid> <alias>                                            → ambient 未读（idle 唤醒，单例 + re-arm）
 //   <sid> <alias> --lock-free <resource>                     → transient：等锁释放（一次性，不 re-arm）
 //   <sid> <alias> --reply-to <reqId> [--responder <alias>]   → transient：等应答（一次性，不 re-arm）
-import { aliasForSession } from './lib/identity.mjs'
-import { idleWatchTimeout, lockWaitTimeout, requestDefaultTimeout, heartbeatTtl } from './lib/config.mjs'
-import { runWatcher, runCondition, claimWatchPid, clearWatchPid } from './lib/watch.mjs'
-import { beat, aliveState } from './lib/heartbeat.mjs'
-import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
-import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
-import { listMessages, shortRef } from './lib/store.mjs'
-import { lockFree, lockHeldByMe } from './lib/locks.mjs'
-import { lockFreeNextStep, lockHandedToYou, replyNextStep, replyPreviewHead, unreadPreviewHead, watcherAlreadyLive, ambientRearmIntro, ambientRearmCmd } from './lib/messages.mjs'
+import { aliasForSession } from '../lib/identity.mjs'
+import { idleWatchTimeout, lockWaitTimeout, requestDefaultTimeout, heartbeatTtl } from '../lib/config.mjs'
+import { runWatcher, runCondition, claimWatchPid, clearWatchPid } from '../lib/watch.mjs'
+import { beat, aliveState } from '../lib/heartbeat.mjs'
+import { inboxNew, inboxCur, locksDir } from '../lib/paths.mjs'
+import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from '../lib/deliver.mjs'
+import { listMessages, shortRef } from '../lib/store.mjs'
+import { lockFree, lockHeldByMe } from '../lib/locks.mjs'
+import { lockFreeNextStep, lockHandedToYou, replyNextStep, replyPreviewHead, unreadPreviewHead, watcherAlreadyLive, ambientRearmIntro, ambientRearmCmd } from '../lib/messages.mjs'
 
 const argv = process.argv.slice(2)
 const sid = argv[0]
