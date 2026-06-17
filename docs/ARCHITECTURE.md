@@ -14,14 +14,14 @@
                                         │
                             B 空闲时：B 的 idle-rewake 钩子(asyncRewake)阻塞监听未读
                             → 真有未读 exit 2 触发 asyncRewake 唤醒 B → 钩子投递（§9）
-另：channel 服务器(研究预览)把邻居新消息实时 PUSH 进 B 的 <channel> 上下文（§8，从不 commit）
+另：`channel` server（`neighbors` 插件的第二个 server）把邻居新消息实时 PUSH 进 B 的 `<channel>` 上下文（§8，从不 commit）
 在线发现：LivenessStore 心跳新鲜度(§6)为真值，~/.claude/sessions/<pid>.json 进程注册表为本机快路径
 ```
 
 - **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。默认后端是 `<锚>/.claude/neighbors/` 下的文件；可选 Redis 后端（跨机）。
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时经存储层读未读并注入上下文（§9）。
 - **唤醒**：会话空闲时由 Stop+SessionStart 钩子以 asyncRewake 后台跑 idle-rewake；有未读（或 transient lock/reply 等待满足）即 exit 2 唤醒（§10，默认开）。
-- **推送（研究预览）**：可选 `channel` 服务器在 CC 启用 development-channels 时把邻居新消息实时推入 `<channel>`（§8），与钩子投递共存、自身从不 commit。
+- **推送**：`neighbors` 插件内置第二个 `channel` server，在 CC 启用 development-channels（`--dangerously-load-development-channels` 或等效补丁）时把邻居新消息实时推入 `<channel>`（§8），与钩子投递共存、自身从不 commit。
 - **发现**：靠 `LivenessStore` 的心跳新鲜度判断"谁在线/可投递"，进程注册表退为本机 DEAD 快路径（§6）。
 - 收发**只依赖存储层**，与进程注册表解耦：注册表失效只影响"在线发现"，不影响已知别名间的投递。
 
@@ -29,7 +29,7 @@
 
 - **`common/lib/`** = **单一真值**。所有领域逻辑（存储端口、消息流、锁、心跳、配置、文案）都在此，仅依赖 `node:` 内建 + 本目录（按需 `await import('redis')`）。
 - **`plugins/neighbors/scripts/lib/`** = 构建时由 `build/build.mjs::assembleLib` **字节镜像**自 `common/lib`（先整删再逐文件复制，含 `storage/` 子树）。**钩子裸跑**（零依赖），按 `./lib` 解析此镜像——改 `common/lib/*` 后须 `npm run build` 重镜像，`tests/bundle-freshness.test.mjs` 守一致性。**绝不手改镜像**（会被覆盖）。
-- **两个 MCP bundle**：`mcp/neighbors-server.bundle.mjs`（`chat`）、`mcp/channel-server.bundle.mjs`（`channel`），esbuild 把入口 + `common/lib` + SDK/zod 内联成自包含单文件，`external:['redis']`（保 FS 路径零依赖、拷贝即装；redis 仅运行时按需加载）。
+- **两个 MCP bundle**（同属 `neighbors` 插件）：`mcp/neighbors-server.bundle.mjs`（`chat`）、`mcp/channel-server.bundle.mjs`（`channel`），esbuild 把入口 + `common/lib` + SDK/zod 内联成自包含单文件，`external:['redis']`（保 FS 路径零依赖、拷贝即装；redis 仅运行时按需加载）。
 - **`common/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noNeighbors()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`common/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
 
 ## 4. 作用域与锚定（`common/lib/paths.mjs`）
@@ -88,7 +88,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 ## 6. 身份、在线发现与三态存活
 
-- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名（`channel` 的 `reply` 同此机制）。
+- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。
 - **三态存活**（`heartbeat.mjs`）：活动期钩子打拍、等待期 transient watcher tick 打拍（纯空闲不打拍）。`aliveState(alias)` 据 beat 新鲜度 × pid 给 **ENGAGED**（近期活动）/ **AMBIGUOUS**（pid 活但 beat 陈旧：空闲/卡死，保守视活）/ **DEAD**（无存活）。天花板：心跳证进程存活、非"循环在推进"，空闲覆盖靠 pid 兜底。窗口 `HEARTBEAT_TTL`（30s，ENGAGED）/ `SESSION_DEAD_TTL`（1800s，DEAD 宽窗）。
 - **在线发现（枚举倒置）**：真值源 = `LivenessStore.listFresh()`（`sessions.mjs::onlineAliases` 筛同作用域 + 有别名 + 新鲜者）；`~/.claude/sessions/<pid>.json` 进程注册表退为**本机 DEAD 快路径**（`process.kill(pid,0)` 验活），破除"枚举依赖注册表"的循环。
 - **韧性降级**：注册表有 `.json` 却无一具期望结构（疑似平台升级改格式）→ `registryLooksStale()` 真，`list` 给"在线发现可能已失效、请更新插件"提示。收发不受影响。
@@ -108,9 +108,9 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**精简绝对时间**（`[YYYY-]MM-DD HH:MM:SS` 含秒，仅跨年带年份，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。
 
-## 8. channel 推送服务器（研究预览；server 名 `channel`；`mcp/channel-server.mjs`）
+## 8. channel 推送服务器（server 名 `channel`；`neighbors` 插件的第二个 server；`plugins/neighbors/mcp/channel-server.mjs`）
 
-独立 MCP 服务器，与 `chat`（§7）并存、非替代。声明 `claude/channel` 能力，把邻居新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件），并提供两向 `reply` 工具（`from` 由服务器从 `CLAUDE_CODE_SESSION_ID` 解析注入，底层调 `chat` 的 `handlers.send`）。
+与 `chat`（§7）同属 `neighbors` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把邻居新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复邻居走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
 
 - **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 兜底 tick。扫广播 + 信箱 `new∪cur`（扫 `cur` 必须：钩子可能已 `new→cur`），对 `_order` 大于游标且 `from!==自己` 者逐条经 `notifications/claude/channel` 推送。**绝不 commit/moveMessage**（只读+推+推进 chan 游标）。
 - **广播防惊群（`m.wake`）**：channel 推送=唤醒 idle 不可分（接收侧无 hook 拦截、推送即触发回合）。私信经 channel = 定向唤醒一个会话（对）；广播经 channel = 唤醒全体（惊群）。故：
@@ -120,9 +120,9 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
   - 推/醒资格判定用共享谓词 `broadcastShouldWake(m)=!!(m && m._order!=null && m.wake)`（`deliver.mjs`，与 `hasUnread` §9 共用，单点化防 `!m.wake` 散写漂移；`from!==alias` 不并入谓词、留各调用点）。
   - **命门**：广播游标水位 `maxB` 推进**与 wake 无关**——必须无条件越过 `wake:false` 广播，否则游标卡死、后续 `wake:true` 区间错乱。
 - **独立游标 + 稀疏跳过（不变量）**：`.cursors/<sid>.chan.json` 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`（缺省全 null）。`broadcast/inbox`=已推 max `_order`；`*Base`=启动时 max（init 写一次、永不变）。`channelPushed(sid,m)`：推送区间 `Base < _order <= cursor`；**`wake:false` 广播恒返 false**（它不经 channel、钩子全权投递）——化解单值游标无法表达"推了 A、C 跳过中间 wake:false 的 B"的丢消息冲突。Base=null（channel 从未启动）亦恒 false。**绝不**调 `collectUnread`/`commit`。
-- **去重共存（`DELIVERY_MODE`）**：channel 与钩子并行本会"同一条既推送、又钩子注入"重复显示。channel server operational 时写 `channelLive` 标记（内容=mode、mtime=心跳、TTL 60s、30s 刷新）。`channelMode(sid)==='channel'` 时 `on-stop`/`on-post-tool-use` 抑制 channel 已推消息的钩子重注入（按 `channelPushed` 判定），仍 `commit` 推进读状态、不丢。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以**「启用 `neighbors-channel` 插件」作 Tier1 断言**：该插件 `plugin.json` 默认 `DELIVERY_MODE=channel`（启用即断言用 channel 投递），其 `.mcp.json` 转发该值；核心 `neighbors` 插件默认 `auto`（不去重，保守）。未正确启动 channel（缺 `--dangerously-load-development-channels`）者应设 `DELIVERY_MODE=hooks` 或停用插件，以免抑制实际未送达的消息。
-- **别名启动竞态**：`.self` 由 SessionStart 写、MCP 启动时可能未就绪——`resolveAlias` 轮询至非空或预算耗尽（~10s）。先 `connect`（`reply` 立即可用），别名就绪后才武装监听。
-- **门控（研究预览）**：仅 Anthropic 鉴权；自定义插件默认不在 channels 白名单，故**只有 CC 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**；不带标志时服务器仍连、`reply` 仍可用，推送**静默丢弃**（best-effort）。
+- **去重共存（`DELIVERY_MODE`）**：channel 与钩子并行本会"同一条既推送、又钩子注入"重复显示。channel server operational 时写 `channelLive` 标记（内容=mode、mtime=心跳、TTL 60s、30s 刷新）。`channelMode(sid)==='channel'` 时 `on-stop`/`on-post-tool-use` 抑制 channel 已推消息的钩子重注入（按 `channelPushed` 判定），仍 `commit` 推进读状态、不丢。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以 `DELIVERY_MODE` 旋钮决定去重：`neighbors` 插件 `plugin.json` 默认 `channel`，`.mcp.json` 把该值转发给 channel server → 写 mark=channel → 钩子去重；`auto`=让位但不内容去重（保守，会重复显示）；`hooks`=忽略 channel。若推送实际未生效（缺 `--dangerously-load-development-channels` 或等效补丁）请设 `hooks`，以免去重抑制了实际未送达的消息。
+- **别名启动竞态**：`.self` 由 SessionStart 写、MCP 启动时可能未就绪——`resolveAlias` 轮询至非空或预算耗尽（~10s）。先 `connect`（连接不被别名解析阻塞），别名就绪后才武装监听。
+- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**须 CC 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`，或等效补丁）启动推送才生效**；不带标志时服务器仍连（纯推送泵、无工具），推送**静默丢弃**（best-effort）。
 
 ## 9. 钩子与投递（`scripts/on-*.mjs`、`deliver.mjs`、`hooks/hooks.json`）
 
@@ -205,7 +205,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `LOCK_WAIT_TIMEOUT` | number 秒 | `120` | 等锁兜底唤醒超时。**liveness，强制非 0** |
 | `REQUEST_DEFAULT_TIMEOUT` | number 秒 | `300` | 等应答兜底唤醒超时。**liveness，强制非 0** |
 | `MAX_TRANSIENT_WATCHERS` | number | `4` | 每会话并存临时 watcher（等锁/应答）上限 |
-| `DELIVERY_MODE` | string | `auto`＊ | `auto`（不去重）/ `channel`（channel 已推则钩子去重）/ `hooks`（忽略 channel）。＊核心插件默认 `auto`；**`neighbors-channel` 插件默认 `channel`**（启用即断言），见 §8 |
+| `DELIVERY_MODE` | string | `channel`＊ | `channel`（channel 已推则钩子去重）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server），见 §8 |
 
 **存储/路径 env（非 config.mjs、非 userConfig，靠进程环境继承）**：`STORAGE_BACKEND` / `STORAGE_BACKEND_<PORT>`（fs/redis，默认 fs）、`REDIS_URL`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）。
 
@@ -223,5 +223,5 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名由服务器从会话 sid 解析（非模型自报）、仍非对抗防御；限频等是协作自律、非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **idle 唤醒 best-effort**：`hook` 模式靠 asyncRewake（CC 未文档化内部机制，随版本可能变）；`agent` 模式靠自武装 + re-arm。漏唤醒退回"下次活动才收到"、不丢，非保证送达。
-- **`channel` 研究预览**：仅 Anthropic 鉴权、须 `--dangerously-load-development-channels` 生效；不带标志 `reply` 仍可用、推送静默丢弃。广播经 channel 唯 `wake:true`（专门惊群广播）才推/醒，`wake:false` 广播永不经 channel（§8）。`channel` 自身从不 commit。机制随版本可能变。
+- **`channel` 推送**：CC channels 须 `--dangerously-load-development-channels`（或等效补丁）生效；不带标志服务器仍连（纯推送泵、无工具）、推送静默丢弃。广播经 channel 唯 `wake:true`（专门惊群广播）才推/醒，`wake:false` 广播永不经 channel（§8）。`channel` 自身从不 commit。机制随版本可能变。
 - **subagent 非邻居**：Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，不能作可寻址独立通信方（至多借宿主单向代发）。详见 [SUBAGENT.md](SUBAGENT.md)。

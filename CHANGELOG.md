@@ -148,3 +148,14 @@
 - **向后兼容**：旧锁/旧 wait 无 `ns` 字段一律视作 `path`（`?? 'path'` 默认贯穿全部读 ns 站点 + Lua），消除升级期双授；path 锁 lockId 字节不变 → 零孤儿。无需清库。
 
 实现分 4 阶段提交，每阶段独立绿 + 独立对抗复审；全套 548/548 绿（含 FS+Redis 锁/订阅/交接 parity、op/跨域/旧锁兼容、notify all/one、handed/freed outcome）。
+
+## 合并 `neighbors-channel` 进 `neighbors`（留两 server）· 删冗余 `reply` 工具（06-17）
+
+### Changed
+- **`channel` 由独立插件并入核心 `neighbors` 插件**：原 `neighbors-channel` 插件删除，`channel` server 移入 `plugins/neighbors/mcp/channel-server.mjs`，单个 `neighbors` 插件的 `.mcp.json` 同时注册 `chat`+`channel` 两 server（仍两进程，故障隔离不变）。`marketplace.json` 收为单插件。动机：用户给 CC 打补丁使 channel 推送恒落地、不再需手动启用标志，独立插件的三条理由（门控 opt-in / 研究预览 / "装插件即去重断言"）全部消失，独立插件只剩 userConfig 重复声明 + 两步安装的成本。
+- **`DELIVERY_MODE` 由「插件存在即断言」转为旋钮，默认 `channel`**：合并后单 `neighbors` 插件 `plugin.json` 默认 `channel`（原核心 `auto` / 原 channel 插件 `channel` 的分歧消失），`.mcp.json` 转发给 channel server。`on-stop`/`on-post-tool-use` 去重门（`channelMode==='channel'`）**零改** → 去重行为完全保持。
+
+### Removed
+- **`reply` 工具删除（折叠进 `send`）**：`reply` 是 `chat.send` 的严格子集（参数仅少 `expects_reply`，底层同走 `send-core.sendMessage`），两 server 并存时纯属重复工具面。删除后 `channel` server 退化为**纯推送泵、零工具**（不广播 `tools` 能力），回复邻居一律走 `chat` 的 `send`。`messages.mjs` 的 `descReply` 随之移除；`channelInstructions` 文案改「用 send 工具」。
+
+全套 561/561 绿（含合并后单 `.mcp.json` 双 server 边界、零工具 server 不协商 tools 能力、channel bundle 新路径 install-by-copy 自包含、`DELIVERY_MODE` 默认 channel）。

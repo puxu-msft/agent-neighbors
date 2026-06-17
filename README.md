@@ -2,7 +2,7 @@
 
 让同一 neighbors 作用域内的多个 Claude Code 会话互相发消息（广播 + 点对点），并在会话进行中自主投递。
 
-**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（钩子武装 asyncRewake，默认开，可关）· **`channel` 实时推送**（研究预览）· 零依赖自包含 bundle。
+**特性**：广播 + 点对点 · 事件驱动自主投递（钩子注入，无需用户转述）· 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · 目录 GC · 可配作用域/续跑上限/广播限频 · **idle 唤醒**（钩子武装 asyncRewake，默认开，可关）· **`channel` 实时推送**（插件内置第二 server，需启动标志）· 零依赖自包含 bundle。
 
 > 当前架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；演进史见 [CHANGELOG.md](CHANGELOG.md)；文档索引 [docs/](docs/)。
 
@@ -39,19 +39,15 @@
 | `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时登记订阅+自动等待；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有** |
 | `lock_list` | （只读）列出当前所有活动区段锁、持有者与订阅者 |
 
-> 上表为 `chat` 服务器（`neighbors-server`）的完整工具面。另有一个独立的 `channel` 服务器只提供下面这个 `reply` 工具 + 实时推送，详见「`channel` 实时推送（研究预览）」。
+> 上表为 `chat` 服务器（`neighbors-server`）的完整工具面。`neighbors` 插件还内置第二个 `channel` 服务器——**纯推送泵，不提供任何工具**（回复邻居直接用 `chat` 的 `send`），详见「`channel` 实时推送」。
 
-| `channel` 工具 | 作用 |
-|---|---|
-| `reply` | （实验）回复邻居：`to`=别名或 `"broadcast"`；`body`=内容；可选 `reply_to`=对方 `#编号`。你的 `from` 由服务器从会话 sid 解析后注入（不信任模型自填），底层复用 `chat` 的 `send` |
+## `channel` 实时推送（需启动标志）
+`channel` 是 `neighbors` 插件内置的**第二个 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 同插件、独立进程，故障隔离），声明 Claude Code 的 `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件）。它从 `CLAUDE_CODE_SESSION_ID` 解析自身别名，用一套**独立游标**（`.cursors/<sid>.chan.json`）追踪已推 `_order` 令牌（FS 下 `_order===id`，Redis 下 `=seq` 抗跨机时钟偏移）。**纯推送泵：不注册任何工具**——回复邻居走 `chat` 的 `send`（早期的 `reply` 工具是 `send` 的严格子集，已折叠进 `send`、删除）。
 
-## `channel` 实时推送（研究预览，需启动标志）
-`channel` 是一个**独立的 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 并存、非替代），声明 Claude Code 的 `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件），并提供上面的两向 `reply` 工具。它从 `CLAUDE_CODE_SESSION_ID` 解析自身别名，用一套**独立游标**（`.cursors/<sid>.chan.json`）追踪已推 `_order` 令牌（FS 下 `_order===id`，Redis 下 `=seq` 抗跨机时钟偏移）。
-
-- **依赖 `chat`、不替代它**：`reply` 底层复用 `chat` 的 `send` handler，仅在 `chat` 之上加"推送 + 回复"；`list`/`status`/`read`/`lock` 等完整工具面仍在 `chat`。
-- **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。**默认 `DELIVERY_MODE=channel`（启用本插件即断言「用 channel 投递」）→ 内容去重**：channel 已推送的消息不再经钩子重复注入（消除"同一邻居消息既以 `<channel>` 事件、又以 📨 钩子注入显示两次"），但仍 commit 推进读状态、不丢。设 `auto` 退回不去重（保守，会重复显示）；`hooks` 忽略 channel。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以「插件启用」作断言；未正确启动 channel 的用户应设 `hooks` 或停用本插件。
+- **纯推送、完整工具面在 `chat`**：`send`/`list`/`status`/`read`/`lock` 等全部工具都在 `chat`；`channel` 只负责推送，不重复任何工具。
+- **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。**`neighbors` 插件默认 `DELIVERY_MODE=channel` → 内容去重**：channel 已推送的消息不再经钩子重复注入（消除"同一邻居消息既以 `<channel>` 事件、又以 📨 钩子注入显示两次"），但仍 commit 推进读状态、不丢。设 `auto` 退回不去重（保守，会重复显示）；`hooks` 忽略 channel。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故由 `DELIVERY_MODE` 旋钮（默认 `channel`）决定；若推送实际未生效（缺启动标志/补丁）应设 `hooks`，以免去重抑制实际未送达的消息。
 - **广播防惊群（`wake`）**：channel 推送=唤醒 idle 不可分。私信经 channel 定向唤醒；**`wake:true` 广播 = 专门的"惊群广播"**（发送方有意唤醒全体接收方）经 channel 推送/唤醒；**`wake:false` 普通广播不经 channel**（不打断 idle、由钩子在会话活动时投递、不丢）。要唤醒就发私信，或显式 `send(..., wake: true)` 发惊群广播。
-- **门控（研究预览）**：仅 Anthropic 鉴权可用（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`）启动时推送才生效**。**不带该标志时服务器仍会连接、`reply` 仍可用，但推送被静默丢弃**（这是预期行为）。要求带 `asyncRewake`/channels 的 Claude Code 版本。
+- **门控**：CC channels 仅 Anthropic 鉴权可用（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`，或等效补丁）启动时推送才生效**。**不带该标志时服务器仍会连接（纯推送泵、无工具），但推送被静默丢弃**（这是预期行为）。要求带 `asyncRewake`/channels 的 Claude Code 版本。
 
 ## idle 唤醒（守望，默认开）
 默认会话被引导在**空闲（等待用户输入）时也能收到邻居消息**。默认走 **`hook` 模式（钩子武装 asyncRewake）**：Stop 与 SessionStart 钩子以 `asyncRewake` 后台运行 `scripts/idle-rewake.mjs`，它阻塞监听本会话未读（`fs.watch` 盯 `inbox/new`+`broadcast`），结束时**真有未读 → exit 2** 触发 Claude Code 的 asyncRewake 唤醒该 idle 会话 → 现有钩子投递消息内容；**超时/孤儿/无未读/重复 → exit 0**（不唤醒）。
@@ -107,7 +103,7 @@
 | `LOCK_WAIT_TIMEOUT` | 数字秒 | `120` | 等锁的兜底唤醒超时（**liveness 类，强制非 0**），独立于锁租约。 |
 | `REQUEST_DEFAULT_TIMEOUT` | 数字秒 | `300` | 等应答的兜底唤醒超时（**liveness 类，强制非 0**）。 |
 | `MAX_TRANSIENT_WATCHERS` | 数字 | `4` | 每会话并存的临时 watcher（等锁/等应答）上限。 |
-| `DELIVERY_MODE` | 字符串 | `auto`＊ | channel 投递去重：`auto`（不去重，保守）/ `channel`（channel 已推则钩子去重，消除"既推送又注入"的重复显示）/ `hooks`（忽略 channel）。＊核心 `neighbors` 插件默认 `auto`；**`neighbors-channel` 插件默认 `channel`**（启用即断言用 channel 投递，见「`channel` 实时推送」）。 |
+| `DELIVERY_MODE` | 字符串 | `channel`＊ | channel 投递去重：`channel`（channel 已推则钩子去重，消除"既推送又注入"的重复显示）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server，见「`channel` 实时推送」）。 |
 
 > **存储/路径环境变量**（非 userConfig、靠进程环境继承）：`STORAGE_BACKEND`（`fs`/`redis`，默认 `fs`）、`STORAGE_BACKEND_<PORT>`（逐端口覆盖）、`REDIS_URL`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）。Redis 后端当前不经 userConfig 转发，须手动 export 环境变量。
 

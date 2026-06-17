@@ -13,7 +13,7 @@ npm test                 # node --test，全部用例 + 覆盖率
 npm run build            # 重建自包含 bundle（见下）
 ```
 
-共享 lib 的唯一真源是 `common/lib/*`（仅 node: 内建、零依赖）。改动 `common/lib/*` 或任一 `plugins/*/mcp/*.mjs` 后**必须** `npm run build` 并提交——构建会 (1) 把 `common/lib` 装配成 `plugins/neighbors/scripts/lib/`（**生成物，勿手改**；核心插件的钩子运行时按 `./lib` 加载它），(2) esbuild 把两个 server 打成自包含的 `plugins/neighbors/mcp/neighbors-server.bundle.mjs` 与 `plugins/neighbors-channel/mcp/channel-server.bundle.mjs`（内联 SDK/zod/common-lib，运行时零依赖）。`tests/bundle-freshness.test.mjs` + CI 守护两个 bundle 及 `plugins/neighbors/scripts/lib` 拷贝与源码字节一致；漂移即红。请在 **linux-x64 + 锁定依赖版本**下构建以保证字节可复现。
+共享 lib 的唯一真源是 `common/lib/*`（仅 node: 内建、零依赖）。改动 `common/lib/*` 或任一 `plugins/neighbors/mcp/*.mjs` 后**必须** `npm run build` 并提交——构建会 (1) 把 `common/lib` 装配成 `plugins/neighbors/scripts/lib/`（**生成物，勿手改**；核心插件的钩子运行时按 `./lib` 加载它），(2) esbuild 把两个 server 打成自包含的 `plugins/neighbors/mcp/neighbors-server.bundle.mjs`（`chat`）与 `plugins/neighbors/mcp/channel-server.bundle.mjs`（`channel`）（内联 SDK/zod/common-lib，运行时零依赖）。`tests/bundle-freshness.test.mjs` + CI 守护两个 bundle 及 `plugins/neighbors/scripts/lib` 拷贝与源码字节一致；漂移即红。请在 **linux-x64 + 锁定依赖版本**下构建以保证字节可复现。
 
 钩子脚本（`plugins/neighbors/scripts/on-*.mjs`）零依赖，无需打包。
 
