@@ -4,6 +4,7 @@
 // CLI 在 main() 设 env 后才动态 import 真适配器。设计:docs/superpowers/specs/2026-06-18-fs-to-redis-migration-design.md
 
 import { kvKey } from '../lib/storage/keys.mjs'
+import { aliveStateFromRec } from '../lib/sessions.mjs'
 
 // ULID 定长 26 字符,字典序==时间序。
 const byUlidIdAsc = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
@@ -94,4 +95,10 @@ export function applyEnv(o) {
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = o.to
   if (o.namespace) process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = o.namespace
   if (o.from) process.env.NEIGHBORS_DIR = o.from
+}
+
+// quiescent 判活:对源 listFresh 记录套 aliveStateFromRec(新鲜度 + 本机 PID),留 != DEAD 者。
+// 绕开 getLivenessStore()/onlineAliases() 单例——main() 此时 env 已指向 Redis 目标,单例会误查目标库。
+export function liveSessionsFrom(recs, aliveSids, deadLocalSids) {
+  return recs.filter((r) => aliveStateFromRec(r, aliveSids, deadLocalSids) !== 'DEAD')
 }

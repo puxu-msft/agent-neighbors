@@ -5,6 +5,7 @@ import { migrateBroadcast } from '../scripts/migrate-fs-to-redis.mjs'
 import { migrateInbox } from '../scripts/migrate-fs-to-redis.mjs'
 import { migrateStatus, migrateFsToRedis } from '../scripts/migrate-fs-to-redis.mjs'
 import { parseArgs, applyEnv } from '../scripts/migrate-fs-to-redis.mjs'
+import { liveSessionsFrom } from '../scripts/migrate-fs-to-redis.mjs'
 
 // 内存 fake MessageStore：按 channelKey 存数组;publish 盖递增 _order(模拟 Redis INCR seq)。
 function fakeMessageStore() {
@@ -164,4 +165,24 @@ test('applyEnv 把 flag 落到正确的 CLAUDE_PLUGIN_OPTION_* env;缺 --to 抛�
       if (k in saved) process.env[k] = saved[k]; else delete process.env[k]
     }
   }
+})
+
+test('liveSessionsFrom:fresh 记录算活、陈旧+无 PID 算 DEAD 被滤', () => {
+  // listFresh 形态记录:{sid,alias,ts,beat_ts,ageMs}
+  const fresh = { sid: 's1', alias: 'amber-fox', ageMs: 1000 }     // <HEARTBEAT_TTL(30s) → ENGAGED
+  const staleNoPid = { sid: 's2', alias: 'blue-jay', ageMs: 9_999_999 } // 超宽窗、无 PID → DEAD
+  const live = liveSessionsFrom([fresh, staleNoPid], new Set(['s1']), new Set())
+  assert.deepEqual(live.map((r) => r.alias), ['amber-fox'])
+})
+
+test('liveSessionsFrom:本机 PID 存活但 beat 陈旧 → AMBIGUOUS 仍算活(idle 会话)', () => {
+  const idleAlive = { sid: 's3', alias: 'idle-one', ageMs: 9_999_999 }
+  const live = liveSessionsFrom([idleAlive], new Set(['s3']), new Set()) // s3 在 aliveSids → AMBIGUOUS != DEAD
+  assert.deepEqual(live.map((r) => r.alias), ['idle-one'])
+})
+
+test('liveSessionsFrom:本机 PID 已死 → DEAD 被滤', () => {
+  const crashed = { sid: 's4', alias: 'gone', ageMs: 1000 }
+  const live = liveSessionsFrom([crashed], new Set(), new Set(['s4'])) // deadLocalSids 优先 → DEAD
+  assert.deepEqual(live, [])
 })
