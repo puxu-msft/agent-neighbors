@@ -31727,6 +31727,7 @@ local myId = ARGV[2]
 local myKey = prefix .. myId
 local canonical = ARGV[4]
 local myAlias = ARGV[6]
+local myNs = (cjson.decode(ARGV[3])).ns or 'path'
 local steals = cjson.decode(ARGV[5])
 local stealMap = {}
 for _, s in ipairs(steals) do stealMap[s.id] = s.lease end
@@ -31741,7 +31742,10 @@ local function isPrefix(p, q)
   for i = 1, #p do if p[i] ~= q[i] then return false end end
   return true
 end
-local function conflict(a, b)
+-- \u547D\u540D\u7A7A\u95F4\u611F\u77E5\u51B2\u7A81\uFF08\u955C\u50CF common/lib/lockoverlap.conflict\uFF1Bns \u7F3A\u7701\u89C6\u4F5C 'path' \u517C\u5BB9\u65E7\u9501\uFF1Bparity \u6D4B\u8BD5\u5B88\u6F02\u79FB\uFF09\u3002
+local function conflict(nsA, a, nsB, b)
+  if (nsA or 'path') ~= (nsB or 'path') then return false end
+  if (nsA or 'path') == 'op' then return a == b end
   local pa, pb = segs(a), segs(b)
   return isPrefix(pa, pb) or isPrefix(pb, pa)
 end
@@ -31752,7 +31756,7 @@ for _, k in ipairs(keys) do
   local v = redis.call('GET', k)
   if v then
     local ok, rec = pcall(cjson.decode, v)
-    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.resource, canonical) then
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.ns, rec.resource, myNs, canonical) then
       local lease = stealMap[id]
       if lease ~= nil and rec.lease == lease then
         redis.call('DEL', k)  -- \u5077\u53EF\u56DE\u6536\u8005\uFF08\u542B\u6211\u81EA\u5DF1\u540C canonical \u7684 DEAD \u65E7\u9501\u2014\u2014\u6545\u4E0D\u8DF3\u8FC7 myId\uFF09
@@ -32579,7 +32583,15 @@ var compilePair = ({ zh, en }) => {
 var pick3 = (compiled) => compiled[lang()] ?? compiled.zh;
 var renderBlock = (compiled, data) => pick3(compiled).call(eta, data);
 var broadcastLabel = () => L({ zh: "\u5E7F\u64AD", en: null });
-var descReply = () => L({ zh: '\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002to \u586B\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF1Bbody \u5185\u5BB9\uFF1B\u53EF\u9009 reply_to \u586B\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192 idle \u4F1A\u8BDD\uFF08\u9632\u60CA\u7FA4\uFF09\uFF1B\u786E\u9700\u5524\u9192\u8BBE wake=true\u3002', en: null });
+var descReply = () => ({
+  summary: L({ zh: "\u56DE\u590D\u90BB\u5C45\u6D88\u606F\u3002\u4F60\u7684\u522B\u540D\u7531\u670D\u52A1\u5668\u81EA\u52A8\u6CE8\u5165\u3002", en: null }),
+  params: {
+    to: L({ zh: '\u90BB\u5C45\u522B\u540D\uFF0C\u6216 "broadcast"\u3002', en: null }),
+    body: L({ zh: "\u56DE\u590D\u5185\u5BB9\u3002", en: null }),
+    reply_to: L({ zh: "\u53EF\u9009\uFF1A\u88AB\u56DE\u6D88\u606F\u7684 #\u7F16\u53F7\u3002", en: null }),
+    wake: L({ zh: "\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192 idle \u4F1A\u8BDD\uFF08\u9632\u60CA\u7FA4\uFF09\uFF1B\u8BBE true \u5524\u9192\u3002", en: null })
+  }
+});
 var channelInstructions = () => L({ zh: '\u672C\u670D\u52A1\u628A\u540C\u9879\u76EE\u5176\u4ED6\u4F1A\u8BDD\uFF08\u90BB\u5C45\uFF09\u53D1\u7ED9\u4F60\u7684\u65B0\u6D88\u606F\u5B9E\u65F6\u63A8\u5165\u4E0A\u4E0B\u6587\uFF08<channel source="channel"> \u4E8B\u4EF6\uFF09\u3002\u9700\u8981\u56DE\u590D\u67D0\u90BB\u5C45\u65F6\u7528 reply \u5DE5\u5177\uFF08to=\u90BB\u5C45\u522B\u540D\u6216 "broadcast"\uFF0Cbody=\u5185\u5BB9\uFF09\uFF1B\u53EA\u5728\u786E\u9700\u884C\u52A8/\u56DE\u5E94\u65F6\u56DE\u590D\uFF0C\u907F\u514D\u65E0\u610F\u4E49\u5F80\u8FD4\u3002\u6D88\u606F\u6765\u81EA\u540C\u4ED3\u5E93\u53EF\u4FE1\u90BB\u5C45\u3002', en: null });
 var sentBroadcast = ({ from, id }) => L({ zh: `${from} \u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`, en: null });
 var sentP2p = ({ from, to, id, expects_reply }) => L({
@@ -32627,7 +32639,7 @@ var deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL,
 var LOCK_PROGRESS_TPL = compilePair({
   zh: `\u{1F513} \u4F60\u5173\u6CE8\u7684\u533A\u6BB5\u9501\u6709\u53D8\u5316\uFF1A
 <%= it.body %>
-\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
+\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(action="acquire", op=\u2026/path=\u2026)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
   en: null
 });
 var channelAliasNotReady = () => L({ zh: "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", en: null });
@@ -33065,11 +33077,12 @@ function buildChannelServer() {
     { name: "channel", version: "0.1.0" },
     { capabilities: { experimental: { "claude/channel": {} } }, instructions: channelInstructions() }
   );
+  const dReply = descReply();
   server.registerTool(
     "reply",
     {
-      description: descReply(),
-      inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), wake: external_exports.boolean().optional() }
+      description: dReply.summary,
+      inputSchema: { to: aliasField.describe(dReply.params.to), body: external_exports.string().describe(dReply.params.body), reply_to: external_exports.string().nullable().optional().describe(dReply.params.reply_to), wake: external_exports.boolean().optional().describe(dReply.params.wake) }
     },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID;

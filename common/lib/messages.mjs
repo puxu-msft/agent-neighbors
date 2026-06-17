@@ -38,14 +38,51 @@ const renderBlock = (compiled, data) => pick(compiled).call(eta, data)
 export const currentTimeAnchor = (now) => L({ zh: `当前时间 ${nowStamp(now)}。`, en: null })
 export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'broadcast' 的收件方显示名（read 与 deliver 共用）
 
-// ════════ 工具/服务描述（registerTool description / server instructions；静态串、翻译/审计价值高） ════════
-export const descSend = () => L({ zh: '向邻居发送点对点消息或广播消息。to 填 "broadcast"（广播）或某邻居别名（点对点）。回复某条具体消息时，把它的 #编号（read/注入里每条前缀的 #xxxxxx）填入 reply_to，便于对方看清是回哪条。若确需对方回应，设 expects_reply=true（消息会标注“期待回应”；对方无相关信息时可不回，发起方可在超时后自行决定）。广播默认不打断 idle 会话（避免惊群）；若这条广播确需立即唤醒全体 idle 接收方，设 wake=true（私信始终唤醒、无需 wake）。', en: null })
-export const descList = () => L({ zh: '列出当前在线的邻居（包括你自己）、各自的状态自述。', en: null }) // 呈现给用户时排除自己
-export const descStatus = () => L({ zh: '更新你的状态自述，供其他邻居查看。', en: null })
-export const descRead = () => L({ zh: '手动查看最近消息（不影响自动投递）：默认 channel="all" 合并广播与你自己的信箱；channel 可限定 "broadcast" 或 "inbox"。as 填你的别名以读取私信（inbox）。', en: null })
-export const descLock = () => L({ zh: '认领/释放资源区段（路径前缀，advisory 协作锁）。op="acquire" 认领（被占且 wait=true 时返回“武装等待”指令）；op="release" 释放（仅持有者可）。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入该区段。查看活动锁用只读 lock_list。', en: null })
-export const descLockList = () => L({ zh: '列出当前所有活动的资源区段锁及其持有者与状态。', en: null })
-export const descReply = () => L({ zh: '回复邻居消息。to 填邻居别名或 "broadcast"；body 内容；可选 reply_to 填被回消息的 #编号。你的别名由服务器自动注入。广播默认不唤醒 idle 会话（防惊群）；确需唤醒设 wake=true。', en: null }) // channel-server
+// ════════ 工具/服务描述（registerTool） ════════
+export const descSend = () => ({
+  summary: L({ zh: '向邻居发送点对点消息或广播消息。', en: null }),
+  params: {
+    to: L({ zh: '收件方：点对点消息写邻居别名，广播消息写 "broadcast"。', en: null }),
+    body: L({ zh: '消息正文。', en: null }),
+    reply_to: L({ zh: '用于回复某条具体消息时，填被回复消息的 #编号，便于对方看清回的是哪条。', en: null }),
+    expects_reply: L({ zh: 'boolean. true 表示期待对方回应，发送后会短暂等待对方回复。仅用于点对点消息。', en: null }),
+    wake: L({ zh: 'boolean. 表示是否主动唤醒 idle 会话。私信始终唤醒。广播默认不唤醒（避免惊群）。', en: null }),
+  },
+})
+export const descList = () => L({ zh: '列出当前在线的邻居（包括自己）和各自的状态自述。', en: null }) // 呈现给用户 UI 时排除自己
+export const descStatus = () => ({
+  summary: L({ zh: '更新你的状态自述，供其他邻居查看。', en: null }),
+  params: { text: L({ zh: '自述内容。', en: null }) },
+})
+export const descRead = () => ({
+  summary: L({ zh: '查看最近消息。这不影响邻居消息的自动投递。', en: null }),
+  params: {
+    as: L({ zh: '你的别名；读取私信（inbox）时必填。', en: null }),
+    channel: L({ zh: '范围："all"（默认，广播+你的信箱）/ "broadcast" / "inbox"。', en: null }),
+    limit: L({ zh: '返回最近多少条（默认 20）。', en: null }),
+  },
+})
+export const descLock = () => ({
+  summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 lock_list。', en: null }),
+  params: {
+    action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）。', en: null }),
+    op: L({ zh: '锁目标（扁平命名空间）：一个精确操作名（如 "deploy"），仅与同名 op 锁冲突、不级联。与 path 二选一。', en: null }),
+    path: L({ zh: '锁目标（路径命名空间）：仓库相对路径前缀（如 "src/auth"），与重叠前缀的 path 锁级联冲突。与 op 二选一。', en: null }),
+    wait: L({ zh: 'acquire 被占时设 true：返回“武装等待”指令，区段释放或超时会自动唤醒你。', en: null }),
+    ttl_s: L({ zh: '锁租约秒数（0=用默认）。', en: null }),
+    note: L({ zh: '可选备注（如正在做什么），显示在 lock_list。', en: null }),
+  },
+})
+export const descLockList = () => L({ zh: '列出当前所有活动的资源区段锁及其持有者与状态。', en: null }) // 无参
+export const descReply = () => ({
+  summary: L({ zh: '回复邻居消息。你的别名由服务器自动注入。', en: null }),
+  params: {
+    to: L({ zh: '邻居别名，或 "broadcast"。', en: null }),
+    body: L({ zh: '回复内容。', en: null }),
+    reply_to: L({ zh: '可选：被回消息的 #编号。', en: null }),
+    wake: L({ zh: '广播默认不唤醒 idle 会话（防惊群）；设 true 唤醒。', en: null }),
+  },
+}) // channel-server
 export const channelInstructions = () => L({ zh: '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 reply 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。', en: null }) // channel-server 的 server instructions
 
 // ════════ chat MCP server（neighbors-server.mjs：send/list/status/read/lock/lock_list） ════════
@@ -99,27 +136,29 @@ const READ_TPL = compilePair({
 })
 export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join('\n') })
 
-// —— lock acquire/release：文案 + 错误 + op 错误 ——
-export const lockHeld = ({ resource, from, reentrant }) => L({ zh: `✅ 你现在持有 ${resource}${reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(op="release", resource="${resource}")。`, en: null })
+// —— lock acquire/release：文案 + 错误 + action 错误 ——
+// 锁目标参数渲染：op 锁 → op="..."；path 锁 → path="..."（ns 缺省视作 path，兼容旧记录）。
+const lockTargetArg = ({ ns, resource }) => (ns === 'op' ? `op="${resource}"` : `path="${resource}"`)
+export const lockHeld = ({ resource, ns, from, reentrant }) => L({ zh: `✅ 你现在持有 ${resource}${reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(action="release", ${lockTargetArg({ ns, resource })})。`, en: null })
 export const lockNotHeld = ({ resource, holder, state }) => L({ zh: `❌ 你未持有 ${resource}；当前持有者 ${holder}（${state}）。`, en: null })
 export const lockRetryHint = () => L({ zh: ' 可稍后重试，或改用不冲突的区段 / 广播协调。', en: null }) // 接 lockNotHeld 之后（不 wait 时）
 // 锁等待**两版语境变体**（别揉）：hook 自动唤醒 vs agent watcher-run 回退（含 --lock-free）。
 export const lockWaitsHook = () => L({ zh: '结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。', en: null })
-export const lockWaitsAgent = (resource) => L({ zh: `要在其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-free "${resource}"，然后结束本回合。`, en: null })
+export const lockWaitsAgent = ({ ns, resource }) => L({ zh: `要在其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-ns ${ns} --lock-free "${resource}"，然后结束本回合。`, en: null })
 export const lockReleased = (resource) => L({ zh: `✅ 已释放 ${resource}。`, en: null })
 export const lockNotFound = (resource) => L({ zh: `${resource} 当前无人持有，无需释放。`, en: null })
 export const lockNotYours = ({ resource, holder, from }) => L({ zh: `未释放：${resource} 由 ${holder} 持有，非你（${from}）所持。`, en: null })
 // 锁 re-acquire 强约定：被唤醒只表示"可以再试"、仍未持有——必须再 acquire、仅 ✅ 才可进入。
 // **此串与两个变体字节不同、勿并**：on-post(lockProgressInjection) 用通用占位 `resource=...`；watcher-run(lockFreeNextStep) 是"→ 下一步"前缀——三者各保措辞、各守 byte。
-export const lockReacquireWarning = ({ resource, from }) => L({ zh: `⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(op="acquire", resource="${resource}")，仅当返回 ✅ 才可进入该区段。`, en: null })
-export const unknownLockOp = (op) => L({ zh: `未知 op="${op ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。`, en: null })
-export const illegalResource = (msg) => L({ zh: `非法 resource：${msg}`, en: null }) // lock acquire/release 共用（真去重）
+export const lockReacquireWarning = ({ resource, ns, from }) => L({ zh: `⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(action="acquire", ${lockTargetArg({ ns, resource })})，仅当返回 ✅ 才可进入该区段。`, en: null })
+export const unknownLockAction = (action) => L({ zh: `未知 action="${action ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。`, en: null })
+export const illegalResource = (msg) => L({ zh: `非法锁目标：${msg}`, en: null }) // lock acquire/release 共用（真去重）
 
 // —— lock_list：空态 / 装配（行格式内联，含 note 可选支） ——
 export const noActiveLocks = () => L({ zh: '当前没有活动的资源锁。', en: null })
 // lockListBlock：anchor + "活动资源锁：" 头 + 每锁一行。行格式 = 具名双语 helper；模板多行布局。
-const lockListRow = ({ resource, holder, state, note }) => L({
-  zh: `- ${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）`,
+const lockListRow = ({ resource, ns, holder, state, note }) => L({
+  zh: `- ${ns === 'op' ? 'op:' : ''}${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）`,
   en: null,
 })
 const LOCK_LIST_TPL = compilePair({
@@ -151,8 +190,8 @@ export const deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_B
 
 // ════════ watcher-run 输出（watcher-run.mjs：transient/ambient 唤醒后的"下一步"与预览） ════════
 // lock-free "下一步"（timeout vs released 两子句；与 lockReacquireWarning / lockProgressInjection 是不同变体，别并）。
-export const lockFreeNextStep = ({ why, resource, alias }) => L({
-  zh: `→ 下一步：${why === 'timeout' ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；' : '锁可能已释放；'}必须再调 lock(op="acquire", resource="${resource}")，仅当返回 ✅ 才可进入该区段。`,
+export const lockFreeNextStep = ({ why, resource, ns, alias }) => L({
+  zh: `→ 下一步：${why === 'timeout' ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；' : '锁可能已释放；'}必须再调 lock(action="acquire", ${lockTargetArg({ ns, resource })})，仅当返回 ✅ 才可进入该区段。`,
   en: null,
 })
 // reply "下一步"（reply-arrived / responder-gone / timeout 三子句）。
@@ -167,12 +206,12 @@ export const ambientRearmIntro = () => L({ zh: '⟳ 你被邻居消息（或保�
 export const ambientRearmCmd = ({ root, sid, alias }) => L({ zh: `   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`, en: null })
 
 // ════════ on-post-tool-use 注入（on-post-tool-use.mjs：活动期顺带注入的锁/应答进展） ════════
-export const lockProgressLine = ({ resource, outcome }) => L({ zh: `• ${resource}（${outcome === 'timeout' ? '等待超时' : '可能已释放'}）`, en: null })
-// **坑：此 ⚠️ 串与 lockReacquireWarning / lockFreeNextStep 字节不同**——聚合多锁、无单一 resource，用通用占位 `resource=...`，独立勿并。
+export const lockProgressLine = ({ resource, ns, outcome }) => L({ zh: `• ${ns === 'op' ? 'op:' : ''}${resource}（${outcome === 'timeout' ? '等待超时' : '可能已释放'}）`, en: null })
+// **坑：此 ⚠️ 串与 lockReacquireWarning / lockFreeNextStep 字节不同**——聚合多锁、无单一 resource，用通用占位 `op=…/path=…`，独立勿并。
 const LOCK_PROGRESS_TPL = compilePair({
   zh: `🔓 你关注的区段锁有变化：
 <%= it.body %>
-⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(op="acquire", resource=...)，仅当返回 ✅ 才可进入该区段。`,
+⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(action="acquire", op=…/path=…)，仅当返回 ✅ 才可进入该区段。`,
   en: null,
 })
 export const lockProgressInjection = (lines) => renderBlock(LOCK_PROGRESS_TPL, { body: lines.join('\n') })
@@ -186,19 +225,19 @@ export const personaReplyNote = () => L({ zh: '注意：仅在你判断来自邻
 // personaBlock：纯拼接装配（无循环 → JS 模板字面，不上 Eta）。内联 6 句正文(intro/list/send/status/lock/read)，
 // 引用 replyNote(护栏②)/anchor/idleArm(护栏④)。装配顺序：intro→工具清单5句→replyNote→anchor→(可选)idleArm。
 export const personaBlock = ({ alias, replyNote, anchor, idleArm }) => L({
-  zh: `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：` +
-    '`list` 查看在线邻居及其当前任务；' +
-    '`send` 发送消息（`to` 填 "broadcast" 或某邻居别名）；' +
-    '`status` 更新你正在做什么——任务转向、完成、交接或下线时请诚实改它，别给邻居留过时的"进行中"；' +
-    '`lock`/`lock_list` 认领/查看区段锁，开工前避免与邻居改同一文件；' +
-    '`read` 手动翻看广播/私信历史（一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。' +
-    `${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
+  zh: `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：
+\`list\` 查看在线邻居及其当前任务；
+\`send\` 发送消息（\`to\` 填 "broadcast" 或某邻居别名）；
+\`status\` 更新你正在做什么——任务转向、完成、交接或下线时请诚实改它，别给邻居留过时的"进行中"；
+\`lock\`/\`lock_list\` 认领/查看区段锁，开工前避免与邻居改同一文件；
+\`read\` 手动翻看广播/私信历史（一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。
+${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
   en: null,
 })
 export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/read 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
 // idle-arm（旧 agent 模式）：与 watcherNotArmedHint / ambientRearmCmd 前缀不同——独立函数（护栏④）。
 export const personaIdleArmHint = ({ root, sid, alias }) => L({
-  zh: `【idle 唤醒】为使你在等待用户输入（idle）时也能收到邻居消息，请立刻用后台任务武装 watcher：以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`,
+  zh: `为使你处于 idle 状态（等待用户输入时）也能收到邻居消息，请立刻用后台任务武装 watcher。具体方法是：以 run_in_background 运行 \`node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}\`。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`,
   en: null,
 })
 

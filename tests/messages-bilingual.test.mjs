@@ -43,15 +43,32 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 
 // ════════ Task 4/5: accessors + simple functions ════════
 import {
-  noNeighbors, descSend, broadcastLabel, deliveryReminder,
+  noNeighbors, descList, broadcastLabel, deliveryReminder,
+  descSend, descStatus, descRead, descLock, descReply,
   sentBroadcast, sentP2p, lockHeld, lockNotYours, lockFreeNextStep, messageTooLong,
 } from '../common/lib/messages.mjs'
 
-test('static accessors: zh default, return non-empty strings', () => {
-  for (const f of [noNeighbors, descSend, broadcastLabel, deliveryReminder]) {
+test('static string accessors: zh default, return non-empty strings', () => {
+  for (const f of [noNeighbors, descList, broadcastLabel, deliveryReminder]) {
     assert.equal(typeof f, 'function')
     assert.equal(typeof f(), 'string')
     assert.ok(f().length > 0) // 只验"有内容"，不钉措辞——文本须能自由改
+  }
+})
+
+test('structured tool descriptions: summary + per-param describes (all non-empty), keys match schema fields', () => {
+  const cases = [
+    [descSend, ['to', 'body', 'reply_to', 'expects_reply', 'wake']],
+    [descStatus, ['text']],
+    [descRead, ['as', 'channel', 'limit']],
+    [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note']],
+    [descReply, ['to', 'body', 'reply_to', 'wake']],
+  ]
+  for (const [f, params] of cases) {
+    const d = f()
+    assert.equal(typeof d.summary, 'string'); assert.ok(d.summary.length > 0) // tool 描述非空
+    assert.deepEqual(Object.keys(d.params).sort(), [...params].sort()) // 参数键覆盖且仅这些（与 inputSchema 对齐）
+    for (const p of params) { assert.equal(typeof d.params[p], 'string'); assert.ok(d.params[p].length > 0) } // 每参描述非空
   }
 })
 
@@ -65,7 +82,7 @@ test('simple functions: destructured params, vars wired, branch differs', () => 
   assert.match(lockHeld({ resource: 'rr', from: 'me', reentrant: true }), /rr/) // resource 接线
   const lny = lockNotYours({ resource: 'rr', holder: 'hh', from: 'me' })
   for (const v of ['rr', 'hh', 'me']) assert.ok(lny.includes(v)) // 三变量接线
-  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'rr', alias: 'me' }), /lock\(op="acquire", resource="rr"\)/) // re-acquire 命令是功能契约（非装饰措辞）
+  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'rr', ns: 'path', alias: 'me' }), /lock\(action="acquire", path="rr"\)/) // re-acquire 命令是功能契约（非装饰措辞）
   assert.match(messageTooLong({ len: 9, max: 5 }), /9/) // 数值接线
   assert.match(messageTooLong({ len: 9, max: 5 }), /5/)
 })
@@ -106,7 +123,7 @@ test('lockProgressInjection: structure — head + body lines + reacquire-command
   const lines = lockProgressInjection(['• r1', '• r2']).split('\n')
   assert.equal(lines.length, 4) // 头 + 2 body + 警告
   assert.deepEqual(lines.slice(1, 3), ['• r1', '• r2'])
-  assert.match(lines[3], /lock\(op="acquire"/) // 警告含 re-acquire 命令契约（功能，非装饰措辞）
+  assert.match(lines[3], /lock\(action="acquire"/) // 警告含 re-acquire 命令契约（功能，非装饰措辞）
 })
 
 test('personaBlock: structure — alias wired, tool names listed, replyNote+anchor tail, optional idleArm', () => {

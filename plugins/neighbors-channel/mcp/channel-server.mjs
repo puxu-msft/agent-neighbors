@@ -65,9 +65,10 @@ export function buildChannelServer() {
     { name: 'channel', version: '0.1.0' },
     { capabilities: { experimental: { 'claude/channel': {} } }, instructions: channelInstructions() })
   // reply：回复邻居。别名由服务器从 sid 解析后注入（绝不信任模型给的 from），复用 send-core.sendMessage。
+  const dReply = descReply()
   server.registerTool('reply',
-    { description: descReply(),
-      inputSchema: { to: aliasField, body: z.string(), reply_to: z.string().nullable().optional(), wake: z.boolean().optional() } },
+    { description: dReply.summary,
+      inputSchema: { to: aliasField.describe(dReply.params.to), body: z.string().describe(dReply.params.body), reply_to: z.string().nullable().optional().describe(dReply.params.reply_to), wake: z.boolean().optional().describe(dReply.params.wake) } },
     async ({ to, body, reply_to, wake }) => {
       const sid = process.env.CLAUDE_CODE_SESSION_ID
       const from = await resolveAlias(sid, aliasResolveBudget())

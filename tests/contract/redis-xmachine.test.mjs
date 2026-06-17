@@ -59,8 +59,8 @@ t('排序抗时钟偏移：机器A 发"晚序"ULID、机器B 后发"早序"ULID 
 t('锁跨机原子：两机并发抢重叠区段 → 恰一胜（无跨进程双授）', async () => {
   await liveSession('sA', 'mach-a'); await liveSession('sB', 'mach-b')
   const [a, b] = await Promise.all([
-    lockAcquire('src/shared', 'mach-a'),
-    lockAcquire('src/shared/sub', 'mach-b'),
+    lockAcquire('path', 'src/shared', 'mach-a'),
+    lockAcquire('path', 'src/shared/sub', 'mach-b'),
   ])
   assert.equal([a, b].filter((r) => r.held).length, 1, '跨机重叠并发应恰一胜')
 })

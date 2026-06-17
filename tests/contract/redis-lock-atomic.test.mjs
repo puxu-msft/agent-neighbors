@@ -33,11 +33,11 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const rec = (id, canonical, holder, lease) => ({
-  resource: canonical, holder_alias: holder, acquired_ts: new Date(Date.now()).toISOString(), ttl_s: 0, lease,
+const rec = (id, canonical, holder, lease, ns = 'path') => ({
+  resource: canonical, ns, holder_alias: holder, acquired_ts: new Date(Date.now()).toISOString(), ttl_s: 0, lease,
 })
-const acq = (store, id, canonical, holder, steals = [], lease = `lease-${id}`) =>
-  store.acquireExclusive({ id, rec: rec(id, canonical, holder, lease), canonical, holderAlias: holder, steals })
+const acq = (store, id, canonical, holder, steals = [], lease = `lease-${id}`, ns = 'path') =>
+  store.acquireExclusive({ id, rec: rec(id, canonical, holder, lease, ns), canonical, holderAlias: holder, steals })
 
 t('单赢者：嵌套重叠链 N 并发 acquireExclusive → 恰 1 个 held（原子 scan+create）', async () => {
   const store = getLockStore()
@@ -66,6 +66,34 @@ t('overlap parity：父子冲突（src/auth vs src/auth/login）→ 第二者被
   assert.equal(b.held, false)
   assert.equal(b.holder, 'h1')
   assert.equal(b.conflictResource, 'src/auth')
+})
+
+// ns parity（Lua conflict 镜像 JS lockoverlap.conflict 的命名空间感知；真 Redis = 独立 oracle，非自洽）。
+t('ns parity：同名 op 冲突（Lua conflict 精确名）→ 第二者被挡', async () => {
+  const store = getLockStore()
+  assert.equal((await acq(store, 'o1', 'deploy', 'h1', [], 'L1', 'op')).held, true)
+  const b = await acq(store, 'o2', 'deploy', 'h2', [], 'L2', 'op')
+  assert.equal(b.held, false, '同名 op 应冲突')
+  assert.equal(b.holder, 'h1')
+})
+t('ns parity：异名 op 不冲突 + op 无前缀级联', async () => {
+  const store = getLockStore()
+  assert.equal((await acq(store, 'o1', 'deploy', 'h1', [], 'L1', 'op')).held, true)
+  assert.equal((await acq(store, 'o2', 'migrate', 'h2', [], 'L2', 'op')).held, true, '异名 op 不冲突')
+  assert.equal((await acq(store, 'o3', 'deploy.staging', 'h3', [], 'L3', 'op')).held, true, 'op 无前缀级联')
+})
+t('ns parity：跨命名空间 op/path 同名不冲突', async () => {
+  const store = getLockStore()
+  assert.equal((await acq(store, 'pp', 'deploy', 'h1', [], 'L1', 'path')).held, true)
+  assert.equal((await acq(store, 'oo', 'deploy', 'h2', [], 'L2', 'op')).held, true, 'op:deploy 与 path:deploy 不冲突')
+})
+t('ns parity：旧记录无 ns 字段 → Lua 默认 path（与新 path 锁正常冲突）', async () => {
+  const store = getLockStore()
+  // 旧锁：rec 不含 ns 字段（模拟升级前记录）。Lua `rec.ns or 'path'` 应判其为 path → 与新 path 子区段冲突。
+  await store.tryCreate('legacy', { resource: 'src/auth', holder_alias: 'h1', acquired_ts: new Date().toISOString(), ttl_s: 0, lease: 'L1' })
+  const b = await acq(store, 'mine', 'src/auth/login', 'h2', [], 'L2', 'path')
+  assert.equal(b.held, false, '旧无-ns 锁默认 path → 与新 path 锁冲突')
+  assert.equal(b.holder, 'h1')
 })
 
 t('偷可回收：steals 含匹配 lease → 偷旧锁并建己 held；旧锁消失', async () => {

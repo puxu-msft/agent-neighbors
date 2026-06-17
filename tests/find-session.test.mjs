@@ -176,7 +176,7 @@ test('filter=online 留 ENGAGED+AMBIGUOUS（pid 活）', async () => {
 
 test('附带该别名持有的锁', async () => {
   writeSelf('s-l', 'jade-owl', NOW); registerAlive('s-l')
-  const got = await lockAcquire('common/lib/foo.mjs', 'jade-owl')
+  const got = await lockAcquire('path', 'common/lib/foo.mjs', 'jade-owl')
   assert.equal(got.held, true)
   const r = await describeSessions({ query: 'jade-owl', now: NOW }) // now 注入贯穿 lockList→reclaimable → 确定性、无时间炸弹
   assert.equal(r.sessions[0].locks.length, 1)

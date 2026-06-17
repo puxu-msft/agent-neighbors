@@ -2,14 +2,18 @@
 // 存活/租约用心跳（§heartbeat）：持有者 beat 自动续约；DEAD 或超 LOCK_HOLD_TTL 未活动 → 可回收。
 // 同资源 acquire 在进程内经 withKeyLock(acquire:id) 串行，消除 verify-min 的异步让步交错。
 import { createHash, randomUUID } from 'node:crypto'
-import { canonicalizeResource } from './paths.mjs'
 import { conflict } from './lockoverlap.mjs'
 import { aliveState, lastBeatMs } from './heartbeat.mjs'
 import { lockHoldTtl } from './config.mjs'
 import { getLockStore } from './storage/index.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 
-export function lockId(canonical) { return createHash('sha256').update(canonical).digest('hex').slice(0, 16) }
+// lockId 非对称（向后兼容）：path 锁 = sha256(canonical)（与旧版字节相同 → 既有 path 锁 id 不变、零孤儿）；
+// op 锁 = sha256('op:'+canonical)。op 名禁 ':'、path canonical 不含 ':' → 两命名空间 id 永不撞。
+export function lockId(ns, canonical) {
+  const input = ns === 'op' ? `op:${canonical}` : canonical
+  return createHash('sha256').update(input).digest('hex').slice(0, 16)
+}
 
 // LockStore.list 返回全部记录；锁记录须含字符串 resource + holder_alias（滤掉别名认领记录/畸形项）。
 function isLockRec(rec) { return rec && typeof rec.resource === 'string' && typeof rec.holder_alias === 'string' }
@@ -28,10 +32,9 @@ async function reclaimable(rec, now = Date.now()) {
   return false
 }
 
-function overlapsCanon(resA, canonB) {
-  let ca
-  try { ca = canonicalizeResource(resA) } catch { return false }
-  return conflict(ca, canonB)
+// 锁记录 rec 与目标 {ns,canonical} 是否冲突（命名空间感知；rec.ns 缺省视作 path，兼容升级前无 ns 字段的旧锁）。
+function overlaps(rec, ns, canonical) {
+  return conflict({ ns: rec.ns, canonical: rec.resource }, { ns, canonical })
 }
 const keyOf = (r) => `${r.acquired_ts}|${r.id}` // 总序：早 acquired_ts 优先，同则 id 字典序
 
@@ -41,68 +44,66 @@ const keyOf = (r) => `${r.acquired_ts}|${r.id}` // 总序：早 acquired_ts 优�
 //    （端口无关、保 per-port 混用），仅「偷可回收 + 残留重叠即中止 + 建己」由后端单段原子提交，
 //    天然消除跨进程双授，无需 in-process mutex/verify-min。
 //  · 否则（FS 同机）→ 走 acquireViaScan：整个重试循环在 withKeyLock(acquire:id) 内串行 + verify-min 总序去重。
-export function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
-  const canonical = canonicalizeResource(resource)
-  const id = lockId(canonical)
+export function lockAcquire(ns, canonical, holderAlias, { ttlS = 0, note } = {}) {
+  const id = lockId(ns, canonical)
   const store = getLockStore()
-  if (typeof store.acquireExclusive === 'function') return acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note })
-  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }))
+  if (typeof store.acquireExclusive === 'function') return acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note })
+  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }))
 }
 
 // 原子后端路径（Redis）：每轮在 JS 算重叠 + 端口无关 reclaimable → 把可回收者作 steals 传入原子 Lua。
 // Lua 原子完成 偷可回收 + 残留重叠即中止 + SET NX 建己。held=false 时区分：
 //  · 该冲突 id 在我本轮扫描内且被判活 → 真冲突，报告（含 holderState）；
 //  · 否则（并发新建 / lease 已变 / 我判可回收但 Lua 时已非那代）→ 重扫重判（至多多一轮即收敛）。
-async function acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note }) {
+async function acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note }) {
   for (let attempt = 0; attempt < 16; attempt++) {
-    const overlapping = (await listLocks()).filter((r) => overlapsCanon(r.resource, canonical))
+    const overlapping = (await listLocks()).filter((r) => overlaps(r, ns, canonical))
     const recl = await Promise.all(overlapping.map((r) => reclaimable(r)))
     const steals = overlapping.filter((_, i) => recl[i]).map((r) => ({ id: r.id, lease: r.lease }))
-    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
+    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
     if (note) rec.note = String(note)
     const res = await store.acquireExclusive({ id, rec, canonical, holderAlias, steals })
-    if (res.held) return { held: true, resource: canonical, holder: holderAlias, reentrant: res.reentrant || undefined }
+    if (res.held) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: res.reentrant || undefined }
     const judgedLive = overlapping.some((r) => r.id === res.conflictId) && !steals.some((s) => s.id === res.conflictId)
     if (judgedLive || res.sameId) {
-      return { held: false, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource }
+      return { held: false, ns, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource }
     }
     // 并发新建 / 可回收性已变 → 重扫（下一轮要么判活报告、要么可偷）
   }
-  return { held: false, resource: canonical, error: 'retry-exhausted' }
+  return { held: false, ns, resource: canonical, error: 'retry-exhausted' }
 }
 
 // 同机后端路径（FS）：A2 重试循环在 withKeyLock(acquire:id) 内串行：保证 create 与随后 re-list 之间无同资源异步交错。
-async function acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }) {
+async function acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }) {
   for (let attempt = 0; attempt < 16; attempt++) {
     // 1) 扫重叠：回收可回收者（lease 守护 steal），记下首个存活冲突
     let live = null
     for (const rec of await listLocks()) {
-      if (!overlapsCanon(rec.resource, canonical)) continue
+      if (!overlaps(rec, ns, canonical)) continue
       if (await reclaimable(rec)) { await store.steal(rec.id, rec.lease); continue }
       live = rec; break
     }
     if (live) {
-      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true }
-      return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource }
+      if (live.id === id && live.holder_alias === holderAlias) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: true }
+      return { held: false, ns, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource }
     }
     // 2) 无存活冲突 → tryCreate 原子建（带 lease 代次）
-    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
+    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
     if (note) rec.note = String(note)
     if (!(await store.tryCreate(id, rec))) continue // EEXIST：被重占 → 重读循环
     // 3) 重叠 verify-min（不同 id 但重叠的并发创建去重）：有更优先的重叠存活锁 → 我让位（删己锁，安全），退避
     const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id })
-    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical))
+    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlaps(r, ns, canonical))
     const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)))
     const rivals = overlapping.filter((_, i) => !ovRecl[i])
     if (rivals.some((r) => keyOf(r) < mineKey)) { await store.remove(id, rec.lease); continue }
-    return { held: true, resource: canonical, holder: holderAlias }
+    return { held: true, ns, resource: canonical, holder: holderAlias }
   }
-  return { held: false, resource: canonical, error: 'retry-exhausted' }
+  return { held: false, ns, resource: canonical, error: 'retry-exhausted' }
 }
 
-export async function lockRelease(resource, holderAlias) {
-  const canonical = canonicalizeResource(resource)
-  const id = lockId(canonical)
+export async function lockRelease(ns, canonical, holderAlias) {
+  const id = lockId(ns, canonical)
   const store = getLockStore()
   const rec = await store.read(id)
   if (!rec) return { released: false, reason: 'not-found', resource: canonical }
@@ -118,22 +119,20 @@ export async function lockList(now = Date.now()) {
   const recl = await Promise.all(recs.map((r) => reclaimable(r, now)))
   const live = recs.filter((_, i) => !recl[i])
   return Promise.all(live.map(async (r) => ({
-    resource: r.resource, holder: r.holder_alias, state: await aliveState(r.holder_alias),
+    resource: r.resource, ns: r.ns ?? 'path', holder: r.holder_alias, state: await aliveState(r.holder_alias),
     acquired_ts: r.acquired_ts, ttl_s: r.ttl_s || 0, note: r.note,
   })))
 }
 
-// lockFree watcher 谓词：与 canonical 冲突的存活锁是否全部消失。
-export async function lockFree(resource, now = Date.now()) {
-  const canonical = canonicalizeResource(resource)
-  const overlapping = (await listLocks()).filter((r) => overlapsCanon(r.resource, canonical))
+// lockFree watcher 谓词：与目标 {ns,canonical} 冲突的存活锁是否全部消失。
+export async function lockFree(ns, canonical, now = Date.now()) {
+  const overlapping = (await listLocks()).filter((r) => overlaps(r, ns, canonical))
   const recl = await Promise.all(overlapping.map((r) => reclaimable(r, now)))
   return !overlapping.some((_, i) => !recl[i])
 }
-// 当前与 canonical 冲突的存活持有者别名（无则 null）。供 watcher holder-gone 判定。
-export async function lockHolder(resource, now = Date.now()) {
-  const canonical = canonicalizeResource(resource)
-  for (const r of await listLocks()) if (overlapsCanon(r.resource, canonical) && !(await reclaimable(r, now))) return r.holder_alias
+// 当前与目标冲突的存活持有者别名（无则 null）。供 watcher holder-gone 判定。
+export async function lockHolder(ns, canonical, now = Date.now()) {
+  for (const r of await listLocks()) if (overlaps(r, ns, canonical) && !(await reclaimable(r, now))) return r.holder_alias
   return null
 }
 // GC：清所有可回收锁（lease 守护 steal）。SessionStart best-effort 调用。

@@ -40,7 +40,7 @@ if (resolved.length > 0) {
   const locks = resolved.filter((r) => r.resource)
   const replies = resolved.filter((r) => !r.resource && r.reqId)
   if (locks.length > 0) {
-    const lines = locks.map((r) => lockProgressLine({ resource: r.resource, outcome: r.outcome }))
+    const lines = locks.map((r) => lockProgressLine({ resource: r.resource, ns: r.ns, outcome: r.outcome }))
     ctx += (ctx ? '\n\n' : '') + lockProgressInjection(lines)
   }
   if (replies.length > 0) {

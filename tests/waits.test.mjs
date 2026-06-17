@@ -81,9 +81,9 @@ test('穿越守卫：非法 sid 拒绝', async () => {
 // ── waitMet（注入式判定，便于单测、解耦 locks/deliver） ──
 const replyWait = (over = {}) => ({ id: 'reply-Q17M0K', kind: 'reply', reqId: '01ABCDEFGHQ17M0K', deadline: 9999999999999, ...over })
 
-test('waitMet：lock-free → 委托 deps.lockFree(resource)', async () => {
+test('waitMet：lock-free → 委托 deps.lockFree(ns, resource)', async () => {
   const w = lockWait({ resource: 'src/foo' })
-  assert.equal(await waitMet(w, 'me', { lockFree: async (r) => r === 'src/foo' }), true)
+  assert.equal(await waitMet(w, 'me', { lockFree: async (ns, r) => r === 'src/foo' }), true)
   assert.equal(await waitMet(w, 'me', { lockFree: async () => false }), false)
 })
 
@@ -116,7 +116,7 @@ test('waitMet：未知 kind → false（不误唤醒）', async () => {
 test('anyWaitMet：任一未过期 wait 满足 → true', async () => {
   await writeWait('sid-A', lockWait({ id: 'lock-a', resource: 'src/a' }))
   await writeWait('sid-A', lockWait({ id: 'lock-b', resource: 'src/b' }))
-  const deps = { lockFree: async (r) => r === 'src/b', hasReply: async () => false, hasFromAfter: async () => false }
+  const deps = { lockFree: async (ns, r) => r === 'src/b', hasReply: async () => false, hasFromAfter: async () => false }
   assert.equal(await anyWaitMet('sid-A', 'me', deps, 1000), true)
 })
 
@@ -215,7 +215,7 @@ test('settleWaits：未决 wait 保留，不 woke、不写标记', async () => {
 test('settleWaits：多 wait 只收尾满足者，未决保留', async () => {
   await writeWait('sid-A', lockWait({ id: 'lock-met', resource: 'src/met' }))
   await writeWait('sid-A', lockWait({ id: 'lock-pend', resource: 'src/pend' }))
-  await settleWaits('sid-A', 'me', { ...nfDeps, lockFree: async (r) => r === 'src/met' }, 1000)
+  await settleWaits('sid-A', 'me', { ...nfDeps, lockFree: async (ns, r) => r === 'src/met' }, 1000)
   assert.deepEqual((await readWaits('sid-A')).map((w) => w.id), ['lock-pend'])
   assert.deepEqual((await drainResolved('sid-A')).map((r) => r.id), ['lock-met'])
 })
@@ -254,11 +254,11 @@ test('canArmHookWait：达到 cap → false', async () => {
 })
 
 test('armLockWait：可武装 → 写 lock-free wait + armed，deadline=now+lockWaitTimeout(默认120s)', async () => {
-  const arm = await armLockWait('sid-A', { id: 'lock-x', resource: 'src/a', from: 'me' }, 1000)
+  const arm = await armLockWait('sid-A', { id: 'lock-x', ns: 'path', resource: 'src/a', from: 'me' }, 1000)
   assert.equal(arm.armed, true)
   assert.equal(arm.deadline, 1000 + 120 * 1000)
   const w = (await readWaits('sid-A'))[0]
-  assert.deepEqual(w, { id: 'lock-x', kind: 'lock-free', resource: 'src/a', deadline: 1000 + 120000, from: 'me' })
+  assert.deepEqual(w, { id: 'lock-x', kind: 'lock-free', ns: 'path', resource: 'src/a', deadline: 1000 + 120000, from: 'me' })
 })
 
 test('armLockWait：agent 模式 → armed=false 不写 wait', async () => {

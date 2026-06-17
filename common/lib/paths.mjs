@@ -27,6 +27,25 @@ export function canonicalizeResource(raw) {
   return s
 }
 
+// op 命名空间名校验：扁平标识符，禁 `/`（防与 path 级联语义混）与 `:`（防与 lockId 的 'op:' 前缀撞 → 跨域 id 不重叠）。
+const OP_NAME_RE = /^[A-Za-z0-9._-]+$/
+export function canonicalizeOp(raw) {
+  if (typeof raw !== 'string') throw new Error('op 必须是字符串')
+  const s = raw.trim()
+  if (!s) throw new Error('op 不能为空')
+  if (!OP_NAME_RE.test(s)) throw new Error(`op 含非法字符（仅允许字母数字、点、下划线、连字符；禁 / 与 :）：${raw}`)
+  return s
+}
+
+// 锁目标规范化：恰填 op/path 之一 → {ns, canonical}。ns ∈ 'op'|'path'，两命名空间独立（跨域永不冲突）。
+export function canonicalizeTarget({ op, path } = {}) {
+  const hasOp = op != null && op !== '', hasPath = path != null && path !== ''
+  if (hasOp === hasPath) throw new Error('锁目标须恰填 op 或 path 之一')
+  return hasOp
+    ? { ns: 'op', canonical: canonicalizeOp(op) }
+    : { ns: 'path', canonical: canonicalizeResource(path) }
+}
+
 function envStartDir() {
   return process.env.NEIGHBORS_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd()
 }
@@ -92,6 +111,9 @@ export function nudgeFile(sid) { return join(watchDir(), `${assertSid(sid)}.nudg
 // 资源区段锁存储：locks/<lockId>.json；.cap 子目录存捕获-rename 的中转名（A2 偷锁）。
 export function locksDir() { return join(neighborsDir(), 'locks') }
 export function lockCapDir() { return join(locksDir(), '.cap') }
+// 锁订阅存储：locksub/<lockId>/<sid>.json（每订阅者一文件，含 alias/ts 供 FIFO 与 DEAD 校验）。
+export function lockSubDir(id) { return join(neighborsDir(), 'locksub', assertWaitId(id)) }
+export function lockSubFile(id, sid) { return join(lockSubDir(id), `${assertSid(sid)}.json`) }
 // transient lock/reply 等待记录：.waits/<sid>/<id>.json；.resolved 子目录存 lock-free 唤醒呈现标记。
 // wait id 形如 lock-<16hex> / reply-<ref>，白名单守卫防穿越（同 SID/ALIAS 风格）。
 const WAIT_ID_RE = /^[A-Za-z0-9_-]+$/

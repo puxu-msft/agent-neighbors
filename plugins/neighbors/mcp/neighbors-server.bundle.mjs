@@ -31006,6 +31006,19 @@ function canonicalizeResource(raw) {
   if (s === ".." || s.startsWith("../")) throw new Error("resource \u4E0D\u53EF\u9003\u51FA\u4ED3\u5E93");
   return s;
 }
+var OP_NAME_RE = /^[A-Za-z0-9._-]+$/;
+function canonicalizeOp(raw) {
+  if (typeof raw !== "string") throw new Error("op \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+  const s = raw.trim();
+  if (!s) throw new Error("op \u4E0D\u80FD\u4E3A\u7A7A");
+  if (!OP_NAME_RE.test(s)) throw new Error(`op \u542B\u975E\u6CD5\u5B57\u7B26\uFF08\u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u3001\u70B9\u3001\u4E0B\u5212\u7EBF\u3001\u8FDE\u5B57\u7B26\uFF1B\u7981 / \u4E0E :\uFF09\uFF1A${raw}`);
+  return s;
+}
+function canonicalizeTarget({ op, path: path2 } = {}) {
+  const hasOp = op != null && op !== "", hasPath = path2 != null && path2 !== "";
+  if (hasOp === hasPath) throw new Error("\u9501\u76EE\u6807\u987B\u6070\u586B op \u6216 path \u4E4B\u4E00");
+  return hasOp ? { ns: "op", canonical: canonicalizeOp(op) } : { ns: "path", canonical: canonicalizeResource(path2) };
+}
 function envStartDir() {
   return process.env.NEIGHBORS_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd();
 }
@@ -31805,6 +31818,7 @@ local myId = ARGV[2]
 local myKey = prefix .. myId
 local canonical = ARGV[4]
 local myAlias = ARGV[6]
+local myNs = (cjson.decode(ARGV[3])).ns or 'path'
 local steals = cjson.decode(ARGV[5])
 local stealMap = {}
 for _, s in ipairs(steals) do stealMap[s.id] = s.lease end
@@ -31819,7 +31833,10 @@ local function isPrefix(p, q)
   for i = 1, #p do if p[i] ~= q[i] then return false end end
   return true
 end
-local function conflict(a, b)
+-- \u547D\u540D\u7A7A\u95F4\u611F\u77E5\u51B2\u7A81\uFF08\u955C\u50CF common/lib/lockoverlap.conflict\uFF1Bns \u7F3A\u7701\u89C6\u4F5C 'path' \u517C\u5BB9\u65E7\u9501\uFF1Bparity \u6D4B\u8BD5\u5B88\u6F02\u79FB\uFF09\u3002
+local function conflict(nsA, a, nsB, b)
+  if (nsA or 'path') ~= (nsB or 'path') then return false end
+  if (nsA or 'path') == 'op' then return a == b end
   local pa, pb = segs(a), segs(b)
   return isPrefix(pa, pb) or isPrefix(pb, pa)
 end
@@ -31830,7 +31847,7 @@ for _, k in ipairs(keys) do
   local v = redis.call('GET', k)
   if v then
     local ok, rec = pcall(cjson.decode, v)
-    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.resource, canonical) then
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.ns, rec.resource, myNs, canonical) then
       local lease = stealMap[id]
       if lease ~= nil and rec.lease == lease then
         redis.call('DEL', k)  -- \u5077\u53EF\u56DE\u6536\u8005\uFF08\u542B\u6211\u81EA\u5DF1\u540C canonical \u7684 DEAD \u65E7\u9501\u2014\u2014\u6545\u4E0D\u8DF3\u8FC7 myId\uFF09
@@ -32296,7 +32313,10 @@ function isPrefix(p, q) {
   return p.length <= q.length && p.every((s, i) => s === q[i]);
 }
 function conflict(a, b) {
-  const pa = segs(a), pb = segs(b);
+  const nsA = a.ns ?? "path", nsB = b.ns ?? "path";
+  if (nsA !== nsB) return false;
+  if (nsA === "op") return a.canonical === b.canonical;
+  const pa = segs(a.canonical), pb = segs(b.canonical);
   return isPrefix(pa, pb) || isPrefix(pb, pa);
 }
 
@@ -32325,8 +32345,9 @@ async function aliveState(alias) {
 }
 
 // common/lib/locks.mjs
-function lockId2(canonical) {
-  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+function lockId2(ns, canonical) {
+  const input = ns === "op" ? `op:${canonical}` : canonical;
+  return createHash("sha256").update(input).digest("hex").slice(0, 16);
 }
 function isLockRec(rec) {
   return rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string";
@@ -32343,44 +32364,37 @@ async function reclaimable(rec, now = Date.now()) {
   if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
   return false;
 }
-function overlapsCanon(resA, canonB) {
-  let ca;
-  try {
-    ca = canonicalizeResource(resA);
-  } catch {
-    return false;
-  }
-  return conflict(ca, canonB);
+function overlaps(rec, ns, canonical) {
+  return conflict({ ns: rec.ns, canonical: rec.resource }, { ns, canonical });
 }
 var keyOf4 = (r) => `${r.acquired_ts}|${r.id}`;
-function lockAcquire(resource, holderAlias, { ttlS = 0, note } = {}) {
-  const canonical = canonicalizeResource(resource);
-  const id = lockId2(canonical);
+function lockAcquire(ns, canonical, holderAlias, { ttlS = 0, note } = {}) {
+  const id = lockId2(ns, canonical);
   const store = getLockStore();
-  if (typeof store.acquireExclusive === "function") return acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note });
-  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }));
+  if (typeof store.acquireExclusive === "function") return acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note });
+  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }));
 }
-async function acquireViaAtomic(store, canonical, id, holderAlias, { ttlS, note }) {
+async function acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note }) {
   for (let attempt = 0; attempt < 16; attempt++) {
-    const overlapping = (await listLocks()).filter((r) => overlapsCanon(r.resource, canonical));
+    const overlapping = (await listLocks()).filter((r) => overlaps(r, ns, canonical));
     const recl = await Promise.all(overlapping.map((r) => reclaimable(r)));
     const steals = overlapping.filter((_, i) => recl[i]).map((r) => ({ id: r.id, lease: r.lease }));
-    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
     if (note) rec.note = String(note);
     const res = await store.acquireExclusive({ id, rec, canonical, holderAlias, steals });
-    if (res.held) return { held: true, resource: canonical, holder: holderAlias, reentrant: res.reentrant || void 0 };
+    if (res.held) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: res.reentrant || void 0 };
     const judgedLive = overlapping.some((r) => r.id === res.conflictId) && !steals.some((s) => s.id === res.conflictId);
     if (judgedLive || res.sameId) {
-      return { held: false, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource };
+      return { held: false, ns, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource };
     }
   }
-  return { held: false, resource: canonical, error: "retry-exhausted" };
+  return { held: false, ns, resource: canonical, error: "retry-exhausted" };
 }
-async function acquireViaScan(store, canonical, id, holderAlias, { ttlS, note }) {
+async function acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }) {
   for (let attempt = 0; attempt < 16; attempt++) {
     let live = null;
     for (const rec2 of await listLocks()) {
-      if (!overlapsCanon(rec2.resource, canonical)) continue;
+      if (!overlaps(rec2, ns, canonical)) continue;
       if (await reclaimable(rec2)) {
         await store.steal(rec2.id, rec2.lease);
         continue;
@@ -32389,27 +32403,26 @@ async function acquireViaScan(store, canonical, id, holderAlias, { ttlS, note })
       break;
     }
     if (live) {
-      if (live.id === id && live.holder_alias === holderAlias) return { held: true, resource: canonical, holder: holderAlias, reentrant: true };
-      return { held: false, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
+      if (live.id === id && live.holder_alias === holderAlias) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: true };
+      return { held: false, ns, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
     }
-    const rec = { resource: canonical, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
     if (note) rec.note = String(note);
     if (!await store.tryCreate(id, rec)) continue;
     const mineKey = keyOf4({ acquired_ts: rec.acquired_ts, id });
-    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlapsCanon(r.resource, canonical));
+    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlaps(r, ns, canonical));
     const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
     const rivals = overlapping.filter((_, i) => !ovRecl[i]);
     if (rivals.some((r) => keyOf4(r) < mineKey)) {
       await store.remove(id, rec.lease);
       continue;
     }
-    return { held: true, resource: canonical, holder: holderAlias };
+    return { held: true, ns, resource: canonical, holder: holderAlias };
   }
-  return { held: false, resource: canonical, error: "retry-exhausted" };
+  return { held: false, ns, resource: canonical, error: "retry-exhausted" };
 }
-async function lockRelease(resource, holderAlias) {
-  const canonical = canonicalizeResource(resource);
-  const id = lockId2(canonical);
+async function lockRelease(ns, canonical, holderAlias) {
+  const id = lockId2(ns, canonical);
   const store = getLockStore();
   const rec = await store.read(id);
   if (!rec) return { released: false, reason: "not-found", resource: canonical };
@@ -32423,6 +32436,7 @@ async function lockList(now = Date.now()) {
   const live = recs.filter((_, i) => !recl[i]);
   return Promise.all(live.map(async (r) => ({
     resource: r.resource,
+    ns: r.ns ?? "path",
     holder: r.holder_alias,
     state: await aliveState(r.holder_alias),
     acquired_ts: r.acquired_ts,
@@ -32466,10 +32480,10 @@ async function canArmHookWait(sid) {
   if (cap > 0 && (await readWaits(sid)).length >= cap) return false;
   return true;
 }
-async function armLockWait(sid, { id, resource, from }, now = Date.now()) {
+async function armLockWait(sid, { id, ns, resource, from }, now = Date.now()) {
   if (!await canArmHookWait(sid)) return { armed: false };
   const deadline = now + lockWaitTimeout() * 1e3;
-  await writeWait(sid, { id, kind: "lock-free", resource, deadline, from });
+  await writeWait(sid, { id, kind: "lock-free", ns, resource, deadline, from });
   return { armed: true, deadline };
 }
 async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
@@ -32986,11 +33000,40 @@ var pick3 = (compiled) => compiled[lang()] ?? compiled.zh;
 var renderBlock = (compiled, data) => pick3(compiled).call(eta, data);
 var currentTimeAnchor = (now) => L({ zh: `\u5F53\u524D\u65F6\u95F4 ${nowStamp(now)}\u3002`, en: null });
 var broadcastLabel = () => L({ zh: "\u5E7F\u64AD", en: null });
-var descSend = () => L({ zh: '\u5411\u90BB\u5C45\u53D1\u9001\u70B9\u5BF9\u70B9\u6D88\u606F\u6216\u5E7F\u64AD\u6D88\u606F\u3002to \u586B "broadcast"\uFF08\u5E7F\u64AD\uFF09\u6216\u67D0\u90BB\u5C45\u522B\u540D\uFF08\u70B9\u5BF9\u70B9\uFF09\u3002\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u628A\u5B83\u7684 #\u7F16\u53F7\uFF08read/\u6CE8\u5165\u91CC\u6BCF\u6761\u524D\u7F00\u7684 #xxxxxx\uFF09\u586B\u5165 reply_to\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u662F\u56DE\u54EA\u6761\u3002\u82E5\u786E\u9700\u5BF9\u65B9\u56DE\u5E94\uFF0C\u8BBE expects_reply=true\uFF08\u6D88\u606F\u4F1A\u6807\u6CE8\u201C\u671F\u5F85\u56DE\u5E94\u201D\uFF1B\u5BF9\u65B9\u65E0\u76F8\u5173\u4FE1\u606F\u65F6\u53EF\u4E0D\u56DE\uFF0C\u53D1\u8D77\u65B9\u53EF\u5728\u8D85\u65F6\u540E\u81EA\u884C\u51B3\u5B9A\uFF09\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u6253\u65AD idle \u4F1A\u8BDD\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\uFF1B\u82E5\u8FD9\u6761\u5E7F\u64AD\u786E\u9700\u7ACB\u5373\u5524\u9192\u5168\u4F53 idle \u63A5\u6536\u65B9\uFF0C\u8BBE wake=true\uFF08\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3001\u65E0\u9700 wake\uFF09\u3002', en: null });
-var descList = () => L({ zh: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u90BB\u5C45\uFF08\u5305\u62EC\u4F60\u81EA\u5DF1\uFF09\u3001\u5404\u81EA\u7684\u72B6\u6001\u81EA\u8FF0\u3002", en: null });
-var descStatus = () => L({ zh: "\u66F4\u65B0\u4F60\u7684\u72B6\u6001\u81EA\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002", en: null });
-var descRead = () => L({ zh: '\u624B\u52A8\u67E5\u770B\u6700\u8FD1\u6D88\u606F\uFF08\u4E0D\u5F71\u54CD\u81EA\u52A8\u6295\u9012\uFF09\uFF1A\u9ED8\u8BA4 channel="all" \u5408\u5E76\u5E7F\u64AD\u4E0E\u4F60\u81EA\u5DF1\u7684\u4FE1\u7BB1\uFF1Bchannel \u53EF\u9650\u5B9A "broadcast" \u6216 "inbox"\u3002as \u586B\u4F60\u7684\u522B\u540D\u4EE5\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u3002', en: null });
-var descLock = () => L({ zh: '\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0Cadvisory \u534F\u4F5C\u9501\uFF09\u3002op="acquire" \u8BA4\u9886\uFF08\u88AB\u5360\u4E14 wait=true \u65F6\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF09\uFF1Bop="release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002', en: null });
+var descSend = () => ({
+  summary: L({ zh: "\u5411\u90BB\u5C45\u53D1\u9001\u70B9\u5BF9\u70B9\u6D88\u606F\u6216\u5E7F\u64AD\u6D88\u606F\u3002", en: null }),
+  params: {
+    to: L({ zh: '\u6536\u4EF6\u65B9\uFF1A\u70B9\u5BF9\u70B9\u6D88\u606F\u5199\u90BB\u5C45\u522B\u540D\uFF0C\u5E7F\u64AD\u6D88\u606F\u5199 "broadcast"\u3002', en: null }),
+    body: L({ zh: "\u6D88\u606F\u6B63\u6587\u3002", en: null }),
+    reply_to: L({ zh: "\u7528\u4E8E\u56DE\u590D\u67D0\u6761\u5177\u4F53\u6D88\u606F\u65F6\uFF0C\u586B\u88AB\u56DE\u590D\u6D88\u606F\u7684 #\u7F16\u53F7\uFF0C\u4FBF\u4E8E\u5BF9\u65B9\u770B\u6E05\u56DE\u7684\u662F\u54EA\u6761\u3002", en: null }),
+    expects_reply: L({ zh: "boolean. true \u8868\u793A\u671F\u5F85\u5BF9\u65B9\u56DE\u5E94\uFF0C\u53D1\u9001\u540E\u4F1A\u77ED\u6682\u7B49\u5F85\u5BF9\u65B9\u56DE\u590D\u3002\u4EC5\u7528\u4E8E\u70B9\u5BF9\u70B9\u6D88\u606F\u3002", en: null }),
+    wake: L({ zh: "boolean. \u8868\u793A\u662F\u5426\u4E3B\u52A8\u5524\u9192 idle \u4F1A\u8BDD\u3002\u79C1\u4FE1\u59CB\u7EC8\u5524\u9192\u3002\u5E7F\u64AD\u9ED8\u8BA4\u4E0D\u5524\u9192\uFF08\u907F\u514D\u60CA\u7FA4\uFF09\u3002", en: null })
+  }
+});
+var descList = () => L({ zh: "\u5217\u51FA\u5F53\u524D\u5728\u7EBF\u7684\u90BB\u5C45\uFF08\u5305\u62EC\u81EA\u5DF1\uFF09\u548C\u5404\u81EA\u7684\u72B6\u6001\u81EA\u8FF0\u3002", en: null });
+var descStatus = () => ({
+  summary: L({ zh: "\u66F4\u65B0\u4F60\u7684\u72B6\u6001\u81EA\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002", en: null }),
+  params: { text: L({ zh: "\u81EA\u8FF0\u5185\u5BB9\u3002", en: null }) }
+});
+var descRead = () => ({
+  summary: L({ zh: "\u67E5\u770B\u6700\u8FD1\u6D88\u606F\u3002\u8FD9\u4E0D\u5F71\u54CD\u90BB\u5C45\u6D88\u606F\u7684\u81EA\u52A8\u6295\u9012\u3002", en: null }),
+  params: {
+    as: L({ zh: "\u4F60\u7684\u522B\u540D\uFF1B\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u65F6\u5FC5\u586B\u3002", en: null }),
+    channel: L({ zh: '\u8303\u56F4\uFF1A"all"\uFF08\u9ED8\u8BA4\uFF0C\u5E7F\u64AD+\u4F60\u7684\u4FE1\u7BB1\uFF09/ "broadcast" / "inbox"\u3002', en: null }),
+    limit: L({ zh: "\u8FD4\u56DE\u6700\u8FD1\u591A\u5C11\u6761\uFF08\u9ED8\u8BA4 20\uFF09\u3002", en: null })
+  }
+});
+var descLock = () => ({
+  summary: L({ zh: "\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08advisory \u534F\u4F5C\u9501\uFF09\u3002\u76EE\u6807\u4E8C\u9009\u4E00\uFF1Aop\uFF08\u6241\u5E73\u7CBE\u786E\u540D\uFF0C\u4EC5\u540C\u540D\u51B2\u7A81\uFF09/ path\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0C\u7EA7\u8054\u51B2\u7A81\uFF09\uFF1B\u4E24\u547D\u540D\u7A7A\u95F4\u4E92\u4E0D\u51B2\u7A81\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002", en: null }),
+  params: {
+    action: L({ zh: '"acquire" \u8BA4\u9886 / "release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002', en: null }),
+    op: L({ zh: '\u9501\u76EE\u6807\uFF08\u6241\u5E73\u547D\u540D\u7A7A\u95F4\uFF09\uFF1A\u4E00\u4E2A\u7CBE\u786E\u64CD\u4F5C\u540D\uFF08\u5982 "deploy"\uFF09\uFF0C\u4EC5\u4E0E\u540C\u540D op \u9501\u51B2\u7A81\u3001\u4E0D\u7EA7\u8054\u3002\u4E0E path \u4E8C\u9009\u4E00\u3002', en: null }),
+    path: L({ zh: '\u9501\u76EE\u6807\uFF08\u8DEF\u5F84\u547D\u540D\u7A7A\u95F4\uFF09\uFF1A\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\u524D\u7F00\uFF08\u5982 "src/auth"\uFF09\uFF0C\u4E0E\u91CD\u53E0\u524D\u7F00\u7684 path \u9501\u7EA7\u8054\u51B2\u7A81\u3002\u4E0E op \u4E8C\u9009\u4E00\u3002', en: null }),
+    wait: L({ zh: "acquire \u88AB\u5360\u65F6\u8BBE true\uFF1A\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF0C\u533A\u6BB5\u91CA\u653E\u6216\u8D85\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\u3002", en: null }),
+    ttl_s: L({ zh: "\u9501\u79DF\u7EA6\u79D2\u6570\uFF080=\u7528\u9ED8\u8BA4\uFF09\u3002", en: null }),
+    note: L({ zh: "\u53EF\u9009\u5907\u6CE8\uFF08\u5982\u6B63\u5728\u505A\u4EC0\u4E48\uFF09\uFF0C\u663E\u793A\u5728 lock_list\u3002", en: null })
+  }
+});
 var descLockList = () => L({ zh: "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002", en: null });
 var sentBroadcast = ({ from, id }) => L({ zh: `${from} \u5DF2\u53D1\u9001\u5E7F\u64AD\uFF08id=${id}\uFF09\u3002`, en: null });
 var sentP2p = ({ from, to, id, expects_reply }) => L({
@@ -33030,20 +33073,21 @@ var READ_TPL = compilePair({
   en: null
 });
 var readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join("\n") });
-var lockHeld = ({ resource, from, reentrant }) => L({ zh: `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(op="release", resource="${resource}")\u3002`, en: null });
+var lockTargetArg = ({ ns, resource }) => ns === "op" ? `op="${resource}"` : `path="${resource}"`;
+var lockHeld = ({ resource, ns, from, reentrant }) => L({ zh: `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(action="release", ${lockTargetArg({ ns, resource })})\u3002`, en: null });
 var lockNotHeld = ({ resource, holder, state }) => L({ zh: `\u274C \u4F60\u672A\u6301\u6709 ${resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${holder}\uFF08${state}\uFF09\u3002`, en: null });
 var lockRetryHint = () => L({ zh: " \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u6539\u7528\u4E0D\u51B2\u7A81\u7684\u533A\u6BB5 / \u5E7F\u64AD\u534F\u8C03\u3002", en: null });
 var lockWaitsHook = () => L({ zh: "\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002", en: null });
-var lockWaitsAgent = (resource) => L({ zh: `\u8981\u5728\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-free "${resource}"\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002`, en: null });
+var lockWaitsAgent = ({ ns, resource }) => L({ zh: `\u8981\u5728\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-ns ${ns} --lock-free "${resource}"\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002`, en: null });
 var lockReleased = (resource) => L({ zh: `\u2705 \u5DF2\u91CA\u653E ${resource}\u3002`, en: null });
 var lockNotFound = (resource) => L({ zh: `${resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`, en: null });
 var lockNotYours = ({ resource, holder, from }) => L({ zh: `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`, en: null });
-var lockReacquireWarning = ({ resource, from }) => L({ zh: `\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource="${resource}")\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`, en: null });
-var unknownLockOp = (op) => L({ zh: `\u672A\u77E5 op="${op ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`, en: null });
-var illegalResource = (msg) => L({ zh: `\u975E\u6CD5 resource\uFF1A${msg}`, en: null });
+var lockReacquireWarning = ({ resource, ns, from }) => L({ zh: `\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(action="acquire", ${lockTargetArg({ ns, resource })})\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`, en: null });
+var unknownLockAction = (action) => L({ zh: `\u672A\u77E5 action="${action ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`, en: null });
+var illegalResource = (msg) => L({ zh: `\u975E\u6CD5\u9501\u76EE\u6807\uFF1A${msg}`, en: null });
 var noActiveLocks = () => L({ zh: "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002", en: null });
-var lockListRow = ({ resource, holder, state, note }) => L({
-  zh: `- ${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`,
+var lockListRow = ({ resource, ns, holder, state, note }) => L({
+  zh: `- ${ns === "op" ? "op:" : ""}${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`,
   en: null
 });
 var LOCK_LIST_TPL = compilePair({
@@ -33061,7 +33105,7 @@ var DELIVER_BATCH_TPL = compilePair({
 var LOCK_PROGRESS_TPL = compilePair({
   zh: `\u{1F513} \u4F60\u5173\u6CE8\u7684\u533A\u6BB5\u9501\u6709\u53D8\u5316\uFF1A
 <%= it.body %>
-\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(op="acquire", resource=...)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
+\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(action="acquire", op=\u2026/path=\u2026)\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`,
   en: null
 });
 var channelAliasNotReady = () => L({ zh: "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", en: null });
@@ -33263,37 +33307,39 @@ ${replyWaitsAgent({ id: row.id, resp })}`;
 }
 
 // plugins/neighbors/mcp/neighbors-server.mjs
-async function lockAcquireText({ resource, wait = false, ttl_s, note }) {
+async function lockAcquireText({ op, path: path2, wait = false, ttl_s, note }) {
   const sid = sessionId();
   const from = await resolveAlias(sid, aliasResolveBudget());
   if (!from) throw new Error(channelAliasNotReady());
   assertAlias(from);
-  let r;
+  let target, r;
   try {
-    r = await lockAcquire(resource, from, { ttlS: ttl_s || 0, note });
+    target = canonicalizeTarget({ op, path: path2 });
+    r = await lockAcquire(target.ns, target.canonical, from, { ttlS: ttl_s || 0, note });
   } catch (e) {
     throw new Error(illegalResource(e.message));
   }
-  diag(`lock acquire res=${r.resource} by=${from} held=${r.held}${r.reentrant ? " reentrant=1" : ""}${r.held ? "" : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ""}${wait ? " wait=1" : ""}`);
-  if (r.held) return lockHeld({ resource: r.resource, from, reentrant: r.reentrant });
+  diag(`lock acquire ns=${r.ns} res=${r.resource} by=${from} held=${r.held}${r.reentrant ? " reentrant=1" : ""}${r.held ? "" : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ""}${wait ? " wait=1" : ""}`);
+  if (r.held) return lockHeld({ resource: r.resource, ns: r.ns, from, reentrant: r.reentrant });
   const base = lockNotHeld({ resource: r.resource, holder: r.holder, state: r.holderState });
   if (!wait) return `${base}${lockRetryHint()}`;
-  const reAcquire = lockReacquireWarning({ resource: r.resource, from });
-  const arm = await armLockWait(sid, { id: `lock-${lockId2(r.resource)}`, resource: r.resource, from });
+  const reAcquire = lockReacquireWarning({ resource: r.resource, ns: r.ns, from });
+  const arm = await armLockWait(sid, { id: `lock-${lockId2(target.ns, target.canonical)}`, ns: target.ns, resource: target.canonical, from });
   if (arm.armed) return `${base}
 ${lockWaitsHook()}
 ${reAcquire}`;
   return `${base}
-${lockWaitsAgent(r.resource)}
+${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}
 ${reAcquire}`;
 }
-async function lockReleaseText({ resource }) {
+async function lockReleaseText({ op, path: path2 }) {
   const from = await resolveAlias(sessionId(), aliasResolveBudget());
   if (!from) throw new Error(channelAliasNotReady());
   assertAlias(from);
   let r;
   try {
-    r = await lockRelease(resource, from);
+    const target = canonicalizeTarget({ op, path: path2 });
+    r = await lockRelease(target.ns, target.canonical, from);
   } catch (e) {
     throw new Error(illegalResource(e.message));
   }
@@ -33354,20 +33400,22 @@ var handlers = {
     return readBlock({ anchor: currentTimeAnchor(now), lines });
   },
   // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
-  async lock({ op, resource, wait = false, ttl_s, note }) {
-    if (op === "acquire") return lockAcquireText({ resource, wait, ttl_s, note });
-    if (op === "release") return lockReleaseText({ resource });
-    throw new Error(unknownLockOp(op));
+  // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
+  async lock({ action, op, path: path2, wait = false, ttl_s, note }) {
+    if (action === "acquire") return lockAcquireText({ op, path: path2, wait, ttl_s, note });
+    if (action === "release") return lockReleaseText({ op, path: path2 });
+    throw new Error(unknownLockAction(action));
   },
   async lock_list() {
     const ls = await lockList();
     if (ls.length === 0) return noActiveLocks();
-    const rows = ls.map((l) => ({ resource: l.resource, holder: l.holder, state: l.state, note: l.note }));
+    const rows = ls.map((l) => ({ resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note }));
     return lockListBlock({ anchor: currentTimeAnchor(Date.now()), rows });
   }
 };
 var aliasField = external_exports.string().regex(/^[a-z0-9-]+$/, "\u522B\u540D\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u8FDE\u5B57\u7B26");
 var resourceField = external_exports.string().min(1).max(256).regex(/^[A-Za-z0-9._/-]+$/, "resource \u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u4E0E . _ / -\uFF08\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\u524D\u7F00\uFF09");
+var opField = external_exports.string().min(1).max(256).regex(/^[A-Za-z0-9._-]+$/, "op \u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u4E0E . _ -\uFF08\u6241\u5E73\u540D\uFF0C\u7981 / \u4E0E :\uFF09");
 function isMain() {
   if (!process.argv[1]) return false;
   try {
@@ -33378,11 +33426,12 @@ function isMain() {
 }
 function buildServer() {
   const server = new McpServer({ name: "chat", version: "0.2.0" });
+  const dSend = descSend();
   server.registerTool(
     "send",
     {
-      description: descSend(),
-      inputSchema: { to: aliasField, body: external_exports.string(), reply_to: external_exports.string().nullable().optional(), expects_reply: external_exports.boolean().optional(), wake: external_exports.boolean().optional() }
+      description: dSend.summary,
+      inputSchema: { to: aliasField.describe(dSend.params.to), body: external_exports.string().describe(dSend.params.body), reply_to: external_exports.string().nullable().optional().describe(dSend.params.reply_to), expects_reply: external_exports.boolean().optional().describe(dSend.params.expects_reply), wake: external_exports.boolean().optional().describe(dSend.params.wake) }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.send(a) }] })
   );
@@ -33391,27 +33440,30 @@ function buildServer() {
     { description: descList(), inputSchema: {} },
     async () => ({ content: [{ type: "text", text: await handlers.list({}) }] })
   );
+  const dStatus = descStatus();
   server.registerTool(
     "status",
     {
-      description: descStatus(),
-      inputSchema: { text: external_exports.string() }
+      description: dStatus.summary,
+      inputSchema: { text: external_exports.string().describe(dStatus.params.text) }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
   );
+  const dRead = descRead();
   server.registerTool(
     "read",
     {
-      description: descRead(),
-      inputSchema: { as: aliasField.optional(), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional(), limit: external_exports.number().int().positive().optional() }
+      description: dRead.summary,
+      inputSchema: { as: aliasField.optional().describe(dRead.params.as), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional().describe(dRead.params.channel), limit: external_exports.number().int().positive().optional().describe(dRead.params.limit) }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
   );
+  const dLock = descLock();
   server.registerTool(
     "lock",
     {
-      description: descLock(),
-      inputSchema: { op: external_exports.enum(["acquire", "release"]), resource: resourceField, wait: external_exports.boolean().optional(), ttl_s: external_exports.number().int().nonnegative().optional(), note: external_exports.string().max(200).optional() }
+      description: dLock.summary,
+      inputSchema: { action: external_exports.enum(["acquire", "release"]).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: external_exports.boolean().optional().describe(dLock.params.wait), ttl_s: external_exports.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: external_exports.string().max(200).optional().describe(dLock.params.note) }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.lock(a) }] })
   );

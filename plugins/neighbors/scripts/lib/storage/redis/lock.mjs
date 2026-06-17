@@ -58,6 +58,7 @@ local myId = ARGV[2]
 local myKey = prefix .. myId
 local canonical = ARGV[4]
 local myAlias = ARGV[6]
+local myNs = (cjson.decode(ARGV[3])).ns or 'path'
 local steals = cjson.decode(ARGV[5])
 local stealMap = {}
 for _, s in ipairs(steals) do stealMap[s.id] = s.lease end
@@ -72,7 +73,10 @@ local function isPrefix(p, q)
   for i = 1, #p do if p[i] ~= q[i] then return false end end
   return true
 end
-local function conflict(a, b)
+-- 命名空间感知冲突（镜像 common/lib/lockoverlap.conflict；ns 缺省视作 'path' 兼容旧锁；parity 测试守漂移）。
+local function conflict(nsA, a, nsB, b)
+  if (nsA or 'path') ~= (nsB or 'path') then return false end
+  if (nsA or 'path') == 'op' then return a == b end
   local pa, pb = segs(a), segs(b)
   return isPrefix(pa, pb) or isPrefix(pb, pa)
 end
@@ -83,7 +87,7 @@ for _, k in ipairs(keys) do
   local v = redis.call('GET', k)
   if v then
     local ok, rec = pcall(cjson.decode, v)
-    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.resource, canonical) then
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.ns, rec.resource, myNs, canonical) then
       local lease = stealMap[id]
       if lease ~= nil and rec.lease == lease then
         redis.call('DEL', k)  -- 偷可回收者（含我自己同 canonical 的 DEAD 旧锁——故不跳过 myId）

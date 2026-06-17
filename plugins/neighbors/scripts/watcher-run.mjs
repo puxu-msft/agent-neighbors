@@ -19,6 +19,7 @@ const alias = argv[1] || await aliasForSession(sid)
 if (!sid || !alias) { console.error('usage: watcher-run.mjs <sid> <alias> [--lock-free <res> | --reply-to <id> [--responder <alias>]]'); process.exit(2) }
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
 const lockRes = flag('--lock-free')
+const lockNs = flag('--lock-ns') || 'path' // 锁命名空间（缺省 path，兼容旧武装命令）
 const replyTo = flag('--reply-to')
 const responder = flag('--responder')
 const root = (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, '')
@@ -36,13 +37,13 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (!
 if (lockRes) {
   const { why } = await runCondition(sid, {
     watchDirs: [locksDir()],
-    predicate: async () => { try { return await lockFree(lockRes) } catch { return true } },
+    predicate: async () => { try { return await lockFree(lockNs, lockRes) } catch { return true } },
     timeoutMs: lockWaitTimeout() * 1000, tickMs,
     onTick: async () => { await beat(sid, 'waiting'); return null }, // 持有者死 → lockFree 真 → predicate 命中（无需单列 holder-gone）
     whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',
   })
   console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
-  console.log(lockFreeNextStep({ why, resource: lockRes, alias }))
+  console.log(lockFreeNextStep({ why, resource: lockRes, ns: lockNs, alias }))
   process.exit(0)
 }
 

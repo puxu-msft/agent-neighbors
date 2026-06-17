@@ -70,7 +70,7 @@ export async function drainResolved(sid) {
 // reply：先看 hasReply（reply_to 命中，shortRef 归一）；未中且有 responder 时容错 hasFromAfter（应答方未线程化）。
 // broadcast 期待回应无 responder 兜底 → 仅靠 hasReply（by-design，见 spec §3）。
 export async function waitMet(wait, alias, deps) {
-  if (wait.kind === 'lock-free') return !!(await deps.lockFree(wait.resource))
+  if (wait.kind === 'lock-free') return !!(await deps.lockFree(wait.ns ?? 'path', wait.resource))
   if (wait.kind === 'reply') {
     if (await deps.hasReply(alias, wait.reqId)) return true
     return wait.responder ? !!(await deps.hasFromAfter(alias, wait.responder, wait.sinceId)) : false
@@ -115,7 +115,7 @@ export async function settleWaits(sid, alias, deps, now = Date.now()) {
     const met = !expired && await waitMet(w, alias, deps)
     if (!expired && !met) continue
     if (w.kind === 'lock-free') {
-      await writeResolved(sid, w.id, { resource: w.resource, outcome: met ? 'maybe-free' : 'timeout' })
+      await writeResolved(sid, w.id, { resource: w.resource, ns: w.ns, outcome: met ? 'maybe-free' : 'timeout' })
     } else if (w.kind === 'reply' && !met) {
       await writeResolved(sid, w.id, { reqId: w.reqId, responder: w.responder, outcome: 'timeout' })
     }
@@ -140,11 +140,11 @@ export async function canArmHookWait(sid) {
 }
 
 // 武装 lock-free wait（hook 模式）：写 .waits 记录，deadline=now+lockWaitTimeout（handler 算好、hook 不重算）。
-// 不可武装 → {armed:false}（调用方拼 agent 文案）。
-export async function armLockWait(sid, { id, resource, from }, now = Date.now()) {
+// ns 随记录持久化（升级前旧记录无 ns，waitMet 读时默认 'path'）。不可武装 → {armed:false}（调用方拼 agent 文案）。
+export async function armLockWait(sid, { id, ns, resource, from }, now = Date.now()) {
   if (!(await canArmHookWait(sid))) return { armed: false }
   const deadline = now + lockWaitTimeout() * 1000
-  await writeWait(sid, { id, kind: 'lock-free', resource, deadline, from })
+  await writeWait(sid, { id, kind: 'lock-free', ns, resource, deadline, from })
   return { armed: true, deadline }
 }
 

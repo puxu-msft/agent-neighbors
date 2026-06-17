@@ -77,20 +77,20 @@ test('read 行格式结构骨架（#编号 / from→to / 回复标记 / body）'
   assert.match(t, /jade-owl→amber-fox/, '私信行：真实收件方')
 })
 
-// ── lock op 错误 ──
-test('lock 未知 op → 抛错', async () => {
-  // 未知 op 在分发层即拒，先于别名解析，无需 sid。
-  await assert.rejects(() => handlers.lock({ op: 'bogus', resource: 'src/auth' }), /未知 op/)
+// ── lock action 错误 ──
+test('lock 未知 action → 抛错', async () => {
+  // 未知 action 在分发层即拒，先于别名解析，无需 sid。
+  await assert.rejects(() => handlers.lock({ action: 'bogus', path: 'src/auth' }), /未知 action/)
 })
 test('lock acquire 别名未就绪 → 抛错', async () => {
-  await assert.rejects(() => handlers.lock({ op: 'acquire', resource: 'src/auth' }), /尚未就绪/)
+  await assert.rejects(() => handlers.lock({ action: 'acquire', path: 'src/auth' }), /尚未就绪/)
 })
 test('lock release 别名未就绪 → 抛错', async () => {
-  await assert.rejects(() => handlers.lock({ op: 'release', resource: 'src/auth' }), /尚未就绪/)
+  await assert.rejects(() => handlers.lock({ action: 'release', path: 'src/auth' }), /尚未就绪/)
 })
-test('lock acquire 非法 resource → 抛错', async () => {
-  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.lock({ op: 'acquire', resource: '../escape' })),
-    /非法 resource|不可逃出/)
+test('lock acquire 非法 path → 抛错', async () => {
+  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'acquire', path: '../escape' })),
+    /非法锁目标|不可逃出/)
 })
 
 // ── lock_list ──
@@ -98,12 +98,12 @@ test('lock_list 空态：返回无活动锁（行为：选对消息）', async (
   assert.equal(await handlers.lock_list(), noActiveLocks())
 })
 test('lock_list 行格式结构骨架（- resource ← holder；含 note / 无 note 两支）', async () => {
-  await asAlias('amber-fox', 'sA', () => handlers.lock({ op: 'acquire', resource: 'src/auth', note: '改登录' }))
+  await asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'acquire', path: 'src/auth', note: '改登录' }))
   const withNote = await handlers.lock_list()
   assert.ok(withNote.split('\n').some((l) => /^- src\/auth ← amber-fox/.test(l)), '结构：- resource ← holder')
   assert.match(withNote, /改登录/, 'note 透传呈现')
-  await asAlias('amber-fox', 'sA', () => handlers.lock({ op: 'release', resource: 'src/auth' }))
-  await asAlias('amber-fox', 'sA', () => handlers.lock({ op: 'acquire', resource: 'src/db' }))
+  await asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'release', path: 'src/auth' }))
+  await asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'acquire', path: 'src/db' }))
   const noNote = await handlers.lock_list()
   assert.ok(noNote.split('\n').some((l) => /^- src\/db ← amber-fox/.test(l)), '无 note 行结构')
 })

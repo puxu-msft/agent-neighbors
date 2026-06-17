@@ -35,7 +35,7 @@ function run(args, extraEnv = {}) {
 
 test('lock-free 释放分支：引导再 acquire（preexisting=无锁→lockFree 真）', async () => {
   const out = await run(['s1', 'amber-fox', '--lock-free', 'some/res'])
-  assert.ok(out.includes('lock(op="acquire", resource="some/res")'), `应引导再 acquire（命令含 resource、不含 from）: ${out}`)
+  assert.ok(out.includes('lock(action="acquire", path="some/res")'), `应引导再 acquire（命令含 resource、不含 from）: ${out}`)
   assert.ok(!/from=/.test(out), `acquire 提示不再教填 from: ${out}`)
 })
 
@@ -69,11 +69,11 @@ test('ambient 单例跳过：已存活则跳过重复武装', async () => {
 //    验行为/结构——含 acquire 命令、不含 from=、超时 vs 释放分支可辨——不钉死整句 prose）──
 test('lockFreeNextStep / replyNextStep 分支行为（含 timeout/responder-gone）', async () => {
   const { lockFreeNextStep, replyNextStep } = await import('../common/lib/messages.mjs')
-  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', alias: 'a' }), /lock\(op="acquire", resource="r"\)/)
-  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', alias: 'a' }), /超时/) // timeout 分支可辨
-  assert.match(lockFreeNextStep({ why: 'lock-maybe-free', resource: 'r', alias: 'a' }), /lock\(op="acquire", resource="r"\)/)
-  assert.match(lockFreeNextStep({ why: 'lock-maybe-free', resource: 'r', alias: 'a' }), /释放/) // released 分支可辨
-  assert.ok(!/from=/.test(lockFreeNextStep({ why: 'timeout', resource: 'r', alias: 'a' })), 'acquire 提示不再含 from=')
+  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', ns: 'path', alias: 'a' }), /lock\(action="acquire", path="r"\)/)
+  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', ns: 'path', alias: 'a' }), /超时/) // timeout 分支可辨
+  assert.match(lockFreeNextStep({ why: 'lock-maybe-free', resource: 'r', ns: 'path', alias: 'a' }), /lock\(action="acquire", path="r"\)/)
+  assert.match(lockFreeNextStep({ why: 'lock-maybe-free', resource: 'r', ns: 'path', alias: 'a' }), /释放/) // released 分支可辨
+  assert.ok(!/from=/.test(lockFreeNextStep({ why: 'timeout', resource: 'r', ns: 'path', alias: 'a' })), 'acquire 提示不再含 from=')
   assert.match(replyNextStep('reply-arrived'), /应答已到|自动注入/)
   assert.match(replyNextStep('responder-gone'), /下线/)
   assert.match(replyNextStep('timeout'), /超时/)

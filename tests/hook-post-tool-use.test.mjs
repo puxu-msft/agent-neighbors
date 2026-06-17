@@ -126,7 +126,7 @@ test('.resolved(maybe-free) → 注入 re-acquire 指引并排空（仅注入一
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   const ctx = p.hookSpecificOutput.additionalContext
   assert.match(ctx, /src\/auth/); assert.match(ctx, /可能已释放/)
-  assert.match(ctx, /仍未持有/); assert.match(ctx, /lock\(op="acquire"/)
+  assert.match(ctx, /仍未持有/); assert.match(ctx, /lock\(action="acquire"/)
   assert.equal(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF).trim(), '', '已排空 → 第二次无输出')
 })
 
@@ -142,7 +142,7 @@ test('.resolved reply(timeout，无 resource) → 注入“应答超时，自行
   await writeResolved('sidA', 'reply-x', { reqId: '01ABC', responder: 'jade-owl', outcome: 'timeout' })
   const ctx = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
   assert.match(ctx, /应答.*超时|超时.*自行决定/)
-  assert.doesNotMatch(ctx, /区段锁|lock\(op/) // reply 标记不应触发 lock re-acquire 文案
+  assert.doesNotMatch(ctx, /区段锁|lock\(action/) // reply 标记不应触发 lock re-acquire 文案
 })
 
 // ── group F：on-post lock-free 注入行为断言（含锁行 + 再 acquire 命令 + 不含 from=；超时/释放分支可辨）。
@@ -151,10 +151,10 @@ test('on-post lock-free 注入（maybe-free / timeout 两支）行为', async ()
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); writeCursor('sidA', { broadcast: null })
   await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'maybe-free' })
   const free = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
-  assert.ok(free.includes('src/auth') && /lock\(op="acquire"/.test(free) && !/from=/.test(free) && /释放/.test(free), `maybe-free 注入应含锁+再acquire命令+无from+释放语: ${free}`)
+  assert.ok(free.includes('src/auth') && /lock\(action="acquire"/.test(free) && !/from=/.test(free) && /释放/.test(free), `maybe-free 注入应含锁+再acquire命令+无from+释放语: ${free}`)
   await writeResolved('sidA', 'lock-abc', { resource: 'src/auth', outcome: 'timeout' })
   const to = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF)).hookSpecificOutput.additionalContext
-  assert.ok(to.includes('src/auth') && /lock\(op="acquire"/.test(to) && !/from=/.test(to) && /超时/.test(to), `timeout 注入应含锁+再acquire命令+无from+超时语: ${to}`)
+  assert.ok(to.includes('src/auth') && /lock\(action="acquire"/.test(to) && !/from=/.test(to) && /超时/.test(to), `timeout 注入应含锁+再acquire命令+无from+超时语: ${to}`)
 })
 // reply 超时注入的行为已由上面 ".resolved reply(timeout) → 注入应答超时" 覆盖，不再 byte-pin 整句。
 test('on-post needArm（agent 模式）注入 re-arm 命令（结构，措辞不钉死）', async () => {

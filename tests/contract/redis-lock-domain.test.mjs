@@ -48,8 +48,8 @@ const plant = async (sid, alias, ageMs = 0) => {
 
 t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async () => {
   await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
-  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
-  const r = await lockAcquire('src/auth/login', 'h2')
+  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
+  const r = await lockAcquire('path', 'src/auth/login', 'h2')
   assert.equal(r.held, false)
   assert.equal(r.holder, 'h1')
   assert.equal(r.conflictResource, 'src/auth')
@@ -57,38 +57,38 @@ t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async
 
 t('DEAD 持有者被回收：死者持锁 → 活者经 steals 偷得', async () => {
   await plant('s1', 'h1', 3_000_000) // 远超 sessionDeadTtl/lockHoldTtl → DEAD → reclaimable
-  assert.equal((await lockAcquire('src/auth', 'h1')).held, true) // 死者建锁（建后即 DEAD）
+  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true) // 死者建锁（建后即 DEAD）
   await plant('s2', 'h2', 0)
-  assert.equal((await lockAcquire('src/auth/login', 'h2')).held, true, 'DEAD 持有者的重叠锁应被回收')
+  assert.equal((await lockAcquire('path', 'src/auth/login', 'h2')).held, true, 'DEAD 持有者的重叠锁应被回收')
 })
 
 t('DEAD 同资源回收：死者持 src/auth → 活者取同一 src/auth held（同 canonical 回收，曾漏）', async () => {
   await plant('s1', 'h1', 3_000_000)
-  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
+  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
   await plant('s2', 'h2', 0)
-  const r = await lockAcquire('src/auth', 'h2') // 完全相同的资源（同 lockId）
+  const r = await lockAcquire('path', 'src/auth', 'h2') // 完全相同的资源（同 lockId）
   assert.equal(r.held, true, 'DEAD 持有者的同 canonical 锁也应被回收（非报冲突）')
 })
 
 t('reentrant：活持有者重取同资源 → held reentrant（NX 失败→holder 自检）', async () => {
   await plant('s1', 'h1', 0)
-  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
-  const r = await lockAcquire('src/auth', 'h1')
+  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
+  const r = await lockAcquire('path', 'src/auth', 'h1')
   assert.equal(r.held, true)
   assert.equal(r.reentrant, true)
 })
 
 t('不重叠并持：活两持有者各取不相交区段均 held', async () => {
   await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
-  assert.equal((await lockAcquire('src/auth', 'h1')).held, true)
-  assert.equal((await lockAcquire('src/api', 'h2')).held, true)
+  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
+  assert.equal((await lockAcquire('path', 'src/api', 'h2')).held, true)
 })
 
 t('并发竞速：两活持有者并发抢重叠区段 → 恰一胜（acquireViaAtomic 重试收敛）', async () => {
   await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
   const [a, b] = await Promise.all([
-    lockAcquire('src/auth', 'h1'),
-    lockAcquire('src/auth/login', 'h2'),
+    lockAcquire('path', 'src/auth', 'h1'),
+    lockAcquire('path', 'src/auth/login', 'h2'),
   ])
   const winners = [a, b].filter((r) => r.held)
   assert.equal(winners.length, 1, `应恰 1 胜，实得 ${winners.length}`)
