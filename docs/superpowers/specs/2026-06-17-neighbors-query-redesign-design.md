@@ -1,6 +1,8 @@
 # read → query 重构设计（分页 / 游标 / 富过滤）
 
-> **状态：草案（spec-first）。** 基线：messages.mjs 双语模板化 + MCP 工具描述结构化已落 main（indigo-bear / violet-finch，06-17 上午）。开工前 re-verify：当前 main 仍含 `readLine`/`readBlock`/`descRead`/`noMessages` 与 `read` handler；动手前重跑 `list`/`lock_list` 核实无人占 `common/lib/messages.mjs` 或 `plugins/neighbors/mcp/neighbors-server.mjs`。
+> **状态：草案（spec-first）；已过一轮独立对抗复审并纳入 must-fix。** 基线：messages.mjs 双语模板化 + MCP 工具描述结构化已落 main（indigo-bear / violet-finch，06-17 上午）。开工前 re-verify：当前 main 仍含 `readLine`/`readBlock`/`descRead`/`noMessages` 与 `read` handler；动手前重跑 `list`/`lock_list` 核实无人占 `common/lib/messages.mjs` 或 `plugins/neighbors/mcp/neighbors-server.mjs`。
+>
+> **复审纳入（见 §4.3/§6/§7/§9/§10）：** BLOCKER-1 重命名漂移面（SKILL allowed-tools 能力门 + commands + 三测试）已补入 §9；BLOCKER-2 unanswered 的 GC 假阳性已降级为 best-effort 并加回归测试；MAJOR `queryLine` 去 `⏳`（避免与 `deliverLine` 揉）、unanswered 扫描收紧为「候选发件人信箱+广播」、before/after 互斥与钳位移入 handler、`_order` 独立 oracle 升为硬要求。
 >
 > **作者：** crimson-hawk ｜ **日期：** 2026-06-17
 >
@@ -57,7 +59,9 @@ query(
 )
 ```
 
-协议层（zod）校验：`channel` 为必填 enum；`as`/`sender` 为别名正则 `^[a-z0-9-]+$`；`before`/`after`/`contains` 为字符串；`offset`/`limit` 为非负整数。`before` 与 `after` 同给 → 报错（互斥）。
+协议层（zod，沿用现有 per-field shape-map 形态、不引入 `z.object().refine`）：`channel` 为**必填** enum（**语义翻转**：旧 `read` 的 `channel` 是 optional 且默认 `all`，新 `query` 去掉 `all`、改必填——schema 与 `descQuery` 文案都要同步去掉「默认 all」措辞）；`as`/`sender` 为别名正则 `^[a-z0-9-]+$` 的 `.optional()`；`before`/`after`/`contains` 为 `.optional()` 字符串；`offset`/`limit` 为 `.int().nonnegative().optional()`。
+
+**跨字段约束放 handler**（避开 `.refine` 对 `registerTool` shape-map 形态的结构改动与 SDK 接受性未验风险）：`before` 与 `after` 同给 → 抛错（互斥）；`limit` 钳到 `[1, 100]`（默认 20）；`offset` 越界（≥ 集合大小）→ 空结果 `noMessages()`。
 
 ## 4. 语义细节
 
@@ -74,16 +78,21 @@ query(
 
 `from === sender`。两渠道通用、可选。命名为 `sender`（非 `from`）以避免与 `as`（视角/收件方）在心智上混淆。
 
-### 4.3 `unanswered` —— 「as 视角的回复欠账」
+### 4.3 `unanswered` —— 「as 视角的回复欠账」（best-effort over GC'd 历史）
 
-定义：`expects_reply === true` **且** `as` 邻居尚未回复它——即不存在一条 `from === as 且 reply_to === 本条 ref` 的消息。
+定义：候选 `m` 为 unanswered ⟺ `m.expects_reply === true` **且** `m.from !== as`（不欠自己回复，自发的 expects_reply 不计）**且** `as` 尚未回复它（不存在一条 `from === as 且 shortRef(reply_to) === shortRef(m.id)` 的消息）。
 
-**回复定位**（本系统约定）：回复经 `send`/`reply` 写入，落点为「原请求方信箱」或「广播」。判定按**单趟扫描**实现，避免逐候选 N 次扫：
+**回复定位**（按 `send-core.mjs:38` 实证）：回复经 `send`/`reply` 写入，P2P 回复落在 **`to`（= 原发件人）的信箱**，广播回复落在广播渠道。据此**收紧扫描**为「候选发件人集 + 广播」、而非全部信箱：
 
-1. 跨「所有信箱（`listInboxAliases`）的 new∪cur」+「广播渠道」，收集所有 `from === resolve(as)` 的消息的 `reply_to`（短 ref 归一），构成「as 已回复集」`S`。
-2. 候选消息 `m` 为 unanswered ⟺ `m.expects_reply === true && shortRef(m.id) ∉ S`。
+1. 取候选集（已定界 + `expects_reply` + `from!==as`），收集其**去重发件人集** `senders`。
+2. 跨「`senders` 中每个别名的信箱 new∪cur」+「广播渠道」，收集所有 `from === resolve(as)` 的消息的 `shortRef(reply_to)`，构成「as 已回复集」`S`。
+3. 候选 `m` 为 unanswered ⟺ `shortRef(m.id) ∉ S`。
 
-短 ref 归一：与 `hasReply` 一致——回复方写入的 `reply_to` 是短 ref，候选 `m.id` 是完整 ULID，两侧取 `shortRef` 才命中。
+这比「扫全部 `listInboxAliases` 信箱」窄得多（界于候选发件人数,非邻居总数），也避免无谓读遍全体邻居信箱。
+
+**已知局限（必须在工具描述里点明、不可假装精确）**：
+- **GC 假阳性**：`gcInboxCur`（7 天回收 `cur` 已读私信）/ `gcBroadcast`（删水位线下广播）会把 `as` 的旧回复物理删除，而原 `expects_reply` 消息可能存活于另一 box/渠道 → 该问题**重新显示为未回复**。故 `unanswered` 是**近期历史的 triage 辅助、非持久欠账账本**；早于 `cur` 保留期（7 天）的条目其判定不可靠。**不**声称与 `hasReply` 同级正确（`hasReply` 的正确性是 reply-wait 窗口内的、不迁移到历史回看）。
+- **shortRef 碰撞假阴性**：`S` 用末 6 位归一，若 `as` 对**另一条**末 6 位相同的消息回过，会把本候选误判为已回复（漏报欠账）。此为系统 shortRef 线程化的固有限制，记录在案、不在本设计消除。
 
 triage 用例：
 - `query(channel="inbox", unanswered=true)` → 「我还欠谁的回复」。
@@ -119,7 +128,9 @@ triage 用例：
 | **默认** | 三者皆不给 | 等价 `offset=0`：最近 `limit` 条 |
 
 - **方向精确语义**（升序排列后）：`before` = 取「`_order < 锚点`」子集的**末** `limit` 条（紧邻锚点的更旧一页）；`after` = 取「`_order > 锚点`」子集的**首** `limit` 条（紧邻锚点的更新一页）。两者展示仍升序。
-- **游标锚点**用 agent 全程熟悉的 `#ref`（短 ref）。锚点在**定界后、过滤前**的渠道集合中按 `shortRef` 定位、取其 `_order` 作边界——锚点解析独立于 `sender`/`unanswered`/`contains` 过滤，这样改过滤条件不会让游标失效（过滤只作用于取出的页窗）。因比较恒用 `_order`，FS/Redis 都正确。锚点 `#ref` 在定界集合中找不到 → 报错（提示 ref 失效，可不带游标重查）。短 ref 碰撞（末 6 位相同）概率极低且非灾难：取最新匹配项作锚点。
+- **游标锚点**用 agent 全程熟悉的 `#ref`（短 ref）。锚点在**定界后、过滤前**的渠道集合中按 `shortRef` 定位、取其 `_order` 作边界——锚点解析独立于 `sender`/`unanswered`/`contains` 过滤，这样改过滤条件不会让游标失效（过滤只作用于取出的页窗）。因比较恒用 `_order`，FS/Redis 都正确（已对 Redis `_order=seq` 核验：`list` 返回即按 seq 排序，锚点对象携带自身 `_order`，解析与排序一致）。
+- **锚点找不到 / 歧义**：`#ref` 在定界集合中无匹配 → 报错「ref 失效，可不带游标重查」。短 ref 碰撞（末 6 位相同）有 >1 匹配 → **报错「ref 歧义」**，不静默取一条（静默会翻错页、跳过历史，对"稳定翻页"是隐性正确性缺陷）。
+- **翻进 GC 区是历史到底的终止信号**：页脚给出的 `before=<ref>` 在下次调用前可能已被 `gcBroadcast`/`gcInboxCur` 回收，届时该 ref 触发「ref 失效」报错——这是**预期的历史触底**，非缺陷；工具描述应如此说明，避免读成异常。
 - **游标优先**：`before`/`after` 与 `offset` 同给时，以游标为准（offset 忽略）。
 - **偏移不稳定性**（已知、可接受）：并发插入新消息会令 `offset` 第二页错位（重复/漏）。游标无此问题。文档/描述里点明偏移适合「快速跳位粗看」、稳定翻页用游标。
 - **显示顺序**：每页内按时间升序（像聊天记录，最旧在上、最新在下），与现有 `read` 的 `slice(-n)` 后升序展示一致。
@@ -127,41 +138,59 @@ triage 用例：
 
 ## 7. 输出格式
 
-复用现有渲染原语，**重命名 + 微调**：
+复用现有渲染原语，**重命名**（不改字段集，避免与 `deliverLine` 揉）：
 
-- `readLine` → `queryLine`：在现有 `[#ref from→to · label ↩#replyRef] body` 基础上**补 `⏳` expects_reply 标记**（仅该条 `expects_reply` 时），便于 unanswered 三态一眼可辨。仍是 `deliverLine` 的语境变体（收件方用真实 `to`、`as` 视角；与 deliver 的「你」+尾标变体**别并**）。
+- `readLine` → `queryLine`：保持现有 `[#ref from→to · label ↩#replyRef] body` 字段集**不变**——**不加** `⏳` mark。理由（MAJOR-6）：`deliverLine` 与 `readLine` 的**定义性差异**正是「`deliverLine` = `你`/`selfRecipientLabel` + `mark`」对「`readLine` = 真实 `to` + 无 mark」。给 `queryLine` 加 mark 会令其字段集与 `deliverLine` 完全重合、退化成近重复，违反 `messages.mjs:14`「语境变体绝不揉」。故 `queryLine` 就是「真实 `to` + 无 mark」的 `readLine` 改名版，与 `deliverLine` **别并**注释保留。"待回应"语义由 `unanswered` 过滤在**集合层**表达（整页即欠账集），不靠逐行标记。
+- **`to` 渲染**：`m.to === 'broadcast' ? broadcastLabel() : m.to`——inbox 渠道 `as=别人` 时 `to` 就是该邻居真实别名（如 `jade-vole`），**不**用 `selfRecipientLabel()`（"你"）。这是 `query` 与 `deliver` 的唯一渲染分歧点，实现时勿照搬 deliver。
 - `readBlock` → `queryBlock`：锚点 + 行 + **页脚**。
 - **新增页脚串**：当所选方向仍有更多消息时，给出下一页锚点提示，如：
   `更早 → query(channel="broadcast", before="xyz789")`（`before` 翻页时）/ 对称的 `更新 →`（`after` 翻页时）。无更多则不出页脚。
 - 空结果 → 复用 `noMessages()`。
 
-页脚是新的具名双语导出（`queryPageFooter` 之类），遵循 messages.mjs 决策框架（带变量的 JS 文本函数，解构参数）。
+页脚是新的具名双语导出（`queryPageFooter` 之类）——新表面、非任何函数的变体，不触发字节变体规则；遵循 messages.mjs 决策框架（带变量的 JS 文本函数，解构参数）。
 
 ## 8. 错误 / 边界
 
 | 情形 | 行为 |
 |------|------|
 | `channel` 缺失/非法 | zod 协议层拒（结构化报错） |
-| `before` 与 `after` 同给 | 报错（互斥） |
+| `before` 与 `after` 同给 | handler 抛错（互斥） |
 | 游标 `#ref` 在定界集合找不到 | 报错（ref 失效，建议不带游标重查） |
-| `as` 是别名但该邻居无信箱 | 空结果 `noMessages()` |
-| 非法 alias / 含路径穿越字符 | zod 正则 + handler `assertAlias` 纵深防御（沿用现有） |
-| `limit` 越界 | 钳到 [1,100]，默认 20 |
+| 游标 `#ref` 在定界集合 >1 匹配（末 6 位碰撞） | 报错（ref 歧义），不静默取一 |
+| `as`/`sender` **格式非法**（含路径穿越字符） | zod 正则 + handler `assertAlias` 纵深拒（抛错） |
+| `as`/`sender` **格式合法但邻居不存在 / 无信箱** | 空结果 `noMessages()`（FS `listMessages` 缺目录返 `[]`；两路径不同、测试都覆盖） |
+| `limit` 越界 | 钳到 `[1,100]`，默认 20 |
+| `offset` ≥ 集合大小 | 空结果 `noMessages()` |
+| 自发的 `expects_reply` 消息（`from===as`） | 不计入 `unanswered`（不欠自己回复，见 §4.3） |
 | 过滤后空集 | `noMessages()` |
 
 ## 9. 触达文件 / build / 时序
 
 ### 文件
+
+**A. 运行时（messages + server）**
 - [`common/lib/messages.mjs`](../../../common/lib/messages.mjs)：
-  - `descRead` → `descQuery`：summary 改「查询消息历史」，params 补 `channel`/`as`/`sender`/`unanswered`/`contains`/`before`/`after`/`offset`/`limit` 的 `.describe()` 文案（双语成对，en 可后补 `null` 回退）。
-  - `readLine` → `queryLine`（+`mark`），`readBlock` → `queryBlock`（+页脚孔）；更新「别并」注释指向 `queryLine`。
+  - `descRead` → `descQuery`：summary 改「查询消息历史」，params 补 `channel`/`as`/`sender`/`unanswered`/`contains`/`before`/`after`/`offset`/`limit` 的 `.describe()` 文案（双语成对，en 可后补 `null` 回退）；`channel` 文案**去掉「默认 all」**（已必填、无 all）。
+  - `readLine` → `queryLine`（**字段集不变、不加 mark**），`readBlock` → `queryBlock`（+页脚孔）；更新「别并」注释指向 `queryLine`（与 `deliverLine` 仍是「真实 to/无 mark」对「你/有 mark」的变体）。
   - 新增 `queryPageFooter`（分页提示，带变量）。
-  - persona（`personaBlock`）内 `read 手动翻看…` → `query …` 措辞调整。
+  - persona（`personaBlock`，`messages.mjs:230`）内 `read 手动翻看…` → `query …` 措辞调整。
 - [`plugins/neighbors/mcp/neighbors-server.mjs`](../../../plugins/neighbors/mcp/neighbors-server.mjs)：
-  - `read` handler → `query`：实现定界 / 过滤 / 排序 / 双模式分页 / 渲染。
-  - `registerTool('read', …)` → `registerTool('query', …)`：inputSchema 扩展 + zod 校验（含 before/after 互斥的 refine）。
-  - 复用 `getMessageStore().list`、`listInboxAliases`、`shortRef`、`assertAlias`、`broadcastLabel`、`currentTimeAnchor`、`timeLabel`。
-- unanswered 单趟扫描：可在 deliver.mjs 旁新增只读 helper（如 `repliedRefsBy(alias)`），或在 handler 内联——倾向放 deliver.mjs（与 `hasReply` 同族、可单测）。
+  - `read` handler → `query`：实现定界 / 过滤 / 排序 / 双模式分页 / 渲染；handler 内做 before/after 互斥 + limit 钳位 + offset 越界判定。
+  - `registerTool('read', …)` → `registerTool('query', …)`：inputSchema 扩展（per-field shape-map，**不**用 `.refine`）。
+  - 复用 `getMessageStore().list`、`shortRef`、`assertAlias`、`broadcastLabel`、`currentTimeAnchor`、`timeLabel`。
+- unanswered 收紧扫描 helper：在 deliver.mjs 旁新增只读 `repliedRefsBy(as, senders)`（扫 `senders` 信箱 + 广播收 `from===as` 的 `shortRef(reply_to)` 集）——与 `hasReply` 同族、可单测。
+
+**B. 重命名漂移面（BLOCKER：缺则工具不可用 / 测试红）**
+- [`plugins/neighbors/skills/neighbors-coordination/SKILL.md`](../../../plugins/neighbors/skills/neighbors-coordination/SKILL.md)：
+  - **`allowed-tools:`（第 4 行）** `…_chat__read` → `…_chat__query`——这是**能力门**：不改则 `query` 未被 whitelist、协调 skill 里**不可调用**。且有严格相等测试钉死（见下）。
+  - 正文 §22-23：`read({ as })` → `query({ channel, as })`，「read/注入里…#xxxxxx」措辞更新。
+- [`plugins/neighbors/commands/neighbors.md`](../../../plugins/neighbors/commands/neighbors.md)：第 3 行 `argument-hint` 的 `read`、第 15 行 `read({ as })`、第 19 行用法串里的 `read` → `query`。
+- **测试（重命名即红，必须同改）**：
+  - `tests/plugin-assets.test.mjs`：`['send','list','status','read']` 两处 `.includes` 循环（SKILL + command 正文）→ `query`；`allowed-tools 严格相等` 测试（`actual deepEqual mcp__plugin_<plugin>_chat__<handler键>`）随 handler 键 `read→query` + SKILL 改名自动对齐，须一并核。
+  - `tests/mcp-server.test.mjs:177`：硬编码 `['list','lock','lock_list','read','send','status']` → 把 `read` 换 `query` 重排序。
+  - `tests/server-outputs.test.mjs:64-83`：`read` handler 行为测试 → `query`（并扩展为新维度，见 §10）。
+
+**C. 复核无遗漏**：实现前 `grep -rn "\bread\b\|__read\|handlers.read\|'read'" plugins/ tests/ common/ docs/` 兜底，确认无其他引用（watcher-run 预览、ARCHITECTURE 等）漏改。
 
 ### build
 改动 `common/lib/messages.mjs` 后：`node build/build.mjs` 重新生成两个 `*.bundle.mjs` 与 `plugins/neighbors/scripts/lib/` 镜像。提交时按 fine-grained staging：源与重生成的 bundle/镜像一并提交（无邻居未提交的 messages.mjs 源时才提 bundle）。
@@ -177,9 +206,11 @@ triage 用例：
 
 按维度测**行为/结构**，**不**逐字钉模板文案（沿用 violet-finch 落地的 prose→behavior 纪律）：
 
-- **渠道定界**：`broadcast` 只出广播；`inbox` 只出信箱；二者不混；`as` 切换看到不同信箱。
-- **过滤**：`sender` 只剩该发件人；`unanswered` 命中「as 未回复的 expects_reply」、排除「as 已回复的」（构造 reply_to 命中/不命中两例）；`contains` 大小写不敏感子串。
-- **分页**：游标 `before` 取更旧页、`after` 取更新页、锚点失效报错、`before`+`after` 互斥报错；`offset` 跳位；游标优先于 offset；`limit` 钳位；默认最近页。
-- **排序正确性**：用独立 oracle 验「按 `_order` 升序」（构造 id 与 order 不一致的 Redis-like 场景，确认不按 id 直排）。
-- **边界**：空结果、无信箱别名、非法 alias 协议层拒。
-- **渲染结构**：`queryLine` 含 `#ref`/发件方/收件方/可选 `↩#replyRef`/可选 `⏳`；页脚在有更多时出现、无更多时不出现——断言**结构与变量接线**，非字节文案。
+- **渠道定界**：`broadcast` 只出广播；`inbox` 只出信箱；二者不混；`as` 切换看到不同信箱（含 `as=别人` 看他人信箱）。
+- **过滤**：`sender` 只剩该发件人；`unanswered` 命中「as 未回复的 expects_reply」、排除「as 已回复的」（构造 reply_to 命中/不命中两例）、排除「`from===as` 自发的」；`contains` 大小写不敏感子串。
+- **unanswered 的 GC 假阳性（硬要求，BLOCKER-2 回归）**：构造「原 expects_reply 存活 + as 的回复已被 `gcInboxCur` 回收」的 fixture，断言该条**重新显示为未回复**——以此固化「best-effort、非持久账本」契约（防未来误以为精确）。
+- **分页**：游标 `before` 取紧邻锚点更旧页、`after` 取紧邻锚点更新页、锚点失效报错、锚点歧义（末 6 位碰撞）报错、`before`+`after` 互斥报错；`offset` 跳位、越界返空；游标优先于 offset；`limit` 钳位；默认最近页。
+- **排序正确性（独立 oracle，硬要求）**：注入一个 `list` 返回「`_order` 与 `id` 词序相反」的 fake store，断言输出跟随 `_order`、**非** `id`。**FS-only 测试不算数**（FS `_order===id`，无法区分二者，是自洽非独立 oracle）——必须显式制造 id≠order 分歧。
+- **边界**：空结果；`as`/`sender` **格式合法但不存在**→空、**格式非法**→协议层/`assertAlias` 抛——两路径分别测。
+- **重命名漂移闸**：依赖现有 `plugin-assets`/`mcp-server` 测试（allowed-tools 严格相等、工具名清单）作改名一致性闸——改完跑全量须绿。
+- **渲染结构**：`queryLine` 含 `#ref`/发件方/收件方（`as=别人` 时为真实别名、非「你」）/可选 `↩#replyRef`，**无 ⏳ mark**；页脚在有更多时出现、无更多时不出现——断言**结构与变量接线**，非字节文案。
