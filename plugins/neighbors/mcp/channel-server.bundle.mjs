@@ -23467,9 +23467,9 @@ var LIST_TPL = compilePair({
 <%= it.body %>`,
   en: null
 });
-var READ_TPL = compilePair({
+var QUERY_TPL = compilePair({
   zh: `<%= it.anchor %>
-<%= it.body %>`,
+<%= it.body %><%= it.footer %>`,
   en: null
 });
 var LOCK_LIST_TPL = compilePair({

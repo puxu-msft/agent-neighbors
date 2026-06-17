@@ -31235,11 +31235,6 @@ function shortRef(id) {
   return typeof id === "string" && id.length > 6 ? id.slice(-6) : id ?? "";
 }
 
-// common/lib/sessions.mjs
-import { readdirSync as readdirSync6, readFileSync as readFileSync2 } from "node:fs";
-import { join as join7 } from "node:path";
-import { homedir } from "node:os";
-
 // common/lib/storage/fs/kv.mjs
 import { readdirSync as readdirSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { join as join3 } from "node:path";
@@ -32305,93 +32300,6 @@ function getLivenessStore() {
   return singleton("liveness", () => pick2("LIVENESS", createFsLivenessStore));
 }
 
-// common/lib/sessions.mjs
-function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join7(homedir(), ".claude");
-}
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-}
-function scanRegistry() {
-  const dir = join7(claudeConfigDir(), "sessions");
-  let names;
-  try {
-    names = readdirSync6(dir);
-  } catch {
-    return { active: [], aliveSids: /* @__PURE__ */ new Set(), deadLocalSids: /* @__PURE__ */ new Set(), jsonFiles: 0, shaped: 0 };
-  }
-  const active = [];
-  const aliveSids = /* @__PURE__ */ new Set();
-  const deadLocalSids = /* @__PURE__ */ new Set();
-  let jsonFiles = 0;
-  let shaped = 0;
-  for (const n of names) {
-    if (!n.endsWith(".json")) continue;
-    jsonFiles++;
-    let rec;
-    try {
-      rec = JSON.parse(readFileSync2(join7(dir, n), "utf8"));
-    } catch {
-      continue;
-    }
-    if (!rec || !rec.sessionId || !Number.isInteger(rec.pid) || rec.pid <= 0) continue;
-    shaped++;
-    if (!isAlive(rec.pid)) {
-      deadLocalSids.add(rec.sessionId);
-      continue;
-    }
-    aliveSids.add(rec.sessionId);
-    active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
-  }
-  return { active, aliveSids, deadLocalSids, jsonFiles, shaped };
-}
-function localPidLiveness() {
-  const { aliveSids, deadLocalSids } = scanRegistry();
-  return { aliveSids, deadLocalSids };
-}
-function registryLooksStale() {
-  const { jsonFiles, shaped } = scanRegistry();
-  return jsonFiles > 0 && shaped === 0;
-}
-function aliveStateFromRec(rec, aliveSids, deadLocalSids) {
-  if (deadLocalSids.has(rec.sid)) return "DEAD";
-  const fresh = rec.ageMs !== null && rec.ageMs < heartbeatTtl() * 1e3;
-  if (aliveSids.has(rec.sid)) return fresh ? "ENGAGED" : "AMBIGUOUS";
-  if (rec.ageMs === null) return "DEAD";
-  if (fresh) return "ENGAGED";
-  if (rec.ageMs < sessionDeadTtl() * 1e3) return "AMBIGUOUS";
-  return "DEAD";
-}
-async function onlineAliases() {
-  const fresh = await getLivenessStore().listFresh();
-  const { aliveSids, deadLocalSids } = localPidLiveness();
-  return fresh.filter((rec) => aliveStateFromRec(rec, aliveSids, deadLocalSids) !== "DEAD").map((rec) => ({ alias: rec.alias, sid: rec.sid, joinedAt: rec.ts ?? rec.joinedAt ?? null }));
-}
-
-// common/lib/status.mjs
-async function setStatus(alias, text) {
-  await getKvStore().put({ ns: "status", id: alias }, { alias, text, ts: (/* @__PURE__ */ new Date()).toISOString() });
-}
-async function getStatus(alias) {
-  return getKvStore().get({ ns: "status", id: alias });
-}
-async function listWithStatus() {
-  const online = await onlineAliases();
-  return Promise.all(online.map(async (o) => {
-    let s = null;
-    try {
-      s = await getStatus(o.alias);
-    } catch {
-    }
-    return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
-  }));
-}
-
 // common/lib/timefmt.mjs
 var pad2 = (n) => String(n).padStart(2, "0");
 var yearNeeded = (nowMs) => {
@@ -32412,271 +32320,6 @@ function nowStamp(nowMs) {
 }
 function timeLabel(tsISO, nowMs) {
   return clockOf(tsISO, nowMs);
-}
-
-// common/lib/locks.mjs
-import { createHash, randomUUID } from "node:crypto";
-
-// common/lib/lockoverlap.mjs
-function segs(canonical) {
-  return canonical.split("/");
-}
-function isPrefix(p, q) {
-  return p.length <= q.length && p.every((s, i) => s === q[i]);
-}
-function conflict(a, b) {
-  const nsA = a.ns ?? "path", nsB = b.ns ?? "path";
-  if (nsA !== nsB) return false;
-  if (nsA === "op") return a.canonical === b.canonical;
-  const pa = segs(a.canonical), pb = segs(b.canonical);
-  return isPrefix(pa, pb) || isPrefix(pb, pa);
-}
-
-// common/lib/heartbeat.mjs
-async function lastBeatMs(alias) {
-  const fresh = await getLivenessStore().listFresh();
-  let minAge = null;
-  for (const r of fresh) {
-    if (r.alias !== alias || r.ageMs === null) continue;
-    if (minAge === null || r.ageMs < minAge) minAge = r.ageMs;
-  }
-  return minAge === null ? null : Date.now() - minAge;
-}
-async function aliveState(alias) {
-  const fresh = await getLivenessStore().listFresh();
-  const recs = fresh.filter((r) => r.alias === alias);
-  if (!recs.length) return "DEAD";
-  const { aliveSids, deadLocalSids } = localPidLiveness();
-  let best = "DEAD";
-  for (const r of recs) {
-    const s = aliveStateFromRec(r, aliveSids, deadLocalSids);
-    if (s === "ENGAGED") return "ENGAGED";
-    if (s === "AMBIGUOUS") best = "AMBIGUOUS";
-  }
-  return best;
-}
-
-// common/lib/locks.mjs
-function lockId2(ns, canonical) {
-  const input = ns === "op" ? `op:${canonical}` : canonical;
-  return createHash("sha256").update(input).digest("hex").slice(0, 16);
-}
-function isLockRec(rec) {
-  return rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string";
-}
-async function listLocks() {
-  return (await getLockStore().list()).filter(isLockRec);
-}
-async function reclaimable(rec, now = Date.now()) {
-  if (await aliveState(rec.holder_alias) === "DEAD") return true;
-  const beat = await lastBeatMs(rec.holder_alias);
-  if (beat === null) return true;
-  const holdMs = lockHoldTtl() * 1e3;
-  if (holdMs > 0 && now - beat >= holdMs) return true;
-  if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
-  return false;
-}
-function overlaps(rec, ns, canonical) {
-  return conflict({ ns: rec.ns, canonical: rec.resource }, { ns, canonical });
-}
-var keyOf4 = (r) => `${r.acquired_ts}|${r.id}`;
-function lockAcquire(ns, canonical, holderAlias, { ttlS = 0, note } = {}) {
-  const id = lockId2(ns, canonical);
-  const store = getLockStore();
-  if (typeof store.acquireExclusive === "function") return acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note });
-  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }));
-}
-async function acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note }) {
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const overlapping = (await listLocks()).filter((r) => overlaps(r, ns, canonical));
-    const recl = await Promise.all(overlapping.map((r) => reclaimable(r)));
-    const steals = overlapping.filter((_, i) => recl[i]).map((r) => ({ id: r.id, lease: r.lease }));
-    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
-    if (note) rec.note = String(note);
-    const res = await store.acquireExclusive({ id, rec, canonical, holderAlias, steals });
-    if (res.held) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: res.reentrant || void 0 };
-    const judgedLive = overlapping.some((r) => r.id === res.conflictId) && !steals.some((s) => s.id === res.conflictId);
-    if (judgedLive || res.sameId) {
-      return { held: false, ns, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource };
-    }
-  }
-  return { held: false, ns, resource: canonical, error: "retry-exhausted" };
-}
-async function acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }) {
-  for (let attempt = 0; attempt < 16; attempt++) {
-    let live = null;
-    for (const rec2 of await listLocks()) {
-      if (!overlaps(rec2, ns, canonical)) continue;
-      if (await reclaimable(rec2)) {
-        await store.steal(rec2.id, rec2.lease);
-        continue;
-      }
-      live = rec2;
-      break;
-    }
-    if (live) {
-      if (live.id === id && live.holder_alias === holderAlias) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: true };
-      return { held: false, ns, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
-    }
-    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
-    if (note) rec.note = String(note);
-    if (!await store.tryCreate(id, rec)) continue;
-    const mineKey = keyOf4({ acquired_ts: rec.acquired_ts, id });
-    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlaps(r, ns, canonical));
-    const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
-    const rivals = overlapping.filter((_, i) => !ovRecl[i]);
-    if (rivals.some((r) => keyOf4(r) < mineKey)) {
-      await store.remove(id, rec.lease);
-      continue;
-    }
-    return { held: true, ns, resource: canonical, holder: holderAlias };
-  }
-  return { held: false, ns, resource: canonical, error: "retry-exhausted" };
-}
-async function lockRelease(ns, canonical, holderAlias) {
-  const id = lockId2(ns, canonical);
-  const store = getLockStore();
-  const rec = await store.read(id);
-  if (!rec) return { released: false, reason: "not-found", resource: canonical };
-  if (rec.holder_alias !== holderAlias) return { released: false, reason: "not-holder", holder: rec.holder_alias, resource: canonical };
-  await store.remove(id, rec.lease);
-  return { released: true, resource: canonical };
-}
-async function lockList(now = Date.now()) {
-  const recs = await listLocks();
-  const recl = await Promise.all(recs.map((r) => reclaimable(r, now)));
-  const live = recs.filter((_, i) => !recl[i]);
-  return Promise.all(live.map(async (r) => ({
-    resource: r.resource,
-    ns: r.ns ?? "path",
-    holder: r.holder_alias,
-    state: await aliveState(r.holder_alias),
-    acquired_ts: r.acquired_ts,
-    ttl_s: r.ttl_s || 0,
-    note: r.note
-  })));
-}
-async function lockHandoff(ns, canonical, fromHolder, toHolder, now = Date.now()) {
-  const id = lockId2(ns, canonical);
-  const rec = await getLockStore().read(id);
-  if (!rec || rec.holder_alias !== fromHolder) return { handed: false };
-  return getLockStore().handoff(id, rec.lease, toHolder, randomUUID(), new Date(now).toISOString());
-}
-async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
-  const id = lockId2(ns, canonical);
-  const existing = (await getLockStore().listSubscribers(id)).find((s) => s.sid === sid);
-  await getLockStore().subscribe(id, { alias, sid, ts: existing ? existing.ts : now });
-}
-async function lockUnsubscribe(ns, canonical, sid) {
-  await getLockStore().unsubscribe(lockId2(ns, canonical), sid);
-}
-async function listLockSubscribers(ns, canonical) {
-  const subs = await getLockStore().listSubscribers(lockId2(ns, canonical));
-  const states = await Promise.all(subs.map((s) => aliveState(s.alias)));
-  return subs.filter((_, i) => states[i] !== "DEAD");
-}
-
-// common/lib/waits.mjs
-import { readdirSync as readdirSync7, unlinkSync as unlinkSync5 } from "node:fs";
-import { join as join8 } from "node:path";
-function isWait(w) {
-  return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
-}
-async function writeWait(sid, wait) {
-  if (!isWait(wait)) throw new Error("wait \u987B\u542B\u5B57\u7B26\u4E32 id/kind \u4E0E\u6570\u503C deadline");
-  atomicWriteJson(waitFile(sid, wait.id), wait);
-}
-async function readWaits(sid) {
-  let names;
-  try {
-    names = readdirSync7(waitsSessionDir(sid));
-  } catch {
-    return [];
-  }
-  const dir = waitsSessionDir(sid);
-  const out = [];
-  for (const n of names) {
-    if (!n.endsWith(".json")) continue;
-    const w = readJson(join8(dir, n));
-    if (isWait(w)) out.push(w);
-  }
-  return out;
-}
-async function removeWait(sid, id) {
-  try {
-    unlinkSync5(waitFile(sid, id));
-  } catch {
-  }
-}
-function sessionId() {
-  return process.env.CLAUDE_CODE_SESSION_ID || null;
-}
-async function hookWaitReason(sid) {
-  if (idleWakeMode() !== "hook") return "agent";
-  if (!sid) return "no-sid";
-  const cap = maxTransientWatchers();
-  if (cap > 0 && (await readWaits(sid)).length >= cap) return "cap";
-  return "ok";
-}
-async function canArmHookWait(sid) {
-  return await hookWaitReason(sid) === "ok";
-}
-async function armLockWait(sid, { id, ns, resource, from }, now = Date.now()) {
-  const reason = await hookWaitReason(sid);
-  if (reason !== "ok") return { armed: false, reason };
-  const deadline = now + lockWaitTimeout() * 1e3;
-  await writeWait(sid, { id, kind: "lock-free", ns, resource, deadline, from });
-  return { armed: true, deadline };
-}
-async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
-  if (!await canArmHookWait(sid)) return { armed: false };
-  const deadline = now + requestDefaultTimeout() * 1e3;
-  const w = { id, kind: "reply", reqId, deadline };
-  if (responder) {
-    w.responder = responder;
-    w.sinceId = sinceId;
-  }
-  await writeWait(sid, w);
-  return { armed: true, deadline };
-}
-
-// common/lib/identity.mjs
-async function readSelf(sid) {
-  return getKvStore().get({ ns: "self", id: sid });
-}
-async function aliasForSession(sid) {
-  return (await readSelf(sid))?.alias ?? null;
-}
-async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
-  if (!sid) return null;
-  for (let i = 0; i < tries; i++) {
-    const a = await aliasForSession(sid);
-    if (a) return a;
-    await new Promise((r) => setTimeout(r, gapMs));
-  }
-  return null;
-}
-function aliasResolveBudget() {
-  const tries = Number(process.env.NEIGHBORS_ALIAS_TRIES ?? process.env.NEIGHBORS_CHAN_ALIAS_TRIES);
-  const gapMs = Number(process.env.NEIGHBORS_ALIAS_GAP_MS ?? process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS);
-  return {
-    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
-    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250
-  };
-}
-
-// common/lib/ratelimit.mjs
-function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
-  if (!(minIntervalSec > 0)) return 0;
-  let last = 0;
-  for (const m of messages) {
-    if (m.from !== from) continue;
-    const t = Date.parse(m.ts);
-    if (!Number.isNaN(t) && t > last) last = t;
-  }
-  if (last === 0) return 0;
-  const elapsed = (nowMs - last) / 1e3;
-  return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
 }
 
 // common/lib/vendor/eta.mjs
@@ -33157,14 +32800,6 @@ var descStatus = () => ({
   summary: L({ zh: "\u66F4\u65B0\u4F60\u7684\u72B6\u6001\u81EA\u8FF0\uFF0C\u4F9B\u5176\u4ED6\u90BB\u5C45\u67E5\u770B\u3002", en: null }),
   params: { text: L({ zh: "\u81EA\u8FF0\u5185\u5BB9\u3002", en: null }) }
 });
-var descRead = () => ({
-  summary: L({ zh: "\u67E5\u770B\u6700\u8FD1\u6D88\u606F\u3002\u8FD9\u4E0D\u5F71\u54CD\u90BB\u5C45\u6D88\u606F\u7684\u81EA\u52A8\u6295\u9012\u3002", en: null }),
-  params: {
-    as: L({ zh: "\u4F60\u7684\u522B\u540D\uFF1B\u8BFB\u53D6\u79C1\u4FE1\uFF08inbox\uFF09\u65F6\u5FC5\u586B\u3002", en: null }),
-    channel: L({ zh: '\u8303\u56F4\uFF1A"all"\uFF08\u9ED8\u8BA4\uFF0C\u5E7F\u64AD+\u4F60\u7684\u4FE1\u7BB1\uFF09/ "broadcast" / "inbox"\u3002', en: null }),
-    limit: L({ zh: "\u8FD4\u56DE\u6700\u8FD1\u591A\u5C11\u6761\uFF08\u9ED8\u8BA4 20\uFF09\u3002", en: null })
-  }
-});
 var descLock = () => ({
   summary: L({ zh: "\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08advisory \u534F\u4F5C\u9501\uFF09\u3002\u76EE\u6807\u4E8C\u9009\u4E00\uFF1Aop\uFF08\u6241\u5E73\u7CBE\u786E\u540D\uFF0C\u4EC5\u540C\u540D\u51B2\u7A81\uFF09/ path\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0C\u7EA7\u8054\u51B2\u7A81\uFF09\uFF1B\u4E24\u547D\u540D\u7A7A\u95F4\u4E92\u4E0D\u51B2\u7A81\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002", en: null }),
   params: {
@@ -33207,16 +32842,38 @@ var listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, body: rows
 var statusTooLong = ({ len, max }) => L({ zh: `\u72B6\u6001\u8FC7\u957F\uFF08${len}>${max} \u5B57\u7B26\uFF09\uFF1B\u8BF7\u7CBE\u7B80\u4E3A\u4E00\u884C\u4EFB\u52A1\u7B80\u8FF0\uFF0C\u6216\u8C03\u9AD8 STATUS_MAX_CHARS\u3002`, en: null });
 var statusUpdated = (from) => L({ zh: `\u5DF2\u66F4\u65B0 ${from} \u7684\u4EFB\u52A1\u7B80\u8FF0\u3002`, en: null });
 var noMessages = () => L({ zh: "\u6CA1\u6709\u6D88\u606F\u3002", en: null });
-var readLine = ({ ref, from, to, label, replyRef, body }) => L({
+var descQuery = () => ({
+  summary: L({ zh: "\u67E5\u8BE2\u6D88\u606F\u5386\u53F2\uFF08\u4E0D\u5F71\u54CD\u90BB\u5C45\u6D88\u606F\u7684\u81EA\u52A8\u6295\u9012\uFF09\u3002", en: null }),
+  params: {
+    channel: L({ zh: '\u6E20\u9053\uFF08\u5FC5\u586B\uFF0C\u4E8C\u9009\u4E00\uFF0C\u4E0D\u6DF7\uFF09\uFF1A"broadcast" \u770B\u5E7F\u64AD / "inbox" \u770B\u79C1\u4EBA\u4FE1\u7BB1\u3002', en: null }),
+    as: L({ zh: '\u89C6\u89D2\u522B\u540D\uFF1B\u7559\u7A7A=\u81EA\u5DF1\u3002inbox \u6E20\u9053\u51B3\u5B9A\u770B\u8C01\u7684\u4FE1\u7BB1\uFF08\u586B\u522B\u540D=\u770B\u8BE5\u90BB\u5C45\u4FE1\u7BB1\uFF09\uFF1Bunanswered \u4EE5\u8BE5\u522B\u540D\u4E3A"\u5E94\u56DE\u590D\u8005"\u57FA\u51C6\u3002', en: null }),
+    sender: L({ zh: "\u53EF\u9009\uFF1A\u53EA\u770B\u8BE5\u90BB\u5C45\u53D1\u7684\u6D88\u606F\u3002", en: null }),
+    unanswered: L({ zh: "boolean. \u53EF\u9009\uFF1A\u53EA\u770B\u6C42\u56DE\u5E94\uFF08expects_reply\uFF09\u4E14 as \u5C1A\u672A\u56DE\u590D\u7684\uFF08\u8FD1\u671F\u5386\u53F2\u7684 triage \u8F85\u52A9\uFF1B\u53D7 GC \u5F71\u54CD\u3001\u975E\u6301\u4E45\u8D26\u672C\uFF09\u3002", en: null }),
+    contains: L({ zh: "\u53EF\u9009\uFF1A\u6B63\u6587\u5B50\u4E32\u8FC7\u6EE4\uFF08\u5927\u5C0F\u5199\u4E0D\u654F\u611F\uFF09\u3002", en: null }),
+    before: L({ zh: "\u6E38\u6807\uFF1A\u8FD4\u56DE\u65E9\u4E8E\u8BE5 #\u7F16\u53F7\u7684\u66F4\u65E7\u4E00\u9875\uFF08\u4E0E after \u4E92\u65A5\uFF09\u3002", en: null }),
+    after: L({ zh: "\u6E38\u6807\uFF1A\u8FD4\u56DE\u665A\u4E8E\u8BE5 #\u7F16\u53F7\u7684\u66F4\u65B0\u4E00\u9875\uFF08\u4E0E before \u4E92\u65A5\uFF09\u3002", en: null }),
+    offset: L({ zh: "\u504F\u79FB\uFF1A\u4ECE\u6700\u8FD1\u7AEF\u8DF3\u8FC7 N \u6761\u518D\u53D6\uFF08\u4E0E\u6E38\u6807\u4E92\u65A5\uFF1B\u540C\u7ED9\u65F6\u6E38\u6807\u4F18\u5148\uFF09\u3002", en: null }),
+    limit: L({ zh: "\u9875\u5927\u5C0F\uFF08\u9ED8\u8BA4 20\uFF0C\u4E0A\u9650 100\uFF09\u3002", en: null })
+  }
+});
+var queryLine = ({ ref, from, to, label, replyRef, body }) => L({
   zh: `[#${ref} ${from}\u2192${to}${label ? ` \xB7 ${label}` : ""}${replyRef ? ` \u21A9#${replyRef}` : ""}] ${body}`,
   en: null
 });
-var READ_TPL = compilePair({
+var QUERY_TPL = compilePair({
   zh: `<%= it.anchor %>
-<%= it.body %>`,
+<%= it.body %><%= it.footer %>`,
   en: null
 });
-var readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join("\n") });
+var queryBlock = ({ anchor, lines, footer }) => renderBlock(QUERY_TPL, { anchor, body: lines.join("\n"), footer: footer ? `
+${footer}` : "" });
+var queryPageFooter = ({ dir, channel, ref }) => L({
+  zh: dir === "after" ? `\u66F4\u65B0 \u2192 query(channel="${channel}", after="${ref}")` : `\u66F4\u65E9 \u2192 query(channel="${channel}", before="${ref}")`,
+  en: null
+});
+var queryCursorConflict = () => L({ zh: "before \u4E0E after \u4E0D\u80FD\u540C\u65F6\u7ED9\uFF1A\u4E8C\u9009\u4E00\uFF08\u90FD\u4E0D\u7ED9\u5219\u53D6\u6700\u8FD1\u4E00\u9875\uFF09\u3002", en: null });
+var queryRefNotFound = (ref) => L({ zh: `\u6E38\u6807 #${ref} \u5728\u5F53\u524D\u6E20\u9053\u627E\u4E0D\u5230\uFF08\u53EF\u80FD\u5DF2\u88AB\u56DE\u6536\uFF09\uFF1A\u4E0D\u5E26\u6E38\u6807\u91CD\u67E5\u5373\u53EF\u770B\u6700\u8FD1\u4E00\u9875\u3002`, en: null });
+var queryRefAmbiguous = (ref) => L({ zh: `\u6E38\u6807 #${ref} \u6709\u591A\u6761\u5339\u914D\uFF08\u77ED\u7F16\u53F7\u78B0\u649E\uFF09\uFF1A\u8BF7\u6539\u7528\u66F4\u5B8C\u6574\u7F16\u53F7\u6216\u4E0D\u5E26\u6E38\u6807\u91CD\u67E5\u3002`, en: null });
 var lockTargetArg = ({ ns, resource }) => ns === "op" ? `op="${resource}"` : `path="${resource}"`;
 var lockHeld = ({ resource, ns, from, reentrant }) => L({ zh: `\u2705 \u4F60\u73B0\u5728\u6301\u6709 ${resource}${reentrant ? "\uFF08\u91CD\u5165\uFF0C\u5DF2\u6301\u6709\uFF09" : ""}\u3002\u5B8C\u6210\u8BE5\u533A\u6BB5\u7F16\u8F91\u540E\u8BF7\u5C3D\u5FEB\u91CA\u653E\uFF1Alock(action="release", ${lockTargetArg({ ns, resource })})\u3002`, en: null });
 var lockNotHeld = ({ resource, holder, state }) => L({ zh: `\u274C \u4F60\u672A\u6301\u6709 ${resource}\uFF1B\u5F53\u524D\u6301\u6709\u8005 ${holder}\uFF08${state}\uFF09\u3002`, en: null });
@@ -33259,6 +32916,22 @@ var LOCK_PROGRESS_TPL = compilePair({
 var channelAliasNotReady = () => L({ zh: "\u672C\u4F1A\u8BDD\u522B\u540D\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", en: null });
 
 // common/lib/deliver.mjs
+async function repliedRefsBy(as, senders) {
+  const ms = getMessageStore();
+  const out = /* @__PURE__ */ new Set();
+  const collect = (msgs) => {
+    for (const m of msgs) {
+      if (m && m.from === as && m.reply_to) out.add(shortRef(m.reply_to));
+    }
+  };
+  for (const alias of new Set(senders)) {
+    if (!alias) continue;
+    collect(await ms.list({ kind: "inbox", alias, box: "new" }));
+    collect(await ms.list({ kind: "inbox", alias, box: "cur" }));
+  }
+  collect(await ms.list({ kind: "broadcast" }));
+  return out;
+}
 async function maxInboxId(alias) {
   let mx = "";
   for (const box of ["new", "cur"]) {
@@ -33267,6 +32940,423 @@ async function maxInboxId(alias) {
     }
   }
   return mx;
+}
+
+// common/lib/querycore.mjs
+var byOrderAsc = (a, b) => a._order < b._order ? -1 : a._order > b._order ? 1 : 0;
+function selectMessages(messages, opts = {}) {
+  const {
+    sender = null,
+    contains = null,
+    unanswered = false,
+    viewer = null,
+    repliedRefs = null,
+    before = null,
+    after = null,
+    offset = 0,
+    limit = 20
+  } = opts;
+  const sorted = messages.filter((m) => m && m._order != null).sort(byOrderAsc);
+  let anchorOrder = null, dir = null;
+  if (before || after) {
+    const ref = before || after;
+    const matches = sorted.filter((m) => shortRef(m.id) === ref);
+    if (matches.length === 0) return { error: "not-found", ref };
+    if (matches.length > 1) return { error: "ambiguous", ref };
+    anchorOrder = matches[0]._order;
+    dir = before ? "before" : "after";
+  }
+  let f = sorted;
+  if (sender) f = f.filter((m) => m.from === sender);
+  if (contains) {
+    const n = contains.toLowerCase();
+    f = f.filter((m) => (m.body || "").toLowerCase().includes(n));
+  }
+  if (unanswered) {
+    const replied = repliedRefs || /* @__PURE__ */ new Set();
+    f = f.filter((m) => m.expects_reply === true && m.from !== viewer && !replied.has(shortRef(m.id)));
+  }
+  let page, footerDir = null, footerRef = null;
+  if (dir === "before") {
+    const older = f.filter((m) => m._order < anchorOrder);
+    page = older.slice(-limit);
+    if (page.length && older.length > page.length) {
+      footerDir = "before";
+      footerRef = shortRef(page[0].id);
+    }
+  } else if (dir === "after") {
+    const newer = f.filter((m) => m._order > anchorOrder);
+    page = newer.slice(0, limit);
+    if (page.length && newer.length > page.length) {
+      footerDir = "after";
+      footerRef = shortRef(page[page.length - 1].id);
+    }
+  } else {
+    const off = Number.isInteger(offset) && offset > 0 ? offset : 0;
+    const end = f.length - off;
+    const start = end <= 0 ? 0 : Math.max(0, end - limit);
+    page = end <= 0 ? [] : f.slice(start, end);
+    if (page.length && start > 0) {
+      footerDir = "before";
+      footerRef = shortRef(page[0].id);
+    }
+  }
+  return { page, footerDir, footerRef };
+}
+
+// common/lib/sessions.mjs
+import { readdirSync as readdirSync6, readFileSync as readFileSync3 } from "node:fs";
+import { join as join8 } from "node:path";
+import { homedir } from "node:os";
+function claudeConfigDir() {
+  return process.env.CLAUDE_CONFIG_DIR || join8(homedir(), ".claude");
+}
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function scanRegistry() {
+  const dir = join8(claudeConfigDir(), "sessions");
+  let names;
+  try {
+    names = readdirSync6(dir);
+  } catch {
+    return { active: [], aliveSids: /* @__PURE__ */ new Set(), deadLocalSids: /* @__PURE__ */ new Set(), jsonFiles: 0, shaped: 0 };
+  }
+  const active = [];
+  const aliveSids = /* @__PURE__ */ new Set();
+  const deadLocalSids = /* @__PURE__ */ new Set();
+  let jsonFiles = 0;
+  let shaped = 0;
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    jsonFiles++;
+    let rec;
+    try {
+      rec = JSON.parse(readFileSync3(join8(dir, n), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!rec || !rec.sessionId || !Number.isInteger(rec.pid) || rec.pid <= 0) continue;
+    shaped++;
+    if (!isAlive(rec.pid)) {
+      deadLocalSids.add(rec.sessionId);
+      continue;
+    }
+    aliveSids.add(rec.sessionId);
+    active.push({ pid: rec.pid, sessionId: rec.sessionId, cwd: rec.cwd });
+  }
+  return { active, aliveSids, deadLocalSids, jsonFiles, shaped };
+}
+function localPidLiveness() {
+  const { aliveSids, deadLocalSids } = scanRegistry();
+  return { aliveSids, deadLocalSids };
+}
+function registryLooksStale() {
+  const { jsonFiles, shaped } = scanRegistry();
+  return jsonFiles > 0 && shaped === 0;
+}
+function aliveStateFromRec(rec, aliveSids, deadLocalSids) {
+  if (deadLocalSids.has(rec.sid)) return "DEAD";
+  const fresh = rec.ageMs !== null && rec.ageMs < heartbeatTtl() * 1e3;
+  if (aliveSids.has(rec.sid)) return fresh ? "ENGAGED" : "AMBIGUOUS";
+  if (rec.ageMs === null) return "DEAD";
+  if (fresh) return "ENGAGED";
+  if (rec.ageMs < sessionDeadTtl() * 1e3) return "AMBIGUOUS";
+  return "DEAD";
+}
+async function onlineAliases() {
+  const fresh = await getLivenessStore().listFresh();
+  const { aliveSids, deadLocalSids } = localPidLiveness();
+  return fresh.filter((rec) => aliveStateFromRec(rec, aliveSids, deadLocalSids) !== "DEAD").map((rec) => ({ alias: rec.alias, sid: rec.sid, joinedAt: rec.ts ?? rec.joinedAt ?? null }));
+}
+
+// common/lib/status.mjs
+async function setStatus(alias, text) {
+  await getKvStore().put({ ns: "status", id: alias }, { alias, text, ts: (/* @__PURE__ */ new Date()).toISOString() });
+}
+async function getStatus(alias) {
+  return getKvStore().get({ ns: "status", id: alias });
+}
+async function listWithStatus() {
+  const online = await onlineAliases();
+  return Promise.all(online.map(async (o) => {
+    let s = null;
+    try {
+      s = await getStatus(o.alias);
+    } catch {
+    }
+    return { alias: o.alias, joinedAt: o.joinedAt, text: s?.text ?? null, statusTs: s?.ts ?? null };
+  }));
+}
+
+// common/lib/locks.mjs
+import { createHash, randomUUID } from "node:crypto";
+
+// common/lib/lockoverlap.mjs
+function segs(canonical) {
+  return canonical.split("/");
+}
+function isPrefix(p, q) {
+  return p.length <= q.length && p.every((s, i) => s === q[i]);
+}
+function conflict(a, b) {
+  const nsA = a.ns ?? "path", nsB = b.ns ?? "path";
+  if (nsA !== nsB) return false;
+  if (nsA === "op") return a.canonical === b.canonical;
+  const pa = segs(a.canonical), pb = segs(b.canonical);
+  return isPrefix(pa, pb) || isPrefix(pb, pa);
+}
+
+// common/lib/heartbeat.mjs
+async function lastBeatMs(alias) {
+  const fresh = await getLivenessStore().listFresh();
+  let minAge = null;
+  for (const r of fresh) {
+    if (r.alias !== alias || r.ageMs === null) continue;
+    if (minAge === null || r.ageMs < minAge) minAge = r.ageMs;
+  }
+  return minAge === null ? null : Date.now() - minAge;
+}
+async function aliveState(alias) {
+  const fresh = await getLivenessStore().listFresh();
+  const recs = fresh.filter((r) => r.alias === alias);
+  if (!recs.length) return "DEAD";
+  const { aliveSids, deadLocalSids } = localPidLiveness();
+  let best = "DEAD";
+  for (const r of recs) {
+    const s = aliveStateFromRec(r, aliveSids, deadLocalSids);
+    if (s === "ENGAGED") return "ENGAGED";
+    if (s === "AMBIGUOUS") best = "AMBIGUOUS";
+  }
+  return best;
+}
+
+// common/lib/locks.mjs
+function lockId2(ns, canonical) {
+  const input = ns === "op" ? `op:${canonical}` : canonical;
+  return createHash("sha256").update(input).digest("hex").slice(0, 16);
+}
+function isLockRec(rec) {
+  return rec && typeof rec.resource === "string" && typeof rec.holder_alias === "string";
+}
+async function listLocks() {
+  return (await getLockStore().list()).filter(isLockRec);
+}
+async function reclaimable(rec, now = Date.now()) {
+  if (await aliveState(rec.holder_alias) === "DEAD") return true;
+  const beat = await lastBeatMs(rec.holder_alias);
+  if (beat === null) return true;
+  const holdMs = lockHoldTtl() * 1e3;
+  if (holdMs > 0 && now - beat >= holdMs) return true;
+  if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1e3) return true;
+  return false;
+}
+function overlaps(rec, ns, canonical) {
+  return conflict({ ns: rec.ns, canonical: rec.resource }, { ns, canonical });
+}
+var keyOf4 = (r) => `${r.acquired_ts}|${r.id}`;
+function lockAcquire(ns, canonical, holderAlias, { ttlS = 0, note } = {}) {
+  const id = lockId2(ns, canonical);
+  const store = getLockStore();
+  if (typeof store.acquireExclusive === "function") return acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note });
+  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }));
+}
+async function acquireViaAtomic(store, ns, canonical, id, holderAlias, { ttlS, note }) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const overlapping = (await listLocks()).filter((r) => overlaps(r, ns, canonical));
+    const recl = await Promise.all(overlapping.map((r) => reclaimable(r)));
+    const steals = overlapping.filter((_, i) => recl[i]).map((r) => ({ id: r.id, lease: r.lease }));
+    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+    if (note) rec.note = String(note);
+    const res = await store.acquireExclusive({ id, rec, canonical, holderAlias, steals });
+    if (res.held) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: res.reentrant || void 0 };
+    const judgedLive = overlapping.some((r) => r.id === res.conflictId) && !steals.some((s) => s.id === res.conflictId);
+    if (judgedLive || res.sameId) {
+      return { held: false, ns, resource: canonical, holder: res.holder, holderState: await aliveState(res.holder), conflictResource: res.conflictResource };
+    }
+  }
+  return { held: false, ns, resource: canonical, error: "retry-exhausted" };
+}
+async function acquireViaScan(store, ns, canonical, id, holderAlias, { ttlS, note }) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    let live = null;
+    for (const rec2 of await listLocks()) {
+      if (!overlaps(rec2, ns, canonical)) continue;
+      if (await reclaimable(rec2)) {
+        await store.steal(rec2.id, rec2.lease);
+        continue;
+      }
+      live = rec2;
+      break;
+    }
+    if (live) {
+      if (live.id === id && live.holder_alias === holderAlias) return { held: true, ns, resource: canonical, holder: holderAlias, reentrant: true };
+      return { held: false, ns, resource: canonical, holder: live.holder_alias, holderState: await aliveState(live.holder_alias), conflictResource: live.resource };
+    }
+    const rec = { resource: canonical, ns, holder_alias: holderAlias, acquired_ts: (/* @__PURE__ */ new Date()).toISOString(), ttl_s: ttlS, lease: randomUUID() };
+    if (note) rec.note = String(note);
+    if (!await store.tryCreate(id, rec)) continue;
+    const mineKey = keyOf4({ acquired_ts: rec.acquired_ts, id });
+    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlaps(r, ns, canonical));
+    const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)));
+    const rivals = overlapping.filter((_, i) => !ovRecl[i]);
+    if (rivals.some((r) => keyOf4(r) < mineKey)) {
+      await store.remove(id, rec.lease);
+      continue;
+    }
+    return { held: true, ns, resource: canonical, holder: holderAlias };
+  }
+  return { held: false, ns, resource: canonical, error: "retry-exhausted" };
+}
+async function lockRelease(ns, canonical, holderAlias) {
+  const id = lockId2(ns, canonical);
+  const store = getLockStore();
+  const rec = await store.read(id);
+  if (!rec) return { released: false, reason: "not-found", resource: canonical };
+  if (rec.holder_alias !== holderAlias) return { released: false, reason: "not-holder", holder: rec.holder_alias, resource: canonical };
+  await store.remove(id, rec.lease);
+  return { released: true, resource: canonical };
+}
+async function lockList(now = Date.now()) {
+  const recs = await listLocks();
+  const recl = await Promise.all(recs.map((r) => reclaimable(r, now)));
+  const live = recs.filter((_, i) => !recl[i]);
+  return Promise.all(live.map(async (r) => ({
+    resource: r.resource,
+    ns: r.ns ?? "path",
+    holder: r.holder_alias,
+    state: await aliveState(r.holder_alias),
+    acquired_ts: r.acquired_ts,
+    ttl_s: r.ttl_s || 0,
+    note: r.note
+  })));
+}
+async function lockHandoff(ns, canonical, fromHolder, toHolder, now = Date.now()) {
+  const id = lockId2(ns, canonical);
+  const rec = await getLockStore().read(id);
+  if (!rec || rec.holder_alias !== fromHolder) return { handed: false };
+  return getLockStore().handoff(id, rec.lease, toHolder, randomUUID(), new Date(now).toISOString());
+}
+async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
+  const id = lockId2(ns, canonical);
+  const existing = (await getLockStore().listSubscribers(id)).find((s) => s.sid === sid);
+  await getLockStore().subscribe(id, { alias, sid, ts: existing ? existing.ts : now });
+}
+async function lockUnsubscribe(ns, canonical, sid) {
+  await getLockStore().unsubscribe(lockId2(ns, canonical), sid);
+}
+async function listLockSubscribers(ns, canonical) {
+  const subs = await getLockStore().listSubscribers(lockId2(ns, canonical));
+  const states = await Promise.all(subs.map((s) => aliveState(s.alias)));
+  return subs.filter((_, i) => states[i] !== "DEAD");
+}
+
+// common/lib/waits.mjs
+import { readdirSync as readdirSync7, unlinkSync as unlinkSync5 } from "node:fs";
+import { join as join9 } from "node:path";
+function isWait(w) {
+  return !!w && typeof w.id === "string" && typeof w.kind === "string" && typeof w.deadline === "number";
+}
+async function writeWait(sid, wait) {
+  if (!isWait(wait)) throw new Error("wait \u987B\u542B\u5B57\u7B26\u4E32 id/kind \u4E0E\u6570\u503C deadline");
+  atomicWriteJson(waitFile(sid, wait.id), wait);
+}
+async function readWaits(sid) {
+  let names;
+  try {
+    names = readdirSync7(waitsSessionDir(sid));
+  } catch {
+    return [];
+  }
+  const dir = waitsSessionDir(sid);
+  const out = [];
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    const w = readJson(join9(dir, n));
+    if (isWait(w)) out.push(w);
+  }
+  return out;
+}
+async function removeWait(sid, id) {
+  try {
+    unlinkSync5(waitFile(sid, id));
+  } catch {
+  }
+}
+function sessionId() {
+  return process.env.CLAUDE_CODE_SESSION_ID || null;
+}
+async function hookWaitReason(sid) {
+  if (idleWakeMode() !== "hook") return "agent";
+  if (!sid) return "no-sid";
+  const cap = maxTransientWatchers();
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return "cap";
+  return "ok";
+}
+async function canArmHookWait(sid) {
+  return await hookWaitReason(sid) === "ok";
+}
+async function armLockWait(sid, { id, ns, resource, from }, now = Date.now()) {
+  const reason = await hookWaitReason(sid);
+  if (reason !== "ok") return { armed: false, reason };
+  const deadline = now + lockWaitTimeout() * 1e3;
+  await writeWait(sid, { id, kind: "lock-free", ns, resource, deadline, from });
+  return { armed: true, deadline };
+}
+async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
+  if (!await canArmHookWait(sid)) return { armed: false };
+  const deadline = now + requestDefaultTimeout() * 1e3;
+  const w = { id, kind: "reply", reqId, deadline };
+  if (responder) {
+    w.responder = responder;
+    w.sinceId = sinceId;
+  }
+  await writeWait(sid, w);
+  return { armed: true, deadline };
+}
+
+// common/lib/identity.mjs
+async function readSelf(sid) {
+  return getKvStore().get({ ns: "self", id: sid });
+}
+async function aliasForSession(sid) {
+  return (await readSelf(sid))?.alias ?? null;
+}
+async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
+  if (!sid) return null;
+  for (let i = 0; i < tries; i++) {
+    const a = await aliasForSession(sid);
+    if (a) return a;
+    await new Promise((r) => setTimeout(r, gapMs));
+  }
+  return null;
+}
+function aliasResolveBudget() {
+  const tries = Number(process.env.NEIGHBORS_ALIAS_TRIES ?? process.env.NEIGHBORS_CHAN_ALIAS_TRIES);
+  const gapMs = Number(process.env.NEIGHBORS_ALIAS_GAP_MS ?? process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS);
+  return {
+    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
+    gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250
+  };
+}
+
+// common/lib/ratelimit.mjs
+function broadcastWaitSeconds(messages, from, nowMs, minIntervalSec) {
+  if (!(minIntervalSec > 0)) return 0;
+  let last = 0;
+  for (const m of messages) {
+    if (m.from !== from) continue;
+    const t = Date.parse(m.ts);
+    if (!Number.isNaN(t) && t > last) last = t;
+  }
+  if (last === 0) return 0;
+  const elapsed = (nowMs - last) / 1e3;
+  return elapsed >= minIntervalSec ? 0 : Math.ceil(minIntervalSec - elapsed);
 }
 
 // node_modules/ulid/dist/node/index.js
@@ -33596,19 +33686,36 @@ var handlers = {
     await setStatus(from, t);
     return statusUpdated(from);
   },
-  async read({ as = null, channel = "all", limit = 20 }) {
-    if (as) assertAlias(as);
-    const out = [];
-    if (channel === "all" || channel === "broadcast") out.push(...listMessages(broadcastDir()));
-    if ((channel === "all" || channel === "inbox") && as) {
-      out.push(...listMessages(inboxNew(as)), ...listMessages(inboxCur(as)));
+  async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {
+    if (before && after) throw new Error(queryCursorConflict());
+    const viewer = as || await resolveAlias(sessionId(), aliasResolveBudget());
+    if (viewer) assertAlias(viewer);
+    if (sender) assertAlias(sender);
+    const lim = Math.min(Math.max(Number.isInteger(limit) ? limit : 20, 1), 100);
+    const ms = getMessageStore();
+    let scoped;
+    if (channel === "inbox") {
+      if (!viewer) throw new Error(channelAliasNotReady());
+      scoped = [
+        ...await ms.list({ kind: "inbox", alias: viewer, box: "new" }),
+        ...await ms.list({ kind: "inbox", alias: viewer, box: "cur" })
+      ];
+      const seen = /* @__PURE__ */ new Set();
+      scoped = scoped.filter((m) => m && m.id && !seen.has(m.id) && seen.add(m.id));
+    } else {
+      scoped = await ms.list({ kind: "broadcast" });
     }
-    out.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const n = Number.isInteger(limit) && limit > 0 ? limit : 20;
-    const recent = out.slice(-n);
-    if (recent.length === 0) return noMessages();
+    let repliedRefs = null;
+    if (unanswered) {
+      const senders = [...new Set(scoped.filter((m) => m && m.expects_reply === true && m.from !== viewer).map((m) => m.from))];
+      repliedRefs = await repliedRefsBy(viewer, senders);
+    }
+    const r = selectMessages(scoped, { sender, contains, unanswered, viewer, repliedRefs, before, after, offset, limit: lim });
+    if (r.error === "not-found") throw new Error(queryRefNotFound(r.ref));
+    if (r.error === "ambiguous") throw new Error(queryRefAmbiguous(r.ref));
+    if (r.page.length === 0) return noMessages();
     const now = Date.now();
-    const lines = recent.map((m) => readLine({
+    const lines = r.page.map((m) => queryLine({
       ref: shortRef(m.id),
       from: m.from,
       to: m.to === "broadcast" ? broadcastLabel() : m.to,
@@ -33616,7 +33723,8 @@ var handlers = {
       replyRef: m.reply_to ? shortRef(m.reply_to) : "",
       body: m.body
     }));
-    return readBlock({ anchor: currentTimeAnchor(now), lines });
+    const footer = r.footerDir ? queryPageFooter({ dir: r.footerDir, channel, ref: r.footerRef }) : "";
+    return queryBlock({ anchor: currentTimeAnchor(now), lines, footer });
   },
   // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
@@ -33677,14 +33785,14 @@ function buildServer() {
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.status(a) }] })
   );
-  const dRead = descRead();
+  const dQuery = descQuery();
   server.registerTool(
-    "read",
+    "query",
     {
-      description: dRead.summary,
-      inputSchema: { as: aliasField.optional().describe(dRead.params.as), channel: external_exports.enum(["all", "broadcast", "inbox"]).optional().describe(dRead.params.channel), limit: external_exports.number().int().positive().optional().describe(dRead.params.limit) }
+      description: dQuery.summary,
+      inputSchema: { channel: external_exports.enum(["broadcast", "inbox"]).describe(dQuery.params.channel), as: aliasField.optional().describe(dQuery.params.as), sender: aliasField.optional().describe(dQuery.params.sender), unanswered: external_exports.boolean().optional().describe(dQuery.params.unanswered), contains: external_exports.string().optional().describe(dQuery.params.contains), before: external_exports.string().optional().describe(dQuery.params.before), after: external_exports.string().optional().describe(dQuery.params.after), offset: external_exports.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: external_exports.number().int().positive().optional().describe(dQuery.params.limit) }
     },
-    async (a) => ({ content: [{ type: "text", text: await handlers.read(a) }] })
+    async (a) => ({ content: [{ type: "text", text: await handlers.query(a) }] })
   );
   const dLock = descLock();
   server.registerTool(

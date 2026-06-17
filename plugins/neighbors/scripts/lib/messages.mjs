@@ -13,7 +13,7 @@
 //   - 多片装配 → Eta 多行模板（compilePair，布局 + 插值孔；行循环在装配函数 join）；纯拼接无循环（persona）→ JS 模板字面装配函数。
 //   - **语境变体绝不揉**（按语言各自适用）：近义孪生变体逐字节分立、各带"别并"注释——
 //     re-acquire 警告三变体 / 自律提醒两变体(DELIVERY_REMINDER vs PERSONA_REPLY_NOTE) /
-//     行格式两变体(deliverLine vs readLine) / re-arm 三前缀 / MISSING_FROM 谱系。
+//     行格式两变体(deliverLine vs queryLine) / re-arm 三前缀 / MISSING_FROM 谱系。
 //
 // 纯 common/lib 依赖（timefmt + config + vendored eta），随两个 MCP bundle 内联 + 由 build 镜像进裸钩子 scripts/lib。
 import { nowStamp } from './timefmt.mjs'
@@ -53,14 +53,6 @@ export const descList = () => L({ zh: '列出当前在线的邻居（包括自�
 export const descStatus = () => ({
   summary: L({ zh: '更新你的状态自述，供其他邻居查看。', en: null }),
   params: { text: L({ zh: '自述内容。', en: null }) },
-})
-export const descRead = () => ({
-  summary: L({ zh: '查看最近消息。这不影响邻居消息的自动投递。', en: null }),
-  params: {
-    as: L({ zh: '你的别名；读取私信（inbox）时必填。', en: null }),
-    channel: L({ zh: '范围："all"（默认，广播+你的信箱）/ "broadcast" / "inbox"。', en: null }),
-    limit: L({ zh: '返回最近多少条（默认 20）。', en: null }),
-  },
 })
 export const descLock = () => ({
   summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 lock_list。', en: null }),
@@ -115,19 +107,45 @@ export const listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, b
 export const statusTooLong = ({ len, max }) => L({ zh: `状态过长（${len}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`, en: null })
 export const statusUpdated = (from) => L({ zh: `已更新 ${from} 的任务简述。`, en: null })
 
-// —— read：空态 / 行格式（护栏③：与 deliverLine 是变体，别并）+ 装配 ——
+// —— query 空态（noMessages，query 复用）——
 export const noMessages = () => L({ zh: '没有消息。', en: null })
-export const readLine = ({ ref, from, to, label, replyRef, body }) => L({
+
+// —— query：历史查询（与 deliverLine 是变体，别并：真实 to、无 mark；待回应由 unanswered 过滤在集合层表达，不逐行标）——
+export const descQuery = () => ({
+  summary: L({ zh: '查询消息历史（不影响邻居消息的自动投递）。', en: null }),
+  params: {
+    channel: L({ zh: '渠道（必填，二选一，不混）："broadcast" 看广播 / "inbox" 看私人信箱。', en: null }),
+    as: L({ zh: '视角别名；留空=自己。inbox 渠道决定看谁的信箱（填别名=看该邻居信箱）；unanswered 以该别名为"应回复者"基准。', en: null }),
+    sender: L({ zh: '可选：只看该邻居发的消息。', en: null }),
+    unanswered: L({ zh: 'boolean. 可选：只看求回应（expects_reply）且 as 尚未回复的（近期历史的 triage 辅助；受 GC 影响、非持久账本）。', en: null }),
+    contains: L({ zh: '可选：正文子串过滤（大小写不敏感）。', en: null }),
+    before: L({ zh: '游标：返回早于该 #编号的更旧一页（与 after 互斥）。', en: null }),
+    after: L({ zh: '游标：返回晚于该 #编号的更新一页（与 before 互斥）。', en: null }),
+    offset: L({ zh: '偏移：从最近端跳过 N 条再取（与游标互斥；同给时游标优先）。', en: null }),
+    limit: L({ zh: '页大小（默认 20，上限 100）。', en: null }),
+  },
+})
+// queryLine：真实 to、无 mark；与 deliverLine（"你"+mark）**别并**。
+export const queryLine = ({ ref, from, to, label, replyRef, body }) => L({
   zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}] ${body}`,
   en: null,
 })
-// readBlock：anchor + 每条一行（行由 readLine 预渲染）。模板多行布局，行 join 在装配函数。
-const READ_TPL = compilePair({
+// queryBlock：anchor + 每条一行 + 可选页脚（footer 已含前导换行或空串，由装配函数拼）。
+const QUERY_TPL = compilePair({
   zh: `<%= it.anchor %>
-<%= it.body %>`,
+<%= it.body %><%= it.footer %>`,
   en: null,
 })
-export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join('\n') })
+export const queryBlock = ({ anchor, lines, footer }) => renderBlock(QUERY_TPL, { anchor, body: lines.join('\n'), footer: footer ? `\n${footer}` : '' })
+// 分页页脚：按方向给下一页锚点提示。
+export const queryPageFooter = ({ dir, channel, ref }) => L({
+  zh: dir === 'after' ? `更新 → query(channel="${channel}", after="${ref}")` : `更早 → query(channel="${channel}", before="${ref}")`,
+  en: null,
+})
+// query 错误（独立 prose，非变体）
+export const queryCursorConflict = () => L({ zh: 'before 与 after 不能同时给：二选一（都不给则取最近一页）。', en: null })
+export const queryRefNotFound = (ref) => L({ zh: `游标 #${ref} 在当前渠道找不到（可能已被回收）：不带游标重查即可看最近一页。`, en: null })
+export const queryRefAmbiguous = (ref) => L({ zh: `游标 #${ref} 有多条匹配（短编号碰撞）：请改用更完整编号或不带游标重查。`, en: null })
 
 // —— lock acquire/release：文案 + 错误 + action 错误 ——
 // 锁目标参数渲染：op 锁 → op="..."；path 锁 → path="..."（ns 缺省视作 path，兼容旧记录）。
@@ -176,7 +194,7 @@ export const lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { 
 export const deliveryReminder = () => L({ zh: '（仅在你判断来自邻居的消息确实需要行动/回应时才处理/回复邻居；否则继续手头的工作，不要无意义回信）', en: null })
 export const expectsReplyMark = () => L({ zh: ' ⏳期待回应（无相关内容可不回复）', en: null }) // 给收件方每条带 expects_reply 的消息加；中性措辞
 export const selfRecipientLabel = () => L({ zh: '你', en: null }) // deliver 行内 m.to===本会话 的收件方显示名（广播仍用 broadcastLabel）
-// **行格式是 read(readLine) 的变体**：收件方用"你"、且带 expects_reply 尾标——别并（read 用真实 to、无 mark）。
+// **行格式是 query(queryLine) 的变体**：收件方用"你"、且带 expects_reply 尾标——别并（query 用真实 to、无 mark）。
 export const deliverLine = ({ ref, from, to, label, replyRef, mark, body }) => L({
   zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}${mark}] ${body}`,
   en: null,
@@ -233,11 +251,11 @@ export const personaBlock = ({ alias, replyNote, anchor, idleArm }) => L({
 \`send\` 发送消息（\`to\` 填 "broadcast" 或某邻居别名）；
 \`status\` 更新你正在做什么——任务转向、完成、交接或下线时请诚实改它，别给邻居留过时的"进行中"；
 \`lock\`/\`lock_list\` 认领/查看区段锁，开工前避免与邻居改同一文件；
-\`read\` 手动翻看广播/私信历史（一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。
+\`query\` 查广播/私信历史（按渠道，可分页/过滤；一般无需主动用）。收到的邻居消息会在你工作过程中自动注入。
 ${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
   en: null,
 })
-export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/read 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
+export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/query 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
 // idle-arm（旧 agent 模式）：与 watcherNotArmedHint / ambientRearmCmd 前缀不同——独立函数（护栏④）。
 export const personaIdleArmHint = ({ root, sid, alias }) => L({
   zh: `为使你处于 idle 状态（等待用户输入时）也能收到邻居消息，请立刻用后台任务武装 watcher。具体方法是：以 run_in_background 运行 \`node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}\`。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`,
