@@ -13,7 +13,7 @@
 //   - 多片装配 → Eta 多行模板（compilePair，布局 + 插值孔；行循环在装配函数 join）；纯拼接无循环（persona）→ JS 模板字面装配函数。
 //   - **语境变体绝不揉**（按语言各自适用）：近义孪生变体逐字节分立、各带"别并"注释——
 //     re-acquire 警告三变体 / 自律提醒两变体(DELIVERY_REMINDER vs PERSONA_REPLY_NOTE) /
-//     行格式两变体(deliverLine vs readLine) / re-arm 三前缀 / MISSING_FROM 谱系。
+//     行格式两变体(deliverLine vs queryLine) / re-arm 三前缀 / MISSING_FROM 谱系。
 //
 // 纯 common/lib 依赖（timefmt + config + vendored eta），随两个 MCP bundle 内联 + 由 build 镜像进裸钩子 scripts/lib。
 import { nowStamp } from './timefmt.mjs'
@@ -125,7 +125,7 @@ export const descQuery = () => ({
     limit: L({ zh: '页大小（默认 20，上限 100）。', en: null }),
   },
 })
-// queryLine：字段集与 readLine 同（真实 to、无 mark）；与 deliverLine（"你"+mark）**别并**。
+// queryLine：真实 to、无 mark；与 deliverLine（"你"+mark）**别并**。
 export const queryLine = ({ ref, from, to, label, replyRef, body }) => L({
   zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}] ${body}`,
   en: null,
@@ -194,7 +194,7 @@ export const lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { 
 export const deliveryReminder = () => L({ zh: '（仅在你判断来自邻居的消息确实需要行动/回应时才处理/回复邻居；否则继续手头的工作，不要无意义回信）', en: null })
 export const expectsReplyMark = () => L({ zh: ' ⏳期待回应（无相关内容可不回复）', en: null }) // 给收件方每条带 expects_reply 的消息加；中性措辞
 export const selfRecipientLabel = () => L({ zh: '你', en: null }) // deliver 行内 m.to===本会话 的收件方显示名（广播仍用 broadcastLabel）
-// **行格式是 read(readLine) 的变体**：收件方用"你"、且带 expects_reply 尾标——别并（read 用真实 to、无 mark）。
+// **行格式是 query(queryLine) 的变体**：收件方用"你"、且带 expects_reply 尾标——别并（query 用真实 to、无 mark）。
 export const deliverLine = ({ ref, from, to, label, replyRef, mark, body }) => L({
   zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}${mark}] ${body}`,
   en: null,

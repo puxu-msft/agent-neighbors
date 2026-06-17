@@ -114,7 +114,7 @@ test('lockListBlock: structure — anchor head + one line per lock, optional not
   assert.ok(!lines[2].includes('nn')) // note 缺省 → 不带
 })
 
-test('readBlock: structure — anchor + one line per msg (synthetic)', () => {
+test('queryBlock: structure — anchor + one line per msg (synthetic)', () => {
   assert.deepEqual(queryBlock({ anchor: 'A|', lines: ['x', 'y'], footer: '' }).split('\n'), ['A|', 'x', 'y'])
 })
 
