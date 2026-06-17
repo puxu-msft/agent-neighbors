@@ -9,15 +9,22 @@ import { registryLooksStale } from '../../../common/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../../../common/lib/status.mjs'
 import { timeLabel } from '../../../common/lib/timefmt.mjs'
 import { statusMaxChars } from '../../../common/lib/config.mjs'
-import { lockAcquire, lockRelease, lockList, lockId } from '../../../common/lib/locks.mjs'
-import { sessionId, armLockWait } from '../../../common/lib/waits.mjs'
+import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers } from '../../../common/lib/locks.mjs'
+import { sessionId, armLockWait, removeWait } from '../../../common/lib/waits.mjs'
 import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descRead, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, readLine, readBlock, unknownLockAction, noActiveLocks, lockListBlock } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descRead, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, readLine, readBlock, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockSubscribeNoArm } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
 // handlers 的键须与已注册工具名一一对应（plugin-assets 测试以此为真值来源防漂移）。
+// 武装 lock-free wait + 登记订阅（acquire wait:true 与显式 subscribe 共用）。
+// arm 成功(hook) 或 agent 模式 → 登记订阅(释放方可枚举/交接)；cap 满/无 sid → 不登记(F7：不留醒不来的悬空订阅)。返回 arm 结果。
+async function armAndSubscribe(sid, target, from) {
+  const arm = await armLockWait(sid, { id: `lock-${lockId(target.ns, target.canonical)}`, ns: target.ns, resource: target.canonical, from })
+  if (arm.armed || arm.reason === 'agent') await lockSubscribe(target.ns, target.canonical, { alias: from, sid })
+  return arm
+}
 async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
   const sid = sessionId()
   const from = await resolveAlias(sid, aliasResolveBudget())
@@ -33,12 +40,12 @@ async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
   const base = lockNotHeld({ resource: r.resource, holder: r.holder, state: r.holderState })
   if (!wait) return `${base}${lockRetryHint()}`
   const reAcquire = lockReacquireWarning({ resource: r.resource, ns: r.ns, from })
-  // hook 模式（默认）：写 .waits 记录，区段释放/超时由 idle-rewake 复合谓词自动唤醒——无需手动武装、无 Bash 悬空引用。
-  // from = 服务器解析出的本会话别名（等锁方身份），随 wait 记录留存供诊断。
-  const arm = await armLockWait(sid, { id: `lock-${lockId(target.ns, target.canonical)}`, ns: target.ns, resource: target.canonical, from })
+  // hook 模式（默认）：写 .waits 记录 + 登记订阅，区段释放/交接/超时由 idle-rewake 复合谓词自动唤醒。
+  const arm = await armAndSubscribe(sid, target, from)
   if (arm.armed) return `${base}\n${lockWaitsHook()}\n${reAcquire}`
-  // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令（agent 模式 SessionStart 已注入，故文案为真）。
-  return `${base}\n${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}\n${reAcquire}`
+  if (arm.reason === 'agent') return `${base}\n${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}\n${reAcquire}`
+  // cap 满/无 sid：无法自动唤醒、未登记订阅 → 仅提示稍后重试。
+  return `${base}${lockRetryHint()}`
 }
 async function lockReleaseText({ op, path }) {
   const from = await resolveAlias(sessionId(), aliasResolveBudget())
@@ -53,6 +60,31 @@ async function lockReleaseText({ op, path }) {
   if (r.released) return lockReleased(r.resource)
   if (r.reason === 'not-found') return lockNotFound(r.resource)
   return lockNotYours({ resource: r.resource, holder: r.holder, from })
+}
+async function lockSubscribeText({ op, path }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(channelAliasNotReady())
+  assertAlias(from)
+  let target
+  try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
+  const arm = await armAndSubscribe(sid, target, from)
+  diag(`lock subscribe ns=${target.ns} res=${target.canonical} by=${from} armed=${arm.armed}${arm.armed ? '' : ` reason=${arm.reason}`}`)
+  if (arm.armed) return `${lockSubscribed({ resource: target.canonical, ns: target.ns })}\n${lockWaitsHook()}`
+  if (arm.reason === 'agent') return `${lockSubscribed({ resource: target.canonical, ns: target.ns })}\n${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}`
+  return lockSubscribeNoArm() // cap 满/无 sid：拒绝（不留悬空订阅）
+}
+async function lockUnsubscribeText({ op, path }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(channelAliasNotReady())
+  assertAlias(from)
+  let target
+  try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
+  await lockUnsubscribe(target.ns, target.canonical, sid)
+  await removeWait(sid, `lock-${lockId(target.ns, target.canonical)}`) // 拆除对应 lock-free wait
+  diag(`lock unsubscribe ns=${target.ns} res=${target.canonical} by=${from}`)
+  return lockUnsubscribed({ resource: target.canonical, ns: target.ns })
 }
 
 export const handlers = {
@@ -100,17 +132,22 @@ export const handlers = {
     }))
     return readBlock({ anchor: currentTimeAnchor(now), lines })
   },
-  // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
+  // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
   async lock({ action, op, path, wait = false, ttl_s, note }) {
     if (action === 'acquire') return lockAcquireText({ op, path, wait, ttl_s, note })
     if (action === 'release') return lockReleaseText({ op, path })
+    if (action === 'subscribe') return lockSubscribeText({ op, path })
+    if (action === 'unsubscribe') return lockUnsubscribeText({ op, path })
     throw new Error(unknownLockAction(action))
   },
   async lock_list() {
     const ls = await lockList()
     if (ls.length === 0) return noActiveLocks()
-    const rows = ls.map((l) => ({ resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note }))
+    const rows = await Promise.all(ls.map(async (l) => ({
+      resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note,
+      subscribers: (await listLockSubscribers(l.ns, l.resource)).map((s) => s.alias),
+    })))
     return lockListBlock({ anchor: currentTimeAnchor(Date.now()), rows })
   },
 }
@@ -150,7 +187,7 @@ export function buildServer() {
   const dLock = descLock()
   server.registerTool('lock',
     { description: dLock.summary,
-      inputSchema: { action: z.enum(['acquire', 'release']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note) } },
+      inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
   server.registerTool('lock_list',
     { description: descLockList(), inputSchema: {} },

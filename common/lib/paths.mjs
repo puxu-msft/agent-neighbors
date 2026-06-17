@@ -112,7 +112,8 @@ export function nudgeFile(sid) { return join(watchDir(), `${assertSid(sid)}.nudg
 export function locksDir() { return join(neighborsDir(), 'locks') }
 export function lockCapDir() { return join(locksDir(), '.cap') }
 // 锁订阅存储：locksub/<lockId>/<sid>.json（每订阅者一文件，含 alias/ts 供 FIFO 与 DEAD 校验）。
-export function lockSubDir(id) { return join(neighborsDir(), 'locksub', assertWaitId(id)) }
+export function lockSubRoot() { return join(neighborsDir(), 'locksub') }
+export function lockSubDir(id) { return join(lockSubRoot(), assertWaitId(id)) }
 export function lockSubFile(id, sid) { return join(lockSubDir(id), `${assertSid(sid)}.json`) }
 // transient lock/reply 等待记录：.waits/<sid>/<id>.json；.resolved 子目录存 lock-free 唤醒呈现标记。
 // wait id 形如 lock-<16hex> / reply-<ref>，白名单守卫防穿越（同 SID/ALIAS 风格）。

@@ -130,19 +130,27 @@ export async function settleWaits(sid, alias, deps, now = Date.now()) {
 // MCP server 进程注入的本会话 sid（缺失/空 → null → 调用方回退 agent 文案，不写错址 wait）。
 export function sessionId() { return process.env.CLAUDE_CODE_SESSION_ID || null }
 
+// 是否走 hook 模式自动武装，并给出原因（供订阅区分"cap 满→拒"与"agent 模式→回退手动武装"，F7）：
+//   'ok'      → 可 hook 武装
+//   'agent'   → 非 hook 模式（用户用 agent watcher-run，回退手动武装指令，非失败）
+//   'no-sid'  → 无 sid（不能写 .waits）
+//   'cap'     → 已达每会话 maxTransientWatchers 上限（hook 模式下的真失败：订阅应拒，不留"能被交接但醒不来"的悬空订阅）
+export async function hookWaitReason(sid) {
+  if (idleWakeMode() !== 'hook') return 'agent'
+  if (!sid) return 'no-sid'
+  const cap = maxTransientWatchers()
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return 'cap'
+  return 'ok'
+}
 // 是否走 hook 模式自动武装：hook 模式（默认）+ sid 可得 + 未超每会话 cap（maxTransientWatchers）。
 // 否则调用方回退 agent watcher-run 文案（byte-unchanged，已 live 验证）。
-export async function canArmHookWait(sid) {
-  if (idleWakeMode() !== 'hook' || !sid) return false
-  const cap = maxTransientWatchers()
-  if (cap > 0 && (await readWaits(sid)).length >= cap) return false
-  return true
-}
+export async function canArmHookWait(sid) { return (await hookWaitReason(sid)) === 'ok' }
 
 // 武装 lock-free wait（hook 模式）：写 .waits 记录，deadline=now+lockWaitTimeout（handler 算好、hook 不重算）。
-// ns 随记录持久化（升级前旧记录无 ns，waitMet 读时默认 'path'）。不可武装 → {armed:false}（调用方拼 agent 文案）。
+// ns 随记录持久化（升级前旧记录无 ns，waitMet 读时默认 'path'）。不可武装 → {armed:false, reason}（调用方据 reason 拼文案/决定是否记录订阅）。
 export async function armLockWait(sid, { id, ns, resource, from }, now = Date.now()) {
-  if (!(await canArmHookWait(sid))) return { armed: false }
+  const reason = await hookWaitReason(sid)
+  if (reason !== 'ok') return { armed: false, reason }
   const deadline = now + lockWaitTimeout() * 1000
   await writeWait(sid, { id, kind: 'lock-free', ns, resource, deadline, from })
   return { armed: true, deadline }

@@ -31113,6 +31113,15 @@ function locksDir() {
 function lockCapDir() {
   return join(locksDir(), ".cap");
 }
+function lockSubRoot() {
+  return join(neighborsDir(), "locksub");
+}
+function lockSubDir(id) {
+  return join(lockSubRoot(), assertWaitId(id));
+}
+function lockSubFile(id, sid) {
+  return join(lockSubDir(id), `${assertSid(sid)}.json`);
+}
 var WAIT_ID_RE = /^[A-Za-z0-9_-]+$/;
 function assertWaitId(id) {
   if (typeof id !== "string" || !WAIT_ID_RE.test(id)) throw new Error(`\u975E\u6CD5 wait id\uFF08\u4EC5\u5141\u8BB8\u5B57\u6BCD\u6570\u5B57\u3001\u8FDE\u5B57\u7B26\u4E0E\u4E0B\u5212\u7EBF\uFF09\uFF1A${id}`);
@@ -31404,7 +31413,7 @@ function createFsMessageStore() {
 }
 
 // common/lib/storage/fs/lock.mjs
-import { readdirSync as readdirSync4, unlinkSync as unlinkSync4, renameSync as renameSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { readdirSync as readdirSync4, unlinkSync as unlinkSync4, renameSync as renameSync2, mkdirSync as mkdirSync3, rmdirSync } from "node:fs";
 import { join as join5 } from "node:path";
 var ID_RE2 = /^[A-Za-z0-9_-]+$/;
 function lockPath(id) {
@@ -31459,6 +31468,42 @@ function createFsLockStore() {
       const rec = readJson(lockPath(id));
       if (rec && lease != null && rec.lease !== lease) return;
       captureUnlink(id);
+    },
+    // ── 锁订阅（locksub/<id>/<sid>.json，每订阅者一文件）──
+    async subscribe(id, rec) {
+      atomicWriteJson(lockSubFile(id, rec.sid), rec);
+    },
+    async unsubscribe(id, sid) {
+      try {
+        unlinkSync4(lockSubFile(id, sid));
+      } catch {
+      }
+      try {
+        rmdirSync(lockSubDir(id));
+      } catch {
+      }
+    },
+    async listSubscribers(id) {
+      let names;
+      try {
+        names = readdirSync4(lockSubDir(id));
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const n of names) {
+        if (!n.endsWith(".json")) continue;
+        const r = readJson(join5(lockSubDir(id), n));
+        if (r && typeof r.alias === "string") out.push(r);
+      }
+      return out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    },
+    async listSubLockIds() {
+      try {
+        return readdirSync4(lockSubRoot());
+      } catch {
+        return [];
+      }
     }
   };
 }
@@ -31934,6 +31979,38 @@ function createRedisLockStore() {
         ]
       });
       return JSON.parse(out);
+    },
+    // ── 锁订阅（HASH ${prefix}locksub:${id}，field=sid → JSON{alias,sid,ts}）──
+    async subscribe(id, rec) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      await c.hSet(`${redisPrefix()}locksub:${id}`, rec.sid, JSON.stringify(rec));
+    },
+    async unsubscribe(id, sid) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      await c.hDel(`${redisPrefix()}locksub:${id}`, sid);
+    },
+    async listSubscribers(id) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      const h = await c.hGetAll(`${redisPrefix()}locksub:${id}`);
+      const out = [];
+      for (const v of Object.values(h)) {
+        try {
+          const r = JSON.parse(v);
+          if (r && typeof r.alias === "string") out.push(r);
+        } catch {
+        }
+      }
+      return out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    },
+    async listSubLockIds() {
+      const c = await getRedisClient();
+      const prefix = `${redisPrefix()}locksub:`;
+      const out = [];
+      for await (const k of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) out.push(k.slice(prefix.length));
+      return out;
     }
   };
 }
@@ -32444,6 +32521,17 @@ async function lockList(now = Date.now()) {
     note: r.note
   })));
 }
+async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
+  await getLockStore().subscribe(lockId2(ns, canonical), { alias, sid, ts: now });
+}
+async function lockUnsubscribe(ns, canonical, sid) {
+  await getLockStore().unsubscribe(lockId2(ns, canonical), sid);
+}
+async function listLockSubscribers(ns, canonical) {
+  const subs = await getLockStore().listSubscribers(lockId2(ns, canonical));
+  const states = await Promise.all(subs.map((s) => aliveState(s.alias)));
+  return subs.filter((_, i) => states[i] !== "DEAD");
+}
 
 // common/lib/waits.mjs
 import { readdirSync as readdirSync7, unlinkSync as unlinkSync5 } from "node:fs";
@@ -32471,17 +32559,28 @@ async function readWaits(sid) {
   }
   return out;
 }
+async function removeWait(sid, id) {
+  try {
+    unlinkSync5(waitFile(sid, id));
+  } catch {
+  }
+}
 function sessionId() {
   return process.env.CLAUDE_CODE_SESSION_ID || null;
 }
-async function canArmHookWait(sid) {
-  if (idleWakeMode() !== "hook" || !sid) return false;
+async function hookWaitReason(sid) {
+  if (idleWakeMode() !== "hook") return "agent";
+  if (!sid) return "no-sid";
   const cap = maxTransientWatchers();
-  if (cap > 0 && (await readWaits(sid)).length >= cap) return false;
-  return true;
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return "cap";
+  return "ok";
+}
+async function canArmHookWait(sid) {
+  return await hookWaitReason(sid) === "ok";
 }
 async function armLockWait(sid, { id, ns, resource, from }, now = Date.now()) {
-  if (!await canArmHookWait(sid)) return { armed: false };
+  const reason = await hookWaitReason(sid);
+  if (reason !== "ok") return { armed: false, reason };
   const deadline = now + lockWaitTimeout() * 1e3;
   await writeWait(sid, { id, kind: "lock-free", ns, resource, deadline, from });
   return { armed: true, deadline };
@@ -33026,7 +33125,7 @@ var descRead = () => ({
 var descLock = () => ({
   summary: L({ zh: "\u8BA4\u9886/\u91CA\u653E\u8D44\u6E90\u533A\u6BB5\uFF08advisory \u534F\u4F5C\u9501\uFF09\u3002\u76EE\u6807\u4E8C\u9009\u4E00\uFF1Aop\uFF08\u6241\u5E73\u7CBE\u786E\u540D\uFF0C\u4EC5\u540C\u540D\u51B2\u7A81\uFF09/ path\uFF08\u8DEF\u5F84\u524D\u7F00\uFF0C\u7EA7\u8054\u51B2\u7A81\uFF09\uFF1B\u4E24\u547D\u540D\u7A7A\u95F4\u4E92\u4E0D\u51B2\u7A81\u3002\u8FD4\u56DE\u4EE5 \u2705/\u274C \u660E\u793A\u662F\u5426\u6301\u6709\u2014\u2014\u4EC5 \u2705 \u624D\u53EF\u8FDB\u5165\u3002\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\u3002", en: null }),
   params: {
-    action: L({ zh: '"acquire" \u8BA4\u9886 / "release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09\u3002', en: null }),
+    action: L({ zh: '"acquire" \u8BA4\u9886 / "release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09/ "subscribe" \u8BA2\u9605\uFF08\u88AB\u5360\u65F6\u767B\u8BB0\uFF0C\u91CA\u653E\u6216\u4EA4\u63A5\u65F6\u5524\u9192\u4F60\uFF09/ "unsubscribe" \u53D6\u6D88\u8BA2\u9605\u3002', en: null }),
     op: L({ zh: '\u9501\u76EE\u6807\uFF08\u6241\u5E73\u547D\u540D\u7A7A\u95F4\uFF09\uFF1A\u4E00\u4E2A\u7CBE\u786E\u64CD\u4F5C\u540D\uFF08\u5982 "deploy"\uFF09\uFF0C\u4EC5\u4E0E\u540C\u540D op \u9501\u51B2\u7A81\u3001\u4E0D\u7EA7\u8054\u3002\u4E0E path \u4E8C\u9009\u4E00\u3002', en: null }),
     path: L({ zh: '\u9501\u76EE\u6807\uFF08\u8DEF\u5F84\u547D\u540D\u7A7A\u95F4\uFF09\uFF1A\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\u524D\u7F00\uFF08\u5982 "src/auth"\uFF09\uFF0C\u4E0E\u91CD\u53E0\u524D\u7F00\u7684 path \u9501\u7EA7\u8054\u51B2\u7A81\u3002\u4E0E op \u4E8C\u9009\u4E00\u3002', en: null }),
     wait: L({ zh: "acquire \u88AB\u5360\u65F6\u8BBE true\uFF1A\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF0C\u533A\u6BB5\u91CA\u653E\u6216\u8D85\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\u3002", en: null }),
@@ -33083,11 +33182,14 @@ var lockReleased = (resource) => L({ zh: `\u2705 \u5DF2\u91CA\u653E ${resource}\
 var lockNotFound = (resource) => L({ zh: `${resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`, en: null });
 var lockNotYours = ({ resource, holder, from }) => L({ zh: `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`, en: null });
 var lockReacquireWarning = ({ resource, ns, from }) => L({ zh: `\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(action="acquire", ${lockTargetArg({ ns, resource })})\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`, en: null });
-var unknownLockAction = (action) => L({ zh: `\u672A\u77E5 action="${action ?? ""}"\uFF1A\u7528 "acquire" \u6216 "release"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`, en: null });
+var unknownLockAction = (action) => L({ zh: `\u672A\u77E5 action="${action ?? ""}"\uFF1A\u7528 "acquire" / "release" / "subscribe" / "unsubscribe"\uFF08\u67E5\u770B\u6D3B\u52A8\u9501\u7528\u53EA\u8BFB lock_list\uFF09\u3002`, en: null });
 var illegalResource = (msg) => L({ zh: `\u975E\u6CD5\u9501\u76EE\u6807\uFF1A${msg}`, en: null });
+var lockSubscribed = ({ resource, ns }) => L({ zh: `\u2705 \u5DF2\u8BA2\u9605 ${ns === "op" ? "op:" : ""}${resource}\uFF1B\u6301\u6709\u8005\u91CA\u653E\uFF08\u6216\u628A\u9501\u4EA4\u63A5\u7ED9\u4F60\uFF09\u65F6\u4F1A\u5524\u9192\u4F60\u3002`, en: null });
+var lockUnsubscribed = ({ resource, ns }) => L({ zh: `\u5DF2\u53D6\u6D88\u8BA2\u9605 ${ns === "op" ? "op:" : ""}${resource}\u3002`, en: null });
+var lockSubscribeNoArm = () => L({ zh: "\u8BA2\u9605\u5931\u8D25\uFF1A\u672C\u4F1A\u8BDD\u7B49\u5F85\u69FD\u4F4D\u5DF2\u6EE1\uFF08maxTransientWatchers\uFF09\uFF0C\u65E0\u6CD5\u4FDD\u8BC1\u91CA\u653E/\u4EA4\u63A5\u65F6\u81EA\u52A8\u5524\u9192\u4F60\u2014\u2014\u8BF7\u51CF\u5C11\u5E76\u53D1\u7B49\u5F85\u6216\u7A0D\u540E\u518D\u8BA2\u9605\u3002", en: null });
 var noActiveLocks = () => L({ zh: "\u5F53\u524D\u6CA1\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u9501\u3002", en: null });
-var lockListRow = ({ resource, ns, holder, state, note }) => L({
-  zh: `- ${ns === "op" ? "op:" : ""}${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09`,
+var lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
+  zh: `- ${ns === "op" ? "op:" : ""}${resource} \u2190 ${holder}\uFF08${state}${note ? `\uFF1B${note}` : ""}\uFF09${subscribers && subscribers.length ? `\u3000\u8BA2\u9605\u8005\uFF1A${subscribers.join("\u3001")}` : ""}`,
   en: null
 });
 var LOCK_LIST_TPL = compilePair({
@@ -33307,6 +33409,11 @@ ${replyWaitsAgent({ id: row.id, resp })}`;
 }
 
 // plugins/neighbors/mcp/neighbors-server.mjs
+async function armAndSubscribe(sid, target, from) {
+  const arm = await armLockWait(sid, { id: `lock-${lockId2(target.ns, target.canonical)}`, ns: target.ns, resource: target.canonical, from });
+  if (arm.armed || arm.reason === "agent") await lockSubscribe(target.ns, target.canonical, { alias: from, sid });
+  return arm;
+}
 async function lockAcquireText({ op, path: path2, wait = false, ttl_s, note }) {
   const sid = sessionId();
   const from = await resolveAlias(sid, aliasResolveBudget());
@@ -33324,13 +33431,14 @@ async function lockAcquireText({ op, path: path2, wait = false, ttl_s, note }) {
   const base = lockNotHeld({ resource: r.resource, holder: r.holder, state: r.holderState });
   if (!wait) return `${base}${lockRetryHint()}`;
   const reAcquire = lockReacquireWarning({ resource: r.resource, ns: r.ns, from });
-  const arm = await armLockWait(sid, { id: `lock-${lockId2(target.ns, target.canonical)}`, ns: target.ns, resource: target.canonical, from });
+  const arm = await armAndSubscribe(sid, target, from);
   if (arm.armed) return `${base}
 ${lockWaitsHook()}
 ${reAcquire}`;
-  return `${base}
+  if (arm.reason === "agent") return `${base}
 ${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}
 ${reAcquire}`;
+  return `${base}${lockRetryHint()}`;
 }
 async function lockReleaseText({ op, path: path2 }) {
   const from = await resolveAlias(sessionId(), aliasResolveBudget());
@@ -33347,6 +33455,41 @@ async function lockReleaseText({ op, path: path2 }) {
   if (r.released) return lockReleased(r.resource);
   if (r.reason === "not-found") return lockNotFound(r.resource);
   return lockNotYours({ resource: r.resource, holder: r.holder, from });
+}
+async function lockSubscribeText({ op, path: path2 }) {
+  const sid = sessionId();
+  const from = await resolveAlias(sid, aliasResolveBudget());
+  if (!from) throw new Error(channelAliasNotReady());
+  assertAlias(from);
+  let target;
+  try {
+    target = canonicalizeTarget({ op, path: path2 });
+  } catch (e) {
+    throw new Error(illegalResource(e.message));
+  }
+  const arm = await armAndSubscribe(sid, target, from);
+  diag(`lock subscribe ns=${target.ns} res=${target.canonical} by=${from} armed=${arm.armed}${arm.armed ? "" : ` reason=${arm.reason}`}`);
+  if (arm.armed) return `${lockSubscribed({ resource: target.canonical, ns: target.ns })}
+${lockWaitsHook()}`;
+  if (arm.reason === "agent") return `${lockSubscribed({ resource: target.canonical, ns: target.ns })}
+${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}`;
+  return lockSubscribeNoArm();
+}
+async function lockUnsubscribeText({ op, path: path2 }) {
+  const sid = sessionId();
+  const from = await resolveAlias(sid, aliasResolveBudget());
+  if (!from) throw new Error(channelAliasNotReady());
+  assertAlias(from);
+  let target;
+  try {
+    target = canonicalizeTarget({ op, path: path2 });
+  } catch (e) {
+    throw new Error(illegalResource(e.message));
+  }
+  await lockUnsubscribe(target.ns, target.canonical, sid);
+  await removeWait(sid, `lock-${lockId2(target.ns, target.canonical)}`);
+  diag(`lock unsubscribe ns=${target.ns} res=${target.canonical} by=${from}`);
+  return lockUnsubscribed({ resource: target.canonical, ns: target.ns });
 }
 var handlers = {
   // 薄委托：发送逻辑唯一实现在 common/lib/send-core.mjs（channel 的 reply 也走它）。
@@ -33399,17 +33542,26 @@ var handlers = {
     }));
     return readBlock({ anchor: currentTimeAnchor(now), lines });
   },
-  // 合并的锁变更工具：一次授权即可 acquire/release（matched pair，同风险等级）。查看活动锁用只读 lock_list。
+  // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
   async lock({ action, op, path: path2, wait = false, ttl_s, note }) {
     if (action === "acquire") return lockAcquireText({ op, path: path2, wait, ttl_s, note });
     if (action === "release") return lockReleaseText({ op, path: path2 });
+    if (action === "subscribe") return lockSubscribeText({ op, path: path2 });
+    if (action === "unsubscribe") return lockUnsubscribeText({ op, path: path2 });
     throw new Error(unknownLockAction(action));
   },
   async lock_list() {
     const ls = await lockList();
     if (ls.length === 0) return noActiveLocks();
-    const rows = ls.map((l) => ({ resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note }));
+    const rows = await Promise.all(ls.map(async (l) => ({
+      resource: l.resource,
+      ns: l.ns,
+      holder: l.holder,
+      state: l.state,
+      note: l.note,
+      subscribers: (await listLockSubscribers(l.ns, l.resource)).map((s) => s.alias)
+    })));
     return lockListBlock({ anchor: currentTimeAnchor(Date.now()), rows });
   }
 };
@@ -33463,7 +33615,7 @@ function buildServer() {
     "lock",
     {
       description: dLock.summary,
-      inputSchema: { action: external_exports.enum(["acquire", "release"]).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: external_exports.boolean().optional().describe(dLock.params.wait), ttl_s: external_exports.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: external_exports.string().max(200).optional().describe(dLock.params.note) }
+      inputSchema: { action: external_exports.enum(["acquire", "release", "subscribe", "unsubscribe"]).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: external_exports.boolean().optional().describe(dLock.params.wait), ttl_s: external_exports.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: external_exports.string().max(200).optional().describe(dLock.params.note) }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.lock(a) }] })
   );

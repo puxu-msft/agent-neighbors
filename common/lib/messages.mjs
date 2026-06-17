@@ -65,7 +65,7 @@ export const descRead = () => ({
 export const descLock = () => ({
   summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 lock_list。', en: null }),
   params: {
-    action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）。', en: null }),
+    action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）/ "subscribe" 订阅（被占时登记，释放或交接时唤醒你）/ "unsubscribe" 取消订阅。', en: null }),
     op: L({ zh: '锁目标（扁平命名空间）：一个精确操作名（如 "deploy"），仅与同名 op 锁冲突、不级联。与 path 二选一。', en: null }),
     path: L({ zh: '锁目标（路径命名空间）：仓库相对路径前缀（如 "src/auth"），与重叠前缀的 path 锁级联冲突。与 op 二选一。', en: null }),
     wait: L({ zh: 'acquire 被占时设 true：返回“武装等待”指令，区段释放或超时会自动唤醒你。', en: null }),
@@ -151,14 +151,20 @@ export const lockNotYours = ({ resource, holder, from }) => L({ zh: `未释放�
 // 锁 re-acquire 强约定：被唤醒只表示"可以再试"、仍未持有——必须再 acquire、仅 ✅ 才可进入。
 // **此串与两个变体字节不同、勿并**：on-post(lockProgressInjection) 用通用占位 `resource=...`；watcher-run(lockFreeNextStep) 是"→ 下一步"前缀——三者各保措辞、各守 byte。
 export const lockReacquireWarning = ({ resource, ns, from }) => L({ zh: `⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(action="acquire", ${lockTargetArg({ ns, resource })})，仅当返回 ✅ 才可进入该区段。`, en: null })
-export const unknownLockAction = (action) => L({ zh: `未知 action="${action ?? ''}"：用 "acquire" 或 "release"（查看活动锁用只读 lock_list）。`, en: null })
+export const unknownLockAction = (action) => L({ zh: `未知 action="${action ?? ''}"：用 "acquire" / "release" / "subscribe" / "unsubscribe"（查看活动锁用只读 lock_list）。`, en: null })
 export const illegalResource = (msg) => L({ zh: `非法锁目标：${msg}`, en: null }) // lock acquire/release 共用（真去重）
+
+// —— lock subscribe/unsubscribe（订阅登记 + 取消）——
+export const lockSubscribed = ({ resource, ns }) => L({ zh: `✅ 已订阅 ${ns === 'op' ? 'op:' : ''}${resource}；持有者释放（或把锁交接给你）时会唤醒你。`, en: null })
+export const lockUnsubscribed = ({ resource, ns }) => L({ zh: `已取消订阅 ${ns === 'op' ? 'op:' : ''}${resource}。`, en: null })
+// 订阅无法自动武装（hook 模式下超 maxTransientWatchers 上限 / 无 sid）→ 拒绝，不留"能被交接但醒不来"的悬空订阅（F7）。
+export const lockSubscribeNoArm = () => L({ zh: '订阅失败：本会话等待槽位已满（maxTransientWatchers），无法保证释放/交接时自动唤醒你——请减少并发等待或稍后再订阅。', en: null })
 
 // —— lock_list：空态 / 装配（行格式内联，含 note 可选支） ——
 export const noActiveLocks = () => L({ zh: '当前没有活动的资源锁。', en: null })
 // lockListBlock：anchor + "活动资源锁：" 头 + 每锁一行。行格式 = 具名双语 helper；模板多行布局。
-const lockListRow = ({ resource, ns, holder, state, note }) => L({
-  zh: `- ${ns === 'op' ? 'op:' : ''}${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）`,
+const lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
+  zh: `- ${ns === 'op' ? 'op:' : ''}${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）${subscribers && subscribers.length ? `　订阅者：${subscribers.join('、')}` : ''}`,
   en: null,
 })
 const LOCK_LIST_TPL = compilePair({

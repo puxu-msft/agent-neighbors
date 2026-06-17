@@ -1,8 +1,8 @@
 // common/lib/storage/fs/lock.mjs
-import { readdirSync, unlinkSync, renameSync, mkdirSync } from 'node:fs'
+import { readdirSync, unlinkSync, renameSync, mkdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { createJsonExclusive, readJson } from '../../store.mjs'
-import { locksDir, lockCapDir } from '../../paths.mjs'
+import { createJsonExclusive, readJson, atomicWriteJson } from '../../store.mjs'
+import { locksDir, lockCapDir, lockSubDir, lockSubFile, lockSubRoot } from '../../paths.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/
 function lockPath(id) { if (!ID_RE.test(id)) throw new Error(`非法 lockId：${id}`); return join(locksDir(), `${id}.json`) }
@@ -40,6 +40,26 @@ export function createFsLockStore() {
       const rec = readJson(lockPath(id))
       if (rec && lease != null && rec.lease !== lease) return // 仅删观测到的那一代（防 ABA）
       captureUnlink(id)
+    },
+    // ── 锁订阅（locksub/<id>/<sid>.json，每订阅者一文件）──
+    async subscribe(id, rec) { atomicWriteJson(lockSubFile(id, rec.sid), rec) },
+    async unsubscribe(id, sid) {
+      try { unlinkSync(lockSubFile(id, sid)) } catch { /* 不存在忽略 */ }
+      try { rmdirSync(lockSubDir(id)) } catch { /* 非空/不存在忽略 */ } // 空目录顺带清
+    },
+    async listSubscribers(id) {
+      let names
+      try { names = readdirSync(lockSubDir(id)) } catch { return [] }
+      const out = []
+      for (const n of names) {
+        if (!n.endsWith('.json')) continue
+        const r = readJson(join(lockSubDir(id), n))
+        if (r && typeof r.alias === 'string') out.push(r)
+      }
+      return out.sort((a, b) => (a.ts || 0) - (b.ts || 0)) // FIFO：早订阅优先
+    },
+    async listSubLockIds() {
+      try { return readdirSync(lockSubRoot()) } catch { return [] }
     },
   }
 }

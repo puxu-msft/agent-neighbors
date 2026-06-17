@@ -5,7 +5,7 @@ import { pickAndClaimAlias, claimAlias } from './lib/alias-claim.mjs'
 import { onlineAliases } from './lib/sessions.mjs'
 import { readStdin } from './lib/stdin.mjs'
 import { gc } from './lib/gc.mjs'
-import { gcLocks } from './lib/locks.mjs'
+import { gcLocks, gcLockSubs } from './lib/locks.mjs'
 import { personaBlock, personaReplyNote, personaStartAnchor, personaIdleArmHint } from './lib/messages.mjs'
 import { idleWatchEnabled, idleWakeMode } from './lib/config.mjs'
 import { watcherLive } from './lib/watch.mjs'
@@ -32,6 +32,7 @@ await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 /
 
 try { await gc(Date.now(), sid) } catch {}
 try { await gcLocks() } catch {}
+try { await gcLockSubs() } catch {}
 
 // 仅旧版 agent 模式才提醒 agent 手动武装 watcher；hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装。
 const idleArm = (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid))

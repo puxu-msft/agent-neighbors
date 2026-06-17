@@ -140,3 +140,31 @@ export async function gcLocks(now = Date.now()) {
   const store = getLockStore()
   for (const r of await listLocks()) if (await reclaimable(r, now)) await store.steal(r.id, r.lease)
 }
+
+// ── 锁订阅（Phase 2）：把订阅者记进锁索引存储，供释放方枚举/通知/交接（Phase 3）。
+// 唤醒仍靠 .waits lock-free wait（由 server 武装/拆除）——订阅存储与唤醒是两套，订阅存储只负责"释放方能找到谁在等"。──
+export async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
+  await getLockStore().subscribe(lockId(ns, canonical), { alias, sid, ts: now })
+}
+export async function lockUnsubscribe(ns, canonical, sid) {
+  await getLockStore().unsubscribe(lockId(ns, canonical), sid)
+}
+// 活订阅者（滤 DEAD；FIFO 序由 store 的 ts 排序保证）。供 lock_list 显示与 Phase 3 notify/handoff 选目标。
+// **刻意只滤 DEAD（非 reclaimable）**：订阅是"等锁释放再唤醒我"的长期意图，空闲等待者（AMBIGUOUS）不该因一时 idle 丢订阅。
+// 勿"对齐"成 reclaimable（含 beat 陈旧/ttl）——那会回收掉正在长等的活订阅者。
+export async function listLockSubscribers(ns, canonical) {
+  const subs = await getLockStore().listSubscribers(lockId(ns, canonical))
+  const states = await Promise.all(subs.map((s) => aliveState(s.alias)))
+  return subs.filter((_, i) => states[i] !== 'DEAD')
+}
+// GC 订阅：清 DEAD 订阅者条目（+ FS 空目录顺带清，由 store.unsubscribe 负责）。SessionStart best-effort，与 gcLocks 并列。
+// 同上：只清 DEAD（不清 AMBIGUOUS）。注：存活按 alias 判，唤醒目标是 sid——别名跨会话回收时旧 sid 订阅可能假活
+// （有界：不误唤醒，仅 lock_list 多一行幽灵；Phase 3 选 handoff 目标须按 sid 复核 .waits/<sid>/ 真值）。
+export async function gcLockSubs() {
+  const store = getLockStore()
+  for (const id of await store.listSubLockIds()) {
+    for (const s of await store.listSubscribers(id)) {
+      if ((await aliveState(s.alias)) === 'DEAD') await store.unsubscribe(id, s.sid)
+    }
+  }
+}

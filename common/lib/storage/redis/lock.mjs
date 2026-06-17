@@ -169,5 +169,31 @@ export function createRedisLockStore() {
       })
       return JSON.parse(out)
     },
+    // ── 锁订阅（HASH ${prefix}locksub:${id}，field=sid → JSON{alias,sid,ts}）──
+    async subscribe(id, rec) {
+      keyOf(id)
+      const c = await getRedisClient()
+      await c.hSet(`${redisPrefix()}locksub:${id}`, rec.sid, JSON.stringify(rec))
+    },
+    async unsubscribe(id, sid) {
+      keyOf(id)
+      const c = await getRedisClient()
+      await c.hDel(`${redisPrefix()}locksub:${id}`, sid) // hash 空时键自动消失
+    },
+    async listSubscribers(id) {
+      keyOf(id)
+      const c = await getRedisClient()
+      const h = await c.hGetAll(`${redisPrefix()}locksub:${id}`)
+      const out = []
+      for (const v of Object.values(h)) { try { const r = JSON.parse(v); if (r && typeof r.alias === 'string') out.push(r) } catch { /* 跳过畸形 */ } }
+      return out.sort((a, b) => (a.ts || 0) - (b.ts || 0)) // FIFO
+    },
+    async listSubLockIds() {
+      const c = await getRedisClient()
+      const prefix = `${redisPrefix()}locksub:`
+      const out = []
+      for await (const k of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) out.push(k.slice(prefix.length))
+      return out
+    },
   }
 }

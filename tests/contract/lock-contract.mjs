@@ -34,4 +34,39 @@ export function lockContract(test, label, getStore) {
     const s = getStore()
     await s.steal('ghost', 'x')
   })
+  // ── 锁订阅（subscribe/unsubscribe/listSubscribers/listSubLockIds）──
+  test(`[${label}] subscribe/listSubscribers：登记 + FIFO 序（按 ts）`, async () => {
+    const s = getStore()
+    await s.subscribe('L1', { alias: 'bob', sid: 's2', ts: 200 })
+    await s.subscribe('L1', { alias: 'amy', sid: 's1', ts: 100 })
+    const subs = await s.listSubscribers('L1')
+    assert.deepEqual(subs.map((x) => x.sid), ['s1', 's2'], 'FIFO：早 ts 优先')
+    assert.equal(subs[0].alias, 'amy')
+  })
+  test(`[${label}] subscribe 同 sid 幂等覆盖（不重复）`, async () => {
+    const s = getStore()
+    await s.subscribe('L1', { alias: 'amy', sid: 's1', ts: 100 })
+    await s.subscribe('L1', { alias: 'amy', sid: 's1', ts: 150 })
+    assert.equal((await s.listSubscribers('L1')).length, 1)
+  })
+  test(`[${label}] unsubscribe：移除指定 sid，其余保留；空后 listSubLockIds 不含该 id`, async () => {
+    const s = getStore()
+    await s.subscribe('L1', { alias: 'amy', sid: 's1', ts: 100 })
+    await s.subscribe('L1', { alias: 'bob', sid: 's2', ts: 200 })
+    await s.unsubscribe('L1', 's1')
+    assert.deepEqual((await s.listSubscribers('L1')).map((x) => x.sid), ['s2'])
+    await s.unsubscribe('L1', 's2')
+    assert.deepEqual(await s.listSubscribers('L1'), [])
+    assert.ok(!(await s.listSubLockIds()).includes('L1'), '空订阅后该 id 不再列出')
+  })
+  test(`[${label}] listSubLockIds：列出有订阅者的锁 id；无则空`, async () => {
+    const s = getStore()
+    assert.deepEqual(await s.listSubLockIds(), [])
+    await s.subscribe('L1', { alias: 'amy', sid: 's1', ts: 100 })
+    await s.subscribe('L2', { alias: 'bob', sid: 's2', ts: 200 })
+    assert.deepEqual((await s.listSubLockIds()).sort(), ['L1', 'L2'])
+  })
+  test(`[${label}] listSubscribers 未知 id → 空数组`, async () => {
+    assert.deepEqual(await getStore().listSubscribers('nope'), [])
+  })
 }

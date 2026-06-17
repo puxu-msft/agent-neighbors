@@ -31843,6 +31843,38 @@ function createRedisLockStore() {
         ]
       });
       return JSON.parse(out);
+    },
+    // ── 锁订阅（HASH ${prefix}locksub:${id}，field=sid → JSON{alias,sid,ts}）──
+    async subscribe(id, rec) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      await c.hSet(`${redisPrefix()}locksub:${id}`, rec.sid, JSON.stringify(rec));
+    },
+    async unsubscribe(id, sid) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      await c.hDel(`${redisPrefix()}locksub:${id}`, sid);
+    },
+    async listSubscribers(id) {
+      keyOf2(id);
+      const c = await getRedisClient();
+      const h = await c.hGetAll(`${redisPrefix()}locksub:${id}`);
+      const out = [];
+      for (const v of Object.values(h)) {
+        try {
+          const r = JSON.parse(v);
+          if (r && typeof r.alias === "string") out.push(r);
+        } catch {
+        }
+      }
+      return out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    },
+    async listSubLockIds() {
+      const c = await getRedisClient();
+      const prefix = `${redisPrefix()}locksub:`;
+      const out = [];
+      for await (const k of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) out.push(k.slice(prefix.length));
+      return out;
     }
   };
 }
@@ -32825,11 +32857,15 @@ async function readWaits(sid) {
 function sessionId() {
   return process.env.CLAUDE_CODE_SESSION_ID || null;
 }
-async function canArmHookWait(sid) {
-  if (idleWakeMode() !== "hook" || !sid) return false;
+async function hookWaitReason(sid) {
+  if (idleWakeMode() !== "hook") return "agent";
+  if (!sid) return "no-sid";
   const cap = maxTransientWatchers();
-  if (cap > 0 && (await readWaits(sid)).length >= cap) return false;
-  return true;
+  if (cap > 0 && (await readWaits(sid)).length >= cap) return "cap";
+  return "ok";
+}
+async function canArmHookWait(sid) {
+  return await hookWaitReason(sid) === "ok";
 }
 async function armReplyWait(sid, { id, reqId, responder, sinceId }, now = Date.now()) {
   if (!await canArmHookWait(sid)) return { armed: false };
