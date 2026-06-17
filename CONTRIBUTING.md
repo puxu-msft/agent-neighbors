@@ -15,11 +15,11 @@ npm test                 # 默认 bun test tests/（全部用例）
 npm run test:node        # 兼容：node --test（含覆盖率）
 ```
 
-两 runtime 都从插件内 `node_modules` 解析依赖。`bun test` 完整兼容现有 `node:test` 套件（567 全 pass、零重写）。CI 跑双 runtime 矩阵：`test-node`（Node 22/24）+ `test-bun`（bun）。
+两 runtime 都从插件内 `node_modules` 解析依赖。`bun test` 完整兼容现有 `node:test` 套件（全套 pass、零重写）。CI 跑双 runtime 矩阵：`test-node`（Node 22/24）+ `test-bun`（bun）——两者都必须绿。
 
 领域逻辑的唯一真源是 `plugins/neighbors/lib/*`（仅 `node:` 内建、零第三方依赖；`redis` 仅 `await import('redis')` 懒加载）。**无构建步骤、无 `npm run build`、无 bundle、无 `scripts/lib/` 镜像**——曾有的 2 个 esbuild bundle + 42 个 `scripts/lib/` 镜像（共 44 派生物）连同 `bundle-freshness.test.mjs` 已全部删除。改 `lib/*` 或 `mcp/*.mjs` 后直接提交即可，无派生物需重建。
 
-**运行时与依赖范式（C′）**：运行时由 userConfig `RUNTIME`（默认 `bun`、可设 `node`）选定，`.mcp.json` 与 `hooks.json` 的 `command` 用 `${user_config.RUNTIME}` 展开；代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时依赖（`@modelcontextprotocol/sdk`、`zod`；`redis` 可选）在生产由 SessionStart 首位钩子 `scripts/ensure-deps.mjs` 用 `npm ci --omit=dev`（单一 `package-lock.json`，两 runtime 解析一致）装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次）。**依赖解析锚定 `${CLAUDE_PLUGIN_DATA}`、不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——故 `mcp/_deps.mjs` 把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找解析 SDK/zod，`.mcp.json` 已删除 `NODE_PATH`。MCP server 入口三段拆分：`mcp/*-server.mjs` = `node:` 零依赖 bootstrap（等哨兵就绪 → 动态 import 真实现）；`mcp/_deps.mjs` = 锚定解析 shim（带探测+回落）；`mcp/*-server.impl.mjs` = 真实现。无 `CLAUDE_PLUGIN_DATA` 时 `_deps` 回落本文件锚点、从仓库 `node_modules` 解析。
+**运行时与依赖范式（C′）**：运行时由 userConfig `RUNTIME`（默认 `bun`、可设 `node`）选定，`.mcp.json` 与 `hooks.json` 的 `command` 用 `${user_config.RUNTIME}` 展开；代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`redis`）在生产由 SessionStart 首位钩子 `scripts/ensure-deps.mjs` 用 `npm ci --omit=dev`（单一 `package-lock.json`，两 runtime 解析一致）装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次）。**依赖解析锚定 `${CLAUDE_PLUGIN_DATA}`、不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——故 `mcp/_deps.mjs` 把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找解析 SDK/zod，`.mcp.json` 已删除 `NODE_PATH`。MCP server 入口三段拆分：`mcp/*-server.mjs` = `node:` 零依赖 bootstrap（等哨兵就绪 → 动态 import 真实现）；`mcp/_deps.mjs` = 锚定解析 shim（带探测+回落）；`mcp/*-server.impl.mjs` = 真实现。无 `CLAUDE_PLUGIN_DATA` 时 `_deps` 回落本文件锚点、从仓库 `node_modules` 解析。
 
 钩子脚本（`scripts/on-*.mjs`、`idle-rewake.mjs`、`watcher-run.mjs`、`ensure-deps.mjs`）零第三方依赖（`ulid` 已 vendor 进 `lib/vendor/`、`redis` 懒加载），拷贝即跑、无需 install、不打包。`find-session.{mjs,sh}` 诊断 CLI 在 `plugins/neighbors/scripts/`。
 
@@ -28,7 +28,8 @@ npm run test:node        # 兼容：node --test（含覆盖率）
 - TDD：先写失败用例（RED）→ 最小实现（GREEN）→ 重构。
 - 纯逻辑抽成可注入参数的纯函数（如 `formatAge`/`broadcastWaitSeconds`/`shortRef`），便于确定性测试。
 - 每个会话/进程态用临时目录隔离（见 `tests/helpers.mjs`、各 `beforeEach`）。
-- 改 `userConfig` 的测试务必 `try/finally` 清理环境变量，防泄漏到其他用例。
+- **改全局 env 的测试务必恢复基线**（不只是 `delete`）：`STORAGE_BACKEND`/`NEIGHBORS_PROJECT_DIR`/`CLAUDE_CONFIG_DIR` 等改动须在 `after`/`finally` 恢复到**确定基线**（如 `STORAGE_BACKEND = 'fs'`），**不能只 `delete`**——`delete` 后落到的是代码默认值，而默认值一旦翻转（如 fs→redis）会让后续用例连错后端。原因见下「两 runner 的隔离模型」。
+- **两 runner 的隔离模型（都要会、都要绿）**：`node --test` 默认 `--test-isolation=process`，**每测试文件独立子进程** → 跨文件 `process.env` 天然隔离，文件内 `test()` 顺序执行，改 env 不会踩别的文件；`bun test` **单进程**跑所有文件 → 跨文件 `process.env` **共享**，故上一条「恢复基线」纪律**主要为 bun 而立**（node 的进程隔离会掩盖 env 残留，bun 会暴露）。CI 双 runner 矩阵（`test-node` + `test-bun`）都必须绿——两个 runner 都用、都跑，不存在「只用某一个」。
 
 ## 发布
 
