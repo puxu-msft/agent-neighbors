@@ -70,7 +70,7 @@ test('formatMessages 带当前时间锚点 + 有效 ts 标相对·绝对', () =>
 })
 
 // ── group D：formatMessages 批头/行格式/尾提醒的**结构骨架**（措辞 prose 不钉死，仅验结构）。
-//    行格式是 read(readLine) 的变体：deliver 收件方用"你"（广播用"广播"）、且带 expects_reply 尾标。
+//    行格式是 query(queryLine) 的变体：deliver 收件方用"你"（广播用"广播"）、且带 expects_reply 尾标。
 test('formatMessages 批头结构（📨 起 + 「）：」收尾 + 尾附一行括号提醒）', () => {
   const t = formatMessages([{ id: '01ABCDEF234567', ts: new Date().toISOString(), from: 'jade-owl', to: 'broadcast', body: 'hi', reply_to: null }])
   assert.ok(t.startsWith('📨'), '批头以 📨 起')
