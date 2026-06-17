@@ -1,12 +1,11 @@
 {
   "mcpServers": {
     "chat": {
-      "command": "node",
+      "command": "${user_config.RUNTIME}",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/mcp/neighbors-server.mjs"
       ],
       "env": {
-        "NODE_PATH": "${CLAUDE_PLUGIN_DATA}/node_modules",
         "NEIGHBORS_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}",
         "CLAUDE_PLUGIN_OPTION_SCOPE": "${user_config.SCOPE}",
         "CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL": "${user_config.BROADCAST_MIN_INTERVAL}",
@@ -15,12 +14,11 @@
       }
     },
     "channel": {
-      "command": "node",
+      "command": "${user_config.RUNTIME}",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/mcp/channel-server.mjs"
       ],
       "env": {
-        "NODE_PATH": "${CLAUDE_PLUGIN_DATA}/node_modules",
         "NEIGHBORS_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}",
         "CLAUDE_PLUGIN_OPTION_SCOPE": "${user_config.SCOPE}",
         "CLAUDE_PLUGIN_OPTION_DELIVERY_MODE": "${user_config.DELIVERY_MODE}",

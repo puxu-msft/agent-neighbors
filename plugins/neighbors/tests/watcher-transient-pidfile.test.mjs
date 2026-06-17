@@ -24,7 +24,7 @@ test('transient watcher 收到 SIGTERM 不删同 sid 的 ambient pidfile', async
   writeFileSync(watchPidFile(sid), String(process.pid))
 
   // 起一个 transient reply watcher（同 sid），它会阻塞等应答（首 tick=7.5s，远晚于下方 SIGTERM）
-  const child = spawn('node', [
+  const child = spawn(process.execPath, [
     join(process.cwd(), 'scripts/watcher-run.mjs'),
     sid, 'tester', '--reply-to', 'BOGUSREQ', '--responder', 'nobody',
   ], {

@@ -2,6 +2,12 @@
   "name": "neighbors",
   "description": "同项目跨会话消息：广播与点对点，事件驱动自主投递。",
   "userConfig": {
+    "RUNTIME": {
+      "type": "string",
+      "title": "运行时 (Runtime)",
+      "description": "运行 MCP server 与钩子脚本的 JS 运行时可执行名：\"bun\"（默认，启动更快）或 \"node\"。代码两 runtime 通用；改为 \"node\" 即可在无 bun 的环境运行。须在 PATH 中可用。",
+      "default": "bun"
+    },
     "CONTINUATION_CAP": {
       "type": "number",
       "title": "续跑上限 (Continuation cap)",

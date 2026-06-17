@@ -16,7 +16,7 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
 })
 function runHook(script, input, extraEnv = {}) {
-  return execFileSync('node', [join(process.cwd(), 'scripts', script)], {
+  return execFileSync(process.execPath, [join(process.cwd(), 'scripts', script)], {
     input: JSON.stringify(input),
     env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, CLAUDE_CONFIG_DIR: cfg, NEIGHBORS_DIR: '', ...extraEnv },
     encoding: 'utf8',

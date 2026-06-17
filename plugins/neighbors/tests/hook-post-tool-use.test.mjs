@@ -19,7 +19,7 @@ beforeEach(() => {
   ensureDirs()
 })
 function runHook(input, extraEnv = {}) {
-  return execFileSync('node', [join(process.cwd(), 'scripts/on-post-tool-use.mjs')], {
+  return execFileSync(process.execPath, [join(process.cwd(), 'scripts/on-post-tool-use.mjs')], {
     input: JSON.stringify(input),
     env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, NEIGHBORS_DIR: '', ...extraEnv },
     encoding: 'utf8',

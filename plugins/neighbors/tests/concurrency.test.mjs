@@ -24,7 +24,7 @@ for (let i = 0; i < n; i++) writeMessage(broadcastDir(), broadcastTmpDir(), { id
 `)
   function runWorker(p) {
     return new Promise((resolve, reject) => {
-      const c = spawn('node', [worker, p, '50'], {
+      const c = spawn(process.execPath, [worker, p, '50'], {
         env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, NEIGHBORS_DIR: '' },
         stdio: 'ignore',
       })

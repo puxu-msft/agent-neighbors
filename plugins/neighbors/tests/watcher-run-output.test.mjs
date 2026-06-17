@@ -23,7 +23,7 @@ beforeEach(() => {
 const SCRIPT = join(process.cwd(), 'scripts/watcher-run.mjs')
 function run(args, extraEnv = {}) {
   return new Promise((resolve) => {
-    const child = spawn('node', [SCRIPT, ...args], {
+    const child = spawn(process.execPath, [SCRIPT, ...args], {
       env: { ...process.env, NEIGHBORS_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir, NEIGHBORS_DIR: '', ...extraEnv },
       stdio: ['ignore', 'pipe', 'ignore'],
     })

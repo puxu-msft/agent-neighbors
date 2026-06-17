@@ -76,7 +76,7 @@ test('depsReady：CLAUDE_PLUGIN_DATA 设且对应哨兵在 → true（ensure-dep
 test('ensure-deps：无 CLAUDE_PLUGIN_DATA（dev）→ 立即 exit 0，不装依赖', () => {
   const env = { ...process.env }; delete env.CLAUDE_PLUGIN_DATA
   // 不抛 = exit 0；execFileSync 在非零退出时抛。
-  assert.doesNotThrow(() => execFileSync('node', [ENSURE_DEPS], { env, encoding: 'utf8', timeout: 10000 }))
+  assert.doesNotThrow(() => execFileSync(process.execPath, [ENSURE_DEPS], { env, encoding: 'utf8', timeout: 10000 }))
 })
 test('ensure-deps：哨兵已在 → O(1) no-op exit 0（不跑 npm ci，不建 node_modules）', () => {
   const data = realpathSync(mkdtempSync(join(tmpdir(), 'plugindata-')))
@@ -84,7 +84,7 @@ test('ensure-deps：哨兵已在 → O(1) no-op exit 0（不跑 npm ci，不建 
     const key = depsKey(PLUGIN_ROOT)
     writeFileSync(join(data, sentinelName(key)), '2026-01-01') // 预置哨兵
     const env = { ...process.env, CLAUDE_PLUGIN_DATA: data }
-    assert.doesNotThrow(() => execFileSync('node', [ENSURE_DEPS], { env, encoding: 'utf8', timeout: 10000 }))
+    assert.doesNotThrow(() => execFileSync(process.execPath, [ENSURE_DEPS], { env, encoding: 'utf8', timeout: 10000 }))
     assert.equal(existsSync(join(data, 'node_modules')), false, '哨兵在 → 提前返回，绝不建 node_modules')
   } finally { rmSync(data, { recursive: true, force: true }) }
 })

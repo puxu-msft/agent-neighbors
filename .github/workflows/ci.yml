@@ -19,7 +19,8 @@ defaults:
     working-directory: plugins/neighbors
 
 jobs:
-  test:
+  # 兼容 node：测试在 node 下跑（多版本）。
+  test-node:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -28,33 +29,46 @@ jobs:
         node-version: ['22', '24']
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
           cache-dependency-path: plugins/neighbors/package-lock.json
-
       - name: Install (clean, from lockfile)
         run: npm ci
+      - name: Test suite (node)
+        run: npm run test:node
 
-      - name: Test suite
-        run: npm test
+  # 默认 bun：测试在 bun 下跑（含 bun 运行 spawn 的钩子子进程，process.execPath=bun）。
+  # 依赖仍由 npm ci 装（单一 package-lock.json，两 runtime 的 node_modules 解析一致）。
+  test-bun:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: plugins/neighbors/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install (clean, from lockfile)
+        run: npm ci
+      - name: Test suite (bun)
+        run: bun test tests/
 
   audit:
     # 独立 job：与测试失败可区分；保持阻断（安全优先，曾据此拦下 esbuild 高危告警）。
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: plugins/neighbors/package-lock.json
-
       - name: Install (clean, from lockfile)
         run: npm ci
-
       - name: Security audit (fail on high/critical)
         run: npm audit --audit-level=high
