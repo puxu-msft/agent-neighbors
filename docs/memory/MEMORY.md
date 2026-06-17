@@ -40,4 +40,4 @@
 
 ## 项目知识 / 状态
 
-- [storage 重构（已完成·指针）](storage-1b-carried-followups.md) — Plan 1B+2（含 Redis 生产收尾）已完成合入 main、全部 follow-up 清空；里程碑/STATUS/SHA 见 roadmap 文档(本条只是指针)；记忆只留唯一未文档化活内核:helpers 测试隔离暗坑（用 aliveState 的测试须设干净临时 CLAUDE_CONFIG_DIR+NEIGHBORS_PROJECT_DIR）
+- [storage 重构（已完成·指针）](storage-1b-carried-followups.md) — Plan 1B+2（含 Redis 生产收尾）已完成合入 main、全部 follow-up 清空；里程碑/STATUS/SHA 见 roadmap 文档(本条只是指针)；记忆留两条未文档化测试暗坑:① aliveState 测试须设干净临时 CLAUDE_CONFIG_DIR+NEIGHBORS_PROJECT_DIR ② 用 `bun test`(在 plugins/neighbors 下)非 `node --test`(并发踩 env 假失败)

@@ -1,6 +1,6 @@
 ---
 name: storage-1b-carried-followups
-description: storage 抽象重构（Plan 1B+2/Redis）已完成并合入 main——里程碑/STATUS/交付明细的指针指向权威 roadmap 文档；本记忆只留唯一未文档化的活内核:helpers 测试隔离暗坑
+description: storage 抽象重构（Plan 1B+2/Redis）已完成并合入 main——里程碑/STATUS/交付明细的指针指向权威 roadmap 文档；本记忆只留未文档化的活内核:测试隔离暗坑(aliveState 须设干净临时 env) + runner 选择(用 bun test 非 node --test)
 metadata:
   node_type: memory
   type: project
@@ -14,5 +14,7 @@ metadata:
 唯一**未在 roadmap 文档里、仍需随手记得的操作性内核**——留在记忆是因为它是写测试时反复要用的隔离纪律：
 
 - ⚠️ **helpers 测试隔离暗坑**：`tests/helpers.mjs` 的 `registerActive` / `localPidLiveness` 在 `CLAUDE_CONFIG_DIR` 未设时读真实 `~/.claude/sessions` → 活性判定不确定。**任何用 `aliveState` 的测试必须设干净临时 `CLAUDE_CONFIG_DIR` + `NEIGHBORS_PROJECT_DIR`**。
+
+- ⚠️ **跑测试用 `bun test`、别用 `node --test`**：项目 runner 是 `bun test tests/`（package.json `test`）。`node --test` 会把顶层 `test()` **并发**跑，而本仓库测试在 `beforeEach` 里改全局 `process.env.NEIGHBORS_PROJECT_DIR`/`CLAUDE_CONFIG_DIR` → 并发会话互相踩 env，给出**假失败**（如 alias-claim/gc 测试随机挂、单独跑又过）。`bun test` 不踩。两个连带 cwd 陷阱：① `bun test tests/` 必须**在 `plugins/neighbors/` 下跑**（在仓库根跑会扫到 174 个无关文件全红）；② 调试单测可 `node --test --test-force-exit`（FS-only 测试有悬挂 handle 会让 node 不退出，force-exit 才看得到结果）。
 
 共享树 / 提交隔离纪律见 [[git-fine-grained-staging]]。
