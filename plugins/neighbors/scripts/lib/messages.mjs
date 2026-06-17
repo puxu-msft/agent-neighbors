@@ -33,10 +33,10 @@ export const pick = (compiled) => compiled[lang()] ?? compiled.zh
 const renderBlock = (compiled, data) => pick(compiled).call(eta, data)
 
 // ════════ 跨面共享原语（多个 surface 复用） ════════
-// "当前时间"锚点：list/read/lock_list 渲染时取 fresh now 的统一前缀
+// "当前时间"锚点：list/query/lock_list 渲染时取 fresh now 的统一前缀
 //（注：deliver 用"（当前 X）"、persona 用"会话启动时间 X"，格式各异、不共用此函数）。
 export const currentTimeAnchor = (now) => L({ zh: `当前时间 ${nowStamp(now)}。`, en: null })
-export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'broadcast' 的收件方显示名（read 与 deliver 共用）
+export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'broadcast' 的收件方显示名（query 与 deliver 共用）
 
 // ════════ 工具/服务描述（registerTool） ════════
 export const descSend = () => ({
@@ -70,7 +70,7 @@ export const descLock = () => ({
 export const descLockList = () => L({ zh: '列出当前所有活动的资源区段锁及其持有者与状态。', en: null }) // 无参
 export const channelInstructions = () => L({ zh: '本服务把同项目其他会话（邻居）发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某邻居时用 send 工具（to=邻居别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信邻居。', en: null }) // channel-server 的 server instructions
 
-// ════════ chat MCP server（neighbors-server.mjs：send/list/status/read/lock/lock_list） ════════
+// ════════ chat MCP server（neighbors-server.mjs：send/list/status/query/lock/lock_list） ════════
 
 // —— send：返回 + 报错 + reply 等待引导 ——
 export const sentBroadcast = ({ from, id }) => L({ zh: `${from} 已发送广播（id=${id}）。`, en: null })
@@ -243,7 +243,7 @@ export const watcherNotArmedHint = ({ root, sid, alias }) => L({ zh: `【watcher
 // ════════ on-session-start persona 注入（on-session-start.mjs：会话开场身份/工具清单） ════════
 // 自律提醒（persona）——与 deliver 的 DELIVERY_REMINDER 是两版语境变体（非纯漂移、别并）。
 export const personaReplyNote = () => L({ zh: '注意：仅在你判断来自邻居的消息确实需要行动/回应时才处理/回复邻居；否则继续手头的工作，不要无意义回信。', en: null })
-// personaBlock：纯拼接装配（无循环 → JS 模板字面，不上 Eta）。内联 6 句正文(intro/list/send/status/lock/read)，
+// personaBlock：纯拼接装配（无循环 → JS 模板字面，不上 Eta）。内联 6 句正文(intro/list/send/status/lock/query)，
 // 引用 replyNote(护栏②)/anchor/idleArm(护栏④)。装配顺序：intro→工具清单5句→replyNote→anchor→(可选)idleArm。
 export const personaBlock = ({ alias, replyNote, anchor, idleArm }) => L({
   zh: `你是邻居 **${alias}**（同项目跨会话消息）。可用 MCP 工具：
@@ -263,4 +263,4 @@ export const personaIdleArmHint = ({ root, sid, alias }) => L({
 })
 
 // ════════ channel-server 报错（channel-server.mjs） ════════
-export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // chat 的 send/status/read/lock 别名懒解析超预算时抛
+export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // chat 的 send/status/query/lock 别名懒解析超预算时抛

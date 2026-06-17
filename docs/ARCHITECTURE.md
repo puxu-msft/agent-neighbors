@@ -102,7 +102,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `send` | 发消息 | `to`=`"broadcast"`/别名；`from` 必填；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"惊群广播应唤醒 idle"（§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频 |
 | `list` | 列在线邻居 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
-| `read` | 看广播+自己信箱历史 | 每条 `#编号`、精简绝对时间、`↩#回复号`；**不移动、不推进游标** |
+| `query` | 查广播/私信历史 | `channel`（`broadcast`\|`inbox` 二选一、不混）+ `as`（视角，留空=自己）+ 过滤 `sender`/`unanswered`/`contains` + 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标** |
 | `lock` / `lock_list` | 资源区段锁（§11） | `lock(action="acquire"\|"release"\|"subscribe"\|"unsubscribe")` + 目标 `op`/`path` 二选一（独立命名空间）；`release(notify="one")` 原子交接；✅/❌ 明示持有；只读 `lock_list` 列活动锁 + 订阅者 |
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
