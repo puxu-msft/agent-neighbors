@@ -13,7 +13,7 @@ metadata:
 
 - **`CLAUDE_PLUGIN_DATA` 到达钩子进程**(官方 plugins-reference:env 导出给 hook + MCP/LSP 子进程),且**按插件共享**——同一插件的多个 MCP server(如 chat+channel)与 SessionStart 钩子拿到**同一** `<plugin>-<marketplace>` data 目录,故 SessionStart 钩子 `npm ci` 进该目录、各 server 都能解析。(注:曾独立插件后合并的 server 会留下旧的独立 data 目录化石,空但无害。)
 
-- **CC 与 SessionStart 钩子并发启动 MCP server,非串行门控**(CC 自有 MCP 日志 × 钩子 FS 写时刻自然实验 N=13,Δ 双向跨零)。故「钩子装依赖 vs server 启动」有真实竞态:server 入口须 node: 零依赖 bootstrap,在 CC 给的 **30000ms 连接超时**预算内轮询依赖哨兵(lockfile-hash)→ 就绪后才动态 import,超时则非零退出由 CC reconnect/下会话补连。
+- **CC 与 SessionStart 钩子并发启动 MCP server,非串行门控**(CC 自有 MCP 日志 × 钩子 FS 写时刻自然实验 N=13,Δ 双向跨零)。故「钩子装依赖 vs server 启动」有真实竞态。**化解已从被动→主动**(提交 dab8993,原被动方案有真实失败面:lockfile 变更后哨兵 key 变、钩子没在 28s 内写出新哨兵→server `exit(1)`、会话内零前进、死锁到要人手动跑 ensure-deps):server 入口仍 node: 零依赖 bootstrap,但改 `ensureDepsReady()`——**缺哨兵时 bootstrap 自己装**(安装逻辑单点化进 `mcp/_ensure-deps-core.mjs` 共享核心,与钩子复用同一把 pid+TTL 锁;钩子降级为预热),不再赌钩子先赢竞态。需依赖的进程＝生产依赖的进程,竞态不再是正确性依赖。常态 npm cache 热数秒就绪;冷装 `npm ci` 超 CC 30000ms 连接硬上限时本次 `exit(1)`,由钩子(独立进程、不受单连接预算约束)后台装完写哨兵→下次连接/会话**确定性自愈**。教训:**bootstrap 别做被动 waiter 等侧信道(可永久超时零前进),要做主动 ensurer**。
 
 - 钩子要真零第三方依赖(cache 无 node_modules):vendor 掉唯一第三方(如 ulid,仿 eta),redis 等可选后端用 `await import()` 懒加载(静态链路不碰)。
 

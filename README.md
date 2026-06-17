@@ -11,7 +11,7 @@
 /plugin marketplace add <本仓库 URL 或本地路径>
 /plugin install neighbors@neighbors-marketplace
 ```
-**安装即用**：marketplace cache 整拷 `plugins/neighbors/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`redis`）在每次会话启动时由首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 自动 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带自愈锁 + lockfile 哨兵，只装一次），MCP server 等依赖就绪后再加载真实现；钩子脚本本身零第三方依赖（`ulid` 已 vendor、`redis` 懒加载），拷贝即跑。
+**安装即用**：marketplace cache 整拷 `plugins/neighbors/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`redis`）以 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带 pid+TTL 自愈锁 + lockfile 哨兵，只装一次）。安装由两处共用同一核心：首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 负责**预热**（常态会话秒启），MCP server 入口的 bootstrap 则**主动确保**——缺依赖时自己装，不赌钩子先赢「CC 与 SessionStart 并发起 MCP」的竞态，就绪后才加载真实现。故首装 / lockfile 变更也不会卡死：冷装超 CC 连接预算时本次让位、由钩子后台装完，下次连接确定性自愈。钩子脚本本身零第三方依赖（`ulid` 已 vendor、`redis` 懒加载），拷贝即跑。
 
 **运行时：默认 bun、兼容 node**。MCP server 与钩子脚本默认用 **bun** 执行（启动更快）；代码两 runtime 通用，把 userConfig `RUNTIME` 设为 `node` 即整体切回 node（适合无 bun 的环境）。依赖安装始终走 npm，运行时只决定 JS 怎么执行。
 
