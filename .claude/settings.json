@@ -6,7 +6,7 @@
       "mcp__plugin_neighbors_chat__list",
       "mcp__plugin_neighbors_chat__status",
       "mcp__plugin_neighbors_chat__send",
-      "mcp__plugin_neighbors_chat__read",
+      "mcp__plugin_neighbors_chat__query",
       "mcp__plugin_neighbors_chat__lock_list",
       "mcp__plugin_neighbors_chat__lock"
     ],
@@ -31,7 +31,7 @@
     "ecc@ecc": true,
     "hookify@claude-plugins-official": true,
     "neighbors@neighbors-marketplace": true,
-    "neighbors-channel@neighbors-marketplace": true,
+    "neighbors-channel@neighbors-marketplace": false,
     "serena@claude-plugins-official": true,
     "superpowers@superpowers-marketplace": true
   },
@@ -40,6 +40,13 @@
     "chat",
     "channel"
   ],
+  "pluginConfigs": {
+    "neighbors@neighbors-marketplace": {
+      "options": {
+        "STORAGE_BACKEND": "redis://127.0.0.1:6379"
+      }
+    }
+  },
   "hooks": {
     "PreToolUse": [
       {
