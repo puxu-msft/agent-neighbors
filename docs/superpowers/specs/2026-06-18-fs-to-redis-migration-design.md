@@ -35,7 +35,7 @@ neighbors 插件的存储层有 FS / Redis 两套后端(ARCHITECTURE §5)。Redi
 - **导出纯函数 `migrateFsToRedis({ source, target, dryRun, log })`** —— 只依赖注入的 `source`/`target`(各含 `message`、`kv` 端口句柄;core 不需 liveness,quiescent 预检在 `main()` 里独立做),**零静态 storage import**,返回结构化 report。后端无关 ⇒ 用内存 fake stores 即可完整单测,无需真 Redis。
 - **`main()`(由 argv 守卫触发)** —— 解析 flag → 设 env → 动态 import 真适配器 → 预检 → 调 core → 打印 report。
 
-**为何单文件、不放 `lib/`:** `lib/` 被钩子/MCP import 图触达且整目录 install-by-copy;迁移是一次性管理工具,不该进运行时分发面,也不该污染 `index.mjs` 苦心维护的「FS 路径零依赖」契约。`scripts/lib/` 镜像已被 ARCHITECTURE §3 删除、不可复活。新建的 `scripts/migrate-*.mjs` 不在 `hooks.json`(只列 `on-*`)的 import 图内,测试从 `scripts/` import 导出函数即可。
+**为何单文件、不放 `lib/`:** `lib/` 被钩子/MCP import 图触达且整目录 install-by-copy;迁移是一次性管理工具,不该进运行时分发面,也不该污染 `index.mjs` 苦心维护的「FS 路径零依赖」契约。`scripts/lib/` 镜像已被 ARCHITECTURE §3 删除、不可复活。新建的 `scripts/migrate-*.mjs` 不在 `hooks.json` 的 import 图内(`hooks.json` 只触达 `on-session-start`/`on-post-tool-use`/`on-stop` 及 `ensure-deps`/`idle-rewake`,均不 import migrate),测试从 `scripts/` import 导出函数即可。
 
 **为何 core 只用注入句柄、绝不调单例 getter:** `lib/storage/index.mjs:45-54` 的 `getMessageStore()/getKvStore()` 是全局单例,后端由唯一一个 `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND` 决定、同进程只有一个后端。core 若间接触达任何走单例的域函数(`send-core`/`gc`/`deliver`),源会被写进目标后端。故 core 不 import 这些域函数,只操作注入的两个句柄。
 
@@ -62,7 +62,8 @@ node plugins/neighbors/scripts/migrate-fs-to-redis.mjs --to <redis-url> [选项]
 **预检(两道,任一不过即非零退出 + 清晰错误):**
 
 1. **Redis 连通** —— 调一次 `getRedisClient()`(`assertBackendReady` 同源),不可达即报「Redis 不可达(url)」退出。
-2. **源 quiescent** —— `createFsLivenessStore().listFresh()`(从 `NEIGHBORS_DIR` 读)须为空;有活会话即拒绝并提示「先停所有会话再迁,或 `--force` 越过」。`--force` 时打印告警继续。
+2. **源 quiescent** —— **不能用裸 `listFresh()`**:`createFsLivenessStore().listFresh()`(`lib/storage/fs/liveness.mjs:35-48`)**名不副实、不按新鲜度过滤**,只附 `ageMs` 后返回全部带 alias 的 `.self` 记录;而停机**不删** `.self`(`on-stop.mjs` 无删除动作),`.self` 仅 `gcDeadSessions` 30 天后清(`lib/gc.mjs:71`)→ 用 `listFresh 空` 作判据会长期假阳性、逼用户永远 `--force`,反过来击穿 §1 的 alias 跳过安全性。**正确判据**:对**源 fs liveness 句柄**(直接构造,**不走 `getLivenessStore()`/`onlineAliases()` 单例**——`main()` 此时已把 env 设成 Redis 目标,单例会误查目标 Redis)的 `listFresh()` 结果套 `aliveStateFromRec`(`lib/sessions.mjs:59-64`:`fresh = ageMs < HEARTBEAT_TTL*1000` + 本机 PID 存活)过滤,留下 `!== 'DEAD'` 者即「活会话」;非空即拒绝并提示「先停所有会话再迁,或 `--force` 越过」。`--force` 时打印告警继续。
+   **前提**:PID 判活依赖本机 `CLAUDE_CONFIG_DIR/sessions` 注册表(`lib/sessions.mjs:8,20`),迁移进程须在同主机、同 `CLAUDE_CONFIG_DIR` 下运行;缺此则退化为纯新鲜度判活(idle 但进程存活、beat 已陈旧的 AMBIGUOUS 会话可能漏判,文档化此降级)。
 
 ## 5. 数据映射与幂等
 
@@ -105,8 +106,10 @@ for alias of source.message.listInboxAliases():
 
 ```
 for {id:alias, obj} of source.kv.list('status'):
-    if !dryRun: wrote = target.kv.createIfAbsent(kvKey('status', alias), obj)   // 已存返 false 不覆盖
-    else: wrote = !(await target.kv.get(kvKey('status', alias)))
+    if dryRun:
+        wrote = !(await target.kv.get(kvKey('status', alias)))     // 注意 await:get 是 async
+    else:
+        wrote = await target.kv.createIfAbsent(kvKey('status', alias), obj)   // 注意 await;已存返 false 不覆盖
     wrote ? migrated++ : skipped++
 ```
 
@@ -140,6 +143,11 @@ dry-run 打印「将要」搬运的计数、零写。
 6. **重跑全 skip**(幂等);
 7. 目标已有部分数据时只跳冲突项、其余照搬;
 8. `dryRun` 零写、report 计数正确。
+
+**CLI/main() 层断言(与 core 分开测,可用 fake 适配器/桩):**
+
+9. **加载顺序**:`main()` 在动态 import 适配器**之前**设好 `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`/`NEIGHBORS_NAMESPACE`/`NEIGHBORS_DIR`;断言 flag→env 映射正确、且 import 发生在 setenv 之后(可注入桩 import 记录调用序,或断言 conn 首次读到的是设后的值)。
+10. **quiescent 预检**:源有活会话(fresh 记录)→ 非零退出/拒绝;`--force` → 越过 + 告警;源全 DEAD → 放行。用临时 `NEIGHBORS_DIR` 夹具造 `.self`(新鲜 beat vs 陈旧 beat)。须设干净临时 `CLAUDE_CONFIG_DIR`+`NEIGHBORS_PROJECT_DIR`(见 ARCHITECTURE/记忆:aliveState 测试隔离暗坑)。
 
 真 Redis 端到端:复用 `tests/contract/` 的「无 redis 则 skip」门控(`tests/contract/redis-*.test.mjs` 现有模式),建 FS 夹具 → 跑 CLI core(注入真适配器)→ 断言 Redis 侧 list 与 status 一致 + 重跑幂等。
 
