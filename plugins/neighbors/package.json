@@ -9,9 +9,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
+    "redis": "^4.7.0",
     "zod": "4.4.3"
-  },
-  "optionalDependencies": {
-    "redis": "^4.7.0"
   }
 }
