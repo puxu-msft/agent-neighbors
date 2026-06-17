@@ -35,7 +35,7 @@
 | `list` | 看在线邻居及其当前任务（含状态时间，如 `06-15 14:32:07`） |
 | `send` | 发消息：`to`=`"broadcast"`（广播）或别名（点对点）；回复某条消息时填 `reply_to`=对方 `#编号`；`expects_reply: true` 表示期待回应（配合 watcher 等应答唤醒） |
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
-| `read` | 手动看广播 + 自己信箱历史（每条标 `#编号`、年龄、`↩#回复号`） |
+| `query` | 查广播/私信历史：`channel`（`broadcast`\|`inbox` 二选一、不混）、`as` 视角（留空=自己 / 填别名看该邻居信箱）、过滤 `sender`/`unanswered`/`contains`、分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条标 `#编号`、年龄、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标** |
 | `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时登记订阅+自动等待；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有** |
 | `lock_list` | （只读）列出当前所有活动区段锁、持有者与订阅者 |
 
@@ -44,7 +44,7 @@
 ## `channel` 实时推送（需启动标志）
 `channel` 是 `neighbors` 插件内置的**第二个 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 同插件、独立进程，故障隔离），声明 Claude Code 的 `claude/channel` 能力，把同项目邻居发来的新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件）。它从 `CLAUDE_CODE_SESSION_ID` 解析自身别名，用一套**独立游标**（`.cursors/<sid>.chan.json`）追踪已推 `_order` 令牌（FS 下 `_order===id`，Redis 下 `=seq` 抗跨机时钟偏移）。**纯推送泵：不注册任何工具**——回复邻居走 `chat` 的 `send`（早期的 `reply` 工具是 `send` 的严格子集，已折叠进 `send`、删除）。
 
-- **纯推送、完整工具面在 `chat`**：`send`/`list`/`status`/`read`/`lock` 等全部工具都在 `chat`；`channel` 只负责推送，不重复任何工具。
+- **纯推送、完整工具面在 `chat`**：`send`/`list`/`status`/`query`/`lock` 等全部工具都在 `chat`；`channel` 只负责推送，不重复任何工具。
 - **从不 commit**：`channel` 只读 + 推送 + 推进自己的 `.chan.json` 游标，**绝不移动消息或推进投递游标**——消息的正式投递与 commit 仍由生命周期钩子（SessionStart/PostToolUse/Stop）独占。**`neighbors` 插件默认 `DELIVERY_MODE=channel` → 内容去重**：channel 已推送的消息不再经钩子重复注入（消除"同一邻居消息既以 `<channel>` 事件、又以 📨 钩子注入显示两次"），但仍 commit 推进读状态、不丢。设 `auto` 退回不去重（保守，会重复显示）；`hooks` 忽略 channel。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故由 `DELIVERY_MODE` 旋钮（默认 `channel`）决定；若推送实际未生效（缺启动标志/补丁）应设 `hooks`，以免去重抑制实际未送达的消息。
 - **广播防惊群（`wake`）**：channel 推送=唤醒 idle 不可分。私信经 channel 定向唤醒；**`wake:true` 广播 = 专门的"惊群广播"**（发送方有意唤醒全体接收方）经 channel 推送/唤醒；**`wake:false` 普通广播不经 channel**（不打断 idle、由钩子在会话活动时投递、不丢）。要唤醒就发私信，或显式 `send(..., wake: true)` 发惊群广播。
 - **门控**：CC channels 仅 Anthropic 鉴权可用（不支持 Bedrock/Vertex）；自定义插件默认不在 channels 白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`，或等效补丁）启动时推送才生效**。**不带该标志时服务器仍会连接（纯推送泵、无工具），但推送被静默丢弃**（这是预期行为）。要求带 `asyncRewake`/channels 的 Claude Code 版本。

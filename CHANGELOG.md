@@ -159,3 +159,15 @@
 - **`reply` 工具删除（折叠进 `send`）**：`reply` 是 `chat.send` 的严格子集（参数仅少 `expects_reply`，底层同走 `send-core.sendMessage`），两 server 并存时纯属重复工具面。删除后 `channel` server 退化为**纯推送泵、零工具**（不广播 `tools` 能力），回复邻居一律走 `chat` 的 `send`。`messages.mjs` 的 `descReply` 随之移除；`channelInstructions` 文案改「用 send 工具」。
 
 全套 561/561 绿（含合并后单 `.mcp.json` 双 server 边界、零工具 server 不协商 tools 能力、channel bundle 新路径 install-by-copy 自包含、`DELIVERY_MODE` 默认 channel）。
+
+---
+
+## `read` 工具重构为 `query`：渠道分离 · 双模式分页 · 富过滤（06-17）
+
+### Changed
+- **`read` 重命名为 `query` 并大幅增强（破坏性）**：原只读历史工具 `read({ as, channel: "all"|"broadcast"|"inbox", limit })` 替换为 `query`。能力扩展——`channel`（`broadcast` | `inbox` **二选一、不再混查**，去掉 `all`）；`as` 视角（留空=自己，填别名=看该邻居信箱，`unanswered` 亦以其为"应回复者"基准）；过滤 `sender`（按发件人）/ `unanswered`（求回应且 `as` 尚未回复的，近期 triage 辅助、best-effort 受 GC 影响）/ `contains`（正文子串、大小写不敏感）；**双模式分页**——游标 `before`/`after`（按 `#编号` 锚点，内部按存储 `_order` 排序，FS/Redis 皆正确）或偏移 `offset`，`limit`≤100，仍有更多时尾附下一页锚点。skill `allowed-tools`、persona、`commands`、`ARCHITECTURE`/`README` 文档同步更名。
+
+### Fixed
+- **`query` 走存储抽象、修掉旧 `read` 的 FS-only 缺陷**：旧 `read` 直接 `listMessages(broadcastDir())` 读 FS 目录、绕过 `getMessageStore()`，在 Redis 消息后端下读到空——`query` 改用 `getMessageStore().list(...)`，两后端均正确。过滤+排序+分页纯逻辑抽出为 `common/lib/querycore.mjs`（无 IO、可用 id≠`_order` 合成数组做独立 oracle 单测）。
+
+全套 564/564 绿（含 `querycore` 纯核独立 `_order` oracle、`unanswered` 的 GC 假阳性回归、游标边界/互斥、bundle 经真 MCP client 验证暴露 `query`、`read` 彻底消失）。

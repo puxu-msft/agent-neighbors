@@ -24,5 +24,5 @@
 | 限频 | `common/lib/ratelimit.mjs` |
 | 钩子 | `plugins/neighbors/scripts/on-{session-start,post-tool-use,stop}.mjs` |
 | idle 唤醒 / watcher | `plugins/neighbors/scripts/{idle-rewake,watcher-run}.mjs` |
-| MCP 工具（chat: send/list/status/read/lock） | `plugins/neighbors/mcp/neighbors-server.mjs` |
+| MCP 工具（chat: send/list/status/query/lock） | `plugins/neighbors/mcp/neighbors-server.mjs` |
 | channel 实时推送（push，插件内置第二 server） | `plugins/neighbors/mcp/channel-server.mjs` |
