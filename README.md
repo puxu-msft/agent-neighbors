@@ -107,10 +107,9 @@
 | `REQUEST_DEFAULT_TIMEOUT` | 数字秒 | `300` | 等应答的兜底唤醒超时（**liveness 类，强制非 0**）。 |
 | `MAX_TRANSIENT_WATCHERS` | 数字 | `4` | 每会话并存的临时 watcher（等锁/等应答）上限。 |
 | `DELIVERY_MODE` | 字符串 | `channel`＊ | channel 投递去重：`channel`（channel 已推则钩子去重，消除"既推送又注入"的重复显示）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server，见「`channel` 实时推送」）。 |
-| `STORAGE_BACKEND` | 字符串 | `redis` | 持久化后端：`redis`（默认/主路径，跨机·原生 pub/sub）或 `fs`（二等回退，零依赖单机、无需 redis 服务）。**配 redis 但连不上 → MCP server 启动 fail-fast 终止、钩子快速退出**；没有 redis 服务请设 `fs`。 |
-| `REDIS_URL` | 字符串 | `redis://127.0.0.1:6379` | `STORAGE_BACKEND=redis` 时的连接地址。 |
+| `STORAGE_BACKEND` | 字符串 | `redis` | 持久化后端，单旋钮吃 scheme：`redis`（默认，连本地 `redis://127.0.0.1:6379`）、`redis://host:port` / `rediss://...`（连指定地址，地址内联进取值）、或 `fs`（二等回退，零依赖单机、无需 redis 服务）。**配 redis 但连不上 → MCP server 启动 fail-fast 终止、钩子快速退出**；没有 redis 服务请设 `fs`。 |
 
-> **存储/路径环境变量**：`STORAGE_BACKEND`（`redis` 默认 / `fs` 回退）与 `REDIS_URL` 现为 **userConfig 旋钮**（见上表；CC 自动注入到 MCP server 与钩子，`.mcp.json` 亦显式转发给 server）。`STORAGE_BACKEND_<PORT>`（逐端口覆盖）、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）仍为 env-only 高级旋钮（靠进程环境继承）。
+> **存储/路径环境变量**：`STORAGE_BACKEND`（单旋钮吃 scheme：`redis` 默认 / `redis://host:port` / `rediss://...` / `fs` 回退；redis 地址内联进取值，不再有独立 `REDIS_URL`）现为 **userConfig 旋钮**（见上表；CC 自动注入到 MCP server 与钩子，`.mcp.json` 亦显式转发给 server）。`STORAGE_BACKEND_<PORT>`（逐端口覆盖）、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）仍为 env-only 高级旋钮（靠进程环境继承）。
 
 ## 重要约束
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。

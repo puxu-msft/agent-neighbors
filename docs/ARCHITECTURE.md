@@ -66,7 +66,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 - **后端选择**（`storage/index.mjs`）：`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_<PORT>`（每端口覆盖）|| `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`（全局）|| `'redis'`。可逐端口混选。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故 FS 路径不加载 redis 包。
 - **启动期 fail-fast**（`assertBackendReady`）：任一端口选 redis 则启动探测一次连接，不可达即抛清晰错误——MCP server（`runStdio`/`runChannel` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错，及 redis 不可达时 watch 端口退化纯轮询、`timeoutMs=0` 永久挂起。
-- **部署现状**：`STORAGE_BACKEND`（默认 `redis`）与 `REDIS_URL`（默认 `redis://127.0.0.1:6379`）已是 **userConfig 旋钮**——`plugin.json` 声明 → CC 自动注入 `CLAUDE_PLUGIN_OPTION_*` 到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。逐端口 `STORAGE_BACKEND_<PORT>` 与 `NEIGHBORS_NAMESPACE` 仍为 env-only 高级旋钮。
+- **部署现状**：`STORAGE_BACKEND` 已是 **userConfig 旋钮**（单旋钮吃 scheme：`fs` / `redis` / `redis://host:port` / `rediss://...`，redis 地址内联进取值，不再有独立 `REDIS_URL`）——`plugin.json` 声明 → CC 自动注入 `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND` 到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。`backendFor` 规范化为 `'fs'|'redis'`（非 fs 即 redis），`conn.redisUrl()` 从取值解析连接地址（含 `://` 用之、否则默认本地 `redis://127.0.0.1:6379`）。逐端口 `STORAGE_BACKEND_<PORT>` 与 `NEIGHBORS_NAMESPACE` 仍为 env-only 高级旋钮。
 
 ### 5.2 `_order` 令牌（排序/游标的统一基准）
 
@@ -217,9 +217,9 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `MAX_TRANSIENT_WATCHERS` | number | `4` | 每会话并存临时 watcher（等锁/应答）上限 |
 | `DELIVERY_MODE` | string | `channel`＊ | `channel`（channel 已推则钩子去重）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server），见 §8 |
 
-**存储/路径 env**：`STORAGE_BACKEND`（默认 `redis`）/ `REDIS_URL` 现为 userConfig 旋钮（§5 部署现状）；逐端口 `STORAGE_BACKEND_<PORT>`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）仍为 env-only（非 config.mjs，靠进程环境继承）。
+**存储/路径 env**：`STORAGE_BACKEND`（单旋钮吃 scheme，默认 `redis`；redis 地址内联、无独立 `REDIS_URL`）现为 userConfig 旋钮（§5 部署现状）；逐端口 `STORAGE_BACKEND_<PORT>`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）仍为 env-only（非 config.mjs，靠进程环境继承）。
 
-- **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（CC 自动注入）与 MCP（CC 自动注入 + `.mcp.json` 的 `${user_config.KEY}` 显式转发，双保险）。`STORAGE_BACKEND`/`REDIS_URL` 现已声明为 userConfig 并在 `.mcp.json` 转发（§5 部署现状）。
+- **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（CC 自动注入）与 MCP（CC 自动注入 + `.mcp.json` 的 `${user_config.KEY}` 显式转发，双保险）。`STORAGE_BACKEND` 现已声明为 userConfig 并在 `.mcp.json` 转发（§5 部署现状）。
 - **`RUNTIME`（特例 userConfig）**：不经 `config.mjs`、不作 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮，而是直接在 `.mcp.json`/`hooks.json` 的 `command` 字段以 `${user_config.RUNTIME}` 展开——决定 MCP server 与钩子脚本用哪个 JS 运行时执行（默认 `bun`、可设 `node`）。见 §14。
 
 ## 14. 运行时、依赖装载与版本

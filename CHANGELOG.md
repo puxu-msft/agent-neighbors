@@ -181,3 +181,8 @@
 ### Added
 - **启动期 fail-fast 健康检查**（`assertBackendReady` + `lib/backend-guard`）：配为 redis 但连不上时，MCP server `connect` 前非零终止、hook 入口快速 `exit 0` 退出——避免带病运行逐操作报错，及 redis 不可达时 watch 端口退化纯轮询、`timeoutMs=0` 永久挂起。
 - **测试默认钉 fs**（`tests/_setup.mjs` + `bunfig.toml` + `package.json --import`）：领域/契约测试经预加载默认走零依赖 fs（避免默认翻 redis 后 ~30 个内部走端口的领域测试误连 redis）；redis 端口正确性仍由 `contract/redis-*` 显式覆盖。
+
+## 存储后端配置合并：`STORAGE_BACKEND` 单旋钮吃 scheme（06-18）
+
+### Changed
+- **合并 `STORAGE_BACKEND` + `REDIS_URL` 为单旋钮**：删除独立 `REDIS_URL`，redis 连接地址内联进 `STORAGE_BACKEND` 的 scheme——`fs`（文件后端）/ `redis`（默认，连本地 `redis://127.0.0.1:6379`）/ `redis://host:port` / `rediss://...`（连指定地址·TLS）。消除"redis 说两遍"的冗余，保持显式（`fs` 仍明写、非空字符串隐式），scheme 自描述且对未来后端（如 `postgres://`）可扩展。`backendFor` 规范化为 `'fs'|'redis'`（非 fs 即 redis，下游 `pick`/`assertBackendReady`/`find-session` 契约不变）；新增 `conn.redisUrl()` 从取值解析地址（含 `://` 用之、否则默认本地）。`plugin.json` 删 `REDIS_URL` userConfig、`.mcp.json` 删其转发。两 runtime 576/576 绿（含 scheme 解析 oracle 单测）。
