@@ -1,5 +1,7 @@
 # read → query 重构 Implementation Plan
 
+> **✅ 已完成（2026-06-17）。** 全部任务落 main，564/564 绿，经最终独立对抗复审 SHIP。执行采用 subagent-driven（每任务 fresh subagent + 任务间复审）。实测多处计划外消费者（`mcp-server.test` 集成测试、`hook-session-start` persona 测试、`messages-bilingual` 测试名、ARCHITECTURE 表 + 多处注释）由执行期 grep 兜底补齐——教训见会话记忆。提交链 3cfc1a5→…→ doc 收尾。
+>
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把只读历史工具 `read` 重构为 `query`，提供渠道分离、双模式分页（游标 + 偏移）和 `sender`/`unanswered`/`contains` 过滤，并顺带修掉 `read` 只读 FS、不走存储抽象（Redis 后端失效）的缺陷。

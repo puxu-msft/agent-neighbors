@@ -1,6 +1,6 @@
 # read → query 重构设计（分页 / 游标 / 富过滤）
 
-> **状态：草案（spec-first）；已过一轮独立对抗复审并纳入 must-fix。** 基线：messages.mjs 双语模板化 + MCP 工具描述结构化已落 main（indigo-bear / violet-finch，06-17 上午）。开工前 re-verify：当前 main 仍含 `readLine`/`readBlock`/`descRead`/`noMessages` 与 `read` handler；动手前重跑 `list`/`lock_list` 核实无人占 `common/lib/messages.mjs` 或 `plugins/neighbors/mcp/neighbors-server.mjs`。
+> **状态：✅ 已实现并落 main（564/564 绿，经最终独立对抗复审 SHIP）。** 实现见 commits 3cfc1a5（querycore）→302df14/667b345（repliedRefsBy + GC 回归）→7d1db36（query 文案）→d8facc1（read→query handler+改名）→e79989e（删 read*）→ build/doc 收尾。实现计划：[`docs/superpowers/plans/2026-06-17-neighbors-query-redesign.md`](../plans/2026-06-17-neighbors-query-redesign.md)。
 >
 > **复审纳入（见 §4.3/§6/§7/§9/§10）：** BLOCKER-1 重命名漂移面（SKILL allowed-tools 能力门 + commands + 三测试）已补入 §9；BLOCKER-2 unanswered 的 GC 假阳性已降级为 best-effort 并加回归测试；MAJOR `queryLine` 去 `⏳`（避免与 `deliverLine` 揉）、unanswered 扫描收紧为「候选发件人信箱+广播」、before/after 互斥与钳位移入 handler、`_order` 独立 oracle 升为硬要求。
 >
