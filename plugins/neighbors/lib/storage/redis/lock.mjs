@@ -61,8 +61,9 @@ return 1
 // [5]=stealsJSON([{id,lease}])；[6]=myHolderAlias。返回 JSON：
 //   {held=true[,reentrant=true]} | {held=false,holder,conflictResource,conflictId[,sameId=true]}
 // 流程（单线程原子）：KEYS 枚举本前缀全部锁键 → 逐键 GET+decode（跳过非锁记录：缺 resource 或 holder_alias
-//   字符串字段者，如别名认领记录/半写/外部写——此 guard 与 JS isLockRec 严格镜像，否则异形记录会被 Lua 当活冲突
-//   而 JS 丢弃 → 域层重试至 retry-exhausted，与 FS 分歧）
+//   字符串字段者，如半写/外部写——此 guard 与 JS isLockRec 严格镜像（纯防御），否则异形记录会被 Lua 当活冲突
+//   而 JS 丢弃 → 域层重试至 retry-exhausted，与 FS 分歧。注:别名认领已迁出 lock 键空间(独立 ns:alias),
+//   此 guard 不再为别名而设,仅留作健壮性）
 //   → conflict(canonical, rec.resource) 命中重叠时：若 id∈steals 且 lease 匹配 → DEL（lease 守卫偷可回收者）；
 //   否则即活冲突 → 立即返回 held=false（中止，未建己）。无残留重叠 → SET myKey NX 建己。
 // NX 失败＝同 canonical 被并发占：GET 之，holder==我 → reentrant；否则报该 holder。

@@ -15,7 +15,8 @@ export function lockId(ns, canonical) {
   return createHash('sha256').update(input).digest('hex').slice(0, 16)
 }
 
-// LockStore.list 返回全部记录；锁记录须含字符串 resource + holder_alias（滤掉别名认领记录/畸形项）。
+// LockStore.list 返回全部记录；锁记录须含字符串 resource + holder_alias（纯防御:滤掉半写/外部写/畸形项）。
+// 注:别名认领已迁出 lock 键空间（独立 ns:alias,见 alias-claim.mjs）,此 guard 不再为别名而设,仅留作健壮性。
 function isLockRec(rec) { return rec && typeof rec.resource === 'string' && typeof rec.holder_alias === 'string' }
 async function listLocks() { return (await getLockStore().list()).filter(isLockRec) }
 
