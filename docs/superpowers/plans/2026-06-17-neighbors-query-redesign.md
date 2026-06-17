@@ -14,6 +14,8 @@
 
 **测试命令：** 全量 `npm test`；单文件 `node --test tests/<file>.test.mjs`；构建 `npm run build`。
 
+**⚠ 共享 index 提交纪律（必守）：** 工作树/index 含邻居**预暂存**的改动（如 azure-lynx 的 channel-server rename 已 staged）。**裸 `git commit` 会连同 index 里所有已暂存内容一并提交**——`git add <我的文件>` 的 pathspec **不**约束随后 `git commit` 的范围。故本计划每个提交一律用 **`git commit -m "..." -- <显式路径>`**（pathspec 直接挂在 commit 上，只提这些路径、不碰他人 staged 改动），**绝不** `git add -A`/`git add .`/裸 `git commit`/`git commit -a`。
+
 ---
 
 ## 文件结构
@@ -290,8 +292,7 @@ Expected: PASS（2 tests）
 - [ ] **Step 5: 提交**
 
 ```bash
-git add common/lib/deliver.mjs tests/deliver-repliedrefs.test.mjs
-git commit -m "feat: repliedRefsBy helper for query unanswered filter"
+git commit -m "feat: repliedRefsBy helper for query unanswered filter" -- common/lib/deliver.mjs tests/deliver-repliedrefs.test.mjs
 ```
 
 ---
@@ -335,8 +336,7 @@ Expected: PASS（3 tests）
 - [ ] **Step 4: 提交**
 
 ```bash
-git add tests/deliver-repliedrefs.test.mjs
-git commit -m "test: GC false-positive regression for query unanswered (best-effort contract)"
+git commit -m "test: GC false-positive regression for query unanswered (best-effort contract)" -- tests/deliver-repliedrefs.test.mjs
 ```
 
 ---
@@ -399,8 +399,7 @@ Expected: PASS（新增导出无消费者，现有测试不受影响）
 - [ ] **Step 3: 提交**
 
 ```bash
-git add common/lib/messages.mjs
-git commit -m "feat: query message strings (descQuery/queryLine/queryBlock/footer/errors)"
+git commit -m "feat: query message strings (descQuery/queryLine/queryBlock/footer/errors)" -- common/lib/messages.mjs
 ```
 
 ---
@@ -590,8 +589,7 @@ Expected: PASS
 - [ ] **Step 6: 提交**
 
 ```bash
-git add plugins/neighbors/mcp/neighbors-server.mjs common/lib/messages.mjs plugins/neighbors/skills/neighbors-coordination/SKILL.md plugins/neighbors/commands/neighbors.md tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs tests/messages-bilingual.test.mjs
-git commit -m "feat: replace read tool with query (channel/as/sender/unanswered/contains + pagination)"
+git commit -m "feat: replace read tool with query (channel/as/sender/unanswered/contains + pagination)" -- plugins/neighbors/mcp/neighbors-server.mjs common/lib/messages.mjs plugins/neighbors/skills/neighbors-coordination/SKILL.md plugins/neighbors/commands/neighbors.md tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs tests/messages-bilingual.test.mjs
 ```
 
 ---
@@ -620,8 +618,7 @@ Expected: PASS
 - [ ] **Step 4: 提交**
 
 ```bash
-git add common/lib/messages.mjs
-git commit -m "refactor: drop dead read* message strings (superseded by query)"
+git commit -m "refactor: drop dead read* message strings (superseded by query)" -- common/lib/messages.mjs
 ```
 
 ---
@@ -649,8 +646,7 @@ Expected: PASS（全绿；覆盖率不低于改动前基线）。
 - [ ] **Step 4: 提交构建产物**
 
 ```bash
-git add plugins/neighbors/mcp/neighbors-server.bundle.mjs plugins/neighbors-channel/mcp/channel-server.bundle.mjs plugins/neighbors/scripts/lib
-git commit -m "build: regenerate bundles and script lib mirror for query tool"
+git commit -m "build: regenerate bundles and script lib mirror for query tool" -- plugins/neighbors/mcp/neighbors-server.bundle.mjs plugins/neighbors-channel/mcp/channel-server.bundle.mjs plugins/neighbors/scripts/lib
 ```
 
 （注：按 fine-grained staging 只暂存确属本次重建的 bundle/镜像；若 `git status` 显示邻居未提交的同文件改动，只提自己这部分、勿连带。）
