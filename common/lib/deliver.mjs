@@ -80,6 +80,22 @@ export async function hasReply(alias, reqId) {
   }
   return false
 }
+// 只读：收集 `as` 已回复的消息短 ref 集——扫「候选发件人 senders 的信箱(new∪cur) + 广播」中 from===as 的 reply_to。
+// 供 query 的 unanswered 过滤。回复落点见 send-core.mjs：P2P 回复落原发件人信箱、广播回复落广播渠道，
+// 故只需扫候选发件人信箱 + 广播，不必扫全部信箱。
+// best-effort：被 gc 回收的旧回复不在此集（query spec §4.3 已记此假阳性局限）。
+export async function repliedRefsBy(as, senders) {
+  const ms = getMessageStore()
+  const out = new Set()
+  const collect = (msgs) => { for (const m of msgs) { if (m && m.from === as && m.reply_to) out.add(shortRef(m.reply_to)) } }
+  for (const alias of new Set(senders)) {
+    if (!alias) continue
+    collect(await ms.list({ kind: 'inbox', alias, box: 'new' }))
+    collect(await ms.list({ kind: 'inbox', alias, box: 'cur' }))
+  }
+  collect(await ms.list({ kind: 'broadcast' }))
+  return out
+}
 // 信箱(new∪cur)当前最大 _order 令牌（基线，供 reply-watcher 判"新"）；空则 ''（'' 作 -∞：
 // 任一后端下 m._order > '' 恒真——FS 串比较 / Redis 数值 > 0）。返回值被 send-core 不透明透传作 sinceId。
 export async function maxInboxId(alias) {
