@@ -21,13 +21,13 @@ metadata:
 
 ```
 grep -rnE "\b<symbol>\b" . --include=*.mjs --include=*.md --include=*.json \
-  --exclude-dir=node_modules --exclude-dir=.git --exclude="*.bundle.mjs"
+  --exclude-dir=node_modules --exclude-dir=.git   # 若仓库有生成物/镜像再加 --exclude
 ```
 
 - **grep `.`（仓库根）、不是枚举子目录**——根级 `README.md`/`CHANGELOG.md`/`marketplace.json`/`package.json` 不在 `plugins|tests|common|docs` 下，子目录限定的 grep 会漏掉它们（本会话第四次漏网正是此因）。
 - 不只 grep 你**改过的文件**——要扫**全仓**（漏网恰恰在你没想到的文件）。
 - **逐 hit 分类**：改名目标 vs **同形无关**（锁存储的 `read(id)`、`readJson`、`readCursor`、`unread`、`readonly`、file-read helper……）；**历史档案**（`docs/archive/`、CHANGELOG 旧条目、ACCEPTANCE 真机记录）按当时事实**保留不改**，只改「描述当前状态」的活文档；别的 worktree（`.claude/worktrees/*`）非本工作树、不碰。同形词很多，别一刀切替换，也别因为「看着像无关」就跳过真目标。
 - 删除符号时同理：grep 确认**零消费者**再删，且注释里对已删符号的引用（「X 是 `readLine` 的变体」——`readLine` 已不存在）是悬空引用，一并清。
-- bundle/镜像由 build 生成，esbuild **剥离注释**故改注释不动 bundle（只动字节拷贝的镜像）——grep 时排除 `bundle.mjs`/`scripts/lib` 这些生成物、盯源；但破坏性改名值得在 CHANGELOG 加一条（活文档），别只改代码。
+- **生成物 / 镜像**（bundle、编译产物、字节拷贝镜像）由 build 生成、是源的派生——grep 时**排除生成物、盯源**（否则要么改了源还得去改一堆生成副本，要么被生成物的旧字节误导）。破坏性改名值得在 CHANGELOG 加一条（活文档），别只改代码。（本仓库现已**无 bundle / 镜像**，见 `docs/ARCHITECTURE.md` §14；此条对任何有生成物的仓库适用。）
 
 判据：凡「改一个会被文本引用的名字」，**grep-all-surfaces 是收尾的强制步**，不是可选。与 [[fix-all-comparison-sites]]（归一化/比较点类 bug 全仓逐处修）同源——都是「散点引用必须全仓兜底」，前者针对比较语义、本条针对符号重命名/删除的非代码面 fan-out。也呼应 [[completion-updates-docs]]（完成时把机制更新进活文档，如 ARCHITECTURE 工具表）。
