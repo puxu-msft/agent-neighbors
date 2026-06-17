@@ -129,6 +129,43 @@ const READ_TPL = compilePair({
 })
 export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, body: lines.join('\n') })
 
+// —— query：历史查询（与 deliverLine 是变体，别并：真实 to、无 mark；待回应由 unanswered 过滤在集合层表达，不逐行标）——
+export const descQuery = () => ({
+  summary: L({ zh: '查询消息历史（不影响邻居消息的自动投递）。', en: null }),
+  params: {
+    channel: L({ zh: '渠道（必填，二选一，不混）："broadcast" 看广播 / "inbox" 看私人信箱。', en: null }),
+    as: L({ zh: '视角别名；留空=自己。inbox 渠道决定看谁的信箱（填别名=看该邻居信箱）；unanswered 以该别名为"应回复者"基准。', en: null }),
+    sender: L({ zh: '可选：只看该邻居发的消息。', en: null }),
+    unanswered: L({ zh: 'boolean. 可选：只看求回应（expects_reply）且 as 尚未回复的（近期历史的 triage 辅助；受 GC 影响、非持久账本）。', en: null }),
+    contains: L({ zh: '可选：正文子串过滤（大小写不敏感）。', en: null }),
+    before: L({ zh: '游标：返回早于该 #编号的更旧一页（与 after 互斥）。', en: null }),
+    after: L({ zh: '游标：返回晚于该 #编号的更新一页（与 before 互斥）。', en: null }),
+    offset: L({ zh: '偏移：从最近端跳过 N 条再取（与游标互斥；同给时游标优先）。', en: null }),
+    limit: L({ zh: '页大小（默认 20，上限 100）。', en: null }),
+  },
+})
+// queryLine：字段集与 readLine 同（真实 to、无 mark）；与 deliverLine（"你"+mark）**别并**。
+export const queryLine = ({ ref, from, to, label, replyRef, body }) => L({
+  zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}] ${body}`,
+  en: null,
+})
+// queryBlock：anchor + 每条一行 + 可选页脚（footer 已含前导换行或空串，由装配函数拼）。
+const QUERY_TPL = compilePair({
+  zh: `<%= it.anchor %>
+<%= it.body %><%= it.footer %>`,
+  en: null,
+})
+export const queryBlock = ({ anchor, lines, footer }) => renderBlock(QUERY_TPL, { anchor, body: lines.join('\n'), footer: footer ? `\n${footer}` : '' })
+// 分页页脚：按方向给下一页锚点提示。
+export const queryPageFooter = ({ dir, channel, ref }) => L({
+  zh: dir === 'after' ? `更新 → query(channel="${channel}", after="${ref}")` : `更早 → query(channel="${channel}", before="${ref}")`,
+  en: null,
+})
+// query 错误（独立 prose，非变体）
+export const queryCursorConflict = () => L({ zh: 'before 与 after 不能同时给：二选一（都不给则取最近一页）。', en: null })
+export const queryRefNotFound = (ref) => L({ zh: `游标 #${ref} 在当前渠道找不到（可能已被回收）：不带游标重查即可看最近一页。`, en: null })
+export const queryRefAmbiguous = (ref) => L({ zh: `游标 #${ref} 有多条匹配（短编号碰撞）：请改用更完整编号或不带游标重查。`, en: null })
+
 // —— lock acquire/release：文案 + 错误 + action 错误 ——
 // 锁目标参数渲染：op 锁 → op="..."；path 锁 → path="..."（ns 缺省视作 path，兼容旧记录）。
 const lockTargetArg = ({ ns, resource }) => (ns === 'op' ? `op="${resource}"` : `path="${resource}"`)
