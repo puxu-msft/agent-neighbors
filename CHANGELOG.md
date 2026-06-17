@@ -171,3 +171,13 @@
 - **`query` 走存储抽象、修掉旧 `read` 的 FS-only 缺陷**：旧 `read` 直接 `listMessages(broadcastDir())` 读 FS 目录、绕过 `getMessageStore()`，在 Redis 消息后端下读到空——`query` 改用 `getMessageStore().list(...)`，两后端均正确。过滤+排序+分页纯逻辑抽出为 `common/lib/querycore.mjs`（无 IO、可用 id≠`_order` 合成数组做独立 oracle 单测）。
 
 全套 564/564 绿（含 `querycore` 纯核独立 `_order` oracle、`unanswered` 的 GC 假阳性回归、游标边界/互斥、bundle 经真 MCP client 验证暴露 `query`、`read` 彻底消失）。
+
+## 存储默认后端迁移至 Redis · 启动期 fail-fast（06-17）
+
+### Changed
+- **默认后端 fs→redis（破坏性）**：`backendFor` 全局默认翻转为 redis（主路径，跨机·原生 pub/sub 实时推送）；FS 降为**二等公民**——零依赖单机回退，须显式 `STORAGE_BACKEND=fs`。**改变了"零依赖、拷贝即装"语义**：没跑 redis 服务的用户须装 redis 或在配置选 fs。
+- **`STORAGE_BACKEND`/`REDIS_URL` 升为 userConfig 旋钮**：`plugin.json` 声明（CC 自动注入到 MCP server + 钩子）+ `.mcp.json` 两 server 显式转发（双保险），不再须手动 export。
+
+### Added
+- **启动期 fail-fast 健康检查**（`assertBackendReady` + `lib/backend-guard`）：配为 redis 但连不上时，MCP server `connect` 前非零终止、hook 入口快速 `exit 0` 退出——避免带病运行逐操作报错，及 redis 不可达时 watch 端口退化纯轮询、`timeoutMs=0` 永久挂起。
+- **测试默认钉 fs**（`tests/_setup.mjs` + `bunfig.toml` + `package.json --import`）：领域/契约测试经预加载默认走零依赖 fs（避免默认翻 redis 后 ~30 个内部走端口的领域测试误连 redis）；redis 端口正确性仍由 `contract/redis-*` 显式覆盖。

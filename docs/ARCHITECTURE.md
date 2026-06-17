@@ -18,7 +18,7 @@
 在线发现：LivenessStore 心跳新鲜度(§6)为真值，~/.claude/sessions/<pid>.json 进程注册表为本机快路径
 ```
 
-- **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。默认后端是 `<锚>/.claude/neighbors/` 下的文件；可选 Redis 后端（跨机）。
+- **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。默认后端是 Redis（跨机主路径）；二等 FS 后端（`STORAGE_BACKEND=fs`）写 `<锚>/.claude/neighbors/` 下的文件。
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时经存储层读未读并注入上下文（§9）。
 - **唤醒**：会话空闲时由 Stop+SessionStart 钩子以 asyncRewake 后台跑 idle-rewake；有未读（或 transient lock/reply 等待满足）即 exit 2 唤醒（§10，默认开）。
 - **推送**：`neighbors` 插件内置第二个 `channel` server，在 CC 启用 development-channels（`--dangerously-load-development-channels` 或等效补丁）时把邻居新消息实时推入 `<channel>`（§8），与钩子投递共存、自身从不 commit。
@@ -52,7 +52,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 ## 5. 存储抽象层（`plugins/neighbors/lib/storage/`）
 
-领域逻辑全部 over **5 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，按配置选后端。**FS 是默认零依赖后端；Redis 是可选跨机后端**。
+领域逻辑全部 over **5 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，按配置选后端。**Redis 是默认/主路径后端（跨机·原生 pub/sub）；FS 是二等零依赖回退后端（显式 `STORAGE_BACKEND=fs`）**。
 
 ### 5.1 端口与后端选择
 
@@ -64,8 +64,9 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `LivenessStore` | `beat(sid,fields)`、`freshness(sid)`、`listFresh()` | 心跳/三态存活真值（§6） |
 | `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10） |
 
-- **后端选择**（`storage/index.mjs`）：`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_<PORT>`（每端口覆盖）|| `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`（全局）|| `'fs'`。可逐端口混选。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故 FS 路径不加载 redis 包。
-- **部署现状（须知）**：`STORAGE_BACKEND` 既不在任何 `plugin.json` userConfig、也不在 `.mcp.json` 转发——当前 Redis 后端**只能靠进程环境变量继承到钩子/MCP**（手动 export），非 userConfig 旋钮。`REDIS_URL`（默认 `redis://127.0.0.1:6379`）同此。
+- **后端选择**（`storage/index.mjs`）：`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_<PORT>`（每端口覆盖）|| `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`（全局）|| `'redis'`。可逐端口混选。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故 FS 路径不加载 redis 包。
+- **启动期 fail-fast**（`assertBackendReady`）：任一端口选 redis 则启动探测一次连接，不可达即抛清晰错误——MCP server（`runStdio`/`runChannel` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错，及 redis 不可达时 watch 端口退化纯轮询、`timeoutMs=0` 永久挂起。
+- **部署现状**：`STORAGE_BACKEND`（默认 `redis`）与 `REDIS_URL`（默认 `redis://127.0.0.1:6379`）已是 **userConfig 旋钮**——`plugin.json` 声明 → CC 自动注入 `CLAUDE_PLUGIN_OPTION_*` 到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。逐端口 `STORAGE_BACKEND_<PORT>` 与 `NEIGHBORS_NAMESPACE` 仍为 env-only 高级旋钮。
 
 ### 5.2 `_order` 令牌（排序/游标的统一基准）
 
@@ -216,9 +217,9 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `MAX_TRANSIENT_WATCHERS` | number | `4` | 每会话并存临时 watcher（等锁/应答）上限 |
 | `DELIVERY_MODE` | string | `channel`＊ | `channel`（channel 已推则钩子去重）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server），见 §8 |
 
-**存储/路径 env（非 config.mjs、非 userConfig，靠进程环境继承）**：`STORAGE_BACKEND` / `STORAGE_BACKEND_<PORT>`（fs/redis，默认 fs）、`REDIS_URL`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）。
+**存储/路径 env**：`STORAGE_BACKEND`（默认 `redis`）/ `REDIS_URL` 现为 userConfig 旋钮（§5 部署现状）；逐端口 `STORAGE_BACKEND_<PORT>`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）仍为 env-only（非 config.mjs，靠进程环境继承）。
 
-- **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（环境继承）与 MCP（`.mcp.json` 的 `${user_config.KEY}` 显式转发——MCP 内生效的项才转发；仅钩子用的靠继承）。`STORAGE_BACKEND` 当前**两者皆不转发**，Redis 后端须手动 export 环境变量（§5 部署现状）。
+- **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（CC 自动注入）与 MCP（CC 自动注入 + `.mcp.json` 的 `${user_config.KEY}` 显式转发，双保险）。`STORAGE_BACKEND`/`REDIS_URL` 现已声明为 userConfig 并在 `.mcp.json` 转发（§5 部署现状）。
 - **`RUNTIME`（特例 userConfig）**：不经 `config.mjs`、不作 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮，而是直接在 `.mcp.json`/`hooks.json` 的 `command` 字段以 `${user_config.RUNTIME}` 展开——决定 MCP server 与钩子脚本用哪个 JS 运行时执行（默认 `bun`、可设 `node`）。见 §14。
 
 ## 14. 运行时、依赖装载与版本
