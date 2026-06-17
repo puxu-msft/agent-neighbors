@@ -4,6 +4,10 @@
 
 **Goal:** Implement the Redis backend for all 5 storage ports + cross-machine, **proving each adapter satisfies the SAME contract tests** the FS adapters pass (written backend-agnostic in 1A), plus a dual-namespace cross-machine integration test. FS stays the default; Redis is opt-in.
 
+> ⚠️ **本节为当时的设计快照——配置/依赖在本轮收尾后被邻居重构取代**（下方 STATUS 与 follow-up 仍准）：
+> ① `redis` 已从 optionalDependency **升为一等 dependency**（默认装）；② **不再有独立 `REDIS_URL`**——合并进**单旋钮 `STORAGE_BACKEND`**（吃 scheme：`fs` / `redis` / `redis://host:port` / `rediss://…`），且 **redis 现为默认后端**、已声明为 userConfig 旋钮；③ 启动期 fail-fast（redis 不可达即 MCP 非零终止 / 钩子快退）。权威现状见 [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) §5/§13。
+
+
 **Environment:** real Redis at `localhost:6379` (redis 8.8.0, via brew). `redis-cli` at `/home/linuxbrew/.linuxbrew/bin/redis-cli`. `notify-keyspace-events` currently empty (enable for WatchPort in P5).
 
 **Client:** `node-redis` (`redis` pkg) as **optionalDependency** + dynamic `import('redis')`. Build marks `redis` **external** (`build/build.mjs` BUILD_OPTIONS `external:['redis']`) so bundles stay FS-zero-dep / install-by-copy safe. Redis backend in bare hooks requires `node_modules` present (acceptable per spec D3 — Redis is opt-in, breaks install-by-copy only when used).
