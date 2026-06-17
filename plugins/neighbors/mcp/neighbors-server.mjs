@@ -9,11 +9,11 @@ import { registryLooksStale } from '../../../common/lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../../../common/lib/status.mjs'
 import { timeLabel } from '../../../common/lib/timefmt.mjs'
 import { statusMaxChars } from '../../../common/lib/config.mjs'
-import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers } from '../../../common/lib/locks.mjs'
-import { sessionId, armLockWait, removeWait } from '../../../common/lib/waits.mjs'
+import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff } from '../../../common/lib/locks.mjs'
+import { sessionId, armLockWait, removeWait, readWaits } from '../../../common/lib/waits.mjs'
 import { resolveAlias, aliasResolveBudget } from '../../../common/lib/identity.mjs'
 import { sendMessage } from '../../../common/lib/send-core.mjs'
-import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descRead, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, readLine, readBlock, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockSubscribeNoArm } from '../../../common/lib/messages.mjs'
+import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descRead, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, readLine, readBlock, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockSubscribeNoArm, lockHandedTo } from '../../../common/lib/messages.mjs'
 import { diag } from '../../../common/lib/diag.mjs'
 
 // 锁文案构造（私有）：MCP 工具面是合并的 `lock`（见 handlers.lock），故这两段不挂到 handlers 上——
@@ -47,17 +47,48 @@ async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
   // cap 满/无 sid：无法自动唤醒、未登记订阅 → 仅提示稍后重试。
   return `${base}${lockRetryHint()}`
 }
-async function lockReleaseText({ op, path }) {
-  const from = await resolveAlias(sessionId(), aliasResolveBudget())
+// 选 notify=one 的交接目标：to 指定 → 该别名；否则 FIFO 最早活订阅者。
+// **按 sid 复核**（MAJOR-1）：候选须仍有活的 lock-free wait（readWaits 命中 lock-<id> 且未过期），
+// 排除别名回收造成的幽灵订阅（旧 sid 已死、.waits/<sid>/ 不存在 → 交接会唤醒落空）。agent 模式无 .waits → 不作交接目标，退化 all。
+async function chooseHandoffTarget(target, to) {
+  const subs = await listLockSubscribers(target.ns, target.canonical) // 已滤 DEAD、FIFO
+  const cands = to ? subs.filter((s) => s.alias === to) : subs
+  const waitId = `lock-${lockId(target.ns, target.canonical)}`
+  for (const s of cands) {
+    const live = (await readWaits(s.sid)).some((w) => w.id === waitId && w.kind === 'lock-free' && w.deadline > Date.now())
+    if (live) return s
+  }
+  return null
+}
+async function lockReleaseText({ op, path, notify = 'all', to }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
   if (!from) throw new Error(channelAliasNotReady())
   assertAlias(from)
+  let target
+  try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
+  // notify=one：把锁原子交接给一个订阅者（ta 经 lockHeldByMe 谓词被唤醒、醒来即持有）。
+  if (notify === 'one') {
+    const chosen = await chooseHandoffTarget(target, to)
+    if (chosen) {
+      const h = await lockHandoff(target.ns, target.canonical, from, chosen.alias)
+      if (h.handed) {
+        await lockUnsubscribe(target.ns, target.canonical, chosen.sid) // 被交接者已得锁，移出订阅（其 wait 由它自己 settle 时清）
+        diag(`lock handoff ns=${target.ns} res=${target.canonical} from=${from} to=${chosen.alias}`)
+        return lockHandedTo({ resource: target.canonical, ns: target.ns, to: chosen.alias })
+      }
+      // handoff 失败（FS 窄缝被抢 / holder 已变）→ 退化 notify=all（下方），绝不发"已交接"误导
+    }
+    // 无合格交接目标 / handoff 失败 → 退化 all
+  }
+  // notify=all（默认 / 退化）：释放锁 + 清订阅（订阅者经 lockFree 谓词各自被唤醒重抢）。
   let r
-  try {
-    const target = canonicalizeTarget({ op, path })
-    r = await lockRelease(target.ns, target.canonical, from)
-  } catch (e) { throw new Error(illegalResource(e.message)) }
-  diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
-  if (r.released) return lockReleased(r.resource)
+  try { r = await lockRelease(target.ns, target.canonical, from) } catch (e) { throw new Error(illegalResource(e.message)) }
+  diag(`lock release ns=${target.ns} res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
+  if (r.released) {
+    for (const s of await listLockSubscribers(target.ns, target.canonical)) await lockUnsubscribe(target.ns, target.canonical, s.sid)
+    return lockReleased(r.resource)
+  }
   if (r.reason === 'not-found') return lockNotFound(r.resource)
   return lockNotYours({ resource: r.resource, holder: r.holder, from })
 }
@@ -134,9 +165,9 @@ export const handlers = {
   },
   // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
-  async lock({ action, op, path, wait = false, ttl_s, note }) {
+  async lock({ action, op, path, wait = false, ttl_s, note, notify, to }) {
     if (action === 'acquire') return lockAcquireText({ op, path, wait, ttl_s, note })
-    if (action === 'release') return lockReleaseText({ op, path })
+    if (action === 'release') return lockReleaseText({ op, path, notify, to })
     if (action === 'subscribe') return lockSubscribeText({ op, path })
     if (action === 'unsubscribe') return lockUnsubscribeText({ op, path })
     throw new Error(unknownLockAction(action))
@@ -187,7 +218,7 @@ export function buildServer() {
   const dLock = descLock()
   server.registerTool('lock',
     { description: dLock.summary,
-      inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note) } },
+      inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note), notify: z.enum(['one', 'all']).optional().describe(dLock.params.notify), to: aliasField.optional().describe(dLock.params.to) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
   server.registerTool('lock_list',
     { description: descLockList(), inputSchema: {} },

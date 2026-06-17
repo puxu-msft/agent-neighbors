@@ -68,9 +68,11 @@ export const descLock = () => ({
     action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）/ "subscribe" 订阅（被占时登记，释放或交接时唤醒你）/ "unsubscribe" 取消订阅。', en: null }),
     op: L({ zh: '锁目标（扁平命名空间）：一个精确操作名（如 "deploy"），仅与同名 op 锁冲突、不级联。与 path 二选一。', en: null }),
     path: L({ zh: '锁目标（路径命名空间）：仓库相对路径前缀（如 "src/auth"），与重叠前缀的 path 锁级联冲突。与 op 二选一。', en: null }),
-    wait: L({ zh: 'acquire 被占时设 true：返回“武装等待”指令，区段释放或超时会自动唤醒你。', en: null }),
+    wait: L({ zh: 'acquire 被占时设 true：登记订阅 + 返回“武装等待”指令，区段释放/交接或超时会自动唤醒你。', en: null }),
     ttl_s: L({ zh: '锁租约秒数（0=用默认）。', en: null }),
     note: L({ zh: '可选备注（如正在做什么），显示在 lock_list。', en: null }),
+    notify: L({ zh: 'release 时通知模式："all"（默认，所有订阅者被唤醒重抢）/ "one"（把锁**原子交接**给一个订阅者，ta 唤醒时已持有、无需重抢）。', en: null }),
+    to: L({ zh: 'notify="one" 时指定接收交接的订阅者别名；省略=按 FIFO 选最早订阅者（死/无订阅者则退化为 all）。', en: null }),
   },
 })
 export const descLockList = () => L({ zh: '列出当前所有活动的资源区段锁及其持有者与状态。', en: null }) // 无参
@@ -140,12 +142,16 @@ export const readBlock = ({ anchor, lines }) => renderBlock(READ_TPL, { anchor, 
 // 锁目标参数渲染：op 锁 → op="..."；path 锁 → path="..."（ns 缺省视作 path，兼容旧记录）。
 const lockTargetArg = ({ ns, resource }) => (ns === 'op' ? `op="${resource}"` : `path="${resource}"`)
 export const lockHeld = ({ resource, ns, from, reentrant }) => L({ zh: `✅ 你现在持有 ${resource}${reentrant ? '（重入，已持有）' : ''}。完成该区段编辑后请尽快释放：lock(action="release", ${lockTargetArg({ ns, resource })})。`, en: null })
+// 锁交接到我（notify=one handoff）：被交接者已持有，直接进，**绝不重抢**（与 lockFreeNextStep/lockProgressInjection 的"去重抢"是反语义，独立勿并）。
+export const lockHandedToYou = ({ resource, ns }) => L({ zh: `🤝 锁已交接给你：你现在持有 ${ns === 'op' ? 'op:' : ''}${resource}——可直接进入该区段，无需再 acquire。完成后请尽快释放：lock(action="release", ${lockTargetArg({ ns, resource })})。`, en: null })
 export const lockNotHeld = ({ resource, holder, state }) => L({ zh: `❌ 你未持有 ${resource}；当前持有者 ${holder}（${state}）。`, en: null })
 export const lockRetryHint = () => L({ zh: ' 可稍后重试，或改用不冲突的区段 / 广播协调。', en: null }) // 接 lockNotHeld 之后（不 wait 时）
 // 锁等待**两版语境变体**（别揉）：hook 自动唤醒 vs agent watcher-run 回退（含 --lock-free）。
 export const lockWaitsHook = () => L({ zh: '结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。', en: null })
 export const lockWaitsAgent = ({ ns, resource }) => L({ zh: `要在其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-ns ${ns} --lock-free "${resource}"，然后结束本回合。`, en: null })
 export const lockReleased = (resource) => L({ zh: `✅ 已释放 ${resource}。`, en: null })
+// notify=one 交接成功（释放方视角）：锁已原子转给某订阅者，ta 会被唤醒接手（与 lockReleased 区分：锁未空、已易主）。
+export const lockHandedTo = ({ resource, ns, to }) => L({ zh: `🤝 已把 ${ns === 'op' ? 'op:' : ''}${resource} 交接给 ${to}；ta 会被唤醒、醒来即持有，无需重抢。`, en: null })
 export const lockNotFound = (resource) => L({ zh: `${resource} 当前无人持有，无需释放。`, en: null })
 export const lockNotYours = ({ resource, holder, from }) => L({ zh: `未释放：${resource} 由 ${holder} 持有，非你（${from}）所持。`, en: null })
 // 锁 re-acquire 强约定：被唤醒只表示"可以再试"、仍未持有——必须再 acquire、仅 ✅ 才可进入。

@@ -10,8 +10,8 @@ import { beat, aliveState } from './lib/heartbeat.mjs'
 import { inboxNew, inboxCur, locksDir } from './lib/paths.mjs'
 import { hasReply, maxInboxId, hasFromAfter, collectUnread, formatMessages } from './lib/deliver.mjs'
 import { listMessages, shortRef } from './lib/store.mjs'
-import { lockFree } from './lib/locks.mjs'
-import { lockFreeNextStep, replyNextStep, replyPreviewHead, unreadPreviewHead, watcherAlreadyLive, ambientRearmIntro, ambientRearmCmd } from './lib/messages.mjs'
+import { lockFree, lockHeldByMe } from './lib/locks.mjs'
+import { lockFreeNextStep, lockHandedToYou, replyNextStep, replyPreviewHead, unreadPreviewHead, watcherAlreadyLive, ambientRearmIntro, ambientRearmCmd } from './lib/messages.mjs'
 
 const argv = process.argv.slice(2)
 const sid = argv[0]
@@ -33,17 +33,19 @@ const tickMs = Math.max(1000, Math.floor((heartbeatTtl() * 1000) / 4)) // transi
 // pidfile，若 transient 在此误清会抹掉仍存活的 ambient 的 pidfile（独立审计实测复现的 bug）。
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (!lockRes && !replyTo) { try { clearWatchPid(sid) } catch { /* noop */ } } process.exit(0) })
 
-// ── transient：等锁释放（一次性）──
+// ── transient：等锁释放或交接给我（一次性）──
 if (lockRes) {
   const { why } = await runCondition(sid, {
     watchDirs: [locksDir()],
-    predicate: async () => { try { return await lockFree(lockNs, lockRes) } catch { return true } },
+    predicate: async () => { try { return (await lockFree(lockNs, lockRes)) || (await lockHeldByMe(lockNs, lockRes, alias)) } catch { return true } },
     timeoutMs: lockWaitTimeout() * 1000, tickMs,
     onTick: async () => { await beat(sid, 'waiting'); return null }, // 持有者死 → lockFree 真 → predicate 命中（无需单列 holder-gone）
     whyPreexisting: 'lock-maybe-free', whyMet: 'lock-maybe-free',
   })
-  console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${why} at=${stamp()}`)
-  console.log(lockFreeNextStep({ why, resource: lockRes, ns: lockNs, alias }))
+  // 命中后区分：锁已交接给我（已持有，直接进）vs 锁释放/超时（仍需重抢）。
+  const handed = why !== 'timeout' && await lockHeldByMe(lockNs, lockRes, alias).catch(() => false)
+  console.log(`NEIGHBORS_WATCH_FIRE cond=lock-free res=${lockRes} why=${handed ? 'handed' : why} at=${stamp()}`)
+  console.log(handed ? lockHandedToYou({ resource: lockRes, ns: lockNs }) : lockFreeNextStep({ why, resource: lockRes, ns: lockNs, alias }))
   process.exit(0)
 }
 

@@ -135,6 +135,20 @@ export async function lockHolder(ns, canonical, now = Date.now()) {
   for (const r of await listLocks()) if (overlaps(r, ns, canonical) && !(await reclaimable(r, now))) return r.holder_alias
   return null
 }
+// 我是否精确持有该锁（读精确 lockId 记录、holder===alias；不走 overlap）。供 notify=one 交接后被交接者唤醒谓词（F1）。
+// 读不到锁记录（交接中间态/已释放）→ false（watcher 容忍中间态、继续等，fs.watch 下一拍重判）。
+export async function lockHeldByMe(ns, canonical, alias) {
+  const rec = await getLockStore().read(lockId(ns, canonical))
+  return !!(rec && rec.holder_alias === alias)
+}
+// 原子交接：把锁从 fromHolder 转给 toHolder（换 lease + 重置 acquired_ts + 清 note）。
+// read 验当前 holder===fromHolder（否则 {handed:false}）→ store.handoff（FS 原子 rename 替换 / Redis 强原子 Lua）。
+export async function lockHandoff(ns, canonical, fromHolder, toHolder, now = Date.now()) {
+  const id = lockId(ns, canonical)
+  const rec = await getLockStore().read(id)
+  if (!rec || rec.holder_alias !== fromHolder) return { handed: false }
+  return getLockStore().handoff(id, rec.lease, toHolder, randomUUID(), new Date(now).toISOString())
+}
 // GC：清所有可回收锁（lease 守护 steal）。SessionStart best-effort 调用。
 export async function gcLocks(now = Date.now()) {
   const store = getLockStore()
@@ -144,7 +158,10 @@ export async function gcLocks(now = Date.now()) {
 // ── 锁订阅（Phase 2）：把订阅者记进锁索引存储，供释放方枚举/通知/交接（Phase 3）。
 // 唤醒仍靠 .waits lock-free wait（由 server 武装/拆除）——订阅存储与唤醒是两套，订阅存储只负责"释放方能找到谁在等"。──
 export async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
-  await getLockStore().subscribe(lockId(ns, canonical), { alias, sid, ts: now })
+  const id = lockId(ns, canonical)
+  // 同 sid 重订阅保留原 ts（FIFO 公平：先订阅者交接优先；avoid acquire-wait→显式 subscribe 把自己推到队尾）。
+  const existing = (await getLockStore().listSubscribers(id)).find((s) => s.sid === sid)
+  await getLockStore().subscribe(id, { alias, sid, ts: existing ? existing.ts : now })
 }
 export async function lockUnsubscribe(ns, canonical, sid) {
   await getLockStore().unsubscribe(lockId(ns, canonical), sid)

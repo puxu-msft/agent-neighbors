@@ -3,6 +3,7 @@ import { readdirSync, unlinkSync, renameSync, mkdirSync, rmdirSync } from 'node:
 import { join } from 'node:path'
 import { createJsonExclusive, readJson, atomicWriteJson } from '../../store.mjs'
 import { locksDir, lockCapDir, lockSubDir, lockSubFile, lockSubRoot } from '../../paths.mjs'
+import { withKeyLock } from '../mutex.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/
 function lockPath(id) { if (!ID_RE.test(id)) throw new Error(`非法 lockId：${id}`); return join(locksDir(), `${id}.json`) }
@@ -40,6 +41,20 @@ export function createFsLockStore() {
       const rec = readJson(lockPath(id))
       if (rec && lease != null && rec.lease !== lease) return // 仅删观测到的那一代（防 ABA）
       captureUnlink(id)
+    },
+    // 原子交接：把锁 holder 改成 newHolder（换 lease + 重置 acquired_ts + 清 note）。
+    // **不删-再建**（会丢锁/双授）：read 验 lease（null-safe，已被偷→{handed:false} 不复活幽灵锁）→ atomicWriteJson
+    // 原子替换（tmp+rename，锁文件全程存在 → 并发 acquirer O_EXCL 恒 EEXIST，无空窗）。
+    // 在 acquire:<id> 同键互斥内串行（与 acquireViaScan 共享 mutex 单例），消除 read-then-rename 与并发 scan 的交错。
+    async handoff(id, lease, newHolder, newLease, newTs) {
+      return withKeyLock(`acquire:${id}`, async () => {
+        const rec = readJson(lockPath(id))
+        if (!rec || (lease != null && rec.lease !== lease)) return { handed: false }
+        const next = { ...rec, holder_alias: newHolder, lease: newLease, acquired_ts: newTs }
+        delete next.note // 新持有者认领，清原持有者 note
+        atomicWriteJson(lockPath(id), next)
+        return { handed: true }
+      })
     },
     // ── 锁订阅（locksub/<id>/<sid>.json，每订阅者一文件）──
     async subscribe(id, rec) { atomicWriteJson(lockSubFile(id, rec.sid), rec) },

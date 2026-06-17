@@ -61,7 +61,7 @@ test('structured tool descriptions: summary + per-param describes (all non-empty
     [descSend, ['to', 'body', 'reply_to', 'expects_reply', 'wake']],
     [descStatus, ['text']],
     [descRead, ['as', 'channel', 'limit']],
-    [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note']],
+    [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note', 'notify', 'to']],
     [descReply, ['to', 'body', 'reply_to', 'wake']],
   ]
   for (const [f, params] of cases) {

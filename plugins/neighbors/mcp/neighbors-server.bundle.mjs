@@ -31469,6 +31469,20 @@ function createFsLockStore() {
       if (rec && lease != null && rec.lease !== lease) return;
       captureUnlink(id);
     },
+    // 原子交接：把锁 holder 改成 newHolder（换 lease + 重置 acquired_ts + 清 note）。
+    // **不删-再建**（会丢锁/双授）：read 验 lease（null-safe，已被偷→{handed:false} 不复活幽灵锁）→ atomicWriteJson
+    // 原子替换（tmp+rename，锁文件全程存在 → 并发 acquirer O_EXCL 恒 EEXIST，无空窗）。
+    // 在 acquire:<id> 同键互斥内串行（与 acquireViaScan 共享 mutex 单例），消除 read-then-rename 与并发 scan 的交错。
+    async handoff(id, lease, newHolder, newLease, newTs) {
+      return withKeyLock(`acquire:${id}`, async () => {
+        const rec = readJson(lockPath(id));
+        if (!rec || lease != null && rec.lease !== lease) return { handed: false };
+        const next = { ...rec, holder_alias: newHolder, lease: newLease, acquired_ts: newTs };
+        delete next.note;
+        atomicWriteJson(lockPath(id), next);
+        return { handed: true };
+      });
+    },
     // ── 锁订阅（locksub/<id>/<sid>.json，每订阅者一文件）──
     async subscribe(id, rec) {
       atomicWriteJson(lockSubFile(id, rec.sid), rec);
@@ -31857,6 +31871,18 @@ end
 redis.call('DEL', KEYS[1])
 return 1
 `;
+var HANDOFF_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local r = cjson.decode(v)
+if r.lease ~= ARGV[1] then return 0 end
+r.holder_alias = ARGV[2]
+r.lease = ARGV[3]
+r.acquired_ts = ARGV[4]
+r.note = nil
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
+`;
 var ACQUIRE_LUA = `
 local prefix = ARGV[1]
 local myId = ARGV[2]
@@ -31960,6 +31986,15 @@ function createRedisLockStore() {
         keys: [keyOf2(id)],
         arguments: [hasLease ? "1" : "", hasLease ? String(lease) : ""]
       });
+    },
+    // 原子交接（强原子，单段 Lua）：lease 守卫 → 改 holder/lease/acquired_ts + 清 note。返回 {handed}。
+    async handoff(id, lease, newHolder, newLease, newTs) {
+      const c = await getRedisClient();
+      const r = await c.eval(HANDOFF_LUA, {
+        keys: [keyOf2(id)],
+        arguments: [String(lease), String(newHolder), String(newLease), String(newTs)]
+      });
+      return { handed: r === 1 };
     },
     // P6 原子获取：域层先在 JS 算出重叠中的可回收者（端口无关 reclaimable，保 per-port 混用），
     // 经 steals=[{id,lease}] 传入；本 Lua 原子完成「偷可回收 + 残留重叠即中止 + SET NX 建己」。
@@ -32521,8 +32556,16 @@ async function lockList(now = Date.now()) {
     note: r.note
   })));
 }
+async function lockHandoff(ns, canonical, fromHolder, toHolder, now = Date.now()) {
+  const id = lockId2(ns, canonical);
+  const rec = await getLockStore().read(id);
+  if (!rec || rec.holder_alias !== fromHolder) return { handed: false };
+  return getLockStore().handoff(id, rec.lease, toHolder, randomUUID(), new Date(now).toISOString());
+}
 async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
-  await getLockStore().subscribe(lockId2(ns, canonical), { alias, sid, ts: now });
+  const id = lockId2(ns, canonical);
+  const existing = (await getLockStore().listSubscribers(id)).find((s) => s.sid === sid);
+  await getLockStore().subscribe(id, { alias, sid, ts: existing ? existing.ts : now });
 }
 async function lockUnsubscribe(ns, canonical, sid) {
   await getLockStore().unsubscribe(lockId2(ns, canonical), sid);
@@ -33128,9 +33171,11 @@ var descLock = () => ({
     action: L({ zh: '"acquire" \u8BA4\u9886 / "release" \u91CA\u653E\uFF08\u4EC5\u6301\u6709\u8005\u53EF\uFF09/ "subscribe" \u8BA2\u9605\uFF08\u88AB\u5360\u65F6\u767B\u8BB0\uFF0C\u91CA\u653E\u6216\u4EA4\u63A5\u65F6\u5524\u9192\u4F60\uFF09/ "unsubscribe" \u53D6\u6D88\u8BA2\u9605\u3002', en: null }),
     op: L({ zh: '\u9501\u76EE\u6807\uFF08\u6241\u5E73\u547D\u540D\u7A7A\u95F4\uFF09\uFF1A\u4E00\u4E2A\u7CBE\u786E\u64CD\u4F5C\u540D\uFF08\u5982 "deploy"\uFF09\uFF0C\u4EC5\u4E0E\u540C\u540D op \u9501\u51B2\u7A81\u3001\u4E0D\u7EA7\u8054\u3002\u4E0E path \u4E8C\u9009\u4E00\u3002', en: null }),
     path: L({ zh: '\u9501\u76EE\u6807\uFF08\u8DEF\u5F84\u547D\u540D\u7A7A\u95F4\uFF09\uFF1A\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84\u524D\u7F00\uFF08\u5982 "src/auth"\uFF09\uFF0C\u4E0E\u91CD\u53E0\u524D\u7F00\u7684 path \u9501\u7EA7\u8054\u51B2\u7A81\u3002\u4E0E op \u4E8C\u9009\u4E00\u3002', en: null }),
-    wait: L({ zh: "acquire \u88AB\u5360\u65F6\u8BBE true\uFF1A\u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF0C\u533A\u6BB5\u91CA\u653E\u6216\u8D85\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\u3002", en: null }),
+    wait: L({ zh: "acquire \u88AB\u5360\u65F6\u8BBE true\uFF1A\u767B\u8BB0\u8BA2\u9605 + \u8FD4\u56DE\u201C\u6B66\u88C5\u7B49\u5F85\u201D\u6307\u4EE4\uFF0C\u533A\u6BB5\u91CA\u653E/\u4EA4\u63A5\u6216\u8D85\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\u3002", en: null }),
     ttl_s: L({ zh: "\u9501\u79DF\u7EA6\u79D2\u6570\uFF080=\u7528\u9ED8\u8BA4\uFF09\u3002", en: null }),
-    note: L({ zh: "\u53EF\u9009\u5907\u6CE8\uFF08\u5982\u6B63\u5728\u505A\u4EC0\u4E48\uFF09\uFF0C\u663E\u793A\u5728 lock_list\u3002", en: null })
+    note: L({ zh: "\u53EF\u9009\u5907\u6CE8\uFF08\u5982\u6B63\u5728\u505A\u4EC0\u4E48\uFF09\uFF0C\u663E\u793A\u5728 lock_list\u3002", en: null }),
+    notify: L({ zh: 'release \u65F6\u901A\u77E5\u6A21\u5F0F\uFF1A"all"\uFF08\u9ED8\u8BA4\uFF0C\u6240\u6709\u8BA2\u9605\u8005\u88AB\u5524\u9192\u91CD\u62A2\uFF09/ "one"\uFF08\u628A\u9501**\u539F\u5B50\u4EA4\u63A5**\u7ED9\u4E00\u4E2A\u8BA2\u9605\u8005\uFF0Cta \u5524\u9192\u65F6\u5DF2\u6301\u6709\u3001\u65E0\u9700\u91CD\u62A2\uFF09\u3002', en: null }),
+    to: L({ zh: 'notify="one" \u65F6\u6307\u5B9A\u63A5\u6536\u4EA4\u63A5\u7684\u8BA2\u9605\u8005\u522B\u540D\uFF1B\u7701\u7565=\u6309 FIFO \u9009\u6700\u65E9\u8BA2\u9605\u8005\uFF08\u6B7B/\u65E0\u8BA2\u9605\u8005\u5219\u9000\u5316\u4E3A all\uFF09\u3002', en: null })
   }
 });
 var descLockList = () => L({ zh: "\u5217\u51FA\u5F53\u524D\u6240\u6709\u6D3B\u52A8\u7684\u8D44\u6E90\u533A\u6BB5\u9501\u53CA\u5176\u6301\u6709\u8005\u4E0E\u72B6\u6001\u3002", en: null });
@@ -33179,6 +33224,7 @@ var lockRetryHint = () => L({ zh: " \u53EF\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u
 var lockWaitsHook = () => L({ zh: "\u7ED3\u675F\u672C\u56DE\u5408\u5373\u53EF\u2014\u2014\u8BE5\u533A\u6BB5\u91CA\u653E\u6216\u7B49\u5F85\u8D85\u65F6\u65F6\u4F1A\u81EA\u52A8\u5524\u9192\u4F60\uFF08\u65E0\u9700\u624B\u52A8\u6B66\u88C5\uFF09\u3002", en: null });
 var lockWaitsAgent = ({ ns, resource }) => L({ zh: `\u8981\u5728\u5176\u91CA\u653E\u540E\u88AB\u5524\u9192\uFF1A\u4EE5 run_in_background \u8FD0\u884C\u4F60\u7684 watcher-run \u547D\u4EE4\uFF08SessionStart/\u63D0\u9192\u91CC\u7ED9\u8FC7\uFF0C\u542B\u4F60\u7684 session_id \u4E0E\u522B\u540D\uFF09\u5E76\u5728\u672B\u5C3E\u8FFD\u52A0  --lock-ns ${ns} --lock-free "${resource}"\uFF0C\u7136\u540E\u7ED3\u675F\u672C\u56DE\u5408\u3002`, en: null });
 var lockReleased = (resource) => L({ zh: `\u2705 \u5DF2\u91CA\u653E ${resource}\u3002`, en: null });
+var lockHandedTo = ({ resource, ns, to }) => L({ zh: `\u{1F91D} \u5DF2\u628A ${ns === "op" ? "op:" : ""}${resource} \u4EA4\u63A5\u7ED9 ${to}\uFF1Bta \u4F1A\u88AB\u5524\u9192\u3001\u9192\u6765\u5373\u6301\u6709\uFF0C\u65E0\u9700\u91CD\u62A2\u3002`, en: null });
 var lockNotFound = (resource) => L({ zh: `${resource} \u5F53\u524D\u65E0\u4EBA\u6301\u6709\uFF0C\u65E0\u9700\u91CA\u653E\u3002`, en: null });
 var lockNotYours = ({ resource, holder, from }) => L({ zh: `\u672A\u91CA\u653E\uFF1A${resource} \u7531 ${holder} \u6301\u6709\uFF0C\u975E\u4F60\uFF08${from}\uFF09\u6240\u6301\u3002`, en: null });
 var lockReacquireWarning = ({ resource, ns, from }) => L({ zh: `\u26A0\uFE0F \u88AB\u5524\u9192\u53EA\u8868\u793A\u201C\u53EF\u4EE5\u518D\u8BD5\u201D\uFF0C\u4F60**\u4ECD\u672A\u6301\u6709**\u2014\u2014\u5FC5\u987B\u518D\u6B21 lock(action="acquire", ${lockTargetArg({ ns, resource })})\uFF0C\u4EC5\u5F53\u8FD4\u56DE \u2705 \u624D\u53EF\u8FDB\u5165\u8BE5\u533A\u6BB5\u3002`, en: null });
@@ -33440,19 +33486,49 @@ ${lockWaitsAgent({ ns: target.ns, resource: target.canonical })}
 ${reAcquire}`;
   return `${base}${lockRetryHint()}`;
 }
-async function lockReleaseText({ op, path: path2 }) {
-  const from = await resolveAlias(sessionId(), aliasResolveBudget());
+async function chooseHandoffTarget(target, to) {
+  const subs = await listLockSubscribers(target.ns, target.canonical);
+  const cands = to ? subs.filter((s) => s.alias === to) : subs;
+  const waitId = `lock-${lockId2(target.ns, target.canonical)}`;
+  for (const s of cands) {
+    const live = (await readWaits(s.sid)).some((w) => w.id === waitId && w.kind === "lock-free" && w.deadline > Date.now());
+    if (live) return s;
+  }
+  return null;
+}
+async function lockReleaseText({ op, path: path2, notify = "all", to }) {
+  const sid = sessionId();
+  const from = await resolveAlias(sid, aliasResolveBudget());
   if (!from) throw new Error(channelAliasNotReady());
   assertAlias(from);
+  let target;
+  try {
+    target = canonicalizeTarget({ op, path: path2 });
+  } catch (e) {
+    throw new Error(illegalResource(e.message));
+  }
+  if (notify === "one") {
+    const chosen = await chooseHandoffTarget(target, to);
+    if (chosen) {
+      const h = await lockHandoff(target.ns, target.canonical, from, chosen.alias);
+      if (h.handed) {
+        await lockUnsubscribe(target.ns, target.canonical, chosen.sid);
+        diag(`lock handoff ns=${target.ns} res=${target.canonical} from=${from} to=${chosen.alias}`);
+        return lockHandedTo({ resource: target.canonical, ns: target.ns, to: chosen.alias });
+      }
+    }
+  }
   let r;
   try {
-    const target = canonicalizeTarget({ op, path: path2 });
     r = await lockRelease(target.ns, target.canonical, from);
   } catch (e) {
     throw new Error(illegalResource(e.message));
   }
-  diag(`lock release res=${r.resource} by=${from} released=${r.released}${r.released ? "" : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ""}`}`);
-  if (r.released) return lockReleased(r.resource);
+  diag(`lock release ns=${target.ns} res=${r.resource} by=${from} released=${r.released}${r.released ? "" : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ""}`}`);
+  if (r.released) {
+    for (const s of await listLockSubscribers(target.ns, target.canonical)) await lockUnsubscribe(target.ns, target.canonical, s.sid);
+    return lockReleased(r.resource);
+  }
   if (r.reason === "not-found") return lockNotFound(r.resource);
   return lockNotYours({ resource: r.resource, holder: r.holder, from });
 }
@@ -33544,9 +33620,9 @@ var handlers = {
   },
   // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
-  async lock({ action, op, path: path2, wait = false, ttl_s, note }) {
+  async lock({ action, op, path: path2, wait = false, ttl_s, note, notify, to }) {
     if (action === "acquire") return lockAcquireText({ op, path: path2, wait, ttl_s, note });
-    if (action === "release") return lockReleaseText({ op, path: path2 });
+    if (action === "release") return lockReleaseText({ op, path: path2, notify, to });
     if (action === "subscribe") return lockSubscribeText({ op, path: path2 });
     if (action === "unsubscribe") return lockUnsubscribeText({ op, path: path2 });
     throw new Error(unknownLockAction(action));
@@ -33615,7 +33691,7 @@ function buildServer() {
     "lock",
     {
       description: dLock.summary,
-      inputSchema: { action: external_exports.enum(["acquire", "release", "subscribe", "unsubscribe"]).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: external_exports.boolean().optional().describe(dLock.params.wait), ttl_s: external_exports.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: external_exports.string().max(200).optional().describe(dLock.params.note) }
+      inputSchema: { action: external_exports.enum(["acquire", "release", "subscribe", "unsubscribe"]).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: external_exports.boolean().optional().describe(dLock.params.wait), ttl_s: external_exports.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: external_exports.string().max(200).optional().describe(dLock.params.note), notify: external_exports.enum(["one", "all"]).optional().describe(dLock.params.notify), to: aliasField.optional().describe(dLock.params.to) }
     },
     async (a) => ({ content: [{ type: "text", text: await handlers.lock(a) }] })
   );

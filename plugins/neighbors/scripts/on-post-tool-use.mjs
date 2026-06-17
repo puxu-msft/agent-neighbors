@@ -7,7 +7,7 @@ import { beat } from './lib/heartbeat.mjs'
 import { channelMode } from './lib/channelmark.mjs'
 import { channelPushed } from './lib/chancursor.mjs'
 import { drainResolved } from './lib/waits.mjs'
-import { lockProgressLine, lockProgressInjection, replyTimeoutInjection, watcherNotArmedHint } from './lib/messages.mjs'
+import { lockProgressLine, lockProgressInjection, lockHandedToYou, replyTimeoutInjection, watcherNotArmedHint } from './lib/messages.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
 const sid = input.session_id
@@ -36,12 +36,17 @@ if (display.length === 0 && !needArm && resolved.length === 0) process.exit(0)
 let ctx = ''
 if (display.length > 0) ctx = formatMessages(display)
 if (resolved.length > 0) {
-  // 区分 lock-free（有 resource）与 reply 超时（有 reqId、无 resource）。
-  const locks = resolved.filter((r) => r.resource)
+  // 按 outcome 分流（**不按 r.resource 存在性**——handed 也有 resource）：
+  //   handed → 锁已交接给我（已持有，直接进，绝不"去重抢"）；maybe-free/timeout → 仍需重抢；reply → 应答超时。
+  const handed = resolved.filter((r) => r.resource && r.outcome === 'handed')
+  const freed = resolved.filter((r) => r.resource && r.outcome !== 'handed')
   const replies = resolved.filter((r) => !r.resource && r.reqId)
-  if (locks.length > 0) {
-    const lines = locks.map((r) => lockProgressLine({ resource: r.resource, ns: r.ns, outcome: r.outcome }))
+  if (freed.length > 0) {
+    const lines = freed.map((r) => lockProgressLine({ resource: r.resource, ns: r.ns, outcome: r.outcome }))
     ctx += (ctx ? '\n\n' : '') + lockProgressInjection(lines)
+  }
+  if (handed.length > 0) {
+    ctx += (ctx ? '\n\n' : '') + handed.map((r) => lockHandedToYou({ resource: r.resource, ns: r.ns })).join('\n')
   }
   if (replies.length > 0) {
     ctx += (ctx ? '\n\n' : '') + replyTimeoutInjection()

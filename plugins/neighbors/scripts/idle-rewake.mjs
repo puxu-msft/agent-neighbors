@@ -5,7 +5,7 @@ import { aliasForSession } from './lib/identity.mjs'
 import { idleWatchEnabled, idleWatchTimeout, idleWakeMode, deliveryMode } from './lib/config.mjs'
 import { runWatcher, claimWatchPid, clearWatchPid } from './lib/watch.mjs'
 import { hasUnread, hasReply, hasFromAfter } from './lib/deliver.mjs'
-import { lockFree } from './lib/locks.mjs'
+import { lockFree, lockHeldByMe } from './lib/locks.mjs'
 import { settleWaits, hasLockWait } from './lib/waits.mjs'
 import { channelLive } from './lib/channelmark.mjs'
 
@@ -15,8 +15,8 @@ const sid = input.session_id
 if (!sid || !idleWatchEnabled() || idleWakeMode() !== 'hook') process.exit(0)
 const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
-// 复合谓词依赖：lock-free（locks）+ reply（deliver）。idle-rewake 组装，注入给 runWatcher/settleWaits。
-const waitDeps = { lockFree, hasReply, hasFromAfter }
+// 复合谓词依赖：lock-free（locks）+ lock-held-by-me（交接，F1）+ reply（deliver）。idle-rewake 组装，注入给 runWatcher/settleWaits。
+const waitDeps = { lockFree, lockHeldByMe, hasReply, hasFromAfter }
 // 投递去重让位：channel server operational(标记新鲜)且非 hooks 模式 → 让位(channel 负责唤醒)。
 // 但有 lock-wait 待定时即使 channel 活也保持武装——channel 永不投递 lock-free(无消息可推)，必须自盯(§2e)。
 if (deliveryMode() !== 'hooks' && channelLive(sid) && !(await hasLockWait(sid))) process.exit(0)

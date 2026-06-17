@@ -70,7 +70,11 @@ export async function drainResolved(sid) {
 // reply：先看 hasReply（reply_to 命中，shortRef 归一）；未中且有 responder 时容错 hasFromAfter（应答方未线程化）。
 // broadcast 期待回应无 responder 兜底 → 仅靠 hasReply（by-design，见 spec §3）。
 export async function waitMet(wait, alias, deps) {
-  if (wait.kind === 'lock-free') return !!(await deps.lockFree(wait.ns ?? 'path', wait.resource))
+  if (wait.kind === 'lock-free') {
+    const ns = wait.ns ?? 'path'
+    if (await deps.lockFree(ns, wait.resource)) return true // 锁释放（notify=all / 普通 release / reclaim）
+    return deps.lockHeldByMe ? !!(await deps.lockHeldByMe(ns, wait.resource, alias)) : false // 锁交接给我（notify=one handoff，F1）
+  }
   if (wait.kind === 'reply') {
     if (await deps.hasReply(alias, wait.reqId)) return true
     return wait.responder ? !!(await deps.hasFromAfter(alias, wait.responder, wait.sinceId)) : false
@@ -112,10 +116,18 @@ export async function settleWaits(sid, alias, deps, now = Date.now()) {
   let woke = false
   for (const w of await readWaits(sid)) {
     const expired = w.deadline <= now
-    const met = !expired && await waitMet(w, alias, deps)
+    // lock-free：区分"锁交接给我(handed)"与"锁释放(maybe-free)"——heldByMe 优先（被交接者已持锁，非去重抢）。
+    let met = false, lockOutcome = null
+    if (!expired) {
+      if (w.kind === 'lock-free') {
+        const ns = w.ns ?? 'path'
+        if (deps.lockHeldByMe && (await deps.lockHeldByMe(ns, w.resource, alias))) { met = true; lockOutcome = 'handed' }
+        else if (await deps.lockFree(ns, w.resource)) { met = true; lockOutcome = 'maybe-free' }
+      } else { met = await waitMet(w, alias, deps) }
+    }
     if (!expired && !met) continue
     if (w.kind === 'lock-free') {
-      await writeResolved(sid, w.id, { resource: w.resource, ns: w.ns, outcome: met ? 'maybe-free' : 'timeout' })
+      await writeResolved(sid, w.id, { resource: w.resource, ns: w.ns, outcome: met ? lockOutcome : 'timeout' })
     } else if (w.kind === 'reply' && !met) {
       await writeResolved(sid, w.id, { reqId: w.reqId, responder: w.responder, outcome: 'timeout' })
     }

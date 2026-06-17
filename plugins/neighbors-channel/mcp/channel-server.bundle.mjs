@@ -31721,6 +31721,18 @@ end
 redis.call('DEL', KEYS[1])
 return 1
 `;
+var HANDOFF_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local r = cjson.decode(v)
+if r.lease ~= ARGV[1] then return 0 end
+r.holder_alias = ARGV[2]
+r.lease = ARGV[3]
+r.acquired_ts = ARGV[4]
+r.note = nil
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
+`;
 var ACQUIRE_LUA = `
 local prefix = ARGV[1]
 local myId = ARGV[2]
@@ -31824,6 +31836,15 @@ function createRedisLockStore() {
         keys: [keyOf2(id)],
         arguments: [hasLease ? "1" : "", hasLease ? String(lease) : ""]
       });
+    },
+    // 原子交接（强原子，单段 Lua）：lease 守卫 → 改 holder/lease/acquired_ts + 清 note。返回 {handed}。
+    async handoff(id, lease, newHolder, newLease, newTs) {
+      const c = await getRedisClient();
+      const r = await c.eval(HANDOFF_LUA, {
+        keys: [keyOf2(id)],
+        arguments: [String(lease), String(newHolder), String(newLease), String(newTs)]
+      });
+      return { handed: r === 1 };
     },
     // P6 原子获取：域层先在 JS 算出重叠中的可回收者（端口无关 reclaimable，保 per-port 混用），
     // 经 steals=[{id,lease}] 传入；本 Lua 原子完成「偷可回收 + 残留重叠即中止 + SET NX 建己」。
