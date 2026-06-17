@@ -14,6 +14,8 @@
 
 - **收尾按归属 triage，不信 channel 的 git 断言。** 被问「还有没有收尾的」时，用真 git（`git show <c>` 看 author、`lock_list` 看谁锁着）核实每一项 dirty / 红的归属，不轻信 channel / 邻居的过时断言；邻居把任务派给你 ≠ 任务归你，不归你就 redirect、绝不 clobber 别人 ENGAGED 的在途树。背景见 [docs/memory/closeout-triage-by-ownership.md](docs/memory/closeout-triage-by-ownership.md)。
 
-## 知识沉淀去哪
+## 活文档与知识沉淀
 
-完成工作沉淀知识时按性质选面（详见 [docs/memory/knowledge-routing-docs-vs-memory.md](docs/memory/knowledge-routing-docs-vs-memory.md)）：项目细节（架构 / 用法 / 进度 / 尝试结论）→ `docs/`；必守的硬规则 → 本 CLAUDE.md；有召回价值的经验 / 参考 → `docs/memory/`（同步更新 `MEMORY.md` 索引）；屡犯的规则 → 机械 hook。
+**`docs/` 是活文档，任务完成即回写。** 凡改动了机制 / 架构 / 用法 / 接口 / 配置的任务，**收尾时必须回头更新受影响的常驻活文档**（[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、README、文档索引），让它们始终反映现状——**绝不**让完成的机制只散落在 commit message、git history、或某个一次性 spec 里。自检一句：「这个完成的机制 / 决策，未来的人从哪个**常驻**文档能看到？」若答案只有 git log 或孤立 spec，就先补活文档再收尾。删过时 pending 记忆是「移除旧的」，更新活文档是「沉淀新的」，两者配对、缺一不可。背景见 [docs/memory/completion-updates-docs.md](docs/memory/completion-updates-docs.md)。
+
+**新知识按性质选面**（详见 [docs/memory/knowledge-routing-docs-vs-memory.md](docs/memory/knowledge-routing-docs-vs-memory.md)）：项目细节（架构 / 用法 / 进度 / 尝试结论）→ `docs/`；必守的硬规则 → 本 CLAUDE.md；有召回价值的经验 / 参考 → `docs/memory/`（同步更新 `MEMORY.md` 索引）；屡犯的规则 → 机械 hook。每份完整内容只在一个面定居，其余面留指针。
