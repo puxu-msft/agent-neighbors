@@ -10,7 +10,7 @@
 
 **关联 spec：** [`docs/superpowers/specs/2026-06-17-neighbors-query-redesign-design.md`](../specs/2026-06-17-neighbors-query-redesign-design.md)（已过对抗复审）。
 
-**协调前置（多会话）：** olive-owl 同期在做锁增强，后续会碰 `neighbors-server.mjs`（lock schema）与 `messages.mjs`（lock 文案）——与本计划同文件、但不同段落。**开工前**：`lock_list` 看 olive-owl 是否持有这两文件；若持有，先在 channel 定序；acquire `common/lib/messages.mjs`、`plugins/neighbors/mcp/neighbors-server.mjs`、`common/lib/querycore.mjs`（新文件）、`common/lib/deliver.mjs` 后再动。两人各动各段，filtered-patch 共存。
+**协调前置（多会话）⛔ 执行阻塞中：** olive-owl 正在 Phase2（锁订阅存储）**活跃编辑** `plugins/neighbors/mcp/neighbors-server.mjs` 与 `common/lib/messages.mjs`——共享工作树里这两文件**当前有其未提交改动**（`git status` 显示 `M`；含 `lockSubscribeText`/`lockUnsubscribeText` handlers + import 行已含 `lockSubscribed`/`lockUnsubscribed`/`lockSubscribeNoArm` + 未跟踪 `tests/lock-subscribe.test.mjs`）。**本计划不得在此状态下开工**：① 等 olive-owl 把这两文件的锁工作 commit 并在 channel 释放 / 知会；② 开工前 `lock_list` 确认无人持有，再 `acquire` `common/lib/{messages,querycore,deliver}.mjs` + `plugins/neighbors/mcp/neighbors-server.mjs`；③ **所有触达 `neighbors-server.mjs`/`messages.mjs` 的 import 行编辑必须对执行时的 live 文件做外科手术式增删**（见 Task 4 Step 3a），**绝不整行粘贴**——live 文件含邻居刚加的符号，整行替换会丢它们致 `ReferenceError`。两人各动各段（锁段 / query 段），filtered-patch 共存。
 
 **测试命令：** 全量 `npm test`；单文件 `node --test tests/<file>.test.mjs`；构建 `npm run build`。
 
@@ -411,9 +411,10 @@ git commit -m "feat: query message strings (descQuery/queryLine/queryBlock/foote
 
 **Files:**
 - Modify: `plugins/neighbors/mcp/neighbors-server.mjs`
+- Modify: `common/lib/messages.mjs`（persona 文案 read→query，见 Step 4）
 - Modify: `plugins/neighbors/skills/neighbors-coordination/SKILL.md`
 - Modify: `plugins/neighbors/commands/neighbors.md`
-- Modify: `tests/server-outputs.test.mjs`、`tests/mcp-server.test.mjs`、`tests/plugin-assets.test.mjs`
+- Modify: `tests/server-outputs.test.mjs`、`tests/mcp-server.test.mjs`、`tests/plugin-assets.test.mjs`、`tests/messages-bilingual.test.mjs`
 
 - [ ] **Step 1: 改三个漂移测试 + server-outputs 的 read→query（测试先行，红）**
 
@@ -426,6 +427,12 @@ git commit -m "feat: query message strings (descQuery/queryLine/queryBlock/foote
 ```
 
 `tests/plugin-assets.test.mjs` 两处循环数组 `['send', 'list', 'status', 'read']` → `['send', 'list', 'status', 'query']`（共 2 处：skill 正文、命令正文）。
+
+`tests/messages-bilingual.test.mjs`（**BLOCKER：现有 read* 消费者**）——descQuery 已在 Task 3 导出，此处迁移即可（read* 定义 Task 5 才删，时序安全）：
+- 第 47 行 import：`descRead` → `descQuery`。
+- 第 63 行参数断言：`[descRead, ['as', 'channel', 'limit']]` → `[descQuery, ['channel', 'as', 'sender', 'unanswered', 'contains', 'before', 'after', 'offset', 'limit']]`。
+- 第 91 行 import：`readBlock` → `queryBlock`。
+- 第 118-119 行：`readBlock({ anchor: 'A|', lines: ['x', 'y'] })` → `queryBlock({ anchor: 'A|', lines: ['x', 'y'], footer: '' })`（`footer:''` → 输出仍为 `['A|','x','y']`，断言不变）。
 
 `tests/server-outputs.test.mjs`：删除现有 `// ── read ──` 段两个测试，替换为 `// ── query ──` 段：
 
@@ -477,18 +484,17 @@ test('query unanswered：只剩 as 未回复的求回应私信', async () => {
 
 - [ ] **Step 2: 运行确认失败**
 
-Run: `node --test tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs`
+Run: `node --test tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs tests/messages-bilingual.test.mjs`
 Expected: FAIL（`handlers.query is not a function` / 工具名清单不符 / allowed-tools 不符）
 
 - [ ] **Step 3: 实现 query handler（替换 read handler）**
 
 `plugins/neighbors/mcp/neighbors-server.mjs`：
 
-3a. 调整 import 行 16，把 `descRead, ... readLine, readBlock` 替换为 query 套件（read* 文案下一任务删，这里先停用消费）：
-
-```js
-import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descQuery, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, unknownLockAction, noActiveLocks, lockListBlock } from '../../../common/lib/messages.mjs'
-```
+3a. **外科手术式**调整 import 行 16（**禁止整行粘贴**——live 文件含 olive-owl 的 `lockSubscribed`/`lockUnsubscribed`/`lockSubscribeNoArm` 等符号，整行替换会丢失致 `ReferenceError`）。对 live 的 line 16 只做两步增删：
+   - **删除** 三个 token：`descRead, `、`readLine, `、`readBlock, `（read 文案下一任务才删定义，这里先停止从 server 消费）。
+   - **新增** 七个 token：`descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous`。
+   - **保留**该行其余所有符号原样（尤其 `lockSubscribed`/`lockUnsubscribed`/`lockSubscribeNoArm` 及任何执行时 live 文件已有的锁符号）。
 
 3b. 新增 import（顶部，紧跟 line 7 的 store import 之后）：
 
@@ -569,9 +575,14 @@ import { selectMessages } from '../../../common/lib/querycore.mjs'
 - 第 15 行 `- 读历史消息 → `read({ as })`。` → `- 查历史消息 → `query({ channel, as })`。`
 - 第 19 行用法串 `… / status <文本> / read。` → `… / status <文本> / query <broadcast|inbox>。`
 
+`common/lib/messages.mjs` persona 文案（spec §9，**外科手术式**只改 read 措辞、不碰 olive-owl 的锁段）：
+- `personaBlock` 里 `` `read` 手动翻看广播/私信历史（一般无需主动用）`` → `` `query` 查广播/私信历史（按渠道，可分页/过滤；一般无需主动用）``。
+- `personaStartAnchor` 里 `list/read 与收到的消息均标注…` → `list/query 与收到的消息均标注…`。
+- （persona 测试只验结构/工具名、不钉这句 prose，故行为不变；此为面向用户文案一致性。）
+
 - [ ] **Step 5: 运行确认通过**
 
-Run: `node --test tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs`
+Run: `node --test tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs tests/messages-bilingual.test.mjs`
 Expected: PASS
 
 然后全量：`npm test` → PASS（read 已被 query 取代，read* 文案虽仍导出但无引用，不影响测试）。
@@ -579,7 +590,7 @@ Expected: PASS
 - [ ] **Step 6: 提交**
 
 ```bash
-git add plugins/neighbors/mcp/neighbors-server.mjs plugins/neighbors/skills/neighbors-coordination/SKILL.md plugins/neighbors/commands/neighbors.md tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs
+git add plugins/neighbors/mcp/neighbors-server.mjs common/lib/messages.mjs plugins/neighbors/skills/neighbors-coordination/SKILL.md plugins/neighbors/commands/neighbors.md tests/server-outputs.test.mjs tests/mcp-server.test.mjs tests/plugin-assets.test.mjs tests/messages-bilingual.test.mjs
 git commit -m "feat: replace read tool with query (channel/as/sender/unanswered/contains + pagination)"
 ```
 
@@ -596,10 +607,10 @@ git commit -m "feat: replace read tool with query (channel/as/sender/unanswered/
 
 删 `common/lib/messages.mjs` 里 `export const descRead = () => ({...})` 整块、`export const readLine = ...`、`const READ_TPL = compilePair({...})`、`export const readBlock = ...`；**保留** `export const noMessages`。把原 `// —— read：空态 / 行格式…` 注释中关于 readLine 的「别并」描述并入 query 段或删除。
 
-- [ ] **Step 2: grep 确认无残留引用**
+- [ ] **Step 2: grep 确认无残留**导出/定义**引用**
 
-Run: `grep -rn "readLine\|readBlock\|descRead\|READ_TPL\b" common/ plugins/ tests/`
-Expected: 无输出（空）
+Run: `grep -rnE "export const (readLine|readBlock|descRead)\b|const READ_TPL\b|\b(readLine|readBlock|descRead)\(" common/ plugins/ tests/ --include=*.mjs | grep -v bundle.mjs`
+Expected: 无输出（空）。注：散文注释里出现 `readLine` 等词（如 messages.mjs 变体说明、deliver 测试注释）不算残留——本 grep 只盯导出/定义/调用点，不盯 bare word。
 
 - [ ] **Step 3: 运行全量确认通过**
 
@@ -668,3 +679,7 @@ git commit -m "build: regenerate bundles and script lib mirror for query tool"
 - **build 重生成 + grep 兜底**：Task 6 ✅
 
 所有 spec 要求均有对应任务，无遗留缺口。
+
+**第二轮对抗复审纳入（plan 级）：** ① BLOCKER `tests/messages-bilingual.test.mjs`（read* 现有消费者）已加入 Task 4 迁移，先于 Task 5 删除；② BLOCKER import 行外科手术化（保留 olive-owl 的 `lockSubscribed` 等 live 符号）；③ persona 文案 read→query 补入 Task 4 Step 4；④ Task 5 grep 收紧为导出/定义/调用点。
+
+**已知未覆盖（MINOR，可接受）：** query 改用 `getMessageStore().list` 修掉了旧 `read` 的 FS-only 缺陷（旧 read 直读 `listMessages(broadcastDir())`、Redis 后端失效），但 FS 测试套件不驱动 query 走 Redis store，该「修 Redis」收益**未被测试验证**。如需闭环，可在 `tests/contract/` 加一例 query-over-redis（需运行中的 Redis，门控跳过）——非本计划必做。
