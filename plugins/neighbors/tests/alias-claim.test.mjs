@@ -1,12 +1,13 @@
 // tests/alias-claim.test.mjs
-// P6.3 §7a 别名原子认领（端口无关，此处 FS 后端跑——claimAlias 经 LockStore + aliveState）。
+// P6.3 §7a 别名原子认领（端口无关，此处 FS 后端跑——claimAlias 经 KVStore ns:alias + aliveState）。
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { claimAlias, releaseAlias, pickAndClaimAlias, aliasClaimKey } from '../lib/alias-claim.mjs'
-import { getLockStore, __resetStores } from '../lib/storage/index.mjs'
+import { claimAlias, releaseAlias, pickAndClaimAlias } from '../lib/alias-claim.mjs'
+import { getKvStore, __resetStores } from '../lib/storage/index.mjs'
+import { kvKey } from '../lib/storage/keys.mjs'
 import { generateAlias } from '../lib/identity.mjs'
 import { registerActive } from './helpers.mjs'
 
@@ -16,7 +17,7 @@ beforeEach(() => {
   delete process.env.NEIGHBORS_DIR
   __resetStores()
 })
-const claimRec = async (alias) => getLockStore().read(aliasClaimKey(alias))
+const claimRec = async (alias) => getKvStore().get(kvKey('alias', alias))
 const GRACE = 60_000
 const T0 = 1_700_000_000_000 // 固定基准（避免 Date.now 抖动；claimAlias 接受 now 参数）
 
@@ -69,8 +70,8 @@ test('pickAndClaimAlias：避开活会话占用的别名，返回可认领者', 
   assert.equal((await claimRec('free-newt')).sid, 's2')
 })
 
-test('真 generateAlias + 并发两 sid 抢同名候选 → 仅一成功（原子 tryCreate）', async () => {
-  // 两 sid 并发认领同一别名 → LockStore.tryCreate 原子，仅一胜
+test('真 generateAlias + 并发两 sid 抢同名候选 → 仅一成功（原子 createIfAbsent）', async () => {
+  // 两 sid 并发认领同一别名 → KVStore.createIfAbsent 原子，仅一胜
   const [a, b] = await Promise.all([claimAlias('twin-mole', 'sA', T0), claimAlias('twin-mole', 'sB', T0)])
   assert.equal([a, b].filter(Boolean).length, 1, '同名并发认领应仅一成功')
   void generateAlias

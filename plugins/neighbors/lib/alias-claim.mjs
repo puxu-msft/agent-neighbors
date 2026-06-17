@@ -1,21 +1,24 @@
 // common/lib/alias-claim.mjs
-// 别名原子认领（§7a，跨机）。经 LockStore.tryCreate（SET NX / O_EXCL）保证跨进程/跨机互斥：
-// 并发会话不会认领到同一别名（generateAlias 仅按 onlineAliases 去重，挡不住并发竞态——这是第二层硬保证）。
+// 别名原子认领（§7a，跨机）。经 KVStore 独立键空间 ns:alias（key=alias）+ createIfAbsent（SET NX / O_EXCL）
+// 保证跨进程/跨机互斥：并发会话不会认领到同一别名（generateAlias 仅按 onlineAliases 去重，挡不住并发竞态
+// ——这是第二层硬保证）。
 //
-// 寄生 lock 键空间（key=`alias-<alias>`，与 16-hex 资源 lockId 形态不冲突）；认领记录无 resource/holder_alias，
-// 故被 isLockRec（locks.listLocks）与 acquireExclusive 的 Lua 守卫双重跳过——与资源锁互不干扰。
+// 与资源锁子系统完全解耦（不再寄生 lock 键空间、无 isLockRec 跳过耦合）；认领记录是独立 ns:alias 下的
+// 普通 KV 记录,物理隔离于 locksDir。
 //
 // 自愈回收（免依赖 gc）：被占时若持有者 DEAD（aliveState==DEAD）且认领已过启动宽限（claimed_ts 老于
-// CLAIM_GRACE_MS，覆盖 claim→writeSelf 之间的活性空窗，防被竞争者误偷）→ lease 守卫 steal 后重试；
+// CLAIM_GRACE_MS，覆盖 claim→writeSelf 之间的活性空窗，防被竞争者误偷）→ casDelete lease 守卫后重试；
 // 活/模糊持有者 → 认领失败（调用方换名）。resume（同 sid）→ 幂等返回已持有。
+// gc 兜底回收（gcAliasClaims）复用本模块导出的 isClaimReclaimable,扫 ns:alias 清孤儿（含 claim 后崩溃未 writeSelf 者）。
 import { randomUUID } from 'node:crypto'
-import { getLockStore } from './storage/index.mjs'
+import { getKvStore } from './storage/index.mjs'
+import { kvKey } from './storage/keys.mjs'
 import { aliveState } from './heartbeat.mjs'
 
 const CLAIM_GRACE_MS = 60_000 // 启动宽限：新认领在此窗口内绝不被回收（覆盖 claim→writeSelf 活性空窗）
-export const aliasClaimKey = (alias) => `alias-${alias}`
 
-function isClaimReclaimable(rec, alias, now) {
+// 认领记录是否可回收（端口无关,gc 与自愈共用单一真源）：过启动宽限 + 持有者 DEAD。
+export function isClaimReclaimable(rec, alias, now) {
   const ts = Date.parse(rec.claimed_ts)
   if (!Number.isNaN(ts) && now - ts < CLAIM_GRACE_MS) return false // 启动宽限内：从不回收
   return aliveState(alias).then((s) => s === 'DEAD')
@@ -23,15 +26,15 @@ function isClaimReclaimable(rec, alias, now) {
 
 // 原子认领 alias 给 sid。返回 true=已持有（新认领/resume/回收死者后重得）；false=被活会话占用（换名重试）。
 export async function claimAlias(alias, sid, now = Date.now()) {
-  const store = getLockStore()
-  const key = aliasClaimKey(alias)
+  const store = getKvStore()
+  const key = kvKey('alias', alias)
   for (let i = 0; i < 8; i++) {
     const rec = { alias_claim: alias, sid, claimed_ts: new Date(now).toISOString(), lease: randomUUID() }
-    if (await store.tryCreate(key, rec)) return true
-    const cur = await store.read(key)
-    if (!cur) continue            // 刚消失 → 重试 tryCreate
+    if (await store.createIfAbsent(key, rec)) return true
+    const cur = await store.get(key)
+    if (!cur) continue            // 刚消失 → 重试 createIfAbsent
     if (cur.sid === sid) return true // 已是我的（resume）：幂等
-    if (await isClaimReclaimable(cur, alias, now)) { await store.steal(key, cur.lease); continue } // 死者 → 偷后重试
+    if (await isClaimReclaimable(cur, alias, now)) { await store.casDelete(key, 'lease', cur.lease); continue } // 死者 → 偷后重试
     return false                  // 活/模糊他人占用 → 换名
   }
   return false
@@ -53,8 +56,8 @@ export async function pickAndClaimAlias(generateAlias, onlineAliases, sid, now =
 
 // 释放本会话的别名认领（仅当前持有者可释）。clean-exit/gc 调用；缺失/非持有 → no-op。
 export async function releaseAlias(alias, sid) {
-  const store = getLockStore()
-  const key = aliasClaimKey(alias)
-  const cur = await store.read(key)
-  if (cur && cur.sid === sid) await store.remove(key, cur.lease)
+  const store = getKvStore()
+  const key = kvKey('alias', alias)
+  const cur = await store.get(key)
+  if (cur && cur.sid === sid) await store.casDelete(key, 'lease', cur.lease)
 }
