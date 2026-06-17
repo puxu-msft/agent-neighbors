@@ -135,3 +135,16 @@
 
 ### Fixed
 - **`channel` 广播惊群（`m.wake` 防惊群在推送路径失效）**：`channel-server.pump` 推广播时不检查 `m.wake`，`channel` 投递模式下所有广播（含 advisory）都经推送唤醒所有 idle 会话——`hasUnread` 已有的 `m.wake` 防惊群（广播默认不唤醒、仅 `wake:true` 才唤醒 idle）在 channel 推送路径**完全失效**（channel 推送=唤醒 idle 不可分：接收侧无 hook、推送即触发回合）。修复：抽 `broadcastShouldWake(m)=!!(m && m._order!=null && m.wake)` 共享谓词（`deliver.mjs`，`hasUnread` + `pump` 复用、单点化防 `!m.wake` 散写漂移）；`pump` 仅推 `wake:true` 广播（`wake:false` 不推不醒，由钩子在会话活动时经 `collectUnread` 投递、不丢），广播游标水位 `maxB` 推进**与 wake 解耦**（命门：必须无条件越过 `wake:false` 广播，否则游标卡死、后续 `wake:true` 区间错乱）；`channelPushed` 对 `wake:false` 广播恒返 false，化解单值游标无法表达"稀疏跳过"的丢消息冲突。私信经 channel 正确唤醒 idle（让位对私信安全）。经 Plan subagent 对抗设计 + scarlet-heron/crimson-fox 两 owner 确认 + 对抗复审，425/425 绿。
+
+## 区段锁增强：op/path 双命名空间 · 订阅 · 原子交接（06-17）
+
+### Added
+- **op/path 双独立命名空间**：锁目标二选一——`path`（仓库相对路径，分段前缀级联冲突，`src/auth` 与 `src/auth/login` 冲突）或 `op`（扁平精确名，仅同名冲突、不级联）；**跨命名空间永不冲突**。`canonicalizeTarget({op,path})→{ns,canonical}` 在 handler 边界强制恰一（挡空串/双填/全空）。`conflict` ns 感知；`lockId` 非对称（path=`sha256(canonical)` 与旧版字节相同→既有 path 锁零迁移孤儿，op=`sha256('op:'+name)`，两空间永不撞）；Redis `ACQUIRE_LUA` 的 conflict 同步 ns 感知，真 Redis ns-parity oracle 守漂移。
+- **锁订阅**：`lock(action="subscribe"|"unsubscribe")`；`acquire wait:true` 冲突时自动订阅。订阅存储挂 LockStore（FS=`locksub/<id>/<sid>.json`、Redis=HASH，FIFO by ts），FS↔Redis 经共享契约 parity。`lock_list` 显示活订阅者；`gcLockSubs`（SessionStart）清 DEAD 订阅者（刻意只滤 DEAD，空闲长等者不丢订阅）。
+- **释放通知 + 原子交接**：`release(notify="all"|"one")`。`all`（默认）释放 + 清订阅，等待者各经 `lockFree` 谓词唤醒重抢；`one` 把锁**原子交接**给一个订阅者（`to` 指定或 FIFO）——FS `read 验 lease → atomicWriteJson 原子替换`（不删-再建、锁文件全程存在→无空窗）、Redis `HANDOFF_LUA` 单段强原子（换 lease + 重置 acquired_ts + 清 note）。被交接者经新谓词 `lockHeldByMe` 唤醒、醒来即持有，**绝不重抢**（`lockHandedToYou` 与 `lockReacquireWarning` 反语义、独立）。交接目标按 sid 复核 `.waits` 有活 lock-free wait（排除别名回收幽灵）；失败/无目标 → 退化 `all`。
+
+### Changed
+- **工具 schema**：`lock` 的 `op`（acquire/release）选择器改名 `action`（acquire/release/subscribe/unsubscribe）；目标参 `op`/`path` 二选一；`release` 加 `notify`/`to`。`wait` 链全程带 `ns`（wait 记录、`lockFree(ns,canonical)`、`armLockWait`、watcher-run `--lock-ns`）。`armLockWait` 返回 `{armed,reason}`（cap/agent/no-sid 可辨）。`settleWaits` 的 `.resolved` 区分 `handed`/`maybe-free`/`timeout`，`on-post-tool-use` 按 outcome 分流（handed→已持有 / freed→重抢）。
+- **向后兼容**：旧锁/旧 wait 无 `ns` 字段一律视作 `path`（`?? 'path'` 默认贯穿全部读 ns 站点 + Lua），消除升级期双授；path 锁 lockId 字节不变 → 零孤儿。无需清库。
+
+实现分 4 阶段提交，每阶段独立绿 + 独立对抗复审；全套 548/548 绿（含 FS+Redis 锁/订阅/交接 parity、op/跨域/旧锁兼容、notify all/one、handed/freed outcome）。

@@ -51,7 +51,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 |---|---|---|
 | `MessageStore` | `publish(ch,msg)→{order}`、`list(ch)`、`maxId(ch)`、`claim(alias,id)`、`delete`、`listInboxAliases`、`deleteInbox` | 广播/信箱消息读写；`ch`=`{kind:'broadcast'}`/`{kind:'inbox',alias,box:'new'|'cur'}` |
 | `KVStore` | `get/put/delete/patch/casNumber/incr/list` | 标量 KV：ns ∈ `self|cursor|chan|cont|status`（RMW 在 FS 走 `withKeyLock`、Redis 走单 Lua） |
-| `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`；Redis 额外 `acquireExclusive(...)` | 资源区段锁落盘（§11） |
+| `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`、`handoff(id,lease,newHolder,newLease,newTs)`、订阅 `subscribe/unsubscribe/listSubscribers/listSubLockIds`；Redis 额外 `acquireExclusive(...)` | 资源区段锁 + 订阅落盘（§11） |
 | `LivenessStore` | `beat(sid,fields)`、`freshness(sid)`、`listFresh()` | 心跳/三态存活真值（§6） |
 | `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10） |
 
@@ -78,7 +78,8 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `.cursors/<sid>.json` ／ `kv:cursor:<sid>` | 广播已读水位 | 投递游标；`.cont.json`=续跑链计数 |
 | `.cursors/<sid>.chan.json` | channel 推送游标 | 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`，§8 自管、从不 commit |
 | `.watch/<sid>.pid` | idle-watcher 单例 pid | 防重复武装；`.nudge`=re-arm 节流打点 |
-| `locks/<lockId>.json` | 资源区段锁（§11） | `wx` 原子建；持有别名 + 租约 |
+| `locks/<lockId>.json` | 资源区段锁（§11） | `wx` 原子建；持有别名 + 租约 + `ns`（op/path）；交接=原子替换 |
+| `locksub/<lockId>/<sid>.json` | 锁订阅（§11） | 订阅者 `{alias,sid,ts}`（FIFO）；释放方据此 notify/handoff |
 | `.waits/<sid>/<id>.json` | hook 模式 transient lock/reply 等待（§10） | handler 武装写；idle-rewake 复合谓词据此唤醒；`.resolved/` 存唤醒呈现标记 |
 
 - **原子写**：FS 先写 `tmp/` 再 `rename`（同卷原子）；Redis 单 Lua。
@@ -102,7 +103,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `list` | 列在线邻居 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
 | `read` | 看广播+自己信箱历史 | 每条 `#编号`、精简绝对时间、`↩#回复号`；**不移动、不推进游标** |
-| `lock` / `lock_list` | 资源区段锁（§11） | `lock(op="acquire"\|"release")` 认领/释放路径前缀 advisory 锁（合并为一授权单元），✅/❌ 明示持有；只读 `lock_list` 列活动锁 |
+| `lock` / `lock_list` | 资源区段锁（§11） | `lock(action="acquire"\|"release"\|"subscribe"\|"unsubscribe")` + 目标 `op`/`path` 二选一（独立命名空间）；`release(notify="one")` 原子交接；✅/❌ 明示持有；只读 `lock_list` 列活动锁 + 订阅者 |
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**精简绝对时间**（`[YYYY-]MM-DD HH:MM:SS` 含秒，仅跨年带年份，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。
@@ -167,13 +168,14 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 并发会话改同一代码库时的协作原语，建在「LivenessStore 心跳 + WatchPort 条件等待」上。设计与 POC 见 [docs/archive/specs/2026-06-15-…](archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
 
-- **资源区段锁（advisory）**：`lockId=sha256(canonicalizeResource).slice(0,16)`（取哈希前 16 hex 作文件名、免穿越）。`lockAcquire` **后端能力分支**：
+- **资源区段锁（advisory）**：**目标分两个独立命名空间**（`canonicalizeTarget({op,path})→{ns,canonical}`，恰填其一）：`path`（仓库相对路径，分段前缀级联冲突，`src/au` 不撞 `src/auth`）与 `op`（扁平精确名，仅同名冲突、不级联）；**跨命名空间永不冲突**。`conflict` ns 感知，`ns ?? 'path'` 默认（兼容升级前无 ns 字段的旧锁，消除迁移期双授）。**lockId 非对称（向后兼容）**：path=`sha256(canonical)`（与旧版字节相同→既有 path 锁 id 不变、零孤儿）、op=`sha256('op:'+name)`（op 名禁 `/``:`、path canonical 不含 `:` → 两空间 id 永不撞）。`lockAcquire(ns,canonical,...)` **后端能力分支**：
   - **FS**：扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 总序去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测，曾据此推翻会双持有的 rename+读回校验）**。同资源 acquire 经 `withKeyLock(acquire:id)` 串行。
-  - **Redis**：单段 `acquireExclusive` Lua（扫重叠 + 偷 + 建一次原子提交，防跨进程双授）；`reclaimable` 判定（端口无关）留 JS、偷/建在后端。
-  - 重叠按分段前缀（`src/au` 不撞 `src/auth`，`lockoverlap.mjs`）。租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底）。别名认领（`alias-claim.mjs`）寄生 lock 键空间，`isLockRec` 双重跳过区分。
+  - **Redis**：单段 `acquireExclusive` Lua（扫重叠 + 偷 + 建一次原子提交，防跨进程双授；`conflict` 在 Lua 内 ns 感知镜像，parity 测试守漂移）；`reclaimable` 判定（端口无关）留 JS、偷/建在后端。
+  - 租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底）。别名认领（`alias-claim.mjs`）寄生 lock 键空间，`isLockRec` 双重跳过区分。
+- **订阅 + 通知 + 原子交接**：会话可 `subscribe` 一把被占的锁（登记 `locksub/<id>/<sid>.json` + 武装 lock-free wait；`acquire wait:true` 冲突时自动订阅）。持有者 `release(notify=...)`：`all`（默认，释放 + 清订阅，等待者各经 `lockFree` 谓词唤醒重抢）/ `one`（把锁**原子交接**给一个订阅者：FS `read 验 lease → atomicWriteJson 原子替换`（不删-再建、锁文件全程存在→无空窗）、Redis `HANDOFF_LUA` 单段强原子，换 lease+重置 acquired_ts+清 note）。被交接者经新谓词 **`lockHeldByMe`**（读精确锁记录 holder===alias）被唤醒、醒来即持有（**绝不重抢**）：`waitMet` lock-free = `lockFree ∨ lockHeldByMe`，`settleWaits` 区分 `.resolved` 的 `handed`/`maybe-free`/`timeout`、`on-post-tool-use` 按 outcome 分流（handed→已持有 / freed→重抢）。交接目标由 `chooseHandoffTarget`（`to` 或 FIFO）**按 sid 复核 `.waits` 有活 lock-free wait** 选定（排除别名回收幽灵）；无合格目标/handoff 失败 → 退化 `all`。`gcLockSubs`（SessionStart）清 DEAD 订阅者（刻意只滤 DEAD、非 reclaimable：空闲长等者不丢订阅）。
 - **同步请求/应答**：`send(expects_reply:true)` 标消息；`hook` 默认写 `.waits` reply 记录、由复合谓词唤醒（§10.3），`agent` 回退返 `--reply-to` 武装指令。reply 匹配扫 `inbox/{new,cur}`（防 commit 移走漏判），应答到达 / 超时 / 对端 DEAD 唤醒（hook 超时也唤醒）。
   - **reply 匹配按 `shortRef` 粒度（契约）**：agent 全程只见 `#xxxxxx`（末 6 位）并据此线程化 `reply_to`，而 watcher 武装传完整 ULID `reqId`——`hasReply` 两侧归一 `shortRef` 才命中。`broadcast+expects_reply` 无 responder 兜底时全靠 `hasReply`。**残留（by design）**：回复方完全不线程化的 broadcast 回复无法匹配。
-- **LLM 契约（防误闯临界区）**：`lock(op="acquire")` 以 ✅/❌ 明示持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 acquire 确认 ✅ 才可进入——写进工具返回文案（`lockReacquireWarning`，§3）。
+- **LLM 契约（防误闯临界区）**：`lock(action="acquire")` 以 ✅/❌ 明示持有；**`lock-maybe-free` 唤醒只表示"可再试"、你尚未持有**，必须再 acquire 确认 ✅ 才可进入——写进工具返回文案（`lockReacquireWarning`，§3）。**例外：被交接**（`release(notify="one")`）时 `handed` 唤醒表示你**已持有**，直接进、绝不重抢（`lockHandedToYou`，与 `lockReacquireWarning` 反语义、独立勿并）。
 
 ## 12. 垃圾回收（`common/lib/gc.mjs`，SessionStart best-effort）
 

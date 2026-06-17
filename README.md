@@ -36,8 +36,8 @@
 | `send` | 发消息：`to`=`"broadcast"`（广播）或别名（点对点）；回复某条消息时填 `reply_to`=对方 `#编号`；`expects_reply: true` 表示期待回应（配合 watcher 等应答唤醒） |
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `read` | 手动看广播 + 自己信箱历史（每条标 `#编号`、年龄、`↩#回复号`） |
-| `lock` | 认领/释放资源区段（路径前缀，advisory 协作锁）：`op="acquire"` 认领（`wait: true` 被占时返回等待武装指令，**仅返回 ✅ 才算持有**）；`op="release"` 释放（仅持有者可）。acquire/release 同一授权单元 |
-| `lock_list` | （只读）列出当前所有活动区段锁及持有者 |
+| `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时登记订阅+自动等待；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有** |
+| `lock_list` | （只读）列出当前所有活动区段锁、持有者与订阅者 |
 
 > 上表为 `chat` 服务器（`neighbors-server`）的完整工具面。另有一个独立的 `channel` 服务器只提供下面这个 `reply` 工具 + 实时推送，详见「`channel` 实时推送（研究预览）」。
 
@@ -65,7 +65,7 @@
 ## 资源区段锁与同步请求（协作避让，advisory）
 并发会话改同一代码库时，可认领路径前缀避让冲突，并可发出"期待回应"的同步请求。
 
-- **区段锁**：`lock(op="acquire", resource="src/auth/")` 认领前缀（含子区段冲突；持有者别名由服务器从会话 sid 解析，无需自填 `from`）。被占且 `wait: true` 时：**`hook` 模式（默认）自动武装等待**——返回「结束本回合即可，区段释放或超时会自动唤醒你」（无需手动跑命令）；`agent` 回退模式才返回 `run_in_background` + `--lock-free` 武装指令。被唤醒后**必须再 `lock(op="acquire", …)` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）。完成即 `lock(op="release", …)`。**advisory**：靠协作自律，非强制隔离。
+- **区段锁**：`lock(action="acquire", path="src/auth/")` 认领路径前缀（含子区段级联冲突；或用 `op="<名>"` 认领扁平不级联的操作锁，两命名空间互不冲突；持有者别名由服务器从会话 sid 解析，无需自填 `from`）。被占且 `wait: true` 时：**登记订阅 + `hook` 模式（默认）自动武装等待**——返回「结束本回合即可，区段释放/交接或超时会自动唤醒你」；`agent` 回退模式才返回 `run_in_background` + `--lock-free` 武装指令。被唤醒后**必须再 `lock(action="acquire", …)` 确认 ✅ 才可进入**（唤醒只表示"可再试"、你尚未持有）——**除非是被交接**（`release(notify="one")`）：那时你醒来已持有，直接进。完成即 `lock(action="release", …)`，可选 `notify="one"` 把锁原子交接给某订阅者。**advisory**：靠协作自律，非强制隔离。
 - **租约（免手动续期）**：持有者活动期心跳自动续约；持有者崩溃（DEAD）或长时间无活动（超 `LOCK_HOLD_TTL`）→ 锁视同遗弃可被回收。
 - **同步请求**：`send(..., expects_reply: true)`；**`hook` 模式（默认）自动武装等应答**（结束本回合即可），`agent` 回退返回 `--reply-to` 武装指令。应答到达 / 超时 / 对端下线时被唤醒（超时也唤醒、提示自行决定）。
 - **心跳三态**：会话存活分 ENGAGED（近期活动）/ AMBIGUOUS（在但空闲）/ DEAD（进程没了），驱动锁回收与请求早退。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态）。
