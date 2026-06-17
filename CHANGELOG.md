@@ -186,3 +186,16 @@
 
 ### Changed
 - **合并 `STORAGE_BACKEND` + `REDIS_URL` 为单旋钮**：删除独立 `REDIS_URL`，redis 连接地址内联进 `STORAGE_BACKEND` 的 scheme——`fs`（文件后端）/ `redis`（默认，连本地 `redis://127.0.0.1:6379`）/ `redis://host:port` / `rediss://...`（连指定地址·TLS）。消除"redis 说两遍"的冗余，保持显式（`fs` 仍明写、非空字符串隐式），scheme 自描述且对未来后端（如 `postgres://`）可扩展。`backendFor` 规范化为 `'fs'|'redis'`（非 fs 即 redis，下游 `pick`/`assertBackendReady`/`find-session` 契约不变）；新增 `conn.redisUrl()` 从取值解析地址（含 `://` 用之、否则默认本地）。`plugin.json` 删 `REDIS_URL` userConfig、`.mcp.json` 删其转发。两 runtime 576/576 绿（含 scheme 解析 oracle 单测）。
+
+## 运行时依赖范式 C′：删 bundle · 默认 bun · bootstrap 主动确保（06-17/06-18）
+
+> 此节记录「自包含分发」从 **esbuild bundle** 迁到 **运行时依赖（C′）** 的整段演进——`06-12`/`06-13` 段落里「MCP 服务器 esbuild 打包为自包含 bundle」「bundle 一致性守卫测试」等表述自此被取代。
+
+### Changed
+- **构建/安装范式改造为 C′（`decb51f`）**：废弃 esbuild 自包含 bundle，改为「marketplace cache 整拷源码 + 运行时把第三方依赖装进 `${CLAUDE_PLUGIN_DATA}/node_modules`」。`common/lib/**` 物理并入 `plugins/neighbors/lib/**`、`package*.json` 入插件——**消除一切穿出 plugin root 的引用**（cache 拷不到的根因）。删 **44 个派生物（2 bundle + 42 `scripts/lib/` 镜像）+ 构建步骤 + `bundle-freshness` 测试**：源即唯一真值，改 `lib/*`/`mcp/*` 直接提交、无派生物需重建。MCP server 入口**三段拆分**：`*-server.mjs`=`node:` 零依赖 bootstrap → `mcp/_deps.mjs`=`createRequire` shim 解析 SDK/zod（命门：裸 ESM `import` 两 runtime 都不走 `NODE_PATH`，须 `createRequire().resolve` + `import(fileURL())`）→ `*.impl.mjs`=真实现。依赖由首位 SessionStart 钩子 `scripts/ensure-deps.mjs` `npm ci --omit=dev` 装入（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次；失败清半成品 + 非零退出）。钩子真零第三方（`ulid` vendor 进 `lib/vendor/`、`redis` 懒加载）。567/567 绿。
+- **默认运行时 node→bun，兼容 node（`fc8d9a0`）**：MCP server 与钩子默认用 **bun**（启动更快）；userConfig `RUNTIME`（默认 `"bun"`、可设 `"node"`），`.mcp.json`/`hooks.json` 的 `command` 用 `${user_config.RUNTIME}`——零配置即 bun、设 `node` 整体切回。依赖解析从 `NODE_PATH` 改为**锚定 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找**（实测 **bun 的 `createRequire().resolve` 不认 `NODE_PATH`**、node 认；锚定树查找则 node+bun 双通，且对进程启动后才建的目录也命中），`.mcp.json` 删 `NODE_PATH`。带探测+回落防误锚（dev/test 安全）。依赖安装仍用 npm（单一 lockfile，两 runtime 解析一致；运行时只决定 JS 怎么执行）。`bun test` 完整跑现有 `node:test` 套件、零重写；CI 加 `test-bun` × `test-node` 矩阵。
+
+### Fixed
+- **bootstrap 改主动确保者，根治冷装 / 竞态导致的 MCP server 启动硬失败（`dab8993`）**：旧 bootstrap 是**被动 waiter**——轮询依赖哨兵 28s 等不到即 `exit(1)`（CC 报 `MCP error -32000: Connection closed`）。lockfile 变更后（如 redis 升一等依赖改 `package-lock`、哨兵 key 变），SessionStart 钩子若未在 CC 连接预算内写出新哨兵（**并发竞态真实**，N=13 自然实验 Δ 双向跨零实证），则 `chat`/`channel` 双双硬失败、**会话内零前进、死锁到要人手动跑 ensure-deps**。改为**主动确保**：安装逻辑单点化进 **`mcp/_ensure-deps-core.mjs`**（`node:` 零依赖共享核心，可注入 install 以便单测不跑真 npm），bootstrap `ensureDepsReady()` 缺哨兵时**自己装**（复用钩子同一把 pid+TTL 锁；他人正装则等其完成），钩子降级为**预热**。**需依赖的进程＝生产依赖的进程，竞态不再是正确性依赖**；常态 npm cache 热数秒就绪，冷装超 CC ~30s 连接硬上限时本次让位、由钩子（独立进程）后台装完写哨兵 → 下次连接**确定性自愈**（不再要人介入）。
+
+全套 586/586 绿（含主动装 / 已就绪秒启 / 等锁超时 / 安装失败清理 / 死 pid 残锁 self-heal 接管 五态），真机端到端：全空 `${CLAUDE_PLUGIN_DATA}` 目录下 bootstrap 自装依赖、`chat`+`channel` 双 server 存活。
