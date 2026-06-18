@@ -7,6 +7,8 @@
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 按能力归类的演进史（SHA 版本化） |
 | [`ACCEPTANCE.md`](ACCEPTANCE.md) | 真机验收清单（单测/CI 之外的集成点） |
 | [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 neighbors 的边界：为何非邻居、探索发现、可行方案及取舍（决策：不加支持） |
+| [`wake-direction-keep-asyncrewake.md`](wake-direction-keep-asyncrewake.md) | **唤醒架构决策候选 A**：保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录、取舍（与 B 配对） |
+| [`wake-direction-keep-channel.md`](wake-direction-keep-channel.md) | **唤醒架构决策候选 B**：保留 channel、退役 asyncRewake 的混合架构——五点裁决、结构性死结、patch 依赖账、待实测未知（与 A 配对） |
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：依赖范式、测试、发布 |
 | [`archive/`](archive/) | 设计归档（时点快照，仅供溯源；以 ARCHITECTURE 为准） |
 
