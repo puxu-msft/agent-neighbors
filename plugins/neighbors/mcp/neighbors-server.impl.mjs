@@ -1,6 +1,7 @@
 // 第三方依赖(SDK/zod)经 _deps.mjs 的 createRequire shim 解析(裸 ESM import 不走 NODE_PATH，实测会崩)。
 // 本 impl 仅由 bootstrap(neighbors-server.mjs)在依赖就绪后动态 import，故顶层 import _deps 必成功。
 import { McpServer, StdioServerTransport, z } from './_deps.mjs'
+import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { assertAlias, canonicalizeTarget } from '../lib/paths.mjs'
 import { shortRef } from '../lib/store.mjs'
 import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
@@ -256,5 +257,7 @@ export async function runStdio() {
     process.stderr.write(`[neighbors] ${e.message}\n`)
     process.exit(1)
   }
-  await buildServer().connect(new StdioServerTransport())
+  const transport = new StdioServerTransport()
+  await buildServer().connect(transport)
+  exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；防 WSL/init 下孤儿累积)
 }

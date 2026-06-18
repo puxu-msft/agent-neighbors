@@ -1,6 +1,7 @@
 // 第三方依赖(SDK)经 _deps.mjs 的 createRequire shim 解析(裸 ESM import 不走 NODE_PATH，实测会崩)。
 // 本 impl 仅由 bootstrap(channel-server.mjs)在依赖就绪后动态 import，故顶层 import _deps 必成功。
 import { McpServer, StdioServerTransport } from './_deps.mjs'
+import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../lib/paths.mjs'
 import { maxInboxId, formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
@@ -78,7 +79,9 @@ export async function runChannel() {
   if (!sid) process.stderr.write('[neighbors channel] CLAUDE_CODE_SESSION_ID 未注入；推送禁用。\n')
   const server = buildChannelServer()
   // 先 connect 再做别名解析与监听武装（连接不被别名解析阻塞）。
-  await server.connect(new StdioServerTransport())
+  const transport = new StdioServerTransport()
+  await server.connect(transport)
+  exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；channel 的 fs.watch/tick 否则会钉住进程)
   const alias = await resolveAlias(sid)
   if (!alias) return // 别名未就绪：服务器保持连接；不武装监听。
   // operational(别名已就绪)且非 hooks 模式：写存活标记,令核心插件 idle-rewake 让位(去重内容-less 唤醒)。
