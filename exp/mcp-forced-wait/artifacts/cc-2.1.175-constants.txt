@@ -1,0 +1,20 @@
+# 探针对象: /home/xp/.vscode-server/extensions/anthropic.claude-code-2.1.175-linux-x64/resources/native-binary/claude
+# 大小: 249566928 bytes
+
+## 1. per-server timeout 字段的文档串(权威语义)
+Per-server tool-call timeout in milliseconds. Overrides the MCP_TOOL_TIMEOUT environment variable for this server. Hard wall-clock limit per call; progress notifications do not extend it. Values bel
+
+## 2. 超时解析函数 ek5(stdio tools/call 用)
+function ek5(H){let $=parseInt(process.env.MCP_TOOL_TIMEOUT||"",10),K=(H?.timeout!==void 0&&H.timeout>=1000?H.timeout:void 0)??($>0?$:void 0)??tk5;return Math.min(Math.max(K,1000),sn7)}f
+
+## 3. 常量
+  tk5(ek5 默认,无任何设置时)= 1e8
+  sn7(硬上限/clamp 顶)        = 2147483647
+  in7(远程/SSE 默认)          = 60000
+
+## 4. tools/call 的 race 结构(超时 = reject 成显式错误,非静默跳过)
+let W=ek5(q),G,V=new Promise((b,p)=>{G=setTimeout((C,x,U,F)=>{C(new Jf(`MCP server "${x}" tool "${U}" timed out after ${Math.floor(F/1000)}s`,"MCP tool timeout"))},W,p,$,_,W)}),v=()=
+
+## 5. 30s 看门狗真相:是心跳日志,不是 30s 中止(中止需 armedAt>0 且 >90s)
+  offset 237393807
+   b'(w8($,`Tool \'${_}\' still running (${b}s elapsed)`),L.armedAt>0&&Date.now()-L.armedAt>90000)w8($,`Tool \'${_}\' aborting: transport error ${Math.floor((Date.now()-L.armedAt)/1000)}s ago, response presumed lost`),P(new Jf(`MCP server "${$}" transport dropped mid-call; response for tool "${_}" was lost`,"MCP transport lost mid-call")'

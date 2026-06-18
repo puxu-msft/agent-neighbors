@@ -1,0 +1,22 @@
+[server] ready
+tools/list → sleep
+[server] tools/call sleep ms=1500 — 开始挂起,绝不提前返回
+[server] still blocking (1s) — response 仍未发出
+[server] ms 到,发出 response(挂起了 1500ms)
+
+[A 预算内·强制等待成立] sleep(ms=1500) vs 客户端超时=10000ms
+  结果(1502ms 后): RESPONSE 胜出 → {"content":[{"type":"text","text":"slept 1500ms"}]}
+[server] tools/call sleep ms=5000 — 开始挂起,绝不提前返回
+[server] still blocking (1s) — response 仍未发出
+[server] still blocking (2s) — response 仍未发出
+
+[B 超预算·超时跳过] sleep(ms=5000) vs 客户端超时=2000ms
+  结果(2001ms 后): TIMEOUT 边胜出 → 抛出: "MCP tool "sleep" timed out after 2s"(服务端那个 call 此刻仍 pending)
+[server] tools/call sleep ms=-1 — 开始挂起,绝不提前返回
+[server] still blocking (3s) — response 仍未发出
+[server] still blocking (1s) — response 仍未发出
+
+[C 服务端永不返回·客户端超时兜底] sleep(ms=-1) vs 客户端超时=1500ms
+  结果(1501ms 后): TIMEOUT 边胜出 → 抛出: "MCP tool "sleep" timed out after 1s"(服务端那个 call 此刻仍 pending)
+
+小结:服务端可无限挂起;能否「永不超时」完全由客户端策略(CC=ek5)决定,而 ek5 有硬上限。
