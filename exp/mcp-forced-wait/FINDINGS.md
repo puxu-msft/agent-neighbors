@@ -4,14 +4,15 @@
 > 对象:CC `2.1.175`(native-binary,Bun 编译单文件,JS 明文嵌 `.bun` 段)。证据见 [artifacts/](artifacts/)。
 > 复跑:`scripts/probe-cc-timeout.sh`(二进制取证)+ `node scripts/drive-blocking.mjs`(活体演示)。
 
-## TL;DR
+## TL;DR(问题=**同步阻塞**:让 MCP call 把会话上下文卡死、模型原地等结果,如 "Wait For Tool Result")
 
 | 问 | 答 |
 |---|---|
-| MCP call 能被强制等待吗? | **能**——在超时预算内,模型/主循环对一个 tools/call 是**同步阻塞**的:它 `await Promise.race([callTool, 超时])`,不会「先跳过这个 call 去干别的、回头再收」。 |
-| 能「永不超时」吗? | **不能**。永远有一条硬墙钟超时。默认 ≈ **27.8 小时**,可调,但**硬上限 ≈ 24.8 天**(int32 ms),且 MCP **progress notification 也无法延长它**。 |
-| 超时了会「静默跳过」吗? | **不会**。超时是 `reject` 成一条**显式错误结果**(`MCP server "X" tool "Y" timed out after Ns`)回灌给模型,模型带着这条错误继续,而不是当无事发生。 |
-| 想要「等很久 / 等到条件成立」的正确姿势? | **不要阻塞 tools/call**,改用 **hook**:CC 的 `asyncRewake` 后台阻塞 watcher(本项目 `idle-rewake.mjs` 就是),或 `Stop` 钩子 `exit 2` 挡停续跑。这条路**不受 MCP 超时上限约束**,且让会话能 idle/结束而非死等。 |
+| MCP call 能**同步阻塞**会话上下文吗? | **能,而且是唯一可能**——MCP 工具调用**没有后台模式**(`run_in_background` 是 Bash 工具专属,MCP 没有),且 API 层 `tool_use → tool_result` 契约强制:模型这一回合不拿到 `tool_result` **无法**产出后续内容、**无法**去做后续任务。CC 主循环 `await Promise.race([callTool, 超时])` 就停在这。**真 CC headless 实测见 §三**。 |
+| 能「永不超时」吗? | **不能**。永远有一条硬墙钟超时。默认 ≈ **27.8 小时**,可调(`.mcp.json` 的 `timeout` / `MCP_TOOL_TIMEOUT`),但**硬上限 ≈ 24.8 天**(int32 ms),且 MCP **progress notification 也无法延长它**。「永不」做不到,但 25 天对实用而言≈无限。 |
+| 超时了会「静默跳过」吗? | **不会**。超时是 `reject` 成一条**显式错误结果**(`MCP server "X" tool "Y" timed out after Ns`)回灌给模型,模型带着这条错误继续,而不是当无事发生、跳去下一个任务。 |
+| 怎么让它「尽量久地同步等」? | 把该 server 在 `.mcp.json` 的 `timeout` 设到你要的上限(≤ 24.8 天),让 MCP server 自己阻塞到结果就绪再返回。会话在此窗口内被**真正同步卡住**。**别指望 progress notification 续命。** |
+| hook 能辅助这个**同步**阻塞吗? | 能,但不必要也不能突破上限。hook 命令本身是**同步**跑、会把这一回合卡住(`PreToolUse` 在工具前、`Stop` 在收尾),所以「阻塞式 hook 命令」是**第二根同步等待杠杆**;但它有自己的 hook 超时,且**无法延长 MCP call 的超时**。你要的同步等待,MCP call 自己就够,hook 不是必需品。异步唤醒(`asyncRewake`)是**另一条路、本场景不要**,见 §四仅作对照。 |
 
 ## 一、CC 对 tools/call 的超时策略(二进制取证,权威)
 
@@ -85,11 +86,30 @@ X = setInterval(() => {
 
 证明:**服务端可以把一个 call 挂起任意久(甚至永远);能不能「永不超时」纯粹由客户端策略决定,而 CC 这边那个策略(`ek5`)有硬上限。**
 
-## 四、hook 能否辅助——能,而且是更对的路(本项目现成答案)
+## 三、真 CC headless 端到端实证(同步阻塞,决定性)
 
-直接阻塞 tools/call 来「等很久」是下策:占着一个工具调用、模型回合卡死、还撞 24.8 天天花板。本项目(neighbors)**故意不走这条**——见 `send-core.mjs` 注释「hook 模式(默认)…由 idle-rewake 复合谓词自动唤醒——**无 Bash 悬空引用**」,这句正是当年**放弃阻塞式等待、改投 hook**的脚注。
+不只协议层模拟——直接用本机 `claude -p`(2.1.175)挂上面那个阻塞 server 跑了两场,证明**真实会话上下文被同步卡住**。命令见 [scripts/run-cc-e2e.sh](scripts/run-cc-e2e.sh),原始输出见 [artifacts/exp1-out.json](artifacts/exp1-out.json) / [exp2-out.json](artifacts/exp2-out.json)。
 
-正确姿势是用 hook 把「等待」与「占着一个 call」解耦:
+```bash
+# 实验1:server 挂起 8s,MCP_TOOL_TIMEOUT=3000 → 预期 ~3s 同步卡住后超时报错
+MCP_TOOL_TIMEOUT=3000 claude -p "Call mcp__wait__sleep with ms=8000. Report exactly what it returned." \
+  --mcp-config mcp-config.json --strict-mcp-config --allowedTools "mcp__wait__sleep"
+# 实验2:server 挂起 5s,MCP_TOOL_TIMEOUT=20000 → 预期同步等满 5s 拿到结果
+MCP_TOOL_TIMEOUT=20000 claude -p "Call mcp__wait__sleep with ms=5000. ..." ...
+```
+
+| 实验 | server sleep | MCP_TOOL_TIMEOUT | 模型最终拿到的工具结果 | 结论 |
+|---|---|---|---|---|
+| 1 | 8000ms | 3000ms | **`MCP server "wait" tool "sleep" timed out after 3s`** | 会话被同步卡住 3s,超时边 reject 成显式错误回灌模型(措辞与 §一逆出的二进制模板**逐字一致**),**非静默跳过** |
+| 2 | 5000ms | 20000ms | **`slept 5000ms`** | 超时预算内,会话**同步等满 5s** 才拿到结果继续 |
+
+两场都证明:模型在工具返回(或超时)前**无法**产出后续内容、无法去做别的——这正是「Wait For Tool Result」式同步阻塞。实验1还坐实了「超时=显式错误,不是悄悄跳过」。
+
+## 四、(对照,非本场景)若你**不**要同步死等——hook 异步唤醒
+
+> 本节只为对照存档。**你的诉求是同步阻塞,用 §三 那条(MCP call 自己同步阻塞 + 调大 `timeout`)即可,不要碰这节。** 这里记的是「等待不确定多久、且不想冻住会话」的另一条路。
+
+同步阻塞一个 tools/call 的固有代价:整个会话回合被冻住、且撞 24.8 天天花板。如果你能接受「会话先放手、条件成立再被叫回」(即放弃同步),neighbors 用 hook 把「等待」与「占着一个 call」解耦:
 
 1. **`asyncRewake` 后台阻塞 watcher**(本项目 `idle-rewake.mjs`)
    - `hooks.json` 里 Stop/SessionStart 钩子声明 `"asyncRewake": true`;CC 把该脚本作为**后台进程拉起并保活**,脚本 `await runWatcher(...)` **阻塞不返回**。
@@ -102,16 +122,19 @@ X = setInterval(() => {
 
 代价(本项目称「盲动窗口」):asyncRewake 的唤醒铃是 hooks.json 里写死的**静态串**,**不含**消息正文;真内容要等被唤醒回合的下一个钩子(PostToolUse/Stop)才到。即「叫醒」与「内容到手」之间隔了一个钩子边界,这期间模型可能盲动。本项目用 channel 推送(content-at-wake)作为可选加速来补这层,详见 `docs/wake-direction-keep-channel.md`。
 
-## 五、给提问场景的直接建议
+## 五、给提问场景的直接建议(同步阻塞)
 
-- **要「这个 call 在 N 之内必须等到结果」**:让 MCP server 自己阻塞到结果就绪再返回,并把 `.mcp.json` 该 server 的 `timeout` 设到你需要的上限(≤ 24.8 天)。模型在此窗口内被强制等待;超时则收到显式错误(可重试/降级),不会静默跳过。**别指望 progress notification 续命。**
-- **要「等到某外部条件成立,可能很久 / 不确定多久」**:不要阻塞 call。用 `asyncRewake` watcher(参照 `idle-rewake.mjs`)让会话 idle、条件成立时 `exit 2` 唤醒;或用 `Stop` 钩子 `exit 2` 在条件未满足时挡停续跑。这条没有 24.8 天天花板,且不浪费一个挂死的工具调用。
+- **要「这个 call 同步卡住会话、在 N 之内必须等到结果」(本场景)**:让 MCP server 自己阻塞到结果就绪再返回,并把 `.mcp.json` 该 server 的 `timeout` 设到你需要的上限(≤ 24.8 天 = `2147483647`)。模型在此窗口内被**真正同步强制等待**(§三已实证);超时则收到**显式错误**(可重试/降级),不会静默跳过。**别指望 progress notification 续命。** 注意 `timeout < 1000ms` 会被忽略、回落到默认。
+- **若想「同步等到某外部条件」**:把那个条件做进 MCP server 的工具实现里——工具内部 poll / 阻塞直到条件成立再返回(就像本实验的 `sleep`,只是把「睡 N ms」换成「等条件」)。会话照样被同步卡住,天花板仍是那 24.8 天。
+- **只有当你愿意放弃同步、接受「会话放手再被叫回」** 时,才看 §四 的 hook 异步唤醒。
 
 ## 复跑
 
 ```bash
 # 1) 二进制取证(默认对象=本机 CC 2.1.175;换版本改脚本里 BIN 或传参)
 ./scripts/probe-cc-timeout.sh [path-to-claude-binary]
-# 2) 活体阻塞演示(零依赖,node)
+# 2) 协议层活体阻塞演示(零依赖,node,无需真 CC)
 node scripts/drive-blocking.mjs
+# 3) 真 CC headless 端到端同步阻塞实证(需登录的 claude)
+./scripts/run-cc-e2e.sh
 ```
