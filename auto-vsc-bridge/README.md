@@ -2,76 +2,136 @@
 
 A local **automation bridge** into a single VS Code window.
 
-Any automation — a Claude Code slash command, an MCP server, a shell script —
-can use it to drive VS Code's full command surface inside a *specific* window,
-without depending on the broken `code --open-url` path or the Claude extension's
-unreliable `vscode://…/open` URI route.
+Any local automation — a Claude Code session, a script, an MCP server — can use it
+to (a) drive that *specific* window's VS Code command surface and (b) **spawn and
+operate Claude Code sessions** in it. It works because the extension runs *inside*
+the window's extension host, where `vscode.commands.executeCommand` reaches the
+full command surface and the Claude session subprocess is reachable in-process.
+
+> Design & planned capability surface (unified RPC, events, T1/T2/T3): see
+> [DESIGN.md](DESIGN.md). Adversarial review synthesis: see [REVIEW.md](REVIEW.md).
+> This README documents the **current** HTTP endpoints.
 
 ## How it works
 
 - Runs in **every window's extension host** (`onStartupFinished`).
-- Opens an **authenticated localhost HTTP endpoint** (`127.0.0.1:<random port>`).
-- Advertises it via a lockfile `~/.claude/auto-vsc-bridge/<port>.lock`:
+- Opens an authenticated **localhost HTTP** endpoint (`127.0.0.1:<random port>`).
+- Advertises it via a lockfile `~/.claude/auto-vsc-bridge/<port>.lock` (mode `0600`):
 
   ```json
-  {
-    "port": 51234,
-    "token": "…",
-    "windowId": "…",
-    "exthostPid": 3780862,
-    "workspaceFolders": ["/home/xp/src/neighbors"],
-    "ideName": "Visual Studio Code",
-    "focused": true
-  }
+  {"port":51234,"token":"…","windowId":"…","exthostPid":3780862,
+   "workspaceFolders":["/home/xp/src/neighbors"],"ideName":"Visual Studio Code",
+   "remoteName":"wsl","focused":true}
   ```
 
-### Knowing which window you are (the hard part, solved)
+Cross-platform by design: TCP localhost + token (no OS-specific transport). The
+only platform-specific piece is the *keyboard fallback* (`/pressEnter`, Windows
+SendKeys); the primary path (stdin injection) is pure Node.
+
+### Knowing which window you are
 
 A Claude session has **no env var** binding it to a window, and Claude's own IDE
-lockfiles (`~/.claude/ide/<port>.lock`) all carry the *shared* `server-main`
-pid — so they only disambiguate by workspace folder (ambiguous when two windows
-share one). The robust key is the **extension-host pid**, unique per window.
+lockfiles (`~/.claude/ide/<port>.lock`) carry the *shared* `server-main` pid — so
+they only disambiguate by workspace folder. The robust key is the **extension-host
+pid**, unique per window. This extension's `process.pid` *is* that pid; a session
+finds its own window by walking its process ancestry to the first
+`--type=extensionHost` ancestor and matching `exthostPid` in the lockfiles.
 
-This extension's `process.pid` **is** that pid. A session finds *its own* window by
-walking its process ancestry to the first `--type=extensionHost` ancestor, then
-matching `exthostPid` in the lockfiles. `focused` + `workspaceFolders` are
-secondary hints.
+### How a prompt is delivered (the send mechanism)
 
-## Endpoints
+The Claude native tab only **pre-fills** an injected prompt (its webview calls
+`setInputText`, never submit). Two delivery paths:
 
-All require header `x-bridge-token: <token from lockfile>`. Bound to 127.0.0.1.
+1. **stdin injection — primary, keyboardless** (`/spawnInject`). The Claude
+   extension spawns each session as `claude --input-format stream-json …` via a
+   call-time `child_process.spawn` whose stdin is a pipe. This extension is in the
+   **same Node process**, so it monkey-patches `spawn` (defensively: observe +
+   passthrough, only the `native-binary/claude` session) to capture that
+   subprocess, then writes the exact stream-json user message to its stdin. No
+   keyboard, no foreground. The native UI reflects it because the subprocess runs
+   with `--replay-user-messages`. The send is **verified** via the transcript
+   (matching the unique injected message `uuid`), which also yields the new
+   **session id** as a handle.
 
-| Method · path        | Body                                        | Effect |
-|----------------------|---------------------------------------------|--------|
-| `GET /whoami`        | —                                           | This window's identity |
-| `POST /exec`         | `{command, args?}`                          | `vscode.commands.executeCommand(command, ...args)` |
-| `POST /spawnSession` | `{prompt \| promptFile, sessionId?, newWindow?}` | Open a native Claude tab with an initial prompt (N route) |
+   Correlation is deterministic: spawns are serialized, the captured subprocess is
+   matched to the call **by cwd**, and ambiguity (>1 candidate) **fails loudly**
+   rather than guessing — so a prompt never lands in the wrong (or a human's live)
+   session.
 
-`/exec` is the generic escape hatch; `/spawnSession` is a convenience built on it.
+2. **keyboard — fallback** (`/spawnSession`, `autoSend:true`). Pre-fill + focus +
+   Windows SendKeys Enter, gated on the window being focused, verified via the
+   transcript. Used when stdin capture is unavailable.
 
-## Status
+A session's **cwd** = its window's first workspace folder. To spawn into project
+X, target/open a window rooted at X.
 
-**M0 / untested scaffold.** Open questions still to validate live:
-1. Does `claude-vscode.editor.open(undefined, prompt)` **auto-send** the prompt,
-   or just pre-fill the box? (If pre-fill, add a send step.)
-2. `newWindow` via `workbench.action.moveEditorToNewWindow` behaviour.
-3. Reachability of this localhost endpoint from a WSL Claude session (the Claude
-   IDE WS mechanism strongly implies yes).
+## HTTP API (current)
+
+All requests require header `x-bridge-token: <token>` (from the lockfile). Bound to
+127.0.0.1. Responses use `{ ok, … }`; errors include a `code`.
+
+| Method · path | Body | Effect |
+|---|---|---|
+| `GET /whoami` | — | `{ windowId, exthostPid, workspaceFolders, focused, captureCapable, … }` |
+| `POST /exec` | `{ command, args? }` | `vscode.commands.executeCommand(command, …args)` → `{ ok, result }` |
+| `POST /spawnInject` | `{ prompt \| promptFile, sessionId?, newWindow? }` | Open Claude tab + deliver via stdin (primary) |
+| `POST /spawnSession` | `{ prompt \| promptFile, autoSend?, newWindow? }` | Open Claude tab + pre-fill (+ keyboard send) |
+| `POST /pressEnter` | `{ focus? }` | Test hook: SendKeys Enter (focused window only) |
+
+**`/spawnInject` / `/spawnSession` response `status`:**
+`delivered` (sent + verified) · `sent_unverified` · `prefilled` (no autoSend) ·
+`not_focused` · `capture_unavailable` · `capture_timeout` · `capture_ambiguous` ·
+`inject_error`. On `delivered`, `sessionId` is the new session handle.
+`promptFile` is **confined to the window's workspace** (rejected otherwise).
+
+## Security model
+
+- 127.0.0.1 + per-window random port + **required token** (timing-safe compared),
+  lockfile `0600` in a `0700` dir.
+- Trust boundary = **same UID**: a process that can read the lockfile (same user)
+  can drive the bridge — the same boundary as `~/.ssh`, `~/.aws`,
+  `~/.claude/.credentials.json`, shell history, or ptrace. The bridge deliberately
+  does **not** expand beyond what a same-UID process already has:
+  - `promptFile` and any path-taking method are **confined to workspace roots**
+    (realpath; no `../`/symlink escape) — not a new arbitrary-read primitive.
+  - request/headers timeouts + oversized-body teardown; generic errors only (no
+    stack traces to clients).
+- `/exec` (arbitrary command) and stdin injection (arbitrary input to a tool-capable
+  agent) are powerful: **do not expose the port beyond loopback**, and clients
+  should `GET /whoami` to verify identity before trusting a lockfile (anti-spoof).
+- Planned (DESIGN.md): optional `dangerousMethods:false` config to gate
+  `exec`/`fs.write`/`session.send` for least-privilege use.
+
+The spawn monkey-patch is strictly defensive (always passthrough; only observes
+the Claude session subprocess) and is **restored on deactivate**; the capture table
+is bounded. It couples to Claude-extension internals (spawn shape, stream-json
+frame) → on a breaking Claude update, capture degrades; `captureCapable` reports it
+and clients fall back to the keyboard path.
 
 ## Install (dev)
 
 Zero dependencies (Node built-ins + `vscode` API), no build step.
 
 ```bash
-# symlink or copy into the VS Code (server) extensions dir, then reload the window
-ln -s "$PWD" ~/.vscode-server/extensions/neighbors.auto-vsc-bridge-0.0.1
-# Command Palette → Developer: Reload Window
+# package + install into the running VS Code server, then reload/new window
+npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository -o auto-vsc-bridge-0.0.1.vsix
+"$(ls ~/.vscode-server/bin/*/bin/remote-cli/code | head -1)" --install-extension auto-vsc-bridge-0.0.1.vsix --force
 ```
 
-> ⚠️ Reloading a window **restarts the Claude sessions in it**. Install/test in a
-> window you are not actively depending on, or accept the reload.
+Installing activates the bridge **live in all open windows** (no reload needed);
+new windows load it automatically. For iterative development, open this folder and
+press **F5** (Run Extension) to launch an Extension Development Host without
+installing.
 
-## Security
+> ⚠️ Reloading a window restarts the Claude sessions in it — test in a window you
+> aren't depending on.
 
-`/exec` can run arbitrary VS Code commands → token-gated, localhost-only, lock is
-`0600`. Single-user dev tool; do not expose the port beyond loopback.
+## Limits
+
+- Cannot reach **other extensions'** webview internals (sandboxed); drives them
+  only via commands / the session subprocess.
+- The stdin-injection path is coupled to the Claude extension (spawn capture,
+  stream-json frame) and to `--replay-user-messages` for UI reflection; degrades
+  gracefully to the keyboard path with capability detection.
+- Events / richer session ops (`session.list/read/interrupt/close`) and the unified
+  RPC interface are **planned** — see [DESIGN.md](DESIGN.md).
