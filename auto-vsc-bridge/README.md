@@ -9,7 +9,7 @@ the window's extension host, where `vscode.commands.executeCommand` reaches the
 full command surface and the Claude session subprocess is reachable in-process.
 
 > Design & planned capability surface (unified RPC, events, T1/T2/T3): see
-> [DESIGN.md](DESIGN.md). Adversarial review synthesis: see [REVIEW.md](REVIEW.md).
+> `DESIGN.md`. Adversarial review synthesis: see `REVIEW.md`.
 > This README documents the **current** HTTP endpoints.
 
 ## How it works
@@ -50,8 +50,8 @@ The Claude native tab only **pre-fills** an injected prompt (its webview calls
    subprocess, then writes the exact stream-json user message to its stdin. No
    keyboard, no foreground. The native UI reflects it because the subprocess runs
    with `--replay-user-messages`. The send is **verified** via the transcript
-   (matching the unique injected message `uuid`), which also yields the new
-   **session id** as a handle.
+   (a cwd-scoped content match — the SDK re-stamps message uuids), which also
+   yields the new **session id** as a handle.
 
    Correlation is deterministic: spawns are serialized, the captured subprocess is
    matched to the call **by cwd**, and ambiguity (>1 candidate) **fails loudly**
@@ -81,7 +81,7 @@ All requests require header `x-bridge-token: <token>` (from the lockfile). Bound
 **`/spawnInject` / `/spawnSession` response `status`:**
 `delivered` (sent + verified) · `sent_unverified` · `prefilled` (no autoSend) ·
 `not_focused` · `capture_unavailable` · `capture_timeout` · `capture_ambiguous` ·
-`inject_error`. On `delivered`, `sessionId` is the new session handle.
+`replay_unavailable` · `inject_error`. On `delivered`, `sessionId` is the new session handle.
 `promptFile` is **confined to the window's workspace** (rejected otherwise).
 
 ## Security model
@@ -134,4 +134,4 @@ installing.
   stream-json frame) and to `--replay-user-messages` for UI reflection; degrades
   gracefully to the keyboard path with capability detection.
 - Events / richer session ops (`session.list/read/interrupt/close`) and the unified
-  RPC interface are **planned** — see [DESIGN.md](DESIGN.md).
+  RPC interface are **planned** — see `DESIGN.md`.

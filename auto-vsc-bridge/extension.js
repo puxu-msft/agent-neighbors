@@ -147,6 +147,7 @@ const capturedSessions = []; // { child, pid, cwd, spawnedAt, exited, hasReplay,
 const MAX_CAPTURED = 200;
 let spawnPatched = false;
 let origSpawn = null;
+let installedWrapper = null;
 
 function realpathSafe(p) {
   try {
@@ -194,6 +195,7 @@ function patchSpawn() {
       return child;
     };
     wrapper.__avbPatched = true;
+    installedWrapper = wrapper;
     cp.spawn = wrapper;
     spawnPatched = true;
     log("child_process.spawn patched for session capture");
@@ -204,7 +206,9 @@ function patchSpawn() {
 
 function unpatchSpawn() {
   try {
-    if (spawnPatched && origSpawn) cp.spawn = origSpawn;
+    // Only restore if WE are still the current spawn — never clobber a foreign
+    // wrapper that was installed on top of ours.
+    if (cp.spawn === installedWrapper && origSpawn) cp.spawn = origSpawn;
   } catch {
     /* ignore */
   }
@@ -231,32 +235,46 @@ function serializeSpawn(fn) {
 // Find THE claude subprocess our editor.open just triggered: spawned at/after
 // `sinceMs`, with cwd matching this window. FAILS LOUDLY on ambiguity (>1
 // candidate) rather than guessing — guessing could inject into a human's live
-// session.
+// session. Requires the single candidate to remain stable across two consecutive
+// polls (a settle window) so a same-cwd spawn arriving a beat later is caught.
 async function waitForCapture(sinceMs, cwd, timeoutMs) {
   const target = cwd ? realpathSafe(cwd) : null;
   const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const cands = capturedSessions.filter(
+  let stable = null;
+  let stableCount = 0;
+  const candidates = () =>
+    capturedSessions.filter(
       (r) =>
         r.spawnedAt >= sinceMs &&
         !r.exited &&
-        (!target || !r.cwd || r.cwd === target),
+        (!target ? false : r.cwd === target), // cwd must match (fail-closed)
     );
-    if (cands.length === 1) return { rec: cands[0] };
+  while (Date.now() - start < timeoutMs) {
+    const cands = candidates();
     if (cands.length > 1) return { error: "capture_ambiguous", count: cands.length };
-    await sleep(120);
+    if (cands.length === 1) {
+      if (stable === cands[0]) {
+        if (++stableCount >= 2) return { rec: cands[0] }; // settled
+      } else {
+        stable = cands[0];
+        stableCount = 1;
+      }
+    } else {
+      stable = null;
+      stableCount = 0;
+    }
+    await sleep(150);
   }
   return { error: "capture_timeout" };
 }
 
 // Write the exact stream-json user message to the session subprocess stdin.
-// Returns the message uuid (written into the transcript → a unique, non-content
-// correlation key for the send-confirmation oracle).
+// (The Claude SDK re-stamps its own uuid in the transcript, so we don't rely on
+// the injected uuid for confirmation — the oracle scopes by cwd + content.)
 function injectUserMessage(rec, text) {
-  const uuid = crypto.randomUUID();
   const msg = {
     type: "user",
-    uuid,
+    uuid: crypto.randomUUID(),
     session_id: "",
     parent_tool_use_id: null,
     message: { role: "user", content: text },
@@ -266,7 +284,7 @@ function injectUserMessage(rec, text) {
     try {
       if (!rec.child || !rec.child.stdin || rec.child.stdin.destroyed)
         return reject(new Error("subprocess stdin unavailable"));
-      rec.child.stdin.write(line, (err) => (err ? reject(err) : resolve(uuid)));
+      rec.child.stdin.write(line, (err) => (err ? reject(err) : resolve(true)));
     } catch (e) {
       reject(e);
     }
@@ -346,37 +364,23 @@ function recentSessionFiles(sinceMs) {
   return out;
 }
 
-// CC stores transcripts under ~/.claude/projects/<encoded-cwd>/.
-function projectDirFor(cwd) {
-  return cwd.replace(/[^a-zA-Z0-9]+/g, "-");
-}
-
-// Confirm the send landed. Preferred key: the unique message `uuid` we injected
-// (globally unique → no cross-session false positives). Fallback: a content
-// marker, scoped to the cwd's project dir to avoid matching unrelated sessions.
-async function findSentSession(uuid, marker, cwd, sinceMs, timeoutMs) {
-  const base = path.join(os.homedir(), ".claude", "projects");
-  const encDir = cwd ? path.join(base, projectDirFor(cwd)) : null;
+// Confirm the send landed: a session transcript written since `sinceMs` that
+// contains the marker AND whose own recorded `cwd` field matches this window.
+// Scoping by the transcript's cwd (not a project-dir-name guess, and not the
+// injected uuid which the SDK re-stamps) avoids cross-session false positives.
+async function findSentSession(marker, cwd, sinceMs, timeoutMs) {
+  const cwdNeedles = cwd
+    ? Array.from(new Set([`"cwd":"${cwd}"`, `"cwd":"${realpathSafe(cwd)}"`]))
+    : null;
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (uuid) {
-      for (const s of recentSessionFiles(sinceMs)) {
-        try {
-          if (fs.readFileSync(s.file, "utf8").includes(uuid)) return s;
-        } catch { /* race */ }
-      }
-    }
-    if (marker && encDir) {
+    for (const s of recentSessionFiles(sinceMs)) {
       try {
-        for (const f of fs.readdirSync(encDir)) {
-          if (!f.endsWith(".jsonl")) continue;
-          const fp = path.join(encDir, f);
-          try {
-            if (fs.statSync(fp).mtimeMs >= sinceMs && fs.readFileSync(fp, "utf8").includes(marker))
-              return { file: fp, sessionId: f.replace(/\.jsonl$/, "") };
-          } catch { /* race */ }
-        }
-      } catch { /* dir may not exist yet */ }
+        const c = fs.readFileSync(s.file, "utf8");
+        if (!c.includes(marker)) continue;
+        if (cwdNeedles && !cwdNeedles.some((n) => c.includes(n))) continue;
+        return s;
+      } catch { /* race */ }
     }
     await sleep(200);
   }
@@ -426,7 +430,7 @@ async function keyboardSend(marker, cwd, t0, maxAttempts) {
     }
     await sleep(150);
     await pressEnter();
-    const hit = await findSentSession(null, marker, cwd, t0, 1500);
+    const hit = await findSentSession(marker, cwd, t0, 1500);
     if (hit) {
       sent = true;
       sessionId = hit.sessionId;
@@ -545,7 +549,8 @@ async function handle(req, res) {
     // POST /spawnInject {prompt|promptFile, sessionId?, newWindow?}
     // Primary keyboardless delivery: open an empty Claude tab, deterministically
     // capture its session subprocess (by cwd, serialized, fail-on-ambiguity), and
-    // write the prompt as stream-json to stdin. Verified via the unique-uuid oracle.
+    // write the prompt as stream-json to stdin. Confirmed via the cwd-scoped
+    // transcript oracle. Falls back to the keyboard path if capture is unavailable.
     if (req.method === "POST" && url.pathname === "/spawnInject") {
       const body = JSON.parse((await readBody(req)) || "{}");
       let prompt;
@@ -556,12 +561,40 @@ async function handle(req, res) {
       }
       if (typeof prompt !== "string" || prompt.length === 0)
         return send(400, { ok: false, error: "prompt or promptFile required", code: "bad_params" });
-      if (!captureCapable())
-        return send(200, { ok: true, status: "capture_unavailable", delivered: false });
       const cwd = currentCwd();
       const marker =
         (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
         prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
+
+      // Fallback: if the spawn-capture patch isn't active, deliver via the keyboard
+      // path (pre-fill + focus + Enter) instead of failing.
+      if (!captureCapable()) {
+        log("/spawnInject: capture unavailable — falling back to keyboard delivery");
+        const r = await serializeSpawn(async () => {
+          const t0 = Date.now();
+          await vscode.commands.executeCommand(
+            "claude-vscode.editor.open",
+            body.sessionId || undefined,
+            prompt,
+          );
+          if (body.newWindow)
+            await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
+          return keyboardSend(
+            marker,
+            cwd,
+            t0,
+            typeof body.maxSendAttempts === "number" ? body.maxSendAttempts : 6,
+          );
+        });
+        return send(200, {
+          ok: true,
+          via: "keyboard",
+          status: r.sent ? "delivered" : r.notFocused ? "not_focused" : "send_failed",
+          delivered: r.sent,
+          sessionId: r.sessionId,
+        });
+      }
+
       log(`/spawnInject promptLen=${prompt.length} newWindow=${!!body.newWindow} cwd=${cwd}`);
       const result = await serializeSpawn(async () => {
         const t0 = Date.now();
@@ -576,19 +609,21 @@ async function handle(req, res) {
         if (cap.error)
           return { ok: true, status: cap.error, delivered: false, capturedCount: capturedSessions.length };
         const rec = cap.rec;
+        // Without --replay-user-messages the message is processed but invisible in
+        // the UI — refuse rather than silently deliver something the human can't see.
         if (!rec.hasReplay)
-          log("warning: captured session lacks --replay-user-messages; UI may not show the injected message");
+          return { ok: true, status: "replay_unavailable", delivered: false, capturedPid: rec.pid };
         await sleep(typeof body.preWriteDelayMs === "number" ? body.preWriteDelayMs : 600);
-        let uuid = null;
         let injectError = null;
         try {
-          uuid = await injectUserMessage(rec, prompt);
+          await injectUserMessage(rec, prompt);
         } catch (e) {
           injectError = String(e && e.message ? e.message : e);
         }
-        const hit = uuid ? await findSentSession(uuid, marker, cwd, t0, 5000) : null;
+        const hit = injectError ? null : await findSentSession(marker, cwd, t0, 5000);
         return {
           ok: true,
+          via: "inject",
           status: injectError ? "inject_error" : hit ? "delivered" : "sent_unverified",
           delivered: !!hit,
           injectError,
