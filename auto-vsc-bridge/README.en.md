@@ -8,7 +8,7 @@ operate Claude Code sessions** in it. The power comes from running *inside* the
 extension host: `vscode.commands.executeCommand` reaches the full command surface,
 and the Claude session subprocess is reachable in-process (stdin injection).
 
-> 中文: [README.md](README.md). Design & full capability surface (handle model,
+> 中文: see `README.md`. Design & full capability surface (handle model,
 > events, T1/T2/T3): see `DESIGN.md`. Adversarial review synthesis: see `REVIEW.md`.
 > This README documents the live `/rpc` interface.
 
