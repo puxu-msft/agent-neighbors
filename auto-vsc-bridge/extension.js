@@ -101,6 +101,7 @@ function cleanup() {
   } catch {
     /* ignore */
   }
+  unpatchSpawn(); // restore child_process.spawn (X13 lifecycle)
 }
 
 function readBody(req) {
@@ -108,7 +109,14 @@ function readBody(req) {
     let d = "";
     req.on("data", (c) => {
       d += c;
-      if (d.length > 64 * 1024 * 1024) reject(new Error("body too large"));
+      if (d.length > 8 * 1024 * 1024) {
+        try {
+          req.destroy();
+        } catch {
+          /* ignore */
+        }
+        reject(new Error("body too large"));
+      }
     });
     req.on("end", () => resolve(d));
     req.on("error", reject);
@@ -135,37 +143,58 @@ function sleep(ms) {
 // only *observe* the claude session subprocess — to grab that stdin and write the
 // exact stream-json user message the webview itself would send. The native UI
 // reflects it because the subprocess runs with --replay-user-messages.
-const capturedSessions = []; // { child, pid, cwd, spawnedAt, exited }
+const capturedSessions = []; // { child, pid, cwd, spawnedAt, exited, hasReplay, argv }
+const MAX_CAPTURED = 200;
 let spawnPatched = false;
+let origSpawn = null;
+
+function realpathSafe(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
 function patchSpawn() {
   if (spawnPatched) return;
   try {
-    const orig = cp.spawn;
-    cp.spawn = function (command, args) {
-      const child = orig.apply(this, arguments);
+    origSpawn = cp.spawn;
+    if (origSpawn && origSpawn.__avbPatched) {
+      spawnPatched = true; // already wrapped (avoid double-wrap on reload)
+      return;
+    }
+    const wrapper = function (command, args) {
+      const child = origSpawn.apply(this, arguments);
       try {
         const cmd = String(command || "");
         const argStr = Array.isArray(args) ? args.join(" ") : "";
         if (cmd.includes("native-binary/claude") && argStr.includes("--input-format")) {
-          const opts = arguments[2] || {};
+          const opts = (arguments.length > 2 && arguments[2]) || {};
           const rec = {
             child,
             pid: child.pid,
-            cwd: opts.cwd || null,
+            cwd: opts.cwd ? realpathSafe(opts.cwd) : null,
             spawnedAt: Date.now(),
             exited: false,
+            hasReplay: argStr.includes("--replay-user-messages"),
+            argv: argStr,
           };
           capturedSessions.push(rec);
+          while (capturedSessions.length > MAX_CAPTURED) capturedSessions.shift();
           child.once("exit", () => {
             rec.exited = true;
+            rec.child = null; // release the subprocess handle for GC
           });
-          log(`captured claude subprocess pid=${child.pid} cwd=${rec.cwd}`);
+          log(`captured claude pid=${child.pid} cwd=${rec.cwd} replay=${rec.hasReplay}`);
         }
       } catch {
         /* never break spawn for any extension in this host */
       }
       return child;
     };
+    wrapper.__avbPatched = true;
+    cp.spawn = wrapper;
     spawnPatched = true;
     log("child_process.spawn patched for session capture");
   } catch (e) {
@@ -173,25 +202,61 @@ function patchSpawn() {
   }
 }
 
-// Wait for a claude subprocess captured at/after `sinceMs` (the one our
-// editor.open just triggered).
-async function waitForCapture(sinceMs, timeoutMs) {
+function unpatchSpawn() {
+  try {
+    if (spawnPatched && origSpawn) cp.spawn = origSpawn;
+  } catch {
+    /* ignore */
+  }
+  spawnPatched = false;
+}
+
+// Is our spawn-capture patch actually installed in this host? (capability probe)
+function captureCapable() {
+  return !!(spawnPatched && cp.spawn && cp.spawn.__avbPatched === true);
+}
+
+// Serialize spawn+capture critical sections so two concurrent spawns never share
+// a capture window and cross-inject.
+let spawnChain = Promise.resolve();
+function serializeSpawn(fn) {
+  const run = spawnChain.then(fn, fn);
+  spawnChain = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+// Find THE claude subprocess our editor.open just triggered: spawned at/after
+// `sinceMs`, with cwd matching this window. FAILS LOUDLY on ambiguity (>1
+// candidate) rather than guessing — guessing could inject into a human's live
+// session.
+async function waitForCapture(sinceMs, cwd, timeoutMs) {
+  const target = cwd ? realpathSafe(cwd) : null;
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    for (let i = capturedSessions.length - 1; i >= 0; i--) {
-      const r = capturedSessions[i];
-      if (r.spawnedAt >= sinceMs && !r.exited) return r;
-    }
-    await sleep(150);
+    const cands = capturedSessions.filter(
+      (r) =>
+        r.spawnedAt >= sinceMs &&
+        !r.exited &&
+        (!target || !r.cwd || r.cwd === target),
+    );
+    if (cands.length === 1) return { rec: cands[0] };
+    if (cands.length > 1) return { error: "capture_ambiguous", count: cands.length };
+    await sleep(120);
   }
-  return null;
+  return { error: "capture_timeout" };
 }
 
 // Write the exact stream-json user message to the session subprocess stdin.
+// Returns the message uuid (written into the transcript → a unique, non-content
+// correlation key for the send-confirmation oracle).
 function injectUserMessage(rec, text) {
+  const uuid = crypto.randomUUID();
   const msg = {
     type: "user",
-    uuid: crypto.randomUUID(),
+    uuid,
     session_id: "",
     parent_tool_use_id: null,
     message: { role: "user", content: text },
@@ -201,7 +266,7 @@ function injectUserMessage(rec, text) {
     try {
       if (!rec.child || !rec.child.stdin || rec.child.stdin.destroyed)
         return reject(new Error("subprocess stdin unavailable"));
-      rec.child.stdin.write(line, (err) => (err ? reject(err) : resolve(true)));
+      rec.child.stdin.write(line, (err) => (err ? reject(err) : resolve(uuid)));
     } catch (e) {
       reject(e);
     }
@@ -281,19 +346,94 @@ function recentSessionFiles(sinceMs) {
   return out;
 }
 
-// The message is confirmed sent iff a session jsonl written since t0 contains the
-// marker. Returns {file, sessionId} or null after timeout.
-async function findSentSession(marker, sinceMs, timeoutMs) {
+// CC stores transcripts under ~/.claude/projects/<encoded-cwd>/.
+function projectDirFor(cwd) {
+  return cwd.replace(/[^a-zA-Z0-9]+/g, "-");
+}
+
+// Confirm the send landed. Preferred key: the unique message `uuid` we injected
+// (globally unique → no cross-session false positives). Fallback: a content
+// marker, scoped to the cwd's project dir to avoid matching unrelated sessions.
+async function findSentSession(uuid, marker, cwd, sinceMs, timeoutMs) {
+  const base = path.join(os.homedir(), ".claude", "projects");
+  const encDir = cwd ? path.join(base, projectDirFor(cwd)) : null;
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    for (const s of recentSessionFiles(sinceMs)) {
+    if (uuid) {
+      for (const s of recentSessionFiles(sinceMs)) {
+        try {
+          if (fs.readFileSync(s.file, "utf8").includes(uuid)) return s;
+        } catch { /* race */ }
+      }
+    }
+    if (marker && encDir) {
       try {
-        if (fs.readFileSync(s.file, "utf8").includes(marker)) return s;
-      } catch { /* race */ }
+        for (const f of fs.readdirSync(encDir)) {
+          if (!f.endsWith(".jsonl")) continue;
+          const fp = path.join(encDir, f);
+          try {
+            if (fs.statSync(fp).mtimeMs >= sinceMs && fs.readFileSync(fp, "utf8").includes(marker))
+              return { file: fp, sessionId: f.replace(/\.jsonl$/, "") };
+          } catch { /* race */ }
+        }
+      } catch { /* dir may not exist yet */ }
     }
     await sleep(200);
   }
   return null;
+}
+
+// Current window cwd (= the session cwd the Claude ext will use).
+function currentCwd() {
+  const wf = workspaceFolders();
+  return wf.length ? realpathSafe(wf[0]) : realpathSafe(os.homedir());
+}
+
+// Read a promptFile, CONFINED to the window's workspace roots — never an
+// arbitrary file read as the user (that would be a new exfil primitive).
+function readConfinedPromptFile(p) {
+  const roots = workspaceFolders().map(realpathSafe);
+  const real = realpathSafe(path.resolve(p));
+  const ok = roots.some((r) => real === r || real.startsWith(r + path.sep));
+  if (!ok) throw new Error("promptFile must be inside the window's workspace");
+  return fs.readFileSync(real, "utf8");
+}
+
+function resolvePrompt(body) {
+  if (body.promptFile) return readConfinedPromptFile(body.promptFile);
+  return body.prompt;
+}
+
+// Keyboard (SendKeys) delivery loop, verified via the transcript oracle. Used by
+// /spawnSession and as the /spawnInject fallback. `uuid` is null here (keyboard
+// path has no injected uuid; the cwd-scoped marker is the oracle key).
+async function keyboardSend(marker, cwd, t0, maxAttempts) {
+  await waitForClaudeTab(8000);
+  let sent = false;
+  let notFocused = false;
+  let sessionId = null;
+  let attempts = 0;
+  for (attempts = 1; attempts <= maxAttempts; attempts++) {
+    if (!vscode.window.state.focused) {
+      notFocused = true;
+      log("autoSend aborted: window not focused");
+      break;
+    }
+    try {
+      await vscode.commands.executeCommand("claude-vscode.focus");
+    } catch {
+      /* ignore */
+    }
+    await sleep(150);
+    await pressEnter();
+    const hit = await findSentSession(null, marker, cwd, t0, 1500);
+    if (hit) {
+      sent = true;
+      sessionId = hit.sessionId;
+      break;
+    }
+  }
+  return { sent, notFocused, sessionId, attempts };
 }
 
 async function handle(req, res) {
@@ -310,7 +450,7 @@ async function handle(req, res) {
     const ok =
       provided.length === expected.length &&
       crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
-    if (!ok) return send(401, { error: "unauthorized" });
+    if (!ok) return send(401, { ok: false, error: "unauthorized", code: "unauthorized" });
 
     // GET /whoami — identity of THIS window.
     if (req.method === "GET" && url.pathname === "/whoami") {
@@ -321,6 +461,7 @@ async function handle(req, res) {
         ideName: vscode.env.appName,
         remoteName: vscode.env.remoteName || null,
         focused: vscode.window.state.focused,
+        captureCapable: captureCapable(),
       });
     }
 
@@ -354,24 +495,24 @@ async function handle(req, res) {
       return send(200, { ok: true, sent });
     }
 
-    // POST /spawnSession {prompt|promptFile, sessionId?, newWindow?, autoSend?, sendDelayMs?}
-    // open a native Claude Code tab with an initial prompt (N route), optionally
-    // submitting it via focus + injected Enter.
+    // POST /spawnSession {prompt|promptFile, sessionId?, newWindow?, autoSend?}
+    // Keyboard (SendKeys) delivery — fallback path. Opens a native Claude tab,
+    // pre-fills, focus+Enter, verifies via transcript.
     if (req.method === "POST" && url.pathname === "/spawnSession") {
       const body = JSON.parse((await readBody(req)) || "{}");
-      let prompt = body.prompt;
-      if (body.promptFile) prompt = fs.readFileSync(body.promptFile, "utf8");
+      let prompt;
+      try {
+        prompt = resolvePrompt(body);
+      } catch (e) {
+        return send(400, { ok: false, error: String(e && e.message ? e.message : e), code: "bad_params" });
+      }
       if (typeof prompt !== "string" || prompt.length === 0)
-        return send(400, { error: "prompt or promptFile required" });
-      const autoSend = !!body.autoSend;
-      // Marker used to confirm the send landed in a transcript. Default to a clean
-      // slice of the prompt (strip chars that get JSON-escaped in the jsonl).
+        return send(400, { ok: false, error: "prompt or promptFile required", code: "bad_params" });
+      const cwd = currentCwd();
       const marker =
         (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
         prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
-      log(
-        `/spawnSession promptLen=${prompt.length} newWindow=${!!body.newWindow} autoSend=${autoSend}`,
-      );
+      log(`/spawnSession promptLen=${prompt.length} newWindow=${!!body.newWindow} autoSend=${!!body.autoSend}`);
       const t0 = Date.now();
       await vscode.commands.executeCommand(
         "claude-vscode.editor.open",
@@ -379,110 +520,92 @@ async function handle(req, res) {
         prompt,
       );
       if (body.newWindow)
-        await vscode.commands.executeCommand(
-          "workbench.action.moveEditorToNewWindow",
-        );
-
-      let sent = false;
-      let notFocused = false;
-      let sessionId = null;
-      let attempts = 0;
-      if (autoSend) {
-        // 1) Readiness: wait for the Claude tab to exist (event, not a timer).
-        await waitForClaudeTab(8000);
-        // 2) Verified send loop: focus + Enter, then confirm via the transcript
-        //    oracle. An Enter fired before the webview pre-filled is a harmless
-        //    no-op (empty input doesn't submit) and simply retries.
+        await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
+      let r = { sent: false, notFocused: false, sessionId: null, attempts: 0 };
+      if (body.autoSend) {
         const maxAttempts =
           typeof body.maxSendAttempts === "number" ? body.maxSendAttempts : 6;
-        for (attempts = 1; attempts <= maxAttempts; attempts++) {
-          if (!vscode.window.state.focused) {
-            notFocused = true;
-            log("autoSend aborted: window not focused");
-            break;
-          }
-          try {
-            await vscode.commands.executeCommand("claude-vscode.focus");
-          } catch {
-            /* ignore */
-          }
-          await sleep(150);
-          await pressEnter();
-          const hit = await findSentSession(marker, t0, 1500);
-          if (hit) {
-            sent = true;
-            sessionId = hit.sessionId;
-            break;
-          }
-        }
+        r = await keyboardSend(marker, cwd, t0, maxAttempts);
       }
       return send(200, {
         ok: true,
+        status: !body.autoSend
+          ? "prefilled"
+          : r.sent
+            ? "delivered"
+            : r.notFocused
+              ? "not_focused"
+              : "send_failed",
         promptLen: prompt.length,
-        autoSend,
-        sent,
-        notFocused,
-        sessionId,
-        attempts,
+        sessionId: r.sessionId,
+        attempts: r.attempts,
       });
     }
 
-    // POST /spawnInject {prompt|promptFile, sessionId?, newWindow?, verifyMarker?}
-    // Fine-grained send: open an empty Claude tab, capture its session subprocess,
-    // and write the prompt as stream-json straight to stdin. No keyboard, no
-    // foreground required.
+    // POST /spawnInject {prompt|promptFile, sessionId?, newWindow?}
+    // Primary keyboardless delivery: open an empty Claude tab, deterministically
+    // capture its session subprocess (by cwd, serialized, fail-on-ambiguity), and
+    // write the prompt as stream-json to stdin. Verified via the unique-uuid oracle.
     if (req.method === "POST" && url.pathname === "/spawnInject") {
       const body = JSON.parse((await readBody(req)) || "{}");
-      let prompt = body.prompt;
-      if (body.promptFile) prompt = fs.readFileSync(body.promptFile, "utf8");
+      let prompt;
+      try {
+        prompt = resolvePrompt(body);
+      } catch (e) {
+        return send(400, { ok: false, error: String(e && e.message ? e.message : e), code: "bad_params" });
+      }
       if (typeof prompt !== "string" || prompt.length === 0)
-        return send(400, { error: "prompt or promptFile required" });
+        return send(400, { ok: false, error: "prompt or promptFile required", code: "bad_params" });
+      if (!captureCapable())
+        return send(200, { ok: true, status: "capture_unavailable", delivered: false });
+      const cwd = currentCwd();
       const marker =
         (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
         prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
-      log(`/spawnInject promptLen=${prompt.length} newWindow=${!!body.newWindow}`);
-      const t0 = Date.now();
-      await vscode.commands.executeCommand(
-        "claude-vscode.editor.open",
-        body.sessionId || undefined,
-        undefined, // empty tab — we deliver via stdin, not pre-fill
-      );
-      if (body.newWindow)
+      log(`/spawnInject promptLen=${prompt.length} newWindow=${!!body.newWindow} cwd=${cwd}`);
+      const result = await serializeSpawn(async () => {
+        const t0 = Date.now();
         await vscode.commands.executeCommand(
-          "workbench.action.moveEditorToNewWindow",
+          "claude-vscode.editor.open",
+          body.sessionId || undefined,
+          undefined, // empty tab — deliver via stdin, not pre-fill
         );
-      const rec = await waitForCapture(t0, 15000);
-      if (!rec)
-        return send(200, {
-          ok: false,
-          error: "no session subprocess captured (spawn patch may have missed it)",
-          capturedCount: capturedSessions.length,
-        });
-      await sleep(typeof body.preWriteDelayMs === "number" ? body.preWriteDelayMs : 600);
-      let injected = false;
-      let injectError = null;
-      try {
-        injected = await injectUserMessage(rec, prompt);
-      } catch (e) {
-        injectError = String(e && e.message ? e.message : e);
-      }
-      const hit = injected ? await findSentSession(marker, t0, 5000) : null;
-      return send(200, {
-        ok: true,
-        injected,
-        injectError,
-        sent: !!hit,
-        sessionId: hit ? hit.sessionId : null,
-        capturedPid: rec.pid,
-        cwd: rec.cwd,
+        if (body.newWindow)
+          await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
+        const cap = await waitForCapture(t0, cwd, 15000);
+        if (cap.error)
+          return { ok: true, status: cap.error, delivered: false, capturedCount: capturedSessions.length };
+        const rec = cap.rec;
+        if (!rec.hasReplay)
+          log("warning: captured session lacks --replay-user-messages; UI may not show the injected message");
+        await sleep(typeof body.preWriteDelayMs === "number" ? body.preWriteDelayMs : 600);
+        let uuid = null;
+        let injectError = null;
+        try {
+          uuid = await injectUserMessage(rec, prompt);
+        } catch (e) {
+          injectError = String(e && e.message ? e.message : e);
+        }
+        const hit = uuid ? await findSentSession(uuid, marker, cwd, t0, 5000) : null;
+        return {
+          ok: true,
+          status: injectError ? "inject_error" : hit ? "delivered" : "sent_unverified",
+          delivered: !!hit,
+          injectError,
+          sessionId: hit ? hit.sessionId : null,
+          capturedPid: rec.pid,
+          cwd: rec.cwd,
+          replay: rec.hasReplay,
+        };
       });
+      return send(200, result);
     }
 
     return send(404, { error: "not found" });
   } catch (e) {
     log(`handler error: ${e && e.stack ? e.stack : e}`);
     try {
-      send(500, { error: String(e && e.stack ? e.stack : e) });
+      send(500, { ok: false, error: "internal error", code: "internal" });
     } catch {
       /* ignore */
     }
@@ -502,6 +625,8 @@ function activate(context) {
   };
 
   server = http.createServer(handle);
+  server.requestTimeout = 30000; // reap slow/slowloris requests
+  server.headersTimeout = 30000;
   server.on("error", (e) => log(`server error: ${e && e.stack ? e.stack : e}`));
   server.listen(0, "127.0.0.1", () => {
     state.port = server.address().port;
