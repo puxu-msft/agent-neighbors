@@ -1,0 +1,26 @@
+{
+  "name": "auto-vsc-bridge",
+  "displayName": "Auto VSC Bridge",
+  "description": "Local automation bridge: drive VS Code's command surface over an authenticated localhost endpoint, discoverable per-window via a lockfile keyed by extension-host PID. Any automation (slash commands, MCP servers, scripts) can use it to reach into a specific VS Code window.",
+  "version": "0.0.1",
+  "publisher": "neighbors",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "auto-vsc-bridge.showStatus",
+        "title": "Auto VSC Bridge: Show Status"
+      }
+    ]
+  }
+}
