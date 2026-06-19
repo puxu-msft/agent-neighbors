@@ -56,3 +56,23 @@ token 存可读文件 = **任何同 UID 进程** `cat *.lock | jq .token` 即获
 - **B 身份**:handle 模型(**推荐**,共识)。
 - **C 事件源**:jsonl 监听(**推荐**,弃 stdout-tap)。
 - **D spawn 关联**:序列化+cwd 匹配+歧义失败(基线) (+ `--session-id` 精确匹配,待验证 editor.open 是否把它落到 argv)。
+
+## 解决状态（Round 2 + Round 3 复审后）
+
+3 轮独立对抗复审收敛。Round 2 判 NO-GO,据其修复;Round 3 判 **GO**。
+
+| 项 | 状态 |
+|---|---|
+| X4 路径限定 / X11 超时+不回 stack / X5 status / X13 限界+句柄释放 | ✅ VERIFIED-CLOSED |
+| X12 oracle | ✅ CLOSED——实测证实 SDK **重写** message uuid(注入的 uuid 不入 transcript),故改为 **cwd 字段 + 内容** 作用域匹配(弃 projectDirFor 编码猜测) |
+| X18 replay | ✅ CLOSED——`!hasReplay` 时返回 `replay_unavailable` 拒注入,不再静默投递不可见消息 |
+| X9 fallback | ✅ CLOSED——`!captureCapable()` 时 `/spawnInject` **真回落键盘路径**(预填+Enter) |
+| unpatchSpawn 身份校验 | ✅ CLOSED——仅当 `cp.spawn===installedWrapper` 才还原,不再 clobber 外部 wrapper |
+| **X1 注入错会话** | ⚠️ **PARTIAL(已大幅收窄,作已知局限跟踪)** |
+
+**X1 已知局限**:已从「`!r.cwd` 通配 + 取最新」收窄为「fail-closed cwd 匹配 + serialize + settle 窗口(单候选须连续 2 次轮询稳定,否则 `capture_ambiguous`)」。残余竞态:**同一窗口、同 cwd 的人类/恢复会话**,其子进程在我们 `editor.open` 之后 >~150ms 才 spawn,可能滑过 settle 窗口被误注入。
+- **bulletproof 修复不可得**:实测 `editor.open(sessionId)` **不把该 id 落到子进程 argv**(Claude 扩展自铸 id),故无法按 per-spawn token 精确关联。
+- **实际风险低**:编排用例里 bridge 注入的是**程序化新开/专用窗口**(人类并不在其中手动开会话),该竞态几乎不发生。仅当 bridge 与人类**在同一窗口同 cwd 并发开会话**时才有风险。
+- 后续可选硬化:加宽 settle 窗口,或探索别的 per-spawn 关联信号。
+
+**结论:GO** —— 闸门已关闭到足以进入 RPC 重构;X1 残余作已知局限记录、orchestration 用例下不触发。
