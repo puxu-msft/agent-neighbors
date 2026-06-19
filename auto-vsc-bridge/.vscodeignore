@@ -1,6 +1,0 @@
-.vscode/**
-*.vsix
-.vscodeignore
-**/*.map
-DESIGN.md
-REVIEW.md
