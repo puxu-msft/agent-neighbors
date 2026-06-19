@@ -1,5 +1,7 @@
 # 唤醒方向 B:保留 channel、退役 asyncRewake(channel 中心混合架构)
 
+> **状态:已被取代。** 本方向已被选定并推到干净尽头——完整目标设计见 [channel-centric-architecture-design.md](channel-centric-architecture-design.md)(那里把 send-resolve=commit、广播双水位、删除整个 idle-rewake/wait/去重子系统全部定稿)。本文保留作**决策过程记录**(五点裁决、结构性死结、patch 依赖账的推演来源)。
+>
 > 本文与 [wake-direction-keep-asyncrewake.md](wake-direction-keep-asyncrewake.md) 是一对**决策候选**文档。本文描述的是「以 channel 为 idle 唤醒与 content-at-wake 主路径、退役 asyncRewake、并把 idle-rewake 的等待职责迁走」的方向。它的根本动机是消除方向 A 里那个**盲动窗口**(模型被唤醒后、消息内容到达前可能先行动)——这是 channel 的 content-at-wake 唯一独有、asyncRewake 无法提供的价值。
 
 本方向经历了一次重要演进:从「天真的 channel-only(删所有钩子)」——会灾难性崩塌——收敛到一个**连贯的 patched-only 混合架构**。下面先记录为什么纯 channel-only 不成立(否决理由),再展开精炼后的混合架构。

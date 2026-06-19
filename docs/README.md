@@ -7,8 +7,9 @@
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 按能力归类的演进史（SHA 版本化） |
 | [`ACCEPTANCE.md`](ACCEPTANCE.md) | 真机验收清单（单测/CI 之外的集成点） |
 | [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 neighbors 的边界：为何非邻居、探索发现、可行方案及取舍（决策：不加支持） |
-| [`wake-direction-keep-asyncrewake.md`](wake-direction-keep-asyncrewake.md) | **唤醒架构决策候选 A**：保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录、取舍（与 B 配对） |
-| [`wake-direction-keep-channel.md`](wake-direction-keep-channel.md) | **唤醒架构决策候选 B**：保留 channel、退役 asyncRewake 的混合架构——五点裁决、结构性死结、patch 依赖账、待实测未知（与 A 配对） |
+| [`channel-centric-architecture-design.md`](channel-centric-architecture-design.md) | **已决策的完整目标架构**:channel 中心(send-resolve=commit、广播双水位、删除 idle-rewake/wait/去重子系统、lock 同步等待、reply 自然消解)；patched-only。实现蓝图 |
+| [`wake-direction-keep-asyncrewake.md`](wake-direction-keep-asyncrewake.md) | 唤醒架构候选 A(**被否决对照**):保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录 |
+| [`wake-direction-keep-channel.md`](wake-direction-keep-channel.md) | 唤醒架构候选 B(**已被上面完整设计取代**):决策过程记录——五点裁决、结构性死结、patch 依赖账 |
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：依赖范式、测试、发布 |
 | [`archive/`](archive/) | 设计归档（时点快照，仅供溯源；以 ARCHITECTURE 为准） |
 
