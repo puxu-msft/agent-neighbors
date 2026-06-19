@@ -5,6 +5,11 @@
   "version": "0.0.1",
   "publisher": "neighbors",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/puxu-msft/agent-neighbors.git",
+    "directory": "auto-vsc-bridge"
+  },
   "engines": {
     "vscode": "^1.94.0"
   },

@@ -8,8 +8,8 @@ operate Claude Code sessions** in it. The power comes from running *inside* the
 extension host: `vscode.commands.executeCommand` reaches the full command surface,
 and the Claude session subprocess is reachable in-process (stdin injection).
 
-> 中文: see `README.md`. Design & full capability surface (handle model,
-> events, T1/T2/T3): see `DESIGN.md`. Adversarial review synthesis: see `REVIEW.md`.
+> 中文: [README.md](README.md). Design & full capability surface (handle model,
+> events, T1/T2/T3): see [DESIGN.md](DESIGN.md). Adversarial review synthesis: see [REVIEW.md](REVIEW.md).
 > This README documents the live `/rpc` interface.
 
 ## How it works
@@ -143,7 +143,7 @@ A same-window, same-cwd **human/restored** session whose subprocess spawns >~150
 after our `editor.open` can slip the capture settle-window and be mis-injected.
 Bulletproof per-spawn correlation is **unavailable** (`editor.open`'s sessionId is
 empirically not plumbed to the subprocess argv). Not triggered by the orchestration
-use case (programmatic fresh windows). See `REVIEW.md`.
+use case (programmatic fresh windows). See [REVIEW.md](REVIEW.md).
 
 ## Install (dev)
 
@@ -172,4 +172,4 @@ windows load it automatically. For iterative development, open this folder and p
   stream-json frame) and to `--replay-user-messages` for UI reflection; degrades
   gracefully to the keyboard path via capability detection.
 - `session.interrupt/read/close`, `GET /events` (jsonl-watch), and a configurable
-  lock dir are **planned** — see `DESIGN.md`.
+  lock dir are **planned** — see [DESIGN.md](DESIGN.md).

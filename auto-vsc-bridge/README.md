@@ -4,7 +4,7 @@
 
 任意本地自动化（Claude Code 会话、脚本、MCP）都能用它（a）驱动**那个具体窗口**的 VS Code 命令面，（b）在其中**拉起并操作 Claude Code 会话**。能力来自「身处扩展宿主」：`vscode.commands.executeCommand` 触达全部命令，且 Claude 会话子进程在同进程内可达（stdin 注入）。
 
-> English：见 `README.en.md`。设计与完整能力面（handle 模型、事件、T1/T2/T3）见 `DESIGN.md`；对抗复审综合见 `REVIEW.md`。本文档描述**当前 `/rpc` 接口**。
+> English：见 [README.en.md](README.en.md)。设计与完整能力面（handle 模型、事件、T1/T2/T3）见 [DESIGN.md](DESIGN.md)；对抗复审综合见 [REVIEW.md](REVIEW.md)。本文档描述**当前 `/rpc` 接口**。
 
 ## 工作原理
 
@@ -76,7 +76,7 @@ Claude 原生标签页对注入的 prompt 只**预填**（webview 调 `setInputT
 
 ### 已知局限（X1）
 
-同窗口、同 cwd 的**人类/恢复**会话，若其子进程在我们 `editor.open` 之后 >~150ms 才 spawn，可能滑过捕获的 settle 窗口被误注入。bulletproof 的 per-spawn 关联**不可得**（实测 `editor.open(sessionId)` 不把该 id 落到子进程 argv）。编排用例（程序化新开专用窗口）下不触发。详见 `REVIEW.md`。
+同窗口、同 cwd 的**人类/恢复**会话，若其子进程在我们 `editor.open` 之后 >~150ms 才 spawn，可能滑过捕获的 settle 窗口被误注入。bulletproof 的 per-spawn 关联**不可得**（实测 `editor.open(sessionId)` 不把该 id 落到子进程 argv）。编排用例（程序化新开专用窗口）下不触发。详见 [REVIEW.md](REVIEW.md)。
 
 ## 安装（开发）
 
@@ -97,4 +97,4 @@ npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository -o a
 
 - 够不到**别的扩展**的 webview 内部（沙箱）；只能经命令 / 会话子进程驱动。
 - stdin 注入路径耦合 Claude 扩展（spawn 捕获、stream-json 帧）及 `--replay-user-messages`（UI 反映）；靠能力探测优雅降级到键盘路径。
-- `session.interrupt/read/close`、`GET /events`（jsonl 监听）、可配置 lockDir 为**计划项** —— 见 `DESIGN.md`。
+- `session.interrupt/read/close`、`GET /events`（jsonl 监听）、可配置 lockDir 为**计划项** —— 见 [DESIGN.md](DESIGN.md)。
