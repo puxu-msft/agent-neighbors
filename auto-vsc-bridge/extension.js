@@ -440,6 +440,293 @@ async function keyboardSend(marker, cwd, t0, maxAttempts) {
   return { sent, notFocused, sessionId, attempts };
 }
 
+// ---- Unified RPC layer ----------------------------------------------------
+let EXT_VERSION = "0.0.0";
+try {
+  EXT_VERSION = require("./package.json").version;
+} catch {
+  /* ignore */
+}
+
+function rpcError(code, message) {
+  const e = new Error(message);
+  e.code = code;
+  return e;
+}
+
+// Handle model: a stable bridge-minted id per spawned session. sessionId (the
+// jsonl name) is late-bound (exists only after the first message is sent); pid is
+// an attribute, never a key.
+const sessions = new Map(); // handle -> { handle, pid, cwd, sessionId, via, spawnedAt }
+function mintHandle(info) {
+  const handle = crypto.randomUUID();
+  sessions.set(handle, {
+    handle,
+    pid: info.pid ?? null,
+    cwd: info.cwd ?? null,
+    sessionId: info.sessionId ?? null,
+    via: info.via,
+    spawnedAt: Date.now(),
+  });
+  return handle;
+}
+function recByPid(pid) {
+  for (let i = capturedSessions.length - 1; i >= 0; i--)
+    if (capturedSessions[i].pid === pid) return capturedSessions[i];
+  return null;
+}
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function dangerousMethodsEnabled() {
+  try {
+    return vscode.workspace
+      .getConfiguration("auto-vsc-bridge")
+      .get("dangerousMethods", true);
+  } catch {
+    return true;
+  }
+}
+function requireDanger() {
+  if (!dangerousMethodsEnabled())
+    throw rpcError("forbidden", "disabled by auto-vsc-bridge.dangerousMethods=false");
+}
+
+// Marshal JSON args into the vscode types some commands require.
+function marshalArg(a) {
+  if (a && typeof a === "object" && !Array.isArray(a)) {
+    if (typeof a.$uri === "string") return vscode.Uri.file(a.$uri);
+    if (Array.isArray(a.$range) && a.$range.length === 4)
+      return new vscode.Range(a.$range[0], a.$range[1], a.$range[2], a.$range[3]);
+    if (Array.isArray(a.$position) && a.$position.length === 2)
+      return new vscode.Position(a.$position[0], a.$position[1]);
+  }
+  return a;
+}
+
+function whoamiData() {
+  return {
+    windowId: state.windowId,
+    exthostPid: state.exthostPid,
+    workspaceFolders: workspaceFolders(),
+    ideName: vscode.env.appName,
+    remoteName: vscode.env.remoteName || null,
+    focused: vscode.window.state.focused,
+    captureCapable: captureCapable(),
+  };
+}
+
+// Unified spawn+deliver. deliver: "inject" (default, keyboardless stdin) | "keys"
+// (pre-fill + Enter) | false (pre-fill only). Degrades inject→keys when capture is
+// unavailable. Mints and returns a stable handle.
+async function doSpawn(opts) {
+  const prompt = resolvePrompt(opts); // throws bad_params on confined-path violation
+  let deliver = opts.deliver;
+  if (deliver === undefined) deliver = prompt ? "inject" : false;
+  if (deliver && (typeof prompt !== "string" || prompt.length === 0))
+    throw rpcError("bad_params", "prompt or promptFile required");
+  const cwd = currentCwd();
+  const marker =
+    (typeof opts.verifyMarker === "string" && opts.verifyMarker.trim()) ||
+    (typeof prompt === "string"
+      ? prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40)
+      : "");
+  const newWindow = !!opts.newWindow;
+  const maxAttempts =
+    typeof opts.maxSendAttempts === "number" ? opts.maxSendAttempts : 6;
+
+  if (deliver === "inject" && !captureCapable()) deliver = "keys"; // fallback
+
+  if (deliver === "inject") {
+    return serializeSpawn(async () => {
+      const t0 = Date.now();
+      await vscode.commands.executeCommand(
+        "claude-vscode.editor.open",
+        opts.sessionId || undefined,
+        undefined, // empty tab — deliver via stdin
+      );
+      if (newWindow)
+        await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
+      const cap = await waitForCapture(t0, cwd, 15000);
+      if (cap.error) return { status: cap.error, delivered: false };
+      const rec = cap.rec;
+      if (!rec.hasReplay)
+        return { status: "replay_unavailable", delivered: false, pid: rec.pid };
+      await sleep(typeof opts.preWriteDelayMs === "number" ? opts.preWriteDelayMs : 600);
+      let injectError = null;
+      try {
+        await injectUserMessage(rec, prompt);
+      } catch (e) {
+        injectError = String(e && e.message ? e.message : e);
+      }
+      const hit = injectError ? null : await findSentSession(marker, cwd, t0, 5000);
+      const handle = mintHandle({
+        pid: rec.pid,
+        cwd: rec.cwd,
+        sessionId: hit ? hit.sessionId : null,
+        via: "inject",
+      });
+      return {
+        handle,
+        via: "inject",
+        status: injectError ? "inject_error" : hit ? "delivered" : "sent_unverified",
+        delivered: !!hit,
+        injectError,
+        sessionId: hit ? hit.sessionId : null,
+        pid: rec.pid,
+        cwd: rec.cwd,
+      };
+    });
+  }
+
+  // keys / prefill path
+  return serializeSpawn(async () => {
+    const t0 = Date.now();
+    await vscode.commands.executeCommand(
+      "claude-vscode.editor.open",
+      opts.sessionId || undefined,
+      prompt,
+    );
+    if (newWindow)
+      await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
+    if (deliver !== "keys") {
+      const handle = mintHandle({ pid: null, cwd, sessionId: null, via: "prefill" });
+      return { handle, via: "prefill", status: "prefilled", delivered: false };
+    }
+    const r = await keyboardSend(marker, cwd, t0, maxAttempts);
+    const handle = mintHandle({ pid: null, cwd, sessionId: r.sessionId, via: "keys" });
+    return {
+      handle,
+      via: "keys",
+      status: r.sent ? "delivered" : r.notFocused ? "not_focused" : "send_failed",
+      delivered: r.sent,
+      sessionId: r.sessionId,
+      attempts: r.attempts,
+    };
+  });
+}
+
+const METHOD_SCHEMA = {
+  info: { params: {}, tier: 0, status: "stable" },
+  "command.exec": { params: { command: "string", args: "any[]?" }, tier: 0, status: "stable" },
+  "command.list": { params: { filter: "string?" }, tier: 0, status: "stable" },
+  "window.whoami": { params: {}, tier: 1, status: "stable" },
+  "window.state": { params: {}, tier: 1, status: "stable" },
+  "session.spawn": {
+    params: { prompt: "string?", promptFile: "string?", deliver: '"inject"|"keys"|false?', newWindow: "bool?", cwd: "string?" },
+    returns: { handle: "string", sessionId: "string?", status: "string" },
+    tier: 2,
+    status: "stable",
+  },
+  "session.send": { params: { handle: "string", text: "string" }, tier: 2, status: "stable" },
+  "session.list": { params: {}, tier: 2, status: "stable" },
+  "session.get": { params: { handle: "string" }, tier: 2, status: "stable" },
+};
+
+const RPC = {
+  async info() {
+    return {
+      name: "auto-vsc-bridge",
+      version: EXT_VERSION,
+      claudeExtension: { sessionCapture: captureCapable() ? "ok" : "degraded" },
+      window: whoamiData(),
+      methods: METHOD_SCHEMA,
+    };
+  },
+  async "command.exec"(p) {
+    requireDanger();
+    if (!p || !p.command) throw rpcError("bad_params", "command required");
+    const args = (Array.isArray(p.args) ? p.args : []).map(marshalArg);
+    try {
+      const result = await vscode.commands.executeCommand(p.command, ...args);
+      return { result: jsonSafe(result) };
+    } catch (e) {
+      throw rpcError("command_failed", String(e && e.message ? e.message : e));
+    }
+  },
+  async "command.list"(p) {
+    const all = await vscode.commands.getCommands(true);
+    const f = p && typeof p.filter === "string" ? p.filter : null;
+    const list = f ? all.filter((c) => c.includes(f)) : all;
+    return { commands: list.slice(0, 500), total: list.length, truncated: list.length > 500 };
+  },
+  async "window.whoami"() {
+    return whoamiData();
+  },
+  async "window.state"() {
+    const tabs = vscode.window.tabGroups.all
+      .flatMap((g) => g.tabs)
+      .map((t) => ({ label: t.label, active: t.isActive }));
+    const ae = vscode.window.activeTextEditor;
+    return {
+      focused: vscode.window.state.focused,
+      activeEditor: ae ? ae.document.uri.fsPath : null,
+      tabCount: tabs.length,
+      tabs: tabs.slice(0, 50),
+    };
+  },
+  async "session.spawn"(p) {
+    return doSpawn(p || {});
+  },
+  async "session.send"(p) {
+    requireDanger();
+    if (!p || !p.handle || typeof p.text !== "string")
+      throw rpcError("bad_params", "handle and text required");
+    const s = sessions.get(p.handle);
+    if (!s) throw rpcError("session_not_found", "unknown handle");
+    if (!s.pid) throw rpcError("capture_unavailable", "session not injectable (keyboard-delivered)");
+    const rec = recByPid(s.pid);
+    if (!rec || rec.exited || !rec.child)
+      throw rpcError("session_not_found", "session subprocess gone");
+    const t0 = Date.now();
+    try {
+      await injectUserMessage(rec, p.text);
+    } catch (e) {
+      throw rpcError("internal", String(e && e.message ? e.message : e));
+    }
+    const marker = p.text.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
+    const hit = await findSentSession(marker, s.cwd, t0, 5000);
+    if (hit && !s.sessionId) s.sessionId = hit.sessionId;
+    return {
+      handle: p.handle,
+      status: hit ? "delivered" : "sent_unverified",
+      delivered: !!hit,
+      sessionId: s.sessionId,
+    };
+  },
+  async "session.list"() {
+    return {
+      sessions: [...sessions.values()].map((s) => ({
+        handle: s.handle,
+        pid: s.pid,
+        cwd: s.cwd,
+        sessionId: s.sessionId,
+        via: s.via,
+        alive: s.pid ? pidAlive(s.pid) : null,
+      })),
+    };
+  },
+  async "session.get"(p) {
+    if (!p || !p.handle) throw rpcError("bad_params", "handle required");
+    const s = sessions.get(p.handle);
+    if (!s) throw rpcError("session_not_found", "unknown handle");
+    return {
+      handle: s.handle,
+      pid: s.pid,
+      cwd: s.cwd,
+      sessionId: s.sessionId,
+      via: s.via,
+      alive: s.pid ? pidAlive(s.pid) : null,
+    };
+  },
+};
+
 async function handle(req, res) {
   const send = (code, obj) => {
     res.writeHead(code, { "content-type": "application/json" });
@@ -455,6 +742,27 @@ async function handle(req, res) {
       provided.length === expected.length &&
       crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
     if (!ok) return send(401, { ok: false, error: "unauthorized", code: "unauthorized" });
+
+    // POST /rpc {method, params} — unified entry. Envelope { ok, result|error, code }.
+    if (req.method === "POST" && url.pathname === "/rpc") {
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || "{}");
+      } catch {
+        return send(400, { ok: false, error: "invalid json", code: "bad_params" });
+      }
+      const fn = body && typeof body.method === "string" ? RPC[body.method] : null;
+      if (!fn) return send(200, { ok: false, error: "unknown method", code: "unknown_method" });
+      try {
+        const result = await fn(body.params || {});
+        return send(200, { ok: true, result });
+      } catch (e) {
+        if (e && e.code)
+          return send(200, { ok: false, error: String(e.message || e.code), code: e.code });
+        log(`rpc ${body.method} internal: ${e && e.stack ? e.stack : e}`);
+        return send(200, { ok: false, error: "internal error", code: "internal" });
+      }
+    }
 
     // GET /whoami — identity of THIS window.
     if (req.method === "GET" && url.pathname === "/whoami") {
@@ -499,141 +807,32 @@ async function handle(req, res) {
       return send(200, { ok: true, sent });
     }
 
-    // POST /spawnSession {prompt|promptFile, sessionId?, newWindow?, autoSend?}
-    // Keyboard (SendKeys) delivery — fallback path. Opens a native Claude tab,
-    // pre-fills, focus+Enter, verifies via transcript.
+    // Legacy spawn endpoints — thin shims over doSpawn (deprecated; prefer
+    // /rpc session.spawn). Kept working during client migration.
     if (req.method === "POST" && url.pathname === "/spawnSession") {
       const body = JSON.parse((await readBody(req)) || "{}");
-      let prompt;
       try {
-        prompt = resolvePrompt(body);
+        const r = await doSpawn({ ...body, deliver: body.autoSend ? "keys" : false });
+        return send(200, { ok: true, ...r });
       } catch (e) {
-        return send(400, { ok: false, error: String(e && e.message ? e.message : e), code: "bad_params" });
+        if (e && e.code)
+          return send(e.code === "bad_params" ? 400 : 200, { ok: false, error: String(e.message), code: e.code });
+        log(`/spawnSession internal: ${e && e.stack ? e.stack : e}`);
+        return send(200, { ok: false, error: "internal error", code: "internal" });
       }
-      if (typeof prompt !== "string" || prompt.length === 0)
-        return send(400, { ok: false, error: "prompt or promptFile required", code: "bad_params" });
-      const cwd = currentCwd();
-      const marker =
-        (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
-        prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
-      log(`/spawnSession promptLen=${prompt.length} newWindow=${!!body.newWindow} autoSend=${!!body.autoSend}`);
-      const t0 = Date.now();
-      await vscode.commands.executeCommand(
-        "claude-vscode.editor.open",
-        body.sessionId || undefined,
-        prompt,
-      );
-      if (body.newWindow)
-        await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
-      let r = { sent: false, notFocused: false, sessionId: null, attempts: 0 };
-      if (body.autoSend) {
-        const maxAttempts =
-          typeof body.maxSendAttempts === "number" ? body.maxSendAttempts : 6;
-        r = await keyboardSend(marker, cwd, t0, maxAttempts);
-      }
-      return send(200, {
-        ok: true,
-        status: !body.autoSend
-          ? "prefilled"
-          : r.sent
-            ? "delivered"
-            : r.notFocused
-              ? "not_focused"
-              : "send_failed",
-        promptLen: prompt.length,
-        sessionId: r.sessionId,
-        attempts: r.attempts,
-      });
     }
 
-    // POST /spawnInject {prompt|promptFile, sessionId?, newWindow?}
-    // Primary keyboardless delivery: open an empty Claude tab, deterministically
-    // capture its session subprocess (by cwd, serialized, fail-on-ambiguity), and
-    // write the prompt as stream-json to stdin. Confirmed via the cwd-scoped
-    // transcript oracle. Falls back to the keyboard path if capture is unavailable.
     if (req.method === "POST" && url.pathname === "/spawnInject") {
       const body = JSON.parse((await readBody(req)) || "{}");
-      let prompt;
       try {
-        prompt = resolvePrompt(body);
+        const r = await doSpawn({ ...body, deliver: body.deliver === undefined ? "inject" : body.deliver });
+        return send(200, { ok: true, ...r });
       } catch (e) {
-        return send(400, { ok: false, error: String(e && e.message ? e.message : e), code: "bad_params" });
+        if (e && e.code)
+          return send(e.code === "bad_params" ? 400 : 200, { ok: false, error: String(e.message), code: e.code });
+        log(`/spawnInject internal: ${e && e.stack ? e.stack : e}`);
+        return send(200, { ok: false, error: "internal error", code: "internal" });
       }
-      if (typeof prompt !== "string" || prompt.length === 0)
-        return send(400, { ok: false, error: "prompt or promptFile required", code: "bad_params" });
-      const cwd = currentCwd();
-      const marker =
-        (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
-        prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
-
-      // Fallback: if the spawn-capture patch isn't active, deliver via the keyboard
-      // path (pre-fill + focus + Enter) instead of failing.
-      if (!captureCapable()) {
-        log("/spawnInject: capture unavailable — falling back to keyboard delivery");
-        const r = await serializeSpawn(async () => {
-          const t0 = Date.now();
-          await vscode.commands.executeCommand(
-            "claude-vscode.editor.open",
-            body.sessionId || undefined,
-            prompt,
-          );
-          if (body.newWindow)
-            await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
-          return keyboardSend(
-            marker,
-            cwd,
-            t0,
-            typeof body.maxSendAttempts === "number" ? body.maxSendAttempts : 6,
-          );
-        });
-        return send(200, {
-          ok: true,
-          via: "keyboard",
-          status: r.sent ? "delivered" : r.notFocused ? "not_focused" : "send_failed",
-          delivered: r.sent,
-          sessionId: r.sessionId,
-        });
-      }
-
-      log(`/spawnInject promptLen=${prompt.length} newWindow=${!!body.newWindow} cwd=${cwd}`);
-      const result = await serializeSpawn(async () => {
-        const t0 = Date.now();
-        await vscode.commands.executeCommand(
-          "claude-vscode.editor.open",
-          body.sessionId || undefined,
-          undefined, // empty tab — deliver via stdin, not pre-fill
-        );
-        if (body.newWindow)
-          await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
-        const cap = await waitForCapture(t0, cwd, 15000);
-        if (cap.error)
-          return { ok: true, status: cap.error, delivered: false, capturedCount: capturedSessions.length };
-        const rec = cap.rec;
-        // Without --replay-user-messages the message is processed but invisible in
-        // the UI — refuse rather than silently deliver something the human can't see.
-        if (!rec.hasReplay)
-          return { ok: true, status: "replay_unavailable", delivered: false, capturedPid: rec.pid };
-        await sleep(typeof body.preWriteDelayMs === "number" ? body.preWriteDelayMs : 600);
-        let injectError = null;
-        try {
-          await injectUserMessage(rec, prompt);
-        } catch (e) {
-          injectError = String(e && e.message ? e.message : e);
-        }
-        const hit = injectError ? null : await findSentSession(marker, cwd, t0, 5000);
-        return {
-          ok: true,
-          via: "inject",
-          status: injectError ? "inject_error" : hit ? "delivered" : "sent_unverified",
-          delivered: !!hit,
-          injectError,
-          sessionId: hit ? hit.sessionId : null,
-          capturedPid: rec.pid,
-          cwd: rec.cwd,
-          replay: rec.hasReplay,
-        };
-      });
-      return send(200, result);
     }
 
     return send(404, { error: "not found" });

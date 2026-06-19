@@ -16,6 +16,16 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "configuration": {
+      "title": "Auto VSC Bridge",
+      "properties": {
+        "auto-vsc-bridge.dangerousMethods": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow powerful RPC methods (command.exec, session.send). Set false for least-privilege."
+        }
+      }
+    },
     "commands": [
       {
         "command": "auto-vsc-bridge.showStatus",
