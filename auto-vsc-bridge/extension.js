@@ -128,6 +128,86 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// ---- Fine-grained send via direct stdin injection -------------------------
+// The Claude extension spawns each session as `claude --input-format stream-json`
+// through a call-time child_process.spawn whose stdin is a pipe. We run in the
+// SAME Node process, so we monkey-patch spawn — DEFENSIVELY: always passthrough,
+// only *observe* the claude session subprocess — to grab that stdin and write the
+// exact stream-json user message the webview itself would send. The native UI
+// reflects it because the subprocess runs with --replay-user-messages.
+const capturedSessions = []; // { child, pid, cwd, spawnedAt, exited }
+let spawnPatched = false;
+function patchSpawn() {
+  if (spawnPatched) return;
+  try {
+    const orig = cp.spawn;
+    cp.spawn = function (command, args) {
+      const child = orig.apply(this, arguments);
+      try {
+        const cmd = String(command || "");
+        const argStr = Array.isArray(args) ? args.join(" ") : "";
+        if (cmd.includes("native-binary/claude") && argStr.includes("--input-format")) {
+          const opts = arguments[2] || {};
+          const rec = {
+            child,
+            pid: child.pid,
+            cwd: opts.cwd || null,
+            spawnedAt: Date.now(),
+            exited: false,
+          };
+          capturedSessions.push(rec);
+          child.once("exit", () => {
+            rec.exited = true;
+          });
+          log(`captured claude subprocess pid=${child.pid} cwd=${rec.cwd}`);
+        }
+      } catch {
+        /* never break spawn for any extension in this host */
+      }
+      return child;
+    };
+    spawnPatched = true;
+    log("child_process.spawn patched for session capture");
+  } catch (e) {
+    log(`patchSpawn error: ${e && e.message ? e.message : e}`);
+  }
+}
+
+// Wait for a claude subprocess captured at/after `sinceMs` (the one our
+// editor.open just triggered).
+async function waitForCapture(sinceMs, timeoutMs) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    for (let i = capturedSessions.length - 1; i >= 0; i--) {
+      const r = capturedSessions[i];
+      if (r.spawnedAt >= sinceMs && !r.exited) return r;
+    }
+    await sleep(150);
+  }
+  return null;
+}
+
+// Write the exact stream-json user message to the session subprocess stdin.
+function injectUserMessage(rec, text) {
+  const msg = {
+    type: "user",
+    uuid: crypto.randomUUID(),
+    session_id: "",
+    parent_tool_use_id: null,
+    message: { role: "user", content: text },
+  };
+  const line = JSON.stringify(msg) + "\n";
+  return new Promise((resolve, reject) => {
+    try {
+      if (!rec.child || !rec.child.stdin || rec.child.stdin.destroyed)
+        return reject(new Error("subprocess stdin unavailable"));
+      rec.child.stdin.write(line, (err) => (err ? reject(err) : resolve(true)));
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
 // The Claude native tab only PRE-FILLS an injected prompt (its webview calls
 // setInputText, never submit). To actually send, we synthesize an Enter into the
 // foreground window. The VS Code UI renderer is a Windows Electron process, so we
@@ -147,6 +227,73 @@ function pressEnter() {
       },
     );
   });
+}
+
+// Event-driven readiness: resolve when a Claude webview tab exists (or already
+// does), instead of a blind sleep. Returns true if seen, false on timeout.
+function waitForClaudeTab(timeoutMs) {
+  const isClaude = (tab) => {
+    const i = tab && tab.input;
+    return !!(i && i.viewType && String(i.viewType).includes("claudeVSCodePanel"));
+  };
+  const anyClaude = () =>
+    vscode.window.tabGroups.all.flatMap((g) => g.tabs).some(isClaude);
+  if (anyClaude()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      try { sub.dispose(); } catch { /* ignore */ }
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const sub = vscode.window.tabGroups.onDidChangeTabs((e) => {
+      const opened = (e.opened || []).some(isClaude);
+      const changed = (e.changed || []).some(isClaude);
+      if (opened || changed || anyClaude()) finish(true);
+    });
+    const timer = setTimeout(() => finish(false), timeoutMs);
+  });
+}
+
+// Session transcripts (one jsonl per session) are written under
+// ~/.claude/projects/<encoded-cwd>/. A session's jsonl is created when its first
+// message is sent — so it doubles as the send-confirmation oracle.
+function recentSessionFiles(sinceMs) {
+  const base = path.join(os.homedir(), ".claude", "projects");
+  const out = [];
+  let dirs = [];
+  try { dirs = fs.readdirSync(base); } catch { return out; }
+  for (const d of dirs) {
+    const pd = path.join(base, d);
+    let files = [];
+    try { files = fs.readdirSync(pd); } catch { continue; }
+    for (const f of files) {
+      if (!f.endsWith(".jsonl")) continue;
+      const fp = path.join(pd, f);
+      try {
+        if (fs.statSync(fp).mtimeMs >= sinceMs)
+          out.push({ file: fp, sessionId: f.replace(/\.jsonl$/, "") });
+      } catch { /* race */ }
+    }
+  }
+  return out;
+}
+
+// The message is confirmed sent iff a session jsonl written since t0 contains the
+// marker. Returns {file, sessionId} or null after timeout.
+async function findSentSession(marker, sinceMs, timeoutMs) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    for (const s of recentSessionFiles(sinceMs)) {
+      try {
+        if (fs.readFileSync(s.file, "utf8").includes(marker)) return s;
+      } catch { /* race */ }
+    }
+    await sleep(200);
+  }
+  return null;
 }
 
 async function handle(req, res) {
@@ -216,9 +363,16 @@ async function handle(req, res) {
       if (body.promptFile) prompt = fs.readFileSync(body.promptFile, "utf8");
       if (typeof prompt !== "string" || prompt.length === 0)
         return send(400, { error: "prompt or promptFile required" });
+      const autoSend = !!body.autoSend;
+      // Marker used to confirm the send landed in a transcript. Default to a clean
+      // slice of the prompt (strip chars that get JSON-escaped in the jsonl).
+      const marker =
+        (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
+        prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
       log(
-        `/spawnSession promptLen=${prompt.length} newWindow=${!!body.newWindow} autoSend=${!!body.autoSend}`,
+        `/spawnSession promptLen=${prompt.length} newWindow=${!!body.newWindow} autoSend=${autoSend}`,
       );
+      const t0 = Date.now();
       await vscode.commands.executeCommand(
         "claude-vscode.editor.open",
         body.sessionId || undefined,
@@ -228,34 +382,99 @@ async function handle(req, res) {
         await vscode.commands.executeCommand(
           "workbench.action.moveEditorToNewWindow",
         );
+
       let sent = false;
       let notFocused = false;
-      if (body.autoSend) {
-        // Wait for the webview to load + pre-fill before pressing Enter.
-        const delay =
-          typeof body.sendDelayMs === "number" ? body.sendDelayMs : 2500;
-        await sleep(delay);
-        // Safety: only inject the keystroke when this window is focused, so it
-        // cannot leak into a different window.
-        if (vscode.window.state.focused) {
+      let sessionId = null;
+      let attempts = 0;
+      if (autoSend) {
+        // 1) Readiness: wait for the Claude tab to exist (event, not a timer).
+        await waitForClaudeTab(8000);
+        // 2) Verified send loop: focus + Enter, then confirm via the transcript
+        //    oracle. An Enter fired before the webview pre-filled is a harmless
+        //    no-op (empty input doesn't submit) and simply retries.
+        const maxAttempts =
+          typeof body.maxSendAttempts === "number" ? body.maxSendAttempts : 6;
+        for (attempts = 1; attempts <= maxAttempts; attempts++) {
+          if (!vscode.window.state.focused) {
+            notFocused = true;
+            log("autoSend aborted: window not focused");
+            break;
+          }
           try {
             await vscode.commands.executeCommand("claude-vscode.focus");
           } catch {
             /* ignore */
           }
           await sleep(150);
-          sent = await pressEnter();
-        } else {
-          notFocused = true;
-          log("autoSend skipped: window not focused at send time");
+          await pressEnter();
+          const hit = await findSentSession(marker, t0, 1500);
+          if (hit) {
+            sent = true;
+            sessionId = hit.sessionId;
+            break;
+          }
         }
       }
       return send(200, {
         ok: true,
         promptLen: prompt.length,
-        autoSend: !!body.autoSend,
+        autoSend,
         sent,
         notFocused,
+        sessionId,
+        attempts,
+      });
+    }
+
+    // POST /spawnInject {prompt|promptFile, sessionId?, newWindow?, verifyMarker?}
+    // Fine-grained send: open an empty Claude tab, capture its session subprocess,
+    // and write the prompt as stream-json straight to stdin. No keyboard, no
+    // foreground required.
+    if (req.method === "POST" && url.pathname === "/spawnInject") {
+      const body = JSON.parse((await readBody(req)) || "{}");
+      let prompt = body.prompt;
+      if (body.promptFile) prompt = fs.readFileSync(body.promptFile, "utf8");
+      if (typeof prompt !== "string" || prompt.length === 0)
+        return send(400, { error: "prompt or promptFile required" });
+      const marker =
+        (typeof body.verifyMarker === "string" && body.verifyMarker.trim()) ||
+        prompt.replace(/["\\\n\r\t]+/g, " ").trim().slice(0, 40);
+      log(`/spawnInject promptLen=${prompt.length} newWindow=${!!body.newWindow}`);
+      const t0 = Date.now();
+      await vscode.commands.executeCommand(
+        "claude-vscode.editor.open",
+        body.sessionId || undefined,
+        undefined, // empty tab — we deliver via stdin, not pre-fill
+      );
+      if (body.newWindow)
+        await vscode.commands.executeCommand(
+          "workbench.action.moveEditorToNewWindow",
+        );
+      const rec = await waitForCapture(t0, 15000);
+      if (!rec)
+        return send(200, {
+          ok: false,
+          error: "no session subprocess captured (spawn patch may have missed it)",
+          capturedCount: capturedSessions.length,
+        });
+      await sleep(typeof body.preWriteDelayMs === "number" ? body.preWriteDelayMs : 600);
+      let injected = false;
+      let injectError = null;
+      try {
+        injected = await injectUserMessage(rec, prompt);
+      } catch (e) {
+        injectError = String(e && e.message ? e.message : e);
+      }
+      const hit = injected ? await findSentSession(marker, t0, 5000) : null;
+      return send(200, {
+        ok: true,
+        injected,
+        injectError,
+        sent: !!hit,
+        sessionId: hit ? hit.sessionId : null,
+        capturedPid: rec.pid,
+        cwd: rec.cwd,
       });
     }
 
@@ -272,6 +491,7 @@ async function handle(req, res) {
 
 function activate(context) {
   output = vscode.window.createOutputChannel("Auto VSC Bridge");
+  patchSpawn();
   sweepStaleLocks();
 
   state = {
