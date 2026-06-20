@@ -48,7 +48,7 @@
 - **默认 `worktree`**：git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 作锚（同工作树子目录共享）；非 git 用项目目录。同一仓库不同 worktree **默认隔离**。
 - **`repo`（opt-in，`SCOPE=repo`）**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree 共享一个 neighbors 空间。跨 worktree 互通要求**每个参与 worktree 都设 `SCOPE=repo`**。
 
-会话本地 FS 标记目录：`<锚>/.claude/neighbors/`（阶段1 收口后域数据全在 Redis；此目录现仅留会话本地标记文件，如 `.channel/<sid>.live` 频道活性、`.watch/<sid>.pid` idle-watcher 单例 pid——本机作用域、非跨机域数据）。
+会话本地 FS 标记目录：`<锚>/.claude/neighbors/`（阶段1 收口后域数据全在 Redis；此目录现仅留会话本地标记文件，如 `.watch/<sid>.pid` idle-watcher 单例 pid——本机作用域、非跨机域数据。channel-centric A1 已删 `.channel/<sid>.live` 频道活性标记，去重子系统蒸发）。
 
 ## 5. 存储抽象层（`plugins/neighbors/lib/storage/`）
 
@@ -59,7 +59,7 @@
 | 端口 | 关键方法 | 职责 |
 |---|---|---|
 | `MessageStore` | `publish(ch,msg)→{order}`、`list(ch)`、`maxId(ch)`、`claim(sid,id)`、`delete`、`listInboxSids`、`deleteInbox(sid)` | 广播/信箱消息读写；`ch`=`{kind:'broadcast'}`/`{kind:'inbox',sid,box:'new'|'cur'}`（信箱按会话 sid keyed，§5.3） |
-| `KVStore` | `get/put/delete/patch/casNumber/incr/list`、`createIfAbsent(key,rec)`/`casDelete(key,field,expect)` | 标量 KV：ns ∈ `self\|cursor\|chan\|cont\|status\|alias`（RMW 走单 Lua；`createIfAbsent`=SET NX 缺失即建、`casDelete`=字段守卫条件删，缺失→false） |
+| `KVStore` | `get/put/delete/patch/casNumber/incr/list`、`createIfAbsent(key,rec)`/`casDelete(key,field,expect)` | 标量 KV：ns ∈ `self\|bccur:chan\|bccur:hook\|cont\|status\|alias`（RMW 走单 Lua；`createIfAbsent`=SET NX 缺失即建、`casDelete`=字段守卫条件删，缺失→false） |
 | `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`、`handoff(id,lease,newHolder,newLease,newTs)`、订阅 `subscribe/unsubscribe/listSubscribers/listSubLockIds`、`acquireExclusive(...)` | 资源区段锁 + 订阅落盘（§11） |
 | `LivenessStore` | `beat(sid,fields)`、`freshness(sid)`、`listFresh()` | 心跳/三态存活真值（§6） |
 | `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10）；Redis keyspace 通知 + 轮询兜底 |
@@ -84,8 +84,7 @@
 | `<ns>:msg:inbox:<sid>:<box>` | 点对点(maildir 语义) | **按会话 sid keyed**（非别名，见下）；`new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`），单 Lua 原子搬移（永不 new∩cur） |
 | `kv:status:<sid>` | 任务简述 | **按 sid keyed**；记录内嵌 alias 作展示名；原子覆盖，只存最新（含 `ts`） |
 | `kv:self:<sid>` | sid→别名（+ 存活）| 别名映射；存活 `beat_ts` 由 LivenessStore 单独建（服务端 epoch-ms 数值） |
-| `kv:cursor:<sid>` | 广播已读水位 | 投递游标；`kv:cont:<sid>`=续跑链计数 |
-| `kv:chan:<sid>` | channel 推送游标 | 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`，§8 自管、从不 commit |
+| `kv:bccur:chan:<sid>` / `kv:bccur:hook:<sid>` | 广播双水位（§7/§8）| **两个独立 KV 键**：`chan`=channel 推进（投 `wake:true`）、`hook`=钩子推进（投 `wake:false`）。`kv:cont:<sid>`=续跑链计数。单写者隔离、绝不合一键 |
 | `kv:alias:<别名>` | 别名认领（alias→sid）| `alias-claim.mjs` 的认领记录 `{alias_claim,sid,claimed_ts,lease}`；**寻址真值源**（send/query 经 `sidForAlias` 解析收件/视角别名→当前持有者 sid） |
 | `lock:<lockId>` | 资源区段锁（§11） | 持有别名 + 租约 + `ns`（op/path）；交接=原子替换 |
 | `locksub:<lockId>:<sid>` | 锁订阅（§11） | 订阅者 `{alias,sid,ts}`（FIFO）；释放方据此 notify/handoff |
@@ -121,25 +120,22 @@
 
 与 `chat`（§7）同属 `neighbors` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把邻居新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复邻居走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
 
-- **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 兜底 tick。扫广播 + 信箱 `new∪cur`（扫 `cur` 必须：钩子可能已 `new→cur`），对 `_order` 大于游标且 `from!==自己` 者逐条经 `notifications/claude/channel` 推送。**绝不 commit/moveMessage**（只读+推+推进 chan 游标）。
-- **广播防惊群（`m.wake`）**：channel 推送=唤醒 idle 不可分（接收侧无 hook 拦截、推送即触发回合）。私信经 channel = 定向唤醒一个会话（对）；广播经 channel = 唤醒全体（惊群）。故：
-  - **私信**：始终推送/唤醒。
-  - **`wake:true` 广播 = "专门的惊群广播"**（发送方有意唤醒全体接收方的合法用途）：经 channel 推送/唤醒。
-  - **`wake:false` 普通广播**：**不推不醒**，由钩子在会话**活动时**经 `collectUnread` 投递（不丢、不打断 idle）。
-  - 推/醒资格判定用共享谓词 `broadcastShouldWake(m)=!!(m && m._order!=null && m.wake)`（`deliver.mjs`，与 `hasUnread` §9 共用，单点化防 `!m.wake` 散写漂移；`from!==alias` 不并入谓词、留各调用点）。
-  - **命门**：广播游标水位 `maxB` 推进**与 wake 无关**——必须无条件越过 `wake:false` 广播，否则游标卡死、后续 `wake:true` 区间错乱。
-- **独立游标 + 稀疏跳过（不变量）**：`.cursors/<sid>.chan.json` 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`（缺省全 null）。`broadcast/inbox`=已推 max `_order`；`*Base`=启动时 max（init 写一次、永不变）。`channelPushed(sid,m)`：推送区间 `Base < _order <= cursor`；**`wake:false` 广播恒返 false**（它不经 channel、钩子全权投递）——化解单值游标无法表达"推了 A、C 跳过中间 wake:false 的 B"的丢消息冲突。Base=null（channel 从未启动）亦恒 false。**绝不**调 `collectUnread`/`commit`。
-- **去重共存（`DELIVERY_MODE`）**：channel 与钩子并行本会"同一条既推送、又钩子注入"重复显示。channel server operational 时写 `channelLive` 标记（内容=mode、mtime=心跳、TTL 60s、30s 刷新）。`channelMode(sid)==='channel'` 时 `on-stop`/`on-post-tool-use` 抑制 channel 已推消息的钩子重注入（按 `channelPushed` 判定），仍 `commit` 推进读状态、不丢。自动检测推送落地不可行（fire-and-forget、接收侧无 hook），故以 `DELIVERY_MODE` 旋钮决定去重：`neighbors` 插件 `plugin.json` 默认 `channel`，`.mcp.json` 把该值转发给 channel server → 写 mark=channel → 钩子去重；`auto`=让位但不内容去重（保守，会重复显示）；`hooks`=忽略 channel。若推送实际未生效（缺 `--dangerously-load-development-channels` 或等效补丁）请设 `hooks`，以免去重抑制了实际未送达的消息。
+- **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：`fs.watch` 盯 `inbox/new`+`broadcast`（~50ms 去抖）+ 30s 兜底 tick。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信）。扫广播（`_order > chan` 水位）+ 信箱 `new`（仅未认领、`wake:true`、`from!==自己`），按 `_order` 全序逐条经 `notifications/claude/channel` 推送。
+- **wake 正交投递（§3）**：channel 投一切 `wake:true`、钩子投一切 `wake:false`——按 wake 轴**互斥分轨、零重叠、无去重层**（旧 `DELIVERY_MODE`/`channelmark`/`chancursor`/`channelPushed` 去重子系统已删除）。
+  - **私信**：maildir per-message claim 天然分轨——channel `claim(expectWake=true)` 只认 `wake:true` 私信、钩子 `claim(expectWake=false)` 只认 `wake:false`。`expectWake` 谓词为 `CLAIM_LUA` 单段原子性质（`HGET` decode 后 `if (m.wake or false) ~= expectWake then return -1`，**置于 ZREM/HDEL 之前**），非两进程 JS 纪律（§7/HIGH A4）。
+  - **广播**：双水位之 `chan` 键（见下）。仅推 `wake:true`，`wake:false` 由钩子在会话**活动时**经 `collectUnread` 投递（不丢、不打断 idle）。推/醒资格用共享谓词 `broadcastShouldWake(m)=!!(m && m._order!=null && m.wake)`（`deliver.mjs`，与 `hasUnread` §9 共用）。
+- **逐条 await-resolve 后提交（HIGH A3）**：pump 对每条**先 `await server.server.notification()` resolve**，再立即提交（广播→推进 `chan` 水位到该条 `_order`；私信→`claim(expectWake=true)`）；**任一条 reject 即停在它之前**，水位只推进到首个未 resolve 之前一条（reject 那条下轮重试）——**绝不批量推、末尾一次写水位**。被越过的 `wake:false` 广播（channel 不投、无 I/O 可 reject）视为已处理、水位单调越过它（hook 水位独立投它，防卡死）。
+- **广播双水位拆两键（CRITICAL A1，§7）**：每会话对广播流持**两个独立 KV 键** `bccur:chan:<sid>`（channel 写）与 `bccur:hook:<sid>`（钩子写）——单写者隔离、零跨进程 RMW。⚠️**绝不可**合并为一键两字段（KV `put/patch` 是整 key JSON GET→SET，两进程并发写同键 last-write-wins 互覆 → 双显 + 永不 GC）。channel 投 `_order > chan` 中 `wake:true` 的、推进 `chan`；钩子投 `_order > hook` 中 `wake:false` 的、推进 `hook`；两水位各自单调推过一切（投自己那类、跳过另一类）→ 无 stranding、无双显。**channel 从不 `commit`/`moveMessage` 广播**（只读 + 推 + 推进 `chan` 水位；私信经 `claim` 移动）。
 - **别名启动竞态**：`.self` 由 SessionStart 写、MCP 启动时可能未就绪——`resolveAlias` 轮询至非空或预算耗尽（~10s）。先 `connect`（连接不被别名解析阻塞），别名就绪后才武装监听。
 - **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**须 CC 以 `--dangerously-load-development-channels plugin:neighbors@neighbors-marketplace`（或 `server:channel`，或等效补丁）启动推送才生效**；不带标志时服务器仍连（纯推送泵、无工具），推送**静默丢弃**（best-effort）。
 
 ## 9. 钩子与投递（`scripts/on-*.mjs`、`deliver.mjs`、`hooks/hooks.json`）
 
 - **SessionStart**：认领别名（幂等 claim / 新挑）、首启写广播游标基线（`maxId({broadcast})`）、`writeSelf`+`beat`、`gc`+`gcLocks`、注入身份文案（别名、工具引导、诚实维护状态、自律提醒）；旧 `agent` 模式追加首次武装指令。
-- **PostToolUse**：`beat(sid,'active')` → `collectUnread` → 去重（见下）→ 有未读必 `commit`（推进广播游标 + 私信 new→cur，经 `withKeyLock('commit:'+sid)`）→ `drainResolved` 注入 lock-free/reply 超时呈现 → `display>0` 才注入。
+- **PostToolUse**：`beat(sid,'active')` → `collectUnread`（只收 `wake:false`）→ 有未读必 `commit`（推进**广播 hook 水位** + 私信 `claim(expectWake=false)`，经 `withKeyLock('commit:'+sid)`）→ `drainResolved` 注入 lock-free/reply 超时呈现 → `display>0` 才注入。
 - **Stop**：无 display → commit + 重置续跑链 + 放行；有 → 投递并 `block` 续跑（注入 + 自律提醒），受 `CONTINUATION_CAP` 约束（达上限停下交还用户，未读留待下次活动、不丢）。
-- **唤醒 vs 投递（关键区分）**：`hasUnread`（唤醒判定，§10/§8 用）经 `broadcastShouldWake` 只认 `wake:true` 广播 + 私信；`collectUnread`（**投递**）**不看 wake**——`wake:false` 广播仍要在会话活动时被钩子投递，只是不主动把 idle 拉起来。投递语义：事件驱动、`_order` 游标 + maildir、幂等（最坏重复注入一次、绝不丢）。**内容投递只发生在会话活动时**——空闲会话由 §10 唤醒拉回后投递。
-- **去重门控**：`channelMode(sid)==='channel'` 时按 `channelPushed` 滤掉 channel 已推的，仍 commit（防堆积）；`auto`/无标记 → 显示全部（保守）。
+- **wake 正交投递（channel-centric A1）**：钩子投**一切 `wake:false`**（广播 + 私信）、channel 投一切 `wake:true`——按 wake 轴互斥、零重叠、**无去重层**（旧 `channelMode`/`channelPushed` 去重分支已删）。`collectUnread` 只收 `wake:false`：广播按 hook 水位（越过一切、跳过 `wake:true`）、私信只 `claim(expectWake=false)`（`wake:true` 私信留待 channel claim）。投递语义：事件驱动、`_order` 双水位 + maildir、幂等（最坏重复注入一次、绝不丢）。**内容投递只发生在会话活动时**——空闲会话由 §10 唤醒拉回后投递。
+- **唤醒判定**：`hasUnread`（§10/§8 用，idle-rewake/watcher-run）经 `broadcastShouldWake` 只认 `wake:true` 广播（按 `chan` 水位）+ `wake:true` 私信——唤醒归 channel（投一切 `wake:true`），`hasUnread` 是 channel 未生效时的兜底；channel 即时提交 `chan` 水位后它对 `wake:true` 自然查无未读、变 inert。
 - **共享文案**：投递批尾 `DELIVERY_REMINDER`、期待回应标 `EXPECTS_REPLY_MARK`、persona 文案 `PERSONA_REPLY_NOTE` 等来自 `messages.mjs`（§3）。
 
 ## 10. idle 唤醒与 transient 等待（`scripts/idle-rewake.mjs`、`watcher-run.mjs`、`watch.mjs`、`waits.mjs`）
@@ -165,7 +161,7 @@
 - **复合谓词**：`idle-rewake` 经 `runWatcher` 的 `waitDeps` 把谓词从纯 `hasUnread` 扩为 `hasUnread || waitsWouldWake`（lock 满足=`lockFree`、reply 满足=`hasReply||hasFromAfter`、**任一 wait 过期也唤醒**）。`waitDeps=null`（agent 路径）时字节退化为原 ambient，无回归。
 - **settleWaits（收尾）**：满足/过期的 wait 写 `.resolved` 标记（lock-free 满足/过期、reply 仅过期；reply 满足靠真消息注入）→ 删 wait。**先写标记再删**（崩溃则安全重触发、不丢）。`reply 超时也唤醒`（对齐 agent watcher-run、消灭 `expects_reply` hang-forever）。
 - **唤醒呈现**：reply 到达=真未读由 §9 注入；lock-free / reply 超时无消息可推 → `.resolved` 标记由下个 PostToolUse 排空（读后删、仅一次）注入「区段可再试 / 应答超时，自行决定」。
-- **channel 让位 × lock-wait override**：`deliveryMode()!=='hooks' && channelLive(sid) && !hasLockWait(sid)` → idle-rewake exit 0 让位（channel 负责私信/惊群广播唤醒）；但**有未过期 lock-wait 时即使 channel 活也保持武装**（channel 永不投递 lock-free）。
+- **channel 让位（channel-centric A1）**：idle-rewake 的 `hasUnread` 读 `chan` 水位 → channel 即时提交 `wake:true` 后它对 `wake:true` 自然查无未读、变 inert（无需读 channel 存活标记主动让位；`channelmark`/`DELIVERY_MODE` 已删）。`wake:false` 本就不 idle 唤醒（钩子活动时投递）。lock-wait 仍由 idle-rewake 自盯（channel 永不投递 lock-free）。**注：idle-rewake/waits/watcher-run 子系统属后续阶段（A2）删除范围，本阶段暂留并适配。**
 - 设计/验收/对抗复审见 [docs/lock-reply-hook-unification.md](lock-reply-hook-unification.md)。
 
 ### 10.4 共性
@@ -190,7 +186,7 @@
 
 **后端无关、纯领域 over 端口**（无 readdir/unlink）：
 
-- **广播水位线**：所有活跃会话都已读的旧广播被清（绝不删未读；混型游标跳过）。
+- **广播水位线**：取每个活跃会话的 `min(chan, hook)` 双水位（一条广播对某会话「完全已投递」⟺ `wake:true`(chan) 与 `wake:false`(hook) 都越过它），删所有活跃会话此值之下的旧广播（绝不删未读；任一水位为 null 或混型则跳过）。
 - **私信 `cur/`**：已读按 `claimed_ts` 7 天保留期清；未读（`new/`）永不清。
 - **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/游标/状态/信箱/`.watch`，self 最后删作哨兵）。**信箱/状态/游标全按 sid keyed**（§5.3）→ 随死 sid 一并清、**无须别名复用守卫**（复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的）；别名认领（`kv:alias`）由 `gcAliasClaims` 经 lease 守卫单独回收。
 
@@ -214,7 +210,7 @@
 | `LOCK_WAIT_TIMEOUT` | number 秒 | `120` | 等锁兜底唤醒超时。**liveness，强制非 0** |
 | `REQUEST_DEFAULT_TIMEOUT` | number 秒 | `300` | 等应答兜底唤醒超时。**liveness，强制非 0** |
 | `MAX_TRANSIENT_WATCHERS` | number | `4` | 每会话并存临时 watcher（等锁/应答）上限 |
-| `DELIVERY_MODE` | string | `channel`＊ | `channel`（channel 已推则钩子去重）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server），见 §8 |
+| ~~`DELIVERY_MODE`~~ | —— | 已删除 | channel-centric A1：投递按 wake 轴互斥分轨（channel 投 `wake:true`、钩子投 `wake:false`）、零重叠、**无去重层** → 旋钮连同 `channelmark`/`chancursor`/`channelPushed` 子系统删除（§8） |
 
 **存储/路径 env**：`STORAGE_BACKEND`（单旋钮吃 scheme，默认 `redis`；redis 地址内联、无独立 `REDIS_URL`；仅作 redis 地址、非后端开关）现为 userConfig 旋钮（§5 部署现状）；`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）仍为 env-only（非 config.mjs，靠进程环境继承）。
 
@@ -231,9 +227,9 @@
 
 ## 15. 约束与非目标
 
-- **文件系统**：`~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/neighbors/`（会话本地标记 `.channel`/`.watch`）须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。域数据全在 Redis（跨机），代价是依赖外部 Redis。
+- **文件系统**：`~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/neighbors/`（会话本地标记 `.watch`）须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。域数据全在 Redis（跨机），代价是依赖外部 Redis。
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名由服务器从会话 sid 解析（非模型自报）、仍非对抗防御；限频等是协作自律、非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **idle 唤醒 best-effort**：`hook` 模式靠 asyncRewake（CC 未文档化内部机制，随版本可能变）；`agent` 模式靠自武装 + re-arm。漏唤醒退回"下次活动才收到"、不丢，非保证送达。
-- **`channel` 推送**：CC channels 须 `--dangerously-load-development-channels`（或等效补丁）生效；不带标志服务器仍连（纯推送泵、无工具）、推送静默丢弃。广播经 channel 唯 `wake:true`（专门惊群广播）才推/醒，`wake:false` 广播永不经 channel（§8）。`channel` 自身从不 commit。机制随版本可能变。
+- **`channel` 推送**：CC channels 须 `--dangerously-load-development-channels`（或等效补丁）生效；不带标志服务器仍连（纯推送泵、无工具）、推送静默丢弃。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信），`wake:false` 永不经 channel（钩子活动时投递，§8）；广播双水位之 `chan` 键由 channel 单写、私信 `claim(expectWake=true)`。`channel` 自身从不 `commit` 广播。机制随版本可能变。
 - **subagent 非邻居**：Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，不能作可寻址独立通信方（至多借宿主单向代发）。详见 [SUBAGENT.md](SUBAGENT.md)。
