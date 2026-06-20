@@ -69,7 +69,7 @@
 |---|---|---|
 | **SessionStart 钩子** | 认领别名、**自动加入项目室**、各房间双水位基线、GC、onboarding | 新增自动 join 项目室;游标基线改 per-room 双水位 |
 | **chat MCP server** | 工具(send / list / status / query / lock / **list_rooms / list_room_members / manage_room / update_room_members**)+ **周期 beat 存活** | 新增 4 个房间工具与 beat;`lock(wait)` 改同步等待 + 失败重试 |
-| **channel MCP server** | 投递**一切 `wake:true` 消息**(私信 + 任意房间),`.notification()` resolve 即提交(私信 claim、室消息推 `chan` 水位) | 由纯推送泵改为「推送即提交」;按成员房间集扫描;watch 改 Redis keyspace |
+| **channel MCP server** | 投递**一切 `wake:true` 消息**(私信 + 任意房间),**逐条 `await notification()` resolve 后立即提交**(私信 claim、室消息推 `chan` 键),任一条 reject 即停在它之前——**绝不批量推、末尾一次写水位** | 由纯推送泵改为「逐条 await-提交」;按成员房间集扫描;watch 改 Redis keyspace |
 | **残留投递钩子(PostToolUse/Stop)** | 投递**一切 `wake:false` 消息**(私信 + 任意房间)并提交(私信 claim、室消息推 `hook` 水位) | 由「投递一切 + 去重」瘦身为「只投 wake:false」 |
 
 ## 5. 房间成员管理(最小接口:3 个扁平工具)
@@ -103,7 +103,7 @@
 | 房间成员 | `<ns>:room:<rid>:members`(SET 别名) | 项目室含全体 |
 | 房间注册 | `<ns>:rooms`(SET of rid)+ `room:<rid>:meta`(HASH `{name, description, created_ts, creator}`) | 列举 / GC;`description` 必有,`list_rooms` 展示 |
 | 会话所在房间 | `<ns>:member:<别名>:rooms`(SET of rid) | pump 快查 |
-| **per-(会话,房间)双水位** | `<ns>:roomcur:<sid>:<rid>`(HASH `{chan,hook}`) | 见 §7 |
+| **per-(会话,房间)双水位** | `<ns>:roomcur:chan:<sid>:<rid>` 与 `<ns>:roomcur:hook:<sid>:<rid>`(**两个独立 KV 键**)| 见 §7;拆两键=单写者隔离(channel 只写 chan 键、钩子只写 hook 键),**不可合并为一键两字段** |
 | 别名映射 / 存活 | `<ns>:self:<sid>` / liveness `beat_ts`(服务端 epoch-ms) | 不变 |
 | 锁 / 订阅 | `<ns>:lock:<id>` / `<ns>:locksub:<id>:<sid>` | 不变 |
 
@@ -122,7 +122,7 @@
 - **各自推过一切**:两水位都单调推进到自己扫过的 max `_order`(投自己那类、跳过另一类)。
 - **无 stranding**:`hook` 独立于 `chan`——`_order=8` 的 wake:false 即使 `chan` 已到 10,钩子仍按 `hook<8` 正常投递。单游标做不到、当年需 chancursor+Base 绕开的「稀疏跳过」,双水位结构上根除。
 - **无双显**:wake:true 仅 channel 投、wake:false 仅钩子投。
-- **无竞争**:`chan` 与 `hook` 是 HASH 不同字段、由不同进程写,语义上不同键 → 零跨进程 RMW(配 `HSET` 字段级原子)。
+- **无竞争(修订·CRITICAL)**:`chan` 与 `hook` 存为**两个独立 KV 键**(`roomcur:chan:<sid>:<rid>` / `roomcur:hook:<sid>:<rid>`),channel 进程只写 chan 键、钩子进程只写 hook 键 → **单写者隔离、零跨进程 RMW**。⚠️**绝不可**合并为一个 key 的两个字段:现 KV 适配器的 `put/patch` 是整 key JSON 的 GET→decode→SET(非字段级 HSET),两进程并发写同一 key 会 last-write-wins 互相覆盖水位 → 双显 + 永不 GC。这是现 cursor/chancursor 分键正确性的同一来源。
 - **私信**:仍 maildir(per-message claim)。channel claim 它推的 `wake:true` 私信、钩子 claim 它投的 `wake:false` 私信——**按 wake 互斥认领**,各认各的、无竞争(per-message claim 天然分轨,无需双水位)。
 - **去重彻底消失**:channel 独占一切 `wake:true`、钩子独占一切 `wake:false`——**按 wake 轴互斥、零重叠**(私信与室消息皆然)。
 
@@ -163,7 +163,7 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 
 ## 11. GC
 
-- **室消息**:一条在「所有成员的相关水位越过它」后可清——wake:true 看各成员 `chan`、wake:false 看各成员 `hook`。纯空闲成员不推进 `hook` → 其未消费 wake:false 消息保留至其活动或死亡。
+- **室消息(修订·CRITICAL+HIGH)**:一条可清 ⟺ **既超绝对保留期下限、又被所有「活成员」的相关水位越过**。① **绝对保留期下限**(像私信 `cur` 7 天):无条件保留 N 天,GC 只清「既越过又超期」的——给晚加入者确定的 query 补课窗口,把「补课历史可达」与「水位 GC」解耦(否则 F4:join 基线=max 被 GC 读作『已越过=可清』→ 旧成员推进/死亡即蒸发历史 → 补课补空)。② **只看活成员**:水位投票只取 `onlineAliases` 活成员(同现 `gcBroadcast` 不变量),死/空闲成员不 pin(否则单会话→项目室无界堆积)。③ **GC 顺序**:room-消息 GC 在 `gcDeadSessions` 之后跑、按清理后活成员集重算。
 - **私信**:`cur` 按 `claimed_ts` 保留期清,`new` 永不清。
 - **房间**:无成员且空的命名室可清;项目室常驻。
 - **死会话**:清残留(`self`/各房间水位/状态/信箱/locksub/成员集条目),驱动自 liveness ageMs。
@@ -172,7 +172,8 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 ## 12. 并发分析
 
 - **私信**:channel 独占投递+claim → 单写者。
-- **室消息**:channel 写 `roomcur.chan`、钩子写 `roomcur.hook`(HASH 不同字段)→ 无共享可变写。
+- **室消息**:channel 写 `roomcur:chan:*` 键、钩子写 `roomcur:hook:*` 键(**两个独立 KV 键**,非一键两字段)→ 单写者隔离、无共享可变写。
+- **私信(修订·HIGH)**:claim 的 wake 分轨须**后端强制**——`CLAIM_LUA` 携 `expectWake` 谓词(`HGET` 消息体后 `if m.wake ~= expectWake then return -1`),使「channel 只认领 wake:true、钩子只认领 wake:false」成为单 Lua 原子性质,而非两进程 JS 纪律。(互斥来自 CLAIM_LUA 单段原子,**非 O_EXCL**——Redis 后端无 O_EXCL。)
 - **锁**:`acquireExclusive` 单 Lua 原子;同步等待者各自阻塞、释放方原子交接。
 - **成员集**:join/leave/invite 是 Redis SET 原子操作(SADD/SREM)。
 - **残余良性属性**:水位单调取 max、claim 内核级幂等 → 边缘交错最坏=良性重投,绝不丢/坏。
@@ -221,3 +222,41 @@ reply         无机械——channel 投递回复即完成
 ```
 
 **净效果**:三层消息(私信/聊天室/项目室)统一 over Redis 单后端;wake 是每条消息的属性、与目标正交;投递+提交收口为「channel 投一切 wake:true 并 send-resolve 提交、钩子投一切 wake:false」,per-room 双水位根除 stranding/双显/竞争;lock 同步等待+重试,reply 自然消解;整个 idle-rewake/transient-wait/去重/FS 子系统蒸发。patched-only 与 send-resolve 窄缝为已接受前提。
+
+## 17. 对抗审计:发现与修订(四路独立复审,实现前置)
+
+设计冻结前经四路独立对抗 subagent 复审(并发/正确性、完整性/回归、平台可行性、房间模型/接口)。下表汇总,**CRITICAL/HIGH 必须在实现前解决**。已折进正文的标「已修订」,需用户裁决的标「⊳待定」。
+
+### 已修订(答案明确,已改正文)
+
+| # | 严重度 | 发现 | 修订 |
+|---|---|---|---|
+| A1 | CRITICAL | 双水位「HSET 字段级原子」是事实错误:`roomcur` 走 `kv.put/patch`=整 key JSON GET→SET,两进程并发写同键不同字段 last-write-wins 互覆 → 双显+永不 GC | §6/§7/§12:拆成 `roomcur:chan:*` / `roomcur:hook:*` **两个独立 KV 键**,单写者隔离 |
+| A2 | CRITICAL | F4:join 基线=max 与 GC「所有成员越过」相互抵消 → 新成员一加入即把历史标记可清 → query 补课补空 | §11:GC 改「既超**绝对保留期下限**、又被**所有活成员**水位越过」才清;基线只用于投递不参与 GC 投票 |
+| A3 | HIGH | 批量 pump:推送 reject 但水位前进 / 崩在批末→整批双显 | §4:**逐条 await-resolve 后提交**,任一 reject 停在其前;不批量末尾写水位 |
+| A4 | HIGH | 私信 wake 分轨无后端强制(靠两进程 JS 纪律);文档「O_EXCL」描述 Redis 是错的 | §7:`CLAIM_LUA` 携 `expectWake` 谓词,分轨成单 Lua 原子性质;措辞改 CLAIM_LUA |
+| A5 | HIGH | wake:false 室消息被单个空闲成员卡住永不 GC → 项目室无界堆积 | §11:绝对保留期下限 + room-GC 只看活成员 |
+
+### 待用户裁决(触及既有指令或需选型)
+
+- **⊳P1 presence 风暴(F3,触及「加入/退出总产生 wake:false 背景消息」指令)**:审计指出该背景消息若进消息流,会 ① 污染 `query` 历史、② 作为 wake:false 未读注入每个会话上下文(噪声)、③ **死亡 leave 的 `from` 无法解析**(死者 sid 已被 GC,而「from 由 sid 解析」)。**选项**:(a) presence 不物化进消息流,改由 liveness 派生(`list` 已显示在线),放弃「背景消息」形态;(b) 保留背景消息但设 `kind:'presence'`——排除出 query 默认视图、不当未读注入、短保留期,且死亡 leave 用「系统」身份或干脆不发(离线由 liveness 反映)。**默认倾向 (b)**,需你确认。
+- **⊳P2 `to` 命名空间消歧(F2a,HIGH)**:别名/房间名/"broadcast" 共用同一正则 → 房间 `deploy` 与别名 `deploy` 字面无法区分 → 静默错投。**选项**:显式前缀(`@别名` / `#房间` / `broadcast`)、或独立 `to_kind` 参数、或房间名强制独立命名空间。**默认倾向前缀**。
+- **⊳P3 权限/属主模型(F2b/F5)**:当前任何人可 kick 任何人、改任何房间描述、leave/kick 项目室。**选项**:用 meta 已有的 `creator` 做最小属主(仅 creator 可改描述/kick),`update_room_members` 硬拒 `room=__project__`(项目室成员只由 SessionStart/death-GC 管)。**默认倾向采纳**。
+
+### 已记录为接受降级 / 实现注意(MEDIUM)
+
+- **reply 超时/对端 DEAD 主动告知丢失(2b/4b)**:end-turn 模型下不死锁,但同步请求-应答从「保证有结局」降为「best-effort,可能石沉大海」。**显式声明为已接受降级**(§8.1 不是「无需超时」而是「放弃超时告知」)。
+- **`repliedRefsBy` 须保留**(4c):它服务 `query(unanswered)`、与 reply-watcher 无关;§14 删 `hasReply`/`maxInboxId`/`hasFromAfter` 时**勿连带删 `repliedRefsBy`**。
+- **AMBIGUOUS 三态存活漂移(1a/5b)**:chat server 独立 beat 永新鲜 → 卡死会话判 ENGAGED、死者锁/别名回收变慢(靠 `LOCK_HOLD_TTL` 兜底)。
+- **SessionStart 仍打首次 beat**(5a):作冷启播种,chat server 周期 beat 作续命——否则 server 冷启(首次 `npm ci` 可能 >30s)期间会话判离线、`send` 撞在线门。
+- **lock(wait) 措辞**(并发4):notify=all 本质是惊群(只是 `acquireExclusive` 原子兜成无双授),非「无惊群」;`LOCK_WAIT_TIMEOUT` 压到 25~50s 抢在任何 CC 侧超时前主动返回。
+- **redis 在钩子路径保持懒加载**(平台5):只在 MCP server 路径顶层 import;钩子仍 `await import` + 哨兵,守「钩子零依赖」契约。
+- **room `list` 增量下推**(平台3):`ZRANGEBYSCORE (chan +inf` 拉增量,勿每轮 O(N·K) 全量重扫;房间层 SADD/SREM/SMEMBERS/room-kind 是净新增适配器原语。
+- **reply×房间线程语义(F1)**:`send(to=房间, reply_to=#X)` 合法;`reply_to` 解析域=「同房间流 + 自己私信箱」;删「reply 就是私信」的以偏概全表述。
+- **房间寻址按 rid(F2d)**:`send`/`query` 一律按 rid,name 仅展示、`manage_room` 可改 name 不断链;文档统一 rid。
+- **房间解散(F2c)**:加显式 dissolve 或「无成员即可清(历史随房间走)+ 保留期」,避免「无成员但有历史」永驻 Redis。
+- **pump N 扇出 / 「即时可见」实为下一轮(F6)**:keyspace 用 `room:*:z` 单 pattern 过滤;invite+wake:true 须有不依赖 pump 先就绪的兜底(如同时写被邀者私信箱);限单会话房间数。
+
+### 审计确认 sound 的部分(未能破坏)
+
+SDK 不杀长 handler **且 stdio 请求并发**(同步 lock-wait 不堵 send/list,比假设更稳);send-resolve 措辞与源码精确一致;keyspace 已正确降级 best-effort+轮询兜底;stdio idle beat 有运行先例;claim/lock 双授不可能(单 Lua 原子);wake publish 后不可变。**凡押「单段 Lua / 单键单写者」处皆扎实;被破开的全是押「两进程各自守纪律」处**——这是本设计的核心教训:正确性须落在后端原子原语,不可寄于跨进程约定。
