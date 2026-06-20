@@ -16,7 +16,7 @@
 
 1. **三层消息,统一寻址。** 私信(1对1)/ 聊天室(命名子集)/ 项目室(全员、自动加入,即原「广播」)。三层共用同一条投递管道,只是成员集不同。
 2. **一切唤醒皆消息,皆经 channel 投递。** 消除「内容晚一个钩子边界」的盲动窗口(content-at-wake)。
-3. **谁投递谁提交,提交即发送完成时。** channel 投私信 + wake:true 室消息,发送完成即提交;残留钩子投 wake:false 室消息。**无第二本游标、无去重层。**
+3. **谁投递谁提交,提交即发送完成时。** channel 投一切 `wake:true`、钩子投一切 `wake:false`,发送完成即提交。**无第二本游标、无去重层。**
 4. **读状态按「投递者 × 房间」分轨,绝不共享可变水位。** channel 与钩子写不同 KV 键,从根上消除跨进程 RMW 竞争。
 5. **等待不阻塞架构。** reply 消解为「channel 投递回复」;lock 等待用同步 MCP handler(失败重试)。删除整个 transient-wait/idle-rewake 子系统。
 6. **存活来自『就是会话本身』的进程。** chat MCP server(stdio、寿命≈会话)周期 beat,单一 liveness 源。
@@ -24,26 +24,42 @@
 
 ## 2. 三层消息模型(核心)
 
-| 层 | 寻址 | 成员 | 加入方式 | 唤醒默认 |
-|---|---|---|---|---|
-| **私信** | `to=<别名>` | 收发双方 | —— | 始终唤醒(定向) |
-| **聊天室** | `to=<房间名>` | 显式成员集 | 自己 `join` 或被他人 `invite`(拉入) | `wake:true`(成员已自愿在内) |
-| **项目室(=广播)** | `to="broadcast"`(= 房间 `__project__`) | **全体,自动加入** | SessionStart 自动 join | `wake:false`(防惊群) |
+消息有**两个正交的轴**:**目标(to)** 决定收件集,**wake(每条消息)** 决定是否唤醒。两轴独立组合。
+
+### 2.1 目标轴(收件集)
+
+| 层 | 寻址 | 成员 | 加入方式 |
+|---|---|---|---|
+| **私信** | `to=<别名>` | 收发双方 | —— |
+| **聊天室** | `to=<房间名>` | 显式成员集 | 自己 `join` 或被他人 `invite`(拉入) |
+| **项目室(=广播)** | `to="broadcast"`(= 房间 `__project__`) | **全体,自动加入** | SessionStart 自动 join |
 
 - **广播并入聊天室**:原「广播」就是「全员自动加入的项目室」。`to="broadcast"` 是房间 `__project__` 的便捷别名。
-- **私信保持独立**:1对1、始终唤醒、独立信箱——不强行并入房间抽象(房间「居于私信与广播之间」,两端各自保留)。
-- **wake 标志仍是 per-message**:任何室消息可标 `wake:true/false`;默认值随房间类型(项目室 `wake:false` 防惊群、命名室 `wake:true`)。
+- **私信保持独立**:1对1、独立信箱——不强行并入房间抽象(房间「居于私信与广播之间」,两端各自保留)。
 
-## 3. 唤醒模型(全部经消息或同步 handler)
+### 2.2 wake 轴(每条消息,与目标正交)
 
-| 唤醒类别 | 机制 | 由谁 |
+**wake 是每条消息的属性,不是房间/目标的属性。** 任一目标的消息都可独立标 `wake:true/false`:
+
+| wake | 投递 | 由谁 |
 |---|---|---|
-| 私信到达 | channel 推送(content-at-wake) | channel |
-| 室消息 `wake:true`(含项目室惊群广播) | channel 推送给在线成员 | channel |
-| 室消息 `wake:false`(项目室普通广播为主) | **不唤醒**,成员活动时钩子投递 | 钩子 |
-| reply 到达 | **就是一条私信**,channel 照常推送 | channel(无专门机械) |
-| 被拉入房间 | 「你已被加入房间 X」作为一条消息 → channel 推送 | channel |
-| lock 释放/交接 | **同步 MCP handler** 阻塞 WatchPort,锁可得即返回;超时返 ❌ → 模型重试 | chat server handler |
+| `wake:true` | channel 推送给**在线**收件人(content-at-wake、唤醒) | channel |
+| `wake:false` | 收件人**活动时**由钩子投递(不唤醒) | 钩子 |
+
+- 组合自由:`私信+wake:false`(FYI 不必现在回)、`项目室+wake:true`(有意惊群全员)、`项目室+wake:false`(普通广播)均成立。
+- **房间不存任何 wake 属性**;`send` 省略 wake 时取一个全局默认(建议 `false`=保守不惊群,opt-in `wake:true`)——这是 send 调用的默认,非房间继承。
+
+## 3. 唤醒模型(由 wake 轴决定,与目标无关)
+
+**统一规则:channel 投一切 `wake:true`(含私信/任意房间)、钩子投一切 `wake:false`。** 目标只决定收件集,不影响是否唤醒。
+
+| 来源 | wake | 机制 | 由谁 |
+|---|---|---|---|
+| 任意目标的消息 | `wake:true` | channel 推送给在线收件人(content-at-wake) | channel |
+| 任意目标的消息 | `wake:false` | 收件人活动时投递,**不唤醒** | 钩子 |
+| reply 到达 | (随原 send 的 wake) | **就是一条私信**,按其 wake 走上面规则 | channel/钩子 |
+| 加入/退出房间(含被拉入) | `wake:false` | 一条背景室消息「X 加入/退出」,成员活动时见、不唤醒 | 钩子 |
+| lock 释放/交接 | —— | **同步 MCP handler** 阻塞 WatchPort,锁可得即返回;超时返 ❌ → 模型重试 | chat handler |
 
 **不再存在**:idle-rewake / asyncRewake / task-notification / agent-mode watcher / `.waits` / settleWaits / 复合谓词。
 
@@ -53,18 +69,19 @@
 |---|---|---|
 | **SessionStart 钩子** | 认领别名、**自动加入项目室**、各房间双水位基线、GC、onboarding | 新增自动 join 项目室;游标基线改 per-room 双水位 |
 | **chat MCP server** | 工具(send / list / status / query / **room** / lock)+ **周期 beat 存活** | 新增 `room` 工具与 beat;`lock(wait)` 改同步等待 + 失败重试 |
-| **channel MCP server** | 投递 **私信 + 所有房间的 wake:true 消息**,`.notification()` resolve 即提交(私信 claim、室消息推 `chan` 水位) | 由纯推送泵改为「推送即提交」;按成员房间集扫描;watch 改 Redis keyspace |
-| **残留投递钩子(PostToolUse/Stop)** | 仅投递 **wake:false 室消息** 并提交 `hook` 水位 | 由「投递一切 + 去重」瘦身为「只投 wake:false 室消息」 |
+| **channel MCP server** | 投递**一切 `wake:true` 消息**(私信 + 任意房间),`.notification()` resolve 即提交(私信 claim、室消息推 `chan` 水位) | 由纯推送泵改为「推送即提交」;按成员房间集扫描;watch 改 Redis keyspace |
+| **残留投递钩子(PostToolUse/Stop)** | 投递**一切 `wake:false` 消息**(私信 + 任意房间)并提交(私信 claim、室消息推 `hook` 水位) | 由「投递一切 + 去重」瘦身为「只投 wake:false」 |
 
 ## 5. 房间成员管理
 
+- **成员变更总是产生一条 `wake:false` 背景消息**(发往该房间):成员活动时看到「谁加入/退出」、**不被惊群唤醒**。这是 wake 轴的自然用法(背景信息=wake:false)。
 - **`room` 工具**(action 分发,似 lock):
-  - `join(name)` —— 自己加入;把别名加进 `room:<rid>:members`、把房间加进 `member:<alias>:rooms`,水位基线置房间当前 max(默认不回放历史)。
-  - `leave(name)` —— 自己退出。
-  - `invite(name, alias)` —— **拉入他人**;加成员 + 向被拉入者发一条系统私信「你已被加入房间 X」(channel 唤醒之)。
+  - `join(name)` —— 自己加入;把别名加进 `room:<rid>:members`、房间加进 `member:<alias>:rooms`,水位基线置房间当前 max(默认不回放历史)→ 发 `wake:false`「X 加入房间」。
+  - `leave(name)` —— 自己退出 → 发 `wake:false`「X 退出房间」。
+  - `invite(name, alias)` —— **拉入他人**:替对方加成员(代为 join)→ 发 `wake:false`「X 被 Y 拉入房间」。**不额外 wake**——被拉入者随房间活动看到;若邀请方想立刻唤起注意,另发一条 `wake:true` 消息(wake 由发送者按需决定,正交)。
   - `list()` —— 列我所在房间 + 各房间成员。
-- **项目室**:`rid="__project__"`,SessionStart 自动 join(materialized,与命名室同构)→ 全员语义即原广播。
-- **成员变更对 pump 即时可见**:channel pump 每轮重读 `member:<alias>:rooms`,故被拉入后立即开始监听该房间。
+- **项目室**:`rid="__project__"`,SessionStart 自动 join → 同样发 `wake:false`「X 加入」(给全员背景式 presence)。会话死亡的离线由 liveness 反映,death-GC 可 best-effort 发「X 退出」。
+- **成员变更对 pump 即时可见**:channel pump 每轮重读 `member:<alias>:rooms`,被拉入后立即开始监听该房间。
 
 ## 6. 数据模型(Redis 单后端)
 
@@ -97,8 +114,8 @@
 - **无 stranding**:`hook` 独立于 `chan`——`_order=8` 的 wake:false 即使 `chan` 已到 10,钩子仍按 `hook<8` 正常投递。单游标做不到、当年需 chancursor+Base 绕开的「稀疏跳过」,双水位结构上根除。
 - **无双显**:wake:true 仅 channel 投、wake:false 仅钩子投。
 - **无竞争**:`chan` 与 `hook` 是 HASH 不同字段、由不同进程写,语义上不同键 → 零跨进程 RMW(配 `HSET` 字段级原子)。
-- **私信**:仍 maildir,channel 投后 claim;钩子不碰私信 → 单写者,无竞争、无去重。
-- **去重彻底消失**:私信仅 channel、室 wake:true 仅 channel、室 wake:false 仅钩子——投递者互斥、零重叠。
+- **私信**:仍 maildir(per-message claim)。channel claim 它推的 `wake:true` 私信、钩子 claim 它投的 `wake:false` 私信——**按 wake 互斥认领**,各认各的、无竞争(per-message claim 天然分轨,无需双水位)。
+- **去重彻底消失**:channel 独占一切 `wake:true`、钩子独占一切 `wake:false`——**按 wake 轴互斥、零重叠**(私信与室消息皆然)。
 
 ## 8. 等待模型
 
@@ -185,8 +202,8 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 三层消息    私信(1-1) / 聊天室(命名子集,join/invite) / 项目室(全员自动加入=广播)
 SessionStart  身份 / 自动加入项目室 / 各房间双水位基线 / GC / onboarding
 chat server   工具(send/list/status/query/room/lock) + 周期 beat(单一存活源)
-channel       投私信 + 所有房间 wake:true,send-resolve 即提交(claim / roomcur.chan)
-残留钩子      仅投 wake:false 室消息,提交 roomcur.hook
+channel       投一切 wake:true(私信+任意房间),send-resolve 即提交(claim / roomcur.chan)
+残留钩子      投一切 wake:false(私信+任意房间),提交(claim / roomcur.hook)
 lock(wait)    同步 MCP handler,失败重试
 reply         无机械——channel 投递回复即完成
 后端          Redis 单一(删 FS / 无 sqlite)
@@ -194,4 +211,4 @@ reply         无机械——channel 投递回复即完成
                  DELIVERY_MODE / 去重 / 单 cursor / FS 适配器 / 后端选择 ——
 ```
 
-**净效果**:三层消息(私信/聊天室/项目室)统一 over Redis 单后端;投递+提交收口为「channel 投私信+wake:true 并 send-resolve 提交、钩子投 wake:false」,per-room 双水位根除 stranding/双显/竞争;lock 同步等待+重试,reply 自然消解;整个 idle-rewake/transient-wait/去重/FS 子系统蒸发。patched-only 与 send-resolve 窄缝为已接受前提。
+**净效果**:三层消息(私信/聊天室/项目室)统一 over Redis 单后端;wake 是每条消息的属性、与目标正交;投递+提交收口为「channel 投一切 wake:true 并 send-resolve 提交、钩子投一切 wake:false」,per-room 双水位根除 stranding/双显/竞争;lock 同步等待+重试,reply 自然消解;整个 idle-rewake/transient-wait/去重/FS 子系统蒸发。patched-only 与 send-resolve 窄缝为已接受前提。
