@@ -68,7 +68,7 @@
 | 组件 | 职责 | 变化 |
 |---|---|---|
 | **SessionStart 钩子** | 认领别名、**自动加入项目室**、各房间双水位基线、GC、onboarding | 新增自动 join 项目室;游标基线改 per-room 双水位 |
-| **chat MCP server** | 工具(send / list / status / query / lock / **list_rooms / list_room_members / update_room_members**)+ **周期 beat 存活** | 新增 3 个房间工具与 beat;`lock(wait)` 改同步等待 + 失败重试 |
+| **chat MCP server** | 工具(send / list / status / query / lock / **list_rooms / list_room_members / manage_room / update_room_members**)+ **周期 beat 存活** | 新增 4 个房间工具与 beat;`lock(wait)` 改同步等待 + 失败重试 |
 | **channel MCP server** | 投递**一切 `wake:true` 消息**(私信 + 任意房间),`.notification()` resolve 即提交(私信 claim、室消息推 `chan` 水位) | 由纯推送泵改为「推送即提交」;按成员房间集扫描;watch 改 Redis keyspace |
 | **残留投递钩子(PostToolUse/Stop)** | 投递**一切 `wake:false` 消息**(私信 + 任意房间)并提交(私信 claim、室消息推 `hook` 水位) | 由「投递一切 + 去重」瘦身为「只投 wake:false」 |
 
@@ -78,12 +78,14 @@
 
 | 工具 | 类型 | 作用 |
 |---|---|---|
-| `list_rooms` | 只读 | 列房间:**名 + 描述** + 成员数 + 我是否在内(描述使 agent 知道每个房间的用途) |
+| `list_rooms` | 只读 | 列房间:**名 + 描述** + 成员数 + 我是否在内 |
 | `list_room_members` | 只读 | 列某房间成员 |
-| `update_room_members(room, add?, remove?, description?)` | 写 | 改成员集 + 设/改房间描述——**单工具收编 join/leave/invite/kick + 建房命名** |
+| `manage_room(room, description?)` | 写 | **建房 或 更新房间信息**:不存在→创建(创建者自动加入)、已存在→更新其描述 |
+| `update_room_members(room, add?, remove?)` | 写 | **改成员集**——收编 join/leave/invite/kick |
 
-- **房间必有描述**:`description` 说明房间用途/话题,**首次创建时设**(随首个 `add` 一并传)、可后续更新;`list_rooms` 展示之,使 agent 据描述判断该不该发言/拉人。项目室描述固定(如「项目级,全员自动加入」)。
-- **`update_room_members` 映射**:`join`=`add` 自己 / `leave`=`remove` 自己 / `invite`(拉入)=`add` 他人 / `kick`=`remove` 他人。首次 `add` 即建房(须带 `description`);移除最后成员可 GC 房间。`from` 由 sid 解析(不接受自报,同 send/lock)。
+- **房间必有描述**:`description` 说明房间用途/话题,由 **`manage_room` 建房时设、可后续 `manage_room` 更新**;`list_rooms` 展示之,使 agent 据描述判断该不该发言/拉人。项目室描述固定(如「项目级,全员自动加入」)。
+- **`manage_room`**:`room` 不存在 → 创建并把创建者自动 `add` 进成员;已存在 → 更新其 `description`/`name`。空房间由 GC 回收。
+- **`update_room_members` 映射**(房间须已由 `manage_room` 创建):`join`=`add` 自己 / `leave`=`remove` 自己 / `invite`(拉入)=`add` 他人 / `kick`=`remove` 他人。`from` 由 sid 解析(不接受自报,同 send/lock)。
 - **成员变更总是产生一条 `wake:false` 背景消息**(发往该房间):每个 add → 「X 加入房间」、每个 remove → 「X 退出房间」;成员活动时看到、**不惊群**。拉入**不额外 wake**——要唤起注意另发一条 `wake:true`(wake 由发送者按需,正交)。
 - **发消息/查历史不新增接口**:`send(to=<房间名>)` 发室消息,`query(channel=room:<名>)` 查室历史——复用现有工具。
 - **项目室**:`rid="__project__"`,SessionStart 自动 `add` 自己(内部调用,不占工具面)→ 同样发 `wake:false`「X 加入」背景 presence;会话死亡离线由 liveness 反映,death-GC 可 best-effort 发「X 退出」。
@@ -193,7 +195,7 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 - `lib/storage/.../message`:`{kind:'broadcast'}` 泛化为 `{kind:'room', rid}`;`broadcast` = `rid:'__project__'`。
 - `lib/watch.mjs`:`runWatcher`/`runCondition`/`claimWatchPid` 删;**`WatchPort.waitForChange`(Redis)保留**。
 - `mcp/channel-server.impl.mjs`:pump 按成员房间集扫描,推 + send-resolve 后 claim/推 `chan`;watch 改 Redis keyspace。
-- `mcp/neighbors-server.impl.mjs`:新增 3 个房间工具(`list_rooms`/`list_room_members`/`update_room_members`)、`beat` 循环;`lock(wait)` 改同步 + 重试;`send` 支持 `to=房间名`、`query` 支持 `channel=room:<名>`。
+- `mcp/neighbors-server.impl.mjs`:新增 4 个房间工具(`list_rooms`/`list_room_members`/`manage_room`/`update_room_members`)、`beat` 循环;`lock(wait)` 改同步 + 重试;`send` 支持 `to=房间名`、`query` 支持 `channel=room:<名>`。
 - `hooks/hooks.json`:删 asyncRewake 武装;PostToolUse/Stop 仅留瘦身投递钩子。
 
 **保留**:`_exit-on-disconnect.mjs`(共享)、SessionStart、locks/locksub、Redis 端口、`WatchPort`。
@@ -207,7 +209,7 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 ```
 三层消息    私信(1-1) / 聊天室(命名子集,join/invite) / 项目室(全员自动加入=广播)
 SessionStart  身份 / 自动加入项目室 / 各房间双水位基线 / GC / onboarding
-chat server   工具(send/list/status/query/lock + list_rooms/list_room_members/update_room_members) + 周期 beat
+chat server   工具(send/list/status/query/lock + list_rooms/list_room_members/manage_room/update_room_members) + 周期 beat
 channel       投一切 wake:true(私信+任意房间),send-resolve 即提交(claim / roomcur.chan)
 残留钩子      投一切 wake:false(私信+任意房间),提交(claim / roomcur.hook)
 lock(wait)    同步 MCP handler,失败重试
