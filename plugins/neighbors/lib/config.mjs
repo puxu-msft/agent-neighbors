@@ -43,9 +43,10 @@ export const requestDefaultTimeout = () => intOption('REQUEST_DEFAULT_TIMEOUT', 
 // 每会话并存 transient watcher 上限。
 export const maxTransientWatchers = () => intOption('MAX_TRANSIENT_WATCHERS', 4)
 
-// 作用域（分类型，非数值）：repo / worktree（默认）。
+// 作用域（分类型，非数值）：repo（默认）/ worktree。redis 后端:repo→namespace=repoKey(跨机/跨worktree共享);
+// worktree→namespace 追加顶层路径判别子(本地隔离,opt-in)。见 conn.mjs namespaceKeyFor。
 export function neighborsScope() {
-  return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'repo' ? 'repo' : 'worktree'
+  return (process.env.CLAUDE_PLUGIN_OPTION_SCOPE ?? '').trim().toLowerCase() === 'worktree' ? 'worktree' : 'repo'
 }
 
 // 广播是否触发 idle 唤醒已改为**请求级**（send/reply 的 wake 参数，存于消息 m.wake），不再是插件配置。

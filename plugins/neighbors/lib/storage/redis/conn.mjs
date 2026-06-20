@@ -1,6 +1,8 @@
 // common/lib/storage/redis/conn.mjs
 // 懒加载单例 node-redis v4 客户端 + 键前缀。仅在选择 redis 后端时被加载/连接。
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { neighborsScope } from '../../config.mjs'
 let _client = null
 let _connecting = null
 
@@ -42,16 +44,16 @@ export async function getRedisClient() {
   }
 }
 
-// 键前缀的 namespace = 跨机稳定的 repoKey（§7 跨机）：
-//  1) 显式 CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE（部署级覆盖；不缓存，使测试可逐文件切换）；
-//  2) 否则派生 git 根提交哈希（同一仓库的所有克隆/机器一致——本地路径不行：各机路径不同会各自成一命名空间）；
-//  3) 再否则 'local' 兜底（非 git / git 不可用）。按 cwd 缓存（git 子进程开销）。
-// per-cwd 缓存:find-session global 模式跨多个项目 cwd 派生 namespace 时,避免每条注册表 cwd 都 fork 一次 git。
+// 键前缀的 namespace = 作用域感知（scope 阶段）。优先级:
+//  1) 显式 CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE（部署级覆盖,verbatim 作整 namespace;不缓存,测试可逐文件切换）;
+//  2) repo 作用域（默认）→ 根提交哈希(同仓库所有克隆/worktree/机器一致——跨机协作主路径);
+//  3) worktree 作用域(opt-in)→ 根提交哈希 + 顶层路径判别子(同 repo 不同 worktree 隔离;路径机器相关→worktree 作用域本地);
+//  4) 非 git → 'local' 兜底。按 cwd 缓存（git 子进程开销）。
 const _repoKeyCache = new Map()
-// 给定 cwd 派生跨机稳定 repoKey（导出供跨 namespace 调用方,如 find-session global 按各会话 cwd 定位其 namespace）。
-export function repoKeyFor(cwd) {
-  const explicit = (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || '').trim()
-  if (explicit) return explicit // 部署级覆盖:所有 cwd 归一到此 namespace（不缓存、现读）
+const _wtDiscCache = new Map()
+function explicitNs() { return (process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE || '').trim() }
+// 根提交哈希(无 explicit;repo 级跨机稳定身份)。
+function rootCommitKey(cwd) {
   const dir = cwd || process.env.NEIGHBORS_PROJECT_DIR || process.cwd()
   if (_repoKeyCache.has(dir)) return _repoKeyCache.get(dir)
   let key = 'local'
@@ -64,16 +66,38 @@ export function repoKeyFor(cwd) {
   _repoKeyCache.set(dir, key)
   return key
 }
-// 当前进程的 namespace = repoKeyFor(本进程 cwd)。
-function repoKey() {
-  return repoKeyFor(process.env.NEIGHBORS_PROJECT_DIR || process.cwd())
+// worktree 判别子 = 顶层路径哈希(机器相关;worktree 作用域本地隔离用)。
+function worktreeDisc(cwd) {
+  const dir = cwd || process.env.NEIGHBORS_PROJECT_DIR || process.cwd()
+  if (_wtDiscCache.has(dir)) return _wtDiscCache.get(dir)
+  let top = dir
+  try {
+    top = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    }).trim() || dir
+  } catch { /* 非 git → 用 cwd 路径 */ }
+  const d = createHash('sha256').update(top).digest('hex').slice(0, 12)
+  _wtDiscCache.set(dir, d)
+  return d
 }
-// 测试用：清缓存的 git 派生 repoKey（切换 NEIGHBORS_PROJECT_DIR / 验证派生分支时）。
-export function __resetRepoKey() { _repoKeyCache.clear() }
+// repo 级身份(explicit||根提交);导出供跨 namespace 调用方(find-session global 按各会话 cwd 定位 repo)。
+export function repoKeyFor(cwd) {
+  return explicitNs() || rootCommitKey(cwd)
+}
+// 作用域感知 namespace（= 键前缀的 ns）。
+export function namespaceKeyFor(cwd) {
+  const ex = explicitNs()
+  if (ex) return ex
+  const repo = rootCommitKey(cwd)
+  return neighborsScope() === 'repo' ? repo : `${repo}.${worktreeDisc(cwd)}`
+}
+// 测试用：清缓存的 git 派生 key（切换 NEIGHBORS_PROJECT_DIR / SCOPE / 验证派生分支时）。
+export function __resetRepoKey() { _repoKeyCache.clear(); _wtDiscCache.clear() }
 
-// 键前缀。{ns} 哈希标签使同一 namespace 的键落在同一 cluster slot（便于未来 Lua 多键原子操作）。
+// 键前缀。整个 namespaceKey 进 {} 哈希标签 → 同 namespace 键落同 cluster slot（多键 Lua 原子）;
+// 不同 worktree namespace → 不同 slot（无跨 namespace 原子需求）。
 export function redisPrefix() {
-  return `neighbors:{${repoKey()}}:`
+  return `neighbors:{${namespaceKeyFor(process.env.NEIGHBORS_PROJECT_DIR || process.cwd())}}:`
 }
 
 // 测试/关闭用：断开并清空单例。

@@ -32,12 +32,13 @@ test('plugin.json 声明 CONTINUATION_CAP 与解析器一致', () => {
 
 test('neighborsScope 防御式解析', () => {
   const K = 'CLAUDE_PLUGIN_OPTION_SCOPE'
-  delete process.env[K]; assert.equal(neighborsScope(), 'worktree')
+  delete process.env[K]; assert.equal(neighborsScope(), 'repo')   // 默认 repo
   process.env[K] = 'repo'; assert.equal(neighborsScope(), 'repo')
   process.env[K] = 'REPO'; assert.equal(neighborsScope(), 'repo')
   process.env[K] = ' repo '; assert.equal(neighborsScope(), 'repo')
-  process.env[K] = 'worktree'; assert.equal(neighborsScope(), 'worktree')
-  process.env[K] = 'xyz'; assert.equal(neighborsScope(), 'worktree')
+  process.env[K] = 'worktree'; assert.equal(neighborsScope(), 'worktree')   // 仅显式 worktree
+  process.env[K] = 'WORKTREE'; assert.equal(neighborsScope(), 'worktree')
+  process.env[K] = 'xyz'; assert.equal(neighborsScope(), 'repo')   // 未知 → 默认 repo
   delete process.env[K]
 })
 test('plugin.json 声明 SCOPE 与解析器一致', () => {
@@ -45,7 +46,7 @@ test('plugin.json 声明 SCOPE 与解析器一致', () => {
   const c = p.userConfig?.SCOPE
   assert.ok(c, 'userConfig.SCOPE 必须存在')
   assert.equal(c.type, 'string')
-  assert.equal(c.default, 'worktree')
+  assert.equal(c.default, 'repo')
 })
 
 test('broadcastMinInterval 防御式解析（秒；默认 0=不限）', () => {

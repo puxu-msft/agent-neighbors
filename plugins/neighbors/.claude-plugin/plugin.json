@@ -19,8 +19,8 @@
     "SCOPE": {
       "type": "string",
       "title": "作用域 (Scope)",
-      "description": "neighbors 作用域：\"worktree\"（默认，按当前工作树/目录锚定）或 \"repo\"（同一 git 仓库的所有 worktree 共享一个 neighbors 空间，需各参与 worktree 都设为 repo）。",
-      "default": "worktree"
+      "description": "neighbors 作用域：\"repo\"（默认，同一 git 仓库的所有 worktree/克隆/机器共享一个 neighbors 空间，跨机协作主路径）或 \"worktree\"（按当前工作树顶层路径隔离，本地、各 worktree 独立）。redis 后端下作用域决定键前缀 namespace。",
+      "default": "repo"
     },
     "DELIVERY_MODE": {
       "type": "string",

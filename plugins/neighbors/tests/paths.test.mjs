@@ -78,9 +78,9 @@ test('SCOPE=repo：worktree 与主仓库锚定到同一 repo 根', () => {
   delete process.env.CLAUDE_PLUGIN_OPTION_SCOPE
 })
 
-test('SCOPE 默认(worktree)：worktree 锚自身', () => {
-  const { wt } = makeRepoWithWorktree()
-  assert.equal(neighborsDirFor(wt), join(wt, '.claude', 'neighbors'))
+test('SCOPE 默认(repo)：worktree 锚到 repo 根', () => {
+  const { repo, wt } = makeRepoWithWorktree()
+  assert.equal(neighborsDirFor(wt), join(repo, '.claude', 'neighbors'))   // 默认 repo:跨 worktree 共享
 })
 
 test('SCOPE=repo 但非 git → 回退默认 startDir', () => {
