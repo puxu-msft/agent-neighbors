@@ -18,7 +18,7 @@
 在线发现：LivenessStore 心跳新鲜度(§6)为真值，~/.claude/sessions/<pid>.json 进程注册表为本机快路径
 ```
 
-- **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。默认后端是 Redis（跨机主路径）；二等 FS 后端（`STORAGE_BACKEND=fs`）写 `<锚>/.claude/neighbors/` 下的文件。
+- **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。后端恒为 Redis（跨机主路径，阶段1 收口后 FS 后端已删）。
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时经存储层读未读并注入上下文（§9）。
 - **唤醒**：会话空闲时由 Stop+SessionStart 钩子以 asyncRewake 后台跑 idle-rewake；有未读（或 transient lock/reply 等待满足）即 exit 2 唤醒（§10，默认开）。
 - **推送**：`neighbors` 插件内置第二个 `channel` server，在 CC 启用 development-channels（`--dangerously-load-development-channels` 或等效补丁）时把邻居新消息实时推入 `<channel>`（§8），与钩子投递共存、自身从不 commit。
@@ -48,58 +48,50 @@
 - **默认 `worktree`**：git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 作锚（同工作树子目录共享）；非 git 用项目目录。同一仓库不同 worktree **默认隔离**。
 - **`repo`（opt-in，`SCOPE=repo`）**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree 共享一个 neighbors 空间。跨 worktree 互通要求**每个参与 worktree 都设 `SCOPE=repo`**。
 
-FS 后端锚点目录：`<锚>/.claude/neighbors/`。
+会话本地 FS 标记目录：`<锚>/.claude/neighbors/`（阶段1 收口后域数据全在 Redis；此目录现仅留会话本地标记文件，如 `.channel/<sid>.live` 频道活性、`.watch/<sid>.pid` idle-watcher 单例 pid——本机作用域、非跨机域数据）。
 
 ## 5. 存储抽象层（`plugins/neighbors/lib/storage/`）
 
-领域逻辑全部 over **5 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，按配置选后端。**Redis 是默认/主路径后端（跨机·原生 pub/sub）；FS 是二等零依赖回退后端（显式 `STORAGE_BACKEND=fs`）**。
+领域逻辑全部 over **5 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，直返对应 Redis 适配器。**Redis 是唯一后端**（跨机·原生 pub/sub）——阶段1 收口已删除 FS 后端与后端选择层（无 sqlite、无回退）。`STORAGE_BACKEND` 不再是后端开关，仅作「redis 地址内联旋钮」（`conn.redisUrl()` 解析其 scheme）。
 
-### 5.1 端口与后端选择
+### 5.1 端口与 Redis 后端
 
 | 端口 | 关键方法 | 职责 |
 |---|---|---|
 | `MessageStore` | `publish(ch,msg)→{order}`、`list(ch)`、`maxId(ch)`、`claim(alias,id)`、`delete`、`listInboxAliases`、`deleteInbox` | 广播/信箱消息读写；`ch`=`{kind:'broadcast'}`/`{kind:'inbox',alias,box:'new'|'cur'}` |
-| `KVStore` | `get/put/delete/patch/casNumber/incr/list`、`createIfAbsent(key,rec)`/`casDelete(key,field,expect)` | 标量 KV：ns ∈ `self\|cursor\|chan\|cont\|status\|alias`（RMW 在 FS 走 `withKeyLock`、Redis 走单 Lua；`createIfAbsent`=O_EXCL/SET NX 缺失即建、`casDelete`=字段守卫条件删，缺失→false） |
-| `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`、`handoff(id,lease,newHolder,newLease,newTs)`、订阅 `subscribe/unsubscribe/listSubscribers/listSubLockIds`；Redis 额外 `acquireExclusive(...)` | 资源区段锁 + 订阅落盘（§11） |
+| `KVStore` | `get/put/delete/patch/casNumber/incr/list`、`createIfAbsent(key,rec)`/`casDelete(key,field,expect)` | 标量 KV：ns ∈ `self\|cursor\|chan\|cont\|status\|alias`（RMW 走单 Lua；`createIfAbsent`=SET NX 缺失即建、`casDelete`=字段守卫条件删，缺失→false） |
+| `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`、`handoff(id,lease,newHolder,newLease,newTs)`、订阅 `subscribe/unsubscribe/listSubscribers/listSubLockIds`、`acquireExclusive(...)` | 资源区段锁 + 订阅落盘（§11） |
 | `LivenessStore` | `beat(sid,fields)`、`freshness(sid)`、`listFresh()` | 心跳/三态存活真值（§6） |
-| `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10） |
+| `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10）；Redis keyspace 通知 + 轮询兜底 |
 
-- **后端选择**（`storage/index.mjs`）：`CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_<PORT>`（每端口覆盖）|| `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`（全局）|| `'redis'`。可逐端口混选。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故 FS 路径不加载 redis 包。
-- **启动期 fail-fast**（`assertBackendReady`）：任一端口选 redis 则启动探测一次连接，不可达即抛清晰错误——MCP server（`runStdio`/`runChannel` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错，及 redis 不可达时 watch 端口退化纯轮询、`timeoutMs=0` 永久挂起。
-- **部署现状**：`STORAGE_BACKEND` 已是 **userConfig 旋钮**（单旋钮吃 scheme：`fs` / `redis` / `redis://host:port` / `rediss://...`，redis 地址内联进取值，不再有独立 `REDIS_URL`）——`plugin.json` 声明 → CC 自动注入 `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND` 到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。`backendFor` 规范化为 `'fs'|'redis'`（非 fs 即 redis），`conn.redisUrl()` 从取值解析连接地址（含 `://` 用之、否则默认本地 `redis://127.0.0.1:6379`）。逐端口 `STORAGE_BACKEND_<PORT>` 与 `NEIGHBORS_NAMESPACE` 仍为 env-only 高级旋钮。
+- **后端**（`storage/index.mjs`）：恒为 Redis——`getKvStore/getMessageStore/getLockStore/getLivenessStore/getWatchPort` 经 `singleton` 直返对应 redis 适配器；`backendFor()` 保留导出但恒返 `'redis'`（供仍调用的代码路径如 find-session 走单路径）。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故纯函数路径（不触发 IO 的工厂调用）不加载 redis 包。
+- **启动期 fail-fast**（`assertBackendReady`）：总是探测一次 Redis 连接，不可达即抛清晰错误——MCP server（`runStdio`/`runChannel` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错、及 redis 不可达时挂起。
+- **部署现状**：`STORAGE_BACKEND` 是 **userConfig 旋钮**，**仅作 redis 地址内联**（单旋钮吃 scheme：`redis` / `redis://host:port` / `rediss://...`，redis 地址内联进取值，不再有独立 `REDIS_URL`；旧的 `fs` 值现等价于「默认本地 redis 地址」、不再切换后端）——`plugin.json` 声明 → CC 自动注入到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。`conn.redisUrl()` 从取值解析连接地址（含 `://` 用之、否则默认本地 `redis://127.0.0.1:6379`）。`NEIGHBORS_NAMESPACE` 仍为 env-only 高级旋钮。
 
 ### 5.2 `_order` 令牌（排序/游标的统一基准）
 
 所有排序、投递游标、channel 去重一律按 **`_order` 令牌**（不再按 `msg.id`）。`publish` 返回 `{order}`、`list` 每条盖 `_order`：
 
-- **FS**：`_order === msg.id`（单机单 ULID 时钟 → 文件名即到达序）。行为零变化、旧游标零迁移。
 - **Redis**：`_order = 全局 INCR seq`（`msg:seq`，到达全序）→ 抗跨机墙钟偏移（ULID 内嵌各机时钟会错序，seq 不会）。
 
-`msg.id`（ULID 串）仍用于 `claim`/去重身份/文件名。
+`msg.id`（ULID 串）仍用于 `claim`/去重身份。
 
-### 5.3 数据布局（FS 后端）与跨机（Redis 后端）
+### 5.3 数据布局（Redis 键）与跨机
 
-| FS 子目录 / Redis 键 | 内容 | 说明 |
+| Redis 键 | 内容 | 说明 |
 |---|---|---|
-| `broadcast/<ulid>.json` ／ `<ns>:msg:broadcast:{z,h}` | 广播消息 | FS 一文件一条；Redis ZSET(score=seq)+HASH(id→JSON) |
-| `inbox/<别名>/{tmp,new,cur}/` ／ `<ns>:msg:inbox:<别名>:<box>` | 点对点(maildir) | `new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`） |
-| `status/<别名>.json` ／ `kv:status:<别名>` | 任务简述 | 原子覆盖，只存最新（含 `ts`） |
-| `.self/<sid>.json` ／ `kv:self:<sid>` | sid→别名（+ 存活）| 别名映射；存活 `beat_ts` 由 LivenessStore 单独建（FS=ISO 串 / Redis=服务端 epoch-ms 数值） |
-| `.cursors/<sid>.json` ／ `kv:cursor:<sid>` | 广播已读水位 | 投递游标；`.cont.json`=续跑链计数 |
-| `.cursors/<sid>.chan.json` | channel 推送游标 | 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`，§8 自管、从不 commit |
-| `.watch/<sid>.pid` | idle-watcher 单例 pid | 防重复武装；`.nudge`=re-arm 节流打点 |
-| `locks/<lockId>.json` | 资源区段锁（§11） | `wx` 原子建；持有别名 + 租约 + `ns`（op/path）；交接=原子替换 |
-| `locksub/<lockId>/<sid>.json` | 锁订阅（§11） | 订阅者 `{alias,sid,ts}`（FIFO）；释放方据此 notify/handoff |
-| `.waits/<sid>/<id>.json` | hook 模式 transient lock/reply 等待（§10） | handler 武装写；idle-rewake 复合谓词据此唤醒；`.resolved/` 存唤醒呈现标记 |
+| `<ns>:msg:broadcast:{z,h}` | 广播消息 | ZSET(score=seq)+HASH(id→JSON) |
+| `<ns>:msg:inbox:<别名>:<box>` | 点对点(maildir 语义) | `new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`），单 Lua 原子搬移（永不 new∩cur） |
+| `kv:status:<别名>` | 任务简述 | 原子覆盖，只存最新（含 `ts`） |
+| `kv:self:<sid>` | sid→别名（+ 存活）| 别名映射；存活 `beat_ts` 由 LivenessStore 单独建（服务端 epoch-ms 数值） |
+| `kv:cursor:<sid>` | 广播已读水位 | 投递游标；`kv:cont:<sid>`=续跑链计数 |
+| `kv:chan:<sid>` | channel 推送游标 | 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`，§8 自管、从不 commit |
+| `lock:<lockId>` | 资源区段锁（§11） | 持有别名 + 租约 + `ns`（op/path）；交接=原子替换 |
+| `locksub:<lockId>:<sid>` | 锁订阅（§11） | 订阅者 `{alias,sid,ts}`（FIFO）；释放方据此 notify/handoff |
 
-- **原子写**：FS 先写 `tmp/` 再 `rename`（同卷原子）；Redis 单 Lua。
-- **跨机正确性**（Redis）：① `_order=seq` 全序；② liveness 全部时间取服务端 `redis.call('TIME')`（单时钟）；③ 键前缀 namespace=跨机稳定 **repoKey**（`NEIGHBORS_NAMESPACE` || git 根提交哈希前 16 hex || `local`），`{repoKey}` 哈希标签使同 namespace 键落同 slot；④ publish/claim/lock 全单 Lua 原子（Redis 单线程仲裁）。
-- **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `.self`。
-
-### 5.4 FS → Redis 数据迁移（一次性管理工具）
-
-`plugins/neighbors/scripts/migrate-fs-to-redis.mjs` 把 FS 后端的**持久用户数据**(广播历史、信箱 new/cur 保 `claimed_ts`、status 含 `ts`)幂等迁移到 Redis。core 后端无关——纯函数 `migrateFsToRedis({source,target,dryRun,log})` 只操作注入的 Message/KV 端口句柄、绝不调 `getXStore()` 单例(单例同进程只认一个后端);CLI `main()` 先设 `CLAUDE_PLUGIN_OPTION_*` env 再**动态 import** 适配器(该间接静态 import 链全惰性,加载时不固化 env)。**只搬持久数据**;cursor/chan/cont/self/liveness/locks/locksub/waits/watch 等瞬态状态不搬(SessionStart 自重建),alias 认领亦不搬(强制 quiescent 下全部可回收)。消息 `_order` 跨后端必然重铸为 Redis seq(按 ULID 升序 publish 保相对序;游标全部重建,故无害);幂等按 id/别名去重、可重跑。两道预检:Redis 连通 + 源无活会话(对源 fs liveness 句柄套 `aliveStateFromRec` 判活,`--force` 越过)。用法见 [redis-backend-config.md](redis-backend-config.md) §9。
-
+- **原子写**：单 Lua（Redis 单线程仲裁）。
+- **跨机正确性**：① `_order=seq` 全序；② liveness 全部时间取服务端 `redis.call('TIME')`（单时钟）；③ 键前缀 namespace=跨机稳定 **repoKey**（`NEIGHBORS_NAMESPACE` || git 根提交哈希前 16 hex || `local`），`{repoKey}` 哈希标签使同 namespace 键落同 slot；④ publish/claim/lock 全单 Lua 原子。
+- **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `self`。
 ## 6. 身份、在线发现与三态存活
 
 - **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。
@@ -221,7 +213,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 | `MAX_TRANSIENT_WATCHERS` | number | `4` | 每会话并存临时 watcher（等锁/应答）上限 |
 | `DELIVERY_MODE` | string | `channel`＊ | `channel`（channel 已推则钩子去重）/ `auto`（不去重，保守）/ `hooks`（忽略 channel）。＊合并后单 `neighbors` 插件默认 `channel`（`.mcp.json` 转发给 channel server），见 §8 |
 
-**存储/路径 env**：`STORAGE_BACKEND`（单旋钮吃 scheme，默认 `redis`；redis 地址内联、无独立 `REDIS_URL`）现为 userConfig 旋钮（§5 部署现状）；逐端口 `STORAGE_BACKEND_<PORT>`、`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）仍为 env-only（非 config.mjs，靠进程环境继承）。
+**存储/路径 env**：`STORAGE_BACKEND`（单旋钮吃 scheme，默认 `redis`；redis 地址内联、无独立 `REDIS_URL`；仅作 redis 地址、非后端开关）现为 userConfig 旋钮（§5 部署现状）；`NEIGHBORS_NAMESPACE`（Redis 跨机键前缀）、`NEIGHBORS_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`/`NEIGHBORS_DIR`（锚定）仍为 env-only（非 config.mjs，靠进程环境继承）。
 
 - **转发机制**：userConfig 经 `CLAUDE_PLUGIN_OPTION_<KEY>` 到达钩子（CC 自动注入）与 MCP（CC 自动注入 + `.mcp.json` 的 `${user_config.KEY}` 显式转发，双保险）。`STORAGE_BACKEND` 现已声明为 userConfig 并在 `.mcp.json` 转发（§5 部署现状）。
 - **`RUNTIME`（特例 userConfig）**：不经 `config.mjs`、不作 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮，而是直接在 `.mcp.json`/`hooks.json` 的 `command` 字段以 `${user_config.RUNTIME}` 展开——决定 MCP server 与钩子脚本用哪个 JS 运行时执行（默认 `bun`、可设 `node`）。见 §14。
@@ -236,7 +228,7 @@ FS 后端锚点目录：`<锚>/.claude/neighbors/`。
 
 ## 15. 约束与非目标
 
-- **文件系统**（FS 后端）：`.claude/neighbors/` 与 `~/.claude/sessions/` 须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `rename` 原子性与 `process.kill` 验活。Redis 后端解除单机/同 FS 约束（跨机），代价是依赖外部 Redis。
+- **文件系统**：`~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/neighbors/`（会话本地标记 `.channel`/`.watch`）须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。域数据全在 Redis（跨机），代价是依赖外部 Redis。
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名由服务器从会话 sid 解析（非模型自报）、仍非对抗防御；限频等是协作自律、非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **idle 唤醒 best-effort**：`hook` 模式靠 asyncRewake（CC 未文档化内部机制，随版本可能变）；`agent` 模式靠自武装 + re-arm。漏唤醒退回"下次活动才收到"、不丢，非保证送达。

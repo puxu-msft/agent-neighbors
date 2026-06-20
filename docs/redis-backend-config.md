@@ -2,7 +2,7 @@
 
 `neighbors` 的存储跑在一层后端无关的抽象上（5 端口：KV / Message / Lock / Liveness / Watch）。**Redis 是默认、主路径**后端——它解除单机约束、支持跨机协作、用服务端 INCR `seq` 抗时钟偏移、用原生 pub/sub 做实时推送。本指南是端到端的**操作手册**；架构原理见 [ARCHITECTURE.md](ARCHITECTURE.md) §5/§13。
 
-> **TL;DR**：什么都不配，默认就是 redis——**本机起一个 Redis 即可用**。要连远端就把 `STORAGE_BACKEND` 设成 `redis://host:port`。完全不想用 Redis 就设成 `fs`。
+> **TL;DR**：什么都不配，默认就是 redis——**本机起一个 Redis 即可用**。要连远端就把 `STORAGE_BACKEND` 设成 `redis://host:port`。Redis 是**唯一**后端，没有文件回退。
 
 ---
 
@@ -12,7 +12,6 @@
 |---|---|---|
 | **本机有 Redis**（默认推荐） | **什么都不用配** | 默认 `STORAGE_BACKEND=redis` → 连 `redis://127.0.0.1:6379` |
 | **连远端 / 自定义地址 Redis** | `STORAGE_BACKEND` = `redis://host:port`（TLS 用 `rediss://…`） | 地址**内联进同一个旋钮**，没有单独的 `REDIS_URL` |
-| **不想用 Redis（单机文件后端）** | `STORAGE_BACKEND` = `fs` | 二等回退：零依赖、单机、无需 Redis 服务；失去跨机/实时推送 |
 
 **依赖无需手动装**：`redis` 是一等运行时依赖，由插件的依赖自愈机制（`ensure-deps` 预热 + MCP bootstrap 主动确保）自动装进 `${CLAUDE_PLUGIN_DATA}/node_modules`，只装一次。你不需要 `npm install redis`。
 
@@ -25,19 +24,18 @@ redis-server                               # 直接跑
 
 ---
 
-## 2. 单旋钮 `STORAGE_BACKEND`（吃 scheme）
+## 2. 单旋钮 `STORAGE_BACKEND`（仅 redis 地址内联，非后端开关）
 
-唯一一个旋钮，按值规范化：
+Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连接地址**，按值规范化：
 
 | 取值 | 解析 |
 |---|---|
 | `redis`（**默认**） | 连本地 `redis://127.0.0.1:6379` |
 | `redis://host:port` | 连该地址（明文） |
 | `rediss://host:port` | 连该地址（TLS） |
-| `fs` | 文件后端，不连 Redis |
-| 其它非空值 | 一律规范化为 `redis`（连本地） |
+| 其它非空值 | 一律规范化为「默认本地 redis 地址」（含旧的 `fs` 值——它不再切换后端，等价于本地默认） |
 
-判定逻辑（`lib/storage/index.mjs` `backendFor` + `lib/storage/redis/conn.mjs` `redisUrl`）：值为 `fs` → fs；否则 → redis，含 `://` 则取作连接地址、否则回落本地默认。
+判定逻辑（`lib/storage/redis/conn.mjs` `redisUrl`）：含 `://` 则取作连接地址，否则一律回落本地默认 `redis://127.0.0.1:6379`。`lib/storage/index.mjs` 的 `backendFor()` 恒返 `'redis'`，无任何后端分支。
 
 ---
 
@@ -55,7 +53,7 @@ redis-server                               # 直接跑
 - 两个 MCP server（`chat` 与 `channel`）——`.mcp.json` 的 `env` 里也用 `${user_config.STORAGE_BACKEND}` **显式转发**（双保险）；
 - 所有钩子脚本（进程环境继承）。
 
-> ⚠️ 关键：必须让两条投递路径（MCP server + 钩子）看到**同一个**后端。用 userConfig（如上）天然满足；若你改用手动 export 环境变量，务必 export 到**整个会话进程环境**，否则会出现「钩子走 Redis、channel server 走 fs」的分裂。
+> ⚠️ 关键：必须让两条投递路径（MCP server + 钩子）看到**同一个** Redis 地址。用 userConfig（如上）天然满足；若你改用手动 export 环境变量，务必 export 到**整个会话进程环境**，否则会出现「钩子连一个 Redis、channel server 连另一个」的分裂。
 
 ---
 
@@ -79,11 +77,10 @@ redis-server                               # 直接跑
 
 | 变量 | 作用 |
 |---|---|
-| `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND_<PORT>` | **逐端口覆盖**全局后端。`<PORT>` ∈ `KV` `MESSAGES` `LOCKS` `LIVENESS` `WATCH`。如 `..._WATCH=fs` 把 watch 单独留在本机 FS。仅在你清楚每个端口语义时用——**跨机一致应 5 端口都 redis**。 |
 | `CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE` | 显式覆盖键前缀的 repoKey（部署级）。非 git 环境，或想强制多机/多仓共用一个 namespace 时，在各机设**相同**值。 |
 | `CLAUDE_PLUGIN_OPTION_RUNTIME` | 跑 MCP server 与钩子的 JS 运行时：`bun`（默认）/ `node`。是 userConfig，但作用于 `.mcp.json`/`hooks.json` 的 `command` 字段，非存储相关。 |
 
-**WatchPort 与 keyspace 通知**：Redis watch 适配器会**尽力** `CONFIG SET notify-keyspace-events KEA` 开启键空间事件以即时唤醒；若 Redis 禁止 `CONFIG`（如托管 Redis），自动**降级为轮询**（略有延迟，功能不受损）。要低延迟就放开 keyspace 通知，或把 `STORAGE_BACKEND_WATCH=fs` 留在本机。
+**WatchPort 与 keyspace 通知**：Redis watch 适配器会**尽力** `CONFIG SET notify-keyspace-events KEA` 开启键空间事件以即时唤醒；若 Redis 禁止 `CONFIG`（如托管 Redis），自动**降级为轮询**（略有延迟，功能不受损）。要低延迟就放开 keyspace 通知。
 
 ---
 
@@ -96,9 +93,9 @@ redis-server                               # 直接跑
 
 | 症状 | 原因 / 处理 |
 |---|---|
-| MCP server 起不来 / 报 `STORAGE_BACKEND=redis 但 Redis 不可达` | Redis 没起或地址错。启动 Redis，或核对 `STORAGE_BACKEND` 的地址，或临时设 `fs` 回退。 |
-| 邻居互相看不见、消息不通 | 多半是后端/namespace 不一致：确认各会话 `STORAGE_BACKEND` 相同、连**同一个** Redis、且在**同一 repoKey**（同仓库或同 `NEIGHBORS_NAMESPACE`）。 |
-| 唤醒有延迟 | Redis 禁了 keyspace 通知 → watch 降级轮询。放开通知或 `STORAGE_BACKEND_WATCH=fs`。 |
+| MCP server 起不来 / 报 `STORAGE_BACKEND=redis 但 Redis 不可达` | Redis 没起或地址错。启动 Redis，或核对 `STORAGE_BACKEND` 的地址。 |
+| 邻居互相看不见、消息不通 | 多半是地址/namespace 不一致：确认各会话 `STORAGE_BACKEND` 相同、连**同一个** Redis、且在**同一 repoKey**（同仓库或同 `NEIGHBORS_NAMESPACE`）。 |
+| 唤醒有延迟 | Redis 禁了 keyspace 通知 → watch 降级轮询。放开通知即可。 |
 | 想确认到底走没走 Redis | 见下「验证」。 |
 
 ---
@@ -117,37 +114,6 @@ CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND=redis \
 redis-cli keys 'neighbors:*'          # 看本部署的所有键（按 namespace 前缀分组）
 redis-cli keys 'neighbors:{<repoKey>}:*'
 ```
-
----
-
-## 8. 何时用 FS 回退
-
-`STORAGE_BACKEND=fs` 适合：没有 / 不想跑 Redis 的纯单机使用、CI、或离线。代价：失去跨机、失去 channel 实时 pub/sub 推送（退化为钩子投递）。数据落 `<锚>/.claude/neighbors/`（建议 `.gitignore`）。FS 与 Redis 共享同一套契约测试、行为等价（单机内）。
-
----
-
-## 9. 从 FS 迁移既有数据
-
-此前用 FS 后端(`STORAGE_BACKEND=fs`)积累过消息/状态,切到 Redis 时用一次性脚本 `plugins/neighbors/scripts/migrate-fs-to-redis.mjs` 把**持久用户数据**带过去,不丢历史。
-
-**先停掉所有会话**(脚本会预检源无活会话,有活会话默认拒绝),然后:
-
-```bash
-# 先 dry-run 预览(只报不写)
-node plugins/neighbors/scripts/migrate-fs-to-redis.mjs --to redis://127.0.0.1:6379 --dry-run
-# 确认无误后实迁
-node plugins/neighbors/scripts/migrate-fs-to-redis.mjs --to redis://127.0.0.1:6379
-```
-
-| flag | 作用 |
-|---|---|
-| `--to <url>`（必填） | 目标 Redis,吃 `redis://` / `rediss://` scheme |
-| `--namespace <ns>` | 覆盖目标键前缀(否则按 git 根派生,同仓库即身份对齐) |
-| `--from <dir>` | 覆盖源 FS neighbors 目录(默认 `<锚>/.claude/neighbors`) |
-| `--dry-run` | 只报不写 |
-| `--force` | 越过「源有活会话」预检(危险:并发迁移可能致投递乱序/别名冲突) |
-
-**搬**:广播历史、信箱(未读 `new`/已读 `cur`,保留 `claimed_ts`)、`status`(含 `ts`)。**幂等**——按消息 id / 别名去重,可重跑(已存即跳)。**不搬**:cursor/chan/cont/self/liveness/锁/订阅/waits/watch 等瞬态状态(会话重启时 SessionStart 自动重建)与别名认领(停机下全部可回收)。消息排序令牌 `_order` 跨后端必然由 Redis 的 `seq` 重铸(按 ULID 升序 publish 保相对序);游标全部重建,故无副作用。
 
 ---
 
