@@ -2,7 +2,10 @@
 // 用 spawn 跑 preexisting 分支（即时 resolve、无超时/tick 等待）端到端验各分支真的跑通 + 关键命令/标记/字段在；
 // timeout-only 分支（lock 超时 / reply 超时 / responder-gone）对 messages.mjs 函数直测。
 // 展示文案 prose（下一步引导/预览头/re-arm 措辞）随时可改、不钉死——见 [[tests-assert-behavior-not-template-prose]]。
-import { test, beforeEach } from 'node:test'
+//
+// 阶段1 Redis 单后端：播种经 MessageStore.publish；spawn 的子进程继承父 env（STORAGE_BACKEND=redis +
+// namespace 已 export 进 process.env）。独立 namespace 隔离键空间，每个测试前 flush 本前缀。
+import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,13 +14,35 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { ensureDirs, ensureInbox, inboxNew, inboxTmp, watchDir, watchPidFile } from '../lib/paths.mjs'
 import { writeMessage } from '../lib/store.mjs'
+import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+
+const NS = 'test-watcher-run'
+let redisUp = false
+try { await getRedisClient(); redisUp = true } catch { redisUp = false }
+const skipReason = redisUp ? false : 'Redis 不可达，跳过'
+const t = (name, fn) => test(name, { skip: skipReason }, fn)
+
+const pubInbox = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
 
 let dir
-beforeEach(() => {
+beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'wro-')))
   process.env.NEIGHBORS_PROJECT_DIR = dir
+  // 子进程继承父 env：显式 export redis 后端 + namespace（_setup.mjs 仅在父预加载里设默认，子进程不走预加载）。
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
   delete process.env.NEIGHBORS_DIR
+  __resetStores()
+  if (redisUp) await __flushRedisNamespace()
   ensureDirs()
+})
+after(async () => {
+  if (redisUp) await __flushRedisNamespace()
+  await __closeRedis()
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+  __resetStores()
 })
 
 const SCRIPT = join(process.cwd(), 'scripts/watcher-run.mjs')
@@ -33,24 +58,26 @@ function run(args, extraEnv = {}) {
   })
 }
 
-test('lock-free 释放分支：引导再 acquire（preexisting=无锁→lockFree 真）', async () => {
+t('lock-free 释放分支：引导再 acquire（preexisting=无锁→lockFree 真）', async () => {
   const out = await run(['s1', 'amber-fox', '--lock-free', 'some/res'])
   assert.ok(out.includes('lock(action="acquire", path="some/res")'), `应引导再 acquire（命令含 resource、不含 from）: ${out}`)
   assert.ok(!/from=/.test(out), `acquire 提示不再教填 from: ${out}`)
 })
 
-test('reply 到达分支：应答预览 + 引导（preexisting=已有匹配应答）', async () => {
+t('reply 到达分支：应答预览 + 引导（preexisting=已有匹配应答）', async () => {
+  const reply = { id: '01REPLYAAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '好的', reply_to: '01ABCDEF234567' }
+  await pubInbox('amber-fox', reply) // redis：令 hasReply 谓词命中（分支 fire 走 redis 端口）
+  // watcher-run.mjs 的 reply-arrived 预览仍直读 FS listMessages(inboxNew/inboxCur)（该 watch 子系统后续阶段删，
+  // 本阶段不改产品逻辑）；故为预览另播 FS 一份，使预览结构断言可验。两播种同一条应答、内容一致。
   ensureInbox('amber-fox')
-  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
-    { id: '01REPLYAAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '好的', reply_to: '01ABCDEF234567' })
+  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'), reply)
   const out = await run(['s1', 'amber-fox', '--reply-to', '01ABCDEF234567'])
   assert.match(out, /jade-owl: 好的/, `应答预览含 发方:内容（结构，措辞不钉死）: ${out}`)
   assert.match(out, /应答已到|自动注入/, `引导提示应答已到（措辞不钉死）: ${out}`)
 })
 
-test('ambient 未读分支：未读预览 + re-arm 引导/命令（preexisting=有私信）', async () => {
-  ensureInbox('amber-fox')
-  writeMessage(inboxNew('amber-fox'), inboxTmp('amber-fox'),
+t('ambient 未读分支：未读预览 + re-arm 引导/命令（preexisting=有私信）', async () => {
+  await pubInbox('amber-fox',
     { id: '01UNREADAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '在吗', reply_to: null })
   const out = await run(['s1', 'amber-fox'], { CLAUDE_PLUGIN_ROOT: '/plug/root' })
   assert.ok(/未读预览（1 条/.test(out), `未读预览头含条数（措辞不钉死）: ${out}`)
@@ -58,7 +85,7 @@ test('ambient 未读分支：未读预览 + re-arm 引导/命令（preexisting=�
   assert.match(out, /node "\/plug\/root\/scripts\/watcher-run\.mjs" s1 amber-fox/, `re-arm 命令结构（含正确 root/sid/alias）: ${out}`)
 })
 
-test('ambient 单例跳过：已存活则跳过重复武装', async () => {
+t('ambient 单例跳过：已存活则跳过重复武装', async () => {
   mkdirSync(watchDir(), { recursive: true })
   writeFileSync(watchPidFile('s1'), JSON.stringify({ machineId: hostname(), pid: process.pid }))
   const out = await run(['s1', 'amber-fox'])
@@ -67,7 +94,7 @@ test('ambient 单例跳过：已存活则跳过重复武装', async () => {
 
 // ── timeout-only 子串行为断言（spawn 难快速触发 timeout/gone 分支，故对 messages.mjs 函数直测；
 //    验行为/结构——含 acquire 命令、不含 from=、超时 vs 释放分支可辨——不钉死整句 prose）──
-test('lockFreeNextStep / replyNextStep 分支行为（含 timeout/responder-gone）', async () => {
+t('lockFreeNextStep / replyNextStep 分支行为（含 timeout/responder-gone）', async () => {
   const { lockFreeNextStep, replyNextStep } = await import('../lib/messages.mjs')
   assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', ns: 'path', alias: 'a' }), /lock\(action="acquire", path="r"\)/)
   assert.match(lockFreeNextStep({ why: 'timeout', resource: 'r', ns: 'path', alias: 'a' }), /超时/) // timeout 分支可辨
@@ -78,4 +105,3 @@ test('lockFreeNextStep / replyNextStep 分支行为（含 timeout/responder-gone
   assert.match(replyNextStep('responder-gone'), /下线/)
   assert.match(replyNextStep('timeout'), /超时/)
 })
-

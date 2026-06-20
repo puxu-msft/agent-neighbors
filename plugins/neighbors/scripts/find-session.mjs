@@ -10,8 +10,7 @@ import { readdirSync, readFileSync, statSync, existsSync, realpathSync } from 'n
 import { join } from 'node:path'
 import { neighborsDir, neighborsDirFor, assertSid } from '../lib/paths.mjs'
 import { claudeConfigDir, registryLooksStale, localPidLiveness, aliveStateFromRec } from '../lib/sessions.mjs'
-import { readJson } from '../lib/store.mjs'
-import { getKvStore, getMessageStore, backendFor } from '../lib/storage/index.mjs'
+import { getKvStore, getMessageStore } from '../lib/storage/index.mjs'
 import { repoKeyFor } from '../lib/storage/redis/conn.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { lockList } from '../lib/locks.mjs'
@@ -108,8 +107,7 @@ export async function describeSessions({ query = null, all = false, global = fal
 
   if (global) {
     // 跨项目：以注册表为枚举源（只含有记录的会话；纯离线的跨项目会话无索引可枚举，故不含）。
-    // self 富化按后端分流：FS 直读各项目 .self（零变化）；Redis 按各会话 cwd 的工作区 namespace 经端口读（隔离安全）。
-    const kvRedis = backendFor('KV') === 'redis'
+    // self 富化：按各会话 cwd 的工作区 namespace 经 Redis 端口读（隔离安全，只对注册表已知 cwd 派生前缀）。
     const sessions = []
     for (const rec of reg.values()) {
       const sid = rec.sessionId
@@ -118,9 +116,7 @@ export async function describeSessions({ query = null, all = false, global = fal
       try { assertSid(sid) } catch { continue }
       let nd = null
       try { nd = neighborsDirFor(rec.cwd || '') } catch { nd = null }
-      const self = kvRedis
-        ? await readSelfInNamespace(rec.cwd, sid)
-        : (nd ? readJson(join(nd, '.self', `${sid}.json`)) : null)
+      const self = await readSelfInNamespace(rec.cwd, sid)
       const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self?.beat_ts, now) }, aliveSids, deadLocalSids)
       sessions.push({
         alias: self?.alias ?? null, sessionId: sid, self, registry: rec, liveness,

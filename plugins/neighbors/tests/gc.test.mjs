@@ -1,160 +1,194 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, realpathSync, existsSync } from 'node:fs'
+import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir, inboxCur, inboxTmp, neighborsDir, selfFile, cursorFile, contFile, statusFile, inboxNew, inboxDir } from '../lib/paths.mjs'
-import { writeMessage, listMessages, atomicWriteJson, readJson } from '../lib/store.mjs'
-import { writeCursor } from '../lib/cursor.mjs'
 import { gc, gcBroadcast, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
+import { writeCursor } from '../lib/cursor.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
-import { getKvStore } from '../lib/storage/index.mjs'
+import { getKvStore, getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { kvKey } from '../lib/storage/keys.mjs'
 import { setStatus } from '../lib/status.mjs'
 import { bumpChain } from '../lib/contchain.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
-beforeEach(() => {
+// 阶段1 Redis 单后端：self/cursor/cont/status/inbox/广播全经 Redis 端口播种，断言经 KV/MessageStore（非 FS 路径）。
+// 独立 namespace 隔离键空间，每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
+const NS = 'test-gc'
+
+let redisUp = false
+try { await getRedisClient(); redisUp = true } catch { redisUp = false }
+const skipReason = redisUp ? false : 'Redis 不可达，跳过'
+const t = (name, fn) => test(name, { skip: skipReason }, fn)
+
+// store 助手
+const pubB = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
+const listB = () => getMessageStore().list({ kind: 'broadcast' })
+const pubInbox = (alias, box, m) => getMessageStore().publish({ kind: 'inbox', alias, box }, m)
+const listInbox = (alias, box) => getMessageStore().list({ kind: 'inbox', alias, box })
+const kvGet = (ns, id) => getKvStore().get({ ns, id })
+const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
+
+beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
+  process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
   delete process.env.NEIGHBORS_DIR
-  ensureDirs()
+  __resetStores()
+  if (redisUp) await __flushRedisNamespace()
+})
+after(async () => {
+  if (redisUp) await __flushRedisNamespace()
+  await __closeRedis()
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+  __resetStores()
 })
 const bmsg = (id) => ({ id, ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
 
-test('gcBroadcast 删除所有活跃会话已读过的广播，保留未读', async () => {
-  for (const id of ['01A', '01B', '01C']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })  // 读到 01B
-  await registerActive('jade-owl', 's2'); await writeCursor('s2', { broadcast: '01C' })   // 读到 01C
-  await gcBroadcast()  // watermark = min(01B,01C) = 01B → 删 01A,01B 留 01C
-  assert.deepEqual(listMessages(broadcastDir()).map((m) => m.id), ['01C'])
+t('gcBroadcast 删除所有活跃会话已读过的广播，保留未读', async () => {
+  for (const id of ['01A', '01B', '01C']) await pubB(bmsg(id))
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  // _order 是 store 令牌（Redis=seq）；用 list 取实际令牌设游标（不假定 id===_order）。
+  const ord = (await listB()).reduce((acc, m) => (acc[m.id] = m._order, acc), {})
+  await writeCursor('s1', { broadcast: ord['01B'] }) // 读到 01B
+  await writeCursor('s2', { broadcast: ord['01C'] }) // 读到 01C
+  await gcBroadcast() // watermark = min(01B,01C) = 01B → 删 01A,01B 留 01C
+  assert.deepEqual((await listB()).map((m) => m.id), ['01C'])
 })
-test('gcBroadcast 任一活跃会话游标为 null 则不删', async () => {
-  for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
+t('gcBroadcast 任一活跃会话游标为 null 则不删', async () => {
+  for (const id of ['01A', '01B']) await pubB(bmsg(id))
   await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: null })
   await gcBroadcast()
-  assert.equal(listMessages(broadcastDir()).length, 2)
+  assert.equal((await listB()).length, 2)
 })
-test('gcBroadcast 无活跃会话则不删', async () => {
-  for (const id of ['01A']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
+t('gcBroadcast 无活跃会话则不删', async () => {
+  for (const id of ['01A']) await pubB(bmsg(id))
   await gcBroadcast()
-  assert.equal(listMessages(broadcastDir()).length, 1)
+  assert.equal((await listB()).length, 1)
 })
-test('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', async () => {
+t('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', async () => {
   // 保留年龄按 CONTENT claimed_ts（跨后端一致、now 可控），故 fixture 用内容戳模拟年龄。
-  ensureInbox('amber-fox')
   const now = 1_000_000_000_000
   const oldTs = new Date(now - 10 * 24 * 3600 * 1000).toISOString() // 10 天前
   const newTs = new Date(now).toISOString()
-  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null, claimed_ts: oldTs })
-  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null, claimed_ts: newTs })
+  await pubInbox('amber-fox', 'cur', { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null, claimed_ts: oldTs })
+  await pubInbox('amber-fox', 'cur', { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null, claimed_ts: newTs })
   await gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
-  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01NEW'])
+  assert.deepEqual((await listInbox('amber-fox', 'cur')).map((m) => m.id), ['01NEW'])
 })
-test('gcInboxCur 缺 claimed_ts → 保守保留（不再 mtime 兜底）', async () => {
-  ensureInbox('amber-fox')
-  writeMessage(inboxCur('amber-fox'), inboxTmp('amber-fox'), { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null }) // 无 claimed_ts
+t('gcInboxCur 缺 claimed_ts → 保守保留（不再 mtime 兜底）', async () => {
+  await pubInbox('amber-fox', 'cur', { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null }) // 无 claimed_ts
   await gcInboxCur(1_000_000_000_000, 7 * 24 * 3600 * 1000)
-  assert.deepEqual(listMessages(inboxCur('amber-fox')).map((m) => m.id), ['01OLD'], '缺 content-ts → 保留（不再按 mtime 回收）')
+  assert.deepEqual((await listInbox('amber-fox', 'cur')).map((m) => m.id), ['01OLD'], '缺 content-ts → 保留（不再按 mtime 回收）')
 })
-test('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
-  for (const id of ['01A', '01B']) writeMessage(broadcastDir(), broadcastTmpDir(), bmsg(id))
-  await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: '01B' })
+t('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
+  for (const id of ['01A', '01B']) await pubB(bmsg(id))
+  await registerActive('amber-fox', 's1')
+  const ord = (await listB()).reduce((acc, m) => (acc[m.id] = m._order, acc), {})
+  await writeCursor('s1', { broadcast: ord['01B'] })
   await assert.doesNotReject(() => gc(1_000_000_000_000))
-  assert.equal(listMessages(broadcastDir()).length, 0) // 01A,01B 都已读 → 清空
+  assert.equal((await listB()).length, 0) // 01A,01B 都已读 → 清空
 })
-test('gcInboxCur 跳过非法别名目录，不崩溃', async () => {
-  // 构造一个非法别名目录（含 assertAlias 拒绝的字符），gcInboxCur 应跳过它
-  mkdirSync(join(neighborsDir(), 'inbox', 'Bad!Alias', 'cur'), { recursive: true })
+t('gcInboxCur 非法别名记录不崩溃（逐别名自守）', async () => {
+  // FS 下用非法别名目录；Redis 下直种一条非法别名段的 inbox 键，使 listInboxAliases 枚举到它，
+  // gcInboxCur 逐别名 try/catch 应跳过、不崩整次 GC。
+  const c = await getRedisClient()
+  await c.zAdd(`${redisPrefix()}msg:inbox:Bad!Alias:cur:z`, [{ score: 1, value: 'x' }])
   await assert.doesNotReject(() => gcInboxCur(1_000_000_000_000, 1000))
 })
 
 const DAY = 86400 * 1000
 const NOW = 1_000_000_000_000
-// gcDeadSessions 年龄取自 LivenessStore.listFresh() 的 server-clock ageMs（FS 下 = 真实 Date.now()-beat_ts），
-// 故 fixture 的 beat_ts 须相对**真实 now**（非测试 NOW 常量）才能让 ageMs 反映预期年龄。
-const ageSelf = (sid, daysAgo) => { const s = readJson(selfFile(sid)); atomicWriteJson(selfFile(sid), { ...s, beat_ts: new Date(Date.now() - daysAgo * DAY).toISOString() }) }
+// gcDeadSessions 年龄取自 LivenessStore.listFresh() 的 server-clock ageMs（Redis 下 = 服务端 TIME - beat_ts）。
+// 故 fixture 的 beat_ts 须为相对**真实 now** 的数值 epoch-ms（非 ISO 串！Redis liveness 对其做算术），
+// 才能让 ageMs 反映预期年龄。
+const ageSelf = async (sid, daysAgo) => {
+  const s = await kvGet('self', sid)
+  await getKvStore().put({ ns: 'self', id: sid }, { ...s, beat_ts: Date.now() - daysAgo * DAY })
+}
 async function seedDead(sid, alias) {
   await writeSelf(sid, alias)
-  // §6.0：写一条死 PID 注册表项，使该会话经 deadLocalSids 快路径被判为 DEAD（无活 PID = 死）。
+  // 写一条死 PID 注册表项，使该会话经 deadLocalSids 快路径被判为 DEAD（无活 PID = 死）。
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
   await writeCursor(sid, { broadcast: '01A' })
-  await bumpChain(sid) // .cursors/<sid>.cont.json
+  await bumpChain(sid) // cont 命名空间
   await setStatus(alias, 'x')
-  ensureInbox(alias)
-  writeMessage(inboxNew(alias), inboxTmp(alias), { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
+  await pubInbox(alias, 'new', { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
 }
 
-test('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/inbox），活会话保留', async () => {
-  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/inbox），活会话保留', async () => {
+  await seedDead('deadSid', 'dead-fox'); await ageSelf('deadSid', 31)
   await registerActive('amber-fox', 'liveSid') // 注册表非空
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(!existsSync(selfFile('deadSid')))
-  assert.ok(!existsSync(cursorFile('deadSid')))
-  assert.ok(!existsSync(contFile('deadSid')))
-  assert.ok(!existsSync(statusFile('dead-fox')))
-  assert.ok(!existsSync(inboxDir('dead-fox')))   // deleteInbox（含 new/ 未认领消息）
-  assert.ok(existsSync(selfFile('liveSid')))
+  assert.ok(!(await kvHas('self', 'deadSid')))
+  assert.ok(!(await kvHas('cursor', 'deadSid')))
+  assert.ok(!(await kvHas('cont', 'deadSid')))
+  assert.ok(!(await kvHas('status', 'dead-fox')))
+  assert.deepEqual((await listInbox('dead-fox', 'new')).map((m) => m.id), [], 'deleteInbox（含 new/ 未认领消息）')
+  assert.ok(await kvHas('self', 'liveSid'))
 })
 
-test('gcDeadSessions 死但未逾保留期（server-clock ageMs<=retention）→ 保留', async () => {
-  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 5)
+t('gcDeadSessions 死但未逾保留期（server-clock ageMs<=retention）→ 保留', async () => {
+  await seedDead('deadSid', 'dead-fox'); await ageSelf('deadSid', 5)
   await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(existsSync(selfFile('deadSid')))
+  assert.ok(await kvHas('self', 'deadSid'))
 })
 
-test('gcDeadSessions 缺 beat_ts 但 ts 新 → 保留（C-1 ②:ts 兜底，新孤儿不误回收）', async () => {
+t('gcDeadSessions 缺 beat_ts 但 ts 新 → 保留（C-1 ②:ts 兜底，新孤儿不误回收）', async () => {
   await seedDead('deadSid', 'dead-fox')
-  const sf = selfFile('deadSid')
-  const s = readJson(sf); delete s.beat_ts; s.ts = new Date(NOW).toISOString(); atomicWriteJson(sf, s) // 无 beat_ts、ts 新
+  const s = await kvGet('self', 'deadSid'); delete s.beat_ts; s.ts = new Date(Date.now()).toISOString()
+  await getKvStore().put({ ns: 'self', id: 'deadSid' }, s) // 无 beat_ts、ts 新
   await registerActive('amber-fox', 'liveSid')
-  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(existsSync(sf), '缺 beat_ts 但 ts 新 → ts 兜底年龄<retention → 保留')
+  await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
+  assert.ok(await kvHas('self', 'deadSid'), '缺 beat_ts 但 ts 新 → ts 兜底年龄<retention → 保留')
 })
 
-test('gcDeadSessions 缺 beat_ts 且 ts 旧 → 回收（C-1 ②:ts 兜底使回收者完备，孤儿终被回收）', async () => {
+t('gcDeadSessions 缺 beat_ts 且 ts 旧 → 回收（C-1 ②:ts 兜底使回收者完备，孤儿终被回收）', async () => {
   await seedDead('deadSid', 'dead-fox')
-  const sf = selfFile('deadSid')
-  const s = readJson(sf); delete s.beat_ts; s.ts = new Date(NOW - 31 * DAY).toISOString(); atomicWriteJson(sf, s) // 无 beat_ts、ts 旧
+  const s = await kvGet('self', 'deadSid'); delete s.beat_ts; s.ts = new Date(Date.now() - 31 * DAY).toISOString()
+  await getKvStore().put({ ns: 'self', id: 'deadSid' }, s) // 无 beat_ts、ts 旧
   await registerActive('amber-fox', 'liveSid')
-  await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(!existsSync(sf), '缺 beat_ts 且 ts 旧 → ts 兜底年龄>retention → 回收（孤儿不再永久泄漏）')
+  await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
+  assert.ok(!(await kvHas('self', 'deadSid')), '缺 beat_ts 且 ts 旧 → ts 兜底年龄>retention → 回收（孤儿不再永久泄漏）')
 })
 
-test('gcDeadSessions 注册表空 → 整体跳过', async () => {
-  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
+t('gcDeadSessions 注册表空 → 整体跳过', async () => {
+  await seedDead('deadSid', 'dead-fox'); await ageSelf('deadSid', 31)
   await gcDeadSessions(NOW, 30 * DAY, null) // 未 registerActive → active 空
-  assert.ok(existsSync(selfFile('deadSid')))
+  assert.ok(await kvHas('self', 'deadSid'))
 })
 
-test('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', async () => {
-  await seedDead('curSid', 'violet-crane'); ageSelf('curSid', 31)
+t('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', async () => {
+  await seedDead('curSid', 'violet-crane'); await ageSelf('curSid', 31)
   await registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
   await gcDeadSessions(NOW, 30 * DAY, 'curSid')
-  assert.ok(existsSync(selfFile('curSid')))
-  assert.ok(existsSync(cursorFile('curSid')))
-  assert.ok(existsSync(inboxDir('violet-crane')))
+  assert.ok(await kvHas('self', 'curSid'))
+  assert.ok(await kvHas('cursor', 'curSid'))
+  assert.deepEqual((await listInbox('violet-crane', 'new')).map((m) => m.id), ['01M'], 'currentSid 信箱保留')
 })
 
-test('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', async () => {
-  await seedDead('deadSid', 'amber-fox'); ageSelf('deadSid', 31)
+t('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', async () => {
+  await seedDead('deadSid', 'amber-fox'); await ageSelf('deadSid', 31)
   await registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
   await setStatus('amber-fox', 'live') // 属活会话
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(!existsSync(selfFile('deadSid')))   // sid 键删
-  assert.ok(existsSync(statusFile('amber-fox'))) // 别名键保留
-  assert.ok(existsSync(inboxDir('amber-fox')))
+  assert.ok(!(await kvHas('self', 'deadSid')))   // sid 键删
+  assert.ok(await kvHas('status', 'amber-fox'))  // 别名键保留
+  assert.deepEqual((await listInbox('amber-fox', 'new')).map((m) => m.id), ['01M'], '别名信箱保留')
 })
 
-test('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () => {
-  await seedDead('deadSid', 'dead-fox'); ageSelf('deadSid', 31)
-  await writeSelf('curSid', 'violet-crane'); ageSelf('curSid', 31)
+t('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () => {
+  await seedDead('deadSid', 'dead-fox'); await ageSelf('deadSid', 31)
+  await writeSelf('curSid', 'violet-crane'); await ageSelf('curSid', 31)
   await registerActive('amber-fox', 'otherLive')
   await gc(NOW, 'curSid') // 默认 30 天
-  assert.ok(!existsSync(selfFile('deadSid')))
-  assert.ok(existsSync(selfFile('curSid')))
+  assert.ok(!(await kvHas('self', 'deadSid')))
+  assert.ok(await kvHas('self', 'curSid'))
 })
 
 // ── gcAliasClaims：别名认领兜底回收（docs §4，修现状 releaseAlias 无调用方泄漏）──
@@ -162,27 +196,27 @@ const CLAIM_T0 = 1_700_000_000_000
 const CLAIM_GRACE = 60_000
 const aliasRec = (alias) => getKvStore().get(kvKey('alias', alias))
 
-test('gcAliasClaims 回收孤儿认领（claim 后崩溃未 writeSelf：无 .self → DEAD、过 grace）', async () => {
+t('gcAliasClaims 回收孤儿认领（claim 后崩溃未 writeSelf：无 .self → DEAD、过 grace）', async () => {
   await claimAlias('amber-fox', 's1', CLAIM_T0) // 仅认领,从不 writeSelf → 孤儿（listFresh 永够不到）
   assert.ok(await aliasRec('amber-fox'), '认领键应存在')
   await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 1) // 过 grace + DEAD → list 驱动回收
   assert.equal(await aliasRec('amber-fox'), null, '孤儿认领应被兜底回收')
 })
 
-test('gcAliasClaims 保留活会话认领（registerActive → ENGAGED）', async () => {
+t('gcAliasClaims 保留活会话认领（registerActive → ENGAGED）', async () => {
   await registerActive('amber-fox', 's1') // 活 .self
   await claimAlias('amber-fox', 's1', CLAIM_T0)
   await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 1) // 过 grace 但持有者活 → 保留
   assert.ok(await aliasRec('amber-fox'), '活会话认领不可被回收')
 })
 
-test('gcAliasClaims 启动宽限内不回收（护 claim→writeSelf 空窗，即便暂无 .self）', async () => {
+t('gcAliasClaims 启动宽限内不回收（护 claim→writeSelf 空窗，即便暂无 .self）', async () => {
   await claimAlias('amber-fox', 's1', CLAIM_T0)
   await gcAliasClaims(CLAIM_T0 + 5000) // grace 内 → 不回收
   assert.ok(await aliasRec('amber-fox'), 'grace 内认领应保留')
 })
 
-test('gcAliasClaims lease 守卫保别名复用：现持有者活则不删（读 fresh lease）', async () => {
+t('gcAliasClaims lease 守卫保别名复用：现持有者活则不删（读 fresh lease）', async () => {
   await claimAlias('amber-fox', 's1', CLAIM_T0) // s1 孤儿（无 .self）
   // 过 grace,此刻 amber-fox 仍 DEAD（无 self）→ s2 自愈回收并以新 lease 重认领
   assert.equal(await claimAlias('amber-fox', 's2', CLAIM_T0 + CLAIM_GRACE + 1), true)

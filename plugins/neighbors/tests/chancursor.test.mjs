@@ -1,34 +1,54 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readChanCursor, writeChanCursor, channelPushed } from '../lib/chancursor.mjs'
+import { __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
-beforeEach(() => {
+// 阶段1 Redis 单后端：chancursor 经 KV 端口（ns:'chan'）。独立 namespace 隔离键空间，
+// 每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
+const NS = 'test-chancursor'
+let redisUp = false
+try { await getRedisClient(); redisUp = true } catch { redisUp = false }
+const skipReason = redisUp ? false : 'Redis 不可达，跳过'
+const t = (name, fn) => test(name, { skip: skipReason }, fn)
+
+beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'chancur-')))
+  process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
   delete process.env.NEIGHBORS_DIR
+  __resetStores()
+  if (redisUp) await __flushRedisNamespace()
+})
+after(async () => {
+  if (redisUp) await __flushRedisNamespace()
+  await __closeRedis()
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+  __resetStores()
 })
 
 const FULL_NULL = { broadcast: null, inbox: null, broadcastBase: null, inboxBase: null }
 
-test('缺省读取 → 四字段全 null', async () => {
+t('缺省读取 → 四字段全 null', async () => {
   assert.deepEqual(await readChanCursor('sid-A'), FULL_NULL)
 })
 
-test('写入/读取 round-trip（含 Base 字段）', async () => {
+t('写入/读取 round-trip（含 Base 字段）', async () => {
   await writeChanCursor('sid-A', { broadcast: '01B', inbox: '01C', broadcastBase: '00B', inboxBase: '00C' })
   assert.deepEqual(await readChanCursor('sid-A'),
     { broadcast: '01B', inbox: '01C', broadcastBase: '00B', inboxBase: '00C' })
 })
 
-test('部分字段缺省补 null', async () => {
+t('部分字段缺省补 null', async () => {
   await writeChanCursor('sid-A', { broadcast: '01B' })
   assert.deepEqual(await readChanCursor('sid-A'),
     { broadcast: '01B', inbox: null, broadcastBase: null, inboxBase: null })
 })
 
-test('坏文件/未知 sid 安全降级为缺省', async () => {
+t('坏文件/未知 sid 安全降级为缺省', async () => {
   assert.deepEqual(await readChanCursor('unknown-sid'), FULL_NULL)
 })
 
@@ -38,14 +58,14 @@ const SID = 'sid-pushed'
 const bmsg = (id, wake = true) => ({ id, _order: id, to: 'broadcast', from: 'x', body: 'b', wake }) // 默认 wake:true——只有 wake:true 广播才被 channel 推、才进推送区间
 const imsg = (id) => ({ id, _order: id, to: 'amber-fox', from: 'x', body: 'i' })
 
-test('Base 为 null（channel 从未启动）→ channelPushed 一律 false（绝不误抑制）', async () => {
+t('Base 为 null（channel 从未启动）→ channelPushed 一律 false（绝不误抑制）', async () => {
   // cursor 即便非 null，只要 Base=null 就视为未推
   await writeChanCursor(SID, { broadcast: '05', inbox: '05', broadcastBase: null, inboxBase: null })
   assert.equal(await channelPushed(SID, bmsg('03')), false)
   assert.equal(await channelPushed(SID, imsg('03')), false)
 })
 
-test('广播：精确边界（== Base 不算推送，== cursor 算推送）', async () => {
+t('广播：精确边界（== Base 不算推送，== cursor 算推送）', async () => {
   await writeChanCursor(SID, { broadcast: '20', inbox: null, broadcastBase: '10', inboxBase: null })
   assert.equal(await channelPushed(SID, bmsg('10')), false, 'id==Base 是积压，不算推送')
   assert.equal(await channelPushed(SID, bmsg('11')), true, 'Base+1 在区间内')
@@ -54,7 +74,7 @@ test('广播：精确边界（== Base 不算推送，== cursor 算推送）', as
   assert.equal(await channelPushed(SID, bmsg('05')), false, '< Base 积压')
 })
 
-test('信箱：精确边界，且与广播字段互不串用', async () => {
+t('信箱：精确边界，且与广播字段互不串用', async () => {
   await writeChanCursor(SID, { broadcast: '99', inbox: '20', broadcastBase: '90', inboxBase: '10' })
   // 私信消息只看 inbox 字段
   assert.equal(await channelPushed(SID, imsg('10')), false, 'inbox id==Base 积压')
@@ -67,13 +87,13 @@ test('信箱：精确边界，且与广播字段互不串用', async () => {
   assert.equal(await channelPushed(SID, bmsg('15')), false, '广播绝不借 inbox 字段判定')
 })
 
-test('cursor 为 null 但 Base 非 null（init 后尚未推任何）→ 全 false', async () => {
+t('cursor 为 null 但 Base 非 null（init 后尚未推任何）→ 全 false', async () => {
   await writeChanCursor(SID, { broadcast: null, inbox: null, broadcastBase: '10', inboxBase: '10' })
   assert.equal(await channelPushed(SID, bmsg('11')), false, 'cursor null：无上界 → 未推')
   assert.equal(await channelPushed(SID, imsg('11')), false)
 })
 
-test('坏消息（无 _order 令牌）→ false', async () => {
+t('坏消息（无 _order 令牌）→ false', async () => {
   await writeChanCursor(SID, { broadcast: '20', inbox: '20', broadcastBase: '10', inboxBase: '10' })
   assert.equal(await channelPushed(SID, { to: 'broadcast' }), false, '无 _order → 不判已推')
   assert.equal(await channelPushed(SID, { id: '15', to: 'broadcast' }), false, '有 id 但无 _order 令牌 → 仍 false（迁移后只认 _order）')
@@ -81,7 +101,7 @@ test('坏消息（无 _order 令牌）→ false', async () => {
 })
 
 // ── 无丢失/无重复不变式（穷举）：跨 id ≤ Base / Base<id≤cursor / id>cursor 三段 × 广播/私信。 ──
-test('穷举不变式：每条消息恰好"推送"或"未推送"，分区互斥且全覆盖', async () => {
+t('穷举不变式：每条消息恰好"推送"或"未推送"，分区互斥且全覆盖', async () => {
   await writeChanCursor(SID, { broadcast: '30', inbox: '30', broadcastBase: '10', inboxBase: '10' })
   const ids = ['05', '10', '11', '20', '30', '31', '40'] // 跨三段含两边界
   for (const id of ids) {
@@ -98,7 +118,7 @@ test('穷举不变式：每条消息恰好"推送"或"未推送"，分区互斥�
 
 // ── wake 守卫：wake=false 广播不经 channel（pump 不推），channelPushed 恒 false（钩子全权投递、绝不抑制丢显示）。 ──
 // 化解单值游标无法表达"稀疏跳过"：wake=false 广播夹在 wake=true 之间时 maxB 越过它，但此守卫令其恒 false → 钩子照显，不丢。
-test('广播 wake=false → channelPushed 恒 false（即便落在 (Base,cursor] 区间内）', async () => {
+t('广播 wake=false → channelPushed 恒 false（即便落在 (Base,cursor] 区间内）', async () => {
   await writeChanCursor(SID, { broadcast: '30', inbox: '30', broadcastBase: '10', inboxBase: '10' })
   assert.equal(await channelPushed(SID, bmsg('20', false)), false, 'wake=false 广播即便区间内也不算已推')
   assert.equal(await channelPushed(SID, bmsg('20', true)), true, '同 id wake=true → 正常区间判定 true')

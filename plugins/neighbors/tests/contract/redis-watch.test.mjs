@@ -29,7 +29,7 @@ try {
 after(async () => {
   if (redisUp) await __flushRedisNamespace()
   await __closeRedis()
-  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'fs' // 恢复测试基线 fs（bun 单进程：delete→undefined 会让后续测试落新默认 redis 而污染）
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis' // 恢复测试基线 redis（bun 单进程：阶段1 后默认即 redis，显式钉住避免被前序文件残留污染）
   delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
 })
 
