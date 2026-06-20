@@ -28,14 +28,17 @@
 
 ### 2.1 目标轴(收件集)
 
+**寻址用显式前缀消歧**(裁决·P2):`to="@别名"` 私信 / `to="#房间名"` 聊天室 / `to="broadcast"` 项目室。三者不共用裸正则,无隐式回退、无静默错投。
+
 | 层 | 寻址 | 成员 | 加入方式 |
 |---|---|---|---|
-| **私信** | `to=<别名>` | 收发双方 | —— |
-| **聊天室** | `to=<房间名>` | 显式成员集 | 自己 `join` 或被他人 `invite`(拉入) |
+| **私信** | `to="@<别名>"` | 收发双方 | —— |
+| **聊天室** | `to="#<房间名>"` | 显式成员集 | 自己 `join` 或被他人 `invite`(拉入) |
 | **项目室(=广播)** | `to="broadcast"`(= 房间 `__project__`) | **全体,自动加入** | SessionStart 自动 join |
 
 - **广播并入聊天室**:原「广播」就是「全员自动加入的项目室」。`to="broadcast"` 是房间 `__project__` 的便捷别名。
 - **私信保持独立**:1对1、独立信箱——不强行并入房间抽象(房间「居于私信与广播之间」,两端各自保留)。
+- **房间按 rid 寻址**:`#<名>` 解析到不可变 rid(name 仅展示、可改不断链);`query(channel=room:<rid>)` 同理。
 
 ### 2.2 wake 轴(每条消息,与目标正交)
 
@@ -86,10 +89,12 @@
 - **房间必有描述**:`description` 说明房间用途/话题,由 **`manage_room` 建房时设、可后续 `manage_room` 更新**;`list_rooms` 展示之,使 agent 据描述判断该不该发言/拉人。项目室描述固定(如「项目级,全员自动加入」)。
 - **`manage_room`**:`room` 不存在 → 创建并把创建者自动 `add` 进成员;已存在 → 更新其 `description`/`name`。空房间由 GC 回收。
 - **`update_room_members` 映射**(房间须已由 `manage_room` 创建):`join`=`add` 自己 / `leave`=`remove` 自己 / `invite`(拉入)=`add` 他人 / `kick`=`remove` 他人。`from` 由 sid 解析(不接受自报,同 send/lock)。
-- **成员变更总是产生一条 `wake:false` 背景消息**(发往该房间):每个 add → 「X 加入房间」、每个 remove → 「X 退出房间」;成员活动时看到、**不惊群**。拉入**不额外 wake**——要唤起注意另发一条 `wake:true`(wake 由发送者按需,正交)。
+- **成员变更(显式 join/leave/invite/kick)总是产生一条 `wake:false` 背景消息**(发往该房间):每个 add → 「X 加入房间」、每个 remove → 「X 退出房间」;成员活动时看到、**不惊群**。这是邻居本就该知道的房间真实事件、进房间历史,**非噪声**。拉入**不额外 wake**——要唤起注意另发一条 `wake:true`(wake 由发送者按需,正交)。`from` 由活操作者 sid 解析。
+- **在线/离线 ≠ 成员身份(正交)**:成员身份**跨离线持久**——一个会话下线只是 liveness 变化(由 `list` 显示),**不是 leave、不产生退出消息**。只有显式 `remove` 才发「X 退出」。这消解了「死亡 leave 的 from 无法解析」悖论:死亡=离线、成员身份保留,death-GC 在保留期后**静默清理**残留成员条目(不发 leave 消息)。
+- **权限全开放(裁决·P3)**:协作信任模型(同 lock advisory),任何成员可 join/leave/invite/kick 任何人、`manage_room` 改任何房间描述——无属主门。`from` 由 sid 解析(不接受自报)。注:项目室成员由 SessionStart 自动管,对 `__project__` 的手动 leave/kick 会在该会话下次 SessionStart 被自动 re-join 撤销(短暂、无害)。
 - **加入不回放历史(定案)**:`add` 进房间时,新成员的双水位基线 = 房间当前 max `_order`——**加入即「从现在起听」,不自动注入历史**。要补上下文用 `query(channel=room:<名>)` 显式读**未 GC 的房间历史**(回放与历史可达解耦:订阅是订阅、补课是补课)。
 - **发消息/查历史不新增接口**:`send(to=<房间名>)` 发室消息,`query(channel=room:<名>)` 查室历史(亦即加入后的补课通道)——复用现有工具。
-- **项目室**:`rid="__project__"`,SessionStart 自动 `add` 自己(内部调用,不占工具面)→ 同样发 `wake:false`「X 加入」背景 presence;会话死亡离线由 liveness 反映,death-GC 可 best-effort 发「X 退出」。
+- **项目室**:`rid="__project__"`,SessionStart 自动 `add` 自己(内部调用,不占工具面)→ 发 `wake:false`「X 加入」背景事件(每会话一次,受房间保留期约束);会话死亡=离线(由 liveness/`list` 反映,成员身份保留),**不发 leave**,death-GC 静默清成员条目。
 - **成员变更对 pump 即时可见**:channel pump 每轮重读 `member:<alias>:rooms`,被拉入后立即开始监听该房间。
 
 ## 6. 数据模型(Redis 单后端)
@@ -237,11 +242,11 @@ reply         无机械——channel 投递回复即完成
 | A4 | HIGH | 私信 wake 分轨无后端强制(靠两进程 JS 纪律);文档「O_EXCL」描述 Redis 是错的 | §7:`CLAIM_LUA` 携 `expectWake` 谓词,分轨成单 Lua 原子性质;措辞改 CLAIM_LUA |
 | A5 | HIGH | wake:false 室消息被单个空闲成员卡住永不 GC → 项目室无界堆积 | §11:绝对保留期下限 + room-GC 只看活成员 |
 
-### 待用户裁决(触及既有指令或需选型)
+### 已裁决(用户决定,已改正文)
 
-- **⊳P1 presence 风暴(F3,触及「加入/退出总产生 wake:false 背景消息」指令)**:审计指出该背景消息若进消息流,会 ① 污染 `query` 历史、② 作为 wake:false 未读注入每个会话上下文(噪声)、③ **死亡 leave 的 `from` 无法解析**(死者 sid 已被 GC,而「from 由 sid 解析」)。**选项**:(a) presence 不物化进消息流,改由 liveness 派生(`list` 已显示在线),放弃「背景消息」形态;(b) 保留背景消息但设 `kind:'presence'`——排除出 query 默认视图、不当未读注入、短保留期,且死亡 leave 用「系统」身份或干脆不发(离线由 liveness 反映)。**默认倾向 (b)**,需你确认。
-- **⊳P2 `to` 命名空间消歧(F2a,HIGH)**:别名/房间名/"broadcast" 共用同一正则 → 房间 `deploy` 与别名 `deploy` 字面无法区分 → 静默错投。**选项**:显式前缀(`@别名` / `#房间` / `broadcast`)、或独立 `to_kind` 参数、或房间名强制独立命名空间。**默认倾向前缀**。
-- **⊳P3 权限/属主模型(F2b/F5)**:当前任何人可 kick 任何人、改任何房间描述、leave/kick 项目室。**选项**:用 meta 已有的 `creator` 做最小属主(仅 creator 可改描述/kick),`update_room_members` 硬拒 `room=__project__`(项目室成员只由 SessionStart/death-GC 管)。**默认倾向采纳**。
+- **P1 presence(裁决:保留进出消息)**:审查者「噪声/改由 liveness 派生」**被推翻**——它错把「在线/离线」与「成员身份(加入/退出)」混为一谈。二者正交:在线/离线=liveness(`list` 显示),加入/退出=有意成员事件(wake:false 背景消息、进房间历史,邻居本就该知道)。**离线≠退出**,成员身份跨离线持久 → 死亡不发 leave → F3 的「死亡 leave from 无法解析」悖论**自然消解**(只有显式 remove 发 leave、由活操作者 from 解析;death-GC 静默清成员条目)。见 §3/§5。
+- **P2 `to` 消歧(裁决:显式前缀)**:`@别名` / `#房间` / `broadcast`,无隐式回退、无静默错投;房间按 rid 寻址、name 仅展示。见 §2.1。
+- **P3 房间权限(裁决:全开放)**:协作信任模型(同 lock advisory),任何人可管任何房间/成员,无属主门;`from` 仍由 sid 解析。`__project__` 手动 leave/kick 由下次 SessionStart auto-rejoin 撤销。见 §5。
 
 ### 已记录为接受降级 / 实现注意(MEDIUM)
 
