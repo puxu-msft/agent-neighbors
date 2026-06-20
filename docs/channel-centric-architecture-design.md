@@ -38,7 +38,8 @@
 
 - **广播并入聊天室**:原「广播」就是「全员自动加入的项目室」。`to="broadcast"` 是房间 `__project__` 的便捷别名。
 - **私信保持独立**:1对1、独立信箱——不强行并入房间抽象(房间「居于私信与广播之间」,两端各自保留)。
-- **房间按 rid 寻址**:`#<名>` 解析到不可变 rid(name 仅展示、可改不断链);`query(channel=room:<rid>)` 同理。
+- **房间名即不可变唯一 id(rid)——寻址契约(裁决)**:`#<房间名>` 中的房间名**就是** rid,直接寻址、无 name→rid 索引、无改名断链。`manage_room` 建房时房间名即定终身、**不可改名**(只能改 description)、**全局唯一**(重名建房=操作已存在房间,不新建);故无重名消歧问题。`query(channel=room:<rid>)` 同理。`__project__` 是项目室保留 rid,`broadcast` 是其便捷别名。房间名约束:`/^[a-z0-9][a-z0-9_-]*$/`(与别名同形,但寻址靠 `#`/`@` 前缀区分,见上)。
+- **内部一律按 sid keyed,alias 仅作展示名 + 寻址句柄(裁决)**:`@<别名>` 由 alias-claim 解析为**当前持有者 sid**,投递到 `msg:inbox:<sid>`;会话读自己 sid 信箱。内部存储(信箱/成员集/member:rooms/双水位/self)全 key by sid——因 alias 会被回收复用、非稳定身份,sid 才是会话稳定 id。display(`list`/`list_room_members`/消息 `from`)时 sid→alias。
 
 ### 2.2 wake 轴(每条消息,与目标正交)
 
@@ -61,7 +62,7 @@
 | 任意目标的消息 | `wake:true` | channel 推送给在线收件人(content-at-wake) | channel |
 | 任意目标的消息 | `wake:false` | 收件人活动时投递,**不唤醒** | 钩子 |
 | reply 到达 | (随原 send 的 wake) | **就是一条私信**,按其 wake 走上面规则 | channel/钩子 |
-| 加入/退出房间(含被拉入) | `wake:false` | 一条背景室消息「X 加入/退出」,成员活动时见、不唤醒 | 钩子 |
+| **显式** 加入/退出/被拉入/被踢 | `wake:false` | 一条背景室消息「X 加入/退出」,成员活动时见、不唤醒;**离线/死亡不在此列**(成员身份跨离线持久,死亡静默清理不发 leave,见 §5) | 钩子 |
 | lock 释放/交接 | —— | **同步 MCP handler** 阻塞 WatchPort,锁可得即返回;超时返 ❌ → 模型重试 | chat handler |
 
 **不再存在**:idle-rewake / asyncRewake / task-notification / agent-mode watcher / `.waits` / settleWaits / 复合谓词。
@@ -83,19 +84,20 @@
 |---|---|---|
 | `list_rooms` | 只读 | 列房间:**名 + 描述** + 成员数 + 我是否在内 |
 | `list_room_members` | 只读 | 列某房间成员 |
-| `manage_room(room, description?)` | 写 | **建房 或 更新房间信息**:不存在→创建(创建者自动加入)、已存在→更新其描述 |
+| `manage_room(room, description?, closed?)` | 写 | **建房 / 更新信息 / 解散**:不存在→创建(创建者自动加入);已存在→更新 `description` 或置 `closed`(解散,见下) |
 | `update_room_members(room, add?, remove?)` | 写 | **改成员集**——收编 join/leave/invite/kick |
 
 - **房间必有描述**:`description` 说明房间用途/话题,由 **`manage_room` 建房时设、可后续 `manage_room` 更新**;`list_rooms` 展示之,使 agent 据描述判断该不该发言/拉人。项目室描述固定(如「项目级,全员自动加入」)。
-- **`manage_room`**:`room` 不存在 → 创建并把创建者自动 `add` 进成员;已存在 → 更新其 `description`/`name`。空房间由 GC 回收。
+- **`manage_room`**:`room` 不存在 → 创建并把创建者自动 `add` 进成员;已存在 → 更新其 `description`(房间名=rid **不可变**,无改名)。空房间的回收见 §11(保留期 GC 副产物,非「一空即清」)。
 - **`update_room_members` 映射**(房间须已由 `manage_room` 创建):`join`=`add` 自己 / `leave`=`remove` 自己 / `invite`(拉入)=`add` 他人 / `kick`=`remove` 他人。`from` 由 sid 解析(不接受自报,同 send/lock)。
 - **成员变更(显式 join/leave/invite/kick)总是产生一条 `wake:false` 背景消息**(发往该房间):每个 add → 「X 加入房间」、每个 remove → 「X 退出房间」;成员活动时看到、**不惊群**。这是邻居本就该知道的房间真实事件、进房间历史,**非噪声**。拉入**不额外 wake**——要唤起注意另发一条 `wake:true`(wake 由发送者按需,正交)。`from` 由活操作者 sid 解析。
 - **在线/离线 ≠ 成员身份(正交)**:成员身份**跨离线持久**——一个会话下线只是 liveness 变化(由 `list` 显示),**不是 leave、不产生退出消息**。只有显式 `remove` 才发「X 退出」。这消解了「死亡 leave 的 from 无法解析」悖论:死亡=离线、成员身份保留,death-GC 在保留期后**静默清理**残留成员条目(不发 leave 消息)。
 - **权限全开放(裁决·P3)**:协作信任模型(同 lock advisory),任何成员可 join/leave/invite/kick 任何人、`manage_room` 改任何房间描述——无属主门。`from` 由 sid 解析(不接受自报)。注:项目室成员由 SessionStart 自动管,对 `__project__` 的手动 leave/kick 会在该会话下次 SessionStart 被自动 re-join 撤销(短暂、无害)。
-- **加入不回放历史(定案)**:`add` 进房间时,新成员的双水位基线 = 房间当前 max `_order`——**加入即「从现在起听」,不自动注入历史**。要补上下文用 `query(channel=room:<名>)` 显式读**未 GC 的房间历史**(回放与历史可达解耦:订阅是订阅、补课是补课)。
-- **发消息/查历史不新增接口**:`send(to=<房间名>)` 发室消息,`query(channel=room:<名>)` 查室历史(亦即加入后的补课通道)——复用现有工具。
+- **加入不回放历史(定案)**:`add` 进房间时,新成员的双水位基线 = 房间当前 max `_order`——**加入即「从现在起听」,不自动注入历史**。要补上下文用 `query(channel=room:<rid>)` 显式读**未 GC 的房间历史**(回放与历史可达解耦:订阅是订阅、补课是补课)。
+- **发消息/查历史不新增接口**:`send(to="#<房间名>")` 发室消息,`query(channel=room:<rid>)` 查室历史(亦即加入后的补课通道)——复用现有工具。
+- **解散 = 封闭(closed),非删除(裁决)**:`manage_room(room, closed:true)` 把房间标 `closed` → **此后拒绝任何新 send**(发到该房间报错),但**历史照常保留**(受 §11 保留期 GC),成员仍可 `query` 补读历史、可 leave。封闭不删 meta/历史;最终随保留期 GC 自然回收。`closed` 可由 `closed:false` 撤销(重开)。
 - **项目室**:`rid="__project__"`,SessionStart 自动 `add` 自己(内部调用,不占工具面)→ 发 `wake:false`「X 加入」背景事件(每会话一次,受房间保留期约束);会话死亡=离线(由 liveness/`list` 反映,成员身份保留),**不发 leave**,death-GC 静默清成员条目。
-- **成员变更对 pump 即时可见**:channel pump 每轮重读 `member:<alias>:rooms`,被拉入后立即开始监听该房间。
+- **成员变更对 pump 可见性**:channel pump 每轮重读 `member:<sid>:rooms` → **下一轮 pump 重读后生效**(非瞬时,经 `withKeyLock(pump:sid)` 串行)。被拉入时若要立刻唤起注意,`invite` 方另发的 `wake:true` 消息**同时写入被邀者私信箱**兜底——不依赖被邀者 pump 是否已把新房间纳入监听。
 
 ## 6. 数据模型(Redis 单后端)
 
@@ -103,20 +105,20 @@
 
 | 数据 | Redis 键 | 说明 |
 |---|---|---|
-| 私信(maildir 语义) | `<ns>:msg:inbox:<别名>:<box>`(`new`/`cur`,ZSET seq + HASH) | channel 投递后 claim(new→cur) |
-| 房间消息流 | `<ns>:room:<rid>:z`(ZSET score=seq)+ `:h`(HASH id→JSON) | 项目室与命名室同构 |
-| 房间成员 | `<ns>:room:<rid>:members`(SET 别名) | 项目室含全体 |
-| 房间注册 | `<ns>:rooms`(SET of rid)+ `room:<rid>:meta`(HASH `{name, description, created_ts, creator}`) | 列举 / GC;`description` 必有,`list_rooms` 展示 |
-| 会话所在房间 | `<ns>:member:<别名>:rooms`(SET of rid) | pump 快查 |
+| 私信(maildir 语义) | `<ns>:msg:inbox:<sid>:<box>`(`new`/`cur`,ZSET seq + HASH) | **按 sid keyed**(非 alias);会话读自己 sid 信箱;投递后 claim(new→cur) |
+| 房间消息流 | `<ns>:room:<rid>:z`(ZSET score=seq)+ `:h`(HASH id→JSON) | 项目室与命名室同构;`_order`=全局 `msg:seq`(与私信/广播同一单调全序) |
+| 房间成员 | `<ns>:room:<rid>:members`(SET of **sid**) | 项目室含全体;display 时 sid→alias |
+| 房间注册 | `<ns>:rooms`(SET of rid)+ `room:<rid>:meta`(HASH `{description, created_ts, creator_sid, closed}`) | **rid=房间名**(键即 id,无独立 name 字段);`closed` 标解散(§11);`description` 必有 |
+| 会话所在房间 | `<ns>:member:<sid>:rooms`(SET of rid) | **按 sid keyed**;pump 快查 |
 | **per-(会话,房间)双水位** | `<ns>:roomcur:chan:<sid>:<rid>` 与 `<ns>:roomcur:hook:<sid>:<rid>`(**两个独立 KV 键**)| 见 §7;拆两键=单写者隔离(channel 只写 chan 键、钩子只写 hook 键),**不可合并为一键两字段** |
-| 别名映射 / 存活 | `<ns>:self:<sid>` / liveness `beat_ts`(服务端 epoch-ms) | 不变 |
+| 别名⇄会话 / 存活 | `<ns>:self:<sid>`→alias(display)；alias→sid 认领(addressing,见 alias-claim)；liveness `beat_ts`(服务端 epoch-ms) | **内部一律 keyed by sid**;alias 仅作展示名 + 寻址句柄 |
 | 锁 / 订阅 | `<ns>:lock:<id>` / `<ns>:locksub:<id>:<sid>` | 不变 |
 
 **删除**:`.cursors`(单 broadcast 游标)、`.chan.json`(chancursor)、`.waits`、`.watch`、`.channel`(channelLive)及全部 FS 布局。
 
 ## 7. 投递与提交:per-room 双水位(根除 stranding / 双显 / 竞争)
 
-每个会话**对每个所在房间**持两个独立高水位(`roomcur:<sid>:<rid>` 的 `chan`/`hook` 字段):
+每个会话**对每个所在房间**持两个独立高水位(**两个独立 KV 键** `roomcur:chan:<sid>:<rid>` 与 `roomcur:hook:<sid>:<rid>`,非一键两字段):
 
 | 水位 | 推进者 | 含义 |
 |---|---|---|
@@ -135,7 +137,10 @@
 
 ### 8.1 reply:消解,无机械
 
-`send(expects_reply)` 仅保留线程化标记。agent 发完即结束回合;回复作为普通私信到达时 channel 自然推送。删除 `armReplyWait` / reply `.waits` / `hasReply` / reply 超时——end-turn 模型下无「挂起」需超时打断。
+`send(expects_reply)` 仅保留线程化标记。agent 发完即结束回合;回复作为普通消息到达时按其 wake 由 channel/钩子投递。删除 `armReplyWait` / reply `.waits` / `hasReply` / reply 超时。
+
+- **reply 不限私信**:`send(to, reply_to=#X)` 中 `to` 可为私信/房间——reply 走目标轴决定的流。`reply_to=#X` 的 `#X`(shortRef)**在当前 `to` 的流内解析**(私信→自己信箱;房间→该房间流);shortRef 跨流碰撞时**优先当前流**,不做跨流引用。
+- **已接受降级(非「无需超时」)**:end-turn 模型下 reply 不死锁(已交还用户),但**放弃了「等不到主动告知超时/对端 DEAD」**——同步请求-应答降为 best-effort,可能石沉大海无声。`broadcast/项目室 + expects_reply` 无收束兜底。这是**有意接受的降级**。
 
 ### 8.2 lock(wait):同步 MCP handler + 失败重试
 
@@ -157,7 +162,7 @@ await waitForChange({
 
 ## 9. 存活:chat MCP server 单一 beat 源
 
-chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会话([_exit-on-disconnect](../plugins/neighbors/mcp/_exit-on-disconnect.mjs))→「server 活」是比 pid 更准的存活信号,取代钩子/idle-rewake 的所有 beat 点。发现/在线门逻辑不变,真值源仍是 LivenessStore(Redis,服务端时钟)。
+chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会话([_exit-on-disconnect](../plugins/neighbors/mcp/_exit-on-disconnect.mjs))→「server 活」是比 pid 更准的存活信号,取代钩子/idle-rewake 的所有 beat 点。**但 SessionStart 仍打首次 beat 作冷启播种**(chat server 冷启可能 >30s——首次 `npm ci`——期间无 beat 会判离线、`send` 撞在线门),chat server 周期 beat 续命。发现/在线门逻辑不变,真值源仍是 LivenessStore(Redis,服务端时钟)。**已知降级**:chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢(靠 `LOCK_HOLD_TTL` 兜底)。
 
 ## 10. Redis 单后端收口
 
@@ -168,9 +173,9 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 
 ## 11. GC
 
-- **室消息(修订·CRITICAL+HIGH)**:一条可清 ⟺ **既超绝对保留期下限、又被所有「活成员」的相关水位越过**。① **绝对保留期下限**(像私信 `cur` 7 天):无条件保留 N 天,GC 只清「既越过又超期」的——给晚加入者确定的 query 补课窗口,把「补课历史可达」与「水位 GC」解耦(否则 F4:join 基线=max 被 GC 读作『已越过=可清』→ 旧成员推进/死亡即蒸发历史 → 补课补空)。② **只看活成员**:水位投票只取 `onlineAliases` 活成员(同现 `gcBroadcast` 不变量),死/空闲成员不 pin(否则单会话→项目室无界堆积)。③ **GC 顺序**:room-消息 GC 在 `gcDeadSessions` 之后跑、按清理后活成员集重算。
+- **室消息(修订·CRITICAL+HIGH)**:一条可清 ⟺ **(超绝对保留期下限 ∧ 被所有「活成员」相关水位越过)∨(超硬上限,无条件清)**。① **绝对保留期下限**(像私信 `cur` 7 天):无条件保留 N 天,给晚加入者确定的 query 补课窗口,把「补课历史可达」与「水位 GC」解耦(否则 F4:join 基线=max 被 GC 读作『已越过=可清』→ 旧成员推进/死亡即蒸发历史 → 补课补空)。② **只看活成员**:水位投票只取 `onlineAliases` 活成员(同现 `gcBroadcast` 不变量),死成员不 pin。③ **硬上限封顶(修订·A5 缝)**:仅 ①+② 是 AND,一个长期空闲的**活**成员 hook 水位卡死 → wake:false 消息超期也不清 → **仍无界堆积**。故加独立硬上限(如保留期 ×K 或固定条数 M),超之**无条件清**(牺牲极端落后成员的可达性换封顶,与「加入不回放、补课限未 GC」语义自洽)。④ **GC 顺序**:room-消息 GC 在 `gcDeadSessions` 之后跑、按清理后活成员集重算。
 - **私信**:`cur` 按 `claimed_ts` 保留期清,`new` 永不清。
-- **房间**:无成员且空的命名室可清;项目室常驻。
+- **房间解散/回收**:`closed` 房间**不立即删**——历史受 §11 室消息保留期保护,成员可继续 query 补读;meta 与历史随保留期/硬上限自然回收。**无「一空即清」**(避免有未过期历史的无成员房间被误删、与 A2 补课窗口冲突)。
 - **死会话**:清残留(`self`/各房间水位/状态/信箱/locksub/成员集条目),驱动自 liveness ageMs。
 - **锁**:`gcLocks`/`gcLockSubs`/`gcAliasClaims` 不变。
 
@@ -194,15 +199,15 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 **整文件删**:`scripts/idle-rewake.mjs`、`scripts/watcher-run.mjs`、`lib/waits.mjs`、`lib/chancursor.mjs`、`lib/channelmark.mjs`、`lib/storage/fs/*`(5 个)、`scripts/migrate-fs-to-redis.mjs`。
 
 **逻辑删/瘦身**:
-- `lib/deliver.mjs`:reply 相关(`hasReply`/`maxInboxId`/`hasFromAfter`)删;`collectUnread` 改为「按成员房间集只收 wake:false 室消息」。
-- `scripts/on-post-tool-use.mjs`/`on-stop.mjs`:删去重分支;只投 wake:false 室消息 + 推 `hook` 水位。
-- `lib/config.mjs`:删 `DELIVERY_MODE`/`IDLE_WAKE_MODE`/`IDLE_WATCH*`/`MAX_TRANSIENT_WATCHERS`/`REQUEST_DEFAULT_TIMEOUT`/`STORAGE_BACKEND*`;留 `LOCK_WAIT_TIMEOUT`、房间相关。
+- `lib/deliver.mjs`:reply 相关(`hasReply`/`maxInboxId`/`hasFromAfter`)删——但 **`repliedRefsBy` 保留**(它服务 `query(unanswered)`、与 reply-watcher 无关,勿连带误删);`collectUnread` 改为「按成员房间集只收 wake:false 室消息(+ wake:false 私信),按 sid 读信箱」。
+- `scripts/on-post-tool-use.mjs`/`on-stop.mjs`:删去重分支;只投 wake:false(私信+室)+ 推 `hook` 键。
+- `lib/config.mjs`:删 `DELIVERY_MODE`/`IDLE_WAKE_MODE`/`IDLE_WATCH*`/`MAX_TRANSIENT_WATCHERS`/`REQUEST_DEFAULT_TIMEOUT`/`STORAGE_BACKEND*`;留 `LOCK_WAIT_TIMEOUT`、房间保留期/硬上限。
 - `lib/storage/index.mjs`:删后端选择,直返 Redis 适配器。
-- `lib/cursor.mjs` → per-room 双水位读写(`roomcur:<sid>:<rid>`)。
-- `lib/storage/.../message`:`{kind:'broadcast'}` 泛化为 `{kind:'room', rid}`;`broadcast` = `rid:'__project__'`。
+- `lib/cursor.mjs` → per-room 双水位读写(**两键** `roomcur:chan:<sid>:<rid>` / `roomcur:hook:<sid>:<rid>`)。
+- `lib/storage/.../message`:`{kind:'broadcast'}` 泛化为 `{kind:'room', rid}`;`broadcast`=`rid:'__project__'`;**信箱 key 由 alias 改 sid**;新增房间成员/注册 SET 原语(SADD/SREM/SMEMBERS)、`closed` 守卫(send 到 closed 房间报错);`CLAIM_LUA` 加 `expectWake` 谓词。
 - `lib/watch.mjs`:`runWatcher`/`runCondition`/`claimWatchPid` 删;**`WatchPort.waitForChange`(Redis)保留**。
-- `mcp/channel-server.impl.mjs`:pump 按成员房间集扫描,推 + send-resolve 后 claim/推 `chan`;watch 改 Redis keyspace。
-- `mcp/neighbors-server.impl.mjs`:新增 4 个房间工具(`list_rooms`/`list_room_members`/`manage_room`/`update_room_members`)、`beat` 循环;`lock(wait)` 改同步 + 重试;`send` 支持 `to=房间名`、`query` 支持 `channel=room:<名>`。
+- `mcp/channel-server.impl.mjs`:pump 按成员房间集扫描,**逐条 await-resolve 后** claim/推 `chan` 键(reject 停在其前、下轮重试,不批量末尾写);watch 改 Redis keyspace(`room:*:z` 单 pattern 过滤);redis 在此(MCP 进程)顶层 import。
+- `mcp/neighbors-server.impl.mjs`:新增 4 个房间工具(`list_rooms`/`list_room_members`/`manage_room`/`update_room_members`)、`beat` 循环;`lock(wait)` 改同步 + 重试;`send` 支持 `to="#房间名"`(按 `@`/`#`/`broadcast` 前缀消歧)、`query` 支持 `channel=room:<rid>`。**钩子路径 redis 保持懒加载**(`await import` + 哨兵)。
 - `hooks/hooks.json`:删 asyncRewake 武装;PostToolUse/Stop 仅留瘦身投递钩子。
 
 **保留**:`_exit-on-disconnect.mjs`(共享)、SessionStart、locks/locksub、Redis 端口、`WatchPort`。
@@ -257,10 +262,21 @@ reply         无机械——channel 投递回复即完成
 - **lock(wait) 措辞**(并发4):notify=all 本质是惊群(只是 `acquireExclusive` 原子兜成无双授),非「无惊群」;`LOCK_WAIT_TIMEOUT` 压到 25~50s 抢在任何 CC 侧超时前主动返回。
 - **redis 在钩子路径保持懒加载**(平台5):只在 MCP server 路径顶层 import;钩子仍 `await import` + 哨兵,守「钩子零依赖」契约。
 - **room `list` 增量下推**(平台3):`ZRANGEBYSCORE (chan +inf` 拉增量,勿每轮 O(N·K) 全量重扫;房间层 SADD/SREM/SMEMBERS/room-kind 是净新增适配器原语。
-- **reply×房间线程语义(F1)**:`send(to=房间, reply_to=#X)` 合法;`reply_to` 解析域=「同房间流 + 自己私信箱」;删「reply 就是私信」的以偏概全表述。
-- **房间寻址按 rid(F2d)**:`send`/`query` 一律按 rid,name 仅展示、`manage_room` 可改 name 不断链;文档统一 rid。
-- **房间解散(F2c)**:加显式 dissolve 或「无成员即可清(历史随房间走)+ 保留期」,避免「无成员但有历史」永驻 Redis。
-- **pump N 扇出 / 「即时可见」实为下一轮(F6)**:keyspace 用 `room:*:z` 单 pattern 过滤;invite+wake:true 须有不依赖 pump 先就绪的兜底(如同时写被邀者私信箱);限单会话房间数。
+- **pump N 扇出 / 「即时可见」实为下一轮(F6)**:keyspace 用 `room:*:z` 单 pattern 过滤;invite+wake:true 须有不依赖 pump 先就绪的兜底(同时写被邀者私信箱,已入 §5);限单会话房间数。
+
+### 复核轮(第二轮对抗复审 + 用户追加裁决,已改正文)
+
+第二轮专门复核「修复方案本身」+ 通读全文一致性,确认五个修复 sound、无新洞;但暴露残留并由用户追加两条裁决,均已折进正文:
+
+| # | 类型 | 发现 | 修订 |
+|---|---|---|---|
+| V1 | BLOCKER | rid vs name 寻址契约未定义(name→rid 索引缺失、manage_room rid 来源、改名断链);F2d 误分类为 MEDIUM | §2.1:**房间名即不可变唯一 rid**——`#名`直接寻址、不可改名、全局唯一,整类问题消失 |
+| V2 | 真冲突 | 房间解散(F2c)vs §11 保留期 GC 对「无成员+有未过期历史」给相反决定 | §5/§11:**解散=`closed` 封闭标记(仅禁新 send),历史保留**,随保留期/硬上限回收;无「一空即清」 |
+| V3 | MEDIUM 缝 | A5「有界堆积」仍漏:§11 是 AND,卡死的活成员让 wake:false 超期也不清→仍无界 | §11:加**独立硬上限**(保留期×K 或固定条数),超之无条件清,真封顶 |
+| V4 | 用户裁决 | 内部存储身份 | §2.1/§6:**内部一律 keyed by sid**(信箱/成员/member:rooms/双水位/self),alias 仅展示名+寻址句柄(alias 会回收复用、非稳定身份) |
+| V5 | 字面残留 | §3「加入/退出」未对齐 P1、§7「字段」未对齐 A1、§5「即时可见」、§14 repliedRefsBy、room `_order`、reply×房间碰撞 | 全部就地改正(§3/§7/§5/§8.1/§14/§6) |
+
+> V5 中 reply×房间(F1):`reply_to=#X` 在**当前 `to` 的流内**解析,shortRef 跨流碰撞优先当前流、不跨流引用(§8.1)。room `_order`=全局 `msg:seq`(§6)。
 
 ### 审计确认 sound 的部分(未能破坏)
 
