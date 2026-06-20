@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
-import { buildChannelServer, pump } from '../mcp/channel-server.impl.mjs'
+import { buildChannelServer, pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
 import { readChanWatermark, writeChanWatermark } from '../lib/cursor.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -268,3 +268,64 @@ t('源断言：pump 逐条 await pushOne 后再写水位/claim（非批量末尾
   assert.match(src, /writeChanWatermark\(sid,\s*\{\s*broadcast:\s*chanHigh\s*\}\)/, '广播 resolve 后逐条写 chan 水位')
   assert.match(src, /claim\(sid,\s*m\.id,\s*true\)/, '私信 resolve 后 claim(expectWake=true)')
 })
+
+// ── 阶段 A2a：pump 触发从 fsWatch 迁到 Redis keyspace 通知（+ 短轮询兜底）。 ──
+
+// keyspace 订阅建立后，新广播 publish 触发 onEvent（keyspace 通知路径）。
+// keyspace 可能 timing-flaky → 用「事件触发或超时」的非脆弱等待 + 后续 publish 也触发以确认持续订阅。
+t('keyspace：新广播 publish → subscribeKeyspace 的 onEvent 被触发', async () => {
+  const sid = 'sid-ks-bcast'
+  let hits = 0
+  let resolveFirst
+  const firstFired = new Promise((r) => { resolveFirst = r })
+  const cleanup = await subscribeKeyspace(sid, () => { hits += 1; resolveFirst?.() })
+  try {
+    await seedBroadcast(bcast('01KSB', 'ks-bcast', true)) // ZADD msg:broadcast:z → keyspace 事件
+    // 最长等 1.5s（keyspace 即时；超时则本环境 keyspace 不通，轮询兜底另测）。
+    await Promise.race([firstFired, new Promise((r) => setTimeout(r, 1500))])
+    assert.ok(hits >= 1, '新广播 publish 应触发 keyspace onEvent（CONFIG SET 成功时即时）')
+  } finally {
+    await cleanup()
+  }
+})
+
+// keyspace 订阅本会话私信 new 流：新私信 publish 触发 onEvent。
+t('keyspace：新私信 publish 到本 sid 信箱 → onEvent 被触发', async () => {
+  const sid = 'sid-ks-dm'
+  let hits = 0
+  let resolveFirst
+  const firstFired = new Promise((r) => { resolveFirst = r })
+  const cleanup = await subscribeKeyspace(sid, () => { hits += 1; resolveFirst?.() })
+  try {
+    await seedInboxNew(sid, // ZADD msg:inbox:<sid>:new:z → keyspace 事件
+      { id: '01KSD', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'ks-dm', reply_to: null, wake: true })
+    await Promise.race([firstFired, new Promise((r) => setTimeout(r, 1500))])
+    assert.ok(hits >= 1, '新私信 publish 应触发 keyspace onEvent')
+  } finally {
+    await cleanup()
+  }
+})
+
+// cleanup 幂等且不抛（退订 + quit 专用 pub/sub 连接，勿泄漏）。
+t('keyspace：cleanup 退订并断开，幂等可重复调用不抛', async () => {
+  const cleanup = await subscribeKeyspace('sid-ks-clean', () => {})
+  await cleanup()
+  await cleanup() // 第二次幂等
+  assert.ok(true, 'cleanup 重复调用不抛')
+})
+
+// 源结构断言：触发已从 fsWatch 迁到 Redis keyspace（防回归），短轮询兜底缩到 ~2s。
+t('源断言：pump 触发用 Redis keyspace 订阅（无 fsWatch），轮询兜底 ~2s', () => {
+  const src = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'mcp', 'channel-server.impl.mjs'),
+    'utf8')
+  assert.doesNotMatch(src, /fsWatch|from 'node:fs'/, 'fsWatch 触发应已删除（Redis 单后端下 FS 目录永不写）')
+  assert.match(src, /subscribeKeyspace\(sid,\s*debouncedPump\)/, 'runChannel 应用 keyspace 订阅触发 pump')
+  assert.match(src, /__keyspace@0__:/, '应订阅 keyspace 事件通道')
+  assert.match(src, /msg:broadcast:z/, '应订阅广播流 :z 键')
+  assert.match(src, /msg:inbox:\$\{sid\}:new:z/, '应订阅本会话私信 new 流 :z 键')
+  assert.match(src, /configSet\('notify-keyspace-events'/, 'best-effort CONFIG SET 开启 keyspace 通知')
+  assert.match(src, /\},\s*2000\)\.unref/, '短轮询兜底缩到 ~2000ms（原 30000）')
+  assert.doesNotMatch(src, /,\s*30000\)/, '原 30s 轮询应已删除')
+})
+

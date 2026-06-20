@@ -2,14 +2,13 @@
 // 本 impl 仅由 bootstrap(channel-server.mjs)在依赖就绪后动态 import，故顶层 import _deps 必成功。
 import { McpServer, StdioServerTransport } from './_deps.mjs'
 import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
-import { mkdirSync, watch as fsWatch } from 'node:fs'
-import { broadcastDir, inboxNew } from '../lib/paths.mjs'
 import { formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
 import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { resolveAlias } from '../lib/identity.mjs'
 import { readChanWatermark, writeChanWatermark } from '../lib/cursor.mjs'
 import { channelInstructions } from '../lib/messages.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
+import { getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，推送被静默丢弃。
@@ -77,6 +76,42 @@ export async function pump(server, sid, alias) {
   })
 }
 
+// channel pump 触发：Redis keyspace 通知（尽力而为）订阅本会话相关键，收到任一事件 → onEvent。
+// Redis 单后端下 send 是纯 publish（ZADD/HSET msg:* 键），永不写 FS 目录，故触发改盯 Redis keyspace。
+//   - 广播流：`<prefix>msg:broadcast:z`（每条广播 publish ZADD 该 ZSET → keyspace 事件）。
+//   - 本会话私信：`<prefix>msg:inbox:<sid>:new:z`（私信 publish 该会话 new ZSET → keyspace 事件）。
+//     按 sid 订阅、不依赖 alias 就绪（进程有 CLAUDE_CODE_SESSION_ID）。
+// keyspace best-effort（CONFIG SET 可能被托管 Redis 禁；§17 平台3）→ 失败纯靠短轮询兜底（仍正确）。
+// 返回 cleanup（unsubscribe + quit 专用 pub/sub 连接），由 exitOnDisconnect 路径调用、勿泄漏。
+export async function subscribeKeyspace(sid, onEvent) {
+  // pump 关心的键：广播流 + 本会话私信 new 流（均为 publish 时 ZADD 的 :z 键）。
+  const prefix = redisPrefix()
+  const keys = [`${prefix}msg:broadcast:z`]
+  if (sid) keys.push(`${prefix}msg:inbox:${sid}:new:z`)
+  let sub = null
+  try {
+    const base = await getRedisClient()
+    // best-effort：开启 keyspace 事件通知（'KEA'＝全类全事件）；失败（托管 Redis 禁 CONFIG）则纯靠轮询。
+    try { await base.configSet('notify-keyspace-events', 'KEA') } catch { /* 靠轮询兜底 */ }
+    // pub/sub 须专用连接：复制并独立连接。
+    sub = base.duplicate()
+    sub.on('error', () => {}) // 防未捕获 error 事件
+    await sub.connect()
+    // 订阅每个目标键的 keyspace 事件通道：__keyspace@0__:<key>（db 0，同 WatchPort 范式）。
+    for (const key of keys) await sub.subscribe(`__keyspace@0__:${key}`, () => onEvent())
+  } catch {
+    // 订阅链路任何失败 → 丢弃 pub/sub，纯靠短轮询兜底（仍满足正确性）。
+    if (sub) { try { await sub.quit() } catch { /* noop */ } sub = null }
+  }
+  return async () => {
+    if (!sub) return
+    const s = sub
+    sub = null
+    try { await s.unsubscribe() } catch { /* noop */ }
+    try { await s.quit() } catch { /* noop */ }
+  }
+}
+
 export function buildChannelServer() {
   const server = new McpServer(
     { name: 'channel', version: '0.1.0' },
@@ -100,25 +135,31 @@ export async function runChannel() {
   // 先 connect 再做别名解析与监听武装（连接不被别名解析阻塞）。
   const transport = new StdioServerTransport()
   await server.connect(transport)
-  exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；channel 的 fs.watch/tick 否则会钉住进程)
+  exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；channel 的 keyspace pub/sub/tick 否则会钉住进程)
   const alias = await resolveAlias(sid)
   if (!alias) return // 别名未就绪：服务器保持连接；不武装监听。
   // 把 chan 水位初始化到当前广播 max，避免重放积压（生命周期钩子已负责投递历史消息）。
   // 私信无水位：积压的历史私信由钩子按 wake 分轨投递/claim，channel 只 claim(true) 新到的 wake:true 私信。
   const baseB = await getMessageStore().maxId({ kind: 'broadcast' })
   await writeChanWatermark(sid, { broadcast: baseB })
-  // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
+  // fs.watch 已退役：Redis 单后端下 send 是纯 publish、永不写 FS 目录。改用 Redis keyspace 通知触发。
+  // keyspace 事件会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null
   const debouncedPump = () => {
     if (timer) return
     timer = setTimeout(() => { timer = null; pump(server, sid, alias).catch(() => {}) }, 50)
     timer.unref?.()
   }
-  for (const d of [inboxNew(alias), broadcastDir()]) {
-    mkdirSync(d, { recursive: true })
-    try { fsWatch(d, debouncedPump) } catch { /* 监听不可用时退化为定时兜底 */ }
-  }
-  // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙。
-  setInterval(() => { pump(server, sid, alias).catch(() => {}) }, 30000).unref?.()
+  // Redis keyspace 订阅（尽力而为）：新广播/新私信 publish → keyspace 事件 → debouncedPump。
+  // 失败（托管 Redis 禁 CONFIG）则纯靠下方短轮询兜底。专用 pub/sub 连接在退出时清理（勿泄漏）。
+  const unsubscribeKeyspace = await subscribeKeyspace(sid, debouncedPump)
+  // 进程退出（exitOnDisconnect 在客户端断开时 process.exit(0)）会让 OS 回收 socket，故连接不泄漏；
+  // 这里再挂 best-effort 优雅退订，覆盖非 process.exit 的 SIGTERM/SIGINT 路径。
+  const cleanup = () => { unsubscribeKeyspace().catch(() => {}) }
+  process.once('SIGTERM', cleanup)
+  process.once('SIGINT', cleanup)
+  // 短轮询兜底（~2s）：keyspace best-effort、不可靠（§17 平台3 托管 Redis 可能禁通知），
+  // 轮询是正确性兜底，并兜住「武装与首推之间的 TOCTOU 间隙」。
+  setInterval(() => { pump(server, sid, alias).catch(() => {}) }, 2000).unref?.()
   pump(server, sid, alias).catch(() => {})
 }
