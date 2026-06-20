@@ -74,7 +74,7 @@
 
 ## 5. 房间成员管理(最小接口:3 个扁平工具)
 
-**刻意约束 MCP 接口面**:房间功能只新增 **3 个工具**,且发送/查历史复用现有 `send`/`query`、不新增:
+**刻意约束 MCP 接口面**:房间功能只新增 **4 个工具**,且发送/查历史复用现有 `send`/`query`、不新增:
 
 | 工具 | 类型 | 作用 |
 |---|---|---|
@@ -87,7 +87,8 @@
 - **`manage_room`**:`room` 不存在 → 创建并把创建者自动 `add` 进成员;已存在 → 更新其 `description`/`name`。空房间由 GC 回收。
 - **`update_room_members` 映射**(房间须已由 `manage_room` 创建):`join`=`add` 自己 / `leave`=`remove` 自己 / `invite`(拉入)=`add` 他人 / `kick`=`remove` 他人。`from` 由 sid 解析(不接受自报,同 send/lock)。
 - **成员变更总是产生一条 `wake:false` 背景消息**(发往该房间):每个 add → 「X 加入房间」、每个 remove → 「X 退出房间」;成员活动时看到、**不惊群**。拉入**不额外 wake**——要唤起注意另发一条 `wake:true`(wake 由发送者按需,正交)。
-- **发消息/查历史不新增接口**:`send(to=<房间名>)` 发室消息,`query(channel=room:<名>)` 查室历史——复用现有工具。
+- **加入不回放历史(定案)**:`add` 进房间时,新成员的双水位基线 = 房间当前 max `_order`——**加入即「从现在起听」,不自动注入历史**。要补上下文用 `query(channel=room:<名>)` 显式读**未 GC 的房间历史**(回放与历史可达解耦:订阅是订阅、补课是补课)。
+- **发消息/查历史不新增接口**:`send(to=<房间名>)` 发室消息,`query(channel=room:<名>)` 查室历史(亦即加入后的补课通道)——复用现有工具。
 - **项目室**:`rid="__project__"`,SessionStart 自动 `add` 自己(内部调用,不占工具面)→ 同样发 `wake:false`「X 加入」背景 presence;会话死亡离线由 liveness 反映,death-GC 可 best-effort 发「X 退出」。
 - **成员变更对 pump 即时可见**:channel pump 每轮重读 `member:<alias>:rooms`,被拉入后立即开始监听该房间。
 
