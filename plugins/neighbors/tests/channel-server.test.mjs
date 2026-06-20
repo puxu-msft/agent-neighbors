@@ -31,7 +31,8 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 经 Redis 消息端口播种（替代裸 FS writeMessage；pump 现经 store 读，FS 写读不到）。
 const seedBroadcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const seedInboxNew = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
+// 信箱按 sid keyed（§2.1）：pump 读 inbox:<sid>，故 seed 首参为收件会话 sid。
+const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
 
 beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'chan-')))
@@ -86,7 +87,7 @@ t('push：新邻居消息推一次；游标推进后第二次不再推', async (
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
-  await seedInboxNew('amber-fox',
+  await seedInboxNew('sid-amber',
     { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信内容', reply_to: null })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
@@ -119,7 +120,7 @@ t('self-echo 抑制：from===自己别名的消息不推', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
-  await seedInboxNew('amber-fox',
+  await seedInboxNew('sid-amber',
     { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
@@ -131,7 +132,7 @@ t('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
-  await seedInboxNew('amber-fox',
+  await seedInboxNew('sid-amber',
     { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'x', reply_to: null })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
@@ -171,7 +172,7 @@ t('pump 推进 cursor 但原样保留 init 写下的 Base（基线永不变）',
   // （deliver.mjs：单部署内 _order 类型一致，FS 全串 / Redis 全数值，朴素 > / < 可比）。
   await writeChanCursor(sid, { broadcast: null, inbox: 0, broadcastBase: null, inboxBase: 0 })
   // init 后到来的新私信 _order(seq=1) > Base(0) → 泵应推送并推进 cursor，但 Base 不动。
-  await seedInboxNew('amber-fox',
+  await seedInboxNew('sid-base',
     { id: '01NEW', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'after-init', reply_to: null })
   const server = buildChannelServer()
   spyNotifications(server)

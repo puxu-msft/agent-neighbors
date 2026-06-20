@@ -23,11 +23,11 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// store 助手
+// store 助手（信箱按 sid keyed，§2.1：pubInbox/listInbox 的首参为 sid）
 const pubB = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
 const listB = () => getMessageStore().list({ kind: 'broadcast' })
-const pubInbox = (alias, box, m) => getMessageStore().publish({ kind: 'inbox', alias, box }, m)
-const listInbox = (alias, box) => getMessageStore().list({ kind: 'inbox', alias, box })
+const pubInbox = (sid, box, m) => getMessageStore().publish({ kind: 'inbox', sid, box }, m)
+const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 const kvGet = (ns, id) => getKvStore().get({ ns, id })
 const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
 
@@ -71,19 +71,19 @@ t('gcBroadcast 无活跃会话则不删', async () => {
   assert.equal((await listB()).length, 1)
 })
 t('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', async () => {
-  // 保留年龄按 CONTENT claimed_ts（跨后端一致、now 可控），故 fixture 用内容戳模拟年龄。
+  // 保留年龄按 CONTENT claimed_ts（now 可控），故 fixture 用内容戳模拟年龄。信箱按 sid keyed。
   const now = 1_000_000_000_000
   const oldTs = new Date(now - 10 * 24 * 3600 * 1000).toISOString() // 10 天前
   const newTs = new Date(now).toISOString()
-  await pubInbox('amber-fox', 'cur', { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null, claimed_ts: oldTs })
-  await pubInbox('amber-fox', 'cur', { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null, claimed_ts: newTs })
+  await pubInbox('sid-amber', 'cur', { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null, claimed_ts: oldTs })
+  await pubInbox('sid-amber', 'cur', { id: '01NEW', ts: 't', from: 'y', to: 'amber-fox', body: 'new', reply_to: null, claimed_ts: newTs })
   await gcInboxCur(now, 7 * 24 * 3600 * 1000)  // 保留 7 天
-  assert.deepEqual((await listInbox('amber-fox', 'cur')).map((m) => m.id), ['01NEW'])
+  assert.deepEqual((await listInbox('sid-amber', 'cur')).map((m) => m.id), ['01NEW'])
 })
 t('gcInboxCur 缺 claimed_ts → 保守保留（不再 mtime 兜底）', async () => {
-  await pubInbox('amber-fox', 'cur', { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null }) // 无 claimed_ts
+  await pubInbox('sid-amber', 'cur', { id: '01OLD', ts: 't', from: 'y', to: 'amber-fox', body: 'old', reply_to: null }) // 无 claimed_ts
   await gcInboxCur(1_000_000_000_000, 7 * 24 * 3600 * 1000)
-  assert.deepEqual((await listInbox('amber-fox', 'cur')).map((m) => m.id), ['01OLD'], '缺 content-ts → 保留（不再按 mtime 回收）')
+  assert.deepEqual((await listInbox('sid-amber', 'cur')).map((m) => m.id), ['01OLD'], '缺 content-ts → 保留（不再按 mtime 回收）')
 })
 t('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
   for (const id of ['01A', '01B']) await pubB(bmsg(id))
@@ -93,11 +93,11 @@ t('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
   await assert.doesNotReject(() => gc(1_000_000_000_000))
   assert.equal((await listB()).length, 0) // 01A,01B 都已读 → 清空
 })
-t('gcInboxCur 非法别名记录不崩溃（逐别名自守）', async () => {
-  // FS 下用非法别名目录；Redis 下直种一条非法别名段的 inbox 键，使 listInboxAliases 枚举到它，
-  // gcInboxCur 逐别名 try/catch 应跳过、不崩整次 GC。
+t('gcInboxCur 畸形信箱记录不崩溃（逐 sid 自守）', async () => {
+  // 直种一条畸形段的 inbox 键，使 listInboxSids 枚举到它；gcInboxCur 逐 sid try/catch + list 跳坏记录，
+  // 应不崩整次 GC。
   const c = await getRedisClient()
-  await c.zAdd(`${redisPrefix()}msg:inbox:Bad!Alias:cur:z`, [{ score: 1, value: 'x' }])
+  await c.zAdd(`${redisPrefix()}msg:inbox:Bad!Sid:cur:z`, [{ score: 1, value: 'x' }])
   await assert.doesNotReject(() => gcInboxCur(1_000_000_000_000, 1000))
 })
 
@@ -116,8 +116,8 @@ async function seedDead(sid, alias) {
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
   await writeCursor(sid, { broadcast: '01A' })
   await bumpChain(sid) // cont 命名空间
-  await setStatus(alias, 'x')
-  await pubInbox(alias, 'new', { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null })
+  await setStatus(sid, alias, 'x') // status 按 sid keyed（§2.1）
+  await pubInbox(sid, 'new', { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null }) // 信箱按 sid keyed
 }
 
 t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/inbox），活会话保留', async () => {
@@ -127,8 +127,8 @@ t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/i
   assert.ok(!(await kvHas('self', 'deadSid')))
   assert.ok(!(await kvHas('cursor', 'deadSid')))
   assert.ok(!(await kvHas('cont', 'deadSid')))
-  assert.ok(!(await kvHas('status', 'dead-fox')))
-  assert.deepEqual((await listInbox('dead-fox', 'new')).map((m) => m.id), [], 'deleteInbox（含 new/ 未认领消息）')
+  assert.ok(!(await kvHas('status', 'deadSid')))  // status 按 sid keyed
+  assert.deepEqual((await listInbox('deadSid', 'new')).map((m) => m.id), [], 'deleteInbox（含 new/ 未认领消息）')
   assert.ok(await kvHas('self', 'liveSid'))
 })
 
@@ -169,17 +169,34 @@ t('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', as
   await gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(await kvHas('self', 'curSid'))
   assert.ok(await kvHas('cursor', 'curSid'))
-  assert.deepEqual((await listInbox('violet-crane', 'new')).map((m) => m.id), ['01M'], 'currentSid 信箱保留')
+  assert.deepEqual((await listInbox('curSid', 'new')).map((m) => m.id), ['01M'], 'currentSid 信箱保留')
 })
 
-t('gcDeadSessions 别名被活会话复用 → 仅删 sid 键，保别名键', async () => {
+t('gcDeadSessions 别名被活会话复用 → 死 sid 数据清空、复用别名的新 sid 不继承（§2.1 sid-keying 核心）', async () => {
+  // 死会话 deadSid 持别名 amber-fox（信箱/状态按 deadSid keyed）；活会话 liveSid 复用别名 amber-fox。
+  // sid-keying 后：死 sid 的信箱/状态随 sid 一并清；活会话有自己 liveSid 的信箱/状态，绝不继承死者的。
   await seedDead('deadSid', 'amber-fox'); await ageSelf('deadSid', 31)
-  await registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox
-  await setStatus('amber-fox', 'live') // 属活会话
+  await registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox 别名
+  await setStatus('liveSid', 'amber-fox', 'live') // 活会话自己 sid 的状态
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
-  assert.ok(!(await kvHas('self', 'deadSid')))   // sid 键删
-  assert.ok(await kvHas('status', 'amber-fox'))  // 别名键保留
-  assert.deepEqual((await listInbox('amber-fox', 'new')).map((m) => m.id), ['01M'], '别名信箱保留')
+  assert.ok(!(await kvHas('self', 'deadSid')))      // 死 sid 键删
+  assert.ok(!(await kvHas('status', 'deadSid')))    // 死 sid 状态删（不因别名复用而保留——它属 deadSid 非别名）
+  assert.deepEqual((await listInbox('deadSid', 'new')).map((m) => m.id), [], '死 sid 信箱清空')
+  assert.ok(await kvHas('status', 'liveSid'))        // 活会话自己 sid 的状态保留（独立、未继承死者）
+  assert.equal((await kvGet('status', 'liveSid')).text, 'live', '复用别名的新会话见自己的状态，非死者的 x')
+})
+
+// §2.1 sid-keying 的正确性核心（无需 GC）：别名被回收复用后，新会话读自己 sid 的信箱——
+// 不继承旧持有者残留在旧 sid 信箱里的消息。这正是 alias→sid keying 根除的「别名回收继承旧信箱」病根。
+t('别名回收：新会话读自己 sid 信箱、不继承旧持有者的信箱（sid-keying 根因修复，无需 GC）', async () => {
+  // 旧持有者 oldSid 曾持别名 amber-fox，其信箱（按 oldSid keyed）有一条未读。
+  await pubInbox('oldSid', 'new', { id: '01OLD', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '旧持有者的私信', reply_to: null })
+  // 别名 amber-fox 被新会话 newSid 回收复用（claimAlias 把 alias→sid 映射改指 newSid）。
+  await claimAlias('amber-fox', 'newSid')
+  // 新会话读自己 sid 的信箱 → 空（绝不继承 oldSid 的 01OLD）。
+  assert.deepEqual((await listInbox('newSid', 'new')).map((m) => m.id), [], '新会话信箱按自己 sid → 不含旧持有者消息')
+  // 旧 sid 信箱的消息仍在旧 sid 名下（待 death-GC 回收），未泄漏给新会话。
+  assert.deepEqual((await listInbox('oldSid', 'new')).map((m) => m.id), ['01OLD'], '旧持有者消息留旧 sid 名下')
 })
 
 t('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () => {

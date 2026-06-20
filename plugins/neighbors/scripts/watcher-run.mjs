@@ -55,11 +55,11 @@ if (lockRes) {
 
 // ── transient：等应答（一次性）──
 if (replyTo) {
-  const sinceId = await maxInboxId(alias) // 基线：放宽匹配只认基线之后的新消息
+  const sinceId = await maxInboxId(sid) // 基线：放宽匹配只认基线之后的新消息（信箱按本会话 sid，§2.1）
   const { why } = await runCondition(sid, {
     watchDirs: [inboxNew(alias), inboxCur(alias)],
     // 精确 reply_to 匹配，或（已知应答方时）对端发来任何新消息——容错未线程化的应答
-    predicate: async () => (await hasReply(alias, replyTo)) || (responder ? await hasFromAfter(alias, responder, sinceId) : false),
+    predicate: async () => (await hasReply(sid, replyTo)) || (responder ? await hasFromAfter(sid, responder, sinceId) : false),
     timeoutMs: requestDefaultTimeout() * 1000, tickMs,
     onTick: async () => { await beat(sid, 'waiting'); return responder && (await aliveState(responder)) === 'DEAD' ? 'responder-gone' : null },
     whyPreexisting: 'reply-arrived', whyMet: 'reply-arrived',

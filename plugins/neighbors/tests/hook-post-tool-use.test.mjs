@@ -22,9 +22,10 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const pubInbox = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
+// 信箱按 sid keyed（§2.1）：pubInbox/listInbox 首参为收件会话 sid。
+const pubInbox = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
 const pubBcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const listInbox = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'new' })
+const listInbox = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
 
 let dir
 beforeEach(async () => {
@@ -52,7 +53,7 @@ function runHook(input, extraEnv = {}) {
 const OFF = { CLAUDE_PLUGIN_OPTION_IDLE_WATCH: '0' } // 隔离投递路径，关掉 idle-watch 的 re-arm 提醒
 t('有未读私信注入', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
-  await pubInbox('amber-fox', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '请审查', reply_to: null })
+  await pubInbox('sidA', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '请审查', reply_to: null })
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   assert.equal(p.hookSpecificOutput.hookEventName, 'PostToolUse')
   assert.match(p.hookSpecificOutput.additionalContext, /请审查/)
@@ -84,18 +85,18 @@ function seedChannelLive(sid, chan) {
 t('channel 模式：channel 已推送的私信被抑制（不注入），但仍 commit（移出 new）', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
   // 01A 落在 (Base, cursor] = 已推送。Redis 下 _order 是 publish 铸的数值 seq（≠字面 id），故游标锚真实 _order。
-  const { order } = await pubInbox('amber-fox', pm('01A', 'already-pushed'))
+  const { order } = await pubInbox('sidA', pm('01A', 'already-pushed'))
   await seedChannelLive('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
   const out = runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF).trim()
   assert.equal(out, '', '已推送消息不应再注入')
-  assert.deepEqual((await listInbox('amber-fox')).map((m) => m.id), [], '但仍须 commit（移出 new，不堆积）')
+  assert.deepEqual((await listInbox('sidA')).map((m) => m.id), [], '但仍须 commit（移出 new，不堆积）')
 })
 
 t('channel 模式：积压(id≤Base)与尚未推送(id>cursor)仍注入；已推送的被剔除', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
-  await pubInbox('amber-fox', pm('00', 'backlog'))            // ≤ Base → 显示
-  const { order } = await pubInbox('amber-fox', pm('02', 'pushed'))    // (Base,cursor] → 抑制
-  await pubInbox('amber-fox', pm('03', 'not-yet'))            // > cursor → 显示
+  await pubInbox('sidA', pm('00', 'backlog'))            // ≤ Base → 显示
+  const { order } = await pubInbox('sidA', pm('02', 'pushed'))    // (Base,cursor] → 抑制
+  await pubInbox('sidA', pm('03', 'not-yet'))            // > cursor → 显示
   await seedChannelLive('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   const ctx = p.hookSpecificOutput.additionalContext
@@ -103,7 +104,7 @@ t('channel 模式：积压(id≤Base)与尚未推送(id>cursor)仍注入；已�
   assert.match(ctx, /not-yet/, '尚未推送须注入')
   assert.doesNotMatch(ctx, /pushed/, '已推送须抑制')
   // 三条都 commit（含已推送的 02）→ new 清空
-  assert.deepEqual((await listInbox('amber-fox')).map((m) => m.id), [])
+  assert.deepEqual((await listInbox('sidA')).map((m) => m.id), [])
 })
 
 t('channel 模式：广播去重独立于私信字段', async () => {
@@ -129,7 +130,7 @@ t('channel 模式：wake=false 广播不被抑制（不经 channel、钩子全�
 t('auto 模式（marker=auto）→ 不去重，全部注入（Step-1 行为保留）', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
   writeChannelLive('sidA', 'auto') // 非 channel
-  const { order } = await pubInbox('amber-fox', pm('01A', 'would-be-pushed'))
+  const { order } = await pubInbox('sidA', pm('01A', 'would-be-pushed'))
   await writeChanCursor('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   assert.match(p.hookSpecificOutput.additionalContext, /would-be-pushed/, 'auto 模式绝不抑制')
@@ -137,7 +138,7 @@ t('auto 模式（marker=auto）→ 不去重，全部注入（Step-1 行为保�
 
 t('无标记 → 不去重，全部注入（保守）', async () => {
   await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
-  const { order } = await pubInbox('amber-fox', pm('01A', 'no-marker'))
+  const { order } = await pubInbox('sidA', pm('01A', 'no-marker'))
   await writeChanCursor('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   assert.match(p.hookSpecificOutput.additionalContext, /no-marker/, '无标记不抑制')

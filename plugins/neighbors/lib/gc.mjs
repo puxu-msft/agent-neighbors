@@ -32,33 +32,36 @@ export async function gcBroadcast() {
   }
 }
 
-// 删各别名 cur/ 中超保留期的已读私信（按 CONTENT claimed_ts，跨后端一致）。经 listInboxAliases + list + delete。
-// claim 在两后端均原子盖 claimed_ts（ISO），故新记录恒有；缺 claimed_ts（pre-§9 legacy）→ 保守保留（不再 mtime 兜底）。
-// 注：cur 回收按 claim 年龄、与别名存活无关——回收的是"超期已读历史"，活会话的超期历史也清（与原行为一致）。
+// 删各会话 cur/ 中超保留期的已读私信（按 CONTENT claimed_ts）。经 listInboxSids + list + delete。
+// claim 原子盖 claimed_ts（ISO），故新记录恒有；缺 claimed_ts（legacy）→ 保守保留。
+// 注：cur 回收按 claim 年龄、与会话存活无关——回收的是"超期已读历史"，活会话的超期历史也清（与原行为一致）。
+// 信箱按 sid keyed（§2.1）：以 sid 枚举/读/删，无别名解析。
 export async function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_MS) {
   const ms = getMessageStore()
-  for (const alias of await ms.listInboxAliases()) {
+  for (const sid of await ms.listInboxSids()) {
     try {
-      const cur = { kind: 'inbox', alias, box: 'cur' }
+      const cur = { kind: 'inbox', sid, box: 'cur' }
       for (const m of await ms.list(cur)) {
         const t = Date.parse(m && m.claimed_ts)
         if (!Number.isNaN(t) && now - t > retentionMs) await ms.delete(cur, m.id)
       }
-    } catch { /* 非法别名（assertAlias 抛）/读错 → 跳过该别名，不崩整次 GC */ }
+    } catch { /* 读错 → 跳过该 sid，不崩整次 GC */ }
   }
 }
 
-// 清"死 + 逾保留期"会话元数据。**驱动自 LivenessStore.listFresh()**（server-clock ageMs，跨后端一致——
-// 无 Date.parse(beat_ts) 的数值/ISO 歧义，跨机时钟偏移安全：fresh-by-server-clock 即活，无需本机 PID 可见）。
+// 清"死 + 逾保留期"会话元数据。**驱动自 LivenessStore.listFresh()**（server-clock ageMs，跨机时钟偏移安全：
+// fresh-by-server-clock 即活，无需本机 PID 可见）。
 // 安全不变量：① 跳过 currentSid；② 注册表空 → 整体跳过（无从判定谁活）；③ 保护"活会话"=本机活 PID（activeSids，
-// 全局，保护任何项目）∪ server-clock 仍新鲜（ageMs<=retention，含跨机活会话）；④ activeAliases（本项目作用域）
-// 复用的别名 → 只删 sid 键、保别名键（status/inbox）。删序：别名数据先于 sid 键，self **最后**删（清理哨兵——
-// 崩溃中断下轮 listFresh 仍见 self → 幂等重清）。now 参数仅签名兼容，年龄取自 listFresh（server-clock 权威）。
+// 全局，保护任何项目）∪ server-clock 仍新鲜（ageMs<=retention，含跨机活会话）。
+// **§2.1 sid-keying 后**：信箱/状态/游标全 keyed by **sid**，故死会话的这些键随 sid 一并清、**无须别名复用守卫**——
+// 复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的（这正是 sid-keying 根除「别名回收继承旧信箱」的所在）。
+// 别名认领记录（ns:alias）由 gcAliasClaims 经 lease 守卫单独回收，不在此清。
+// 删序：sid 各键先删，self **最后**删（清理哨兵——崩溃中断下轮 listFresh 仍见 self → 幂等重清）。
+// now 参数仅签名兼容，年龄取自 listFresh（server-clock 权威）。
 export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSION_RETENTION_MS, currentSid = null) {
   const active = activeSessions()
   if (active.length === 0) return // 注册表空 → 整体跳过（安全）
   const activeSids = new Set(active.map((s) => s.sessionId))
-  const activeAliases = new Set((await onlineAliases()).map((o) => o.alias))
   const kv = getKvStore()
   const ms = getMessageStore()
   for (const rec of await getLivenessStore().listFresh()) {
@@ -69,12 +72,9 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     let age = rec.ageMs
     if (age === null) { const seed = Date.parse(rec.ts); age = Number.isNaN(seed) ? null : now - seed }
     if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
-    const alias = rec.alias
-    if (alias && !activeAliases.has(alias)) { // 别名未被活会话复用 → 连别名键一起清
-      try { await kv.delete({ ns: 'status', id: alias }) } catch { /* 畸形别名忽略 */ }
-      try { await ms.deleteInbox(alias) } catch { /* 忽略 */ } // 须单操作（FS 单 rmSync / Redis 单 DEL）：崩溃幂等 + 别名复用保护依赖于此，勿拆成多 await
-    }
-    for (const ns of ['cursor', 'chan', 'cont']) await kv.delete({ ns, id: sid })
+    // 信箱/状态/游标全 sid-keyed → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
+    try { await ms.deleteInbox(sid) } catch { /* 忽略 */ }
+    for (const ns of ['status', 'cursor', 'chan', 'cont']) await kv.delete({ ns, id: sid })
     await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
   }
 }

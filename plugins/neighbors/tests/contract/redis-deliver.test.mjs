@@ -63,9 +63,10 @@ t('hasUnread：wake 广播按 seq 比游标', async () => {
 
 t('maxInboxId/hasFromAfter 按 seq：基线后到的私信 seq 更大 → hasFromAfter 命中', async () => {
   const ms = getMessageStore()
-  await ms.publish({ kind: 'inbox', alias: 'me', box: 'new' }, { id: 'ZZ', ts: 't', from: 'pal', to: 'me', body: 'old', reply_to: null })
+  // 信箱按 sid keyed（§2.1）：seed 与 deliver 调用同传会话 sid 'me'。
+  await ms.publish({ kind: 'inbox', sid: 'me', box: 'new' }, { id: 'ZZ', ts: 't', from: 'pal', to: 'me', body: 'old', reply_to: null })
   const baseline = await maxInboxId('me') // seq=1
   assert.equal(await hasFromAfter('me', 'pal', baseline), false, '基线即当前最大 → 无更新')
-  await ms.publish({ kind: 'inbox', alias: 'me', box: 'new' }, { id: 'AA', ts: 't', from: 'pal', to: 'me', body: 'new', reply_to: null }) // seq=2，ULID 更小
+  await ms.publish({ kind: 'inbox', sid: 'me', box: 'new' }, { id: 'AA', ts: 't', from: 'pal', to: 'me', body: 'new', reply_to: null }) // seq=2，ULID 更小
   assert.equal(await hasFromAfter('me', 'pal', baseline), true, '后到私信 seq>基线 → 命中（即便 ULID 更小）')
 })

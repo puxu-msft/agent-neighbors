@@ -90,9 +90,9 @@ function parseBeat(bt) {
 }
 // 注入 now − beat → ageMs（喂运行时 aliveStateFromRec：与运行时同一存活分类，且 now 可注入保测试确定性）；无 beat → null。
 const ageOf = (beatTs, now) => { const b = parseBeat(beatTs); return b === null ? null : now - b }
-// 信箱未读计数：经 MessageStore（后端无关）。畸形别名 → 0（list 内 assertAlias 抛，吞掉）。
-async function countInbox(alias) {
-  try { return (await getMessageStore().list({ kind: 'inbox', alias, box: 'new' })).length } catch { return 0 }
+// 信箱未读计数：经 MessageStore（信箱按 sid keyed，§2.1）。读错 → 0。
+async function countInbox(sid) {
+  try { return (await getMessageStore().list({ kind: 'inbox', sid, box: 'new' })).length } catch { return 0 }
 }
 const beatMs = (d) => parseBeat(d.self?.beat_ts ?? d.self?.ts) ?? 0
 
@@ -153,15 +153,14 @@ export async function describeSessions({ query = null, all = false, global = fal
   }
   const statusCache = new Map()
   const inboxCache = new Map()
-  // alias 取自磁盘 .self，可能畸形（非 ^[a-z0-9-]+$）；getStatus→statusFile→assertAlias 会抛。
-  // getStatus/countInbox 现为 async：单次 Promise.all 预解析所有 matched 别名的状态 + 未读计数进 cache
-  // （逐个自守——单个坏文件/畸形别名不崩整次列举），之后 statusFor/inboxFor 同步读 cache（保持下方 map 同步）。
-  await Promise.all([...new Set(matched.map((s) => s.alias))].map(async (a) => {
-    try { statusCache.set(a, await getStatus(a)) } catch { statusCache.set(a, null) }
-    inboxCache.set(a, await countInbox(a))
+  // status/inbox 按 sid keyed（§2.1）：以 session_id 预解析进 cache（逐个自守——单个读错不崩整次列举），
+  // 之后 statusFor/inboxFor 同步按 sid 读 cache。
+  await Promise.all([...new Set(matched.map((s) => s.session_id))].map(async (sid) => {
+    try { statusCache.set(sid, await getStatus(sid)) } catch { statusCache.set(sid, null) }
+    inboxCache.set(sid, await countInbox(sid))
   }))
-  const statusFor = (a) => statusCache.get(a) ?? null
-  const inboxFor = (a) => inboxCache.get(a) ?? 0
+  const statusFor = (sid) => statusCache.get(sid) ?? null
+  const inboxFor = (sid) => inboxCache.get(sid) ?? 0
 
   const sessions = matched.map((self) => {
     const sid = self.session_id
@@ -170,8 +169,8 @@ export async function describeSessions({ query = null, all = false, global = fal
     return {
       alias: self.alias, sessionId: sid, self, registry, liveness,
       online: liveness !== 'DEAD', transcript: findTranscript(configDir, sid),
-      status: statusFor(self.alias), locks: lockByHolder.get(self.alias) || [],
-      inboxUnread: inboxFor(self.alias),
+      status: statusFor(sid), locks: lockByHolder.get(self.alias) || [],
+      inboxUnread: inboxFor(sid),
     }
   })
   return finalize({ neighborsDir: nd, mode, query, registryStale: registryLooksStale() }, sessions, filter)

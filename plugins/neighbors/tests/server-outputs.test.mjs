@@ -27,7 +27,8 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 经 Redis 消息端口播种（替代裸 FS writeMessage；handlers 现经 store 读，FS 写读不到）。
 const seedBroadcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const seedInboxNew = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
+// 信箱按 sid keyed（§2.1）：seedInboxNew 首参为收件会话 sid。
+const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
 
 // neighbors-server handler 输出的**行为 / 结构**断言（非逐字钉死展示文案）：
 // 报错判别类别 / 抛出，成功判行为，行格式只钉结构骨架（分隔符 `[#…→…]` / `←` / `↩#` / 字段存在），
@@ -106,7 +107,8 @@ t('query inbox 渠道只出私信、用真实收件方', async () => {
   ensureInbox('amber-fox')
   const fresh = new Date().toISOString()
   await seedBroadcast({ id: '01BCAST0000001', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '广播', reply_to: null })
-  await seedInboxNew('amber-fox', { id: '01PRIV00000001', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '私信', reply_to: null })
+  // 信箱按 sid keyed（§2.1）：viewer amber-fox 解析为 sQ → 读 inbox:sQ，故 seed 按 sQ。
+  await seedInboxNew('sQ', { id: '01PRIV00000001', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '私信', reply_to: null })
   const t = await asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'inbox' }))
   assert.match(t, /jade-owl→amber-fox/, 'inbox 行用真实收件方')
   assert.ok(!t.includes('广播'), 'inbox 渠道不混广播')
@@ -119,10 +121,12 @@ t('query before/after 互斥 → 抛错', async () => {
 t('query unanswered：只剩 as 未回复的求回应私信', async () => {
   ensureInbox('amber-fox')
   const fresh = new Date().toISOString()
-  await seedInboxNew('amber-fox', { id: '01Q1AAAAAAAAAA', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '问1', reply_to: null, expects_reply: true })
-  await seedInboxNew('amber-fox', { id: '01Q2BBBBBBBBBB', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '问2', reply_to: null, expects_reply: true })
-  ensureInbox('jade-owl')
-  await seedInboxNew('jade-owl', { id: '01R2CCCCCCCCCC', ts: fresh, from: 'amber-fox', to: 'jade-owl', body: '答2', reply_to: '01Q2BBBBBBBBBB' })
+  // 信箱按 sid keyed（§2.1）：amber-fox→sQ 的信箱按 sQ seed；repliedRefsBy 解析 senders（jade-owl）当前 sid，
+  // 故 jade-owl 须先 registerActive（建 claim jade-owl→sJ），其回复落 inbox:sJ。
+  await registerActive('jade-owl', 'sJ')
+  await seedInboxNew('sQ', { id: '01Q1AAAAAAAAAA', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '问1', reply_to: null, expects_reply: true })
+  await seedInboxNew('sQ', { id: '01Q2BBBBBBBBBB', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: '问2', reply_to: null, expects_reply: true })
+  await seedInboxNew('sJ', { id: '01R2CCCCCCCCCC', ts: fresh, from: 'amber-fox', to: 'jade-owl', body: '答2', reply_to: '01Q2BBBBBBBBBB' })
   const t = await asAlias('amber-fox', 'sQ', () => handlers.query({ channel: 'inbox', unanswered: true }))
   assert.match(t, /问1/, 'q1 未回 → 保留')
   assert.ok(!t.includes('问2'), 'q2 已回 → 排除')

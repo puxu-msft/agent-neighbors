@@ -61,3 +61,12 @@ export async function releaseAlias(alias, sid) {
   const cur = await store.get(key)
   if (cur && cur.sid === sid) await store.casDelete(key, 'lease', cur.lease)
 }
+
+// 别名 → 当前持有者 sid（寻址解析，§2.1）。读 ns:alias 认领记录的 sid 字段。
+// 别名未认领（离线/从未存在）→ null（调用方按现有在线门/targetOffline 处理）。
+// 这是 alias-claim 的逆查：claim 记录 {alias_claim, sid, ...} 由 sid 持有 alias，此处返回该 sid。
+export async function sidForAlias(alias) {
+  if (!alias) return null
+  const cur = await getKvStore().get(kvKey('alias', alias))
+  return cur?.sid ?? null
+}

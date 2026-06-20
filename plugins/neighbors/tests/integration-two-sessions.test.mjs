@@ -26,9 +26,10 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 经 Redis 消息端口播种/读断言（替代裸 FS writeMessage/listMessages）。
-const seedInboxNew = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
-const listInboxNew = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'new' })
-const listInboxCur = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'cur' })
+// 信箱按 sid keyed（§2.1）：seedInboxNew/listInbox* 首参为收件会话 sid。
+const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
+const listInboxNew = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
+const listInboxCur = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'cur' })
 
 beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
@@ -71,11 +72,12 @@ t('resume 保留广播游标不丢积压', async () => {
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['b1', 'b2'])
 })
 t('私信无预建 inbox 也恰好投递一次（去重靠 new→cur 移动）', async () => {
-  await seedInboxNew('amber-fox', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'hi', reply_to: null })
+  // 信箱按 sid keyed（§2.1）：collectUnread('s1',...) 读 inbox:s1，故 seed 按 s1。
+  await seedInboxNew('s1', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'hi', reply_to: null })
   const r = await collectUnread('s1', 'amber-fox')
   assert.deepEqual(r.messages.map((m) => m.body), ['hi'])
   await r.commit()
-  assert.equal((await listInboxNew('amber-fox')).length, 0)
-  assert.equal((await listInboxCur('amber-fox')).length, 1)
+  assert.equal((await listInboxNew('s1')).length, 0)
+  assert.equal((await listInboxCur('s1')).length, 1)
   assert.equal((await collectUnread('s1', 'amber-fox')).messages.length, 0) // 不重投
 })

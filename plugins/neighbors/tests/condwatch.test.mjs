@@ -16,7 +16,8 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const pubInbox = (alias, box, m) => getMessageStore().publish({ kind: 'inbox', alias, box }, m)
+// 信箱按 sid keyed（§2.1）：channel 用 sid 段；本组用 'amber-fox' 作会话 sid 占位（hasReply 等同传它）。
+const pubInbox = (sid, box, m) => getMessageStore().publish({ kind: 'inbox', sid, box }, m)
 
 beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))

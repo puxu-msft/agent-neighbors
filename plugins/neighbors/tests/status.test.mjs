@@ -40,13 +40,14 @@ after(async () => {
   __resetStores()
 })
 t('set/get 覆盖', async () => {
-  await setStatus('amber-fox', '实现登录'); assert.equal((await getStatus('amber-fox')).text, '实现登录')
-  await setStatus('amber-fox', '改为审查'); assert.equal((await getStatus('amber-fox')).text, '改为审查')
+  // status 按 sid keyed（§2.1）：setStatus(sid, alias, text) / getStatus(sid)。
+  await setStatus('s-amber', 'amber-fox', '实现登录'); assert.equal((await getStatus('s-amber')).text, '实现登录')
+  await setStatus('s-amber', 'amber-fox', '改为审查'); assert.equal((await getStatus('s-amber')).text, '改为审查')
 })
 t('get 不存在 null', async () => assert.equal(await getStatus('nobody'), null))
 t('listWithStatus 联表活跃邻居与状态（含 statusTs）', async () => {
   await registerActive('amber-fox', 's1'); await registerActive('jade-owl', 's2')
-  await setStatus('amber-fox', '正在写测试')
+  await setStatus('s1', 'amber-fox', '正在写测试') // 按 sid keyed
   const list = await listWithStatus()
   const a = list.find((x) => x.alias === 'amber-fox')
   assert.equal(a.text, '正在写测试')

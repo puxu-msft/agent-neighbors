@@ -70,10 +70,11 @@ t('非 global：无 beat 的 self → DEAD（无 pid + ageMs null）', async () 
   assert.equal(r.sessions[0].liveness, 'DEAD')
 })
 
-t('非 global：信箱未读计数经 MessageStore（后端无关）', async () => {
+t('非 global：信箱未读计数经 MessageStore（信箱按 sid keyed）', async () => {
   await seedSelf('sid-i', 'inbox-owl', NOW)
-  await getMessageStore().publish({ kind: 'inbox', alias: 'inbox-owl' }, { id: 'msg-1', from: 'x', to: 'inbox-owl', body: '1' })
-  await getMessageStore().publish({ kind: 'inbox', alias: 'inbox-owl' }, { id: 'msg-2', from: 'y', to: 'inbox-owl', body: '2' })
+  // 信箱按 sid keyed（§2.1）：投递到会话 sid-i 的信箱。
+  await getMessageStore().publish({ kind: 'inbox', sid: 'sid-i', box: 'new' }, { id: 'msg-1', from: 'x', to: 'inbox-owl', body: '1' })
+  await getMessageStore().publish({ kind: 'inbox', sid: 'sid-i', box: 'new' }, { id: 'msg-2', from: 'y', to: 'inbox-owl', body: '2' })
   const r = await describeSessions({ query: 'inbox-owl', now: NOW })
   assert.equal(r.sessions[0].inboxUnread, 2)
 })

@@ -24,8 +24,8 @@ try {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// 读 jade-owl 新信箱（经 Redis message store，不读 FS 目录）。
-const inboxNewMsgs = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'new' })
+// 读某会话新信箱（经 Redis message store，按 sid keyed，§2.1）。
+const inboxNewMsgs = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
 
 // send 不再收 from：发方别名由服务器从 CLAUDE_CODE_SESSION_ID 解析 .self 回填。
 // 故每个发送用例设对应发方 sid（sA→amber-fox、sB→jade-owl）+ registerActive 建映射。
@@ -61,9 +61,9 @@ t('send expects_reply（hook 默认 + sid）→ 写 .waits 自动唤醒文案（
     const r = await handlers.send({ to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
     assert.match(r, /结束本回合即可/)
     assert.doesNotMatch(r, /--reply-to|--responder|watcher-run|run_in_background/) // 无 Bash 悬空引用
-    const msgs = await inboxNewMsgs('jade-owl')
+    const msgs = await inboxNewMsgs('sB')
     assert.equal(msgs.length, 1); assert.equal(msgs[0].expects_reply, true)
-    assert.equal(await hasReply('jade-owl', 'nope'), false)
+    assert.equal(await hasReply('sB', 'nope'), false)
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 t('send expects_reply（agent 模式）→ --reply-to/--responder watcher-run 指令', async () => {
@@ -83,7 +83,7 @@ t('send 普通（无 expects_reply）→ 返回不变、不带 expects_reply；#
     const r = await handlers.send({ to: 'jade-owl', body: 'hi' })
     // 回执含解析出的发方别名（amber-fox）+ 收件方——不钉死动词措辞（受 from 注入设计、可演化）。
     assert.match(r, /amber-fox/); assert.match(r, /jade-owl/); assert.doesNotMatch(r, /--reply-to/)
-    const msg = (await inboxNewMsgs('jade-owl'))[0]
+    const msg = (await inboxNewMsgs('sB'))[0]
     assert.equal(msg.expects_reply, undefined)
     assert.match(r, new RegExp(`id=${shortRef(msg.id)}）`)) // #4：回执用 shortRef（与显示 #编号一致）
     assert.doesNotMatch(r, new RegExp(`id=${msg.id}）`))   // 非完整 ULID
@@ -122,7 +122,7 @@ t('#1 死角回归：reply_to 存 shortRef、reqId 为完整 ULID 时 hasReply �
   try {
     await handlers.send({ to: 'amber-fox', body: 're', reply_to: shortRef(fullId) })
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
-  assert.equal(await hasReply('amber-fox', fullId), true) // broadcast 场景同样仅靠 hasReply 命中（无 responder）
+  assert.equal(await hasReply('sA', fullId), true) // broadcast 场景同样仅靠 hasReply 命中（无 responder）
   // 反例：不同 shortRef 的 reqId 不误配
-  assert.equal(await hasReply('amber-fox', '01ZZZZZZZZZZZZZZZZZZZ000000'), false)
+  assert.equal(await hasReply('sA', '01ZZZZZZZZZZZZZZZZZZZ000000'), false)
 })

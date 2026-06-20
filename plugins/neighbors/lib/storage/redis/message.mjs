@@ -8,6 +8,7 @@
 // 每个 channel 用两个键：
 //   <base>:z  ZSET，score=seq，member=id（按 seq 给出 id 全序）
 //   <base>:h  HASH，field=id，value=JSON({...msg, _order:seq})（消息体 + 令牌）
+// 信箱 base 按 sid keyed（msg:inbox:<sid>:<box>，§2.1/§6——别名可回收复用、sid 才是稳定身份）。
 // 全局 seq 计数器：${prefix}msg:seq（INCR）。
 //
 // 原子性：publish / claim 各用单条 Lua EVAL（intra-port 单 Lua，不违反 §5.5 的 cross-port 约束）。
@@ -15,13 +16,14 @@ import { getRedisClient, redisPrefix } from './conn.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含异常字符（与 FS 对齐）
 
-// channel → 键基址。inbox 形如 msg:inbox:<alias>:<box>；broadcast 为 msg:broadcast。
+// channel → 键基址。inbox 形如 msg:inbox:<sid>:<box>（按 sid keyed，§2.1/§6——
+// 别名会被回收复用、非稳定身份，sid 才是会话稳定 id）；broadcast 为 msg:broadcast。
 function baseOf(channel) {
   const p = redisPrefix()
   if (channel.kind === 'broadcast') return `${p}msg:broadcast`
   if (channel.kind === 'inbox') {
     const box = channel.box || 'new'
-    return `${p}msg:inbox:${channel.alias}:${box}`
+    return `${p}msg:inbox:${channel.sid}:${box}`
   }
   throw new Error(`未知 channel：${JSON.stringify(channel)}`)
 }
@@ -107,11 +109,12 @@ export function createRedisMessageStore() {
     },
 
     // 单胜出原子 claim：new→cur。并发由 Lua 原子性仲裁（exactly-one 返回 1）。
-    async claim(alias, id) {
+    // sid=信箱所属会话稳定 id（§2.1 内部 sid-keyed），非别名。
+    async claim(sid, id) {
       if (!ID_RE.test(id)) return false
       const c = await getRedisClient()
-      const newBase = baseOf({ kind: 'inbox', alias, box: 'new' })
-      const curBase = baseOf({ kind: 'inbox', alias, box: 'cur' })
+      const newBase = baseOf({ kind: 'inbox', sid, box: 'new' })
+      const curBase = baseOf({ kind: 'inbox', sid, box: 'cur' })
       const r = await c.eval(CLAIM_LUA, {
         keys: [zKey(newBase), hKey(newBase), zKey(curBase), hKey(curBase)],
         arguments: [String(id), new Date().toISOString()],
@@ -126,22 +129,23 @@ export function createRedisMessageStore() {
       const base = baseOf(channel)
       await c.eval(DELETE_LUA, { keys: [zKey(base), hKey(base)], arguments: [String(id)] })
     },
-    // 枚举所有有信箱的别名（gcInboxCur 用）。SCAN msg:inbox:*:z → 取 alias 段（别名无冒号，故前缀后首段即别名）。
-    async listInboxAliases() {
+    // 枚举所有有信箱的会话 sid（gcInboxCur 用）。SCAN msg:inbox:*:z → 取 sid 段
+    // （sid 是 UUID、无冒号，故前缀后首段即 sid）。
+    async listInboxSids() {
       const c = await getRedisClient()
       const pre = `${redisPrefix()}msg:inbox:`
       const set = new Set()
       for await (const k of c.scanIterator({ MATCH: `${pre}*:z`, COUNT: 200 })) {
-        const alias = k.slice(pre.length).split(':')[0]
-        if (alias) set.add(alias)
+        const sid = k.slice(pre.length).split(':')[0]
+        if (sid) set.add(sid)
       }
       return [...set]
     },
-    // 整箱删（gcDeadSessions 回收死会话信箱用）：del 该别名 new+cur 的 z/h 四键。幂等。
-    async deleteInbox(alias) {
+    // 整箱删（gcDeadSessions 回收死会话信箱用）：del 该 sid new+cur 的 z/h 四键。幂等。
+    async deleteInbox(sid) {
       const c = await getRedisClient()
-      const nb = baseOf({ kind: 'inbox', alias, box: 'new' })
-      const cb = baseOf({ kind: 'inbox', alias, box: 'cur' })
+      const nb = baseOf({ kind: 'inbox', sid, box: 'new' })
+      const cb = baseOf({ kind: 'inbox', sid, box: 'cur' })
       await c.del([zKey(nb), hKey(nb), zKey(cb), hKey(cb)])
     },
   }

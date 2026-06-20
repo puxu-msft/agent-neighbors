@@ -17,8 +17,9 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 const pubB = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const pubInbox = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
-const listInbox = (alias, box) => getMessageStore().list({ kind: 'inbox', alias, box })
+// 信箱按 sid keyed（§2.1）：pubInbox/listInbox 首参为收件会话 sid。
+const pubInbox = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
+const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 
 beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
@@ -39,15 +40,15 @@ const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: nu
 t('取广播 id>游标 他人 + 私信 new 全部，排除自己', async () => {
   await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
   await pubB(msg('01B', 'amber-fox', 'broadcast', '自己'))
-  await pubInbox('amber-fox', msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
   assert.deepEqual((await collectUnread('s1', 'amber-fox')).messages.map((m) => m.id).sort(), ['01A', '01C'])
 })
 t('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
   await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
-  await pubInbox('amber-fox', msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
   const r = await collectUnread('s1', 'amber-fox'); await r.commit()
-  assert.equal((await listInbox('amber-fox', 'new')).length, 0)
-  assert.equal((await listInbox('amber-fox', 'cur')).length, 1)
+  assert.equal((await listInbox('s1', 'new')).length, 0)
+  assert.equal((await listInbox('s1', 'cur')).length, 1)
   assert.equal((await collectUnread('s1', 'amber-fox')).messages.length, 0)
 })
 // (删) FS maildir 两步 claim 崩溃残留对账（new∩cur 自愈 + O_EXCL 两步崩溃）属 FS 特有；
@@ -115,6 +116,6 @@ t('hasUnread：wake=true 广播唤醒', async () => {
   assert.equal(await hasUnread('s1', 'amber-fox'), true)
 })
 t('hasUnread：私信始终唤醒（无关 wake）', async () => {
-  await pubInbox('amber-fox', msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
   assert.equal(await hasUnread('s1', 'amber-fox'), true)
 })

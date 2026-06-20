@@ -52,7 +52,7 @@ t('gcBroadcast：删活会话已读过的广播（_order<=水位线），留未�
 t('gcInboxCur：删 Redis cur 中超期已读私信（claimed_ts），留新近', async () => {
   const ms = getMessageStore()
   const now = Date.now()
-  const cur = { kind: 'inbox', alias: 'amy', box: 'cur' }
+  const cur = { kind: 'inbox', sid: 'sid-amy', box: 'cur' } // 信箱按 sid keyed（§2.1）
   await ms.publish(cur, { id: 'old', ts: 't', from: 'y', to: 'amy', body: 'o', reply_to: null, claimed_ts: new Date(now - 10 * DAY).toISOString() })
   await ms.publish(cur, { id: 'new', ts: 't', from: 'y', to: 'amy', body: 'n', reply_to: null, claimed_ts: new Date(now).toISOString() })
   await gcInboxCur(now, 7 * DAY)
@@ -63,17 +63,18 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
   const c = await getRedisClient()
   await registerActive('live-fox', 'liveSid') // 活会话:.self 经端口落 Redis + beat + 活 PID 注册
   // 死会话:直接种 Redis（self 旧 beat_ts(31d)、cursor、status、inbox new）+ 死 PID 注册
+  // §2.1：status/inbox 按 sid(deadSid) keyed（非 alias）。
   const oldBeat = Date.now() - 31 * DAY
   await c.set(`${redisPrefix()}kv:self:deadSid`, JSON.stringify({ alias: 'dead-fox', session_id: 'deadSid', state: 'active', beat_ts: oldBeat }))
   await getKvStore().put({ ns: 'cursor', id: 'deadSid' }, { broadcast: 5 })
-  await getKvStore().put({ ns: 'status', id: 'dead-fox' }, { alias: 'dead-fox', text: 'x', ts: 't' })
-  await getMessageStore().publish({ kind: 'inbox', alias: 'dead-fox', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
+  await getKvStore().put({ ns: 'status', id: 'deadSid' }, { alias: 'dead-fox', text: 'x', ts: 't' })
+  await getMessageStore().publish({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30) // 死 PID
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.equal(await c.get(`${redisPrefix()}kv:self:deadSid`), null, 'self 已回收')
   assert.equal(await c.get(`${redisPrefix()}kv:cursor:deadSid`), null, 'cursor 已回收')
-  assert.equal(await c.get(`${redisPrefix()}kv:status:dead-fox`), null, 'status 已回收')
-  assert.deepEqual((await getMessageStore().list({ kind: 'inbox', alias: 'dead-fox', box: 'new' })).map((m) => m.id), [], 'inbox(含 new/)已回收')
+  assert.equal(await c.get(`${redisPrefix()}kv:status:deadSid`), null, 'status(按 sid) 已回收')
+  assert.deepEqual((await getMessageStore().list({ kind: 'inbox', sid: 'deadSid', box: 'new' })).map((m) => m.id), [], 'inbox(含 new/)已回收')
   assert.ok(await c.get(`${redisPrefix()}kv:self:liveSid`), '活会话 self 保留')
 })
 

@@ -14,6 +14,7 @@ import { statusMaxChars } from '../lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff } from '../lib/locks.mjs'
 import { sessionId, armLockWait, removeWait, readWaits } from '../lib/waits.mjs'
 import { resolveAlias, aliasResolveBudget } from '../lib/identity.mjs'
+import { sidForAlias } from '../lib/alias-claim.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { lockReacquireWarning, currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockWaitsHook, lockWaitsAgent, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockSubscribeNoArm, lockHandedTo } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
@@ -146,7 +147,7 @@ export const handlers = {
     const t = text ?? ''
     const max = statusMaxChars() // 0=不限（默认信任）
     if (max > 0 && t.length > max) throw new Error(statusTooLong({ len: t.length, max }))
-    await setStatus(from, t)
+    await setStatus(sessionId(), from, t) // status 按 sid keyed（§2.1），记录内嵌 alias 作展示名
     return statusUpdated(from)
   },
   async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {
@@ -161,10 +162,12 @@ export const handlers = {
     let scoped
     if (channel === 'inbox') {
       if (!viewer) throw new Error(channelAliasNotReady())
-      scoped = [
-        ...await ms.list({ kind: 'inbox', alias: viewer, box: 'new' }),
-        ...await ms.list({ kind: 'inbox', alias: viewer, box: 'cur' }),
-      ]
+      // 信箱按 sid keyed（§2.1）：viewer 别名 → 当前持有者 sid（自己看自己亦同——claim 记录存在）。
+      const viewerSid = await sidForAlias(viewer)
+      scoped = viewerSid ? [
+        ...await ms.list({ kind: 'inbox', sid: viewerSid, box: 'new' }),
+        ...await ms.list({ kind: 'inbox', sid: viewerSid, box: 'cur' }),
+      ] : []
       // new∩cur 残留去重（崩溃残留：同 id 可能并存）——按 id 保一条
       const seen = new Set(); scoped = scoped.filter((m) => m && m.id && !seen.has(m.id) && seen.add(m.id))
     } else {

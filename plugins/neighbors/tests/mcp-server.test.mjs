@@ -8,6 +8,7 @@ import { handlers, buildServer } from '../mcp/neighbors-server.impl.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive } from './helpers.mjs'
+import { releaseAlias } from '../lib/alias-claim.mjs'
 import { noNeighbors, noMessages } from '../lib/messages.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -27,13 +28,13 @@ try {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// 经 Redis 消息端口播种（替代裸 FS writeMessage；handlers/send-core 现经 store 读，FS 写读不到）。
+// 经 Redis 消息端口播种（信箱按 sid keyed，§2.1：seedInboxNew/listInbox* 首参为收件会话 sid）。
 const seedBroadcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const seedInboxNew = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
+const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
 // 经 Redis 消息端口读断言（替代裸 FS listMessages）。
 const listBroadcast = () => getMessageStore().list({ kind: 'broadcast' })
-const listInboxNew = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'new' })
-const listInboxCur = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'cur' })
+const listInboxNew = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
+const listInboxCur = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'cur' })
 
 // send/status/lock 不再收 from：服务器从注入的 CLAUDE_CODE_SESSION_ID 经 resolveAlias 解析 .self 别名后回填。
 // 故发方测试须 (1) 设 sid（下为 's1'），(2) registerActive(别名, 's1') 建 sid→别名映射使首试命中。
@@ -73,7 +74,17 @@ t('send 点对点校验在线并写 inbox/new', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.send({ to: 'jade-owl', body: '私信' })
-  assert.equal((await listInboxNew('jade-owl'))[0].body, '私信')
+  assert.equal((await listInboxNew('s2'))[0].body, '私信') // 信箱按收件 sid（jade-owl→s2）
+})
+t('send 别名回收后投递到当前持有者 sid（§2.1 alias→sid 路由）', async () => {
+  // jade-owl 别名先由 s2-old 持有、释放后由 s2-new 回收；send 解析为当前持有者 sid，投到其信箱、不投旧 sid。
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2-old')
+  await releaseAlias('jade-owl', 's2-old')      // 旧持有者释放别名认领
+  await registerActive('jade-owl', 's2-new')    // 新会话回收复用 jade-owl（claim 改指 s2-new）
+  await handlers.send({ to: 'jade-owl', body: '给当前持有者' })
+  assert.equal((await listInboxNew('s2-new'))[0]?.body, '给当前持有者', '投递到当前持有者 sid')
+  assert.equal((await listInboxNew('s2-old')).length, 0, '旧 sid 信箱不收（已非持有者）')
 })
 t('send 目标不在线报错', async () => {
   await registerActive('amber-fox', 's1')
@@ -154,10 +165,11 @@ t('list 在注册表疑似格式失效时给出降级提示', async () => {
   assert.match(t, /收发不受影响|不受影响/)
 })
 t('query 按渠道定界：broadcast 只出广播 / inbox 只出私信，且只读不移动', async () => {
-  // 经 Redis 消息端口播种
-  ensureInbox('amber-fox')
+  // 经 Redis 消息端口播种。信箱按 sid keyed（§2.1）：amber-fox 经 registerActive 建 claim（amber-fox→s1），
+  // query(as:'amber-fox') 解析其当前 sid s1 → 读 inbox:s1，故 seed 也按 s1。
+  await registerActive('amber-fox', 's1')
   await seedBroadcast({ id: '01A', ts: 't', from: 'jade-owl', to: 'broadcast', body: '广播1', reply_to: null })
-  await seedInboxNew('amber-fox', { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信1', reply_to: null })
+  await seedInboxNew('s1', { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信1', reply_to: null })
   // broadcast 渠道：只读广播
   const onlyBroadcast = await handlers.query({ channel: 'broadcast' })
   assert.match(onlyBroadcast, /广播1/)
@@ -167,8 +179,8 @@ t('query 按渠道定界：broadcast 只出广播 / inbox 只出私信，且只�
   assert.match(inbox, /私信1/)
   assert.doesNotMatch(inbox, /广播1/)
   // 只读不移动：私信仍在 new，cur 为空
-  assert.equal((await listInboxNew('amber-fox')).length, 1)
-  assert.equal((await listInboxCur('amber-fox')).length, 0)
+  assert.equal((await listInboxNew('s1')).length, 1)
+  assert.equal((await listInboxCur('s1')).length, 0)
 })
 t('query 显示消息相对·绝对时间 + 当前时间锚点', async () => {
   const fresh = new Date().toISOString()

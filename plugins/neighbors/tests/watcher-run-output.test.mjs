@@ -23,7 +23,8 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const pubInbox = (alias, m) => getMessageStore().publish({ kind: 'inbox', alias, box: 'new' }, m)
+// 信箱按 sid keyed（§2.1）：首参为收件会话 sid（本组会话 sid='s1'）。
+const pubInbox = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
 
 let dir
 beforeEach(async () => {
@@ -66,7 +67,7 @@ t('lock-free 释放分支：引导再 acquire（preexisting=无锁→lockFree �
 
 t('reply 到达分支：应答预览 + 引导（preexisting=已有匹配应答）', async () => {
   const reply = { id: '01REPLYAAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '好的', reply_to: '01ABCDEF234567' }
-  await pubInbox('amber-fox', reply) // redis：令 hasReply 谓词命中（分支 fire 走 redis 端口）
+  await pubInbox('s1', reply) // redis：令 hasReply('s1',...) 谓词命中（信箱按收件会话 sid keyed）
   // watcher-run.mjs 的 reply-arrived 预览仍直读 FS listMessages(inboxNew/inboxCur)（该 watch 子系统后续阶段删，
   // 本阶段不改产品逻辑）；故为预览另播 FS 一份，使预览结构断言可验。两播种同一条应答、内容一致。
   ensureInbox('amber-fox')
@@ -77,7 +78,7 @@ t('reply 到达分支：应答预览 + 引导（preexisting=已有匹配应答�
 })
 
 t('ambient 未读分支：未读预览 + re-arm 引导/命令（preexisting=有私信）', async () => {
-  await pubInbox('amber-fox',
+  await pubInbox('s1',
     { id: '01UNREADAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '在吗', reply_to: null })
   const out = await run(['s1', 'amber-fox'], { CLAUDE_PLUGIN_ROOT: '/plug/root' })
   assert.ok(/未读预览（1 条/.test(out), `未读预览头含条数（措辞不钉死）: ${out}`)

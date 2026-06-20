@@ -37,9 +37,9 @@ export async function pump(server, sid, alias) {
       // 仅推 wake=true 广播（channel 推送=唤醒；wake=false 广播不推不醒，由钩子在会话活动时投递，防惊群）。与 hasUnread 共用 broadcastShouldWake 谓词。
       if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias && broadcastShouldWake(m)) collected.push(m)
     }
-    // 信箱(new ∪ cur)：按 cursor.inbox 比较
+    // 信箱(new ∪ cur)：按 cursor.inbox 比较。信箱按本会话 sid 读（§2.1），非别名。
     for (const box of ['new', 'cur']) {
-      for (const m of await getMessageStore().list({ kind: 'inbox', alias, box })) {
+      for (const m of await getMessageStore().list({ kind: 'inbox', sid, box })) {
         if (m._order == null) continue
         if (maxI === null || m._order > maxI) maxI = m._order
         if ((cur.inbox === null || m._order > cur.inbox) && m.from !== alias) collected.push(m)
@@ -93,7 +93,7 @@ export async function runChannel() {
   // 钩子据 Base 划分：_order ≤ Base 为积压（钩子投递）；Base < _order ≤ cursor 为 channel 已推（钩子去重）。
   // 经 MessageStore 端口取广播最大 _order（不再直接扫 broadcastDir——FS 私有，Redis 后端无文件会算错基线）。FS 下 _order===id。
   const baseB = await getMessageStore().maxId({ kind: 'broadcast' })
-  const baseI = await maxInboxId(alias)
+  const baseI = await maxInboxId(sid)
   await writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI })
   // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null

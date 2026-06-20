@@ -69,15 +69,16 @@ export async function drainResolved(sid) {
 // 单条 wait 是否满足。deps={lockFree,hasReply,hasFromAfter} 注入（便于单测、解耦 locks/deliver）。
 // reply：先看 hasReply（reply_to 命中，shortRef 归一）；未中且有 responder 时容错 hasFromAfter（应答方未线程化）。
 // broadcast 期待回应无 responder 兜底 → 仅靠 hasReply（by-design，见 spec §3）。
-export async function waitMet(wait, alias, deps) {
+// 信箱按 sid keyed（§2.1）：reply 类谓词读本会话自己的信箱，传 sid（非 alias）；lock-free 谓词仍按 alias（持有者展示名）。
+export async function waitMet(wait, sid, alias, deps) {
   if (wait.kind === 'lock-free') {
     const ns = wait.ns ?? 'path'
     if (await deps.lockFree(ns, wait.resource)) return true // 锁释放（notify=all / 普通 release / reclaim）
     return deps.lockHeldByMe ? !!(await deps.lockHeldByMe(ns, wait.resource, alias)) : false // 锁交接给我（notify=one handoff，F1）
   }
   if (wait.kind === 'reply') {
-    if (await deps.hasReply(alias, wait.reqId)) return true
-    return wait.responder ? !!(await deps.hasFromAfter(alias, wait.responder, wait.sinceId)) : false
+    if (await deps.hasReply(sid, wait.reqId)) return true
+    return wait.responder ? !!(await deps.hasFromAfter(sid, wait.responder, wait.sinceId)) : false
   }
   return false
 }
@@ -87,7 +88,7 @@ export async function waitMet(wait, alias, deps) {
 export async function anyWaitMet(sid, alias, deps, now = Date.now()) {
   for (const w of await readWaits(sid)) {
     if (w.deadline <= now) continue
-    if (await waitMet(w, alias, deps)) return true
+    if (await waitMet(w, sid, alias, deps)) return true
   }
   return false
 }
@@ -97,7 +98,7 @@ export async function anyWaitMet(sid, alias, deps, now = Date.now()) {
 export async function waitsWouldWake(sid, alias, deps, now = Date.now()) {
   for (const w of await readWaits(sid)) {
     if (w.deadline <= now) return true
-    if (await waitMet(w, alias, deps)) return true
+    if (await waitMet(w, sid, alias, deps)) return true
   }
   return false
 }
@@ -123,7 +124,7 @@ export async function settleWaits(sid, alias, deps, now = Date.now()) {
         const ns = w.ns ?? 'path'
         if (deps.lockHeldByMe && (await deps.lockHeldByMe(ns, w.resource, alias))) { met = true; lockOutcome = 'handed' }
         else if (await deps.lockFree(ns, w.resource)) { met = true; lockOutcome = 'maybe-free' }
-      } else { met = await waitMet(w, alias, deps) }
+      } else { met = await waitMet(w, sid, alias, deps) }
     }
     if (!expired && !met) continue
     if (w.kind === 'lock-free') {

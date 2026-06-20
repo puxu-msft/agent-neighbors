@@ -30,7 +30,8 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const seedUnread = (id, from = 'jade-owl') => getMessageStore().publish({ kind: 'inbox', alias: ALIAS, box: 'new' }, msg(id, from, ALIAS, 'hi'))
+// 信箱按 sid keyed（§2.1）：seed 到收件会话自己的 sid 信箱（与脚本 hasUnread(sid,...) 读取一致）。
+const seedUnread = (sid, id, from = 'jade-owl') => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, msg(id, from, ALIAS, 'hi'))
 
 let projectDir, configDir
 beforeEach(async () => {
@@ -69,7 +70,7 @@ function runRewake(sid, extraEnv = {}) {
 
 t('有未读 → exit 2（触发 asyncRewake 唤醒）', async () => {
   await registerActive(ALIAS, 's-unread') // 活跃会话 + .self（alias 可解析）
-  await seedUnread('01C')
+  await seedUnread('s-unread', '01C')
   const code = await runRewake('s-unread', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 2)
 })
@@ -107,21 +108,21 @@ t('无消息 + 短超时 → exit 0（不唤醒）', async () => {
 
 t('禁用（IDLE_WATCH=0）→ 立即 exit 0', async () => {
   await registerActive(ALIAS, 's-off')
-  await seedUnread('01D') // 即便有未读，禁用也不唤醒
+  await seedUnread('s-off', '01D') // 即便有未读，禁用也不唤醒
   const code = await runRewake('s-off', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH: '0' })
   assert.equal(code, 0)
 })
 
 t('agent 模式 → 立即 exit 0（不监听，让旧版 watcher-run 接管）', async () => {
   await registerActive(ALIAS, 's-agent')
-  await seedUnread('01E')
+  await seedUnread('s-agent', '01E')
   const code = await runRewake('s-agent', { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent' })
   assert.equal(code, 0)
 })
 
 t('重复武装：pidfile 已被存活进程认领 → 立即 exit 0（单例去重）', async () => {
   await registerActive(ALIAS, 's-dup')
-  await seedUnread('01F')
+  await seedUnread('s-dup', '01F')
   assert.equal(claimWatchPid('s-dup', process.pid), true) // 本测试进程（存活）预占 pidfile
   const code = await runRewake('s-dup', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 0) // 认输：不重复监听、不重唤醒（即便有未读）
@@ -131,7 +132,7 @@ t('重复武装：pidfile 已被存活进程认领 → 立即 exit 0（单例去
 // Step 1 wake de-dup：channel server 存活标记新鲜 → idle-rewake 让位（立即 exit 0，不武装、不夺 pidfile）。
 t('channel 存活标记新鲜 → 让位：立即 exit 0 且不武装（pidfile 未创建）', async () => {
   await registerActive(ALIAS, 's-chan')
-  await seedUnread('02A') // 即便有未读，让位也不唤醒
+  await seedUnread('s-chan', '02A') // 即便有未读，让位也不唤醒
   writeChannelLive('s-chan') // channel server operational
   const code = await runRewake('s-chan', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 0, '让位 → 不唤醒（exit 0）')
@@ -140,7 +141,7 @@ t('channel 存活标记新鲜 → 让位：立即 exit 0 且不武装（pidfile 
 
 t('channel 标记陈旧（越过 TTL）→ 不让位：照常武装，有未读 → exit 2', async () => {
   await registerActive(ALIAS, 's-stale')
-  await seedUnread('02B')
+  await seedUnread('s-stale', '02B')
   writeChannelLive('s-stale')
   const past = (Date.now() - 90_000) / 1000 // now-90s，越过 60s TTL
   utimesSync(channelLiveFile('s-stale'), past, past)
@@ -156,7 +157,7 @@ t('无标记 → 行为如旧：无消息 + 短超时 → exit 0', async () => {
 
 t('DELIVERY_MODE=hooks 强制不让位：标记新鲜也照常武装，有未读 → exit 2', async () => {
   await registerActive(ALIAS, 's-forcehooks')
-  await seedUnread('02C')
+  await seedUnread('s-forcehooks', '02C')
   writeChannelLive('s-forcehooks') // 标记新鲜，但 hooks 模式忽略它
   const code = await runRewake('s-forcehooks', {
     CLAUDE_PLUGIN_OPTION_DELIVERY_MODE: 'hooks',

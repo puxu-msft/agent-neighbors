@@ -83,33 +83,34 @@ const replyWait = (over = {}) => ({ id: 'reply-Q17M0K', kind: 'reply', reqId: '0
 
 test('waitMet：lock-free → 委托 deps.lockFree(ns, resource)', async () => {
   const w = lockWait({ resource: 'src/foo' })
-  assert.equal(await waitMet(w, 'me', { lockFree: async (ns, r) => r === 'src/foo' }), true)
-  assert.equal(await waitMet(w, 'me', { lockFree: async () => false }), false)
+  // §2.1：waitMet(wait, sid, alias, deps)——lock-free 仍按 alias，reply 类按 sid。
+  assert.equal(await waitMet(w, 'sid-me', 'me', { lockFree: async (ns, r) => r === 'src/foo' }), true)
+  assert.equal(await waitMet(w, 'sid-me', 'me', { lockFree: async () => false }), false)
 })
 
 test('waitMet：reply → hasReply 命中即 true', async () => {
-  assert.equal(await waitMet(replyWait(), 'me', { hasReply: async () => true, hasFromAfter: async () => false }), true)
+  assert.equal(await waitMet(replyWait(), 'sid-me', 'me', { hasReply: async () => true, hasFromAfter: async () => false }), true)
 })
 
-test('waitMet：reply hasReply 未中、有 responder 且 hasFromAfter 命中 → true（透传 alias/responder/sinceId）', async () => {
+test('waitMet：reply hasReply 未中、有 responder 且 hasFromAfter 命中 → true（透传 sid/responder/sinceId）', async () => {
   const seen = {}
-  const met = await waitMet(replyWait({ responder: 'bob', sinceId: '05' }), 'me', {
+  const met = await waitMet(replyWait({ responder: 'bob', sinceId: '05' }), 'sid-me', 'me', {
     hasReply: async () => false,
-    hasFromAfter: async (a, f, s) => { Object.assign(seen, { a, f, s }); return true },
+    hasFromAfter: async (s, f, since) => { Object.assign(seen, { s, f, since }); return true },
   })
   assert.equal(met, true)
-  assert.deepEqual(seen, { a: 'me', f: 'bob', s: '05' })
+  assert.deepEqual(seen, { s: 'sid-me', f: 'bob', since: '05' }, 'hasFromAfter 收 sid（非 alias）')
 })
 
 test('waitMet：reply 无 responder → 仅 hasReply（broadcast 期待回应无兜底，不调 hasFromAfter）', async () => {
   let called = false
-  const met = await waitMet(replyWait(), 'me', { hasReply: async () => false, hasFromAfter: async () => { called = true; return true } })
+  const met = await waitMet(replyWait(), 'sid-me', 'me', { hasReply: async () => false, hasFromAfter: async () => { called = true; return true } })
   assert.equal(met, false)
   assert.equal(called, false)
 })
 
 test('waitMet：未知 kind → false（不误唤醒）', async () => {
-  assert.equal(await waitMet({ id: 'x', kind: 'bogus', deadline: 9e15 }, 'me', {}), false)
+  assert.equal(await waitMet({ id: 'x', kind: 'bogus', deadline: 9e15 }, 'sid-me', 'me', {}), false)
 })
 
 // ── anyWaitMet（复合谓词核心：过期排除 + 多 wait OR） ──

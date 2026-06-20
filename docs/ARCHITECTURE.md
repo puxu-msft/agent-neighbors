@@ -58,7 +58,7 @@
 
 | 端口 | 关键方法 | 职责 |
 |---|---|---|
-| `MessageStore` | `publish(ch,msg)→{order}`、`list(ch)`、`maxId(ch)`、`claim(alias,id)`、`delete`、`listInboxAliases`、`deleteInbox` | 广播/信箱消息读写；`ch`=`{kind:'broadcast'}`/`{kind:'inbox',alias,box:'new'|'cur'}` |
+| `MessageStore` | `publish(ch,msg)→{order}`、`list(ch)`、`maxId(ch)`、`claim(sid,id)`、`delete`、`listInboxSids`、`deleteInbox(sid)` | 广播/信箱消息读写；`ch`=`{kind:'broadcast'}`/`{kind:'inbox',sid,box:'new'|'cur'}`（信箱按会话 sid keyed，§5.3） |
 | `KVStore` | `get/put/delete/patch/casNumber/incr/list`、`createIfAbsent(key,rec)`/`casDelete(key,field,expect)` | 标量 KV：ns ∈ `self\|cursor\|chan\|cont\|status\|alias`（RMW 走单 Lua；`createIfAbsent`=SET NX 缺失即建、`casDelete`=字段守卫条件删，缺失→false） |
 | `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`、`handoff(id,lease,newHolder,newLease,newTs)`、订阅 `subscribe/unsubscribe/listSubscribers/listSubLockIds`、`acquireExclusive(...)` | 资源区段锁 + 订阅落盘（§11） |
 | `LivenessStore` | `beat(sid,fields)`、`freshness(sid)`、`listFresh()` | 心跳/三态存活真值（§6） |
@@ -81,20 +81,23 @@
 | Redis 键 | 内容 | 说明 |
 |---|---|---|
 | `<ns>:msg:broadcast:{z,h}` | 广播消息 | ZSET(score=seq)+HASH(id→JSON) |
-| `<ns>:msg:inbox:<别名>:<box>` | 点对点(maildir 语义) | `new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`），单 Lua 原子搬移（永不 new∩cur） |
-| `kv:status:<别名>` | 任务简述 | 原子覆盖，只存最新（含 `ts`） |
+| `<ns>:msg:inbox:<sid>:<box>` | 点对点(maildir 语义) | **按会话 sid keyed**（非别名，见下）；`new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`），单 Lua 原子搬移（永不 new∩cur） |
+| `kv:status:<sid>` | 任务简述 | **按 sid keyed**；记录内嵌 alias 作展示名；原子覆盖，只存最新（含 `ts`） |
 | `kv:self:<sid>` | sid→别名（+ 存活）| 别名映射；存活 `beat_ts` 由 LivenessStore 单独建（服务端 epoch-ms 数值） |
 | `kv:cursor:<sid>` | 广播已读水位 | 投递游标；`kv:cont:<sid>`=续跑链计数 |
 | `kv:chan:<sid>` | channel 推送游标 | 四字段 `{broadcast,inbox,broadcastBase,inboxBase}`，§8 自管、从不 commit |
+| `kv:alias:<别名>` | 别名认领（alias→sid）| `alias-claim.mjs` 的认领记录 `{alias_claim,sid,claimed_ts,lease}`；**寻址真值源**（send/query 经 `sidForAlias` 解析收件/视角别名→当前持有者 sid） |
 | `lock:<lockId>` | 资源区段锁（§11） | 持有别名 + 租约 + `ns`（op/path）；交接=原子替换 |
 | `locksub:<lockId>:<sid>` | 锁订阅（§11） | 订阅者 `{alias,sid,ts}`（FIFO）；释放方据此 notify/handoff |
+
+- **内部存储一律按 sid keyed，alias 仅作展示名 + 寻址句柄**：信箱（`msg:inbox:<sid>`）、状态（`kv:status:<sid>`）、游标/self/cont 全 key by **会话稳定 sid**（`CLAUDE_CODE_SESSION_ID`）。**根因**：别名会被回收复用（alias-claim），非稳定身份——曾经 `msg:inbox:<别名>` 下，别名被新会话回收后会**继承旧持有者的信箱**；改 sid-keyed 后每会话有自己 sid 的信箱/状态，根除此问题。**寻址边界做 alias→sid 解析**：`send(to=别名)` 经 `alias-claim.sidForAlias` 把收件别名解析为**当前持有者 sid**、投到 `inbox:<sid>`（解析不到=未认领/离线→维持 `targetOffline`）；会话读**自己 sid** 的信箱（`collectUnread`/`hasUnread`/channel pump/reply 匹配皆按 `sessionId()`，不再先解析自己别名）；`query(as=别名)` 解析该别名当前 sid 读其信箱；`repliedRefsBy` 解析 senders 别名→sid。消息 `from` 字段仍存 alias（展示快照）。display（`list`/状态展示）时 sid→alias（经 `onlineAliases` 的 alias↔sid）。
 
 - **原子写**：单 Lua（Redis 单线程仲裁）。
 - **跨机正确性**：① `_order=seq` 全序；② liveness 全部时间取服务端 `redis.call('TIME')`（单时钟）；③ 键前缀 namespace=跨机稳定 **repoKey**（`NEIGHBORS_NAMESPACE` || git 根提交哈希前 16 hex || `local`），`{repoKey}` 哈希标签使同 namespace 键落同 slot；④ publish/claim/lock 全单 Lua 原子。
 - **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `self`。
 ## 6. 身份、在线发现与三态存活
 
-- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。
+- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。**别名是展示名 + 寻址句柄，非内部存储键**：内部信箱/状态/游标全按 **sid** keyed（§5.3），别名经 `alias-claim`（`kv:alias:<别名>`→sid）在寻址边界解析为当前持有者 sid——别名可回收复用故非稳定身份，sid（`CLAUDE_CODE_SESSION_ID`）才是会话稳定 id。
 - **三态存活**（`heartbeat.mjs`）：活动期钩子打拍、等待期 transient watcher tick 打拍（纯空闲不打拍）。`aliveState(alias)` 据 beat 新鲜度 × pid 给 **ENGAGED**（近期活动）/ **AMBIGUOUS**（pid 活但 beat 陈旧：空闲/卡死，保守视活）/ **DEAD**（无存活）。天花板：心跳证进程存活、非"循环在推进"，空闲覆盖靠 pid 兜底。窗口 `HEARTBEAT_TTL`（30s，ENGAGED）/ `SESSION_DEAD_TTL`（1800s，DEAD 宽窗）。
 - **在线发现（枚举倒置）**：真值源 = `LivenessStore.listFresh()`（`sessions.mjs::onlineAliases` 筛同作用域 + 有别名 + 新鲜者）；`~/.claude/sessions/<pid>.json` 进程注册表退为**本机 DEAD 快路径**（`process.kill(pid,0)` 验活），破除"枚举依赖注册表"的循环。
 - **韧性降级**：注册表有 `.json` 却无一具期望结构（疑似平台升级改格式）→ `registryLooksStale()` 真，`list` 给"在线发现可能已失效、请更新插件"提示。收发不受影响。
@@ -189,7 +192,7 @@
 
 - **广播水位线**：所有活跃会话都已读的旧广播被清（绝不删未读；混型游标跳过）。
 - **私信 `cur/`**：已读按 `claimed_ts` 7 天保留期清；未读（`new/`）永不清。
-- **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/游标/状态/信箱/`.watch`，self 最后删作哨兵）；活/当前/近期/被复用别名受保护。
+- **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/游标/状态/信箱/`.watch`，self 最后删作哨兵）。**信箱/状态/游标全按 sid keyed**（§5.3）→ 随死 sid 一并清、**无须别名复用守卫**（复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的）；别名认领（`kv:alias`）由 `gcAliasClaims` 经 lease 守卫单独回收。
 
 ## 13. 配置（`plugins/neighbors/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
 

@@ -45,11 +45,11 @@ export function messageContract(test, label, getStore) {
 
   test(`[${label}] claim 单一胜出者：new→cur，二次 claim 为 false`, async () => {
     const s = getStore()
-    const inboxNew = { kind: 'inbox', alias: 'bob', box: 'new' }
-    const inboxCur = { kind: 'inbox', alias: 'bob', box: 'cur' }
+    const inboxNew = { kind: 'inbox', sid: 'sid-bob', box: 'new' }
+    const inboxCur = { kind: 'inbox', sid: 'sid-bob', box: 'cur' }
     await s.publish(inboxNew, { id: '01A', from: 'x', body: 'hi' })
-    assert.equal(await s.claim('bob', '01A'), true)
-    assert.equal(await s.claim('bob', '01A'), false)
+    assert.equal(await s.claim('sid-bob', '01A'), true)
+    assert.equal(await s.claim('sid-bob', '01A'), false)
     assert.deepEqual((await s.list(inboxNew)).map((m) => m.id), [])
     const cur = await s.list(inboxCur)
     assert.deepEqual(cur.map((m) => m.id), ['01A'])
@@ -64,11 +64,11 @@ export function messageContract(test, label, getStore) {
 
   test(`[${label}] 并发 claim 仅一个胜出（原子仲裁）`, async () => {
     const s = getStore()
-    await s.publish({ kind: 'inbox', alias: 'bob', box: 'new' }, { id: '01C', from: 'x', body: 'hi' })
-    const r = await Promise.all([s.claim('bob', '01C'), s.claim('bob', '01C'), s.claim('bob', '01C')])
+    await s.publish({ kind: 'inbox', sid: 'sid-bob', box: 'new' }, { id: '01C', from: 'x', body: 'hi' })
+    const r = await Promise.all([s.claim('sid-bob', '01C'), s.claim('sid-bob', '01C'), s.claim('sid-bob', '01C')])
     assert.equal(r.filter(Boolean).length, 1, '并发 claim 应只有一个胜出')
-    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'cur' })).map((m) => m.id), ['01C'])
-    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'new' })).map((m) => m.id), [])
+    assert.deepEqual((await s.list({ kind: 'inbox', sid: 'sid-bob', box: 'cur' })).map((m) => m.id), ['01C'])
+    assert.deepEqual((await s.list({ kind: 'inbox', sid: 'sid-bob', box: 'new' })).map((m) => m.id), [])
   })
 
   test(`[${label}] delete：移除单条消息；幂等（再删 no-op）；非法 id no-op`, async () => {
@@ -85,8 +85,8 @@ export function messageContract(test, label, getStore) {
 
   test(`[${label}] delete：分别作用于 inbox new/cur 各自的 box`, async () => {
     const s = getStore()
-    const nw = { kind: 'inbox', alias: 'amy', box: 'new' }
-    const cur = { kind: 'inbox', alias: 'amy', box: 'cur' }
+    const nw = { kind: 'inbox', sid: 'sid-amy', box: 'new' }
+    const cur = { kind: 'inbox', sid: 'sid-amy', box: 'cur' }
     await s.publish(nw, { id: '01A', from: 'x', body: 'n' })
     await s.publish(cur, { id: '01B', from: 'x', body: 'c' })
     await s.delete(cur, '01B')
@@ -94,26 +94,26 @@ export function messageContract(test, label, getStore) {
     assert.deepEqual((await s.list(cur)).map((m) => m.id), [])
   })
 
-  test(`[${label}] listInboxAliases：枚举有信箱的别名（去重）；无信箱 → []`, async () => {
+  test(`[${label}] listInboxSids：枚举有信箱的 sid（去重）；无信箱 → []`, async () => {
     const s = getStore()
-    assert.deepEqual(await s.listInboxAliases(), [])
-    await s.publish({ kind: 'inbox', alias: 'amber-fox', box: 'new' }, { id: '01A', from: 'x', body: 'a' })
-    await s.publish({ kind: 'inbox', alias: 'amber-fox', box: 'cur' }, { id: '01B', from: 'x', body: 'b' })
-    await s.publish({ kind: 'inbox', alias: 'jade-owl', box: 'new' }, { id: '01C', from: 'x', body: 'c' })
-    const aliases = (await s.listInboxAliases()).sort()
-    assert.deepEqual(aliases, ['amber-fox', 'jade-owl'], '去重的别名集（含连字符别名）')
+    assert.deepEqual(await s.listInboxSids(), [])
+    await s.publish({ kind: 'inbox', sid: 'sid-amber', box: 'new' }, { id: '01A', from: 'x', body: 'a' })
+    await s.publish({ kind: 'inbox', sid: 'sid-amber', box: 'cur' }, { id: '01B', from: 'x', body: 'b' })
+    await s.publish({ kind: 'inbox', sid: 'sid-jade', box: 'new' }, { id: '01C', from: 'x', body: 'c' })
+    const sids = (await s.listInboxSids()).sort()
+    assert.deepEqual(sids, ['sid-amber', 'sid-jade'], '去重的 sid 集（含连字符）')
   })
 
-  test(`[${label}] deleteInbox：整箱删（new+cur）；只删指定别名；幂等`, async () => {
+  test(`[${label}] deleteInbox：整箱删（new+cur）；只删指定 sid；幂等`, async () => {
     const s = getStore()
-    await s.publish({ kind: 'inbox', alias: 'amy', box: 'new' }, { id: '01A', from: 'x', body: 'n' })
-    await s.publish({ kind: 'inbox', alias: 'amy', box: 'cur' }, { id: '01B', from: 'x', body: 'c' })
-    await s.publish({ kind: 'inbox', alias: 'bob', box: 'new' }, { id: '01C', from: 'x', body: 'b' })
-    await s.deleteInbox('amy')
-    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'amy', box: 'new' })).map((m) => m.id), [], 'amy new 清空')
-    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'amy', box: 'cur' })).map((m) => m.id), [], 'amy cur 清空')
-    assert.deepEqual((await s.list({ kind: 'inbox', alias: 'bob', box: 'new' })).map((m) => m.id), ['01C'], 'bob 不受影响')
-    await s.deleteInbox('amy') // 幂等
+    await s.publish({ kind: 'inbox', sid: 'sid-amy', box: 'new' }, { id: '01A', from: 'x', body: 'n' })
+    await s.publish({ kind: 'inbox', sid: 'sid-amy', box: 'cur' }, { id: '01B', from: 'x', body: 'c' })
+    await s.publish({ kind: 'inbox', sid: 'sid-bob', box: 'new' }, { id: '01C', from: 'x', body: 'b' })
+    await s.deleteInbox('sid-amy')
+    assert.deepEqual((await s.list({ kind: 'inbox', sid: 'sid-amy', box: 'new' })).map((m) => m.id), [], 'amy new 清空')
+    assert.deepEqual((await s.list({ kind: 'inbox', sid: 'sid-amy', box: 'cur' })).map((m) => m.id), [], 'amy cur 清空')
+    assert.deepEqual((await s.list({ kind: 'inbox', sid: 'sid-bob', box: 'new' })).map((m) => m.id), ['01C'], 'bob 不受影响')
+    await s.deleteInbox('sid-amy') // 幂等
     await s.deleteInbox('nonexist') // 不存在 no-op
   })
 }
