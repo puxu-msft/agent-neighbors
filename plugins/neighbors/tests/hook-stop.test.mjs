@@ -6,14 +6,13 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
-import { writeCursor, readCursor } from '../lib/cursor.mjs'
+import { writeHookWatermark, readHookWatermark } from '../lib/cursor.mjs'
 import { collectUnread } from '../lib/deliver.mjs'
-import { writeChannelLive } from '../lib/channelmark.mjs'
-import { writeChanCursor } from '../lib/chancursor.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：播种经 store.publish、读断言经 store.list。用独立 namespace 隔离键空间。
+// channel-centric A1：钩子投**一切 wake:false**；广播读/写 hook 水位（双水位之一）。
 const NS = 'test-hook-stop'
 
 // 顶层探测：Redis 不可达则整套 SKIP（无 Redis 环境 npm test 仍绿）。
@@ -51,7 +50,7 @@ function runHook(input, extraEnv = {}) {
   })
 }
 async function seed() {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeHookWatermark('sidA', { broadcast: null })
   await pubInbox('sidA', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '有问题', reply_to: null })
 }
 t('有未读 decision:block 含提醒', async () => {
@@ -60,7 +59,7 @@ t('有未读 decision:block 含提醒', async () => {
   assert.equal(p.decision, 'block'); assert.match(p.reason, /有问题/); assert.match(p.reason, /不要为了回复/)
 })
 t('无未读放行', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeHookWatermark('sidA', { broadcast: null })
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }).trim(), '')
 })
 t('stop_hook_active 为真仍 block', async () => {
@@ -69,10 +68,10 @@ t('stop_hook_active 为真仍 block', async () => {
 
 const CAP = { CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP: '2' }
 const pm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'amber-fox', body, reply_to: null })
-const bm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null })
+const bm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null }) // wake:false → 钩子投
 
 t('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(不丢)', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeHookWatermark('sidA', { broadcast: null })
   await pubInbox('sidA', pm('01A', 'm1'))
   assert.equal(JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)).decision, 'block')
   await pubInbox('sidA', pm('01B', 'm2'))
@@ -82,58 +81,34 @@ t('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(不�
   assert.deepEqual((await listInbox('sidA')).map((m) => m.id), ['01C'])
 })
 
-t('续跑上限：广播 cap=2 命中上限不推进游标(不丢)', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
+t('续跑上限：广播 cap=2 命中上限不推进 hook 水位(不丢)', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeHookWatermark('sidA', { broadcast: null })
   await pubBcast(bm('01A', 'b1'))
   runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)
   const { order: orderB } = await pubBcast(bm('01B', 'b2'))
   runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)
   await pubBcast(bm('01C', 'b3'))
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP).trim(), '')
-  // 游标推进到第二条广播（cap 命中前已 commit 的最后一条）。Redis 下游标值是 _order seq（≠字面 id），故锚 orderB。
-  assert.equal((await readCursor('sidA')).broadcast, orderB)
+  // hook 水位推进到第二条广播（cap 命中前已 commit 的最后一条）。Redis 下水位值是 _order seq（≠字面 id），故锚 orderB。
+  assert.equal((await readHookWatermark('sidA')).broadcast, orderB)
   assert.deepEqual((await collectUnread('sidA', 'amber-fox')).messages.map((m) => m.body), ['b3'])
 })
 
-// ── 内容去重（channel 模式标记新鲜时）──
-function seedChannelLive(sid, chan) {
-  writeChannelLive(sid, 'channel')
-  return writeChanCursor(sid, chan)
-}
-
-t('channel 模式：全部未读都已被 channel 推送 → Stop 不 block，commit，重置链', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
-  // 私信 01A 落在 (Base, cursor] = 已推送 → display 空。Redis 下 _order 是 publish 铸的数值 seq（≠ 字面 id），
-  // 故 chan 游标须用真实 _order 锚定推送区间：base = order-1（含下界 exclusive），cursor = order。
-  const { order } = await pubInbox('sidA', pm('01A', 'already'))
-  await seedChannelLive('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
-  const out = runHook({ session_id: 'sidA', stop_hook_active: false }).trim()
-  assert.equal(out, '', 'channel 已交付 → 不 block/不续跑')
-  assert.deepEqual((await listInbox('sidA')).map((m) => m.id), [], '仍须 commit（移出 new）')
+// ── wake 正交投递（channel-centric A1）：Stop 钩子只 block wake:false；wake:true 归 channel、钩子放行。 ──
+t('Stop：纯 wake:true 广播 → 钩子放行（归 channel），不 block', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeHookWatermark('sidA', { broadcast: null })
+  await pubBcast({ id: '01W', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'wake-bcast', reply_to: null, wake: true })
+  assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }).trim(), '', 'wake:true 广播不由钩子 block（归 channel）')
 })
 
-t('channel 模式：部分未读未被推送 → Stop block 且只注入 display 子集', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
-  await pubInbox('sidA', pm('00', 'backlog'))         // 显示（id≤Base）
-  const { order } = await pubInbox('sidA', pm('02', 'pushed'))  // 抑制（落推送区间）
-  await pubInbox('sidA', pm('03', 'notyet'))          // 显示（>cursor）
-  // 推送区间锚定中间这条 'pushed' 的真实 _order：base=order-1、cursor=order → 仅它被抑制。
-  await seedChannelLive('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
+t('Stop：wake:false 广播 → block 投递；夹心的 wake:true 跳过但 hook 水位越过它', async () => {
+  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeHookWatermark('sidA', { broadcast: null })
+  await pubBcast({ id: '01S', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'silent-bcast', reply_to: null }) // wake:false
+  await pubBcast({ id: '01W', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'wake-bcast', reply_to: null, wake: true })
   const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
   assert.equal(p.decision, 'block')
-  assert.match(p.reason, /backlog/)
-  assert.match(p.reason, /notyet/)
-  assert.doesNotMatch(p.reason, /pushed/, '已推送不进 block reason')
-  // 全部 commit（含已推送 02）→ new 清空
-  assert.deepEqual((await listInbox('sidA')).map((m) => m.id), [])
-})
-
-t('auto 模式（marker=auto）→ 不去重，已推送也照常 block（Step-1 行为保留）', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await writeCursor('sidA', { broadcast: null })
-  writeChannelLive('sidA', 'auto')
-  const { order } = await pubInbox('sidA', pm('01A', 'would-be-pushed'))
-  await writeChanCursor('sidA', { broadcast: null, inbox: order, broadcastBase: null, inboxBase: order - 1 })
-  const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
-  assert.equal(p.decision, 'block')
-  assert.match(p.reason, /would-be-pushed/)
+  assert.match(p.reason, /silent-bcast/, 'wake:false 广播须投递')
+  assert.doesNotMatch(p.reason, /wake-bcast/, 'wake:true 广播不由钩子投')
+  // hook 水位越过两条 max（含 wake:true），否则游标卡死
+  assert.deepEqual((await collectUnread('sidA', 'amber-fox')).messages.map((m) => m.body), [], 'commit 后无 wake:false 残留')
 })

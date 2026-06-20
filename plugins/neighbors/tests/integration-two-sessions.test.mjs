@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
-import { writeCursor, readCursor } from '../lib/cursor.mjs'
+import { writeHookWatermark, readHookWatermark } from '../lib/cursor.mjs'
 import { collectUnread } from '../lib/deliver.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { registerActive } from './helpers.mjs'
@@ -49,8 +49,8 @@ after(async () => {
 })
 async function poll(sid, alias) { const { messages, commit } = await collectUnread(sid, alias); await commit(); return messages.map((m) => m.body) }
 async function join2() {
-  ensureInbox('amber-fox'); await registerActive('amber-fox', 'sidA'); await writeCursor('sidA', { broadcast: null })
-  ensureInbox('jade-owl'); await registerActive('jade-owl', 'sidB'); await writeCursor('sidB', { broadcast: null })
+  ensureInbox('amber-fox'); await registerActive('amber-fox', 'sidA'); await writeHookWatermark('sidA', { broadcast: null })
+  ensureInbox('jade-owl'); await registerActive('jade-owl', 'sidB'); await writeHookWatermark('sidB', { broadcast: null })
 }
 t('广播/私信/回信/收敛', async () => {
   await join2()
@@ -68,7 +68,7 @@ t('resume 保留广播游标不丢积压', async () => {
   await join2()
   await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b1' })
   await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
-  await writeCursor('sidA', await readCursor('sidA'))
+  await writeHookWatermark('sidA', await readHookWatermark('sidA'))
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['b1', 'b2'])
 })
 t('私信无预建 inbox 也恰好投递一次（去重靠 new→cur 移动）', async () => {

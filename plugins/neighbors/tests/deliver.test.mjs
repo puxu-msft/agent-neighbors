@@ -106,7 +106,8 @@ t('broadcastShouldWake：null → false', () => {
   assert.equal(broadcastShouldWake(null), false)
 })
 
-// ── hasUnread × wake（broadcastShouldWake 重构后等价：广播仅 wake:true 唤醒；私信始终唤醒） ──
+// ── hasUnread × wake（channel-centric A1）：唤醒归 channel（投一切 wake:true）。
+//    hasUnread 仅认 wake:true（广播 + 私信），作 channel 兜底；wake:false 由钩子活动时投递、不 idle 唤醒。 ──
 t('hasUnread：wake=false 广播不唤醒（防惊群）', async () => {
   await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
   assert.equal(await hasUnread('s1', 'amber-fox'), false)
@@ -115,7 +116,11 @@ t('hasUnread：wake=true 广播唤醒', async () => {
   await pubB({ ...msg('01A', 'jade-owl', 'broadcast', 'hi'), wake: true })
   assert.equal(await hasUnread('s1', 'amber-fox'), true)
 })
-t('hasUnread：私信始终唤醒（无关 wake）', async () => {
-  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
+t('hasUnread：wake=true 私信唤醒（channel 未生效时的兜底）', async () => {
+  await pubInbox('s1', { ...msg('01C', 'jade-owl', 'amber-fox', '紧急'), wake: true })
   assert.equal(await hasUnread('s1', 'amber-fox'), true)
+})
+t('hasUnread：wake=false 私信不 idle 唤醒（归钩子活动时投递）', async () => {
+  await pubInbox('s1', msg('01D', 'jade-owl', 'amber-fox', 'fyi'))
+  assert.equal(await hasUnread('s1', 'amber-fox'), false, 'wake:false 私信不打断 idle')
 })

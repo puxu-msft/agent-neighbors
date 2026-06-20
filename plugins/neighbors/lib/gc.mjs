@@ -1,6 +1,6 @@
 import { getMessageStore, getKvStore, getLivenessStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
-import { readCursor } from './cursor.mjs'
+import { readChanWatermark, readHookWatermark } from './cursor.mjs'
 import { isClaimReclaimable } from './alias-claim.mjs'
 
 const CUR_RETENTION_MS = 7 * 24 * 60 * 60 * 1000 // 7 天
@@ -10,20 +10,24 @@ const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claud
 // （无 readdir/unlink/rmSync/mtime）。物理清理封装在适配器内（如 deleteInbox 的 rmSync）。年龄一律按内容时间戳
 // /server-clock，不再用文件 mtime（§9 早已以 content-ts 为主；mtime 仅是 legacy 兜底，端口化后彻底移除）。
 
-// 删所有活跃会话都已读过的广播（_order <= 活跃游标最小值）。经 MessageStore.list/delete。
-// 不变量：水位线只取**活会话**游标（onlineAliases→readCursor，绝不扫全部 .cursors——死会话游标会污染水位线）；
-// 任一活会话游标为 null（尚未读任何广播）或无活会话 → 不删（绝不丢未读）。
-// 异型 _order 守卫：活会话游标若混型（部分串 / 部分数值，如部署切换消息后端却未重置游标）→ 跳过（min 无意义、防误删）。
+// 删所有活跃会话都已读过的广播（_order <= 活跃水位最小值）。经 MessageStore.list/delete。
+// channel-centric A1 双水位：一条广播对某会话「完全已投递」⟺ chan（wake:true 已投）**与** hook（wake:false 已投）
+// 都越过它 → 每会话取 min(chan, hook) 作其投递水位（任一未越过即不可删，绝不丢未投的另一类）。
+// 不变量：水位线只取**活会话**水位（onlineAliases→双水位，绝不扫死会话——死会话水位会污染水位线）；
+// 任一活会话水位为 null（尚未读任何广播）或无活会话 → 不删（绝不丢未读）。
+// 异型 _order 守卫：活会话水位若混型（部分串 / 部分数值）→ 跳过（min 无意义、防误删）。
 export async function gcBroadcast() {
   const actives = await onlineAliases()
   if (actives.length === 0) return
   const cursors = []
   for (const a of actives) {
-    const c = (await readCursor(a.sid)).broadcast
-    if (c === null) return // 有活会话尚未读任何广播 → 不删
-    cursors.push(c)
+    const chan = (await readChanWatermark(a.sid)).broadcast
+    const hook = (await readHookWatermark(a.sid)).broadcast
+    if (chan === null || hook === null) return // 有活会话某水位尚未读任何广播 → 不删
+    if (typeof chan !== typeof hook) return // 单会话内两水位混型 → 跳过（部署级切换残留）
+    cursors.push(chan < hook ? chan : hook) // min(chan,hook)=该会话「两类都已投」的水位
   }
-  if (new Set(cursors.map((c) => typeof c)).size > 1) return // 混型游标 → 跳过（部署级：切后端需重置游标）
+  if (new Set(cursors.map((c) => typeof c)).size > 1) return // 混型水位 → 跳过（部署级：切后端需重置游标）
   let watermark = cursors[0]
   for (const c of cursors) if (c < watermark) watermark = c
   const ms = getMessageStore()
@@ -74,7 +78,7 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
     // 信箱/状态/游标全 sid-keyed → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
     try { await ms.deleteInbox(sid) } catch { /* 忽略 */ }
-    for (const ns of ['status', 'cursor', 'chan', 'cont']) await kv.delete({ ns, id: sid })
+    for (const ns of ['status', 'bccur:chan', 'bccur:hook', 'cont']) await kv.delete({ ns, id: sid })
     await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
   }
 }

@@ -4,57 +4,76 @@ import { McpServer, StdioServerTransport } from './_deps.mjs'
 import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { mkdirSync, watch as fsWatch } from 'node:fs'
 import { broadcastDir, inboxNew } from '../lib/paths.mjs'
-import { maxInboxId, formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
+import { formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
 import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { resolveAlias } from '../lib/identity.mjs'
-import { readChanCursor, writeChanCursor } from '../lib/chancursor.mjs'
+import { readChanWatermark, writeChanWatermark } from '../lib/cursor.mjs'
 import { channelInstructions } from '../lib/messages.mjs'
-import { writeChannelLive } from '../lib/channelmark.mjs'
-import { deliveryMode } from '../lib/config.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
-// 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，
-// 推送被静默丢弃（这是预期，见 channels-reference）。本服务从不 commit 消息——只读 + 推 + 推进 .chan.json 游标。
+// 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，推送被静默丢弃。
 // 纯推送泵：不注册任何 MCP 工具（回复邻居走 chat server 的 send）。
+//
+// channel-centric A1（§3/§4/§7）：channel 投**一切 wake:true**（广播 + 私信）。
+//   - 广播：双水位之 chan 水位（cursor.mjs 的 bccur:chan:<sid>，单写者=本进程）。
+//   - 私信：maildir per-message claim(expectWake=true) —— 只认 wake:true 私信，按 wake 与钩子互斥分轨。
+//   - **逐条 await-resolve 后立即提交**（§4 / HIGH A3）：每条先 await notification() resolve，再提交
+//     （广播→推进 chan 水位到该条 _order；私信→claim(true)）；任一条 reject 即停在它之前，
+//     水位只推进到首个未 resolve 之前一条（reject 那条下轮重试）——绝不批量推、末尾一次写水位。
 
-// 推送泵：扫广播 + 信箱(new ∪ cur)，对 _order 大于各自游标、且非自己发的消息逐条推入 <channel>。
-// 扫 cur 是必须的：投递钩子可能在本泵运行前把文件 new→cur；_order 游标保证不重推。
+// 单条推送：await notification() resolve 即「已投递」。reject（未启用 channel / 传输异常）→ 抛，调用方停在其前。
+async function pushOne(server, m) {
+  await server.server.notification({
+    method: 'notifications/claude/channel',
+    params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
+  })
+}
+
+// 推送泵：扫广播（chan 水位）+ 信箱(new ∪ cur)，按 _order 全序逐条处理一切 wake:true、resolve 后即提交。
+// 扫 cur 是必须的：投递钩子可能在本泵运行前把私信 new→cur；chan 水位/claim 保证不重推。
 export async function pump(server, sid, alias) {
   if (!alias) return
-  // 经 per-sid 锁串行所有泵运行：M2b 后 pump 在 read(readChanCursor)→write(writeChanCursor) 间有 await，
-  // 三处 fire-and-forget 调用可能交错——两次运行读到同一游标、推送同批消息造成重复注入。
-  // 锁让同 sid 的并发调用排队而非交错；锁实例进程内全局，覆盖三处调用点。
+  // 经 per-sid 锁串行所有泵运行：pump 在 read(readChanWatermark)→write 间有 await，三处 fire-and-forget
+  // 调用可能交错——两次运行读到同一水位、推送同批造成重复注入。锁让同 sid 并发调用排队而非交错。
   return withKeyLock(`pump:${sid}`, async () => {
-    const cur = await readChanCursor(sid)
-    const collected = []
-    let maxB = cur.broadcast
-    let maxI = cur.inbox
-    // 广播：按 cursor.broadcast 比较（_order 令牌；FS 下 ===id，Redis 下 =seq 抗跨机时钟偏移，与 deliver/chancursor 一致）
+    const chan = (await readChanWatermark(sid)).broadcast
+    // 收集本轮候选（按 _order 升序），逐条 await-提交。广播带 kind 标记以便提交分流。
+    const items = []
     for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
       if (m._order == null) continue
-      if (maxB === null || m._order > maxB) maxB = m._order // 命门：水位推进与 wake 无关——必须无条件越过 wake=false 广播，否则游标卡死、后续 wake=true 区间错乱
-      // 仅推 wake=true 广播（channel 推送=唤醒；wake=false 广播不推不醒，由钩子在会话活动时投递，防惊群）。与 hasUnread 共用 broadcastShouldWake 谓词。
-      if ((cur.broadcast === null || m._order > cur.broadcast) && m.from !== alias && broadcastShouldWake(m)) collected.push(m)
+      if (chan === null || m._order > chan) items.push({ m, kind: 'broadcast' })
     }
-    // 信箱(new ∪ cur)：按 cursor.inbox 比较。信箱按本会话 sid 读（§2.1），非别名。
-    for (const box of ['new', 'cur']) {
-      for (const m of await getMessageStore().list({ kind: 'inbox', sid, box })) {
-        if (m._order == null) continue
-        if (maxI === null || m._order > maxI) maxI = m._order
-        if ((cur.inbox === null || m._order > cur.inbox) && m.from !== alias) collected.push(m)
+    for (const m of await getMessageStore().list({ kind: 'inbox', sid, box: 'new' })) {
+      if (m._order == null || typeof m.id !== 'string' || !m.id) continue
+      // 私信无水位、靠 claim 幂等去重：只扫 new（未认领）——wake:true 私信被本泵 claim(true) 后入 cur、不再扫到，
+      // 故绝不重推（钩子 claim expectWake=false 不会动 wake:true 私信，cur 中的 wake:true 必是本泵已推过的）。
+      if (m.wake && m.from !== alias) items.push({ m, kind: 'inbox' })
+    }
+    items.sort((a, b) => (a.m._order < b.m._order ? -1 : a.m._order > b.m._order ? 1 : 0))
+    // 逐条 await-resolve 后立即提交（§4 / HIGH A3）。广播 chan 水位只单调推进到「contiguous 已处理」的 max _order：
+    //   - wake:true 广播：push resolve 后才推进过它；reject → 停，水位不越过它（下轮重试）。
+    //   - wake:false 广播：channel 不投（无 I/O 可 reject），视为已处理 → 水位越过它（hook 水位独立投它）。
+    //   - 私信：push resolve 后 claim(expectWake=true)；reject → 停（不 claim、下轮重试）。私信不参与广播水位。
+    let chanHigh = chan
+    let stopped = false
+    for (const { m, kind } of items) {
+      if (stopped) break
+      if (kind === 'broadcast') {
+        if (!broadcastShouldWake(m)) { // wake:false 广播：channel 不投，水位越过（hook 投它）
+          if (chanHigh === null || m._order > chanHigh) chanHigh = m._order
+          continue
+        }
+        try { await pushOne(server, m) } catch { stopped = true; break } // reject：停在其前，水位不越过本条
+        if (chanHigh === null || m._order > chanHigh) chanHigh = m._order
+        await writeChanWatermark(sid, { broadcast: chanHigh }) // 逐条提交：resolve 后即推进水位
+      } else { // 私信：push resolve 后 claim(expectWake=true)
+        try { await pushOne(server, m) } catch { stopped = true; break } // reject：停（不 claim，下轮重试）
+        await getMessageStore().claim(sid, m.id, true)
       }
     }
-    collected.sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
-    for (const m of collected) {
-      // content 即 <channel> 正文（字符串）；meta 键须匹配 /^[A-Za-z0-9_]+$/（否则被静默丢弃）→ 成为 tag 属性。
-      server.server.notification({
-        method: 'notifications/claude/channel',
-        params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
-      }).catch(() => { /* 推送 best-effort：未启用 channel / 传输异常时静默丢弃，不崩溃 */ })
-    }
-    // 推进游标但原样保留 init 写下的 Base（基线永不变——钩子靠它划分积压 vs 已推送）。
-    await writeChanCursor(sid, { broadcast: maxB, inbox: maxI, broadcastBase: cur.broadcastBase, inboxBase: cur.inboxBase })
+    // 若末尾是被越过的 wake:false 广播（无逐条写），收尾把水位落盘一次（仍单调、仅推进到 contiguous 已处理 max）。
+    if (!stopped && chanHigh !== chan) await writeChanWatermark(sid, { broadcast: chanHigh })
   })
 }
 
@@ -84,17 +103,10 @@ export async function runChannel() {
   exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；channel 的 fs.watch/tick 否则会钉住进程)
   const alias = await resolveAlias(sid)
   if (!alias) return // 别名未就绪：服务器保持连接；不武装监听。
-  // operational(别名已就绪)且非 hooks 模式：写存活标记,令核心插件 idle-rewake 让位(去重内容-less 唤醒)。
-  // 仅协调 WAKE——不碰消息文件/游标/commit;标记由下方 30s tick 持续刷新(< 60s TTL),server 死后转陈旧钩子恢复。
-  const markChannelLive = deliveryMode() !== 'hooks'
-  if (markChannelLive) writeChannelLive(sid, deliveryMode())
-  // 把游标初始化到当前 max，避免重放积压（生命周期钩子已负责投递历史消息）。
-  // 同时写下 Base 基线（= 此刻 max）——init 写一次，此后泵只推进 cursor、原样保留 Base。
-  // 钩子据 Base 划分：_order ≤ Base 为积压（钩子投递）；Base < _order ≤ cursor 为 channel 已推（钩子去重）。
-  // 经 MessageStore 端口取广播最大 _order（不再直接扫 broadcastDir——FS 私有，Redis 后端无文件会算错基线）。FS 下 _order===id。
+  // 把 chan 水位初始化到当前广播 max，避免重放积压（生命周期钩子已负责投递历史消息）。
+  // 私信无水位：积压的历史私信由钩子按 wake 分轨投递/claim，channel 只 claim(true) 新到的 wake:true 私信。
   const baseB = await getMessageStore().maxId({ kind: 'broadcast' })
-  const baseI = await maxInboxId(sid)
-  await writeChanCursor(sid, { broadcast: baseB, inbox: baseI, broadcastBase: baseB, inboxBase: baseI })
+  await writeChanWatermark(sid, { broadcast: baseB })
   // fs.watch 会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null
   const debouncedPump = () => {
@@ -106,10 +118,7 @@ export async function runChannel() {
     mkdirSync(d, { recursive: true })
     try { fsWatch(d, debouncedPump) } catch { /* 监听不可用时退化为定时兜底 */ }
   }
-  // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙；顺带刷新存活标记保持新鲜（< 60s TTL）。
-  setInterval(() => {
-    if (markChannelLive) writeChannelLive(sid, deliveryMode())
-    pump(server, sid, alias).catch(() => {})
-  }, 30000).unref?.()
+  // 安全兜底 + 关闭武装与首推之间的 TOCTOU 间隙。
+  setInterval(() => { pump(server, sid, alias).catch(() => {}) }, 30000).unref?.()
   pump(server, sid, alias).catch(() => {})
 }

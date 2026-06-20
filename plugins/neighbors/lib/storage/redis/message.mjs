@@ -47,16 +47,27 @@ return seq
 // claim：单 Lua，把 id 从 inbox:new 原子搬到 inbox:cur，单胜出 + 盖 claimed_ts。
 // 取 new 的 seq（ZSCORE）以在 cur 保持原序；id 不在 new → 返回 0（已被认领/不存在）。
 // 胜出者：ZREM/HDEL 清 new，ZADD（同 seq）/HSET 入 cur（消息加 claimed_ts、保留 _order=seq）。
-// KEYS = [newZ, newH, curZ, curH]；ARGV = [id, claimedTsIso]
+//
+// wake 分轨（§7/§12 HIGH A4）：ARGV[3]=expectWake（'true'/'false'/''=不校验）。channel claim expectWake=true、
+// 钩子 claim expectWake=false——使「channel 只认领 wake:true、钩子只认领 wake:false」成为单 Lua 原子性质，
+// 而非两进程 JS 纪律。命门：wake 谓词必须**在 ZREM/HDEL 之前**判（否则先删后发现不归我=丢消息）；
+// 故先 HGET+decode 取 m.wake 校验，再搬移。Lua 里 nil ~= false 为真，用 (m.wake or false) 归一缺失=false。
+// 谓词不符 → 返回 -1（「不归我、跳过」，调用方与 0 同等当「没认到」）。
+// KEYS = [newZ, newH, curZ, curH]；ARGV = [id, claimedTsIso, expectWake]
 const CLAIM_LUA = `
 local id = ARGV[1]
 local seq = redis.call('ZSCORE', KEYS[1], id)
 if seq == false then return 0 end
 local raw = redis.call('HGET', KEYS[2], id)
 if raw == false then return 0 end
+local m = cjson.decode(raw)
+if ARGV[3] == 'true' or ARGV[3] == 'false' then
+  local mw = m.wake or false
+  local want = ARGV[3] == 'true'
+  if mw ~= want then return -1 end
+end
 redis.call('ZREM', KEYS[1], id)
 redis.call('HDEL', KEYS[2], id)
-local m = cjson.decode(raw)
 m.claimed_ts = ARGV[2]
 m._order = tonumber(seq)
 redis.call('ZADD', KEYS[3], seq, id)
@@ -110,14 +121,17 @@ export function createRedisMessageStore() {
 
     // 单胜出原子 claim：new→cur。并发由 Lua 原子性仲裁（exactly-one 返回 1）。
     // sid=信箱所属会话稳定 id（§2.1 内部 sid-keyed），非别名。
-    async claim(sid, id) {
+    // expectWake（§7/§12）：true=只认 wake:true（channel）、false=只认 wake:false（钩子）、
+    //   null/undefined=不校验（契约/通用搬移）。谓词不符返 -1，与 0 同等当「没认到」→ false。
+    async claim(sid, id, expectWake = null) {
       if (!ID_RE.test(id)) return false
       const c = await getRedisClient()
       const newBase = baseOf({ kind: 'inbox', sid, box: 'new' })
       const curBase = baseOf({ kind: 'inbox', sid, box: 'cur' })
+      const ew = expectWake === true ? 'true' : expectWake === false ? 'false' : ''
       const r = await c.eval(CLAIM_LUA, {
         keys: [zKey(newBase), hKey(newBase), zKey(curBase), hKey(curBase)],
-        arguments: [String(id), new Date().toISOString()],
+        arguments: [String(id), new Date().toISOString(), ew],
       })
       return Number(r) === 1
     },

@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { readCursor } from '../lib/cursor.mjs'
+import { readChanWatermark, readHookWatermark } from '../lib/cursor.mjs'
 import { readSelf } from '../lib/identity.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { getKvStore, getMessageStore, getLivenessStore, __resetStores } from '../lib/storage/index.mjs'
@@ -60,15 +60,17 @@ t('登记身份并注入；不创建占位 inbox/status/cursor', async () => {
   // 不建占位 inbox/status/cursor：store 无对应记录（等价于 FS 下不建目录/文件）。
   assert.deepEqual(await listInbox(alias), [], '不建占位 inbox（无消息记录）')
   assert.equal(await getStatus(alias), null, '不建占位 status')
-  assert.equal(await getKvStore().get({ ns: 'cursor', id: 'sidA' }), null, '空项目无广播 → 不建游标')
+  assert.equal(await getKvStore().get({ ns: 'bccur:chan', id: 'sidA' }), null, '空项目无广播 → 不建 chan 水位')
+  assert.equal(await getKvStore().get({ ns: 'bccur:hook', id: 'sidA' }), null, '空项目无广播 → 不建 hook 水位')
 })
 
 t('已有广播时建游标防淹没', async () => {
   const { order } = await pubBcast({ id: '01A', ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
   runHook('on-session-start.mjs', { session_id: 'sidB', source: 'startup' })
-  // Redis 下游标值是 publish 铸的 _order seq（≠字面 id），故锚真实 order。
-  assert.notEqual(await getKvStore().get({ ns: 'cursor', id: 'sidB' }), null, '已有广播 → 建游标')
-  assert.equal((await readCursor('sidB')).broadcast, order)
+  // Redis 下水位值是 publish 铸的 _order seq（≠字面 id），故锚真实 order。channel-centric A1：chan + hook 双水位各建基线。
+  assert.notEqual(await getKvStore().get({ ns: 'bccur:chan', id: 'sidB' }), null, '已有广播 → 建 chan 水位')
+  assert.equal((await readChanWatermark('sidB')).broadcast, order)
+  assert.equal((await readHookWatermark('sidB')).broadcast, order, 'hook 水位同基线')
 })
 
 t('重入复用别名', () => {

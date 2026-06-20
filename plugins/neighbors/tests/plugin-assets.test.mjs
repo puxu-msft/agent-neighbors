@@ -63,7 +63,7 @@ test('合并后单 .mcp.json 含 chat + channel（两 server 同插件）', () =
   assert.ok(servers.channel.args.some((a) => a.includes('channel-server.mjs')), 'channel 指向 channel-server.mjs 裸 bootstrap 入口')
 })
 
-test('neighbors plugin.json userConfig 为其 .mcp.json 所有 ${user_config} 引用的超集（含 channel 的 DELIVERY_MODE）', () => {
+test('neighbors plugin.json userConfig 为其 .mcp.json 所有 ${user_config} 引用的超集', () => {
   const manifest = readJson(`${CORE}/.claude-plugin/plugin.json`)
   assert.equal(manifest.name, 'neighbors', '合并后唯一插件名须为 neighbors')
   assert.match(manifest.description ?? '', /\S/, '插件需有非空 description')
@@ -74,7 +74,8 @@ test('neighbors plugin.json userConfig 为其 .mcp.json 所有 ${user_config} �
   for (const key of referenced) {
     assert.ok(declared.has(key), `neighbors plugin.json.userConfig 须声明 ${key}（被 .mcp.json 引用）`)
   }
-  assert.ok(referenced.includes('DELIVERY_MODE'), 'channel server 段应引用 DELIVERY_MODE（去重旋钮）')
+  // channel-centric A1：投递按 wake 轴互斥分轨、无去重层 → DELIVERY_MODE 旋钮已删除（.mcp.json 不再引用它）。
+  assert.ok(!referenced.includes('DELIVERY_MODE'), 'DELIVERY_MODE 已删除（wake 正交投递、无去重旋钮）')
 })
 
 test('hooks.json：SessionStart 与 Stop 各含一条 asyncRewake 命令（含非空 rewakeMessage，防漂移）', () => {

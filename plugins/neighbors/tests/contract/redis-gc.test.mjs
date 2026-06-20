@@ -7,7 +7,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gcBroadcast, gcInboxCur, gcDeadSessions } from '../../lib/gc.mjs'
-import { writeCursor } from '../../lib/cursor.mjs'
+import { writeChanWatermark, writeHookWatermark } from '../../lib/cursor.mjs'
 import { getMessageStore, getKvStore, __resetStores } from '../../lib/storage/index.mjs'
 import { registerActive, registerRaw } from '../helpers.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../lib/storage/redis/conn.mjs'
@@ -35,6 +35,8 @@ beforeEach(async () => {
 })
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
+// 广播双水位（A1）：gcBroadcast 取 min(chan,hook)；测试「读到 _order=X」⟺ 两水位都到 X。
+const writeCursor = async (sid, c) => { await writeChanWatermark(sid, c); await writeHookWatermark(sid, c) }
 
 t('gcBroadcast：删活会话已读过的广播（_order<=水位线），留未读', async () => {
   const ms = getMessageStore()
@@ -66,13 +68,15 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
   // §2.1：status/inbox 按 sid(deadSid) keyed（非 alias）。
   const oldBeat = Date.now() - 31 * DAY
   await c.set(`${redisPrefix()}kv:self:deadSid`, JSON.stringify({ alias: 'dead-fox', session_id: 'deadSid', state: 'active', beat_ts: oldBeat }))
-  await getKvStore().put({ ns: 'cursor', id: 'deadSid' }, { broadcast: 5 })
+  await getKvStore().put({ ns: 'bccur:chan', id: 'deadSid' }, { broadcast: 5 })
+  await getKvStore().put({ ns: 'bccur:hook', id: 'deadSid' }, { broadcast: 5 })
   await getKvStore().put({ ns: 'status', id: 'deadSid' }, { alias: 'dead-fox', text: 'x', ts: 't' })
   await getMessageStore().publish({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30) // 死 PID
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.equal(await c.get(`${redisPrefix()}kv:self:deadSid`), null, 'self 已回收')
-  assert.equal(await c.get(`${redisPrefix()}kv:cursor:deadSid`), null, 'cursor 已回收')
+  assert.equal(await c.get(`${redisPrefix()}kv:bccur:chan:deadSid`), null, 'chan 水位已回收')
+  assert.equal(await c.get(`${redisPrefix()}kv:bccur:hook:deadSid`), null, 'hook 水位已回收')
   assert.equal(await c.get(`${redisPrefix()}kv:status:deadSid`), null, 'status(按 sid) 已回收')
   assert.deepEqual((await getMessageStore().list({ kind: 'inbox', sid: 'deadSid', box: 'new' })).map((m) => m.id), [], 'inbox(含 new/)已回收')
   assert.ok(await c.get(`${redisPrefix()}kv:self:liveSid`), '活会话 self 保留')

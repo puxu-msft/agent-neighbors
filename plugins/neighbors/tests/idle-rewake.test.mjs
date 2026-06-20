@@ -1,28 +1,29 @@
 // idle-rewake.mjs（hook 武装的 ambient idle 唤醒）退出码契约：
-//   真有未读 → exit 2（触发 asyncRewake 唤醒）；超时/禁用/agent 模式/重复武装 → exit 0（不唤醒）。
+//   真有"应唤醒"未读 → exit 2（触发 asyncRewake 唤醒）；超时/禁用/agent 模式/重复武装 → exit 0（不唤醒）。
 // 以子进程整体跑启动器（含 stdin 解析 + claimWatchPid 信号清理），feed {"session_id":...} 验出口码。
 //
-// 阶段1 Redis 单后端：未读播种经 MessageStore.publish；self/alias 经 redis KV；子进程继承父 env
-//   （STORAGE_BACKEND=redis + namespace 已 export 进 process.env，子进程不走 _setup.mjs 预加载故须显式 export）。
-//   .waits/channelmark/PID 注册表仍走 FS（子进程经 NEIGHBORS_PROJECT_DIR/CLAUDE_CONFIG_DIR 继承同目录）。
+// channel-centric A1：唤醒归 channel（投一切 wake:true）。idle-rewake 的 hasUnread 仅认 wake:true（广播+私信），
+//   作 channel 未生效时的兜底唤醒；wake:false 由钩子活动时投递、不 idle 唤醒。故 seed 用 wake:true。
+//   （idle-rewake/waits 整体属 A2 删除范围，本阶段暂留并适配。）
+//
+// 阶段1 Redis 单后端：未读播种经 MessageStore.publish；self/alias 经 redis KV；子进程继承父 env。
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, existsSync, utimesSync } from 'node:fs'
+import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
-import { channelLiveFile, watchPidFile } from '../lib/paths.mjs'
 import { claimWatchPid, watcherLive } from '../lib/watch.mjs'
 import { writeWait, readWaits, drainResolved } from '../lib/waits.mjs'
-import { writeChannelLive } from '../lib/channelmark.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive } from './helpers.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'idle-rewake.mjs')
 const ALIAS = 'amber-fox'
-const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
+// wake:true 私信——channel-centric A1 下唯有 wake:true 触发 idle 唤醒（wake:false 由钩子活动时投递）。
+const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null, wake: true })
 
 const NS = 'test-idle-rewake'
 let redisUp = false
@@ -68,7 +69,7 @@ function runRewake(sid, extraEnv = {}) {
   })
 }
 
-t('有未读 → exit 2（触发 asyncRewake 唤醒）', async () => {
+t('有未读（wake:true 私信）→ exit 2（触发 asyncRewake 唤醒）', async () => {
   await registerActive(ALIAS, 's-unread') // 活跃会话 + .self（alias 可解析）
   await seedUnread('s-unread', '01C')
   const code = await runRewake('s-unread', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
@@ -81,14 +82,6 @@ t('lock-free wait 满足（无冲突锁）→ exit 2（无消息也唤醒，证�
   await writeWait('s-lock', { id: 'lock-x', kind: 'lock-free', resource: 'src/x', deadline: 9e15 })
   const code = await runRewake('s-lock', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
   assert.equal(code, 2)
-})
-
-t('channel 存活 + 有 lock-wait → 不让位（§2e override）：lock-free 满足 → exit 2', async () => {
-  await registerActive(ALIAS, 's-lockchan')
-  writeChannelLive('s-lockchan', 'channel') // 标记新鲜：无 lock-wait 时本应让位 exit 0
-  await writeWait('s-lockchan', { id: 'lock-x', kind: 'lock-free', resource: 'src/x', deadline: 9e15 })
-  const code = await runRewake('s-lockchan', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '2' })
-  assert.equal(code, 2, 'hasLockWait override：channel 永不投递 lock-free，必须自盯')
 })
 
 t('reply wait 过期 → exit 2 且 settleWaits 删 wait + 写 .resolved(timeout)（端到端真 deps）', async () => {
@@ -104,6 +97,15 @@ t('无消息 + 短超时 → exit 0（不唤醒）', async () => {
   await registerActive(ALIAS, 's-idle')
   const code = await runRewake('s-idle', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 0)
+})
+
+t('wake:false 私信不触发 idle 唤醒（归钩子活动时投递）→ exit 0', async () => {
+  await registerActive(ALIAS, 's-fyi')
+  // wake:false 私信：channel-centric 下不 idle 唤醒（钩子活动时投递）。
+  await getMessageStore().publish({ kind: 'inbox', sid: 's-fyi', box: 'new' },
+    { id: '01FY', ts: 't', from: 'jade-owl', to: ALIAS, body: 'fyi', reply_to: null })
+  const code = await runRewake('s-fyi', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
+  assert.equal(code, 0, 'wake:false 不 idle 唤醒')
 })
 
 t('禁用（IDLE_WATCH=0）→ 立即 exit 0', async () => {
@@ -127,41 +129,4 @@ t('重复武装：pidfile 已被存活进程认领 → 立即 exit 0（单例去
   const code = await runRewake('s-dup', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
   assert.equal(code, 0) // 认输：不重复监听、不重唤醒（即便有未读）
   assert.equal(watcherLive('s-dup'), true) // 原 pidfile（本进程持有）未被子进程清理
-})
-
-// Step 1 wake de-dup：channel server 存活标记新鲜 → idle-rewake 让位（立即 exit 0，不武装、不夺 pidfile）。
-t('channel 存活标记新鲜 → 让位：立即 exit 0 且不武装（pidfile 未创建）', async () => {
-  await registerActive(ALIAS, 's-chan')
-  await seedUnread('s-chan', '02A') // 即便有未读，让位也不唤醒
-  writeChannelLive('s-chan') // channel server operational
-  const code = await runRewake('s-chan', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
-  assert.equal(code, 0, '让位 → 不唤醒（exit 0）')
-  assert.equal(existsSync(watchPidFile('s-chan')), false, '让位路径不应武装 watcher（pidfile 未创建）')
-})
-
-t('channel 标记陈旧（越过 TTL）→ 不让位：照常武装，有未读 → exit 2', async () => {
-  await registerActive(ALIAS, 's-stale')
-  await seedUnread('s-stale', '02B')
-  writeChannelLive('s-stale')
-  const past = (Date.now() - 90_000) / 1000 // now-90s，越过 60s TTL
-  utimesSync(channelLiveFile('s-stale'), past, past)
-  const code = await runRewake('s-stale', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
-  assert.equal(code, 2, '标记陈旧应视同无 channel，照常监听并对未读唤醒')
-})
-
-t('无标记 → 行为如旧：无消息 + 短超时 → exit 0', async () => {
-  await registerActive(ALIAS, 's-nomark')
-  const code = await runRewake('s-nomark', { CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1' })
-  assert.equal(code, 0)
-})
-
-t('DELIVERY_MODE=hooks 强制不让位：标记新鲜也照常武装，有未读 → exit 2', async () => {
-  await registerActive(ALIAS, 's-forcehooks')
-  await seedUnread('s-forcehooks', '02C')
-  writeChannelLive('s-forcehooks') // 标记新鲜，但 hooks 模式忽略它
-  const code = await runRewake('s-forcehooks', {
-    CLAUDE_PLUGIN_OPTION_DELIVERY_MODE: 'hooks',
-    CLAUDE_PLUGIN_OPTION_IDLE_WATCH_TIMEOUT: '1',
-  })
-  assert.equal(code, 2, 'hooks 模式不让位，对未读照常唤醒')
 })

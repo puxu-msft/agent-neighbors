@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gc, gcBroadcast, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
-import { writeCursor } from '../lib/cursor.mjs'
+import { writeChanWatermark, writeHookWatermark } from '../lib/cursor.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
 import { getKvStore, getMessageStore, __resetStores } from '../lib/storage/index.mjs'
@@ -30,6 +30,9 @@ const pubInbox = (sid, box, m) => getMessageStore().publish({ kind: 'inbox', sid
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 const kvGet = (ns, id) => getKvStore().get({ ns, id })
 const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
+// 广播双水位（channel-centric A1）：gcBroadcast 取 min(chan,hook)。测试意图「会话读到 _order=X」
+// ⟺ 两水位都到 X → 本助手把 chan 与 hook 都写到同值（单写者隔离不妨碍同测试两键各写一次）。
+const writeCursor = async (sid, c) => { await writeChanWatermark(sid, c); await writeHookWatermark(sid, c) }
 
 beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
@@ -125,7 +128,8 @@ t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/i
   await registerActive('amber-fox', 'liveSid') // 注册表非空
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!(await kvHas('self', 'deadSid')))
-  assert.ok(!(await kvHas('cursor', 'deadSid')))
+  assert.ok(!(await kvHas('bccur:chan', 'deadSid')))
+  assert.ok(!(await kvHas('bccur:hook', 'deadSid')))
   assert.ok(!(await kvHas('cont', 'deadSid')))
   assert.ok(!(await kvHas('status', 'deadSid')))  // status 按 sid keyed
   assert.deepEqual((await listInbox('deadSid', 'new')).map((m) => m.id), [], 'deleteInbox（含 new/ 未认领消息）')
@@ -168,7 +172,7 @@ t('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', as
   await registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
   await gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(await kvHas('self', 'curSid'))
-  assert.ok(await kvHas('cursor', 'curSid'))
+  assert.ok(await kvHas('bccur:chan', 'curSid'))
   assert.deepEqual((await listInbox('curSid', 'new')).map((m) => m.id), ['01M'], 'currentSid 信箱保留')
 })
 

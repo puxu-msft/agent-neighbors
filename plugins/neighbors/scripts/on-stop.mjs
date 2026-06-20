@@ -3,8 +3,6 @@ import { collectUnread, formatMessages } from '../lib/deliver.mjs'
 import { continuationCap } from '../lib/config.mjs'
 import { readChain, bumpChain, resetChain } from '../lib/contchain.mjs'
 import { readStdin } from '../lib/stdin.mjs'
-import { channelMode } from '../lib/channelmark.mjs'
-import { channelPushed } from '../lib/chancursor.mjs'
 import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
@@ -14,14 +12,11 @@ await assertBackendOrExit('on-stop') // 配 redis 但不可达 → 优雅退出�
 const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 
+// channel-centric A1：钩子投**一切 wake:false**（collectUnread 已按 wake 分轨过滤）；channel 投 wake:true。
+// 二者按 wake 轴互斥、零重叠 → **去重彻底消失**（不再读 channel 标记/已推判定）。
 const { messages, commit } = await collectUnread(sid, alias)
-// 内容去重（仅 EXPLICIT channel 模式）：channel 已推送的消息不再经钩子 block/注入，但仍须 commit（推进读状态）。
-// display = 积压 + 尚未推送（钩子负责显示并据此 block/续跑）。auto/无标记 → display=全部（Step-1 行为）。
-const dedup = channelMode(sid) === 'channel'
-const pushedFlags = dedup ? await Promise.all(messages.map((m) => channelPushed(sid, m))) : []
-const display = dedup ? messages.filter((_, i) => !pushedFlags[i]) : messages
-// 无须钩子显示的未读（全空，或全被 channel 推过）→ 视同"无未读待投递"：
-// commit（推进已推消息读状态，防堆积）、重置续跑链、放行（不为 channel 已交付的消息 block/续跑）。
+const display = messages
+// 无未读待投递 → commit（推进读状态，防堆积）、重置续跑链、放行。
 if (display.length === 0) {
   if (messages.length > 0) await commit()
   await resetChain(sid)

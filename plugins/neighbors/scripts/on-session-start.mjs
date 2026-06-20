@@ -1,5 +1,5 @@
 import { getMessageStore } from '../lib/storage/index.mjs'
-import { writeCursor } from '../lib/cursor.mjs'
+import { writeChanWatermark, writeHookWatermark } from '../lib/cursor.mjs'
 import { generateAlias, writeSelf, readSelf } from '../lib/identity.mjs'
 import { pickAndClaimAlias, claimAlias } from '../lib/alias-claim.mjs'
 import { onlineAliases } from '../lib/sessions.mjs'
@@ -25,10 +25,13 @@ if (alias && !(await claimAlias(alias, sid))) alias = null
 if (!alias) alias = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid)
 // 初始游标基线仅首启写（resume 保留既有游标，不回退已读进度）。
 if (firstStart) {
-  // 经 MessageStore 端口取广播最大 _order 作初始游标基线（不再直接扫 broadcastDir——那是 FS 私有、
-  // Redis 后端下无文件会算错基线致新会话误判全部广播为未读）。FS 下 _order===id，行为零变化。
+  // 经 MessageStore 端口取广播最大 _order 作初始双水位基线（不再直接扫 broadcastDir——那是 FS 私有、
+  // Redis 后端下无文件会算错基线致新会话误判全部广播为未读）。channel-centric A1：chan + hook 两水位各写一次基线。
   const maxB = await getMessageStore().maxId({ kind: 'broadcast' })
-  if (maxB !== null) await writeCursor(sid, { broadcast: maxB })
+  if (maxB !== null) {
+    await writeChanWatermark(sid, { broadcast: maxB })
+    await writeHookWatermark(sid, { broadcast: maxB })
+  }
 }
 await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 / resume 刷新）→ 会话即刻可寻址/上线
 

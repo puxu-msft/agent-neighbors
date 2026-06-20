@@ -2,12 +2,11 @@
 // 阻塞监听本会话未读 + transient lock/reply 等待（.waits），结束时有未读或 wait 满足/超时 → exit 2 唤醒；否则 exit 0。
 import { readStdin } from '../lib/stdin.mjs'
 import { aliasForSession } from '../lib/identity.mjs'
-import { idleWatchEnabled, idleWatchTimeout, idleWakeMode, deliveryMode } from '../lib/config.mjs'
+import { idleWatchEnabled, idleWatchTimeout, idleWakeMode } from '../lib/config.mjs'
 import { runWatcher, claimWatchPid, clearWatchPid } from '../lib/watch.mjs'
 import { hasUnread, hasReply, hasFromAfter } from '../lib/deliver.mjs'
 import { lockFree, lockHeldByMe } from '../lib/locks.mjs'
-import { settleWaits, hasLockWait } from '../lib/waits.mjs'
-import { channelLive } from '../lib/channelmark.mjs'
+import { settleWaits } from '../lib/waits.mjs'
 import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 let input
@@ -19,9 +18,8 @@ const alias = await aliasForSession(sid)
 if (!alias) process.exit(0)
 // 复合谓词依赖：lock-free（locks）+ lock-held-by-me（交接，F1）+ reply（deliver）。idle-rewake 组装，注入给 runWatcher/settleWaits。
 const waitDeps = { lockFree, lockHeldByMe, hasReply, hasFromAfter }
-// 投递去重让位：channel server operational(标记新鲜)且非 hooks 模式 → 让位(channel 负责唤醒)。
-// 但有 lock-wait 待定时即使 channel 活也保持武装——channel 永不投递 lock-free(无消息可推)，必须自盯(§2e)。
-if (deliveryMode() !== 'hooks' && channelLive(sid) && !(await hasLockWait(sid))) process.exit(0)
+// channel-centric A1：hasUnread 读 chan 水位 → channel 即时提交 wake:true 后自然查无未读、idle-rewake 对 wake:true 变 inert。
+// 故不再读 channel 存活标记让位（channelmark 已删，A2 删 idle-rewake 整体）；lock-wait 仍由其自盯。
 if (!claimWatchPid(sid)) process.exit(0)              // 单例：已有 watcher 存活 → 不重复、不重唤醒
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { try { clearWatchPid(sid) } catch { /* noop */ } process.exit(0) })
 await runWatcher(sid, alias, { timeoutMs: idleWatchTimeout() * 1000, waitDeps })

@@ -86,10 +86,10 @@ t('别名跨机唯一：A 认领 shared-name 后 B 认领同名被挡', async ()
   assert.equal(await claimAlias('shared-name', 'sB'), false, '活会话占用的别名跨机不可重认领')
 })
 
-t('wake 跨机：A 给 B 发私信 → B hasUnread 唤醒', async () => {
+t('wake 跨机：A 给 B 发 wake:true 私信 → B hasUnread 唤醒', async () => {
   const ms = getMessageStore()
   await liveSession('sB', 'mach-b')
-  // 信箱按 sid keyed（§2.1）：投递到收件会话 sB 的信箱。
-  await ms.publish({ kind: 'inbox', sid: 'sB', box: 'new' }, { id: 'm1', ts: 't', from: 'mach-a', to: 'mach-b', body: 'hi', reply_to: null })
-  assert.equal(await hasUnread('sB', 'mach-b'), true, '定向私信应唤醒（跨机）')
+  // 信箱按 sid keyed（§2.1）：投递到收件会话 sB 的信箱。channel-centric A1：wake:true 私信触发唤醒（兜底）。
+  await ms.publish({ kind: 'inbox', sid: 'sB', box: 'new' }, { id: 'm1', ts: 't', from: 'mach-a', to: 'mach-b', body: 'hi', reply_to: null, wake: true })
+  assert.equal(await hasUnread('sB', 'mach-b'), true, 'wake:true 定向私信应唤醒（跨机）')
 })

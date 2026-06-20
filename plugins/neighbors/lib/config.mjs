@@ -50,11 +50,8 @@ export function neighborsScope() {
 }
 
 // 广播是否触发 idle 唤醒已改为**请求级**（send/reply 的 wake 参数，存于消息 m.wake），不再是插件配置。
-// 投递/唤醒协调：auto(默认)=channel server 在跑(写了存活标记)时 idle-rewake 让位；channel=强制让位；hooks=强制不让位(忽略 channel)。
-export function deliveryMode() {
-  const v = (process.env.CLAUDE_PLUGIN_OPTION_DELIVERY_MODE ?? '').trim().toLowerCase()
-  return v === 'channel' || v === 'hooks' ? v : 'auto'
-}
+// channel-centric A1：投递按 wake 轴互斥分轨（channel 投 wake:true、钩子投 wake:false），**零重叠、无去重层**
+// → DELIVERY_MODE 旋钮已删除（不再有「channel 已推则钩子去重」的协调模式）。
 
 // agent/用户面文本语言（部署级全局）：zh 默认；en opt-in。仅此两种（见 messages.mjs 双语机制）。
 export function lang() {

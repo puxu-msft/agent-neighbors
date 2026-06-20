@@ -41,11 +41,18 @@ after(async () => {
   __resetStores()
 })
 const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
+// wake:true 私信——channel-centric A1 下唯有 wake:true 私信触发 idle 唤醒（hasUnread/runWatcher）；
+// wake:false 由钩子活动时投递、不 idle 唤醒。
+const wpm = (id, from, to, body) => ({ ...msg(id, from, to, body), wake: true })
 
-t('hasUnread：私信 new 有他人消息 → true，空 → false', async () => {
+t('hasUnread：wake:true 私信 new 有他人消息 → true，空 → false', async () => {
   assert.equal(await hasUnread('s1', 'amber-fox'), false)
-  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', 'hi'))
+  await pubInbox('s1', wpm('01C', 'jade-owl', 'amber-fox', 'hi'))
   assert.equal(await hasUnread('s1', 'amber-fox'), true)
+})
+t('hasUnread：wake:false 私信不 idle 唤醒（归钩子）', async () => {
+  await pubInbox('s1', msg('01D', 'jade-owl', 'amber-fox', 'fyi'))
+  assert.equal(await hasUnread('s1', 'amber-fox'), false)
 })
 t('hasUnread：无 wake 标记的广播不触发唤醒（避免惊群）', async () => {
   await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
@@ -77,15 +84,15 @@ t('claimWatchPid：空→认领；存活持有者→认输；死持有者→夺�
   assert.equal(claimWatchPid('s3', process.pid), true)   // → 夺取
   assert.equal(watcherLive('s3'), true)
 })
-t('runWatcher：已有未读 → 立即 preexisting', async () => {
-  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', 'hi'))
+t('runWatcher：已有未读（wake:true 私信）→ 立即 preexisting', async () => {
+  await pubInbox('s1', wpm('01C', 'jade-owl', 'amber-fox', 'hi'))
   const r = await runWatcher('s1', 'amber-fox', { timeoutMs: 1000 })
   assert.equal(r.why, 'preexisting')
 })
-t('runWatcher：空 → 新私信到达 → 轮询触发（非 timeout）', async () => {
+t('runWatcher：空 → 新 wake:true 私信到达 → 轮询触发（非 timeout）', async () => {
   // Redis 无 fs.watch：用小 orphanCheckMs 让 poll backbone 及时复查（等价 FS 的事件触发）。
   const p = runWatcher('s1', 'amber-fox', { timeoutMs: 3000, orphanCheckMs: POLL_MS })
-  setTimeout(() => pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', 'hi')), 60)
+  setTimeout(() => pubInbox('s1', wpm('01C', 'jade-owl', 'amber-fox', 'hi')), 60)
   const r = await p
   assert.notEqual(r.why, 'timeout')
 })

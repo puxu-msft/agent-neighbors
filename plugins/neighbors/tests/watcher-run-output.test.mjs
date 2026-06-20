@@ -77,11 +77,14 @@ t('reply 到达分支：应答预览 + 引导（preexisting=已有匹配应答�
   assert.match(out, /应答已到|自动注入/, `引导提示应答已到（措辞不钉死）: ${out}`)
 })
 
-t('ambient 未读分支：未读预览 + re-arm 引导/命令（preexisting=有私信）', async () => {
+t('ambient 未读分支：wake:true 私信唤醒（preexisting）+ re-arm 引导/命令', async () => {
+  // channel-centric A1：watcher-run（A2 暂留）经 hasUnread 对 wake:true 私信唤醒（why=preexisting）。
+  // 预览经 collectUnread（仅 wake:false 投递轨）→ 对 wake:true 无内容可 peek（其投递归 channel）；
+  // 故只断言唤醒事件 + re-arm 引导（稳定契约），不再 byte-pin 预览条数。
   await pubInbox('s1',
-    { id: '01UNREADAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '在吗', reply_to: null })
+    { id: '01UNREADAAAAAA', ts: new Date().toISOString(), from: 'jade-owl', to: 'amber-fox', body: '在吗', reply_to: null, wake: true })
   const out = await run(['s1', 'amber-fox'], { CLAUDE_PLUGIN_ROOT: '/plug/root' })
-  assert.ok(/未读预览（1 条/.test(out), `未读预览头含条数（措辞不钉死）: ${out}`)
+  assert.match(out, /why=preexisting/, `wake:true 私信触发 preexisting 唤醒: ${out}`)
   assert.match(out, /重新武装/, `re-arm 引导（措辞不钉死）: ${out}`)
   assert.match(out, /node "\/plug\/root\/scripts\/watcher-run\.mjs" s1 amber-fox/, `re-arm 命令结构（含正确 root/sid/alias）: ${out}`)
 })
