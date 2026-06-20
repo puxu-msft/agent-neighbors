@@ -278,6 +278,12 @@ reply         无机械——channel 投递回复即完成
 
 > V5 中 reply×房间(F1):`reply_to=#X` 在**当前 `to` 的流内**解析,shortRef 跨流碰撞优先当前流、不跨流引用(§8.1)。room `_order`=全局 `msg:seq`(§6)。
 
+### 实现期发现(阶段推进中暴露,留给相应阶段)
+
+- **【阶段1 已完成·已验收】Redis 单后端收口**:删 FS 适配器/后端选择/migrate;544 测试全绿(独立复跑确认)。提交 `913eea3`(代码)+`e9c5f12`(文档)。hook 脚本成功路径补 `process.exit(0)`(redis 开放 socket 吊住事件循环、短命进程须主动退)。
+- **【留给 scope/sid-keying 阶段】SCOPE=worktree 在 redis 下无隔离**:redis self/数据按 namespace(=repoKey,git 根级)分区,**无 FS 那种 per-worktree 目录隔离**。故同一 repo 的不同 worktree 在 `SCOPE=worktree` 下会共享 namespace → 作用域不隔离(阶段1 为此删了 `sessions.test.mjs` 一条 cross-scope 断言)。sid-keying 阶段须明确:SCOPE 如何映射到 redis namespace(worktree 级需把 worktree 标识纳入 namespace,或显式声明 redis 后端只支持 repo 级 scope)。
+- **【环境观察·待查】** 实现 subagent 报告本环境 neighbors chat MCP server 别名始终未就绪(`lock`/`status` 报「别名尚未就绪」、`list` 无邻居)——疑 chat server 冷启异常(运行时,与测试改动无关),与 §9 的 SessionStart 冷启 beat 播种相关,值得在实现 MCP-beat 时一并查。
+
 ### 审计确认 sound 的部分(未能破坏)
 
 SDK 不杀长 handler **且 stdio 请求并发**(同步 lock-wait 不堵 send/list,比假设更稳);send-resolve 措辞与源码精确一致;keyspace 已正确降级 best-effort+轮询兜底;stdio idle beat 有运行先例;claim/lock 双授不可能(单 Lua 原子);wake publish 后不可变。**凡押「单段 Lua / 单键单写者」处皆扎实;被破开的全是押「两进程各自守纪律」处**——这是本设计的核心教训:正确性须落在后端原子原语,不可寄于跨进程约定。
