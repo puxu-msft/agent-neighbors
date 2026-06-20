@@ -101,7 +101,7 @@
 
 ## 6. 数据模型(Redis 单后端)
 
-键前缀 namespace = 跨机稳定 repoKey(`{repoKey}` 哈希标签同 slot)。
+键前缀 namespace = **作用域感知**(`neighbors:{<namespaceKey>}:`,整个 namespaceKey 进 `{}` 哈希标签同 slot)。`namespaceKey` 派生:**显式 `NEIGHBORS_NAMESPACE` 覆盖一切** > **`repo` 作用域(默认)= repoKey(根提交哈希,跨 worktree/克隆/机器共享)** > **`worktree` 作用域(opt-in)= `repoKey.<顶层路径哈希12hex>`(同 repo 不同 worktree 隔离,本地)**。见 `conn.mjs:namespaceKeyFor`。
 
 | 数据 | Redis 键 | 说明 |
 |---|---|---|
@@ -281,7 +281,7 @@ reply         无机械——channel 投递回复即完成
 ### 实现期发现(阶段推进中暴露,留给相应阶段)
 
 - **【阶段1 已完成·已验收】Redis 单后端收口**:删 FS 适配器/后端选择/migrate;544 测试全绿(独立复跑确认)。提交 `913eea3`(代码)+`e9c5f12`(文档)。hook 脚本成功路径补 `process.exit(0)`(redis 开放 socket 吊住事件循环、短命进程须主动退)。
-- **【留给 scope/sid-keying 阶段】SCOPE=worktree 在 redis 下无隔离**:redis self/数据按 namespace(=repoKey,git 根级)分区,**无 FS 那种 per-worktree 目录隔离**。故同一 repo 的不同 worktree 在 `SCOPE=worktree` 下会共享 namespace → 作用域不隔离(阶段1 为此删了 `sessions.test.mjs` 一条 cross-scope 断言)。sid-keying 阶段须明确:SCOPE 如何映射到 redis namespace(worktree 级需把 worktree 标识纳入 namespace,或显式声明 redis 后端只支持 repo 级 scope)。
+- **【已裁决·已实现】SCOPE 作用域隔离(redis = 键前缀)**:redis 无目录,隔离靠键前缀。原缺口:namespace 恒 repoKey、无视 SCOPE。**裁决:默认 SCOPE 改 `worktree`→`repo`**(保留 redis 现有 repo 级共享行为、跨机即用),并让 namespace **作用域感知**——`repo`=repoKey;`worktree`(opt-in)=`repoKey.<顶层路径哈希>`(本地隔离);`NEIGHBORS_NAMESPACE` 显式覆盖一切。整个 namespaceKey 进 `{}` 哈希标签保多键 Lua 同 slot。已实现于 `config.mjs`(默认 repo)+`conn.mjs`(`namespaceKeyFor`)+`plugin.json`(默认 repo),`tests/namespace-scope.test.mjs` 锁行为;544+3 测试绿。**残留(scope 阶段)**:`find-session` global 跨项目枚举在 opt-in worktree 下仍按 repoKey 定位(默认 repo 下无碍)。
 - **【环境观察·待查】** 实现 subagent 报告本环境 neighbors chat MCP server 别名始终未就绪(`lock`/`status` 报「别名尚未就绪」、`list` 无邻居)——疑 chat server 冷启异常(运行时,与测试改动无关),与 §9 的 SessionStart 冷启 beat 播种相关,值得在实现 MCP-beat 时一并查。
 
 ### 审计确认 sound 的部分(未能破坏)
