@@ -65,10 +65,15 @@ session / marketplace / allowlist，且对未来在同函数内新增的门禁�
 用法
 ────────────────────────────────────────────────────────────────────────
 
-    python3 patch.py                 # 自动检测并打补丁（含编辑器扩展内置二进制）
-    python3 patch.py --check         # 只分析、不改文件
-    python3 patch.py --binary <path> # 对指定二进制操作
-    python3 patch.py revert          # 从 .bak 还原
+    python3 patch.py                 # 自动检测后交互选择要打补丁的二进制
+    python3 patch.py --all           # 自动检测并对全部打补丁（跳过选择，旧行为）
+    python3 patch.py --check         # 只分析、不改文件（同样可交互选择）
+    python3 patch.py --binary <path> # 对指定二进制操作（不弹选择）
+    python3 patch.py revert          # 从 .bak 还原（自动检测后交互选择）
+
+检测到多个二进制时会列出来让你挑（编号多选：``1,3`` / ``1-2`` / 回车=全部
+/ ``q``=取消）；只检测到一个、显式 ``--binary``、加 ``--all``、或非交互终端
+（管道 / CI）时不弹菜单，直接处理。
 
 打补丁后（注意：通道注册只在真实 TTY 触发，-p 打印模式不触发）::
 
@@ -904,6 +909,83 @@ def run_revert(binary: Path) -> None:
     print(f"Reverted -> {binary}")
 
 
+# ── 交互式选择（零依赖 TUI：编号多选） ─────────────────────────────────────
+
+
+def _parse_selection(raw: str, count: int) -> list[int] | None:
+    """把用户输入解析为 0-based 选中索引列表；非法输入返回 None。
+
+    语法（大小写不敏感）::
+
+        ""(回车) / "a" / "all"   → 全选
+        "q" / "quit" / "none"    → 不选（返回空列表）
+        "1,3 5"                  → 选第 1、3、5 项（逗号或空格分隔）
+        "1-3"                    → 选第 1 到 3 项（闭区间，可与单项混用）
+
+    序号超界或出现非数字 token → 视为非法，返回 None（调用方重新询问）。
+    """
+    raw = raw.strip().lower()
+    if raw in ("", "a", "all"):
+        return list(range(count))
+    if raw in ("q", "quit", "none"):
+        return []
+
+    indices: set[int] = set()
+    for token in raw.replace(",", " ").split():
+        if "-" in token:
+            lo, _, hi = token.partition("-")
+            if not (lo.isdigit() and hi.isdigit()):
+                return None
+            low, high = int(lo), int(hi)
+            if low > high:
+                low, high = high, low
+            if not (1 <= low <= count and 1 <= high <= count):
+                return None
+            indices.update(range(low - 1, high))
+        else:
+            if not token.isdigit():
+                return None
+            n = int(token)
+            if not 1 <= n <= count:
+                return None
+            indices.add(n - 1)
+    return sorted(indices)
+
+
+def _format_binary_row(index: int, binary: Path) -> str:
+    try:
+        size = f"{binary.stat().st_size / (1024 * 1024):.0f} MB"
+    except OSError:
+        size = "?"
+    return f"  [{index}] {binary}  ({size})"
+
+
+def prompt_binary_selection(
+    binaries: list[Path], action: str, reader=input, out=print
+) -> list[Path]:
+    """列出检测到的二进制并让用户多选，返回选中的子集（顺序与检测一致）。
+
+    ``reader`` / ``out`` 可注入以便测试（默认走真实 stdin/stdout）。
+    用户按 q/Ctrl-D 取消 → 返回空列表；非法输入会重新询问。
+    """
+    out(f"检测到 {len(binaries)} 个 Claude Code 二进制，请选择要 {action} 的：\n")
+    for i, binary in enumerate(binaries, 1):
+        out(_format_binary_row(i, binary))
+    out("")
+    out("  序号(逗号/空格/范围，如 1,3 或 1-2)  ·  回车/all=全部  ·  q=取消")
+
+    while True:
+        try:
+            raw = reader("> ")
+        except EOFError:
+            return []
+        chosen = _parse_selection(raw, len(binaries))
+        if chosen is None:
+            out("输入无效，请重试。")
+            continue
+        return [binaries[i] for i in chosen]
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────
 
 
@@ -912,9 +994,40 @@ def build_parser() -> argparse.ArgumentParser:
         description="Patch new-version Claude Code to enable --channels (single-bundle aware)."
     )
     parser.add_argument("action", nargs="?", default="patch", choices=["patch", "revert"])
-    parser.add_argument("--binary", help="指定 claude 二进制路径（默认自动检测全部）")
+    parser.add_argument("--binary", help="指定 claude 二进制路径（默认自动检测后交互选择）")
     parser.add_argument("--check", action="store_true", help="只分析、不修改文件")
+    parser.add_argument(
+        "--all", "-a", action="store_true",
+        help="自动检测后处理全部、跳过交互选择（用于脚本 / 非交互环境）",
+    )
     return parser
+
+
+def select_binaries(args, *, interactive: bool) -> list[Path] | None:
+    """根据参数与是否交互，决定最终要处理的二进制列表。
+
+    返回 None 表示硬错误（未检测到任何二进制）；返回 [] 表示用户主动取消。
+    """
+    if args.binary:
+        return [Path(args.binary)]
+
+    binaries = detect_binaries()
+    if not binaries:
+        print("未能自动检测到 Claude Code 二进制。请用 --binary <path> 指定。", file=sys.stderr)
+        return None
+
+    # 单个 / --all / 非交互 → 不弹选择菜单，直接处理（保留旧的批处理行为）。
+    if args.all or len(binaries) == 1:
+        return binaries
+    if not interactive:
+        print("检测到多个二进制但当前非交互终端，默认处理全部（用 --binary 或 --all 显式指定）。")
+        return binaries
+
+    action = "check" if args.check else args.action
+    chosen = prompt_binary_selection(binaries, action)
+    if not chosen:
+        print("未选择任何二进制，退出。")
+    return chosen
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -924,10 +1037,11 @@ def main(argv: list[str] | None = None) -> int:
         print("不能同时使用 --check 与 revert。", file=sys.stderr)
         return 2
 
-    binaries = [Path(args.binary)] if args.binary else detect_binaries()
+    binaries = select_binaries(args, interactive=sys.stdin.isatty())
+    if binaries is None:
+        return 1  # 未检测到任何二进制
     if not binaries:
-        print("未能自动检测到 Claude Code 二进制。请用 --binary <path> 指定。", file=sys.stderr)
-        return 1
+        return 0  # 用户取消选择
 
     exit_code = 0
     for binary in binaries:

@@ -198,13 +198,16 @@ server:<name>                 手动配置的 MCP server 通道
 ### 命令
 
 ```bash
-# 自动检测所有二进制（native 安装 + 编辑器扩展内置）并打补丁
+# 自动检测所有二进制（native 安装 + 编辑器扩展内置）后，交互选择要处理的
 python3 patch.py
 
-# 只分析、不改文件
+# 自动检测并对全部打补丁，跳过交互选择（脚本 / 旧行为）
+python3 patch.py --all
+
+# 只分析、不改文件（检测到多个时同样可交互选择）
 python3 patch.py --check
 
-# 对指定二进制操作
+# 对指定二进制操作（直接锁定，不弹选择菜单）
 python3 patch.py --binary /path/to/claude
 python3 patch.py --check --binary /path/to/claude
 
@@ -212,6 +215,12 @@ python3 patch.py --check --binary /path/to/claude
 python3 patch.py revert
 python3 patch.py revert --binary /path/to/claude
 ```
+
+> **交互选择**：检测到**多个**二进制时会列出来让你挑——输入编号多选
+> （`1,3` / 范围 `1-2` / 回车或 `all`=全部 / `q`=取消）。只检测到一个、
+> 显式 `--binary`、加 `--all`、或处于**非交互终端**（管道 / CI，stdin 非 TTY）
+> 时不弹菜单，直接处理（非交互多选时默认全部并打印提示）。选择对
+> `patch` / `revert` / `--check` 三种动作一致生效。
 
 > 在 Linux 上替换**正在运行**的二进制是安全的：先写 `*.patched` 临时文件再
 > `os.replace()` 改目录项，运行中的进程仍持有旧 inode。新补丁需**新开** claude

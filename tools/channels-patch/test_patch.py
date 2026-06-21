@@ -15,6 +15,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location("patch", Path(__file__).with_name("patch.py"))
@@ -237,6 +238,136 @@ class RunPatchGuardTests(unittest.TestCase):
             self.assertFalse(patch.backup_path(binary).exists(), "不应创建 .bak")
             # 二进制内容未被改动
             self.assertEqual(binary.read_bytes(), bytes(data))
+
+
+class SelectionParseTests(unittest.TestCase):
+    def test_enter_selects_all(self):
+        self.assertEqual(patch._parse_selection("", 3), [0, 1, 2])
+
+    def test_all_aliases(self):
+        for raw in ("a", "all", "ALL", "  all  "):
+            self.assertEqual(patch._parse_selection(raw, 2), [0, 1])
+
+    def test_quit_aliases_select_none(self):
+        for raw in ("q", "quit", "none"):
+            self.assertEqual(patch._parse_selection(raw, 3), [])
+
+    def test_single_index(self):
+        self.assertEqual(patch._parse_selection("2", 3), [1])
+
+    def test_comma_and_space_mixed(self):
+        self.assertEqual(patch._parse_selection("1, 3", 3), [0, 2])
+
+    def test_range(self):
+        self.assertEqual(patch._parse_selection("1-3", 4), [0, 1, 2])
+
+    def test_reversed_range_normalized(self):
+        self.assertEqual(patch._parse_selection("3-1", 4), [0, 1, 2])
+
+    def test_range_and_single_mixed_dedupes(self):
+        self.assertEqual(patch._parse_selection("1-2 2 3", 3), [0, 1, 2])
+
+    def test_out_of_range_is_invalid(self):
+        self.assertIsNone(patch._parse_selection("4", 3))
+        self.assertIsNone(patch._parse_selection("0", 3))
+        self.assertIsNone(patch._parse_selection("1-5", 3))
+
+    def test_non_numeric_is_invalid(self):
+        self.assertIsNone(patch._parse_selection("x", 3))
+        self.assertIsNone(patch._parse_selection("1,foo", 3))
+
+
+class SelectionPromptTests(unittest.TestCase):
+    def _bins(self, n):
+        return [Path(f"/fake/claude{i}") for i in range(n)]
+
+    def test_returns_chosen_subset(self):
+        bins = self._bins(3)
+        chosen = patch.prompt_binary_selection(bins, "patch", reader=lambda _p: "1,3", out=lambda _m: None)
+        self.assertEqual(chosen, [bins[0], bins[2]])
+
+    def test_reprompts_on_invalid_then_accepts(self):
+        bins = self._bins(2)
+        answers = iter(["bogus", "2"])
+        chosen = patch.prompt_binary_selection(
+            bins, "patch", reader=lambda _p: next(answers), out=lambda _m: None
+        )
+        self.assertEqual(chosen, [bins[1]])
+
+    def test_eof_returns_empty(self):
+        def boom(_p):
+            raise EOFError
+
+        chosen = patch.prompt_binary_selection(self._bins(2), "patch", reader=boom, out=lambda _m: None)
+        self.assertEqual(chosen, [])
+
+
+class SelectBinariesTests(unittest.TestCase):
+    class _Args:
+        def __init__(self, binary=None, check=False, all=False, action="patch"):
+            self.binary = binary
+            self.check = check
+            self.all = all
+            self.action = action
+
+    def test_explicit_binary_skips_detection(self):
+        out = patch.select_binaries(self._Args(binary="/x/claude"), interactive=True)
+        self.assertEqual(out, [Path("/x/claude")])
+
+    def test_all_flag_skips_prompt(self):
+        bins = [Path("/a/claude"), Path("/b/claude")]
+        with unittest.mock.patch.object(patch, "detect_binaries", return_value=bins):
+            out = patch.select_binaries(self._Args(all=True), interactive=True)
+        self.assertEqual(out, bins)
+
+    def test_single_binary_skips_prompt(self):
+        bins = [Path("/a/claude")]
+        with unittest.mock.patch.object(patch, "detect_binaries", return_value=bins):
+            out = patch.select_binaries(self._Args(), interactive=True)
+        self.assertEqual(out, bins)
+
+    def test_non_interactive_processes_all(self):
+        bins = [Path("/a/claude"), Path("/b/claude")]
+        with unittest.mock.patch.object(patch, "detect_binaries", return_value=bins):
+            out = patch.select_binaries(self._Args(), interactive=False)
+        self.assertEqual(out, bins)
+
+    def test_no_binaries_returns_none(self):
+        with unittest.mock.patch.object(patch, "detect_binaries", return_value=[]):
+            out = patch.select_binaries(self._Args(), interactive=True)
+        self.assertIsNone(out)
+
+    def test_interactive_prompt_used_for_multiple(self):
+        bins = [Path("/a/claude"), Path("/b/claude"), Path("/c/claude")]
+        with unittest.mock.patch.object(patch, "detect_binaries", return_value=bins), \
+             unittest.mock.patch.object(patch, "prompt_binary_selection", return_value=[bins[1]]) as p:
+            out = patch.select_binaries(self._Args(), interactive=True)
+        self.assertEqual(out, [bins[1]])
+        p.assert_called_once()
+
+
+class MainContractTests(unittest.TestCase):
+    """锁定 main() 的退出码契约：None→1、[]→0、非空→逐个处理并返回 0。"""
+
+    def test_no_binary_detected_exits_1(self):
+        with unittest.mock.patch.object(patch, "select_binaries", return_value=None):
+            self.assertEqual(patch.main(["--check"]), 1)
+
+    def test_user_cancel_exits_0(self):
+        with unittest.mock.patch.object(patch, "select_binaries", return_value=[]):
+            self.assertEqual(patch.main(["--check"]), 0)
+
+    def test_processes_selected_subset(self):
+        chosen = [Path("/a/claude"), Path("/b/claude")]
+        with unittest.mock.patch.object(patch, "select_binaries", return_value=chosen), \
+             unittest.mock.patch.object(patch, "run_check") as run_check:
+            rc = patch.main(["--check"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([c.args[0] for c in run_check.call_args_list], chosen)
+
+    def test_check_revert_combo_rejected(self):
+        # --check 与 revert 互斥，应在选择之前就返回 2
+        self.assertEqual(patch.main(["revert", "--check"]), 2)
 
 
 class LiveSmokeTest(unittest.TestCase):
