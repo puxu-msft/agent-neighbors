@@ -5,9 +5,9 @@
 import { getMessageStore } from './storage/index.mjs'
 import { writeRoomChanWatermark, writeRoomHookWatermark, deleteRoomWatermarks } from './roomcursor.mjs'
 import { ulid } from './ulid.mjs'
-import { roomNameTaken, roomJoinedPresence, roomLeftPresence } from './messages.mjs'
+import { roomNameTaken, roomJoinedPresence, roomLeftPresence, projectRoomDescription, projectRoomJoinedPresence, projectRoomNotCloseable } from './messages.mjs'
 
-// 项目室保留 rid（B2 接入 broadcast；本阶段仅作保留名 + 寻址契约）。
+// 项目室保留 rid（B2，§2.1/§5）：广播=「全员自动加入的项目室」。`to="broadcast"`=`#__project__` 别名。
 export const PROJECT_RID = '__project__'
 
 // rid 校验（寻址/工具边界）：与别名同形 /^[a-z0-9][a-z0-9_-]*$/，外加保留 __project__。
@@ -23,8 +23,10 @@ export function isValidRid(rid) {
 
 // 建房 / 更新信息（§5）。rid 不存在 → 创建并把创建者自动加入；已存在 → 改 description / 置 closed。
 // closed:true=解散（仅禁新 send，历史保留，§5/§11）；closed:false=重开。返回 {created, rid}。
+// 项目室守卫（B2，§5/§95）：__project__ 不可置 closed（项目室不可解散）——closed:true 抛错。
 export async function manageRoom({ rid, description, closed, creatorSid }) {
   assertRid(rid)
+  if (isProjectRoom(rid) && closed === true) throw new Error(projectRoomNotCloseable())
   const ms = getMessageStore()
   // 建房竞态（M1）：用 roomRegister 的原子 SADD-returns-1 作「我是真建者」判据——并发两个 manage_room
   // 只有一个得 true（做 meta 初始化 + 由 handler 发 join presence），另一个落到更新分支（不重发 presence、不 clobber 元）。
@@ -63,17 +65,18 @@ async function setJoinBaseline(rid, sid) {
 
 // 加入成员（§5）。真新增（之前不在内）→ 建 join 基线（不回放）+ 标记可见 + 可选发 presence（wake:false 背景）。
 // presence 的 from = 操作者展示名（fromAlias，由调用方 sid 解析）；body 中的 X = 被加入成员展示名（whoAlias）。
+// joinedBody（可选）：覆盖 presence 正文（项目室用「X 加入项目室」专属文案，§B2）；缺省=「X 加入房间」。
 // 返回 true=真新增。
 // 命门（C1 防 join 回放）：**先写 join 基线、再标记房间对本会话可见（member:rooms）**——pump/钩子只在
 // member:rooms 含该 rid 时才扫它，故基线先落盘保证「pump 看见房间时基线必非 null」，绝不回放 SADD→基线窗口的全史。
-export async function addMember({ rid, sid, presence = false, fromAlias = null, whoAlias = null }) {
+export async function addMember({ rid, sid, presence = false, fromAlias = null, whoAlias = null, joinedBody = null }) {
   assertRid(rid)
   const ms = getMessageStore()
   const added = await ms.roomAddMember(rid, sid) // 只动 room:members（探测真新增）；尚未对 pump 可见
   if (added) {
     await setJoinBaseline(rid, sid) // 先建基线（pump/钩子尚看不到本房间）
     await ms.makeMemberRoomVisible(rid, sid) // 再标记可见——此后 pump/钩子才扫它，基线已就位
-    if (presence && fromAlias) await publishPresence(rid, fromAlias, roomJoinedPresence(whoAlias || fromAlias))
+    if (presence && fromAlias) await publishPresence(rid, fromAlias, joinedBody || roomJoinedPresence(whoAlias || fromAlias))
   }
   return added
 }
@@ -101,3 +104,20 @@ async function publishPresence(rid, fromAlias, body) {
 
 // 重名建房守卫文案（manage_room 用，幂等语义：重名=操作已存在房间）。导出供调用方按需。
 export { roomNameTaken }
+
+// 项目室自动加入（B2，§5/§9）：SessionStart 调用。把本会话 sid auto-join 进 __project__——
+//   ① 幂等确保 __project__ 已注册（固定描述「项目级，全员自动加入」）；
+//   ② addMember(presence:true)——**仅当真新增**（之前不在内）才写 join 基线（不回放，沿用 B1 C1：基线先落盘再标可见）
+//      + 发 wake:false「X 加入项目室」presence（每会话一次：resume 时已是成员→不重发）。
+// presence 的 from/who = 本会话别名（自己加入自己；self-filter 使自己不收自己的 join，同命名室创建者）。
+export async function joinProjectRoom({ sid, alias }) {
+  const ms = getMessageStore()
+  // 幂等注册项目室（SADD-returns-1 仅首个真建者）+ 确保 meta 描述就位（每次 SessionStart 幂等覆盖固定描述）。
+  await ms.roomRegister(PROJECT_RID)
+  await ms.roomMetaSet(PROJECT_RID, { description: projectRoomDescription(), closed: '0' })
+  // 真新增才发 presence（每会话一次）；presence 正文用项目室专属文案。
+  return addMember({ rid: PROJECT_RID, sid, presence: !!alias, fromAlias: alias, whoAlias: alias, joinedBody: projectRoomJoinedPresence(alias) })
+}
+
+// 是否项目室（manage_room closed 守卫用：项目室不可解散，§5/§95）。
+export function isProjectRoom(rid) { return rid === PROJECT_RID }

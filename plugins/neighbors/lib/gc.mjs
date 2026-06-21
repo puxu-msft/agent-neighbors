@@ -1,6 +1,5 @@
 import { getMessageStore, getKvStore, getLivenessStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
-import { readChanWatermark, readHookWatermark } from './cursor.mjs'
 import { readRoomChanWatermark, readRoomHookWatermark, deleteRoomWatermarks } from './roomcursor.mjs'
 import { isClaimReclaimable } from './alias-claim.mjs'
 import { roomRetentionFloorMs, roomHardCapMs } from './config.mjs'
@@ -11,34 +10,16 @@ const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claud
 // 后端无关的 gc：纯域逻辑 over 端口（MessageStore/KVStore/LivenessStore）+ 注册表，绝不碰 FS 物理细节
 // （无 readdir/unlink/rmSync/mtime）。物理清理封装在适配器内（如 deleteInbox 的 rmSync）。年龄一律按内容时间戳
 // /server-clock，不再用文件 mtime（§9 早已以 content-ts 为主；mtime 仅是 legacy 兜底，端口化后彻底移除）。
+//
+// B2：广播 GC 收口为项目室 __project__ 的房间 GC（gcRooms 覆盖）——删去独立 gcBroadcast（bccur 双水位）专路。
+// 广播=项目室 __project__，与命名室同构，由 gcRooms 按房间保留期/活成员水位统一回收。
 
-// 删所有活跃会话都已读过的广播（_order <= 活跃水位最小值）。经 MessageStore.list/delete。
-// channel-centric A1 双水位：一条广播对某会话「完全已投递」⟺ chan（wake:true 已投）**与** hook（wake:false 已投）
-// 都越过它 → 每会话取 min(chan, hook) 作其投递水位（任一未越过即不可删，绝不丢未投的另一类）。
-// 不变量：水位线只取**活会话**水位（onlineAliases→双水位，绝不扫死会话——死会话水位会污染水位线）；
-// 任一活会话水位为 null（尚未读任何广播）或无活会话 → 不删（绝不丢未读）。
-// 异型 _order 守卫：活会话水位若混型（部分串 / 部分数值）→ 跳过（min 无意义、防误删）。
-export async function gcBroadcast() {
-  const actives = await onlineAliases()
-  if (actives.length === 0) return
-  const cursors = []
-  for (const a of actives) {
-    const chan = (await readChanWatermark(a.sid)).broadcast
-    const hook = (await readHookWatermark(a.sid)).broadcast
-    if (chan === null || hook === null) return // 有活会话某水位尚未读任何广播 → 不删
-    if (typeof chan !== typeof hook) return // 单会话内两水位混型 → 跳过（部署级切换残留）
-    cursors.push(chan < hook ? chan : hook) // min(chan,hook)=该会话「两类都已投」的水位
-  }
-  if (new Set(cursors.map((c) => typeof c)).size > 1) return // 混型水位 → 跳过（部署级：切后端需重置游标）
-  let watermark = cursors[0]
-  for (const c of cursors) if (c < watermark) watermark = c
-  const ms = getMessageStore()
-  for (const m of await ms.list({ kind: 'broadcast' })) {
-    if (m._order != null && typeof m._order === typeof watermark && m._order <= watermark) await ms.delete({ kind: 'broadcast' }, m.id)
-  }
-}
+// 删所有活跃会话都已读过的项目室历史 = 广播 GC（B2）：收口进 gcRooms（__project__ 与命名室同构）。
+// 旧独立 gcBroadcast（扫 bccur:chan/hook 双水位、删 msg:broadcast 流）已删——广播=项目室 __project__，
+// 由 gcRooms 按房间保留期下限 + 活成员 min(chan,hook) + 硬上限统一回收（§11/§B2）。
 
-// 房间消息 GC（B1，§11）。一条可清 ⟺ (过绝对保留期下限 ∧ 被所有活成员相关水位越过) ∨ 过硬上限（无条件）。
+// 房间消息 GC（B1/B2，§11）。一条可清 ⟺ (过绝对保留期下限 ∧ 被所有活成员相关水位越过) ∨ 过硬上限（无条件）。
+//  覆盖项目室 __project__（=广播）与一切命名室——统一房间 GC，无独立广播专路。
 //  ① 绝对保留期下限：按消息内容 ts（ISO）年龄；未过下限 → 绝不清（保补课窗口，与 join 基线=max 解耦）。
 //  ② 只看活成员：水位投票只取在线成员（onlineAliases→sid ∩ 房间成员），死成员不 pin（同 gcBroadcast 不变量）。
 //     某活成员某房间水位 = min(roomcur:chan, roomcur:hook)（两类都已投才算「该成员已越过」）；
@@ -123,7 +104,7 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
       for (const rid of await ms.memberRooms(sid)) { try { await deleteRoomWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
       await ms.purgeMemberSid(sid)
     } catch { /* 忽略 */ }
-    for (const ns of ['status', 'bccur:chan', 'bccur:hook', 'cont']) await kv.delete({ ns, id: sid })
+    for (const ns of ['status', 'cont']) await kv.delete({ ns, id: sid })
     await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
   }
 }
@@ -144,8 +125,7 @@ export async function gcAliasClaims(now = Date.now()) {
 // 会话启动时惰性 GC，best-effort，绝不抛出影响启动。
 export async function gc(now = Date.now(), currentSid = null) {
   try { await gcDeadSessions(now, undefined, currentSid) } catch { /* ignore */ }
-  try { await gcBroadcast() } catch { /* ignore */ }
-  try { await gcRooms(now) } catch { /* ignore */ } // 在 gcDeadSessions 后跑：按清理后活成员集重算（§11 ④）
+  try { await gcRooms(now) } catch { /* ignore */ } // 在 gcDeadSessions 后跑：按清理后活成员集重算（§11 ④）。含项目室 __project__=广播（B2）。
   try { await gcInboxCur(now) } catch { /* ignore */ }
   try { await gcAliasClaims(now) } catch { /* ignore */ }
 }

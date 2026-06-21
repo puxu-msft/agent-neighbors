@@ -4,15 +4,15 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
-import { writeHookWatermark, readHookWatermark } from '../lib/cursor.mjs'
 import { collectUnread } from '../lib/deliver.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
-import { registerActive } from './helpers.mjs'
+import { registerActive, joinProject } from './helpers.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：消息/self/游标全经 Redis 端口。用独立 namespace 隔离键空间，
 // 每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
+// B2：广播=项目室 __project__——两会话先 joinProject（基线 null，先 join 再 send → 听后续广播）。
 const NS = 'test-integration-2s'
 
 let redisUp = false
@@ -49,8 +49,8 @@ after(async () => {
 })
 async function poll(sid, alias) { const { messages, commit } = await collectUnread(sid, alias); await commit(); return messages.map((m) => m.body) }
 async function join2() {
-  ensureInbox('amber-fox'); await registerActive('amber-fox', 'sidA'); await writeHookWatermark('sidA', { broadcast: null })
-  ensureInbox('jade-owl'); await registerActive('jade-owl', 'sidB'); await writeHookWatermark('sidB', { broadcast: null })
+  ensureInbox('amber-fox'); await registerActive('amber-fox', 'sidA'); await joinProject('sidA')
+  ensureInbox('jade-owl'); await registerActive('jade-owl', 'sidB'); await joinProject('sidB')
 }
 t('广播/私信/回信/收敛', async () => {
   await join2()
@@ -64,11 +64,11 @@ t('广播/私信/回信/收敛', async () => {
   assert.deepEqual(await poll('sidA', 'amber-fox'), [])
   assert.deepEqual(await poll('sidB', 'jade-owl'), [])
 })
-t('resume 保留广播游标不丢积压', async () => {
+t('广播积压不丢：join 后发的广播全数投到（按 _order）', async () => {
   await join2()
   await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b1' })
   await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
-  await writeHookWatermark('sidA', await readHookWatermark('sidA'))
+  // amber-fox（join 在 send 前，基线 null）→ 收齐两条积压，按 _order 序。
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['b1', 'b2'])
 })
 t('私信无预建 inbox 也恰好投递一次（去重靠 new→cur 移动）', async () => {

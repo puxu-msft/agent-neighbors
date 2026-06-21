@@ -2,10 +2,9 @@
 // 本 impl 仅由 bootstrap(channel-server.mjs)在依赖就绪后动态 import，故顶层 import _deps 必成功。
 import { McpServer, StdioServerTransport } from './_deps.mjs'
 import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
-import { formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
+import { formatMessages } from '../lib/deliver.mjs'
 import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { resolveAlias } from '../lib/identity.mjs'
-import { readChanWatermark, writeChanWatermark } from '../lib/cursor.mjs'
 import { readRoomChanWatermark, writeRoomChanWatermark } from '../lib/roomcursor.mjs'
 import { channelInstructions } from '../lib/messages.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
@@ -15,11 +14,12 @@ import { getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，推送被静默丢弃。
 // 纯推送泵：不注册任何 MCP 工具（回复邻居走 chat server 的 send）。
 //
-// channel-centric A1（§3/§4/§7）：channel 投**一切 wake:true**（广播 + 私信）。
-//   - 广播：双水位之 chan 水位（cursor.mjs 的 bccur:chan:<sid>，单写者=本进程）。
+// channel-centric A1（§3/§4/§7）+ B2：channel 投**一切 wake:true**（私信 + 任意房间，含项目室 __project__=广播）。
+//   - 房间（含项目室 __project__/广播）：per-(sid,rid) 双水位之 chan 键（roomcursor.mjs，单写者=本进程）。
+//     B2 后**无独立 broadcast 专路**——__project__ 就是本会话成员房间集里被扫描的一员（SessionStart auto-join）。
 //   - 私信：maildir per-message claim(expectWake=true) —— 只认 wake:true 私信，按 wake 与钩子互斥分轨。
 //   - **逐条 await-resolve 后立即提交**（§4 / HIGH A3）：每条先 await notification() resolve，再提交
-//     （广播→推进 chan 水位到该条 _order；私信→claim(true)）；任一条 reject 即停在它之前，
+//     （房间→推进该房间 chan 水位到该条 _order；私信→claim(true)）；任一条 reject 即停在它之前，
 //     水位只推进到首个未 resolve 之前一条（reject 那条下轮重试）——绝不批量推、末尾一次写水位。
 
 // 单条推送：await notification() resolve 即「已投递」。reject（未启用 channel / 传输异常）→ 抛，调用方停在其前。
@@ -30,30 +30,27 @@ async function pushOne(server, m) {
   })
 }
 
-// 推送泵：扫广播（chan 水位）+ 信箱(new ∪ cur) + **本会话成员房间集**（每房间 roomcur:chan 水位），
+// 推送泵：扫信箱(new ∪ cur) + **本会话成员房间集**（每房间 roomcur:chan 水位，含项目室 __project__=广播），
 // 按 _order 全序逐条处理一切 wake:true、resolve 后即提交。扫 cur 是必须的：投递钩子可能在本泵运行前把私信
-// new→cur；chan 水位/claim 保证不重推。房间集每轮重读（成员变更下一轮生效，§5/§17 F6）。
+// new→cur；claim 保证不重推。房间集每轮重读（成员变更下一轮生效，§5/§17 F6）。
+// B2：无独立 broadcast 专路——广播=项目室 __project__，由 memberRooms 扫到（SessionStart auto-join）。
 export async function pump(server, sid, alias) {
   if (!alias) return
-  // 经 per-sid 锁串行所有泵运行：pump 在 read(readChanWatermark)→write 间有 await，三处 fire-and-forget
+  // 经 per-sid 锁串行所有泵运行：pump 在 read(readRoomChanWatermark)→write 间有 await，三处 fire-and-forget
   // 调用可能交错——两次运行读到同一水位、推送同批造成重复注入。锁让同 sid 并发调用排队而非交错。
   return withKeyLock(`pump:${sid}`, async () => {
     const ms = getMessageStore()
-    const chan = (await readChanWatermark(sid)).broadcast
-    // 收集本轮候选（按 _order 升序），逐条 await-提交。广播带 kind 标记以便提交分流；房间带 rid。
+    // 收集本轮候选（按 _order 升序），逐条 await-提交。房间带 rid 以便提交分流。
     const items = []
-    for (const m of await ms.list({ kind: 'broadcast' })) {
-      if (m._order == null) continue
-      if (chan === null || m._order > chan) items.push({ m, kind: 'broadcast' })
-    }
     for (const m of await ms.list({ kind: 'inbox', sid, box: 'new' })) {
       if (m._order == null || typeof m.id !== 'string' || !m.id) continue
       // 私信无水位、靠 claim 幂等去重：只扫 new（未认领）——wake:true 私信被本泵 claim(true) 后入 cur、不再扫到，
       // 故绝不重推（钩子 claim expectWake=false 不会动 wake:true 私信，cur 中的 wake:true 必是本泵已推过的）。
       if (m.wake && m.from !== alias) items.push({ m, kind: 'inbox' })
     }
-    // 房间（B1，§7）：扫本会话成员房间集，每房间投 _order>roomcur:chan 的 wake:true（跳过自己发的）。
-    // 每房间独立 chan 水位（roomcur:chan:<sid>:<rid>，本进程单写者）。房间集每轮重读 → 成员变更下一轮生效。
+    // 房间（B1/B2，§7）：扫本会话成员房间集（含项目室 __project__=广播），每房间投 _order>roomcur:chan 的
+    // wake:true（跳过自己发的）。每房间独立 chan 水位（roomcur:chan:<sid>:<rid>，本进程单写者）。
+    // 房间集每轮重读 → 成员变更下一轮生效。
     const roomChan = new Map() // rid → 本会话该房间当前 chan 水位（读一次，逐条提交时推进）
     for (const rid of await ms.memberRooms(sid)) {
       const rc = await readRoomChanWatermark(sid, rid)
@@ -64,25 +61,16 @@ export async function pump(server, sid, alias) {
       }
     }
     items.sort((a, b) => (a.m._order < b.m._order ? -1 : a.m._order > b.m._order ? 1 : 0))
-    // 逐条 await-resolve 后立即提交（§4 / HIGH A3）。各类水位只单调推进到「contiguous 已处理」的 max _order：
-    //   - wake:true 广播/房间：push resolve 后才推进过它；reject → 停，水位不越过它（下轮重试）。
-    //   - wake:false 广播/房间：channel 不投（无 I/O 可 reject），视为已处理 → 水位越过它（hook 水位独立投它）。
-    //   - 私信：push resolve 后 claim(expectWake=true)；reject → 停（不 claim、下轮重试）。私信不参与广播/房间水位。
-    let chanHigh = chan
+    // 逐条 await-resolve 后立即提交（§4 / HIGH A3）。各房间水位只单调推进到「contiguous 已处理」的 max _order：
+    //   - wake:true 房间：push resolve 后才推进过它；reject → 停，水位不越过它（下轮重试）。
+    //   - wake:false 房间 / 自己发的：channel 不投（无 I/O 可 reject），视为已处理 → 水位越过它（hook 水位独立投它）。
+    //   - 私信：push resolve 后 claim(expectWake=true)；reject → 停（不 claim、下轮重试）。私信不参与房间水位。
     const roomHigh = new Map(roomChan) // rid → 推进中的高水位
     const roomDirty = new Set() // 本轮被推进过、需收尾落盘的房间
     let stopped = false
     for (const { m, kind, rid } of items) {
       if (stopped) break
-      if (kind === 'broadcast') {
-        if (!broadcastShouldWake(m)) { // wake:false 广播：channel 不投，水位越过（hook 投它）
-          if (chanHigh === null || m._order > chanHigh) chanHigh = m._order
-          continue
-        }
-        try { await pushOne(server, m) } catch { stopped = true; break } // reject：停在其前，水位不越过本条
-        if (chanHigh === null || m._order > chanHigh) chanHigh = m._order
-        await writeChanWatermark(sid, { broadcast: chanHigh }) // 逐条提交：resolve 后即推进水位
-      } else if (kind === 'room') {
+      if (kind === 'room') {
         const hi = roomHigh.get(rid)
         if (!(m._order != null && m.wake) || m.from === alias) { // wake:false 房间 / 自己发的：channel 不投，水位越过
           if (hi === null || m._order > hi) { roomHigh.set(rid, m._order); roomDirty.add(rid) }
@@ -97,27 +85,26 @@ export async function pump(server, sid, alias) {
         await ms.claim(sid, m.id, true)
       }
     }
-    // 若末尾是被越过的 wake:false 广播/房间（无逐条写），收尾把水位落盘一次（仍单调、仅推进到 contiguous 已处理 max）。
-    if (!stopped && chanHigh !== chan) await writeChanWatermark(sid, { broadcast: chanHigh })
+    // 若末尾是被越过的 wake:false 房间（无逐条写），收尾把水位落盘一次（仍单调、仅推进到 contiguous 已处理 max）。
     if (!stopped) for (const rid of roomDirty) await writeRoomChanWatermark(sid, rid, roomHigh.get(rid))
   })
 }
 
 // channel pump 触发：Redis keyspace 通知（尽力而为）订阅本会话相关键，收到任一事件 → onEvent。
-// Redis 单后端下 send 是纯 publish（ZADD/HSET msg:* 键），永不写 FS 目录，故触发改盯 Redis keyspace。
-//   - 广播流：`<prefix>msg:broadcast:z`（每条广播 publish ZADD 该 ZSET → keyspace 事件）。
+// Redis 单后端下 send 是纯 publish（ZADD/HSET msg:*/room:* 键），永不写 FS 目录，故触发改盯 Redis keyspace。
 //   - 本会话私信：`<prefix>msg:inbox:<sid>:new:z`（私信 publish 该会话 new ZSET → keyspace 事件）。
-//   - **房间流（B1，§17 F6）**：用单 pattern `<prefix>room:*:z` 的 pSubscribe 覆盖一切房间——成员变更无需重订阅
-//     （动态成员房间集的「即时可见」由 pump 每轮重读 memberRooms 实现；keyspace 只负责「有房间流变动就 poke」，
-//     pump 自会按本会话当前成员集过滤）。比「按成员逐键订阅 + 成员变更重订阅」更简、无重订阅竞态。
+//   - **房间流（B1/B2，§17 F6）**：用单 pattern `<prefix>room:*:z` 的 pSubscribe 覆盖一切房间（含项目室
+//     __project__=广播）——成员变更无需重订阅（动态成员房间集的「即时可见」由 pump 每轮重读 memberRooms 实现；
+//     keyspace 只负责「有房间流变动就 poke」，pump 自会按本会话当前成员集过滤）。B2 后广播流即 `room:__project__:z`，
+//     被该单 pattern 自然覆盖，无需独立 msg:broadcast 键订阅。
 // keyspace best-effort（CONFIG SET 可能被托管 Redis 禁；§17 平台3）→ 失败纯靠短轮询兜底（仍正确）。
 // 返回 cleanup（unsubscribe + quit 专用 pub/sub 连接），由 exitOnDisconnect 路径调用、勿泄漏。
 export async function subscribeKeyspace(sid, onEvent) {
-  // pump 关心的键：广播流 + 本会话私信 new 流（精确键）+ 一切房间流（单 pattern）。
+  // pump 关心的键：本会话私信 new 流（精确键）+ 一切房间流（单 pattern，含项目室 __project__=广播）。
   const prefix = redisPrefix()
-  const keys = [`${prefix}msg:broadcast:z`]
+  const keys = []
   if (sid) keys.push(`${prefix}msg:inbox:${sid}:new:z`)
-  const roomPattern = `__keyspace@0__:${prefix}room:*:z` // 单 pattern 覆盖一切房间流（§17 F6）
+  const roomPattern = `__keyspace@0__:${prefix}room:*:z` // 单 pattern 覆盖一切房间流（含项目室；§17 F6）
   let sub = null
   try {
     const base = await getRedisClient()
@@ -171,10 +158,9 @@ export async function runChannel() {
   exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；channel 的 keyspace pub/sub/tick 否则会钉住进程)
   const alias = await resolveAlias(sid)
   if (!alias) return // 别名未就绪：服务器保持连接；不武装监听。
-  // 把 chan 水位初始化到当前广播 max，避免重放积压（生命周期钩子已负责投递历史消息）。
-  // 私信无水位：积压的历史私信由钩子按 wake 分轨投递/claim，channel 只 claim(true) 新到的 wake:true 私信。
-  const baseB = await getMessageStore().maxId({ kind: 'broadcast' })
-  await writeChanWatermark(sid, { broadcast: baseB })
+  // B2：无独立广播水位基线——项目室 __project__ 的 chan 基线由 SessionStart auto-join（joinProjectRoom）建立
+  // （join 基线=加入瞬间 max，不回放）。channel 启动不再重置任何水位：room chan 水位由 pump 逐条推进；
+  // 私信无水位（积压历史私信由钩子按 wake 分轨投递/claim，channel 只 claim(true) 新到的 wake:true 私信）。
   // fs.watch 已退役：Redis 单后端下 send 是纯 publish、永不写 FS 目录。改用 Redis keyspace 通知触发。
   // keyspace 事件会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null

@@ -17,9 +17,12 @@ import { getRedisClient, redisPrefix } from './conn.mjs'
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含异常字符（与 FS 对齐）
 
 // channel → 键基址。inbox 形如 msg:inbox:<sid>:<box>（按 sid keyed，§2.1/§6——
-// 别名会被回收复用、非稳定身份，sid 才是会话稳定 id）；broadcast 为 msg:broadcast。
+// 别名会被回收复用、非稳定身份，sid 才是会话稳定 id）。
 // room（B1，§6）：room:<rid>（流键 :z/:h），_order 仍用全局 msg:seq（与私信/广播同一单调全序）。
+// broadcast（B2，§2.1/§14）：项目室 __project__ 的便捷别名——`{kind:'broadcast'}` 的键基址**就是**
+// `room:__project__`（无独立 msg:broadcast 流）。广播=「全员自动加入的项目室」，与命名室同构、共用房间机制。
 // rid 校验：与别名同形（/^[a-z0-9][a-z0-9_-]*$/，含保留 __project__）——防键注入 / 异常字符。
+const PROJECT_RID = '__project__'
 const RID_RE = /^[a-z0-9][a-z0-9_-]*$|^__project__$/
 function assertRid(rid) {
   if (typeof rid !== 'string' || !RID_RE.test(rid)) throw new Error(`非法房间名 rid：${rid}`)
@@ -27,7 +30,7 @@ function assertRid(rid) {
 }
 function baseOf(channel) {
   const p = redisPrefix()
-  if (channel.kind === 'broadcast') return `${p}msg:broadcast`
+  if (channel.kind === 'broadcast') return `${p}room:${PROJECT_RID}` // B2：广播=项目室 __project__ 的别名
   if (channel.kind === 'room') return `${p}room:${assertRid(channel.rid)}`
   if (channel.kind === 'inbox') {
     const box = channel.box || 'new'

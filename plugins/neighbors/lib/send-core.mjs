@@ -4,7 +4,7 @@ import { assertAlias } from './paths.mjs'
 import { getMessageStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { sidForAlias } from './alias-claim.mjs'
-import { isRoomClosed, assertRid } from './room.mjs'
+import { isRoomClosed, assertRid, PROJECT_RID } from './room.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
 import { broadcastWaitSeconds } from './ratelimit.mjs'
@@ -13,7 +13,8 @@ import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
 import { sentBroadcast, sentP2p, sentRoom, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline, roomNotFound, roomSendClosed } from './messages.mjs'
 
-// 寻址前缀消歧（§2.1，裁决 P2）：to="@别名" 私信 / to="#房间名" 聊天室 / to="broadcast" 项目室（本阶段不动）。
+// 寻址前缀消歧（§2.1，裁决 P2）：to="@别名" 私信 / to="#房间名" 聊天室 / to="broadcast" 项目室。
+// B2：广播=项目室 __project__ 的便捷别名——`to="broadcast"` 等价于发 `#__project__` 房间（全员自动加入）。
 // 无隐式回退、无静默错投。`@` 前缀可选（裸别名兼容现有 send 接口/测试，handler 的 zod 别名正则不含 #/@）。
 export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error(missingFromSend())
@@ -27,12 +28,13 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
   if (wake) row.wake = true // 请求级：标记该消息应唤醒 idle 接收方（channel 投一切 wake:true）
   let base
   if (to === 'broadcast') {
+    // 广播=项目室 __project__（B2）：限频按发往项目室判定（沿用 BROADCAST_MIN_INTERVAL）。项目室不可 closed，无需 closed 守卫。
     const min = broadcastMinInterval()
     if (min > 0) {
-      const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: 'broadcast' }), from, Date.now(), min)
+      const wait = broadcastWaitSeconds(await getMessageStore().list({ kind: 'room', rid: PROJECT_RID }), from, Date.now(), min)
       if (wait > 0) throw new Error(broadcastTooFrequent({ wait, min }))
     }
-    await getMessageStore().publish({ kind: 'broadcast' }, row); base = sentBroadcast({ from, id: shortRef(row.id) })
+    await getMessageStore().publish({ kind: 'room', rid: PROJECT_RID }, row); base = sentBroadcast({ from, id: shortRef(row.id) })
   } else if (to.startsWith('#')) {
     // 聊天室（§2.1）：#<rid> 发室消息。房间须存在；closed 拒发（§5）。
     const rid = assertRid(to.slice(1))

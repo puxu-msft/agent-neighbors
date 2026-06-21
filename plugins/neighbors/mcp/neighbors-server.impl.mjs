@@ -227,7 +227,7 @@ export const handlers = {
     const now = Date.now()
     const lines = r.page.map((m) => queryLine({
       ref: shortRef(m.id), from: m.from,
-      to: m.to === 'broadcast' ? broadcastLabel() : m.to,
+      to: (m.to === 'broadcast' || m.to === '#__project__') ? broadcastLabel() : m.to, // 项目室 presence 同显「广播」（B2）
       label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '', body: m.body,
     }))
     const footer = r.footerDir ? queryPageFooter({ dir: r.footerDir, channel, ref: r.footerRef }) : ''

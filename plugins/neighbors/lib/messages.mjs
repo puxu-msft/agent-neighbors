@@ -206,6 +206,11 @@ export const descUpdateRoomMembers = () => ({
 // presence 背景消息正文（wake:false，进房间历史；from=操作者展示名由 send 路径标在行首）。
 export const roomJoinedPresence = (who) => L({ zh: `${who} 加入房间`, en: null })
 export const roomLeftPresence = (who) => L({ zh: `${who} 退出房间`, en: null })
+// 项目室（B2，§5）：固定描述 + 自动 join presence（每会话一次）。
+export const projectRoomDescription = () => L({ zh: '项目级，全员自动加入（广播）', en: null })
+export const projectRoomJoinedPresence = (who) => L({ zh: `${who} 加入项目室`, en: null })
+// 项目室不可解散守卫（manage_room closed:true on __project__，§5/§95）。
+export const projectRoomNotCloseable = () => L({ zh: '项目室不可解散（全员自动加入的项目级广播房间）。', en: null })
 // manage_room 结果
 export const roomCreated = ({ rid }) => L({ zh: `✅ 已创建房间 #${rid}，你已自动加入。`, en: null })
 export const roomUpdated = ({ rid }) => L({ zh: `已更新房间 #${rid} 的信息。`, en: null })

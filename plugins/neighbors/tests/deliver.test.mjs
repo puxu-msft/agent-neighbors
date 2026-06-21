@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
-import { collectUnread, formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
+import { collectUnread, formatMessages } from '../lib/deliver.mjs'
+import { joinProjectRoom } from '../lib/room.mjs'
 
 // 阶段1 Redis 单后端：播种经 MessageStore.publish（broadcast / inbox:new），读断言经 store.list。
 // 独立 namespace 隔离键空间，每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
+// B2：广播=项目室 __project__——收广播须先 joinProjectRoom（基线=加入瞬间 max；先 join 再 publish → 听后续）。
 const NS = 'test-deliver'
 
 let redisUp = false
@@ -38,12 +40,14 @@ after(async () => {
 const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
 
 t('取广播 id>游标 他人 + 私信 new 全部，排除自己', async () => {
+  await joinProjectRoom({ sid: 's1', alias: null }) // 先 join 项目室（基线 null）→ 听后续广播
   await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
   await pubB(msg('01B', 'amber-fox', 'broadcast', '自己'))
   await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
   assert.deepEqual((await collectUnread('s1', 'amber-fox')).messages.map((m) => m.id).sort(), ['01A', '01C'])
 })
 t('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
+  await joinProjectRoom({ sid: 's1', alias: null })
   await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
   await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
   const r = await collectUnread('s1', 'amber-fox'); await r.commit()
@@ -88,20 +92,4 @@ t('formatMessages 行格式结构骨架（#编号 / from→收件方 / 回复标
   assert.notEqual(bc.match(/jade-owl→(.+?) · /)[1], priv.match(/jade-owl→(.+?) · /)[1], '广播与私信的收件方标签应不同')
   const exp = formatMessages([{ id: '01ABCDEF234567', ts: fresh, from: 'jade-owl', to: 'amber-fox', body: 'q', reply_to: null, expects_reply: true }])
   assert.ok(exp.includes('⏳') && exp.includes('] q'), 'expects_reply 行带 ⏳ 标记 + body（措辞不钉死）')
-})
-
-
-// ── broadcastShouldWake（共享谓词：广播是否应唤醒/推送 = 有 _order 且 wake=true。
-//    只判 wake 资格，不含 from!==alias——那是按收件人 alias 的、留各调用点 hasUnread/pump，谓词不并入） ──
-t('broadcastShouldWake：wake=true 且有 _order → true', () => {
-  assert.equal(broadcastShouldWake({ _order: '01', wake: true }), true)
-})
-t('broadcastShouldWake：wake 缺失（默认不唤醒，防惊群）→ false', () => {
-  assert.equal(broadcastShouldWake({ _order: '01' }), false)
-})
-t('broadcastShouldWake：无 _order（坏消息）→ false', () => {
-  assert.equal(broadcastShouldWake({ wake: true }), false)
-})
-t('broadcastShouldWake：null → false', () => {
-  assert.equal(broadcastShouldWake(null), false)
 })

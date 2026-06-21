@@ -4,7 +4,8 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { readChanWatermark, readHookWatermark } from '../lib/cursor.mjs'
+import { readRoomChanWatermark, readRoomHookWatermark } from '../lib/roomcursor.mjs'
+import { PROJECT_RID } from '../lib/room.mjs'
 import { readSelf } from '../lib/identity.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { getKvStore, getMessageStore, getLivenessStore, __resetStores } from '../lib/storage/index.mjs'
@@ -13,6 +14,7 @@ import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/stor
 // 阶段1 Redis 单后端：身份/游标/状态/消息全经 store。用独立 namespace 隔离键空间。
 // 注：原 FS 版断言 .self/inbox/status/.cursors 的目录布局；Redis 下这些是 KV/消息端口记录、无文件，
 // 故「占位未创建」改为「store 无对应记录」的等价断言；「.self mtime 刷新」改为 liveness freshness。
+// B2：SessionStart 自动加入项目室 __project__（=广播全员室）——基线写 roomcur:*:<sid>:__project__（取代旧 bccur 广播双水位）。
 const NS = 'test-hook-ss'
 
 // 顶层探测：Redis 不可达则整套 SKIP（无 Redis 环境 npm test 仍绿）。
@@ -50,27 +52,28 @@ function runHook(script, input, extraEnv = {}) {
 }
 const aliasOf = (out) => JSON.parse(out).hookSpecificOutput.additionalContext.match(/你是邻居 \*\*(.+?)\*\*/)[1]
 
-t('登记身份并注入；不创建占位 inbox/status/cursor', async () => {
+t('登记身份并注入；自动加入项目室（空项目基线=null）', async () => {
   const out = runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' })
   const p = JSON.parse(out)
   assert.equal(p.hookSpecificOutput.hookEventName, 'SessionStart')
   const alias = aliasOf(out)
   // self 必建（可达性）：经 KV self 端口读到记录（Redis 下无 .self 文件）。
   assert.ok((await readSelf('sidA'))?.alias === alias, 'self 必建（可达性）')
-  // 不建占位 inbox/status/cursor：store 无对应记录（等价于 FS 下不建目录/文件）。
+  // 不建占位 inbox/status：store 无对应记录（等价于 FS 下不建目录/文件）。
   assert.deepEqual(await listInbox(alias), [], '不建占位 inbox（无消息记录）')
   assert.equal(await getStatus(alias), null, '不建占位 status')
-  assert.equal(await getKvStore().get({ ns: 'bccur:chan', id: 'sidA' }), null, '空项目无广播 → 不建 chan 水位')
-  assert.equal(await getKvStore().get({ ns: 'bccur:hook', id: 'sidA' }), null, '空项目无广播 → 不建 hook 水位')
+  // B2：自动加入项目室 __project__（=广播全员室）。空项目 → join 基线=max=null（建键但读回 null，从此听起）。
+  assert.equal(await getMessageStore().roomIsMember(PROJECT_RID, 'sidA'), true, '自动加入项目室')
+  assert.equal(await readRoomChanWatermark('sidA', PROJECT_RID), null, '空项目 join 基线=null（从现在起听）')
+  assert.equal(await readRoomHookWatermark('sidA', PROJECT_RID), null)
 })
 
-t('已有广播时建游标防淹没', async () => {
+t('已有广播时自动 join 基线=当前 max（防淹没/不回放）', async () => {
   const { order } = await pubBcast({ id: '01A', ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
   runHook('on-session-start.mjs', { session_id: 'sidB', source: 'startup' })
-  // Redis 下水位值是 publish 铸的 _order seq（≠字面 id），故锚真实 order。channel-centric A1：chan + hook 双水位各建基线。
-  assert.notEqual(await getKvStore().get({ ns: 'bccur:chan', id: 'sidB' }), null, '已有广播 → 建 chan 水位')
-  assert.equal((await readChanWatermark('sidB')).broadcast, order)
-  assert.equal((await readHookWatermark('sidB')).broadcast, order, 'hook 水位同基线')
+  // B2：join 基线=加入瞬间项目室 max（=当前广播 _order），不回放历史。chan + hook 双水位各建基线。
+  assert.equal(await readRoomChanWatermark('sidB', PROJECT_RID), order, '已有广播 → join 基线=当前 max')
+  assert.equal(await readRoomHookWatermark('sidB', PROJECT_RID), order, 'hook 水位同基线')
 })
 
 t('重入复用别名', () => {

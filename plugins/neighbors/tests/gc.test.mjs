@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gc, gcBroadcast, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
-import { writeChanWatermark, writeHookWatermark } from '../lib/cursor.mjs'
+import { gc, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
+import { writeRoomChanWatermark, writeRoomHookWatermark, readRoomChanWatermark, readRoomHookWatermark } from '../lib/roomcursor.mjs'
+import { PROJECT_RID } from '../lib/room.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
 import { getKvStore, getMessageStore, __resetStores } from '../lib/storage/index.mjs'
@@ -12,10 +13,12 @@ import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from
 import { kvKey } from '../lib/storage/keys.mjs'
 import { setStatus } from '../lib/status.mjs'
 import { bumpChain } from '../lib/contchain.mjs'
-import { registerActive, registerRaw } from './helpers.mjs'
+import { registerActive, registerRaw, joinProject } from './helpers.mjs'
 
 // 阶段1 Redis 单后端：self/cursor/cont/status/inbox/广播全经 Redis 端口播种，断言经 KV/MessageStore（非 FS 路径）。
 // 独立 namespace 隔离键空间，每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
+// B2：广播=项目室 __project__——广播 GC 收口为 gcRooms（room.test.mjs 已详覆盖 floor/cap/活成员）；
+// 死会话广播水位即 roomcur:*:<sid>:__project__（取代旧 bccur 双水位）。
 const NS = 'test-gc'
 
 let redisUp = false
@@ -30,9 +33,9 @@ const pubInbox = (sid, box, m) => getMessageStore().publish({ kind: 'inbox', sid
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 const kvGet = (ns, id) => getKvStore().get({ ns, id })
 const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
-// 广播双水位（channel-centric A1）：gcBroadcast 取 min(chan,hook)。测试意图「会话读到 _order=X」
-// ⟺ 两水位都到 X → 本助手把 chan 与 hook 都写到同值（单写者隔离不妨碍同测试两键各写一次）。
-const writeCursor = async (sid, c) => { await writeChanWatermark(sid, c); await writeHookWatermark(sid, c) }
+// 项目室（广播）双水位（B2）：测试意图「会话读到 _order=X」⟺ chan 与 hook 都到 X → 本助手把
+// __project__ 的两水位都写到同值（单写者隔离不妨碍同测试两键各写一次）。取代旧 bccur writeCursor。
+const writeProjCursor = async (sid, order) => { await writeRoomChanWatermark(sid, PROJECT_RID, order); await writeRoomHookWatermark(sid, PROJECT_RID, order) }
 
 beforeEach(async () => {
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
@@ -51,28 +54,9 @@ after(async () => {
 })
 const bmsg = (id) => ({ id, ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
 
-t('gcBroadcast 删除所有活跃会话已读过的广播，保留未读', async () => {
-  for (const id of ['01A', '01B', '01C']) await pubB(bmsg(id))
-  await registerActive('amber-fox', 's1')
-  await registerActive('jade-owl', 's2')
-  // _order 是 store 令牌（Redis=seq）；用 list 取实际令牌设游标（不假定 id===_order）。
-  const ord = (await listB()).reduce((acc, m) => (acc[m.id] = m._order, acc), {})
-  await writeCursor('s1', { broadcast: ord['01B'] }) // 读到 01B
-  await writeCursor('s2', { broadcast: ord['01C'] }) // 读到 01C
-  await gcBroadcast() // watermark = min(01B,01C) = 01B → 删 01A,01B 留 01C
-  assert.deepEqual((await listB()).map((m) => m.id), ['01C'])
-})
-t('gcBroadcast 任一活跃会话游标为 null 则不删', async () => {
-  for (const id of ['01A', '01B']) await pubB(bmsg(id))
-  await registerActive('amber-fox', 's1'); await writeCursor('s1', { broadcast: null })
-  await gcBroadcast()
-  assert.equal((await listB()).length, 2)
-})
-t('gcBroadcast 无活跃会话则不删', async () => {
-  for (const id of ['01A']) await pubB(bmsg(id))
-  await gcBroadcast()
-  assert.equal((await listB()).length, 1)
-})
+// B2：广播 GC 收口为项目室 __project__ 的 gcRooms——独立 gcBroadcast 已删。gcRooms 的
+// 保留期下限 / 硬上限 / 只看活成员 / 水位越过 等不变量由 room.test.mjs 详尽覆盖（含 __project__ 同构）。
+// 此处只保留私信 cur / 死会话 / 别名认领 GC + gc() 编排器不抛 的断言。
 t('gcInboxCur 删除超过保留期的已读私信，保留新近的（按 content claimed_ts）', async () => {
   // 保留年龄按 CONTENT claimed_ts（now 可控），故 fixture 用内容戳模拟年龄。信箱按 sid keyed。
   const now = 1_000_000_000_000
@@ -88,13 +72,16 @@ t('gcInboxCur 缺 claimed_ts → 保守保留（不再 mtime 兜底）', async (
   await gcInboxCur(1_000_000_000_000, 7 * 24 * 3600 * 1000)
   assert.deepEqual((await listInbox('sid-amber', 'cur')).map((m) => m.id), ['01OLD'], '缺 content-ts → 保留（不再按 mtime 回收）')
 })
-t('gc() 编排器：执行广播+cur GC 且永不抛出', async () => {
-  for (const id of ['01A', '01B']) await pubB(bmsg(id))
+t('gc() 编排器：执行项目室(广播)+cur GC 且永不抛出', async () => {
+  const now = Date.now()
   await registerActive('amber-fox', 's1')
-  const ord = (await listB()).reduce((acc, m) => (acc[m.id] = m._order, acc), {})
-  await writeCursor('s1', { broadcast: ord['01B'] })
-  await assert.doesNotReject(() => gc(1_000_000_000_000))
-  assert.equal((await listB()).length, 0) // 01A,01B 都已读 → 清空
+  await joinProject('s1') // alias:null → 不发 join presence（避免新鲜 presence 抬高 listB）
+  // 造两条 8 天前的项目室(广播)消息（过 7 天保留期下限）；s1 双水位越过 → gcRooms 应清。
+  for (const id of ['01A', '01B']) await pubB({ id, ts: new Date(now - 8 * 86400 * 1000).toISOString(), from: 'x', to: 'broadcast', body: 'b', reply_to: null })
+  const max = await getMessageStore().maxId({ kind: 'broadcast' })
+  await writeProjCursor('s1', max) // 活成员越过全部
+  await assert.doesNotReject(() => gc(now))
+  assert.equal((await listB()).length, 0, '过保留期下限+活成员水位越过 → gcRooms 清空项目室历史')
 })
 t('gcInboxCur 畸形信箱记录不崩溃（逐 sid 自守）', async () => {
   // 直种一条畸形段的 inbox 键，使 listInboxSids 枚举到它；gcInboxCur 逐 sid try/catch + list 跳坏记录，
@@ -117,7 +104,10 @@ async function seedDead(sid, alias) {
   await writeSelf(sid, alias)
   // 写一条死 PID 注册表项，使该会话经 deadLocalSids 快路径被判为 DEAD（无活 PID = 死）。
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
-  await writeCursor(sid, { broadcast: '01A' })
+  // B2：广播水位即项目室 __project__ 双水位（roomcur:*:<sid>:__project__）。死会话须是成员才有水位残留。
+  await getMessageStore().roomAddMember(PROJECT_RID, sid)
+  await getMessageStore().makeMemberRoomVisible(PROJECT_RID, sid)
+  await writeProjCursor(sid, 1)
   await bumpChain(sid) // cont 命名空间
   await setStatus(sid, alias, 'x') // status 按 sid keyed（§2.1）
   await pubInbox(sid, 'new', { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null }) // 信箱按 sid keyed
@@ -128,8 +118,9 @@ t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/i
   await registerActive('amber-fox', 'liveSid') // 注册表非空
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!(await kvHas('self', 'deadSid')))
-  assert.ok(!(await kvHas('bccur:chan', 'deadSid')))
-  assert.ok(!(await kvHas('bccur:hook', 'deadSid')))
+  assert.equal(await readRoomChanWatermark('deadSid', PROJECT_RID), null, '死会话项目室 chan 水位清')
+  assert.equal(await readRoomHookWatermark('deadSid', PROJECT_RID), null, '死会话项目室 hook 水位清')
+  assert.equal(await getMessageStore().roomIsMember(PROJECT_RID, 'deadSid'), false, '死会话移出项目室成员集')
   assert.ok(!(await kvHas('cont', 'deadSid')))
   assert.ok(!(await kvHas('status', 'deadSid')))  // status 按 sid keyed
   assert.deepEqual((await listInbox('deadSid', 'new')).map((m) => m.id), [], 'deleteInbox（含 new/ 未认领消息）')
@@ -172,7 +163,7 @@ t('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', as
   await registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
   await gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(await kvHas('self', 'curSid'))
-  assert.ok(await kvHas('bccur:chan', 'curSid'))
+  assert.equal(await readRoomChanWatermark('curSid', PROJECT_RID), 1, 'currentSid 项目室水位保留')
   assert.deepEqual((await listInbox('curSid', 'new')).map((m) => m.id), ['01M'], 'currentSid 信箱保留')
 })
 

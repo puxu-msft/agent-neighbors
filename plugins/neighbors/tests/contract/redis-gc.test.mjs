@@ -1,13 +1,13 @@
 // tests/contract/redis-gc.test.mjs
 // C 证明:gc 后端无关化后在 Redis 真回收（此前 gc.mjs FS 耦合 → Redis gc 为 no-op、存储泄漏）。
-// 三函数端到端:gcBroadcast(删已读广播)/gcInboxCur(删超期 cur)/gcDeadSessions(回收死会话 Redis 数据)。
+// gcInboxCur(删超期 cur)/gcDeadSessions(回收死会话 Redis 数据)。
+// B2：广播 GC 收口为项目室 __project__ 的 gcRooms（room.test.mjs 详覆盖）——独立 gcBroadcast 已删。
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gcBroadcast, gcInboxCur, gcDeadSessions } from '../../lib/gc.mjs'
-import { writeChanWatermark, writeHookWatermark } from '../../lib/cursor.mjs'
+import { gcInboxCur, gcDeadSessions } from '../../lib/gc.mjs'
 import { getMessageStore, getKvStore, __resetStores } from '../../lib/storage/index.mjs'
 import { registerActive, registerRaw } from '../helpers.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../lib/storage/redis/conn.mjs'
@@ -35,21 +35,6 @@ beforeEach(async () => {
 })
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
-// 广播双水位（A1）：gcBroadcast 取 min(chan,hook)；测试「读到 _order=X」⟺ 两水位都到 X。
-const writeCursor = async (sid, c) => { await writeChanWatermark(sid, c); await writeHookWatermark(sid, c) }
-
-t('gcBroadcast：删活会话已读过的广播（_order<=水位线），留未读', async () => {
-  const ms = getMessageStore()
-  const r1 = await ms.publish({ kind: 'broadcast' }, { id: 'b1', ts: 't', from: 'x', to: 'broadcast', body: '1', reply_to: null })
-  await ms.publish({ kind: 'broadcast' }, { id: 'b2', ts: 't', from: 'x', to: 'broadcast', body: '2', reply_to: null })
-  await ms.publish({ kind: 'broadcast' }, { id: 'b3', ts: 't', from: 'x', to: 'broadcast', body: '3', reply_to: null })
-  await registerActive('reader-fox', 'sR')
-  const r2order = (await ms.list({ kind: 'broadcast' }))[1]._order
-  await writeCursor('sR', { broadcast: r2order }) // 读到 b2(seq)
-  void r1
-  await gcBroadcast()
-  assert.deepEqual((await ms.list({ kind: 'broadcast' })).map((m) => m.id), ['b3'], '删 b1,b2(<=水位线),留 b3')
-})
 
 t('gcInboxCur：删 Redis cur 中超期已读私信（claimed_ts），留新近', async () => {
   const ms = getMessageStore()
@@ -68,15 +53,11 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
   // §2.1：status/inbox 按 sid(deadSid) keyed（非 alias）。
   const oldBeat = Date.now() - 31 * DAY
   await c.set(`${redisPrefix()}kv:self:deadSid`, JSON.stringify({ alias: 'dead-fox', session_id: 'deadSid', state: 'active', beat_ts: oldBeat }))
-  await getKvStore().put({ ns: 'bccur:chan', id: 'deadSid' }, { broadcast: 5 })
-  await getKvStore().put({ ns: 'bccur:hook', id: 'deadSid' }, { broadcast: 5 })
   await getKvStore().put({ ns: 'status', id: 'deadSid' }, { alias: 'dead-fox', text: 'x', ts: 't' })
   await getMessageStore().publish({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30) // 死 PID
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.equal(await c.get(`${redisPrefix()}kv:self:deadSid`), null, 'self 已回收')
-  assert.equal(await c.get(`${redisPrefix()}kv:bccur:chan:deadSid`), null, 'chan 水位已回收')
-  assert.equal(await c.get(`${redisPrefix()}kv:bccur:hook:deadSid`), null, 'hook 水位已回收')
   assert.equal(await c.get(`${redisPrefix()}kv:status:deadSid`), null, 'status(按 sid) 已回收')
   assert.deepEqual((await getMessageStore().list({ kind: 'inbox', sid: 'deadSid', box: 'new' })).map((m) => m.id), [], 'inbox(含 new/)已回收')
   assert.ok(await c.get(`${redisPrefix()}kv:self:liveSid`), '活会话 self 保留')
