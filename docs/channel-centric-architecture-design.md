@@ -296,3 +296,9 @@ reply         无机械——channel 投递回复即完成
 ### 审计确认 sound 的部分(未能破坏)
 
 SDK 不杀长 handler **且 stdio 请求并发**(同步 lock-wait 不堵 send/list,比假设更稳);send-resolve 措辞与源码精确一致;keyspace 已正确降级 best-effort+轮询兜底;stdio idle beat 有运行先例;claim/lock 双授不可能(单 Lua 原子);wake publish 后不可变。**凡押「单段 Lua / 单键单写者」处皆扎实;被破开的全是押「两进程各自守纪律」处**——这是本设计的核心教训:正确性须落在后端原子原语,不可寄于跨进程约定。
+
+### 整体完成状态(实现侧)
+
+**channel-centric 重构全部阶段实现完成、测试侧验收**:路径 A(Redis 单后端 → 作用域 namespace → sid-keying → A1 核心投递/提交模型 → A2a pump→keyspace → A2b 删 wait 子系统+lock 同步+reply 消解+MCP-beat)+ 路径 B(B1 命名聊天室 → B2 broadcast 并入项目室)+ H2(self-skip sid 化根治)。每段落绿即提交、精确 pathspec、邻居在途零 sweep;CRITICAL 段(A1 三不变量、A2b lock 同步四不变量)经**独立**对抗复核证伪未果。`bun test` 467 绿。蒸发子系统:FS 后端 / idle-rewake / watcher-run / transient-wait(.waits)/ chancursor / channelmark / 去重层 / 单一 broadcast 游标。
+
+**待真机验证(诚实缺口)**:以上是**测试侧 + 对抗复核**验收,**尚未在全新 CC 会话里跑过**——当前会话加载的是会话启动时的旧插件代码(CC 不热重载)。开一个**新 CC 会话**加载新代码后须验证:① chat MCP server 冷启 + 别名解析(本环境一直报「别名未就绪」,疑冷启异常,须查是否真 bug 还是环境);② wake:true 经 channel 实时投递(依赖 CC channel 补丁);③ 房间 4 工具 + `@#`/`broadcast` 寻址端到端;④ lock 同步 handler 在真 MCP 工具调用下的阻塞/重试(CC 工具调用超时本环境未实测,决策 4 重试兜底);⑤ MCP-beat 存活。这是从「测试绿」到「真能用」的最后一关。
