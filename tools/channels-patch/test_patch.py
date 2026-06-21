@@ -13,6 +13,7 @@
 
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -20,6 +21,9 @@ from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location("patch", Path(__file__).with_name("patch.py"))
 patch = importlib.util.module_from_spec(_SPEC)
+# 注册进 sys.modules 后再 exec：dataclass / typing 解析注解时会按 __module__
+# 回查 sys.modules，未注册会在 @dataclass 处抛 AttributeError(Py 3.12+ 更严格)。
+sys.modules[_SPEC.name] = patch
 _SPEC.loader.exec_module(patch)
 
 
@@ -45,6 +49,8 @@ def make_bundle() -> bytearray:
         "// @bun @bytecode @bun-cjs\n"
         'function oYH(){return w$("tengu_harbor",!1)}'
         'function hV4(){return w$("tengu_harbor_permissions",!1)}'
+        # 自报版本锚点（模拟真机内嵌的文档 URL + VERSION 字面量）
+        'X={URL:"https://code.claude.com/docs/en/overview",VERSION:"2.1.175"};'
         # 能力剥离行（新版结构），用于测试 server: 通道支持补丁
         'if(i6["claude/channel"]&&(!oYH()||!b$q(u8.config.pluginSource)))delete i6["claude/channel"];'
         + DECISION_JS
@@ -240,6 +246,78 @@ class RunPatchGuardTests(unittest.TestCase):
             self.assertEqual(binary.read_bytes(), bytes(data))
 
 
+class ExtractVersionTests(unittest.TestCase):
+    def test_extracts_from_bundle(self):
+        self.assertEqual(patch.extract_version(bytes(make_bundle())), "2.1.175")
+
+    def test_returns_none_when_absent(self):
+        self.assertIsNone(patch.extract_version(b"no version anchor here"))
+
+    def test_returns_none_on_non_numeric_value(self):
+        data = b'overview",VERSION:"abc"'
+        self.assertIsNone(patch.extract_version(data))
+
+    def test_returns_none_on_truncated_trailing_dot(self):
+        # "2.1." / "..." 等残缺值（首尾非数字）应判非法
+        self.assertIsNone(patch.extract_version(b'overview",VERSION:"2.1."'))
+        self.assertIsNone(patch.extract_version(b'overview",VERSION:"..."'))
+
+    def test_returns_none_when_unterminated(self):
+        # 锚点后没有闭合引号（在窗口内）→ None
+        data = b'overview",VERSION:"2.1.175' + b"0" * 40
+        self.assertIsNone(patch.extract_version(data))
+
+    def test_takes_first_occurrence(self):
+        data = b'overview",VERSION:"2.1.83" ... overview",VERSION:"9.9.9"'
+        self.assertEqual(patch.extract_version(data), "2.1.83")
+
+
+class ProbeBinaryTests(unittest.TestCase):
+    def test_probes_clean_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            binary.write_bytes(bytes(make_bundle()))
+            probe = patch.probe_binary(binary)
+            self.assertEqual(probe.version, "2.1.175")
+            self.assertEqual(probe.status, "clean")
+            self.assertIsNotNone(probe.size_mb)
+            self.assertFalse(probe.has_backup)
+
+    def test_probes_patched_and_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            data = make_bundle()
+            patch.apply_patch(data)
+            binary.write_bytes(bytes(data))
+            patch.backup_path(binary).write_bytes(b"x")  # 制造一个 .bak
+            probe = patch.probe_binary(binary)
+            self.assertEqual(probe.status, "patched")
+            self.assertTrue(probe.has_backup)
+
+    def test_unreadable_path_yields_error_status(self):
+        probe = patch.probe_binary(Path("/nonexistent/claude"))
+        self.assertEqual(probe.status, "error")
+        self.assertIsNone(probe.version)
+        self.assertIsNone(probe.size_mb)
+
+    def test_format_row_contains_version_status_path(self):
+        probe = patch.BinaryProbe(Path("/x/claude"), "2.1.175", "patched", 238.0, True)
+        row = patch._format_probe_row(2, probe)
+        self.assertIn("[2]", row)
+        self.assertIn("2.1.175", row)
+        self.assertIn("patched", row)
+        self.assertIn("/x/claude", row)
+        self.assertIn(".bak", row)
+
+    def test_format_row_error_probe_shows_unknowns(self):
+        # 读不动的探测：version/size 缺失，两处都回退成 "?"
+        probe = patch.BinaryProbe(Path("/x/claude"), None, "error", None, False)
+        row = patch._format_probe_row(1, probe)
+        self.assertEqual(row.count("?"), 2)
+        self.assertIn("error", row)
+        self.assertNotIn(".bak", row)
+
+
 class SelectionParseTests(unittest.TestCase):
     def test_enter_selects_all(self):
         self.assertEqual(patch._parse_selection("", 3), [0, 1, 2])
@@ -281,16 +359,22 @@ class SelectionPromptTests(unittest.TestCase):
     def _bins(self, n):
         return [Path(f"/fake/claude{i}") for i in range(n)]
 
+    @staticmethod
+    def _stub_prober(path):
+        return patch.BinaryProbe(path, "2.1.175", "clean", 200.0, False)
+
     def test_returns_chosen_subset(self):
         bins = self._bins(3)
-        chosen = patch.prompt_binary_selection(bins, "patch", reader=lambda _p: "1,3", out=lambda _m: None)
+        chosen = patch.prompt_binary_selection(
+            bins, "patch", reader=lambda _p: "1,3", out=lambda _m: None, prober=self._stub_prober
+        )
         self.assertEqual(chosen, [bins[0], bins[2]])
 
     def test_reprompts_on_invalid_then_accepts(self):
         bins = self._bins(2)
         answers = iter(["bogus", "2"])
         chosen = patch.prompt_binary_selection(
-            bins, "patch", reader=lambda _p: next(answers), out=lambda _m: None
+            bins, "patch", reader=lambda _p: next(answers), out=lambda _m: None, prober=self._stub_prober
         )
         self.assertEqual(chosen, [bins[1]])
 
@@ -298,8 +382,23 @@ class SelectionPromptTests(unittest.TestCase):
         def boom(_p):
             raise EOFError
 
-        chosen = patch.prompt_binary_selection(self._bins(2), "patch", reader=boom, out=lambda _m: None)
+        chosen = patch.prompt_binary_selection(
+            self._bins(2), "patch", reader=boom, out=lambda _m: None, prober=self._stub_prober
+        )
         self.assertEqual(chosen, [])
+
+    def test_prober_called_per_binary(self):
+        bins = self._bins(3)
+        seen = []
+
+        def prober(path):
+            seen.append(path)
+            return self._stub_prober(path)
+
+        patch.prompt_binary_selection(
+            bins, "check", reader=lambda _p: "q", out=lambda _m: None, prober=prober
+        )
+        self.assertEqual(seen, bins)
 
 
 class SelectBinariesTests(unittest.TestCase):

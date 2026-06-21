@@ -216,11 +216,16 @@ python3 patch.py revert
 python3 patch.py revert --binary /path/to/claude
 ```
 
-> **交互选择**：检测到**多个**二进制时会列出来让你挑——输入编号多选
+> **交互选择**：检测到**多个**二进制时，先对每个做**只读探测**——自报版本、
+> 补丁状态、体积、是否有 `.bak`（逐个打印作进度反馈）——再让你按编号多选
 > （`1,3` / 范围 `1-2` / 回车或 `all`=全部 / `q`=取消）。只检测到一个、
 > 显式 `--binary`、加 `--all`、或处于**非交互终端**（管道 / CI，stdin 非 TTY）
 > 时不弹菜单，直接处理（非交互多选时默认全部并打印提示）。选择对
 > `patch` / `revert` / `--check` 三种动作一致生效。
+>
+> 版本按二进制**内嵌字面量**抽取（锚定 `…/docs/en/overview",VERSION:"…"`，
+> **不执行二进制**、纯读字节）。因此即便安装器原地覆盖导致**文件名与自报版本
+> 不符**（如文件名 `2.1.92` 实为 `2.1.175`），探测显示的也是真实自报版本。
 
 > 在 Linux 上替换**正在运行**的二进制是安全的：先写 `*.patched` 临时文件再
 > `os.replace()` 改目录项，运行中的进程仍持有旧 inode。新补丁需**新开** claude
@@ -230,6 +235,7 @@ python3 patch.py revert --binary /path/to/claude
 
 ```
 Status   : patched
+Version  : 2.1.175
 Backup   : /home/you/.local/share/claude/versions/<name>.bak
   - 已塌缩的决策函数体: 1
   - feature flag: patched (1)
@@ -239,6 +245,7 @@ Backup   : /home/you/.local/share/claude/versions/<name>.bak
 ```
 
 状态取值：`clean` / `patched` / `mixed` / `unsupported`（结构无法识别时）。
+`Version` 取自二进制内嵌字面量（不执行二进制），可能与文件名不符——以此为真。
 
 ### 打补丁后启用
 
@@ -263,7 +270,7 @@ codesign -s - /path/to/claude
 ## 测试
 
 纯函数用合成的、模拟 2.1.175 结构的 JS 字节串测试（含决策函数、功能开关、bun 标记、
-能力剥离行），不依赖真实 250MB 二进制；若本机能检测到 Claude Code，额外跑一个
+能力剥离行、自报版本锚点），不依赖真实 250MB 二进制；若本机能检测到 Claude Code，额外跑一个
 只读的 `--check` 冒烟测试。
 
 ```bash

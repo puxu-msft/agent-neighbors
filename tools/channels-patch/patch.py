@@ -71,9 +71,11 @@ session / marketplace / allowlist，且对未来在同函数内新增的门禁�
     python3 patch.py --binary <path> # 对指定二进制操作（不弹选择）
     python3 patch.py revert          # 从 .bak 还原（自动检测后交互选择）
 
-检测到多个二进制时会列出来让你挑（编号多选：``1,3`` / ``1-2`` / 回车=全部
+检测到多个二进制时会先做**只读探测**（自报版本 / 补丁状态 / 体积 / 是否有
+``.bak``，逐个打印），再列出来让你挑（编号多选：``1,3`` / ``1-2`` / 回车=全部
 / ``q``=取消）；只检测到一个、显式 ``--binary``、加 ``--all``、或非交互终端
-（管道 / CI）时不弹菜单，直接处理。
+（管道 / CI）时不弹菜单，直接处理。版本按二进制内嵌字面量抽取（不执行二进制），
+故即便安装器原地覆盖导致**文件名与自报版本不符**，显示的也是真实版本。
 
 打补丁后（注意：通道注册只在真实 TTY 触发，-p 打印模式不触发）::
 
@@ -92,6 +94,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 # ── 常量（锚点一律用稳定字符串，绝不依赖混淆后的变量名） ────────────────────
@@ -129,6 +132,13 @@ PIPE_PAIR = b"||"
 AMP_PAIR = b"&&"
 
 DOWNSTREAM_GATES = ('kind:"auth"', 'kind:"allowlist"', 'kind:"provider"')
+
+# 自报版本锚点（只读探测用）：二进制内嵌的文档 URL 紧跟自报版本常量，形如
+#   ...code.claude.com/docs/en/overview",VERSION:"2.1.175"
+# 实测 2.1.83 / 2.1.175 均稳定（且文件名可能与自报版本不符——按字节取的才是真版本）。
+VERSION_ANCHOR = b'overview",VERSION:"'
+VERSION_MAX_LEN = 24  # 版本字符串够长就行，避免误吞后续内容
+VERSION_CHARS = set("0123456789.")
 
 IS_WINDOWS = os.name == "nt"
 
@@ -592,6 +602,29 @@ def _classify_capability_strip(data: bytes) -> tuple[str, str | None]:
     return "mixed", f"capability-strip neutralize: mixed ({len(sites)})"
 
 
+def extract_version(data: bytes) -> str | None:
+    """从二进制字节里**只读**抽取自报版本（如 ``2.1.175``）；取不到返回 None。
+
+    锚定内嵌文档 URL 后紧跟的 ``VERSION:"<ver>"`` 字面量。该字节本就因状态分类
+    而被读入，故抽版本零额外 IO、零子进程。文件名可能与自报版本不符（安装器
+    原地覆盖不改名），此处取的是二进制**真实**自报的版本。
+    """
+    idx = data.find(VERSION_ANCHOR)
+    if idx == -1:
+        return None
+    start = idx + len(VERSION_ANCHOR)
+    end = data.find(b'"', start, start + VERSION_MAX_LEN)
+    if end == -1:
+        return None
+    ver = data[start:end].decode("latin-1")  # latin-1 是全集编码，任何字节都可解，不会抛
+    # 形如 2.1.175：首尾都是数字、其余只允许数字与点（排除空 / "2.1." / "..." 等残缺值）。
+    if not ver or not (ver[0].isdigit() and ver[-1].isdigit()):
+        return None
+    if any(ch not in VERSION_CHARS for ch in ver):
+        return None
+    return ver
+
+
 def classify_binary(data: bytes) -> tuple[str, list[str]]:
     """判断二进制状态：clean / patched / mixed / unsupported。"""
     details: list[str] = []
@@ -847,8 +880,10 @@ def run_check(binary: Path) -> None:
         return
     data = binary.read_bytes()
     status, details = classify_binary(data)
+    version = extract_version(data)
     bak = backup_path(binary)
     print(f"Status   : {status}")
+    print(f"Version  : {version or '?'}")
     if bak.exists():
         print(f"Backup   : {bak}")
     for line in details:
@@ -952,27 +987,61 @@ def _parse_selection(raw: str, count: int) -> list[int] | None:
     return sorted(indices)
 
 
-def _format_binary_row(index: int, binary: Path) -> str:
+@dataclass(frozen=True)
+class BinaryProbe:
+    """一次只读探测的汇总：版本 / 补丁状态 / 体积 / 是否有 .bak。"""
+
+    path: Path
+    version: str | None
+    status: str  # clean / patched / mixed / unsupported / error(读不动)
+    size_mb: float | None
+    has_backup: bool
+
+
+def probe_binary(path: Path) -> BinaryProbe:
+    """对单个二进制做尽量充分的**只读**探测：读一次字节，同时得到自报版本与
+    补丁状态；另就地查体积与 .bak 是否存在。绝不修改文件，绝不执行二进制。
+
+    读不动（不存在 / 无权限）→ status="error"，其余字段尽力填。
+    """
+    bak = backup_path(path).exists()
     try:
-        size = f"{binary.stat().st_size / (1024 * 1024):.0f} MB"
+        size_mb = path.stat().st_size / (1024 * 1024)
     except OSError:
-        size = "?"
-    return f"  [{index}] {binary}  ({size})"
+        size_mb = None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return BinaryProbe(path, None, "error", size_mb, bak)
+    # 探测读一遍、后续 run_patch/run_check 再读一遍：是有意的冗余 IO（仅交互多选路径，
+    # 且第二遍多半命中页缓存）。换取 probe 与 apply 解耦、prober 测试 seam 干净，值。
+    version = extract_version(data)
+    status, _details = classify_binary(data)
+    return BinaryProbe(path, version, status, size_mb, bak)
+
+
+def _format_probe_row(index: int, probe: BinaryProbe) -> str:
+    ver = probe.version or "?"
+    size = f"{probe.size_mb:.0f} MB" if probe.size_mb is not None else "?"
+    bak = " .bak✓" if probe.has_backup else ""
+    head = f"  [{index}] {ver:<8} {probe.status:<11} {size:>7}{bak}"
+    return f"{head}\n      {probe.path}"
 
 
 def prompt_binary_selection(
-    binaries: list[Path], action: str, reader=input, out=print
+    binaries: list[Path], action: str, reader=input, out=print, prober=probe_binary
 ) -> list[Path]:
-    """列出检测到的二进制并让用户多选，返回选中的子集（顺序与检测一致）。
+    """探测并列出检测到的二进制，让用户多选，返回选中的子集（顺序与检测一致）。
 
-    ``reader`` / ``out`` 可注入以便测试（默认走真实 stdin/stdout）。
+    探测阶段对每个二进制做只读探测（版本 / 补丁状态 / 体积 / .bak），逐个完成
+    即打印，给出进度反馈。``reader`` / ``out`` / ``prober`` 可注入以便测试。
     用户按 q/Ctrl-D 取消 → 返回空列表；非法输入会重新询问。
     """
-    out(f"检测到 {len(binaries)} 个 Claude Code 二进制，请选择要 {action} 的：\n")
+    out(f"检测到 {len(binaries)} 个 Claude Code 二进制，正在只读探测（版本 / 补丁状态）……\n")
     for i, binary in enumerate(binaries, 1):
-        out(_format_binary_row(i, binary))
+        out(_format_probe_row(i, prober(binary)))
     out("")
-    out("  序号(逗号/空格/范围，如 1,3 或 1-2)  ·  回车/all=全部  ·  q=取消")
+    out(f"请选择要 {action} 的：序号(逗号/空格/范围，如 1,3 或 1-2)  ·  回车/all=全部  ·  q=取消")
 
     while True:
         try:
