@@ -212,7 +212,7 @@ t('懒创建：list/query 空项目不抛错；send 自建落盘', async () => {
   await handlers.send({ to: 'broadcast', body: 'hi' })
   assert.equal((await listBroadcast())[0].body, 'hi')
 })
-t('buildServer 注册 6 个工具并经 MCP 协议可调用', async () => {
+t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   await registerActive('amber-fox', 's1')
   const server = buildServer()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()
@@ -221,7 +221,7 @@ t('buildServer 注册 6 个工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'lock', 'lock_list', 'query', 'send', 'status'])
+    ['list', 'list_room_members', 'list_rooms', 'lock', 'lock_list', 'manage_room', 'query', 'send', 'status', 'update_room_members'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')

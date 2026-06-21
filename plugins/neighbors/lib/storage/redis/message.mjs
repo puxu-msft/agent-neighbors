@@ -18,9 +18,17 @@ const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含异常字符（与 FS 对齐）
 
 // channel → 键基址。inbox 形如 msg:inbox:<sid>:<box>（按 sid keyed，§2.1/§6——
 // 别名会被回收复用、非稳定身份，sid 才是会话稳定 id）；broadcast 为 msg:broadcast。
+// room（B1，§6）：room:<rid>（流键 :z/:h），_order 仍用全局 msg:seq（与私信/广播同一单调全序）。
+// rid 校验：与别名同形（/^[a-z0-9][a-z0-9_-]*$/，含保留 __project__）——防键注入 / 异常字符。
+const RID_RE = /^[a-z0-9][a-z0-9_-]*$|^__project__$/
+function assertRid(rid) {
+  if (typeof rid !== 'string' || !RID_RE.test(rid)) throw new Error(`非法房间名 rid：${rid}`)
+  return rid
+}
 function baseOf(channel) {
   const p = redisPrefix()
   if (channel.kind === 'broadcast') return `${p}msg:broadcast`
+  if (channel.kind === 'room') return `${p}room:${assertRid(channel.rid)}`
   if (channel.kind === 'inbox') {
     const box = channel.box || 'new'
     return `${p}msg:inbox:${channel.sid}:${box}`
@@ -161,6 +169,95 @@ export function createRedisMessageStore() {
       const nb = baseOf({ kind: 'inbox', sid, box: 'new' })
       const cb = baseOf({ kind: 'inbox', sid, box: 'cur' })
       await c.del([zKey(nb), hKey(nb), zKey(cb), hKey(cb)])
+    },
+
+    // ── 房间成员 / 注册 / meta 原语（B1，§6）。全 keyed by sid（成员集 of sid，member:rooms of rid）。──
+    // 房间注册：SADD <ns>:rooms（SET of rid），返回 true=本次真新建（原子，供 manageRoom 防重复建房竞态，M1）。
+    async roomRegister(rid) {
+      const c = await getRedisClient()
+      const r = await c.sAdd(`${redisPrefix()}rooms`, assertRid(rid))
+      return Number(r) === 1
+    },
+    async roomUnregister(rid) {
+      const c = await getRedisClient()
+      await c.sRem(`${redisPrefix()}rooms`, assertRid(rid))
+    },
+    async roomExists(rid) {
+      const c = await getRedisClient()
+      const r = await c.sIsMember(`${redisPrefix()}rooms`, assertRid(rid))
+      return r === true || r === 1
+    },
+    async listRooms() {
+      const c = await getRedisClient()
+      return await c.sMembers(`${redisPrefix()}rooms`)
+    },
+    // 房间 meta（HASH {description, created_ts, creator_sid, closed}）。closed 存 '1'/'0' 字符串。
+    async roomMetaSet(rid, fields) {
+      const c = await getRedisClient()
+      const key = `${redisPrefix()}room:${assertRid(rid)}:meta`
+      const flat = {}
+      for (const [k, v] of Object.entries(fields)) flat[k] = v == null ? '' : String(v)
+      if (Object.keys(flat).length) await c.hSet(key, flat)
+    },
+    async roomMeta(rid) {
+      const c = await getRedisClient()
+      const m = await c.hGetAll(`${redisPrefix()}room:${assertRid(rid)}:meta`)
+      return m && Object.keys(m).length ? m : null
+    },
+    async roomDelete(rid) {
+      const c = await getRedisClient()
+      const r = assertRid(rid)
+      const base = baseOf({ kind: 'room', rid: r })
+      await c.del([zKey(base), hKey(base), `${redisPrefix()}room:${r}:members`, `${redisPrefix()}room:${r}:meta`])
+      await c.sRem(`${redisPrefix()}rooms`, r)
+    },
+    // 房间成员集（SET of sid）。SADD 返回新增数（1=真新增，0=已在内）。
+    // 命门（C1 防 join 回放）：先 SADD room:members 探测是否真新增；**仅当真新增**才把 rid 加入
+    // member:<sid>:rooms（pump/钩子的可见性源）——调用方（room.addMember）须在 SADD member:rooms 之前已写好 join 基线，
+    // 故拆成两步：roomAddMember 只动 room:members（返回是否真新增），makeMemberRoomVisible 单独把 rid 加入 member:rooms。
+    async roomAddMember(rid, sid) {
+      const c = await getRedisClient()
+      const r = await c.sAdd(`${redisPrefix()}room:${assertRid(rid)}:members`, String(sid))
+      return Number(r) === 1
+    },
+    // 把房间标记为本会话「可见」（加入 member:<sid>:rooms）——pump/钩子据此扫描。调用方须先写好 join 基线（C1）。
+    async makeMemberRoomVisible(rid, sid) {
+      const c = await getRedisClient()
+      await c.sAdd(`${redisPrefix()}member:${String(sid)}:rooms`, assertRid(rid))
+    },
+    async roomRemoveMember(rid, sid) {
+      const c = await getRedisClient()
+      const r = await c.sRem(`${redisPrefix()}room:${assertRid(rid)}:members`, String(sid))
+      await c.sRem(`${redisPrefix()}member:${String(sid)}:rooms`, assertRid(rid))
+      return Number(r) === 1
+    },
+    async roomMembers(rid) {
+      const c = await getRedisClient()
+      return await c.sMembers(`${redisPrefix()}room:${assertRid(rid)}:members`)
+    },
+    async roomMemberCount(rid) {
+      const c = await getRedisClient()
+      return Number(await c.sCard(`${redisPrefix()}room:${assertRid(rid)}:members`))
+    },
+    async roomIsMember(rid, sid) {
+      const c = await getRedisClient()
+      const r = await c.sIsMember(`${redisPrefix()}room:${assertRid(rid)}:members`, String(sid))
+      return r === true || r === 1
+    },
+    // 会话所在房间集（SET of rid，按 sid keyed）——pump/钩子快查本会话成员房间。
+    async memberRooms(sid) {
+      const c = await getRedisClient()
+      return await c.sMembers(`${redisPrefix()}member:${String(sid)}:rooms`)
+    },
+    // 死会话清理（gcDeadSessions）：从所有所在房间成员集移除该 sid，并删其 member:rooms 集。幂等。
+    async purgeMemberSid(sid) {
+      const c = await getRedisClient()
+      const s = String(sid)
+      const rooms = await c.sMembers(`${redisPrefix()}member:${s}:rooms`)
+      for (const rid of rooms) {
+        try { await c.sRem(`${redisPrefix()}room:${rid}:members`, s) } catch { /* 忽略畸形 rid */ }
+      }
+      await c.del(`${redisPrefix()}member:${s}:rooms`)
     },
   }
 }

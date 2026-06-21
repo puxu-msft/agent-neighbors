@@ -3,6 +3,7 @@ import { getMessageStore } from './storage/index.mjs'
 import { sidForAlias } from './alias-claim.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 import { readHookWatermark, writeHookWatermark } from './cursor.mjs'
+import { readRoomHookWatermark, writeRoomHookWatermark } from './roomcursor.mjs'
 import { timeLabel } from './timefmt.mjs'
 import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel, deliverLine, deliveryBatchHead, deliverBatch } from './messages.mjs'
 
@@ -12,6 +13,8 @@ import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel,
 //
 // wake 正交投递（channel-centric A1，§3/§7）：channel 投一切 wake:true、钩子投一切 wake:false。
 //   - 广播：双水位拆两键（cursor.mjs）。钩子只收/投 wake:false 广播、推进 hook 水位（越过一切、跳过 wake:true）。
+//   - 房间（B1）：per-(sid,rid) 双水位拆两键（roomcursor.mjs）。钩子扫本会话成员房间集、投 wake:false 室消息、
+//     推进各房间 hook 水位（越过一切、跳过 wake:true、跳过自己发的 presence）。
 //   - 私信：maildir per-message claim 天然分轨——钩子 claim(expectWake=false) 只认 wake:false 私信，
 //     channel claim(expectWake=true) 只认 wake:true 私信，按 wake 互斥、零重叠、零去重。
 
@@ -19,35 +22,55 @@ import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel,
 async function inboxCurIds(sid) {
   return new Set((await getMessageStore().list({ kind: 'inbox', sid, box: 'cur' })).map((m) => m && m.id).filter(Boolean))
 }
-// 钩子投递：收一切 wake:false（广播 + 私信），推进 hook 水位、claim(expectWake=false)。
-// 广播 hook 水位单调推过一切（投 wake:false、跳过 wake:true）——hook 独立于 chan，无 stranding。
+// 钩子投递：收一切 wake:false（广播 + 房间 + 私信），推进 hook 水位、claim(expectWake=false)。
+// 广播/房间 hook 水位单调推过一切（投 wake:false、跳过 wake:true）——hook 独立于 chan，无 stranding。
 export async function collectUnread(sid, alias) {
+  const ms = getMessageStore()
   const hook = (await readHookWatermark(sid)).broadcast
   const bMsgs = []
   let maxB = hook
-  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
+  for (const m of await ms.list({ kind: 'broadcast' })) {
     if (m._order == null) continue
     if (maxB === null || m._order > maxB) maxB = m._order // 命门：hook 水位无条件越过一切（含 wake:true），否则游标卡死
     if ((hook === null || m._order > hook) && m.from !== alias && !m.wake) bMsgs.push(m) // 只投 wake:false 广播
+  }
+  // 房间（B1）：扫本会话成员房间集，每房间投 _order>roomcur:hook 的 wake:false（跳过 wake:true、跳过自己发的）。
+  const rMsgs = []
+  const roomMax = new Map() // rid → 本会话该房间 hook 高水位（越过一切，投 wake:false）
+  for (const rid of await ms.memberRooms(sid)) {
+    const rh = await readRoomHookWatermark(sid, rid)
+    let mx = rh
+    for (const m of await ms.list({ kind: 'room', rid })) {
+      if (m._order == null) continue
+      if (mx === null || m._order > mx) mx = m._order // hook 水位无条件越过一切（含 wake:true，channel 投它）
+      if ((rh === null || m._order > rh) && m.from !== alias && !m.wake) rMsgs.push(m) // 只投 wake:false 室消息
+    }
+    roomMax.set(rid, mx)
   }
   const iMsgs = []
   const inboxIds = []
   // 崩溃残留对账：Redis claim 是单 Lua 原子搬移、永不 new∩cur，故此支恒不入（curIds 与 new 不相交）；
   // 保留为防御性自愈（幂等：cur 已存在 → claim 只幂等清掉 orphan new、不动 cur、不影响投递），且不重复投递。
   const curIds = await inboxCurIds(sid)
-  for (const m of await getMessageStore().list({ kind: 'inbox', sid, box: 'new' })) {
+  for (const m of await ms.list({ kind: 'inbox', sid, box: 'new' })) {
     if (typeof m.id !== 'string' || !m.id || m.from === alias) continue // m.id（字符串）仍用于 claim
-    if (curIds.has(m.id)) { await getMessageStore().claim(sid, m.id, false); continue } // 残留：立即自愈清 orphan new，不投递
+    if (curIds.has(m.id)) { await ms.claim(sid, m.id, false); continue } // 残留：立即自愈清 orphan new，不投递
     if (m.wake) continue // wake:true 私信归 channel（claim expectWake=true），钩子不碰——按 wake 互斥分轨
     iMsgs.push(m); inboxIds.push(m.id)
   }
-  const messages = [...bMsgs, ...iMsgs].sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
+  const messages = [...bMsgs, ...rMsgs, ...iMsgs].sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
   async function commit() {
     return withKeyLock(`commit:${sid}`, async () => {
       const persisted = (await readHookWatermark(sid)).broadcast
       const broadcast = (persisted === null || (maxB !== null && maxB > persisted)) ? maxB : persisted
       await writeHookWatermark(sid, { broadcast })
-      for (const id of inboxIds) await getMessageStore().claim(sid, id, false) // 钩子只认 wake:false 私信
+      // 房间 hook 水位逐房间推进（单调取 max，防回退；并发钩子运行良性）。
+      for (const [rid, mx] of roomMax) {
+        const p = await readRoomHookWatermark(sid, rid)
+        const next = (p === null || (mx !== null && mx > p)) ? mx : p
+        await writeRoomHookWatermark(sid, rid, next)
+      }
+      for (const id of inboxIds) await ms.claim(sid, id, false) // 钩子只认 wake:false 私信
     })
   }
   return { messages, commit }
@@ -78,7 +101,8 @@ export function formatMessages(messages) {
   const now = Date.now()
   const lines = messages.map((m) => deliverLine({
     ref: shortRef(m.id), from: m.from,
-    to: m.to === 'broadcast' ? broadcastLabel() : selfRecipientLabel(),
+    // 收件方显示：广播→「广播」、房间→「#rid」（m.to 已是 "#rid"）、私信→「你」。
+    to: m.to === 'broadcast' ? broadcastLabel() : (typeof m.to === 'string' && m.to.startsWith('#')) ? m.to : selfRecipientLabel(),
     label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '',
     mark: m.expects_reply ? expectsReplyMark() : '', body: m.body,
   }))

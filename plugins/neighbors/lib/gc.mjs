@@ -1,7 +1,9 @@
 import { getMessageStore, getKvStore, getLivenessStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
 import { readChanWatermark, readHookWatermark } from './cursor.mjs'
+import { readRoomChanWatermark, readRoomHookWatermark, deleteRoomWatermarks } from './roomcursor.mjs'
 import { isClaimReclaimable } from './alias-claim.mjs'
+import { roomRetentionFloorMs, roomHardCapMs } from './config.mjs'
 
 const CUR_RETENTION_MS = 7 * 24 * 60 * 60 * 1000 // 7 天
 const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claude Code transcript 可 resume 期一致）
@@ -33,6 +35,44 @@ export async function gcBroadcast() {
   const ms = getMessageStore()
   for (const m of await ms.list({ kind: 'broadcast' })) {
     if (m._order != null && typeof m._order === typeof watermark && m._order <= watermark) await ms.delete({ kind: 'broadcast' }, m.id)
+  }
+}
+
+// 房间消息 GC（B1，§11）。一条可清 ⟺ (过绝对保留期下限 ∧ 被所有活成员相关水位越过) ∨ 过硬上限（无条件）。
+//  ① 绝对保留期下限：按消息内容 ts（ISO）年龄；未过下限 → 绝不清（保补课窗口，与 join 基线=max 解耦）。
+//  ② 只看活成员：水位投票只取在线成员（onlineAliases→sid ∩ 房间成员），死成员不 pin（同 gcBroadcast 不变量）。
+//     某活成员某房间水位 = min(roomcur:chan, roomcur:hook)（两类都已投才算「该成员已越过」）；
+//     任一活成员水位为 null（基线未建/未读）→ 该房间不按水位清（仅硬上限可清）。
+//  ③ 硬上限：超此龄无条件清（防一个长期空闲的活成员卡死永不 GC）。
+//  ④ 顺序：在 gcDeadSessions 之后跑、按清理后活成员集重算（gc() 编排保证）。
+// closed 房间不在此特殊处理：历史照常受①②③回收（§5/§11「解散=封闭，非删除」）。
+export async function gcRooms(now = Date.now()) {
+  const floorMs = roomRetentionFloorMs()
+  const capMs = roomHardCapMs()
+  const ms = getMessageStore()
+  // 活成员 sid 集（一次算，按房间过滤）。
+  const onlineSids = new Set((await onlineAliases()).map((o) => o.sid))
+  for (const rid of await ms.listRooms()) {
+    const memberSids = await ms.roomMembers(rid)
+    const activeMemberSids = memberSids.filter((s) => onlineSids.has(s))
+    // 活成员水位线（min over 活成员的 min(chan,hook)）。无活成员 / 某活成员未建基线 → null（不按水位清）。
+    let watermark = null
+    let waterOk = activeMemberSids.length > 0
+    for (const s of activeMemberSids) {
+      const chan = await readRoomChanWatermark(s, rid)
+      const hook = await readRoomHookWatermark(s, rid)
+      if (chan === null || hook === null || typeof chan !== typeof hook) { waterOk = false; break }
+      const mn = chan < hook ? chan : hook
+      watermark = watermark === null ? mn : (mn < watermark ? mn : watermark)
+    }
+    for (const m of await ms.list({ kind: 'room', rid })) {
+      if (m._order == null) continue
+      const ageMs = now - Date.parse(m.ts)
+      const overCap = Number.isFinite(ageMs) && ageMs > capMs
+      const overFloor = Number.isFinite(ageMs) && ageMs > floorMs
+      const crossed = waterOk && watermark !== null && typeof m._order === typeof watermark && m._order <= watermark
+      if (overCap || (overFloor && crossed)) await ms.delete({ kind: 'room', rid }, m.id)
+    }
   }
 }
 
@@ -78,6 +118,11 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
     // 信箱/状态/游标全 sid-keyed → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
     try { await ms.deleteInbox(sid) } catch { /* 忽略 */ }
+    // 房间残留（B1，§11）：删该 sid 在各所在房间的双水位键，从成员集移除，删 member:rooms 集。
+    try {
+      for (const rid of await ms.memberRooms(sid)) { try { await deleteRoomWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
+      await ms.purgeMemberSid(sid)
+    } catch { /* 忽略 */ }
     for (const ns of ['status', 'bccur:chan', 'bccur:hook', 'cont']) await kv.delete({ ns, id: sid })
     await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
   }
@@ -100,6 +145,7 @@ export async function gcAliasClaims(now = Date.now()) {
 export async function gc(now = Date.now(), currentSid = null) {
   try { await gcDeadSessions(now, undefined, currentSid) } catch { /* ignore */ }
   try { await gcBroadcast() } catch { /* ignore */ }
+  try { await gcRooms(now) } catch { /* ignore */ } // 在 gcDeadSessions 后跑：按清理后活成员集重算（§11 ④）
   try { await gcInboxCur(now) } catch { /* ignore */ }
   try { await gcAliasClaims(now) } catch { /* ignore */ }
 }

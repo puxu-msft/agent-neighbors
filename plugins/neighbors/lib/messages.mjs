@@ -79,7 +79,8 @@ export const sentP2p = ({ from, to, id, expects_reply }) => L({
   en: null,
 })
 export const missingFromSend = () => L({ zh: '缺少 from：请填入你在 SessionStart 收到的本会话别名。', en: null }) // send-core 自身防御契约；handler 现自动解析别名，实际不经此
-export const missingToSend = () => L({ zh: '缺少 to：填 "broadcast" 或某邻居别名。', en: null })
+export const sentRoom = ({ from, rid, id }) => L({ zh: `${from} 已发送到房间 #${rid}（id=${id}）。`, en: null })
+export const missingToSend = () => L({ zh: '缺少 to：填 "broadcast" / "#房间名" / 某邻居别名。', en: null })
 export const messageTooLong = ({ len, max }) => L({ zh: `消息过长（${len}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。`, en: null })
 export const broadcastTooFrequent = ({ wait, min }) => L({ zh: `广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`, en: null })
 export const sendSelfForbidden = () => L({ zh: 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。', en: null })
@@ -179,6 +180,61 @@ const LOCK_LIST_TPL = compilePair({
   en: null,
 })
 export const lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { anchor, body: rows.map(lockListRow).join('\n') })
+
+// ════════ 房间模型（B1，§5）：4 工具描述 + 结果 + presence 背景消息 ════════
+export const descListRooms = () => L({ zh: '列出聊天室：名 + 描述 + 成员数 + 我是否在内。', en: null })
+export const descListRoomMembers = () => ({
+  summary: L({ zh: '列出某聊天室的成员（展示别名）。', en: null }),
+  params: { room: L({ zh: '房间名（rid）。', en: null }) },
+})
+export const descManageRoom = () => ({
+  summary: L({ zh: '建房 / 改信息 / 解散：不存在→创建（你自动加入）；已存在→改 description 或置 closed（解散=仅禁新发，历史保留）。房间名=不可变唯一 id。', en: null }),
+  params: {
+    room: L({ zh: '房间名（rid，不可变唯一 id；/^[a-z0-9][a-z0-9_-]*$/）。重名建房=操作已存在房间，不新建。', en: null }),
+    description: L({ zh: '房间用途/话题描述（建房须设、可后续更新）；list_rooms 展示之。', en: null }),
+    closed: L({ zh: 'boolean. true=解散（此后拒绝任何新 send，历史保留、仍可 query/leave）；false=重开。', en: null }),
+  },
+})
+export const descUpdateRoomMembers = () => ({
+  summary: L({ zh: '改成员集——收编 join/leave/invite/kick：add 拉人入房、remove 移出。权限全开放。', en: null }),
+  params: {
+    room: L({ zh: '房间名（rid，须已由 manage_room 创建）。', en: null }),
+    add: L({ zh: '要加入的别名数组（join 自己 / invite 他人）。', en: null }),
+    remove: L({ zh: '要移出的别名数组（leave 自己 / kick 他人）。', en: null }),
+  },
+})
+// presence 背景消息正文（wake:false，进房间历史；from=操作者展示名由 send 路径标在行首）。
+export const roomJoinedPresence = (who) => L({ zh: `${who} 加入房间`, en: null })
+export const roomLeftPresence = (who) => L({ zh: `${who} 退出房间`, en: null })
+// manage_room 结果
+export const roomCreated = ({ rid }) => L({ zh: `✅ 已创建房间 #${rid}，你已自动加入。`, en: null })
+export const roomUpdated = ({ rid }) => L({ zh: `已更新房间 #${rid} 的信息。`, en: null })
+export const roomClosedNow = ({ rid }) => L({ zh: `已解散房间 #${rid}（此后拒绝新消息；历史保留，成员仍可 query 补读 / 退出）。`, en: null })
+export const roomReopened = ({ rid }) => L({ zh: `已重开房间 #${rid}。`, en: null })
+export const roomNameTaken = ({ rid }) => L({ zh: `房间 #${rid} 已存在（房间名是不可变唯一 id）。`, en: null }) // 仅作守卫文案；manage_room 幂等更新不报此
+// update_room_members 结果 / 错误
+export const roomNotFound = (rid) => L({ zh: `房间 #${rid} 不存在；先用 manage_room 创建。`, en: null })
+export const roomSendClosed = (rid) => L({ zh: `房间 #${rid} 已解散（closed），拒绝新消息；可 query 补读历史或重开（manage_room closed=false）。`, en: null })
+export const roomMembersUpdated = ({ rid, added, removed }) => L({
+  zh: `已更新 #${rid} 成员${added.length ? `：加入 ${added.join('、')}` : ''}${removed.length ? `${added.length ? '；' : '：'}移出 ${removed.join('、')}` : ''}${added.length || removed.length ? '。' : '（无变更）。'}`,
+  en: null,
+})
+export const roomMemberOffline = (alias) => L({ zh: `"${alias}" 不在线或不存在，无法加入房间；先用 list 查看。`, en: null })
+// list_rooms 空态 / 装配
+export const noRooms = () => L({ zh: '当前没有聊天室。', en: null })
+const roomsRow = ({ rid, description, count, mine, closed }) => L({
+  zh: `- #${rid}${closed ? '（已解散）' : ''}：${description || '（无描述）'}　成员 ${count}${mine ? '　[我在内]' : ''}`,
+  en: null,
+})
+const ROOMS_TPL = compilePair({ zh: `<%= it.anchor %>聊天室：
+<%= it.body %>`, en: null })
+export const roomsBlock = ({ anchor, rows }) => renderBlock(ROOMS_TPL, { anchor, body: rows.map(roomsRow).join('\n') })
+// list_room_members 空态 / 装配
+export const noRoomMembers = (rid) => L({ zh: `房间 #${rid} 当前没有成员。`, en: null })
+const ROOM_MEMBERS_TPL = compilePair({ zh: `<%= it.anchor %>#<%= it.rid %> 成员：
+<%= it.body %>`, en: null })
+export const roomMembersBlock = ({ anchor, rid, members }) => renderBlock(ROOM_MEMBERS_TPL, { anchor, rid, body: members.map((a) => `- ${a}`).join('\n') })
+
 
 // ════════ deliver / formatMessages（deliver.mjs：投递批推入会话上下文） ════════
 // 自律提醒（投递批尾）——与 persona 的 PERSONA_REPLY_NOTE 是**两版语境变体**（scarlet-heron：非纯漂移，别并成一句）。

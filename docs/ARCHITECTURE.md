@@ -81,6 +81,10 @@
 | Redis 键 | 内容 | 说明 |
 |---|---|---|
 | `<ns>:msg:broadcast:{z,h}` | 广播消息 | ZSET(score=seq)+HASH(id→JSON) |
+| `<ns>:room:<rid>:{z,h}` | 房间消息流（§7a 命名聊天室）| 与广播同构 ZSET(seq)+HASH；`_order`=全局 `msg:seq`（与私信/广播同一单调全序）；`rid`=房间名（不可变唯一 id） |
+| `<ns>:rooms` / `<ns>:room:<rid>:meta` | 房间注册 / 元数据 | `rooms`=SET of rid；`meta`=HASH `{description, created_ts, creator_sid, closed}`（`closed='1'` 标解散，仅禁新 send、历史保留） |
+| `<ns>:room:<rid>:members` / `<ns>:member:<sid>:rooms` | 房间成员 / 会话所在房间 | 均 SET（成员集 of **sid**、所在房间集 of rid）；pump/钩子按 `member:<sid>:rooms` 快查本会话成员房间 |
+| `kv:roomcur:chan:<sid>:<rid>` / `kv:roomcur:hook:<sid>:<rid>` | per-(会话,房间)双水位（§7a/§8）| **两个独立 KV 键**（复用广播 `bccur` 拆键范式）：`chan`=channel 推进（投 `wake:true`）、`hook`=钩子推进（投 `wake:false`）。单写者隔离、绝不合一键 |
 | `<ns>:msg:inbox:<sid>:<box>` | 点对点(maildir 语义) | **按会话 sid keyed**（非别名，见下）；`new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`），单 Lua 原子搬移（永不 new∩cur） |
 | `kv:status:<sid>` | 任务简述 | **按 sid keyed**；记录内嵌 alias 作展示名；原子覆盖，只存最新（含 `ts`） |
 | `kv:self:<sid>` | sid→别名（+ 存活）| 别名映射；存活 `beat_ts` 由 LivenessStore 单独建（服务端 epoch-ms 数值） |
@@ -107,20 +111,33 @@
 
 | 工具 | 作用 | 要点 |
 |---|---|---|
-| `send` | 发消息 | `to`=`"broadcast"`/别名；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"惊群广播应唤醒 idle"（§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6） |
+| `send` | 发消息 | `to`=`"broadcast"`/别名/`"#房间名"`（前缀消歧：`#`=聊天室、裸名=私信、`broadcast`=项目室，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"惊群广播应唤醒 idle"（§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6） |
 | `list` | 列在线邻居 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
-| `query` | 查广播/私信历史 | `channel`（`broadcast`\|`inbox` 二选一、不混）+ `as`（视角，留空=自己）+ 过滤 `sender`/`unanswered`/`contains` + 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标** |
+| `query` | 查广播/私信/房间历史 | `channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）+ `as`（视角，留空=自己）+ 过滤 `sender`/`unanswered`/`contains` + 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道，§7a） |
+| `list_rooms` / `list_room_members` | 房间只读（§7a） | `list_rooms` 列名+描述+成员数+我是否在内；`list_room_members` 列某房间成员（sid→alias 展示） |
+| `manage_room` / `update_room_members` | 房间写（§7a） | `manage_room(room, description?, closed?)`=建房（创建者自动加入+发 join presence）/改描述/置 closed（解散）；`update_room_members(room, add?, remove?)`=收编 join/leave/invite/kick，每真增删发 wake:false presence；权限全开放、`from` 由 sid 解析 |
 | `lock` / `lock_list` | 资源区段锁（§11） | `lock(action="acquire"\|"release"\|"subscribe"\|"unsubscribe")` + 目标 `op`/`path` 二选一（独立命名空间）；`release(notify="one")` 原子交接；✅/❌ 明示持有；只读 `lock_list` 列活动锁 + 订阅者 |
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**精简绝对时间**（`[YYYY-]MM-DD HH:MM:SS` 含秒，仅跨年带年份，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。
 
+## 7a. 房间模型（命名聊天室；`lib/room.mjs`、`lib/roomcursor.mjs`）
+
+三层消息模型的中间层：**命名聊天室**（私信 1-1 与广播全员之间）。叠在已验证的核心投递/唤醒模型上、与广播正交（广播并入项目室 `__project__` 留 B2，本阶段不动）。
+
+- **寻址契约（房间名即不可变唯一 rid）**：`#<房间名>` 中的房间名**就是** rid，直接寻址、无 name→rid 索引、无改名断链。`manage_room` 建房时房间名即定终身、不可改名（只能改 description）、全局唯一（重名建房=操作已存在房间，不新建）。约束 `/^[a-z0-9][a-z0-9_-]*$/`（与别名同形，寻址靠 `#`/`@`/`broadcast` 前缀区分）。寻址消歧在 `send-core`：`to.startsWith('#')`→房间、`"broadcast"`→广播、裸名→私信，无隐式回退。
+- **成员管理（全开放权限）**：`update_room_members(add/remove)` 收编 join/leave/invite/kick——任何成员可增删任何人（协作信任模型，同 lock advisory）；`from` 由 sid 解析（不接受自报），`add`/`remove` 的目标别名经 `sidForAlias` 解析为当前持有者 sid（成员集 of sid）。`manage_room` 建房把创建者自动加入。
+- **presence（背景室消息）**：每个 add → 「X 加入房间」、每个 remove → 「X 退出房间」作 **wake:false 背景室消息**发往该房间（`from`=操作者展示名、body 中 X=被增删者展示名）；成员活动时由钩子投递、不惊群、进房间历史。**在线/离线 ≠ 成员身份**：成员身份跨离线持久，下线只是 liveness 变化（`list` 显示），**不发 leave**；死会话由 death-GC 静默清成员条目（消解「死亡 leave from 无法解析」悖论）。
+- **加入不回放（join 基线=房间当前 max）**：`addMember` 真新增时把该 (sid,rid) 双水位基线写为房间当前 `maxId`——加入即「从现在起听」，不自动注入历史。补上下文用 `query(channel="room:<rid>")` 显式读未 GC 的房间历史（回放与历史可达解耦）。
+- **解散=封闭（closed），非删除**：`manage_room(room, closed:true)` 标 `closed` → 此后 `send` 到该房间报错（拒发），但历史照常保留（受 §12 房间保留期 GC），成员仍可 `query` 补读、可 leave；`closed:false` 重开。
+- **per-(会话,房间)双水位拆两键（复用广播 A1 范式）**：`roomcur:chan:<sid>:<rid>`（channel 写）/ `roomcur:hook:<sid>:<rid>`（钩子写）——单写者隔离，绝不合一键两字段。投递分轨同广播：channel 投 `_order>chan` 中 wake:true 的、钩子投 `_order>hook` 中 wake:false 的，各自单调推过一切（跳过另一类、跳过自己发的）→ 无 stranding、无双显。
+
 ## 8. channel 推送服务器（server 名 `channel`；`neighbors` 插件的第二个 server；`plugins/neighbors/mcp/channel-server.mjs`）
 
 与 `chat`（§7）同属 `neighbors` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把邻居新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复邻居走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
 
-- **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：**Redis keyspace 通知**触发（`subscribeKeyspace`，~50ms 去抖）+ ~2s 短轮询兜底 tick。Redis 单后端下 `send` 是纯 Redis `publish`（ZADD `msg:*:z` 键）、永不写 FS 目录，故 pump 触发盯 Redis **keyspace 事件**而非旧 `fs.watch`：专用 pub/sub 连接（`getRedisClient().duplicate()`）+ best-effort `CONFIG SET notify-keyspace-events 'KEA'`，订阅广播流 `<prefix>msg:broadcast:z` 与本会话私信 `<prefix>msg:inbox:<sid>:new:z`（按 sid、不依赖 alias 就绪）的 `__keyspace@0__:<key>` 通道，收到任一事件 → 去抖 `pump`。keyspace best-effort（托管 Redis 可能禁 `CONFIG`，§17 平台3）→ 失败纯靠 ~2s 短轮询兜底（正确性保证；wake:true 新消息侦测延迟由旧 30s 降到 keyspace 即时 / 最坏 ~2s）。pub/sub 专连在退出（`exitOnDisconnect` 的 `process.exit` 让 OS 回收，外加 SIGTERM/SIGINT 优雅退订）清理、勿泄漏。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信）。扫广播（`_order > chan` 水位）+ 信箱 `new`（仅未认领、`wake:true`、`from!==自己`），按 `_order` 全序逐条经 `notifications/claude/channel` 推送。
+- **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：**Redis keyspace 通知**触发（`subscribeKeyspace`，~50ms 去抖）+ ~2s 短轮询兜底 tick。Redis 单后端下 `send` 是纯 Redis `publish`（ZADD `msg:*:z` 键）、永不写 FS 目录，故 pump 触发盯 Redis **keyspace 事件**而非旧 `fs.watch`：专用 pub/sub 连接（`getRedisClient().duplicate()`）+ best-effort `CONFIG SET notify-keyspace-events 'KEA'`，订阅广播流 `<prefix>msg:broadcast:z`、本会话私信 `<prefix>msg:inbox:<sid>:new:z`（精确键，按 sid、不依赖 alias 就绪），以及**一切房间流 `<prefix>room:*:z` 的单 pattern `pSubscribe`**（§7a/§17 F6——成员变更无需重订阅：动态成员房间集的可见性由 pump 每轮重读 `member:<sid>:rooms` 实现，keyspace 只负责「有房间流变动就 poke」、pump 自按当前成员集过滤），收到任一事件 → 去抖 `pump`。**注**：node-redis v4 RESP2 下同连接混用 `subscribe`+`pSubscribe` 时无参 `unsubscribe()` 会死锁，故 cleanup 仅 `quit()`（OS/Redis 回收订阅）。keyspace best-effort（托管 Redis 可能禁 `CONFIG`，§17 平台3）→ 失败纯靠 ~2s 短轮询兜底（正确性保证）。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信 + 房间）。扫广播（`_order > chan` 水位）+ 信箱 `new`（仅未认领、`wake:true`、`from!==自己`）+ **本会话成员房间集**（每房间 `_order > roomcur:chan` 中 wake:true、非自己发的），按 `_order` 全序逐条经 `notifications/claude/channel` 推送。
 - **wake 正交投递（§3）**：channel 投一切 `wake:true`、钩子投一切 `wake:false`——按 wake 轴**互斥分轨、零重叠、无去重层**（旧 `DELIVERY_MODE`/`channelmark`/`chancursor`/`channelPushed` 去重子系统已删除）。
   - **私信**：maildir per-message claim 天然分轨——channel `claim(expectWake=true)` 只认 `wake:true` 私信、钩子 `claim(expectWake=false)` 只认 `wake:false`。`expectWake` 谓词为 `CLAIM_LUA` 单段原子性质（`HGET` decode 后 `if (m.wake or false) ~= expectWake then return -1`，**置于 ZREM/HDEL 之前**），非两进程 JS 纪律（§7/HIGH A4）。
   - **广播**：双水位之 `chan` 键（见下）。仅推 `wake:true`，`wake:false` 由钩子在会话**活动时**经 `collectUnread` 投递（不丢、不打断 idle）。推/醒资格用共享谓词 `broadcastShouldWake(m)=!!(m && m._order!=null && m.wake)`（`deliver.mjs`，与 `hasUnread` §9 共用）。
@@ -132,7 +149,7 @@
 ## 9. 钩子与投递（`scripts/on-*.mjs`、`deliver.mjs`、`hooks/hooks.json`）
 
 - **SessionStart**：认领别名（幂等 claim / 新挑）、首启写广播双水位基线（`maxId({broadcast})` 写 chan+hook 两键）、`writeSelf`（原子建 `beat_ts`，即 §10 的冷启播种）、`gc`+`gcLocks`+`gcLockSubs`、注入身份文案（别名、工具引导、诚实维护状态、自律提醒）。
-- **PostToolUse**：`beat(sid,'active')` → `collectUnread`（只收 `wake:false`）→ 有未读必 `commit`（推进**广播 hook 水位** + 私信 `claim(expectWake=false)`，经 `withKeyLock('commit:'+sid)`）→ `display>0` 才注入。**不再注入 lock-progress / reply-timeout / re-arm**（lock 等待收口为 §10 同步 handler、reply 消解为线程化标记）。
+- **PostToolUse**：`beat(sid,'active')` → `collectUnread`（只收 `wake:false`，含广播 + **本会话成员房间集** + 私信）→ 有未读必 `commit`（推进**广播 hook 水位** + **各房间 hook 水位** + 私信 `claim(expectWake=false)`，经 `withKeyLock('commit:'+sid)`）→ `display>0` 才注入。**不再注入 lock-progress / reply-timeout / re-arm**（lock 等待收口为 §10 同步 handler、reply 消解为线程化标记）。
 - **Stop**：无 display → commit + 重置续跑链 + 放行；有 → 投递并 `block` 续跑（注入 + 自律提醒），受 `CONTINUATION_CAP` 约束（达上限停下交还用户，未读留待下次活动、不丢）。
 - **wake 正交投递（channel-centric）**：钩子投**一切 `wake:false`**（广播 + 私信）、channel 投一切 `wake:true`——按 wake 轴互斥、零重叠、**无去重层**。`collectUnread` 只收 `wake:false`：广播按 hook 水位（越过一切、跳过 `wake:true`）、私信只 `claim(expectWake=false)`（`wake:true` 私信留待 channel claim）。投递语义：事件驱动、`_order` 双水位 + maildir、幂等（最坏重复注入一次、绝不丢）。**内容投递在会话活动时由钩子做、唤醒时由 channel 做**——空闲会话由 channel 推送（§8）拉回。
 - **唤醒收口到 channel**：一切 `wake:true` 由 channel server 推送给在线收件人（§8）；钩子不再有 `hasUnread` 兜底唤醒（idle-rewake 已删）。`wake:false` 不唤醒、活动时投递。
@@ -183,8 +200,9 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 **后端无关、纯领域 over 端口**（无 readdir/unlink）：
 
 - **广播水位线**：取每个活跃会话的 `min(chan, hook)` 双水位（一条广播对某会话「完全已投递」⟺ `wake:true`(chan) 与 `wake:false`(hook) 都越过它），删所有活跃会话此值之下的旧广播（绝不删未读；任一水位为 null 或混型则跳过）。
+- **房间消息（`gcRooms`，§7a）**：一条可清 ⟺ (过**绝对保留期下限** `ROOM_RETENTION_FLOOR_S`（默认 7 天，给晚加入者确定的 query 补课窗口）∧ 被**所有活成员**相关水位越过) ∨ (过**硬上限** `ROOM_HARD_CAP_S`（默认 30 天，无条件清，防一个长期空闲的活成员卡死永不 GC）)。水位投票只取在线成员（`onlineAliases→sid ∩ 房间成员`，死成员不 pin，同广播不变量）的 `min(roomcur:chan, roomcur:hook)`；任一活成员未建基线/未读 → 该房间不按水位清（仅硬上限可清）。在 `gcDeadSessions` 之后跑、按清理后活成员集重算。`closed` 房间不特殊处理（历史随保留期/硬上限自然回收，无「一空即清」）。
 - **私信 `cur/`**：已读按 `claimed_ts` 7 天保留期清；未读（`new/`）永不清。
-- **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/游标/状态/信箱/`.watch`，self 最后删作哨兵）。**信箱/状态/游标全按 sid keyed**（§5.3）→ 随死 sid 一并清、**无须别名复用守卫**（复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的）；别名认领（`kv:alias`）由 `gcAliasClaims` 经 lease 守卫单独回收。
+- **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/游标/状态/信箱、**房间残留**（各所在房间双水位 `roomcur:*` + 从成员集移除 + 删 `member:<sid>:rooms`），self 最后删作哨兵）。**信箱/状态/游标全按 sid keyed**（§5.3）→ 随死 sid 一并清、**无须别名复用守卫**（复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的）；别名认领（`kv:alias`）由 `gcAliasClaims` 经 lease 守卫单独回收。
 
 ## 13. 配置（`plugins/neighbors/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
 
@@ -193,10 +211,12 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 | 键（`CLAUDE_PLUGIN_OPTION_*`） | 类型 | 默认 | 作用 |
 |---|---|---|---|
 | `CONTINUATION_CAP` | number | `0`=不限 | Stop 无人介入时连续续跑上限 |
-| `SCOPE` | string | `worktree` | `repo` 让同仓库所有 worktree 共享 |
+| `SCOPE` | string | `repo` | `repo`（默认）让同仓库所有 worktree/克隆/机器共享；`worktree`（opt-in）按顶层路径本地隔离 |
 | `BROADCAST_MIN_INTERVAL` | number 秒 | `0`=不限 | 同会话两次广播最小间隔 |
 | `MESSAGE_MAX_CHARS` | number | `0`=不限 | 单条 body 字符上限 |
 | `STATUS_MAX_CHARS` | number | `0`=不限 | 状态 text 字符上限 |
+| `ROOM_RETENTION_FLOOR_S` | number 秒 | `604800`（7 天）| 房间消息绝对保留期下限（§12 `gcRooms`；给晚加入者 query 补课窗口） |
+| `ROOM_HARD_CAP_S` | number 秒 | `2592000`（30 天）| 房间消息硬上限：超之无条件清（§12 `gcRooms`；防活成员卡死永不 GC） |
 | `HEARTBEAT_TTL` | number 秒 | `30` | 心跳新鲜窗口（ENGAGED）。**liveness，强制非 0** |
 | `SESSION_DEAD_TTL` | number 秒 | `1800` | beat 陈旧判 DEAD 的宽窗（跨机/无 PID 快路径时）。**liveness** |
 | `LOCK_HOLD_TTL` | number 秒 | `1800` | 锁租约窗口：超此无活动 → 遗弃可回收 |

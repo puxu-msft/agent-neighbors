@@ -1,0 +1,368 @@
+import { test, beforeEach, afterEach, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { handlers } from '../mcp/neighbors-server.impl.mjs'
+import { sendMessage } from '../lib/send-core.mjs'
+import { collectUnread } from '../lib/deliver.mjs'
+import { pump } from '../mcp/channel-server.impl.mjs'
+import { manageRoom, addMember, removeMember, isRoomClosed, assertRid, PROJECT_RID } from '../lib/room.mjs'
+import { readRoomChanWatermark, readRoomHookWatermark } from '../lib/roomcursor.mjs'
+import { gcRooms, gcDeadSessions } from '../lib/gc.mjs'
+import { registerActive } from './helpers.mjs'
+
+// B1 房间模型：4 工具 CRUD、成员增删 + presence、#room 寻址 + closed 拒发、房间双水位投递
+// （wake:true/false 分轨、无 stranding/双显）、join 不回放 + query 补读、房间 GC、rid 不可变/重名=操作已存在。
+const NS = 'test-room'
+let redisUp = false
+try { await getRedisClient(); redisUp = true } catch { redisUp = false }
+const skipReason = redisUp ? false : 'Redis 不可达，跳过'
+const t = (name, fn) => test(name, { skip: skipReason }, fn)
+
+const ms = () => getMessageStore()
+// 假 channel server：捕获每条推送（pushOne 经 server.server.notification）。
+function fakeServer(pushed, rejectIds = new Set()) {
+  return { server: { notification: async ({ params }) => {
+    const id = params?.meta?.id
+    if (rejectIds.has(id)) throw new Error('rejected')
+    pushed.push(id)
+  } } }
+}
+
+beforeEach(async () => {
+  process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nb-')))
+  process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
+  process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = NS
+  process.env.CLAUDE_CODE_SESSION_ID = 's1'
+  process.env.NEIGHBORS_ALIAS_TRIES = '1'
+  process.env.NEIGHBORS_ALIAS_GAP_MS = '1'
+  delete process.env.NEIGHBORS_DIR
+  __resetStores()
+  if (redisUp) await __flushRedisNamespace()
+})
+afterEach(() => {
+  delete process.env.CLAUDE_CODE_SESSION_ID
+  delete process.env.NEIGHBORS_ALIAS_TRIES
+  delete process.env.NEIGHBORS_ALIAS_GAP_MS
+})
+after(async () => {
+  if (redisUp) await __flushRedisNamespace()
+  await __closeRedis()
+  process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
+  delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
+  __resetStores()
+})
+
+// ── rid 校验 ──
+t('assertRid：合法/非法/保留 __project__', () => {
+  assert.equal(assertRid('dev'), 'dev')
+  assert.equal(assertRid('team-2'), 'team-2')
+  assert.equal(assertRid(PROJECT_RID), PROJECT_RID)
+  assert.throws(() => assertRid('#dev'), /非法房间名/)
+  assert.throws(() => assertRid('-dev'), /非法房间名/) // 须字母数字起始
+  assert.throws(() => assertRid('Dev'), /非法房间名/) // 大写禁
+})
+
+// ── 存储原语：注册/成员/meta ──
+t('roomRegister/Exists/listRooms + 成员集 of sid + member:rooms of rid', async () => {
+  assert.equal(await ms().roomRegister('dev'), true) // 真新建
+  assert.equal(await ms().roomRegister('dev'), false) // 已存在（原子判据，M1）
+  assert.equal(await ms().roomExists('dev'), true)
+  assert.equal(await ms().roomExists('nope'), false)
+  assert.deepEqual(await ms().listRooms(), ['dev'])
+  assert.equal(await ms().roomAddMember('dev', 'sid-a'), true) // 真新增（room:members）
+  assert.equal(await ms().roomAddMember('dev', 'sid-a'), false) // 已在内
+  await ms().makeMemberRoomVisible('dev', 'sid-a') // 标记可见（member:rooms）
+  assert.equal(await ms().roomMemberCount('dev'), 1)
+  assert.equal(await ms().roomIsMember('dev', 'sid-a'), true)
+  assert.deepEqual(await ms().memberRooms('sid-a'), ['dev'])
+  assert.equal(await ms().roomRemoveMember('dev', 'sid-a'), true)
+  assert.deepEqual(await ms().memberRooms('sid-a'), [])
+})
+
+// ── manage_room：建房（创建者自动加入 + presence）、重名=操作已存在、改 description/closed ──
+t('manage_room 建房：创建者自动加入 + 发 join presence + join 基线=max', async () => {
+  await registerActive('amber-fox', 's1')
+  // 先发一条广播抬高全局 seq，确保房间 max 基线非平凡
+  const r = await handlers.manage_room({ room: 'dev', description: '开发讨论' })
+  assert.match(r, /已创建房间 #dev/)
+  const sid = 's1'
+  assert.equal(await ms().roomIsMember('dev', sid), true)
+  // presence「amber-fox 加入房间」入室历史（wake:false）
+  const hist = await ms().list({ kind: 'room', rid: 'dev' })
+  assert.equal(hist.length, 1)
+  assert.match(hist[0].body, /amber-fox 加入房间/)
+  assert.equal(hist[0].wake, undefined) // wake:false（背景）
+  // join 基线 = 加入瞬间房间 max（presence 发布在基线之后；创建者自己的 join presence 由 self-filter 跳过，不双显）
+  assert.equal(await readRoomChanWatermark(sid, 'dev'), null, 'join 基线=加入瞬间 max（建房时房间空→null）')
+  assert.equal(await readRoomHookWatermark(sid, 'dev'), null)
+  // 创建者不会把自己的 join presence 当未读（self-filter）
+  const { messages } = await collectUnread(sid, 'amber-fox')
+  assert.ok(!messages.some((m) => /amber-fox 加入房间/.test(m.body)), '创建者不收自己的 join presence')
+})
+
+t('manage_room 重名=操作已存在（不新建）+ 改 description + closed 解散/重开', async () => {
+  await registerActive('amber-fox', 's1')
+  await handlers.manage_room({ room: 'dev', description: 'v1' })
+  const before = (await ms().list({ kind: 'room', rid: 'dev' })).length
+  const r2 = await handlers.manage_room({ room: 'dev', description: 'v2' }) // 重名→更新
+  assert.match(r2, /已更新/)
+  assert.equal((await ms().roomMeta('dev')).description, 'v2')
+  assert.equal((await ms().list({ kind: 'room', rid: 'dev' })).length, before, '重名不重发 join presence')
+  // closed 解散
+  const rc = await handlers.manage_room({ room: 'dev', closed: true })
+  assert.match(rc, /已解散/)
+  assert.equal(await isRoomClosed('dev'), true)
+  // 重开
+  const ro = await handlers.manage_room({ room: 'dev', closed: false })
+  assert.match(ro, /已重开/)
+  assert.equal(await isRoomClosed('dev'), false)
+})
+
+// ── update_room_members：invite/kick + presence；全开放；leave 离线者幂等 ──
+t('update_room_members add/remove：真增删发 presence、幂等', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  const r = await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  assert.match(r, /加入 jade-owl/)
+  assert.equal(await ms().roomIsMember('dev', 's2'), true)
+  const hist = await ms().list({ kind: 'room', rid: 'dev' })
+  assert.ok(hist.some((m) => /jade-owl 加入房间/.test(m.body)), 'add 发 join presence')
+  // 重复 add → 无变更（幂等，不重发 presence）
+  const before = hist.length
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  assert.equal((await ms().list({ kind: 'room', rid: 'dev' })).length, before)
+  // remove → leave presence
+  const rr = await handlers.update_room_members({ room: 'dev', remove: ['jade-owl'] })
+  assert.match(rr, /移出 jade-owl/)
+  assert.ok((await ms().list({ kind: 'room', rid: 'dev' })).some((m) => /jade-owl 退出房间/.test(m.body)))
+})
+
+t('update_room_members：房间不存在报错 / add 离线别名报错', async () => {
+  await registerActive('amber-fox', 's1')
+  await assert.rejects(handlers.update_room_members({ room: 'nope', add: ['amber-fox'] }), /不存在/)
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await assert.rejects(handlers.update_room_members({ room: 'dev', add: ['ghost'] }), /不在线或不存在/)
+})
+
+// ── list_rooms / list_room_members ──
+t('list_rooms：名+描述+成员数+我是否在内；list_room_members 展示别名', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: '开发' })
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  const lr = await handlers.list_rooms()
+  assert.match(lr, /#dev/)
+  assert.match(lr, /开发/)
+  assert.match(lr, /成员 2/)
+  assert.match(lr, /\[我在内\]/) // s1 是成员
+  const lm = await handlers.list_room_members({ room: 'dev' })
+  assert.match(lm, /amber-fox/)
+  assert.match(lm, /jade-owl/)
+})
+
+t('list_rooms 空态 / list_room_members 房间不存在报错', async () => {
+  await registerActive('amber-fox', 's1')
+  assert.match(await handlers.list_rooms(), /没有聊天室/)
+  await assert.rejects(handlers.list_room_members({ room: 'nope' }), /不存在/)
+})
+
+// ── #room 寻址 + closed 拒发 ──
+t('send to="#dev" 发室消息；closed 拒发；不存在报错', async () => {
+  await registerActive('amber-fox', 's1')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'hello room' })
+  const hist = await ms().list({ kind: 'room', rid: 'dev' })
+  assert.ok(hist.some((m) => m.body === 'hello room' && m.to === '#dev'))
+  // 不存在
+  await assert.rejects(sendMessage({ from: 'amber-fox', to: '#ghost', body: 'x' }), /不存在/)
+  // closed 拒发
+  await handlers.manage_room({ room: 'dev', closed: true })
+  await assert.rejects(sendMessage({ from: 'amber-fox', to: '#dev', body: 'y' }), /已解散/)
+})
+
+// ── 房间双水位投递：wake:true 走 channel pump、wake:false 走钩子，分轨无双显 ──
+t('房间双水位：wake:true 仅 channel pump 投、wake:false 仅钩子投（分轨无双显）', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2') // s2 是收件成员
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  // jade-owl(s2) 视角：amber-fox 发两条——一条 wake:true、一条 wake:false
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'WAKE', wake: true })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg' }) // wake:false
+  // channel pump（s2）：只投 wake:true
+  const pushed = []
+  await pump(fakeServer(pushed), 's2', 'jade-owl')
+  const wakeMsg = (await ms().list({ kind: 'room', rid: 'dev' })).find((m) => m.body === 'WAKE')
+  assert.deepEqual(pushed, [wakeMsg.id], 'channel 只推 wake:true 室消息')
+  // 钩子（s2）：只投 wake:false
+  const { messages } = await collectUnread('s2', 'jade-owl')
+  const bodies = messages.map((m) => m.body)
+  assert.ok(bodies.includes('bg'), '钩子投 wake:false 室消息')
+  assert.ok(!bodies.includes('WAKE'), '钩子不投 wake:true（无双显）')
+})
+
+t('房间 hook 水位独立于 chan，无 stranding：wake:false 不被 wake:true 推进卡住', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg1' }) // wake:false
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'WAKE', wake: true })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg2' }) // wake:false（夹在 wake:true 之后）
+  // channel pump 推进 chan 越过全部（含 wake:false 跳过）
+  await pump(fakeServer([]), 's2', 'jade-owl')
+  // 钩子仍能投到两条 wake:false（hook 独立）
+  const { messages, commit } = await collectUnread('s2', 'jade-owl')
+  const bodies = messages.map((m) => m.body).filter((b) => b.startsWith('bg'))
+  assert.deepEqual(bodies.sort(), ['bg1', 'bg2'], 'wake:false 两条都投，无 stranding')
+  await commit()
+  // 再投递无重复
+  const again = (await collectUnread('s2', 'jade-owl')).messages.map((m) => m.body)
+  assert.ok(!again.includes('bg1') && !again.includes('bg2'), '提交后不重投')
+})
+
+// ── join 不回放 + query 补读 ──
+t('加入不回放历史（基线=max），query(room:<rid>) 补读未 GC 历史', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'old1' })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'old2' })
+  // jade-owl 后加入：基线=当前 max → 不回放 old1/old2
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  const { messages } = await collectUnread('s2', 'jade-owl')
+  assert.ok(!messages.some((m) => /old/.test(m.body)), '加入不回放历史')
+  // query 补读历史
+  process.env.CLAUDE_CODE_SESSION_ID = 's2'
+  const q = await handlers.query({ channel: 'room:dev' })
+  assert.match(q, /old1/)
+  assert.match(q, /old2/)
+  process.env.CLAUDE_CODE_SESSION_ID = 's1'
+})
+
+t('query(room:<rid>) 房间不存在报错', async () => {
+  await registerActive('amber-fox', 's1')
+  await assert.rejects(handlers.query({ channel: 'room:ghost' }), /不存在/)
+})
+
+// ── C1 防回放：基线先于可见性落盘——pump 看见房间时基线必非 null ──
+t('C1：addMember 先写基线再标可见——pump 不回放 SADD→基线窗口历史', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'h1', wake: true })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'h2', wake: true })
+  // jade-owl 加入：基线必在 member:rooms 可见前落盘
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  // 加入瞬间 pump：基线=加入前 max → 不回放 h1/h2
+  const pushed = []
+  await pump(fakeServer(pushed), 's2', 'jade-owl')
+  const hist = await ms().list({ kind: 'room', rid: 'dev' })
+  const h1 = hist.find((m) => m.body === 'h1'); const h2 = hist.find((m) => m.body === 'h2')
+  assert.ok(!pushed.includes(h1.id) && !pushed.includes(h2.id), '加入不回放 pre-join wake:true 历史')
+})
+
+// ── M1 防重复建房：原子 SADD-returns-1 作真建者判据 ──
+t('M1：并发 manage_room 建房只有一个 created、不重复发 join presence', async () => {
+  await registerActive('amber-fox', 's1')
+  const [a, b] = await Promise.all([
+    handlers.manage_room({ room: 'dev', description: 'A' }),
+    handlers.manage_room({ room: 'dev', description: 'B' }),
+  ])
+  const createdCount = [a, b].filter((r) => /已创建/.test(r)).length
+  assert.equal(createdCount, 1, '只有一个 created:true')
+  // 房间历史里 join presence 恰一条（创建者）
+  const joins = (await ms().list({ kind: 'room', rid: 'dev' })).filter((m) => /加入房间/.test(m.body))
+  assert.equal(joins.length, 1, '只发一条 join presence')
+})
+
+// ── L1：kick/leave 删水位键（不留孤儿）──
+t('L1：removeMember 删本会话该房间双水位（无孤儿）', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'x' })
+  await collectUnread('s2', 'jade-owl').then((r) => r.commit()) // 推进 s2 hook 水位非 null
+  await handlers.update_room_members({ room: 'dev', remove: ['jade-owl'] })
+  assert.equal(await readRoomChanWatermark('s2', 'dev'), null, 'remove 后 chan 水位已删')
+  assert.equal(await readRoomHookWatermark('s2', 'dev'), null, 'remove 后 hook 水位已删')
+})
+
+// ── 房间 GC：保留期下限 / 硬上限 / 活成员 ──
+t('gcRooms：未过保留期下限 → 不清（即便水位越过）', async () => {
+  await registerActive('amber-fox', 's1')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await sendMessage({ from: 'amber-fox', to: '#dev', body: 'fresh' })
+  // 把 s1 两水位推到 max（已越过）
+  const max = await ms().maxId({ kind: 'room', rid: 'dev' })
+  const { writeRoomChanWatermark, writeRoomHookWatermark } = await import('../lib/roomcursor.mjs')
+  await writeRoomChanWatermark('s1', 'dev', max)
+  await writeRoomHookWatermark('s1', 'dev', max)
+  await gcRooms(Date.now()) // 消息 ts=now → 未过 7 天下限
+  assert.ok((await ms().list({ kind: 'room', rid: 'dev' })).length > 0, '未过保留期下限不清')
+})
+
+t('gcRooms：过保留期下限 + 活成员水位越过 → 清', async () => {
+  await registerActive('amber-fox', 's1')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  // 手造一条 8 天前的室消息
+  const old = { id: '01OLD', ts: new Date(Date.now() - 8 * 864e5).toISOString(), from: 'amber-fox', to: '#dev', body: 'stale' }
+  await ms().publish({ kind: 'room', rid: 'dev' }, old)
+  const max = await ms().maxId({ kind: 'room', rid: 'dev' })
+  const { writeRoomChanWatermark, writeRoomHookWatermark } = await import('../lib/roomcursor.mjs')
+  await writeRoomChanWatermark('s1', 'dev', max)
+  await writeRoomHookWatermark('s1', 'dev', max)
+  await gcRooms(Date.now())
+  assert.ok(!(await ms().list({ kind: 'room', rid: 'dev' })).some((m) => m.id === '01OLD'), '过下限+水位越过 → 清')
+})
+
+t('gcRooms：过硬上限无条件清（即便水位未越过）', async () => {
+  await registerActive('amber-fox', 's1')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  const old = { id: '01ANCIENT', ts: new Date(Date.now() - 40 * 864e5).toISOString(), from: 'amber-fox', to: '#dev', body: 'ancient' }
+  await ms().publish({ kind: 'room', rid: 'dev' }, old)
+  // 水位停在 null（未读）→ 仅硬上限可清
+  await gcRooms(Date.now())
+  assert.ok(!(await ms().list({ kind: 'room', rid: 'dev' })).some((m) => m.id === '01ANCIENT'), '过硬上限无条件清')
+})
+
+t('gcRooms：只看活成员——死成员落后水位不 pin（过下限即清）', async () => {
+  await registerActive('amber-fox', 's1') // 唯一活成员
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await ms().roomAddMember('dev', 's-dead') // 死成员（无 liveness 记录）
+  const old = { id: '01OLD2', ts: new Date(Date.now() - 8 * 864e5).toISOString(), from: 'amber-fox', to: '#dev', body: 's' }
+  await ms().publish({ kind: 'room', rid: 'dev' }, old)
+  const max = await ms().maxId({ kind: 'room', rid: 'dev' })
+  const { writeRoomChanWatermark, writeRoomHookWatermark } = await import('../lib/roomcursor.mjs')
+  await writeRoomChanWatermark('s1', 'dev', max) // 活成员越过
+  await writeRoomHookWatermark('s1', 'dev', max)
+  // s-dead 水位为 null，但它非活成员 → 不参与投票
+  await gcRooms(Date.now())
+  assert.ok(!(await ms().list({ kind: 'room', rid: 'dev' })).some((m) => m.id === '01OLD2'), '死成员不 pin')
+})
+
+// ── 死会话清理：roomcur + 成员条目 ──
+t('gcDeadSessions：清死会话的 roomcur 水位 + 成员集条目 + member:rooms', async () => {
+  await registerActive('amber-fox', 's1') // 活会话（保护注册表非空）
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  // 造一个死会话成员（roomAddMember + makeMemberRoomVisible 镜像真 addMember）
+  await ms().roomAddMember('dev', 's-dead')
+  await ms().makeMemberRoomVisible('dev', 's-dead')
+  const { writeRoomChanWatermark } = await import('../lib/roomcursor.mjs')
+  await writeRoomChanWatermark('s-dead', 'dev', 5)
+  // 给 s-dead 一条过期 liveness 记录使其被 gc 判 DEAD
+  const { writeSelf } = await import('../lib/identity.mjs')
+  await writeSelf('s-dead', 'ghost-cat')
+  const { getKvStore } = await import('../lib/storage/index.mjs')
+  await getKvStore().patch({ ns: 'self', id: 's-dead' }, { beat_ts: Date.now() - 40 * 864e5 })
+  await gcDeadSessions(Date.now(), 1, 's1') // retention=1ms → s-dead 逾期
+  assert.equal(await ms().roomIsMember('dev', 's-dead'), false, '死会话移出成员集')
+  assert.deepEqual(await ms().memberRooms('s-dead'), [], 'member:rooms 清空')
+  assert.equal(await readRoomChanWatermark('s-dead', 'dev'), null, 'roomcur 水位清')
+})

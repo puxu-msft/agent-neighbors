@@ -29,6 +29,14 @@ export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
 // 故此值与 CC 侧上限解耦（决策 4：失败重试覆盖），抢在任何 CC 砍调用前主动收束。
 export const lockWaitTimeout = () => intOption('LOCK_WAIT_TIMEOUT', 30)
 
+// 房间消息 GC（B1，§11）。两个保护轴 + 一个封顶：
+//  ① 绝对保留期下限（秒）：室消息无条件保留至少此久，给晚加入者确定的 query 补课窗口
+//     （把「补课历史可达」与「水位 GC」解耦，否则 join 基线=max 被读作「已越过=可清」→ 补课补空）。默认 7 天。
+//  ② 硬上限（秒）：超此龄无条件清（牺牲极端落后成员可达性换封顶，防一个长期空闲的活成员卡死永不 GC）。默认 30 天。
+// 一条可清 ⟺ (过①下限 ∧ 被所有活成员相关水位越过) ∨ 过②硬上限。
+export const roomRetentionFloorMs = () => intOption('ROOM_RETENTION_FLOOR_S', 7 * 24 * 60 * 60) * 1000
+export const roomHardCapMs = () => intOption('ROOM_HARD_CAP_S', 30 * 24 * 60 * 60) * 1000
+
 // 作用域（分类型，非数值）：repo（默认）/ worktree。redis 后端:repo→namespace=repoKey(跨机/跨worktree共享);
 // worktree→namespace 追加顶层路径判别子(本地隔离,opt-in)。见 conn.mjs namespaceKeyFor。
 export function neighborsScope() {

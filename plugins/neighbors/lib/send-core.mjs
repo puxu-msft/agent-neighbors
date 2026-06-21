@@ -4,14 +4,17 @@ import { assertAlias } from './paths.mjs'
 import { getMessageStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { sidForAlias } from './alias-claim.mjs'
+import { isRoomClosed, assertRid } from './room.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
 import { broadcastWaitSeconds } from './ratelimit.mjs'
 import { shortRef } from './store.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
-import { sentBroadcast, sentP2p, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline } from './messages.mjs'
+import { sentBroadcast, sentP2p, sentRoom, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline, roomNotFound, roomSendClosed } from './messages.mjs'
 
+// 寻址前缀消歧（§2.1，裁决 P2）：to="@别名" 私信 / to="#房间名" 聊天室 / to="broadcast" 项目室（本阶段不动）。
+// 无隐式回退、无静默错投。`@` 前缀可选（裸别名兼容现有 send 接口/测试，handler 的 zod 别名正则不含 #/@）。
 export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error(missingFromSend())
   if (!to) throw new Error(missingToSend())
@@ -30,6 +33,13 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
       if (wait > 0) throw new Error(broadcastTooFrequent({ wait, min }))
     }
     await getMessageStore().publish({ kind: 'broadcast' }, row); base = sentBroadcast({ from, id: shortRef(row.id) })
+  } else if (to.startsWith('#')) {
+    // 聊天室（§2.1）：#<rid> 发室消息。房间须存在；closed 拒发（§5）。
+    const rid = assertRid(to.slice(1))
+    const ms = getMessageStore()
+    if (!(await ms.roomExists(rid))) throw new Error(roomNotFound(rid))
+    if (await isRoomClosed(rid)) throw new Error(roomSendClosed(rid))
+    await ms.publish({ kind: 'room', rid }, row); base = sentRoom({ from, rid, id: shortRef(row.id) })
   } else {
     assertAlias(to)
     if (to === from) throw new Error(sendSelfForbidden())
