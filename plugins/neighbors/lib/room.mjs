@@ -66,17 +66,19 @@ async function setJoinBaseline(rid, sid) {
 // 加入成员（§5）。真新增（之前不在内）→ 建 join 基线（不回放）+ 标记可见 + 可选发 presence（wake:false 背景）。
 // presence 的 from = 操作者展示名（fromAlias，由调用方 sid 解析）；body 中的 X = 被加入成员展示名（whoAlias）。
 // joinedBody（可选）：覆盖 presence 正文（项目室用「X 加入项目室」专属文案，§B2）；缺省=「X 加入房间」。
+// fromSid（H2，§17）：presence 的发送者 sid（self-skip 稳定身份），须与 fromAlias 配对=**操作者** sid。
+//   缺省=sid（自加入：操作者==被加入成员，如创建者/SessionStart auto-join）；invite（操作者≠被加入者）须显式传操作者 sid。
 // 返回 true=真新增。
 // 命门（C1 防 join 回放）：**先写 join 基线、再标记房间对本会话可见（member:rooms）**——pump/钩子只在
 // member:rooms 含该 rid 时才扫它，故基线先落盘保证「pump 看见房间时基线必非 null」，绝不回放 SADD→基线窗口的全史。
-export async function addMember({ rid, sid, presence = false, fromAlias = null, whoAlias = null, joinedBody = null }) {
+export async function addMember({ rid, sid, presence = false, fromAlias = null, fromSid = null, whoAlias = null, joinedBody = null }) {
   assertRid(rid)
   const ms = getMessageStore()
   const added = await ms.roomAddMember(rid, sid) // 只动 room:members（探测真新增）；尚未对 pump 可见
   if (added) {
     await setJoinBaseline(rid, sid) // 先建基线（pump/钩子尚看不到本房间）
     await ms.makeMemberRoomVisible(rid, sid) // 再标记可见——此后 pump/钩子才扫它，基线已就位
-    if (presence && fromAlias) await publishPresence(rid, fromAlias, joinedBody || roomJoinedPresence(whoAlias || fromAlias))
+    if (presence && fromAlias) await publishPresence(rid, fromAlias, fromSid ?? sid, joinedBody || roomJoinedPresence(whoAlias || fromAlias))
   }
   return added
 }
@@ -84,20 +86,24 @@ export async function addMember({ rid, sid, presence = false, fromAlias = null, 
 // 移除成员（§5）。真移除（之前在内）→ 删本会话该房间双水位键（防 L1 孤儿泄漏：移出后 gcDeadSessions
 // 经 memberRooms 已扫不到该房间）+ 可选发 presence「X 退出房间」（wake:false）。返回 true=真移除。
 // from = 操作者展示名；body 中的 X = 被移除成员展示名（whoAlias）。
-export async function removeMember({ rid, sid, presence = false, fromAlias = null, whoAlias = null }) {
+// fromSid（H2，§17）：presence 发送者 sid=**操作者** sid（缺省=sid：自离开；kick 须显式传操作者 sid）。
+export async function removeMember({ rid, sid, presence = false, fromAlias = null, fromSid = null, whoAlias = null }) {
   assertRid(rid)
   const ms = getMessageStore()
   const removed = await ms.roomRemoveMember(rid, sid)
   if (removed) {
     await deleteRoomWatermarks(sid, rid) // 删水位（再 join 会重建基线；不删则成孤儿键，§L1）
-    if (presence && fromAlias) await publishPresence(rid, fromAlias, roomLeftPresence(whoAlias || fromAlias))
+    if (presence && fromAlias) await publishPresence(rid, fromAlias, fromSid ?? sid, roomLeftPresence(whoAlias || fromAlias))
   }
   return removed
 }
 
-// 发一条 wake:false 背景室消息（presence/系统事件）到房间流。from=操作者展示名。
-async function publishPresence(rid, fromAlias, body) {
+// 发一条 wake:false 背景室消息（presence/系统事件）到房间流。from=操作者展示名、from_sid=操作者 sid。
+// H2（§17）：presence 也携带 from_sid——self-skip 后操作者自己不会被自己的 join/leave presence 唤醒/投递
+// （本就期望），且别名回收复用后跳过判定按 sid 稳定身份，不误伤旧同名别名的 presence。
+async function publishPresence(rid, fromAlias, fromSid, body) {
   const row = { id: ulid(), ts: new Date().toISOString(), from: fromAlias, to: `#${rid}`, body }
+  if (fromSid) row.from_sid = fromSid
   // wake 省略 = wake:false（背景，不惊群）——成员活动时由钩子投递。
   await getMessageStore().publish({ kind: 'room', rid }, row)
 }

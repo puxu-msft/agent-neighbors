@@ -54,20 +54,21 @@ async function join2() {
 }
 t('广播/私信/回信/收敛', async () => {
   await join2()
-  await sendMessage({ from: 'amber-fox', to: 'broadcast', body: '大家好' })
+  // H2：sendMessage 携带 fromSid（=发送会话 sid），self-skip 按 sid（amber-fox=sidA、jade-owl=sidB）。
+  await sendMessage({ from: 'amber-fox', fromSid: 'sidA', to: 'broadcast', body: '大家好' })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['大家好'])
-  assert.deepEqual(await poll('sidA', 'amber-fox'), [])
-  await sendMessage({ from: 'amber-fox', to: 'jade-owl', body: '请审查' })
+  assert.deepEqual(await poll('sidA', 'amber-fox'), []) // 自己发的广播 self-skip（from_sid=sidA===本会话 sid）
+  await sendMessage({ from: 'amber-fox', fromSid: 'sidA', to: 'jade-owl', body: '请审查' })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['请审查'])
-  await sendMessage({ from: 'jade-owl', to: 'amber-fox', body: '已审查 OK' })
+  await sendMessage({ from: 'jade-owl', fromSid: 'sidB', to: 'amber-fox', body: '已审查 OK' })
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['已审查 OK'])
   assert.deepEqual(await poll('sidA', 'amber-fox'), [])
   assert.deepEqual(await poll('sidB', 'jade-owl'), [])
 })
 t('广播积压不丢：join 后发的广播全数投到（按 _order）', async () => {
   await join2()
-  await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b1' })
-  await sendMessage({ from: 'jade-owl', to: 'broadcast', body: 'b2' })
+  await sendMessage({ from: 'jade-owl', fromSid: 'sidB', to: 'broadcast', body: 'b1' })
+  await sendMessage({ from: 'jade-owl', fromSid: 'sidB', to: 'broadcast', body: 'b2' })
   // amber-fox（join 在 send 前，基线 null）→ 收齐两条积压，按 _order 序。
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['b1', 'b2'])
 })

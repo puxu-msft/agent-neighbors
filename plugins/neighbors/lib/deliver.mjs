@@ -23,6 +23,9 @@ async function inboxCurIds(sid) {
 }
 // 钩子投递：收一切 wake:false（房间含项目室/广播 + 私信），推进各房间 hook 水位、claim(expectWake=false)。
 // 房间 hook 水位单调推过一切（投 wake:false、跳过 wake:true）——hook 独立于 chan，无 stranding。
+// H2（self-skip sid 化，§17）：自跳过按 `m.from_sid === sid`（会话稳定身份），不再按 `m.from === alias`（展示名）——
+// 别名可回收复用，旧同名别名的室消息不会被新会话误判成「自己发的」而跳过。`alias` 仅留作签名兼容（展示用，不参与 self-skip）。
+// 旧消息无 from_sid（决策 0.5 无 compat 负担、新代码恒写）→ from_sid===undefined 时不跳过（宁可重投不漏投，与既有容忍一致）。
 export async function collectUnread(sid, alias) {
   const ms = getMessageStore()
   // 房间（B1/B2）：扫本会话成员房间集（含项目室 __project__=广播），每房间投 _order>roomcur:hook 的
@@ -35,7 +38,7 @@ export async function collectUnread(sid, alias) {
     for (const m of await ms.list({ kind: 'room', rid })) {
       if (m._order == null) continue
       if (mx === null || m._order > mx) mx = m._order // hook 水位无条件越过一切（含 wake:true，channel 投它）
-      if ((rh === null || m._order > rh) && m.from !== alias && !m.wake) rMsgs.push(m) // 只投 wake:false 室消息
+      if ((rh === null || m._order > rh) && m.from_sid !== sid && !m.wake) rMsgs.push(m) // 只投 wake:false 室消息（self-skip 按 sid）
     }
     roomMax.set(rid, mx)
   }
@@ -45,7 +48,7 @@ export async function collectUnread(sid, alias) {
   // 保留为防御性自愈（幂等：cur 已存在 → claim 只幂等清掉 orphan new、不动 cur、不影响投递），且不重复投递。
   const curIds = await inboxCurIds(sid)
   for (const m of await ms.list({ kind: 'inbox', sid, box: 'new' })) {
-    if (typeof m.id !== 'string' || !m.id || m.from === alias) continue // m.id（字符串）仍用于 claim
+    if (typeof m.id !== 'string' || !m.id || m.from_sid === sid) continue // m.id（字符串）仍用于 claim；self-skip 按 sid
     if (curIds.has(m.id)) { await ms.claim(sid, m.id, false); continue } // 残留：立即自愈清 orphan new，不投递
     if (m.wake) continue // wake:true 私信归 channel（claim expectWake=true），钩子不碰——按 wake 互斥分轨
     iMsgs.push(m); inboxIds.push(m.id)

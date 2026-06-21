@@ -34,6 +34,8 @@ async function pushOne(server, m) {
 // 按 _order 全序逐条处理一切 wake:true、resolve 后即提交。扫 cur 是必须的：投递钩子可能在本泵运行前把私信
 // new→cur；claim 保证不重推。房间集每轮重读（成员变更下一轮生效，§5/§17 F6）。
 // B2：无独立 broadcast 专路——广播=项目室 __project__，由 memberRooms 扫到（SessionStart auto-join）。
+// H2（self-skip sid 化，§17）：自跳过按 `m.from_sid === sid`（会话稳定身份），不再按 `m.from === alias`（展示名）——
+// 别名可回收复用，旧同名别名的室消息/私信不会被新会话误判成「自己发的」而跳过/越过（→丢失）。`alias` 仅留作签名/守卫。
 export async function pump(server, sid, alias) {
   if (!alias) return
   // 经 per-sid 锁串行所有泵运行：pump 在 read(readRoomChanWatermark)→write 间有 await，三处 fire-and-forget
@@ -46,7 +48,7 @@ export async function pump(server, sid, alias) {
       if (m._order == null || typeof m.id !== 'string' || !m.id) continue
       // 私信无水位、靠 claim 幂等去重：只扫 new（未认领）——wake:true 私信被本泵 claim(true) 后入 cur、不再扫到，
       // 故绝不重推（钩子 claim expectWake=false 不会动 wake:true 私信，cur 中的 wake:true 必是本泵已推过的）。
-      if (m.wake && m.from !== alias) items.push({ m, kind: 'inbox' })
+      if (m.wake && m.from_sid !== sid) items.push({ m, kind: 'inbox' }) // self-skip 按 sid
     }
     // 房间（B1/B2，§7）：扫本会话成员房间集（含项目室 __project__=广播），每房间投 _order>roomcur:chan 的
     // wake:true（跳过自己发的）。每房间独立 chan 水位（roomcur:chan:<sid>:<rid>，本进程单写者）。
@@ -72,7 +74,7 @@ export async function pump(server, sid, alias) {
       if (stopped) break
       if (kind === 'room') {
         const hi = roomHigh.get(rid)
-        if (!(m._order != null && m.wake) || m.from === alias) { // wake:false 房间 / 自己发的：channel 不投，水位越过
+        if (!(m._order != null && m.wake) || m.from_sid === sid) { // wake:false 房间 / 自己发的(按 sid)：channel 不投，水位越过
           if (hi === null || m._order > hi) { roomHigh.set(rid, m._order); roomDirty.add(rid) }
           continue
         }

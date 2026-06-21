@@ -162,9 +162,11 @@ export const handlers = {
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
   // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from），与 channel reply 对称。
   async send(a) {
-    const from = await resolveAlias(sessionId(), aliasResolveBudget())
+    const sid = sessionId()
+    const from = await resolveAlias(sid, aliasResolveBudget())
     if (!from) throw new Error(channelAliasNotReady())
-    return sendMessage({ ...a, from })
+    // H2（§17）：携带发送者 sid 作 self-skip 稳定身份（别名可回收复用、from 仅展示）。
+    return sendMessage({ ...a, from, fromSid: sid })
   },
   async list() {
     const list = await listWithStatus()
@@ -314,13 +316,14 @@ export const handlers = {
     for (const alias of addList) {
       const targetSid = await sidForAlias(alias)
       if (!targetSid) throw new Error(roomMemberOffline(alias)) // 别名须可解析（在线/有认领记录）才能拉入
-      if (await addMember({ rid, sid: targetSid, presence: true, fromAlias: from, whoAlias: alias })) added.push(alias)
+      // presence fromSid=操作者 sid（self-skip 稳定身份，与 from 别名配对）；sid=被加入成员 sid（成员/水位）。
+      if (await addMember({ rid, sid: targetSid, presence: true, fromAlias: from, fromSid: sid, whoAlias: alias })) added.push(alias)
     }
     const removed = []
     for (const alias of remList) {
       const targetSid = await sidForAlias(alias)
       if (!targetSid) continue // 解析不到 → 已不在（leave 已离线者）：幂等跳过，不报错
-      if (await removeMember({ rid, sid: targetSid, presence: true, fromAlias: from, whoAlias: alias })) removed.push(alias)
+      if (await removeMember({ rid, sid: targetSid, presence: true, fromAlias: from, fromSid: sid, whoAlias: alias })) removed.push(alias)
     }
     diag(`room members rid=${rid} by=${from} add=${added.join(',')} remove=${removed.join(',')}`)
     return roomMembersUpdated({ rid, added, removed })

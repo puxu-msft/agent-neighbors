@@ -140,16 +140,42 @@ t('并发 pump 不重复推送（per-sid 串行）', async () => {
   assert.equal(pushed.length, 1, '同一消息在并发下应恰好推一次（per-sid 锁串行）')
 })
 
-t('self-echo 抑制：from===自己别名的消息不推', async () => {
+t('self-echo 抑制：from_sid===本会话 sid 的消息不推（self-skip 按 sid 非别名）', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
   ensureInbox('amber-fox')
   await seedInboxNew('sid-amber',
-    { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null, wake: true })
+    { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null, wake: true, from_sid: sid })
   const server = buildChannelServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
-  assert.equal(sent.length, 0, '自己发的不应推')
+  assert.equal(sent.length, 0, '自己发的（from_sid===sid）不应推')
+})
+
+t('别名回收：from_sid≠本会话 sid 的同名别名私信仍推（不当自己跳过）', async () => {
+  // S1(sid1, amber-fox)发私信后死、别名 amber-fox 被本会话(sid-amber)认领。本会话投递不得跳过 S1 那条。
+  const sid = 'sid-amber'
+  await writeSelf(sid, 'amber-fox')
+  ensureInbox('amber-fox')
+  await seedInboxNew(sid,
+    { id: '01R', ts: 't', from: 'amber-fox', to: 'amber-fox', body: 'S1 旧私信', reply_to: null, wake: true, from_sid: 'sid1' })
+  const server = buildChannelServer()
+  const sent = spyNotifications(server)
+  await pump(server, sid, 'amber-fox')
+  assert.equal(sent.length, 1, 'from 别名同名但 from_sid=sid1≠本会话 sid → 正常推（别名回收洞已根治）')
+  assert.equal(sent[0].params.meta.id, '01R')
+})
+
+t('别名回收：from_sid≠本会话 sid 的同名别名广播仍推（房间 self-skip 按 sid）', async () => {
+  const sid = 'sid-amber'
+  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await joinProjectRoom({ sid, alias: null }) // 项目室成员（基线 null）
+  await seedBroadcast(
+    { id: '01RB', ts: 't', from: 'amber-fox', to: 'broadcast', body: 'S1 旧广播', reply_to: null, wake: true, from_sid: 'sid1' })
+  const server = buildChannelServer()
+  const sent = spyNotifications(server)
+  await pump(server, sid, 'amber-fox')
+  assert.deepEqual(sent.map((n) => n.params.meta.id), ['01RB'], '同名别名旧广播按 from_sid 不跳过，正常推')
 })
 
 t('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {

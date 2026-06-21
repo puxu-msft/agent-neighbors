@@ -38,13 +38,37 @@ after(async () => {
   __resetStores()
 })
 const msg = (id, from, to, body) => ({ id, ts: 't', from, to, body, reply_to: null })
+// H2：self-skip 按 from_sid（会话稳定身份），非 from 别名。msgS 携带 from_sid 模拟「某 sid 发的」。
+const msgS = (id, from, fromSid, to, body) => ({ id, ts: 't', from, to, body, reply_to: null, from_sid: fromSid })
 
-t('取广播 id>游标 他人 + 私信 new 全部，排除自己', async () => {
+t('取广播 id>游标 他人 + 私信 new 全部，排除自己（self-skip 按 from_sid）', async () => {
   await joinProjectRoom({ sid: 's1', alias: null }) // 先 join 项目室（基线 null）→ 听后续广播
-  await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
-  await pubB(msg('01B', 'amber-fox', 'broadcast', '自己'))
-  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信'))
+  await pubB(msgS('01A', 'jade-owl', 's2', 'broadcast', 'hi')) // 他人 sid（s2）→ 收
+  await pubB(msgS('01B', 'amber-fox', 's1', 'broadcast', '自己')) // 本会话 sid（s1）→ self-skip
+  await pubInbox('s1', msgS('01C', 'jade-owl', 's2', 'amber-fox', '私信'))
   assert.deepEqual((await collectUnread('s1', 'amber-fox')).messages.map((m) => m.id).sort(), ['01A', '01C'])
+})
+t('self-skip 按 sid 非别名：别名回收复用后旧同名别名消息仍投递（不误判自己）', async () => {
+  // S1(sid1, amber)发广播后死、别名 amber 被 S2(sid2)认领。S2 投递时不得跳过 S1 那条（from_sid=sid1≠sid2）。
+  await joinProjectRoom({ sid: 'sid2', alias: null })
+  await pubB(msgS('01OLD', 'amber', 'sid1', 'broadcast', 'S1 当年发的')) // from 别名同为 amber，但 from_sid=sid1
+  const got = (await collectUnread('sid2', 'amber')).messages.map((m) => m.id) // S2 也叫 amber，但 sid=sid2
+  assert.deepEqual(got, ['01OLD'], '别名回收后，旧持有者的同名别名消息不被新会话当自己跳过')
+})
+t('私信别名回收用例：S1 发的私信落到回收该别名的 S2 信箱仍投递', async () => {
+  await pubInbox('sid2', msgS('01DM', 'amber', 'sid1', 'bob', 'S1 发给 bob 的私信')) // from_sid=sid1，落 sid2 信箱
+  const got = (await collectUnread('sid2', 'amber')).messages.map((m) => m.id)
+  assert.deepEqual(got, ['01DM'], '信箱里 from_sid≠本会话 sid 的消息正常投（不因别名同名而跳过）')
+})
+t('命名室别名回收用例：S1 发的室消息对回收别名的 S2 仍投递', async () => {
+  const ms = getMessageStore()
+  await ms.roomRegister('dev')
+  // S2(sid2, 别名 amber) 加入 dev（基线=当前 max=null）
+  const { addMember } = await import('../lib/room.mjs')
+  await addMember({ rid: 'dev', sid: 'sid2' })
+  await ms.publish({ kind: 'room', rid: 'dev' }, msgS('01RM', 'amber', 'sid1', '#dev', 'S1 当年在 dev 发的'))
+  const got = (await collectUnread('sid2', 'amber')).messages.map((m) => m.id)
+  assert.deepEqual(got, ['01RM'], '命名室同名别名旧消息不被新会话当自己跳过')
 })
 t('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
   await joinProjectRoom({ sid: 's1', alias: null })

@@ -16,14 +16,20 @@ import { sentBroadcast, sentP2p, sentRoom, missingFromSend, missingToSend, messa
 // 寻址前缀消歧（§2.1，裁决 P2）：to="@别名" 私信 / to="#房间名" 聊天室 / to="broadcast" 项目室。
 // B2：广播=项目室 __project__ 的便捷别名——`to="broadcast"` 等价于发 `#__project__` 房间（全员自动加入）。
 // 无隐式回退、无静默错投。`@` 前缀可选（裸别名兼容现有 send 接口/测试，handler 的 zod 别名正则不含 #/@）。
-export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
+//
+// H2（self-skip sid 化，§17）：消息除 `from`=发送者别名（展示快照）外，携带 `from_sid`=发送者 sid。
+// 投递自跳过（pump/collectUnread）按 `from_sid` 比较——sid 是会话稳定身份、永不复用，故别名被回收复用后
+// 新会话不会把旧同名别名的室消息误判成「自己发的」而跳过/越过（→丢失）。`from`（别名）只作展示，self-skip 不再用它。
+export async function sendMessage({ from, fromSid = null, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error(missingFromSend())
   if (!to) throw new Error(missingToSend())
   assertAlias(from)
   const text = body ?? ''
   const max = messageMaxChars() // 0=不限（默认信任）
   if (max > 0 && text.length > max) throw new Error(messageTooLong({ len: text.length, max }))
+  // from_sid=发送者 sid（self-skip 稳定身份）；缺失（理论上新代码不产生）→ 省略字段，self-skip 退化为不跳过（宁可重投不漏投）。
   const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
+  if (fromSid) row.from_sid = fromSid
   if (expects_reply) row.expects_reply = true // 仅线程化标记（回执/reply_to 显示）——end-turn 模型下无等待机械（§8.1）
   if (wake) row.wake = true // 请求级：标记该消息应唤醒 idle 接收方（channel 投一切 wake:true）
   let base
