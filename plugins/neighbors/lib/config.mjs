@@ -14,19 +14,6 @@ export const messageMaxChars = () => intOption('MESSAGE_MAX_CHARS')
 // 状态 text 字符上限；0=不限（默认，信任）。
 export const statusMaxChars = () => intOption('STATUS_MAX_CHARS')
 
-// idle-watcher：默认开启（公司/并发员工模型——唤醒 idle 会话收消息）；设 0/false/off 显式关闭。
-export function idleWatchEnabled() {
-  const v = (process.env.CLAUDE_PLUGIN_OPTION_IDLE_WATCH ?? '').trim().toLowerCase()
-  return v !== '0' && v !== 'false' && v !== 'off'
-}
-// watcher 自退出超时（秒）；0=不超时（纯事件驱动，默认）。非 0 时仅作保活脉冲。
-export const idleWatchTimeout = () => intOption('IDLE_WATCH_TIMEOUT')
-
-// idle 唤醒方式：hook（asyncRewake 钩子武装，默认）| agent（旧版：提醒 agent 后台武装 watcher）。
-export function idleWakeMode() {
-  return (process.env.CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE ?? '').trim().toLowerCase() === 'agent' ? 'agent' : 'hook'
-}
-
 // 心跳新鲜窗口（秒，liveness 类）：beat 在此窗口内 = ENGAGED。默认 30（容长工具调用）；0/非法 → 默认。
 export const heartbeatTtl = () => intOption('HEARTBEAT_TTL', 30)
 
@@ -37,11 +24,10 @@ export const sessionDeadTtl = () => intOption('SESSION_DEAD_TTL', 1800)
 // 锁租约：持有者 beat 超此秒数未刷新 → 视同遗弃可回收（beat 自动续约的窗口）。默认 1800（分钟级）。
 export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
 
-// liveness 兜底超时（秒，强制非 0；0/非法 → 默认）。
-export const lockWaitTimeout = () => intOption('LOCK_WAIT_TIMEOUT', 120)
-export const requestDefaultTimeout = () => intOption('REQUEST_DEFAULT_TIMEOUT', 300)
-// 每会话并存 transient watcher 上限。
-export const maxTransientWatchers = () => intOption('MAX_TRANSIENT_WATCHERS', 4)
+// lock(wait) 同步 handler 阻塞上限（秒，强制非 0；0/非法 → 默认）。
+// 压到 CC 工具调用超时之下（§17：25~50s），超时即返 ❌「可重试」、模型重发 lock(wait)——
+// 故此值与 CC 侧上限解耦（决策 4：失败重试覆盖），抢在任何 CC 砍调用前主动收束。
+export const lockWaitTimeout = () => intOption('LOCK_WAIT_TIMEOUT', 30)
 
 // 作用域（分类型，非数值）：repo（默认）/ worktree。redis 后端:repo→namespace=repoKey(跨机/跨worktree共享);
 // worktree→namespace 追加顶层路径判别子(本地隔离,opt-in)。见 conn.mjs namespaceKeyFor。

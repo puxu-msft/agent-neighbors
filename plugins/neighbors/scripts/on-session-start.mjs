@@ -6,9 +6,7 @@ import { onlineAliases } from '../lib/sessions.mjs'
 import { readStdin } from '../lib/stdin.mjs'
 import { gc } from '../lib/gc.mjs'
 import { gcLocks, gcLockSubs } from '../lib/locks.mjs'
-import { personaBlock, personaReplyNote, personaStartAnchor, personaIdleArmHint } from '../lib/messages.mjs'
-import { idleWatchEnabled, idleWakeMode } from '../lib/config.mjs'
-import { watcherLive } from '../lib/watch.mjs'
+import { personaBlock, personaReplyNote, personaStartAnchor } from '../lib/messages.mjs'
 import { assertBackendOrExit } from '../lib/backend-guard.mjs'
 
 const input = JSON.parse((await readStdin()) || '{}')
@@ -33,17 +31,15 @@ if (firstStart) {
     await writeHookWatermark(sid, { broadcast: maxB })
   }
 }
-await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 / resume 刷新）→ 会话即刻可寻址/上线
+await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首启建 / resume 刷新）→ 会话即刻可寻址/上线。
+// 这个 beat_ts 即 §9 的「SessionStart 冷启播种」：chat MCP server 冷启可能 >30s（首次 npm ci），
+// 期间无 MCP-beat；此处先播种 beat 使会话在 server 起来前也可寻址，server 起后由其周期 beat 续命。
 
 try { await gc(Date.now(), sid) } catch {}
 try { await gcLocks() } catch {}
 try { await gcLockSubs() } catch {}
 
-// 仅旧版 agent 模式才提醒 agent 手动武装 watcher；hook 模式（默认）由 idle-rewake.mjs 的 asyncRewake 自动武装。
-const idleArm = (idleWakeMode() === 'agent' && idleWatchEnabled() && !watcherLive(sid))
-  ? personaIdleArmHint({ root: (process.env.CLAUDE_PLUGIN_ROOT ?? '').replace(/\/+$/, ''), sid, alias })
-  : null
-const additionalContext = personaBlock({ alias, replyNote: personaReplyNote(), anchor: personaStartAnchor(Date.now()), idleArm })
+const additionalContext = personaBlock({ alias, replyNote: personaReplyNote(), anchor: personaStartAnchor(Date.now()) })
 
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }))
 process.exit(0) // 显式收尾：redis 后端的开放 socket 吊住事件循环，须主动退出（FS 后端无此句柄、自然退出）

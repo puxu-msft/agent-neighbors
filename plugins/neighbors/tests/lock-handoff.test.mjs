@@ -4,8 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { canonicalizeTarget } from '../lib/paths.mjs'
-import { lockAcquire, lockRelease, lockHandoff, lockHeldByMe, listLockSubscribers, lockFree } from '../lib/locks.mjs'
-import { settleWaits as settle, drainResolved } from '../lib/waits.mjs'
+import { lockAcquire, lockRelease, lockHandoff, lockHeldByMe, listLockSubscribers, lockFree, lockSubscribe } from '../lib/locks.mjs'
 import { handlers } from '../mcp/neighbors-server.impl.mjs'
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -45,7 +44,6 @@ after(async () => {
 
 const T = (raw) => canonicalizeTarget(raw)
 async function asAlias(sid, fn) { process.env.CLAUDE_CODE_SESSION_ID = sid; try { return await fn() } finally { delete process.env.CLAUDE_CODE_SESSION_ID } }
-const deps = { lockFree, lockHeldByMe, hasReply: async () => false, hasFromAfter: async () => false }
 
 // ── 域层 handoff / lockHeldByMe ──
 t('lockHandoff：holder 改变；lockHeldByMe 反映新持有者', async () => {
@@ -67,27 +65,25 @@ t('lockHandoff：非当前 holder 发起 → {handed:false}', async () => {
   assert.equal(await lockHeldByMe(t.ns, t.canonical, 'amber-fox'), true, '不变')
 })
 
-// ── 唤醒谓词：settleWaits 区分 handed / maybe-free ──
-t('settleWaits：锁交接给我 → outcome=handed（非去重抢）', async () => {
+// ── 同步等待谓词：被交接者醒来 lockHeldByMe 命中（不重抢）vs notify=all 后 lockFree 命中（重抢） ──
+// （lock(wait) 同步 handler 的谓词 = lockHeldByMe(me) ∨ lockFree；此处直测两分支的真值，不跑真阻塞。）
+t('handoff 后被交接者 lockHeldByMe 命中（同步 handler 据此返 ✅ 不重抢）', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   const t = T({ path: 'src/auth' })
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
-  await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' })) // sB 武装 lock-free wait + 订阅
+  await lockSubscribe(t.ns, t.canonical, { alias: 'jade-owl', sid: 'sB' }) // sB 登记在等者
   await lockHandoff(t.ns, t.canonical, 'amber-fox', 'jade-owl') // 交接给 sB 的别名
-  const { woke } = await settle('sB', 'jade-owl', deps)
-  assert.equal(woke, true)
-  const [marker] = await drainResolved('sB')
-  assert.equal(marker.outcome, 'handed', '被交接者收到 handed，不是 maybe-free')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, '被交接者谓词命中 → 已持有、不重抢')
+  assert.equal(await lockFree(t.ns, t.canonical), false, '锁未空（已易主），lockFree 分支不命中')
 })
-t('settleWaits：锁释放（非交接）→ outcome=maybe-free', async () => {
+t('notify=all 释放后 lockFree 命中（同步 handler 据此重抢，惊群但无双授）', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
+  const t = T({ path: 'src/auth' })
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
   await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
   await asAlias('sA', () => handlers.lock({ action: 'release', path: 'src/auth', notify: 'all' }))
-  const { woke } = await settle('sB', 'jade-owl', deps)
-  assert.equal(woke, true)
-  const [marker] = await drainResolved('sB')
-  assert.equal(marker.outcome, 'maybe-free', '锁释放 → 重抢')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), false, '非交接 → 未持有')
+  assert.equal(await lockFree(t.ns, t.canonical), true, '锁释放 → lockFree 命中（醒来重抢）')
 })
 
 // ── server notify ──

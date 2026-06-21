@@ -99,9 +99,3 @@ t('persona 工具清单含别名、不教填 from、附尾锚点（行为，不�
   assert.ok(!ctx.includes('from 必须填') && !/\bfrom=/.test(ctx), 'persona 不再教模型填 from（服务器自动解析）')
   assert.ok(/）$/.test(ctx.trimEnd()), 'persona 以括号锚点收尾（结构，措辞不钉死）')
 })
-t('persona idle-arm 提醒含 watcher-run 命令（agent 模式，行为）', () => {
-  const ctx = JSON.parse(runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' },
-    { CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE: 'agent', CLAUDE_PLUGIN_ROOT: '/plug/root' })).hookSpecificOutput.additionalContext
-  const alias = ctx.match(/你是邻居 \*\*(.+?)\*\*/)[1]
-  assert.ok(ctx.includes(`node "/plug/root/scripts/watcher-run.mjs" sidA ${alias}`), `idle-arm 应含 watcher-run 命令（结构，措辞不钉死）:\n${ctx}`)
-})

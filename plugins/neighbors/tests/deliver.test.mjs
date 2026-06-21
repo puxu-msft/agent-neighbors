@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
-import { collectUnread, formatMessages, broadcastShouldWake, hasUnread } from '../lib/deliver.mjs'
+import { collectUnread, formatMessages, broadcastShouldWake } from '../lib/deliver.mjs'
 
 // 阶段1 Redis 单后端：播种经 MessageStore.publish（broadcast / inbox:new），读断言经 store.list。
 // 独立 namespace 隔离键空间，每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
@@ -104,23 +104,4 @@ t('broadcastShouldWake：无 _order（坏消息）→ false', () => {
 })
 t('broadcastShouldWake：null → false', () => {
   assert.equal(broadcastShouldWake(null), false)
-})
-
-// ── hasUnread × wake（channel-centric A1）：唤醒归 channel（投一切 wake:true）。
-//    hasUnread 仅认 wake:true（广播 + 私信），作 channel 兜底；wake:false 由钩子活动时投递、不 idle 唤醒。 ──
-t('hasUnread：wake=false 广播不唤醒（防惊群）', async () => {
-  await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))
-  assert.equal(await hasUnread('s1', 'amber-fox'), false)
-})
-t('hasUnread：wake=true 广播唤醒', async () => {
-  await pubB({ ...msg('01A', 'jade-owl', 'broadcast', 'hi'), wake: true })
-  assert.equal(await hasUnread('s1', 'amber-fox'), true)
-})
-t('hasUnread：wake=true 私信唤醒（channel 未生效时的兜底）', async () => {
-  await pubInbox('s1', { ...msg('01C', 'jade-owl', 'amber-fox', '紧急'), wake: true })
-  assert.equal(await hasUnread('s1', 'amber-fox'), true)
-})
-t('hasUnread：wake=false 私信不 idle 唤醒（归钩子活动时投递）', async () => {
-  await pubInbox('s1', msg('01D', 'jade-owl', 'amber-fox', 'fyi'))
-  assert.equal(await hasUnread('s1', 'amber-fox'), false, 'wake:false 私信不打断 idle')
 })

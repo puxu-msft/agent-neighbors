@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { writeSelf } from '../lib/identity.mjs'
 import { canonicalizeTarget } from '../lib/paths.mjs'
 import { lockSubscribe, lockUnsubscribe, listLockSubscribers, gcLockSubs, lockAcquire } from '../lib/locks.mjs'
-import { readWaits } from '../lib/waits.mjs'
 import { handlers } from '../mcp/neighbors-server.impl.mjs'
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -79,24 +78,16 @@ t('op 与 path 订阅独立（不同 lockId）', async () => {
   assert.equal((await listLockSubscribers(path.ns, path.canonical)).length, 0, 'path:deploy 无订阅者')
 })
 
-// ── 工具层 ──
-t('action=subscribe：登记 + 写 .waits lock-free wait（hook 默认）', async () => {
+// ── 工具层（订阅不再写 .waits；唤醒靠 lock(wait) 同步 handler，订阅只供 release 枚举/交接） ──
+t('action=subscribe：登记订阅（无 .waits 机械）', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' })) // sA 持有
   const r = await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
   assert.match(r, /已订阅/); assert.match(r, /src\/auth/)
-  assert.equal((await readWaits('sB')).filter((w) => w.kind === 'lock-free').length, 1, '写了 lock-free wait')
   const t = T({ path: 'src/auth' })
   assert.deepEqual((await listLockSubscribers(t.ns, t.canonical)).map((s) => s.alias), ['jade-owl'])
 })
-t('acquire wait=true 冲突 → 自动订阅', async () => {
-  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
-  await asAlias('sB', () => handlers.lock({ action: 'acquire', path: 'src/auth', wait: true }))
-  const t = T({ path: 'src/auth' })
-  assert.deepEqual((await listLockSubscribers(t.ns, t.canonical)).map((s) => s.alias), ['jade-owl'], 'wait=true 冲突即自动登记订阅')
-})
-t('action=unsubscribe：移除订阅 + 拆除 wait', async () => {
+t('action=unsubscribe：移除订阅', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
   await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
@@ -104,7 +95,6 @@ t('action=unsubscribe：移除订阅 + 拆除 wait', async () => {
   assert.match(r, /取消订阅/)
   const t = T({ path: 'src/auth' })
   assert.deepEqual(await listLockSubscribers(t.ns, t.canonical), [])
-  assert.equal((await readWaits('sB')).filter((w) => w.kind === 'lock-free').length, 0, 'wait 已拆除')
 })
 t('lock_list 显示活订阅者', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
@@ -112,16 +102,4 @@ t('lock_list 显示活订阅者', async () => {
   await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
   const l = await handlers.lock_list()
   assert.match(l, /jade-owl/, '订阅者出现在 lock_list')
-})
-t('subscribe 超 cap（hook 模式）→ 拒绝、不登记悬空订阅', async () => {
-  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
-  process.env.CLAUDE_PLUGIN_OPTION_MAX_TRANSIENT_WATCHERS = '1'
-  try {
-    await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/a' }))
-    await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/a' })) // 占用 sB 的 1 个槽
-    const r = await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/b' })) // 第 2 个 → cap 满
-    assert.match(r, /订阅失败|槽位已满/)
-    const t = T({ path: 'src/b' })
-    assert.deepEqual(await listLockSubscribers(t.ns, t.canonical), [], 'cap 满未登记悬空订阅')
-  } finally { delete process.env.CLAUDE_PLUGIN_OPTION_MAX_TRANSIENT_WATCHERS }
 })

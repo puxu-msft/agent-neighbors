@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, idleWakeMode } from '../lib/config.mjs'
+import { continuationCap, neighborsScope, broadcastMinInterval, messageMaxChars, statusMaxChars, lockWaitTimeout } from '../lib/config.mjs'
 
 // 测试已搬入 plugins/neighbors/tests/；dirname×2 = 插件根 plugins/neighbors，plugin.json 直接挂其下。
 const CORE_PLUGIN_JSON = join(dirname(dirname(fileURLToPath(import.meta.url))), '.claude-plugin/plugin.json')
@@ -88,14 +88,12 @@ test('plugin.json 声明 MESSAGE_MAX_CHARS / STATUS_MAX_CHARS（number，default
   }
 })
 
-test('idleWakeMode 防御式解析（默认 hook；仅 agent → agent；其余 → hook）', () => {
-  const K = 'CLAUDE_PLUGIN_OPTION_IDLE_WAKE_MODE'
-  delete process.env[K]; assert.equal(idleWakeMode(), 'hook')
-  process.env[K] = 'agent'; assert.equal(idleWakeMode(), 'agent')
-  process.env[K] = 'AGENT'; assert.equal(idleWakeMode(), 'agent')
-  process.env[K] = ' agent '; assert.equal(idleWakeMode(), 'agent')
-  process.env[K] = 'hook'; assert.equal(idleWakeMode(), 'hook')
-  process.env[K] = 'xyz'; assert.equal(idleWakeMode(), 'hook')
-  process.env[K] = ''; assert.equal(idleWakeMode(), 'hook')
+test('lockWaitTimeout 防御式解析（默认 30；正整数生效；0/非法/负 → 默认）', () => {
+  const K = 'CLAUDE_PLUGIN_OPTION_LOCK_WAIT_TIMEOUT'
+  delete process.env[K]; assert.equal(lockWaitTimeout(), 30)
+  process.env[K] = '45'; assert.equal(lockWaitTimeout(), 45)
+  process.env[K] = '0'; assert.equal(lockWaitTimeout(), 30)
+  process.env[K] = '-5'; assert.equal(lockWaitTimeout(), 30)
+  process.env[K] = 'abc'; assert.equal(lockWaitTimeout(), 30)
   delete process.env[K]
 })

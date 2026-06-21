@@ -45,7 +45,7 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 import {
   noNeighbors, descList, broadcastLabel, deliveryReminder,
   descSend, descStatus, descQuery, descLock,
-  sentBroadcast, sentP2p, lockHeld, lockNotYours, lockFreeNextStep, messageTooLong,
+  sentBroadcast, sentP2p, lockHeld, lockNotYours, lockWaitTimedOut, messageTooLong,
 } from '../lib/messages.mjs'
 
 test('static string accessors: zh default, return non-empty strings', () => {
@@ -81,13 +81,13 @@ test('simple functions: destructured params, vars wired, branch differs', () => 
   assert.match(lockHeld({ resource: 'rr', from: 'me', reentrant: true }), /rr/) // resource 接线
   const lny = lockNotYours({ resource: 'rr', holder: 'hh', from: 'me' })
   for (const v of ['rr', 'hh', 'me']) assert.ok(lny.includes(v)) // 三变量接线
-  assert.match(lockFreeNextStep({ why: 'timeout', resource: 'rr', ns: 'path', alias: 'me' }), /lock\(action="acquire", path="rr"\)/) // re-acquire 命令是功能契约（非装饰措辞）
+  assert.match(lockWaitTimedOut({ resource: 'rr', ns: 'path' }), /lock\(action="acquire", path="rr", wait=true\)/) // re-acquire 命令是功能契约（非装饰措辞）
   assert.match(messageTooLong({ len: 9, max: 5 }), /9/) // 数值接线
   assert.match(messageTooLong({ len: 9, max: 5 }), /5/)
 })
 
 // ════════ Eta 装配块：结构性断言（合成输入，不钉中文措辞——文本自由可改） ════════
-import { listBlock, queryBlock, lockListBlock, deliverBatch, lockProgressInjection, personaBlock } from '../lib/messages.mjs'
+import { listBlock, queryBlock, lockListBlock, deliverBatch, personaBlock } from '../lib/messages.mjs'
 
 test('listBlock: structure — anchor head + one line per row, optional label, null-text placeholder', () => {
   const out = listBlock({ anchor: 'A|', rows: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }] })
@@ -118,11 +118,13 @@ test('queryBlock: structure — anchor + one line per msg (synthetic)', () => {
   assert.deepEqual(queryBlock({ anchor: 'A|', lines: ['x', 'y'], footer: '' }).split('\n'), ['A|', 'x', 'y'])
 })
 
-test('lockProgressInjection: structure — head + body lines + reacquire-command warning (synthetic body)', () => {
-  const lines = lockProgressInjection(['• r1', '• r2']).split('\n')
-  assert.equal(lines.length, 4) // 头 + 2 body + 警告
-  assert.deepEqual(lines.slice(1, 3), ['• r1', '• r2'])
-  assert.match(lines[3], /lock\(action="acquire"/) // 警告含 re-acquire 命令契约（功能，非装饰措辞）
+test('lockWaitTimedOut: structure — resource + ns prefix + retry-acquire command (functional contract)', () => {
+  const op = lockWaitTimedOut({ resource: 'deploy', ns: 'op', holder: 'hh' })
+  assert.match(op, /op:deploy/) // op ns 前缀
+  assert.match(op, /hh/) // holder 接线
+  assert.match(op, /lock\(action="acquire", op="deploy", wait=true\)/) // 可重试命令契约（功能，非装饰措辞）
+  const path = lockWaitTimedOut({ resource: 'src/auth', ns: 'path' })
+  assert.match(path, /lock\(action="acquire", path="src\/auth", wait=true\)/)
 })
 
 test('personaBlock: structure — alias wired, tool names listed, replyNote+anchor tail, optional idleArm', () => {

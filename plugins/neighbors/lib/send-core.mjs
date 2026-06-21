@@ -7,12 +7,10 @@ import { sidForAlias } from './alias-claim.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
 import { broadcastWaitSeconds } from './ratelimit.mjs'
-import { maxInboxId } from './deliver.mjs'
 import { shortRef } from './store.mjs'
-import { sessionId, armReplyWait } from './waits.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
-import { sentBroadcast, sentP2p, replyWaitsHook, replyWaitsAgent, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline } from './messages.mjs'
+import { sentBroadcast, sentP2p, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline } from './messages.mjs'
 
 export async function sendMessage({ from, to, body, reply_to = null, expects_reply = false, wake = false }) {
   if (!from) throw new Error(missingFromSend())
@@ -22,8 +20,8 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
   const max = messageMaxChars() // 0=不限（默认信任）
   if (max > 0 && text.length > max) throw new Error(messageTooLong({ len: text.length, max }))
   const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
-  if (expects_reply) row.expects_reply = true
-  if (wake) row.wake = true // 请求级：标记该广播应唤醒 idle 接收方（私信本就唤醒，此标记主要用于广播）
+  if (expects_reply) row.expects_reply = true // 仅线程化标记（回执/reply_to 显示）——end-turn 模型下无等待机械（§8.1）
+  if (wake) row.wake = true // 请求级：标记该消息应唤醒 idle 接收方（channel 投一切 wake:true）
   let base
   if (to === 'broadcast') {
     const min = broadcastMinInterval()
@@ -43,12 +41,7 @@ export async function sendMessage({ from, to, body, reply_to = null, expects_rep
     await getMessageStore().publish({ kind: 'inbox', sid: toSid, box: 'new' }, row); base = sentP2p({ from, to, id: shortRef(row.id), expects_reply })
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
-  if (!expects_reply) return base
-  // hook 模式（默认）：写 reply .waits 记录，应答到达（走 inbox 必唤醒）或超时由 idle-rewake 复合谓词自动唤醒——无 Bash 悬空引用。
-  const sinceId = to !== 'broadcast' ? await maxInboxId(sessionId()) : undefined
-  const arm = await armReplyWait(sessionId(), { id: `reply-${row.id}`, reqId: row.id, responder: to !== 'broadcast' ? to : undefined, sinceId })
-  if (arm.armed) return `${base}\n${replyWaitsHook()}`
-  // 回退（agent 模式 / sid 不可得 / 超 cap）：保留 watcher-run 指令。
-  const resp = to !== 'broadcast' ? ` --responder ${to}` : ''
-  return `${base}\n${replyWaitsAgent({ id: row.id, resp })}`
+  // §8.1 reply 消解：expects_reply 仅线程化，无等待武装。回复作为普通消息按其 wake 经 channel/钩子自然到达；
+  // agent 发完即结束回合（已交还用户、不死锁），代价是放弃「等不到主动告知超时」（已接受降级，§8.1）。
+  return base
 }

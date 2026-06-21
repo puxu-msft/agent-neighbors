@@ -102,10 +102,6 @@ export function cursorFile(sid) { return join(neighborsDir(), '.cursors', `${ass
 // channel 推送游标（独立于投递游标 cursorFile）：记录已推入 <channel> 的广播/信箱最大 id，防重推。
 export function chanCursorFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.chan.json`) }
 export function contFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.cont.json`) }
-// idle-watcher 单例 pidfile 与提醒节流打点文件。
-export function watchDir() { return join(neighborsDir(), '.watch') }
-export function watchPidFile(sid) { return join(watchDir(), `${assertSid(sid)}.pid`) }
-export function nudgeFile(sid) { return join(watchDir(), `${assertSid(sid)}.nudge`) }
 // 别名原子认领存储（§7a）：.claims/<alias>.json,经 KVStore 的 ns:alias。独立键空间,与资源锁物理隔离
 // （不再寄生 locksDir）；createIfAbsent 跨机互斥 + casDelete lease 守卫回收。
 export function aliasClaimDir() { return join(neighborsDir(), '.claims') }
@@ -117,18 +113,12 @@ export function lockCapDir() { return join(locksDir(), '.cap') }
 export function lockSubRoot() { return join(neighborsDir(), 'locksub') }
 export function lockSubDir(id) { return join(lockSubRoot(), assertWaitId(id)) }
 export function lockSubFile(id, sid) { return join(lockSubDir(id), `${assertSid(sid)}.json`) }
-// transient lock/reply 等待记录：.waits/<sid>/<id>.json；.resolved 子目录存 lock-free 唤醒呈现标记。
-// wait id 形如 lock-<16hex> / reply-<ref>，白名单守卫防穿越（同 SID/ALIAS 风格）。
+// 锁订阅 id 守卫：id 形如 lock-<16hex>，白名单防穿越（同 SID/ALIAS 风格）。
 const WAIT_ID_RE = /^[A-Za-z0-9_-]+$/
 export function assertWaitId(id) {
-  if (typeof id !== 'string' || !WAIT_ID_RE.test(id)) throw new Error(`非法 wait id（仅允许字母数字、连字符与下划线）：${id}`)
+  if (typeof id !== 'string' || !WAIT_ID_RE.test(id)) throw new Error(`非法 lock id（仅允许字母数字、连字符与下划线）：${id}`)
   return id
 }
-export function waitsDir() { return join(neighborsDir(), '.waits') }
-export function waitsSessionDir(sid) { return join(waitsDir(), assertSid(sid)) }
-export function waitFile(sid, id) { return join(waitsSessionDir(sid), `${assertWaitId(id)}.json`) }
-export function waitResolvedDir(sid) { return join(waitsSessionDir(sid), '.resolved') }
-export function waitResolvedFile(sid, id) { return join(waitResolvedDir(sid), `${assertWaitId(id)}.json`) }
 // 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
 export function ensureDirs() {
   for (const p of [broadcastTmpDir(), join(neighborsDir(), 'status'),

@@ -2,7 +2,7 @@ import { shortRef } from './store.mjs'
 import { getMessageStore } from './storage/index.mjs'
 import { sidForAlias } from './alias-claim.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
-import { readHookWatermark, writeHookWatermark, readChanWatermark } from './cursor.mjs'
+import { readHookWatermark, writeHookWatermark } from './cursor.mjs'
 import { timeLabel } from './timefmt.mjs'
 import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel, deliverLine, deliveryBatchHead, deliverBatch } from './messages.mjs'
 
@@ -15,7 +15,7 @@ import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel,
 //   - 私信：maildir per-message claim 天然分轨——钩子 claim(expectWake=false) 只认 wake:false 私信，
 //     channel claim(expectWake=true) 只认 wake:true 私信，按 wake 互斥、零重叠、零去重。
 
-// 信箱 cur（已认领）的 id 集——供 new∩cur 崩溃残留对账（collectUnread 自愈 + hasUnread 不误唤醒）。
+// 信箱 cur（已认领）的 id 集——供 new∩cur 崩溃残留对账（collectUnread 自愈，不重复投递）。
 async function inboxCurIds(sid) {
   return new Set((await getMessageStore().list({ kind: 'inbox', sid, box: 'cur' })).map((m) => m && m.id).filter(Boolean))
 }
@@ -53,37 +53,10 @@ export async function collectUnread(sid, alias) {
   return { messages, commit }
 }
 
-// 共享谓词：广播是否应「由 channel 投递/唤醒」= 有 _order 且 wake=true。channel pump 与 hasUnread 共用，
+// 共享谓词：广播是否应「由 channel 投递/唤醒」= 有 _order 且 wake=true。channel pump 与之共用，
 // 单点化避免 `m.wake` 散写漂移。注：这是「唤醒/channel 投递」资格；钩子投递走 collectUnread 的 `!m.wake`（互斥）。
 export function broadcastShouldWake(m) { return !!(m && m._order != null && m.wake) }
 
-// 纯只读：本会话是否有"值得唤醒"的未读。供 watcher 阻塞判定（idle-rewake，A2 再删）。信箱按本会话 sid 读。
-// channel-centric：唤醒归 channel（投一切 wake:true）。本函数读 chan 水位 → channel 即时提交 wake:true 后
-// 它对 wake:true 广播自然查无未读、对 wake:true 私信(已被 channel claim 移出 new)亦查无 → idle-rewake 变 inert。
-// wake:false 不唤醒（钩子在活动时投递，不打断 idle）。
-export async function hasUnread(sid, alias) {
-  const chan = (await readChanWatermark(sid)).broadcast
-  for (const m of await getMessageStore().list({ kind: 'broadcast' })) {
-    if (!broadcastShouldWake(m)) continue // 仅 wake:true 广播才唤醒（防惊群；wake:false 由钩子活动时投递，与 pump 共用谓词）
-    if ((chan === null || m._order > chan) && m.from !== alias) return true
-  }
-  // wake:true 私信：channel 投递+claim(true) 后移出 new；尚未被 channel 处理者仍在 new → 唤醒（兜底）。
-  const news = (await getMessageStore().list({ kind: 'inbox', sid, box: 'new' }))
-    .filter((m) => typeof m.id === 'string' && m.id && m.from !== alias && m.wake)
-  if (!news.length) return false
-  const curIds = await inboxCurIds(sid)
-  return news.some((m) => !curIds.has(m.id))
-}
-// 纯只读：本会话信箱（new ∪ cur）是否已有 reply_to===reqId 的应答。供 reply watcher 判定（A2 子系统，暂留）。信箱按本会话 sid 读。
-// 扫 cur 是必须的：交错的 commit() 会把应答从 new 移到 cur，只扫 new 会漏判。
-// shortRef 粒度比较：agent 全程只见 shortRef(末6位)，回复方写入的 reply_to 即短 ref，
-// 而 watcher 武装传入的 reqId 是完整 ULID——两侧归一到 shortRef 才能命中。null/空 reply_to 经守卫短路。
-export async function hasReply(sid, reqId) {
-  for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', sid, box })) { if (m && m.reply_to && shortRef(m.reply_to) === shortRef(reqId)) return true }
-  }
-  return false
-}
 // 只读：收集 `as` 已回复的消息短 ref 集——扫「候选发件人 senders 的信箱(new∪cur) + 广播」中 from===as 的 reply_to。
 // 供 query 的 unanswered 过滤（与 reply-watcher 无关，§17 V5/4c：勿连带删）。信箱按 sid keyed → senders 别名经 sidForAlias 解析。
 // best-effort：被 gc 回收的旧回复不在此集；别名未认领→跳过其信箱。
@@ -100,22 +73,6 @@ export async function repliedRefsBy(as, senders) {
   }
   collect(await ms.list({ kind: 'broadcast' }))
   return out
-}
-// 信箱(new∪cur)当前最大 _order 令牌（基线，供 reply-watcher 判"新"，A2 子系统暂留）；空则 ''（'' 作 -∞）。
-// 返回值被 send-core 不透明透传作 sinceId。信箱按本会话 sid 读。
-export async function maxInboxId(sid) {
-  let mx = ''
-  for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', sid, box })) { if (m && m._order != null && m._order > mx) mx = m._order }
-  }
-  return mx
-}
-// 信箱(new∪cur)是否有来自 from、且 _order>sinceId 的新消息（容错应答方未线程化 reply_to，A2 子系统暂留）。信箱按本会话 sid 读。
-export async function hasFromAfter(sid, from, sinceId) {
-  for (const box of ['new', 'cur']) {
-    for (const m of await getMessageStore().list({ kind: 'inbox', sid, box })) { if (m && m.from === from && m._order != null && m._order > sinceId) return true }
-  }
-  return false
 }
 export function formatMessages(messages) {
   const now = Date.now()

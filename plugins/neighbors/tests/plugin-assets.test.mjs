@@ -78,14 +78,12 @@ test('neighbors plugin.json userConfig 为其 .mcp.json 所有 ${user_config} �
   assert.ok(!referenced.includes('DELIVERY_MODE'), 'DELIVERY_MODE 已删除（wake 正交投递、无去重旋钮）')
 })
 
-test('hooks.json：SessionStart 与 Stop 各含一条 asyncRewake 命令（含非空 rewakeMessage，防漂移）', () => {
+test('hooks.json：A2b 已删 asyncRewake 武装（唤醒收口到 channel + lock(wait) 同步 handler）', () => {
   const hooks = readJson(`${CORE}/hooks/hooks.json`).hooks
-  for (const evt of ['SessionStart', 'Stop']) {
+  for (const evt of ['SessionStart', 'PostToolUse', 'Stop']) {
     const cmds = (hooks[evt] ?? []).flatMap((g) => g.hooks ?? [])
-    const rewake = cmds.filter((c) => c.asyncRewake === true)
-    assert.equal(rewake.length, 1, `${evt} 应恰有一条 asyncRewake 命令`)
-    assert.ok(typeof rewake[0].rewakeMessage === 'string' && rewake[0].rewakeMessage.trim(), `${evt} 的 asyncRewake 命令需有非空 rewakeMessage`)
-    assert.match(rewake[0].command, /idle-rewake\.mjs/, `${evt} 的 asyncRewake 命令应指向 idle-rewake.mjs`)
+    assert.equal(cmds.filter((c) => c.asyncRewake === true).length, 0, `${evt} 不应再有 asyncRewake 命令`)
+    assert.ok(!cmds.some((c) => /idle-rewake\.mjs/.test(c.command || '')), `${evt} 不应引用已删的 idle-rewake.mjs`)
   }
 })
 
@@ -95,7 +93,7 @@ test('hooks.json：SessionStart 与 Stop 各含一条 asyncRewake 命令（含�
 // 在钩子运行期不可用（钩子零第三方：lib 唯一第三方 ulid 已 vendor，redis 仅 `await import` 懒加载、非静态）。
 test('钩子入口传递闭包无逃出插件/裸包静态 import（裸层自包含）', () => {
   const scriptsDir = join(ROOT, 'scripts')
-  const entries = ['ensure-deps', 'on-session-start', 'on-post-tool-use', 'on-stop', 'watcher-run', 'idle-rewake']
+  const entries = ['ensure-deps', 'on-session-start', 'on-post-tool-use', 'on-stop']
     .map((n) => join(scriptsDir, `${n}.mjs`))
   const seen = new Set()
   const offenders = []

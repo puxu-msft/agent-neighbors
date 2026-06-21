@@ -45,7 +45,7 @@ export const descSend = () => ({
     to: L({ zh: '收件方：点对点消息写邻居别名，广播消息写 "broadcast"。', en: null }),
     body: L({ zh: '消息正文。', en: null }),
     reply_to: L({ zh: '用于回复某条具体消息时，填被回复消息的 #编号，便于对方看清回的是哪条。', en: null }),
-    expects_reply: L({ zh: 'boolean. true 表示期待对方回应，发送后会短暂等待对方回复。仅用于点对点消息。', en: null }),
+    expects_reply: L({ zh: 'boolean. true 表示期待对方回应（仅作线程化标记，便于对方看清你在等回复）；发完即结束本回合，回复到达时会作为普通消息自然唤醒你。仅用于点对点消息。', en: null }),
     wake: L({ zh: 'boolean. 表示是否主动唤醒 idle 会话。私信始终唤醒。广播默认不唤醒（避免惊群）。', en: null }),
   },
 })
@@ -60,7 +60,7 @@ export const descLock = () => ({
     action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）/ "subscribe" 订阅（被占时登记，释放或交接时唤醒你）/ "unsubscribe" 取消订阅。', en: null }),
     op: L({ zh: '锁目标（扁平命名空间）：一个精确操作名（如 "deploy"），仅与同名 op 锁冲突、不级联。与 path 二选一。', en: null }),
     path: L({ zh: '锁目标（路径命名空间）：仓库相对路径前缀（如 "src/auth"），与重叠前缀的 path 锁级联冲突。与 op 二选一。', en: null }),
-    wait: L({ zh: 'acquire 被占时设 true：登记订阅 + 返回“武装等待”指令，区段释放/交接或超时会自动唤醒你。', en: null }),
+    wait: L({ zh: 'acquire 被占时设 true：**同步阻塞**等待该区段释放/交接给你，可获取即自动尝试获取并返回 ✅；超时（约 30s）或被抢先则返回 ❌「可重试」，自行决定重发 wait 或换区段。', en: null }),
     ttl_s: L({ zh: '锁租约秒数（0=用默认）。', en: null }),
     note: L({ zh: '可选备注（如正在做什么），显示在 lock_list。', en: null }),
     notify: L({ zh: 'release 时通知模式："all"（默认，所有订阅者被唤醒重抢）/ "one"（把锁**原子交接**给一个订阅者，ta 唤醒时已持有、无需重抢）。', en: null }),
@@ -84,9 +84,6 @@ export const messageTooLong = ({ len, max }) => L({ zh: `消息过长（${len}>$
 export const broadcastTooFrequent = ({ wait, min }) => L({ zh: `广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`, en: null })
 export const sendSelfForbidden = () => L({ zh: 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。', en: null })
 export const targetOffline = (to) => L({ zh: `目标邻居 "${to}" 不在线或不存在；先用 list 查看。`, en: null })
-// reply 等待**两版语境变体**（golden-puma：务必分常量、别揉）：hook 自动唤醒 vs agent watcher-run 回退（含 --reply-to）。
-export const replyWaitsHook = () => L({ zh: '期待回应。结束本回合即可——应答到达（或超时）会自动唤醒你；醒后应答已在信箱，直接读；超时 / 对端下线则自行决定重问 / 继续 / 放弃。', en: null })
-export const replyWaitsAgent = ({ id, resp }) => L({ zh: `期待回应。要在应答到达时被唤醒：以 run_in_background 运行你的 watcher-run 命令（含本会话 session_id 与别名）并在末尾追加  --reply-to ${id}${resp}，然后结束本回合。reply-arrived 唤醒后应答会自动注入、直接读；超时 / 对端下线则自行决定重问 / 继续 / 放弃。`, en: null })
 
 // —— list：空态 / 注册表失效降级 / 装配（含无状态占位，行格式内联进模板） ——
 export const noNeighbors = () => L({ zh: '当前没有邻居在线。', en: null })
@@ -155,25 +152,19 @@ export const lockHeld = ({ resource, ns, from, reentrant }) => L({ zh: `✅ 你�
 export const lockHandedToYou = ({ resource, ns }) => L({ zh: `🤝 锁已交接给你：你现在持有 ${ns === 'op' ? 'op:' : ''}${resource}——可直接进入该区段，无需再 acquire。完成后请尽快释放：lock(action="release", ${lockTargetArg({ ns, resource })})。`, en: null })
 export const lockNotHeld = ({ resource, holder, state }) => L({ zh: `❌ 你未持有 ${resource}；当前持有者 ${holder}（${state}）。`, en: null })
 export const lockRetryHint = () => L({ zh: ' 可稍后重试，或改用不冲突的区段 / 广播协调。', en: null }) // 接 lockNotHeld 之后（不 wait 时）
-// 锁等待**两版语境变体**（别揉）：hook 自动唤醒 vs agent watcher-run 回退（含 --lock-free）。
-export const lockWaitsHook = () => L({ zh: '结束本回合即可——该区段释放或等待超时时会自动唤醒你（无需手动武装）。', en: null })
-export const lockWaitsAgent = ({ ns, resource }) => L({ zh: `要在其释放后被唤醒：以 run_in_background 运行你的 watcher-run 命令（SessionStart/提醒里给过，含你的 session_id 与别名）并在末尾追加  --lock-ns ${ns} --lock-free "${resource}"，然后结束本回合。`, en: null })
+// lock(wait) 同步等待超时 / 被惊群抢先 → ❌「可重试」（§8.2，决策 4：失败重试覆盖 CC 超时）。
+export const lockWaitTimedOut = ({ resource, ns, holder }) => L({ zh: `❌ 等待 ${ns === 'op' ? 'op:' : ''}${resource} 超时或被抢先${holder ? `（当前持有者 ${holder}）` : ''}，你**仍未持有**——可重发 lock(action="acquire", ${lockTargetArg({ ns, resource })}, wait=true) 继续等，或改用不冲突的区段 / 广播协调。`, en: null })
 export const lockReleased = (resource) => L({ zh: `✅ 已释放 ${resource}。`, en: null })
 // notify=one 交接成功（释放方视角）：锁已原子转给某订阅者，ta 会被唤醒接手（与 lockReleased 区分：锁未空、已易主）。
 export const lockHandedTo = ({ resource, ns, to }) => L({ zh: `🤝 已把 ${ns === 'op' ? 'op:' : ''}${resource} 交接给 ${to}；ta 会被唤醒、醒来即持有，无需重抢。`, en: null })
 export const lockNotFound = (resource) => L({ zh: `${resource} 当前无人持有，无需释放。`, en: null })
 export const lockNotYours = ({ resource, holder, from }) => L({ zh: `未释放：${resource} 由 ${holder} 持有，非你（${from}）所持。`, en: null })
-// 锁 re-acquire 强约定：被唤醒只表示"可以再试"、仍未持有——必须再 acquire、仅 ✅ 才可进入。
-// **此串与两个变体字节不同、勿并**：on-post(lockProgressInjection) 用通用占位 `resource=...`；watcher-run(lockFreeNextStep) 是"→ 下一步"前缀——三者各保措辞、各守 byte。
-export const lockReacquireWarning = ({ resource, ns, from }) => L({ zh: `⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(action="acquire", ${lockTargetArg({ ns, resource })})，仅当返回 ✅ 才可进入该区段。`, en: null })
 export const unknownLockAction = (action) => L({ zh: `未知 action="${action ?? ''}"：用 "acquire" / "release" / "subscribe" / "unsubscribe"（查看活动锁用只读 lock_list）。`, en: null })
 export const illegalResource = (msg) => L({ zh: `非法锁目标：${msg}`, en: null }) // lock acquire/release 共用（真去重）
 
 // —— lock subscribe/unsubscribe（订阅登记 + 取消）——
 export const lockSubscribed = ({ resource, ns }) => L({ zh: `✅ 已订阅 ${ns === 'op' ? 'op:' : ''}${resource}；持有者释放（或把锁交接给你）时会唤醒你。`, en: null })
 export const lockUnsubscribed = ({ resource, ns }) => L({ zh: `已取消订阅 ${ns === 'op' ? 'op:' : ''}${resource}。`, en: null })
-// 订阅无法自动武装（hook 模式下超 maxTransientWatchers 上限 / 无 sid）→ 拒绝，不留"能被交接但醒不来"的悬空订阅（F7）。
-export const lockSubscribeNoArm = () => L({ zh: '订阅失败：本会话等待槽位已满（maxTransientWatchers），无法保证释放/交接时自动唤醒你——请减少并发等待或稍后再订阅。', en: null })
 
 // —— lock_list：空态 / 装配（行格式内联，含 note 可选支） ——
 export const noActiveLocks = () => L({ zh: '当前没有活动的资源锁。', en: null })
@@ -209,37 +200,6 @@ const DELIVER_BATCH_TPL = compilePair({
 })
 export const deliverBatch = ({ head, lines, reminder }) => renderBlock(DELIVER_BATCH_TPL, { head, body: lines.join('\n'), reminder })
 
-// ════════ watcher-run 输出（watcher-run.mjs：transient/ambient 唤醒后的"下一步"与预览） ════════
-// lock-free "下一步"（timeout vs released 两子句；与 lockReacquireWarning / lockProgressInjection 是不同变体，别并）。
-export const lockFreeNextStep = ({ why, resource, ns, alias }) => L({
-  zh: `→ 下一步：${why === 'timeout' ? '等锁超时（对方可能也在等 → 考虑改 broadcast 协调或换不冲突区段）；' : '锁可能已释放；'}必须再调 lock(action="acquire", ${lockTargetArg({ ns, resource })})，仅当返回 ✅ 才可进入该区段。`,
-  en: null,
-})
-// reply "下一步"（reply-arrived / responder-gone / timeout 三子句）。
-export const replyNextStep = (why) => L({
-  zh: `→ 下一步：${why === 'reply-arrived' ? '应答已到，将随后自动注入，直接阅读处理。' : why === 'responder-gone' ? '对端已下线，无应答；自行决定重问 / 继续 / 放弃。' : '等待超时，暂无应答；自行决定重问 / 继续 / 放弃。'}`,
-  en: null,
-})
-export const replyPreviewHead = () => L({ zh: '—— 应答预览 ——', en: null }) // 接 \n + 各 `${from}: ${body}` 行
-export const unreadPreviewHead = (count) => L({ zh: `—— 未读预览（${count} 条，正式投递仍由你下一次操作触发的钩子完成）——`, en: null })
-export const watcherAlreadyLive = () => L({ zh: 'neighbors watcher 已存活，跳过重复武装', en: null }) // ambient 单例：被占则跳过
-export const ambientRearmIntro = () => L({ zh: '⟳ 你被邻居消息（或保活超时）唤醒。处理完邻居消息后，请重新武装 watcher，以便下次 idle 仍能被唤醒：', en: null })
-export const ambientRearmCmd = ({ root, sid, alias }) => L({ zh: `   以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`, en: null })
-
-// ════════ on-post-tool-use 注入（on-post-tool-use.mjs：活动期顺带注入的锁/应答进展） ════════
-export const lockProgressLine = ({ resource, ns, outcome }) => L({ zh: `• ${ns === 'op' ? 'op:' : ''}${resource}（${outcome === 'timeout' ? '等待超时' : '可能已释放'}）`, en: null })
-// **坑：此 ⚠️ 串与 lockReacquireWarning / lockFreeNextStep 字节不同**——聚合多锁、无单一 resource，用通用占位 `op=…/path=…`，独立勿并。
-const LOCK_PROGRESS_TPL = compilePair({
-  zh: `🔓 你关注的区段锁有变化：
-<%= it.body %>
-⚠️ 被唤醒只表示“可以再试”，你**仍未持有**——必须再次 lock(action="acquire", op=…/path=…)，仅当返回 ✅ 才可进入该区段。`,
-  en: null,
-})
-export const lockProgressInjection = (lines) => renderBlock(LOCK_PROGRESS_TPL, { body: lines.join('\n') })
-export const replyTimeoutInjection = () => L({ zh: '⏳ 你在等的应答已超时，暂无回应——自行决定重问 / 继续 / 放弃。', en: null }) // reply 超时注入（另一支，独立存）
-// needArm（旧 agent 模式）re-arm 提醒——前缀【watcher 未武装】…与 ambientRearmCmd / personaIdleArmHint 各不同，独立。
-export const watcherNotArmedHint = ({ root, sid, alias }) => L({ zh: `【watcher 未武装】若希望你 idle 时也能被邻居消息唤醒，请以 run_in_background 运行  node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}`, en: null })
-
 // ════════ on-session-start persona 注入（on-session-start.mjs：会话开场身份/工具清单） ════════
 // 自律提醒（persona）——与 deliver 的 DELIVERY_REMINDER 是两版语境变体（非纯漂移、别并）。
 export const personaReplyNote = () => L({ zh: '注意：仅在你判断来自邻居的消息确实需要行动/回应时才处理/回复邻居；否则继续手头的工作，不要无意义回信。', en: null })
@@ -256,11 +216,6 @@ ${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
   en: null,
 })
 export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/query 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
-// idle-arm（旧 agent 模式）：与 watcherNotArmedHint / ambientRearmCmd 前缀不同——独立函数（护栏④）。
-export const personaIdleArmHint = ({ root, sid, alias }) => L({
-  zh: `为使你处于 idle 状态（等待用户输入时）也能收到邻居消息，请立刻用后台任务武装 watcher。具体方法是：以 run_in_background 运行 \`node "${root}/scripts/watcher-run.mjs" ${sid} ${alias}\`。它在你有未读邻居消息时退出，从而唤醒你；每次被它唤醒、处理完消息后请按其输出提示重新武装。`,
-  en: null,
-})
 
 // ════════ channel-server 报错（channel-server.mjs） ════════
 export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // chat 的 send/status/query/lock 别名懒解析超预算时抛
