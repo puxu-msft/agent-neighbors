@@ -88,7 +88,7 @@ export const targetOffline = (to) => L({ zh: `目标同伴 "${to}" 不在线或�
 
 // —— list：空态 / 注册表失效降级 / 装配（含无状态占位，行格式内联进模板） ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })
-export const registryStale = () => L({ zh: '（在线同伴探测机制可能已失效：注册表里有会话文件但均无法识别（Claude Code 升级更改了格式？）。同伴消息的收发不受影响；若持续，请更新 neighbors 插件。）', en: null })
+export const registryStale = () => L({ zh: '（在线同伴探测机制可能已失效：注册表里有会话文件但均无法识别（Claude Code 升级更改了格式？）。同伴消息的收发不受影响；若持续，请更新 intercom 插件。）', en: null })
 // listBlock：anchor + "在线同伴：" 头 + 每个同伴一行。行格式 = 具名双语 helper；模板只管多行布局，行循环在装配函数 join。
 const listRow = ({ alias, text, label }) => L({
   zh: `- ${alias}：${text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`,

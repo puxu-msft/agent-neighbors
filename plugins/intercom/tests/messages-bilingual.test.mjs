@@ -92,7 +92,7 @@ import { listBlock, queryBlock, lockListBlock, deliverBatch, personaBlock } from
 test('listBlock: structure — anchor head + one line per row, optional label, null-text placeholder', () => {
   const out = listBlock({ anchor: 'A|', rows: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }] })
   const lines = out.split('\n')
-  assert.equal(lines.length, 3) // 头 + 每邻居一行（验换行装配，不验头文案）
+  assert.equal(lines.length, 3) // 头 + 每同伴一行（验换行装配，不验头文案）
   assert.ok(lines[0].startsWith('A|')) // anchor 前缀在
   for (const v of ['aa', 't1', '5m']) assert.ok(lines[1].includes(v)) // 行1 字段接线
   assert.ok(lines[2].includes('bb'))

@@ -1,6 +1,6 @@
 # Redis 后端配置指南
 
-`neighbors` 的存储跑在一层后端无关的抽象上（5 端口：KV / Message / Lock / Liveness / Watch）。**Redis 是默认、主路径**后端——它解除单机约束、支持跨机协作、用服务端 INCR `seq` 抗时钟偏移、用原生 pub/sub 做实时推送。本指南是端到端的**操作手册**；架构原理见 [ARCHITECTURE.md](ARCHITECTURE.md) §5/§13。
+`intercom` 的存储跑在一层后端无关的抽象上（5 端口：KV / Message / Lock / Liveness / Watch）。**Redis 是默认、主路径**后端——它解除单机约束、支持跨机协作、用服务端 INCR `seq` 抗时钟偏移、用原生 pub/sub 做实时推送。本指南是端到端的**操作手册**；架构原理见 [ARCHITECTURE.md](ARCHITECTURE.md) §5/§13。
 
 > **TL;DR**：什么都不配，默认就是 redis——**本机起一个 Redis 即可用**。要连远端就把 `STORAGE_BACKEND` 设成 `redis://host:port`。Redis 是**唯一**后端，没有文件回退。
 
@@ -46,7 +46,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 - **安装时**：marketplace 安装插件会按 userConfig 提示让你填（直接回车用默认 `redis`）。
 - **随时改**：`settings.json` 的
   ```json
-  { "pluginConfigs": { "neighbors": { "options": { "STORAGE_BACKEND": "redis://10.0.0.5:6379" } } } }
+  { "pluginConfigs": { "intercom": { "options": { "STORAGE_BACKEND": "redis://10.0.0.5:6379" } } } }
   ```
 
 设好后 Claude Code 自动把它注入为 `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`，**同时到达**：
@@ -59,7 +59,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 
 ## 4. 跨机协作
 
-跨机靠**键前缀** `neighbors:{<repoKey>}:` 做工作区隔离（`conn.mjs` `redisPrefix`）。`repoKey` 取值优先级：
+跨机靠**键前缀** `intercom:{<repoKey>}:` 做工作区隔离（`conn.mjs` `redisPrefix`）。`repoKey` 取值优先级：
 
 1. 显式 `INTERCOM_NAMESPACE`（见下，部署级覆盖）；
 2. 否则该仓库的 **git 根提交哈希**（16 hex）——**同一仓库的所有克隆 / worktree / 机器自动得到同一前缀**，故跨机天然互通、不同仓库天然隔离；
@@ -111,8 +111,8 @@ CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND=redis \
 
 **直接查 Redis**：
 ```bash
-redis-cli keys 'neighbors:*'          # 看本部署的所有键（按 namespace 前缀分组）
-redis-cli keys 'neighbors:{<repoKey>}:*'
+redis-cli keys 'intercom:*'          # 看本部署的所有键（按 namespace 前缀分组）
+redis-cli keys 'intercom:{<repoKey>}:*'
 ```
 
 ---

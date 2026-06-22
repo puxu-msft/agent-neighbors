@@ -1,6 +1,6 @@
 # 存储层端口重构 —— 目标设计(三轮研讨定稿)
 
-> 本文是 neighbors Redis 存储层「按域实体重组」重构的目标设计,经主会话 × 架构 subagent 三轮对抗研讨定稿。**前提:无向后兼容负担、pre-deployment(无线上持久数据)、可 FLUSHDB。** 当前实现见 [ARCHITECTURE.md](ARCHITECTURE.md) §5;本文是重构目标态。
+> 本文是 intercom Redis 存储层「按域实体重组」重构的目标设计,经主会话 × 架构 subagent 三轮对抗研讨定稿。**前提:无向后兼容负担、pre-deployment(无线上持久数据)、可 FLUSHDB。** 当前实现见 [ARCHITECTURE.md](ARCHITECTURE.md) §5;本文是重构目标态。
 
 ## 0. 动机(现状结构债,均非正确性 bug)
 
@@ -50,13 +50,13 @@ room 流 `room:<rid>:{z,h}` 归 **RoomStore**(经 streambase),非 MessageStore�
 `session:<sid>` 一条记录含 alias/state/beat_ts,由 **SessionStore 单端口**拥有(读/写/beat/删)。liveness 的服务端 TIME Lua 是这条记录的专用 register/beat,与 status/cont 的通用 kvbase 操作**物理隔离不同键**——TIME Lua 不污染通用基座。从「两端口寄生一记录」变「一端口拥有一记录」。
 
 ### 2.7 addMemberWithBaseline 单 Lua 全原子(治 C1 升格)
-**CROSSSLOT 纠错(研讨第三轮)**:`redisPrefix()`=`neighbors:{<ns>}:`,哈希标签 `{<ns>}` 使**同 namespace 全部键同 slot**(`<sid>:<rid>` 在 `}` 外不影响 slot)。故单 Lua 跨 `room:z`/`room:members`/`room:member:<sid>`/`room:cur:*` 多键**可行**(单实例更无 slot 限制)。`addMemberWithBaseline` = 单 Lua:`ZREVRANGE room:z 0 0 WITHSCORES` 取基线(空房 `#r==0`→0)+ `SADD room:members` 探真新增 + 条件 `SADD room:member` + 写双水位。**C1「基线先于可见」从域层调用顺序纪律升格为单 Lua 原子性质**(契合核心教训「正确性须落后端原子原语」)。
+**CROSSSLOT 纠错(研讨第三轮)**:`redisPrefix()`=`intercom:{<ns>}:`,哈希标签 `{<ns>}` 使**同 namespace 全部键同 slot**(`<sid>:<rid>` 在 `}` 外不影响 slot)。故单 Lua 跨 `room:z`/`room:members`/`room:member:<sid>`/`room:cur:*` 多键**可行**(单实例更无 slot 限制)。`addMemberWithBaseline` = 单 Lua:`ZREVRANGE room:z 0 0 WITHSCORES` 取基线(空房 `#r==0`→0)+ `SADD room:members` 探真新增 + 条件 `SADD room:member` + 写双水位。**C1「基线先于可见」从域层调用顺序纪律升格为单 Lua 原子性质**(契合核心教训「正确性须落后端原子原语」)。
 
 ## 3. 其余收口(研讨采纳)
 - **db0 从 URL 解析**:`conn.mjs` 导出 `keyspaceDb()`/`keyspacePrefix()` 单一真源,`watch.mjs` + `channel-server.impl.mjs` 三处消费,消除隐式 db0 契约。
 - **删 `keys.mjs`**:`kvKey` 全局 NS 白名单已证守不住;校验下沉各 store 适配器键构造(RID_RE/sid 形态)。
-- **哈希标签单 slot = 显式架构约束**:写进 ARCHITECTURE——neighbors Redis 是「单实例/单 slot」假设,横向扩展靠**多 namespace 分片**(不同 repo 天然不同 slot),非单 namespace 内分片。多键 Lua 原子(核心正确性来源)> 臆测 cluster 扩展。
-- **`msg:seq` 全局保留**:跨流全序是真实正确性需求(collectUnread 混合排序),非臆测热点;单实例 INCR O(1)、neighbors 个位数并发无虞。**不**per-channel 化(会损全序)。
+- **哈希标签单 slot = 显式架构约束**:写进 ARCHITECTURE——intercom Redis 是「单实例/单 slot」假设,横向扩展靠**多 namespace 分片**(不同 repo 天然不同 slot),非单 namespace 内分片。多键 Lua 原子(核心正确性来源)> 臆测 cluster 扩展。
+- **`msg:seq` 全局保留**:跨流全序是真实正确性需求(collectUnread 混合排序),非臆测热点;单实例 INCR O(1)、intercom 个位数并发无虞。**不**per-channel 化(会损全序)。
 - **flush-safe 假设显式文档化**:本重构靠「pre-deployment 无持久数据、FLUSHDB namespace」;ARCHITECTURE 须显式写明,防未来线上重构盲目 flush。
 
 ## 4. 键 taxonomy:before → after

@@ -64,7 +64,7 @@
 
 ## 5. 后续增量
 
-从 scarlet-heron 的配置作用域审查交接(通用三层分层原则见记忆 `config-scope-request-vs-session-vs-plugin`,此处为 neighbors 项目落地项):
+从 scarlet-heron 的配置作用域审查交接(通用三层分层原则见记忆 `config-scope-request-vs-session-vs-plugin`,此处为 intercom 项目落地项):
 
 - **REQUEST_DEFAULT_TIMEOUT → 请求级 `reply_timeout`**（未实现）:「等应答多久」是每次 expects_reply 的属性(发起方知急/缓)。现 `armReplyWait` 用全局 `requestDefaultTimeout()` 算 deadline(已留接口);增量 = `send`/`reply` 加 `reply_timeout` 参数覆盖、全局值兜底。
 - **IDLE_WATCH → 会话级**（未实现）:「本会话是否接受被唤醒」是接收方 do-not-disturb,与发送方 `wake`(请求级 `m.wake`)正交;可 SessionStart 播种为 `.self` 属性。

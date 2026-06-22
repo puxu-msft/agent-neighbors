@@ -1,6 +1,6 @@
-# CLAUDE.md — neighbors 项目工作纪律
+# CLAUDE.md — intercom 项目工作纪律
 
-`neighbors` 是一个 Claude Code 插件（MCP server `chat`/`channel` + 钩子，让同项目的多个 Claude 会话互为「同伴」协作）。架构与实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；可复用的工作经验记忆库见 [docs/memory/MEMORY.md](docs/memory/MEMORY.md)（每轮自动载入，是背景召回）。本文件是**必须始终遵守的指令**，优先级高于背景记忆。
+`intercom` 是一个 Claude Code 插件（MCP server `chat`/`channel` + 钩子，让同项目的多个 Claude 会话互为「同伴」协作）。架构与实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；可复用的工作经验记忆库见 [docs/memory/MEMORY.md](docs/memory/MEMORY.md)（每轮自动载入，是背景召回）。本文件是**必须始终遵守的指令**，优先级高于背景记忆。
 
 ## 核心约束：多会话共享同一个 git 工作树
 

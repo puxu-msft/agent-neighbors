@@ -3,7 +3,7 @@
 //
 // 本仓库是「多会话共享同一 git 工作树」（见 ./CLAUDE.md「核心约束」、
 // docs/memory/git-fine-grained-staging.md）。本守卫在命令执行前拦截一组
-// 常见的、会危及邻居会话未提交工作的 git add/commit/破坏性命令。
+// 常见的、会危及同伴会话未提交工作的 git add/commit/破坏性命令。
 //
 // 机制：读 PreToolUse 的 JSON（stdin）→ 取 tool_input.command → 正则匹配 →
 //   命中则 exit 2 + stderr（Claude Code 约定：PreToolUse exit 2 = 拦截并把

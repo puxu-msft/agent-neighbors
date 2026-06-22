@@ -1,6 +1,6 @@
 // tests/contract/redis-status.test.mjs
 // B 证明:status 经 KVStore ns 'status' 端口化后，Redis 后端下状态**真落 Redis**（跨机同步）。
-// 此前 status.mjs FS 直写 → Redis 跨机下邻居看不到彼此状态。本测试直击该端到端路径。
+// 此前 status.mjs FS 直写 → Redis 跨机下同伴看不到彼此状态。本测试直击该端到端路径。
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'

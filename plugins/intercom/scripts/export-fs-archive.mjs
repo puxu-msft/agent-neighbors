@@ -1,5 +1,5 @@
 // scripts/export-fs-archive.mjs
-// 一次性管理工具:把残留的 FS 后端 neighbors 数据导出为**可读归档文件**(无损 JSON + 可读 Markdown)。
+// 一次性管理工具:把残留的 FS 后端 intercom 数据导出为**可读归档文件**(无损 JSON + 可读 Markdown)。
 // 背景:项目已迁纯 Redis 架构(FS 适配器/后端选择已删,见 docs/channel-centric-architecture-design.md)。
 // 旧 FS 数据(广播/信箱/状态)来自已死会话、且新架构内部按 sid keyed,无法有意义地迁回 Redis;
 // 故此工具只**导出归档**(读 fs、写归档文件、绝不碰 Redis),供人留存查阅,之后 fs 目录可自行删。
@@ -25,7 +25,7 @@ function readJsonDir(dir) {
   return out
 }
 
-// 读 fs neighbors 目录,产出确定性归档对象(纯——不含时间戳,供 main 包裹 exportedAt)。
+// 读 fs intercom 目录,产出确定性归档对象(纯——不含时间戳,供 main 包裹 exportedAt)。
 export function buildArchive(intercomDir) {
   const broadcast = readJsonDir(join(intercomDir, 'broadcast')).sort(byIdAsc)
 
@@ -71,7 +71,7 @@ function renderMsgLine(m) {
 export function renderMarkdown(archive) {
   const c = archive.counts
   const L = []
-  L.push('# neighbors FS 归档', '')
+  L.push('# intercom FS 归档', '')
   L.push(`- 源目录: ${archive.sourceDir}`)
   if (archive.exportedAt) L.push(`- 导出时间: ${archive.exportedAt}`)
   L.push(`- 计数: 广播 ${c.broadcast} / 信箱 new ${c.inboxNew} cur ${c.inboxCur}(${c.aliases} 别名) / 状态 ${c.status}`, '')
@@ -120,7 +120,7 @@ async function main() {
   const archive = buildArchive(from)
   archive.exportedAt = new Date().toISOString()
 
-  const prefix = opts.out || 'neighbors-fs-archive'
+  const prefix = opts.out || 'intercom-fs-archive'
   const jsonPath = prefix.endsWith('.json') ? prefix : `${prefix}.json`
   const mdPath = prefix.endsWith('.json') ? prefix.replace(/\.json$/, '.md') : `${prefix}.md`
   writeFileSync(jsonPath, JSON.stringify(archive, null, 2))
@@ -130,7 +130,7 @@ async function main() {
   console.error(`源: ${from}`)
   console.error(`导出: 广播 ${c.broadcast} / 信箱 new ${c.inboxNew} cur ${c.inboxCur}(${c.aliases} 别名) / 状态 ${c.status}`)
   console.error(`写入: ${jsonPath}(无损) + ${mdPath}(可读)`)
-  if (c.broadcast + c.inboxNew + c.inboxCur + c.status === 0) console.error('⚠️ 源目录无数据(空归档)——核对 --from 路径是否指向 .claude/neighbors')
+  if (c.broadcast + c.inboxNew + c.inboxCur + c.status === 0) console.error('⚠️ 源目录无数据(空归档)——核对 --from 路径是否指向 .claude/intercom')
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href

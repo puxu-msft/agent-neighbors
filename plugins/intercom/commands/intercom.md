@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 $ARGUMENTS
 
-请据请求选用合适的 neighbors MCP 工具完成：
+请据请求选用合适的 intercom MCP 工具完成：
 - 查看在线同伴及其当前任务 → `list()`（呈现时排除你自己）。
 - 发消息 → `send({ from, to, body })`；`to` 填某同伴别名（点对点）或 `"broadcast"`（广播）。
 - 更新自己的任务简述 → `status({ from, text })`。

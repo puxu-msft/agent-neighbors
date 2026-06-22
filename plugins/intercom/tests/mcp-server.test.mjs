@@ -157,7 +157,7 @@ t('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。/, '带当前时间锚点（时间戳格式是契约；头部措辞不钉）')
   assert.match(t, /amber-fox：改 auth（(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）/, '精简绝对时间')
 })
-t('list 对无状态邻居不加新鲜度后缀', async () => {
+t('list 对无状态同伴不加新鲜度后缀', async () => {
   await registerActive('jade-owl', 's2')
   const t = await handlers.list({})
   assert.match(t, /jade-owl：（无任务简述）/)

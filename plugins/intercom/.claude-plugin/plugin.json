@@ -19,7 +19,7 @@
     "SCOPE": {
       "type": "string",
       "title": "作用域 (Scope)",
-      "description": "neighbors 作用域：\"repo\"（默认，同一 git 仓库的所有 worktree/克隆/机器共享一个 neighbors 空间，跨机协作主路径）或 \"worktree\"（按当前工作树顶层路径隔离，本地、各 worktree 独立）。redis 后端下作用域决定键前缀 namespace。",
+      "description": "intercom 作用域：\"repo\"（默认，同一 git 仓库的所有 worktree/克隆/机器共享一个 intercom 空间，跨机协作主路径）或 \"worktree\"（按当前工作树顶层路径隔离，本地、各 worktree 独立）。redis 后端下作用域决定键前缀 namespace。",
       "default": "repo"
     },
     "BROADCAST_MIN_INTERVAL": {
@@ -39,7 +39,7 @@
     "STATUS_MAX_CHARS": {
       "type": "number",
       "title": "状态上限 (Status max chars)",
-      "description": "状态 text 的最大字符数；0 = 不限（默认，信任）。状态会注入每个邻居的 list 输出，设为 N>0 可防注入膨胀。",
+      "description": "状态 text 的最大字符数；0 = 不限（默认，信任）。状态会注入每个同伴的 list 输出，设为 N>0 可防注入膨胀。",
       "default": 0,
       "min": 0
     },

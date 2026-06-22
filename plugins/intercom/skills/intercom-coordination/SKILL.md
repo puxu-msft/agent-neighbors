@@ -1,12 +1,12 @@
 ---
 name: intercom-coordination
-description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another peer, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
+description: Coordinate work with other concurrent Claude Code sessions in the same repository using the intercom plugin. Use this when you receive an injected message from another peer, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
 allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list, mcp__plugin_intercom_chat__status, mcp__plugin_intercom_chat__query, mcp__plugin_intercom_chat__lock, mcp__plugin_intercom_chat__lock_list, mcp__plugin_intercom_chat__list_rooms, mcp__plugin_intercom_chat__list_room_members, mcp__plugin_intercom_chat__manage_room, mcp__plugin_intercom_chat__update_room_members
 ---
 
-# 与项目内其他 Claude 会话协作（neighbors）
+# 与项目内其他 Claude 会话协作（intercom）
 
-同一仓库可能有多个 Claude Code 会话并行工作。用 neighbors MCP 工具协调，避免重复劳动与冲突。
+同一仓库可能有多个 Claude Code 会话并行工作。用 intercom MCP 工具协调，避免重复劳动与冲突。
 
 你的别名在会话启动时分配（上下文中："你是同伴 **X**"）。下列调用中的 `from`/`as` 都填这个别名。
 

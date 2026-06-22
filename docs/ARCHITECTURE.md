@@ -1,4 +1,4 @@
-# Neighbors 架构（当前实现）
+# Intercom 架构（当前实现）
 
 > 本文是**当前实现**的单一权威说明。源码真值在 `plugins/intercom/lib/`；`docs/archive/` 下的设计/计划是逐特性的**时点快照**（含已被取代的命名与方案），仅供溯源，与本文冲突时以本文为准。
 
@@ -43,12 +43,12 @@
 
 ## 4. 作用域与锚定（`plugins/intercom/lib/paths.mjs`）
 
-两个会话"互为同伴" ⟺ 解析出的 neighbors 锚相同（Redis 后端则 ⟺ namespace 相同，§5）。
+两个会话"互为同伴" ⟺ 解析出的 intercom 锚相同（Redis 后端则 ⟺ namespace 相同，§5）。
 
 - **默认 `worktree`**：git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 作锚（同工作树子目录共享）；非 git 用项目目录。同一仓库不同 worktree **默认隔离**。
-- **`repo`（opt-in，`SCOPE=repo`）**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree 共享一个 neighbors 空间。跨 worktree 互通要求**每个参与 worktree 都设 `SCOPE=repo`**。
+- **`repo`（opt-in，`SCOPE=repo`）**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree 共享一个 intercom 空间。跨 worktree 互通要求**每个参与 worktree 都设 `SCOPE=repo`**。
 
-会话本地 FS 标记目录：`<锚>/.claude/neighbors/`（阶段1 收口后域数据全在 Redis；此目录现仅留会话本地标记文件，如 `.watch/<sid>.pid` idle-watcher 单例 pid——本机作用域、非跨机域数据。channel-centric A1 已删 `.channel/<sid>.live` 频道活性标记，去重子系统蒸发）。
+会话本地 FS 标记目录：`<锚>/.claude/intercom/`（阶段1 收口后域数据全在 Redis；此目录现仅留会话本地标记文件，如 `.watch/<sid>.pid` idle-watcher 单例 pid——本机作用域、非跨机域数据。channel-centric A1 已删 `.channel/<sid>.live` 频道活性标记，去重子系统蒸发）。
 
 ## 5. 存储抽象层（`plugins/intercom/lib/storage/`）
 
@@ -99,7 +99,7 @@
 - **原子写**：单 Lua（Redis 单线程仲裁）。
 - **跨机正确性**：① `_order=seq` 全序；② liveness 全部时间取服务端 `redis.call('TIME')`（单时钟）；③ 键前缀 namespace=跨机稳定 **repoKey**（`INTERCOM_NAMESPACE` || git 根提交哈希前 16 hex || `local`），`{repoKey}` 哈希标签使同 namespace 键落同 slot；④ publish/claim/lock 全单 Lua 原子。
 - **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `self`。
-- **哈希标签 = 单 slot 架构约束（显式）**：neighbors Redis 是「单实例 / 单 slot」假设。键前缀 `intercom:{<namespaceKey>}:` 的哈希标签 `{<namespaceKey>}` 使**同一 namespace 的全部键落同一个 cluster slot**（`<sid>:<rid>` 等在 `}` 外的段不影响 slot 计算）。这是多键 Lua 原子的前提——`publish`（INCR `msg:seq` + ZADD + HSET 跨多键）、`acquireExclusive`、`addMemberWithBaseline`（跨 `room:z`/`room:members`/`room:member:<sid>`/`room:cur:*`）等核心正确性原语全靠同 slot 才能单 Lua 原子。**横向扩展靠多 namespace 分片**（不同 repo 天然不同 namespaceKey → 不同 slot），**非单 namespace 内分片**。设计取舍：多键 Lua 原子（核心正确性来源）优先于臆测的 cluster 扩展。
+- **哈希标签 = 单 slot 架构约束（显式）**：intercom Redis 是「单实例 / 单 slot」假设。键前缀 `intercom:{<namespaceKey>}:` 的哈希标签 `{<namespaceKey>}` 使**同一 namespace 的全部键落同一个 cluster slot**（`<sid>:<rid>` 等在 `}` 外的段不影响 slot 计算）。这是多键 Lua 原子的前提——`publish`（INCR `msg:seq` + ZADD + HSET 跨多键）、`acquireExclusive`、`addMemberWithBaseline`（跨 `room:z`/`room:members`/`room:member:<sid>`/`room:cur:*`）等核心正确性原语全靠同 slot 才能单 Lua 原子。**横向扩展靠多 namespace 分片**（不同 repo 天然不同 namespaceKey → 不同 slot），**非单 namespace 内分片**。设计取舍：多键 Lua 原子（核心正确性来源）优先于臆测的 cluster 扩展。
 - **flush-safe 假设（给未来的警示）**：当前键名体系（含 R1–R4 的键名重构）建立在「**pre-deployment、无持久用户数据、可 FLUSHDB namespace**」之上——故改键名无需迁移脚本 / RENAME / compat 层，旧键名（如 `kv:self`/`kv:status`/`kv:cont`/`kv:alias`/`kv:roomcur`/`rooms`/`member:*`）在开发 Redis 里成无害孤儿（新代码不碰，可手动 `SCAN+DEL` 清）。**未来若已上线再做键名重构，不可盲目 FLUSHDB**——须迁移已部署的持久数据（私信 / 房间史 / 锁 / 别名认领）。
 - **keyspace 通知 db 号从 URL 解析**：pump / WatchPort 的 keyspace 订阅通道前缀 `__keyspace@<db>__:` 的 `<db>` 由 `conn.mjs::keyspaceDb()` 从 redis URL 的 path 段解析（`redis://host:6379/3` → db 3，无 path → db 0），单一真源 `keyspaceChannelPrefix()` 供 `watch.mjs` 与 `channel-server.impl.mjs` 消费。**`keyspaceDb()` 与 node-redis `createClient({url})` 同源**：node-redis 用 `Number(pathname.slice(1))` 取 db 并经 redis `SELECT` 落整数（浮点向下取整），`keyspaceDb()` 照搬该语义，使 keyspace 通道 db 恒等于 node-redis 实际 SELECT 的 db——硬编码 `__keyspace@0__` 会在非 0 db 下漏掉一切通知（退化纯轮询），此解析消除该隐式 db0 契约。
 ## 6. 身份、在线发现与三态存活
@@ -138,9 +138,9 @@
 - **解散=封闭（closed），非删除**：`manage_room(room, closed:true)` 标 `closed` → 此后 `send` 到该房间报错（拒发），但历史照常保留（受 §12 房间保留期 GC），成员仍可 `query` 补读、可 leave；`closed:false` 重开。
 - **per-(会话,房间)双水位拆两键**：`room:cur:chan:<sid>:<rid>`（channel 写）/ `room:cur:hook:<sid>:<rid>`（钩子写；R2 前名为 `kv:roomcur:chan/hook:*`）——单写者隔离，绝不合一键两字段。投递分轨：channel 投 `_order>chan` 中 wake:true 的、钩子投 `_order>hook` 中 wake:false 的，各自单调推过一切（跳过另一类、跳过自己发的）→ 无 stranding、无双显。**广播双水位即 `rid=__project__` 的这两键**（B2：旧 `bccur:chan/hook` + `cursor.mjs` 已删，广播收口进房间双水位）。`RoomStore` 拥有这两键（吸收原 `lib/roomcursor.mjs`，R2 后该文件已删）。
 
-## 8. channel 推送服务器（server 名 `channel`；`neighbors` 插件的第二个 server；`plugins/intercom/mcp/channel-server.mjs`）
+## 8. channel 推送服务器（server 名 `channel`；`intercom` 插件的第二个 server；`plugins/intercom/mcp/channel-server.mjs`）
 
-与 `chat`（§7）同属 `neighbors` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把同伴新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复同伴走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
+与 `chat`（§7）同属 `intercom` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把同伴新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复同伴走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
 
 - **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：**Redis keyspace 通知**触发（`subscribeKeyspace`，~50ms 去抖）+ ~2s 短轮询兜底 tick。Redis 单后端下 `send` 是纯 Redis `publish`（ZADD `room:*:z` / `msg:inbox:*:z` 键）、永不写 FS 目录，故 pump 触发盯 Redis **keyspace 事件**而非旧 `fs.watch`：专用 pub/sub 连接（`getRedisClient().duplicate()`）+ best-effort `CONFIG SET notify-keyspace-events 'KEA'`，订阅本会话私信 `<prefix>msg:inbox:<sid>:new:z`（精确键，按 sid、不依赖 alias 就绪）+ **一切房间流 `<prefix>room:*:z` 的单 pattern `pSubscribe`**（含项目室 `room:__project__:z`=广播；§7a/§17 F6——成员变更无需重订阅：动态成员房间集的可见性由 pump 每轮重读 `room:member:<sid>` 实现，keyspace 只负责「有房间流变动就 poke」、pump 自按当前成员集过滤），收到任一事件 → 去抖 `pump`。**注**：node-redis v4 RESP2 下同连接混用 `subscribe`+`pSubscribe` 时无参 `unsubscribe()` 会死锁，故 cleanup 仅 `quit()`（OS/Redis 回收订阅）。keyspace best-effort（托管 Redis 可能禁 `CONFIG`，§17 平台3）→ 失败纯靠 ~2s 短轮询兜底（正确性保证）。channel-centric A1+B2：channel 投**一切 `wake:true`**（私信 + 任意房间，含项目室=广播）。扫信箱 `new`（仅未认领、`wake:true`、`from!==自己`）+ **本会话成员房间集**（含 `__project__`；每房间 `_order > room:cur:chan` 中 wake:true、非自己发的），按 `_order` 全序逐条经 `notifications/claude/channel` 推送。
 - **wake 正交投递（§3）**：channel 投一切 `wake:true`、钩子投一切 `wake:false`——按 wake 轴**互斥分轨、零重叠、无去重层**（旧 `DELIVERY_MODE`/`channelmark`/`chancursor`/`channelPushed` 去重子系统已删除）。
@@ -243,7 +243,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 
 ## 15. 约束与非目标
 
-- **文件系统**：`~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/neighbors/`（会话本地标记 `.watch`）须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。域数据全在 Redis（跨机），代价是依赖外部 Redis。
+- **文件系统**：`~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/intercom/`（会话本地标记 `.watch`）须 Linux 原生 FS（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。域数据全在 Redis（跨机），代价是依赖外部 Redis。
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名由服务器从会话 sid 解析（非模型自报）、仍非对抗防御；限频等是协作自律、非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **唤醒 best-effort（channel 中心）**：ambient 唤醒完全靠 `channel` 推送（§8，CC 平台触发回合）；漏一次（无补丁 / CC 崩在写入与渲染间）退回"下次活动钩子才投"、不丢，非保证送达。`lock(wait)` 同步阻塞超时返 ❌「可重试」（§10.2）；`send(expects_reply)` 已消解为线程化（放弃超时主动告知，已接受降级，§10.3）。

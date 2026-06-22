@@ -68,10 +68,10 @@ async function asAlias(alias, sid, fn) {
 }
 
 // ── list ──
-t('list 空态：返回无邻居消息（行为：选对消息，措辞自由可改）', async () => {
+t('list 空态：返回无同伴消息（行为：选对消息，措辞自由可改）', async () => {
   assert.equal(await handlers.list({}), noPeers())
 })
-t('list 把在线邻居逐行列出（结构：每邻居一行）', async () => {
+t('list 把在线同伴逐行列出（结构：每同伴一行）', async () => {
   await registerActive('jade-owl', 's2')
   const t = await handlers.list({})
   assert.ok(t.split('\n').some((l) => l.startsWith('- ') && l.includes('jade-owl')), '应有 jade-owl 的列表行')

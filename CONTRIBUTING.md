@@ -3,7 +3,7 @@
 ## 前置
 
 - **运行时：默认 bun、兼容 node**。MCP server 与钩子脚本默认用 **bun** 执行（userConfig `RUNTIME`，默认 `"bun"`、可设 `"node"`）。本地开发两者皆可：`bun test`（默认）或 `node --test`（须 **Node ≥ 22**，CI 跑 22/24）。依赖安装始终走 npm（须有 npm）。
-- **Linux 原生文件系统**：`.claude/neighbors/` 与 `~/.claude/sessions/` 依赖 `rename` 原子性与 `process.kill` 验活；WSL 勿放 `/mnt/c`。
+- **Linux 原生文件系统**：`.claude/intercom/` 与 `~/.claude/sessions/` 依赖 `rename` 原子性与 `process.kill` 验活；WSL 勿放 `/mnt/c`。
 - 整个 Node 项目在 `plugins/intercom/` 下。开发请 `cd plugins/intercom` 再装依赖：`npm install`。
 
 ## 开发循环

@@ -17,7 +17,7 @@ beforeEach(() => {
   delete process.env.CLAUDE_PLUGIN_OPTION_SCOPE
 })
 
-test('非 git：intercomDir = startDir/.claude/neighbors', () => {
+test('非 git：intercomDir = startDir/.claude/intercom', () => {
   assert.equal(intercomDir(), join(dir, '.claude', 'intercom'))
 })
 test('git repo：从子目录启动锚定到 repo 级 .claude', () => {

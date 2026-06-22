@@ -252,7 +252,7 @@ export function renderText(result, { now = Date.now() } = {}) {
   const out = []
   const head = result.mode === 'session' ? 'session id' : '别名'
   out.push(`${head} ${result.query}  ·  当前时间 ${nowStamp(now)}`)
-  out.push(`neighbors 目录：${result.intercomDir}`)
+  out.push(`intercom 目录：${result.intercomDir}`)
   // alias 模式下所有匹配会话同一别名 → 状态共享，置顶一次即可。session 模式（含前缀回退命中多个
   // 不同别名）下状态各异，改为在每个会话块内打印，避免只显示 sessions[0] 而丢掉其余。
   const status0 = result.sessions[0]?.status
@@ -291,7 +291,7 @@ export function renderAll(result, { now = Date.now() } = {}) {
   const isGlobal = result.mode === 'global'
   const n = (l) => ss.filter((d) => d.liveness === l).length
   out.push(`${isGlobal ? '全局会话' : '所有会话'} ${ss.length} 个（活跃 ${n('ENGAGED')} / 空闲卡死 ${n('AMBIGUOUS')} / 离线 ${n('DEAD')}）  ·  当前时间 ${nowStamp(now)}`)
-  if (!isGlobal) out.push(`neighbors 目录：${result.intercomDir}`)
+  if (!isGlobal) out.push(`intercom 目录：${result.intercomDir}`)
   if (result.registryStale) out.push('提示：PID 注册表疑似平台格式变更，存活判定可能失真。')
   const w = Math.max(8, ...ss.map((d) => (d.alias ?? '—').length))
   const line = (d) => {
@@ -391,7 +391,7 @@ export async function runCli(argv, { now = Date.now() } = {}) {
       const known = [...new Set((await listSelves()).map((s) => s.alias))].sort()
       err = `未找到别名「${opts.query}」的会话。` + (known.length ? `\n本项目已知别名：${known.join('、')}` : '')
     }
-    if (result.intercomDir) err += `\nneighbors 目录：${result.intercomDir}`
+    if (result.intercomDir) err += `\nintercom 目录：${result.intercomDir}`
     return { code: 1, out: '', err }
   }
   const out = (opts.all || opts.global) ? renderAll(result, { now }) : renderText(result, { now })

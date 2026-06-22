@@ -1,15 +1,15 @@
-# Subagent 与 Neighbors（边界 · 探索 · 方案）
+# Subagent 与 Intercom（边界 · 探索 · 方案）
 
 > **决策(2026-06-15):subagent 不作为通信参与方,本插件不为其加支持。**
 > 本文记录该决策的依据:为什么 subagent 当不了同伴(探索发现 §1–2)、若将来要支持有哪些可行方案及取舍(§3),以及现状下的实用建议(§4)。结论以本文为准;与早期对话/归档冲突时以本文 + `ARCHITECTURE.md` 为准。
 
-"subagent" 指经 Agent/Task 工具从某会话内派生的子代理;"同伴/会话"指独立的交互式 Claude Code 会话(neighbors 的一等公民)。
+"subagent" 指经 Agent/Task 工具从某会话内派生的子代理;"同伴/会话"指独立的交互式 Claude Code 会话(intercom 的一等公民)。
 
 ---
 
 ## 1. 探索发现:subagent 为何不是同伴
 
-neighbors 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在**会话级**生命周期钩子(`SessionStart`/`PostToolUse`/`Stop`,见 `hooks/hooks.json`)与进程注册表上。subagent 走的是**会话内纵向**生命周期,四个依赖逐一不满足:
+intercom 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在**会话级**生命周期钩子(`SessionStart`/`PostToolUse`/`Stop`,见 `hooks/hooks.json`)与进程注册表上。subagent 走的是**会话内纵向**生命周期,四个依赖逐一不满足:
 
 | 依赖 | 一等同伴怎么来 | subagent 的情况 |
 |---|---|---|
@@ -18,13 +18,13 @@ neighbors 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在
 | **在线发现** | `~/.claude/sessions/<pid>.json` 进程注册表 + `process.kill(pid,0)` 验活(`§5`) | subagent 不单独注册 pid → `list` 看不到它;别人发给"它别名"的私信进一个**无人读的 inbox** |
 | **idle 唤醒** | 会话自武装 watcher,退出经 `task-notification` 唤醒(`§8`) | 唤醒契约面向**交互会话**;subagent 跑到底即退出,无此一环。经调查(`exp/notify-mechanism/`、`exp/ide-ws/`)本地不存在"外部注入 prompt 并触发回合"的通道 |
 
-额外一刀:用 `isolation: "worktree"` 派生的 subagent 解析到**不同 `.claude` 锚点**(`§3` 默认 worktree 隔离),即使其他依赖都成立也落在另一个 neighbors 空间,与宿主同伴完全互不可见(除非各 worktree 都设 `SCOPE=repo`)。
+额外一刀:用 `isolation: "worktree"` 派生的 subagent 解析到**不同 `.claude` 锚点**(`§3` 默认 worktree 隔离),即使其他依赖都成立也落在另一个 intercom 空间,与宿主同伴完全互不可见(除非各 worktree 都设 `SCOPE=repo`)。
 
 > 工具可见性前提:`mcp__plugin_intercom_chat__*` 须在该 `subagent_type` 的工具集内。通用 agent(`*`)有;`Explore`、`code-reviewer` 等受限 agent 默认没有,根本调不到。非 worktree 的 subagent 与宿主**同 cwd → 同锚点、同 MCP 连接、继承同 env**,故"能调到工具"时命中的就是宿主同伴那张目录。
 
 ## 2. 分方向真值表:发得出,收不进
 
-"subagent 不能与 neighbors 通信"需要**分方向**才准确:
+"subagent 不能与 intercom 通信"需要**分方向**才准确:
 
 | 方向 | 能否 | 机理 |
 |---|---|---|
@@ -39,7 +39,7 @@ neighbors 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在
 
 ### 方案 C — 内建编排(Workflow + 返回值 + schema)　【推荐:优先用这个】
 
-不走 neighbors,用 Claude Code 既有的 parent↔subagent 一等通道:
+不走 intercom,用 Claude Code 既有的 parent↔subagent 一等通道:
 
 - 父→子:Agent 的 `prompt`(派生时全量给)、`SendMessage`(续跑已有上下文)。
 - 子→父:subagent 的**最终消息即返回值**,可加 `schema` 强约束结构。
@@ -65,18 +65,18 @@ subagent 借宿主别名,只读优先、必要时代发;回路经宿主闭合(�
 
 ### 方案 B — 另起一组 poll 式 "team" 工具　【真要双向才做】
 
-**只复用 neighbors 的原子文件底座,不复用其会话身份/钩子投递**(后两者正是 §1 的根因)。换成派生树形态:
+**只复用 intercom 的原子文件底座,不复用其会话身份/钩子投递**(后两者正是 §1 的根因)。换成派生树形态:
 
 - 独立 MCP server(如 server 键 `team`),工具 `team_send` / `team_recv` / `team_roster`。
 - **身份**=父在 prompt 里显式分配的 `team_id` + `member` 串(无 `.self`、无别名生成、无 pid 注册)。
 - **投递**=poll:`team_recv(team_id, member)` 读取并推进该成员游标(子代理在检查点主动调,父规定节奏)。
-- **作用域**=`.claude/neighbors/teams/<team_id>/`,按 team 生命周期 GC,与会话解耦。
+- **作用域**=`.claude/intercom/teams/<team_id>/`,按 team 生命周期 GC,与会话解耦。
 - **无 idle 唤醒**——对编排式 subagent 是伪需求,直接删整块。
 
 | 优点 | 缺点 |
 |---|---|
 | 绕开全部会话级依赖;真双向,含兄弟↔兄弟 | 新代码+新维护面+**新失败模式**(子代理忘 `team_recv`=漏消息) |
-| 与 neighbors 语义解耦,不污染既有模型 | 仅事件 poll、无 push;收益窄;能力与 Workflow(方案 C)显著重叠 |
+| 与 intercom 语义解耦,不污染既有模型 | 仅事件 poll、无 push;收益窄;能力与 Workflow(方案 C)显著重叠 |
 
 **适用:** 多个并发兄弟在各自运行**途中**需对彼此进度实时反应,且数据流**无法预先编排**——窄而少见。
 
@@ -102,7 +102,7 @@ subagent 借宿主别名,只读优先、必要时代发;回路经宿主闭合(�
 - 不要调 status 覆盖宿主状态,除非你确实代表宿主在做这件事(status 原子覆盖只留最新,会冲掉宿主真实状态)。
 ```
 
-**B. 要它绕开(完全不碰 neighbors)** —— 三选一,按彻底程度:
+**B. 要它绕开(完全不碰 intercom)** —— 三选一,按彻底程度:
 
 1. **不授予工具(最常用)**:用工具集不含 `mcp__plugin_intercom_chat__*` 的 `subagent_type`(如 `Explore`)。调不到,零干扰。
 2. **worktree 隔离(最彻底)**:`isolation: "worktree"` → 不同锚点,自动断开。
@@ -116,4 +116,4 @@ subagent 借宿主别名,只读优先、必要时代发;回路经宿主闭合(�
 
 ## 5. 重启该决策的条件
 
-仅当出现**反复的、无法用 Workflow(方案 C)预先编排的并发兄弟实时协调需求**时,才重新评估;届时走**方案 B**(独立 server、不复用 neighbors 身份/投递),并以 brainstorm + 验收正式立项。在此之前,本插件对 subagent 的立场是:**非同伴,不加支持**(`ARCHITECTURE §12` 非目标的延伸)。
+仅当出现**反复的、无法用 Workflow(方案 C)预先编排的并发兄弟实时协调需求**时,才重新评估;届时走**方案 B**(独立 server、不复用 intercom 身份/投递),并以 brainstorm + 验收正式立项。在此之前,本插件对 subagent 的立场是:**非同伴,不加支持**(`ARCHITECTURE §12` 非目标的延伸)。

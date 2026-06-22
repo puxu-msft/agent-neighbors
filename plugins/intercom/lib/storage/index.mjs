@@ -40,6 +40,6 @@ export async function assertBackendReady() {
   try {
     await getRedisClient()
   } catch (e) {
-    throw new Error(`Redis 不可达（${url}）：${e?.message || e}。请启动 Redis（neighbors 为 Redis 单后端，无 FS 回退）。`)
+    throw new Error(`Redis 不可达（${url}）：${e?.message || e}。请启动 Redis（intercom 为 Redis 单后端，无 FS 回退）。`)
   }
 }
