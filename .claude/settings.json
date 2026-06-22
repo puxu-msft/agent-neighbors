@@ -3,12 +3,12 @@
     "allow": [
       "Read(//**)",
       "Skill",
-      "mcp__plugin_neighbors_chat__list",
-      "mcp__plugin_neighbors_chat__status",
-      "mcp__plugin_neighbors_chat__send",
-      "mcp__plugin_neighbors_chat__query",
-      "mcp__plugin_neighbors_chat__lock_list",
-      "mcp__plugin_neighbors_chat__lock"
+      "mcp__plugin_intercom_chat__list",
+      "mcp__plugin_intercom_chat__status",
+      "mcp__plugin_intercom_chat__send",
+      "mcp__plugin_intercom_chat__query",
+      "mcp__plugin_intercom_chat__lock_list",
+      "mcp__plugin_intercom_chat__lock"
     ],
     "additionalDirectories": []
   },
@@ -19,7 +19,7 @@
     "ecc": {
       "source": { "source": "github", "repo": "affaan-m/ECC" }
     },
-    "neighbors-marketplace": {
+    "intercom-marketplace": {
       "source": { "source": "directory", "path": "." }
     },
     "superpowers-marketplace": {
@@ -30,8 +30,8 @@
     "claude-api@anthropic-agent-skills": true,
     "ecc@ecc": true,
     "hookify@claude-plugins-official": true,
-    "neighbors@neighbors-marketplace": true,
-    "neighbors-channel@neighbors-marketplace": false,
+    "intercom@intercom-marketplace": true,
+    "intercom-channel@intercom-marketplace": false,
     "serena@claude-plugins-official": true,
     "superpowers@superpowers-marketplace": true
   },
@@ -41,7 +41,7 @@
     "channel"
   ],
   "pluginConfigs": {
-    "neighbors@neighbors-marketplace": {
+    "intercom@intercom-marketplace": {
       "options": {
         "STORAGE_BACKEND": "redis://127.0.0.1:6379"
       }

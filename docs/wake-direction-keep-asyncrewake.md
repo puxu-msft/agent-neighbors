@@ -50,14 +50,14 @@
 
 ## 5. 唯一真实的「放弃」:一条冗余唤醒路径
 
-今天 channel 活着时 idle-rewake 是**让位**的([idle-rewake.mjs:24](../plugins/neighbors/scripts/idle-rewake.mjs#L24)),所以两者并非并跑互备,而是「channel 醒、asyncRewake 退」。退役 channel = 把唯一 waker 从 channel 换回 asyncRewake。失去的是「万一 asyncRewake 在某 CC 版本失灵时 channel 作后备」这层冗余——但这层冗余**自身更脆**(需打补丁、ToS 风险、版本一升即失效、同样依赖未文档化内部),而 asyncRewake 不需补丁、更可移植。只有在「实测 asyncRewake 在你的 CC 版本漏唤醒」时才构成实际损失,而那本就该单独定位。
+今天 channel 活着时 idle-rewake 是**让位**的([idle-rewake.mjs:24](../plugins/intercom/scripts/idle-rewake.mjs#L24)),所以两者并非并跑互备,而是「channel 醒、asyncRewake 退」。退役 channel = 把唯一 waker 从 channel 换回 asyncRewake。失去的是「万一 asyncRewake 在某 CC 版本失灵时 channel 作后备」这层冗余——但这层冗余**自身更脆**(需打补丁、ToS 风险、版本一升即失效、同样依赖未文档化内部),而 asyncRewake 不需补丁、更可移植。只有在「实测 asyncRewake 在你的 CC 版本漏唤醒」时才构成实际损失,而那本就该单独定位。
 
 ## 6. 收益与删除清单
 
 - **删掉**:`channel-server.mjs`/`.impl.mjs`、`chancursor.mjs`、`channelmark.mjs`、`DELIVERY_MODE` 配置 + on-stop/on-post 的去重分支 + idle-rewake 的 `channelLive` 让位、`.mcp.json` 的 channel server 注册、`tools/channels-patch` 整套补丁依赖。
 - **结果**:一本游标、一个 committer(钩子)、**零去重、零 best-effort 不安全边**(那个「推没推到却抑制了显示」的隐患彻底消失)、每会话少一个常驻 MCP 进程、**不再需要打补丁**。
 
-**保留警告**:`_exit-on-disconnect.mjs` 是 chat + channel **共享**的([neighbors-server.impl.mjs:262](../plugins/neighbors/mcp/neighbors-server.impl.mjs#L262) 也用它防 WSL 孤儿),**保留**,只摘 channel 那处调用。
+**保留警告**:`_exit-on-disconnect.mjs` 是 chat + channel **共享**的([intercom-server.impl.mjs:262](../plugins/intercom/mcp/intercom-server.impl.mjs#L262) 也用它防 WSL 孤儿),**保留**,只摘 channel 那处调用。
 
 **建议保留回退旋钮**:asyncRewake 退役后变成承重唯一路径,建议保留 `IDLE_WAKE_MODE=agent`(旧版 task-notification 自武装)作为显式回退,以防个别 CC 版本 asyncRewake 抽风——这条不需补丁,是比 channel 更合适的「真后备」。
 
@@ -92,7 +92,7 @@ idle-rewake 脚本本身**不 spawn 任何后台任务**,它就是 CC 替它在�
 
 ### 7.4 多钩子不会产生多 waiter
 
-SessionStart 武装一次 + Stop 每轮重武装,看似会堆出多个 idle-rewake 进程,但被单例 pidfile 严格挡住:[idle-rewake.mjs:25](../plugins/neighbors/scripts/idle-rewake.mjs#L25) `if (!claimWatchPid(sid)) process.exit(0)`。`claimWatchPid` 用 `O_EXCL` 原子认领 `.watch/<sid>.pid`,本机已有存活持有者 → 新进程立即 `exit 0` 认输。任何时刻恰好一个在阻塞。这是修过的真 bug([watch.mjs:40](../plugins/neighbors/lib/watch.mjs#L40) 注释:「闭合 check-then-act 竞态,曾致同会话重复 ambient watcher」)。agent 模式 `watcher-run.mjs` 共用同一把锁。机器作用域单例(pidfile 带 `machineId`)。
+SessionStart 武装一次 + Stop 每轮重武装,看似会堆出多个 idle-rewake 进程,但被单例 pidfile 严格挡住:[idle-rewake.mjs:25](../plugins/intercom/scripts/idle-rewake.mjs#L25) `if (!claimWatchPid(sid)) process.exit(0)`。`claimWatchPid` 用 `O_EXCL` 原子认领 `.watch/<sid>.pid`,本机已有存活持有者 → 新进程立即 `exit 0` 认输。任何时刻恰好一个在阻塞。这是修过的真 bug([watch.mjs:40](../plugins/intercom/lib/watch.mjs#L40) 注释:「闭合 check-then-act 竞态,曾致同会话重复 ambient watcher」)。agent 模式 `watcher-run.mjs` 共用同一把锁。机器作用域单例(pidfile 带 `machineId`)。
 
 > 注:transient 等待(lock/reply 的 `.waits`)不走 ambient pidfile 单例,而是另算 `MAX_TRANSIENT_WATCHERS`(默认 4)——那是另一类配额,与 ambient 单例两套,别混。
 

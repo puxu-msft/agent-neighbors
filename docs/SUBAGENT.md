@@ -20,7 +20,7 @@ neighbors 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在
 
 额外一刀:用 `isolation: "worktree"` 派生的 subagent 解析到**不同 `.claude` 锚点**(`§3` 默认 worktree 隔离),即使其他依赖都成立也落在另一个 neighbors 空间,与宿主同伴完全互不可见(除非各 worktree 都设 `SCOPE=repo`)。
 
-> 工具可见性前提:`mcp__plugin_neighbors_chat__*` 须在该 `subagent_type` 的工具集内。通用 agent(`*`)有;`Explore`、`code-reviewer` 等受限 agent 默认没有,根本调不到。非 worktree 的 subagent 与宿主**同 cwd → 同锚点、同 MCP 连接、继承同 env**,故"能调到工具"时命中的就是宿主同伴那张目录。
+> 工具可见性前提:`mcp__plugin_intercom_chat__*` 须在该 `subagent_type` 的工具集内。通用 agent(`*`)有;`Explore`、`code-reviewer` 等受限 agent 默认没有,根本调不到。非 worktree 的 subagent 与宿主**同 cwd → 同锚点、同 MCP 连接、继承同 env**,故"能调到工具"时命中的就是宿主同伴那张目录。
 
 ## 2. 分方向真值表:发得出,收不进
 
@@ -104,7 +104,7 @@ subagent 借宿主别名,只读优先、必要时代发;回路经宿主闭合(�
 
 **B. 要它绕开(完全不碰 neighbors)** —— 三选一,按彻底程度:
 
-1. **不授予工具(最常用)**:用工具集不含 `mcp__plugin_neighbors_chat__*` 的 `subagent_type`(如 `Explore`)。调不到,零干扰。
+1. **不授予工具(最常用)**:用工具集不含 `mcp__plugin_intercom_chat__*` 的 `subagent_type`(如 `Explore`)。调不到,零干扰。
 2. **worktree 隔离(最彻底)**:`isolation: "worktree"` → 不同锚点,自动断开。
 3. **prompt 明令**:通用 agent 也想用但只读——禁止 `send`/`status`,只允许 `list`/`query`。
 

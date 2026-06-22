@@ -19,7 +19,7 @@
 - reply:`{ id:'reply-<reqId>', kind:'reply', reqId, responder, sinceId, deadline }`
 - **id 确定性**(同资源/同 reqId → 覆盖,幂等重武装);**deadline = 绝对 epoch ms**,由 handler(有 env)算好写入,hook **不重算**(hook 可能拿不到 timeout 配置)。
 
-**(b) handler 分支**(MCP server `neighbors-server.mjs::lockAcquireText` / `send-core.mjs::sendMessage`;两进程均有 `CLAUDE_CODE_SESSION_ID` env → sid,已实测确认):
+**(b) handler 分支**(MCP server `intercom-server.mjs::lockAcquireText` / `send-core.mjs::sendMessage`;两进程均有 `CLAUDE_CODE_SESSION_ID` env → sid,已实测确认):
 - `idleWakeMode()==='hook'`(默认):写 wait 记录 + 返回「结束本回合即可,满足时自动唤醒;醒后再 re-check/re-acquire」——**不引用任何 Bash/watcher-run**。sid 不可得 → 回退 agent 文案(不写错址 wait)。cap 超 `maxTransientWatchers()` → 回退 agent 文案。
 - `agent` 模式:**byte-unchanged**(现 watcher-run 指令,已 live 验证,绝不回归;snapshot 测试钉死)。
 

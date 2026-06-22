@@ -18,15 +18,15 @@
 
 | 关注点 | 文件 |
 |---|---|
-| 路径解析 / 作用域锚定 | `plugins/neighbors/lib/paths.mjs` |
-| 存储（file-per-message / maildir / 原子写） | `plugins/neighbors/lib/store.mjs` |
-| 在线发现 / 注册表韧性 | `plugins/neighbors/lib/sessions.mjs` |
-| 投递 / 未读收集 / 渲染 | `plugins/neighbors/lib/deliver.mjs` |
-| 发送核心（写消息，两 server 共用） | `plugins/neighbors/lib/send-core.mjs` |
-| GC（广播水位线 / cur / 死会话） | `plugins/neighbors/lib/gc.mjs` |
-| 配置解析 | `plugins/neighbors/lib/config.mjs` |
-| 限频 | `plugins/neighbors/lib/ratelimit.mjs` |
-| 钩子 | `plugins/neighbors/scripts/on-{session-start,post-tool-use,stop}.mjs` |
-| idle 唤醒 / watcher | `plugins/neighbors/scripts/{idle-rewake,watcher-run}.mjs` |
-| MCP 工具（chat: send/list/status/query/lock） | `plugins/neighbors/mcp/neighbors-server.mjs` |
-| channel 实时推送（push，插件内置第二 server） | `plugins/neighbors/mcp/channel-server.mjs` |
+| 路径解析 / 作用域锚定 | `plugins/intercom/lib/paths.mjs` |
+| 存储（file-per-message / maildir / 原子写） | `plugins/intercom/lib/store.mjs` |
+| 在线发现 / 注册表韧性 | `plugins/intercom/lib/sessions.mjs` |
+| 投递 / 未读收集 / 渲染 | `plugins/intercom/lib/deliver.mjs` |
+| 发送核心（写消息，两 server 共用） | `plugins/intercom/lib/send-core.mjs` |
+| GC（广播水位线 / cur / 死会话） | `plugins/intercom/lib/gc.mjs` |
+| 配置解析 | `plugins/intercom/lib/config.mjs` |
+| 限频 | `plugins/intercom/lib/ratelimit.mjs` |
+| 钩子 | `plugins/intercom/scripts/on-{session-start,post-tool-use,stop}.mjs` |
+| idle 唤醒 / watcher | `plugins/intercom/scripts/{idle-rewake,watcher-run}.mjs` |
+| MCP 工具（chat: send/list/status/query/lock） | `plugins/intercom/mcp/intercom-server.mjs` |
+| channel 实时推送（push，插件内置第二 server） | `plugins/intercom/mcp/channel-server.mjs` |

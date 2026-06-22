@@ -5,33 +5,33 @@
 ## 0. 前置
 
 - `.claude/neighbors/` 与 `~/.claude/sessions/` 须在 Linux 原生文件系统（WSL 勿放 `/mnt/c`）。
-- 运行时零依赖（MCP 已打包为 `mcp/neighbors-server.bundle.mjs`），无需 `npm install`。
+- 运行时零依赖（MCP 已打包为 `mcp/intercom-server.bundle.mjs`），无需 `npm install`。
 
 ## 1. 安装
 
 ```
 /plugin marketplace add /home/xp/src/neighbors
-/plugin install neighbors@neighbors-marketplace
+/plugin install intercom@intercom-marketplace
 ```
 然后**新开会话**让 hooks 与 MCP 生效。
 
 ## 2. MCP 服务器就绪
 
 - [x] **已真机验证（更名前的旧工具名）**：新会话中 neighbors MCP 工具可用（当时为 `neighbors_send/list/status/read`）。**注**：工具已更名为 `send/list/status/read`、MCP server `neighbors`→`chat`，新名需重装后复验（见 §3）。
-- [x] **已真机验证**：SessionStart 注入身份（出现"你是同伴 **violet-crane**"），`neighbors:neighbors-coordination` skill 自动加载。
+- [x] **已真机验证**：SessionStart 注入身份（出现"你是同伴 **violet-crane**"），`intercom:intercom-coordination` skill 自动加载。
 - [x] **顺带验证 pid 活性发现**：磁盘存在一个已死会话 `indigo-fox` 的残留 `.self`/inbox/status，但 `list` 仅显示在线的 `violet-crane`——死会话被正确排除（残留元数据即 §12 延后清理项）。
 
 ## 3. 验收保留项 1 —— 真实工具 id（更名后需复验）
 
-skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 现为 `mcp__plugin_neighbors_chat__{send,list,status,read}`（去 leaf 前缀 + MCP server 改 `chat` 后）。
+skill `skills/intercom-coordination/SKILL.md` 的 `allowed-tools` 现为 `mcp__plugin_intercom_chat__{send,list,status,read}`（去 leaf 前缀 + MCP server 改 `chat` 后）。
 
-- [x] **历史真机验证（2026-06-13，会话 violet-crane，更名前）**：彼时真实 id = `mcp__plugin_neighbors_neighbors__neighbors_{list,send,status,read}`，**证实 id 结构 = `mcp__plugin_<插件名>_<.mcp.json server key>__<registerTool 名>`**。
-- [ ] **更名后需复验**：现 server key=`chat`、registerTool 名去前缀 → 按上述结构推导新 id = `mcp__plugin_neighbors_chat__{send,list,status,read}`，已据此更新 `allowed-tools`。重装后真机确认实际 id 与之一致（结构确定，风险低）。
+- [x] **历史真机验证（2026-06-13，会话 violet-crane，更名前）**：彼时真实 id = `mcp__plugin_intercom_neighbors__neighbors_{list,send,status,read}`，**证实 id 结构 = `mcp__plugin_<插件名>_<.mcp.json server key>__<registerTool 名>`**。
+- [ ] **更名后需复验**：现 server key=`chat`、registerTool 名去前缀 → 按上述结构推导新 id = `mcp__plugin_intercom_chat__{send,list,status,read}`，已据此更新 `allowed-tools`。重装后真机确认实际 id 与之一致（结构确定，风险低）。
 - [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `common/lib/config.mjs`。（注：本会话的 Bash 子进程未携带该 env，需在 neighbors 钩子内确认。）
 
 ## 4. 验收保留项 2 —— 命令与 skill 加载/触发
 
-- [ ] 输入 `/neighbors:neighbors` 能出现该命令；`/neighbors:neighbors list` 能驱动 Claude 调 `list` 并呈现同伴。
+- [ ] 输入 `/intercom:intercom` 能出现该命令；`/intercom:intercom list` 能驱动 Claude 调 `list` 并呈现同伴。
 - [ ] `neighbors-coordination` skill 在"多会话协作"信号下自动加载（见 §5），独立任务下不加载。
 
 ## 5. 两会话端到端

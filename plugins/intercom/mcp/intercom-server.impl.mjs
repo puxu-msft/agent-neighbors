@@ -1,0 +1,417 @@
+// 第三方依赖(SDK/zod)经 _deps.mjs 的 createRequire shim 解析(裸 ESM import 不走 NODE_PATH，实测会崩)。
+// 本 impl 仅由 bootstrap(intercom-server.mjs)在依赖就绪后动态 import，故顶层 import _deps 必成功。
+import { McpServer, StdioServerTransport, z } from './_deps.mjs'
+import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
+import { assertAlias, canonicalizeTarget } from '../lib/paths.mjs'
+import { shortRef } from '../lib/store.mjs'
+import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storage/index.mjs'
+import { repliedRefsBy } from '../lib/deliver.mjs'
+import { selectMessages } from '../lib/querycore.mjs'
+import { registryLooksStale } from '../lib/sessions.mjs'
+import { setStatus, listWithStatus } from '../lib/status.mjs'
+import { timeLabel } from '../lib/timefmt.mjs'
+import { statusMaxChars } from '../lib/config.mjs'
+import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff, lockHeldByMe, lockFree } from '../lib/locks.mjs'
+import { resolveAlias, aliasResolveBudget, aliasForSession } from '../lib/identity.mjs'
+import { sidForAlias } from '../lib/alias-claim.mjs'
+import { sendMessage } from '../lib/send-core.mjs'
+import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID } from '../lib/room.mjs'
+import { getWatchPort } from '../lib/storage/index.mjs'
+import { redisPrefix } from '../lib/storage/redis/conn.mjs'
+import { lockWaitTimeout } from '../lib/config.mjs'
+import { beat } from '../lib/heartbeat.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockHandedTo, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { diag } from '../lib/diag.mjs'
+
+// MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
+function sessionId() { return process.env.CLAUDE_CODE_SESSION_ID || null }
+
+// 该锁在 Redis 的键名（WatchPort 监听目标：持有者 release/handoff 写此键 → keyspace 事件触发谓词复查）。
+function lockKeyFor(target) { return `${redisPrefix()}lock:${lockId(target.ns, target.canonical)}` }
+
+// 房间名（rid）边界校验：与 assertRid 同则，非法 → illegalResource 包装（协议层 zod 已先拦，此为纵深）。
+function assertRoomRid(room) {
+  try { return assertRid(room) } catch (e) { throw new Error(illegalResource(e.message)) }
+}
+
+// lock(wait) 同步阻塞底座（§8.2，CRITICAL）。同步等到「可获取」再尝试 acquire，返回 ✅/❌（超时→❌可重试）。
+// 谓词「可获取」= lockHeldByMe(me)（已交接给我，notify=one handoff）∨ lockFree（空闲 ∨ 可回收 DEAD/超租约）。
+//   ① acquireExclusive 单 Lua 原子（locks.mjs）——不双授；
+//   ② 被交接者醒来 lockHeldByMe 读精确锁记录 holder===me → 直接持有、**不重抢**；
+//   ③ notify=all 是「惊群但无双授」：多等者同时醒、各自 acquireExclusive，至多一人 held=true、余者 ❌ 可重试。
+// 不做死锁检测。超时/被 CC 砍 → ❌「可重试」，模型自行重发 lock(wait)（决策 4：失败重试覆盖 CC 超时）。
+async function waitThenAcquire(target, from, sid, { ttl_s, note }) {
+  // 登记订阅：release notify=one 可原子交接给我；其阻塞谓词的 lockHeldByMe 分支命中即返 ✅（不重抢）。
+  await lockSubscribe(target.ns, target.canonical, { alias: from, sid })
+  try {
+    const { why } = await getWatchPort().waitForChange({
+      targets: [lockKeyFor(target)],
+      // 谓词每 tick / keyspace 事件复查：已交接给我 ∨ 锁可获取（空闲/可回收）。
+      predicate: async () =>
+        (await lockHeldByMe(target.ns, target.canonical, from)) ||
+        (await lockFree(target.ns, target.canonical)),
+      timeoutMs: lockWaitTimeout() * 1000,
+    })
+    // 命中可获取（preexisting/change）→ 先看是否已被交接给我（已持有、不重抢）。
+    if (why === 'preexisting' || why === 'change') {
+      if (await lockHeldByMe(target.ns, target.canonical, from)) {
+        diag(`lock wait→handed ns=${target.ns} res=${target.canonical} to=${from}`)
+        return lockHandedToYou({ resource: target.canonical, ns: target.ns })
+      }
+      // 否则尝试 acquire（acquireExclusive 单 Lua 原子；notify=all 惊群下至多一人 held）。
+      const r = await lockAcquire(target.ns, target.canonical, from, { ttlS: ttl_s || 0, note })
+      diag(`lock wait→acquire ns=${target.ns} res=${target.canonical} by=${from} held=${r.held}`)
+      if (r.held) return lockHeld({ resource: r.resource, ns: r.ns, from, reentrant: r.reentrant })
+      // 被别的醒来者抢先（惊群竞争）→ ❌ 可重试。
+      return lockWaitTimedOut({ resource: target.canonical, ns: target.ns, holder: r.holder })
+    }
+    // 超时 / 被 CC 砍调用（abort）→ 收尾再查一次 lockHeldByMe：交接恰在超时同刻落地时，锁可能已被交接给我
+    // （HANDOFF 在 waitForChange resolve 'timeout' 与本检查之间发生）→ 返 ✅「已交接、不重抢」，避免把已持有的锁误报为超时
+    // （否则模型重发 lock(wait) 虽靠重入自愈，但中间一拍被误告「未持有」；此检查消除该 liveness 误报与锁滞留）。
+    if (await lockHeldByMe(target.ns, target.canonical, from)) {
+      diag(`lock wait→handed-at-timeout ns=${target.ns} res=${target.canonical} to=${from}`)
+      return lockHandedToYou({ resource: target.canonical, ns: target.ns })
+    }
+    diag(`lock wait→timeout ns=${target.ns} res=${target.canonical} by=${from} why=${why}`)
+    return lockWaitTimedOut({ resource: target.canonical, ns: target.ns })
+  } finally {
+    // 等待结束（无论结果）拆除订阅：等者已不再阻塞，留着订阅会被后续 release 误交接给醒不来的会话。
+    // 用入口捕获的 sid（非 finally 时重读 env——并发会话可能已改 env，重读得 null 会令 hDel 崩）。
+    await lockUnsubscribe(target.ns, target.canonical, sid)
+  }
+}
+async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(channelAliasNotReady())
+  assertAlias(from)
+  let target, r
+  try {
+    target = canonicalizeTarget({ op, path })
+    r = await lockAcquire(target.ns, target.canonical, from, { ttlS: ttl_s || 0, note })
+  } catch (e) { throw new Error(illegalResource(e.message)) }
+  diag(`lock acquire ns=${r.ns} res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
+  if (r.held) return lockHeld({ resource: r.resource, ns: r.ns, from, reentrant: r.reentrant })
+  if (!wait) return `${lockNotHeld({ resource: r.resource, holder: r.holder, state: r.holderState })}${lockRetryHint()}`
+  // wait=true：同步阻塞在 WatchPort 直到可获取或超时（§8.2）。sid 入口捕获、贯穿等待（finally 不重读 env）。
+  return waitThenAcquire(target, from, sid, { ttl_s, note })
+}
+// 选 notify=one 的交接目标：to 指定 → 该别名；否则 FIFO 最早活订阅者。订阅者醒来由其阻塞谓词的 lockHeldByMe 命中。
+async function chooseHandoffTarget(target, to) {
+  const subs = await listLockSubscribers(target.ns, target.canonical) // 已滤 DEAD、FIFO
+  const cands = to ? subs.filter((s) => s.alias === to) : subs
+  return cands[0] || null
+}
+async function lockReleaseText({ op, path, notify = 'all', to }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(channelAliasNotReady())
+  assertAlias(from)
+  let target
+  try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
+  // notify=one：把锁原子交接给一个订阅者（ta 的阻塞谓词 lockHeldByMe 命中被唤醒、醒来即持有、不重抢）。
+  if (notify === 'one') {
+    const chosen = await chooseHandoffTarget(target, to)
+    if (chosen) {
+      const h = await lockHandoff(target.ns, target.canonical, from, chosen.alias)
+      if (h.handed) {
+        await lockUnsubscribe(target.ns, target.canonical, chosen.sid) // 被交接者已得锁，移出订阅
+        diag(`lock handoff ns=${target.ns} res=${target.canonical} from=${from} to=${chosen.alias}`)
+        return lockHandedTo({ resource: target.canonical, ns: target.ns, to: chosen.alias })
+      }
+      // handoff 失败（holder 已变 / 窄缝被抢）→ 退化 notify=all（下方），绝不发"已交接"误导
+    }
+    // 无合格交接目标 / handoff 失败 → 退化 all
+  }
+  // notify=all（默认 / 退化）：释放锁 + 清订阅（订阅者各自被 keyspace 唤醒、谓词 lockFree 命中重抢——惊群但无双授）。
+  let r
+  try { r = await lockRelease(target.ns, target.canonical, from) } catch (e) { throw new Error(illegalResource(e.message)) }
+  diag(`lock release ns=${target.ns} res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
+  if (r.released) {
+    for (const s of await listLockSubscribers(target.ns, target.canonical)) await lockUnsubscribe(target.ns, target.canonical, s.sid)
+    return lockReleased(r.resource)
+  }
+  if (r.reason === 'not-found') return lockNotFound(r.resource)
+  return lockNotYours({ resource: r.resource, holder: r.holder, from })
+}
+async function lockSubscribeText({ op, path }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(channelAliasNotReady())
+  assertAlias(from)
+  let target
+  try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
+  await lockSubscribe(target.ns, target.canonical, { alias: from, sid })
+  diag(`lock subscribe ns=${target.ns} res=${target.canonical} by=${from}`)
+  return lockSubscribed({ resource: target.canonical, ns: target.ns })
+}
+async function lockUnsubscribeText({ op, path }) {
+  const sid = sessionId()
+  const from = await resolveAlias(sid, aliasResolveBudget())
+  if (!from) throw new Error(channelAliasNotReady())
+  assertAlias(from)
+  let target
+  try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
+  await lockUnsubscribe(target.ns, target.canonical, sid)
+  diag(`lock unsubscribe ns=${target.ns} res=${target.canonical} by=${from}`)
+  return lockUnsubscribed({ resource: target.canonical, ns: target.ns })
+}
+
+export const handlers = {
+  // 薄委托：发送逻辑唯一实现在 lib/send-core.mjs（channel 的 reply 也走它）。
+  // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
+  // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from），与 channel reply 对称。
+  async send(a) {
+    const sid = sessionId()
+    const from = await resolveAlias(sid, aliasResolveBudget())
+    if (!from) throw new Error(channelAliasNotReady())
+    // H2（§17）：携带发送者 sid 作 self-skip 稳定身份（别名可回收复用、from 仅展示）。
+    return sendMessage({ ...a, from, fromSid: sid })
+  },
+  async list() {
+    const list = await listWithStatus()
+    if (list.length === 0) {
+      if (registryLooksStale()) return registryStale()
+      return noPeers()
+    }
+    const now = Date.now()
+    const rows = list.map((x) => ({ alias: x.alias, text: x.text, label: timeLabel(x.statusTs, now) }))
+    return listBlock({ anchor: currentTimeAnchor(now), rows })
+  },
+  async status({ text }) {
+    const from = await resolveAlias(sessionId(), aliasResolveBudget())
+    if (!from) throw new Error(channelAliasNotReady())
+    assertAlias(from)
+    const t = text ?? ''
+    const max = statusMaxChars() // 0=不限（默认信任）
+    if (max > 0 && t.length > max) throw new Error(statusTooLong({ len: t.length, max }))
+    await setStatus(sessionId(), from, t) // status 按 sid keyed（§2.1），记录内嵌 alias 作展示名
+    return statusUpdated(from)
+  },
+  async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {
+    if (before && after) throw new Error(queryCursorConflict())
+    // 视角：留空=自己（与 send 同源解析）。inbox 渠道决定看谁的信箱；unanswered 以此为应回复者。
+    const viewer = as || await resolveAlias(sessionId(), aliasResolveBudget())
+    if (viewer) assertAlias(viewer)
+    if (sender) assertAlias(sender)
+    const lim = Math.min(Math.max(Number.isInteger(limit) ? limit : 20, 1), 100)
+    const ms = getMessageStore()
+    // 定界
+    let scoped
+    if (channel === 'inbox') {
+      if (!viewer) throw new Error(channelAliasNotReady())
+      // 信箱按 sid keyed（§2.1）：viewer 别名 → 当前持有者 sid（自己看自己亦同——claim 记录存在）。
+      const viewerSid = await sidForAlias(viewer)
+      scoped = viewerSid ? [
+        ...await ms.list({ kind: 'inbox', sid: viewerSid, box: 'new' }),
+        ...await ms.list({ kind: 'inbox', sid: viewerSid, box: 'cur' }),
+      ] : []
+      // new∩cur 残留去重（崩溃残留：同 id 可能并存）——按 id 保一条
+      const seen = new Set(); scoped = scoped.filter((m) => m && m.id && !seen.has(m.id) && seen.add(m.id))
+    } else if (channel.startsWith('room:')) {
+      // 房间历史（§5）：query(channel="room:<rid>") 查室历史（加入后的补课通道）。未 GC 的全量历史，含 presence。
+      const rid = assertRoomRid(channel.slice('room:'.length))
+      if (!(await getRoomStore().exists(rid))) throw new Error(roomNotFound(rid))
+      scoped = await getRoomStore().list(rid)
+    } else {
+      scoped = await getRoomStore().list(PROJECT_RID)
+    }
+    // unanswered 需要 as 已回复集（仅当启用时扫，扫候选发件人 + 广播）
+    let repliedRefs = null
+    if (unanswered) {
+      const senders = [...new Set(scoped.filter((m) => m && m.expects_reply === true && m.from !== viewer).map((m) => m.from))]
+      repliedRefs = await repliedRefsBy(viewer, senders)
+    }
+    const r = selectMessages(scoped, { sender, contains, unanswered, viewer, repliedRefs, before, after, offset, limit: lim })
+    if (r.error === 'not-found') throw new Error(queryRefNotFound(r.ref))
+    if (r.error === 'ambiguous') throw new Error(queryRefAmbiguous(r.ref))
+    if (r.page.length === 0) return noMessages()
+    const now = Date.now()
+    const lines = r.page.map((m) => queryLine({
+      ref: shortRef(m.id), from: m.from,
+      to: (m.to === 'broadcast' || m.to === '#__project__') ? broadcastLabel() : m.to, // 项目室 presence 同显「广播」（B2）
+      label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '', body: m.body,
+    }))
+    const footer = r.footerDir ? queryPageFooter({ dir: r.footerDir, channel, ref: r.footerRef }) : ''
+    return queryBlock({ anchor: currentTimeAnchor(now), lines, footer })
+  },
+  // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
+  // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
+  async lock({ action, op, path, wait = false, ttl_s, note, notify, to }) {
+    if (action === 'acquire') return lockAcquireText({ op, path, wait, ttl_s, note })
+    if (action === 'release') return lockReleaseText({ op, path, notify, to })
+    if (action === 'subscribe') return lockSubscribeText({ op, path })
+    if (action === 'unsubscribe') return lockUnsubscribeText({ op, path })
+    throw new Error(unknownLockAction(action))
+  },
+  async lock_list() {
+    const ls = await lockList()
+    if (ls.length === 0) return noActiveLocks()
+    const rows = await Promise.all(ls.map(async (l) => ({
+      resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note,
+      subscribers: (await listLockSubscribers(l.ns, l.resource)).map((s) => s.alias),
+    })))
+    return lockListBlock({ anchor: currentTimeAnchor(Date.now()), rows })
+  },
+  // ── 房间工具（B1，§5）。全开放权限；from 由 sid 解析（不接受自报）。──
+  // list_rooms：名 + 描述 + 成员数 + 我是否在内。
+  async list_rooms() {
+    const rs = getRoomStore()
+    const mySid = sessionId()
+    const rids = await rs.listRooms()
+    if (rids.length === 0) return noRooms()
+    const rows = []
+    for (const rid of rids.sort()) {
+      const meta = (await rs.meta(rid)) || {}
+      rows.push({
+        rid, description: meta.description || '',
+        count: await rs.memberCount(rid),
+        mine: mySid ? await rs.isMember(rid, mySid) : false,
+        closed: meta.closed === '1',
+      })
+    }
+    return roomsBlock({ anchor: currentTimeAnchor(Date.now()), rows })
+  },
+  // list_room_members：列某房间成员（sid→alias 展示）。
+  async list_room_members({ room }) {
+    const rid = assertRoomRid(room)
+    const rs = getRoomStore()
+    if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
+    const sids = await rs.members(rid)
+    if (sids.length === 0) return noRoomMembers(rid)
+    const members = []
+    for (const s of sids) members.push((await aliasForSession(s)) || s) // 解析不到展示名（死会话残留）→ 退回 sid
+    members.sort()
+    return roomMembersBlock({ anchor: currentTimeAnchor(Date.now()), rid, members })
+  },
+  // manage_room：建房（创建者自动加入 + 发 join presence）/ 改 description / 置 closed（解散/重开）。
+  async manage_room({ room, description = undefined, closed = undefined }) {
+    const sid = sessionId()
+    const from = await resolveAlias(sid, aliasResolveBudget())
+    if (!from) throw new Error(channelAliasNotReady())
+    const rid = assertRoomRid(room)
+    const r = await manageRoom({ rid, description, closed, creatorSid: sid }) // r.created 原子（M1：SADD-returns-1）
+    if (r.created) {
+      await addMember({ rid, sid, presence: true, fromAlias: from, whoAlias: from }) // 创建者自动加入（写 join 基线后标可见）+ 发 join presence
+      diag(`room create rid=${rid} by=${from}`)
+      return roomCreated({ rid })
+    }
+    diag(`room update rid=${rid} by=${from} closed=${closed}`)
+    if (closed === true) return roomClosedNow({ rid })
+    if (closed === false) return roomReopened({ rid })
+    return roomUpdated({ rid })
+  },
+  // update_room_members：add/remove 成员（收编 join/leave/invite/kick）。每个真增删发 wake:false presence。
+  async update_room_members({ room, add = [], remove = [] }) {
+    const sid = sessionId()
+    const from = await resolveAlias(sid, aliasResolveBudget())
+    if (!from) throw new Error(channelAliasNotReady())
+    const rid = assertRoomRid(room)
+    if (!(await getRoomStore().exists(rid))) throw new Error(roomNotFound(rid))
+    const addList = Array.isArray(add) ? add : []
+    const remList = Array.isArray(remove) ? remove : []
+    for (const a of [...addList, ...remList]) assertAlias(a)
+    const added = []
+    for (const alias of addList) {
+      const targetSid = await sidForAlias(alias)
+      if (!targetSid) throw new Error(roomMemberOffline(alias)) // 别名须可解析（在线/有认领记录）才能拉入
+      // presence fromSid=操作者 sid（self-skip 稳定身份，与 from 别名配对）；sid=被加入成员 sid（成员/水位）。
+      if (await addMember({ rid, sid: targetSid, presence: true, fromAlias: from, fromSid: sid, whoAlias: alias })) added.push(alias)
+    }
+    const removed = []
+    for (const alias of remList) {
+      const targetSid = await sidForAlias(alias)
+      if (!targetSid) continue // 解析不到 → 已不在（leave 已离线者）：幂等跳过，不报错
+      if (await removeMember({ rid, sid: targetSid, presence: true, fromAlias: from, fromSid: sid, whoAlias: alias })) removed.push(alias)
+    }
+    diag(`room members rid=${rid} by=${from} add=${added.join(',')} remove=${removed.join(',')}`)
+    return roomMembersUpdated({ rid, added, removed })
+  },
+}
+
+// MCP 边界校验：zod 已在 MCP bundle 内，用 .regex() 在协议层就拒掉非法别名（结构化报错，
+// 与 handler 里的 assertAlias 路径穿越防御互为纵深）。to 的别名正则同时容纳 "broadcast"。
+const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
+// send 的 to：别名 / "broadcast" / "#房间名"（§2.1 前缀消歧）——比 aliasField 多容 # 前缀。
+const sendToField = z.string().regex(/^(#[a-z0-9][a-z0-9_-]*|[a-z0-9-]+)$/, 'to：别名 / "broadcast" / "#房间名"')
+// 房间名（rid）：小写字母数字起始 + 下划线/连字符（与别名同形，寻址靠 #/@ 前缀区分）。
+const roomField = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, '房间名仅允许小写字母数字、下划线、连字符，须字母数字起始')
+// 锁资源前缀：协议层先拒控制字符/反斜杠/绝对路径前导；canonicalizeResource 再做 normalize + 逃逸断言。
+const resourceField = z.string().min(1).max(256).regex(/^[A-Za-z0-9._/-]+$/, 'resource 仅允许字母数字与 . _ / -（仓库相对路径前缀）')
+// op 命名空间名：扁平标识符，禁 / 与 :（与 canonicalizeOp 对齐）。op/path 二选一在 canonicalizeTarget 强制（恰一，挡空串/双填/全空 → illegalResource）。
+const opField = z.string().min(1).max(256).regex(/^[A-Za-z0-9._-]+$/, 'op 仅允许字母数字与 . _ -（扁平名，禁 / 与 :）')
+
+export function buildServer() {
+  const server = new McpServer({ name: 'chat', version: '0.2.0' })
+  const dSend = descSend()
+  server.registerTool('send',
+    { description: dSend.summary,
+      inputSchema: { to: sendToField.describe(dSend.params.to), body: z.string().describe(dSend.params.body), reply_to: z.string().nullable().optional().describe(dSend.params.reply_to), expects_reply: z.boolean().optional().describe(dSend.params.expects_reply), wake: z.boolean().optional().describe(dSend.params.wake) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
+  server.registerTool('list',
+    { description: descList(), inputSchema: {} },
+    async () => ({ content: [{ type: 'text', text: await handlers.list({}) }] }))
+  const dStatus = descStatus()
+  server.registerTool('status',
+    { description: dStatus.summary,
+      inputSchema: { text: z.string().describe(dStatus.params.text) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
+  const dQuery = descQuery()
+  server.registerTool('query',
+    { description: dQuery.summary,
+      inputSchema: { channel: z.string().regex(/^(broadcast|inbox|room:[a-z0-9][a-z0-9_-]*)$/, 'channel：broadcast / inbox / room:<房间名>').describe(dQuery.params.channel), as: aliasField.optional().describe(dQuery.params.as), sender: aliasField.optional().describe(dQuery.params.sender), unanswered: z.boolean().optional().describe(dQuery.params.unanswered), contains: z.string().optional().describe(dQuery.params.contains), before: z.string().optional().describe(dQuery.params.before), after: z.string().optional().describe(dQuery.params.after), offset: z.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: z.number().int().positive().optional().describe(dQuery.params.limit) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.query(a) }] }))
+  const dLock = descLock()
+  server.registerTool('lock',
+    { description: dLock.summary,
+      inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note), notify: z.enum(['one', 'all']).optional().describe(dLock.params.notify), to: aliasField.optional().describe(dLock.params.to) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
+  server.registerTool('lock_list',
+    { description: descLockList(), inputSchema: {} },
+    async () => ({ content: [{ type: 'text', text: await handlers.lock_list({}) }] }))
+  // ── 房间工具（B1，§5）──
+  server.registerTool('list_rooms',
+    { description: descListRooms(), inputSchema: {} },
+    async () => ({ content: [{ type: 'text', text: await handlers.list_rooms({}) }] }))
+  const dLrm = descListRoomMembers()
+  server.registerTool('list_room_members',
+    { description: dLrm.summary, inputSchema: { room: roomField.describe(dLrm.params.room) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.list_room_members(a) }] }))
+  const dMr = descManageRoom()
+  server.registerTool('manage_room',
+    { description: dMr.summary,
+      inputSchema: { room: roomField.describe(dMr.params.room), description: z.string().optional().describe(dMr.params.description), closed: z.boolean().optional().describe(dMr.params.closed) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.manage_room(a) }] }))
+  const dUrm = descUpdateRoomMembers()
+  server.registerTool('update_room_members',
+    { description: dUrm.summary,
+      inputSchema: { room: roomField.describe(dUrm.params.room), add: z.array(aliasField).optional().describe(dUrm.params.add), remove: z.array(aliasField).optional().describe(dUrm.params.remove) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.update_room_members(a) }] }))
+  return server
+}
+
+// MCP-beat（§9）：chat server 寿命≈会话 → 周期 beat 作**单一存活源**（取代 idle-rewake 的 ambient beat）。
+// SessionStart 仍打首次 beat 作冷启播种（server 冷启 >30s 期间靠它可寻址）；本循环续命。
+// **不 unref**：beat 须随会话常驻（exitOnDisconnect 在断开时主动 process.exit，活着时 beat 钉住事件循环、与之兼容）。
+// 抽出为可测函数：连接后立即一拍 + 周期 tick；返回 timer（便于测试清理）。sid 缺失 → 不武装（返回 null）。
+export function startBeatLoop(sid, intervalMs = 15000) {
+  if (!sid) return null
+  const tick = () => { beat(sid, 'active').catch(() => {}) }
+  tick() // 连接后立即一拍，不等首个 interval（与 SessionStart 冷启播种衔接）
+  return setInterval(tick, intervalMs) // 不 unref：随会话常驻
+}
+
+// 由 bootstrap(intercom-server.mjs)在依赖就绪后调用：连 stdio 传输启动 chat MCP server。
+export async function runStdio() {
+  // 启动期 fail-fast：配为 redis 但不可达时打印清晰原因并非零退出（终止 server，避免带病运行/无效调用）。
+  try {
+    await assertBackendReady()
+  } catch (e) {
+    process.stderr.write(`[intercom] ${e.message}\n`)
+    process.exit(1)
+  }
+  const transport = new StdioServerTransport()
+  await buildServer().connect(transport)
+  exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；防 WSL/init 下孤儿累积)
+  startBeatLoop(sessionId()) // MCP-beat：单一存活源（§9）
+}

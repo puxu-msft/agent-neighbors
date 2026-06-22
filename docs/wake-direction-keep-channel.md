@@ -10,7 +10,7 @@
 
 **hooks 与 channel 根本不对称**:hooks 是整个系统的骨架(承载身份/存活/提交/GC/普通广播投递/锁应答等待/onboarding 七项),channel 只是叠在骨架上、只会「推送=唤醒」一件事的加速器。删 channel 损失小,删所有 hooks 是抽脊椎。
 
-最辛辣的一点:**channel 离了 SessionStart 钩子,连自己是谁都不知道。** `.self`(sid→别名)只由 on-session-start 钩子写([on-session-start.mjs:33](../plugins/neighbors/scripts/on-session-start.mjs#L33) `writeSelf`),两个 MCP server 都不写。channel server 启动时要 `resolveAlias(sid)` 拿**自己的**别名,拿不到就 `if (!alias) return`——pump 空转、一条都不推。所以「删所有 hooks、只留 channel」自我拆台。
+最辛辣的一点:**channel 离了 SessionStart 钩子,连自己是谁都不知道。** `.self`(sid→别名)只由 on-session-start 钩子写([on-session-start.mjs:33](../plugins/intercom/scripts/on-session-start.mjs#L33) `writeSelf`),两个 MCP server 都不写。channel server 启动时要 `resolveAlias(sid)` 拿**自己的**别名,拿不到就 `if (!alias) return`——pump 空转、一条都不推。所以「删所有 hooks、只留 channel」自我拆台。
 
 删所有 hooks 会崩塌的(致命级):
 
@@ -38,10 +38,10 @@
 
 主张:心跳改由 stdio MCP server 周期 beat,而非钩子。
 
-裁决:好改进,且**对本方向承重**——要删 idle-rewake,而 idle-rewake 的 `onTick` 正是纯空闲会话的 beat 源([watch.mjs:106](../plugins/neighbors/lib/watch.mjs#L106));删了它又没别的 beat,空闲会话判 DEAD → 拒写 → 不可寻址。MCP-beat 必须补这个缺口。落地要点:
+裁决:好改进,且**对本方向承重**——要删 idle-rewake,而 idle-rewake 的 `onTick` 正是纯空闲会话的 beat 源([watch.mjs:106](../plugins/intercom/lib/watch.mjs#L106));删了它又没别的 beat,空闲会话判 DEAD → 拒写 → 不可寻址。MCP-beat 必须补这个缺口。落地要点:
 
 - **由 chat server beat,不是 channel**——chat 恒在(无需补丁),channel 是 patch-only;承重的 liveness 源要落在恒在的进程上。
-- MCP 进程 = stdio client-owned,寿命≈会话寿命([_exit-on-disconnect](../plugins/neighbors/mcp/_exit-on-disconnect.mjs) 保证断开即退),「MCP 活」是比 pid 更准的存活信号。它**取代** storage spec 当年的「三态 + pid 兜底」权宜。天花板一致(进程活≠循环在推进),但比 pid 细。**采纳。**
+- MCP 进程 = stdio client-owned,寿命≈会话寿命([_exit-on-disconnect](../plugins/intercom/mcp/_exit-on-disconnect.mjs) 保证断开即退),「MCP 活」是比 pid 更准的存活信号。它**取代** storage spec 当年的「三态 + pid 兜底」权宜。天花板一致(进程活≠循环在推进),但比 pid 细。**采纳。**
 
 ### Point 3 — 保留一个投递钩子处理 wake:false 广播 ✅ 且顺手解决 Point 4
 
@@ -49,7 +49,7 @@
 
 ### Point 4 — channel 投递即 commit?还是读 `<channel>` 块的钩子?——真正的岔路
 
-先说当前精妙处:**今天 commit 完全不依赖 channel 落地**。钩子按自己的 `collectUnread` 无条件 commit([on-post-tool-use.mjs:34](../plugins/neighbors/scripts/on-post-tool-use.mjs#L34):「有未读就必须 commit,含 channel 已推送的」),channel 只抑制重复显示。commit 正确性与「推没推到」解耦——这正是无回执下的安全姿势。
+先说当前精妙处:**今天 commit 完全不依赖 channel 落地**。钩子按自己的 `collectUnread` 无条件 commit([on-post-tool-use.mjs:34](../plugins/intercom/scripts/on-post-tool-use.mjs#L34):「有未读就必须 commit,含 channel 已推送的」),channel 只抑制重复显示。commit 正确性与「推没推到」解耦——这正是无回执下的安全姿势。
 
 两个子方案各有问题:
 
@@ -67,7 +67,7 @@
 
 ### Point 5 — 同步 MCP 等待替代异步 idle-rewake 等待
 
-**先纠正事实**:当前 send/lock **并不**同步等待——[send-core.mjs:41-44](../plugins/neighbors/lib/send-core.mjs#L41) 是「写 `.waits` 异步记录 + 立即返回」,lock 同理([neighbors-server.impl.mjs:26](../plugins/neighbors/mcp/neighbors-server.impl.mjs#L26) `armLockWait`)。所以「同步等待」是真正的替代方案,不是现状。
+**先纠正事实**:当前 send/lock **并不**同步等待——[send-core.mjs:41-44](../plugins/intercom/lib/send-core.mjs#L41) 是「写 `.waits` 异步记录 + 立即返回」,lock 同理([intercom-server.impl.mjs:26](../plugins/intercom/mcp/intercom-server.impl.mjs#L26) `armLockWait`)。所以「同步等待」是真正的替代方案,不是现状。
 
 主张:`send`/`lock` 是 MCP 工具调用,handler 可同步阻塞到 reply/lock-free/超时再返回;「异步本来也不是真正的等待」。
 

@@ -23,7 +23,7 @@ alias-claim 只用 LockStore 的**最低层子集**(NX-create / read / 守卫删
 
 强信号指向「扩 KV」而非「抽新端口」:
 
-1. **gc 已是 KV 消费者**:[gc.mjs:73](../plugins/neighbors/lib/gc.mjs#L73) 已用 `kv.delete({ns:'status', id:alias})` 做按别名清理。别名认领是又一条 per-alias 记录,与 `status` ns 同构。
+1. **gc 已是 KV 消费者**:[gc.mjs:73](../plugins/intercom/lib/gc.mjs#L73) 已用 `kv.delete({ns:'status', id:alias})` 做按别名清理。别名认领是又一条 per-alias 记录,与 `status` ns 同构。
 2. **KVStore 本就是「带原子条件操作的 JSON KV」**,不是纯「最后写赢」——它已有 `casNumber`/`patch`/`incr` 这套原子 RMW 家族。`createIfAbsent`(条件建)与 `casDelete`(条件删)是同一家族的自然成员,语义不违和。
 3. **避免引入第三个端口概念**(YAGNI)。LockStore 因 `acquireExclusive` 的不可分解原子性必须独立存在(见 §5);再为 alias-claim 立一个端口是过度抽象。
 
@@ -31,18 +31,18 @@ alias-claim 只用 LockStore 的**最低层子集**(NX-create / read / 守卫删
 
 ### `createIfAbsent(key, rec) → boolean`
 「key 存在 → 返回 false 不覆盖;不存在 → 写入返回 true」。
-- **FS**:复用既有 `createJsonExclusive`([store.mjs:50](../plugins/neighbors/lib/store.mjs#L50),`flag:'wx'` = O_EXCL,内核级跨进程原子)。
+- **FS**:复用既有 `createJsonExclusive`([store.mjs:50](../plugins/intercom/lib/store.mjs#L50),`flag:'wx'` = O_EXCL,内核级跨进程原子)。
 - **Redis**:`SET key JSON NX`。
 - 直接平移自 LockStore `tryCreate` 的两后端实现。
 
 ### `casDelete(key, field, expect) → boolean`
 **独立 CAS-delete 契约**(不是 steal/remove 的逐字平移,而是二者的提纯):
-- key 不存在 → `false`(不删)。**取 remove 的「缺失早退」语义**([fs/lock.mjs:34-39](../plugins/neighbors/lib/storage/fs/lock.mjs#L34) / [REMOVE_LUA](../plugins/neighbors/lib/storage/redis/lock.mjs#L23)),**非** steal 的「缺失贯穿至 DEL」——否则违反「缺失→false」契约。
+- key 不存在 → `false`(不删)。**取 remove 的「缺失早退」语义**([fs/lock.mjs:34-39](../plugins/intercom/lib/storage/fs/lock.mjs#L34) / [REMOVE_LUA](../plugins/intercom/lib/storage/redis/lock.mjs#L23)),**非** steal 的「缺失贯穿至 DEL」——否则违反「缺失→false」契约。
 - key 存在但 `key[field] !== expect` → `false`(不删)。
 - key 存在且匹配 → 删,返回 `true`。
 
 **统一覆盖** alias-claim 的 steal(偷死者)与 remove(释放自己)两个场景——二者都是「lease 匹配才删」,且都不依赖 steal 的缺失贯穿行为(缺失即无可删,no-op 正确)。
-- **FS**:`withKeyLock(进程内串行) → read 验 field → captureUnlink 式删`。删除机制借 LockStore `steal` 的 `captureUnlink`([fs/lock.mjs:12-17](../plugins/neighbors/lib/storage/fs/lock.mjs#L12));缺失语义取 `remove`。
+- **FS**:`withKeyLock(进程内串行) → read 验 field → captureUnlink 式删`。删除机制借 LockStore `steal` 的 `captureUnlink`([fs/lock.mjs:12-17](../plugins/intercom/lib/storage/fs/lock.mjs#L12));缺失语义取 `remove`。
 - **Redis**:单段 Lua `GET → 无则 return false → cjson 比对 field → DEL`。结构同 `REMOVE_LUA`(缺失早退),非 `STEAL_LUA`。
 
 **保证等级 = 与今天 alias-claim 跑的 steal 完全相同,无退化**:
@@ -55,7 +55,7 @@ alias-claim 只用 LockStore 的**最低层子集**(NX-create / read / 守卫删
 ## 2. 独立键空间 `ns:alias`
 
 - `keys.mjs`:`NS` 增 `alias: 'alias'`;`kvKey('alias', <alias>)` 合法化。
-- `paths.mjs`:新增 `aliasClaimFile(alias) = neighborsDir()/.claims/<alias>.json`、`aliasClaimDir()`(供 gc list)。
+- `paths.mjs`:新增 `aliasClaimFile(alias) = intercomDir()/.claims/<alias>.json`、`aliasClaimDir()`(供 gc list)。
 - `fs/kv.mjs`:`fileFor` 增 `case 'alias'`;`dirFor` 增 `'alias'`(供 `list`)。
 - `redis/kv.mjs`:键自然为 `${prefix}kv:alias:<alias>`,`list('alias')` 走既有 scan,无需改动。
 
@@ -74,7 +74,7 @@ alias-claim 只用 LockStore 的**最低层子集**(NX-create / read / 守卫删
 | `store.steal(key, cur.lease)` | `store.casDelete(key, 'lease', cur.lease)` |
 | `store.remove(key, cur.lease)` | `store.casDelete(key, 'lease', cur.lease)` |
 
-- `isClaimReclaimable`([alias-claim.mjs:18-22](../plugins/neighbors/lib/alias-claim.mjs#L18))**原样照搬**——它本就只依赖 `claimed_ts` + `aliveState`,零锁语义。
+- `isClaimReclaimable`([alias-claim.mjs:18-22](../plugins/intercom/lib/alias-claim.mjs#L18))**原样照搬**——它本就只依赖 `claimed_ts` + `aliveState`,零锁语义。
 - `CLAIM_GRACE_MS` 启动宽限不变。
 - 自愈回收的 ABA 竞态(两 racer 同判 DEAD)由 `casDelete` 的 `field='lease'` 守卫继续挡住,与今天 steal 同等。
 - alias-claim **不再 import** `storage/index.getLockStore` 与任何锁模块。
@@ -109,13 +109,13 @@ export async function gcAliasClaims(now = Date.now()) {
 ## 5. LockStore 保持独立(明确否决的过度抽象)
 
 **不**把 LockStore 重构为「建在 KV 原语之上」:
-- `acquireExclusive` 的核心价值是**不可分解的单段原子**(scan + 偷可回收 + 残留重叠即中止 + NX 建己 一次提交,[redis/lock.mjs:70-124](../plugins/neighbors/lib/storage/redis/lock.mjs#L70))。用逐方法 KV 原语拼它会丢原子性 → 退化为 P6 之前的 in-process mutex + verify-min。
+- `acquireExclusive` 的核心价值是**不可分解的单段原子**(scan + 偷可回收 + 残留重叠即中止 + NX 建己 一次提交,[redis/lock.mjs:70-124](../plugins/intercom/lib/storage/redis/lock.mjs#L70))。用逐方法 KV 原语拼它会丢原子性 → 退化为 P6 之前的 in-process mutex + verify-min。
 - LockStore 的 `tryCreate`/`steal`/`remove` 与 KV 的 `createIfAbsent`/`casDelete` 同构,但**各属其端口、各自两后端已测**。为 DRY 强行合并会引入跨端口耦合,收益不抵风险。
 - 共享的只是**实现层 helper**(`createJsonExclusive` 等),那本来就共享。
 
 ## 6. shape-guard:保留为纯防御,仅收紧注释(对 reviewer 「删掉」的修正)
 
-别名认领离开 lock 键空间后,`isLockRec`([locks.mjs:19](../plugins/neighbors/lib/locks.mjs#L19))与 Lua type-guard([redis/lock.mjs:105](../plugins/neighbors/lib/storage/redis/lock.mjs#L105))失去「跳过别名认领」这一理由,但**不删**:
+别名认领离开 lock 键空间后,`isLockRec`([locks.mjs:19](../plugins/intercom/lib/locks.mjs#L19))与 Lua type-guard([redis/lock.mjs:105](../plugins/intercom/lib/storage/redis/lock.mjs#L105))失去「跳过别名认领」这一理由,但**不删**:
 - 二者注释自陈还防「半写 / 外部写 / 畸形项」。保留一个 `typeof rec.resource === 'string'` 是廉价防御。
 - 删它等于赌「lock 键空间永不出现非锁记录」这个全局不变量——不值得为省一个 typeof。
 - **动作**:更新注释去掉「别名认领」措辞,保留结构守卫;Lua parity 测试不变。

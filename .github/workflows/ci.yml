@@ -13,10 +13,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 项目已自包含于 plugins/neighbors/（package.json/lib/mcp/scripts/tests 全在其内）。
+# 项目已自包含于 plugins/intercom/（package.json/lib/mcp/scripts/tests 全在其内）。
 defaults:
   run:
-    working-directory: plugins/neighbors
+    working-directory: plugins/intercom
 
 jobs:
   # 兼容 node：测试在 node 下跑（多版本）。
@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
-          cache-dependency-path: plugins/neighbors/package-lock.json
+          cache-dependency-path: plugins/intercom/package-lock.json
       - name: Install (clean, from lockfile)
         run: npm ci
       - name: Test suite (node)
@@ -49,7 +49,7 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
-          cache-dependency-path: plugins/neighbors/package-lock.json
+          cache-dependency-path: plugins/intercom/package-lock.json
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -67,7 +67,7 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
-          cache-dependency-path: plugins/neighbors/package-lock.json
+          cache-dependency-path: plugins/intercom/package-lock.json
       - name: Install (clean, from lockfile)
         run: npm ci
       - name: Security audit (fail on high/critical)

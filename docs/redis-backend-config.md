@@ -41,7 +41,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 
 ## 3. 在哪里设
 
-`STORAGE_BACKEND` 是 **userConfig 旋钮**（在 `plugins/neighbors/.claude-plugin/plugin.json` 声明，`default: "redis"`）。两条路都行：
+`STORAGE_BACKEND` 是 **userConfig 旋钮**（在 `plugins/intercom/.claude-plugin/plugin.json` 声明，`default: "redis"`）。两条路都行：
 
 - **安装时**：marketplace 安装插件会按 userConfig 提示让你填（直接回车用默认 `redis`）。
 - **随时改**：`settings.json` 的
@@ -61,7 +61,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 
 跨机靠**键前缀** `neighbors:{<repoKey>}:` 做工作区隔离（`conn.mjs` `redisPrefix`）。`repoKey` 取值优先级：
 
-1. 显式 `NEIGHBORS_NAMESPACE`（见下，部署级覆盖）；
+1. 显式 `INTERCOM_NAMESPACE`（见下，部署级覆盖）；
 2. 否则该仓库的 **git 根提交哈希**（16 hex）——**同一仓库的所有克隆 / worktree / 机器自动得到同一前缀**，故跨机天然互通、不同仓库天然隔离；
 3. 再否则 `local` 兜底（非 git）。
 
@@ -77,7 +77,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 
 | 变量 | 作用 |
 |---|---|
-| `CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE` | 显式覆盖键前缀的 repoKey（部署级）。非 git 环境，或想强制多机/多仓共用一个 namespace 时，在各机设**相同**值。 |
+| `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE` | 显式覆盖键前缀的 repoKey（部署级）。非 git 环境，或想强制多机/多仓共用一个 namespace 时，在各机设**相同**值。 |
 | `CLAUDE_PLUGIN_OPTION_RUNTIME` | 跑 MCP server 与钩子的 JS 运行时：`bun`（默认）/ `node`。是 userConfig，但作用于 `.mcp.json`/`hooks.json` 的 `command` 字段，非存储相关。 |
 
 **WatchPort 与 keyspace 通知**：Redis watch 适配器会**尽力** `CONFIG SET notify-keyspace-events KEA` 开启键空间事件以即时唤醒；若 Redis 禁止 `CONFIG`（如托管 Redis），自动**降级为轮询**（略有延迟，功能不受损）。要低延迟就放开 keyspace 通知。
@@ -94,7 +94,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 | 症状 | 原因 / 处理 |
 |---|---|
 | MCP server 起不来 / 报 `STORAGE_BACKEND=redis 但 Redis 不可达` | Redis 没起或地址错。启动 Redis，或核对 `STORAGE_BACKEND` 的地址。 |
-| 同伴互相看不见、消息不通 | 多半是地址/namespace 不一致：确认各会话 `STORAGE_BACKEND` 相同、连**同一个** Redis、且在**同一 repoKey**（同仓库或同 `NEIGHBORS_NAMESPACE`）。 |
+| 同伴互相看不见、消息不通 | 多半是地址/namespace 不一致：确认各会话 `STORAGE_BACKEND` 相同、连**同一个** Redis、且在**同一 repoKey**（同仓库或同 `INTERCOM_NAMESPACE`）。 |
 | 唤醒有延迟 | Redis 禁了 keyspace 通知 → watch 降级轮询。放开通知即可。 |
 | 想确认到底走没走 Redis | 见下「验证」。 |
 
@@ -105,7 +105,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 **调试 CLI**（后端无关，直接看 Redis 后端是否真在用）：
 ```bash
 CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND=redis \
-  bun plugins/neighbors/scripts/find-session.mjs <别名> --json
+  bun plugins/intercom/scripts/find-session.mjs <别名> --json
 ```
 能列出会话（非空）即说明 self 记录在落 Redis（`--all` 看全部，`--global` 跨项目）。
 

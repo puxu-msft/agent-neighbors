@@ -101,7 +101,7 @@
 
 ## 6. 数据模型(Redis 单后端)
 
-键前缀 namespace = **作用域感知**(`neighbors:{<namespaceKey>}:`,整个 namespaceKey 进 `{}` 哈希标签同 slot)。`namespaceKey` 派生:**显式 `NEIGHBORS_NAMESPACE` 覆盖一切** > **`repo` 作用域(默认)= repoKey(根提交哈希,跨 worktree/克隆/机器共享)** > **`worktree` 作用域(opt-in)= `repoKey.<顶层路径哈希12hex>`(同 repo 不同 worktree 隔离,本地)**。见 `conn.mjs:namespaceKeyFor`。
+键前缀 namespace = **作用域感知**(`neighbors:{<namespaceKey>}:`,整个 namespaceKey 进 `{}` 哈希标签同 slot)。`namespaceKey` 派生:**显式 `INTERCOM_NAMESPACE` 覆盖一切** > **`repo` 作用域(默认)= repoKey(根提交哈希,跨 worktree/克隆/机器共享)** > **`worktree` 作用域(opt-in)= `repoKey.<顶层路径哈希12hex>`(同 repo 不同 worktree 隔离,本地)**。见 `conn.mjs:namespaceKeyFor`。
 
 | 数据 | Redis 键 | 说明 |
 |---|---|---|
@@ -162,7 +162,7 @@ await waitForChange({
 
 ## 9. 存活:chat MCP server 单一 beat 源
 
-chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会话([_exit-on-disconnect](../plugins/neighbors/mcp/_exit-on-disconnect.mjs))→「server 活」是比 pid 更准的存活信号,取代钩子/idle-rewake 的所有 beat 点。**但 SessionStart 仍打首次 beat 作冷启播种**(chat server 冷启可能 >30s——首次 `npm ci`——期间无 beat 会判离线、`send` 撞在线门),chat server 周期 beat 续命。发现/在线门逻辑不变,真值源仍是 LivenessStore(Redis,服务端时钟)。**已知降级**:chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢(靠 `LOCK_HOLD_TTL` 兜底)。
+chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会话([_exit-on-disconnect](../plugins/intercom/mcp/_exit-on-disconnect.mjs))→「server 活」是比 pid 更准的存活信号,取代钩子/idle-rewake 的所有 beat 点。**但 SessionStart 仍打首次 beat 作冷启播种**(chat server 冷启可能 >30s——首次 `npm ci`——期间无 beat 会判离线、`send` 撞在线门),chat server 周期 beat 续命。发现/在线门逻辑不变,真值源仍是 LivenessStore(Redis,服务端时钟)。**已知降级**:chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢(靠 `LOCK_HOLD_TTL` 兜底)。
 
 ## 10. Redis 单后端收口
 
@@ -207,7 +207,7 @@ chat server 周期(建议 15s)`beat(sid)`。stdio、client-owned、寿命≈会�
 - `lib/storage/.../message`:`{kind:'broadcast'}` 泛化为 `{kind:'room', rid}`;`broadcast`=`rid:'__project__'`;**信箱 key 由 alias 改 sid**;新增房间成员/注册 SET 原语(SADD/SREM/SMEMBERS)、`closed` 守卫(send 到 closed 房间报错);`CLAIM_LUA` 加 `expectWake` 谓词。
 - `lib/watch.mjs`:`runWatcher`/`runCondition`/`claimWatchPid` 删;**`WatchPort.waitForChange`(Redis)保留**。
 - `mcp/channel-server.impl.mjs`:pump 按成员房间集扫描,**逐条 await-resolve 后** claim/推 `chan` 键(reject 停在其前、下轮重试,不批量末尾写);watch 改 Redis keyspace(`room:*:z` 单 pattern 过滤);redis 在此(MCP 进程)顶层 import。
-- `mcp/neighbors-server.impl.mjs`:新增 4 个房间工具(`list_rooms`/`list_room_members`/`manage_room`/`update_room_members`)、`beat` 循环;`lock(wait)` 改同步 + 重试;`send` 支持 `to="#房间名"`(按 `@`/`#`/`broadcast` 前缀消歧)、`query` 支持 `channel=room:<rid>`。**钩子路径 redis 保持懒加载**(`await import` + 哨兵)。
+- `mcp/intercom-server.impl.mjs`:新增 4 个房间工具(`list_rooms`/`list_room_members`/`manage_room`/`update_room_members`)、`beat` 循环;`lock(wait)` 改同步 + 重试;`send` 支持 `to="#房间名"`(按 `@`/`#`/`broadcast` 前缀消歧)、`query` 支持 `channel=room:<rid>`。**钩子路径 redis 保持懒加载**(`await import` + 哨兵)。
 - `hooks/hooks.json`:删 asyncRewake 武装;PostToolUse/Stop 仅留瘦身投递钩子。
 
 **保留**:`_exit-on-disconnect.mjs`(共享)、SessionStart、locks/locksub、Redis 端口、`WatchPort`。
@@ -282,7 +282,7 @@ reply         无机械——channel 投递回复即完成
 
 - **【阶段1 已完成·已验收】Redis 单后端收口**:删 FS 适配器/后端选择/migrate;544 测试全绿(独立复跑确认)。提交 `913eea3`(代码)+`e9c5f12`(文档)。hook 脚本成功路径补 `process.exit(0)`(redis 开放 socket 吊住事件循环、短命进程须主动退)。
 - **【阶段2a 已完成·已验收】内部存储 sid-keying**:信箱/状态键 alias→sid;`sidForAlias`(读 alias-claim 当前持有者 sid)做寻址边界解析;send 解析收件 alias→sid、各会话读自己 sid 信箱;GC 去别名复用守卫(回收别名的新会话有自己 sid 信箱、绝不继承死者)。549 测试全绿(独立复跑)。提交 `6355362`。遗留(后续阶段删):watcher-run/channel pump 仍 fs.watch alias-keyed 空 FS 目录(FS→Redis 迁移残留,不影响正确性,§14 删 idle-rewake 时一并清)。
-- **【已裁决·已实现】SCOPE 作用域隔离(redis = 键前缀)**:redis 无目录,隔离靠键前缀。原缺口:namespace 恒 repoKey、无视 SCOPE。**裁决:默认 SCOPE 改 `worktree`→`repo`**(保留 redis 现有 repo 级共享行为、跨机即用),并让 namespace **作用域感知**——`repo`=repoKey;`worktree`(opt-in)=`repoKey.<顶层路径哈希>`(本地隔离);`NEIGHBORS_NAMESPACE` 显式覆盖一切。整个 namespaceKey 进 `{}` 哈希标签保多键 Lua 同 slot。已实现于 `config.mjs`(默认 repo)+`conn.mjs`(`namespaceKeyFor`)+`plugin.json`(默认 repo),`tests/namespace-scope.test.mjs` 锁行为;544+3 测试绿。**残留(scope 阶段)**:`find-session` global 跨项目枚举在 opt-in worktree 下仍按 repoKey 定位(默认 repo 下无碍)。
+- **【已裁决·已实现】SCOPE 作用域隔离(redis = 键前缀)**:redis 无目录,隔离靠键前缀。原缺口:namespace 恒 repoKey、无视 SCOPE。**裁决:默认 SCOPE 改 `worktree`→`repo`**(保留 redis 现有 repo 级共享行为、跨机即用),并让 namespace **作用域感知**——`repo`=repoKey;`worktree`(opt-in)=`repoKey.<顶层路径哈希>`(本地隔离);`INTERCOM_NAMESPACE` 显式覆盖一切。整个 namespaceKey 进 `{}` 哈希标签保多键 Lua 同 slot。已实现于 `config.mjs`(默认 repo)+`conn.mjs`(`namespaceKeyFor`)+`plugin.json`(默认 repo),`tests/namespace-scope.test.mjs` 锁行为;544+3 测试绿。**残留(scope 阶段)**:`find-session` global 跨项目枚举在 opt-in worktree 下仍按 repoKey 定位(默认 repo 下无碍)。
 - **【环境观察·待查】** 实现 subagent 报告本环境 neighbors chat MCP server 别名始终未就绪(`lock`/`status` 报「别名尚未就绪」、`list` 无同伴)——疑 chat server 冷启异常(运行时,与测试改动无关),与 §9 的 SessionStart 冷启 beat 播种相关,值得在实现 MCP-beat 时一并查。
 - **【阶段 A1 已完成·已验收】核心投递/提交模型(wake 正交)**:把 broadcast+inbox 投递/提交改成目标模型——① wake 正交投递(channel 投一切 `wake:true`、钩子投一切 `wake:false`,去重彻底删除);② 广播双水位拆两键 `bccur:chan:<sid>`/`bccur:hook:<sid>`(CRITICAL A1,单写者隔离);③ `CLAIM_LUA` 加 `expectWake` 谓词(HIGH A4,置于 ZREM/HDEL 之前、`(m.wake or false)` 归一、-1≡未认到);④ channel pump 逐条 `await notification()` resolve 后提交(HIGH A3,reject 即停在其前、`stopped` break + 收尾 `!stopped` 短路防越过);⑤ 删 `chancursor.mjs`/`channelmark.mjs`/`DELIVERY_MODE`/去重分支;⑥ `gcBroadcast` 取 `min(chan,hook)` 双水位;⑦ idle-rewake/`hasUnread` 读 `chan` 水位适配(A2 删整体)。527 测试全绿(独立复跑确认)。独立对抗复审确认三条 CRITICAL/HIGH 不变量扎实、无丢消息/双显/竞争/卡死/重投。**范围外 MEDIUM(已记录)**:channel 进程已连接但 CC 无补丁、推送被静默丢弃时,`await notification()` 仍 resolve → channel 推进 `chan` 水位 + `claim(true)` → `hasUnread` 查无 → wake:true 消息既未真显示又不被 idle 兜底=静默丢失。这是 channel-centric 对「无补丁环境」的**已知架构取舍**(MCP 无 channel 能力协商回传,纯客户端无法判推送是否落地;与记忆 `channel-over-http-and-ownership-modes` 结论一致),非 A1 并发回归。**部署建议**:wake:true 流量依赖 CC channel 补丁;无补丁部署应主要靠 `wake:false`(钩子/idle 兜底通路)。
 - **【真洞 A 已修·A2a 已验收】channel pump 触发链**:~~A1 后~~ pump 触发原用 `fsWatch` 盯 FS 目录、Redis 下永不 fire→30s。**A2a 已迁到 Redis keyspace 通知**(`subscribeKeyspace`:`duplicate()` 专用 pub/sub + `CONFIG SET notify-keyspace-events KEA` + 订阅广播流键与本会话 sid inbox 键的 `__keyspace@0__:<key>` + 2s 短轮询兜底),wake:true 侦测 30s→即时/最坏 2s。本环境 keyspace 可用(`notify-keyspace-events=AKE`)。531 测试绿,提交 `f47dac3`(独立复跑+抽查确认 fsWatch 退役、订阅键对齐、无连接泄漏)。**A2b 删 idle-rewake 兜底的前置已就绪。**(独立对抗复核三不变量扎实见上条。)

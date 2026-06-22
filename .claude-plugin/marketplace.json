@@ -1,12 +1,12 @@
 {
-  "name": "neighbors-marketplace",
+  "name": "intercom-marketplace",
   "owner": {
     "name": "xp"
   },
   "plugins": [
     {
-      "name": "neighbors",
-      "source": "./plugins/neighbors",
+      "name": "intercom",
+      "source": "./plugins/intercom",
       "description": "Agent 会话间通信：钩子自主投递 + 可选 channel 实时推送"
     }
   ]
