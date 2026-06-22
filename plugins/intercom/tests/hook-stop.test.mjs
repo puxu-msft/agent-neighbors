@@ -4,7 +4,6 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 // R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
@@ -36,7 +35,6 @@ beforeEach(async () => {
   process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = NS
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 after(async () => {
   if (redisUp) await __flushRedisNamespace()
@@ -53,7 +51,7 @@ function runHook(input, extraEnv = {}) {
   })
 }
 async function seed() {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubInbox('sidA', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '有问题', reply_to: null })
 }
 t('有未读 decision:block 含提醒', async () => {
@@ -62,7 +60,7 @@ t('有未读 decision:block 含提醒', async () => {
   assert.equal(p.decision, 'block'); assert.match(p.reason, /有问题/); assert.match(p.reason, /不要为了回复/)
 })
 t('无未读放行', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }).trim(), '')
 })
 t('stop_hook_active 为真仍 block', async () => {
@@ -74,7 +72,7 @@ const pm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'amber-fox', body
 const bm = (id, body) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null }) // wake:false → 钩子投
 
 t('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(不丢)', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubInbox('sidA', pm('01A', 'm1'))
   assert.equal(JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)).decision, 'block')
   await pubInbox('sidA', pm('01B', 'm2'))
@@ -85,7 +83,7 @@ t('续跑上限：私信 cap=2 → block,block,放行，且第3条仍未读(不�
 })
 
 t('续跑上限：广播 cap=2 命中上限不推进 hook 水位(不丢)', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubBcast(bm('01A', 'b1'))
   runHook({ session_id: 'sidA', stop_hook_active: false }, CAP)
   const { order: orderB } = await pubBcast(bm('01B', 'b2'))
@@ -99,13 +97,13 @@ t('续跑上限：广播 cap=2 命中上限不推进 hook 水位(不丢)', async
 
 // ── wake 正交投递（channel-centric A1）：Stop 钩子只 block wake:false；wake:true 归 channel、钩子放行。 ──
 t('Stop：纯 wake:true 广播 → 钩子放行（归 channel），不 block', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubBcast({ id: '01W', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'wake-bcast', reply_to: null, wake: true })
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }).trim(), '', 'wake:true 广播不由钩子 block（归 channel）')
 })
 
 t('Stop：wake:false 广播 → block 投递；夹心的 wake:true 跳过但 hook 水位越过它', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubBcast({ id: '01S', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'silent-bcast', reply_to: null }) // wake:false
   await pubBcast({ id: '01W', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'wake-bcast', reply_to: null, wake: true })
   const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))

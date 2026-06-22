@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, broadcastDir, inboxNew, inboxCur, ensureInbox } from '../lib/paths.mjs'
 import { handlers, buildServer } from '../mcp/intercom-server.impl.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { PROJECT_RID } from '../lib/room.mjs'
@@ -50,7 +49,6 @@ beforeEach(async () => {
   process.env.INTERCOM_ALIAS_GAP_MS = '1'
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 afterEach(() => {
   delete process.env.CLAUDE_CODE_SESSION_ID

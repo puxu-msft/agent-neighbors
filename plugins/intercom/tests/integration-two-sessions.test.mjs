@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { collectUnread } from '../lib/deliver.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { registerActive, joinProject } from './helpers.mjs'
@@ -38,7 +37,6 @@ beforeEach(async () => {
   delete process.env.INTERCOM_DIR
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 after(async () => {
   if (redisUp) await __flushRedisNamespace()
@@ -49,8 +47,8 @@ after(async () => {
 })
 async function poll(sid, alias) { const { messages, commit } = await collectUnread(sid, alias); await commit(); return messages.map((m) => m.body) }
 async function join2() {
-  ensureInbox('amber-fox'); await registerActive('amber-fox', 'sidA'); await joinProject('sidA')
-  ensureInbox('jade-owl'); await registerActive('jade-owl', 'sidB'); await joinProject('sidB')
+  await registerActive('amber-fox', 'sidA'); await joinProject('sidA')
+  await registerActive('jade-owl', 'sidB'); await joinProject('sidB')
 }
 t('广播/私信/回信/收敛', async () => {
   await join2()

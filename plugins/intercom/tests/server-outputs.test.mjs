@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { handlers } from '../mcp/intercom-server.impl.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { registerActive } from './helpers.mjs'
@@ -46,7 +45,6 @@ beforeEach(async () => {
   process.env.INTERCOM_ALIAS_GAP_MS = '1'
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 afterEach(() => {
   delete process.env.CLAUDE_CODE_SESSION_ID
@@ -105,7 +103,6 @@ t('query broadcast 行结构骨架（#编号 / from→to / 回复标记 / body�
   assert.match(t, /↩#234567\] 回帖/, '回复标记 + body')
 })
 t('query inbox 渠道只出私信、用真实收件方', async () => {
-  ensureInbox('amber-fox')
   const fresh = new Date().toISOString()
   await seedBroadcast({ id: '01BCAST0000001', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '广播', reply_to: null })
   // 信箱按 sid keyed（§2.1）：viewer amber-fox 解析为 sQ → 读 inbox:sQ，故 seed 按 sQ。
@@ -120,7 +117,6 @@ t('query before/after 互斥 → 抛错', async () => {
     /before 与 after/)
 })
 t('query unanswered：只剩 as 未回复的求回应私信', async () => {
-  ensureInbox('amber-fox')
   const fresh = new Date().toISOString()
   // 信箱按 sid keyed（§2.1）：amber-fox→sQ 的信箱按 sQ seed；repliedRefsBy 解析 senders（jade-owl）当前 sid，
   // 故 jade-owl 须先 registerActive（建 claim jade-owl→sJ），其回复落 inbox:sJ。

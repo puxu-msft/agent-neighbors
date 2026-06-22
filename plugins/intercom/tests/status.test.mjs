@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureDirs } from '../lib/paths.mjs'
 import { setStatus, getStatus, listWithStatus } from '../lib/status.mjs'
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -30,7 +29,6 @@ beforeEach(async () => {
   delete process.env.INTERCOM_DIR
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 after(async () => {
   if (redisUp) await __flushRedisNamespace()

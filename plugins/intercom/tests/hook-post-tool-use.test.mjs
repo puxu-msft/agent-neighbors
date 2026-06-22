@@ -4,7 +4,6 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
@@ -33,7 +32,6 @@ beforeEach(async () => {
   process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = NS
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 after(async () => {
   if (redisUp) await __flushRedisNamespace()
@@ -51,14 +49,14 @@ function runHook(input, extraEnv = {}) {
 }
 const OFF = { CLAUDE_PLUGIN_OPTION_IDLE_WATCH: '0' } // 隔离投递路径，关掉 idle-watch 的 re-arm 提醒
 t('有未读私信注入', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubInbox('sidA', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '请审查', reply_to: null })
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   assert.equal(p.hookSpecificOutput.hookEventName, 'PostToolUse')
   assert.match(p.hookSpecificOutput.additionalContext, /请审查/)
 })
 t('无未读无输出（投递路径；idle-watch 关闭）', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   assert.equal(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF).trim(), '')
 })
 t('未注册静默退出', () => assert.equal(runHook({ session_id: 'unknown', tool_name: 'Read' }).trim(), ''))
@@ -68,7 +66,7 @@ const pm = (id, body, wake = false) => ({ id, ts: 't', from: 'jade-owl', to: 'am
 const bm = (id, body, wake = false) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null, ...(wake ? { wake: true } : {}) })
 
 t('钩子投 wake:false 广播；跳过 wake:true 广播（归 channel），但 hook 水位越过它（不卡死）', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubBcast(bm('01S', 'silent-bcast', false))   // wake:false → 钩子投
   await pubBcast(bm('01W', 'wake-bcast', true))       // wake:true → 钩子跳过（channel 投）
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
@@ -78,7 +76,7 @@ t('钩子投 wake:false 广播；跳过 wake:true 广播（归 channel），但 
 })
 
 t('钩子投 wake:false 私信；跳过 wake:true 私信（归 channel）', async () => {
-  await writeSelf('sidA', 'amber-fox'); ensureInbox('amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
+  await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubInbox('sidA', pm('01F', 'fyi-dm', false))  // wake:false 私信 → 钩子投+claim
   await pubInbox('sidA', pm('01U', 'urgent-dm', true)) // wake:true 私信 → 钩子跳过（channel claim）
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))

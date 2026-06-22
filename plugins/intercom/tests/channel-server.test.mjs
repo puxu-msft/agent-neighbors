@@ -4,7 +4,6 @@ import { mkdtempSync, realpathSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { buildChannelServer, pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
 // R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
@@ -44,7 +43,6 @@ beforeEach(async () => {
   delete process.env.CLAUDE_CODE_SESSION_ID
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
-  ensureDirs()
 })
 
 after(async () => {
@@ -98,7 +96,6 @@ t('零工具：纯推送泵不注册 tools 能力（reply 已折叠进 chat 的 
 t('push：wake:true 私信推一次 + claim(true) 移出 new；第二次不再推', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
-  ensureInbox('amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信内容', reply_to: null, wake: true })
   const server = buildChannelServer()
@@ -116,7 +113,7 @@ t('push：wake:true 私信推一次 + claim(true) 移出 new；第二次不再�
 
 t('wake:false 私信不由 channel 推（归钩子）', async () => {
   const sid = 'sid-amber'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01F', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'fyi', reply_to: null }) // wake:false
   const server = buildChannelServer()
@@ -129,7 +126,6 @@ t('wake:false 私信不由 channel 推（归钩子）', async () => {
 t('并发 pump 不重复推送（per-sid 串行）', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
-  ensureInbox('amber-fox')
   await joinProjectRoom({ sid, alias: null }) // 项目室成员（基线 null）→ pump 扫广播
   // 一条 wake:true 广播：两次重叠 pump 在加锁前都会读到同一 null 水位。
   await seedBroadcast(
@@ -145,7 +141,6 @@ t('并发 pump 不重复推送（per-sid 串行）', async () => {
 t('self-echo 抑制：from_sid===本会话 sid 的消息不推（self-skip 按 sid 非别名）', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
-  ensureInbox('amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null, wake: true, from_sid: sid })
   const server = buildChannelServer()
@@ -158,7 +153,6 @@ t('别名回收：from_sid≠本会话 sid 的同名别名私信仍推（不当�
   // S1(sid1, amber-fox)发私信后死、别名 amber-fox 被本会话(sid-amber)认领。本会话投递不得跳过 S1 那条。
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
-  ensureInbox('amber-fox')
   await seedInboxNew(sid,
     { id: '01R', ts: 't', from: 'amber-fox', to: 'amber-fox', body: 'S1 旧私信', reply_to: null, wake: true, from_sid: 'sid1' })
   const server = buildChannelServer()
@@ -170,7 +164,7 @@ t('别名回收：from_sid≠本会话 sid 的同名别名私信仍推（不当�
 
 t('别名回收：from_sid≠本会话 sid 的同名别名广播仍推（房间 self-skip 按 sid）', async () => {
   const sid = 'sid-amber'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null }) // 项目室成员（基线 null）
   await seedBroadcast(
     { id: '01RB', ts: 't', from: 'amber-fox', to: 'broadcast', body: 'S1 旧广播', reply_to: null, wake: true, from_sid: 'sid1' })
@@ -183,7 +177,6 @@ t('别名回收：from_sid≠本会话 sid 的同名别名广播仍推（房间 
 t('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
   const sid = 'sid-amber'
   await writeSelf(sid, 'amber-fox')
-  ensureInbox('amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'x', reply_to: null, wake: true })
   const server = buildChannelServer()
@@ -209,7 +202,7 @@ const bcast = (id, body, wake) => ({ id, ts: 't', from: 'jade-owl', to: 'broadca
 
 t('pump：wake=false 广播不推（防惊群），但 chan 水位仍推进越过其 _order（防卡死）', async () => {
   const sid = 'sid-wakemix'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
   // A wake=true、B wake=false（夹心）、C wake=true。Redis seq 按 publish 顺序：A=1,B=2,C=3。
   await seedBroadcast(bcast('01A', 'A-wake', true))
@@ -224,7 +217,7 @@ t('pump：wake=false 广播不推（防惊群），但 chan 水位仍推进越�
 
 t('pump：纯 wake=false 广播 → 一条不推，chan 水位仍推进到其 _order（水位与 wake 无关）', async () => {
   const sid = 'sid-silent'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
   await seedBroadcast(bcast('01S', 'silent', false))
   const server = buildChannelServer()
@@ -237,7 +230,7 @@ t('pump：纯 wake=false 广播 → 一条不推，chan 水位仍推进到其 _o
 // ── HIGH A3：逐条 await-resolve 后立即提交，任一 reject 停在其前、水位不越过、下轮重试不双显。 ──
 t('pump 逐条提交：中间一条 reject → 停在其前，chan 水位只到前一条；下轮重试不双显', async () => {
   const sid = 'sid-reject'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
   // 三条 wake:true 广播 A=1,B=2,C=3；B 推送 reject。
   await seedBroadcast(bcast('01A', 'A', true))
@@ -258,7 +251,7 @@ t('pump 逐条提交：中间一条 reject → 停在其前，chan 水位只到�
 
 t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不双显', async () => {
   const sid = 'sid-dmreject'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-dmreject', { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'dm', reply_to: null, wake: true })
   const server = buildChannelServer()
   const sent1 = spyNotificationsRejecting(server, ['01D'])
@@ -275,7 +268,7 @@ t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不�
 t('pump 初始化基线：join 把 chan 水位设为加入瞬间广播 max（不重放积压）', async () => {
   // 验 join 基线=加入瞬间项目室 max → pump 在水位已是 max 时不重推积压（B2：基线由 join 建，非 runChannel 重置）。
   const sid = 'sid-base'
-  await writeSelf(sid, 'amber-fox'); ensureInbox('amber-fox')
+  await writeSelf(sid, 'amber-fox')
   await seedBroadcast(bcast('01OLD', 'backlog', true)) // seq=1，在 join 前
   await joinProjectRoom({ sid, alias: null }) // 基线=加入瞬间 max=1 → 积压不回放
   const server = buildChannelServer()
