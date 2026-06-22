@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeSelf, readSelf } from '../lib/identity.mjs'
 import { beat, aliveState } from '../lib/heartbeat.mjs'
-import { getKvStore, __resetStores } from '../lib/storage/index.mjs'
-import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { getSessionStore, __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
 // 阶段1 Redis 单后端：self/beat 全经 Redis 端口。用独立 namespace 隔离键空间，
@@ -62,8 +62,9 @@ t('aliveState：活 + beat 新鲜 → ENGAGED', async () => {
 t('aliveState：pid 活但 beat 陈旧 → AMBIGUOUS', async () => {
   await registerActive('amber-fox', 's1')
   const self = await readSelf('s1')
-  // beat_ts 数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。
-  await getKvStore().put({ ns: 'self', id: 's1' }, { ...self, beat_ts: Date.now() - 3600_000 })
+  // beat_ts 数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。直写 session 记录改陈旧 beat。
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:s1`, JSON.stringify({ ...self, beat_ts: Date.now() - 3600_000 }))
   assert.equal(await aliveState('amber-fox'), 'AMBIGUOUS')
 })
 

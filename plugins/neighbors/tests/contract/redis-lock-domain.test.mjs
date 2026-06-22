@@ -2,7 +2,7 @@
 // P6.1 域层集成：lockAcquire 在 backend=redis 下经工厂路由到 acquireViaAtomic，
 // 且 reclaimable（经 Redis LivenessStore）正确驱动 steals —— 活持有者挡、DEAD 者被回收、reentrant。
 // 验证 JS↔Lua 整合（steals 计算 + held/冲突/holderState 映射 + 工厂路由），补足适配器层 8 测试之上的整合面。
-// 种子：raw client 直写 kv:self:${sid}（liveness 寄生同一记录）；localhost 下 client≈server 时钟，
+// 种子：raw client 直写 session:${sid}（self+liveness 合一记录）；localhost 下 client≈server 时钟，
 // beat_ts 用数值 epoch-ms（与 §6a Redis 服务端 TIME 形态一致）。
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -40,10 +40,10 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// 种子一条 self 记录（liveness 寄生）：ageMs=0 → 新鲜 ENGAGED；ageMs 极大 → DEAD（可回收）。
+// 种子一条 self 记录（liveness 合一）：ageMs=0 → 新鲜 ENGAGED；ageMs 极大 → DEAD（可回收）。
 const plant = async (sid, alias, ageMs = 0) => {
   const c = await getRedisClient()
-  await c.set(`${redisPrefix()}kv:self:${sid}`, JSON.stringify({ alias, session_id: sid, state: 'active', beat_ts: Date.now() - ageMs }))
+  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ alias, session_id: sid, state: 'active', beat_ts: Date.now() - ageMs }))
 }
 
 t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async () => {

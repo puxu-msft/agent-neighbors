@@ -10,8 +10,8 @@ const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid
 import { PROJECT_RID } from '../lib/room.mjs'
 import { readSelf } from '../lib/identity.mjs'
 import { getStatus } from '../lib/status.mjs'
-import { getKvStore, getMessageStore, getLivenessStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
-import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { getSessionStore, getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：身份/游标/状态/消息全经 store。用独立 namespace 隔离键空间。
 // 注：原 FS 版断言 .self/inbox/status/.cursors 的目录布局；Redis 下这些是 KV/消息端口记录、无文件，
@@ -88,11 +88,12 @@ t('resume 刷新 beat_ts 新鲜度（H1：使陈旧门对活会话有效）', as
   runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' })
   // 直写一个陈旧 beat_ts（31 天前，数值 epoch-ms）→ freshness 远超任何 TTL。
   const rec = await readSelf('sidA')
-  await getKvStore().put({ ns: 'self', id: 'sidA' }, { ...rec, beat_ts: Date.now() - 31 * 86400 * 1000 })
-  const staleAge = await getLivenessStore().freshness('sidA')
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:sidA`, JSON.stringify({ ...rec, beat_ts: Date.now() - 31 * 86400 * 1000 }))
+  const staleAge = await getSessionStore().freshness('sidA')
   assert.ok(staleAge > 30 * 86400 * 1000, '陈旧前置：freshness 应远超 30 天')
   runHook('on-session-start.mjs', { session_id: 'sidA', source: 'resume' })
-  const freshAge = await getLivenessStore().freshness('sidA')
+  const freshAge = await getSessionStore().freshness('sidA')
   assert.ok(freshAge < 60_000, 'resume 后 beat_ts 应刷新为近期（freshness < 60s）')
 })
 

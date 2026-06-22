@@ -1,4 +1,4 @@
-import { getMessageStore, getRoomStore, getKvStore, getLivenessStore } from './storage/index.mjs'
+import { getMessageStore, getRoomStore, getSessionStore, getAliasStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
 import { isClaimReclaimable } from './alias-claim.mjs'
 import { roomRetentionFloorMs, roomHardCapMs } from './config.mjs'
@@ -6,7 +6,7 @@ import { roomRetentionFloorMs, roomHardCapMs } from './config.mjs'
 const CUR_RETENTION_MS = 7 * 24 * 60 * 60 * 1000 // 7 天
 const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claude Code transcript 可 resume 期一致）
 
-// 后端无关的 gc：纯域逻辑 over 端口（MessageStore/KVStore/LivenessStore）+ 注册表，绝不碰 FS 物理细节
+// 后端无关的 gc：纯域逻辑 over 端口（MessageStore/RoomStore/SessionStore/AliasStore）+ 注册表，绝不碰 FS 物理细节
 // （无 readdir/unlink/rmSync/mtime）。物理清理封装在适配器内（如 deleteInbox 的 rmSync）。年龄一律按内容时间戳
 // /server-clock，不再用文件 mtime（§9 早已以 content-ts 为主；mtime 仅是 legacy 兜底，端口化后彻底移除）。
 //
@@ -73,23 +73,24 @@ export async function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_M
   }
 }
 
-// 清"死 + 逾保留期"会话元数据。**驱动自 LivenessStore.listFresh()**（server-clock ageMs，跨机时钟偏移安全：
+// 清"死 + 逾保留期"会话元数据。**驱动自 SessionStore.listFresh()**（server-clock ageMs，跨机时钟偏移安全：
 // fresh-by-server-clock 即活，无需本机 PID 可见）。
 // 安全不变量：① 跳过 currentSid；② 注册表空 → 整体跳过（无从判定谁活）；③ 保护"活会话"=本机活 PID（activeSids，
 // 全局，保护任何项目）∪ server-clock 仍新鲜（ageMs<=retention，含跨机活会话）。
 // **§2.1 sid-keying 后**：信箱/状态/游标全 keyed by **sid**，故死会话的这些键随 sid 一并清、**无须别名复用守卫**——
 // 复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的（这正是 sid-keying 根除「别名回收继承旧信箱」的所在）。
-// 别名认领记录（ns:alias）由 gcAliasClaims 经 lease 守卫单独回收，不在此清。
-// 删序：sid 各键先删，self **最后**删（清理哨兵——崩溃中断下轮 listFresh 仍见 self → 幂等重清）。
+// 别名认领记录（AliasStore）由 gcAliasClaims 经 lease 守卫单独回收，不在此清。
+// 删序：sid 各键先删（status/cont 经 SessionStore.deleteStatus/deleteChain），self **最后**删
+//（purgeSelf 清理哨兵——崩溃中断下轮 listFresh 仍见 self → 幂等重清）。
 // now 参数仅签名兼容，年龄取自 listFresh（server-clock 权威）。
 export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSION_RETENTION_MS, currentSid = null) {
   const active = activeSessions()
   if (active.length === 0) return // 注册表空 → 整体跳过（安全）
   const activeSids = new Set(active.map((s) => s.sessionId))
-  const kv = getKvStore()
+  const ss = getSessionStore()
   const ms = getMessageStore()
   const rs = getRoomStore()
-  for (const rec of await getLivenessStore().listFresh()) {
+  for (const rec of await ss.listFresh()) {
     const sid = rec.sid
     if (sid === currentSid || activeSids.has(sid)) continue // 本会话 / 本机活 PID → 保留
     // 年龄:有 beat → server-clock ageMs（权威）；无 beat（legacy seed-then-crash 孤儿，①后不再新产生）→ 用 seed ts
@@ -104,20 +105,21 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
       for (const rid of await rs.memberRooms(sid)) { try { await rs.deleteWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
       await rs.purgeMemberSid(sid)
     } catch { /* 忽略 */ }
-    for (const ns of ['status', 'cont']) await kv.delete({ ns, id: sid })
-    await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）
+    await ss.deleteStatus(sid)
+    await ss.deleteChain(sid)
+    await ss.purgeSelf(sid) // self 最后删（清理哨兵）
   }
 }
 
-// 兜底回收死别名认领（ns:alias）。复用 alias-claim 的 isClaimReclaimable + lease 守卫删除,与自愈回收逐字
-// 同级（FS advisory / Redis 强原子）。**list 驱动**（非 listFresh 迭代）→ 够到孤儿认领:claim 后崩溃未
-// writeSelf 者（认领键存在、永无 .self → listFresh 永不产出）、或 self 已被 gcDeadSessions 删除的残留键。
-// lease 守卫保别名复用:被新会话以新 lease 重认领 → casDelete 不符 → no-op。幂等:已被偷/已删 → no-op。
+// 兜底回收死别名认领（AliasStore）。复用 alias-claim 的 isClaimReclaimable + lease 守卫删除,与自愈回收逐字
+// 同级（Redis 强原子）。**listClaims 驱动**（非 listFresh 迭代）→ 够到孤儿认领:claim 后崩溃未
+// writeSelf 者（认领键存在、永无 self 记录 → listFresh 永不产出）、或 self 已被 gcDeadSessions 删除的残留键。
+// lease 守卫保别名复用:被新会话以新 lease 重认领 → release(casDelete) 不符 → no-op。幂等:已被偷/已删 → no-op。
 export async function gcAliasClaims(now = Date.now()) {
-  const kv = getKvStore()
-  for (const { id: alias, obj } of await kv.list('alias')) {
+  const as = getAliasStore()
+  for (const { id: alias, obj } of await as.listClaims()) {
     if (await isClaimReclaimable(obj, alias, now)) {
-      try { await kv.casDelete({ ns: 'alias', id: alias }, 'lease', obj.lease) } catch { /* 畸形/并发已删忽略 */ }
+      try { await as.release(alias, obj.lease) } catch { /* 畸形/并发已删忽略 */ }
     }
   }
 }

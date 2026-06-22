@@ -13,7 +13,7 @@ import { lockAcquire } from '../../lib/locks.mjs'
 import { claimAlias } from '../../lib/alias-claim.mjs'
 import { collectUnread } from '../../lib/deliver.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../../lib/room.mjs'
-import { getMessageStore, getRoomStore, getLivenessStore, __resetStores } from '../../lib/storage/index.mjs'
+import { getMessageStore, getRoomStore, getSessionStore, __resetStores } from '../../lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../lib/storage/redis/conn.mjs'
 
 const NS = 'test-xmachine'
@@ -42,10 +42,10 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// 模拟某机器的活会话：直接种 self 记录（liveness 寄生），beat_ts 给服务端可比的 epoch-ms。
+// 模拟某机器的活会话：直接种 self 记录（liveness 合一），beat_ts 给服务端可比的 epoch-ms。
 const liveSession = async (sid, alias) => {
   const c = await getRedisClient()
-  await c.set(`${redisPrefix()}kv:self:${sid}`, JSON.stringify({ alias, session_id: sid, state: 'active', beat_ts: Date.now() }))
+  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ alias, session_id: sid, state: 'active', beat_ts: Date.now() }))
 }
 
 t('排序抗时钟偏移：机器A 发"晚序"ULID、机器B 后发"早序"ULID → 读者按 seq 得 [A,B]（非 id 序）', async () => {
@@ -69,10 +69,10 @@ t('锁跨机原子：两机并发抢重叠区段 → 恰一胜（无跨进程双
 
 t('存活用服务端 TIME：beat_ts 为服务端 epoch-ms 数值，跨机 freshness 与客户端墙钟无关', async () => {
   const c = await getRedisClient()
-  // A 机种 self（客户端墙钟），再走 LivenessStore.beat（服务端 TIME 盖 beat_ts）。
-  await c.set(`${redisPrefix()}kv:self:sA`, JSON.stringify({ alias: 'mach-a', session_id: 'sA', state: 'active', beat_ts: 0 }))
-  await getLivenessStore().beat('sA', { state: 'active' })
-  const fresh = await getLivenessStore().listFresh()
+  // A 机种 self（客户端墙钟），再走 SessionStore.beat（服务端 TIME 盖 beat_ts）。
+  await c.set(`${redisPrefix()}session:self:sA`, JSON.stringify({ alias: 'mach-a', session_id: 'sA', state: 'active', beat_ts: 0 }))
+  await getSessionStore().beat('sA', { state: 'active' })
+  const fresh = await getSessionStore().listFresh()
   const recA = fresh.find((r) => r.sid === 'sA')
   assert.ok(recA, 'A 应在 listFresh 中')
   assert.equal(typeof recA.beat_ts, 'number', 'beat_ts 为服务端数值时间（非客户端 ISO）')

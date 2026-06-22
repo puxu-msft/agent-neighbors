@@ -1,12 +1,15 @@
 // common/lib/storage/redis/kvbase.mjs
-// kvbase —— 单 JSON 记录的 scalar RMW 内部基座。每条记录存为单个 JSON 字符串：${prefix}kv:${ns}:${id}。
+// kvbase —— 单 JSON 记录的 scalar RMW 内部基座。每条记录存为单个 JSON 字符串。
+// 默认键 schema：${prefix}kv:${ns}:${id}（{ns,id} 入参）；域 store 可经 createKvBase({ keyOf, scanPrefix })
+// 注入自有键 schema（如 SessionStore 的 `session:status:<id>`、AliasStore 的 `alias:<id>`），把 id 直接当键尾段。
 // RMW 操作（patch/casNumber/incr）用 Lua EVAL 保证跨进程原子性。
 // 适配器对象同步构造（不持有 client）；每个方法内部 await getRedisClient()，连接按需懒建。
 // 内部基座（不出现在 index.mjs 的 get*Store 工厂；R3 后由 SessionStore/AliasStore/RoomStore 复用）。
 import { getRedisClient, redisPrefix } from './conn.mjs'
 
-const keyOf = ({ ns, id }) => `${redisPrefix()}kv:${ns}:${id}`
-const scanPrefix = (ns) => `${redisPrefix()}kv:${ns}:`
+// 默认键 schema：{ns,id} → ${prefix}kv:${ns}:${id}。scanPrefix(ns) 给 list 的前缀；其 slice 截断长度须与 keyOf 一致。
+const defaultKeyOf = ({ ns, id }) => `${redisPrefix()}kv:${ns}:${id}`
+const defaultScanPrefix = (ns) => `${redisPrefix()}kv:${ns}:`
 
 // patch：GET → decode（或 {}）→ 逐字段以 JSON 解码后写入 → SET。原子。
 // ARGV = [field1, valueJson1, field2, valueJson2, ...]
@@ -66,7 +69,9 @@ end
 return 0
 `
 
-export function createKvBase() {
+// createKvBase({ keyOf, scanPrefix }?)：默认 `kv:<ns>:<id>` schema；域 store 注入自有键 schema 复用同一套 RMW 原语。
+// keyOf({ns,id})→ 完整 redis 键；scanPrefix(ns)→ list 扫描前缀（其长度须与 keyOf 产出的键尾段切点一致）。
+export function createKvBase({ keyOf = defaultKeyOf, scanPrefix = defaultScanPrefix } = {}) {
   return {
     async get(key) {
       const c = await getRedisClient()

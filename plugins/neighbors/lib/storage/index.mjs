@@ -4,11 +4,11 @@
 // 跨机正确性（_order=seq、liveness=服务端时钟、namespace=repoKey）是默认且唯一语义。
 // redis 适配器静态 import 但零依赖：模块本身不导入 redis 包，其方法内部懒连接（首次运行才 import('redis')）。
 // STORAGE_BACKEND 仍作「redis 地址内联旋钮」(conn.mjs redisUrl 解析其 scheme)，但不再是后端选择开关。
-import { createKvBase } from './redis/kvbase.mjs'
 import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisRoomStore } from './redis/room.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
-import { createRedisLivenessStore } from './redis/liveness.mjs'
+import { createRedisSessionStore } from './redis/session.mjs'
+import { createRedisAliasStore } from './redis/alias.mjs'
 import { createRedisWatchPort } from './redis/watch.mjs'
 import { getRedisClient, redisUrl } from './redis/conn.mjs'
 
@@ -20,12 +20,14 @@ export function backendFor() {
 const singletons = new Map()
 function singleton(name, make) { if (!singletons.has(name)) singletons.set(name, make()); return singletons.get(name) }
 
-// getKvStore 过渡保留（R3 才移除并降 kvbase 为内部）：仍返回 createKvBase() 单例。
-export function getKvStore() { return singleton('kv', createKvBase) }
+// 公开端口工厂（R3 后）：6 端口 —— Message/Room/Session/Alias/Lock/Watch。
+// **KvStore/LivenessStore 已退出公开工厂**：KvStore 降为内部基座 kvbase（只被 session/alias/room 适配器内部 import）；
+// LivenessStore 并入 SessionStore（self+liveness 合一记录 session:self:<sid> 由单端口拥有）。
 export function getMessageStore() { return singleton('message', createRedisMessageStore) }
 export function getRoomStore() { return singleton('room', createRedisRoomStore) }
 export function getLockStore() { return singleton('lock', createRedisLockStore) }
-export function getLivenessStore() { return singleton('liveness', createRedisLivenessStore) }
+export function getSessionStore() { return singleton('session', createRedisSessionStore) }
+export function getAliasStore() { return singleton('alias', createRedisAliasStore) }
 export function getWatchPort() { return singleton('watch', createRedisWatchPort) }
 // 测试用：清单例（切换 env/tmpdir 后调用）。
 export function __resetStores() { singletons.clear() }

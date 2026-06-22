@@ -7,8 +7,8 @@ import { writeSelf, readSelf } from '../lib/identity.mjs'
 import { canonicalizeTarget } from '../lib/paths.mjs'
 import { lockAcquire, lockRelease, lockList, lockFree, lockHolder, gcLocks } from '../lib/locks.mjs'
 import { onlineAliases } from '../lib/sessions.mjs'
-import { getKvStore, __resetStores } from '../lib/storage/index.mjs'
-import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
 // 域层 API 现按 (ns, canonical) 工作；规范化在边界（canonicalizeTarget，单测见 lockprims）。
@@ -49,7 +49,7 @@ after(async () => {
 })
 const online = (alias, sid) => registerActive(alias, sid) // 活 pid + 新鲜 beat（返回 promise，调用处 await）
 // 把某 self 的 beat_ts 倒拨 ms 毫秒。beat_ts 为数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。
-const ageBeat = async (sid, ms) => { const s = await readSelf(sid); await getKvStore().put({ ns: 'self', id: sid }, { ...s, beat_ts: Date.now() - ms }) }
+const ageBeat = async (sid, ms) => { const s = await readSelf(sid); const c = await getRedisClient(); await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ ...s, beat_ts: Date.now() - ms })) }
 
 t('acquire 新资源 → 持有 + 规范化', async () => {
   await online('amber-fox', 'sA')

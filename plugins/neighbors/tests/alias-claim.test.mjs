@@ -6,9 +6,8 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { claimAlias, releaseAlias, pickAndClaimAlias } from '../lib/alias-claim.mjs'
-import { getKvStore, __resetStores } from '../lib/storage/index.mjs'
+import { getAliasStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
-import { kvKey } from '../lib/storage/keys.mjs'
 import { generateAlias } from '../lib/identity.mjs'
 import { registerActive } from './helpers.mjs'
 
@@ -41,7 +40,7 @@ after(async () => {
   delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
   __resetStores()
 })
-const claimRec = async (alias) => getKvStore().get(kvKey('alias', alias))
+const claimRec = async (alias) => getAliasStore().read(alias)
 const GRACE = 60_000
 const T0 = 1_700_000_000_000 // 固定基准（避免 Date.now 抖动；claimAlias 接受 now 参数）
 

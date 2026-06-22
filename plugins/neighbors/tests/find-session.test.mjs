@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { claudeConfigDir } from '../lib/sessions.mjs'
 import { setStatus } from '../lib/status.mjs'
 import { lockAcquire } from '../lib/locks.mjs'
-import { getKvStore, getMessageStore, __resetStores } from '../lib/storage/index.mjs'
-import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { registerRaw } from './helpers.mjs'
 import {
   describeSessions, parseArgs, renderText, renderAll, runCli,
@@ -52,7 +52,7 @@ after(async () => {
   __resetStores()
 })
 
-// 写一条 self 记录（可控 beat_ts）经 Redis KV 端口（与运行时 readSelf 同 ns:'self' 命名空间）。
+// 写一条 self 记录（可控 beat_ts）经 Redis 端口（与运行时 readSelf 同 session:self:<sid> 键）。
 // Redis 后端 beat_ts 为服务端 epoch-ms 数值（liveness 端口 Lua 对其做算术）；故此处写数值而非 ISO 串。
 async function writeSelf(sid, alias, beatMs = NOW, ts = NOW) {
   await putSelf(sid, {
@@ -60,9 +60,10 @@ async function writeSelf(sid, alias, beatMs = NOW, ts = NOW) {
     beat_ts: beatMs, state: 'active',
   })
 }
-// 直写任意 self 记录（用于无 beat / 畸形记录等用例）经 Redis KV 端口。
+// 直写任意 self 合一记录（键 session:self:<sid>；用于无 beat / 畸形记录 / 可控 beat_ts 等用例，register 会盖故须 raw）。
 async function putSelf(sid, rec) {
-  await getKvStore().put({ ns: 'self', id: sid }, rec)
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify(rec))
 }
 // 写一条 alive 注册表记录（pid=本进程，必活）。
 function registerAlive(sid, cwd = proj, extra = {}) {

@@ -12,9 +12,8 @@ const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid
 import { PROJECT_RID } from '../lib/room.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
-import { getKvStore, getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
+import { getSessionStore, getAliasStore, getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
-import { kvKey } from '../lib/storage/keys.mjs'
 import { setStatus } from '../lib/status.mjs'
 import { bumpChain } from '../lib/contchain.mjs'
 import { registerActive, registerRaw, joinProject } from './helpers.mjs'
@@ -35,8 +34,18 @@ const pubB = (m) => getRoomStore().post(PROJECT_RID, m)
 const listB = () => getRoomStore().list(PROJECT_RID)
 const pubInbox = (sid, box, m) => getMessageStore().post({ kind: 'inbox', sid, box }, m)
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
-const kvGet = (ns, id) => getKvStore().get({ ns, id })
+// 会话级 scalar 读（R3：self/status/cont 经 SessionStore，键 session:* 物理隔离）。
+// ns ∈ self|status|cont → 各自端口读；用于 gc 后断言键存在/被回收。
+const kvGet = async (ns, id) => {
+  const ss = getSessionStore()
+  if (ns === 'self') return ss.readSelf(id)
+  if (ns === 'status') return ss.getStatus(id)
+  if (ns === 'cont') { const n = await ss.readChain(id); return n ? { chain: n } : null }
+  throw new Error(`未知 ns：${ns}`)
+}
 const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
+// 直写 self 合一记录（键 session:self:<sid>）——用于种无 beat_ts / 陈旧记录（register 会盖服务端 beat，故须 raw）。
+const setSelfRaw = async (sid, rec) => { const c = await getRedisClient(); await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify(rec)) }
 // 项目室（广播）双水位（B2）：测试意图「会话读到 _order=X」⟺ chan 与 hook 都到 X → 本助手把
 // __project__ 的两水位都写到同值（单写者隔离不妨碍同测试两键各写一次）。取代旧 bccur writeCursor。
 const writeProjCursor = async (sid, order) => { await writeRoomChanWatermark(sid, PROJECT_RID, order); await writeRoomHookWatermark(sid, PROJECT_RID, order) }
@@ -102,7 +111,8 @@ const NOW = 1_000_000_000_000
 // 才能让 ageMs 反映预期年龄。
 const ageSelf = async (sid, daysAgo) => {
   const s = await kvGet('self', sid)
-  await getKvStore().put({ ns: 'self', id: sid }, { ...s, beat_ts: Date.now() - daysAgo * DAY })
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ ...s, beat_ts: Date.now() - daysAgo * DAY }))
 }
 async function seedDead(sid, alias) {
   await writeSelf(sid, alias)
@@ -140,7 +150,7 @@ t('gcDeadSessions 死但未逾保留期（server-clock ageMs<=retention）→ �
 t('gcDeadSessions 缺 beat_ts 但 ts 新 → 保留（C-1 ②:ts 兜底，新孤儿不误回收）', async () => {
   await seedDead('deadSid', 'dead-fox')
   const s = await kvGet('self', 'deadSid'); delete s.beat_ts; s.ts = new Date(Date.now()).toISOString()
-  await getKvStore().put({ ns: 'self', id: 'deadSid' }, s) // 无 beat_ts、ts 新
+  await setSelfRaw('deadSid', s) // 无 beat_ts、ts 新
   await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.ok(await kvHas('self', 'deadSid'), '缺 beat_ts 但 ts 新 → ts 兜底年龄<retention → 保留')
@@ -149,7 +159,7 @@ t('gcDeadSessions 缺 beat_ts 但 ts 新 → 保留（C-1 ②:ts 兜底，新孤
 t('gcDeadSessions 缺 beat_ts 且 ts 旧 → 回收（C-1 ②:ts 兜底使回收者完备，孤儿终被回收）', async () => {
   await seedDead('deadSid', 'dead-fox')
   const s = await kvGet('self', 'deadSid'); delete s.beat_ts; s.ts = new Date(Date.now() - 31 * DAY).toISOString()
-  await getKvStore().put({ ns: 'self', id: 'deadSid' }, s) // 无 beat_ts、ts 旧
+  await setSelfRaw('deadSid', s) // 无 beat_ts、ts 旧
   await registerActive('amber-fox', 'liveSid')
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.ok(!(await kvHas('self', 'deadSid')), '缺 beat_ts 且 ts 旧 → ts 兜底年龄>retention → 回收（孤儿不再永久泄漏）')
@@ -209,7 +219,7 @@ t('gc(now,currentSid) 编排器：清死会话、留 currentSid', async () => {
 // ── gcAliasClaims：别名认领兜底回收（docs §4，修现状 releaseAlias 无调用方泄漏）──
 const CLAIM_T0 = 1_700_000_000_000
 const CLAIM_GRACE = 60_000
-const aliasRec = (alias) => getKvStore().get(kvKey('alias', alias))
+const aliasRec = (alias) => getAliasStore().read(alias)
 
 t('gcAliasClaims 回收孤儿认领（claim 后崩溃未 writeSelf：无 .self → DEAD、过 grace）', async () => {
   await claimAlias('amber-fox', 's1', CLAIM_T0) // 仅认领,从不 writeSelf → 孤儿（listFresh 永够不到）

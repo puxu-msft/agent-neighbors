@@ -6,7 +6,8 @@
 // 故这里在模块顶层用 top-level await 探测一次 Redis 可达性，再据此注册（跳过或运行）契约。
 import { test, beforeEach, after } from 'node:test'
 import { kvContract } from './kv-contract.mjs'
-import { getKvStore, __resetStores } from '../../lib/storage/index.mjs'
+import { createKvBase } from '../../lib/storage/redis/kvbase.mjs'
+import { __resetStores } from '../../lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient } from '../../lib/storage/redis/conn.mjs'
 
 // 独立 namespace：多个 Redis 契约文件并行跑、共享同一 DB 时，靠各自 namespace 前缀隔离键空间，
@@ -41,4 +42,5 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const skippingTest = (name, fn) => test(name, { skip: skipReason }, fn)
 
-kvContract(skippingTest, 'redis', () => getKvStore())
+// kvbase 是内部基座（R3 后不再有公开 getKvStore 工厂）；契约直接对 createKvBase() 默认键 schema（kv:<ns>:<id>）跑。
+kvContract(skippingTest, 'redis', () => createKvBase())

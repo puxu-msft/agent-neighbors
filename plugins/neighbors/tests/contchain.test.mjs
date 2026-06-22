@@ -7,7 +7,7 @@ import { readChain, bumpChain, resetChain } from '../lib/contchain.mjs'
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
-// 阶段1 Redis 单后端：contchain 经 KV 端口（ns:'cont'，incr 原子自增）。独立 namespace 隔离键空间，
+// 阶段1 Redis 单后端：contchain 经 SessionStore（键 session:cont:<sid>，incr 原子自增）。独立 namespace 隔离键空间，
 // 每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
 const NS = 'test-contchain'
 let redisUp = false

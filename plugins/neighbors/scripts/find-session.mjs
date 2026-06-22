@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, statSync, existsSync, realpathSync } from 'n
 import { join } from 'node:path'
 import { neighborsDir, neighborsDirFor, assertSid } from '../lib/paths.mjs'
 import { claudeConfigDir, registryLooksStale, localPidLiveness, aliveStateFromRec } from '../lib/sessions.mjs'
-import { getKvStore, getMessageStore } from '../lib/storage/index.mjs'
+import { getSessionStore, getMessageStore } from '../lib/storage/index.mjs'
 import { repoKeyFor } from '../lib/storage/redis/conn.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { lockList } from '../lib/locks.mjs'
@@ -46,12 +46,12 @@ function readRegistry(configDir) {
   }
   return map
 }
-// 经 KVStore 'self' 枚举本 namespace 全部 self 记录（后端无关：FS 读 .self 目录、Redis SCAN kv:self 前缀）。
+// 经 SessionStore 枚举本 namespace 全部 self 记录（SCAN session:<sid> 前缀）。
 // 仅保留 session_id + alias 齐备者；session_id 取自存储、可能畸形 → 统一 assertSid 守门（畸形即丢弃，
 // 使所有下游（findTranscript 拼 <sid>.jsonl、reg.get(sid) 等）都拿不到越界 sid。正常记录必过，故只挡恶意/损坏）。
 async function listSelves() {
   const out = []
-  for (const { obj: rec } of await getKvStore().list('self')) {
+  for (const { obj: rec } of await getSessionStore().listSelf()) {
     if (!rec?.session_id || !rec?.alias) continue
     try { assertSid(rec.session_id) } catch { continue }
     out.push(rec)
@@ -65,7 +65,7 @@ async function readSelfInNamespace(cwd, sid) {
   const saved = process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
   try {
     process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = repoKeyFor(cwd || '')
-    return await getKvStore().get({ ns: 'self', id: sid })
+    return await getSessionStore().readSelf(sid)
   } catch { return null } finally {
     if (saved === undefined) delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
     else process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = saved

@@ -14,7 +14,7 @@
                             B 在线时：`channel` server 把 B 的 wake:true 消息实时 PUSH
                             进 B 的 `<channel>` 上下文（§8，content-at-wake，从不 commit）；
                             wake:false 由 B 活动时的钩子投递（§9，不唤醒）
-在线发现：LivenessStore 心跳新鲜度(§6)为真值——chat MCP server 周期 beat 作单一存活源（§10）；
+在线发现：SessionStore 心跳新鲜度(§6，liveness 已并入 SessionStore)为真值——chat MCP server 周期 beat 作单一存活源（§10）；
           ~/.claude/sessions/<pid>.json 进程注册表为本机快路径
 ```
 
@@ -22,7 +22,7 @@
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时经存储层读未读并注入上下文（§9）。
 - **唤醒（channel 中心）**：一切 `wake:true` 消息由 `channel` server 推送给在线收件人（content-at-wake、唤醒，§8）；一切 `wake:false` 由钩子在收件人活动时投递（不唤醒，§9）。**整个 idle-rewake / asyncRewake / transient-wait（`.waits`）/ watcher-run 子系统已删除**；`lock(wait)` 改为同步阻塞 MCP handler（§10），`send(expects_reply)` 消解为纯线程化标记（§11）。
 - **推送**：`channel` server 在 CC 启用 development-channels（补丁恒启用）时把 `wake:true` 邻居消息实时推入 `<channel>`（§8），与钩子投递按 wake 轴互斥、自身从不 commit。
-- **发现/存活**：靠 `LivenessStore` 的心跳新鲜度判断"谁在线/可投递"；**chat MCP server（寿命≈会话）周期 `beat` 是单一存活源**（§10），进程注册表退为本机 DEAD 快路径（§6）。
+- **发现/存活**：靠 `SessionStore` 的心跳新鲜度判断"谁在线/可投递"（liveness 已并入 SessionStore，self+liveness 合一记录）；**chat MCP server（寿命≈会话）周期 `beat` 是单一存活源**（§10），进程注册表退为本机 DEAD 快路径（§6）。
 - 收发**只依赖存储层**，与进程注册表解耦：注册表失效只影响"在线发现"，不影响已知别名间的投递。
 
 ## 3. 源码布局与依赖范式（C′）
@@ -60,12 +60,12 @@
 |---|---|---|
 | `MessageStore` | `post(ch,msg)→{order}`、`list(ch)`、`maxId(ch)`、`claim(sid,id)`、`deleteMessage`、`listInboxSids`、`deleteInbox(sid)` | **信箱消息读写（R2 后仅 inbox）**；`ch`=`{kind:'inbox',sid,box:'new'|'cur'}`（按会话 sid keyed，§5.3）。流四原语经内部 **streambase** 基座，`claim`（new→cur maildir 单胜出）为 inbox 专属、不进 streambase |
 | `RoomStore` | `post(rid,msg)→{order}`/`list(rid)`/`maxId`/`deleteMessage`、`register/unregister/exists/listRooms`、`meta/metaSet/deleteRoom`、`members/memberCount/isMember/removeMember/memberRooms/purgeMemberSid`、`addMemberWithBaseline(rid,sid)→{added,baseline}`、双水位 `read/write{Chan,Hook}Watermark`/`deleteWatermarks` | **关于房间的一切（R2 新建端口）**：room 流（经 streambase）+ 注册/meta + 成员双向图 + per-(会话,房间)双水位。**广播=项目室 `__project__` 走 `RoomStore.post`**（B2）。`addMemberWithBaseline` 单 EVAL 全原子（§5.5 / §7a） |
-| `KVStore` | `get/put/delete/patch/casNumber/incr/list`、`createIfAbsent(key,rec)`/`casDelete(key,field,expect)` | 标量 KV：ns ∈ `self\|cont\|status\|alias`（RMW 走单 Lua；`createIfAbsent`=SET NX 缺失即建、`casDelete`=字段守卫条件删，缺失→false） |
+| `SessionStore` | self+liveness：`register(sid,fields)`/`beat(sid,fields)`/`freshness(sid)`/`readSelf(sid)`/`listSelf()`/`listFresh()`/`purgeSelf(sid)`、status `setStatus/getStatus/deleteStatus(sid)`、cont `readChain/bumpChain/resetChain/deleteChain(sid)` | **会话级 per-sid scalar 单一所有权（R3 新建端口）**：self+liveness 合一记录 `session:<sid>`（专用服务端 TIME Lua）+ status `session:status:<sid>` + cont `session:cont:<sid>`（经内部 kvbase）。被 `gcDeadSessions` 清的 per-sid 状态全归此端口（§6） |
+| `AliasStore` | `claim(alias,rec)`/`read(alias)`/`sidForAlias(alias)`/`release(alias,lease)`/`listClaims()` | **别名认领（寻址 claim 状态机；R3 新建端口）**：`alias:<alias>`→{sid}（经内部 kvbase NX/casDelete）。由独立 `gcAliasClaims`（lease casDelete）清、keyed by alias（§7a） |
 | `LockStore` | `tryCreate(id,rec)`、`read/list/remove(id,lease)/steal(id,lease)`、`handoff(id,lease,newHolder,newLease,newTs)`、订阅 `subscribe/unsubscribe/listSubscribers/listSubLockIds`、`acquireExclusive(...)` | 资源区段锁 + 订阅落盘（§11） |
-| `LivenessStore` | `beat(sid,fields)`、`freshness(sid)`、`listFresh()` | 心跳/三态存活真值（§6） |
 | `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10）；Redis keyspace 通知 + 轮询兜底 |
 
-- **后端**（`storage/index.mjs`）：恒为 Redis——`getKvStore/getMessageStore/getRoomStore/getLockStore/getLivenessStore/getWatchPort` 经 `singleton` 直返对应 redis 适配器；`backendFor()` 保留导出但恒返 `'redis'`（供仍调用的代码路径如 find-session 走单路径）。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故纯函数路径（不触发 IO 的工厂调用）不加载 redis 包。**内部基座 `kvbase`/`streambase`**（不出现在 `get*Store` 工厂）：`kvbase`=单 JSON 记录 RMW 原语（被 KVStore/RoomStore 双水位与 meta 复用）、`streambase`=消息流四原语 + 内部独占全局 `msg:seq`（被 MessageStore inbox 流与 RoomStore room 流共用 → 跨流单调全序）。
+- **后端**（`storage/index.mjs`）：恒为 Redis——`getMessageStore/getRoomStore/getSessionStore/getAliasStore/getLockStore/getWatchPort` 经 `singleton` 直返对应 redis 适配器；`backendFor()` 保留导出但恒返 `'redis'`（供仍调用的代码路径如 find-session 走单路径）。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故纯函数路径（不触发 IO 的工厂调用）不加载 redis 包。**内部基座 `kvbase`/`streambase`**（不出现在 `get*Store` 工厂，R3 后 **KvStore 降为内部 kvbase、LivenessStore 并入 SessionStore**）：`kvbase`=单 JSON 记录 RMW 原语（可经 `createKvBase({keyOf,scanPrefix})` 注入自有键 schema；被 SessionStore status/cont、AliasStore、RoomStore 双水位与 meta 复用）、`streambase`=消息流四原语 + 内部独占全局 `msg:seq`（被 MessageStore inbox 流与 RoomStore room 流共用 → 跨流单调全序）。
 - **启动期 fail-fast**（`assertBackendReady`）：总是探测一次 Redis 连接，不可达即抛清晰错误——MCP server（`runStdio`/`runChannel` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错、及 redis 不可达时挂起。
 - **部署现状**：`STORAGE_BACKEND` 是 **userConfig 旋钮**，**仅作 redis 地址内联**（单旋钮吃 scheme：`redis` / `redis://host:port` / `rediss://...`，redis 地址内联进取值，不再有独立 `REDIS_URL`；旧的 `fs` 值现等价于「默认本地 redis 地址」、不再切换后端）——`plugin.json` 声明 → CC 自动注入到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。`conn.redisUrl()` 从取值解析连接地址（含 `://` 用之、否则默认本地 `redis://127.0.0.1:6379`）。`NEIGHBORS_NAMESPACE` 仍为 env-only 高级旋钮。
 
@@ -86,14 +86,14 @@
 | `<ns>:room:<rid>:members` / `<ns>:room:member:<sid>` | 房间成员 / 会话所在房间（正向 / 反向）| 均 SET（成员集 of **sid**、所在房间集 of rid；反向键 R2 前名为 `member:<sid>:rooms`）；`__project__` 含全体（SessionStart auto-join）；pump/钩子按反向 `room:member:<sid>` 快查本会话成员房间 |
 | `<ns>:room:cur:chan:<sid>:<rid>` / `<ns>:room:cur:hook:<sid>:<rid>` | per-(会话,房间)双水位（§7a/§8）| **两个独立键**（单 JSON `{order}`，经 kvbase 形态；R2 前名为 `kv:roomcur:chan/hook:*`）：`chan`=channel 推进（投 `wake:true`）、`hook`=钩子推进（投 `wake:false`）。**广播双水位即 `rid=__project__` 的这两键**（B2：旧 `bccur:chan/hook` 已删）。单写者隔离、绝不合一键。基线由 `addMemberWithBaseline` 单 Lua 写（空房=0、非空房=加入瞬间 max） |
 | `<ns>:msg:inbox:<sid>:<box>` | 点对点(maildir 语义) | **按会话 sid keyed**（非别名，见下）；`new`=未读、`cur`=已读；`claim` 即 new→cur（含 `claimed_ts`），单 Lua 原子搬移（永不 new∩cur） |
-| `kv:status:<sid>` | 任务简述 | **按 sid keyed**；记录内嵌 alias 作展示名；原子覆盖，只存最新（含 `ts`） |
-| `kv:self:<sid>` | sid→别名（+ 存活）| 别名映射；存活 `beat_ts` 由 LivenessStore 单独建（服务端 epoch-ms 数值） |
-| `kv:cont:<sid>` | 续跑链计数 | Stop 续跑链计数（`CONTINUATION_CAP` 约束）|
-| `kv:alias:<别名>` | 别名认领（alias→sid）| `alias-claim.mjs` 的认领记录 `{alias_claim,sid,claimed_ts,lease}`；**寻址真值源**（send/query 经 `sidForAlias` 解析收件/视角别名→当前持有者 sid） |
+| `<ns>:session:status:<sid>` | 任务简述 | **按 sid keyed**（SessionStore 拥有；R3 前名为 `kv:status:<sid>`）；记录内嵌 alias 作展示名；原子覆盖，只存最新（含 `ts`） |
+| `<ns>:session:self:<sid>` | sid→别名 + 存活合一 | **self+liveness 合一记录**（SessionStore 单端口拥有；R3 前名为 `kv:self:<sid>`，治③双端口寄生）：alias/state/ts + 存活 `beat_ts`（服务端 epoch-ms 数值，由 SessionStore 的专用 TIME Lua register/beat 建，与 status/cont 物理隔离不同键）。**键用两段 `session:self:`**（非裸 `session:<sid>`）——使 self 的 SCAN 不串扫 `session:status:`/`session:cont:` 兄弟键 |
+| `<ns>:session:cont:<sid>` | 续跑链计数 | Stop 续跑链计数（`CONTINUATION_CAP` 约束；SessionStore 拥有，R3 前名为 `kv:cont:<sid>`，incr 原子自增）|
+| `<ns>:alias:<别名>` | 别名认领（alias→sid）| `alias-claim.mjs` 的认领记录 `{alias_claim,sid,claimed_ts,lease}`（AliasStore 拥有；R3 前名为 `kv:alias:<别名>`）；**寻址真值源**（send/query 经 `sidForAlias` 解析收件/视角别名→当前持有者 sid） |
 | `lock:<lockId>` | 资源区段锁（§11） | 持有别名 + 租约 + `ns`（op/path）；交接=原子替换 |
 | `locksub:<lockId>:<sid>` | 锁订阅（§11） | 订阅者 `{alias,sid,ts}`（FIFO）；释放方据此 notify/handoff |
 
-- **内部存储一律按 sid keyed，alias 仅作展示名 + 寻址句柄**：信箱（`msg:inbox:<sid>`）、状态（`kv:status:<sid>`）、游标/self/cont 全 key by **会话稳定 sid**（`CLAUDE_CODE_SESSION_ID`）。**根因**：别名会被回收复用（alias-claim），非稳定身份——曾经 `msg:inbox:<别名>` 下，别名被新会话回收后会**继承旧持有者的信箱**；改 sid-keyed 后每会话有自己 sid 的信箱/状态，根除此问题。**寻址边界做 alias→sid 解析**：`send(to=别名)` 经 `alias-claim.sidForAlias` 把收件别名解析为**当前持有者 sid**、投到 `inbox:<sid>`（解析不到=未认领/离线→维持 `targetOffline`）；会话读**自己 sid** 的信箱（`collectUnread`/`hasUnread`/channel pump/reply 匹配皆按 `sessionId()`，不再先解析自己别名）；`query(as=别名)` 解析该别名当前 sid 读其信箱；`repliedRefsBy` 解析 senders 别名→sid。消息 `from` 字段仍存 alias（展示快照）。display（`list`/状态展示）时 sid→alias（经 `onlineAliases` 的 alias↔sid）。
+- **内部存储一律按 sid keyed，alias 仅作展示名 + 寻址句柄**：信箱（`msg:inbox:<sid>`）、状态（`session:status:<sid>`）、游标/self/cont 全 key by **会话稳定 sid**（`CLAUDE_CODE_SESSION_ID`）。**根因**：别名会被回收复用（alias-claim），非稳定身份——曾经 `msg:inbox:<别名>` 下，别名被新会话回收后会**继承旧持有者的信箱**；改 sid-keyed 后每会话有自己 sid 的信箱/状态，根除此问题。**寻址边界做 alias→sid 解析**：`send(to=别名)` 经 `alias-claim.sidForAlias` 把收件别名解析为**当前持有者 sid**、投到 `inbox:<sid>`（解析不到=未认领/离线→维持 `targetOffline`）；会话读**自己 sid** 的信箱（`collectUnread`/`hasUnread`/channel pump/reply 匹配皆按 `sessionId()`，不再先解析自己别名）；`query(as=别名)` 解析该别名当前 sid 读其信箱；`repliedRefsBy` 解析 senders 别名→sid。消息 `from` 字段仍存 alias（展示快照）。display（`list`/状态展示）时 sid→alias（经 `onlineAliases` 的 alias↔sid）。
 - **消息携带 `from_sid`，投递自跳过按 sid（H2，§17）**：每条消息（`send` 私信/广播/室消息 + presence）除 `from`=发送者别名（展示快照）外，携带 **`from_sid`=发送者会话 sid**（`send` handler 注入 `sessionId()`、presence 注入操作者 sid，落 Redis HASH 随消息体）。**投递自跳过（pump/`collectUnread` 的「不投/不越过自己发的」）一律按 `m.from_sid === 本会话 sid` 比较，不再按 `m.from === 别名`**。**根因**：别名会被回收复用——别名 X 被会话 S1 用过、释放、S2 又认领 X，则 S2 投递时会把 S1 当年发的、`from=X` 的室消息误判成「自己发的」而跳过/越过 → 丢失（极窄：别名须被回收且旧消息未消费，但确是正确性洞）。sid 是会话稳定身份、永不复用，按 sid 自跳过根除此误判。**`from`（别名）仅作展示**；`query(sender=别名)`/`repliedRefsBy` 的**按发送者过滤仍按别名**（那是「按别名意图查询」、非会话身份自跳过）。无 compat 负担：旧消息无 `from_sid`（新代码恒写）→ self-skip 读到 `undefined` 退化为「不跳过」（宁可重投不漏投，与既有容忍一致）。
 
 - **原子写**：单 Lua（Redis 单线程仲裁）。
@@ -101,9 +101,9 @@
 - **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `self`。
 ## 6. 身份、在线发现与三态存活
 
-- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 `.self`（`identity.mjs`，**不含 `beat_ts`**——存活由 `LivenessStore.beat` 单独建，避免 Redis 下 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 `.self` 至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。**别名是展示名 + 寻址句柄，非内部存储键**：内部信箱/状态/游标全按 **sid** keyed（§5.3），别名经 `alias-claim`（`kv:alias:<别名>`→sid）在寻址边界解析为当前持有者 sid——别名可回收复用故非稳定身份，sid（`CLAUDE_CODE_SESSION_ID`）才是会话稳定 id。
+- **别名**：SessionStart 为每会话生成可读别名（如 `amber-fox`），写 self 合一记录（`identity.mjs::writeSelf` 经 `SessionStore.register` 原子建 `beat_ts`——服务端 epoch-ms 数值，避免 ISO 串令 Lua 算术报错）。平台注入 `CLAUDE_CODE_SESSION_ID`，故 `send`/`status`/`lock` 不收模型自填的 `from`——服务器经 `resolveAlias`（`identity.mjs`，轮询 self 记录至就绪、预算耗尽抛"别名尚未就绪"）从注入 sid 解析别名后自动回填，回执也回显该解析别名。**别名是展示名 + 寻址句柄，非内部存储键**：内部信箱/状态/游标全按 **sid** keyed（§5.3），别名经 `alias-claim`（`alias:<别名>`→sid，AliasStore）在寻址边界解析为当前持有者 sid——别名可回收复用故非稳定身份，sid（`CLAUDE_CODE_SESSION_ID`）才是会话稳定 id。
 - **三态存活**（`heartbeat.mjs`）：活动期钩子打拍 + **chat MCP server 周期 `beat`（~15s，单一存活源，§10）**；SessionStart 打首次 beat 作冷启播种。`aliveState(alias)` 据 beat 新鲜度 × pid 给 **ENGAGED**（近期活动）/ **AMBIGUOUS**（pid 活但 beat 陈旧：空闲/卡死，保守视活）/ **DEAD**（无存活）。天花板：心跳证进程存活、非"循环在推进"，空闲覆盖靠 pid 兜底。**已知降级**：chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢（靠 `LOCK_HOLD_TTL` 兜底）。窗口 `HEARTBEAT_TTL`（30s，ENGAGED）/ `SESSION_DEAD_TTL`（1800s，DEAD 宽窗）。
-- **在线发现（枚举倒置）**：真值源 = `LivenessStore.listFresh()`（`sessions.mjs::onlineAliases` 筛同作用域 + 有别名 + 新鲜者）；`~/.claude/sessions/<pid>.json` 进程注册表退为**本机 DEAD 快路径**（`process.kill(pid,0)` 验活），破除"枚举依赖注册表"的循环。
+- **在线发现（枚举倒置）**：真值源 = `SessionStore.listFresh()`（`sessions.mjs::onlineAliases` 筛同作用域 + 有别名 + 新鲜者）；`~/.claude/sessions/<pid>.json` 进程注册表退为**本机 DEAD 快路径**（`process.kill(pid,0)` 验活），破除"枚举依赖注册表"的循环。
 - **韧性降级**：注册表有 `.json` 却无一具期望结构（疑似平台升级改格式）→ `registryLooksStale()` 真，`list` 给"在线发现可能已失效、请更新插件"提示。收发不受影响。
 
 ## 7. MCP 工具（server 名 `chat`；`mcp/neighbors-server.mjs`）
@@ -163,7 +163,7 @@
 
 ### 10.1 存活：chat MCP server 单一 beat 源
 
-chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-disconnect.mjs`）连接后起一个**周期 `beat(sid)`（~15s，`startBeatLoop`）作单一存活源**——"server 活"是比 pid 更准的存活信号，取代旧钩子/idle-rewake 的全部 beat 点。**beat interval 不 unref**（随会话常驻；`exitOnDisconnect` 在断开时主动 `process.exit`、活着时 beat 钉住事件循环，二者兼容）。**SessionStart 仍打首次 beat 作冷启播种**（`writeSelf` 原子建 `beat_ts`）：chat server 冷启可能 >30s（首次 `npm ci`），期间靠它可寻址，server 起来后周期 beat 续命。真值源仍是 LivenessStore（Redis、服务端时钟）。**已知降级**：chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢（靠 `LOCK_HOLD_TTL` 兜底）。
+chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-disconnect.mjs`）连接后起一个**周期 `beat(sid)`（~15s，`startBeatLoop`）作单一存活源**——"server 活"是比 pid 更准的存活信号，取代旧钩子/idle-rewake 的全部 beat 点。**beat interval 不 unref**（随会话常驻；`exitOnDisconnect` 在断开时主动 `process.exit`、活着时 beat 钉住事件循环，二者兼容）。**SessionStart 仍打首次 beat 作冷启播种**（`writeSelf` 原子建 `beat_ts`）：chat server 冷启可能 >30s（首次 `npm ci`），期间靠它可寻址，server 起来后周期 beat 续命。真值源仍是 SessionStore 的 liveness 记录（Redis、服务端时钟）。**已知降级**：chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢（靠 `LOCK_HOLD_TTL` 兜底）。
 
 ### 10.2 `lock(wait=true)`：同步阻塞 MCP handler + 失败重试（CRITICAL）
 
@@ -187,7 +187,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 
 ## 11. 资源区段锁、心跳与同步协作（`plugins/neighbors/lib/{locks,heartbeat,lockoverlap,alias-claim}.mjs`）
 
-并发会话改同一代码库时的协作原语，建在「LivenessStore 心跳 + WatchPort 条件等待」上。设计与 POC 见 [docs/archive/specs/2026-06-15-…](archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
+并发会话改同一代码库时的协作原语，建在「SessionStore 心跳（liveness）+ WatchPort 条件等待」上。设计与 POC 见 [docs/archive/specs/2026-06-15-…](archive/specs/2026-06-15-neighbors-coordination-sync-lock-design.md)。
 
 - **资源区段锁（advisory）**：**目标分两个独立命名空间**（`canonicalizeTarget({op,path})→{ns,canonical}`，恰填其一）：`path`（仓库相对路径，分段前缀级联冲突，`src/au` 不撞 `src/auth`）与 `op`（扁平精确名，仅同名冲突、不级联）；**跨命名空间永不冲突**。`conflict` ns 感知，`ns ?? 'path'` 默认（兼容升级前无 ns 字段的旧锁，消除迁移期双授）。**lockId 非对称（向后兼容）**：path=`sha256(canonical)`（与旧版字节相同→既有 path 锁 id 不变、零孤儿）、op=`sha256('op:'+name)`（op 名禁 `/``:`、path canonical 不含 `:` → 两空间 id 永不撞）。`lockAcquire(ns,canonical,...)` **后端能力分支**：
   - **FS**：扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 总序去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测，曾据此推翻会双持有的 rename+读回校验）**。同资源 acquire 经 `withKeyLock(acquire:id)` 串行。
@@ -203,7 +203,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 
 - **房间消息 = 广播 GC（`gcRooms`，§7a）**：B2 后广播=项目室 `__project__`，广播 GC 收口为房间 GC（独立 `gcBroadcast` 已删）。一条可清 ⟺ (过**绝对保留期下限** `ROOM_RETENTION_FLOOR_S`（默认 7 天，给晚加入者确定的 query 补课窗口）∧ 被**所有活成员**相关水位越过) ∨ (过**硬上限** `ROOM_HARD_CAP_S`（默认 30 天，无条件清，防一个长期空闲的活成员卡死永不 GC）)。水位投票只取在线成员（`onlineAliases→sid ∩ 房间成员`，死成员不 pin）的 `min(room:cur:chan, room:cur:hook)`；任一活成员未建基线/未读 → 该房间不按水位清（仅硬上限可清）。在 `gcDeadSessions` 之后跑、按清理后活成员集重算。`__project__` 与命名室同构（无特殊处理）；`closed` 房间不特殊处理（历史随保留期/硬上限自然回收，无「一空即清」）。
 - **私信 `cur/`**：已读按 `claimed_ts` 7 天保留期清；未读（`new/`）永不清。
-- **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（`.self`/状态/`cont`/信箱、**房间残留**（各所在房间双水位 `room:cur:*` 含 `__project__` + 从成员集移除 + 删反向 `room:member:<sid>`），self 最后删作哨兵）。**信箱/状态/游标全按 sid keyed**（§5.3）→ 随死 sid 一并清、**无须别名复用守卫**（复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的）；别名认领（`kv:alias`）由 `gcAliasClaims` 经 lease 守卫单独回收。
+- **死会话**：驱动自 `listFresh` 的 server-clock ageMs，进程已死且逾 30 天 → 清其残留（self 合一记录 `session:self:<sid>`/状态 `session:status`/`session:cont`/信箱、**房间残留**（各所在房间双水位 `room:cur:*` 含 `__project__` + 从成员集移除 + 删反向 `room:member:<sid>`），self 经 `purgeSelf` 最后删作哨兵）。**信箱/状态/游标全按 sid keyed**（§5.3）→ 随死 sid 一并清、**无须别名复用守卫**（复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的）；别名认领（`alias:<别名>`，AliasStore）由 `gcAliasClaims` 经 lease 守卫单独回收。
 
 ## 13. 配置（`plugins/neighbors/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
 

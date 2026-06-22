@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { getLivenessStore } from './storage/index.mjs'
+import { getSessionStore } from './storage/index.mjs'
 import { heartbeatTtl, sessionDeadTtl } from './config.mjs'
 
 export function claudeConfigDir() {
@@ -65,11 +65,11 @@ export function aliveStateFromRec(rec, aliveSids, deadLocalSids) {
   if (rec.ageMs < sessionDeadTtl() * 1000) return 'AMBIGUOUS'
   return 'DEAD'
 }
-// §6.0 枚举倒置：真值源 = LivenessStore.listFresh()（扫作用域内 .self），PID 注册表退为本机 DEAD 快路径。
+// §6.0 枚举倒置：真值源 = SessionStore.listFresh()（扫作用域内 self 记录），PID 注册表退为本机 DEAD 快路径。
 // 破除 lastBeatMs→onlineAliases→aliveState→lastBeatMs 循环：本函数只依赖 listFresh + 同步 PID 扫描，不回调 heartbeat。
 // 返回 != DEAD 的可寻址会话（§6c）。joinedAt 取记录 ts（listFresh 可能不带 → null）。
 export async function onlineAliases() {
-  const fresh = await getLivenessStore().listFresh()
+  const fresh = await getSessionStore().listFresh()
   const { aliveSids, deadLocalSids } = localPidLiveness()
   return fresh
     .filter((rec) => aliveStateFromRec(rec, aliveSids, deadLocalSids) !== 'DEAD')

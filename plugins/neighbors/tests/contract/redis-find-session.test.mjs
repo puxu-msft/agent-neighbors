@@ -9,8 +9,8 @@ import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { getKvStore, getMessageStore, __resetStores } from '../../lib/storage/index.mjs'
-import { __closeRedis, __flushRedisNamespace, getRedisClient, __resetRepoKey, repoKeyFor } from '../../lib/storage/redis/conn.mjs'
+import { getMessageStore, __resetStores } from '../../lib/storage/index.mjs'
+import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix, __resetRepoKey, repoKeyFor } from '../../lib/storage/redis/conn.mjs'
 import { describeSessions } from '../../scripts/find-session.mjs'
 
 const NS = 'test-find-session'
@@ -36,15 +36,17 @@ beforeEach(async () => {
 const t = (name, fn) => test(name, { skip: redisUp ? false : 'Redis 不可达，跳过' }, fn)
 
 const NOW = Date.parse('2026-06-16T12:00:00.000Z')
-// 经端口种 self（beat_ts 为数值——Redis 服务端 epoch-ms 真实格式，验证 parseBeat 兼容）。
+// 经 raw client 种 self（键 session:self:<sid>；beat_ts 为数值——Redis 服务端 epoch-ms 真实格式，验证 parseBeat 兼容）。
+// 直写而非 register：要保留可控数值 beat_ts（register 会盖为服务端 TIME），且部分用例故意无 beat。
 async function seedSelf(sid, alias, beatMs) {
-  await getKvStore().put({ ns: 'self', id: sid },
-    { alias, session_id: sid, ts: new Date(NOW).toISOString(), beat_ts: beatMs, state: 'active' })
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:${sid}`,
+    JSON.stringify({ alias, session_id: sid, ts: new Date(NOW).toISOString(), beat_ts: beatMs, state: 'active' }))
 }
 
 // ---------- 非 global：端口枚举 + 数值 beat_ts + 跨机三态 + 信箱 ----------
 
-t('非 global：listSelves 经 KVStore 读 Redis self（此前后端下显示空）', async () => {
+t('非 global：listSelves 经 SessionStore 读 Redis self（此前后端下显示空）', async () => {
   await seedSelf('sid-a', 'redis-owl', NOW - 5_000)
   const r = await describeSessions({ all: true, now: NOW })
   assert.ok(r.found >= 1, '应枚举到 Redis 里的 self（非空）')
@@ -65,7 +67,8 @@ t('非 global：数值 beat_ts → 三态（无本机 pid：纯 beat 新鲜度�
 })
 
 t('非 global：无 beat 的 self → DEAD（无 pid + ageMs null）', async () => {
-  await getKvStore().put({ ns: 'self', id: 'sid-nb' }, { alias: 'nobeat-owl', session_id: 'sid-nb', ts: new Date(NOW).toISOString() })
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:sid-nb`, JSON.stringify({ alias: 'nobeat-owl', session_id: 'sid-nb', ts: new Date(NOW).toISOString() }))
   const r = await describeSessions({ query: 'nobeat-owl', now: NOW })
   assert.equal(r.sessions[0].liveness, 'DEAD')
 })
@@ -95,8 +98,9 @@ t('global：按会话 cwd 的工作区 namespace 跨 namespace 读 self，且循
   // 在 proj 的 namespace 里种 self。
   process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = projNs
   __resetStores()
-  await getKvStore().put({ ns: 'self', id: 'sid-g' },
-    { alias: 'global-owl', session_id: 'sid-g', ts: new Date(NOW).toISOString(), beat_ts: NOW - 5_000, state: 'active' })
+  const cProj = await getRedisClient()
+  await cProj.set(`${redisPrefix()}session:self:sid-g`,
+    JSON.stringify({ alias: 'global-owl', session_id: 'sid-g', ts: new Date(NOW).toISOString(), beat_ts: NOW - 5_000, state: 'active' }))
   delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
   __resetStores()
 

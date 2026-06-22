@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getMessageStore, getRoomStore, __resetStores } from '../lib/storage/index.mjs'
-import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { handlers } from '../mcp/neighbors-server.impl.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { collectUnread } from '../lib/deliver.mjs'
@@ -388,8 +388,9 @@ t('gcDeadSessions：清死会话的 roomcur 水位 + 成员集条目 + member:ro
   // 给 s-dead 一条过期 liveness 记录使其被 gc 判 DEAD
   const { writeSelf } = await import('../lib/identity.mjs')
   await writeSelf('s-dead', 'ghost-cat')
-  const { getKvStore } = await import('../lib/storage/index.mjs')
-  await getKvStore().patch({ ns: 'self', id: 's-dead' }, { beat_ts: Date.now() - 40 * 864e5 })
+  const cDead = await getRedisClient()
+  const selfRec = JSON.parse(await cDead.get(`${redisPrefix()}session:self:s-dead`))
+  await cDead.set(`${redisPrefix()}session:self:s-dead`, JSON.stringify({ ...selfRec, beat_ts: Date.now() - 40 * 864e5 }))
   await gcDeadSessions(Date.now(), 1, 's1') // retention=1ms → s-dead 逾期
   assert.equal(await rs().isMember('dev', 's-dead'), false, '死会话移出成员集')
   assert.deepEqual(await rs().memberRooms('s-dead'), [], 'member:rooms 清空')

@@ -33,12 +33,12 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-t('setStatus 经端口落 Redis kv:status；getStatus 跨机读；不存在→null', async () => {
-  // status 按 sid keyed（§2.1）：键 kv:status:<sid>，记录内嵌 alias 作展示名。
+t('setStatus 经端口落 Redis session:status；getStatus 跨机读；不存在→null', async () => {
+  // status 按 sid keyed（§2.1）：键 session:status:<sid>，记录内嵌 alias 作展示名。
   await setStatus('s-amber', 'amber-fox', '写测试')
   const c = await getRedisClient()
-  const raw = await c.get(`${redisPrefix()}kv:status:s-amber`)
-  assert.ok(raw, 'status 记录应真落 Redis kv:status:<sid>')
+  const raw = await c.get(`${redisPrefix()}session:status:s-amber`)
+  assert.ok(raw, 'status 记录应真落 Redis session:status:<sid>')
   assert.equal(JSON.parse(raw).text, '写测试')
   assert.equal(JSON.parse(raw).alias, 'amber-fox', '记录内嵌 alias 展示名')
   const s = await getStatus('s-amber')

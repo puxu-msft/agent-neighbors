@@ -1,7 +1,7 @@
 // tests/contract/redis-self-liveness.test.mjs
-// A 修复证明:生产路径 writeSelf（经 KVStore ns 'self'）在 Redis 后端**真把 self 记录落 Redis**，
-// 从而 beat/onlineAliases/aliveState 在生产可用。修复前 writeSelf 是 FS 直写 → Redis kv:self 全空 →
-// liveness 生产全失效（测试此前靠 raw client 种 kv:self 才绿，掩盖了此洞）。本测试直击该端到端路径。
+// A 修复证明:生产路径 writeSelf（经 SessionStore.register）在 Redis 后端**真把 self 记录落 Redis**，
+// 从而 beat/onlineAliases/aliveState 在生产可用。修复前 writeSelf 是 FS 直写 → Redis self 全空 →
+// liveness 生产全失效（测试此前靠 raw client 种 session 记录才绿，掩盖了此洞）。本测试直击该端到端路径。
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
@@ -37,11 +37,11 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-t('writeSelf（register）经端口落 Redis kv:self（非 FS）+ 即设服务端 beat_ts', async () => {
+t('writeSelf（register）经端口落 Redis session 记录（非 FS）+ 即设服务端 beat_ts', async () => {
   await writeSelf('sid1', 'amber-fox')
   const c = await getRedisClient()
-  const raw = await c.get(`${redisPrefix()}kv:self:sid1`)
-  assert.ok(raw, 'self 记录应真落 Redis kv:self')
+  const raw = await c.get(`${redisPrefix()}session:self:sid1`)
+  assert.ok(raw, 'self 记录应真落 Redis session:self:<sid>')
   const rec = JSON.parse(raw)
   assert.equal(rec.alias, 'amber-fox')
   assert.equal(typeof rec.beat_ts, 'number', 'register 原子设服务端数值 beat_ts（无 seed-then-crash 孤儿窗口）')
