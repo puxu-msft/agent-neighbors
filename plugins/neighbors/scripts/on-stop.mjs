@@ -33,6 +33,6 @@ if (cap > 0 && await readChain(sid) >= cap) {
 await commit()
 await bumpChain(sid)
 const reason = `${formatMessages(display)}\n` +
-  '以上对等会话消息需要你关注；若确实需要行动或回应则处理，若无需回应则可直接结束，不要为了回复而回复。'
+  '以上同伴消息需要你关注；若确实需要行动或回应则处理，若无需回应则可直接结束，不要为了回复而回复。'
 process.stdout.write(JSON.stringify({ decision: 'block', reason }))
 process.exit(0) // 显式收尾：redis 后端的开放 socket 吊住事件循环，须主动退出（FS 后端无此句柄、自然退出）

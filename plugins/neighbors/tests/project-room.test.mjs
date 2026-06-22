@@ -177,4 +177,4 @@ function runHook(script, input, extraEnv = {}) {
     encoding: 'utf8',
   })
 }
-const aliasOf = (out) => JSON.parse(out).hookSpecificOutput.additionalContext.match(/你是对等会话 \*\*(.+?)\*\*/)[1]
+const aliasOf = (out) => JSON.parse(out).hookSpecificOutput.additionalContext.match(/你是同伴 \*\*(.+?)\*\*/)[1]

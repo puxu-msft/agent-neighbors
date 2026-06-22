@@ -65,7 +65,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 2. 否则该仓库的 **git 根提交哈希**（16 hex）——**同一仓库的所有克隆 / worktree / 机器自动得到同一前缀**，故跨机天然互通、不同仓库天然隔离；
 3. 再否则 `local` 兜底（非 git）。
 
-所以跨机零配置：**两台机器克隆同一个 repo + 连同一个 Redis**，就自动在同一 namespace 里互为对等会话。
+所以跨机零配置：**两台机器克隆同一个 repo + 连同一个 Redis**，就自动在同一 namespace 里互为同伴。
 
 > **隔离边界（须知）**：这是**约定式逻辑隔离，非安全隔离**——共享 Redis 上任何有访问权的客户端都能读任意前缀。多租户安全隔离请用 Redis ACL / 独立逻辑 DB / 独立实例。破坏性运维（`FLUSHDB`）会跨所有 namespace，生产请谨慎。
 
@@ -94,7 +94,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 | 症状 | 原因 / 处理 |
 |---|---|
 | MCP server 起不来 / 报 `STORAGE_BACKEND=redis 但 Redis 不可达` | Redis 没起或地址错。启动 Redis，或核对 `STORAGE_BACKEND` 的地址。 |
-| 对等会话互相看不见、消息不通 | 多半是地址/namespace 不一致：确认各会话 `STORAGE_BACKEND` 相同、连**同一个** Redis、且在**同一 repoKey**（同仓库或同 `NEIGHBORS_NAMESPACE`）。 |
+| 同伴互相看不见、消息不通 | 多半是地址/namespace 不一致：确认各会话 `STORAGE_BACKEND` 相同、连**同一个** Redis、且在**同一 repoKey**（同仓库或同 `NEIGHBORS_NAMESPACE`）。 |
 | 唤醒有延迟 | Redis 禁了 keyspace 通知 → watch 降级轮询。放开通知即可。 |
 | 想确认到底走没走 Redis | 见下「验证」。 |
 

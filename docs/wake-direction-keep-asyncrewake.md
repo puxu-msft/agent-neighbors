@@ -37,7 +37,7 @@
 ## 4. 唯一真实的差异:content-at-wake 延迟 →「盲动窗口」
 
 - **现在(channel)**:唤醒事件里就带消息正文(`<channel>` 注入)。
-- **退役后**:唤醒先到的是 hooks.json 里写死的**静态铃声** rewakeMessage(「⟳ 有对等会话消息到达…正式投递会在你下一个动作的钩子完成」),真正内容紧跟在被唤醒回合的 Stop/PostToolUse 钩子里到达。
+- **退役后**:唤醒先到的是 hooks.json 里写死的**静态铃声** rewakeMessage(「⟳ 有同伴消息到达…正式投递会在你下一个动作的钩子完成」),真正内容紧跟在被唤醒回合的 Stop/PostToolUse 钩子里到达。
 
 这点延迟的**实际后果**是一个「盲动窗口」:从唤醒到第一个钩子边界之间,模型可以推理、产出文本、发起**它的第一个工具调用**——而这第一步**可以是任何事**,在未见消息内容时发生。窗口被严格夹在「第一个工具调用完成」或「回合结束」为止:
 
@@ -46,7 +46,7 @@
 
 三条保证使窗口内不丢、不无限拖:① `collectUnread` 对任何钩子无条件触发,内容搭下一个钩子的便车必到;② Stop 的 block-续跑兜住「无视并停下」路径,把模型带着内容重新拉起;③ 跑不远——最多到第一个工具边界。
 
-**对协调用途的含义**:对等会话 A 广播「我占 `src/auth`」把 B 唤醒,若 B 醒来第一个动作就是改 `src/auth`,在投递前 B 是盲动的。channel 的 content-at-wake 会让 B 动手前就看到 A 的话。退役 channel 后这层硬保证消失,退回**软约束**(rewakeMessage 引导「先查看再处理」,靠 agent 自律)。这是退役 channel 唯一真实的损失,是否可接受取决于「醒来第一步就盲动冲突」的概率。
+**对协调用途的含义**:同伴 A 广播「我占 `src/auth`」把 B 唤醒,若 B 醒来第一个动作就是改 `src/auth`,在投递前 B 是盲动的。channel 的 content-at-wake 会让 B 动手前就看到 A 的话。退役 channel 后这层硬保证消失,退回**软约束**(rewakeMessage 引导「先查看再处理」,靠 agent 自律)。这是退役 channel 唯一真实的损失,是否可接受取决于「醒来第一步就盲动冲突」的概率。
 
 ## 5. 唯一真实的「放弃」:一条冗余唤醒路径
 
@@ -86,7 +86,7 @@ idle-rewake 脚本本身**不 spawn 任何后台任务**,它就是 CC 替它在�
 
 ### 7.3 rewakeMessage 的性质
 
-- 它是 hooks.json 里写死的**静态串**(`lock-reply-hook-unification.md` 记「asyncRewake 的 rewakeMessage 是静态的」),**不含**对等会话消息正文;真内容由唤醒后下一个生命周期钩子(PostToolUse 或 Stop)经 `collectUnread` 注入。
+- 它是 hooks.json 里写死的**静态串**(`lock-reply-hook-unification.md` 记「asyncRewake 的 rewakeMessage 是静态的」),**不含**同伴消息正文;真内容由唤醒后下一个生命周期钩子(PostToolUse 或 Stop)经 `collectUnread` 注入。
 - idle-rewake 是 **peek-only 不变量**(只叫醒、绝不 commit)——因为「投递内容」必然伴随「推进读状态(commit)」,而 commit 是生命周期钩子的独占职责(single-committer)。
 - **是否字面保留在上下文/transcript**:CC 未文档化内部、仓库无实证记录,不做断言。但从正确性角度无所谓——rewakeMessage 是 disposable 铃声,设计上对「留不留」鲁棒。要确证可 idle 触发一次唤醒后看 transcript。
 
