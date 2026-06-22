@@ -15,10 +15,8 @@ if (!alias) process.exit(0)
 // channel-centric A1：钩子投**一切 wake:false**（collectUnread 已按 wake 分轨过滤）；channel 投 wake:true。
 // 二者按 wake 轴互斥、零重叠 → **去重彻底消失**（不再读 channel 标记/已推判定）。
 const { messages, commit } = await collectUnread(sid, alias)
-const display = messages
-// 无未读待投递 → commit（推进读状态，防堆积）、重置续跑链、放行。
-if (display.length === 0) {
-  if (messages.length > 0) await commit()
+// 无未读待投递 → 重置续跑链、放行（无已投递消息，无需 commit）。
+if (messages.length === 0) {
   await resetChain(sid)
   process.exit(0)
 }
@@ -32,7 +30,7 @@ if (cap > 0 && await readChain(sid) >= cap) {
 
 await commit()
 await bumpChain(sid)
-const reason = `${formatMessages(display)}\n` +
+const reason = `${formatMessages(messages)}\n` +
   '以上同伴消息需要你关注；若确实需要行动或回应则处理，若无需回应则可直接结束，不要为了回复而回复。'
 process.stdout.write(JSON.stringify({ decision: 'block', reason }))
 process.exit(0) // 显式收尾：redis 后端的开放 socket 吊住事件循环，须主动退出（FS 后端无此句柄、自然退出）
