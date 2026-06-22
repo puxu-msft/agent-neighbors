@@ -1,4 +1,4 @@
-// common/lib/storage/redis/lock.mjs
+// lib/storage/redis/lock.mjs
 // LockStore 的 Redis 适配器（端口原语 + P6 原子 acquireExclusive）。
 // 每个锁存为单个 JSON 字符串：${prefix}lock:${id}。
 // tryCreate 用 SET NX；remove/steal 的 lease 守卫用单条 Lua EVAL（GET→cjson 比对 lease→DEL）。
@@ -67,7 +67,7 @@ return 1
 //   → conflict(canonical, rec.resource) 命中重叠时：若 id∈steals 且 lease 匹配 → DEL（lease 守卫偷可回收者）；
 //   否则即活冲突 → 立即返回 held=false（中止，未建己）。无残留重叠 → SET myKey NX 建己。
 // NX 失败＝同 canonical 被并发占：GET 之，holder==我 → reentrant；否则报该 holder。
-// conflict()/isPrefix()/segs() 镜像 common/lib/lockoverlap.mjs（边界感知分段前缀；parity 测试守漂移）。
+// conflict()/isPrefix()/segs() 镜像 lib/lockoverlap.mjs（边界感知分段前缀；parity 测试守漂移）。
 const ACQUIRE_LUA = `
 local prefix = ARGV[1]
 local myId = ARGV[2]
@@ -89,7 +89,7 @@ local function isPrefix(p, q)
   for i = 1, #p do if p[i] ~= q[i] then return false end end
   return true
 end
--- 命名空间感知冲突（镜像 common/lib/lockoverlap.conflict；ns 缺省视作 'path' 兼容旧锁；parity 测试守漂移）。
+-- 命名空间感知冲突（镜像 lib/lockoverlap.conflict；ns 缺省视作 'path' 兼容旧锁；parity 测试守漂移）。
 local function conflict(nsA, a, nsB, b)
   if (nsA or 'path') ~= (nsB or 'path') then return false end
   if (nsA or 'path') == 'op' then return a == b end

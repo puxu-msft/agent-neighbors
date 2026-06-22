@@ -1,4 +1,4 @@
-// common/lib/storage/redis/streambase.mjs
+// lib/storage/redis/streambase.mjs
 // streambase —— 消息流的内部基座（从 message.mjs 抽出的四个通用原语）。
 // inbox 流（msg:inbox:<sid>:<box>）与 room 流（room:<rid>）真同构 → 共用这四原语：
 //   publish / list / maxId / deleteMessage。

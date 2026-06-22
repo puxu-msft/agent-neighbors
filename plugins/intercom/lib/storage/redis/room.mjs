@@ -1,4 +1,4 @@
-// common/lib/storage/redis/room.mjs
+// lib/storage/redis/room.mjs
 // RoomStore 的 Redis 适配器（storage-ports-refactor §1/§2.4/§2.7/§4/§5 R2）。
 // 「关于房间的一切」从 MessageStore 迁出，归本端口单一所有：
 //   - room 流（room:<rid>:{z,h}）经 streambase（与 inbox 流同构、共用全局 msg:seq → 跨流单调全序）。

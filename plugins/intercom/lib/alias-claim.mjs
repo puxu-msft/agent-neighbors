@@ -1,4 +1,4 @@
-// common/lib/alias-claim.mjs
+// lib/alias-claim.mjs
 // 别名原子认领（§7a，跨机）。经 AliasStore（键 alias:<alias>）+ claim（createIfAbsent SET NX / O_EXCL）
 // 保证跨进程/跨机互斥：并发会话不会认领到同一别名（generateAlias 仅按 onlineAliases 去重，挡不住并发竞态
 // ——这是第二层硬保证）。

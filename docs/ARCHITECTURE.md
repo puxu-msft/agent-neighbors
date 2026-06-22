@@ -39,7 +39,7 @@
   - `mcp/_deps.mjs` = 用锚定 `${CLAUDE_PLUGIN_DATA}` 的 `createRequire().resolve`（标准 `node_modules` 树查找，含进程启动后才建的目录）+ `import(pathToFileURL())` 解析 SDK/zod 的 shim。
   - `mcp/intercom-server.impl.mjs` / `channel-server.impl.mjs` = 真实现（从 `_deps` 取 SDK/zod，导出 `buildServer`/`handlers`/`runStdio`/`runChannel`）。
 - **本地 dev**：`cd plugins/intercom && npm install` 后 `npm test`（默认 `bun test`）或 `npm run test:node`（`node --test`，兼容）；测试在 `plugins/intercom/tests/`，从插件内 `node_modules` 解析依赖。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、依赖在仓库 `node_modules`。
-- **`plugins/intercom/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noNeighbors()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`plugins/intercom/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
+- **`plugins/intercom/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noPeers()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`plugins/intercom/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/messages-centralization-followups.md`](messages-centralization-followups.md)。
 
 ## 4. 作用域与锚定（`plugins/intercom/lib/paths.mjs`）
 

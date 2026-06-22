@@ -1,4 +1,4 @@
-// common/lib/storage/index.mjs
+// lib/storage/index.mjs
 // 存储工厂：Redis 单后端（阶段1 收口后 FS 后端与后端选择层已删除）。
 // 每个端口直接返回对应 Redis 适配器（经 singleton 缓存）。Redis 是唯一路径：
 // 跨机正确性（_order=seq、liveness=服务端时钟、namespace=repoKey）是默认且唯一语义。

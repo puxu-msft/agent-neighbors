@@ -1,4 +1,4 @@
-// common/lib/storage/redis/alias.mjs
+// lib/storage/redis/alias.mjs
 // AliasStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§4/§5 R3）。
 // 「别名认领（寻址 claim 状态机）」独立端口：键 alias:<alias>（原 kv:alias:<alias>，仅去 `kv:` 前缀）。
 // 由独立 gcAliasClaims（lease casDelete）清、keyed by alias —— 与 SessionStore（per-sid、gcDeadSessions 清）

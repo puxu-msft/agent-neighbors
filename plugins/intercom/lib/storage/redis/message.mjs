@@ -1,4 +1,4 @@
-// common/lib/storage/redis/message.mjs
+// lib/storage/redis/message.mjs
 // MessageStore 的 Redis 适配器（R2 后瘦身为 inbox 专属）。
 //
 // 排序令牌 = 全局 INCR seq（到达/因果全序），区别于 FS 的 msg.id。生产路径下

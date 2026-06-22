@@ -1,4 +1,4 @@
-// common/lib/storage/redis/session.mjs
+// lib/storage/redis/session.mjs
 // SessionStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§2.6/§4/§5 R3）。
 // 「会话级 per-sid scalar 状态」单一所有权：被 gcDeadSessions 清的 per-sid 记录全归本端口。
 //   - self+liveness 合一记录 session:self:<sid>（原 kv:self:<sid>，含 alias/state/ts/beat_ts）：

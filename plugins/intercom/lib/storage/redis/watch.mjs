@@ -1,4 +1,4 @@
-// common/lib/storage/redis/watch.mjs
+// lib/storage/redis/watch.mjs
 // WatchPort 的 Redis 适配器（spec §4.4：keyspace 通知 + 轮询兜底 + SUBSCRIBE 复查）。
 //
 // 设计要点：

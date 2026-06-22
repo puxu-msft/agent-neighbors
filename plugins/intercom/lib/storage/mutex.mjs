@@ -1,4 +1,4 @@
-// common/lib/storage/mutex.mjs
+// lib/storage/mutex.mjs
 // 每 key 的进程内异步互斥：把同一 key 的回调按到达序串行（消除 §5.1 异步让步点引入的交错）。
 // 不同 key 互不阻塞。回调抛错只影响该次调用，不卡死后续。
 const tails = new Map()

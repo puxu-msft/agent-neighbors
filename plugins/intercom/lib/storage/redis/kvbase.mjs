@@ -1,4 +1,4 @@
-// common/lib/storage/redis/kvbase.mjs
+// lib/storage/redis/kvbase.mjs
 // kvbase —— 单 JSON 记录的 scalar RMW 内部基座。每条记录存为单个 JSON 字符串。
 // 默认键 schema：${prefix}kv:${ns}:${id}（{ns,id} 入参）；域 store 可经 createKvBase({ keyOf, scanPrefix })
 // 注入自有键 schema（如 SessionStore 的 `session:status:<id>`、AliasStore 的 `alias:<id>`），把 id 直接当键尾段。
