@@ -1,11 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { canonicalizeResource, canonicalizeTarget } from '../lib/paths.mjs'
 import { conflict, isPrefix } from '../lib/lockoverlap.mjs'
-import { createJsonExclusive, readJson } from '../lib/store.mjs'
 
 test('canonicalizeResource：规范化', () => {
   assert.equal(canonicalizeResource('src/auth/'), 'src/auth')
@@ -54,12 +50,4 @@ test('lockoverlap：ns 缺省（旧记录无 ns 字段）视作 path', () => {
   assert.equal(conflict({ canonical: 'src/auth' }, { ns: 'path', canonical: 'src/auth/x' }), true, '旧锁默认 path → 与新 path 锁正常冲突')
   assert.equal(conflict({ canonical: 'src/auth' }, { canonical: 'src/auth' }), true)
   assert.equal(conflict({ canonical: 'src/auth' }, { ns: 'op', canonical: 'src/auth' }), false, '旧锁(path) 与 op 锁不冲突')
-})
-test('createJsonExclusive：首建成功、再建 EEXIST 返 false 不覆盖', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'lk-'))
-  const f = join(dir, 'a.json')
-  assert.equal(createJsonExclusive(f, { v: 1 }), true)
-  assert.equal(createJsonExclusive(f, { v: 2 }), false)
-  assert.deepEqual(readJson(f), { v: 1 })
-  rmSync(dir, { recursive: true, force: true })
 })

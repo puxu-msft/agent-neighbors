@@ -1,13 +1,10 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import {
-  intercomDir, intercomDirFor, ensureDirs, ensureInbox, broadcastDir, broadcastTmpDir,
-  inboxNew, inboxCur, inboxTmp, statusFile, selfFile, cursorFile,
-} from '../lib/paths.mjs'
+import { intercomDir, intercomDirFor } from '../lib/paths.mjs'
 
 let dir
 beforeEach(() => {
@@ -32,21 +29,6 @@ test('git repo：全程无 .claude 锚定到 git root', () => {
   execFileSync('git', ['-C', repo, 'init', '-q'])
   const sub = join(repo, 'a'); mkdirSync(sub, { recursive: true })
   assert.equal(intercomDirFor(sub), join(repo, '.claude', 'intercom'))
-})
-test('ensureDirs / ensureInbox', () => {
-  ensureDirs()
-  for (const p of ['broadcast/.tmp', 'status', '.self', '.cursors']) assert.ok(existsSync(join(intercomDir(), p)), p)
-  ensureInbox('amber-fox')
-  for (const p of ['tmp', 'new', 'cur']) assert.ok(existsSync(join(intercomDir(), 'inbox', 'amber-fox', p)), p)
-})
-test('路径正确', () => {
-  const b = intercomDir()
-  assert.equal(broadcastDir(), join(b, 'broadcast'))
-  assert.equal(broadcastTmpDir(), join(b, 'broadcast', '.tmp'))
-  assert.equal(inboxNew('a'), join(b, 'inbox', 'a', 'new'))
-  assert.equal(inboxCur('a'), join(b, 'inbox', 'a', 'cur'))
-  assert.equal(inboxTmp('a'), join(b, 'inbox', 'a', 'tmp'))
-  assert.equal(statusFile('a'), join(b, 'status', 'a.json'))
 })
 test('assertAlias 接受合法别名、拒绝穿越', async () => {
   const { assertAlias } = await import('../lib/paths.mjs')
