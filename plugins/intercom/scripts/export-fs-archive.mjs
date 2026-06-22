@@ -1,6 +1,6 @@
 // scripts/export-fs-archive.mjs
 // 一次性管理工具:把残留的 FS 后端 intercom 数据导出为**可读归档文件**(无损 JSON + 可读 Markdown)。
-// 背景:项目已迁纯 Redis 架构(FS 适配器/后端选择已删,见 docs/channel-centric-architecture-design.md)。
+// 背景:项目已迁纯 Redis 架构(FS 适配器/后端选择已删,见 docs/archive/channel-centric-architecture-design.md)。
 // 旧 FS 数据(广播/信箱/状态)来自已死会话、且新架构内部按 sid keyed,无法有意义地迁回 Redis;
 // 故此工具只**导出归档**(读 fs、写归档文件、绝不碰 Redis),供人留存查阅,之后 fs 目录可自行删。
 // 自包含:只依赖 node: 内建,不引用任何已删的 FS 后端适配器。

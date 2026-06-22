@@ -12,14 +12,14 @@
 | [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 intercom 的边界：为何非同伴、探索发现、可行方案及取舍（决策：不加支持） |
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：依赖范式、测试、发布 |
 
-## 设计 / 决策记录（溯源用；与 ARCHITECTURE 冲突一律以后者为准）
+## 设计 / 决策记录（已归档 [`archive/`](archive/)，溯源用；与 ARCHITECTURE 冲突一律以后者为准）
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`channel-centric-architecture-design.md`](channel-centric-architecture-design.md) | **已实现**（见 ARCHITECTURE §7a/§8/§10） | 完整目标架构设计记录：三层消息（私信/聊天室/项目室=广播）、Redis 单后端、channel 中心（send-resolve=commit、per-room 双水位、删 idle-rewake/wait/去重/FS、lock 同步等待+重试、reply 自然消解）；patched-only |
-| [`storage-ports-refactor-design.md`](storage-ports-refactor-design.md) | **已实现**（见 ARCHITECTURE §5） | 存储层端口重构研讨记录：6 端口(Message/Room/Session/Alias/Lock/Watch)+ 2 内部基座(kvbase/streambase)、按域实体分、键 taxonomy、分阶段计划 |
-| [`wake-direction-keep-asyncrewake.md`](wake-direction-keep-asyncrewake.md) | **未采纳**（channel-centric 取而代之） | 唤醒架构候选 A：保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录 |
-| [`wake-direction-keep-channel.md`](wake-direction-keep-channel.md) | **已被取代**（被 channel-centric 完整设计实现） | 唤醒架构候选 B：决策过程记录——五点裁决、结构性死结、patch 依赖账 |
+| [`channel-centric-architecture-design.md`](archive/channel-centric-architecture-design.md) | **已实现**（见 ARCHITECTURE §7a/§8/§10） | 完整目标架构设计记录：三层消息（私信/聊天室/项目室=广播）、Redis 单后端、channel 中心（send-resolve=commit、per-room 双水位、删 idle-rewake/wait/去重/FS、lock 同步等待+重试、reply 自然消解）；patched-only |
+| [`storage-ports-refactor-design.md`](archive/storage-ports-refactor-design.md) | **已实现**（见 ARCHITECTURE §5） | 存储层端口重构研讨记录：6 端口(Message/Room/Session/Alias/Lock/Watch)+ 2 内部基座(kvbase/streambase)、按域实体分、键 taxonomy、分阶段计划 |
+| [`wake-direction-keep-asyncrewake.md`](archive/wake-direction-keep-asyncrewake.md) | **未采纳**（channel-centric 取而代之） | 唤醒架构候选 A：保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录 |
+| [`wake-direction-keep-channel.md`](archive/wake-direction-keep-channel.md) | **已被取代**（被 channel-centric 完整设计实现） | 唤醒架构候选 B：决策过程记录——五点裁决、结构性死结、patch 依赖账 |
 | [`archive/`](archive/) | 时点快照 | 更早的设计归档（仅供溯源；以 ARCHITECTURE 为准） |
 
 ## 快速定位代码
