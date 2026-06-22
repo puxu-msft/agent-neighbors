@@ -4,7 +4,7 @@
 // 跨机正确性（_order=seq、liveness=服务端时钟、namespace=repoKey）是默认且唯一语义。
 // redis 适配器静态 import 但零依赖：模块本身不导入 redis 包，其方法内部懒连接（首次运行才 import('redis')）。
 // STORAGE_BACKEND 仍作「redis 地址内联旋钮」(conn.mjs redisUrl 解析其 scheme)，但不再是后端选择开关。
-import { createRedisKvStore } from './redis/kv.mjs'
+import { createKvBase } from './redis/kvbase.mjs'
 import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
 import { createRedisLivenessStore } from './redis/liveness.mjs'
@@ -19,7 +19,8 @@ export function backendFor() {
 const singletons = new Map()
 function singleton(name, make) { if (!singletons.has(name)) singletons.set(name, make()); return singletons.get(name) }
 
-export function getKvStore() { return singleton('kv', createRedisKvStore) }
+// getKvStore 过渡保留（R3 才移除并降 kvbase 为内部）：仍返回 createKvBase() 单例。
+export function getKvStore() { return singleton('kv', createKvBase) }
 export function getMessageStore() { return singleton('message', createRedisMessageStore) }
 export function getLockStore() { return singleton('lock', createRedisLockStore) }
 export function getLivenessStore() { return singleton('liveness', createRedisLivenessStore) }

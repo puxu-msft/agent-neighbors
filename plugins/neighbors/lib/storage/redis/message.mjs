@@ -9,10 +9,13 @@
 //   <base>:z  ZSET，score=seq，member=id（按 seq 给出 id 全序）
 //   <base>:h  HASH，field=id，value=JSON({...msg, _order:seq})（消息体 + 令牌）
 // 信箱 base 按 sid keyed（msg:inbox:<sid>:<box>，§2.1/§6——别名可回收复用、sid 才是稳定身份）。
-// 全局 seq 计数器：${prefix}msg:seq（INCR）。
+// 全局 seq 计数器（${prefix}msg:seq）由 streambase 内部独占（inbox/room 流共用，跨流全序）。
 //
-// 原子性：publish / claim 各用单条 Lua EVAL（intra-port 单 Lua，不违反 §5.5 的 cross-port 约束）。
+// 原子性：claim 用单条 Lua EVAL（intra-port 单 Lua，不违反 §5.5 的 cross-port 约束）。
+// 消息流四原语（publish/list/maxId/deleteMessage）委托给 streambase（inbox 流与 room 流同构、共用全局 msg:seq）；
+// 本文件只算「流键基址」（baseOf：inbox 或 room）再调 streambase，claim/registry/meta/members/枚举仍留本端口。
 import { getRedisClient, redisPrefix } from './conn.mjs'
+import { createStreamBase } from './streambase.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含异常字符（与 FS 对齐）
 
@@ -40,20 +43,9 @@ function baseOf(channel) {
 }
 const zKey = (base) => `${base}:z`
 const hKey = (base) => `${base}:h`
-const seqKey = () => `${redisPrefix()}msg:seq`
 
-// publish：单 Lua —— INCR 全局 seq；ZADD 入 z（score=seq, member=id）；
-// 解码消息、盖 _order=seq、HSET 入 h。返回 seq。
-// KEYS = [seqKey, zKey, hKey]；ARGV = [id, msgJson]
-const PUBLISH_LUA = `
-local seq = redis.call('INCR', KEYS[1])
-local id = ARGV[1]
-redis.call('ZADD', KEYS[2], seq, id)
-local m = cjson.decode(ARGV[2])
-m._order = seq
-redis.call('HSET', KEYS[3], id, cjson.encode(m))
-return seq
-`
+// streambase 实例：消息流四原语（publish/list/maxId/deleteMessage）的内部基座，inbox/room 流共用。
+const stream = createStreamBase()
 
 // claim：单 Lua，把 id 从 inbox:new 原子搬到 inbox:cur，单胜出 + 盖 claimed_ts。
 // 取 new 的 seq（ZSCORE）以在 cur 保持原序；id 不在 new → 返回 0（已被认领/不存在）。
@@ -86,48 +78,22 @@ redis.call('HSET', KEYS[4], id, cjson.encode(m))
 return 1
 `
 
-// delete：单 Lua 原子 ZREM(z) + HDEL(h)。KEYS = [zKey, hKey]；ARGV = [id]。
-const DELETE_LUA = `
-redis.call('ZREM', KEYS[1], ARGV[1])
-redis.call('HDEL', KEYS[2], ARGV[1])
-return 1
-`
-
 export function createRedisMessageStore() {
   return {
-    // 返回 { order: seq }（数值令牌，与 list 的 _order 一致）。
+    // 返回 { order: seq }（数值令牌，与 list 的 _order 一致）。委托 streambase.publish（流键基址=inbox/room）。
     async publish(channel, msg) {
-      const c = await getRedisClient()
-      const base = baseOf(channel)
-      const seq = await c.eval(PUBLISH_LUA, {
-        keys: [seqKey(), zKey(base), hKey(base)],
-        arguments: [String(msg.id), JSON.stringify(msg)],
-      })
-      return { order: Number(seq) }
+      const seq = await stream.publish(baseOf(channel), msg)
+      return { order: seq }
     },
 
-    // 按 seq 升序取 id（ZRANGEBYSCORE），再 HMGET 取消息体；逐条解析（跳过坏记录、永不抛）。
+    // 按 seq 升序取消息体（委托 streambase.list）。
     async list(channel) {
-      const c = await getRedisClient()
-      const base = baseOf(channel)
-      const ids = await c.zRangeByScore(zKey(base), '-inf', '+inf')
-      if (!ids.length) return []
-      const vals = await c.hmGet(hKey(base), ids)
-      const out = []
-      for (const v of vals) {
-        if (!v) continue // HDEL 后的空洞 / 缺失
-        try { out.push(JSON.parse(v)) } catch { /* 跳过坏记录 */ }
-      }
-      return out
+      return await stream.list(baseOf(channel))
     },
 
-    // 最大 seq（ZRANGE -1 -1 WITHSCORES）即最后一条的 _order；空通道 → null。
+    // 最大 seq（委托 streambase.maxId）；空通道 → null。
     async maxId(channel) {
-      const c = await getRedisClient()
-      const base = baseOf(channel)
-      const top = await c.zRangeWithScores(zKey(base), -1, -1)
-      if (!top.length) return null
-      return Number(top[0].score)
+      return await stream.maxId(baseOf(channel))
     },
 
     // 单胜出原子 claim：new→cur。并发由 Lua 原子性仲裁（exactly-one 返回 1）。
@@ -146,13 +112,9 @@ export function createRedisMessageStore() {
       })
       return Number(r) === 1
     },
-    // 删除单条消息（gc 用）。单 Lua ZREM+HDEL 原子（避免 z/h 半删空洞：ZREM 后 HDEL 前的 list 会
-    // 漏掉 z 成员而 h 字段悬挂 → 永不被枚举/回收的 HASH 泄漏）。幂等（不存在则 no-op）。id 非法 → no-op。
+    // 删除单条消息（gc 用）。委托 streambase.deleteMessage（单 Lua ZREM+HDEL 原子；幂等；id 非法 → no-op）。
     async delete(channel, id) {
-      if (!ID_RE.test(id)) return
-      const c = await getRedisClient()
-      const base = baseOf(channel)
-      await c.eval(DELETE_LUA, { keys: [zKey(base), hKey(base)], arguments: [String(id)] })
+      await stream.deleteMessage(baseOf(channel), id)
     },
     // 枚举所有有信箱的会话 sid（gcInboxCur 用）。SCAN msg:inbox:*:z → 取 sid 段
     // （sid 是 UUID、无冒号，故前缀后首段即 sid）。
