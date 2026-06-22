@@ -1,3 +1,5 @@
+> ⚠️ **已废弃(SUPERSEDED,2026-06-22)**:本 spec 描述的 `migrate-fs-to-redis.mjs`(fs→redis 迁移器)已随项目转**纯 Redis 架构**被蓄意删除(提交 `913eea3`,见 [docs/channel-centric-architecture-design.md](../../channel-centric-architecture-design.md))。原因:纯 redis 删了 FS 适配器,且内部键改 alias→sid(`6355362`),旧 fs 数据来自已死会话、无法有意义迁回 redis。**替代**:残留旧 fs 数据改用只读导出工具 `plugins/neighbors/scripts/export-fs-archive.mjs` 存为可读归档(JSON+MD),不进 redis。本文仅留作设计/对抗复审的历史记录。
+
 # 设计:FS → Redis 数据迁移脚本
 
 > 时点 spec(2026-06-18)。落地后受影响的常驻活文档(ARCHITECTURE/README)须回写,本 spec 仅作溯源。

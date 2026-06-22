@@ -1,5 +1,8 @@
 # FS → Redis 数据迁移脚本 实现计划
 
+> ⚠️ **已废弃(SUPERSEDED,2026-06-22)**:本计划实现的 `migrate-fs-to-redis.mjs` 已随项目转**纯 Redis 架构**被蓄意删除(提交 `913eea3`)。详见同名 spec [../specs/2026-06-18-fs-to-redis-migration-design.md](../specs/2026-06-18-fs-to-redis-migration-design.md) 顶部废弃说明。**替代**:`plugins/neighbors/scripts/export-fs-archive.mjs`(只读导出旧 fs 数据为归档,不进 redis)。本文仅留作历史记录。
+
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 写一个一次性管理脚本,把 neighbors 插件 FS 后端的持久用户数据(广播历史、信箱 new/cur、status)幂等迁移到 Redis 后端。
