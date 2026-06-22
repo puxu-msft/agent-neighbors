@@ -64,7 +64,7 @@ function renderMsgLine(m) {
   const reply = m.reply_to ? ` ↩${shortRef(m.reply_to)}` : ''
   const exp = m.expects_reply ? ' ⏳' : ''
   const body = String(m.body ?? '').replace(/\s*\n\s*/g, ' ')
-  return `- [#${shortRef(m.id)} ${m.ts}${claimed}] ${m.from}→${m.to}${reply}${exp}: ${body}`
+  return `- [#${shortRef(m.id)} ${m.ts ?? '?'}${claimed}] ${m.from ?? '?'}→${m.to ?? '?'}${reply}${exp}: ${body}`
 }
 
 // 把归档对象渲染为人类可读 Markdown 视图。
