@@ -175,10 +175,14 @@ t('lock 未知 action → 抛（引导用 acquire/release，查看用 lock_list�
   // 未知 action 在分发层即拒（不触别名解析），无需 sid。
   await assert.rejects(() => handlers.lock({ action: 'list', path: 'src/auth' }), /未知 action/)
 })
-t('lock acquire 会话别名未就绪 → 报错', async () => {
-  // 不注册任何 .self；sid 设了但 resolveAlias 即返回 null。
+t('lock acquire 会话别名未就绪时自愈注册 → ✅（不再报错）', async () => {
+  // 不预注册任何 .self；sX 设了但旧行为 resolveAlias 返回 null、抛 channelAliasNotReady。
+  // 新行为（CRITICAL 修复）：resolveAlias 自愈注册 sX，acquire 成功持有。
   process.env.CLAUDE_CODE_SESSION_ID = 'sX'
   try {
-    await assert.rejects(() => acquire({ path: 'src/auth' }), /尚未就绪|稍后重试/)
+    const out = await acquire({ path: 'src/auth' })
+    assert.match(out, /✅/, '自愈注册后 acquire 成功持有')
+    const { readSelf } = await import('../lib/identity.mjs')
+    assert.match((await readSelf('sX'))?.alias ?? '', /^[a-z0-9-]+$/, 'sX 自愈写入 self 别名')
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })

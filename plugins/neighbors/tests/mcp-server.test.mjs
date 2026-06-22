@@ -91,9 +91,15 @@ t('send 目标不在线报错', async () => {
   await registerActive('amber-fox', 's1')
   await assert.rejects(() => handlers.send({ to: 'ghost', body: 'x' }), /不在线|不存在/)
 })
-t('send 会话别名未就绪报错（不再要模型填 from）', async () => {
-  // 不注册 s1 的 .self → resolveAlias 即返回 null（TRIES=1，无轮询）。
-  await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /尚未就绪|稍后重试/)
+t('send 会话别名未就绪时自愈注册（不再抛「尚未就绪」）', async () => {
+  // 不预先注册 s1 的 .self → 旧行为 resolveAlias 返回 null、抛 channelAliasNotReady。
+  // 新行为（CRITICAL 修复）：resolveAlias 自愈注册 s1，send 成功。
+  const out = await handlers.send({ to: 'broadcast', body: 'x' })
+  assert.match(out, /已发送/, 'send 经自愈注册后成功')
+  // 自愈副作用：s1 已注册（self 记录 + 加入项目室）。
+  const { readSelf } = await import('../lib/identity.mjs')
+  assert.match((await readSelf('s1'))?.alias ?? '', /^[a-z0-9-]+$/, 's1 自愈写入 self 别名')
+  assert.equal(await getRoomStore().isMember(PROJECT_RID, 's1'), true, 's1 自愈加入项目室')
 })
 t('send 默认不限 body 长度（信任）；设 MESSAGE_MAX_CHARS 后过长被拒', async () => {
   await registerActive('amber-fox', 's1')

@@ -1,6 +1,9 @@
 import { randomInt } from 'node:crypto'
 import { getSessionStore } from './storage/index.mjs'
 import { ADJECTIVES, ANIMALS } from './aliases.mjs'
+import { claimAlias, pickAndClaimAlias } from './alias-claim.mjs'
+import { onlineAliases } from './sessions.mjs'
+import { joinProjectRoom } from './room.mjs'
 
 export function generateAlias(existing) {
   const used = new Set(existing)
@@ -25,26 +28,67 @@ export async function writeSelf(sid, alias) {
 export async function readSelf(sid) { return getSessionStore().readSelf(sid) }
 export async function aliasForSession(sid) { return (await readSelf(sid))?.alias ?? null }
 
-// 别名启动竞态：.self/<sid>.json 由 SessionStart 钩子写，MCP server 启动时可能尚未就绪。
-// 轮询 aliasForSession 至非空或预算耗尽（默认 ~10s）。两个 server 共用做懒解析：
-// channel 的 reply、chat 的 send/status/lock 都不信任模型给的 from，而是从注入的 sid 解析 .self 别名后注入。
-export async function resolveAlias(sid, { tries = 40, gapMs = 250 } = {}) {
+// ───────────────────────────────────────────────────────────────────────────
+// 别名注册的「主动确保者」（§6/§9，与 deps bootstrap 自愈同模式）。
+// 背景(CRITICAL 真机 bug):别名注册原本只在 SessionStart 钩子单发一次;冷启竞态那一发若没打中
+// （assertBackendOrExit 在 redis/deps 未就绪那刻优雅退出、不注册），会话此后永久「别名未就绪」、整插件看似全坏、
+// 无恢复路径。修法是让 MCP server 成为别名注册的主动确保者:任何工具 handler 解析别名找不到记录时,自己跑一遍
+// 注册序列把记录补上(自愈),而非抛终态错误。
+//
+// 本函数把 on-session-start.mjs 的注册序列原样搬入、保持行为:
+//   ① readSelf 取现有 alias;resume 重申认领(claimAlias 对同 sid 幂等返回 true)→ 复用;旧别名被他人活会话占 → 置空改挑;
+//   ② 别名空或被占 → pickAndClaimAlias 原子认领新别名；
+//   ③ writeSelf(register)写身份 + 即时 beat_ts(首登记建/resume 刷新)；
+//   ④ joinProjectRoom 自动加入项目室(幂等,失败吞掉不阻塞)。
+// 幂等：已注册(readSelf 有有效记录且 claim 仍属本 sid)→ 复用现别名,不重认领(只刷 beat_ts,与原 SessionStart 行为一致)。
+// redis 真不可达 → 内部 store 操作抛 → 让它抛(真失败被工具调用如实报),不吞成静默。
+async function registerSession(sid) {
+  let alias = (await readSelf(sid))?.alias
+  // resume：重申自己的别名认领（幂等,claimAlias 对同 sid 返回 true）；若旧别名已被他人活会话占（极少）→ 置空改挑新名。
+  if (alias && !(await claimAlias(alias, sid))) alias = null
+  // 首登记 OR resume-被占 → 原子认领一个新别名。
+  if (!alias) alias = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid)
+  await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首登记建/resume 刷新 → 会话即刻可寻址/上线）。
+  try { await joinProjectRoom({ sid, alias }) } catch {} // 自动加入项目室 __project__（幂等；真新增才发 presence/写基线）。
+  return alias
+}
+
+// 进程内 single-flight：同一 MCP server 进程（stdio per-session、一进程一 sid）多个工具 handler 可能并发触发
+// resolveAlias→自愈;若各自独立跑注册,会各认领一个别名(→孤儿)。用 module 级 Map<sid,Promise<alias>> 去重在途自愈,
+// 并发调用 await 同一个 promise。完成(成功或失败)后清缓存,下次需要时重新发起。
+const inflightRegister = new Map()
+export function ensureSessionRegistered(sid) {
+  if (!sid) return Promise.resolve(null)
+  const pending = inflightRegister.get(sid)
+  if (pending) return pending
+  const p = registerSession(sid).finally(() => { inflightRegister.delete(sid) })
+  inflightRegister.set(sid, p)
+  return p
+}
+
+// 别名启动竞态 + 自愈：.self 记录由 SessionStart 钩子写,MCP server 启动时可能尚未就绪(或冷启竞态那一发没打中)。
+// 先短轮询现有记录(给在途 SessionStart 一点时间,默认 tries=8 gapMs=250≈2s)；仍无 → 调 ensureSessionRegistered
+// 自己注册并返回 alias(自愈)。终态绝不返回 null（除非 sid 缺失或 redis 真不可达时 ensureSessionRegistered 抛）——
+// 「别名尚未就绪」失败模式自此消失。两个 server 共用做懒解析：reply/send/status/lock 都不信任模型给的 from,
+// 而是从注入的 sid 解析后注入。
+export async function resolveAlias(sid, { tries = 8, gapMs = 250 } = {}) {
   if (!sid) return null
   for (let i = 0; i < tries; i++) {
     const a = await aliasForSession(sid)
     if (a) return a
     await new Promise((r) => setTimeout(r, gapMs))
   }
-  return null
+  // 短轮询未等到 SessionStart 在途记录 → 自己注册（single-flight 去重并发自愈）。
+  return ensureSessionRegistered(sid)
 }
-// 懒解析预算：默认 40×250ms；可经 env 缩短（主要供测试，免等满 10s）。
+// 懒解析预算：默认短轮询 8×250ms≈2s(等 SessionStart 在途)后自愈;可经 env 覆盖（主要供测试）。
 // 双读向后兼容：通用名 NEIGHBORS_ALIAS_* 优先，旧 channel 专用名 NEIGHBORS_CHAN_ALIAS_* 兜底
 //（老用户若已设 CHAN_ 名不破）。空串经 Number('')=0 落回默认数值检查，安全。
 export function aliasResolveBudget() {
   const tries = Number(process.env.NEIGHBORS_ALIAS_TRIES ?? process.env.NEIGHBORS_CHAN_ALIAS_TRIES)
   const gapMs = Number(process.env.NEIGHBORS_ALIAS_GAP_MS ?? process.env.NEIGHBORS_CHAN_ALIAS_GAP_MS)
   return {
-    tries: Number.isInteger(tries) && tries > 0 ? tries : 40,
+    tries: Number.isInteger(tries) && tries > 0 ? tries : 8,
     gapMs: Number.isInteger(gapMs) && gapMs >= 0 ? gapMs : 250,
   }
 }
