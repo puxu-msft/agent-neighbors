@@ -17,12 +17,12 @@
 | 能力 | 唯一提供方 | 删 hooks 后果 |
 |---|---|---|
 | 身份/别名 | SessionStart `writeSelf`/`claimAlias` | 无人写 `.self` → `resolveAlias` 永远超时 → send 发不出、channel 认不出自己、寻址层死亡 |
-| 心跳/存活 | hooks/watcher 的 `beat()`(MCP server **不 beat**) | 无 beat → 判 DEAD → 邻居 send 在线门拒写 P2P → 不可寻址(storage spec 早已点名) |
+| 心跳/存活 | hooks/watcher 的 `beat()`(MCP server **不 beat**) | 无 beat → 判 DEAD → 对等会话 send 在线门拒写 P2P → 不可寻址(storage spec 早已点名) |
 | wake:false 广播投递 | 仅 `collectUnread`(钩子) | channel 故意跳过 wake:false → 所有普通广播无人投递、静默消失 |
 | commit/读状态 | 仅钩子(channel 铁律从不 commit) | 游标永不推进、`new`永不→`cur` → 消息永远未读堆积、GC 无法回收、存储无界增长 |
 | lock(wait)/expects_reply 等待 | idle-rewake 复合谓词 + settleWaits | channel 做不了「无消息可推」的等待 → 整个 §11 同步协调层失效 |
 | GC | SessionStart `gc`/`gcLocks`/`gcLockSubs` | 死会话残留、陈旧锁、孤儿别名认领永远累积 |
-| onboarding/身份注入 | SessionStart | agent 不知自己是邻居、无别名、无协调纪律 |
+| onboarding/身份注入 | SessionStart | agent 不知自己是对等会话、无别名、无协调纪律 |
 
 **正是这次否决,催生了下面保留部分钩子的混合架构。**
 
@@ -76,10 +76,10 @@
 1. **占住整个回合**。`lock` 默认 `LOCK_WAIT_TIMEOUT=120s`、reply `REQUEST_DEFAULT_TIMEOUT=300s`——同步阻塞 = 工具调用挂 2~5 分钟,期间 agent 干不了别的、用户也插不进话。
 2. **CC 几乎肯定有工具调用执行超时**(确切值未知,但 bootstrap 的 ~30s MCP 连接硬上限是警告)。若 CC 在比如 60s 砍掉工具调用,300s 同步等待跑不完就被杀。**上线前必须实测。**
 
-关于「异步本来也不是真正的等待」——对一半。异步是「结束回合、稍后被唤醒」,对 agent 推理负担更重,但价值不是「假等待」,而是**非阻塞 + 扛得住长/无限等待 + 全局保持响应**(邻居要几分钟才回时,同步会把 agent 和用户都扣作人质)。所以:
+关于「异步本来也不是真正的等待」——对一半。异步是「结束回合、稍后被唤醒」,对 agent 推理负担更重,但价值不是「假等待」,而是**非阻塞 + 扛得住长/无限等待 + 全局保持响应**(对等会话要几分钟才回时,同步会把 agent 和用户都扣作人质)。所以:
 
 - **`lock(wait)`**:waits 通常短、agent 本就想阻塞 → **同步是更好的拟合**(前提:超时压到 CC 容忍的工具调用时长内)。
-- **`send(expects_reply)`**:邻居/人类延迟可达分钟级 → 同步阻塞满超时是糟糕 UX、最易撞墙 2。要么压短超时让 agent 自己重发(那其实是手工异步),要么保留异步。
+- **`send(expects_reply)`**:对等会话/人类延迟可达分钟级 → 同步阻塞满超时是糟糕 UX、最易撞墙 2。要么压短超时让 agent 自己重发(那其实是手工异步),要么保留异步。
 
 ## 3. 结构性死结(即便迁移也做不到的四条)
 

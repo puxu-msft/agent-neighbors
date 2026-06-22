@@ -24,7 +24,7 @@
 2. **byte-exact**：先 Read 取当前原文逐字节搬（全角引号「」/标点/emoji/空格数极易错——独立比对源码）。
 3. **测试作 byte-oracle**：有 snapshot/子串断言的靠它；**无测试覆盖的串先加 pin 测试**（范式 `tests/tool-descriptions.test.mjs`：build server → listTools/调 handler → 逐字 assert.equal；裸钩子脚本用 spawn/execFileSync 跑 preexisting 分支端到端钉死，timeout-only 子串对函数字面 unit-pin），提取前跑验抄录、提取后跑验 byte。
 4. **语境变体存具名常量、绝不揉**（reply/lock 各两版 waits、re-acquire 三 byte-不同变体、MISSING_FROM 三变体、readLine/deliverLine、re-arm 三前缀）。
-5. **共享树纪律**：`lock(op="acquire", resource=<file>)` 再编辑；**细粒度 `git commit -- <精确路径>`，绝不 `git add -A`**；不 sweep 邻居未提交改动；`npm run build` 后连 bundle/scripts-lib 镜像一起提交；改完释锁。裸钩子脚本(watcher-run/on-post/on-session-start)新增的 message 函数经 tree-shake 不进 MCP bundle——bundle 未变属预期。
+5. **共享树纪律**：`lock(op="acquire", resource=<file>)` 再编辑；**细粒度 `git commit -- <精确路径>`，绝不 `git add -A`**；不 sweep 对等会话未提交改动；`npm run build` 后连 bundle/scripts-lib 镜像一起提交；改完释锁。裸钩子脚本(watcher-run/on-post/on-session-start)新增的 message 函数经 tree-shake 不进 MCP bundle——bundle 未变属预期。
 6. **流程**：每组 = 锁 → byte-exact 提取 → oracle(测试/新 pin) → `npm run build` → `npm test`（482/482）→ 细粒度提交 → 释锁 → diff 给 owner。一组一提交。**完成前末轮独立对抗复审**（逐字节 hexdump、证伪 pin、tree-shake 实证）。
 
 ## 决策（已定）

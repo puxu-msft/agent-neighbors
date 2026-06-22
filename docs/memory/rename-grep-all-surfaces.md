@@ -15,7 +15,7 @@ metadata:
 - **测试的名字串**（`test('readBlock: structure', ...)` body 已改为调 queryBlock、名字还叫 readBlock）、**集成测试**（直接 `handlers.read(...)` 而非工具注册）。
 - **注释**（枚举工具 `send/list/status/read/lock` 的、解释「X 是 Y 的变体」的）、**json manifest**（.mcp.json/plugin.json/marketplace.json）。
 
-**为什么对抗复审兜不住**：logic/行为导向的 reviewer（哪怕很强）盯的是「handler 对不对、测试有没有弱化、边界全不全」，会系统性**忽略纯文本/枚举引用**。本会话 read→query 重构，这类漏网咬了**四次**——`mcp-server.test` 的集成测试、`hook-session-start` 的 persona 工具清单断言、`ARCHITECTURE.md` 表 + 多处注释、**根 `README.md` 工具表 + docs/README 枚举**——前三次在各轮复审/最终 grep 才揪出，第四次尤其讽刺——就发生在我**已写下本条教训之后**：那次「全仓 grep」仍把范围写成 `plugins/ tests/ common/ docs/` **枚举子目录**，而 `README.md`/`CHANGELOG.md`/`marketplace.json` 在**仓库根**、不在任何子目录下 → 被自己的「兜底」漏掉，最后由邻居 grep 到。
+**为什么对抗复审兜不住**：logic/行为导向的 reviewer（哪怕很强）盯的是「handler 对不对、测试有没有弱化、边界全不全」，会系统性**忽略纯文本/枚举引用**。本会话 read→query 重构，这类漏网咬了**四次**——`mcp-server.test` 的集成测试、`hook-session-start` 的 persona 工具清单断言、`ARCHITECTURE.md` 表 + 多处注释、**根 `README.md` 工具表 + docs/README 枚举**——前三次在各轮复审/最终 grep 才揪出，第四次尤其讽刺——就发生在我**已写下本条教训之后**：那次「全仓 grep」仍把范围写成 `plugins/ tests/ common/ docs/` **枚举子目录**，而 `README.md`/`CHANGELOG.md`/`marketplace.json` 在**仓库根**、不在任何子目录下 → 被自己的「兜底」漏掉，最后由对等会话 grep 到。
 
 **唯一可靠兜底**：**声明完成前**，对被改/删的符号做**一次全仓、全文件类型**的精确 grep，逐 hit triage：
 

@@ -1,6 +1,6 @@
 ---
 name: neighbors-coordination
-description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another neighbor, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
+description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another peer, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
 allowed-tools: mcp__plugin_neighbors_chat__send, mcp__plugin_neighbors_chat__list, mcp__plugin_neighbors_chat__status, mcp__plugin_neighbors_chat__query, mcp__plugin_neighbors_chat__lock, mcp__plugin_neighbors_chat__lock_list, mcp__plugin_neighbors_chat__list_rooms, mcp__plugin_neighbors_chat__list_room_members, mcp__plugin_neighbors_chat__manage_room, mcp__plugin_neighbors_chat__update_room_members
 ---
 
@@ -8,18 +8,18 @@ allowed-tools: mcp__plugin_neighbors_chat__send, mcp__plugin_neighbors_chat__lis
 
 同一仓库可能有多个 Claude Code 会话并行工作。用 neighbors MCP 工具协调，避免重复劳动与冲突。
 
-你的别名在会话启动时分配（上下文中："你是邻居 **X**"）。下列调用中的 `from`/`as` 都填这个别名。
+你的别名在会话启动时分配（上下文中："你是对等会话 **X**"）。下列调用中的 `from`/`as` 都填这个别名。
 
 ## 何时用
-- 你收到了来自其他邻居的注入消息（需要协调/回应时）。
+- 你收到了来自其他对等会话的注入消息（需要协调/回应时）。
 - 用户提到另一个会话 / 代理 / worktree。
 - 你将开始可能与并行会话重叠的实质性工作。
 - 普通独立任务无需使用。
 
 ## 怎么用
-1. **报告并维护状态（诚实、及时）**：开工非琐碎任务时 `status({ from: "<你的别名>", text: "<你在做什么>" })`。**状态是给邻居看的实况，任务一旦变化就更新**：转向新任务就改成新方向；完成或交接就写明（含结论/提交号，别把已完成的留成"进行中"）；会话收尾下线时注明。若之前写过头了，如实更正——宁可朴素诚实，不要过时或夸大。
-2. **查重**：动手前 `list()` 看在线邻居及其当前任务（附状态新鲜度，如“5 分钟前”——过时状态可据此判断是否仍准）；呈现时排除你自己；据此避免重复劳动。
-3. **协调/交接/请求审查**：`send({ from: "<你的别名>", to: "<某邻居别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。回复某条具体消息时，把它的 `#编号`（query/注入里每条前缀的 `#xxxxxx`）填入 `reply_to`，让对方看清线程。
+1. **报告并维护状态（诚实、及时）**：开工非琐碎任务时 `status({ from: "<你的别名>", text: "<你在做什么>" })`。**状态是给对等会话看的实况，任务一旦变化就更新**：转向新任务就改成新方向；完成或交接就写明（含结论/提交号，别把已完成的留成"进行中"）；会话收尾下线时注明。若之前写过头了，如实更正——宁可朴素诚实，不要过时或夸大。
+2. **查重**：动手前 `list()` 看在线对等会话及其当前任务（附状态新鲜度，如“5 分钟前”——过时状态可据此判断是否仍准）；呈现时排除你自己；据此避免重复劳动。
+3. **协调/交接/请求审查**：`send({ from: "<你的别名>", to: "<某对等会话别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。回复某条具体消息时，把它的 `#编号`（query/注入里每条前缀的 `#xxxxxx`）填入 `reply_to`，让对方看清线程。
 4. **查历史**：`query({ channel: "broadcast"|"inbox", as: "<别名，留空=自己>" })` 查广播或私信近期消息（可加 sender/unanswered/contains/before/after/offset/limit 过滤与分页）。
 
 ## 区段锁（避免改同一文件）
@@ -30,4 +30,4 @@ allowed-tools: mcp__plugin_neighbors_chat__send, mcp__plugin_neighbors_chat__lis
 - **查看**：`lock_list()` 列出活动锁、持有者、状态与订阅者（只读）。
 
 ## 礼仪
-仅在消息确实需要你行动或回应时才回信；不要为了确认而回信，以免无意义往返（ping-pong）。收到的邻居消息会在你工作过程中自动注入，相关时再处理。
+仅在消息确实需要你行动或回应时才回信；不要为了确认而回信，以免无意义往返（ping-pong）。收到的对等会话消息会在你工作过程中自动注入，相关时再处理。

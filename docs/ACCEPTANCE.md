@@ -18,7 +18,7 @@
 ## 2. MCP 服务器就绪
 
 - [x] **已真机验证（更名前的旧工具名）**：新会话中 neighbors MCP 工具可用（当时为 `neighbors_send/list/status/read`）。**注**：工具已更名为 `send/list/status/read`、MCP server `neighbors`→`chat`，新名需重装后复验（见 §3）。
-- [x] **已真机验证**：SessionStart 注入身份（出现"你是邻居 **violet-crane**"），`neighbors:neighbors-coordination` skill 自动加载。
+- [x] **已真机验证**：SessionStart 注入身份（出现"你是对等会话 **violet-crane**"），`neighbors:neighbors-coordination` skill 自动加载。
 - [x] **顺带验证 pid 活性发现**：磁盘存在一个已死会话 `indigo-fox` 的残留 `.self`/inbox/status，但 `list` 仅显示在线的 `violet-crane`——死会话被正确排除（残留元数据即 §12 延后清理项）。
 
 ## 3. 验收保留项 1 —— 真实工具 id（更名后需复验）
@@ -31,7 +31,7 @@ skill `skills/neighbors-coordination/SKILL.md` 的 `allowed-tools` 现为 `mcp__
 
 ## 4. 验收保留项 2 —— 命令与 skill 加载/触发
 
-- [ ] 输入 `/neighbors:neighbors` 能出现该命令；`/neighbors:neighbors list` 能驱动 Claude 调 `list` 并呈现邻居。
+- [ ] 输入 `/neighbors:neighbors` 能出现该命令；`/neighbors:neighbors list` 能驱动 Claude 调 `list` 并呈现对等会话。
 - [ ] `neighbors-coordination` skill 在"多会话协作"信号下自动加载（见 §5），独立任务下不加载。
 
 ## 5. 两会话端到端

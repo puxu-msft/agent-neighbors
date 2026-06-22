@@ -6,7 +6,7 @@
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **当前实现**的单一权威：存储/发现/钩子/工具/GC/配置/线程化/限频/韧性 |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 按能力归类的演进史（SHA 版本化） |
 | [`ACCEPTANCE.md`](ACCEPTANCE.md) | 真机验收清单（单测/CI 之外的集成点） |
-| [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 neighbors 的边界：为何非邻居、探索发现、可行方案及取舍（决策：不加支持） |
+| [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 neighbors 的边界：为何非对等会话、探索发现、可行方案及取舍（决策：不加支持） |
 | [`storage-ports-refactor-design.md`](storage-ports-refactor-design.md) | **存储层端口重构目标设计**（三轮研讨定稿）：6 端口(Message/Room/Session/Alias/Lock/Watch)+ 2 内部基座(kvbase/streambase)、按域实体分、键 taxonomy、分阶段计划 |
 | [`channel-centric-architecture-design.md`](channel-centric-architecture-design.md) | **已决策的完整目标架构**:三层消息(私信/聊天室/项目室=广播)、Redis 单后端、channel 中心(send-resolve=commit、per-room 双水位、删 idle-rewake/wait/去重/FS、lock 同步等待+重试、reply 自然消解)；patched-only。实现蓝图 |
 | [`wake-direction-keep-asyncrewake.md`](wake-direction-keep-asyncrewake.md) | 唤醒架构候选 A(**被否决对照**):保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录 |
