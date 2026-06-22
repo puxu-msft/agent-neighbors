@@ -199,3 +199,21 @@
 - **bootstrap 改主动确保者，根治冷装 / 竞态导致的 MCP server 启动硬失败（`dab8993`）**：旧 bootstrap 是**被动 waiter**——轮询依赖哨兵 28s 等不到即 `exit(1)`（CC 报 `MCP error -32000: Connection closed`）。lockfile 变更后（如 redis 升一等依赖改 `package-lock`、哨兵 key 变），SessionStart 钩子若未在 CC 连接预算内写出新哨兵（**并发竞态真实**，N=13 自然实验 Δ 双向跨零实证），则 `chat`/`channel` 双双硬失败、**会话内零前进、死锁到要人手动跑 ensure-deps**。改为**主动确保**：安装逻辑单点化进 **`mcp/_ensure-deps-core.mjs`**（`node:` 零依赖共享核心，可注入 install 以便单测不跑真 npm），bootstrap `ensureDepsReady()` 缺哨兵时**自己装**（复用钩子同一把 pid+TTL 锁；他人正装则等其完成），钩子降级为**预热**。**需依赖的进程＝生产依赖的进程，竞态不再是正确性依赖**；常态 npm cache 热数秒就绪，冷装超 CC ~30s 连接硬上限时本次让位、由钩子（独立进程）后台装完写哨兵 → 下次连接**确定性自愈**（不再要人介入）。
 
 全套 586/586 绿（含主动装 / 已就绪秒启 / 等锁超时 / 安装失败清理 / 死 pid 残锁 self-heal 接管 五态），真机端到端：全空 `${CLAUDE_PLUGIN_DATA}` 目录下 bootstrap 自装依赖、`chat`+`channel` 双 server 存活。
+
+---
+
+## 全面改名：概念「同伴」· 产品「intercom」（06-22）
+
+> **本节之前所有条目里的 `neighbors`（产品名）、`邻居`（会话概念）、`plugins/neighbors/`、`NEIGHBORS_*`、`neighbors-server.mjs`、键前缀 `peer:`/`neighbors:` 等，均为改名前的历史表述，未回写。** 现状一律以本节为准：产品名 **intercom**、会话概念 **同伴/peer**、键前缀 **`intercom:{<ns>}:`**。
+
+### Changed
+- **会话概念 `邻居`→`同伴`（英文 `neighbor`→`peer`）**：代码标识符（`noNeighbors`→`noPeers` 等）、面向用户/agent 的文案、注释、活文档、记忆库统一改用「同伴」表示「同项目并发协作的另一个 Claude 会话」；英文代码标识符用 `peer`。键前缀曾随此从 `neighbors:` 改为 `peer:`（过渡态）。
+- **产品名 `neighbors`→`intercom`（layer-2，整插件）**：
+  - 目录 `plugins/neighbors/`→`plugins/intercom/`；MCP server 文件 `neighbors-server[.impl].mjs`→`intercom-server[.impl].mjs`（server 名 `chat`/`channel` 不变）。
+  - `plugin.json`/`package.json`/`marketplace.json` 名→`intercom`；marketplace `source`→`./plugins/intercom`、`neighbors-marketplace`→`intercom-marketplace`。
+  - env `NEIGHBORS_*`→`INTERCOM_*`；MCP 工具前缀 `mcp__plugin_neighbors_chat__*`→`mcp__plugin_intercom_chat__*`；skill `neighbors-coordination`→`intercom-coordination`；命令 `/neighbors:neighbors`→`/intercom:intercom`。
+  - **Redis 键前缀 `peer:{<ns>}:`→`intercom:{<ns>}:`**（产品数据命名空间）；fs 后端数据目录 `.claude/neighbors/`→`.claude/intercom/`。
+  - 内部标识符 `neighborsScope`/`neighborsDir[For]`→`intercom*`；诊断 tag `[neighbors …]`→`[intercom …]`；`.claude/settings.json` enabledPlugins/allowlist、`.github/workflows/ci.yml`、`scripts/reload-plugins.sh` 同步。
+  - **保留**：仓库目录名 `neighbors`（本地 checkout 路径，未在本次范围）、`docs/archive/**`·`docs/superpowers/**` 历史快照、记忆库 `docs/memory/*.md` 文件名（冻结防断 `[[]]` 链）与其产品散文（recall 层）。
+
+升级须知：本次改了插件名 + marketplace 名，须**重新 `add`/`load` 为 `intercom@intercom-marketplace`**（等同一次插件重装）。480 测试绿。
