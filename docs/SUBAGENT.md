@@ -13,12 +13,12 @@ intercom 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在*
 
 | 依赖 | 一等同伴怎么来 | subagent 的情况 |
 |---|---|---|
-| **身份(别名)** | `SessionStart` 生成别名、写 `.self/<sid>.json`、把别名注入上下文(`ARCHITECTURE §5`) | subagent **不触发 SessionStart** → 无别名、无 `.self`。`send`/`status` 的 `from` 由 MCP server 从其进程 sid 解析、模型无从自填;非 worktree subagent 共用宿主 MCP server 进程 → 自动解析为**宿主别名**(subagent 自身无独立别名/`.self`) |
-| **收消息(自动投递)** | `PostToolUse`/`Stop` 钩子读未读 → 注入会话上下文(`§7`) | 这些钩子驱动的是**宿主会话**的回合,不驱动 subagent 自己的回合 → 收不到自动注入 |
-| **在线发现** | `~/.claude/sessions/<pid>.json` 进程注册表 + `process.kill(pid,0)` 验活(`§5`) | subagent 不单独注册 pid → `list` 看不到它;别人发给"它别名"的私信进一个**无人读的 inbox** |
-| **idle 唤醒** | 会话自武装 watcher,退出经 `task-notification` 唤醒(`§8`) | 唤醒契约面向**交互会话**;subagent 跑到底即退出,无此一环。经调查(`exp/notify-mechanism/`、`exp/ide-ws/`)本地不存在"外部注入 prompt 并触发回合"的通道 |
+| **身份(别名)** | `SessionStart` 生成别名、写 sid-keyed self 记录(`session:self:<sid>`)、把别名注入上下文(`ARCHITECTURE §6`) | subagent **不触发 SessionStart** → 无别名、无 self 记录。`send`/`status` 的 `from` 由 MCP server 从其进程 sid 解析、模型无从自填;非 worktree subagent 共用宿主 MCP server 进程 → 自动解析为**宿主别名**(subagent 自身无独立别名/self 记录) |
+| **收消息(自动投递)** | `PostToolUse`/`Stop` 钩子读未读 → 注入会话上下文(`§9`) | 这些钩子驱动的是**宿主会话**的回合,不驱动 subagent 自己的回合 → 收不到自动注入 |
+| **在线发现** | 真值源 `SessionStore.listFresh()`(Redis 心跳新鲜度) + `~/.claude/sessions/<pid>.json` 进程注册表退为本机 DEAD 快路径(`§6`) | subagent 不单独注册 pid/不写 self 心跳 → `list` 看不到它;别人发给"它别名"的私信进一个**无人读的 inbox**(`msg:inbox:<sid>`) |
+| **idle 唤醒** | 一切 `wake:true` 由 `channel` server 实时 PUSH 进 `<channel>` 上下文(`§8`/`§10`) | 唤醒契约面向**交互会话**;subagent 跑到底即退出,无 channel 推送一环。本地不存在"外部注入 prompt 并触发回合"的通道 |
 
-额外一刀:用 `isolation: "worktree"` 派生的 subagent 解析到**不同 `.claude` 锚点**(`§3` 默认 worktree 隔离),即使其他依赖都成立也落在另一个 intercom 空间,与宿主同伴完全互不可见(除非各 worktree 都设 `SCOPE=repo`)。
+额外一刀:用 `isolation: "worktree"` 派生的 subagent 解析到**不同 `.claude` 锚点**(`§4` 默认 worktree 隔离),即使其他依赖都成立也落在另一个 intercom 空间,与宿主同伴完全互不可见(除非各 worktree 都设 `SCOPE=repo`)。
 
 > 工具可见性前提:`mcp__plugin_intercom_chat__*` 须在该 `subagent_type` 的工具集内。通用 agent(`*`)有;`Explore`、`code-reviewer` 等受限 agent 默认没有,根本调不到。非 worktree 的 subagent 与宿主**同 cwd → 同锚点、同 MCP 连接、继承同 env**,故"能调到工具"时命中的就是宿主同伴那张目录。
 
@@ -28,8 +28,8 @@ intercom 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在*
 
 | 方向 | 能否 | 机理 |
 |---|---|---|
-| subagent **→** 同伴(发送) | **技术可行,但仅限借宿主身份单向** | `send` 即往共享目录写文件:广播落 `broadcast/`(不依赖发送方 `.self`,故确实触达全体)、私信落 `inbox/<别名>/new`(收件同伴钩子照常投递)。**但 `from` 由 server 自动解析为宿主别名(模型无 `from` 参数可填)**,任何回信落到**宿主**的 inbox,而非 subagent 自己 |
-| 同伴 **→** subagent(接收) | **基本不行** | ① 自动投递是钩子注入**会话**上下文,subagent 不跑这些钩子 → 无推送;② 它无 `.self`/别名 → **没有属于自己的 inbox**,别人无处可发;③ 退而手动 `query(as=宿主别名)` 只能"蹭宿主信箱",且 `query` 不推进游标/不搬消息,会与宿主的真实投递语义打架 |
+| subagent **→** 同伴(发送) | **技术可行,但仅限借宿主身份单向** | `send` 即往 Redis 写消息流:广播=项目室 `__project__`(`room:__project__:z`,不依赖发送方 self 记录,故确实触达全体)、私信落收件人 `msg:inbox:<sid>:new`(收件同伴钩子/channel 照常投递)。**但 `from` 由 server 自动解析为宿主别名(模型无 `from` 参数可填)**,任何回信落到**宿主**的 inbox,而非 subagent 自己 |
+| 同伴 **→** subagent(接收) | **基本不行** | ① 自动投递是钩子注入**会话**上下文或 channel 推送,subagent 不跑这些钩子、无独立 channel 连接 → 无推送;② 它无 self 记录/别名 → **没有属于自己的 sid-keyed inbox**,别人无处可发;③ 退而手动 `query(as=宿主别名)` 只能"蹭宿主信箱",且 `query` 只读不推进游标/不搬消息,会与宿主的真实投递语义打架 |
 
 **边界一句话:subagent 不是一个可寻址的独立通信方。** 它至多是宿主会话的一只"代发口"(单向播报、回路经宿主闭合),当不了能收能发的独立同伴。
 
@@ -110,10 +110,10 @@ subagent 借宿主别名,只读优先、必要时代发;回路经宿主闭合(�
 
 **C. 硬约束(踩了留垃圾/误导):**
 
-- **绝不让 subagent 用新别名 `send`**:该别名无 `.self`/pid → 同伴 `list` 看不到、回信进**死信箱无人读**;且因从无注册,死会话 GC 也照顾不到,成游离残留。
-- **不让 subagent 武装 idle watcher**:唤醒契约面向交互会话(`§8`),subagent 武装它无意义,还会抢宿主单例 `.watch/<sid>.pid`。
+- **绝不让 subagent 用新别名 `send`**:该别名无 self 记录/心跳/pid → 同伴 `list` 看不到、回信进**死信箱无人读**(sid-keyed `msg:inbox:<sid>` 无对应读者);且因从无注册,死会话 GC 也照顾不到,成游离残留。
+- **不让 subagent 武装单例标记**:唤醒契约现面向交互会话经 channel 推送(`§8`/`§10`),subagent 无独立 channel 连接、武装无意义,还可能抢宿主会话本地标记。
 - **要并发独立同伴,就开真正的交互会话**——别让 subagent 伪装横向同伴。
 
 ## 5. 重启该决策的条件
 
-仅当出现**反复的、无法用 Workflow(方案 C)预先编排的并发兄弟实时协调需求**时,才重新评估;届时走**方案 B**(独立 server、不复用 intercom 身份/投递),并以 brainstorm + 验收正式立项。在此之前,本插件对 subagent 的立场是:**非同伴,不加支持**(`ARCHITECTURE §12` 非目标的延伸)。
+仅当出现**反复的、无法用 Workflow(方案 C)预先编排的并发兄弟实时协调需求**时,才重新评估;届时走**方案 B**(独立 server、不复用 intercom 身份/投递),并以 brainstorm + 验收正式立项。在此之前,本插件对 subagent 的立场是:**非同伴,不加支持**(`ARCHITECTURE §15` 约束与非目标的延伸)。

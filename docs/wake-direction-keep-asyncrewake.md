@@ -1,6 +1,8 @@
 # 唤醒方向 A:保留 asyncRewake、退役 channel
 
-> 本文与 [wake-direction-keep-channel.md](wake-direction-keep-channel.md) 是一对**决策候选**文档,各自完整描述一个唤醒架构方向、对话中的质询与回应、取舍与待验证项。两者均建立在 [ARCHITECTURE.md](ARCHITECTURE.md) §8(channel 推送)、§9(钩子投递)、§10(idle 唤醒)的当前实现之上。本文描述的是「以 asyncRewake 为唯一 idle 唤醒路径、彻底退役 channel」的方向。
+> **状态:未采纳。** 最终选定 channel 中心方向(已实现,见 [channel-centric-architecture-design.md](channel-centric-architecture-design.md) / [ARCHITECTURE.md](ARCHITECTURE.md))。本文是当时保留 asyncRewake 方案的对照候选,仅作决策溯源;其下对「当前实现 §8/§9/§10」的引用为**决策时点**状态(idle-rewake 子系统现已删除)。
+>
+> 本文与 [wake-direction-keep-channel.md](wake-direction-keep-channel.md) 是一对**决策候选**文档,各自完整描述一个唤醒架构方向、对话中的质询与回应、取舍与待验证项。两者均建立在 [ARCHITECTURE.md](ARCHITECTURE.md) §8(channel 推送)、§9(钩子投递)、§10(idle 唤醒)的当时实现之上。本文描述的是「以 asyncRewake 为唯一 idle 唤醒路径、彻底退役 channel」的方向。
 
 ## 1. 核心命题
 

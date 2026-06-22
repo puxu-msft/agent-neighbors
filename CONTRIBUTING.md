@@ -21,7 +21,7 @@ npm run test:node        # 兼容：node --test（含覆盖率）
 
 **运行时与依赖范式（C′）**：运行时由 userConfig `RUNTIME`（默认 `bun`、可设 `node`）选定，`.mcp.json` 与 `hooks.json` 的 `command` 用 `${user_config.RUNTIME}` 展开；代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`redis`）在生产由 SessionStart 首位钩子 `scripts/ensure-deps.mjs` 用 `npm ci --omit=dev`（单一 `package-lock.json`，两 runtime 解析一致）装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次）。**依赖解析锚定 `${CLAUDE_PLUGIN_DATA}`、不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——故 `mcp/_deps.mjs` 把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找解析 SDK/zod，`.mcp.json` 已删除 `NODE_PATH`。MCP server 入口三段拆分：`mcp/*-server.mjs` = `node:` 零依赖 bootstrap（等哨兵就绪 → 动态 import 真实现）；`mcp/_deps.mjs` = 锚定解析 shim（带探测+回落）；`mcp/*-server.impl.mjs` = 真实现。无 `CLAUDE_PLUGIN_DATA` 时 `_deps` 回落本文件锚点、从仓库 `node_modules` 解析。
 
-钩子脚本（`scripts/on-*.mjs`、`idle-rewake.mjs`、`watcher-run.mjs`、`ensure-deps.mjs`）零第三方依赖（`ulid` 已 vendor 进 `lib/vendor/`、`redis` 懒加载），拷贝即跑、无需 install、不打包。`find-session.{mjs,sh}` 诊断 CLI 在 `plugins/intercom/scripts/`。
+钩子脚本（`scripts/on-{session-start,post-tool-use,stop}.mjs` + `ensure-deps.mjs`）零第三方依赖（`ulid` 已 vendor 进 `lib/vendor/`、`redis` 懒加载），拷贝即跑、无需 install、不打包。`find-session.{mjs,sh}` 诊断 CLI 在 `plugins/intercom/scripts/`。
 
 ## 测试约定
 

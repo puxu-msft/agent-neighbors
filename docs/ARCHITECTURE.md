@@ -45,14 +45,14 @@
 
 两个会话"互为同伴" ⟺ 解析出的 intercom 锚相同（Redis 后端则 ⟺ namespace 相同，§5）。
 
-- **默认 `worktree`**：git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 作锚（同工作树子目录共享）；非 git 用项目目录。同一仓库不同 worktree **默认隔离**。
-- **`repo`（opt-in，`SCOPE=repo`）**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree 共享一个 intercom 空间。跨 worktree 互通要求**每个参与 worktree 都设 `SCOPE=repo`**。
+- **默认 `repo`**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree/克隆/机器共享一个 intercom 空间（跨机协作主路径；namespace=git 根提交哈希，跨机稳定，§5）。
+- **`worktree`（opt-in，`SCOPE=worktree`）**：git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 作锚（同工作树子目录共享）；非 git 用项目目录。同一仓库不同 worktree **隔离**。
 
 会话本地 FS 标记目录：`<锚>/.claude/intercom/`（阶段1 收口后域数据全在 Redis；此目录现仅留会话本地标记文件，如 `.watch/<sid>.pid` idle-watcher 单例 pid——本机作用域、非跨机域数据。channel-centric A1 已删 `.channel/<sid>.live` 频道活性标记，去重子系统蒸发）。
 
 ## 5. 存储抽象层（`plugins/intercom/lib/storage/`）
 
-领域逻辑全部 over **5 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，直返对应 Redis 适配器。**Redis 是唯一后端**（跨机·原生 pub/sub）——阶段1 收口已删除 FS 后端与后端选择层（无 sqlite、无回退）。`STORAGE_BACKEND` 不再是后端开关，仅作「redis 地址内联旋钮」（`conn.redisUrl()` 解析其 scheme）。
+领域逻辑全部 over **6 个 Store 端口**（不碰 `readdir`/`unlink`/Redis 命令）；端口经单例工厂 `storage/index.mjs` 取，直返对应 Redis 适配器。**Redis 是唯一后端**（跨机·原生 pub/sub）——阶段1 收口已删除 FS 后端与后端选择层（无 sqlite、无回退）。`STORAGE_BACKEND` 不再是后端开关，仅作「redis 地址内联旋钮」（`conn.redisUrl()` 解析其 scheme）。
 
 ### 5.1 端口与 Redis 后端
 

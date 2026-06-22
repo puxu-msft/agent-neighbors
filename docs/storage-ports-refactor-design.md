@@ -1,6 +1,6 @@
 # 存储层端口重构 —— 目标设计(三轮研讨定稿)
 
-> 本文是 intercom Redis 存储层「按域实体重组」重构的目标设计,经主会话 × 架构 subagent 三轮对抗研讨定稿。**前提:无向后兼容负担、pre-deployment(无线上持久数据)、可 FLUSHDB。** 当前实现见 [ARCHITECTURE.md](ARCHITECTURE.md) §5;本文是重构目标态。
+> 本文是 intercom Redis 存储层「按域实体重组」重构的设计,经主会话 × 架构 subagent 三轮对抗研讨定稿。**前提:无向后兼容负担、pre-deployment(无线上持久数据)、可 FLUSHDB。** **本重构已实现并合入 main**,当前实现见 [ARCHITECTURE.md](ARCHITECTURE.md) §5;本文保留作设计研讨记录,与 ARCHITECTURE 冲突处以后者为准。
 
 ## 0. 动机(现状结构债,均非正确性 bug)
 

@@ -46,7 +46,7 @@
     "STORAGE_BACKEND": {
       "type": "string",
       "title": "存储后端 (Storage backend)",
-      "description": "持久化后端，单旋钮吃 scheme：\"redis\"（默认，连本地 redis://127.0.0.1:6379）、\"redis://host:port\" / \"rediss://...\"（连指定地址，地址内联进取值）、或 \"fs\"（二等回退，零依赖单机文件后端，无需 redis 服务）。redis 是主路径（解除单机约束、跨机、原生 pub/sub）；配 redis 但连不上时 MCP server 启动即失败终止、钩子快速退出（不带病、不挂起），没有 redis 服务请设 fs。",
+      "description": "持久化后端。Redis 是唯一后端（解除单机约束、跨机、原生 pub/sub），此旋钮不切换后端、仅内联 redis 连接地址、吃 scheme：\"redis\"（默认，连本地 redis://127.0.0.1:6379）、\"redis://host:port\" / \"rediss://...\"（连指定地址，地址内联进取值）。连不上时 MCP server 启动即失败终止、钩子快速退出（fail-fast，不带病、不挂起），无文件回退。",
       "default": "redis"
     }
   }

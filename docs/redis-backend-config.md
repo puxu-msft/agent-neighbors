@@ -1,6 +1,6 @@
 # Redis 后端配置指南
 
-`intercom` 的存储跑在一层后端无关的抽象上（5 端口：KV / Message / Lock / Liveness / Watch）。**Redis 是默认、主路径**后端——它解除单机约束、支持跨机协作、用服务端 INCR `seq` 抗时钟偏移、用原生 pub/sub 做实时推送。本指南是端到端的**操作手册**；架构原理见 [ARCHITECTURE.md](ARCHITECTURE.md) §5/§13。
+`intercom` 的存储跑在一层后端无关的抽象上（6 端口：Message / Room / Session / Alias / Lock / Watch，加 2 个内部基座 kvbase/streambase）。**Redis 是默认、主路径**后端——它解除单机约束、支持跨机协作、用服务端 INCR `seq` 抗时钟偏移、用原生 pub/sub 做实时推送。本指南是端到端的**操作手册**；架构原理见 [ARCHITECTURE.md](ARCHITECTURE.md) §5/§13。
 
 > **TL;DR**：什么都不配，默认就是 redis——**本机起一个 Redis 即可用**。要连远端就把 `STORAGE_BACKEND` 设成 `redis://host:port`。Redis 是**唯一**后端，没有文件回退。
 
@@ -78,7 +78,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 | 变量 | 作用 |
 |---|---|
 | `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE` | 显式覆盖键前缀的 repoKey（部署级）。非 git 环境，或想强制多机/多仓共用一个 namespace 时，在各机设**相同**值。 |
-| `CLAUDE_PLUGIN_OPTION_RUNTIME` | 跑 MCP server 与钩子的 JS 运行时：`bun`（默认）/ `node`。是 userConfig，但作用于 `.mcp.json`/`hooks.json` 的 `command` 字段，非存储相关。 |
+| `RUNTIME` | 跑 MCP server 与钩子的 JS 运行时：`bun`（默认）/ `node`。**特例 userConfig**：不经 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮，而是直接在 `.mcp.json`/`hooks.json` 的 `command` 字段以 `${user_config.RUNTIME}` 展开，非存储相关。 |
 
 **WatchPort 与 keyspace 通知**：Redis watch 适配器会**尽力** `CONFIG SET notify-keyspace-events KEA` 开启键空间事件以即时唤醒；若 Redis 禁止 `CONFIG`（如托管 Redis），自动**降级为轮询**（略有延迟，功能不受损）。要低延迟就放开 keyspace 通知。
 
