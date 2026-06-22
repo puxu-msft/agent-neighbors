@@ -13,6 +13,27 @@ export function redisUrl() {
   return raw.includes('://') ? raw : 'redis://127.0.0.1:6379'
 }
 
+// 从 redisUrl() 的 path 段解析 db index（如 redis://host:6379/3 → db 3；无 path → db 0）。
+// **与 node-redis 的 createClient({url}) 同源**:node-redis 用 `Number(pathname.substring(1))` 取 db、
+// 经 redis SELECT 落整数(浮点向下取整),NaN 则它自己 throw('Invalid pathname')、连接根本起不来。
+// 本函数照搬该语义(整 pathname 去首斜杠 → Number → 向下取整 → 非负),使 keyspace 通道 db 号恒等于
+// node-redis 实际 SELECT 的 db——否则非整数 path(如 redis://h/3.0,node-redis→db 3)会被严格 /\d+/ 误判成 0,
+// 致 publish 在 db3 / 订阅 __keyspace@0__ → 静默漏通知、退化纯轮询。NaN 兜底 0(此时连接已失败,无 live 错配)。
+export function keyspaceDb() {
+  let pathname = ''
+  try { pathname = new URL(redisUrl()).pathname } catch { return 0 }
+  if (pathname.length <= 1) return 0 // 无 path 段(node-redis 此时 database 不设 → 默认 db 0)
+  const n = Number(pathname.slice(1)) // 整 pathname 去首斜杠,同 node-redis
+  if (!Number.isFinite(n)) return 0 // node-redis 会 throw、连接失败 → 无 live 错配,兜底 0
+  return Math.max(0, Math.floor(n)) // redis SELECT 对浮点向下取整;负数不合法 → 0
+}
+
+// keyspace 事件通知通道前缀的单一真源：`__keyspace@<db>__:`，db 由 keyspaceDb() 从 URL 解析。
+// watch.mjs 与 channel-server.impl.mjs 的 keyspace 订阅一律消费本函数，杜绝硬编码 db0。
+export function keyspaceChannelPrefix() {
+  return `__keyspace@${keyspaceDb()}__:`
+}
+
 // 懒连接单例：首次调用建连，后续复用。并发首调共享同一个连接 promise，避免重复 connect。
 export async function getRedisClient() {
   if (_client) return _client

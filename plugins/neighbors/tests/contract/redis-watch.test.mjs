@@ -44,7 +44,7 @@ beforeEach(async () => {
 let targetSeq = 0
 const makeTarget = () => `${redisPrefix()}watchtarget:${++targetSeq}`
 
-// trigger：SET 该键 → 触发 __keyspace@0__:<key> 通知，同时（契约已置 ready=true）使谓词翻真。
+// trigger：SET 该键 → 触发 __keyspace@<db>__:<key> 通知，同时（契约已置 ready=true）使谓词翻真。
 // 用已连接的 probedClient 直接 set（不打乱时序）；契约不 await trigger，故忽略其 promise。
 const trigger = (target) => { probedClient.set(target, String(Date.now())).catch(() => {}) }
 

@@ -7,7 +7,7 @@ import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storag
 import { resolveAlias } from '../lib/identity.mjs'
 import { channelInstructions } from '../lib/messages.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
-import { getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
+import { getRedisClient, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
 
 // channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，推送被静默丢弃。
@@ -106,7 +106,7 @@ export async function subscribeKeyspace(sid, onEvent) {
   const prefix = redisPrefix()
   const keys = []
   if (sid) keys.push(`${prefix}msg:inbox:${sid}:new:z`)
-  const roomPattern = `__keyspace@0__:${prefix}room:*:z` // 单 pattern 覆盖一切房间流（含项目室；§17 F6）
+  const roomPattern = `${keyspaceChannelPrefix()}${prefix}room:*:z` // 单 pattern 覆盖一切房间流（含项目室；§17 F6）
   let sub = null
   try {
     const base = await getRedisClient()
@@ -116,8 +116,8 @@ export async function subscribeKeyspace(sid, onEvent) {
     sub = base.duplicate()
     sub.on('error', () => {}) // 防未捕获 error 事件
     await sub.connect()
-    // 订阅每个目标键的 keyspace 事件通道：__keyspace@0__:<key>（db 0，同 WatchPort 范式）。
-    for (const key of keys) await sub.subscribe(`__keyspace@0__:${key}`, () => onEvent())
+    // 订阅每个目标键的 keyspace 事件通道：__keyspace@<db>__:<key>（db 由 URL 解析，同 WatchPort 范式）。
+    for (const key of keys) await sub.subscribe(`${keyspaceChannelPrefix()}${key}`, () => onEvent())
     // 房间流用 pattern 订阅（一切房间，成员变更不重订阅）。
     await sub.pSubscribe(roomPattern, () => onEvent())
   } catch {

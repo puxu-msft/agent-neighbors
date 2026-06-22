@@ -7,7 +7,7 @@
 //     谓词（真→'change'）；setTimeout(timeoutMs>0)→'timeout'；abort→'aborted'。done 守卫单次 resolve。
 //   - keyspace 优化（KEYSPACE OPTIMIZATION，尽力而为）：若给了 targets（Redis 键名），用一条
 //     独立 pub/sub 连接（client.duplicate()——pub/sub 须专用连接）订阅 keyspace 通知
-//     （__keyspace@0__:<key>），先 best-effort CONFIG SET notify-keyspace-events 'KEA'。
+//     （__keyspace@<db>__:<key>，db 由 URL 解析），先 best-effort CONFIG SET notify-keyspace-events 'KEA'。
 //     收到通知→复查谓词→真则 'change'。SUBSCRIBE 后立即复查一次，闭合「变更落在预检与订阅之间」的窗口。
 //     轮询 tick 始终保持运行（兜住漏掉/边沿丢失的通知与断连）。
 //   - resolve-once + 完整清理：单一 finish(why) 由 done 守卫；清 interval/timeout、移除 abort 监听、
@@ -16,7 +16,7 @@
 //
 // targets 语义（Redis）：要订阅的键名（wirer 传 Redis 键）。空 targets → 纯轮询（仍正确）。
 // 谓词不透明（真正的「是否变了」判定，由调用方/契约提供）。
-import { getRedisClient } from './conn.mjs'
+import { getRedisClient, keyspaceChannelPrefix } from './conn.mjs'
 
 export function createRedisWatchPort() {
   return {
@@ -69,8 +69,8 @@ export function createRedisWatchPort() {
               // 收到任一目标键的通知 → 复查谓词。
               const onNotif = () => { check() }
               for (const key of targets) {
-                // __keyspace@0__:<key> ＝ 该键上发生事件的通道。
-                await sub.subscribe(`__keyspace@0__:${key}`, onNotif)
+                // __keyspace@<db>__:<key> ＝ 该键上发生事件的通道（db 由 URL 解析，见 keyspaceChannelPrefix）。
+                await sub.subscribe(`${keyspaceChannelPrefix()}${key}`, onNotif)
               }
               if (done) return
               // SUBSCRIBE 后立即复查一次：闭合预检与订阅之间的变更窗口。
