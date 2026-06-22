@@ -45,8 +45,8 @@ export const descSend = () => ({
     to: L({ zh: '收件方：点对点消息写同伴别名，广播消息写 "broadcast"。', en: null }),
     body: L({ zh: '消息正文。', en: null }),
     reply_to: L({ zh: '用于回复某条具体消息时，填被回复消息的 #编号，便于对方看清回的是哪条。', en: null }),
-    expects_reply: L({ zh: 'boolean. true 表示期待对方回应（仅作线程化标记，便于对方看清你在等回复）；发完即结束本回合，回复到达时会作为普通消息自然唤醒你。仅用于点对点消息。', en: null }),
-    wake: L({ zh: 'boolean. 表示是否主动唤醒 idle 会话。私信始终唤醒。广播默认不唤醒（避免惊群）。', en: null }),
+    expects_reply: L({ zh: 'boolean. true 表示期待对方回应（仅线程化标记，便于对方看清你在等回复）；发完即结束本回合、不阻塞等待。注意：expects_reply 本身不唤醒对方——对方 idle 时若需其醒来看到并回应，另带 wake:true。对方的回复也按其自身 wake 到达。仅用于点对点消息。', en: null }),
+    wake: L({ zh: 'boolean. 是否唤醒 idle 接收方。默认不唤醒——任何目标一致（私信/广播/房间无别）：消息在对方下次活动时由钩子投递、不丢。需要立即唤醒 idle 对端就设 true（广播尤防惊群）。', en: null }),
   },
 })
 export const descList = () => L({ zh: '列出当前在线的同伴（包括自己）和各自的状态自述。', en: null }) // 呈现给用户 UI 时排除自己

@@ -115,7 +115,7 @@
 
 | 工具 | 作用 | 要点 |
 |---|---|---|
-| `send` | 发消息 | `to`=`"broadcast"`/别名/`"#房间名"`（前缀消歧：`#`=聊天室、裸名=私信、`broadcast`=项目室，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"惊群广播应唤醒 idle"（§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6） |
+| `send` | 发消息 | `to`=`"broadcast"`/别名/`"#房间名"`（前缀消歧：`#`=聊天室、裸名=私信、`broadcast`=项目室，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"应唤醒 idle 收件人"（唤醒由 wake 轴决定、与目标无关：私信/广播/房间默认都不唤醒、`wake:true` 才唤醒；§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6） |
 | `list` | 列在线同伴 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
 | `query` | 查广播/私信/房间历史 | `channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）+ `as`（视角，留空=自己）+ 过滤 `sender`/`unanswered`/`contains` + 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道，§7a） |
