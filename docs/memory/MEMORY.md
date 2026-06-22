@@ -28,6 +28,7 @@
 
 ## 多会话 / git / neighbors 协调
 
+- [测试改 Redis 用测试前缀+清理](redis-test-namespace-isolation.md) — 手动验证/探测写 Redis 前设独立测试 namespace(`CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE=test-…`)、事后清,勿污染真实命名空间(本会话曾往真 ns 写 fake-sid/verify-room 致 123 孤儿);契约测试套件自带隔离、不在此列;键前缀现 `peer:{ns}:`
 - [细粒度 git 暂存](git-fine-grained-staging.md) — 一律 pathspec `git add/commit -- <paths>`，绝不 `git add -A`；多会话共享一个工作树/index
 - [每阶段就提交](git-commit-per-stage.md) — 每完成一个阶段任务就 git commit；conventional commits；不堆 catch-all；隔离粒度仍按 fine-grained-staging
 - [协调要带 expects_reply](neighbors-coordination-expects-reply.md) — 需要邻居确认才闭环时，发送带 `expects_reply: true`；裸消息会被吸收、不回
@@ -39,5 +40,7 @@
 - [CC 插件运行时依赖加载](cc-plugin-runtime-deps.md) — 裸 ESM import 不走 NODE_PATH(须 createRequire.resolve+import(fileURL) shim)；bun 连 createRequire.resolve 也不认 NODE_PATH→双 runtime 改锚定 PLUGIN_DATA(探测+回落)；CLAUDE_PLUGIN_DATA 到达钩子且按插件共享；MCP 与 SessionStart 并发启动(竞态真,bootstrap 改主动确保者 ensureDepsReady 缺哨兵自己装、不赌钩子赢竞态)；${user_config.RUNTIME} 可用于 command 字段选运行时；bun test 兼容 node:test；钩子零第三方靠 vendor+懒加载
 
 ## 项目知识 / 状态
+
+- [http daemon 模式不成立(硬证据)](channel-over-http-and-ownership-modes.md) — CC 不给 HTTP MCP server 发会话身份(in-session 实测:只有传输层 mcp-session-id、无 CLAUDE_CODE_SESSION_ID),而 neighbors 身份全靠 process.env.CLAUDE_CODE_SESSION_ID(spawn-time 注入、一进程一身份)→ 共享 daemon 认不出连接归属、channel 推送无法路由;加 idle-wake 经 HTTP 也 NO → http daemon 架构上免谈。stdio per-session + 断开自退(挂 stdin end/close/error+transport.onclose→exit,防 WSL/init 孤儿累积)是唯一可行且正确架构
 
 - [storage 重构（已完成·指针）](storage-1b-carried-followups.md) — Plan 1B+2（含 Redis 生产收尾）已完成合入 main、全部 follow-up 清空；里程碑/STATUS/SHA 见 roadmap 文档(本条只是指针)；记忆留两条未文档化测试暗坑:① aliveState 测试须设干净临时 CLAUDE_CONFIG_DIR+NEIGHBORS_PROJECT_DIR ② 用 `bun test`(在 plugins/neighbors 下)非 `node --test`(并发踩 env 假失败)

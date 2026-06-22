@@ -31,15 +31,9 @@
     "ecc@ecc": true,
     "hookify@claude-plugins-official": true,
     "intercom@intercom-marketplace": true,
-    "intercom-channel@intercom-marketplace": false,
     "serena@claude-plugins-official": true,
     "superpowers@superpowers-marketplace": true
   },
-  "enableAllProjectMcpServers": false,
-  "enabledMcpjsonServers": [
-    "chat",
-    "channel"
-  ],
   "pluginConfigs": {
     "intercom@intercom-marketplace": {
       "options": {
@@ -47,6 +41,11 @@
       }
     }
   },
+  "enableAllProjectMcpServers": false,
+  "enabledMcpjsonServers": [
+    "chat",
+    "channel"
+  ],
   "hooks": {
     "PreToolUse": [
       {
