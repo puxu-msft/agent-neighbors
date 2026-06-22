@@ -4,11 +4,15 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gc, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
-import { writeRoomChanWatermark, writeRoomHookWatermark, readRoomChanWatermark, readRoomHookWatermark } from '../lib/roomcursor.mjs'
+// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
+const writeRoomChanWatermark = (sid, rid, order) => getRoomStore().writeChanWatermark(sid, rid, order)
+const writeRoomHookWatermark = (sid, rid, order) => getRoomStore().writeHookWatermark(sid, rid, order)
+const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
+const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
 import { PROJECT_RID } from '../lib/room.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
-import { getKvStore, getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { getKvStore, getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { kvKey } from '../lib/storage/keys.mjs'
 import { setStatus } from '../lib/status.mjs'
@@ -27,9 +31,9 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // store 助手（信箱按 sid keyed，§2.1：pubInbox/listInbox 的首参为 sid）
-const pubB = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const listB = () => getMessageStore().list({ kind: 'broadcast' })
-const pubInbox = (sid, box, m) => getMessageStore().publish({ kind: 'inbox', sid, box }, m)
+const pubB = (m) => getRoomStore().post(PROJECT_RID, m)
+const listB = () => getRoomStore().list(PROJECT_RID)
+const pubInbox = (sid, box, m) => getMessageStore().post({ kind: 'inbox', sid, box }, m)
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 const kvGet = (ns, id) => getKvStore().get({ ns, id })
 const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
@@ -78,7 +82,7 @@ t('gc() 编排器：执行项目室(广播)+cur GC 且永不抛出', async () =>
   await joinProject('s1') // alias:null → 不发 join presence（避免新鲜 presence 抬高 listB）
   // 造两条 8 天前的项目室(广播)消息（过 7 天保留期下限）；s1 双水位越过 → gcRooms 应清。
   for (const id of ['01A', '01B']) await pubB({ id, ts: new Date(now - 8 * 86400 * 1000).toISOString(), from: 'x', to: 'broadcast', body: 'b', reply_to: null })
-  const max = await getMessageStore().maxId({ kind: 'broadcast' })
+  const max = await getRoomStore().maxId(PROJECT_RID)
   await writeProjCursor('s1', max) // 活成员越过全部
   await assert.doesNotReject(() => gc(now))
   assert.equal((await listB()).length, 0, '过保留期下限+活成员水位越过 → gcRooms 清空项目室历史')
@@ -105,8 +109,7 @@ async function seedDead(sid, alias) {
   // 写一条死 PID 注册表项，使该会话经 deadLocalSids 快路径被判为 DEAD（无活 PID = 死）。
   registerRaw(sid, process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30)
   // B2：广播水位即项目室 __project__ 双水位（roomcur:*:<sid>:__project__）。死会话须是成员才有水位残留。
-  await getMessageStore().roomAddMember(PROJECT_RID, sid)
-  await getMessageStore().makeMemberRoomVisible(PROJECT_RID, sid)
+  await getRoomStore().addMemberWithBaseline(PROJECT_RID, sid)
   await writeProjCursor(sid, 1)
   await bumpChain(sid) // cont 命名空间
   await setStatus(sid, alias, 'x') // status 按 sid keyed（§2.1）
@@ -120,7 +123,7 @@ t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/i
   assert.ok(!(await kvHas('self', 'deadSid')))
   assert.equal(await readRoomChanWatermark('deadSid', PROJECT_RID), null, '死会话项目室 chan 水位清')
   assert.equal(await readRoomHookWatermark('deadSid', PROJECT_RID), null, '死会话项目室 hook 水位清')
-  assert.equal(await getMessageStore().roomIsMember(PROJECT_RID, 'deadSid'), false, '死会话移出项目室成员集')
+  assert.equal(await getRoomStore().isMember(PROJECT_RID, 'deadSid'), false, '死会话移出项目室成员集')
   assert.ok(!(await kvHas('cont', 'deadSid')))
   assert.ok(!(await kvHas('status', 'deadSid')))  // status 按 sid keyed
   assert.deepEqual((await listInbox('deadSid', 'new')).map((m) => m.id), [], 'deleteInbox（含 new/ 未认领消息）')

@@ -3,9 +3,8 @@
 import { McpServer, StdioServerTransport } from './_deps.mjs'
 import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { formatMessages } from '../lib/deliver.mjs'
-import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
+import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { resolveAlias } from '../lib/identity.mjs'
-import { readRoomChanWatermark, writeRoomChanWatermark } from '../lib/roomcursor.mjs'
 import { channelInstructions } from '../lib/messages.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 import { getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
@@ -15,7 +14,7 @@ import { getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 // 纯推送泵：不注册任何 MCP 工具（回复邻居走 chat server 的 send）。
 //
 // channel-centric A1（§3/§4/§7）+ B2：channel 投**一切 wake:true**（私信 + 任意房间，含项目室 __project__=广播）。
-//   - 房间（含项目室 __project__/广播）：per-(sid,rid) 双水位之 chan 键（roomcursor.mjs，单写者=本进程）。
+//   - 房间（含项目室 __project__/广播）：per-(sid,rid) 双水位之 chan 键（RoomStore 双水位，单写者=本进程）。
 //     B2 后**无独立 broadcast 专路**——__project__ 就是本会话成员房间集里被扫描的一员（SessionStart auto-join）。
 //   - 私信：maildir per-message claim(expectWake=true) —— 只认 wake:true 私信，按 wake 与钩子互斥分轨。
 //   - **逐条 await-resolve 后立即提交**（§4 / HIGH A3）：每条先 await notification() resolve，再提交
@@ -38,10 +37,11 @@ async function pushOne(server, m) {
 // 别名可回收复用，旧同名别名的室消息/私信不会被新会话误判成「自己发的」而跳过/越过（→丢失）。`alias` 仅留作签名/守卫。
 export async function pump(server, sid, alias) {
   if (!alias) return
-  // 经 per-sid 锁串行所有泵运行：pump 在 read(readRoomChanWatermark)→write 间有 await，三处 fire-and-forget
+  // 经 per-sid 锁串行所有泵运行：pump 在 read(readChanWatermark)→write 间有 await，三处 fire-and-forget
   // 调用可能交错——两次运行读到同一水位、推送同批造成重复注入。锁让同 sid 并发调用排队而非交错。
   return withKeyLock(`pump:${sid}`, async () => {
     const ms = getMessageStore()
+    const rs = getRoomStore()
     // 收集本轮候选（按 _order 升序），逐条 await-提交。房间带 rid 以便提交分流。
     const items = []
     for (const m of await ms.list({ kind: 'inbox', sid, box: 'new' })) {
@@ -51,13 +51,13 @@ export async function pump(server, sid, alias) {
       if (m.wake && m.from_sid !== sid) items.push({ m, kind: 'inbox' }) // self-skip 按 sid
     }
     // 房间（B1/B2，§7）：扫本会话成员房间集（含项目室 __project__=广播），每房间投 _order>roomcur:chan 的
-    // wake:true（跳过自己发的）。每房间独立 chan 水位（roomcur:chan:<sid>:<rid>，本进程单写者）。
+    // wake:true（跳过自己发的）。每房间独立 chan 水位（room:cur:chan:<sid>:<rid>，本进程单写者）。
     // 房间集每轮重读 → 成员变更下一轮生效。
     const roomChan = new Map() // rid → 本会话该房间当前 chan 水位（读一次，逐条提交时推进）
-    for (const rid of await ms.memberRooms(sid)) {
-      const rc = await readRoomChanWatermark(sid, rid)
+    for (const rid of await rs.memberRooms(sid)) {
+      const rc = await rs.readChanWatermark(sid, rid)
       roomChan.set(rid, rc)
-      for (const m of await ms.list({ kind: 'room', rid })) {
+      for (const m of await rs.list(rid)) {
         if (m._order == null) continue
         if (rc === null || m._order > rc) items.push({ m, kind: 'room', rid })
       }
@@ -80,7 +80,7 @@ export async function pump(server, sid, alias) {
         }
         try { await pushOne(server, m) } catch { stopped = true; break } // reject：停在其前
         if (hi === null || m._order > hi) roomHigh.set(rid, m._order)
-        await writeRoomChanWatermark(sid, rid, roomHigh.get(rid)) // 逐条提交：resolve 后即推进该房间水位
+        await rs.writeChanWatermark(sid, rid, roomHigh.get(rid)) // 逐条提交：resolve 后即推进该房间水位
         roomDirty.delete(rid) // 已落盘
       } else { // 私信：push resolve 后 claim(expectWake=true)
         try { await pushOne(server, m) } catch { stopped = true; break } // reject：停（不 claim，下轮重试）
@@ -88,7 +88,7 @@ export async function pump(server, sid, alias) {
       }
     }
     // 若末尾是被越过的 wake:false 房间（无逐条写），收尾把水位落盘一次（仍单调、仅推进到 contiguous 已处理 max）。
-    if (!stopped) for (const rid of roomDirty) await writeRoomChanWatermark(sid, rid, roomHigh.get(rid))
+    if (!stopped) for (const rid of roomDirty) await rs.writeChanWatermark(sid, rid, roomHigh.get(rid))
   })
 }
 

@@ -1,8 +1,8 @@
 import { shortRef } from './store.mjs'
-import { getMessageStore } from './storage/index.mjs'
+import { getMessageStore, getRoomStore } from './storage/index.mjs'
 import { sidForAlias } from './alias-claim.mjs'
+import { PROJECT_RID } from './room.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
-import { readRoomHookWatermark, writeRoomHookWatermark } from './roomcursor.mjs'
 import { timeLabel } from './timefmt.mjs'
 import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel, deliverLine, deliveryBatchHead, deliverBatch } from './messages.mjs'
 
@@ -11,7 +11,7 @@ import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel,
 // 信箱按 sid keyed（§2.1）：own-inbox 读写一律传本会话自己的 sid，不再先解析别名。
 //
 // wake 正交投递（channel-centric A1，§3/§7）+ B2：channel 投一切 wake:true、钩子投一切 wake:false。
-//   - 房间（B1/B2）：per-(sid,rid) 双水位拆两键（roomcursor.mjs）。钩子扫本会话成员房间集（含项目室
+//   - 房间（B1/B2）：per-(sid,rid) 双水位拆两键（RoomStore 双水位）。钩子扫本会话成员房间集（含项目室
 //     __project__=广播，SessionStart auto-join）、投 wake:false 室消息、推进各房间 hook 水位（越过一切、
 //     跳过 wake:true、跳过自己发的 presence）。B2 后**无独立 broadcast 专路**——__project__ 就是成员房间集之一。
 //   - 私信：maildir per-message claim 天然分轨——钩子 claim(expectWake=false) 只认 wake:false 私信，
@@ -28,14 +28,15 @@ async function inboxCurIds(sid) {
 // 旧消息无 from_sid（决策 0.5 无 compat 负担、新代码恒写）→ from_sid===undefined 时不跳过（宁可重投不漏投，与既有容忍一致）。
 export async function collectUnread(sid, alias) {
   const ms = getMessageStore()
+  const rs = getRoomStore()
   // 房间（B1/B2）：扫本会话成员房间集（含项目室 __project__=广播），每房间投 _order>roomcur:hook 的
   // wake:false（跳过 wake:true、跳过自己发的）。
   const rMsgs = []
   const roomMax = new Map() // rid → 本会话该房间 hook 高水位（越过一切，投 wake:false）
-  for (const rid of await ms.memberRooms(sid)) {
-    const rh = await readRoomHookWatermark(sid, rid)
+  for (const rid of await rs.memberRooms(sid)) {
+    const rh = await rs.readHookWatermark(sid, rid)
     let mx = rh
-    for (const m of await ms.list({ kind: 'room', rid })) {
+    for (const m of await rs.list(rid)) {
       if (m._order == null) continue
       if (mx === null || m._order > mx) mx = m._order // hook 水位无条件越过一切（含 wake:true，channel 投它）
       if ((rh === null || m._order > rh) && m.from_sid !== sid && !m.wake) rMsgs.push(m) // 只投 wake:false 室消息（self-skip 按 sid）
@@ -58,9 +59,9 @@ export async function collectUnread(sid, alias) {
     return withKeyLock(`commit:${sid}`, async () => {
       // 房间 hook 水位逐房间推进（单调取 max，防回退；并发钩子运行良性）。
       for (const [rid, mx] of roomMax) {
-        const p = await readRoomHookWatermark(sid, rid)
+        const p = await rs.readHookWatermark(sid, rid)
         const next = (p === null || (mx !== null && mx > p)) ? mx : p
-        await writeRoomHookWatermark(sid, rid, next)
+        await rs.writeHookWatermark(sid, rid, next)
       }
       for (const id of inboxIds) await ms.claim(sid, id, false) // 钩子只认 wake:false 私信
     })
@@ -82,7 +83,7 @@ export async function repliedRefsBy(as, senders) {
     collect(await ms.list({ kind: 'inbox', sid, box: 'new' }))
     collect(await ms.list({ kind: 'inbox', sid, box: 'cur' }))
   }
-  collect(await ms.list({ kind: 'broadcast' }))
+  collect(await getRoomStore().list(PROJECT_RID))
   return out
 }
 export function formatMessages(messages) {

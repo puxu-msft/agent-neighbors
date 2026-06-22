@@ -8,7 +8,8 @@ import { handlers } from '../mcp/neighbors-server.impl.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { registerActive } from './helpers.mjs'
 import { noNeighbors, noMessages, noActiveLocks } from '../lib/messages.mjs'
-import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
+import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：消息/self/lock 全经 Redis 端口。用独立 namespace 隔离键空间，
@@ -26,9 +27,9 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 经 Redis 消息端口播种（替代裸 FS writeMessage；handlers 现经 store 读，FS 写读不到）。
-const seedBroadcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
+const seedBroadcast = (m) => getRoomStore().post(PROJECT_RID, m)
 // 信箱按 sid keyed（§2.1）：seedInboxNew 首参为收件会话 sid。
-const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
+const seedInboxNew = (sid, m) => getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, m)
 
 // neighbors-server handler 输出的**行为 / 结构**断言（非逐字钉死展示文案）：
 // 报错判别类别 / 抛出，成功判行为，行格式只钉结构骨架（分隔符 `[#…→…]` / `←` / `↩#` / 字段存在），

@@ -7,9 +7,10 @@ import { execFileSync } from 'node:child_process'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
-import { readRoomHookWatermark } from '../lib/roomcursor.mjs'
+// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
+const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
 import { collectUnread } from '../lib/deliver.mjs'
-import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：播种经 store.publish、读断言经 store.list。用独立 namespace 隔离键空间。
@@ -24,8 +25,8 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 播种/读断言走 store（子进程经 env 继承同 NS + redis 后端，读到同一键空间）。信箱按 sid keyed（§2.1）。
-const pubInbox = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
-const pubBcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
+const pubInbox = (sid, m) => getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, m)
+const pubBcast = (m) => getRoomStore().post(PROJECT_RID, m)
 const listInbox = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
 
 let dir

@@ -1,6 +1,5 @@
-import { getMessageStore, getKvStore, getLivenessStore } from './storage/index.mjs'
+import { getMessageStore, getRoomStore, getKvStore, getLivenessStore } from './storage/index.mjs'
 import { onlineAliases, activeSessions } from './sessions.mjs'
-import { readRoomChanWatermark, readRoomHookWatermark, deleteRoomWatermarks } from './roomcursor.mjs'
 import { isClaimReclaimable } from './alias-claim.mjs'
 import { roomRetentionFloorMs, roomHardCapMs } from './config.mjs'
 
@@ -30,29 +29,29 @@ const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claud
 export async function gcRooms(now = Date.now()) {
   const floorMs = roomRetentionFloorMs()
   const capMs = roomHardCapMs()
-  const ms = getMessageStore()
+  const rs = getRoomStore()
   // 活成员 sid 集（一次算，按房间过滤）。
   const onlineSids = new Set((await onlineAliases()).map((o) => o.sid))
-  for (const rid of await ms.listRooms()) {
-    const memberSids = await ms.roomMembers(rid)
+  for (const rid of await rs.listRooms()) {
+    const memberSids = await rs.members(rid)
     const activeMemberSids = memberSids.filter((s) => onlineSids.has(s))
     // 活成员水位线（min over 活成员的 min(chan,hook)）。无活成员 / 某活成员未建基线 → null（不按水位清）。
     let watermark = null
     let waterOk = activeMemberSids.length > 0
     for (const s of activeMemberSids) {
-      const chan = await readRoomChanWatermark(s, rid)
-      const hook = await readRoomHookWatermark(s, rid)
+      const chan = await rs.readChanWatermark(s, rid)
+      const hook = await rs.readHookWatermark(s, rid)
       if (chan === null || hook === null || typeof chan !== typeof hook) { waterOk = false; break }
       const mn = chan < hook ? chan : hook
       watermark = watermark === null ? mn : (mn < watermark ? mn : watermark)
     }
-    for (const m of await ms.list({ kind: 'room', rid })) {
+    for (const m of await rs.list(rid)) {
       if (m._order == null) continue
       const ageMs = now - Date.parse(m.ts)
       const overCap = Number.isFinite(ageMs) && ageMs > capMs
       const overFloor = Number.isFinite(ageMs) && ageMs > floorMs
       const crossed = waterOk && watermark !== null && typeof m._order === typeof watermark && m._order <= watermark
-      if (overCap || (overFloor && crossed)) await ms.delete({ kind: 'room', rid }, m.id)
+      if (overCap || (overFloor && crossed)) await rs.deleteMessage(rid, m.id)
     }
   }
 }
@@ -68,7 +67,7 @@ export async function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_M
       const cur = { kind: 'inbox', sid, box: 'cur' }
       for (const m of await ms.list(cur)) {
         const t = Date.parse(m && m.claimed_ts)
-        if (!Number.isNaN(t) && now - t > retentionMs) await ms.delete(cur, m.id)
+        if (!Number.isNaN(t) && now - t > retentionMs) await ms.deleteMessage(cur, m.id)
       }
     } catch { /* 读错 → 跳过该 sid，不崩整次 GC */ }
   }
@@ -89,6 +88,7 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
   const activeSids = new Set(active.map((s) => s.sessionId))
   const kv = getKvStore()
   const ms = getMessageStore()
+  const rs = getRoomStore()
   for (const rec of await getLivenessStore().listFresh()) {
     const sid = rec.sid
     if (sid === currentSid || activeSids.has(sid)) continue // 本会话 / 本机活 PID → 保留
@@ -99,10 +99,10 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
     // 信箱/状态/游标全 sid-keyed → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
     try { await ms.deleteInbox(sid) } catch { /* 忽略 */ }
-    // 房间残留（B1，§11）：删该 sid 在各所在房间的双水位键，从成员集移除，删 member:rooms 集。
+    // 房间残留（B1，§11）：删该 sid 在各所在房间的双水位键，从成员集移除，删反向 member:<sid> 集。
     try {
-      for (const rid of await ms.memberRooms(sid)) { try { await deleteRoomWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
-      await ms.purgeMemberSid(sid)
+      for (const rid of await rs.memberRooms(sid)) { try { await rs.deleteWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
+      await rs.purgeMemberSid(sid)
     } catch { /* 忽略 */ }
     for (const ns of ['status', 'cont']) await kv.delete({ ns, id: sid })
     await kv.delete({ ns: 'self', id: sid }) // self 最后删（清理哨兵）

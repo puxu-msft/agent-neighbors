@@ -19,7 +19,7 @@ test('恒 redis：backendFor 返回 redis，各端口返回适配器，单例稳
   assert.equal(backendFor('KV'), 'redis')
   const a = getKvStore(); const b = getKvStore()
   assert.equal(a, b)
-  assert.equal(typeof getMessageStore().publish, 'function')
+  assert.equal(typeof getMessageStore().post, 'function')
   assert.equal(typeof getLockStore().tryCreate, 'function')
   assert.equal(typeof getLivenessStore().beat, 'function')
   assert.equal(typeof getWatchPort().waitForChange, 'function')

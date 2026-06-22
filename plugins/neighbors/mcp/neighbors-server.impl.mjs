@@ -4,7 +4,7 @@ import { McpServer, StdioServerTransport, z } from './_deps.mjs'
 import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { assertAlias, canonicalizeTarget } from '../lib/paths.mjs'
 import { shortRef } from '../lib/store.mjs'
-import { getMessageStore, assertBackendReady } from '../lib/storage/index.mjs'
+import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storage/index.mjs'
 import { repliedRefsBy } from '../lib/deliver.mjs'
 import { selectMessages } from '../lib/querycore.mjs'
 import { registryLooksStale } from '../lib/sessions.mjs'
@@ -15,7 +15,7 @@ import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscr
 import { resolveAlias, aliasResolveBudget, aliasForSession } from '../lib/identity.mjs'
 import { sidForAlias } from '../lib/alias-claim.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
-import { manageRoom, addMember, removeMember, assertRid } from '../lib/room.mjs'
+import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID } from '../lib/room.mjs'
 import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
@@ -211,10 +211,10 @@ export const handlers = {
     } else if (channel.startsWith('room:')) {
       // 房间历史（§5）：query(channel="room:<rid>") 查室历史（加入后的补课通道）。未 GC 的全量历史，含 presence。
       const rid = assertRoomRid(channel.slice('room:'.length))
-      if (!(await ms.roomExists(rid))) throw new Error(roomNotFound(rid))
-      scoped = await ms.list({ kind: 'room', rid })
+      if (!(await getRoomStore().exists(rid))) throw new Error(roomNotFound(rid))
+      scoped = await getRoomStore().list(rid)
     } else {
-      scoped = await ms.list({ kind: 'broadcast' })
+      scoped = await getRoomStore().list(PROJECT_RID)
     }
     // unanswered 需要 as 已回复集（仅当启用时扫，扫候选发件人 + 广播）
     let repliedRefs = null
@@ -256,17 +256,17 @@ export const handlers = {
   // ── 房间工具（B1，§5）。全开放权限；from 由 sid 解析（不接受自报）。──
   // list_rooms：名 + 描述 + 成员数 + 我是否在内。
   async list_rooms() {
-    const ms = getMessageStore()
+    const rs = getRoomStore()
     const mySid = sessionId()
-    const rids = await ms.listRooms()
+    const rids = await rs.listRooms()
     if (rids.length === 0) return noRooms()
     const rows = []
     for (const rid of rids.sort()) {
-      const meta = (await ms.roomMeta(rid)) || {}
+      const meta = (await rs.meta(rid)) || {}
       rows.push({
         rid, description: meta.description || '',
-        count: await ms.roomMemberCount(rid),
-        mine: mySid ? await ms.roomIsMember(rid, mySid) : false,
+        count: await rs.memberCount(rid),
+        mine: mySid ? await rs.isMember(rid, mySid) : false,
         closed: meta.closed === '1',
       })
     }
@@ -275,9 +275,9 @@ export const handlers = {
   // list_room_members：列某房间成员（sid→alias 展示）。
   async list_room_members({ room }) {
     const rid = assertRoomRid(room)
-    const ms = getMessageStore()
-    if (!(await ms.roomExists(rid))) throw new Error(roomNotFound(rid))
-    const sids = await ms.roomMembers(rid)
+    const rs = getRoomStore()
+    if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
+    const sids = await rs.members(rid)
     if (sids.length === 0) return noRoomMembers(rid)
     const members = []
     for (const s of sids) members.push((await aliasForSession(s)) || s) // 解析不到展示名（死会话残留）→ 退回 sid
@@ -307,8 +307,7 @@ export const handlers = {
     const from = await resolveAlias(sid, aliasResolveBudget())
     if (!from) throw new Error(channelAliasNotReady())
     const rid = assertRoomRid(room)
-    const ms = getMessageStore()
-    if (!(await ms.roomExists(rid))) throw new Error(roomNotFound(rid))
+    if (!(await getRoomStore().exists(rid))) throw new Error(roomNotFound(rid))
     const addList = Array.isArray(add) ? add : []
     const remList = Array.isArray(remove) ? remove : []
     for (const a of [...addList, ...remList]) assertAlias(a)

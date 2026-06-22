@@ -4,14 +4,16 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { handlers } from '../mcp/neighbors-server.impl.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { collectUnread } from '../lib/deliver.mjs'
 import { pump } from '../mcp/channel-server.impl.mjs'
 import { joinProjectRoom, manageRoom, isProjectRoom, PROJECT_RID } from '../lib/room.mjs'
-import { readRoomChanWatermark, readRoomHookWatermark } from '../lib/roomcursor.mjs'
+// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
+const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
+const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
 import { registerActive } from './helpers.mjs'
 
 // B2 —— broadcast 并入项目室 __project__：
@@ -70,8 +72,8 @@ t('to="broadcast" 进 room:__project__:z（=广播=项目室别名）', async ()
   await registerActive('amber-fox', 's1')
   await sendMessage({ from: 'amber-fox', to: 'broadcast', body: '大家好' })
   // {kind:'broadcast'} 与 {kind:'room', rid:'__project__'} 是同一流（baseOf 别名）。
-  const viaBcast = await ms().list({ kind: 'broadcast' })
-  const viaRoom = await ms().list({ kind: 'room', rid: PROJECT_RID })
+  const viaBcast = await getRoomStore().list(PROJECT_RID)
+  const viaRoom = await getRoomStore().list(PROJECT_RID)
   assert.deepEqual(viaBcast.map((m) => m.id), viaRoom.map((m) => m.id), '广播与 __project__ 房间是同一流')
   assert.ok(viaRoom.some((m) => m.body === '大家好' && m.to === 'broadcast'), '广播消息进项目室流，to 仍显示 broadcast')
 })
@@ -87,11 +89,11 @@ t('SessionStart 自动 join __project__：基线=加入瞬间 max（不回放）
 t('joinProjectRoom 真新增发 presence；resume（已是成员）不重发', async () => {
   await registerActive('amber-fox', 's1')
   await joinProjectRoom({ sid: 's1', alias: 'amber-fox' }) // 首次 join → presence
-  const hist1 = await ms().list({ kind: 'room', rid: PROJECT_RID })
+  const hist1 = await getRoomStore().list(PROJECT_RID)
   assert.equal(hist1.filter((m) => /amber-fox 加入项目室/.test(m.body)).length, 1, '首次 join 发一条「加入项目室」presence')
   assert.equal(hist1[0].wake, undefined, 'presence 为 wake:false 背景')
   await joinProjectRoom({ sid: 's1', alias: 'amber-fox' }) // resume → 已是成员，不重发
-  const hist2 = await ms().list({ kind: 'room', rid: PROJECT_RID })
+  const hist2 = await getRoomStore().list(PROJECT_RID)
   assert.equal(hist2.filter((m) => /加入项目室/.test(m.body)).length, 1, 'resume 不重发 presence（每会话一次）')
 })
 
@@ -151,7 +153,7 @@ t('广播分轨：wake:true 仅 channel pump 投、wake:false 仅钩子投（经
   // channel pump（s2）：只投 wake:true
   const pushed = []
   await pump(fakeServer(pushed), 's2', 'jade-owl')
-  const wakeMsg = (await ms().list({ kind: 'broadcast' })).find((m) => m.body === 'WAKE')
+  const wakeMsg = (await getRoomStore().list(PROJECT_RID)).find((m) => m.body === 'WAKE')
   assert.deepEqual(pushed, [wakeMsg.id], 'channel 只推 wake:true 广播（经项目室路径）')
   // 钩子（s2）：只投 wake:false
   const { messages } = await collectUnread('s2', 'jade-owl')

@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { buildChannelServer, pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
-import { readRoomChanWatermark, writeRoomChanWatermark } from '../lib/roomcursor.mjs'
+// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
+const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
+const writeRoomChanWatermark = (sid, rid, order) => getRoomStore().writeChanWatermark(sid, rid, order)
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
-import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -30,8 +32,8 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 经 Redis 消息端口播种。信箱按 sid keyed（§2.1）：seed 首参为收件会话 sid。
-const seedBroadcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
-const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
+const seedBroadcast = (m) => getRoomStore().post(PROJECT_RID, m)
+const seedInboxNew = (sid, m) => getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, m)
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 
 beforeEach(async () => {
@@ -293,7 +295,7 @@ t('源断言：pump 逐条 await pushOne 后再写水位/claim（非批量末尾
     join(dirname(fileURLToPath(import.meta.url)), '..', 'mcp', 'channel-server.impl.mjs'),
     'utf8')
   assert.match(src, /await pushOne\(server, m\)/, '应逐条 await pushOne')
-  assert.match(src, /writeRoomChanWatermark\(sid, rid, roomHigh\.get\(rid\)\)/, '房间(含项目室=广播) resolve 后逐条写 chan 水位')
+  assert.match(src, /rs\.writeChanWatermark\(sid, rid, roomHigh\.get\(rid\)\)/, '房间(含项目室=广播) resolve 后逐条写 chan 水位')
   assert.match(src, /claim\(sid,\s*m\.id,\s*true\)/, '私信 resolve 后 claim(expectWake=true)')
 })
 

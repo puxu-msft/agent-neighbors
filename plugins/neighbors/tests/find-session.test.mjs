@@ -74,7 +74,7 @@ function registerAlive(sid, cwd = proj, extra = {}) {
 // 投递 n 条未读私信到某会话信箱（经 Redis 消息端口 publish 到 inbox:new）。信箱按 sid keyed（§2.1）。
 async function seedInbox(sid, n) {
   for (let i = 0; i < n; i++) {
-    await getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, { id: `m-${sid}-${i}`, from: 'x', body: 'hi' })
+    await getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, { id: `m-${sid}-${i}`, from: 'x', body: 'hi' })
   }
 }
 function writeTranscript(sid, slug = '-fake-proj') {

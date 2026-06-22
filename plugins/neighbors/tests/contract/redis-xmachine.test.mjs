@@ -12,8 +12,8 @@ import { join } from 'node:path'
 import { lockAcquire } from '../../lib/locks.mjs'
 import { claimAlias } from '../../lib/alias-claim.mjs'
 import { collectUnread } from '../../lib/deliver.mjs'
-import { joinProjectRoom } from '../../lib/room.mjs'
-import { getMessageStore, getLivenessStore, __resetStores } from '../../lib/storage/index.mjs'
+import { joinProjectRoom, PROJECT_RID } from '../../lib/room.mjs'
+import { getMessageStore, getRoomStore, getLivenessStore, __resetStores } from '../../lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../lib/storage/redis/conn.mjs'
 
 const NS = 'test-xmachine'
@@ -52,8 +52,8 @@ t('排序抗时钟偏移：机器A 发"晚序"ULID、机器B 后发"早序"ULID 
   const ms = getMessageStore()
   // B2：广播=项目室 __project__——读者须先 join（基线 null，听后续）。A 机墙钟超前 → ULID 偏大；B 机墙钟滞后 → ULID 偏小。但 B 后发 → seq 更大。
   await joinProjectRoom({ sid: 'reader', alias: null })
-  await ms.publish({ kind: 'broadcast' }, { id: 'ZZZ-from-A', ts: 't', from: 'mach-a', to: 'broadcast', body: 'A-first', reply_to: null })
-  await ms.publish({ kind: 'broadcast' }, { id: 'AAA-from-B', ts: 't', from: 'mach-b', to: 'broadcast', body: 'B-second', reply_to: null })
+  await getRoomStore().post(PROJECT_RID, { id: 'ZZZ-from-A', ts: 't', from: 'mach-a', to: 'broadcast', body: 'A-first', reply_to: null })
+  await getRoomStore().post(PROJECT_RID, { id: 'AAA-from-B', ts: 't', from: 'mach-b', to: 'broadcast', body: 'B-second', reply_to: null })
   const { messages } = await collectUnread('reader', 'mach-c')
   assert.deepEqual(messages.map((m) => m.body), ['A-first', 'B-second'], 'seq 序应胜过 ULID 序（后者会得 [B,A]）')
 })
@@ -93,7 +93,7 @@ t('wake 跨机：A 给 B 发 wake:true 私信 → 落入 B 的 sid 信箱（chan
   await liveSession('sB', 'mach-b')
   // 信箱按 sid keyed（§2.1）：投递到收件会话 sB 的信箱。wake:true 私信由 channel pump 投递+claim(true)；
   // 此处只验跨机寻址正确（消息确实进了 sB 的 new 信箱），唤醒投递由 channel 测试覆盖。
-  await ms.publish({ kind: 'inbox', sid: 'sB', box: 'new' }, { id: 'm1', ts: 't', from: 'mach-a', to: 'mach-b', body: 'hi', reply_to: null, wake: true })
+  await ms.post({ kind: 'inbox', sid: 'sB', box: 'new' }, { id: 'm1', ts: 't', from: 'mach-a', to: 'mach-b', body: 'hi', reply_to: null, wake: true })
   const news = await ms.list({ kind: 'inbox', sid: 'sB', box: 'new' })
   assert.ok(news.some((m) => m.id === 'm1' && m.wake === true), 'wake:true 定向私信落入收件 sid 信箱（跨机）')
 })

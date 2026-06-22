@@ -6,6 +6,7 @@
 // STORAGE_BACKEND 仍作「redis 地址内联旋钮」(conn.mjs redisUrl 解析其 scheme)，但不再是后端选择开关。
 import { createKvBase } from './redis/kvbase.mjs'
 import { createRedisMessageStore } from './redis/message.mjs'
+import { createRedisRoomStore } from './redis/room.mjs'
 import { createRedisLockStore } from './redis/lock.mjs'
 import { createRedisLivenessStore } from './redis/liveness.mjs'
 import { createRedisWatchPort } from './redis/watch.mjs'
@@ -22,6 +23,7 @@ function singleton(name, make) { if (!singletons.has(name)) singletons.set(name,
 // getKvStore 过渡保留（R3 才移除并降 kvbase 为内部）：仍返回 createKvBase() 单例。
 export function getKvStore() { return singleton('kv', createKvBase) }
 export function getMessageStore() { return singleton('message', createRedisMessageStore) }
+export function getRoomStore() { return singleton('room', createRedisRoomStore) }
 export function getLockStore() { return singleton('lock', createRedisLockStore) }
 export function getLivenessStore() { return singleton('liveness', createRedisLivenessStore) }
 export function getWatchPort() { return singleton('watch', createRedisWatchPort) }

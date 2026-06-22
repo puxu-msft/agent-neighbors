@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { writeSelf } from '../lib/identity.mjs'
-import { joinProjectRoom } from '../lib/room.mjs'
-import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
+import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：播种经 store.publish、读断言经 store.list。用独立 namespace 隔离键空间。
@@ -22,8 +22,8 @@ const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 信箱按 sid keyed（§2.1）：pubInbox/listInbox 首参为收件会话 sid。
-const pubInbox = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
-const pubBcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
+const pubInbox = (sid, m) => getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, m)
+const pubBcast = (m) => getRoomStore().post(PROJECT_RID, m)
 const listInbox = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
 
 let dir

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
+import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { collectUnread, formatMessages } from '../lib/deliver.mjs'
-import { joinProjectRoom } from '../lib/room.mjs'
+import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 
 // 阶段1 Redis 单后端：播种经 MessageStore.publish（broadcast / inbox:new），读断言经 store.list。
 // 独立 namespace 隔离键空间，每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
@@ -18,9 +18,9 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const pubB = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
+const pubB = (m) => getRoomStore().post(PROJECT_RID, m)
 // 信箱按 sid keyed（§2.1）：pubInbox/listInbox 首参为收件会话 sid。
-const pubInbox = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
+const pubInbox = (sid, m) => getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, m)
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
 
 beforeEach(async () => {
@@ -62,11 +62,11 @@ t('私信别名回收用例：S1 发的私信落到回收该别名的 S2 信箱�
 })
 t('命名室别名回收用例：S1 发的室消息对回收别名的 S2 仍投递', async () => {
   const ms = getMessageStore()
-  await ms.roomRegister('dev')
+  await getRoomStore().register('dev')
   // S2(sid2, 别名 amber) 加入 dev（基线=当前 max=null）
   const { addMember } = await import('../lib/room.mjs')
   await addMember({ rid: 'dev', sid: 'sid2' })
-  await ms.publish({ kind: 'room', rid: 'dev' }, msgS('01RM', 'amber', 'sid1', '#dev', 'S1 当年在 dev 发的'))
+  await getRoomStore().post('dev', msgS('01RM', 'amber', 'sid1', '#dev', 'S1 当年在 dev 发的'))
   const got = (await collectUnread('sid2', 'amber')).messages.map((m) => m.id)
   assert.deepEqual(got, ['01RM'], '命名室同名别名旧消息不被新会话当自己跳过')
 })

@@ -4,11 +4,13 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { readRoomChanWatermark, readRoomHookWatermark } from '../lib/roomcursor.mjs'
+// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
+const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
+const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
 import { PROJECT_RID } from '../lib/room.mjs'
 import { readSelf } from '../lib/identity.mjs'
 import { getStatus } from '../lib/status.mjs'
-import { getKvStore, getMessageStore, getLivenessStore, __resetStores } from '../lib/storage/index.mjs'
+import { getKvStore, getMessageStore, getLivenessStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：身份/游标/状态/消息全经 store。用独立 namespace 隔离键空间。
@@ -23,7 +25,7 @@ try { await getRedisClient(); redisUp = true } catch { redisUp = false }
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-const pubBcast = (m) => getMessageStore().publish({ kind: 'broadcast' }, m)
+const pubBcast = (m) => getRoomStore().post(PROJECT_RID, m)
 const listInbox = (alias) => getMessageStore().list({ kind: 'inbox', alias, box: 'new' })
 
 let dir, cfg
@@ -62,10 +64,10 @@ t('登记身份并注入；自动加入项目室（空项目基线=null）', asy
   // 不建占位 inbox/status：store 无对应记录（等价于 FS 下不建目录/文件）。
   assert.deepEqual(await listInbox(alias), [], '不建占位 inbox（无消息记录）')
   assert.equal(await getStatus(alias), null, '不建占位 status')
-  // B2：自动加入项目室 __project__（=广播全员室）。空项目 → join 基线=max=null（建键但读回 null，从此听起）。
-  assert.equal(await getMessageStore().roomIsMember(PROJECT_RID, 'sidA'), true, '自动加入项目室')
-  assert.equal(await readRoomChanWatermark('sidA', PROJECT_RID), null, '空项目 join 基线=null（从现在起听）')
-  assert.equal(await readRoomHookWatermark('sidA', PROJECT_RID), null)
+  // B2：自动加入项目室 __project__（=广播全员室）。空项目 → join 基线=0（addMemberWithBaseline 空房基线=0，与 null 投递等价：seq≥1 恒 > 0）。
+  assert.equal(await getRoomStore().isMember(PROJECT_RID, 'sidA'), true, '自动加入项目室')
+  assert.equal(await readRoomChanWatermark('sidA', PROJECT_RID), 0, '空项目 join 基线=0（从现在起听）')
+  assert.equal(await readRoomHookWatermark('sidA', PROJECT_RID), 0)
 })
 
 t('已有广播时自动 join 基线=当前 max（防淹没/不回放）', async () => {

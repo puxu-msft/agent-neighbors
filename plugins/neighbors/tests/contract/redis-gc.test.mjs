@@ -40,8 +40,8 @@ t('gcInboxCur：删 Redis cur 中超期已读私信（claimed_ts），留新近'
   const ms = getMessageStore()
   const now = Date.now()
   const cur = { kind: 'inbox', sid: 'sid-amy', box: 'cur' } // 信箱按 sid keyed（§2.1）
-  await ms.publish(cur, { id: 'old', ts: 't', from: 'y', to: 'amy', body: 'o', reply_to: null, claimed_ts: new Date(now - 10 * DAY).toISOString() })
-  await ms.publish(cur, { id: 'new', ts: 't', from: 'y', to: 'amy', body: 'n', reply_to: null, claimed_ts: new Date(now).toISOString() })
+  await ms.post(cur, { id: 'old', ts: 't', from: 'y', to: 'amy', body: 'o', reply_to: null, claimed_ts: new Date(now - 10 * DAY).toISOString() })
+  await ms.post(cur, { id: 'new', ts: 't', from: 'y', to: 'amy', body: 'n', reply_to: null, claimed_ts: new Date(now).toISOString() })
   await gcInboxCur(now, 7 * DAY)
   assert.deepEqual((await ms.list(cur)).map((m) => m.id), ['new'])
 })
@@ -54,7 +54,7 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
   const oldBeat = Date.now() - 31 * DAY
   await c.set(`${redisPrefix()}kv:self:deadSid`, JSON.stringify({ alias: 'dead-fox', session_id: 'deadSid', state: 'active', beat_ts: oldBeat }))
   await getKvStore().put({ ns: 'status', id: 'deadSid' }, { alias: 'dead-fox', text: 'x', ts: 't' })
-  await getMessageStore().publish({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
+  await getMessageStore().post({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.NEIGHBORS_PROJECT_DIR, 2 ** 30) // 死 PID
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.equal(await c.get(`${redisPrefix()}kv:self:deadSid`), null, 'self 已回收')

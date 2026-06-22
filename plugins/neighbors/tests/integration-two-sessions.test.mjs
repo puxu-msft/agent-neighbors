@@ -27,7 +27,7 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 经 Redis 消息端口播种/读断言（替代裸 FS writeMessage/listMessages）。
 // 信箱按 sid keyed（§2.1）：seedInboxNew/listInbox* 首参为收件会话 sid。
-const seedInboxNew = (sid, m) => getMessageStore().publish({ kind: 'inbox', sid, box: 'new' }, m)
+const seedInboxNew = (sid, m) => getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, m)
 const listInboxNew = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'new' })
 const listInboxCur = (sid) => getMessageStore().list({ kind: 'inbox', sid, box: 'cur' })
 
