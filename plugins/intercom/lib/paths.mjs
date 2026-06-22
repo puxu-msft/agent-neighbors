@@ -1,4 +1,4 @@
-import { mkdirSync, existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { join, relative, sep, dirname, posix } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { intercomScope } from './config.mjs'
@@ -89,44 +89,4 @@ export function intercomDir() {
   const key = `${intercomScope()}|${start}`
   if (!_cache.has(key)) _cache.set(key, intercomDirFor(start))
   return _cache.get(key)
-}
-export function broadcastDir() { return join(intercomDir(), 'broadcast') }
-export function broadcastTmpDir() { return join(broadcastDir(), '.tmp') }
-export function inboxDir(alias) { return join(intercomDir(), 'inbox', assertAlias(alias)) }
-export function inboxNew(alias) { return join(inboxDir(alias), 'new') }
-export function inboxCur(alias) { return join(inboxDir(alias), 'cur') }
-export function inboxTmp(alias) { return join(inboxDir(alias), 'tmp') }
-export function statusFile(alias) { return join(intercomDir(), 'status', `${assertAlias(alias)}.json`) }
-export function selfFile(sid) { return join(intercomDir(), '.self', `${assertSid(sid)}.json`) }
-export function cursorFile(sid) { return join(intercomDir(), '.cursors', `${assertSid(sid)}.json`) }
-// channel 推送游标（独立于投递游标 cursorFile）：记录已推入 <channel> 的广播/信箱最大 id，防重推。
-export function chanCursorFile(sid) { return join(intercomDir(), '.cursors', `${assertSid(sid)}.chan.json`) }
-export function contFile(sid) { return join(intercomDir(), '.cursors', `${assertSid(sid)}.cont.json`) }
-// 别名原子认领存储（§7a）：.claims/<alias>.json,经 KVStore 的 ns:alias。独立键空间,与资源锁物理隔离
-// （不再寄生 locksDir）；createIfAbsent 跨机互斥 + casDelete lease 守卫回收。
-export function aliasClaimDir() { return join(intercomDir(), '.claims') }
-export function aliasClaimFile(alias) { return join(aliasClaimDir(), `${assertAlias(alias)}.json`) }
-// 资源区段锁存储：locks/<lockId>.json；.cap 子目录存捕获-rename 的中转名（A2 偷锁）。
-export function locksDir() { return join(intercomDir(), 'locks') }
-export function lockCapDir() { return join(locksDir(), '.cap') }
-// 锁订阅存储：locksub/<lockId>/<sid>.json（每订阅者一文件，含 alias/ts 供 FIFO 与 DEAD 校验）。
-export function lockSubRoot() { return join(intercomDir(), 'locksub') }
-export function lockSubDir(id) { return join(lockSubRoot(), assertWaitId(id)) }
-export function lockSubFile(id, sid) { return join(lockSubDir(id), `${assertSid(sid)}.json`) }
-// 锁订阅 id 守卫：id 形如 lock-<16hex>，白名单防穿越（同 SID/ALIAS 风格）。
-const WAIT_ID_RE = /^[A-Za-z0-9_-]+$/
-export function assertWaitId(id) {
-  if (typeof id !== 'string' || !WAIT_ID_RE.test(id)) throw new Error(`非法 lock id（仅允许字母数字、连字符与下划线）：${id}`)
-  return id
-}
-// 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
-export function ensureDirs() {
-  for (const p of [broadcastTmpDir(), join(intercomDir(), 'status'),
-    join(intercomDir(), '.self'), join(intercomDir(), '.cursors')]) {
-    mkdirSync(p, { recursive: true })
-  }
-}
-// 仅供测试/显式初始化；运行时由写原语自建目录，不在热路径调用。
-export function ensureInbox(alias) {
-  for (const p of [inboxTmp(alias), inboxNew(alias), inboxCur(alias)]) mkdirSync(p, { recursive: true })
 }
