@@ -26,8 +26,14 @@ function fakeMessageStore() {
   }
 }
 function fakeSessionStore() {
-  const st = new Map()
-  return { _st: st, async getStatus(sid) { return st.has(sid) ? st.get(sid) : null }, async setStatus(sid, rec) { st.set(sid, rec) } }
+  const st = new Map(); const self = new Map()
+  return {
+    _st: st, _self: self,
+    async getStatus(sid) { return st.has(sid) ? st.get(sid) : null },
+    async setStatus(sid, rec) { st.set(sid, rec) },
+    async readSelf(sid) { return self.has(sid) ? self.get(sid) : null },
+    async writeSelfRaw(sid, rec) { self.set(sid, rec) },
+  }
 }
 function fakeAliasStore() {
   const m = new Map()
@@ -62,6 +68,36 @@ test('buildPlan:inbox/status 按收件别名→sid;复用别名归最新 sid;字
   // claim
   assert.deepEqual(plan.claims.find((c) => c.alias === 'amber-bear'), { alias: 'amber-bear', sid: 'sid-new' })
   assert.equal(plan.counts.inboxNew, 1); assert.equal(plan.counts.inboxCur, 1); assert.equal(plan.counts.status, 1)
+})
+
+test('buildPlan:self 身份记录——全部 .self 都迁(含复用别名旧 sid),beat_ts ISO→数值 epoch-ms', () => {
+  seed('.self/sid-new.json', { alias: 'amber-bear', session_id: 'sid-new', ts: '2026-06-13T23:00:00.000Z', beat_ts: '2026-06-13T23:05:00.000Z', state: 'active' })
+  seed('.self/sid-old.json', { alias: 'amber-bear', session_id: 'sid-old', ts: '2026-06-13T08:00:00.000Z', beat_ts: '2026-06-13T08:05:00.000Z', state: 'active' })
+  const plan = buildPlan(dir)
+  assert.equal(plan.counts.self, 2, '复用别名的两个 sid 都写身份记录')
+  const newOp = plan.selfOps.find((o) => o.sid === 'sid-new'); const oldOp = plan.selfOps.find((o) => o.sid === 'sid-old')
+  assert.equal(newOp.rec.alias, 'amber-bear'); assert.equal(oldOp.rec.alias, 'amber-bear')
+  assert.equal(newOp.rec.beat_ts, Date.parse('2026-06-13T23:05:00.000Z'), 'beat_ts 应为数值 epoch-ms(Lua 算术需要)')
+  assert.equal(typeof newOp.rec.beat_ts, 'number')
+  assert.equal(newOp.rec.session_id, 'sid-new')
+})
+
+test('applyPlan:写 self 身份记录;幂等重跑 skip;dryRun 零写', async () => {
+  const ports = { message: fakeMessageStore(), session: fakeSessionStore(), alias: fakeAliasStore() }
+  const plan = {
+    aliasToSid: new Map([['a', 's1']]),
+    selfOps: [{ sid: 's1', rec: { alias: 'a', session_id: 's1', ts: 'z', state: 'active', beat_ts: 123 } }],
+    inboxOps: [], statusOps: [], claims: [],
+    skipped: { inboxAliases: [], statusAliases: [], noId: 0 },
+    counts: { self: 1, inboxNew: 0, inboxCur: 0, status: 0, claims: 0 },
+  }
+  const dry = await applyPlan(plan, ports, true)
+  assert.deepEqual(dry.self, { migrated: 1, skipped: 0 })
+  assert.equal(await ports.session.readSelf('s1'), null, 'dryRun 不写 self')
+  await applyPlan(plan, ports, false)
+  assert.deepEqual((await ports.session.readSelf('s1')), { alias: 'a', session_id: 's1', ts: 'z', state: 'active', beat_ts: 123 })
+  const second = await applyPlan(plan, ports, false)
+  assert.deepEqual(second.self, { migrated: 0, skipped: 1 }, '重跑 self 全 skip')
 })
 
 test('buildPlan:inbox 别名无 .self 映射 → 记入 skipped、不进 ops', () => {

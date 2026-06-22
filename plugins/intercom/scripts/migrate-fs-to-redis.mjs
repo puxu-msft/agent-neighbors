@@ -46,6 +46,16 @@ export function buildPlan(neighborsDir) {
   const selfRecords = readJsonDir(join(neighborsDir, '.self'))
   const aliasToSid = buildAliasSidMap(selfRecords)
 
+  // self 身份记录(sid→alias):全部 .self 都迁(含复用别名的旧 sid),保留原始 ts/beat_ts。
+  // beat_ts:源是 ISO 串,Redis listFresh 的 Lua 按数值算 age → 转 epoch-ms 数值。原始(旧)beat → 判死、不冒充在线。
+  const selfOps = []
+  for (const r of selfRecords) {
+    if (!r || !r.session_id || !r.alias) continue
+    const beatIso = r.beat_ts || r.ts
+    const beatMs = Number.isFinite(Date.parse(beatIso)) ? Date.parse(beatIso) : null
+    selfOps.push({ sid: r.session_id, rec: { alias: r.alias, session_id: r.session_id, ts: r.ts ?? null, state: r.state ?? 'inactive', beat_ts: beatMs } })
+  }
+
   const inboxOps = []
   const skippedInbox = []
   let inboxNew = 0, inboxCur = 0, skippedNoId = 0
@@ -80,16 +90,26 @@ export function buildPlan(neighborsDir) {
 
   return {
     aliasToSid,
+    selfOps,
     inboxOps,
     statusOps,
     claims,
     skipped: { inboxAliases: skippedInbox, statusAliases: skippedStatus, noId: skippedNoId },
-    counts: { inboxNew, inboxCur, status: statusOps.length, claims: claims.length },
+    counts: { self: selfOps.length, inboxNew, inboxCur, status: statusOps.length, claims: claims.length },
   }
 }
 
-// 经注入端口幂等写入。ports = { message:{list,post}, session:{getStatus,setStatus}, alias:{read,claim} }。
+// 经注入端口幂等写入。ports = { message:{list,post}, session:{getStatus,setStatus,readSelf,writeSelfRaw}, alias:{read,claim} }。
 export async function applyPlan(plan, ports, dryRun) {
+  // self 身份记录(sid→alias):readSelf 探测跳已存;writeSelfRaw 直写键(含原始数值 beat_ts → 判死不冒充在线)。
+  let slMig = 0, slSkip = 0
+  for (const { sid, rec } of (plan.selfOps || [])) {
+    const has = await ports.session.readSelf(sid)
+    if (has) { slSkip++; continue }
+    if (!dryRun) await ports.session.writeSelfRaw(sid, rec)
+    slMig++
+  }
+
   // inbox:按 (sid,box) 建已存 id 集合去重。
   const existing = new Map() // `${sid}:${box}` -> Set(id)
   async function existSet(sid, box) {
@@ -124,6 +144,7 @@ export async function applyPlan(plan, ports, dryRun) {
   }
 
   return {
+    self: { migrated: slMig, skipped: slSkip },
     inbox: { migrated: inMig, skipped: inSkip },
     claims: { migrated: clMig, skipped: clSkip },
     status: { migrated: stMig, skipped: stSkip },
@@ -159,16 +180,27 @@ async function main() {
   const plan = buildPlan(opts.from)
   console.error(`源: ${opts.from}`)
   console.error(`映射: ${plan.aliasToSid.size} 别名→sid`)
-  console.error(`计划: inbox new ${plan.counts.inboxNew} cur ${plan.counts.inboxCur} / status ${plan.counts.status} / claims ${plan.counts.claims}`)
+  console.error(`计划: self ${plan.counts.self} / inbox new ${plan.counts.inboxNew} cur ${plan.counts.inboxCur} / status ${plan.counts.status} / claims ${plan.counts.claims}`)
   if (plan.skipped.inboxAliases.length) console.error(`⚠️ 无 .self 映射跳过的 inbox 别名: ${plan.skipped.inboxAliases.join(', ')}`)
   if (plan.skipped.noId) console.error(`⚠️ 缺 id 跳过的消息: ${plan.skipped.noId} 条(防 redis member 坍缩丢数据)`)
 
   const { getMessageStore, getSessionStore, getAliasStore } = await import('../lib/storage/index.mjs')
   const { getRedisClient, redisUrl, redisPrefix, __closeRedis } = await import('../lib/storage/redis/conn.mjs')
-  try { await getRedisClient() } catch (e) { console.error(`✗ Redis 不可达(${redisUrl()}):${e?.message || e}`); process.exit(1) }
+  let client
+  try { client = await getRedisClient() } catch (e) { console.error(`✗ Redis 不可达(${redisUrl()}):${e?.message || e}`); process.exit(1) }
   console.error(`目标 namespace 前缀: ${redisPrefix()}`)
 
-  const ports = { message: getMessageStore(), session: getSessionStore(), alias: getAliasStore() }
+  // self 身份记录无高层「指定 beat_ts」写法(register/beat 强盖 fresh server-time)→ 直写键。
+  // 形态匹配 register 的产物 {alias,session_id,ts,state,beat_ts:<数值>},供 readSelf/listFresh 读。
+  const sessionStore = getSessionStore()
+  const selfKey = (sid) => `${redisPrefix()}session:self:${sid}`
+  const sessionPort = {
+    getStatus: (sid) => sessionStore.getStatus(sid),
+    setStatus: (sid, rec) => sessionStore.setStatus(sid, rec),
+    readSelf: (sid) => sessionStore.readSelf(sid),
+    writeSelfRaw: (sid, rec) => client.set(selfKey(sid), JSON.stringify(rec)),
+  }
+  const ports = { message: getMessageStore(), session: sessionPort, alias: getAliasStore() }
   console.error(opts.dryRun ? '【dry-run】只报不写' : '开始迁移…')
   const report = await applyPlan(plan, ports, opts.dryRun)
   console.log(JSON.stringify(report, null, 2))
