@@ -28,7 +28,7 @@
 
 ## 多会话 / git / neighbors 协调
 
-- [测试改 Redis 用测试前缀+清理](redis-test-namespace-isolation.md) — 手动验证/探测写 Redis 前设独立测试 namespace(`CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE=test-…`)、事后清,勿污染真实命名空间(本会话曾往真 ns 写 fake-sid/verify-room 致 123 孤儿);契约测试套件自带隔离、不在此列;键前缀现 `peer:{ns}:`
+- [测试改 Redis 用测试前缀+清理](redis-test-namespace-isolation.md) — 手动验证/探测写 Redis 前设独立测试 namespace(`CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-…`)、事后清,勿污染真实命名空间(本会话曾往真 ns 写 fake-sid/verify-room 致 123 孤儿);契约测试套件自带隔离、不在此列;键前缀现 `intercom:{ns}:`
 - [细粒度 git 暂存](git-fine-grained-staging.md) — 一律 pathspec `git add/commit -- <paths>`，绝不 `git add -A`；多会话共享一个工作树/index
 - [每阶段就提交](git-commit-per-stage.md) — 每完成一个阶段任务就 git commit；conventional commits；不堆 catch-all；隔离粒度仍按 fine-grained-staging
 - [协调要带 expects_reply](neighbors-coordination-expects-reply.md) — 需要邻居确认才闭环时，发送带 `expects_reply: true`；裸消息会被吸收、不回
