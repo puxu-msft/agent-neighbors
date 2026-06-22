@@ -17,4 +17,4 @@ metadata:
 
 **How to apply:** 加 `CLAUDE_PLUGIN_OPTION_*` 前先问「这是某个动作的**调用方**决定、某个**会话**决定、还是统一的部署策略？」只有第三种才是插件选项。
 
-（本项目具体的 neighbors 配置错配审计——`REQUEST_DEFAULT_TIMEOUT`→请求级 `reply_timeout`、`IDLE_WATCH`→会话级、channel pump 惊群——已迁入 lock/reply spec `docs/lock-reply-hook-unification.md` §5「后续增量」，由 golden-puma 跟踪，不在此重复。）
+（本项目具体的 neighbors 配置错配审计——`REQUEST_DEFAULT_TIMEOUT`→请求级 `reply_timeout`、`IDLE_WATCH`→会话级、channel pump 惊群——已迁入 lock/reply spec `docs/archive/lock-reply-hook-unification.md` §5「后续增量」，由 golden-puma 跟踪，不在此重复。）

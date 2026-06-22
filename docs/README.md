@@ -20,6 +20,8 @@
 | [`storage-ports-refactor-design.md`](archive/storage-ports-refactor-design.md) | **已实现**（见 ARCHITECTURE §5） | 存储层端口重构研讨记录：6 端口(Message/Room/Session/Alias/Lock/Watch)+ 2 内部基座(kvbase/streambase)、按域实体分、键 taxonomy、分阶段计划 |
 | [`wake-direction-keep-asyncrewake.md`](archive/wake-direction-keep-asyncrewake.md) | **未采纳**（channel-centric 取而代之） | 唤醒架构候选 A：保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录 |
 | [`wake-direction-keep-channel.md`](archive/wake-direction-keep-channel.md) | **已被取代**（被 channel-centric 完整设计实现） | 唤醒架构候选 B：决策过程记录——五点裁决、结构性死结、patch 依赖账 |
+| [`alias-claim-kv-decouple-design.md`](archive/alias-claim-kv-decouple-design.md) | **已实现**（见 ARCHITECTURE §5/§11） | 别名认领与锁子系统解耦：AliasStore 独立 KV 键空间、不再寄生 LockStore |
+| [`lock-reply-hook-unification.md`](archive/lock-reply-hook-unification.md) | **已实现后被取代** | Lock/Reply 等待→asyncRewake 钩子统一；channel-centric 后 asyncRewake/reply-wait 已删、lock 改同步、reply 消解 |
 | [`archive/`](archive/) | 时点快照 | 更早的设计归档（仅供溯源；以 ARCHITECTURE 为准） |
 
 ## 快速定位代码
