@@ -10,7 +10,7 @@ import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive } from './helpers.mjs'
 import { releaseAlias } from '../lib/alias-claim.mjs'
-import { noNeighbors, noMessages } from '../lib/messages.mjs'
+import { noPeers, noMessages } from '../lib/messages.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
@@ -213,7 +213,7 @@ t('安全：send 的 to 含路径穿越被拒', async () => {
   await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
 t('懒创建：list/query 空项目不抛错；send 自建落盘', async () => {
-  assert.equal(await handlers.list({}), noNeighbors())
+  assert.equal(await handlers.list({}), noPeers())
   assert.equal(await handlers.query({ channel: 'inbox', as: 'amber-fox' }), noMessages())
   await registerActive('amber-fox', 's1') // send 前建发方 sid→别名映射
   await handlers.send({ to: 'broadcast', body: 'hi' })

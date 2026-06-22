@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// find-session.mjs — 按邻居别名或 session id 查询项目内会话详情（可复用模块 + CLI）。
+// find-session.mjs — 按对等会话别名或 session id 查询项目内会话详情（可复用模块 + CLI）。
 //
 // 设计：数据层 describeSessions() 纯读 fs、注入 now 可测；渲染层与 parseArgs/runCli 亦导出，
 // 便于单测。CLI 入口在文件末尾以 isMain 守卫，import 本模块无副作用。

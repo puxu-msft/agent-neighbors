@@ -21,7 +21,7 @@
 - **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。后端恒为 Redis（跨机主路径，FS 后端已删）。
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时经存储层读未读并注入上下文（§9）。
 - **唤醒（channel 中心）**：一切 `wake:true` 消息由 `channel` server 推送给在线收件人（content-at-wake、唤醒，§8）；一切 `wake:false` 由钩子在收件人活动时投递（不唤醒，§9）。**整个 idle-rewake / asyncRewake / transient-wait（`.waits`）/ watcher-run 子系统已删除**；`lock(wait)` 改为同步阻塞 MCP handler（§10），`send(expects_reply)` 消解为纯线程化标记（§11）。
-- **推送**：`channel` server 在 CC 启用 development-channels（补丁恒启用）时把 `wake:true` 邻居消息实时推入 `<channel>`（§8），与钩子投递按 wake 轴互斥、自身从不 commit。
+- **推送**：`channel` server 在 CC 启用 development-channels（补丁恒启用）时把 `wake:true` 对等会话消息实时推入 `<channel>`（§8），与钩子投递按 wake 轴互斥、自身从不 commit。
 - **发现/存活**：靠 `SessionStore` 的心跳新鲜度判断"谁在线/可投递"（liveness 已并入 SessionStore，self+liveness 合一记录）；**chat MCP server（寿命≈会话）周期 `beat` 是单一存活源**（§10），进程注册表退为本机 DEAD 快路径（§6）。
 - 收发**只依赖存储层**，与进程注册表解耦：注册表失效只影响"在线发现"，不影响已知别名间的投递。
 
@@ -43,7 +43,7 @@
 
 ## 4. 作用域与锚定（`plugins/neighbors/lib/paths.mjs`）
 
-两个会话"互为邻居" ⟺ 解析出的 neighbors 锚相同（Redis 后端则 ⟺ namespace 相同，§5）。
+两个会话"互为对等会话" ⟺ 解析出的 neighbors 锚相同（Redis 后端则 ⟺ namespace 相同，§5）。
 
 - **默认 `worktree`**：git 仓库内，从 git 根向当前目录找到的第一个 `.claude` 作锚（同工作树子目录共享）；非 git 用项目目录。同一仓库不同 worktree **默认隔离**。
 - **`repo`（opt-in，`SCOPE=repo`）**：锚定 git 公共根（`git rev-parse --git-common-dir` 的父）→ 同仓库所有 worktree 共享一个 neighbors 空间。跨 worktree 互通要求**每个参与 worktree 都设 `SCOPE=repo`**。
@@ -99,7 +99,7 @@
 - **原子写**：单 Lua（Redis 单线程仲裁）。
 - **跨机正确性**：① `_order=seq` 全序；② liveness 全部时间取服务端 `redis.call('TIME')`（单时钟）；③ 键前缀 namespace=跨机稳定 **repoKey**（`NEIGHBORS_NAMESPACE` || git 根提交哈希前 16 hex || `local`），`{repoKey}` 哈希标签使同 namespace 键落同 slot；④ publish/claim/lock 全单 Lua 原子。
 - **惰性创建**：只在实际写入时建；只启动不收发的会话仅登记 `self`。
-- **哈希标签 = 单 slot 架构约束（显式）**：neighbors Redis 是「单实例 / 单 slot」假设。键前缀 `neighbors:{<namespaceKey>}:` 的哈希标签 `{<namespaceKey>}` 使**同一 namespace 的全部键落同一个 cluster slot**（`<sid>:<rid>` 等在 `}` 外的段不影响 slot 计算）。这是多键 Lua 原子的前提——`publish`（INCR `msg:seq` + ZADD + HSET 跨多键）、`acquireExclusive`、`addMemberWithBaseline`（跨 `room:z`/`room:members`/`room:member:<sid>`/`room:cur:*`）等核心正确性原语全靠同 slot 才能单 Lua 原子。**横向扩展靠多 namespace 分片**（不同 repo 天然不同 namespaceKey → 不同 slot），**非单 namespace 内分片**。设计取舍：多键 Lua 原子（核心正确性来源）优先于臆测的 cluster 扩展。
+- **哈希标签 = 单 slot 架构约束（显式）**：neighbors Redis 是「单实例 / 单 slot」假设。键前缀 `peer:{<namespaceKey>}:` 的哈希标签 `{<namespaceKey>}` 使**同一 namespace 的全部键落同一个 cluster slot**（`<sid>:<rid>` 等在 `}` 外的段不影响 slot 计算）。这是多键 Lua 原子的前提——`publish`（INCR `msg:seq` + ZADD + HSET 跨多键）、`acquireExclusive`、`addMemberWithBaseline`（跨 `room:z`/`room:members`/`room:member:<sid>`/`room:cur:*`）等核心正确性原语全靠同 slot 才能单 Lua 原子。**横向扩展靠多 namespace 分片**（不同 repo 天然不同 namespaceKey → 不同 slot），**非单 namespace 内分片**。设计取舍：多键 Lua 原子（核心正确性来源）优先于臆测的 cluster 扩展。
 - **flush-safe 假设（给未来的警示）**：当前键名体系（含 R1–R4 的键名重构）建立在「**pre-deployment、无持久用户数据、可 FLUSHDB namespace**」之上——故改键名无需迁移脚本 / RENAME / compat 层，旧键名（如 `kv:self`/`kv:status`/`kv:cont`/`kv:alias`/`kv:roomcur`/`rooms`/`member:*`）在开发 Redis 里成无害孤儿（新代码不碰，可手动 `SCAN+DEL` 清）。**未来若已上线再做键名重构，不可盲目 FLUSHDB**——须迁移已部署的持久数据（私信 / 房间史 / 锁 / 别名认领）。
 - **keyspace 通知 db 号从 URL 解析**：pump / WatchPort 的 keyspace 订阅通道前缀 `__keyspace@<db>__:` 的 `<db>` 由 `conn.mjs::keyspaceDb()` 从 redis URL 的 path 段解析（`redis://host:6379/3` → db 3，无 path → db 0），单一真源 `keyspaceChannelPrefix()` 供 `watch.mjs` 与 `channel-server.impl.mjs` 消费。**`keyspaceDb()` 与 node-redis `createClient({url})` 同源**：node-redis 用 `Number(pathname.slice(1))` 取 db 并经 redis `SELECT` 落整数（浮点向下取整），`keyspaceDb()` 照搬该语义，使 keyspace 通道 db 恒等于 node-redis 实际 SELECT 的 db——硬编码 `__keyspace@0__` 会在非 0 db 下漏掉一切通知（退化纯轮询），此解析消除该隐式 db0 契约。
 ## 6. 身份、在线发现与三态存活
@@ -116,7 +116,7 @@
 | 工具 | 作用 | 要点 |
 |---|---|---|
 | `send` | 发消息 | `to`=`"broadcast"`/别名/`"#房间名"`（前缀消歧：`#`=聊天室、裸名=私信、`broadcast`=项目室，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"惊群广播应唤醒 idle"（§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6） |
-| `list` | 列在线邻居 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
+| `list` | 列在线对等会话 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
 | `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
 | `query` | 查广播/私信/房间历史 | `channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）+ `as`（视角，留空=自己）+ 过滤 `sender`/`unanswered`/`contains` + 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道，§7a） |
 | `list_rooms` / `list_room_members` | 房间只读（§7a） | `list_rooms` 列名+描述+成员数+我是否在内；`list_room_members` 列某房间成员（sid→alias 展示） |
@@ -140,7 +140,7 @@
 
 ## 8. channel 推送服务器（server 名 `channel`；`neighbors` 插件的第二个 server；`plugins/neighbors/mcp/channel-server.mjs`）
 
-与 `chat`（§7）同属 `neighbors` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把邻居新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复邻居走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
+与 `chat`（§7）同属 `neighbors` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把对等会话新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复对等会话走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
 
 - **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：**Redis keyspace 通知**触发（`subscribeKeyspace`，~50ms 去抖）+ ~2s 短轮询兜底 tick。Redis 单后端下 `send` 是纯 Redis `publish`（ZADD `room:*:z` / `msg:inbox:*:z` 键）、永不写 FS 目录，故 pump 触发盯 Redis **keyspace 事件**而非旧 `fs.watch`：专用 pub/sub 连接（`getRedisClient().duplicate()`）+ best-effort `CONFIG SET notify-keyspace-events 'KEA'`，订阅本会话私信 `<prefix>msg:inbox:<sid>:new:z`（精确键，按 sid、不依赖 alias 就绪）+ **一切房间流 `<prefix>room:*:z` 的单 pattern `pSubscribe`**（含项目室 `room:__project__:z`=广播；§7a/§17 F6——成员变更无需重订阅：动态成员房间集的可见性由 pump 每轮重读 `room:member:<sid>` 实现，keyspace 只负责「有房间流变动就 poke」、pump 自按当前成员集过滤），收到任一事件 → 去抖 `pump`。**注**：node-redis v4 RESP2 下同连接混用 `subscribe`+`pSubscribe` 时无参 `unsubscribe()` 会死锁，故 cleanup 仅 `quit()`（OS/Redis 回收订阅）。keyspace best-effort（托管 Redis 可能禁 `CONFIG`，§17 平台3）→ 失败纯靠 ~2s 短轮询兜底（正确性保证）。channel-centric A1+B2：channel 投**一切 `wake:true`**（私信 + 任意房间，含项目室=广播）。扫信箱 `new`（仅未认领、`wake:true`、`from!==自己`）+ **本会话成员房间集**（含 `__project__`；每房间 `_order > room:cur:chan` 中 wake:true、非自己发的），按 `_order` 全序逐条经 `notifications/claude/channel` 推送。
 - **wake 正交投递（§3）**：channel 投一切 `wake:true`、钩子投一切 `wake:false`——按 wake 轴**互斥分轨、零重叠、无去重层**（旧 `DELIVERY_MODE`/`channelmark`/`chancursor`/`channelPushed` 去重子系统已删除）。
@@ -248,4 +248,4 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **唤醒 best-effort（channel 中心）**：ambient 唤醒完全靠 `channel` 推送（§8，CC 平台触发回合）；漏一次（无补丁 / CC 崩在写入与渲染间）退回"下次活动钩子才投"、不丢，非保证送达。`lock(wait)` 同步阻塞超时返 ❌「可重试」（§10.2）；`send(expects_reply)` 已消解为线程化（放弃超时主动告知，已接受降级，§10.3）。
 - **`channel` 推送**：CC channels 须 `--dangerously-load-development-channels`（或等效补丁）生效；不带标志服务器仍连（纯推送泵、无工具）、推送静默丢弃。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信），`wake:false` 永不经 channel（钩子活动时投递，§8）；广播双水位之 `chan` 键由 channel 单写、私信 `claim(expectWake=true)`。`channel` 自身从不 `commit` 广播。机制随版本可能变。
-- **subagent 非邻居**：Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，不能作可寻址独立通信方（至多借宿主单向代发）。详见 [SUBAGENT.md](SUBAGENT.md)。
+- **subagent 非对等会话**：Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，不能作可寻址独立通信方（至多借宿主单向代发）。详见 [SUBAGENT.md](SUBAGENT.md)。

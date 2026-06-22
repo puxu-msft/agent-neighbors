@@ -54,7 +54,7 @@ test('redisPrefix 把整个 namespaceKey 放进 {} 哈希标签', () => {
   process.env[SCOPE] = 'worktree'
   __resetRepoKey()
   const p = redisPrefix()
-  // neighbors:{<repoKey>.<disc>}:
-  assert.match(p, /^neighbors:\{[0-9a-f]{16}\.[0-9a-f]{12}\}:$/)
+  // peer:{<repoKey>.<disc>}:
+  assert.match(p, /^peer:\{[0-9a-f]{16}\.[0-9a-f]{12}\}:$/)
   clearEnv()
 })

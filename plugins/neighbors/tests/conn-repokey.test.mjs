@@ -24,7 +24,7 @@ afterEach(() => {
 
 test('显式 namespace → 前缀用之（不派生 git，部署级覆盖）', () => {
   process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = 'my-deploy'
-  assert.equal(redisPrefix(), 'neighbors:{my-deploy}:')
+  assert.equal(redisPrefix(), 'peer:{my-deploy}:')
 })
 
 test('未设 + git 仓库 → 前缀用根提交哈希（16 hex，跨克隆/跨机稳定）', () => {
@@ -33,22 +33,22 @@ test('未设 + git 仓库 → 前缀用根提交哈希（16 hex，跨克隆/跨�
   __resetRepoKey()
   const root = execFileSync('git', ['-C', process.cwd(), 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8' })
     .trim().split('\n').filter(Boolean).pop().slice(0, 16)
-  assert.equal(redisPrefix(), `neighbors:{${root}}:`)
-  assert.match(redisPrefix(), /^neighbors:\{[0-9a-f]{16}\}:$/)
+  assert.equal(redisPrefix(), `peer:{${root}}:`)
+  assert.match(redisPrefix(), /^peer:\{[0-9a-f]{16}\}:$/)
 })
 
 test('未设 + 非 git 目录 → local 兜底', () => {
   delete process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nogit-')))
   __resetRepoKey()
-  assert.equal(redisPrefix(), 'neighbors:{local}:')
+  assert.equal(redisPrefix(), 'peer:{local}:')
 })
 
 test('空白 namespace（仅空格）→ 视为未设，回退派生', () => {
   process.env.CLAUDE_PLUGIN_OPTION_NEIGHBORS_NAMESPACE = '   '
   process.env.NEIGHBORS_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'nogit2-')))
   __resetRepoKey()
-  assert.equal(redisPrefix(), 'neighbors:{local}:')
+  assert.equal(redisPrefix(), 'peer:{local}:')
 })
 
 // —— keyspace db 从 URL 解析（消除 __keyspace@0__ 硬编码）—— //

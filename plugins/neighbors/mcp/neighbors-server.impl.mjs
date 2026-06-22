@@ -20,7 +20,7 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noNeighbors, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockHandedTo, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockHandedTo, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -172,7 +172,7 @@ export const handlers = {
     const list = await listWithStatus()
     if (list.length === 0) {
       if (registryLooksStale()) return registryStale()
-      return noNeighbors()
+      return noPeers()
     }
     const now = Date.now()
     const rows = list.map((x) => ({ alias: x.alias, text: x.text, label: timeLabel(x.statusTs, now) }))

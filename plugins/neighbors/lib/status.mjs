@@ -8,7 +8,7 @@ export async function setStatus(sid, alias, text) {
 }
 export async function getStatus(sid) { return getSessionStore().getStatus(sid) }
 
-// 联表活跃邻居与状态。Promise.all 并发取各状态（按 sid 读）；逐条自守——单个读错
+// 联表活跃对等会话与状态。Promise.all 并发取各状态（按 sid 读）；逐条自守——单个读错
 // 不崩整个 list（与 find-session 的 statusFor 自守对称）。
 export async function listWithStatus() {
   const online = await onlineAliases()

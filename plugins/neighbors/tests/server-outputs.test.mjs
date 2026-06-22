@@ -7,7 +7,7 @@ import { ensureDirs, ensureInbox } from '../lib/paths.mjs'
 import { handlers } from '../mcp/neighbors-server.impl.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { registerActive } from './helpers.mjs'
-import { noNeighbors, noMessages, noActiveLocks } from '../lib/messages.mjs'
+import { noPeers, noMessages, noActiveLocks } from '../lib/messages.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -69,7 +69,7 @@ async function asAlias(alias, sid, fn) {
 
 // ── list ──
 t('list 空态：返回无邻居消息（行为：选对消息，措辞自由可改）', async () => {
-  assert.equal(await handlers.list({}), noNeighbors())
+  assert.equal(await handlers.list({}), noPeers())
 })
 t('list 把在线邻居逐行列出（结构：每邻居一行）', async () => {
   await registerActive('jade-owl', 's2')

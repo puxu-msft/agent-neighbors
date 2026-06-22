@@ -118,7 +118,7 @@ export function __resetRepoKey() { _repoKeyCache.clear(); _wtDiscCache.clear() }
 // 键前缀。整个 namespaceKey 进 {} 哈希标签 → 同 namespace 键落同 cluster slot（多键 Lua 原子）;
 // 不同 worktree namespace → 不同 slot（无跨 namespace 原子需求）。
 export function redisPrefix() {
-  return `neighbors:{${namespaceKeyFor(process.env.NEIGHBORS_PROJECT_DIR || process.cwd())}}:`
+  return `peer:{${namespaceKeyFor(process.env.NEIGHBORS_PROJECT_DIR || process.cwd())}}:`
 }
 
 // 测试/关闭用：断开并清空单例。

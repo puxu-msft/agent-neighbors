@@ -7,7 +7,7 @@
 //   - per-(会话,房间)双水位（room:cur:chan|hook:<sid>:<rid>，经 kvbase 单 JSON {order}）——吸收原 roomcursor.mjs。
 //
 // rid 校验：与别名同形（/^[a-z0-9][a-z0-9_-]*$/，含保留 __project__）——防键注入 / 异常字符。
-// 全部键经 redisPrefix()=`neighbors:{<ns>}:`，哈希标签 {<ns>} 使同 namespace 全键同 slot（多键 Lua 原子可行，§2.7）。
+// 全部键经 redisPrefix()=`peer:{<ns>}:`，哈希标签 {<ns>} 使同 namespace 全键同 slot（多键 Lua 原子可行，§2.7）。
 //
 // CRITICAL（§2.7）：addMemberWithBaseline 是单个 EVAL 全原子——空房基线=0、SADD 探真新增、
 // 仅真新增才写双水位基线 + 反向 SADD（可见性标记），基线写**先于**反向 SADD。

@@ -9,9 +9,9 @@ import { channelInstructions } from '../lib/messages.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 import { getRedisClient, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
 
-// channel-server：把同项目邻居发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
+// channel-server：把同项目对等会话发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，推送被静默丢弃。
-// 纯推送泵：不注册任何 MCP 工具（回复邻居走 chat server 的 send）。
+// 纯推送泵：不注册任何 MCP 工具（回复对等会话走 chat server 的 send）。
 //
 // channel-centric A1（§3/§4/§7）+ B2：channel 投**一切 wake:true**（私信 + 任意房间，含项目室 __project__=广播）。
 //   - 房间（含项目室 __project__/广播）：per-(sid,rid) 双水位之 chan 键（RoomStore 双水位，单写者=本进程）。

@@ -43,13 +43,13 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 
 // ════════ Task 4/5: accessors + simple functions ════════
 import {
-  noNeighbors, descList, broadcastLabel, deliveryReminder,
+  noPeers, descList, broadcastLabel, deliveryReminder,
   descSend, descStatus, descQuery, descLock,
   sentBroadcast, sentP2p, lockHeld, lockNotYours, lockWaitTimedOut, messageTooLong,
 } from '../lib/messages.mjs'
 
 test('static string accessors: zh default, return non-empty strings', () => {
-  for (const f of [noNeighbors, descList, broadcastLabel, deliveryReminder]) {
+  for (const f of [noPeers, descList, broadcastLabel, deliveryReminder]) {
     assert.equal(typeof f, 'function')
     assert.equal(typeof f(), 'string')
     assert.ok(f().length > 0) // 只验"有内容"，不钉措辞——文本须能自由改

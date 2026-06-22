@@ -52,7 +52,7 @@ function runHook(script, input, extraEnv = {}) {
     encoding: 'utf8',
   })
 }
-const aliasOf = (out) => JSON.parse(out).hookSpecificOutput.additionalContext.match(/你是邻居 \*\*(.+?)\*\*/)[1]
+const aliasOf = (out) => JSON.parse(out).hookSpecificOutput.additionalContext.match(/你是对等会话 \*\*(.+?)\*\*/)[1]
 
 t('登记身份并注入；自动加入项目室（空项目基线=null）', async () => {
   const out = runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' })
