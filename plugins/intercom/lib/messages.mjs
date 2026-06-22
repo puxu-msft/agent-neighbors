@@ -15,7 +15,7 @@
 //     re-acquire 警告三变体 / 自律提醒两变体(DELIVERY_REMINDER vs PERSONA_REPLY_NOTE) /
 //     行格式两变体(deliverLine vs queryLine) / re-arm 三前缀 / MISSING_FROM 谱系。
 //
-// 纯 common/lib 依赖（timefmt + config + vendored eta），随两个 MCP bundle 内联 + 由 build 镜像进裸钩子 scripts/lib。
+// 纯 lib 依赖（timefmt + config + vendored eta，无第三方包），故两个 MCP server 与裸钩子 scripts 均可直接导入。
 import { nowStamp } from './timefmt.mjs'
 import { lang } from './config.mjs'
 import { Eta } from './vendor/eta.mjs'

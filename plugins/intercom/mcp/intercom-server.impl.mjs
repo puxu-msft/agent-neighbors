@@ -329,7 +329,7 @@ export const handlers = {
   },
 }
 
-// MCP 边界校验：zod 已在 MCP bundle 内，用 .regex() 在协议层就拒掉非法别名（结构化报错，
+// MCP 边界校验：zod（从插件 node_modules 加载）用 .regex() 在协议层就拒掉非法别名（结构化报错，
 // 与 handler 里的 assertAlias 路径穿越防御互为纵深）。to 的别名正则同时容纳 "broadcast"。
 const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
 // send 的 to：别名 / "broadcast" / "#房间名"（§2.1 前缀消歧）——比 aliasField 多容 # 前缀。
