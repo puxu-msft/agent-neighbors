@@ -1,5 +1,5 @@
-// send-core：消息发送的单一实现，供 chat 的 send 工具与 channel 的 reply 工具共用。
-// 仅依赖 common/lib（node:-only + 本目录模块），install-by-copy 安全。
+// send-core：消息发送的单一实现（chat 的 send 工具；channel 为纯推送泵、无工具）。
+// 仅依赖本目录 lib 模块（node:-only），install-by-copy 安全。
 import { assertAlias } from './paths.mjs'
 import { getMessageStore, getRoomStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
