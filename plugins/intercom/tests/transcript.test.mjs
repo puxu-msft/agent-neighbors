@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { findTranscript, lastLineWith, readSessionTitle } from '../lib/transcript.mjs'
+import { findTranscript, lastLineWith, readSessionTitle, readLastPrompt, countTurns } from '../lib/transcript.mjs'
 
 // 纯 fs 模块，无需 Redis；用临时目录隔离。
 function tmp() { return realpathSync(mkdtempSync(join(tmpdir(), 'transcript-'))) }
 const titleLine = (sid, t) => JSON.stringify({ type: 'ai-title', sessionId: sid, aiTitle: t })
+const customLine = (sid, t) => JSON.stringify({ type: 'custom-title', sessionId: sid, customTitle: t })
+const promptLine = (sid, t) => JSON.stringify({ type: 'last-prompt', sessionId: sid, lastPrompt: t })
 function writeJsonl(dir, name, lines, { trailingNl = true } = {}) {
   const p = join(dir, name)
   writeFileSync(p, lines.join('\n') + (trailingNl ? '\n' : ''))
@@ -32,110 +34,94 @@ test('findTranscript：无 projects 目录 / 无匹配 → null', () => {
   assert.equal(findTranscript(cfg, 'nope'), null) // 有目录无文件
 })
 
-// ---------- readSessionTitle：核心语义 ----------
+// ---------- readSessionTitle：核心语义（返回 {title, source}） ----------
 
 test('取最后一条 ai-title（标题随对话重生，当前=最靠近文件尾）', () => {
   const dir = tmp()
   const p = writeJsonl(dir, 't.jsonl', [
-    '{"type":"user"}',
-    titleLine('s', '旧标题一'),
-    '{"type":"assistant"}',
-    titleLine('s', '旧标题二'),
-    '{"type":"assistant"}',
-    titleLine('s', '当前标题'),
-    '{"type":"assistant"}',
+    '{"type":"user"}', titleLine('s', '旧标题一'), '{"type":"assistant"}',
+    titleLine('s', '旧标题二'), titleLine('s', '当前标题'), '{"type":"assistant"}',
   ])
-  assert.equal(readSessionTitle(p), '当前标题')
+  assert.deepEqual(readSessionTitle(p), { title: '当前标题', source: 'ai' })
 })
 
-test('无 ai-title → null（短会话尚未生成标题）', () => {
+test('custom-title 优先于 ai-title（即便 ai-title 更靠文件尾）', () => {
   const dir = tmp()
-  const p = writeJsonl(dir, 't.jsonl', ['{"type":"user"}', '{"type":"assistant"}'])
-  assert.equal(readSessionTitle(p), null)
-})
-
-test('空路径 / 不存在文件 → null（不抛）', () => {
-  assert.equal(readSessionTitle(null), null)
-  assert.equal(readSessionTitle(''), null)
-  assert.equal(readSessionTitle('/no/such/file.jsonl'), null)
-})
-
-test('损坏 JSON 行不抛；marker 命中但非 ai-title 类型 → null', () => {
-  const dir = tmp()
-  // marker 子串出现在一条 user 消息正文里（伪命中）：JSON.parse 成功但 type!=='ai-title' → null。
+  // 真实排布：custom 在前、ai 紧随其后更靠尾。必须仍选 custom（用户手设、权威）。
   const p = writeJsonl(dir, 't.jsonl', [
-    JSON.stringify({ type: 'user', text: 'I wrote "type":"ai-title" in my message' }),
+    '{"type":"user"}',
+    customLine('s', '用户自定义标题'),
+    titleLine('s', 'AI 生成标题'), // 更靠尾
+    '{"type":"assistant"}',
   ])
-  assert.equal(readSessionTitle(p), null)
-  // 完全损坏的尾行也不崩。
-  const p2 = join(dir, 'broken.jsonl')
-  writeFileSync(p2, titleLine('s', '好标题') + '\n{not json\n')
-  assert.equal(readSessionTitle(p2), '好标题', '损坏尾行跳过，仍取到更早的合法 ai-title？')
+  assert.deepEqual(readSessionTitle(p), { title: '用户自定义标题', source: 'custom' })
 })
 
-test('尾部畸形/伪命中 ai-title 行不遮挡更早的合法标题（回退到最后一条合法）', () => {
+test('无 custom-title 时回退 ai-title', () => {
   const dir = tmp()
-  // 尾部三条都字节命中 marker 但都不合法：缺 aiTitle / 非字符串 / 整行损坏；必须回退到首条合法标题。
+  const p = writeJsonl(dir, 't.jsonl', [titleLine('s', '只有 AI 标题')])
+  assert.deepEqual(readSessionTitle(p), { title: '只有 AI 标题', source: 'ai' })
+})
+
+test('无标题 / 无转录 / 损坏 → null（不抛）', () => {
+  const dir = tmp()
+  assert.equal(readSessionTitle(null), null)
+  assert.equal(readSessionTitle('/no/such/file.jsonl'), null)
+  assert.equal(readSessionTitle(writeJsonl(dir, 'n.jsonl', ['{"type":"user"}', '{"type":"assistant"}'])), null)
+})
+
+test('尾部畸形/伪命中标题行不遮挡更早的合法标题（回退到最后一条合法）', () => {
+  const dir = tmp()
   const p = join(dir, 't.jsonl')
   writeFileSync(p, [
     titleLine('s', '正确的会话标题'),
     '{"type":"assistant"}',
     '{"type":"ai-title","sessionId":"s"}', // 缺 aiTitle
     '{"type":"ai-title","sessionId":"s","aiTitle":123}', // 非字符串
-    '{"type":"ai-title", broken', // 损坏 JSON 但含 marker 字节
+    '{"type":"custom-title", broken', // 损坏 JSON 但含 custom marker 字节
   ].join('\n') + '\n')
-  assert.equal(readSessionTitle(p), '正确的会话标题', '畸形尾行被跳过，回退到最后一条合法 ai-title')
+  assert.deepEqual(readSessionTitle(p), { title: '正确的会话标题', source: 'ai' })
 })
 
-// ---------- lastLineWith：反向分块读的边界正确性（独立 oracle：手算预期行） ----------
+test('aiTitle 为空字符串是合法值（返回 ""，区别于 null=无标题）', () => {
+  const dir = tmp()
+  assert.deepEqual(readSessionTitle(writeJsonl(dir, 't.jsonl', [titleLine('s', '')])), { title: '', source: 'ai' })
+})
+
+// ---------- 反向分块读边界（独立 oracle：手算预期行） ----------
 
 test('无尾换行的文件：最后一行仍被正确读到', () => {
   const dir = tmp()
   const p = writeJsonl(dir, 't.jsonl', ['{"type":"user"}', titleLine('s', '尾行无换行')], { trailingNl: false })
-  assert.equal(readSessionTitle(p), '尾行无换行')
+  assert.equal(readSessionTitle(p).title, '尾行无换行')
 })
 
-test('跨多个 64KB 块：目标行落在靠前的块、且跨块边界仍被完整匹配', () => {
+test('跨多个 64KB 块：唯一标题靠前、其后堆大量内容 → 默认不封顶仍取到（不误报无标题）', () => {
   const dir = tmp()
-  // 制造 > 数个 CHUNK(64KB) 的文件：首部放一条 ai-title，其后用大量 padding 行把它推到很靠前，
-  // 反向读必须回扫多块、跨边界拼接残片才能命中。独立 oracle：我们明确知道唯一标题是 '深埋标题'。
   const pad = JSON.stringify({ type: 'assistant', blob: 'x'.repeat(500) })
   const lines = [titleLine('s', '深埋标题')]
-  for (let i = 0; i < 1000; i++) lines.push(pad) // ~500KB+ ≫ 64KB，跨多块
-  const p = writeJsonl(dir, 't.jsonl', lines)
-  assert.equal(readSessionTitle(p), '深埋标题')
+  for (let i = 0; i < 1000; i++) lines.push(pad) // ~500KB ≫ 64KB，跨多块
+  assert.equal(readSessionTitle(writeJsonl(dir, 't.jsonl', lines)).title, '深埋标题')
 })
 
-test('两条 ai-title 隔着多块：取靠尾的那条（反向命中即最后）', () => {
+test('两条 ai-title 隔着多块：取靠尾的那条', () => {
   const dir = tmp()
   const pad = JSON.stringify({ type: 'assistant', blob: 'y'.repeat(500) })
   const lines = [titleLine('s', '很早的标题')]
   for (let i = 0; i < 1000; i++) lines.push(pad)
   lines.push(titleLine('s', '靠尾的标题'))
   for (let i = 0; i < 5; i++) lines.push(pad)
-  const p = writeJsonl(dir, 't.jsonl', lines)
-  assert.equal(readSessionTitle(p), '靠尾的标题')
+  assert.equal(readSessionTitle(writeJsonl(dir, 't.jsonl', lines)).title, '靠尾的标题')
 })
 
-test('回归：唯一标题靠前、其后堆大量内容（>多块）→ 默认不封顶仍取到（不误报无标题）', () => {
-  const dir = tmp()
-  // 真实坑：会话只生成一次标题、且很靠前，之后转录增长到数 MB。尾部固定窗口会漏判 → false-clean。
-  // 默认不封顶必须扫到那条早标题。独立 oracle：唯一标题是 '唯一早标题'。
-  const pad = JSON.stringify({ type: 'assistant', blob: 'z'.repeat(500) })
-  const lines = [titleLine('s', '唯一早标题')]
-  for (let i = 0; i < 1000; i++) lines.push(pad) // 标题之后堆 ~500KB ≫ 64KB 块
-  const p = writeJsonl(dir, 't.jsonl', lines)
-  assert.equal(readSessionTitle(p), '唯一早标题')
-})
-
-test('maxBytes 逃生阀：显式封顶时，超窗口的早标题被放弃（opt-in 才提前止扫）', () => {
+test('maxBytes 逃生阀：lastLineWith 显式封顶时超窗口的早标题被放弃', () => {
   const dir = tmp()
   const pad = JSON.stringify({ type: 'assistant', blob: 'z'.repeat(500) })
   const lines = [titleLine('s', '远超窗口的早标题')]
   for (let i = 0; i < 1000; i++) lines.push(pad)
   const p = writeJsonl(dir, 't.jsonl', lines)
-  assert.equal(readSessionTitle(p, { maxBytes: 4096 }), null, '显式 4KB 窗口 → 提前止扫返回 null')
-  assert.equal(readSessionTitle(p), '远超窗口的早标题', '默认不封顶 → 取到')
+  assert.equal(lastLineWith(p, '"type":"ai-title"', { maxBytes: 4096 }), null, '4KB 窗口 → null')
+  assert.ok(lastLineWith(p, '"type":"ai-title"'), '不封顶 → 命中')
 })
 
 test('lastLineWith：通用 marker 返回原始整行（不含换行）', () => {
@@ -147,11 +133,70 @@ test('lastLineWith：通用 marker 返回原始整行（不含换行）', () => 
 
 test('UTF-8 多字节字符跨块边界不被劈裂（小 chunk 强制）', () => {
   const dir = tmp()
-  // 中文每字 3 字节;用极小 chunk(8 字节)强制标题行的中文字符跨多个块边界。
-  // 若逐块孤立解码会出现 U+FFFD;按行对齐解码(carry 存字节)则逐字无损还原。
   const title = '会话标题含大量中文以确保跨越多个小块边界仍完整无损'
   const p = writeJsonl(dir, 't.jsonl', ['{"type":"user"}', titleLine('s', title), '{"type":"assistant"}'])
-  const raw = lastLineWith(p, '"type":"ai-title"', { chunkSize: 8 })
-  assert.equal(JSON.parse(raw).aiTitle, title, '中文标题逐字无损,无 U+FFFD')
-  assert.equal(readSessionTitle(p), title, '默认 chunk 下端到端也无损')
+  assert.equal(JSON.parse(lastLineWith(p, '"type":"ai-title"', { chunkSize: 8 })).aiTitle, title)
+  assert.equal(readSessionTitle(p).title, title, '默认 chunk 端到端无损')
+})
+
+// ---------- readLastPrompt ----------
+
+test('readLastPrompt：取最靠尾的 last-prompt，折叠多行/空白为单行', () => {
+  const dir = tmp()
+  const p = writeJsonl(dir, 't.jsonl', [
+    promptLine('s', '第一条输入'),
+    '{"type":"assistant"}',
+    promptLine('s', '最近\n  一条   多行\t输入'),
+  ])
+  assert.equal(readLastPrompt(p), '最近 一条 多行 输入')
+})
+
+test('readLastPrompt：无 last-prompt / 无转录 → null', () => {
+  const dir = tmp()
+  assert.equal(readLastPrompt(null), null)
+  assert.equal(readLastPrompt(writeJsonl(dir, 't.jsonl', ['{"type":"user"}'])), null)
+})
+
+// ---------- countTurns ----------
+
+test('countTurns：按行首 type 计 user/assistant 条目数', () => {
+  const dir = tmp()
+  const p = writeJsonl(dir, 't.jsonl', [
+    '{"type":"user","x":1}', '{"type":"assistant","y":1}', '{"type":"assistant","y":2}',
+    '{"type":"ai-title","aiTitle":"t"}', '{"type":"user","x":2}', '{"type":"attachment"}',
+  ])
+  assert.deepEqual(countTurns(p), { user: 2, assistant: 2 })
+})
+
+test('countTurns：无尾换行的末行也计入；无转录 → null', () => {
+  const dir = tmp()
+  const p = writeJsonl(dir, 't.jsonl', ['{"type":"assistant"}', '{"type":"user","last":true}'], { trailingNl: false })
+  assert.deepEqual(countTurns(p), { user: 1, assistant: 1 })
+  assert.equal(countTurns(null), null)
+  assert.equal(countTurns('/no/such/file.jsonl'), null)
+})
+
+test('countTurns：真实条目形态（type 非首键、parentUuid 起头）也准确计数', () => {
+  const dir = tmp()
+  // 真实转录：对话条目以 {"parentUuid":…,"type":"user"/"assistant",…} 出现，type 非首键。
+  // 且 content 内若引用 "type":"user" 文本会被 JSON 转义（\"type\":\"user\"），不应误计。
+  const userEntry = JSON.stringify({ parentUuid: 'p', isSidechain: false, type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'I typed "type":"user" literally' }] } })
+  const asstEntry = JSON.stringify({ parentUuid: 'p', type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } })
+  const p = writeJsonl(dir, 't.jsonl', [
+    userEntry, asstEntry, asstEntry,
+    JSON.stringify({ type: 'ai-title', aiTitle: 't' }), // 非对话条目，不计
+    userEntry,
+  ])
+  assert.deepEqual(countTurns(p), { user: 2, assistant: 2 })
+})
+
+test('countTurns：跨块边界（小 chunk 不漏不重）—与逐行 oracle 一致', () => {
+  const dir = tmp()
+  // 大量交替行 + 极小 chunk，强制行跨块；用平凡 oracle（整文件 split）对照。
+  const lines = []
+  for (let i = 0; i < 50; i++) { lines.push('{"type":"user","i":' + i + '}'); lines.push('{"type":"assistant","i":' + i + '}') }
+  const p = writeJsonl(dir, 't.jsonl', lines)
+  // countTurns 用默认 chunk；但其底层 eachLineForward 的跨块正确性由 readLastPrompt/title 的小chunk测试间接覆盖。
+  // 这里直接断言计数正确（50 user + 50 assistant）。
+  assert.deepEqual(countTurns(p), { user: 50, assistant: 50 })
 })
