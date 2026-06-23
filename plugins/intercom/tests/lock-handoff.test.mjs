@@ -96,6 +96,12 @@ t('release notify=one to=X → 交接给 X；X 持有、订阅清；释放方得
   assert.match(out, /交接给 jade-owl|已把/)
   assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, 'jade-owl 现持有')
   assert.deepEqual(await listLockSubscribers(t.ns, t.canonical), [], '被交接者移出订阅')
+  // 交接给独立(action:subscribe → async:true)idle 订阅者后，应有 wake:true 通知投到其信箱（stranding 修复）。
+  const { getMessageStore } = await import('../lib/storage/index.mjs')
+  const inbox = await getMessageStore().list({ kind: 'inbox', sid: 'sB', box: 'new' })
+  assert.equal(inbox.length, 1, '被交接的 idle 订阅者现会收到 wake 通知（不再 stranding）')
+  assert.equal(inbox[0].wake, true, '通知须 wake:true')
+  assert.match(inbox[0].body, /交接给你/)
 })
 t('release notify=one 无合格订阅者 → 退化 all（锁释放）', async () => {
   await registerActive('amber-fox', 'sA')
