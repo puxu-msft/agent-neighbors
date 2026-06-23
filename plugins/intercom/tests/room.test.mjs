@@ -205,6 +205,48 @@ t('list_rooms 空态 / list_room_members 房间不存在报错', async () => {
   await assert.rejects(handlers.list_room_members({ room: 'nope' }), /不存在/)
 })
 
+// ── list_rooms 视角过滤：as（留空=自己 / 别名=该同伴 / __project__=全部）+ search（rid/描述子串）──
+const asSid = async (sid, fn) => { const prev = process.env.CLAUDE_CODE_SESSION_ID; process.env.CLAUDE_CODE_SESSION_ID = sid; try { return await fn() } finally { if (prev === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = prev } }
+t('list_rooms as 视角：留空=我的房间 / 别名=该同伴的房间 / __project__=全部', async () => {
+  await registerActive('amber-fox', 's1'); await registerActive('jade-owl', 's2')
+  await asSid('s1', () => handlers.manage_room({ room: 'dev', description: '开发' })) // s1 建 → 自动加入
+  await asSid('s2', () => handlers.manage_room({ room: 'ops', description: '运维' })) // s2 建 → s2 加入，s1 不在
+  // 留空 = 自己（s1）：仅 dev
+  const mine = await asSid('s1', () => handlers.list_rooms({}))
+  assert.match(mine, /#dev/); assert.ok(!mine.includes('#ops'), '留空=我的房间，排除 ops')
+  // as=自己别名：等价留空
+  const meByAlias = await asSid('s1', () => handlers.list_rooms({ as: 'amber-fox' }))
+  assert.match(meByAlias, /#dev/); assert.ok(!meByAlias.includes('#ops'))
+  // as=同伴别名（jade-owl）：看该同伴加入的房间 → ops，不含 dev
+  const peer = await asSid('s1', () => handlers.list_rooms({ as: 'jade-owl' }))
+  assert.match(peer, /#ops/); assert.ok(!peer.includes('#dev'), 'as=同伴 → 该同伴的房间')
+  // as=__project__：全部房间
+  const all = await asSid('s1', () => handlers.list_rooms({ as: '__project__' }))
+  assert.match(all, /#dev/); assert.match(all, /#ops/)
+})
+t('list_rooms search：按 rid / 描述子串过滤（大小写不敏感），可与 as 叠加；无匹配 → 专门空态', async () => {
+  await registerActive('amber-fox', 's1')
+  await asSid('s1', () => handlers.manage_room({ room: 'dev', description: '开发频道' }))
+  await asSid('s1', () => handlers.manage_room({ room: 'ops', description: '运维频道' }))
+  // 全局 + rid 子串（大小写不敏感）
+  const byRid = await asSid('s1', () => handlers.list_rooms({ as: '__project__', search: 'DE' }))
+  assert.match(byRid, /#dev/); assert.ok(!byRid.includes('#ops'), 'rid 子串只命中 dev')
+  // 全局 + 描述子串
+  const byDesc = await asSid('s1', () => handlers.list_rooms({ as: '__project__', search: '运维' }))
+  assert.match(byDesc, /#ops/); assert.ok(!byDesc.includes('#dev'), '描述子串只命中 ops')
+  assert.match(await asSid('s1', () => handlers.list_rooms({ as: '__project__', search: 'zzz' })), /没有匹配/) // 有房间但 search 滤空
+  assert.match(await asSid('s1', () => handlers.list_rooms({ as: 'no-such-peer' })), /没有匹配/) // as 视角（未知同伴/无房间）也走专门空态、不报错
+})
+t('list 我的房间区块：含我加入的房间（memberRooms 反向索引），未加入任何房间则整块略', async () => {
+  await registerActive('amber-fox', 's1')
+  const before = await asSid('s1', () => handlers.list({}))
+  assert.ok(!before.includes('我的房间：'), '无房间成员 → 略房间区块')
+  await asSid('s1', () => handlers.manage_room({ room: 'dev', description: '开发' })) // 建房 → 自动加入
+  const after = await asSid('s1', () => handlers.list({}))
+  assert.match(after, /我的房间：/)
+  assert.match(after, /#dev/); assert.match(after, /开发/); assert.match(after, /成员 1/)
+})
+
 // ── #room 寻址 + closed 拒发 ──
 t('send to="#dev" 发室消息；closed 拒发；不存在报错', async () => {
   await registerActive('amber-fox', 's1')

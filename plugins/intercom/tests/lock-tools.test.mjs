@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handlers } from '../mcp/intercom-server.impl.mjs'
-import { noActiveLocks } from '../lib/messages.mjs'
+// （noActiveLocks 已随 lock_list 工具移除：活动锁现并入 list 区块）
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive } from './helpers.mjs'
@@ -48,7 +48,7 @@ after(async () => {
   __resetStores()
 })
 
-// 合并工具：acquire/release 经单一 lock(action=...) 入口；目标 op/path 二选一；查看用只读 lock_list。
+// 合并工具：acquire/release 经单一 lock(action=...) 入口；目标 op/path 二选一；查看用只读 list。
 // lock 不再收 from——持有者别名由服务器从 CLAUDE_CODE_SESSION_ID 解析 .self 回填。
 // asAlias 以某会话身份执行：设 sid（→resolveAlias 解析出该会话别名 + armLockWait 用同一 sid），跑完恢复。
 const acquire = (a) => handlers.lock({ action: 'acquire', ...a })
@@ -156,12 +156,12 @@ t('lock release 持有者可、非持有者不可', async () => {
   assert.match(await asAlias('sB', () => release({ path: 'src/auth' })), /未释放/)
   assert.match(await asAlias('sA', () => release({ path: 'src/auth' })), /已释放/)
 })
-t('lock_list 空/有', async () => {
+t('list 活动资源锁区块 空/有', async () => {
   await registerActive('amber-fox', 'sA')
-  assert.equal(await handlers.lock_list(), noActiveLocks())
+  assert.ok(!(await asAlias('sA', () => handlers.list({}))).includes('活动资源锁：'), '空：略锁区块')
   await asAlias('sA', () => acquire({ path: 'src/auth', note: '改登录' }))
-  const l = await handlers.lock_list()
-  assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)
+  const l = await asAlias('sA', () => handlers.list({}))
+  assert.match(l, /活动资源锁：/); assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)
 })
 t('lock acquire 非法 path → 抛', async () => {
   await registerActive('amber-fox', 'sA')
@@ -171,7 +171,7 @@ t('lock 目标缺失（无 op 无 path）→ 抛', async () => {
   await registerActive('amber-fox', 'sA')
   await assert.rejects(() => asAlias('sA', () => acquire({})))
 })
-t('lock 未知 action → 抛（引导用 acquire/release，查看用 lock_list）', async () => {
+t('lock 未知 action → 抛（引导用 acquire/release，查看用 list）', async () => {
   // 未知 action 在分发层即拒（不触别名解析），无需 sid。
   await assert.rejects(() => handlers.lock({ action: 'list', path: 'src/auth' }), /未知 action/)
 })

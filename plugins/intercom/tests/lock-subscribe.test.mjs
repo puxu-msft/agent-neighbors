@@ -96,10 +96,11 @@ t('action=unsubscribe：移除订阅', async () => {
   const t = T({ path: 'src/auth' })
   assert.deepEqual(await listLockSubscribers(t.ns, t.canonical), [])
 })
-t('lock_list 显示活订阅者', async () => {
+t('list 活动资源锁区块显示活订阅者', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
   await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
-  const l = await handlers.lock_list()
-  assert.match(l, /jade-owl/, '订阅者出现在 lock_list')
+  const l = await asAlias('sA', () => handlers.list({}))
+  assert.match(l, /活动资源锁：/, '有锁 → 渲染锁区块')
+  assert.match(l, /jade-owl/, '订阅者出现在 list 锁区块')
 })

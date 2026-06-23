@@ -211,7 +211,7 @@ t('安全：send 的 to 含路径穿越被拒', async () => {
   await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /非法别名/)
 })
 t('懒创建：list/query 空项目不抛错；send 自建落盘', async () => {
-  assert.equal(await handlers.list({}), noPeers())
+  assert.ok((await handlers.list({})).includes(noPeers()), 'list 空项目不抛错、同伴区块走空态文案')
   assert.equal(await handlers.query({ channel: 'inbox', as: 'amber-fox' }), noMessages())
   await registerActive('amber-fox', 's1') // send 前建发方 sid→别名映射
   await handlers.send({ to: 'broadcast', body: 'hi' })
@@ -226,7 +226,7 @@ t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'list_room_members', 'list_rooms', 'lock', 'lock_list', 'manage_room', 'query', 'send', 'status', 'update_room_members'])
+    ['list', 'list_room_members', 'list_rooms', 'lock', 'manage_room', 'query', 'send', 'status', 'update_room_members'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')

@@ -33,7 +33,7 @@ export const pick = (compiled) => compiled[lang()] ?? compiled.zh
 const renderBlock = (compiled, data) => pick(compiled).call(eta, data)
 
 // ════════ 跨面共享原语（多个 surface 复用） ════════
-// "当前时间"锚点：list/query/lock_list 渲染时取 fresh now 的统一前缀
+// "当前时间"锚点：list/query 渲染时取 fresh now 的统一前缀
 //（注：deliver 用"（当前 X）"、persona 用"会话启动时间 X"，格式各异、不共用此函数）。
 export const currentTimeAnchor = (now) => L({ zh: `当前时间 ${nowStamp(now)}。`, en: null })
 export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'broadcast' 的收件方显示名（query 与 deliver 共用）
@@ -49,28 +49,27 @@ export const descSend = () => ({
     wake: L({ zh: 'boolean. 是否唤醒 idle 接收方。默认不唤醒——任何目标一致（私信/广播/房间无别）：消息在对方下次活动时由钩子投递、不丢。需要立即唤醒 idle 对端就设 true（广播尤防惊群）。', en: null }),
   },
 })
-export const descList = () => L({ zh: '列出当前在线的同伴（包括自己）和各自的状态自述。', en: null }) // 呈现给用户 UI 时排除自己
+export const descList = () => L({ zh: '一站式态势概览：在线同伴及其状态自述 + 当前活动资源锁（持有者/存活态/订阅者，无锁则略） + 我加入的房间（含项目室）。', en: null }) // 呈现给用户 UI 时排除自己
 export const descStatus = () => ({
   summary: L({ zh: '更新你的状态自述，供其他同伴查看。', en: null }),
   params: { text: L({ zh: '自述内容。', en: null }) },
 })
 export const descLock = () => ({
-  summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 lock_list。', en: null }),
+  summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 list。', en: null }),
   params: {
     action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）/ "subscribe" 订阅（被占时登记，释放或交接时唤醒你）/ "unsubscribe" 取消订阅。', en: null }),
     op: L({ zh: '锁目标（扁平命名空间）：一个精确操作名（如 "deploy"），仅与同名 op 锁冲突、不级联。与 path 二选一。', en: null }),
     path: L({ zh: '锁目标（路径命名空间）：仓库相对路径前缀（如 "src/auth"），与重叠前缀的 path 锁级联冲突。与 op 二选一。', en: null }),
     wait: L({ zh: 'acquire 被占时设 true：**同步阻塞**等待该区段释放/交接给你，可获取即自动尝试获取并返回 ✅；超时（约 30s）或被抢先则返回 ❌「可重试」，自行决定重发 wait 或换区段。', en: null }),
     ttl_s: L({ zh: '锁租约秒数（0=用默认）。', en: null }),
-    note: L({ zh: '可选备注（如正在做什么），显示在 lock_list。', en: null }),
+    note: L({ zh: '可选备注（如正在做什么），显示在 list 的活动资源锁区块。', en: null }),
     notify: L({ zh: 'release 时通知模式："all"（默认，所有订阅者被唤醒重抢）/ "one"（把锁**原子交接**给一个订阅者，ta 唤醒时已持有、无需重抢）。', en: null }),
     to: L({ zh: 'notify="one" 时指定接收交接的订阅者别名；省略=按 FIFO 选最早订阅者（死/无订阅者则退化为 all）。', en: null }),
   },
 })
-export const descLockList = () => L({ zh: '列出当前所有活动的资源区段锁及其持有者与状态。', en: null }) // 无参
 export const channelInstructions = () => L({ zh: '本服务把同项目其他同伴发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某个同伴时用 send 工具（to=同伴别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信同伴。', en: null }) // channel-server 的 server instructions
 
-// ════════ chat MCP server（intercom-server.mjs：send/list/status/query/lock/lock_list） ════════
+// ════════ chat MCP server（intercom-server.mjs：send/list/status/query/lock） ════════
 
 // —— send：返回 + 报错 + reply 等待引导 ——
 export const sentBroadcast = ({ from, id }) => L({ zh: `${from} 已发送广播（id=${id}）。`, en: null })
@@ -86,20 +85,34 @@ export const broadcastTooFrequent = ({ wait, min }) => L({ zh: `广播过于频�
 export const sendSelfForbidden = () => L({ zh: 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。', en: null })
 export const targetOffline = (to) => L({ zh: `目标同伴 "${to}" 不在线或不存在；先用 list 查看。`, en: null })
 
-// —— list：空态 / 注册表失效降级 / 装配（含无状态占位，行格式内联进模板） ——
+// —— list：一站式态势概览（同伴 + 活动锁 + 我的房间）。空态 / 注册表失效降级 / 三区块装配 ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })
 export const registryStale = () => L({ zh: '（在线同伴探测机制可能已失效：注册表里有会话文件但均无法识别（Claude Code 升级更改了格式？）。同伴消息的收发不受影响；若持续，请更新 intercom 插件。）', en: null })
-// listBlock：anchor + "在线同伴：" 头 + 每个同伴一行。行格式 = 具名双语 helper；模板只管多行布局，行循环在装配函数 join。
-const listRow = ({ alias, text, label }) => L({
+// 三区块行格式 = 具名双语 helper；区块头文案各一具名 helper；装配在 listBlock（条件略空块）。
+const listPeerRow = ({ alias, text, label }) => L({
   zh: `- ${alias}：${text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`,
   en: null,
 })
-const LIST_TPL = compilePair({
-  zh: `<%= it.anchor %>在线同伴：
-<%= it.body %>`,
+// 我的房间行（list 的房间区块；全是「我在内」故不标 [我在内]，但保留「已解散」标记）。
+const myRoomRow = ({ rid, description, count, closed }) => L({
+  zh: `- #${rid}${closed ? '（已解散）' : ''}：${description || '（无描述）'}　成员 ${count}`,
   en: null,
 })
-export const listBlock = ({ anchor, rows }) => renderBlock(LIST_TPL, { anchor, body: rows.map(listRow).join('\n') })
+const listSectionHeads = () => ({
+  peers: L({ zh: '在线同伴：', en: null }),
+  locks: L({ zh: '活动资源锁：', en: null }),
+  rooms: L({ zh: '我的房间：', en: null }),
+})
+// listBlock：anchor + 三区块（同伴必有；活动锁/我的房间为空则整块略）。每块 = 区块头 + 行（具名 helper 预渲染 join）。
+// peersEmpty 由 handler 供（无同伴时的文案，handler 据 registryLooksStale 选 noPeers/registryStale），故 list 永远至少有同伴区块。
+export const listBlock = ({ anchor, peers, peersEmpty, lockRows, roomRows }) => {
+  const head = listSectionHeads()
+  const peersBody = (peers && peers.length) ? peers.map(listPeerRow).join('\n') : peersEmpty
+  const blocks = [`${head.peers}\n${peersBody}`]
+  if (lockRows && lockRows.length) blocks.push(`${head.locks}\n${lockRows.map(lockListRow).join('\n')}`)
+  if (roomRows && roomRows.length) blocks.push(`${head.rooms}\n${roomRows.map(myRoomRow).join('\n')}`)
+  return `${anchor}${blocks.join('\n\n')}`
+}
 
 // —— status：过长 / 成功 ——
 export const statusTooLong = ({ len, max }) => L({ zh: `状态过长（${len}>${max} 字符）；请精简为一行任务简述，或调高 STATUS_MAX_CHARS。`, en: null })
@@ -160,29 +173,28 @@ export const lockReleased = (resource) => L({ zh: `✅ 已释放 ${resource}。`
 export const lockHandedTo = ({ resource, ns, to }) => L({ zh: `🤝 已把 ${ns === 'op' ? 'op:' : ''}${resource} 交接给 ${to}；ta 会被唤醒、醒来即持有，无需重抢。`, en: null })
 export const lockNotFound = (resource) => L({ zh: `${resource} 当前无人持有，无需释放。`, en: null })
 export const lockNotYours = ({ resource, holder, from }) => L({ zh: `未释放：${resource} 由 ${holder} 持有，非你（${from}）所持。`, en: null })
-export const unknownLockAction = (action) => L({ zh: `未知 action="${action ?? ''}"：用 "acquire" / "release" / "subscribe" / "unsubscribe"（查看活动锁用只读 lock_list）。`, en: null })
+export const unknownLockAction = (action) => L({ zh: `未知 action="${action ?? ''}"：用 "acquire" / "release" / "subscribe" / "unsubscribe"（查看活动锁用只读 list）。`, en: null })
 export const illegalResource = (msg) => L({ zh: `非法锁目标：${msg}`, en: null }) // lock acquire/release 共用（真去重）
 
 // —— lock subscribe/unsubscribe（订阅登记 + 取消）——
 export const lockSubscribed = ({ resource, ns }) => L({ zh: `✅ 已订阅 ${ns === 'op' ? 'op:' : ''}${resource}；持有者释放（或把锁交接给你）时会唤醒你。`, en: null })
 export const lockUnsubscribed = ({ resource, ns }) => L({ zh: `已取消订阅 ${ns === 'op' ? 'op:' : ''}${resource}。`, en: null })
 
-// —— lock_list：空态 / 装配（行格式内联，含 note 可选支） ——
-export const noActiveLocks = () => L({ zh: '当前没有活动的资源锁。', en: null })
-// lockListBlock：anchor + "活动资源锁：" 头 + 每锁一行。行格式 = 具名双语 helper；模板多行布局。
+// —— 活动锁行格式（lockListRow）：由 list 的「活动资源锁」区块复用装配（lock_list 工具已并入 list）。
+//    行 = `- [op:]资源 ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ENGAGED/AMBIGUOUS/DEAD 是协调依赖，勿丢。
 const lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
   zh: `- ${ns === 'op' ? 'op:' : ''}${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）${subscribers && subscribers.length ? `　订阅者：${subscribers.join('、')}` : ''}`,
   en: null,
 })
-const LOCK_LIST_TPL = compilePair({
-  zh: `<%= it.anchor %>活动资源锁：
-<%= it.body %>`,
-  en: null,
-})
-export const lockListBlock = ({ anchor, rows }) => renderBlock(LOCK_LIST_TPL, { anchor, body: rows.map(lockListRow).join('\n') })
 
 // ════════ 房间模型（B1，§5）：4 工具描述 + 结果 + presence 背景消息 ════════
-export const descListRooms = () => L({ zh: '列出聊天室：名 + 描述 + 成员数 + 我是否在内。', en: null })
+export const descListRooms = () => ({
+  summary: L({ zh: '列出聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 as 视角过滤、按 id/描述搜索。查看自己加入的房间也可用 list。', en: null }),
+  params: {
+    as: L({ zh: '视角（看谁加入的房间）：留空=自己 / "<同伴别名>"=该同伴加入的房间 / "__project__"=全部房间（全局哨兵，与 broadcast 同义的项目级视角）。', en: null }),
+    search: L({ zh: '可选：子串过滤（大小写不敏感），匹配房间 id 或描述。可与 as 叠加。', en: null }),
+  },
+})
 export const descListRoomMembers = () => ({
   summary: L({ zh: '列出某聊天室的成员（展示别名）。', en: null }),
   params: { room: L({ zh: '房间名（rid）。', en: null }) },
@@ -227,6 +239,8 @@ export const roomMembersUpdated = ({ rid, added, removed }) => L({
 export const roomMemberOffline = (alias) => L({ zh: `"${alias}" 不在线或不存在，无法加入房间；先用 list 查看。`, en: null })
 // list_rooms 空态 / 装配
 export const noRooms = () => L({ zh: '当前没有聊天室。', en: null })
+// 过滤后无匹配（as 视角/search 命中空集，与"一个房间都没有"区分，便于判断是过滤太窄还是真没房间）。
+export const noRoomsMatch = () => L({ zh: '没有匹配的聊天室（可调整 as 视角或 search 重试）。', en: null })
 const roomsRow = ({ rid, description, count, mine, closed }) => L({
   zh: `- #${rid}${closed ? '（已解散）' : ''}：${description || '（无描述）'}　成员 ${count}${mine ? '　[我在内]' : ''}`,
   en: null,
@@ -268,10 +282,10 @@ export const personaReplyNote = () => L({ zh: '注意：仅在你判断来自同
 // 引用 replyNote(护栏②)/anchor/idleArm(护栏④)。装配顺序：intro→工具清单5句→replyNote→anchor→(可选)idleArm。
 export const personaBlock = ({ alias, replyNote, anchor, idleArm }) => L({
   zh: `你是同伴 **${alias}**（同项目跨会话消息）。可用 MCP 工具：
-\`list\` 查看在线同伴及其当前任务；
+\`list\` 一站式概览：在线同伴及其当前任务 + 当前活动资源锁 + 我加入的房间；
 \`send\` 发送消息（\`to\` 填 "broadcast" 或某同伴别名）；
 \`status\` 更新你正在做什么——任务转向、完成、交接或下线时请诚实改它，别给同伴留过时的"进行中"；
-\`lock\`/\`lock_list\` 认领/查看区段锁，开工前避免与同伴改同一文件；
+\`lock\` 认领/释放区段锁（活动锁的查看并入 \`list\`），开工前避免与同伴改同一文件；
 \`query\` 查广播/私信历史（按渠道，可分页/过滤；一般无需主动用）。收到的同伴消息会在你工作过程中自动注入。
 ${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
   en: null,

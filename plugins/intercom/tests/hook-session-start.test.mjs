@@ -102,6 +102,7 @@ t('resume 刷新 beat_ts 新鲜度（H1：使陈旧门对活会话有效）', as
 t('persona 工具清单含别名、不教填 from、附尾锚点（行为，不钉死措辞）', () => {
   const ctx = JSON.parse(runHook('on-session-start.mjs', { session_id: 'sidA', source: 'startup' })).hookSpecificOutput.additionalContext
   for (const tool of ['`list`', '`send`', '`status`', '`lock`', '`query`']) assert.ok(ctx.includes(tool), `persona 应列工具 ${tool}`)
+  assert.ok(!ctx.includes('lock_list'), 'persona 不再宣传已移除的 lock_list 工具（活动锁查看并入 list）')
   assert.ok(!ctx.includes('from 必须填') && !/\bfrom=/.test(ctx), 'persona 不再教模型填 from（服务器自动解析）')
   assert.ok(/）$/.test(ctx.trimEnd()), 'persona 以括号锚点收尾（结构，措辞不钉死）')
 })

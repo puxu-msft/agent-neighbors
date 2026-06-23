@@ -20,7 +20,7 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, descLockList, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, noActiveLocks, lockListBlock, lockSubscribed, lockUnsubscribed, lockHandedTo, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, lockSubscribed, lockUnsubscribed, lockHandedTo, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -168,15 +168,31 @@ export const handlers = {
     // H2（§17）：携带发送者 sid 作 self-skip 稳定身份（别名可回收复用、from 仅展示）。
     return sendMessage({ ...a, from, fromSid: sid })
   },
+  // list：一站式态势概览（同伴 + 活动锁 + 我的房间）。三区块装配，空区块（无锁/无房间）整块略。
   async list() {
-    const list = await listWithStatus()
-    if (list.length === 0) {
-      if (registryLooksStale()) return registryStale()
-      return noPeers()
-    }
     const now = Date.now()
-    const rows = list.map((x) => ({ alias: x.alias, text: x.text, label: timeLabel(x.statusTs, now) }))
-    return listBlock({ anchor: currentTimeAnchor(now), rows })
+    const anchor = currentTimeAnchor(now)
+    // ① 在线同伴（含自己；UI 层排除自己）。空 → registryLooksStale 选 registryStale / noPeers 文案。
+    const peerList = await listWithStatus()
+    const peers = peerList.map((x) => ({ alias: x.alias, text: x.text, label: timeLabel(x.statusTs, now) }))
+    const peersEmpty = registryLooksStale() ? registryStale() : noPeers()
+    // ② 活动资源锁（与原 lock_list 同口径：holder/存活态 state/note/订阅者；存活态是协调依赖，勿丢）。
+    const ls = await lockList()
+    const lockRows = await Promise.all(ls.map(async (l) => ({
+      resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note,
+      subscribers: (await listLockSubscribers(l.ns, l.resource)).map((s) => s.alias),
+    })))
+    // ③ 我加入的房间（含项目室）：反向索引 memberRooms(sid) 直取，按 rid 排序。
+    const mySid = sessionId()
+    const roomRows = []
+    if (mySid) {
+      const rs = getRoomStore()
+      for (const rid of (await rs.memberRooms(mySid)).sort()) {
+        const meta = (await rs.meta(rid)) || {}
+        roomRows.push({ rid, description: meta.description || '', count: await rs.memberCount(rid), closed: meta.closed === '1' })
+      }
+    }
+    return listBlock({ anchor, peers, peersEmpty, lockRows, roomRows })
   },
   async status({ text }) {
     const from = await resolveAlias(sessionId(), aliasResolveBudget())
@@ -235,7 +251,7 @@ export const handlers = {
     const footer = r.footerDir ? queryPageFooter({ dir: r.footerDir, channel, ref: r.footerRef }) : ''
     return queryBlock({ anchor: currentTimeAnchor(now), lines, footer })
   },
-  // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 lock_list。
+  // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
   async lock({ action, op, path, wait = false, ttl_s, note, notify, to }) {
     if (action === 'acquire') return lockAcquireText({ op, path, wait, ttl_s, note })
@@ -244,32 +260,32 @@ export const handlers = {
     if (action === 'unsubscribe') return lockUnsubscribeText({ op, path })
     throw new Error(unknownLockAction(action))
   },
-  async lock_list() {
-    const ls = await lockList()
-    if (ls.length === 0) return noActiveLocks()
-    const rows = await Promise.all(ls.map(async (l) => ({
-      resource: l.resource, ns: l.ns, holder: l.holder, state: l.state, note: l.note,
-      subscribers: (await listLockSubscribers(l.ns, l.resource)).map((s) => s.alias),
-    })))
-    return lockListBlock({ anchor: currentTimeAnchor(Date.now()), rows })
-  },
   // ── 房间工具（B1，§5）。全开放权限；from 由 sid 解析（不接受自报）。──
-  // list_rooms：名 + 描述 + 成员数 + 我是否在内。
-  async list_rooms() {
+  // list_rooms：房间目录（名 + 描述 + 成员数 + 我是否在内），按 as 视角过滤、按 id/描述子串搜索。
+  // as 视角（看谁加入的房间，与 query 的 as= 同轴）：留空=自己 / "<别名>"=该同伴 / "__project__"=全部（全局哨兵，与 broadcast==#__project__ 对称）。
+  async list_rooms({ as = null, search = null } = {}) {
     const rs = getRoomStore()
-    const mySid = sessionId()
-    const rids = await rs.listRooms()
-    if (rids.length === 0) return noRooms()
+    const callerSid = sessionId()
+    let rids, anyRoom
+    if (as === PROJECT_RID) {
+      rids = await rs.listRooms() // 全局视角：全部房间
+      anyRoom = rids.length > 0
+    } else {
+      // 视角身份：as 留空=自己；否则把 as 当别名解析成 sid（解析不到则按字面用，charset 受 zod 限、读安全）。
+      const viewSid = as ? (await sidForAlias(as)) ?? as : callerSid
+      rids = viewSid ? await rs.memberRooms(viewSid) : []
+      anyRoom = rids.length > 0 || (await rs.listRooms()).length > 0 // rids 非空即省去额外查询
+    }
+    if (!anyRoom) return noRooms() // 一个房间都没有（空项目）
+    const q = (search ?? '').trim().toLowerCase()
     const rows = []
     for (const rid of rids.sort()) {
       const meta = (await rs.meta(rid)) || {}
-      rows.push({
-        rid, description: meta.description || '',
-        count: await rs.memberCount(rid),
-        mine: mySid ? await rs.isMember(rid, mySid) : false,
-        closed: meta.closed === '1',
-      })
+      const description = meta.description || ''
+      if (q && !(rid.toLowerCase().includes(q) || description.toLowerCase().includes(q))) continue
+      rows.push({ rid, description, count: await rs.memberCount(rid), mine: callerSid ? await rs.isMember(rid, callerSid) : false, closed: meta.closed === '1' })
     }
+    if (rows.length === 0) return noRoomsMatch() // as 视角无房间 / search 滤空（与"一个房间都没有"区分）
     return roomsBlock({ anchor: currentTimeAnchor(Date.now()), rows })
   },
   // list_room_members：列某房间成员（sid→alias 展示）。
@@ -366,13 +382,12 @@ export function buildServer() {
     { description: dLock.summary,
       inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note), notify: z.enum(['one', 'all']).optional().describe(dLock.params.notify), to: aliasField.optional().describe(dLock.params.to) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
-  server.registerTool('lock_list',
-    { description: descLockList(), inputSchema: {} },
-    async () => ({ content: [{ type: 'text', text: await handlers.lock_list({}) }] }))
-  // ── 房间工具（B1，§5）──
+  // ── 房间工具（B1，§5）。活动锁的只读查看已并入 list（lock_list 工具移除）。──
+  const dLr = descListRooms()
   server.registerTool('list_rooms',
-    { description: descListRooms(), inputSchema: {} },
-    async () => ({ content: [{ type: 'text', text: await handlers.list_rooms({}) }] }))
+    { description: dLr.summary,
+      inputSchema: { as: z.string().regex(/^([a-z0-9-]+|__project__)$/, 'as：同伴别名 / "__project__"（全部房间）').optional().describe(dLr.params.as), search: z.string().optional().describe(dLr.params.search) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.list_rooms(a) }] }))
   const dLrm = descListRoomMembers()
   server.registerTool('list_room_members',
     { description: dLrm.summary, inputSchema: { room: roomField.describe(dLrm.params.room) } },

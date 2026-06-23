@@ -87,31 +87,50 @@ test('simple functions: destructured params, vars wired, branch differs', () => 
 })
 
 // ════════ Eta 装配块：结构性断言（合成输入，不钉中文措辞——文本自由可改） ════════
-import { listBlock, queryBlock, lockListBlock, deliverBatch, personaBlock } from '../lib/messages.mjs'
+import { listBlock, queryBlock, deliverBatch, personaBlock } from '../lib/messages.mjs'
 
-test('listBlock: structure — anchor head + one line per row, optional label, null-text placeholder', () => {
-  const out = listBlock({ anchor: 'A|', rows: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }] })
+test('listBlock: structure — anchor+同伴头同行，每同伴一行（可选 label / null-text 占位），空锁/空房间区块整块略', () => {
+  const out = listBlock({ anchor: 'A|', peers: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }], peersEmpty: 'EMPTY', lockRows: [], roomRows: [] })
   const lines = out.split('\n')
-  assert.equal(lines.length, 3) // 头 + 每同伴一行（验换行装配，不验头文案）
-  assert.ok(lines[0].startsWith('A|')) // anchor 前缀在
+  assert.ok(lines[0].startsWith('A|')) // anchor 前缀（与同伴头同行）
   for (const v of ['aa', 't1', '5m']) assert.ok(lines[1].includes(v)) // 行1 字段接线
   assert.ok(lines[2].includes('bb'))
   assert.ok(!lines[2].includes('5m')) // label 缺省 → 不带 label
   assert.ok(lines[2].length > 'bb'.length + 2) // text 缺省 → 仍有占位内容（非空，措辞不钉）
+  assert.ok(!out.includes('活动资源锁：') && !out.includes('我的房间：'), '空锁/空房间 → 整块略')
 })
 
 test('deliverBatch: structure — head, one line per msg, reminder tail (synthetic)', () => {
   assert.deepEqual(deliverBatch({ head: 'HEAD', lines: ['l1', 'l2'], reminder: 'REM' }).split('\n'), ['HEAD', 'l1', 'l2', 'REM'])
 })
 
-test('lockListBlock: structure — anchor head + one line per lock, optional note (synthetic)', () => {
-  const out = lockListBlock({ anchor: 'A|', rows: [{ resource: 'rr', holder: 'hh', state: 'ss', note: 'nn' }, { resource: 'r2', holder: 'h2', state: 's2', note: null }] })
-  const lines = out.split('\n')
-  assert.equal(lines.length, 3)
-  assert.ok(lines[0].startsWith('A|'))
-  for (const v of ['rr', 'hh', 'ss', 'nn']) assert.ok(lines[1].includes(v)) // 含 note
-  for (const v of ['r2', 'h2', 's2']) assert.ok(lines[2].includes(v))
-  assert.ok(!lines[2].includes('nn')) // note 缺省 → 不带
+test('listBlock: 同伴空→peersEmpty 文案；活动锁/我的房间区块各一行装配（合成输入，行格式骨架）', () => {
+  const out = listBlock({
+    anchor: 'A|', peers: [], peersEmpty: 'EMPTY-PEERS',
+    lockRows: [
+      { resource: 'rr', ns: 'path', holder: 'hh', state: 'ss', note: 'nn', subscribers: ['sub1'] },
+      { resource: 'r2', ns: 'op', holder: 'h2', state: 's2', note: null, subscribers: [] },
+    ],
+    roomRows: [
+      { rid: 'foo', description: 'd1', count: 3, closed: false },
+      { rid: 'bar', description: '', count: 1, closed: true },
+    ],
+  })
+  assert.ok(out.includes('EMPTY-PEERS'), '同伴空 → peersEmpty 文案')
+  // 活动锁区块：每锁一行，含 resource/holder/state、可选 note、订阅者；op 命名空间带 op: 前缀
+  assert.match(out, /活动资源锁：/)
+  const lockLine1 = out.split('\n').find((l) => l.includes('rr'))
+  for (const v of ['rr', 'hh', 'ss', 'nn', 'sub1']) assert.ok(lockLine1.includes(v))
+  const lockLine2 = out.split('\n').find((l) => l.includes('r2'))
+  for (const v of ['r2', 'h2', 's2']) assert.ok(lockLine2.includes(v))
+  assert.ok(!lockLine2.includes('nn'), 'note 缺省 → 不带')
+  assert.ok(lockLine2.includes('op:'), 'op 命名空间前缀')
+  // 我的房间区块：每房间一行，含 rid/描述/成员数；closed → 标记
+  assert.match(out, /我的房间：/)
+  const roomFoo = out.split('\n').find((l) => l.includes('foo'))
+  for (const v of ['foo', 'd1', '3']) assert.ok(roomFoo.includes(v))
+  const roomBar = out.split('\n').find((l) => l.includes('bar'))
+  assert.ok(roomBar.includes('已解散'), 'closed → 标记')
 })
 
 test('queryBlock: structure — anchor + one line per msg (synthetic)', () => {
