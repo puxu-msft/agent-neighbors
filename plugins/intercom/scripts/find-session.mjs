@@ -4,7 +4,7 @@
 // 设计：数据层 describeSessions() 纯读 fs、注入 now 可测；渲染层与 parseArgs/runCli 亦导出，
 // 便于单测。CLI 入口在文件末尾以 isMain 守卫，import 本模块无副作用。
 //
-// 复用稳定的 lib 导出（paths/sessions/store/status/locks/timefmt）。注册表全字段读取是
+// 复用稳定的 lib 导出（paths/sessions/store/status/locks/timefmt/transcript）。注册表全字段读取是
 // 本模块自有（scanRegistry 只给存活子集），与之刻意分离：这里要全字段 + 含死会话。
 import { readdirSync, readFileSync, statSync, existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,6 +15,7 @@ import { repoKeyFor } from '../lib/storage/redis/conn.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { lockList } from '../lib/locks.mjs'
 import { clockOf, nowStamp } from '../lib/timefmt.mjs'
+import { findTranscript, readSessionTitle } from '../lib/transcript.mjs'
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 const HEX_RE = /^[0-9a-fA-F]{4,}$/
@@ -71,17 +72,6 @@ async function readSelfInNamespace(cwd, sid) {
     else process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = saved
   }
 }
-// 跨所有 projects 目录按 <sid>.jsonl 定位转录（worktree 的 cwd 也落到主项目 slug）。
-function findTranscript(configDir, sid) {
-  const projDir = join(configDir, 'projects')
-  let names
-  try { names = readdirSync(projDir) } catch { return null }
-  for (const d of names) {
-    const p = join(projDir, d, `${sid}.jsonl`)
-    try { const st = statSync(p); return { path: p, size: st.size, mtime: st.mtimeMs } } catch { /* next */ }
-  }
-  return null
-}
 // beat_ts 解析：兼容 Redis 服务端 epoch-ms 数值 与 FS ISO 串；缺失/无效 → null。
 function parseBeat(bt) {
   if (typeof bt === 'number') return Number.isFinite(bt) ? bt : null
@@ -118,9 +108,10 @@ export async function describeSessions({ query = null, all = false, global = fal
       try { nd = intercomDirFor(rec.cwd || '') } catch { nd = null }
       const self = await readSelfInNamespace(rec.cwd, sid)
       const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self?.beat_ts, now) }, aliveSids, deadLocalSids)
+      const transcript = findTranscript(configDir, sid)
       sessions.push({
         alias: self?.alias ?? null, sessionId: sid, self, registry: rec, liveness,
-        online: liveness !== 'DEAD', transcript: findTranscript(configDir, sid),
+        online: liveness !== 'DEAD', transcript, title: readSessionTitle(transcript?.path),
         status: null, locks: [], inboxUnread: null, project: nd,
       })
     }
@@ -166,9 +157,10 @@ export async function describeSessions({ query = null, all = false, global = fal
     const sid = self.session_id
     const registry = reg.get(sid) || null
     const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self.beat_ts, now) }, aliveSids, deadLocalSids)
+    const transcript = findTranscript(configDir, sid)
     return {
       alias: self.alias, sessionId: sid, self, registry, liveness,
-      online: liveness !== 'DEAD', transcript: findTranscript(configDir, sid),
+      online: liveness !== 'DEAD', transcript, title: readSessionTitle(transcript?.path),
       status: statusFor(sid), locks: lockByHolder.get(self.alias) || [],
       inboxUnread: inboxFor(sid),
     }
@@ -232,6 +224,7 @@ export function parseArgs(argv) {
 const FIELD_GETTERS = {
   alias: (d) => d.alias ?? '',
   sid: (d) => d.sessionId, sessionid: (d) => d.sessionId, session: (d) => d.sessionId,
+  title: (d) => d.title ?? '',
   pid: (d) => d.registry?.pid ?? '',
   cwd: (d) => d.registry?.cwd ?? '',
   liveness: (d) => d.liveness,
@@ -264,6 +257,7 @@ export function renderText(result, { now = Date.now() } = {}) {
     const r = d.registry
     out.push(`${GLYPH[d.liveness]} ${LABEL[d.liveness]}   session ${d.sessionId}`)
     out.push(`  别名        ${d.alias ?? '—'}`)
+    out.push(`  标题        ${d.title ?? '—'}`)
     if (result.mode !== 'alias' && d.status) out.push(`  状态        ${d.status.text}  (${clockOf(d.status.ts, now)})`)
     if (r) {
       out.push(`  pid         ${r.pid}${d.liveness === 'DEAD' ? '（无存活进程）' : ''}`)
@@ -298,7 +292,8 @@ export function renderAll(result, { now = Date.now() } = {}) {
     const sid8 = d.sessionId.slice(0, 8)
     const pid = d.registry ? `pid ${d.registry.pid}` : 'pid —'
     const cwd = d.registry?.cwd || ''
-    return `  ${GLYPH[d.liveness]} ${(d.alias ?? '—').padEnd(w)}  ${sid8}  ${pid.padEnd(11)}  心跳 ${clockOf(d.self?.beat_ts, now) || '—'}  ${cwd}`
+    const title = d.title ? `  · ${d.title}` : '' // 标题=最易读的人类标签，置行尾不破坏既有列对齐
+    return `  ${GLYPH[d.liveness]} ${(d.alias ?? '—').padEnd(w)}  ${sid8}  ${pid.padEnd(11)}  心跳 ${clockOf(d.self?.beat_ts, now) || '—'}  ${cwd}${title}`
   }
   for (const [state, title] of [['ENGAGED', '活跃'], ['AMBIGUOUS', '空闲/卡死'], ['DEAD', '离线']]) {
     const grp = ss.filter((d) => d.liveness === state)
@@ -327,7 +322,7 @@ export function renderJson(result, { now = Date.now() } = {}) {
     mode: result.mode, intercomDir: result.intercomDir, now: nowStamp(now),
     registryStale: result.registryStale ?? false,
     sessions: result.sessions.map((d) => ({
-      alias: d.alias, sessionId: d.sessionId, liveness: d.liveness, online: d.online,
+      alias: d.alias, sessionId: d.sessionId, title: d.title ?? null, liveness: d.liveness, online: d.online,
       self: d.self, registry: d.registry, transcript: d.transcript,
       status: d.status ? { text: d.status.text, ts: d.status.ts } : null,
       locks: d.locks, inboxUnread: d.inboxUnread, ...(d.project ? { project: d.project } : {}),
@@ -357,7 +352,8 @@ const HELP = `用法:
       --json         输出 JSON
   -h, --help         显示帮助
 
-存活三态：${GLYPH.ENGAGED} 活跃 / ${GLYPH.AMBIGUOUS} 空闲·卡死（进程在但心跳陈旧≈空闲或卡死）/ ${GLYPH.DEAD} 离线`
+存活三态：${GLYPH.ENGAGED} 活跃 / ${GLYPH.AMBIGUOUS} 空闲·卡死（进程在但心跳陈旧≈空闲或卡死）/ ${GLYPH.DEAD} 离线
+「标题」取自转录中 Claude 生成的会话标题（最后一条 ai-title）；短会话尚未生成时显示 —。`
 
 // ---------- CLI 编排 ----------
 

@@ -78,10 +78,12 @@ async function seedInbox(sid, n) {
     await getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, { id: `m-${sid}-${i}`, from: 'x', body: 'hi' })
   }
 }
-function writeTranscript(sid, slug = '-fake-proj') {
+function writeTranscript(sid, { slug = '-fake-proj', title = null } = {}) {
   const d = join(claudeConfigDir(), 'projects', slug)
   mkdirSync(d, { recursive: true })
-  writeFileSync(join(d, `${sid}.jsonl`), '{"x":1}\n')
+  const lines = ['{"type":"user"}']
+  if (title) lines.push(JSON.stringify({ type: 'ai-title', sessionId: sid, aiTitle: title }))
+  writeFileSync(join(d, `${sid}.jsonl`), lines.join('\n') + '\n')
 }
 
 // ---------- describeSessions: liveness 三态 ----------
@@ -234,6 +236,54 @@ t('附带状态简述与转录文件', async () => {
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   assert.equal(r.sessions[0].status.text, '正在做某事')
   assert.ok(r.sessions[0].transcript?.path.endsWith('s-s.jsonl'))
+})
+
+// ---------- 会话标题（转录 ai-title） ----------
+
+t('describeSessions 富化会话标题（转录最后一条 ai-title）', async () => {
+  await writeSelf('s-t', 'jade-owl', NOW); registerAlive('s-t')
+  writeTranscript('s-t', { title: '查询会话标题功能' })
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.equal(r.sessions[0].title, '查询会话标题功能')
+})
+
+t('无转录 / 无 ai-title → title 为 null（不抛）', async () => {
+  await writeSelf('s-nt', 'jade-owl', NOW); registerAlive('s-nt') // 无转录文件
+  await writeSelf('s-no', 'amber-owl', NOW); registerAlive('s-no')
+  writeTranscript('s-no') // 有转录但无 ai-title 行
+  const r = await describeSessions({ all: true, now: NOW })
+  assert.equal(r.sessions.find((s) => s.alias === 'jade-owl').title, null)
+  assert.equal(r.sessions.find((s) => s.alias === 'amber-owl').title, null)
+})
+
+t('renderText 显示标题行', async () => {
+  await writeSelf('s-rt', 'jade-owl', NOW); registerAlive('s-rt')
+  writeTranscript('s-rt', { title: '标题在文本输出里' })
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  const txt = renderText(r, { now: NOW })
+  assert.match(txt, /标题\s+标题在文本输出里/)
+})
+
+t('renderAll 行内附带标题', async () => {
+  await writeSelf('s-ra', 'jade-owl', NOW); registerAlive('s-ra')
+  writeTranscript('s-ra', { title: '列表里的标题' })
+  const r = await describeSessions({ all: true, now: NOW })
+  assert.match(renderAll(r, { now: NOW }), /列表里的标题/)
+})
+
+t('runCli：--json 含 title 字段', async () => {
+  await writeSelf('s-j', 'jade-owl', NOW); registerAlive('s-j')
+  writeTranscript('s-j', { title: 'JSON 里的标题' })
+  const { out } = await runCli(['jade-owl', '--json'], { now: NOW })
+  assert.equal(JSON.parse(out).sessions[0].title, 'JSON 里的标题')
+})
+
+t('runCli：--field title 仅打印标题', async () => {
+  await writeSelf('s-ft', 'jade-owl', NOW); registerAlive('s-ft')
+  writeTranscript('s-ft', { title: '字段标题' })
+  const { code, out } = await runCli(['jade-owl', '--field', 'title'], { now: NOW })
+  assert.equal(code, 0)
+  assert.equal(out.trim(), '字段标题')
 })
 
 // ---------- 健壮性：磁盘上的畸形记录不得使整次列举崩溃（对抗审查回归） ----------
