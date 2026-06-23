@@ -73,6 +73,20 @@ test('损坏 JSON 行不抛；marker 命中但非 ai-title 类型 → null', () 
   assert.equal(readSessionTitle(p2), '好标题', '损坏尾行跳过，仍取到更早的合法 ai-title？')
 })
 
+test('尾部畸形/伪命中 ai-title 行不遮挡更早的合法标题（回退到最后一条合法）', () => {
+  const dir = tmp()
+  // 尾部三条都字节命中 marker 但都不合法：缺 aiTitle / 非字符串 / 整行损坏；必须回退到首条合法标题。
+  const p = join(dir, 't.jsonl')
+  writeFileSync(p, [
+    titleLine('s', '正确的会话标题'),
+    '{"type":"assistant"}',
+    '{"type":"ai-title","sessionId":"s"}', // 缺 aiTitle
+    '{"type":"ai-title","sessionId":"s","aiTitle":123}', // 非字符串
+    '{"type":"ai-title", broken', // 损坏 JSON 但含 marker 字节
+  ].join('\n') + '\n')
+  assert.equal(readSessionTitle(p), '正确的会话标题', '畸形尾行被跳过，回退到最后一条合法 ai-title')
+})
+
 // ---------- lastLineWith：反向分块读的边界正确性（独立 oracle：手算预期行） ----------
 
 test('无尾换行的文件：最后一行仍被正确读到', () => {
@@ -137,7 +151,7 @@ test('UTF-8 多字节字符跨块边界不被劈裂（小 chunk 强制）', () =
   // 若逐块孤立解码会出现 U+FFFD;按行对齐解码(carry 存字节)则逐字无损还原。
   const title = '会话标题含大量中文以确保跨越多个小块边界仍完整无损'
   const p = writeJsonl(dir, 't.jsonl', ['{"type":"user"}', titleLine('s', title), '{"type":"assistant"}'])
-  const raw = lastLineWith(p, '"type":"ai-title"', Infinity, 8)
+  const raw = lastLineWith(p, '"type":"ai-title"', { chunkSize: 8 })
   assert.equal(JSON.parse(raw).aiTitle, title, '中文标题逐字无损,无 U+FFFD')
   assert.equal(readSessionTitle(p), title, '默认 chunk 下端到端也无损')
 })
