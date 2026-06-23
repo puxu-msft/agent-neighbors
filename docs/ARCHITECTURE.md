@@ -172,9 +172,9 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 
 `lock(action="acquire", wait=true)` 被占时 handler **同步阻塞**在 `WatchPort.waitForChange`（Redis keyspace 通知 + 轮询兜底，`waitThenAcquire`）：
 
-- **谓词「可获取」** = `lockHeldByMe(me)`（已交接给我，notify=one handoff）∨ `lockFree`（空闲 ∨ 可回收 DEAD/超租约）；`targets=[lock 键]` 让持有者 release/handoff 写键即 keyspace 触发复查；`timeoutMs=LOCK_WAIT_TIMEOUT`（默认 30s，压在 CC 工具调用超时之下）。
+- **谓词「可获取」** = `lockHeldByMe(me)`（已交接给我，notify=one handoff）∨ `lockFree`（空闲 ∨ 可回收 DEAD/超租约）；`targets=[lock 键]` 让持有者 release/handoff 写键即 keyspace 触发复查；`timeoutMs=LOCK_WAIT_TIMEOUT`（**默认 0=无自定超时**，上限交给 CC 的 MCP 调用超时）+ **接 MCP 请求 abort 信号 `extra.signal`**（CC 超时/中断 → `notifications/cancelled` → abort → `finally` 退订，零孤儿；POC 实证见 `exp/mcp-forced-wait/FINDINGS.md` §六）。
 - **命中即尝试 acquire**：先看 `lockHeldByMe`（已被交接 → 返 ✅「已交接、不重抢」`lockHandedToYou`）；否则 `lockAcquire`（`acquireExclusive` 单 Lua 原子）→ held 返 ✅、否则（惊群被抢先）返 ❌`lockWaitTimedOut`。
-- **失败即重试（决策 4）**：超时 / 被 CC 砍调用 → ❌「可重试」，模型自行重发 `lock(wait=true)`。故 `LOCK_WAIT_TIMEOUT` 与 CC 工具调用上限**解耦**——压短亦可、重试补足。**CC 超时不再是设计威胁。**
+- **取消即优雅收尾 / 失败即重试（决策 4）**：被 CC 取消（超时/中断，经 abort signal）→ 收尾再查一次 `lockHeldByMe`（交接恰在同刻落地则返 ✅），否则 `finally` 退订后返 `lockWaitAborted` 优雅文案（建议长等用后台任务 + TaskOutput）；自定超时（`LOCK_WAIT_TIMEOUT>0` 时）/ 惊群被抢先 → ❌`lockWaitTimedOut`「可重试」，模型自行重发。**CC 超时/中断不再是设计威胁，且不留孤儿订阅。**
 - **CRITICAL 不变量**：① `acquireExclusive` 单 Lua 原子 → **不双授**；② 被交接者醒来 `lockHeldByMe` 读精确锁记录 holder===me → 直接持有、**不重抢**；③ `notify=all` 是「**惊群但无双授**」——多等者同时醒、各自 `acquireExclusive`，至多一人 held、余者 ❌ 可重试（不是「无惊群」）。**不做死锁检测**。
 - 等待结束（无论结果）`finally` 拆订阅；**sid 在 handler 入口捕获、贯穿等待**（finally 不重读 env——并发会话可能已改 `CLAUDE_CODE_SESSION_ID`，重读得 null 会令 `hDel` 崩）。
 - 删 `.waits` 后 lock-free 等待**完全靠这个同步 handler**——`WatchPort.waitForChange`（Redis）是唯一阻塞底座（`lib/watch.mjs` 的 `runWatcher`/`runCondition`/`claimWatchPid`/orphan-guard 已删，仅留 `getWatchPort` 经 `storage/index.mjs`）。
@@ -195,8 +195,8 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 - **资源区段锁（advisory）**：**目标分两个独立命名空间**（`canonicalizeTarget({op,path})→{ns,canonical}`，恰填其一）：`path`（仓库相对路径，分段前缀级联冲突，`src/au` 不撞 `src/auth`）与 `op`（扁平精确名，仅同名冲突、不级联）；**跨命名空间永不冲突**。`conflict` ns 感知，`ns ?? 'path'` 默认（兼容升级前无 ns 字段的旧锁，消除迁移期双授）。**lockId 非对称（向后兼容）**：path=`sha256(canonical)`（与旧版字节相同→既有 path 锁 id 不变、零孤儿）、op=`sha256('op:'+name)`（op 名禁 `/``:`、path canonical 不含 `:` → 两空间 id 永不撞）。`lockAcquire(ns,canonical,...)` **后端能力分支**：
   - **FS**：扫重叠（就地回收 DEAD/遗弃者）→ `wx` 原子建 → 重叠 verify-min 总序去重；偷陈旧锁 = **捕获-rename（源独占，POC 实测，曾据此推翻会双持有的 rename+读回校验）**。同资源 acquire 经 `withKeyLock(acquire:id)` 串行。
   - **Redis**：单段 `acquireExclusive` Lua（扫重叠 + 偷 + 建一次原子提交，防跨进程双授；`conflict` 在 Lua 内 ns 感知镜像，parity 测试守漂移）；`reclaimable` 判定（端口无关）留 JS、偷/建在后端。
-  - 租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者可。**不做死锁检测**（`LOCK_WAIT_TIMEOUT` 兜底）。别名认领（`alias-claim.mjs`）已解耦至独立 KV 键空间 `ns:alias`（`createIfAbsent` 跨机互斥 + `casDelete` lease 守卫回收 + `gcAliasClaims` 兜底清孤儿），不再寄生 lock 键空间；`isLockRec`/Lua type-guard 仅留作畸形记录防御。
-- **订阅 + 通知 + 原子交接**：会话 `lock(wait=true)` 被占时**同步阻塞**（§10.2），其间登记订阅 `locksub/<id>/<sid>.json`（也可显式 `subscribe`）。持有者 `release(notify=...)`：`all`（默认，释放 + 清订阅，等待者各经阻塞谓词 `lockFree` 唤醒重抢——**惊群但无双授**）/ `one`（把锁**原子交接**给一个订阅者：Redis `HANDOFF_LUA` 单段强原子，换 lease+重置 acquired_ts+清 note）。被交接者经阻塞谓词 **`lockHeldByMe`**（读精确锁记录 holder===alias）命中、醒来即持有（**绝不重抢**，返 `lockHandedToYou`）。交接目标由 `chooseHandoffTarget`（`to` 或 FIFO 最早活订阅者）选定；无合格目标 / handoff 失败 → 退化 `all`。`listLockSubscribers` 滤 DEAD、`gcLockSubs`（SessionStart）清 DEAD 订阅者（刻意只滤 DEAD、非 reclaimable：空闲长等者不丢订阅）。**唤醒不再靠 `.waits`**——订阅只供 release 枚举/交接，等待阻塞在 §10.2 的同步 handler。
+  - 租约由持有者心跳自动续约（DEAD 或超 `LOCK_HOLD_TTL` 遗弃 → acquire 主路径回收 + SessionStart `gcLocks`）。`lock_release` 仅持有者可。**不做死锁检测**（`lock(wait)` 由 CC 的 MCP 调用超时/中断兜底，§10.2）。别名认领（`alias-claim.mjs`）已解耦至独立 KV 键空间 `ns:alias`（`createIfAbsent` 跨机互斥 + `casDelete` lease 守卫回收 + `gcAliasClaims` 兜底清孤儿），不再寄生 lock 键空间；`isLockRec`/Lua type-guard 仅留作畸形记录防御。
+- **订阅 + 通知 + 原子交接（两类订阅者，`async` 轴区分）**：订阅记录 `locksub:<id>` 哈希（field=sid → `{alias,sid,ts,async}`，缺省 `async:false` 向后兼容）分两类：**`async:false` 同步阻塞等待者**（`lock(wait=true)` 被占时登记，handler 正阻塞在 §10.2 的 `WatchPort`，由阻塞谓词唤醒）/ **`async:true` 异步订阅者**（独立 `action:subscribe`，登记即返回、会话随即 idle）。持有者 `release(notify=...)`：`all`（默认，释放 + 清订阅；`async:false` 等待者各经阻塞谓词 `lockFree` 唤醒重抢——**惊群但无双授**；**`async:true` idle 订阅者经 channel `wake:true` 推送唤醒可重抢**）/ `one`（把锁**原子交接**给一个订阅者：Redis `HANDOFF_LUA` 单段强原子，换 lease+重置 acquired_ts+清 note）。被交接者经 `lockHeldByMe`（holder===alias）命中、醒来即持有（**绝不重抢**，返 `lockHandedToYou`）；**被交接者若是 `async:true` idle 订阅者，额外经 channel `wake:true` 推送唤醒它**（告知已持锁）。**这修复 stranding**：此前独立 `subscribe` 后 idle 的订阅者被交接/释放后**永不醒、永不释放**（无 `.waits`、无异步唤醒路径，锁被一个永不醒的活会话滞留至其进程退出）。交接目标 `chooseHandoffTarget` **优先 `async:false` 活等待者**（WatchPort 即醒、最可靠、不依赖 channel），无则取最早 `async:true`。`listLockSubscribers` 滤 DEAD、`gcLockSubs`（SessionStart）清 DEAD（刻意只滤 DEAD、非 reclaimable：空闲长等者不丢订阅）。**唤醒分两轨**：`async:false` 由 §10.2 同步 handler、`async:true` 由 release/handoff 的 channel `wake:true`（**复用 §8 唯一 ambient 唤醒原语，非复活已删的 idle-rewake 子系统**）。channel best-effort：无补丁部署推送丢失时，靠 `list` 锁区块显示 holder 存活态（ENGAGED/AMBIGUOUS/DEAD）供人工质询（**不加 TTL 自动回收**）。
 - **同步请求/应答（消解）**：`send(expects_reply:true)` 仅线程化标消息（§10.3）——**无等待机械**。回复作为普通消息按其 wake 经 channel/钩子自然到达。`reply_to` 按 `shortRef`（末 6 位）线程化、在当前 `to` 的流内解析。**已接受降级**：放弃「等不到主动告知超时 / 对端 DEAD」，同步请求-应答降为 best-effort。`repliedRefsBy` 保留供 `query(unanswered)`。
 - **LLM 契约（防误闯临界区）**：`lock(action="acquire")` 以 ✅/❌ 明示持有；`wait=true` **同步阻塞**到可获取并自动尝试，返 ✅（已持有，可进）/ ❌`lockWaitTimedOut`（超时或被抢先、仍未持有，可重发 `wait=true`）。**被交接**（`release(notify="one")`）时返 ✅`lockHandedToYou`、表示你**已持有**，直接进、绝不重抢。两者均把"是否已持有"写进返回文案，模型无需自盯。
 
@@ -210,7 +210,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 
 ## 13. 配置（`plugins/intercom/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
 
-**约定：项目默认信任 AI Agent，数值型*限制*默认 `0=不限/关闭`、均 opt-in；liveness 类（`HEARTBEAT_TTL`/`SESSION_DEAD_TTL`/`LOCK_HOLD_TTL`/`LOCK_WAIT_TIMEOUT`，强制非 0）单独说明。** 数值项经 `intOption(key,def)` 防御式解析（空/非法/负 → 默认）。
+**约定：项目默认信任 AI Agent，数值型*限制*默认 `0=不限/关闭`、均 opt-in；liveness 类（`HEARTBEAT_TTL`/`SESSION_DEAD_TTL`/`LOCK_HOLD_TTL`，强制非 0）单独说明。`LOCK_WAIT_TIMEOUT` 默认 `0=无自定超时`（lock(wait) 同步阻塞至获取/交接或被 CC 取消，§10.2），设 >0 才恢复自定上限。** 数值项经 `intOption(key,def)` 防御式解析（空/非法/负 → 默认）。
 
 | 键（`CLAUDE_PLUGIN_OPTION_*`） | 类型 | 默认 | 作用 |
 |---|---|---|---|
@@ -224,7 +224,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 | `HEARTBEAT_TTL` | number 秒 | `30` | 心跳新鲜窗口（ENGAGED）。**liveness，强制非 0** |
 | `SESSION_DEAD_TTL` | number 秒 | `1800` | beat 陈旧判 DEAD 的宽窗（跨机/无 PID 快路径时）。**liveness** |
 | `LOCK_HOLD_TTL` | number 秒 | `1800` | 锁租约窗口：超此无活动 → 遗弃可回收 |
-| `LOCK_WAIT_TIMEOUT` | number 秒 | `30` | `lock(wait=true)` 同步阻塞 handler 超时；超时返 ❌「可重试」（§10.2，决策 4，与 CC 工具调用上限解耦）。**liveness，强制非 0** |
+| `LOCK_WAIT_TIMEOUT` | number 秒 | `0` | `lock(wait=true)` 同步阻塞 handler 自定超时。**默认 0=无自定超时**：阻塞至获取/交接或被 CC 取消（超时/中断经 abort signal → finally 退订，零孤儿，§10.2、`exp/mcp-forced-wait/FINDINGS.md` §六），上限交给 CC 的 MCP 调用超时。设 >0 恢复自定上限（到点返 ❌「可重试」） |
 | ~~`IDLE_WATCH`~~ / ~~`IDLE_WAKE_MODE`~~ / ~~`IDLE_WATCH_TIMEOUT`~~ / ~~`MAX_TRANSIENT_WATCHERS`~~ / ~~`REQUEST_DEFAULT_TIMEOUT`~~ | —— | 已删除 | channel-centric：唤醒收口到 channel 推送 + MCP-beat（§10），lock-wait 改同步 handler、reply 消解为线程化——整个 idle-rewake/transient-wait 子系统及其旋钮删除 |
 | ~~`DELIVERY_MODE`~~ | —— | 已删除 | 投递按 wake 轴互斥分轨（channel 投 `wake:true`、钩子投 `wake:false`）、零重叠、**无去重层** → 旋钮连同 `channelmark`/`chancursor`/`channelPushed` 子系统删除（§8） |
 

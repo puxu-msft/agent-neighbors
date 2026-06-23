@@ -179,7 +179,7 @@ export async function listLockSubscribers(ns, canonical) {
 }
 // GC 订阅：清 DEAD 订阅者条目（+ FS 空目录顺带清，由 store.unsubscribe 负责）。SessionStart best-effort，与 gcLocks 并列。
 // 同上：只清 DEAD（不清 AMBIGUOUS）。注：存活按 alias 判，唤醒目标是 sid——别名跨会话回收时旧 sid 订阅可能假活
-// （有界：不误唤醒，仅 lock_list 多一行幽灵；Phase 3 选 handoff 目标须按 sid 复核 .waits/<sid>/ 真值）。
+// （有界：不误唤醒，仅 list 锁区块多一行幽灵；release/handoff 真投递按 sid keyed inbox、DEAD 在线门兜底）。
 export async function gcLockSubs() {
   const store = getLockStore()
   for (const id of await store.listSubLockIds()) {

@@ -57,10 +57,10 @@ export const descStatus = () => ({
 export const descLock = () => ({
   summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 list。', en: null }),
   params: {
-    action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）/ "subscribe" 订阅（被占时登记，释放或交接时唤醒你）/ "unsubscribe" 取消订阅。', en: null }),
+    action: L({ zh: '"acquire" 认领 / "release" 释放（仅持有者可）/ "subscribe" 订阅（被占时登记，登记即返回不阻塞；持有者释放或交接时经 channel 唤醒你）/ "unsubscribe" 取消订阅。', en: null }),
     op: L({ zh: '锁目标（扁平命名空间）：一个精确操作名（如 "deploy"），仅与同名 op 锁冲突、不级联。与 path 二选一。', en: null }),
     path: L({ zh: '锁目标（路径命名空间）：仓库相对路径前缀（如 "src/auth"），与重叠前缀的 path 锁级联冲突。与 op 二选一。', en: null }),
-    wait: L({ zh: 'acquire 被占时设 true：**同步阻塞**等待该区段释放/交接给你，可获取即自动尝试获取并返回 ✅；超时（约 30s）或被抢先则返回 ❌「可重试」，自行决定重发 wait 或换区段。', en: null }),
+    wait: L({ zh: 'acquire 被占时设 true：**同步阻塞**等待该区段释放/交接给你，可获取即自动尝试并返回 ✅；被抢先返回 ❌「可重试」。默认无自定超时——同步阻塞至获取/交接或被 CC 取消（超时/中断，订阅自动清理）；上限交给 CC 的 MCP 调用超时。若需长期等待，可在后台任务里运行并用 TaskOutput 轮询。', en: null }),
     ttl_s: L({ zh: '锁租约秒数（0=用默认）。', en: null }),
     note: L({ zh: '可选备注（如正在做什么），显示在 list 的活动资源锁区块。', en: null }),
     notify: L({ zh: 'release 时通知模式："all"（默认，所有订阅者被唤醒重抢）/ "one"（把锁**原子交接**给一个订阅者，ta 唤醒时已持有、无需重抢）。', en: null }),
