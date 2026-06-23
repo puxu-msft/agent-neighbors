@@ -57,7 +57,11 @@ export async function collectUnread(sid, alias) {
   const messages = [...rMsgs, ...iMsgs].sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
   async function commit() {
     return withKeyLock(`commit:${sid}`, async () => {
-      // 房间 hook 水位逐房间推进（单调取 max，防回退；并发钩子运行良性）。
+      // 房间 hook 水位逐房间推进（单调取 max，防回退）。**并发钩子良性**，且勿误判为 §151 灾难：
+      // 此处是同一 hook 键被多 hook 进程做**同语义单调 max** RMW——并发最坏是同批被各自注入一次（幂等重复，
+      // §8「最坏重复注入一次、绝不丢」），水位单调收敛、不回退到已投批次之下。§7（行 151）警告的是「双水位**合一键**
+      // （chan+hook 不同语义 last-write-wins 互覆 → 双显+永不 GC）」，那是语义互毁，与此同序列单调推进两回事；
+      // 即便水位卡死，GC 硬上限（gc.mjs overCap 不读水位）兜底清，「永不 GC」已排除。UserPromptSubmit（§9）同构。
       for (const [rid, mx] of roomMax) {
         const p = await rs.readHookWatermark(sid, rid)
         const next = (p === null || (mx !== null && mx > p)) ? mx : p
