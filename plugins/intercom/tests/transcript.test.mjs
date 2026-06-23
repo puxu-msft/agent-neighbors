@@ -130,3 +130,14 @@ test('lastLineWith：通用 marker 返回原始整行（不含换行）', () => 
   assert.equal(lastLineWith(p, '"type":"a"'), '{"type":"a","k":3}')
   assert.equal(lastLineWith(p, '"type":"zzz"'), null)
 })
+
+test('UTF-8 多字节字符跨块边界不被劈裂（小 chunk 强制）', () => {
+  const dir = tmp()
+  // 中文每字 3 字节;用极小 chunk(8 字节)强制标题行的中文字符跨多个块边界。
+  // 若逐块孤立解码会出现 U+FFFD;按行对齐解码(carry 存字节)则逐字无损还原。
+  const title = '会话标题含大量中文以确保跨越多个小块边界仍完整无损'
+  const p = writeJsonl(dir, 't.jsonl', ['{"type":"user"}', titleLine('s', title), '{"type":"assistant"}'])
+  const raw = lastLineWith(p, '"type":"ai-title"', Infinity, 8)
+  assert.equal(JSON.parse(raw).aiTitle, title, '中文标题逐字无损,无 U+FFFD')
+  assert.equal(readSessionTitle(p), title, '默认 chunk 下端到端也无损')
+})

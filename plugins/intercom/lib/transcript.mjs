@@ -31,36 +31,42 @@ export function findTranscript(configDir, sid) {
 
 // 反向分块读 path，返回原始文本含 `marker` 的「最靠近文件尾」的整行（不含换行符）；
 // 默认扫到命中或文件头为止；传 maxBytes 可提前止扫（回扫超过该字节数仍未命中即放弃，返回 null）。
-// 文件打不开 / 无命中 → null。
+// chunkSize 仅为测试可注入的块大小（默认 64KB）。文件打不开 / 无命中 → null。
 //
-// 正确性：只扫「完整行」——每块读入后，其首行可能跨块边界不完整（开头在更早、尚未读的字节里），
-// 故 pos>0 时把首行残片留作 carry 拼给下一（更早）块，绝不在残片上匹配。这样每个完整行都被整体扫，
-// marker 不会被块边界劈开而漏判。跨迭代由尾向首、迭代内由尾向首，故首个命中即文件中最后一条。
-export function lastLineWith(path, marker, maxBytes = Infinity) {
+// 正确性两点：
+//  1) 只扫「完整行」——每块读入后，其首行可能跨块边界不完整（开头在更早、尚未读的字节里），故 pos>0 时
+//     把首行残片留作 carry 拼给下一（更早）块，绝不在残片上匹配。这样每个完整行都被整体扫，marker 不会被
+//     块边界劈开而漏判。跨迭代由尾向首、迭代内由尾向首，故首个命中即文件中最后一条。
+//  2) carry 存**原始字节**（Buffer）而非已解码字符串：多字节 UTF-8 字符（中文标题每字 3 字节）可能恰好跨
+//     64KB 块边界，若逐块孤立 toString('utf8') 会把半个字符解成 U+FFFD。改为先 concat 字节再解码，确保
+//     总是对「连续文件字节」解码；行边界 \n(0x0A) 不会落在多字节序列内，故按行解码绝不劈裂字符。
+export function lastLineWith(path, marker, maxBytes = Infinity, chunkSize = CHUNK) {
   let fd
   try { fd = openSync(path, 'r') } catch { return null }
   try {
     let pos = fstatSync(fd).size
-    let carry = '' // 跨块边界的行首残片（其开头在更早字节里），由更早的块来补全
+    let carry = Buffer.alloc(0) // 行首残片（原始字节），由更早的块来补全
     let scanned = 0
     while (pos > 0 && scanned < maxBytes) {
-      const len = Math.min(CHUNK, pos)
+      const len = Math.min(chunkSize, pos)
       pos -= len
       scanned += len
       const buf = Buffer.allocUnsafe(len)
       readSync(fd, buf, 0, len, pos)
-      const text = buf.toString('utf8') + carry
+      const data = carry.length ? Buffer.concat([buf, carry]) : buf // 连续文件字节 [pos, ...)
       const atBof = pos === 0
-      // 切出「完整行区间」region 与「行首残片」carry：pos>0 时 text 首个 \n 之前是不完整行（开头更早）。
+      // pos>0 时 data 首个 \n 之前是不完整行（开头更早），留作 carry；其余是「完整行区间」region。
+      const firstNl = data.indexOf(0x0a)
       let region, nextCarry
-      if (atBof) { region = text; nextCarry = '' } else {
-        const firstNl = text.indexOf('\n')
-        if (firstNl === -1) { region = ''; nextCarry = text } // 整块无换行：全是一行中段，全留 carry
-        else { region = text.slice(firstNl + 1); nextCarry = text.slice(0, firstNl) }
-      }
-      const lines = region.split('\n')
-      for (let i = lines.length - 1; i >= 0; i--) {
-        if (lines[i].includes(marker)) return lines[i]
+      if (atBof) { region = data; nextCarry = Buffer.alloc(0) }
+      else if (firstNl === -1) { region = null; nextCarry = data } // 整块无换行：全是一行中段，全留 carry
+      else { region = data.subarray(firstNl + 1); nextCarry = data.subarray(0, firstNl) }
+      if (region) {
+        // region 两端对齐到 \n/EOF、为连续字节 → 整体解码不劈多字节字符；按行由尾向首匹配。
+        const lines = region.toString('utf8').split('\n')
+        for (let i = lines.length - 1; i >= 0; i--) {
+          if (lines[i].includes(marker)) return lines[i]
+        }
       }
       carry = nextCarry
     }
