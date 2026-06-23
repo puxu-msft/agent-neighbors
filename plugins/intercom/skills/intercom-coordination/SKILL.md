@@ -8,7 +8,9 @@ allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list,
 
 同一仓库可能有多个 Claude Code 会话并行工作。用 intercom MCP 工具协调，避免重复劳动与冲突。
 
-你的别名在会话启动时分配（上下文中："你是同伴 **X**"）。下列调用中的 `from`/`as` 都填这个别名。
+你的别名在会话启动时分配（上下文中："你是同伴 **X**"）。下列调用中的 `as` 等视角参数填这个别名（`from` 由服务器自动解析、无需自填）。
+
+> **身份输入**：凡填「同伴」的位置（`send` 的 `to`、`query` 的 `as`/`sender`、`lock` 的 `to`、`list_rooms` 的 `as`、成员增删）都既可填**同伴别名**，也可填其**会话 sid**，并可选加 `@` 前缀（如 `@amber-fox`）。未知身份（既非在线别名也非已知 sid）会报错。
 
 ## 何时用
 - 你收到了来自其他同伴的注入消息（需要协调/回应时）。
