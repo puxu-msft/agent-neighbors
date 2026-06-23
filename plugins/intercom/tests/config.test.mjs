@@ -88,12 +88,12 @@ test('plugin.json 声明 MESSAGE_MAX_CHARS / STATUS_MAX_CHARS（number，default
   }
 })
 
-test('lockWaitTimeout 防御式解析（默认 30；正整数生效；0/非法/负 → 默认）', () => {
+test('lockWaitTimeout 防御式解析（默认 0=无自定超时；正整数生效；0/非法/负 → 默认 0）', () => {
   const K = 'CLAUDE_PLUGIN_OPTION_LOCK_WAIT_TIMEOUT'
-  delete process.env[K]; assert.equal(lockWaitTimeout(), 30)
+  delete process.env[K]; assert.equal(lockWaitTimeout(), 0)
   process.env[K] = '45'; assert.equal(lockWaitTimeout(), 45)
-  process.env[K] = '0'; assert.equal(lockWaitTimeout(), 30)
-  process.env[K] = '-5'; assert.equal(lockWaitTimeout(), 30)
-  process.env[K] = 'abc'; assert.equal(lockWaitTimeout(), 30)
+  process.env[K] = '0'; assert.equal(lockWaitTimeout(), 0)
+  process.env[K] = '-5'; assert.equal(lockWaitTimeout(), 0)
+  process.env[K] = 'abc'; assert.equal(lockWaitTimeout(), 0)
   delete process.env[K]
 })
