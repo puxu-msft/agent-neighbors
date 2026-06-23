@@ -63,6 +63,20 @@ test('无 custom-title 时回退 ai-title', () => {
   assert.deepEqual(readSessionTitle(p), { title: '只有 AI 标题', source: 'ai' })
 })
 
+test('custom-title 在 lookback 窗口内仍优先；超窗口则回退 ai（有界回扫，封顶大转录成本）', () => {
+  const dir = tmp()
+  const pad = JSON.stringify({ type: 'assistant', blob: 'q'.repeat(200) })
+  // 布局（文件序）：custom … <padding> … ai（ai 更靠尾，反扫先遇 ai 兜底，再回扫找 custom）。
+  const lines = [customLine('s', '用户标题')]
+  for (let i = 0; i < 20; i++) lines.push(pad)
+  lines.push(titleLine('s', 'AI标题'))
+  const p = writeJsonl(dir, 't.jsonl', lines)
+  // 小 chunk(256B)+小 lookback(100B)：custom 与 ai 相隔约 20 块 ≫ 100 → 回退 ai（文档化封顶行为）。
+  assert.deepEqual(readSessionTitle(p, { customLookback: 100, chunkSize: 256 }), { title: 'AI标题', source: 'ai' })
+  // 默认大窗口：custom 在窗口内 → 优先 custom。
+  assert.deepEqual(readSessionTitle(p), { title: '用户标题', source: 'custom' })
+})
+
 test('无标题 / 无转录 / 损坏 → null（不抛）', () => {
   const dir = tmp()
   assert.equal(readSessionTitle(null), null)

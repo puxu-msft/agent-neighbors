@@ -57,8 +57,9 @@ function eachLineFromTail(path, fn, { maxBytes = Infinity, chunkSize = CHUNK } =
       else { region = data.subarray(firstNl + 1); nextCarry = data.subarray(0, firstNl) }
       if (region) {
         const lines = region.toString('utf8').split('\n') // region 两端对齐 \n/EOF、连续字节 → 不劈多字节
+        // 注：\n 结尾的文件，region 末元素为 ''（无害——不含任何 marker，调用方一律 includes 判）。
         for (let i = lines.length - 1; i >= 0; i--) {
-          if (fn(lines[i])) return
+          if (fn(lines[i], scanned)) return // scanned=至此累计回扫字节数（块粒度），供调用方做有界回扫
         }
       }
       carry = nextCarry
@@ -117,26 +118,35 @@ export function lastLineWith(path, marker, { maxBytes = Infinity, chunkSize = CH
 
 const CUSTOM_TITLE_MARKER = '"type":"custom-title"'
 const AI_TITLE_MARKER = '"type":"ai-title"'
+// 找到 ai-title 兜底后，继续回扫寻找 custom-title 的上限字节数。经验：custom-title 与 ai-title 由 Claude
+// **成对写在一起**（实测跨 30 个转录均相隔 ≤ ~136 字节，ai 略靠尾）。故一旦命中 ai 兜底，custom（若有）几乎
+// 必在紧邻的极小窗口内；512KB 给了约 3800× 安全余量，又把「有 ai 无 custom 的大转录」从「一路反扫到文件头」
+// （实测 126MB→225ms、241MB→463ms）封顶到「到 ai 的距离 + 512KB」。代价：custom 若被设在距 ai >512KB 处会
+// 漏选而回退 ai——经验上从未出现（二者结构性共写）。无 ai-title 时不触发此封顶（custom 仍全程扫，正确）。
+const CUSTOM_LOOKBACK = 512 * 1024
 
 // 读会话「当前标题」：优先用户手动设的 custom-title，其次 AI 生成的 ai-title（均取最靠尾的合法一条）。
 // 经验上二者写在一起、仅相差百余字节，且 ai-title 常略靠尾——故不能简单取「最靠尾的标题条」（会错选 ai）。
 // 单次反扫：遇 custom-title 即返回（自定义优先、首遇即最后一条）；其间记录最靠尾的 ai-title 作兜底；
-// 扫到头无 custom 时用兜底 ai。返回 { title, source:'custom'|'ai' } 或 null（无转录/无标题/损坏）。
-export function readSessionTitle(transcriptPath, { maxBytes = Infinity } = {}) {
+// 命中 ai 后再回扫至多 CUSTOM_LOOKBACK 字节仍无 custom 即用兜底 ai（封顶大转录成本，见常量说明）。
+// 返回 { title, source:'custom'|'ai' } 或 null（无转录/无标题/损坏）。customLookback/chunkSize 仅测试可注入。
+export function readSessionTitle(transcriptPath, { maxBytes = Infinity, customLookback = CUSTOM_LOOKBACK, chunkSize = CHUNK } = {}) {
   if (!transcriptPath) return null
   let out = null
   let ai // 兜底：最靠尾的合法 ai-title（首遇即最后一条）
-  eachLineFromTail(transcriptPath, (ln) => {
+  let aiAt = -1 // 命中 ai 兜底时的累计回扫字节，用于有界继续找 custom
+  eachLineFromTail(transcriptPath, (ln, scanned) => {
     if (ln.includes(CUSTOM_TITLE_MARKER)) {
       const v = pickStringField(ln, 'custom-title', 'customTitle')
       if (v !== undefined) { out = { title: v, source: 'custom' }; return true } // 自定义优先，直接停
     }
     if (ai === undefined && ln.includes(AI_TITLE_MARKER)) {
       const v = pickStringField(ln, 'ai-title', 'aiTitle')
-      if (v !== undefined) ai = v // 记录但继续找 custom
+      if (v !== undefined) { ai = v; aiAt = scanned } // 记录但继续找 custom
     }
+    if (aiAt >= 0 && scanned - aiAt > customLookback) return true // 已有 ai 兜底且超 custom 共写窗口 → 停
     return false
-  }, { maxBytes })
+  }, { maxBytes, chunkSize })
   if (out) return out
   return ai === undefined ? null : { title: ai, source: 'ai' }
 }
