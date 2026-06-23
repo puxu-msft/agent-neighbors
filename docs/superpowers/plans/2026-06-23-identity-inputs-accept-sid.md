@@ -1,7 +1,7 @@
 # 身份输入统一接受 sid + 可选 @ 前缀
 
 > 用户指令（2026-06-23）：「能输入 alias 的地方都应该能输入 sid，如果需要，也可以加 @ 前缀。」
-> 状态：**排队中** —— 等 maroon-heron 的 lock subscribe-wake + wait 改造（plan c2c2e1e）落地、释放 `intercom-server.impl.mjs` 锁后实施。已订阅其锁。
+> 状态：**已完成**（合入 main：`6783cdf` feat + `43d3969` docs，483 测试绿、过独立安全对抗复审）。活文档已回写（ARCHITECTURE 身份输入统一模型 + README/SKILL 工具表）；本文留作设计快照。
 
 ## 已定决策（用户拍板）
 
