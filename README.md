@@ -75,7 +75,7 @@
 
 ## 手动命令与协作 skill（P1）
 - `/intercom:intercom <自然语言>` —— 手动查看/发消息/更新状态/读历史（如 `/intercom:intercom send jade-owl 帮我看下 auth`）。
-- `intercom-coordination` skill —— 多会话协作时自动加载，引导主动报状态、查重、协调；独立任务不触发。
+- `intercom-coordination` skill —— 多会话协作时自动加载，引导主动报状态、查重、协调、**唤醒轴（wake）语义**与区段锁；独立任务不触发。进阶场景按需经渐进披露读 `references/`：命名聊天室协作（`rooms.md`）、多会话并行开发剧本（`orchestration.md`，git 铁律引用 CLAUDE.md 不复制）、会话内派 subagent 的安全避让（`subagent-coexistence.md`，非同伴·不留垃圾）。
 
 ## 作用域与发现
 - **作用域**：**默认 `repo`**——同一 git 仓库的所有 worktree/克隆/机器共享一个 intercom 空间（跨机协作主路径，锚定 git 公共根）。设 `SCOPE=worktree` 则按当前工作树顶层路径**隔离**（同一仓库不同 worktree 各自独立）。两个会话"互为同伴"当且仅当解析出的 namespace（Redis 键前缀）相同。

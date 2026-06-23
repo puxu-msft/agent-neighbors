@@ -24,6 +24,15 @@ allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list,
 3. **协调/交接/请求审查**：`send({ from: "<你的别名>", to: "<某同伴别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。回复某条具体消息时，把它的 `#编号`（query/注入里每条前缀的 `#xxxxxx`）填入 `reply_to`，让对方看清线程。
 4. **查历史**：`query({ channel: "broadcast"|"inbox", as: "<别名，留空=自己>" })` 查广播或私信近期消息（可加 sender/unanswered/contains/before/after/offset/limit 过滤与分页）。
 
+## 唤醒轴（wake：要不要让对方现在就看到）
+每条 `send` 都隐含一个正交开关 `wake`，决定收件人**是否被立刻唤醒**——**唤醒由 wake 轴决定、与目标无关**（私信 / 广播 / 房间默认都不唤醒）。
+- **`wake: false`（默认）**：不打断 idle 对端；消息在对方**下次活动时**由钩子注入、不丢。用于背景播报、不急的协调——绝大多数消息用这个。
+- **`wake: true`**：经 `channel` 实时推送，立刻唤醒在线 / idle 收件人触发其回合。仅用于真需对方**现在就响应**时：交接确认、你在阻塞等待对方、收尾必须对方拍板。
+- **反直觉点：`expects_reply: true` 不蕴含唤醒。** 它只是线程化标记（标"期待回应"、回执回显），**无等待机械**；对方 idle 时若不**另带 `wake: true`**，他不会因为你"期待回应"就醒来，你的消息要等他下次活动才被投递。需要 idle 对方现在就回 → `expects_reply: true` **＋** `wake: true` 双带。
+- **广播 + `wake: true` = 惊群**：唤醒在线全体，克制使用；广播默认就用 `wake: false`。
+- **自查**：发了 `expects_reply` 却没等到回复时，别假设对端拒答——可能只是没唤醒 / 还没活动。用 `query({ unanswered: true })` 自查，或补一条 `wake: true`。
+- **门控注意**：`wake: true` 的实时推送依赖 `channel` 通道（由 Claude Code 启动标志门控）。未启用该标志的环境里 `wake: true` 的推送会被静默丢弃——此时改用 `wake: false`（钩子始终兜底投递）更可靠。
+
 ## 区段锁（避免改同一文件）
 要编辑可能与并行会话重叠的资源时，先认领一个 advisory 协作锁。**锁目标二选一**：`path`（仓库相对路径前缀，重叠前缀级联冲突，如 `src/auth` 与 `src/auth/login` 冲突）或 `op`（扁平操作名，仅同名冲突、不级联，如 `op: "deploy"`）；两命名空间互不冲突。持有者别名由服务器从会话解析，无需自填 `from`。
 - **认领**：`lock({ action: "acquire", path: "<路径前缀>" })`（或 `op: "<名>"`）—— 返回 **✅** 才表示你持有、可进入；**❌** 表示被他人持有。被占时加 `wait: true`：登记订阅 + 自动等待，区段释放/交接时唤醒你。
@@ -33,3 +42,9 @@ allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list,
 
 ## 礼仪
 仅在消息确实需要你行动或回应时才回信；不要为了确认而回信，以免无意义往返（ping-pong）。收到的同伴消息会在你工作过程中自动注入，相关时再处理。
+
+## 进阶场景（按需读 references）
+上面够应付日常协调。碰到下面这些场景再展开读对应文件，避免一次性塞满：
+- **命名聊天室协作**（把讨论从广播收窄到一组相关方、加入不回放怎么补课、邀请 / 解散）→ `references/rooms.md`
+- **多会话并行开发完整剧本**（分工 → 串行化共享资源 → 落绿即提交 → 按归属收尾 triage）→ `references/orchestration.md`
+- **会话内派 subagent 时如何安全避让 intercom**（subagent 非同伴；借宿主身份只读 / 干净绕开，别留死信箱垃圾）→ `references/subagent-coexistence.md`
