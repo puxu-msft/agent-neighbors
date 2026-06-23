@@ -1,0 +1,10 @@
+# 场景:MCP_TOOL_TIMEOUT=6000, 工具 sleep ms=60000(60s) → CC 6s 超时
+# CC 2.1.178, 2026-06-23
+[probe +0.0s] ready
+[probe +0.0s] IN {"method":"initialize","id":0}
+[probe +0.1s] IN {"method":"notifications/initialized"}
+[probe +0.1s] IN {"method":"tools/list","id":1}
+[probe +8.6s] IN {"method":"tools/call","id":2}
+[probe +8.6s] tools/call sleep ms=60000 — 挂起,不提前返回
+[probe +14.6s] IN {"method":"notifications/cancelled","params":{"requestId":2,"reason":"McpError: MCP error -32001: Request timed out"}}
+[probe +14.6s] *** GOT notifications/cancelled *** {"requestId":2,"reason":"McpError: MCP error -32001: Request timed out"}

@@ -1,0 +1,10 @@
+# 场景:MCP_TOOL_TIMEOUT=300000(不触发), 工具 sleep ms=60000, 调用在飞时 kill -INT claude
+# CC 2.1.178, 2026-06-23
+[probe +0.0s] ready
+[probe +0.0s] IN {"method":"initialize","id":0}
+[probe +0.0s] IN {"method":"notifications/initialized"}
+[probe +0.0s] IN {"method":"tools/list","id":1}
+[probe +3.7s] IN {"method":"tools/call","id":2}
+[probe +3.7s] tools/call sleep ms=60000 — 挂起,不提前返回
+[probe +10.7s] IN {"method":"notifications/cancelled","params":{"requestId":2,"reason":"AbortError: user-cancel"}}
+[probe +10.7s] *** GOT notifications/cancelled *** {"requestId":2,"reason":"AbortError: user-cancel"}

@@ -128,6 +128,36 @@ MCP_TOOL_TIMEOUT=20000 claude -p "Call mcp__wait__sleep with ms=5000. ..." ...
 - **若想「同步等到某外部条件」**:把那个条件做进 MCP server 的工具实现里——工具内部 poll / 阻塞直到条件成立再返回(就像本实验的 `sleep`,只是把「睡 N ms」换成「等条件」)。会话照样被同步卡住,天花板仍是那 24.8 天。
 - **只有当你愿意放弃同步、接受「会话放手再被叫回」** 时,才看 §四 的 hook 异步唤醒。
 
+## 六、补充实证(2026-06-23,CC `2.1.178`):取消信号**送达服务端** —— 超时与中断都发 `notifications/cancelled`
+
+> 原 §一~§三只证了「超时=回灌模型一条显式错误」(**客户端**视角)。但**没回答**:CC 超时/中断一个 tools/call 时,**会不会通知 MCP server**(发 `notifications/cancelled`、触发服务端请求 abort 信号)?这对「server 端长阻塞 handler 能否优雅收尾、不留孤儿资源」是命门。本节用活体 e2e 补上。
+
+**为什么重要**:若一个工具内部长阻塞(如 `lock(wait)` 等锁、轮询外部条件),且**去掉自定超时**改靠 CC 的 MCP 超时兜底——那么 handler 必须能**得知**调用被取消,才能释放它占的资源(订阅、watcher、连接)。若 CC 只在客户端本地放弃、**不**通知 server,handler 会永远 `await` 下去 → 孤儿资源 + 挂死的 Promise。
+
+**方法**:探针 server(`scripts/cancel-probe-server.mjs`)记录**每一条入站 JSON-RPC**,`sleep(ms)` 挂起不提前返回;用真 CC `2.1.178` 跑两场,看 server 收到什么。
+
+| 场景 | 触发 | server 收到 | reason 串 |
+|---|---|---|---|
+| **超时** | `MCP_TOOL_TIMEOUT=6000`,工具 sleep 60s | ✅ `notifications/cancelled`(`requestId` 对上) | `McpError: MCP error -32001: Request timed out` |
+| **用户中断** | 超时设 300s(不触发),调用在飞时向 claude 进程 `SIGINT` | ✅ `notifications/cancelled` | `AbortError: user-cancel` |
+
+证据(probe.log,超时场景):
+```
+[probe +8.6s]  IN tools/call id=2 (sleep ms=60000)
+[probe +14.6s] IN notifications/cancelled {"requestId":2,"reason":"McpError: MCP error -32001: Request timed out"}
+```
+中断场景:
+```
+[probe +3.7s]  IN tools/call id=2
+[probe +10.7s] IN notifications/cancelled {"requestId":2,"reason":"AbortError: user-cancel"}
+```
+
+**结论**:**两种取消路径(墙钟超时 / 用户中断)CC 都可靠地给 MCP server 发 `notifications/cancelled`**,MCP SDK 据此触发服务端该请求的 abort 信号(`RequestHandlerExtra.signal`)。二进制侧亦印证 SDK 有发取消的逻辑:`this._transport.send({method:"notifications/cancelled",params:{requestId,reason}})`(请求 abort 时)。
+
+**对设计的直接含义**:一个 server 端长阻塞 handler **可以安全地去掉自定超时**(`timeoutMs:0`),把上限交给 CC 的 MCP 超时(默认 ≈27.78h、可调至 ≈24.8 天),**前提是把 `extra.signal` 接进内部等待原语**——超时或中断时 abort 触发 → handler 在 `finally` 释放资源 → **零孤儿**。本仓库 `lock(wait)` 改造即据此(见 `docs/ARCHITECTURE.md` §10)。
+
+复跑:`node scripts/cancel-probe-server.mjs` 作 MCP server 挂到 `claude -p`,短 `MCP_TOOL_TIMEOUT` 触发超时 / 调用在飞时 `kill -INT` 触发中断,读 `artifacts/cancel-*.txt`。
+
 ## 复跑
 
 ```bash
