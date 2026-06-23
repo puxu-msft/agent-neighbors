@@ -32,7 +32,8 @@ function waitExit(child, ms) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-for (const entry of ['intercom-server.mjs', 'channel-server.mjs']) {
+// 合并后唯一 stdio MCP server = intercom-server.mjs（工具 + channel 推送泵同进程）；channel-server.mjs 入口已删。
+for (const entry of ['intercom-server.mjs']) {
   test(`${entry}: 客户端断开(stdin 关闭)→ server 自退,不残留孤儿`, async () => {
     const proj = realpathSync(mkdtempSync(join(tmpdir(), 'self-exit-')))
     const child = spawnServer(entry, proj)

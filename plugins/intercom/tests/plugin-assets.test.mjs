@@ -56,11 +56,11 @@ test('skill allowed-tools 与 server key + 注册工具名严格一致（防更�
   assert.deepEqual(actual, expected, 'allowed-tools 必须恰好等于 mcp__plugin_<插件>_chat__<注册工具名>')
 })
 
-test('合并后单 .mcp.json 含 chat + channel（两 server 同插件）', () => {
+test('合并后单 .mcp.json 仅含 chat（channel 推送泵已并入 chat server）', () => {
   const servers = readJson(`${CORE}/.mcp.json`).mcpServers
-  assert.deepEqual(Object.keys(servers).sort(), ['channel', 'chat'], '合并插件暴露 chat + channel 两 server')
+  assert.deepEqual(Object.keys(servers).sort(), ['chat'], '合并后唯一 MCP server 为 chat（工具 + channel 推送泵同进程）')
   assert.ok(servers.chat.args.some((a) => a.includes('intercom-server.mjs')), 'chat 指向 intercom-server.mjs 裸 bootstrap 入口')
-  assert.ok(servers.channel.args.some((a) => a.includes('channel-server.mjs')), 'channel 指向 channel-server.mjs 裸 bootstrap 入口')
+  assert.ok(!servers.channel, 'channel server 条目已删除（推送能力由 chat 声明 claude/channel capability 承载）')
 })
 
 test('intercom plugin.json userConfig 为其 .mcp.json 所有 ${user_config} 引用的超集', () => {

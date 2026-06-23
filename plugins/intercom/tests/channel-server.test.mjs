@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeSelf } from '../lib/identity.mjs'
-import { buildChannelServer, pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
+import { pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
+import { buildServer } from '../mcp/intercom-server.impl.mjs'
 // R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
 const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
 const writeRoomChanWatermark = (sid, rid, order) => getRoomStore().writeChanWatermark(sid, rid, order)
@@ -78,18 +79,19 @@ async function connectClient(server) {
 }
 
 t('handshake：协商能力含 experimental claude/channel', async () => {
-  const server = buildChannelServer()
+  const server = buildServer()
   const client = await connectClient(server)
   const caps = client.getServerCapabilities()
   assert.ok(caps.experimental && caps.experimental['claude/channel'], '应协商出 claude/channel 实验能力')
   await client.close()
 })
 
-t('零工具：纯推送泵不注册 tools 能力（reply 已折叠进 chat 的 send）', async () => {
-  const server = buildChannelServer()
+t('合并 server 同时协商 tools + claude/channel 能力（推送泵已并入工具 server）', async () => {
+  const server = buildServer()
   const client = await connectClient(server)
   const caps = client.getServerCapabilities()
-  assert.ok(!caps.tools, 'channel server 不应协商 tools 能力（无任何工具注册）')
+  assert.ok(caps.tools, '合并后 server 应协商 tools 能力（注册了工具）')
+  assert.ok(caps.experimental && caps.experimental['claude/channel'], '同一 server 应并存 claude/channel 推送能力')
   await client.close()
 })
 
@@ -98,7 +100,7 @@ t('push：wake:true 私信推一次 + claim(true) 移出 new；第二次不再�
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信内容', reply_to: null, wake: true })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1, '应推一条')
@@ -116,7 +118,7 @@ t('wake:false 私信不由 channel 推（归钩子）', async () => {
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01F', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'fyi', reply_to: null }) // wake:false
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 0, 'wake:false 私信不经 channel')
@@ -130,7 +132,7 @@ t('并发 pump 不重复推送（per-sid 串行）', async () => {
   // 一条 wake:true 广播：两次重叠 pump 在加锁前都会读到同一 null 水位。
   await seedBroadcast(
     { id: '01OVL', ts: 't', from: 'jade-owl', to: 'broadcast', body: '并发广播', reply_to: null, wake: true })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   // 不在两次之间 await：若无锁，两个泵都先读旧水位→各推一次→重复（len===2）。
   await Promise.all([pump(server, sid, 'amber-fox'), pump(server, sid, 'amber-fox')])
@@ -143,7 +145,7 @@ t('self-echo 抑制：from_sid===本会话 sid 的消息不推（self-skip 按 s
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null, wake: true, from_sid: sid })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 0, '自己发的（from_sid===sid）不应推')
@@ -155,7 +157,7 @@ t('别名回收：from_sid≠本会话 sid 的同名别名私信仍推（不当�
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew(sid,
     { id: '01R', ts: 't', from: 'amber-fox', to: 'amber-fox', body: 'S1 旧私信', reply_to: null, wake: true, from_sid: 'sid1' })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1, 'from 别名同名但 from_sid=sid1≠本会话 sid → 正常推（别名回收洞已根治）')
@@ -168,7 +170,7 @@ t('别名回收：from_sid≠本会话 sid 的同名别名广播仍推（房间 
   await joinProjectRoom({ sid, alias: null }) // 项目室成员（基线 null）
   await seedBroadcast(
     { id: '01RB', ts: 't', from: 'amber-fox', to: 'broadcast', body: 'S1 旧广播', reply_to: null, wake: true, from_sid: 'sid1' })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.deepEqual(sent.map((n) => n.params.meta.id), ['01RB'], '同名别名旧广播按 from_sid 不跳过，正常推')
@@ -179,7 +181,7 @@ t('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-amber',
     { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'x', reply_to: null, wake: true })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 1)
@@ -191,7 +193,7 @@ t('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
 t('别名竞态：未知 sid 无 .self → pump 无别名直接返回（不推、不崩）', async () => {
   const sid = 'sid-nobody'
   process.env.CLAUDE_CODE_SESSION_ID = sid
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, null)
   assert.equal(sent.length, 0, '无别名时不应推送')
@@ -208,7 +210,7 @@ t('pump：wake=false 广播不推（防惊群），但 chan 水位仍推进越�
   await seedBroadcast(bcast('01A', 'A-wake', true))
   await seedBroadcast(bcast('01B', 'B-silent', false))
   await seedBroadcast(bcast('01C', 'C-wake', true))
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.deepEqual(sent.map((n) => n.params.meta.id).sort(), ['01A', '01C'], '只推 wake=true 广播 A/C，不推 wake=false 的 B（防惊群）')
@@ -220,7 +222,7 @@ t('pump：纯 wake=false 广播 → 一条不推，chan 水位仍推进到其 _o
   await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
   await seedBroadcast(bcast('01S', 'silent', false))
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 0, 'wake=false 广播不推（防惊群）')
@@ -236,7 +238,7 @@ t('pump 逐条提交：中间一条 reject → 停在其前，chan 水位只到�
   await seedBroadcast(bcast('01A', 'A', true))
   await seedBroadcast(bcast('01B', 'B', true))
   await seedBroadcast(bcast('01C', 'C', true))
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotificationsRejecting(server, ['01B'])
   await pump(server, sid, 'amber-fox')
   // A resolve → 推+提交；B reject → 停（C 不再尝试本轮）。
@@ -253,7 +255,7 @@ t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不�
   const sid = 'sid-dmreject'
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-dmreject', { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'dm', reply_to: null, wake: true })
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent1 = spyNotificationsRejecting(server, ['01D'])
   await pump(server, sid, 'amber-fox')
   assert.equal(sent1.length, 1, '尝试推一次')
@@ -271,7 +273,7 @@ t('pump 初始化基线：join 把 chan 水位设为加入瞬间广播 max（不
   await writeSelf(sid, 'amber-fox')
   await seedBroadcast(bcast('01OLD', 'backlog', true)) // seq=1，在 join 前
   await joinProjectRoom({ sid, alias: null }) // 基线=加入瞬间 max=1 → 积压不回放
-  const server = buildChannelServer()
+  const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.equal(sent.length, 0, 'join 基线=max → 积压不重放')
@@ -343,7 +345,7 @@ t('源断言：pump 触发用 Redis keyspace 订阅（无 fsWatch），轮询兜
     join(dirname(fileURLToPath(import.meta.url)), '..', 'mcp', 'channel-server.impl.mjs'),
     'utf8')
   assert.doesNotMatch(src, /fsWatch|from 'node:fs'/, 'fsWatch 触发应已删除（Redis 单后端下 FS 目录永不写）')
-  assert.match(src, /subscribeKeyspace\(sid,\s*debouncedPump\)/, 'runChannel 应用 keyspace 订阅触发 pump')
+  assert.match(src, /subscribeKeyspace\(sid,\s*debouncedPump\)/, 'armChannelPump 应用 keyspace 订阅触发 pump')
   assert.match(src, /keyspaceChannelPrefix\(\)/, '应经 keyspaceChannelPrefix() 订阅 keyspace 事件通道（db 从 URL 解析，无 __keyspace@0__ 硬编码）')
   assert.doesNotMatch(src, /__keyspace@0__/, 'db0 不再硬编码（应走 keyspaceChannelPrefix）')
   assert.match(src, /room:\*:z/, 'B2：广播=项目室 __project__，由单 pattern room:*:z 覆盖（无独立 msg:broadcast 订阅）')

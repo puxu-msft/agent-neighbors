@@ -1,17 +1,15 @@
 // 第三方依赖(SDK)经 _deps.mjs 的 createRequire shim 解析(裸 ESM import 不走 NODE_PATH，实测会崩)。
-// 本 impl 仅由 bootstrap(channel-server.mjs)在依赖就绪后动态 import，故顶层 import _deps 必成功。
-import { McpServer, StdioServerTransport } from './_deps.mjs'
-import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
+// 本模块仅由 intercom-server.impl.mjs（统一 server 的 runStdio）在依赖就绪后动态 import，故顶层 import 必成功。
 import { formatMessages } from '../lib/deliver.mjs'
-import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storage/index.mjs'
+import { getMessageStore, getRoomStore } from '../lib/storage/index.mjs'
 import { resolveAlias } from '../lib/identity.mjs'
-import { channelInstructions } from '../lib/messages.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 import { getRedisClient, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
 
-// channel-server：把同项目同伴发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
+// channel 推送泵引擎：把同项目同伴发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
+// 合并后 chat 与 channel 同属一个 MCP server（统一进程：工具 + 推送泵 + beat 同源存活）——本模块只导出
+// 泵逻辑（pump/subscribeKeyspace）+ armChannelPump（由 runStdio 在连接后武装），不再自建/连接独立 server。
 // 仅在 CC 以 --dangerously-load-development-channels 启动时推送才生效；否则服务器仍连，推送被静默丢弃。
-// 纯推送泵：不注册任何 MCP 工具（回复同伴走 chat server 的 send）。
 //
 // channel-centric A1（§3/§4/§7）+ B2：channel 投**一切 wake:true**（私信 + 任意房间，含项目室 __project__=广播）。
 //   - 房间（含项目室 __project__/广播）：per-(sid,rid) 双水位之 chan 键（RoomStore 双水位，单写者=本进程）。
@@ -134,34 +132,16 @@ export async function subscribeKeyspace(sid, onEvent) {
   }
 }
 
-export function buildChannelServer() {
-  const server = new McpServer(
-    { name: 'channel', version: '0.1.0' },
-    { capabilities: { experimental: { 'claude/channel': {} } }, instructions: channelInstructions() })
-  // 纯推送泵：不注册任何工具。server 仅声明 claude/channel 能力 + instructions；reply 已折叠进 chat 的 send。
-  return server
-}
-
-// 由 bootstrap(channel-server.mjs)在依赖就绪后调用：连 stdio + 武装监听推送泵。
-export async function runChannel() {
-  // 启动期 fail-fast：配为 redis 但不可达时打印清晰原因并非零退出（终止 server，避免带病运行/无效调用）。
-  try {
-    await assertBackendReady()
-  } catch (e) {
-    process.stderr.write(`[intercom channel] ${e.message}\n`)
-    process.exit(1)
-  }
-  const sid = process.env.CLAUDE_CODE_SESSION_ID
-  if (!sid) process.stderr.write('[intercom channel] CLAUDE_CODE_SESSION_ID 未注入；推送禁用。\n')
-  const server = buildChannelServer()
-  // 先 connect 再做别名解析与监听武装（连接不被别名解析阻塞）。
-  const transport = new StdioServerTransport()
-  await server.connect(transport)
-  exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；channel 的 keyspace pub/sub/tick 否则会钉住进程)
+// 由统一 server 的 runStdio（intercom-server.impl.mjs）在 connect 之后调用：武装 channel 推送泵。
+// 不自建/连接 server、不挂 exitOnDisconnect、不做 assertBackendReady——这些已由 chat 的 runStdio 统一负责。
+// server = 已连接的统一 MCP server（其 server.server.notification 用于推送）；sid = 本会话 sid。
+// 连接不被别名解析阻塞：runStdio 以 fire-and-forget 调用本函数，工具面在 connect 后即可用。
+export async function armChannelPump(server, sid) {
+  if (!sid) { process.stderr.write('[intercom] CLAUDE_CODE_SESSION_ID 未注入；channel 推送禁用。\n'); return }
   const alias = await resolveAlias(sid)
-  if (!alias) return // 别名未就绪：服务器保持连接；不武装监听。
+  if (!alias) return // 别名未就绪：不武装监听（工具面不受影响，已由 chat 提供）。
   // B2：无独立广播水位基线——项目室 __project__ 的 chan 基线由 SessionStart auto-join（joinProjectRoom）建立
-  // （join 基线=加入瞬间 max，不回放）。channel 启动不再重置任何水位：room chan 水位由 pump 逐条推进；
+  // （join 基线=加入瞬间 max，不回放）。武装不再重置任何水位：room chan 水位由 pump 逐条推进；
   // 私信无水位（积压历史私信由钩子按 wake 分轨投递/claim，channel 只 claim(true) 新到的 wake:true 私信）。
   // fs.watch 已退役：Redis 单后端下 send 是纯 publish、永不写 FS 目录。改用 Redis keyspace 通知触发。
   // keyspace 事件会突发多次；用 ~50ms 定时器合并为一次 pump。

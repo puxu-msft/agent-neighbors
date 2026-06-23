@@ -19,7 +19,8 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { armChannelPump } from './channel-server.impl.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -399,7 +400,12 @@ const resourceField = z.string().min(1).max(256).regex(/^[A-Za-z0-9._/-]+$/, 're
 const opField = z.string().min(1).max(256).regex(/^[A-Za-z0-9._-]+$/, 'op 仅允许字母数字与 . _ -（扁平名，禁 / 与 :）')
 
 export function buildServer() {
-  const server = new McpServer({ name: 'chat', version: '0.2.0' })
+  // 合并后单一 MCP server：同时注册工具（请求-响应）+ 声明 claude/channel 能力（实时推送泵）。
+  // 工具能力由 registerTool 自动声明并与构造期 capabilities 合并（SDK registerCapabilities 是 merge 非 replace）。
+  // 参照实现：claude-relay 的单 server 即「tools + experimental.claude/channel」并存。
+  const server = new McpServer(
+    { name: 'chat', version: '0.2.0' },
+    { capabilities: { experimental: { 'claude/channel': {} } }, instructions: channelInstructions() })
   const dSend = descSend()
   server.registerTool('send',
     { description: dSend.summary,
@@ -457,7 +463,7 @@ export function startBeatLoop(sid, intervalMs = 15000) {
   return setInterval(tick, intervalMs) // 不 unref：随会话常驻
 }
 
-// 由 bootstrap(intercom-server.mjs)在依赖就绪后调用：连 stdio 传输启动 chat MCP server。
+// 由 bootstrap(intercom-server.mjs)在依赖就绪后调用：连 stdio 启动统一 MCP server（工具 + channel 推送泵 + beat）。
 export async function runStdio() {
   // 启动期 fail-fast：配为 redis 但不可达时打印清晰原因并非零退出（终止 server，避免带病运行/无效调用）。
   try {
@@ -467,7 +473,10 @@ export async function runStdio() {
     process.exit(1)
   }
   const transport = new StdioServerTransport()
-  await buildServer().connect(transport)
+  const server = buildServer()
+  await server.connect(transport)
   exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；防 WSL/init 下孤儿累积)
-  startBeatLoop(sessionId()) // MCP-beat：单一存活源（§9）
+  startBeatLoop(sessionId()) // MCP-beat：单一存活源（§9）——合并后 beat 与推送泵同进程，存活即诚实地反映「可收推送」
+  // 武装 channel 推送泵：fire-and-forget，工具面在 connect 后即可用、不被别名解析阻塞。
+  armChannelPump(server, sessionId()).catch(() => {})
 }
