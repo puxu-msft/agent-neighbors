@@ -43,4 +43,4 @@ npm run test:node        # 兼容：node --test（含覆盖率）
 
 ## 评审
 
-实质改动走 subagent 复审（`code-reviewer` 等），且**核查其反馈而非照单全收**。设计/计划的时点记录可放 [`docs/archive/`](docs/archive/)，当前架构更新进 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+实质改动走 subagent 复审（`code-reviewer` 等），且**核查其反馈而非照单全收**。设计/计划的时点记录可放 [`docs/archive/`](docs/archive/)，当前架构更新进 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。文档**陈旧时归档而非删除**——移入 `docs/archive/` 并加现状注解（为何过时/被什么取代），流程见 [`docs/archive/README.md` 的「归档流程」](docs/archive/README.md)。

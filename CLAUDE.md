@@ -16,6 +16,8 @@
 
 ## 活文档与知识沉淀
 
-**`docs/` 是活文档，任务完成即回写。** 凡改动了机制 / 架构 / 用法 / 接口 / 配置的任务，**收尾时必须回头更新受影响的常驻活文档**（[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、README、文档索引），让它们始终反映现状——**绝不**让完成的机制只散落在 commit message、git history、或某个一次性 spec 里。自检一句：「这个完成的机制 / 决策，未来的人从哪个**常驻**文档能看到？」若答案只有 git log 或孤立 spec，就先补活文档再收尾。删过时 pending 记忆是「移除旧的」，更新活文档是「沉淀新的」，两者配对、缺一不可。背景见 [docs/memory/completion-updates-docs.md](docs/memory/completion-updates-docs.md)。
+**`docs/` 是活文档，任务完成即回写。** 凡改动了机制 / 架构 / 用法 / 接口 / 配置的任务，**收尾时必须回头更新受影响的常驻活文档**（[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、README、文档索引），让它们始终反映现状——**绝不**让完成的机制只散落在 commit message、git history、或某个一次性 spec 里。自检一句：「这个完成的机制 / 决策，未来的人从哪个**常驻**文档能看到？」若答案只有 git log 或孤立 spec，就先补活文档再收尾。删过时 pending 记忆是「移除旧的」，更新活文档是「沉淀新的」，**把不再反映现状的常驻文档归档+注解是「封存旧的」**——三者配套、缺一不可。背景见 [docs/memory/completion-updates-docs.md](docs/memory/completion-updates-docs.md)。
+
+**陈旧文档归档而非删除或弃置。** 一份常驻文档（完成特性的设计 spec/plan、或被取代的顶层文档）不再是「当前如何/为什么」的权威时，**移进 [docs/archive/](docs/archive/) 并加现状注解**（头部 banner：现状四分类 + 为何过时/被什么决策或证据取代 + 指向 ARCHITECTURE/CHANGELOG；关键误导句加删除线；**保留正文不重写**；修所有入站指针、登记索引）——既不留在原地误导、也不抹掉「当时怎么想的」历史。完整流程（何时 / 怎么 / 规模化派子代理）见 [docs/archive/README.md 的「归档流程」](docs/archive/README.md)。
 
 **新知识按性质选面**（详见 [docs/memory/knowledge-routing-docs-vs-memory.md](docs/memory/knowledge-routing-docs-vs-memory.md)）：项目细节（架构 / 用法 / 进度 / 尝试结论）→ `docs/`；必守的硬规则 → 本 CLAUDE.md；有召回价值的经验 / 参考 → `docs/memory/`（同步更新 `MEMORY.md` 索引）；屡犯的规则 → 机械 hook。每份完整内容只在一个面定居，其余面留指针。
