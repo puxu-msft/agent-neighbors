@@ -87,6 +87,18 @@ t('action=subscribe：登记订阅（无 .waits 机械）', async () => {
   const t = T({ path: 'src/auth' })
   assert.deepEqual((await listLockSubscribers(t.ns, t.canonical)).map((s) => s.alias), ['jade-owl'])
 })
+t('subscribe 经 action:subscribe 标 async:true；lockSubscribe 缺省 async:false（向后兼容）', async () => {
+  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB'); await registerActive('teal-lynx', 'sC')
+  await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
+  await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' })) // 独立异步订阅
+  const t = T({ path: 'src/auth' })
+  const sub = (await listLockSubscribers(t.ns, t.canonical)).find((s) => s.alias === 'jade-owl')
+  assert.equal(sub.async, true, '独立 action:subscribe → async:true')
+  // 直调缺省（模拟 wait 路径 / 遗留记录）→ async:false
+  await lockSubscribe(t.ns, t.canonical, { alias: 'teal-lynx', sid: 'sC' }, 300)
+  const def = (await listLockSubscribers(t.ns, t.canonical)).find((s) => s.alias === 'teal-lynx')
+  assert.equal(def.async, false, '缺省 async:false（向后兼容，同 wait 语义）')
+})
 t('action=unsubscribe：移除订阅', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))

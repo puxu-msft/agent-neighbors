@@ -42,7 +42,8 @@ function assertRoomRid(room) {
 // 不做死锁检测。超时/被 CC 砍 → ❌「可重试」，模型自行重发 lock(wait)（决策 4：失败重试覆盖 CC 超时）。
 async function waitThenAcquire(target, from, sid, { ttl_s, note }) {
   // 登记订阅：release notify=one 可原子交接给我；其阻塞谓词的 lockHeldByMe 分支命中即返 ✅（不重抢）。
-  await lockSubscribe(target.ns, target.canonical, { alias: from, sid })
+  // async:false=同步阻塞等待者（本 handler 正 await，WatchPort 谓词唤醒，release/handoff 无需给它发 channel 通知）。
+  await lockSubscribe(target.ns, target.canonical, { alias: from, sid, async: false })
   try {
     const { why } = await getWatchPort().waitForChange({
       targets: [lockKeyFor(target)],
@@ -141,7 +142,7 @@ async function lockSubscribeText({ op, path }) {
   assertAlias(from)
   let target
   try { target = canonicalizeTarget({ op, path }) } catch (e) { throw new Error(illegalResource(e.message)) }
-  await lockSubscribe(target.ns, target.canonical, { alias: from, sid })
+  await lockSubscribe(target.ns, target.canonical, { alias: from, sid, async: true })
   diag(`lock subscribe ns=${target.ns} res=${target.canonical} by=${from}`)
   return lockSubscribed({ resource: target.canonical, ns: target.ns })
 }

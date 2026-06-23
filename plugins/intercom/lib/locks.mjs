@@ -157,12 +157,14 @@ export async function gcLocks(now = Date.now()) {
 }
 
 // ── 锁订阅（Phase 2）：把订阅者记进锁索引存储，供释放方枚举/通知/交接（Phase 3）。
-// 唤醒仍靠 .waits lock-free wait（由 server 武装/拆除）——订阅存储与唤醒是两套，订阅存储只负责"释放方能找到谁在等"。──
-export async function lockSubscribe(ns, canonical, { alias, sid }, now = Date.now()) {
+// 订阅存储只记「谁在等」;唤醒分两轨（§10）:async:false 阻塞等待者由 WatchPort 谓词自醒（lock(wait) 同步 handler）;
+// async:true 异步订阅者（独立 action:subscribe、登记即返回、会话 idle）由 release/handoff 经 channel wake:true 推送唤醒。──
+export async function lockSubscribe(ns, canonical, { alias, sid, async = false }, now = Date.now()) {
   const id = lockId(ns, canonical)
   // 同 sid 重订阅保留原 ts（FIFO 公平：先订阅者交接优先；avoid acquire-wait→显式 subscribe 把自己推到队尾）。
+  // async 标记每次以最新意图覆盖（wait→false / 独立 subscribe→true）。缺省 false（向后兼容旧记录＝同 wait 语义）。
   const existing = (await getLockStore().listSubscribers(id)).find((s) => s.sid === sid)
-  await getLockStore().subscribe(id, { alias, sid, ts: existing ? existing.ts : now })
+  await getLockStore().subscribe(id, { alias, sid, ts: existing ? existing.ts : now, async })
 }
 export async function lockUnsubscribe(ns, canonical, sid) {
   await getLockStore().unsubscribe(lockId(ns, canonical), sid)
