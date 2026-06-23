@@ -20,7 +20,7 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, lockSubscribed, lockUnsubscribed, lockHandedTo, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -97,11 +97,13 @@ async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
   // wait=true：同步阻塞在 WatchPort 直到可获取或超时（§8.2）。sid 入口捕获、贯穿等待（finally 不重读 env）。
   return waitThenAcquire(target, from, sid, { ttl_s, note })
 }
-// 选 notify=one 的交接目标：to 指定 → 该别名；否则 FIFO 最早活订阅者。订阅者醒来由其阻塞谓词的 lockHeldByMe 命中。
+// 选 notify=one 的交接目标：to 指定 → 该别名；否则**优先 async:false 活阻塞等待者**(其 lock(wait) 正 await，
+// WatchPort 谓词即醒、最可靠、不依赖 channel)，无则退而取最早的 async:true 异步订阅者(idle，靠 channel 唤醒)。
+// FIFO 序由 listLockSubscribers 保证。
 async function chooseHandoffTarget(target, to) {
   const subs = await listLockSubscribers(target.ns, target.canonical) // 已滤 DEAD、FIFO
-  const cands = to ? subs.filter((s) => s.alias === to) : subs
-  return cands[0] || null
+  const cands = to ? subs.filter((s) => s.alias === to) : subs // 匹配 alias（indigo-otter 后续扩成 alias|sid 的扩展点）
+  return cands.find((s) => s.async === false) || cands[0] || null
 }
 async function lockReleaseText({ op, path, notify = 'all', to }) {
   const sid = sessionId()
@@ -118,6 +120,11 @@ async function lockReleaseText({ op, path, notify = 'all', to }) {
       if (h.handed) {
         await lockUnsubscribe(target.ns, target.canonical, chosen.sid) // 被交接者已得锁，移出订阅
         diag(`lock handoff ns=${target.ns} res=${target.canonical} from=${from} to=${chosen.alias}`)
+        // 被交接者若是 async:true 异步订阅者(idle、非阻塞 wait)→ 经 channel wake:true 唤醒它、告知已持锁(stranding 修复)。
+        // async:false 活等待者由 WatchPort 谓词自醒，不发冗余通知。best-effort:channel 漏一次由对端下次活动兜底。
+        if (chosen.async && chosen.alias !== from) {
+          try { await sendMessage({ from, fromSid: sid, to: chosen.alias, body: lockHandoffWakeBody({ resource: target.canonical, ns: target.ns, from }), wake: true }) } catch { /* best-effort */ }
+        }
         return lockHandedTo({ resource: target.canonical, ns: target.ns, to: chosen.alias })
       }
       // handoff 失败（holder 已变 / 窄缝被抢）→ 退化 notify=all（下方），绝不发"已交接"误导

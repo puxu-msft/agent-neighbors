@@ -116,3 +116,28 @@ t('list 活动资源锁区块显示活订阅者', async () => {
   assert.match(l, /活动资源锁：/, '有锁 → 渲染锁区块')
   assert.match(l, /jade-owl/, '订阅者出现在 list 锁区块')
 })
+
+// ── Task3：notify=one handoff 给 async:true 订阅者发 channel wake；chooseHandoffTarget 优先 async:false 活等待者 ──
+t('handoff(notify=one) 给 async:true 订阅者投 wake:true 通知到其信箱', async () => {
+  await registerActive('crimson-fox', 'sidH'); await registerActive('amber-fox', 'sidA')
+  await asAlias('sidH', () => handlers.lock({ action: 'acquire', op: 'deploy' }))
+  await asAlias('sidA', () => handlers.lock({ action: 'subscribe', op: 'deploy' })) // async:true idle 订阅
+  await asAlias('sidH', () => handlers.lock({ action: 'release', op: 'deploy', notify: 'one' }))
+  const { getMessageStore } = await import('../lib/storage/index.mjs')
+  const inbox = await getMessageStore().list({ kind: 'inbox', sid: 'sidA', box: 'new' })
+  assert.equal(inbox.length, 1, '被交接的异步订阅者应收到一条 wake 通知')
+  assert.equal(inbox[0].wake, true, '通知须 wake:true(channel 唤醒 idle)')
+  assert.match(inbox[0].body, /交接给你/)
+})
+t('handoff 优先把锁交给 async:false 活等待者，而非更早的 async:true idle 订阅者', async () => {
+  await registerActive('crimson-fox', 'sidH'); await registerActive('amber-fox', 'sidA'); await registerActive('jade-owl', 'sidW')
+  await asAlias('sidH', () => handlers.lock({ action: 'acquire', op: 'deploy' }))
+  const tg = T({ op: 'deploy' })
+  await lockSubscribe(tg.ns, tg.canonical, { alias: 'amber-fox', sid: 'sidA', async: true }, 100)  // idle 订阅(FIFO 靠前)
+  await lockSubscribe(tg.ns, tg.canonical, { alias: 'jade-owl', sid: 'sidW', async: false }, 200)   // 活等待者(晚)
+  await asAlias('sidH', () => handlers.lock({ action: 'release', op: 'deploy', notify: 'one' }))
+  const { getLockStore } = await import('../lib/storage/index.mjs')
+  const { lockId } = await import('../lib/locks.mjs')
+  const rec = await getLockStore().read(lockId(tg.ns, tg.canonical))
+  assert.equal(rec.holder_alias, 'jade-owl', '应优先交接给 async:false 活等待者(尽管 amber-fox 订阅更早)')
+})
