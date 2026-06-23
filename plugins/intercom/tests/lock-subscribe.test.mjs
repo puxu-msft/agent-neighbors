@@ -141,3 +141,18 @@ t('handoff 优先把锁交给 async:false 活等待者，而非更早的 async:t
   const rec = await getLockStore().read(lockId(tg.ns, tg.canonical))
   assert.equal(rec.holder_alias, 'jade-owl', '应优先交接给 async:false 活等待者(尽管 amber-fox 订阅更早)')
 })
+
+// ── Task4：notify=all release 唤醒所有 async:true 订阅者(跳过 async:false 等待者) ──
+t('release(notify=all) 给每个 async:true 订阅者投 wake:true，跳过 async:false 等待者', async () => {
+  await registerActive('crimson-fox', 'sidH'); await registerActive('amber-fox', 'sidA'); await registerActive('teal-lynx', 'sidB')
+  await asAlias('sidH', () => handlers.lock({ action: 'acquire', op: 'deploy' }))
+  const tg = T({ op: 'deploy' })
+  await lockSubscribe(tg.ns, tg.canonical, { alias: 'amber-fox', sid: 'sidA', async: true })
+  await lockSubscribe(tg.ns, tg.canonical, { alias: 'teal-lynx', sid: 'sidB', async: false })
+  await asAlias('sidH', () => handlers.lock({ action: 'release', op: 'deploy', notify: 'all' }))
+  const { getMessageStore } = await import('../lib/storage/index.mjs')
+  const a = await getMessageStore().list({ kind: 'inbox', sid: 'sidA', box: 'new' })
+  const b = await getMessageStore().list({ kind: 'inbox', sid: 'sidB', box: 'new' })
+  assert.equal(a.length, 1, 'async:true 订阅者应被唤醒通知'); assert.equal(a[0].wake, true)
+  assert.equal(b.length, 0, 'async:false 阻塞等待者由 WatchPort 自醒，不发冗余通知')
+})

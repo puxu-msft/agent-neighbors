@@ -136,7 +136,15 @@ async function lockReleaseText({ op, path, notify = 'all', to }) {
   try { r = await lockRelease(target.ns, target.canonical, from) } catch (e) { throw new Error(illegalResource(e.message)) }
   diag(`lock release ns=${target.ns} res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
   if (r.released) {
-    for (const s of await listLockSubscribers(target.ns, target.canonical)) await lockUnsubscribe(target.ns, target.canonical, s.sid)
+    const subs = await listLockSubscribers(target.ns, target.canonical) // 捕获后再清(清掉就枚举不到了)
+    for (const s of subs) await lockUnsubscribe(target.ns, target.canonical, s.sid)
+    // async:true 异步订阅者(idle)经 channel wake:true 唤醒可重抢;async:false 阻塞等待者由 keyspace→WatchPort 谓词
+    // (lockFree)自醒重抢，不发冗余通知。best-effort:channel 漏一次由对端下次活动兜底。
+    for (const s of subs) {
+      if (s.async && s.alias !== from) {
+        try { await sendMessage({ from, fromSid: sid, to: s.alias, body: lockReleaseWakeBody({ resource: r.resource, ns: target.ns, from }), wake: true }) } catch { /* best-effort */ }
+      }
+    }
     return lockReleased(r.resource)
   }
   if (r.reason === 'not-found') return lockNotFound(r.resource)
