@@ -12,15 +12,14 @@ import { setStatus, listWithStatus } from '../lib/status.mjs'
 import { timeLabel } from '../lib/timefmt.mjs'
 import { statusMaxChars } from '../lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff, lockHeldByMe, lockFree } from '../lib/locks.mjs'
-import { resolveAlias, aliasResolveBudget, aliasForSession } from '../lib/identity.mjs'
-import { sidForAlias } from '../lib/alias-claim.mjs'
+import { resolveAlias, aliasResolveBudget, aliasForSession, resolveIdentity } from '../lib/identity.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID } from '../lib/room.mjs'
 import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -107,7 +106,9 @@ async function lockAcquireText({ op, path, wait = false, ttl_s, note, signal }) 
 // FIFO 序由 listLockSubscribers 保证。
 async function chooseHandoffTarget(target, to) {
   const subs = await listLockSubscribers(target.ns, target.canonical) // 已滤 DEAD、FIFO
-  const cands = to ? subs.filter((s) => s.alias === to) : subs // 匹配 alias（indigo-otter 后续扩成 alias|sid 的扩展点）
+  // to 可填同伴别名或会话 sid（可选 @ 前缀）；订阅记录同时带 alias+sid，故按二者任一匹配。无匹配 → 退化 FIFO/all（非错误）。
+  const x = to ? (to[0] === '@' ? to.slice(1) : to) : null
+  const cands = x ? subs.filter((s) => s.alias === x || s.sid === x) : subs
   return cands.find((s) => s.async === false) || cands[0] || null
 }
 async function lockReleaseText({ op, path, notify = 'all', to }) {
@@ -227,22 +228,34 @@ export const handlers = {
   },
   async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {
     if (before && after) throw new Error(queryCursorConflict())
-    // 视角：留空=自己（与 send 同源解析）。inbox 渠道决定看谁的信箱；unanswered 以此为应回复者。
-    const viewer = as || await resolveAlias(sessionId(), aliasResolveBudget())
-    if (viewer) assertAlias(viewer)
-    if (sender) assertAlias(sender)
+    // 视角：留空=自己（与 send 同源解析）。as 是身份（同伴别名或会话 sid，可选 @）→ 解析；未知身份报错。
+    let viewer, viewerSid
+    if (as) {
+      const ident = await resolveIdentity(as)
+      if (!ident) throw new Error(unknownIdentity(as))
+      viewer = ident.alias; viewerSid = ident.sid
+    } else {
+      const self = sessionId()
+      viewer = await resolveAlias(self, aliasResolveBudget()); viewerSid = self
+    }
+    // sender 同样可别名或 sid → 解析成 alias 作过滤键（消息 from 存 alias）；未知报错。
+    let senderAlias = null
+    if (sender) {
+      const sIdent = await resolveIdentity(sender)
+      if (!sIdent) throw new Error(unknownIdentity(sender))
+      senderAlias = sIdent.alias
+    }
     const lim = Math.min(Math.max(Number.isInteger(limit) ? limit : 20, 1), 100)
     const ms = getMessageStore()
     // 定界
     let scoped
     if (channel === 'inbox') {
-      if (!viewer) throw new Error(channelAliasNotReady())
-      // 信箱按 sid keyed（§2.1）：viewer 别名 → 当前持有者 sid（自己看自己亦同——claim 记录存在）。
-      const viewerSid = await sidForAlias(viewer)
-      scoped = viewerSid ? [
+      if (!viewerSid) throw new Error(channelAliasNotReady())
+      // 信箱按 sid keyed（§2.1）：viewerSid = as 解析出的 sid，或自己的 sid。
+      scoped = [
         ...await ms.list({ kind: 'inbox', sid: viewerSid, box: 'new' }),
         ...await ms.list({ kind: 'inbox', sid: viewerSid, box: 'cur' }),
-      ] : []
+      ]
       // new∩cur 残留去重（崩溃残留：同 id 可能并存）——按 id 保一条
       const seen = new Set(); scoped = scoped.filter((m) => m && m.id && !seen.has(m.id) && seen.add(m.id))
     } else if (channel.startsWith('room:')) {
@@ -259,7 +272,7 @@ export const handlers = {
       const senders = [...new Set(scoped.filter((m) => m && m.expects_reply === true && m.from !== viewer).map((m) => m.from))]
       repliedRefs = await repliedRefsBy(viewer, senders)
     }
-    const r = selectMessages(scoped, { sender, contains, unanswered, viewer, repliedRefs, before, after, offset, limit: lim })
+    const r = selectMessages(scoped, { sender: senderAlias, contains, unanswered, viewer, repliedRefs, before, after, offset, limit: lim })
     if (r.error === 'not-found') throw new Error(queryRefNotFound(r.ref))
     if (r.error === 'ambiguous') throw new Error(queryRefAmbiguous(r.ref))
     if (r.page.length === 0) return noMessages()
@@ -292,8 +305,13 @@ export const handlers = {
       rids = await rs.listRooms() // 全局视角：全部房间
       anyRoom = rids.length > 0
     } else {
-      // 视角身份：as 留空=自己；否则把 as 当别名解析成 sid（解析不到则按字面用，charset 受 zod 限、读安全）。
-      const viewSid = as ? (await sidForAlias(as)) ?? as : callerSid
+      // 视角身份：as 留空=自己；否则 as 是身份（同伴别名或会话 sid，可选 @）→ 解析；未知身份报错。
+      let viewSid
+      if (as) {
+        const ident = await resolveIdentity(as)
+        if (!ident) throw new Error(unknownIdentity(as))
+        viewSid = ident.sid
+      } else viewSid = callerSid
       rids = viewSid ? await rs.memberRooms(viewSid) : []
       anyRoom = rids.length > 0 || (await rs.listRooms()).length > 0 // rids 非空即省去额外查询
     }
@@ -347,19 +365,19 @@ export const handlers = {
     if (!(await getRoomStore().exists(rid))) throw new Error(roomNotFound(rid))
     const addList = Array.isArray(add) ? add : []
     const remList = Array.isArray(remove) ? remove : []
-    for (const a of [...addList, ...remList]) assertAlias(a)
     const added = []
-    for (const alias of addList) {
-      const targetSid = await sidForAlias(alias)
-      if (!targetSid) throw new Error(roomMemberOffline(alias)) // 别名须可解析（在线/有认领记录）才能拉入
-      // presence fromSid=操作者 sid（self-skip 稳定身份，与 from 别名配对）；sid=被加入成员 sid（成员/水位）。
-      if (await addMember({ rid, sid: targetSid, presence: true, fromAlias: from, fromSid: sid, whoAlias: alias })) added.push(alias)
+    for (const entry of addList) {
+      // 成员项可填同伴别名或会话 sid（可选 @ 前缀）→ 解析；解析不到 → roomMemberOffline（须可解析才能拉入）。
+      const ident = await resolveIdentity(entry)
+      if (!ident) throw new Error(roomMemberOffline(entry))
+      // presence fromSid=操作者 sid（self-skip 稳定身份，与 from 别名配对）；sid=被加入成员 sid（成员/水位）；whoAlias=展示名。
+      if (await addMember({ rid, sid: ident.sid, presence: true, fromAlias: from, fromSid: sid, whoAlias: ident.alias })) added.push(ident.alias)
     }
     const removed = []
-    for (const alias of remList) {
-      const targetSid = await sidForAlias(alias)
-      if (!targetSid) continue // 解析不到 → 已不在（leave 已离线者）：幂等跳过，不报错
-      if (await removeMember({ rid, sid: targetSid, presence: true, fromAlias: from, fromSid: sid, whoAlias: alias })) removed.push(alias)
+    for (const entry of remList) {
+      const ident = await resolveIdentity(entry)
+      if (!ident) continue // 解析不到 → 已不在（leave 已离线者）：幂等跳过，不报错
+      if (await removeMember({ rid, sid: ident.sid, presence: true, fromAlias: from, fromSid: sid, whoAlias: ident.alias })) removed.push(ident.alias)
     }
     diag(`room members rid=${rid} by=${from} add=${added.join(',')} remove=${removed.join(',')}`)
     return roomMembersUpdated({ rid, added, removed })
@@ -367,10 +385,12 @@ export const handlers = {
 }
 
 // MCP 边界校验：zod（从插件 node_modules 加载）用 .regex() 在协议层就拒掉非法别名（结构化报错，
-// 与 handler 里的 assertAlias 路径穿越防御互为纵深）。to 的别名正则同时容纳 "broadcast"。
-const aliasField = z.string().regex(/^[a-z0-9-]+$/, '别名仅允许小写字母、数字、连字符')
-// send 的 to：别名 / "broadcast" / "#房间名"（§2.1 前缀消歧）——比 aliasField 多容 # 前缀。
-const sendToField = z.string().regex(/^(#[a-z0-9][a-z0-9_-]*|[a-z0-9-]+)$/, 'to：别名 / "broadcast" / "#房间名"')
+// 与 handler 里的 assertAlias 路径穿越防御互为纵深）。
+// identityField：身份输入（同伴别名或会话 sid，可选 @ 前缀）。sid 含大写（ULID）→ 字符集 [A-Za-z0-9_-]；禁 / : . 控制字符（redis key 注入安全）。
+// __project__ 等保留 token 亦被此集容纳（list_rooms as 复用）。as/sender/lock-to/成员项均用之。
+const identityField = z.string().regex(/^@?[A-Za-z0-9_-]+$/, '身份：同伴别名或会话 sid，可加 @ 前缀（字母数字与 _ - ）')
+// send 的 to：身份（别名/sid，可选 @）/ "broadcast" / "#房间名"（§2.1 前缀消歧）——比 identityField 多容 # 前缀。
+const sendToField = z.string().regex(/^(#[a-z0-9][a-z0-9_-]*|@?[A-Za-z0-9_-]+)$/, 'to：同伴别名或 sid（可加 @）/ "broadcast" / "#房间名"')
 // 房间名（rid）：小写字母数字起始 + 下划线/连字符（与别名同形，寻址靠 #/@ 前缀区分）。
 const roomField = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, '房间名仅允许小写字母数字、下划线、连字符，须字母数字起始')
 // 锁资源前缀：协议层先拒控制字符/反斜杠/绝对路径前导；canonicalizeResource 再做 normalize + 逃逸断言。
@@ -396,18 +416,18 @@ export function buildServer() {
   const dQuery = descQuery()
   server.registerTool('query',
     { description: dQuery.summary,
-      inputSchema: { channel: z.string().regex(/^(broadcast|inbox|room:[a-z0-9][a-z0-9_-]*)$/, 'channel：broadcast / inbox / room:<房间名>').describe(dQuery.params.channel), as: aliasField.optional().describe(dQuery.params.as), sender: aliasField.optional().describe(dQuery.params.sender), unanswered: z.boolean().optional().describe(dQuery.params.unanswered), contains: z.string().optional().describe(dQuery.params.contains), before: z.string().optional().describe(dQuery.params.before), after: z.string().optional().describe(dQuery.params.after), offset: z.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: z.number().int().positive().optional().describe(dQuery.params.limit) } },
+      inputSchema: { channel: z.string().regex(/^(broadcast|inbox|room:[a-z0-9][a-z0-9_-]*)$/, 'channel：broadcast / inbox / room:<房间名>').describe(dQuery.params.channel), as: identityField.optional().describe(dQuery.params.as), sender: identityField.optional().describe(dQuery.params.sender), unanswered: z.boolean().optional().describe(dQuery.params.unanswered), contains: z.string().optional().describe(dQuery.params.contains), before: z.string().optional().describe(dQuery.params.before), after: z.string().optional().describe(dQuery.params.after), offset: z.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: z.number().int().positive().optional().describe(dQuery.params.limit) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.query(a) }] }))
   const dLock = descLock()
   server.registerTool('lock',
     { description: dLock.summary,
-      inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note), notify: z.enum(['one', 'all']).optional().describe(dLock.params.notify), to: aliasField.optional().describe(dLock.params.to) } },
+      inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note), notify: z.enum(['one', 'all']).optional().describe(dLock.params.notify), to: identityField.optional().describe(dLock.params.to) } },
     async (a, extra) => ({ content: [{ type: 'text', text: await handlers.lock(a, extra?.signal) }] }))
   // ── 房间工具（B1，§5）。活动锁的只读查看已并入 list（lock_list 工具移除）。──
   const dLr = descListRooms()
   server.registerTool('list_rooms',
     { description: dLr.summary,
-      inputSchema: { as: z.string().regex(/^([a-z0-9-]+|__project__)$/, 'as：同伴别名 / "__project__"（全部房间）').optional().describe(dLr.params.as), search: z.string().optional().describe(dLr.params.search) } },
+      inputSchema: { as: identityField.optional().describe(dLr.params.as), search: z.string().optional().describe(dLr.params.search) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.list_rooms(a) }] }))
   const dLrm = descListRoomMembers()
   server.registerTool('list_room_members',
@@ -421,7 +441,7 @@ export function buildServer() {
   const dUrm = descUpdateRoomMembers()
   server.registerTool('update_room_members',
     { description: dUrm.summary,
-      inputSchema: { room: roomField.describe(dUrm.params.room), add: z.array(aliasField).optional().describe(dUrm.params.add), remove: z.array(aliasField).optional().describe(dUrm.params.remove) } },
+      inputSchema: { room: roomField.describe(dUrm.params.room), add: z.array(identityField).optional().describe(dUrm.params.add), remove: z.array(identityField).optional().describe(dUrm.params.remove) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.update_room_members(a) }] }))
   return server
 }

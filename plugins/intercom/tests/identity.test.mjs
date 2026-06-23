@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { generateAlias, writeSelf, readSelf, aliasForSession, resolveAlias, ensureSessionRegistered } from '../lib/identity.mjs'
+import { generateAlias, writeSelf, readSelf, aliasForSession, resolveAlias, ensureSessionRegistered, resolveIdentity } from '../lib/identity.mjs'
 import { ADJECTIVES, ANIMALS } from '../lib/aliases.mjs'
 import { getAliasStore, getRoomStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -66,6 +66,25 @@ test('self 往返', async () => {
   assert.equal((await readSelf('s1')).alias, 'amber-fox')
   assert.equal(await aliasForSession('s1'), 'amber-fox')
   assert.equal(await aliasForSession('nope'), null)
+})
+
+// ── resolveIdentity：身份输入（别名 / sid，可选 @）→ {sid, alias}，别名优先；未知 → null ──
+test('resolveIdentity：别名→{sid,alias}；sid→{sid,alias}；@ 前缀剥除；未知/非法→null', async () => {
+  await claimAlias('amber-fox', 's1'); await writeSelf('s1', 'amber-fox') // 完整身份：alias 认领 + self 记录
+  // ① 活别名 → 解析出持有者 sid
+  assert.deepEqual(await resolveIdentity('amber-fox'), { alias: 'amber-fox', sid: 's1' })
+  // ② 已知会话 sid → 反查展示名
+  assert.deepEqual(await resolveIdentity('s1'), { sid: 's1', alias: 'amber-fox' })
+  // ③ @ 前缀剥除后等价（别名与 sid 两路都剥）
+  assert.deepEqual(await resolveIdentity('@amber-fox'), { alias: 'amber-fox', sid: 's1' })
+  assert.deepEqual(await resolveIdentity('@s1'), { sid: 's1', alias: 'amber-fox' })
+  // ④ 既非活别名也非已知 sid → null（调用方按语境报错）
+  assert.equal(await resolveIdentity('ghost'), null)
+  // ⑤ 非法字符集（路径穿越/控制字符）→ null（charset 守卫，绝不当 redis key）
+  assert.equal(await resolveIdentity('../../etc/passwd'), null)
+  assert.equal(await resolveIdentity('a:b'), null)
+  assert.equal(await resolveIdentity(''), null)
+  assert.equal(await resolveIdentity(null), null)
 })
 
 // ── 别名注册自愈（CRITICAL bug 修复，§6/§9）：SessionStart 单发若没打中，工具调用经 resolveAlias 自愈注册 ──

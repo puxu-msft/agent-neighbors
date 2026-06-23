@@ -103,6 +103,16 @@ t('release notify=one to=X → 交接给 X；X 持有、订阅清；释放方得
   assert.equal(inbox[0].wake, true, '通知须 wake:true')
   assert.match(inbox[0].body, /交接给你/)
 })
+t('release notify=one to=<sid>（身份输入）→ 按 sid 匹配订阅者交接', async () => {
+  await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
+  const t = T({ path: 'src/auth' })
+  await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
+  await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
+  // to 填 jade-owl 的 sid（s B）而非别名 → chooseHandoffTarget 按 s.sid 匹配
+  const out = await asAlias('sA', () => handlers.lock({ action: 'release', path: 'src/auth', notify: 'one', to: 'sB' }))
+  assert.match(out, /交接给 jade-owl|已把/, 'to=sid → 交接给该订阅者（展示别名）')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, 'jade-owl 现持有')
+})
 t('release notify=one 无合格订阅者 → 退化 all（锁释放）', async () => {
   await registerActive('amber-fox', 'sA')
   const t = T({ path: 'src/auth' })

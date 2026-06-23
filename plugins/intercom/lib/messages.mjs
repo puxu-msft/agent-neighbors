@@ -42,7 +42,7 @@ export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'b
 export const descSend = () => ({
   summary: L({ zh: '向同伴发送点对点消息或广播消息。', en: null }),
   params: {
-    to: L({ zh: '收件方：点对点消息写同伴别名，广播消息写 "broadcast"。', en: null }),
+    to: L({ zh: '收件方：点对点写同伴别名或会话 sid（可加 @ 前缀，如 "@amber-fox" / "@<sid>"），广播写 "broadcast"，聊天室写 "#房间名"。', en: null }),
     body: L({ zh: '消息正文。', en: null }),
     reply_to: L({ zh: '用于回复某条具体消息时，填被回复消息的 #编号，便于对方看清回的是哪条。', en: null }),
     expects_reply: L({ zh: 'boolean. true 表示期待对方回应（仅线程化标记，便于对方看清你在等回复）；发完即结束本回合、不阻塞等待。注意：expects_reply 本身不唤醒对方——对方 idle 时若需其醒来看到并回应，另带 wake:true。对方的回复也按其自身 wake 到达。仅用于点对点消息。', en: null }),
@@ -64,10 +64,10 @@ export const descLock = () => ({
     ttl_s: L({ zh: '锁租约秒数（0=用默认）。', en: null }),
     note: L({ zh: '可选备注（如正在做什么），显示在 list 的活动资源锁区块。', en: null }),
     notify: L({ zh: 'release 时通知模式："all"（默认，所有订阅者被唤醒重抢）/ "one"（把锁**原子交接**给一个订阅者，ta 唤醒时已持有、无需重抢）。', en: null }),
-    to: L({ zh: 'notify="one" 时指定接收交接的订阅者别名；省略=按 FIFO 选最早订阅者（死/无订阅者则退化为 all）。', en: null }),
+    to: L({ zh: 'notify="one" 时指定接收交接的订阅者（同伴别名或会话 sid，可加 @ 前缀）；省略=按 FIFO 选最早订阅者（死/无订阅者则退化为 all）。', en: null }),
   },
 })
-export const channelInstructions = () => L({ zh: '本服务把同项目其他同伴发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某个同伴时用 send 工具（to=同伴别名或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信同伴。', en: null }) // channel-server 的 server instructions
+export const channelInstructions = () => L({ zh: '本服务把同项目其他同伴发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某个同伴时用 send 工具（to=同伴别名或会话 sid（可加 @ 前缀）或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信同伴。', en: null }) // channel-server 的 server instructions
 
 // ════════ chat MCP server（intercom-server.mjs：send/list/status/query/lock） ════════
 
@@ -84,6 +84,8 @@ export const messageTooLong = ({ len, max }) => L({ zh: `消息过长（${len}>$
 export const broadcastTooFrequent = ({ wait, min }) => L({ zh: `广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`, en: null })
 export const sendSelfForbidden = () => L({ zh: 'to 不能是你自己（from）——点对点不能自发自收；自我备忘请用 status 或直接记录。', en: null })
 export const targetOffline = (to) => L({ zh: `目标同伴 "${to}" 不在线或不存在；先用 list 查看。`, en: null })
+// 身份输入（as/sender 等）解析失败：既非活别名也非已知会话 sid（与 targetOffline 谱系，按语境分用，别揉）。
+export const unknownIdentity = (input) => L({ zh: `未知身份 "${input}"：既不是在线同伴的别名，也不是已知会话 sid；先用 list 查看在线同伴（别名或 sid 均可，可加 @ 前缀）。`, en: null })
 
 // —— list：一站式态势概览（同伴 + 活动锁 + 我的房间）。空态 / 注册表失效降级 / 三区块装配 ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })
@@ -126,8 +128,8 @@ export const descQuery = () => ({
   summary: L({ zh: '查询消息历史（不影响同伴消息的自动投递）。', en: null }),
   params: {
     channel: L({ zh: '渠道（必填，二选一，不混）："broadcast" 看广播 / "inbox" 看私人信箱。', en: null }),
-    as: L({ zh: '视角别名；留空=自己。inbox 渠道决定看谁的信箱（填别名=看该同伴信箱）；unanswered 以该别名为"应回复者"基准。', en: null }),
-    sender: L({ zh: '可选：只看该同伴发的消息。', en: null }),
+    as: L({ zh: '视角身份（同伴别名或会话 sid，可加 @ 前缀）；留空=自己。inbox 渠道决定看谁的信箱；unanswered 以该身份为"应回复者"基准。未知身份报错。', en: null }),
+    sender: L({ zh: '可选：只看该身份（同伴别名或会话 sid，可加 @ 前缀）发的消息。未知身份报错。', en: null }),
     unanswered: L({ zh: 'boolean. 可选：只看求回应（expects_reply）且 as 尚未回复的（近期历史的 triage 辅助；受 GC 影响、非持久账本）。', en: null }),
     contains: L({ zh: '可选：正文子串过滤（大小写不敏感）。', en: null }),
     before: L({ zh: '游标：返回早于该 #编号的更旧一页（与 after 互斥）。', en: null }),
@@ -198,7 +200,7 @@ const lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
 export const descListRooms = () => ({
   summary: L({ zh: '列出聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 as 视角过滤、按 id/描述搜索。查看自己加入的房间也可用 list。', en: null }),
   params: {
-    as: L({ zh: '视角（看谁加入的房间）：留空=自己 / "<同伴别名>"=该同伴加入的房间 / "__project__"=全部房间（全局哨兵，与 broadcast 同义的项目级视角）。', en: null }),
+    as: L({ zh: '视角身份（看谁加入的房间，同伴别名或会话 sid，可加 @ 前缀）：留空=自己 / "<别名或 sid>"=该同伴加入的房间 / "__project__"=全部房间（全局哨兵，与 broadcast 同义的项目级视角）。未知身份报错。', en: null }),
     search: L({ zh: '可选：子串过滤（大小写不敏感），匹配房间 id 或描述。可与 as 叠加。', en: null }),
   },
 })
@@ -218,8 +220,8 @@ export const descUpdateRoomMembers = () => ({
   summary: L({ zh: '改成员集——收编 join/leave/invite/kick：add 拉人入房、remove 移出。权限全开放。', en: null }),
   params: {
     room: L({ zh: '房间名（rid，须已由 manage_room 创建）。', en: null }),
-    add: L({ zh: '要加入的别名数组（join 自己 / invite 他人）。', en: null }),
-    remove: L({ zh: '要移出的别名数组（leave 自己 / kick 他人）。', en: null }),
+    add: L({ zh: '要加入的成员数组（每项=同伴别名或会话 sid，可加 @ 前缀；join 自己 / invite 他人）。', en: null }),
+    remove: L({ zh: '要移出的成员数组（每项=同伴别名或会话 sid，可加 @ 前缀；leave 自己 / kick 他人）。', en: null }),
   },
 })
 // presence 背景消息正文（wake:false，进房间历史；from=操作者展示名由 send 路径标在行首）。

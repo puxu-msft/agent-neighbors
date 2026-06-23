@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 import { getSessionStore } from './storage/index.mjs'
 import { ADJECTIVES, ANIMALS } from './aliases.mjs'
-import { claimAlias, pickAndClaimAlias } from './alias-claim.mjs'
+import { claimAlias, pickAndClaimAlias, sidForAlias } from './alias-claim.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { joinProjectRoom } from './room.mjs'
 
@@ -27,6 +27,25 @@ export async function writeSelf(sid, alias) {
 }
 export async function readSelf(sid) { return getSessionStore().readSelf(sid) }
 export async function aliasForSession(sid) { return (await readSelf(sid))?.alias ?? null }
+
+// 身份解析（§2.1 寻址）：把一个「身份输入」——同伴别名 **或** 会话 sid，可选 `@` 前缀（"@这是同伴" 标记，
+// 类比 `#房间`，剥除后无语义差）——解析成 { sid, alias }。供所有收别名的输入位统一接受 sid（as/sender/to/成员…）。
+// 解析顺序（别名优先，与 query 的 as= 留空=自己同轴）：
+//   ① 是活别名（sidForAlias 命中）→ { alias: x, sid: 持有者 sid }；
+//   ② 是已知会话 sid（aliasForSession 有 self 记录）→ { sid: x, alias: 展示名 }；
+//   ③ 都不是 → null（调用方按各自语境报错：send→targetOffline / 成员→roomMemberOffline / as,sender→unknownIdentity）。
+// charset 纵深：剥 @ 后须匹配身份字符集（别名 ⊂ sid 字符集 [A-Za-z0-9_-]）；非法 → null（不拿去当 redis key，zod 已先拦）。
+const IDENTITY_TOKEN_RE = /^[A-Za-z0-9_-]+$/
+export async function resolveIdentity(input) {
+  if (typeof input !== 'string' || !input) return null
+  const x = input[0] === '@' ? input.slice(1) : input
+  if (!IDENTITY_TOKEN_RE.test(x)) return null
+  const sid = await sidForAlias(x)
+  if (sid) return { alias: x, sid } // x 是活别名
+  const alias = await aliasForSession(x)
+  if (alias) return { sid: x, alias } // x 是已知会话 sid
+  return null // 既非活别名也非已知 sid
+}
 
 // ───────────────────────────────────────────────────────────────────────────
 // 别名注册的「主动确保者」（§6/§9，与 deps bootstrap 自愈同模式）。

@@ -203,17 +203,17 @@ t('query 显示 #编号与回复标记（线程化）', async () => {
   assert.match(t, /#234567/, '原帖应有自身短号')
   assert.match(t, /↩#234567/, '回帖应标注回复了 #234567')
 })
-t('安全：query 的 as 含路径穿越被拒', async () => {
-  await assert.rejects(() => handlers.query({ channel: 'broadcast', as: '../../../../etc/x' }), /非法别名/)
+t('安全：query 的 as 含路径穿越被拒（charset 守卫 → 不当 key、未知身份报错）', async () => {
+  await assert.rejects(() => handlers.query({ channel: 'broadcast', as: '../../../../etc/x' }), /未知身份/)
 })
-t('安全：send 的 to 含路径穿越被拒', async () => {
+t('安全：send 的 to 含路径穿越被拒（charset 守卫 → 不当 key、目标不存在报错）', async () => {
   await registerActive('amber-fox', 's1')
-  await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /非法别名/)
+  await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /不在线或不存在/)
 })
 t('懒创建：list/query 空项目不抛错；send 自建落盘', async () => {
   assert.ok((await handlers.list({})).includes(noPeers()), 'list 空项目不抛错、同伴区块走空态文案')
-  assert.equal(await handlers.query({ channel: 'inbox', as: 'amber-fox' }), noMessages())
-  await registerActive('amber-fox', 's1') // send 前建发方 sid→别名映射
+  await registerActive('amber-fox', 's1') // 建视角/发方 sid→别名映射（query as 须为已知身份）
+  assert.equal(await handlers.query({ channel: 'inbox', as: 'amber-fox' }), noMessages()) // 已知身份的空信箱 → 不抛、noMessages
   await handlers.send({ to: 'broadcast', body: 'hi' })
   assert.equal((await listBroadcast())[0].body, 'hi')
 })

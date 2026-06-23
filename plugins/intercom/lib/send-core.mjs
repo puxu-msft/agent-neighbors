@@ -3,7 +3,7 @@
 import { assertAlias } from './paths.mjs'
 import { getMessageStore, getRoomStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
-import { sidForAlias } from './alias-claim.mjs'
+import { resolveIdentity } from './identity.mjs'
 import { isRoomClosed, assertRid, PROJECT_RID } from './room.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
@@ -50,14 +50,17 @@ export async function sendMessage({ from, fromSid = null, to, body, reply_to = n
     if (await isRoomClosed(rid)) throw new Error(roomSendClosed(rid))
     await rs.post(rid, row); base = sentRoom({ from, rid, id: shortRef(row.id) })
   } else {
-    assertAlias(to)
-    if (to === from) throw new Error(sendSelfForbidden())
-    if (!(await onlineAliases()).some((o) => o.alias === to)) throw new Error(targetOffline(to))
-    // 信箱按 sid keyed（§2.1）：收件别名 → 当前持有者 sid，投递到 inbox:<sid>。解析不到（未认领/离线）
-    // → 维持 targetOffline 行为（上面的在线门通常已挡下，此处守竞态：在线但 claim 记录刚消失）。
-    const toSid = await sidForAlias(to)
-    if (!toSid) throw new Error(targetOffline(to))
-    await getMessageStore().post({ kind: 'inbox', sid: toSid, box: 'new' }, row); base = sentP2p({ from, to, id: shortRef(row.id), expects_reply })
+    // p2p：to 是身份（同伴别名或会话 sid，可选 @ 前缀，§2.1）→ 解析成 {sid, alias}。
+    const ident = await resolveIdentity(to)
+    if (!ident) throw new Error(targetOffline(to)) // 既非活别名也非已知 sid
+    const toAlias = ident.alias, toSid = ident.sid
+    // 自发自收禁止：按 sid 比（稳定身份）；缺 fromSid 时回退比 alias。
+    if ((fromSid && toSid === fromSid) || toAlias === from) throw new Error(sendSelfForbidden())
+    // 在线门：在线发现按 alias 集判（解析出的展示名）。
+    if (!(await onlineAliases()).some((o) => o.alias === toAlias)) throw new Error(targetOffline(to))
+    // 信箱按 sid keyed（§2.1）：投递到 inbox:<toSid>。row.to 存解析出的别名（展示一致：query/投递渲染 from→to 用别名而非原始 sid/@输入）。
+    row.to = toAlias
+    await getMessageStore().post({ kind: 'inbox', sid: toSid, box: 'new' }, row); base = sentP2p({ from, to: toAlias, id: shortRef(row.id), expects_reply })
   }
   diag(`send id=${row.id} ${from}→${to} len=${text.length}${expects_reply ? ' expects_reply=1' : ''}${reply_to ? ` reply_to=${reply_to}` : ''}`)
   // §8.1 reply 消解：expects_reply 仅线程化，无等待武装。回复作为普通消息按其 wake 经 channel/钩子自然到达；
