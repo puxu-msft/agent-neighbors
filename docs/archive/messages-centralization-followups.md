@@ -37,8 +37,8 @@
 ## 双语 + 模板化增强阶段（2026-06-17，indigo-bear）
 
 > **状态：阶段0 完成（结构 + 全量 zh + en 回退）。** 全量 502/502 绿。en 内容分批补属阶段1+（见下）。
-> spec：[`docs/superpowers/specs/2026-06-17-messages-template-engine-design.md`](specs/2026-06-17-messages-template-engine-design.md)；
-> plan：[`docs/superpowers/plans/2026-06-17-messages-bilingual-template-engine.md`](plans/2026-06-17-messages-bilingual-template-engine.md)。
+> spec：[`docs/archive/specs/2026-06-17-messages-template-engine-design.md`](specs/2026-06-17-messages-template-engine-design.md)；
+> plan：[`docs/archive/plans/2026-06-17-messages-bilingual-template-engine.md`](plans/2026-06-17-messages-bilingual-template-engine.md)。
 
 在 A–H 集中化（具名目录、语境变体不揉）之上，按用户四项增强重构：
 

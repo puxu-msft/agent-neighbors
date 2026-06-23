@@ -1,8 +1,11 @@
 # Neighbors 跨 worktree 作用域 实现计划
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 加 opt-in `SCOPE=repo`，使同一 git 仓库的多 worktree 会话共享一个 neighbors 空间，当时默认仍是 `worktree`。
+> **现状：能力沿用、默认已反转——** `SCOPE` 配置仍在（ARCHITECTURE §4/§13），但**默认值已从 `worktree` 翻转为 `repo`**（同仓库所有 worktree/克隆/机器共享是当前主路径，跨机协作；`worktree` 降为 opt-in）。锚定实现也从 FS 目录迁到 Redis（同伴等价 ⟺ namespace 相同，namespace=git 根提交哈希）；esbuild bundle 已删（Task 3 的 `npm run build`/`.bundle.mjs` 不再适用）。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > REQUIRED SUB-SKILL：subagent-driven-development。TDD。显式路径跑测试。
 
-**Goal:** 加 opt-in `SCOPE=repo`，使同一 git 仓库的多 worktree 会话共享一个 neighbors 空间；默认 `worktree`（现行为）不变。
+**Goal:** 加 opt-in `SCOPE=repo`，使同一 git 仓库的多 worktree 会话共享一个 neighbors 空间；~~默认 `worktree`（现行为）不变~~（现：默认已反转为 `repo`，`worktree` 成 opt-in）。
 
 **Spec:** `docs/archive/specs/2026-06-13-neighbors-worktree-scope-design.md`（已评审修订，含 CRITICAL-1 的 `.mcp.json` 转发 + 双侧 opt-in）
 

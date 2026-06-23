@@ -1,5 +1,8 @@
 # Neighbors 懒创建实现计划（消除占位文件/目录）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 让任何文件/目录只在实际写入时创建，do-nothing 会话仅落 `.self`（+有历史广播时的游标）。
+> **现状：概念沿用、FS 实现已被取代——** 「惰性创建」原则仍在（只在实际写入时建、只启动不收发的会话仅登记 self；见 ARCHITECTURE §5），但实现已从 FS 目录（`.self/`/`.cursors/`/`inbox/<别名>/{new,cur}`/`moveMessage` 建 cur）整体迁到 Redis 端口：无目录可建，self 是 sid-keyed Redis 记录、私信去重靠 maildir `claim`（new→cur 单 Lua 原子）。esbuild bundle（Task 3 的 `npm run build` / `*.bundle.mjs`）已删，源即唯一真值。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > REQUIRED SUB-SKILL：subagent-driven-development。步骤用 `- [ ]`。TDD：测试先行→FAIL→实现→PASS→commit。显式路径跑测试。
 
 **Goal:** 任何文件/目录只在实际写入时创建。do-nothing 会话仅落 `.self/<sid>.json`（+ 有历史广播时的游标）。
@@ -189,7 +192,7 @@ git commit -m "fix: SessionStart 懒化——不建占位 inbox/status/游标，
 
 ---
 
-## Task 3: MCP 处理器去 eager + bundle 重建 + 端到端去重守护
+## Task 3: MCP 处理器去 eager + ~~bundle 重建~~（现：无 bundle，源即真值）+ 端到端去重守护
 
 **Files:** Modify `mcp/neighbors-server.mjs`、`mcp/neighbors-server.bundle.mjs`、`scripts/lib/paths.mjs`、`tests/integration-two-sessions.test.mjs`、`tests/mcp-server.test.mjs`
 

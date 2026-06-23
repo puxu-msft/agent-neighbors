@@ -1,5 +1,8 @@
 # Neighbors P1 设计：`/neighbors` 命令 + 协作 skill（已纳入设计评审修订）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定了一个自动触发的协作 skill + 一个手动 NL 直通命令，引导会话报状态/查重/协调。
+> **现状：部分沿用、部分被取代——**「自动协作 skill + 手动命令」概念沿用至今，但全部命名已改：skill `neighbors-coordination`→`intercom-coordination`、命令 `/neighbors:neighbors`→`/intercom:intercom`、MCP 工具 `neighbors_send/list/status/read`→去前缀的 `send`/`list`/`status`/`query`（`read`→`query`）、工具 id `mcp__plugin_neighbors_neighbors__*`→`mcp__plugin_intercom_chat__*`。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 - 状态：设计已评审修订，待实现
 - 日期：2026-06-13
 - 关联：主设计 `2026-06-12-neighbors-design.md`（v2.1）
@@ -9,7 +12,7 @@
 经 `ecc:architect` 评审，采纳多数意见；**两处对评审意见做了反驳/修正**（核查而非照单全收）：
 
 - **采纳**：命令改为 NL 直通而非 `$0` 前缀分发（分发是用 prose 重造参数解析，脆弱）；收紧 skill 触发描述（按具体信号触发 + 明确"solo 任务跳过"）；正文内联工具参数名（`from/to/body/text/as`）；诚实记录命令路径的身份退化并指示"重读会话启动别名"；加强资产测试断言；补 README。
-- **反驳 1（工具名格式）**：评审断言工具 id 为 `mcp__neighbors__neighbors__*`。但本会话实际观察到的格式是 `mcp__plugin_<plugin>_<server>__<tool>`（如 `mcp__plugin_serena_serena__find_symbol`、`mcp__plugin_ecc_exa__web_search_exa`）。故证据导向的 id 应为 `mcp__plugin_neighbors_neighbors__<tool>`，而非评审猜测值。安装后实测确认为准。
+- **反驳 1（工具名格式）**：评审断言工具 id 为 `mcp__neighbors__neighbors__*`。但本会话实际观察到的格式是 `mcp__plugin_<plugin>_<server>__<tool>`（如 `mcp__plugin_serena_serena__find_symbol`、`mcp__plugin_ecc_exa__web_search_exa`）。故证据导向的 id 应为 ~~`mcp__plugin_neighbors_neighbors__<tool>`~~（现：`mcp__plugin_intercom_chat__<tool>`），而非评审猜测值。安装后实测确认为准。
 - **反驳 2（影响夸大）**：评审称"省略 allowed-tools 会让每次主动调用都弹权限，扼杀采用"。实际 Claude Code 会**缓存工具批准**，至多每工具一次性提示，非每次。故 allowed-tools 是优化项而非采用关键；可省略并接受一次性提示。
 
 ## 1. 目标

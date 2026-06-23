@@ -1,8 +1,12 @@
 # Storage Abstraction — Plan 1A: Foundations + FS Adapters + Contract Tests
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本计划引入存储端口抽象（当时 5 个端口）+ 文件系统（FS）后端适配器 + 可复用契约测试，为后续 Redis 化与消费者切换铺路。
+> **现状：部分沿用、部分被取代——端口抽象主线已实现且当前（现为 6 端口），但本计划的 FS 适配器、`common/lib/storage/` 路径、`KVStore`/`LivenessStore` 端口与「阶段 1 仅 fs」均已被取代。** 阶段1 收口后 **Redis 成为唯一后端、FS 后端整体删除**；端口降为 6（`KVStore`→内部 `kvbase`、`LivenessStore`→并入 `SessionStore`）；`common/lib/`→`plugins/intercom/lib/`。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：FS 适配器（`storage/fs/*.mjs`）、`common/lib/storage/`、`KVStore`/`LivenessStore` 端口、`broadcastDir()` 等 FS 路径——均不再适用。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Introduce five storage ports (Message/Lock/KV/Liveness/Watch) with filesystem-backed adapters and per-port contract tests, without rewiring any production consumer yet.
+**Goal:** ~~Introduce five storage ports (Message/Lock/KV/Liveness/Watch) with filesystem-backed adapters~~ (现：端口降为 6——`KVStore` 降为内部 `kvbase`、`LivenessStore` 并入 `SessionStore`；FS 后端已整体删除，唯一后端为 Redis) and per-port contract tests, without rewiring any production consumer yet.
 
 **Architecture:** New `common/lib/storage/` package: a logical-key vocabulary (`keys.mjs`), a per-key async mutex (`mutex.mjs`), five FS adapters under `storage/fs/`, and a backend factory (`storage/index.mjs`, FS-only in this plan; rejects `redis` until Plan 2). Adapters are thin async wrappers over the proven primitives in `store.mjs`/`paths.mjs`, exposing the *semantic* port API (incl. `seq`-agnostic ordering token `_order`, lease-guarded `steal`, single-clock `freshness`, `patch`/`casNumber`/`incr`). Contract tests are written as reusable functions so Plan 2 can replay them against Redis.
 

@@ -1,5 +1,9 @@
 # Neighbors 死会话元数据 GC 设计（已纳入设计评审修订）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定了清理「已死且逾 30 天无 SessionStart」会话残留元数据，并修了 CRITICAL 自删 bug（无条件跳过 currentSid + 每启刷新 mtime）。
+> **现状：部分沿用、部分被取代——**死会话 GC 概念 + 安全约束（跳过 currentSid/活会话/注册表空整体跳过/别名复用守卫）沿用至今，但**底层从「FS 文件 + mtime 陈旧门」迁到「Redis sid-keyed 键 + 服务端时钟 ageMs」**：残留键现为 `session:self:<sid>`/`session:status`/`session:cont`/信箱 + 房间残留（双水位 + 成员集），纯领域 over 端口（无 readdir/unlink/stat）；别名认领由独立 `gcAliasClaims` 经 lease 守卫清。**`.self` mtime 刷新门已被 server-clock `beat_ts` 取代**，sid-keyed 存储更使「别名复用守卫」对 self/cursor 不再必要（每会话有自己 sid 的信箱）。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §12 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`.self/<sid>.json`、`.cursors/<sid>.json`、`inbox/<别名>/`、mtime 陈旧门、`readdirSync`/`unlinkSync` 直接 FS 操作。
+
 - 状态：设计已评审修订，待实现
 - 日期：2026-06-13
 - 关联：主设计 `2026-06-12-neighbors-design.md`（v2.1）、`gc.mjs`
@@ -18,7 +22,7 @@
 
 清理**已死且 30 天内无任何 SessionStart**的会话遗留元数据，使长跑项目 `.claude/neighbors/` 不无限累积。**安全第一**：绝不删活会话/当前会话，不破坏 30 天内 resume，注册表故障时不误删。
 
-死会话残留：按 **sid**（`.self/<sid>.json`、`.cursors/<sid>.json`、`.cursors/<sid>.cont.json`）、按 **别名**（`status/<别名>.json`、`inbox/<别名>/`）。
+死会话残留：~~按 **sid**（`.self/<sid>.json`、`.cursors/<sid>.json`、`.cursors/<sid>.cont.json`）、按 **别名**（`status/<别名>.json`、`inbox/<别名>/`）~~（现：全为 Redis sid-keyed 键 `session:self/status/cont:<sid>`+信箱+房间残留；别名认领键 `alias:<别名>` 由 `gcAliasClaims` 独立清）。
 
 ## 2. 安全约束
 

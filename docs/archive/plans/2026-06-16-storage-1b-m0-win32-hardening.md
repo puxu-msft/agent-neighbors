@@ -1,5 +1,8 @@
 # Plan 1B-M0 — Win32/NTFS FS Hardening
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** storage-1b 阶段1（6 端口存储抽象）的 M0 里程碑：把 FS 后端在原生 Win32/NTFS 上做正确（rename 非单胜出、EPERM 重试），不动 POSIX 行为。
+> **现状：已实现、其后整体不再适用——** 6 端口存储抽象已落地，但其后 **FS 后端被整体删除、Redis 成唯一后端**，故本计划针对 FS 的 H1/H2（`atomicWriteJson` rename 重试、`claim` 的 O_EXCL 单胜出、`createJsonExclusive`、NTFS/9p 语义）**随 FS 删除而失效**——Redis 下单胜出靠单 Lua（`CLAIM_LUA`）、`common/lib/` 已迁 `plugins/intercom/lib/`。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §5 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > Bite-sized TDD plan. Executed in worktree `feat/storage-1b`. Adapter/store-internal only — no consumer cutover; the existing suite must stay green throughout.
 
 **Goal:** Make the FS storage layer correct on native Win32/NTFS (jade-vole's real-NTFS findings) without changing POSIX behavior (zero-cost on POSIX — never enters the retry/marker-contention branch).
@@ -141,7 +144,7 @@ git commit -m "fix(storage): claim 改 O_EXCL 仲裁单一胜出（Win32 rename 
 
 ## Task 3: Spec — "Windows 注意事项"
 
-**Files:** Modify `docs/superpowers/specs/2026-06-16-storage-abstraction-design.md`
+**Files:** Modify `docs/archive/specs/2026-06-16-storage-abstraction-design.md`
 
 - [ ] **Step 1: Append a section** near the end (before §14 风险与回退, or after §11):
 
@@ -157,7 +160,7 @@ FS 后端默认 POSIX 语义；以下两点使其可移植到 Win32 原生 NTFS�
 
 - [ ] **Step 2: Commit** (pathspec):
 ```bash
-git commit -m "docs(storage): spec 增 Windows/NTFS 注意事项（rename 非单胜出 + EPERM 重试 + 勿放 /mnt/c）" -- docs/superpowers/specs/2026-06-16-storage-abstraction-design.md
+git commit -m "docs(storage): spec 增 Windows/NTFS 注意事项（rename 非单胜出 + EPERM 重试 + 勿放 /mnt/c）" -- docs/archive/specs/2026-06-16-storage-abstraction-design.md
 ```
 
 ---

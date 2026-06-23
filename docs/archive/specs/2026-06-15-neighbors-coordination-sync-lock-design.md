@@ -1,5 +1,11 @@
 # Neighbors 协作增强设计 v4（定稿）：同步请求/应答 + 资源区段锁 + 心跳
 
+# Neighbors 协作增强设计 v4（定稿）：同步请求/应答 + 资源区段锁 + 心跳
+
+> ⚠️ **已归档·时点快照(仅供溯源)。** 这是锁/心跳/同步请求的早期定稿（5 路 audit + 3 路心跳复审）：架在「一般化条件 watcher（`watch.mjs` 注入谓词）+ 心跳寄生 `.self` + transient watcher 武装/打拍」上，等待 = 工具返回武装命令 + 会话 `Bash(run_in_background)` 武装 + 让出回合。
+> **现状：部分沿用、等待机制整体被取代——**资源区段锁（advisory，path 前缀冲突 + 捕获-rename steal 的 POC 结论）、三态存活（ENGAGED/AMBIGUOUS/DEAD）、`canonicalizeResource`/分段重叠等承重原语沿用至今，但**整个「watcher 武装 + transient watcher + reply-wait」子系统已删除、被 channel 中心架构取代**：`lock(wait)` 改为**同步阻塞 MCP handler**（`WatchPort.waitForChange`，后去自定超时、接 MCP abort），`send(expects_reply)` 消解为**纯线程化标记**（无等待机械），唤醒收口到 **channel 推送 + MCP-beat 单一存活源**；锁后增 **op/path 双命名空间 + 订阅 + 原子交接（06-17）+ subscribe-wake（06-23）**；存储迁 Redis（`locks/<id>.json`→`lock:<id>` 键、单 Lua 原子），FS `O_EXCL`+`rename` 契约已非主路径。工具名 `lock_acquire`/`lock_release`/`lock_list`→并入单 `lock(action=…)` + `lock_list` 并入 `list`。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §10/§11 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`watch.mjs` 的 `runWatcher`/`runCondition`、`watcher-run.mjs --reply-to/--lock-free`、transient watcher、reply-wait、`armReplyWait`、心跳寄生 `.self`（现 Redis SessionStore beat_ts）、`lock_acquire/release/list`、`MAX_TRANSIENT_WATCHERS`/`REQUEST_DEFAULT_TIMEOUT` 配置。
+
 > 状态：**定稿（5 路 audit + 3 路心跳复审，进入实现）**。实现后转时点快照，当前实现以 `docs/ARCHITECTURE.md` 为准。
 > 演进：v1→v2 五视角 audit 加固；v2→v3 引入心跳/意图/死锁检测；**v3→v4 复审后大幅简化**——心跳寄生 `.self`、只等待时打拍、砍死锁检测、锁租约由 beat 自动续约。审计记录 §11。
 > 底座：idle 唤醒（ARCHITECTURE §8）、inbox/`reply_to`（§4/§6）、在线发现/pid 验活（§5）、GC（§9）、配置（§10）。
@@ -13,7 +19,7 @@
 
 ## 1. 硬约束
 
-- 只有会话 `Bash(run_in_background)` 能武装 harness 跟踪任务；MCP/钩子不能代武装/唤醒。"等待"=工具返回武装命令 + 会话武装 + 让出回合。
+- ~~只有会话 `Bash(run_in_background)` 能武装 harness 跟踪任务；MCP/钩子不能代武装/唤醒。"等待"=工具返回武装命令 + 会话武装 + 让出回合。~~（现：`lock(wait)` 改同步阻塞 MCP handler、`expects_reply` 消解为线程化、唤醒经 channel 推送；watcher 武装模型已删。）
 - MCP 拿不到 session_id：身份用自报 alias，存活用心跳（§3）。
 - **进程级存活 ≠ Claude 循环在推进**（心跳天花板，§3）。
 
@@ -64,7 +70,7 @@ runWatcher(sid, { watchDirs, predicate, timeoutMs, tickMs, onTick }) → { why }
 
 ## 5. 资源区段锁（advisory，flat 工具）
 
-工具（API H1，扁平）：`lock_acquire(resource, wait=false, ttl_s?, note?, from)`、`lock_release(resource, from)`、`lock_list()`。**无 `lock_renew`**——租约由持有者 beat 自动续（下）。
+工具（API H1，扁平）：~~`lock_acquire(resource, wait=false, ttl_s?, note?, from)`、`lock_release(resource, from)`、`lock_list()`~~（现：合并为单 `lock(action="acquire"|"release"|"subscribe"|"unsubscribe", op|path, …)`，只读查看并入 `list`）。**无 `lock_renew`**——租约由持有者 beat 自动续（下）。
 
 - **身份/存活**：`from`=自报 alias。记录 `{ resource, holder_alias, acquired_ts, ttl_s, note }`（无 sid、无 renew_ts）。
 - **租约（复审综合）**：锁有效 ⟺ `isAlive(holder_alias)≠DEAD` **且** 持有者 `beat_ts` 在 `LOCK_HOLD_TTL`（分钟级，默认 1800）内新鲜（**或** `ttl_s>0` 时另受其约束）。持有者活动期 hook 自动刷 beat = 自动续约；空闲超 `LOCK_HOLD_TTL` 未活动 → 视同遗弃可回收。**免手动 renew**（API M2）。

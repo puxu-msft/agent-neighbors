@@ -1,12 +1,16 @@
 # Plan 1B — Consumer Cutover to Storage Ports (Roadmap)
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本路线图把每个既有消费者从裸 `store.mjs`/`paths.mjs` FS 原语切换到 Plan 1A 的 async 存储端口，并落地设计 spec 的行为变更（含 Win32/NTFS 加固）。
+> **现状：部分沿用、部分被取代——「消费者全部 over 存储端口」主线已实现且当前，但本计划里针对 FS 后端的内容（Win32/NTFS 加固 H1/H2、`channelmark`/`chancursor`/`idle-rewake` 去重子系统、`writeSelf` FS 直写）随 FS 后端整体删除而不再适用。** 后续 Redis 成为唯一后端、FS 删除；idle-rewake/channelmark/chancursor 去重子系统已随 channel-centric 架构删除；端口由 5 降为 6。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代：FS/Win32 加固、`channelmark`/`chancursor`/`idle-rewake`/`DELIVERY_MODE` 去重、`common/lib/`→`plugins/intercom/lib/`、`docs/superpowers/`→`docs/archive/`。
+
 > **Status:** roadmap / decomposition. Each milestone below becomes its OWN bite-sized executable plan (authored just-in-time, like 1A), because later milestones bind to interfaces earlier ones finalize. This file is the sequencing contract, not the step-by-step.
 
 **Goal:** Rewire every existing consumer off the raw `store.mjs`/`paths.mjs` FS primitives and onto the five async storage ports from Plan 1A, landing the intentional behavior changes from the design spec — without losing golden-puma's committed de-dup semantics, and hardening the FS layer for Win32 (jade-vole's real-NTFS findings).
 
 **Isolation:** Executed in git worktree `feat/storage-1b` (branched from local HEAD `8a068bb`, which contains 1A + golden-puma's de-dup). Independent index ⇒ no collision with `main`. Merge back when green; notify golden-puma before they resume lock/reply work.
 
-**Spec:** `docs/superpowers/specs/2026-06-16-storage-abstraction-design.md` (§5 correctness rules, §6 liveness, §6c addressability, §9 GC, §7a alias claim).
+**Spec:** `docs/archive/specs/2026-06-16-storage-abstraction-design.md` (§5 correctness rules, §6 liveness, §6c addressability, §9 GC, §7a alias claim).
 
 ---
 
@@ -96,7 +100,7 @@ Making a leaf storage call `async` ripples up to its callers, up to the entry po
 M0 first (isolated, de-risks pipeline). M1→M2 (KV before Message, since cursors/baselines are KV the Message layer reads). M3 (locks) independent of M1/M2, can run anytime after M0 but before M5 (watcher predicate). M4 (liveness) before M5 (watcher beat depends on LivenessStore) and feeds M3's `reclaimable` (keep PID fast-path until M4 lands the beat truth-source). M6 last (hooks + bundles tie everything; GC depends on liveness wide-window from M4 and alias from §7a). M7 merge.
 
 ## Per-milestone plan files (authored at execution time)
-`docs/superpowers/plans/2026-06-16-storage-1b-m{N}-<slug>.md`
+`docs/archive/plans/2026-06-16-storage-1b-m{N}-<slug>.md`
 
 ---
 

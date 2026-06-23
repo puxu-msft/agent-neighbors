@@ -1,5 +1,9 @@
 # 别名认领与锁子系统解耦 — 长远最优设计
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本文定了「把别名认领从 LockStore 键空间解耦、独立键空间 + 经原子 NX/casDelete 原语 + gcAliasClaims lease 守卫兜底回收」。
+> **现状:核心意图已实现、但落地端口形态被取代**——解耦本身已合入(别名认领独立键空间 `alias:<alias>`、由独立 `gcAliasClaims` 经 lease 守卫回收、不再寄生 LockStore,见 [`ARCHITECTURE.md`](../ARCHITECTURE.md) §5/§11)。但本文「§0/§1:把原语扩进 **KVStore 端口**、不抽新端口(YAGNI)」这一决策**在其后的 6 端口存储重构里被反转**——别名认领最终落为**独立的 `AliasStore` 端口**(`claim/read/sidForAlias/release/listClaims`,内部经 kvbase NX/casDelete),而原 `KvStore` 整体降为内部 `kvbase` 基座、不再是公开端口。FS 后端(本文 §1/§3/§4 的 `createJsonExclusive`/`captureUnlink`/`.claims/` 目录等)亦已随 Redis 单后端收口整体删除。当前实现以 ARCHITECTURE 为准,演进史见 [CHANGELOG](../../CHANGELOG.md)。
+> 本文含的已被取代命名/机制:`KVStore`/`getKvStore` 作公开端口、`keys.mjs`/`kvKey`(已删)、FS `.claims/` 目录与 `createJsonExclusive`/`captureUnlink`、键 `kv:alias:<alias>`(现 `alias:<alias>`)。
+
 > 状态:设计稿(2026-06-17)。前提:**不计迁移代价**,以长远结构最优为唯一目标。
 > 背景见 reviewer 建议与现状分析:alias-claim 当前寄生 LockStore 键空间,靠 `isLockRec` + Lua type-guard 双重跳过。
 
@@ -17,7 +21,7 @@ LockStore 与 alias-claim 在**底层原语**上完全同构,二者共享同一�
 
 alias-claim 只用 LockStore 的**最低层子集**(NX-create / read / 守卫删除),不碰任何「锁专属」上层。今天的耦合本质是:这组通用底层原语**只在 LockStore 端口上公开**,于是 alias-claim 被迫借住 lock 键空间,代价是 shape-guard 横切。
 
-**长远最优 = 把这组通用原语提升为 KVStore 端口的一等成员**,让 alias-claim 作为独立键空间的 KV 消费者,与锁物理隔离。
+~~**长远最优 = 把这组通用原语提升为 KVStore 端口的一等成员**,让 alias-claim 作为独立键空间的 KV 消费者,与锁物理隔离。~~（现:解耦如愿,但落地为**独立 `AliasStore` 端口**而非「扩 KVStore」——`KvStore` 反而降为内部 `kvbase` 基座,见 §5 反转说明与 ARCHITECTURE §5）
 
 ### 为何归属 KVStore 端口,而非新抽一个 `ClaimStore` 端口
 

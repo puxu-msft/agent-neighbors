@@ -1,12 +1,15 @@
 # read → query 重构设计（分页 / 游标 / 富过滤）
 
-> **状态：✅ 已实现并落 main（564/564 绿，经最终独立对抗复审 SHIP）。** 实现见 commits 3cfc1a5（querycore）→302df14/667b345（repliedRefsBy + GC 回归）→7d1db36（query 文案）→d8facc1（read→query handler+改名）→e79989e（删 read*）→ build/doc 收尾。实现计划：[`docs/superpowers/plans/2026-06-17-neighbors-query-redesign.md`](../plans/2026-06-17-neighbors-query-redesign.md)。
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定下把只读历史工具 `read` 重命名为 `query` 并增强（渠道分离、双模式分页、富过滤）。
+> **现状：已实现且仍为当前设计——`query` 是现行只读历史查询工具（`read` 已彻底消失）。后续仅命名/路径迁移：产品改名后工具 id 为 `mcp__plugin_intercom_chat__query`，路径 `common/lib/messages.mjs`/`neighbors-server.mjs` → `plugins/intercom/lib/messages.mjs`/`intercom-server.mjs`，且 bundle/镜像管线已随「无 bundle」改造删除；`query` 的 `channel` 现支持 `room:<rid>` 三选一（房间模型扩展）、`as`/`sender` 接受别名或 sid。** 当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §7 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
+> **状态：✅ 已实现并落 main（564/564 绿，经最终独立对抗复审 SHIP）。** 实现见 commits 3cfc1a5（querycore）→302df14/667b345（repliedRefsBy + GC 回归）→7d1db36（query 文案）→d8facc1（read→query handler+改名）→e79989e（删 read*）→ build/doc 收尾。实现计划：[`docs/archive/plans/2026-06-17-neighbors-query-redesign.md`](../plans/2026-06-17-neighbors-query-redesign.md)。
 >
 > **复审纳入（见 §4.3/§6/§7/§9/§10）：** BLOCKER-1 重命名漂移面（SKILL allowed-tools 能力门 + commands + 三测试）已补入 §9；BLOCKER-2 unanswered 的 GC 假阳性已降级为 best-effort 并加回归测试；MAJOR `queryLine` 去 `⏳`（避免与 `deliverLine` 揉）、unanswered 扫描收紧为「候选发件人信箱+广播」、before/after 互斥与钳位移入 handler、`_order` 独立 oracle 升为硬要求。
 >
 > **作者：** crimson-hawk ｜ **日期：** 2026-06-17
 >
-> **关联：** [`docs/ARCHITECTURE.md`](../../ARCHITECTURE.md)；[`docs/superpowers/specs/2026-06-17-messages-template-engine-design.md`](./2026-06-17-messages-template-engine-design.md)（messages 双语/模板法则，本设计沿用其「语境变体存具名常量、绝不揉」纪律）；[`common/lib/deliver.mjs`](../../../common/lib/deliver.mjs)（`hasReply` 回复定位机制，unanswered 判定复用其思路）。
+> **关联：** [`docs/ARCHITECTURE.md`](../../ARCHITECTURE.md)；[`docs/archive/specs/2026-06-17-messages-template-engine-design.md`](./2026-06-17-messages-template-engine-design.md)（messages 双语/模板法则，本设计沿用其「语境变体存具名常量、绝不揉」纪律）；[`common/lib/deliver.mjs`](../../../common/lib/deliver.mjs)（`hasReply` 回复定位机制，unanswered 判定复用其思路）。
 
 ---
 
@@ -193,7 +196,7 @@ triage 用例：
 **C. 复核无遗漏**：实现前 `grep -rn "\bread\b\|__read\|handlers.read\|'read'" plugins/ tests/ common/ docs/` 兜底，确认无其他引用（watcher-run 预览、ARCHITECTURE 等）漏改。
 
 ### build
-改动 `common/lib/messages.mjs` 后：`node build/build.mjs` 重新生成两个 `*.bundle.mjs` 与 `plugins/neighbors/scripts/lib/` 镜像。提交时按 fine-grained staging：源与重生成的 bundle/镜像一并提交（无邻居未提交的 messages.mjs 源时才提 bundle）。
+~~改动 `common/lib/messages.mjs` 后：`node build/build.mjs` 重新生成两个 `*.bundle.mjs` 与 `plugins/neighbors/scripts/lib/` 镜像。提交时按 fine-grained staging：源与重生成的 bundle/镜像一并提交（无邻居未提交的 messages.mjs 源时才提 bundle）。~~（现：bundle/镜像/`build/build.mjs` 已随「无 bundle」改造删除——改 `plugins/intercom/lib/messages.mjs` 直接提交即可、无派生物需重建）
 
 ### 时序
 1. re-verify 门控（`list`/`lock_list` 无人占目标文件）。

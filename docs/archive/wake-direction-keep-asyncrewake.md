@@ -6,7 +6,7 @@
 
 ## 1. 核心命题
 
-**asyncRewake-only 不是新设计,而是项目已支持、已测试、在无补丁环境天天在跑的基线。** channel 从来只是叠在这个基线之上的可选加速器:[ARCHITECTURE §8](../ARCHITECTURE.md) 明载,不带 `--dangerously-load-development-channels` 时「服务器仍连、推送静默丢弃」,此时唤醒/投递全靠钩子 + asyncRewake。退役 channel = 把这条已验证的退化路径**扶正为唯一模式**,而非引入未测状态。
+**asyncRewake-only 不是新设计,而是~~项目已支持、已测试、在无补丁环境天天在跑的基线~~（现:整个 idle-rewake/asyncRewake 子系统已删除,唤醒收口到 channel 推送 + MCP-beat）。** channel 从来只是叠在这个基线之上的可选加速器:[ARCHITECTURE §8](../ARCHITECTURE.md) 明载,不带 `--dangerously-load-development-channels` 时「服务器仍连、推送静默丢弃」,此时唤醒/投递全靠钩子 + asyncRewake。退役 channel = 把这条已验证的退化路径**扶正为唯一模式**,而非引入未测状态。
 
 结论先行:**功能不受损。** 失去的只有「内容晚一个钩子边界可见」这点延迟、和「一条需打补丁的脆弱冗余唤醒路径」;换来删掉整套去重协调机械、消除 best-effort 不安全边、并彻底甩掉对 CC 二进制打补丁的依赖。
 

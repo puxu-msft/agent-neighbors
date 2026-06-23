@@ -1,5 +1,9 @@
 # Neighbors 修复设计：懒创建（消除占位文件/目录）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定了「懒创建」：任何文件/目录只在实际写入时才出现，do-nothing 会话落盘足迹降到最小（去 `ensureDirs`/`ensureInbox`/占位 status/无谓游标）。
+> **现状：部分沿用、部分被取代——**「惰性创建」原则沿用至今（只在实际写入时建；只启动不收发的会话仅登记 self，见 ARCHITECTURE §5），但**FS 实现已整体被 Redis 取代**：不再有 `mkdirSync` 自建目录、maildir `new/cur`、`.cursors/` 游标、占位 `status/` 文件、`broadcast/.tmp/`；写原语改为 Redis 单 Lua 原子写、`STORAGE_BACKEND=fs` 后端已删；**bundle 亦已删除，故文中「改 MCP 必 `npm run build` 重建 bundle」不再成立**。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`store.mjs` 的 `mkdirSync` 自建、`inbox/<别名>/{tmp,new,cur}`、`.cursors/<sid>.json`、`neighbors-server.bundle.mjs`。
+
 - 状态：设计待评审
 - 日期：2026-06-13
 - 关联：主设计 `2026-06-12-neighbors-design.md`（v2.1）
@@ -94,7 +98,7 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'Sess
 - `send` p2p：校验在线后 `writeMessage(inboxNew(to), inboxTmp(to), row)` 自建（`cur/` 由收件方 `moveMessage` 时自建）。
 - `status`：`setStatus`→`atomicWriteJson` 自建 `status/`。
 - `list`/`read`：纯读，`listMessages`/`getStatus`/`onlineAliases` 均容忍目录缺失。
-**MCP 服务器改动 → 必须 `npm run build` 重建 bundle，bundle 一致性测试守护。**
+**MCP 服务器改动 → ~~必须 `npm run build` 重建 bundle，bundle 一致性测试守护~~（现：无 bundle，改 `lib/`/`mcp/` 直接提交即可，无派生物需重建）。**
 
 ### 2.4 `ensureDirs`/`ensureInbox` 去留
 

@@ -1,5 +1,9 @@
 # messages.mjs 结构重构设计（统一模板字面量 + 按语言分模块，去 Eta）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时提议把 messages 重构为「纯模板字面量 + 按语言分 `zh.mjs`/`en.mjs` 模块、**去掉 Eta 引擎**」。
+> **现状：未采纳——这条「去 Eta」路线没有落地；实际实现走的是姊妹设计 [messages 双语模板引擎](./2026-06-17-messages-template-engine-design.md)，即 **保留并 vendored Eta 4.6.0** + 每条 `{zh,en}` 对 + `L()` 解析器 + 解构参数。当前文案单一来源是 `plugins/intercom/lib/messages.mjs`（含 `lib/vendor/eta.mjs`），仍以 Eta 装配多片模板。** 当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 本文路径 `common/lib/messages.mjs`、`镜像/bundle`/`assembleLib`/`freshness` 机制均已过时（现 `plugins/intercom/lib/messages.mjs`、无 bundle、无镜像）。
+
 > **状态：草案。** 实施**强门控**：messages.mjs 现被 crimson-hawk 锁（read→query 迁移中），olive-owl（锁增强已落）/azure-lynx（待删 reply）在途。本重构**重写整个文件**，必须等 read→query + reply 删除落 main、且广播协调后再做。本文不动任何代码。
 >
 > **作者：** indigo-bear ｜ **日期：** 2026-06-17
@@ -15,7 +19,7 @@
 
 ## 2. 目标：每条都是同一种「完整模板」
 
-**一条消息 = `// 用途` 注释 + 一个 `(解构变量) => \`模板字面量\`` 函数。** 去 Eta、去 L 壳、去三块拆分。
+~~**一条消息 = `// 用途` 注释 + 一个 `(解构变量) => \`模板字面量\`` 函数。** 去 Eta、去 L 壳、去三块拆分。~~（现：未采纳——实现保留了 Eta 与 `L({zh,en})` 解析器，见姊妹设计 messages 双语模板引擎）
 
 ```js
 // messages/zh.mjs —— 每条都长这样：

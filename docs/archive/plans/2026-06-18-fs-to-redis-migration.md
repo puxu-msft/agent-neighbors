@@ -1,7 +1,8 @@
 # FS → Redis 数据迁移脚本 实现计划
 
-> ⚠️ **已废弃(SUPERSEDED,2026-06-22)**:本计划实现的 `migrate-fs-to-redis.mjs` 已随项目转**纯 Redis 架构**被蓄意删除(提交 `913eea3`)。详见同名 spec [../specs/2026-06-18-fs-to-redis-migration-design.md](../specs/2026-06-18-fs-to-redis-migration-design.md) 顶部废弃说明。**替代**:`plugins/neighbors/scripts/export-fs-archive.mjs`(只读导出旧 fs 数据为归档,不进 redis)。本文仅留作历史记录。
-
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本计划实现一次性管理脚本 `migrate-fs-to-redis.mjs`,把 FS 后端持久用户数据(广播/信箱/status)幂等迁移到 Redis 后端。
+> **现状:已实现、其后被取代——迁移工具已随项目转纯 Redis 架构(FS 后端整体删除)被蓄意删除(提交 `913eea3`)、非常驻。** fs→redis 迁移本身已完成;此脚本作为一次性迁移工具不再保留。**替代**:`plugins/intercom/scripts/export-fs-archive.mjs`(只读导出旧 fs 数据为归档,不进 redis)。详见同名 spec [../specs/2026-06-18-fs-to-redis-migration-design.md](../specs/2026-06-18-fs-to-redis-migration-design.md) 顶部废弃说明。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准,演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制:`neighbors`→`intercom`(`plugins/neighbors/`→`plugins/intercom/`、`NEIGHBORS_*`→`INTERCOM_*`)、FS 后端及其端口适配器、本文 `docs/superpowers/`→`docs/archive/`。本文仅留作历史记录。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -13,7 +14,7 @@
 
 **纪律:** 多会话共享工作树——一律 `git add/commit -- <精确路径>`,绝不 `git add -A`;每阶段落绿即提交。
 
-**完整设计依据:** [docs/superpowers/specs/2026-06-18-fs-to-redis-migration-design.md](../specs/2026-06-18-fs-to-redis-migration-design.md)
+**完整设计依据:** [docs/archive/specs/2026-06-18-fs-to-redis-migration-design.md](../specs/2026-06-18-fs-to-redis-migration-design.md)
 
 ---
 
@@ -117,7 +118,7 @@ Expected: FAIL —— `migrateBroadcast` 未导出 / 模块不存在。
 // scripts/migrate-fs-to-redis.mjs
 // 一次性管理工具:把 FS 后端持久用户数据迁移到 Redis 后端。
 // core 纯、后端无关(只用注入的 source/target 端口句柄,绝不调 getMessageStore() 单例);
-// CLI 在 main() 设 env 后才动态 import 真适配器。设计:docs/superpowers/specs/2026-06-18-fs-to-redis-migration-design.md
+// CLI 在 main() 设 env 后才动态 import 真适配器。设计:docs/archive/specs/2026-06-18-fs-to-redis-migration-design.md
 
 // ULID 定长 26 字符,字典序==时间序。
 const byUlidIdAsc = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)

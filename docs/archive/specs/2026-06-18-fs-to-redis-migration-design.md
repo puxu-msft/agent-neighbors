@@ -1,4 +1,4 @@
-> ⚠️ **已废弃(SUPERSEDED,2026-06-22)**:本 spec 描述的 `migrate-fs-to-redis.mjs`(fs→redis 迁移器)已随项目转**纯 Redis 架构**被蓄意删除(提交 `913eea3`,见 [docs/channel-centric-architecture-design.md](../../channel-centric-architecture-design.md))。原因:纯 redis 删了 FS 适配器,且内部键改 alias→sid(`6355362`),旧 fs 数据来自已死会话、无法有意义迁回 redis。**替代**:残留旧 fs 数据改用只读导出工具 `plugins/neighbors/scripts/export-fs-archive.mjs` 存为可读归档(JSON+MD),不进 redis。本文仅留作设计/对抗复审的历史记录。
+> ⚠️ **已废弃(SUPERSEDED,2026-06-22)**:本 spec 描述的 `migrate-fs-to-redis.mjs`(fs→redis 迁移器)已随项目转**纯 Redis 架构**被蓄意删除(提交 `913eea3`,见 [docs/archive/channel-centric-architecture-design.md](../../channel-centric-architecture-design.md))。原因:纯 redis 删了 FS 适配器,且内部键改 alias→sid(`6355362`),旧 fs 数据来自已死会话、无法有意义迁回 redis。**替代**:残留旧 fs 数据改用只读导出工具 `plugins/intercom/scripts/export-fs-archive.mjs` 存为可读归档(JSON+MD),不进 redis。本文仅留作设计/对抗复审的历史记录。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §5 为准(Redis 单后端、无迁移工具常驻),演进史见 [CHANGELOG](../../../CHANGELOG.md)。路径/命名 `plugins/neighbors/`、`NEIGHBORS_*`、`.claude/neighbors/` 均已迁(现 `plugins/intercom/`、`INTERCOM_*`、概念「同伴」)。
 
 # 设计:FS → Redis 数据迁移脚本
 
@@ -6,7 +6,7 @@
 
 ## 1. 目标与范围
 
-neighbors 插件的存储层有 FS / Redis 两套后端(ARCHITECTURE §5)。Redis 现为默认/主路径;此前用 FS 后端积累了数据的部署,切到 Redis 时需要一个迁移脚本把**持久用户数据**带过去,不丢消息历史。
+neighbors 插件的存储层有 FS / Redis 两套后端(ARCHITECTURE §5)。~~Redis 现为默认/主路径;此前用 FS 后端积累了数据的部署,切到 Redis 时需要一个迁移脚本把**持久用户数据**带过去,不丢消息历史。~~(现:FS 后端已整体删除、Redis 为唯一后端,本迁移脚本随之删除——残留 fs 数据改用只读导出工具归档,见顶部废弃横幅)
 
 **搬运范围(只搬持久用户数据):**
 

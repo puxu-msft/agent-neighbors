@@ -1,5 +1,9 @@
 # messages.mjs 双语模板化 实施计划（阶段0：结构 + zh + en 回退）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本计划把 `messages.mjs` 改造为双语（zh/en）+ vendored Eta 装配引擎 + 解构参数 + 全函数化的 agent/用户面文案单一来源。
+> **现状：已实现且仍为当前——messages.mjs 双语模板引擎（`L`/`compilePair` + Eta + zh/en 回退）是当前设计。** 但文件路径已从 `common/lib/` 迁至 `plugins/intercom/lib/`，且本计划提及的 esbuild bundle / `scripts/lib` 镜像、`neighbors`/`DESC_LOCK_LIST`/`DESC_REPLY`/`READ` 等旧命名、idle-rewake/watcher-run 相关文案均已被后续演进取代。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`common/lib/`→`plugins/intercom/lib/`、bundle/`scripts/lib` 镜像（改运行时依赖 C′）、`DESC_LOCK_LIST`（`lock_list` 已并入 `list`）、`DESC_REPLY`（`reply` 工具已删）、`READ`/`readBlock`（`read`→`query`）、watcher/re-arm 文案（idle-rewake 子系统已删）、`docs/superpowers/`→`docs/archive/`。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把 `common/lib/messages.mjs` 改造为双语（zh/en）+ Eta 装配引擎 + 解构参数 + 全函数化，阶段0 保持 zh 行为不变、en 缺失安全回退 zh。
@@ -8,7 +12,7 @@
 
 **Tech Stack:** Node ESM（`node>=20`）、Eta 4.6.0（vendored）、esbuild bundle、`node --test`。
 
-**Spec:** [`docs/superpowers/specs/2026-06-17-messages-template-engine-design.md`](../specs/2026-06-17-messages-template-engine-design.md)
+**Spec:** [`docs/archive/specs/2026-06-17-messages-template-engine-design.md`](../specs/2026-06-17-messages-template-engine-design.md)
 
 ---
 

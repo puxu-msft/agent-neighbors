@@ -1,5 +1,8 @@
 # Lock subscribe-wake + wait-no-timeout Implementation Plan
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本计划修复 lock 订阅 stranding（idle 订阅者在 release/handoff 时永不被唤醒）——经 channel `wake:true` 唤醒之，并令 `lock(wait)` 无自定超时同步阻塞（接 CC 的 MCP 超时 + 取消）。
+> **现状：已实现并合入 main，为当前设计——今日（2026-06-23）刚完成。** lock 订阅按 `async` 轴分两类（同步阻塞等待者由 WatchPort 自醒、异步订阅者由 channel `wake:true` 唤醒），`lock(wait)` 同步阻塞 handler 去自定超时、接 MCP abort 信号。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §10/§11 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix the lock-subscribe stranding bug (idle subscribers never woken on release/handoff) by waking them via the channel `wake:true` mechanism, and make `lock(wait)` block with no self-imposed timeout (relying on CC's MCP timeout + cancellation).

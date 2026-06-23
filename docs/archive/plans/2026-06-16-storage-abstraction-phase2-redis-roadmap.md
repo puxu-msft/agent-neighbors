@@ -1,8 +1,12 @@
 # Plan 2 — Redis Backend + Cross-Machine (Roadmap)
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本路线图为全部存储端口实现 Redis 后端 + 跨机正确性，并以 1A 写就的后端无关契约测试证明每个 Redis 适配器满足同一契约（当时 FS 仍为默认、Redis opt-in）。
+> **现状：部分沿用、部分被取代——Redis 后端 + 跨机 + 6 端口抽象已实现且为当前唯一后端，但本计划「FS 默认 / Redis opt-in / 双后端 parity」框架已被取代。** 阶段1 收口后 **Redis 成为唯一后端、FS 整体删除**；`redis` 从 optionalDependency 升为一等依赖；`REDIS_URL` 并入单旋钮 `STORAGE_BACKEND`；esbuild bundle 已删（改运行时依赖范式 C′）；`common/lib/`→`plugins/intercom/lib/`。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代：FS 适配器与双后端 parity 契约、`build/build.mjs external:['redis']` bundle、独立 `REDIS_URL`、`NEIGHBORS_*` env 名、`docs/superpowers/`→`docs/archive/`。
+
 > Executed in worktree `feat/storage-2-redis` (branched from main `16070d7`). Each milestone = its own bite-sized plan, subagent-driven + adversarial review, ending green. Merge to main at P7.
 
-**Goal:** Implement the Redis backend for all 5 storage ports + cross-machine, **proving each adapter satisfies the SAME contract tests** the FS adapters pass (written backend-agnostic in 1A), plus a dual-namespace cross-machine integration test. FS stays the default; Redis is opt-in.
+**Goal:** Implement the Redis backend for all 5 storage ports + cross-machine, **proving each adapter satisfies the SAME contract tests** the FS adapters pass (written backend-agnostic in 1A), plus a dual-namespace cross-machine integration test. ~~FS stays the default; Redis is opt-in.~~ (现：FS 后端已整体删除，Redis 是唯一后端、且为默认)
 
 > ⚠️ **本节为当时的设计快照——配置/依赖在本轮收尾后被邻居重构取代**（下方 STATUS 与 follow-up 仍准）：
 > ① `redis` 已从 optionalDependency **升为一等 dependency**（默认装）；② **不再有独立 `REDIS_URL`**——合并进**单旋钮 `STORAGE_BACKEND`**（吃 scheme：`fs` / `redis` / `redis://host:port` / `rediss://…`），且 **redis 现为默认后端**、已声明为 userConfig 旋钮；③ 启动期 fail-fast（redis 不可达即 MCP 非零终止 / 钩子快退）。权威现状见 [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) §5/§13。
@@ -42,7 +46,7 @@ Both green (fs + redis) ⇒ the abstraction is proven backend-agnostic.
 - **P6 — Cross-machine:** repoKey (NEIGHBORS_NAMESPACE/root-commit); alias atomic claim (§7a) + gcDeadSessions reap; dual-namespace cross-machine integration test (two clients, injected clock skew, verify ordering/locks/liveness/wake/gc/alias cross-"machine"); hook connection lifecycle.
 - **P7 — Merge:** full FS+Redis green; `npm test` (Redis tests skip if no redis, run when present); merge to main (rebuild bundles canonically); notify.
 
-## Per-milestone plan files: `docs/superpowers/plans/2026-06-16-storage-2-p{N}-<slug>.md`
+## Per-milestone plan files: `docs/archive/plans/2026-06-16-storage-2-p{N}-<slug>.md`
 
 ---
 

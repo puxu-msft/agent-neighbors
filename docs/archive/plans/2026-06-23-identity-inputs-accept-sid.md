@@ -1,7 +1,9 @@
 # 身份输入统一接受 sid + 可选 @ 前缀
 
-> 用户指令（2026-06-23）：「能输入 alias 的地方都应该能输入 sid，如果需要，也可以加 @ 前缀。」
-> 状态：**已完成**（合入 main：`6783cdf` feat + `43d3969` docs，483 测试绿、过独立安全对抗复审）。活文档已回写（ARCHITECTURE 身份输入统一模型 + README/SKILL 工具表）；本文留作设计快照。
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本计划让所有收「同伴身份」的输入位（`send.to`/`query.as`/`query.sender`/`lock.to`/`update_room_members.add/remove`/`list_rooms.as`）统一接受 别名或会话 sid（可选 `@` 前缀），未知身份报错。
+> **现状：已实现且仍为当前——今日刚完成并合入 main（`6783cdf` feat + `43d3969` docs，483 测试绿、过独立安全对抗复审），为当前设计。** 活文档已回写（ARCHITECTURE 身份输入统一模型 + README/SKILL 工具表）。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §7a 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+>
+> 用户指令（2026-06-23）：「能输入 alias 的地方都应该能输入 sid，如果需要，也可以加 @ 前缀。」本文留作设计快照。
 
 ## 已定决策（用户拍板）
 

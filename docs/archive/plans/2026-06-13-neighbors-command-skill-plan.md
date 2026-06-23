@@ -1,5 +1,8 @@
 # Neighbors P1 实现计划：`/neighbors` 命令 + 协作 skill
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 给插件加自动触发的协作 skill + 用户手动直通命令，提升多会话主动协作与人工可控性。
+> **现状：概念沿用、命名全被取代——** 命令/skill 这对资产仍在，但产品改名后 skill `neighbors-coordination`→`intercom-coordination`、命令 `/neighbors:neighbors`→`/intercom:intercom`、工具名 `neighbors_send/list/status/read`→去前缀（`read`→`query`）、`mcp__plugin_neighbors_neighbors__*`→`mcp__plugin_intercom_chat__*`、目录 `skills/neighbors-coordination/`→`skills/intercom-coordination/`。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > REQUIRED SUB-SKILL：subagent-driven-development。步骤用 `- [ ]`。
 
 **Goal:** 给 neighbors 插件加一个自动触发的协作 skill 与一个用户手动直通命令，提升模型主动协作与人工可控性。
@@ -72,7 +75,7 @@ test('手动命令资产合法且仅用户触发', () => {
 ---
 name: neighbors-coordination
 description: Coordinate work with other concurrent Claude Code sessions in the same repository using the neighbors plugin. Use this when you receive an injected message from another neighbor, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call neighbors_list to see who is online, and neighbors_status / neighbors_send to coordinate. Skip for ordinary solo tasks.
-allowed-tools: mcp__plugin_neighbors_neighbors__neighbors_send, mcp__plugin_neighbors_neighbors__neighbors_list, mcp__plugin_neighbors_neighbors__neighbors_status, mcp__plugin_neighbors_neighbors__neighbors_read
+allowed-tools: ~~mcp__plugin_neighbors_neighbors__neighbors_send, mcp__plugin_neighbors_neighbors__neighbors_list, mcp__plugin_neighbors_neighbors__neighbors_status, mcp__plugin_neighbors_neighbors__neighbors_read~~（现：`mcp__plugin_intercom_chat__send/list/status/query`）
 ---
 
 # 与项目内其他 Claude 会话协作（neighbors）

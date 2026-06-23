@@ -7,6 +7,8 @@ status: **FALSIFIED**（对抗复审 + 实机核验击穿核心前提 §3；不�
 
 > ## ⛔ 证伪横幅（2026-06-17，golden-otter）
 >
+> **本文是构建/安装返工的 v1，已被 [v2 设计](./2026-06-17-build-install-rework-v2-design.md) 取代——v2（路 C′：删 bundle + 依赖装进 `${CLAUDE_PLUGIN_DATA}`）才是真正实施落地（提交 `decb51f`）并经后续演进（默认 bun、锚定 PLUGIN_DATA、删 NODE_PATH）成为现行设计的那一版。本 v1 仅留作错误推理留痕，勿据以实施。** 当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3/§14 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+>
 > 本文 §3 的 linchpin「裸入口可解析仓库 node_modules / `../../../common/lib`」**只在本地开发仓库成立，对本项目实际使用的 marketplace 加载路径不成立**。实机核验 `~/.claude/plugins/cache/neighbors-marketplace/neighbors/<hash>/`：
 > - cache **只拷了 `plugins/neighbors/` 内容**，**无 `node_modules`、无 `common/`**；
 > - cache **含 bundle**（`.mcp.json` 指向它）**与镜像 `scripts/lib/`**（钩子靠它）。
@@ -40,7 +42,7 @@ status: **FALSIFIED**（对抗复审 + 实机核验击穿核心前提 §3；不�
 
 ## 3. 唯一需用户确认的设计岔口：要不要保留 bundle
 
-linchpin 已实测：裸入口 `plugins/neighbors/mcp/*.mjs` 能从插件目录向上解析到仓库 `node_modules` 的 ulid/zod/SDK/eta（`createRequire().resolve` 全 ✅）。故两条都可行：
+~~linchpin 已实测：裸入口 `plugins/neighbors/mcp/*.mjs` 能从插件目录向上解析到仓库 `node_modules` 的 ulid/zod/SDK/eta（`createRequire().resolve` 全 ✅）。故两条都可行：~~（现：此 linchpin 只在本地仓库成立、marketplace cache 不成立，已被证伪；且裸 ESM `import` 两 runtime 都不走 `NODE_PATH`，须 `createRequire().resolve` shim——见 v2 实施记录）
 
 | | **Model A：自动 bundle（用户所述，本文主线）** | **Model B：无 bundle，裸跑 + node_modules** |
 |---|---|---|

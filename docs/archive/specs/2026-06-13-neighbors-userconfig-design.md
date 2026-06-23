@@ -1,5 +1,9 @@
 # Neighbors P0-3 设计：userConfig 续跑上限（已纳入设计评审修订）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定了 userConfig 旋钮通路 + 首个旋钮 `CONTINUATION_CAP`（number，默认 0=不限）+ 防御式 `config.mjs` 解析，给 Stop 无上限续跑一个可选刹车。
+> **现状：大部沿用、细节被取代——**userConfig 通路、`CONTINUATION_CAP` 旋钮、防御式解析（现统一 `intOption`）、续跑链概念、「0=不限」约定均沿用至今（见 ARCHITECTURE §13），但**续跑链存储从 FS `.cursors/<sid>.cont.json` 迁到 Redis `session:cont:<sid>`（SessionStore 拥有，原子 incr）**；产品改名 `intercom`、`plugin.json` name 已非 `neighbors`/无固定 `version`（改 commit SHA 版本化）。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`.cursors/<sid>.cont.json`、`contchain.mjs` 的 FS `atomicWriteJson`、`plugin.json` 固定 `"version": "0.1.0"`。
+
 - 状态：设计已评审修订，待实现
 - 日期：2026-06-13
 - 关联：主设计 `2026-06-12-neighbors-design.md`（v2.1）
@@ -64,7 +68,7 @@ export function continuationCap() {
 
 ### 3.3 续跑链计数 `scripts/lib/contchain.mjs`（每会话）
 
-记录"连续 Stop-block 续跑次数"，存 `.cursors/<sid>.cont.json`（复用已有 `.cursors/` 目录；sid 经 `assertSid` 防穿越）。
+记录"连续 Stop-block 续跑次数"，~~存 `.cursors/<sid>.cont.json`（复用已有 `.cursors/` 目录；sid 经 `assertSid` 防穿越）~~（现：存 Redis `session:cont:<sid>`，SessionStore 拥有、原子 incr）。
 
 paths.mjs 增（与 `cursorFile` 一致地 assertSid）：
 ```javascript

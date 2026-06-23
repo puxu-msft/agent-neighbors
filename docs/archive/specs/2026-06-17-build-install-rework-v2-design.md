@@ -22,6 +22,10 @@ supersedes: 2026-06-17-build-install-rework-design.md（该 v1 已 FALSIFIED，�
 
 # 构建/安装改造 v2
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定下「路 C′：删 esbuild bundle，依赖经 npm 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`、`.mcp.json` 用 `NODE_PATH` 解析」，取代已 FALSIFIED 的 [v1](./2026-06-17-build-install-rework-design.md)。
+> **现状：已实现、其后核心解析机制再被取代——C′ 方向（无 bundle + 运行时依赖）落地为现行设计，但本文 §4a 的 `NODE_PATH` 方案已不再用：落地即改 `createRequire().resolve` shim，随后（提交 `fc8d9a0`）默认运行时切 bun、解析改为锚定 `${CLAUDE_PLUGIN_DATA}` 走标准 `node_modules` 树查找并删除 `NODE_PATH`（bun 的 `createRequire().resolve` 不认 `NODE_PATH`）；被动轮询哨兵的 bootstrap 亦改为主动确保者（`dab8993`）。这些演进已写入下方实施记录。** 当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3/§14 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 本文路径/命名 `common/lib`、`plugins/neighbors/`、`NEIGHBORS_*` 均已迁移（现 `plugins/intercom/lib/`、概念「同伴」）。
+
 ## 0. 这份文档怎么来的（教训）
 
 v1 方案假设「git-ignore bundle + 运行时解析仓库 node_modules」，被对抗复审 + 实机核验击穿：本项目走 **marketplace cache 拷贝模型**，cache 只含 `plugins/neighbors/`、无 node_modules、无 `common/`。故现状的 **bundle + 镜像是承重件**（让插件在 cache 里自包含），非可删冗余。v2 围绕**实证过的** CC 插件依赖范式重写。
@@ -85,7 +89,7 @@ v1 方案假设「git-ignore bundle + 运行时解析仓库 node_modules」，�
   "...": "（现有其余 env 原样）"
 }
 ```
-裸 server `import '@modelcontextprotocol/sdk'`/`zod` → 由 NODE_PATH 解析到 PLUGIN_DATA。
+~~裸 server `import '@modelcontextprotocol/sdk'`/`zod` → 由 NODE_PATH 解析到 PLUGIN_DATA。~~（现：裸 ESM `import` 两 runtime 都不走 `NODE_PATH`，须 `createRequire().resolve` shim；且最终改为锚定 `${CLAUDE_PLUGIN_DATA}` 树查找、`.mcp.json` 删除 `NODE_PATH`——见上方实施记录）
 
 **4b SessionStart 引导钩子** `scripts/ensure-deps.mjs`（**必须 node: 零依赖**，因依赖尚未装；挂 SessionStart 首位）：
 - 目标 = `${CLAUDE_PLUGIN_DATA}/node_modules`；源 = 插件内 `package.json`+`package-lock.json`。

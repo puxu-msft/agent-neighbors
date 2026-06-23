@@ -1,8 +1,11 @@
 # Plan 1B-M1 — KV cutover: build enabler + contchain → KVStore
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** storage-1b 阶段1 的 M1 里程碑：搭好「裸钩子能加载 `storage/`」的构建前置 + 把首个真实消费者 `contchain` 切到 `KVStore`（async incr/get/put）。
+> **现状：已实现、其后被取代——** 端口切换已落地，但其后多处演进使本计划的机制过时：① `common/lib/`→`plugins/intercom/lib/`、esbuild bundle + `scripts/lib/` 递归镜像 + `bundle-freshness` 测试**全删**（源即唯一真值，无派生物）；② `KVStore` 工厂降为内部 `kvbase`、`contchain` 续跑计数并入 **SessionStore `session:cont:<sid>`**（R3 端口收口）；③ FS 后端删除，Redis 唯一。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §5 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > Worktree `feat/storage-1b`. First real consumer cutover. Scope kept to the most isolated leaf (`contchain`, consumed only by `on-stop.mjs`) plus the one infra prerequisite all future hook cutovers need: assembling `common/lib/storage/` into the bare-hook `scripts/lib/`.
 
-**Goal:** (A) make `build/build.mjs` mirror `common/lib/` **recursively** so `scripts/lib/storage/**` exists for bare hooks; (B) route `contchain` through `KVStore` (async, `incr`/`get`/`put`), awaiting it in `on-stop.mjs` — preserving on-stop's golden-puma de-dup logic unchanged.
+**Goal:** (A) ~~make `build/build.mjs` mirror `common/lib/` **recursively** so `scripts/lib/storage/**` exists for bare hooks~~（现：bundle + `scripts/lib/` 镜像已删，钩子直接 `../lib` 解析唯一真源 `plugins/intercom/lib/`，无构建步骤）; (B) route `contchain` through `KVStore` (async, `incr`/`get`/`put`), awaiting it in `on-stop.mjs` — preserving on-stop's golden-puma de-dup logic unchanged.
 
 **Why these together:** `contchain.mjs` (bare-loaded by `on-stop`) will import `./storage/index.mjs`; that path only exists in `scripts/lib/` after the recursive-assembly change. So (A) is the prerequisite for (B) and for every later hook milestone.
 

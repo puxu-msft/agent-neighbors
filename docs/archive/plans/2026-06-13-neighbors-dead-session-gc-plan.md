@@ -1,8 +1,11 @@
 # Neighbors 死会话元数据 GC 实现计划
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 清理「死 + 逾 30 天未启动」会话的残留元数据，并以多重保护绝不删当前/活会话。
+> **现状：概念沿用、FS 实现已被取代——** 死会话 GC 仍在（`gc.mjs::gcDeadSessions`，SessionStart best-effort），但已重写为「后端无关、纯领域 over 端口」：清的是 Redis sid-keyed 记录（`session:self/status/cont:<sid>`、信箱、房间残留双水位），不再扫 `.self`/`.cursors` 目录、不再靠文件 mtime；陈旧判定改用 `listFresh` 的服务端时钟 ageMs；`gcBroadcast` 已并入 `gcRooms`（广播=项目室 `__project__`）。**因内部全 sid-keyed，已无须「别名复用守卫」**（复用别名的新会话有自己 sid 的信箱/状态）。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §12 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > REQUIRED SUB-SKILL：subagent-driven-development。步骤用 `- [ ]`。TDD。显式路径跑测试。
 
-**Goal:** 清"死 + 逾 30 天未启动"会话残留元数据；**绝不删当前/活会话**（currentSid + activeSids + 每启刷新 mtime + 注册表空跳过四重保护）。
+**Goal:** 清"死 + 逾 30 天未启动"会话残留元数据；**绝不删当前/活会话**（currentSid + activeSids + ~~每启刷新 mtime~~（现：服务端时钟 ageMs，非文件 mtime）+ 注册表空跳过四重保护）。
 
 **Spec:** `docs/archive/specs/2026-06-13-neighbors-dead-session-gc-design.md`（已评审修订，含 C1/H1/M1 修复）
 

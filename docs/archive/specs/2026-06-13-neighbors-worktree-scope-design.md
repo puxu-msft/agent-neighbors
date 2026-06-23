@@ -1,5 +1,9 @@
 # Neighbors P2 设计：跨 worktree 作用域（opt-in SCOPE）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定了 opt-in `SCOPE`：默认 `worktree`（按工作树锚定），`repo`（opt-in）让同 git 仓库所有 worktree 共享一个空间。
+> **现状：概念沿用、默认已反转——**`SCOPE` 旋钮与 repo/worktree 两作用域语义沿用至今，但 **`SCOPE` 默认已从 `worktree` 翻转为 `repo`**（现 `repo` 为默认跨机协作主路径、`worktree` 改为 opt-in 隔离；见 ARCHITECTURE §4/§13）——故本文通篇「默认 worktree、repo 纯 opt-in」的论断已颠倒。此外 FS 路径细节（`.claude/neighbors/`→Redis namespace=git 根提交哈希）、`neighbors-server.bundle.mjs`+`npm run build`（已无 bundle）、产品名（`neighbors`→`intercom`）均被取代。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：默认 `SCOPE=worktree`（现 `repo`）、`neighborsScope`/`neighborsDirFor`（现 `intercom*`）、bundle 重建。
+
 - 状态：设计待评审
 - 日期：2026-06-13
 - 关联：主设计 `2026-06-12-neighbors-design.md` §3.1（作用域锚定）、`config.mjs`（userConfig）
@@ -11,8 +15,8 @@
 现状：`neighborsDirFor` 用 `git rev-parse --show-toplevel`（**工作树**根）锚定 → 两个 worktree 的 toplevel 不同 → 不同 neighbors 目录 → **不互通**。这对"用 worktree 并行开发同一 repo"的场景不便。
 
 **opt-in** `SCOPE`：
-- `"worktree"`（**默认**，现行为）：按当前工作树/目录锚定。
-- `"repo"`：锚定到 git 仓库公共根（`git rev-parse --git-common-dir` 的父目录）→ 同 repo 所有 worktree 共享一个 neighbors 空间。
+- ~~`"worktree"`（**默认**，现行为）：按当前工作树/目录锚定。~~（现：`worktree` 为 opt-in 隔离，非默认。）
+- ~~`"repo"`：锚定到 git 仓库公共根（`git rev-parse --git-common-dir` 的父目录）→ 同 repo 所有 worktree 共享一个 neighbors 空间。~~（现：`repo` 为**默认**，跨机协作主路径。）
 
 默认不变，纯加项。
 

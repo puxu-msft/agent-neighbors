@@ -1,5 +1,8 @@
 # Neighbors P0-3 实现计划：续跑上限 userConfig
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 加 `userConfig.CONTINUATION_CAP`（默认 0=不限），给 Stop 续跑一个可选刹车。
+> **现状：概念沿用、细节被取代——** userConfig 范式与 `CONTINUATION_CAP`（默认 0=不限）仍在（见 ARCHITECTURE §13），`config.mjs`/`intOption` 防御式解析沿用；但续跑链计数从 FS 文件 `.cursors/<sid>.cont.json`（`contchain.mjs`）迁到 Redis `session:cont:<sid>`（SessionStore 端口），私信「不丢」靠 maildir `claim`、广播改走项目室双水位；esbuild bundle 已删。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > REQUIRED SUB-SKILL：subagent-driven-development。步骤用 `- [ ]`。TDD：测试先行 → FAIL → 实现 → PASS → commit。运行用显式路径。
 
 **Goal:** 加 `userConfig.CONTINUATION_CAP`（默认 0=不限），给 Stop 续跑一个可选刹车；默认完全保持现有无上限行为。
@@ -116,7 +119,7 @@ test('read 默认 0；bump 累加；reset 归零；按 sid 隔离', () => {
 
 - [ ] **Step 2: 运行确认失败** — `node --test tests/contchain.test.mjs` → FAIL
 
-- [ ] **Step 3: 改 paths.mjs** —— 增 `contFile`（与 `cursorFile` 一样经 `assertSid`）。在 `cursorFile` 定义之后加：
+- [ ] **Step 3: 改 paths.mjs** —— 增 `contFile`（与 `cursorFile` 一样经 `assertSid`）。在 `cursorFile` 定义之后加（~~FS 文件 `.cursors/<sid>.cont.json`~~ 现：Redis `session:cont:<sid>`，无文件）：
 
 ```javascript
 export function contFile(sid) { return join(neighborsDir(), '.cursors', `${assertSid(sid)}.cont.json`) }

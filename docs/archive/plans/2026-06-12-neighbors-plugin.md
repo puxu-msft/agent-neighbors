@@ -1,10 +1,14 @@
 # Neighbors 插件 实现计划（v2.1）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 这是产品最初版的全套实现计划：esbuild bundle 自包含分发、file-per-message/maildir FS 存储、`neighbors_*` 工具名 + server `neighbors`、jsonl→file-per-message 设计期决策。
+> **现状：几乎全被取代——** 存储已演进为「6 端口抽象 → Redis 单后端」（FS 后端整体删除）；打包改为「无 bundle，npm ci 装进 `${CLAUDE_PLUGIN_DATA}`」；产品名 `neighbors`→`intercom`、概念「邻居」→「同伴」、server `neighbors`→`chat`、`neighbors_*`→去前缀（`read`→`query`、`lock_list` 并入 `list`）、`scripts/lib/`→`plugins/intercom/lib/`；广播已并入项目室 `__project__`。仅「三钩子事件驱动投递 / git 锚定 / 进程注册表发现」的骨架概念沿用。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`neighbors_send/list/status/read`、`mcp/neighbors-server.mjs`、`scripts/lib/*`、`broadcast/<ulid>.json`+游标、`.self`/`.cursors`、esbuild bundle。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 实现 Claude Code 插件 neighbors，让同一 neighbors 作用域内的多个会话通过共享 `.claude/neighbors/` 目录互发广播/点对点消息，并经钩子在会话进行中自主投递。
 
-**Architecture:** file-per-message 存储（广播 `broadcast/<ulid>.json`+游标；私信 maildir `inbox/<别名>/{tmp,new,cur}`，new→cur 标记已读）。neighbors 目录按 git 仓库锚定。活跃发现读 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活 + 作用域过滤）映射 sid→别名经 `.self`，**无自维护 roster、无 SessionEnd**。接收面三钩子（SessionStart/PostToolUse/Stop），发送面 MCP（send/list/status/read）。
+**Architecture:** ~~file-per-message 存储（广播 `broadcast/<ulid>.json`+游标；私信 maildir `inbox/<别名>/{tmp,new,cur}`，new→cur 标记已读）~~（现：Redis 单后端，6 端口存储抽象，FS 后端已删；广播并入项目室 `__project__`）。neighbors 目录按 git 仓库锚定。活跃发现读 `~/.claude/sessions/<pid>.json` 进程注册表（pid 验活 + 作用域过滤）映射 sid→别名经 `.self`，**无自维护 roster、无 SessionEnd**。接收面三钩子（SessionStart/PostToolUse/Stop），发送面 MCP（send/list/status/read）。
 
 **Tech Stack:** Node.js (ESM)；测试 `node:test`+`node:assert/strict`；MCP 用 `@modelcontextprotocol/sdk`+`zod`；lib 与钩子零依赖。
 

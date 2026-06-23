@@ -1,6 +1,8 @@
 # read → query 重构 Implementation Plan
 
-> **✅ 已完成（2026-06-17）。** 全部任务落 main，564/564 绿，经最终独立对抗复审 SHIP。执行采用 subagent-driven（每任务 fresh subagent + 任务间复审）。实测多处计划外消费者（`mcp-server.test` 集成测试、`hook-session-start` persona 测试、`messages-bilingual` 测试名、ARCHITECTURE 表 + 多处注释）由执行期 grep 兜底补齐——教训见会话记忆。提交链 3cfc1a5→…→ doc 收尾。
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本计划把只读历史工具 `read` 重构为 `query`（渠道分离、双模式分页、`sender`/`unanswered`/`contains` 过滤），并修掉旧 `read` 绕存储抽象、Redis 后端失效的缺陷。
+> **现状：已实现且仍为当前——`query` 工具（含 `querycore.mjs`/`repliedRefsBy`）是当前设计。** ✅ 已完成（2026-06-17），全部任务落 main，564/564 绿，经最终独立对抗复审 SHIP。但本计划提及的 `common/lib/` 路径、`neighbors`/`neighbors-server.mjs`/`mcp__plugin_neighbors_chat__*`、esbuild bundle / `scripts/lib` 镜像、`lock_list` 工具均已被后续演进取代（path→`plugins/intercom/lib/`、产品→`intercom`/server `chat`、bundle 删除改运行时依赖 C′、`lock_list` 并入 `list`）。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §7 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 执行采用 subagent-driven（每任务 fresh subagent + 任务间复审）。实测多处计划外消费者（`mcp-server.test` 集成测试、`hook-session-start` persona 测试、`messages-bilingual` 测试名、ARCHITECTURE 表 + 多处注释）由执行期 grep 兜底补齐——教训见会话记忆。提交链 3cfc1a5→…→ doc 收尾。
 >
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -10,7 +12,7 @@
 
 **Tech Stack:** Node.js ESM、`node:test`、zod（MCP inputSchema）、Eta（messages 装配，已 vendored）、esbuild（bundle，经 `npm run build`）。
 
-**关联 spec：** [`docs/superpowers/specs/2026-06-17-neighbors-query-redesign-design.md`](../specs/2026-06-17-neighbors-query-redesign-design.md)（已过对抗复审）。
+**关联 spec：** [`docs/archive/specs/2026-06-17-neighbors-query-redesign-design.md`](../specs/2026-06-17-neighbors-query-redesign-design.md)（已过对抗复审）。
 
 **协调前置（多会话）⛔ 执行阻塞中：** olive-owl 正在 Phase2（锁订阅存储）**活跃编辑** `plugins/neighbors/mcp/neighbors-server.mjs` 与 `common/lib/messages.mjs`——共享工作树里这两文件**当前有其未提交改动**（`git status` 显示 `M`；含 `lockSubscribeText`/`lockUnsubscribeText` handlers + import 行已含 `lockSubscribed`/`lockUnsubscribed`/`lockSubscribeNoArm` + 未跟踪 `tests/lock-subscribe.test.mjs`）。**本计划不得在此状态下开工**：① 等 olive-owl 把这两文件的锁工作 commit 并在 channel 释放 / 知会；② 开工前 `lock_list` 确认无人持有，再 `acquire` `common/lib/{messages,querycore,deliver}.mjs` + `plugins/neighbors/mcp/neighbors-server.mjs`；③ **所有触达 `neighbors-server.mjs`/`messages.mjs` 的 import 行编辑必须对执行时的 live 文件做外科手术式增删**（见 Task 4 Step 3a），**绝不整行粘贴**——live 文件含邻居刚加的符号，整行替换会丢它们致 `ReferenceError`。两人各动各段（锁段 / query 段），filtered-patch 共存。
 

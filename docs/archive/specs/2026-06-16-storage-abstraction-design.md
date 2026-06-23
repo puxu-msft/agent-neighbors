@@ -1,5 +1,9 @@
 # 存储抽象层设计（neighbors）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定下「按语义集分立的多端口存储抽象」，并以 FS（默认）+ Redis（第二实现证明接缝）两后端、允许按端口混搭。
+> **现状：部分沿用、部分被取代——6 端口抽象已实现且仍为当前设计（现为 `MessageStore`/`RoomStore`/`SessionStore`/`AliasStore`/`LockStore`/`WatchPort` 六端口，本文的 `KVStore`/`LivenessStore` 已分别降为内部 `kvbase` 与并入 `SessionStore`）；但「FS 后端 + 按端口混搭后端选择层」整体已删——Redis 成唯一后端（跨机·原生 pub/sub），`STORAGE_BACKEND` 退为「redis 地址内联旋钮」而非后端开关。** 当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §5 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 本文涉 FS 适配器、D8 按端口混搭、`common/lib/storage/` 路径、`neighbors`/`邻居`/`peer:` 命名等均已过时（现 `plugins/intercom/lib/storage/`、概念「同伴」、键前缀 `intercom:{<ns>}:`）。
+
 - 日期：2026-06-16
 - 状态：草案 / 待审（已并入两轮对抗性评审）
 - 驱动力：**引入存储抽象本身**。Redis 是「证明接缝后端无关」的第二实现，并要求是**完整运行时**（含跨机）。
@@ -34,14 +38,14 @@
 
 | # | 决策 |
 |---|---|
-| D1 | 驱动力 = 抽象本身；FS 单机默认，Redis 第二实现证明接缝 |
+| D1 | 驱动力 = 抽象本身；~~FS 单机默认，Redis 第二实现证明接缝~~（现：FS 后端已整体删除，Redis 是唯一后端） |
 | D2 | **多个分立端口**（每语义集一个），不做统一 `Store` 接口 |
 | D3 | Redis 客户端 = `optionalDependency` + 动态 `import()`；FS 路径保持零依赖 |
 | D4 | 两阶段：阶段 1 FS 入接缝跑绿契约；阶段 2 Redis |
 | D5 | 端口**全异步**（Promise） |
 | D6 | Redis 必须是**完整运行时**：idle 唤醒、GC 都在 Redis 上工作 |
 | D7 | **含跨机**：liveness 从 `process.kill` 改为 `beat` 新鲜度判定；跨机硬门解除 |
-| D8 | **从一开始允许按端口混搭后端**（如 FS 锁/KV + Redis 消息） |
+| D8 | ~~**从一开始允许按端口混搭后端**（如 FS 锁/KV + Redis 消息）~~（现：FS 后端已删，无混搭、无后端选择层，恒 Redis） |
 
 ## 4. 五个端口
 

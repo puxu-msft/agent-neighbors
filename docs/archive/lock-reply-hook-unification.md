@@ -1,11 +1,15 @@
 # Lock/Reply 等待 → asyncRewake 钩子统一(设计 spec)
 
-> 状态:**已实现并验证**(storage 抽象合回后在新 async 结构上实施;commit 16070d7→8b0e9bf,全量 352/352 绿)。归属:golden-puma。
-> 经独立架构 subagent 设计 + cobalt-raven 多轮对抗审计 + **实现后独立对抗复审**(发现并修复 reply-超时 hang-forever)强化。本文与实现一致,可核验。
+> ⚠️ **已归档·时点快照(仅供溯源)。** 本文定了「把 lock-free / reply 的 transient 等待统一收口到 `asyncRewake` 钩子 + `.waits` 记录 + 复合谓词」。
+> **现状:已实现、其后被 channel-centric 架构整体取代**——本文描述的 `asyncRewake`/idle-rewake、`.waits`/`settleWaits`/复合谓词、reply-wait、lock 异步武装**现已全部删除**。当前模型:唤醒收口到 **`channel` 推送 + MCP-beat**;`lock(wait)` 改为**同步阻塞 MCP handler**(超时/被 CC 砍即返 ❌ 重试,不再写 `.waits`);`send(expects_reply)` **消解为纯线程化标记**(无等待机械,放弃超时主动告知)。当前实现以 [`ARCHITECTURE.md`](../ARCHITECTURE.md) §10 为准,演进史见 [CHANGELOG](../../CHANGELOG.md)。
+> 本文含的已被取代命名/机制:`asyncRewake`/`idle-rewake.mjs`/`watcher-run.mjs`、`.waits`/`waits.mjs`/`settleWaits`、`IDLE_WAKE_MODE`(hook/agent 双模式)、`REQUEST_DEFAULT_TIMEOUT`、`common/lib/`+`scripts/lib/` 镜像(现 `plugins/intercom/lib/`、无镜像)。
+
+> 状态(时点):**已实现并验证**(storage 抽象合回后在新 async 结构上实施;commit 16070d7→8b0e9bf,全量 352/352 绿)。归属:golden-puma。**——但此「已实现」仅指本特性当时落地;整套 asyncRewake/wait 机制其后被 channel-centric 删除,见上方 banner。**
+> 经独立架构 subagent 设计 + cobalt-raven 多轮对抗审计 + **实现后独立对抗复审**(发现并修复 reply-超时 hang-forever)强化。本文与**当时**实现一致,可核验。
 
 ## 1. 问题(根因,非文案)
 
-默认 `hook` 模式下,transient reply/lock 等待**根本不自动武装**:
+~~默认 `hook` 模式下,transient reply/lock 等待**根本不自动武装**:~~（现:`hook`/`agent` 双模式、idle-rewake、`watcher-run` 整套均已删除——见顶部 banner;以下为当时问题陈述)
 - `idle-rewake.mjs` 只武装 **ambient 未读**(`runWatcher` 谓词 = `hasUnread`),**没有任何 reply-to / lock-free 路径**。
 - 那两条 transient 等待只活在 `watcher-run.mjs`,而 `watcher-run` 在 hook 模式下**从不被自动调用**(其指令只在 agent 模式 SessionStart 注入)。
 - 于是 `send(expects_reply=true)` / `lock(wait=true)` 在 hook 模式返回的"等待"指令引用 `watcher-run` Bash 命令,是**悬空引用**;且文案处拿不到 sid/插件根,硬拼路径只吐占位符。

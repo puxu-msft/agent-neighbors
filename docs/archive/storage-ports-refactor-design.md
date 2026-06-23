@@ -1,6 +1,7 @@
 # 存储层端口重构 —— 目标设计(三轮研讨定稿)
 
-> 本文是 intercom Redis 存储层「按域实体重组」重构的设计,经主会话 × 架构 subagent 三轮对抗研讨定稿。**前提:无向后兼容负担、pre-deployment(无线上持久数据)、可 FLUSHDB。** **本重构已实现并合入 main**,当前实现见 [ARCHITECTURE.md](../ARCHITECTURE.md) §5;本文保留作设计研讨记录,与 ARCHITECTURE 冲突处以后者为准。
+> 本文是 intercom Redis 存储层「按域实体重组」重构的设计,经主会话 × 架构 subagent 三轮对抗研讨定稿。**前提:无向后兼容负担、pre-deployment(无线上持久数据)、可 FLUSHDB。** **现状:已实现且仍为当前设计**——6 端口 + 2 内部基座结构已合入 main、是当前存储层骨架,当前实现见 [ARCHITECTURE.md](../ARCHITECTURE.md) §5。
+> **唯一时点差异:本文成文时存储抽象仍以「后端可选」为隐含背景(`index.mjs` 的 `get*Store` 工厂),而其后 FS 后端已整体删除——现 Redis 是唯一后端,工厂直返 Redis 适配器、无后端选择层。** 6 端口/基座/键 taxonomy 本身不受影响。本文保留作设计研讨记录,与 ARCHITECTURE 冲突处以后者为准。演进史见 [CHANGELOG](../../CHANGELOG.md)。
 
 ## 0. 动机(现状结构债,均非正确性 bug)
 

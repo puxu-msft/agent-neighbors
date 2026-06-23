@@ -1,5 +1,8 @@
 # messages.mjs 双语模板化设计（zh/en + Eta 引擎 + 解构参数 + 全函数化）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 当时定下「messages 双语（zh/en）+ vendored Eta 4.6.0 引擎 + 解构对象参数 + 全函数化」。
+> **现状：已实现且仍为当前设计——这条路线（保留 Eta、每条 `{zh,en}` 对、`L()` 解析器、`compilePair` 装配、`lang()` 全局选语言、zh 默认/en opt-in）就是现行文案机制；姊妹的「去 Eta」结构重构设计未采纳。唯一变化是文件路径 `common/lib/messages.mjs` → `plugins/intercom/lib/messages.mjs`（含 `lib/vendor/eta.mjs`），且 bundle/镜像/`assembleLib` 管线已随「无 bundle」改造删除（现源即真值、无派生物）。** 当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+
 > **状态：草案（spec-first）。** 实施前置条件：golden-puma「去 from」落 main 并释放 `common/lib/messages.mjs` / `send-core.mjs` / `identity.mjs` / 两个 server 的锁（见 §9 时序）。开工前 re-verify 门控仍成立。
 >
 > **作者：** indigo-bear ｜ **日期：** 2026-06-17
@@ -205,7 +208,7 @@ export function listBlock({ anchor, rows }) { return pick(renderList).call(eta, 
 - server bundle 经 esbuild 重新内联 eta + 改写后 messages → 字节变化；`npm run build` 重生 `*.bundle.mjs` + 镜像并**一并提交**。
   - neighbors-server 直接用 Eta-装配 → bundle 含 Eta。
   - channel-server 只直接 import 静态访问器；但经 deliver 的 `deliverBatch`（§5.2-B 拟 templatize、被 channel pump [channel-server.mjs:56](../../../plugins/neighbors-channel/mcp/channel-server.mjs#L56) 与 watcher 预览复用）**间接**吃 Eta。**决策（L1，不留 TODO）：templatize `deliverBatch` → 两个 bundle 都含 Eta，接受此增量**（Eta 极小）。不为省 channel bundle 而保留 `formatMessages` 纯 JS 的分叉。
-- bundle-freshness 测试照常守（bundle==rebuild）。
+- ~~bundle-freshness 测试照常守（bundle==rebuild）。~~（现：bundle/镜像/`assembleLib`/freshness 全已随「无 bundle」改造删除——源即唯一真值、无派生物需重建）
 - 体积：Eta 极小；裸钩子侧 messages 经 tree-shake 不进 server bundle 属预期。
 - 运行时：模板**编译一次缓存**（§4），每语言一份编译结果。
 

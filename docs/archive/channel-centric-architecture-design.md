@@ -1,6 +1,6 @@
 # Channel 中心架构 —— 完整目标设计
 
-> 本文是 channel 中心架构的**完整设计记录**。**本方向已实现并合入 main**——当前实现见 [ARCHITECTURE.md](../ARCHITECTURE.md) §7a/§8/§10;本文保留作设计依据（「为什么」）的记录。它把 channel 定为投递与唤醒主路径,把读状态提交收口到「`notifications/claude/channel` 发送完成即提交」,引入**三层消息模型(私信 / 聊天室 / 项目室)**,统一为 **Redis 单后端**,并据此移除整个 idle-rewake / transient-wait / 去重 / FS 后端子系统。
+> 本文是 channel 中心架构的**完整设计记录**。**现状:已实现且仍为当前设计**——本方向已合入 main,是当前架构的主干(三层消息私信/聊天室/项目室、Redis 单后端、删 idle-rewake/transient-wait/去重/FS、lock 同步等待、reply 消解)。当前实现见 [ARCHITECTURE.md](../ARCHITECTURE.md) §7a/§8/§10;本文保留作设计依据(「为什么」)的记录。它把 channel 定为投递与唤醒主路径,把读状态提交收口到「`notifications/claude/channel` 发送完成即提交」,引入**三层消息模型(私信 / 聊天室 / 项目室)**,统一为 **Redis 单后端**,并据此移除整个 idle-rewake / transient-wait / 去重 / FS 后端子系统。
 >
 > 决策候选的推演过程见 [wake-direction-keep-channel.md](wake-direction-keep-channel.md)(已被本文取代)与 [wake-direction-keep-asyncrewake.md](wake-direction-keep-asyncrewake.md)(被否决对照)。与当前实现 [ARCHITECTURE.md](../ARCHITECTURE.md) 冲突处,**以 ARCHITECTURE(现状)为准**。
 

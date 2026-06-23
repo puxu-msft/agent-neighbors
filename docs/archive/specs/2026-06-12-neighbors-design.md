@@ -1,5 +1,9 @@
 # Neighbors —— 同项目跨会话消息插件 设计文档（v2.1）
 
+> ⚠️ **已归档·时点快照(仅供溯源)。** 这是初版插件设计：file-per-message FS 存储（广播 `broadcast/<ulid>.json` + maildir 私信）、esbuild bundle 分发、`neighbors_*` 工具名、`~/.claude/sessions` PID 注册表发现。
+> **现状：部分沿用、大部被取代——**核心概念（跨会话广播/点对点、三钩子事件驱动投递、可读别名、惰性创建、GC、在线发现降级）沿用至今，但**存储已整体迁至 Redis 单后端（FS 后端连同 file-per-message/maildir/游标已删除）、打包从 esbuild bundle 改为无 bundle（npm ci 装进 `${CLAUDE_PLUGIN_DATA}`）、产品改名 `intercom`/server `chat`、工具 `neighbors_*`→去前缀、`read`→`query`、`lib/` 落到 `plugins/intercom/lib/`**。当前实现以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准，演进史见 [CHANGELOG](../../../CHANGELOG.md)。
+> 已被取代的命名/机制：`neighbors_send/list/status/read`、`broadcast/<ulid>.json`+maildir、esbuild bundle、广播游标。
+
 - 状态：设计待评审
 - 日期：2026-06-12
 - 作者：xp（与 Claude 协作）
@@ -20,7 +24,7 @@
 
 ### 1.2 目标
 
-1. 项目级、跨会话消息通道，基于共享 `.claude/neighbors/` 目录。
+1. 项目级、跨会话消息通道，基于共享 ~~`.claude/neighbors/` 目录~~（现：Redis 单后端，键前缀 `intercom:{<ns>}:`；FS 目录已删）。
 2. **广播**与**点对点**两种模式平级。
 3. 消息投递**事件驱动、自主**：收件会话在其会话进行过程中（不依赖用户输入）随时收到；支持无人值守协作。
 4. 会话可被**寻址**：每会话有可读别名；活跃发现基于平台进程注册表。
@@ -49,7 +53,7 @@
 | 会话状态简述 | `status/<别名>.json`，list 呈现 | 用户 |
 | 别名 | 自动 `形容词-动物`；作对外地址，session-id 作内部主键 | 用户 |
 | 实现语言 | Node.js（ESM）；MCP 依赖 `@modelcontextprotocol/sdk`+`zod`，其余零依赖 | 默认 |
-| 存储模型 | file-per-message：广播 `broadcast/<ulid>.json`；私信 maildir | v2 |
+| 存储模型 | ~~file-per-message：广播 `broadcast/<ulid>.json`；私信 maildir~~（现：Redis 单后端，FS 后端已删） | v2 |
 | 广播读跟踪 | 每会话 ULID 游标，commit 单调推进 | v2 + 审计 |
 | 私信读跟踪 | maildir `new→cur` 移动标记已读 | 用户（v2） |
 | **neighbors 目录锚定** | git repo：从 git root 向 startDir 找首个含 `.claude` 的目录（无则 git root）；非 repo：CLAUDE_PROJECT_DIR | 用户（v2.1） |
