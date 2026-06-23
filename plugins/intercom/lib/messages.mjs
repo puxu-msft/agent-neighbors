@@ -179,6 +179,11 @@ export const illegalResource = (msg) => L({ zh: `非法锁目标：${msg}`, en: 
 // —— lock subscribe/unsubscribe（订阅登记 + 取消）——
 export const lockSubscribed = ({ resource, ns }) => L({ zh: `✅ 已订阅 ${ns === 'op' ? 'op:' : ''}${resource}；持有者释放（或把锁交接给你）时会唤醒你。`, en: null })
 export const lockUnsubscribed = ({ resource, ns }) => L({ zh: `已取消订阅 ${ns === 'op' ? 'op:' : ''}${resource}。`, en: null })
+// —— 异步订阅者(async:true,idle)经 channel wake:true 推送的唤醒通知正文(§10)。async:false 阻塞等待者由 WatchPort 自醒、不收这些。——
+// 交接给异步订阅者时:它醒来已持有该锁。
+export const lockHandoffWakeBody = ({ resource, ns, from }) => L({ zh: `🤝 ${from} 把锁 ${ns === 'op' ? 'op:' : ''}${resource} 交接给你——你现在已持有它（无需重抢），用完请 release。`, en: null })
+// release(notify=all) 释放时:通知曾订阅的异步订阅者可重抢。
+export const lockReleaseWakeBody = ({ resource, ns, from }) => L({ zh: `🔓 ${from} 释放了锁 ${ns === 'op' ? 'op:' : ''}${resource}——你之前订阅的，现在可重新 acquire。`, en: null })
 
 // —— 活动锁行格式（lockListRow）：由 list 的「活动资源锁」区块复用装配（lock_list 工具已并入 list）。
 //    行 = `- [op:]资源 ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ENGAGED/AMBIGUOUS/DEAD 是协调依赖，勿丢。
