@@ -35,14 +35,13 @@
 
 | 工具 | 作用 |
 |---|---|
-| `list` | 看在线同伴及其当前任务（含状态时间，如 `06-15 14:32:07`） |
+| `list` | 一站式态势概览：①在线同伴及其当前任务（含状态时间，如 `06-15 14:32:07`）②当前活动资源锁（持有者/存活态/订阅者，无锁则不显示——原 `lock_list` 并入此处）③我加入的房间（含项目室） |
 | `send` | 发消息：`to`=`"broadcast"`（项目室广播）/ 别名（点对点）/ `"#房间名"`（命名聊天室）；`reply_to`=对方 `#编号` 线程化；`expects_reply: true` 标线程化期待回应（回复作为普通消息自然到达）；`wake: true` 发"惊群广播"唤醒在线全体 |
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `query` | 查历史：`channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）、`as` 视角（留空=自己 / 填别名看该同伴信箱）、过滤 `sender`/`unanswered`/`contains`、分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条标 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道） |
-| `list_rooms` / `list_room_members` | （只读）列聊天室（名 + 描述 + 成员数 + 我是否在内）/ 列某房间成员 |
+| `list_rooms` / `list_room_members` | （只读）列聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 `as` 视角过滤（留空=我的房间 / `<别名>`=该同伴 / `__project__`=全部）、`search`（rid/描述子串）搜索 / 列某房间成员 |
 | `manage_room` / `update_room_members` | 房间写：`manage_room(room, description?, closed?)`=建房（须带描述，创建者自动加入）/改描述/置 `closed`（解散）；`update_room_members(room, add?, remove?)`=收编 join/leave/invite/kick（权限全开放） |
-| `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时**同步阻塞**到可获取并自动尝试；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有** |
-| `lock_list` | （只读）列出当前所有活动区段锁、持有者与订阅者 |
+| `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时**同步阻塞**到可获取并自动尝试；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有**。活动锁的只读查看见 `list` |
 
 > 上表为 `chat` 服务器（`intercom-server`）的完整工具面。`intercom` 插件还内置第二个 `channel` 服务器——**纯推送泵，不提供任何工具**（回复同伴直接用 `chat` 的 `send`），详见「`channel` 实时推送」。
 

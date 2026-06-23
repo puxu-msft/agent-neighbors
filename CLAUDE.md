@@ -12,7 +12,7 @@
 
 - **碰共享文件前先协调。** 开工 `list` 看同伴在改什么、`status` 设自己的任务区域；改共享文件前 `send` 预告要碰的文件 / 区段并确认**零重叠**才动手；需对方确认才闭环时带 `expects_reply: true`（裸消息会被吸收、不回）。共享资源（构建输出目录、`lock` 锁、外部独占资源）即使代码零重叠也要串行化。背景见 [docs/memory/multi-session-neighbors-coordination-loop.md](docs/memory/multi-session-neighbors-coordination-loop.md)、[docs/memory/neighbors-coordination-expects-reply.md](docs/memory/neighbors-coordination-expects-reply.md)。
 
-- **收尾按归属 triage，不信 channel 的 git 断言。** 被问「还有没有收尾的」时，用真 git（`git show <c>` 看 author、`lock_list` 看谁锁着）核实每一项 dirty / 红的归属，不轻信 channel / 同伴的过时断言；同伴把任务派给你 ≠ 任务归你，不归你就 redirect、绝不 clobber 别人 ENGAGED 的在途树。背景见 [docs/memory/closeout-triage-by-ownership.md](docs/memory/closeout-triage-by-ownership.md)。
+- **收尾按归属 triage，不信 channel 的 git 断言。** 被问「还有没有收尾的」时，用真 git（`git show <c>` 看 author、`list` 的活动资源锁区块看谁锁着）核实每一项 dirty / 红的归属，不轻信 channel / 同伴的过时断言；同伴把任务派给你 ≠ 任务归你，不归你就 redirect、绝不 clobber 别人 ENGAGED 的在途树。背景见 [docs/memory/closeout-triage-by-ownership.md](docs/memory/closeout-triage-by-ownership.md)。
 
 ## 活文档与知识沉淀
 

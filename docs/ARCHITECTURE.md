@@ -116,12 +116,12 @@
 | 工具 | 作用 | 要点 |
 |---|---|---|
 | `send` | 发消息 | `to`=`"broadcast"`/别名/`"#房间名"`（前缀消歧：`#`=聊天室、裸名=私信、`broadcast`=项目室，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"应唤醒 idle 收件人"（唤醒由 wake 轴决定、与目标无关：私信/广播/房间默认都不唤醒、`wake:true` 才唤醒；§8）；body 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6） |
-| `list` | 列在线同伴 | 每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示 |
+| `list` | 一站式态势概览 | 三区块：①在线同伴（每条附状态精简绝对时间 + 顶部"当前时间"锚点；注册表疑似失效给降级提示）②当前活动资源锁（持有者/存活态/订阅者，无锁则整块略——原 `lock_list` 并入此处）③我加入的房间（含项目室，经 `memberRooms(sid)` 反向索引取，无房间则略） |
 | `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
 | `query` | 查广播/私信/房间历史 | `channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）+ `as`（视角，留空=自己）+ 过滤 `sender`/`unanswered`/`contains` + 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道，§7a） |
-| `list_rooms` / `list_room_members` | 房间只读（§7a） | `list_rooms` 列名+描述+成员数+我是否在内；`list_room_members` 列某房间成员（sid→alias 展示） |
+| `list_rooms` / `list_room_members` | 房间只读（§7a） | `list_rooms` 列房间目录（名+描述+成员数+我是否在内），按 `as` 视角过滤（留空=我的房间 / `<别名>`=该同伴加入的房间 / `__project__`=全部，与 `query` 的 `as=` 同轴）、`search`（rid/描述子串，大小写不敏感）搜索；`list_room_members` 列某房间成员（sid→alias 展示） |
 | `manage_room` / `update_room_members` | 房间写（§7a） | `manage_room(room, description?, closed?)`=建房（创建者自动加入+发 join presence）/改描述/置 closed（解散）；`update_room_members(room, add?, remove?)`=收编 join/leave/invite/kick，每真增删发 wake:false presence；权限全开放、`from` 由 sid 解析 |
-| `lock` / `lock_list` | 资源区段锁（§11） | `lock(action="acquire"\|"release"\|"subscribe"\|"unsubscribe")` + 目标 `op`/`path` 二选一（独立命名空间）；`release(notify="one")` 原子交接；✅/❌ 明示持有；只读 `lock_list` 列活动锁 + 订阅者 |
+| `lock` | 资源区段锁（§11） | `lock(action="acquire"\|"release"\|"subscribe"\|"unsubscribe")` + 目标 `op`/`path` 二选一（独立命名空间）；`release(notify="one")` 原子交接；✅/❌ 明示持有；活动锁的只读查看并入 `list` 的「活动资源锁」区块（不再有独立 `lock_list` 工具） |
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**精简绝对时间**（`[YYYY-]MM-DD HH:MM:SS` 含秒，仅跨年带年份，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。
