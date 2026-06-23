@@ -23,4 +23,4 @@ metadata:
   - **`bun test` 完整跑现有 `node:test` 套件**(零重写;须 `bun test`,非 `bun --test`)。测试里 spawn 子进程用 `process.execPath`(node-test→node、bun-test→bun)实现各 runtime 自测钩子。依赖装仍用 `npm ci`(单一 lockfile,两 runtime 的 node_modules 解析一致;运行时只决定 JS 怎么执行,不决定包管理器)。
 
 
-worked example + 实施细节见仓库 `docs/superpowers/specs/2026-06-17-build-install-rework-v2-design.md` 实施记录 + `docs/ARCHITECTURE.md`。关联 [[self-consistent-needs-independent-oracle]]、[[pass-null-clean-not-self-validating]]。
+worked example + 实施细节见仓库 `docs/archive/specs/2026-06-17-build-install-rework-v2-design.md` 实施记录 + `docs/ARCHITECTURE.md`。关联 [[self-consistent-needs-independent-oracle]]、[[pass-null-clean-not-self-validating]]。

@@ -1,5 +1,7 @@
 # 文本模板化（messages.mjs）——进度与后续计划
 
+> ⚠️ **已归档（时点快照，仅供溯源）**：本文是 messages 集中化努力的历史进度记录，含**已被取代的命名与路径**（如 `common/lib/messages.mjs` 现为 `plugins/intercom/lib/messages.mjs`、`neighbors_*` 工具名、`DESC_LOCK_LIST`——lock_list 工具已并入 `list`）。**当前实现以 [`../ARCHITECTURE.md`](../ARCHITECTURE.md) 为准**；当前文案目录的真值是 `messages.mjs` 本身。
+
 > **状态：✅ 全部完成（option 2，A–H 全做）。** 所有 agent/用户面 inline 文本已单点化进 `common/lib/messages.mjs`，作统一管理/审计/翻译目录。逐域 owner 协调、byte-exact、测试为 oracle、语境变体存具名常量——全程守住。
 >
 > **完成 commit 链：`ec78e24`(C2) → `9da5011`(B2) → `ca77b80`(D) → `f60af6d`(E) → `a08b733`(F) → `d6c8329`(G) → `b9110de`(H)。** 全量 482/482 绿。每组逐域 owner review（B/C/F→golden-puma；D/E/G→scarlet-heron；H→reply 域）+ 末轮独立对抗复审（逐字节 hexdump 比对、证伪 pin、tree-shake 实证）零 CRITICAL/HIGH/MEDIUM。
@@ -35,8 +37,8 @@
 ## 双语 + 模板化增强阶段（2026-06-17，indigo-bear）
 
 > **状态：阶段0 完成（结构 + 全量 zh + en 回退）。** 全量 502/502 绿。en 内容分批补属阶段1+（见下）。
-> spec：[`docs/superpowers/specs/2026-06-17-messages-template-engine-design.md`](superpowers/specs/2026-06-17-messages-template-engine-design.md)；
-> plan：[`docs/superpowers/plans/2026-06-17-messages-bilingual-template-engine.md`](superpowers/plans/2026-06-17-messages-bilingual-template-engine.md)。
+> spec：[`docs/superpowers/specs/2026-06-17-messages-template-engine-design.md`](specs/2026-06-17-messages-template-engine-design.md)；
+> plan：[`docs/superpowers/plans/2026-06-17-messages-bilingual-template-engine.md`](plans/2026-06-17-messages-bilingual-template-engine.md)。
 
 在 A–H 集中化（具名目录、语境变体不揉）之上，按用户四项增强重构：
 
