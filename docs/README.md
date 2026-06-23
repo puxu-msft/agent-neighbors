@@ -33,7 +33,7 @@
 | 房间模型（私信 / 命名聊天室 / 项目室=广播） | `plugins/intercom/lib/room.mjs`（域层）+ `lib/storage/redis/room.mjs`（端口） |
 | 在线发现 / 注册表韧性 | `plugins/intercom/lib/sessions.mjs` |
 | 投递 / 未读收集 / 渲染 | `plugins/intercom/lib/deliver.mjs` |
-| 发送核心（写消息，两 server 共用） | `plugins/intercom/lib/send-core.mjs` |
+| 发送核心（写消息，`send` 工具 + lock 唤醒路径共用） | `plugins/intercom/lib/send-core.mjs` |
 | 资源区段锁 / 心跳 / 别名认领 / 身份 | `plugins/intercom/lib/{locks,heartbeat,lockoverlap,alias-claim,identity}.mjs` |
 | GC（房间含广播保留期 / cur / 死会话） | `plugins/intercom/lib/gc.mjs` |
 | 双语文案（单一来源 zh/en） | `plugins/intercom/lib/messages.mjs` |
@@ -41,4 +41,4 @@
 | 限频 | `plugins/intercom/lib/ratelimit.mjs` |
 | 钩子 | `plugins/intercom/scripts/on-{session-start,post-tool-use,stop}.mjs` + `ensure-deps.mjs` |
 | MCP `chat` server（`send/list/status/query/lock` + 4 房间工具） | `plugins/intercom/mcp/intercom-server.impl.mjs`（真实现；`intercom-server.mjs`=零依赖 bootstrap） |
-| channel 实时推送（push，插件内置第二 server） | `plugins/intercom/mcp/channel-server.impl.mjs`（真实现；`channel-server.mjs`=bootstrap） |
+| channel 实时推送（push，并入 `chat` server 的推送泵） | `plugins/intercom/mcp/channel-server.impl.mjs`（泵引擎：`pump`/`subscribeKeyspace`/`armChannelPump`，由 `chat` 的 `runStdio` 武装） |

@@ -11,7 +11,7 @@
 ```
 会话 A ──(MCP 工具 send)──▶  Redis 存储层(端口/§5)  ◀──(钩子读取并注入)── 会话 B
                                         │
-                            B 在线时：`channel` server 把 B 的 wake:true 消息实时 PUSH
+                            B 在线时：channel 推送泵 把 B 的 wake:true 消息实时 PUSH
                             进 B 的 `<channel>` 上下文（§8，content-at-wake，从不 commit）；
                             wake:false 由 B 活动时的钩子投递（§9，不唤醒）
 在线发现：SessionStore 心跳新鲜度(§6，liveness 已并入 SessionStore)为真值——chat MCP server 周期 beat 作单一存活源（§10）；
@@ -20,8 +20,8 @@
 
 - **写**：会话通过 MCP 工具 `send`/`status` 经**存储层端口**（§5）写消息/状态。后端恒为 Redis（跨机主路径，FS 后端已删）。
 - **读/投递**：收件会话的**钩子**在 SessionStart/PostToolUse/Stop 时经存储层读未读并注入上下文（§9）。
-- **唤醒（channel 中心）**：一切 `wake:true` 消息由 `channel` server 推送给在线收件人（content-at-wake、唤醒，§8）；一切 `wake:false` 由钩子在收件人活动时投递（不唤醒，§9）。**整个 idle-rewake / asyncRewake / transient-wait（`.waits`）/ watcher-run 子系统已删除**；`lock(wait)` 改为同步阻塞 MCP handler（§10），`send(expects_reply)` 消解为纯线程化标记（§11）。
-- **推送**：`channel` server 在 CC 启用 development-channels（补丁恒启用）时把 `wake:true` 同伴消息实时推入 `<channel>`（§8），与钩子投递按 wake 轴互斥、自身从不 commit。
+- **唤醒（channel 中心）**：一切 `wake:true` 消息由 channel 推送泵 推送给在线收件人（content-at-wake、唤醒，§8）；一切 `wake:false` 由钩子在收件人活动时投递（不唤醒，§9）。**整个 idle-rewake / asyncRewake / transient-wait（`.waits`）/ watcher-run 子系统已删除**；`lock(wait)` 改为同步阻塞 MCP handler（§10），`send(expects_reply)` 消解为纯线程化标记（§11）。
+- **推送**：channel 推送泵 在 CC 启用 development-channels（补丁恒启用）时把 `wake:true` 同伴消息实时推入 `<channel>`（§8），与钩子投递按 wake 轴互斥、自身从不 commit。
 - **发现/存活**：靠 `SessionStore` 的心跳新鲜度判断"谁在线/可投递"（liveness 已并入 SessionStore，self+liveness 合一记录）；**chat MCP server（寿命≈会话）周期 `beat` 是单一存活源**（§10），进程注册表退为本机 DEAD 快路径（§6）。
 - 收发**只依赖存储层**，与进程注册表解耦：注册表失效只影响"在线发现"，不影响已知别名间的投递。
 
@@ -35,9 +35,9 @@
 - **运行时依赖（C′）**：运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`redis`——redis 已是默认后端的一等依赖）以 `npm ci --omit=dev`（单一 `package-lock.json`，两 runtime 的 `node_modules` 解析一致）装进 **`${CLAUDE_PLUGIN_DATA}/node_modules`**（pid+TTL 自愈锁 + lockfile-hash 哨兵，只装一次；失败清半成品 + 非零退出）。安装逻辑单点化进 **`mcp/_ensure-deps-core.mjs`**（`node:` 零依赖共享核心），由两个消费者共用、防漂移：① **SessionStart 钩子 `scripts/ensure-deps.mjs`** = **预热**（让常态会话在 server 起来前备好依赖、秒启）；② **MCP bootstrap** = **主动确保者**（缺哨兵时自己装，见下）。
 - **依赖解析锚定 `${CLAUDE_PLUGIN_DATA}`（不再靠 `NODE_PATH`）**：`mcp/_deps.mjs` 把 `createRequire` 锚在 `${CLAUDE_PLUGIN_DATA}`（`node_modules` 实际所在），走**标准 `node_modules` 树查找**解析 SDK/zod，再以 `file://` URL 动态 import。命门：**bun 的 `createRequire().resolve` 不认 `NODE_PATH`**（node 认、bun 不认），裸 ESM `import` 两 runtime 都不走 `NODE_PATH`——锚定标准树查找则 node + bun 双通。`.mcp.json` 已**删除 `NODE_PATH`**。`_deps` 带探测+回落（`CLAUDE_PLUGIN_DATA` 非本插件依赖根时回落本文件锚点 → 仓库 `node_modules`，dev/test 安全）。
 - **MCP server 入口三段拆分**（命门：裸 ESM `import` 两 runtime 都不走 `NODE_PATH`）：
-  - `mcp/intercom-server.mjs` / `mcp/channel-server.mjs` = `node:` 零依赖 **bootstrap**——`ensureDepsReady()` **主动确保**依赖就绪后再动态 `import` 真实现。CC 与 SessionStart **并发**起 MCP（N=13 自然实验实证、Δ 双向跨零，竞态真实）：bootstrap 缺哨兵时**自己**装（复用 ensure-deps 同一把 pid+TTL 锁；他人正装则等其完成），**不再赌钩子先赢竞态**——需依赖的进程＝生产依赖的进程，竞态不再是正确性依赖。常态（npm cache 热）数秒内就绪；冷装 `npm ci` 超 CC ~30s 连接硬上限时本次 `exit(1)`，由钩子（独立进程）后台装完写哨兵 → 下次连接/会话**确定性自愈**（绝不再「死锁到要人手动跑」）。取代了旧的「被动轮询哨兵 28s 等不到即放弃」。
+  - `mcp/intercom-server.mjs` = `node:` 零依赖 **bootstrap**（合并后唯一 MCP server 入口）——`ensureDepsReady()` **主动确保**依赖就绪后再动态 `import` 真实现。CC 与 SessionStart **并发**起 MCP（N=13 自然实验实证、Δ 双向跨零，竞态真实）：bootstrap 缺哨兵时**自己**装（复用 ensure-deps 同一把 pid+TTL 锁；他人正装则等其完成），**不再赌钩子先赢竞态**——需依赖的进程＝生产依赖的进程，竞态不再是正确性依赖。常态（npm cache 热）数秒内就绪；冷装 `npm ci` 超 CC ~30s 连接硬上限时本次 `exit(1)`，由钩子（独立进程）后台装完写哨兵 → 下次连接/会话**确定性自愈**（绝不再「死锁到要人手动跑」）。取代了旧的「被动轮询哨兵 28s 等不到即放弃」。
   - `mcp/_deps.mjs` = 用锚定 `${CLAUDE_PLUGIN_DATA}` 的 `createRequire().resolve`（标准 `node_modules` 树查找，含进程启动后才建的目录）+ `import(pathToFileURL())` 解析 SDK/zod 的 shim。
-  - `mcp/intercom-server.impl.mjs` / `channel-server.impl.mjs` = 真实现（从 `_deps` 取 SDK/zod，导出 `buildServer`/`handlers`/`runStdio`/`runChannel`）。
+  - `mcp/intercom-server.impl.mjs` = 工具 server 真实现（导出 `buildServer`/`handlers`/`runStdio`/`startBeatLoop`）；`mcp/channel-server.impl.mjs` = channel 推送泵引擎（导出 `pump`/`subscribeKeyspace`/`armChannelPump`，由 `runStdio` 在连接后武装、同进程，不再自建 server）。
 - **本地 dev**：`cd plugins/intercom && npm install` 后 `npm test`（默认 `bun test`）或 `npm run test:node`（`node --test`，兼容）；测试在 `plugins/intercom/tests/`，从插件内 `node_modules` 解析依赖。无 `CLAUDE_PLUGIN_DATA` 时 bootstrap 视为 dev、依赖在仓库 `node_modules`。
 - **`plugins/intercom/lib/messages.mjs`** = **agent/用户面共享文案的单一来源（双语 zh/en）**：每条文本一个 `{zh,en}` 对，`config.lang()`（`CLAUDE_PLUGIN_OPTION_LANG`，zh 默认/en opt-in）全局选语言，解析器 `L({zh,en})` 缺 en 回退 zh。静态串为访问器函数（`descSend()`/`noPeers()`…），带变量者为解构参数函数（`sentP2p({from,to,id,expects_reply})`…）；多片+循环装配用 vendored **Eta 4.6.0**（`plugins/intercom/lib/vendor/eta.mjs`，零依赖，`autoEscape/autoTrim:false`）的 `compilePair` 模板（`listBlock`/`deliverBatch`/`lockProgressInjection` 等），persona 为 JS 模板装配。语境变体各保独立单元、绝不揉（`别并`）。详见 [`docs/archive/messages-centralization-followups.md`](archive/messages-centralization-followups.md)。
 
@@ -66,8 +66,8 @@
 | `WatchPort` | `waitForChange({targets,predicate,onTick,tickMs,timeoutMs,signal})→{why}` | 阻塞条件等待（idle 唤醒/锁/应答的底座，§10）；Redis keyspace 通知 + 轮询兜底 |
 
 - **后端**（`storage/index.mjs`）：恒为 Redis——`getMessageStore/getRoomStore/getSessionStore/getAliasStore/getLockStore/getWatchPort` 经 `singleton` 直返对应 redis 适配器；`backendFor()` 保留导出但恒返 `'redis'`（供仍调用的代码路径如 find-session 走单路径）。redis 适配器**静态 import 但零依赖**——首次方法运行时才 `await import('redis')`，故纯函数路径（不触发 IO 的工厂调用）不加载 redis 包。**内部基座 `kvbase`/`streambase`**（不出现在 `get*Store` 工厂，R3 后 **KvStore 降为内部 kvbase、LivenessStore 并入 SessionStore**）：`kvbase`=单 JSON 记录 RMW 原语（可经 `createKvBase({keyOf,scanPrefix})` 注入自有键 schema；被 SessionStore status/cont、AliasStore、RoomStore 双水位与 meta 复用）、`streambase`=消息流四原语 + 内部独占全局 `msg:seq`（被 MessageStore inbox 流与 RoomStore room 流共用 → 跨流单调全序）。
-- **启动期 fail-fast**（`assertBackendReady`）：总是探测一次 Redis 连接，不可达即抛清晰错误——MCP server（`runStdio`/`runChannel` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错、及 redis 不可达时挂起。
-- **部署现状**：`STORAGE_BACKEND` 是 **userConfig 旋钮**，**仅作 redis 地址内联**（单旋钮吃 scheme：`redis` / `redis://host:port` / `rediss://...`，redis 地址内联进取值，不再有独立 `REDIS_URL`；旧的 `fs` 值现等价于「默认本地 redis 地址」、不再切换后端）——`plugin.json` 声明 → CC 自动注入到 MCP server 与钩子；`.mcp.json` 两 server 的 `env` 亦显式转发（双保险）。`conn.redisUrl()` 从取值解析连接地址（含 `://` 用之、否则默认本地 `redis://127.0.0.1:6379`）。`INTERCOM_NAMESPACE` 仍为 env-only 高级旋钮。
+- **启动期 fail-fast**（`assertBackendReady`）：总是探测一次 Redis 连接，不可达即抛清晰错误——MCP server（`runStdio` 的 `connect` 前）非零终止、hook 入口（`lib/backend-guard` 的 `assertBackendOrExit`）`exit 0` 快速退出。避免带病运行逐操作报错、及 redis 不可达时挂起。
+- **部署现状**：`STORAGE_BACKEND` 是 **userConfig 旋钮**，**仅作 redis 地址内联**（单旋钮吃 scheme：`redis` / `redis://host:port` / `rediss://...`，redis 地址内联进取值，不再有独立 `REDIS_URL`；旧的 `fs` 值现等价于「默认本地 redis 地址」、不再切换后端）——`plugin.json` 声明 → CC 自动注入到 MCP server 与钩子；`.mcp.json` 的 `chat` server `env` 亦显式转发（双保险）。`conn.redisUrl()` 从取值解析连接地址（含 `://` 用之、否则默认本地 `redis://127.0.0.1:6379`）。`INTERCOM_NAMESPACE` 仍为 env-only 高级旋钮。
 
 ### 5.2 `_order` 令牌（排序/游标的统一基准）
 
@@ -139,18 +139,18 @@
 - **解散=封闭（closed），非删除**：`manage_room(room, closed:true)` 标 `closed` → 此后 `send` 到该房间报错（拒发），但历史照常保留（受 §12 房间保留期 GC），成员仍可 `query` 补读、可 leave；`closed:false` 重开。
 - **per-(会话,房间)双水位拆两键**：`room:cur:chan:<sid>:<rid>`（channel 写）/ `room:cur:hook:<sid>:<rid>`（钩子写；R2 前名为 `kv:roomcur:chan/hook:*`）——单写者隔离，绝不合一键两字段。投递分轨：channel 投 `_order>chan` 中 wake:true 的、钩子投 `_order>hook` 中 wake:false 的，各自单调推过一切（跳过另一类、跳过自己发的）→ 无 stranding、无双显。**广播双水位即 `rid=__project__` 的这两键**（B2：旧 `bccur:chan/hook` + `cursor.mjs` 已删，广播收口进房间双水位）。`RoomStore` 拥有这两键（吸收原 `lib/roomcursor.mjs`，R2 后该文件已删）。
 
-## 8. channel 推送服务器（server 名 `channel`；`intercom` 插件的第二个 server；`plugins/intercom/mcp/channel-server.mjs`）
+## 8. channel 推送泵（并入 `chat` server，同进程；泵引擎 `plugins/intercom/mcp/channel-server.impl.mjs`）
 
-与 `chat`（§7）同属 `intercom` 插件的两个 MCP server 之一（独立进程，故障隔离：长生命周期推送泵 ≠ 无状态工具 server）。声明 `claude/channel` 能力，把同伴新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。**纯推送泵：不注册任何工具**（回复同伴走 `chat` 的 `send`；早期的 `reply` 工具已折叠进 `send`、删除）。
+合并后 channel 推送泵**不再是独立 server**——它并入 `chat`（§7）这一个 MCP server：统一进程同时注册工具 + 声明 `claude/channel` 能力 + 跑推送泵 + 打 beat。`buildServer` 在构造期声明 `experimental.claude/channel`（与 registerTool 自动声明的 `tools` 能力 SDK-merge 并存；参照 claude-relay 单 server 即 tools + claude/channel），`runStdio` 在 `connect` 后 fire-and-forget 调 `armChannelPump(server, sid)` 武装泵（`resolveAlias` + keyspace 订阅 + 短轮询兜底）。把同伴新消息**实时 PUSH** 进上下文（`<channel source="channel">` 事件）。回复同伴走 `chat` 的 `send`（早期的 `reply` 工具已折叠进 `send`、删除）。**合并动机**：beat（存活）与推送泵从此同源——`online` 诚实反映「能否及时收到 `wake:true` 推送」，并消解了 beat 信号在「能收推送」与「能动手」两问题间的过载（该过载本源于原两进程可独立故障）。
 
 - **推送泵（`pump`，经 `withKeyLock('pump:'+sid)` 串行）**：**Redis keyspace 通知**触发（`subscribeKeyspace`，~50ms 去抖）+ ~2s 短轮询兜底 tick。Redis 单后端下 `send` 是纯 Redis `publish`（ZADD `room:*:z` / `msg:inbox:*:z` 键）、永不写 FS 目录，故 pump 触发盯 Redis **keyspace 事件**而非旧 `fs.watch`：专用 pub/sub 连接（`getRedisClient().duplicate()`）+ best-effort `CONFIG SET notify-keyspace-events 'KEA'`，订阅本会话私信 `<prefix>msg:inbox:<sid>:new:z`（精确键，按 sid、不依赖 alias 就绪）+ **一切房间流 `<prefix>room:*:z` 的单 pattern `pSubscribe`**（含项目室 `room:__project__:z`=广播；§7a/§17 F6——成员变更无需重订阅：动态成员房间集的可见性由 pump 每轮重读 `room:member:<sid>` 实现，keyspace 只负责「有房间流变动就 poke」、pump 自按当前成员集过滤），收到任一事件 → 去抖 `pump`。**注**：node-redis v4 RESP2 下同连接混用 `subscribe`+`pSubscribe` 时无参 `unsubscribe()` 会死锁，故 cleanup 仅 `quit()`（OS/Redis 回收订阅）。keyspace best-effort（托管 Redis 可能禁 `CONFIG`，§17 平台3）→ 失败纯靠 ~2s 短轮询兜底（正确性保证）。channel-centric A1+B2：channel 投**一切 `wake:true`**（私信 + 任意房间，含项目室=广播）。扫信箱 `new`（仅未认领、`wake:true`、`from!==自己`）+ **本会话成员房间集**（含 `__project__`；每房间 `_order > room:cur:chan` 中 wake:true、非自己发的），按 `_order` 全序逐条经 `notifications/claude/channel` 推送。
 - **wake 正交投递（§3）**：channel 投一切 `wake:true`、钩子投一切 `wake:false`——按 wake 轴**互斥分轨、零重叠、无去重层**（旧 `DELIVERY_MODE`/`channelmark`/`chancursor`/`channelPushed` 去重子系统已删除）。
   - **私信**：maildir per-message claim 天然分轨——channel `claim(expectWake=true)` 只认 `wake:true` 私信、钩子 `claim(expectWake=false)` 只认 `wake:false`。`expectWake` 谓词为 `CLAIM_LUA` 单段原子性质（`HGET` decode 后 `if (m.wake or false) ~= expectWake then return -1`，**置于 ZREM/HDEL 之前**），非两进程 JS 纪律（§7/HIGH A4）。
   - **房间（含项目室/广播）**：per-(sid,rid) 双水位之 `chan` 键（`room:cur:chan:<sid>:<rid>`）。仅推 `wake:true`，`wake:false` 由钩子在会话**活动时**经 `collectUnread` 投递（不丢、不打断 idle）。B2 后**无独立 broadcast 专路**——`__project__` 就是 pump 扫描的成员房间之一。
 - **逐条 await-resolve 后提交（HIGH A3）**：pump 对每条**先 `await server.server.notification()` resolve**，再立即提交（房间→推进该房间 `chan` 水位到该条 `_order`；私信→`claim(expectWake=true)`）；**任一条 reject 即停在它之前**，水位只推进到首个未 resolve 之前一条（reject 那条下轮重试）——**绝不批量推、末尾一次写水位**。被越过的 `wake:false` 房间消息（channel 不投、无 I/O 可 reject）视为已处理、水位单调越过它（hook 水位独立投它，防卡死）。
-- **房间双水位拆两键（CRITICAL A1，§7）**：每会话对每个所在房间（含 `__project__`）持**两个独立键** `room:cur:chan:<sid>:<rid>`（channel 写）与 `room:cur:hook:<sid>:<rid>`（钩子写）——单写者隔离、零跨进程 RMW。⚠️**绝不可**合并为一键两字段（KV `put/patch` 是整 key JSON GET→SET，两进程并发写同键 last-write-wins 互覆 → 双显 + 永不 GC）。channel 投 `_order > chan` 中 `wake:true` 的、推进 `chan`；钩子投 `_order > hook` 中 `wake:false` 的、推进 `hook`；两水位各自单调推过一切（投自己那类、跳过另一类）→ 无 stranding、无双显。**channel 从不 `commit` 房间消息**（只读 + 推 + 推进 `chan` 水位；私信经 `claim` 移动）。**channel 启动不重置任何水位**（B2：项目室 chan 基线由 SessionStart auto-join 建立，连接时若重置会跳过 join 与连接间到达的广播）。
-- **别名启动竞态 + 自愈**：`.self` 由 SessionStart 写、MCP 启动时可能未就绪——`resolveAlias` 先短轮询（~2s）→ 仍无则**自愈注册**（§6 `ensureSessionRegistered`），不再返回 null。先 `connect`（连接不被别名解析阻塞），别名就绪后才武装监听。
-- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**须 CC 以 `--dangerously-load-development-channels plugin:intercom@intercom-marketplace`（或 `server:channel`，或等效补丁）启动推送才生效**；不带标志时服务器仍连（纯推送泵、无工具），推送**静默丢弃**（best-effort）。
+- **房间双水位拆两键（CRITICAL A1，§7）**：每会话对每个所在房间（含 `__project__`）持**两个独立键** `room:cur:chan:<sid>:<rid>`（channel 写）与 `room:cur:hook:<sid>:<rid>`（钩子写）——单写者隔离、零跨进程 RMW。⚠️**绝不可**合并为一键两字段（KV `put/patch` 是整 key JSON GET→SET，两进程并发写同键 last-write-wins 互覆 → 双显 + 永不 GC）。channel 投 `_order > chan` 中 `wake:true` 的、推进 `chan`；钩子投 `_order > hook` 中 `wake:false` 的、推进 `hook`；两水位各自单调推过一切（投自己那类、跳过另一类）→ 无 stranding、无双显。**channel 从不 `commit` 房间消息**（只读 + 推 + 推进 `chan` 水位；私信经 `claim` 移动）。**`armChannelPump` 武装时不重置任何水位**（B2：项目室 chan 基线由 SessionStart auto-join 建立，武装时若重置会跳过 join 与连接间到达的广播）。
+- **别名启动竞态 + 自愈**：`.self` 由 SessionStart 写、MCP 启动时可能未就绪——`resolveAlias` 先短轮询（~2s）→ 仍无则**自愈注册**（§6 `ensureSessionRegistered`），不再返回 null。`runStdio` 先 `connect`（工具面不被别名解析阻塞）、再 fire-and-forget `armChannelPump`，泵在别名就绪后才武装监听。
+- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**须 CC 以 `--dangerously-load-development-channels plugin:intercom@intercom-marketplace`（或 `server:chat`，或等效补丁）启动推送才生效**（合并后能力由 `chat` server 声明，server 粒度白名单用 `server:chat`）；不带标志时服务器仍连、工具仍可用，推送**静默丢弃**（best-effort）。
 
 ## 9. 钩子与投递（`scripts/on-*.mjs`、`deliver.mjs`、`hooks/hooks.json`）
 
@@ -159,12 +159,12 @@
 - **PostToolUse**：`beat(sid,'active')` → `collectUnread`（只收 `wake:false`，含 **本会话成员房间集**（含项目室 `__project__`=广播）+ 私信）→ 有未读必 `commit`（推进**各房间 hook 水位** + 私信 `claim(expectWake=false)`，经 `withKeyLock('commit:'+sid)`）→ `display>0` 才注入。**不再注入 lock-progress / reply-timeout / re-arm**（lock 等待收口为 §10 同步 handler、reply 消解为线程化标记）。
 - **Stop**：无 display → commit + 重置续跑链 + 放行；有 → 投递并 `block` 续跑（注入 + 自律提醒），受 `CONTINUATION_CAP` 约束（达上限停下交还用户，未读留待下次活动、不丢）。
 - **wake 正交投递（channel-centric）**：钩子投**一切 `wake:false`**（房间含项目室/广播 + 私信）、channel 投一切 `wake:true`——按 wake 轴互斥、零重叠、**无去重层**。`collectUnread` 只收 `wake:false`：各成员房间（含 `__project__`）按其 hook 水位（越过一切、跳过 `wake:true`、跳过自己发的）、私信只 `claim(expectWake=false)`（`wake:true` 私信留待 channel claim）。B2 后**无独立 broadcast 专路**。投递语义：事件驱动、`_order` 双水位 + maildir、幂等（最坏重复注入一次、绝不丢）。**内容投递在会话活动时由钩子做（三个 wake:false 注入点，loop 不同相位：UserPromptSubmit 提交前 / PostToolUse 工具后 / Stop 收尾续跑）、唤醒时由 channel 做**——空闲会话由 channel 推送（§8）拉回。
-- **唤醒收口到 channel**：一切 `wake:true` 由 channel server 推送给在线收件人（§8）；钩子不再有 `hasUnread` 兜底唤醒（idle-rewake 已删）。`wake:false` 不唤醒、活动时投递。
+- **唤醒收口到 channel**：一切 `wake:true` 由 channel 推送泵 推送给在线收件人（§8）；钩子不再有 `hasUnread` 兜底唤醒（idle-rewake 已删）。`wake:false` 不唤醒、活动时投递。
 - **共享文案**：投递批尾 `DELIVERY_REMINDER`、期待回应标 `EXPECTS_REPLY_MARK`、persona 文案 `PERSONA_REPLY_NOTE` 等来自 `messages.mjs`（§3）。
 
 ## 10. 唤醒模型与存活源（channel 推送 + MCP-beat + 同步 lock-wait）
 
-§9 钩子只在会话**活动时**触发，故纯等用户的 idle 会话靠 **channel 推送**（§8）被唤醒：一切 `wake:true` 消息由 `channel` server 实时 PUSH 进 `<channel>`（content-at-wake、CC 平台据此触发回合）。**整个旧 idle-rewake / asyncRewake / transient-wait（`.waits`）/ watcher-run / `IDLE_WAKE_MODE` 子系统已删除**——唤醒不再靠"会话自盯未读 exit 2"，而是 channel 主动推。
+§9 钩子只在会话**活动时**触发，故纯等用户的 idle 会话靠 **channel 推送**（§8）被唤醒：一切 `wake:true` 消息由 channel 推送泵 实时 PUSH 进 `<channel>`（content-at-wake、CC 平台据此触发回合）。**整个旧 idle-rewake / asyncRewake / transient-wait（`.waits`）/ watcher-run / `IDLE_WAKE_MODE` 子系统已删除**——唤醒不再靠"会话自盯未读 exit 2"，而是 channel 主动推。
 
 ### 10.1 存活：chat MCP server 单一 beat 源
 
@@ -238,7 +238,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 ## 14. 运行时、依赖装载与版本
 
 - **运行时（默认 bun、兼容 node）**：MCP server 与钩子脚本的 JS 运行时由 `plugin.json` userConfig `RUNTIME`（默认 `"bun"`、可设 `"node"`）选定；`.mcp.json` 与 `hooks.json` 的 `command` 均用 `${user_config.RUNTIME}`——零配置即用 bun，设 `RUNTIME=node` 即整体切回 node。代码两 runtime 通用（只用 `node:` 内建 + 相对 import + vendored 依赖）。运行时只决定 JS 怎么执行，不决定包管理器。
-- **运行时依赖装载（C′）**：MCP server 入口为 `node:` 零依赖 bootstrap（`mcp/intercom-server.mjs`/`channel-server.mjs`），以 `ensureDepsReady()` **主动确保**依赖就绪——缺哨兵时 bootstrap **自己**跑安装（`mcp/_ensure-deps-core.mjs` 共享核心，与 SessionStart 钩子 `ensure-deps.mjs` 共用同一把 pid+TTL 锁；钩子降级为预热），不再赌钩子先赢「CC 与 SessionStart 并发起 MCP」的竞态——就绪后动态 import `*.impl.mjs` 真实现。`@modelcontextprotocol/sdk`/`zod`/`redis` 经 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`；SDK/zod 经 `mcp/_deps.mjs` 锚定 `${CLAUDE_PLUGIN_DATA}` 的 `createRequire().resolve`（标准 `node_modules` 树查找）+ `import(fileURL())` 解析。**依赖解析不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——锚定标准树查找则双通；`.mcp.json` 已删除 `NODE_PATH`、只注册 `chat`/`channel` 两服务器。依赖安装始终用 npm（单一 `package-lock.json`，两 runtime 解析一致）。**无 bundle、无 esbuild、无 `npm run build`**。
+- **运行时依赖装载（C′）**：MCP server 入口为 `node:` 零依赖 bootstrap（`mcp/intercom-server.mjs`，合并后唯一入口），以 `ensureDepsReady()` **主动确保**依赖就绪——缺哨兵时 bootstrap **自己**跑安装（`mcp/_ensure-deps-core.mjs` 共享核心，与 SessionStart 钩子 `ensure-deps.mjs` 共用同一把 pid+TTL 锁；钩子降级为预热），不再赌钩子先赢「CC 与 SessionStart 并发起 MCP」的竞态——就绪后动态 import `*.impl.mjs` 真实现。`@modelcontextprotocol/sdk`/`zod`/`redis` 经 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`；SDK/zod 经 `mcp/_deps.mjs` 锚定 `${CLAUDE_PLUGIN_DATA}` 的 `createRequire().resolve`（标准 `node_modules` 树查找）+ `import(fileURL())` 解析。**依赖解析不再靠 `NODE_PATH`**：bun 的 `createRequire().resolve` 不认 `NODE_PATH`（node 认、bun 不认），裸 ESM `import` 两 runtime 也都不走——锚定标准树查找则双通；`.mcp.json` 已删除 `NODE_PATH`、只注册 `chat` 一个服务器（合并后 channel 推送泵并入 `chat`）。依赖安装始终用 npm（单一 `package-lock.json`，两 runtime 解析一致）。**无 bundle、无 esbuild、无 `npm run build`**。
 - **钩子零打包**：钩子脚本（`scripts/on-session-start.mjs`、`on-post-tool-use.mjs`、`on-stop.mjs`、`ensure-deps.mjs`）只用 `node:` + `../lib`（`ulid` 已 vendor，`redis` 懒加载），拷贝即跑、不需 install、不打包。改 `lib/*` 或 `mcp/*.mjs` 后直接提交即可——**无派生物需重建**（曾有的 2 bundle + 42 `scripts/lib/` 镜像 + `bundle-freshness.test.mjs` 均已删除；idle-rewake/watcher-run 钩子脚本已随 channel-centric 删除）。
 - **测试与 CI（双 runtime）**：`npm test` = `bun test tests/`（默认 bun）；`npm run test:node` = `node --test`（兼容）。`bun test` 完整兼容现有 `node:test` 套件（567 全 pass、零重写）。钩子/worker 的脚本子进程 spawn 用 `process.execPath`（node-test 下 node、bun-test 下 bun，各自自测）。CI 矩阵 `test-node`（Node 22/24）+ `test-bun`（bun），双 runtime 都证明。
 - **版本**：`plugin.json`/`marketplace.json` 不写 `version` → CC 以 **commit SHA** 当版本，每次提交即新版本。
@@ -249,5 +249,5 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 - **信任模型**：同一用户、同一项目、协作（非对抗）。`from`/别名由服务器从会话 sid 解析（非模型自报）、仍非对抗防御；限频等是协作自律、非安全边界。
 - **在线发现脆弱**：依赖未文档化的 `~/.claude/sessions` 格式（平台升级可能失效，§6 给降级），但收发不受影响。
 - **唤醒 best-effort（channel 中心）**：ambient 唤醒完全靠 `channel` 推送（§8，CC 平台触发回合）；漏一次（无补丁 / CC 崩在写入与渲染间）退回"下次活动钩子才投"、不丢，非保证送达。`lock(wait)` 同步阻塞超时返 ❌「可重试」（§10.2）；`send(expects_reply)` 已消解为线程化（放弃超时主动告知，已接受降级，§10.3）。
-- **`channel` 推送**：CC channels 须 `--dangerously-load-development-channels`（或等效补丁）生效；不带标志服务器仍连（纯推送泵、无工具）、推送静默丢弃。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信），`wake:false` 永不经 channel（钩子活动时投递，§8）；广播双水位之 `chan` 键由 channel 单写、私信 `claim(expectWake=true)`。`channel` 自身从不 `commit` 广播。机制随版本可能变。
+- **`channel` 推送**：CC channels 须 `--dangerously-load-development-channels`（或等效补丁）生效；不带标志服务器仍连、工具仍可用、推送静默丢弃。channel-centric A1：channel 投**一切 `wake:true`**（广播 + 私信），`wake:false` 永不经 channel（钩子活动时投递，§8）；广播双水位之 `chan` 键由 channel 单写、私信 `claim(expectWake=true)`。channel 推送泵自身从不 `commit` 广播。合并后推送泵并入 `chat` server（同进程），机制随版本可能变。
 - **subagent 非同伴**：Agent/Task 派生的子代理不触发会话级钩子、无 `.self`/别名、不注册 pid，不能作可寻址独立通信方（至多借宿主单向代发）。详见 [SUBAGENT.md](SUBAGENT.md)。

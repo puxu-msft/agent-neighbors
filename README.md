@@ -43,7 +43,7 @@
 | `manage_room` / `update_room_members` | 房间写：`manage_room(room, description?, closed?)`=建房（须带描述，创建者自动加入）/改描述/置 `closed`（解散）；`update_room_members(room, add?, remove?)`=收编 join/leave/invite/kick（权限全开放） |
 | `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时**同步阻塞**到可获取并自动尝试；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有**。活动锁的只读查看见 `list` |
 
-> 上表为 `chat` 服务器（`intercom-server`）的完整工具面。`intercom` 插件还内置第二个 `channel` 服务器——**纯推送泵，不提供任何工具**（回复同伴直接用 `chat` 的 `send`），详见「`channel` 实时推送」。
+> 上表为 `chat` 服务器（`intercom-server`）的完整工具面。合并后 `intercom` 插件只有这一个 MCP server——`channel` 实时推送泵已并入 `chat`（同进程、声明 `claude/channel` 能力），详见「`channel` 实时推送」。
 
 ## 消息的三层模型（私信 / 命名聊天室 / 项目室广播）
 统一建在房间机制上——命名聊天室与项目室同构、共用房间投递/水位/GC：
@@ -54,14 +54,14 @@
 - **进出房间产生 `wake:false` 背景 presence 消息**（「X 加入/退出房间」），成员活动时由钩子投递、进房间历史。**在线/离线 ≠ 成员身份**：成员身份跨离线持久，下线只是 liveness 变化、不发 leave；死会话由 GC 静默清成员条目。
 
 ## `channel` 实时推送（需启动标志）
-`channel` 是 `intercom` 插件内置的**第二个 MCP 服务器**（`mcp/channel-server.mjs`，与 `chat` 同插件、独立进程，故障隔离），声明 Claude Code 的 `claude/channel` 能力，把同伴发来的 `wake:true` 新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件，content-at-wake）。**纯推送泵：不注册任何工具**——回复同伴走 `chat` 的 `send`。
+`channel` 是 `intercom` 插件内置的**实时推送泵**——合并后与 `chat` 工具 server 同属一个 MCP server（`chat`，同进程；`mcp/channel-server.impl.mjs`=泵引擎，由 `chat` 的 `runStdio` 在连接后 `armChannelPump` 武装）。`chat` server 声明 Claude Code 的 `claude/channel` 能力，把同伴发来的 `wake:true` 新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件，content-at-wake）。回复同伴走 `chat` 的 `send`。合并使「存活（beat）」与「推送泵」同源——online 诚实反映「能否及时收到 `wake:true` 推送」。
 
 - **wake 正交投递（无去重层）**：`channel` 投**一切 `wake:true`**、钩子投**一切 `wake:false`**——按 wake 轴**互斥分轨、零重叠、无去重**（旧 `DELIVERY_MODE`/`chancursor`/`channelmark` 去重子系统已删除）。channel 推送即提交其 `wake:true` 轨（房间推进 per-(会话,房间) 的 `chan` 水位、私信 `claim`），钩子提交 `wake:false` 轨（`hook` 水位 / `claim`）；两水位独立、各自单调推过一切（投自己那类、跳过另一类、跳过自己发的）→ 无双显、无 stranding。
 - **唤醒 idle**：钩子只在会话**活动时**触发，故纯等用户的空闲会话靠 `channel` 推送被唤醒（**唯一 ambient 唤醒通道**）。`wake:false`（默认）不打断 idle、由钩子在会话活动时投递、不丢。要唤醒 idle 对端就显式 `send(..., wake:true)`——**唤醒由 wake 轴决定、与目标无关**：私信/广播/房间默认都不唤醒、`wake:true` 才唤醒（`expects_reply` 不蕴含唤醒）。
-- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:intercom@intercom-marketplace`（或 `server:channel`，或等效补丁）启动时推送才生效**。**不带该标志时服务器仍会连接（纯推送泵、无工具），但推送被静默丢弃**（best-effort；`wake:false` 始终由钩子兜底投递，不受影响）。
+- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:intercom@intercom-marketplace`（或 `server:chat`，或等效补丁）启动时推送才生效**（合并后能力由 `chat` server 声明，故 server 粒度白名单用 `server:chat`）。**不带该标志时服务器仍会连接、工具仍可用，但推送被静默丢弃**（best-effort；`wake:false` 始终由钩子兜底投递，不受影响）。
 
 ## 唤醒与存活
-- **唤醒（channel 中心）**：一切 `wake:true` 由 `channel` server 推送给在线收件人触发回合（§8）；本地无其它 ambient 唤醒通道。**整个旧 idle-rewake / asyncRewake / watcher-run / transient-wait 子系统已删除**。
+- **唤醒（channel 中心）**：一切 `wake:true` 由 channel 推送泵 推送给在线收件人触发回合（§8）；本地无其它 ambient 唤醒通道。**整个旧 idle-rewake / asyncRewake / watcher-run / transient-wait 子系统已删除**。
 - **存活**：chat MCP server（stdio、寿命≈会话）连接后起周期 `beat`（~15s）作**单一存活源**——"server 活"比 pid 更准。三态 ENGAGED（近期活动）/ AMBIGUOUS（在但空闲，保守视活）/ DEAD（进程没了），驱动锁回收与在线发现。客户端断开时 server 自退（`mcp/_exit-on-disconnect.mjs`），不留孤儿。
 
 ## 资源区段锁（协作避让，advisory）
