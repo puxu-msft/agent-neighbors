@@ -20,7 +20,7 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
+import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -40,7 +40,7 @@ function assertRoomRid(room) {
 //   ② 被交接者醒来 lockHeldByMe 读精确锁记录 holder===me → 直接持有、**不重抢**；
 //   ③ notify=all 是「惊群但无双授」：多等者同时醒、各自 acquireExclusive，至多一人 held=true、余者 ❌ 可重试。
 // 不做死锁检测。超时/被 CC 砍 → ❌「可重试」，模型自行重发 lock(wait)（决策 4：失败重试覆盖 CC 超时）。
-async function waitThenAcquire(target, from, sid, { ttl_s, note }) {
+async function waitThenAcquire(target, from, sid, { ttl_s, note, signal }) {
   // 登记订阅：release notify=one 可原子交接给我；其阻塞谓词的 lockHeldByMe 分支命中即返 ✅（不重抢）。
   // async:false=同步阻塞等待者（本 handler 正 await，WatchPort 谓词唤醒，release/handoff 无需给它发 channel 通知）。
   await lockSubscribe(target.ns, target.canonical, { alias: from, sid, async: false })
@@ -51,7 +51,8 @@ async function waitThenAcquire(target, from, sid, { ttl_s, note }) {
       predicate: async () =>
         (await lockHeldByMe(target.ns, target.canonical, from)) ||
         (await lockFree(target.ns, target.canonical)),
-      timeoutMs: lockWaitTimeout() * 1000,
+      timeoutMs: lockWaitTimeout() * 1000, // 默认 0=无自定超时；上限交给 CC 的 MCP 调用超时（FINDINGS §六）
+      signal, // CC 超时/中断 → notifications/cancelled → abort 此 signal → finally 退订，零孤儿（POC 实证，FINDINGS §六）
     })
     // 命中可获取（preexisting/change）→ 先看是否已被交接给我（已持有、不重抢）。
     if (why === 'preexisting' || why === 'change') {
@@ -66,12 +67,16 @@ async function waitThenAcquire(target, from, sid, { ttl_s, note }) {
       // 被别的醒来者抢先（惊群竞争）→ ❌ 可重试。
       return lockWaitTimedOut({ resource: target.canonical, ns: target.ns, holder: r.holder })
     }
-    // 超时 / 被 CC 砍调用（abort）→ 收尾再查一次 lockHeldByMe：交接恰在超时同刻落地时，锁可能已被交接给我
-    // （HANDOFF 在 waitForChange resolve 'timeout' 与本检查之间发生）→ 返 ✅「已交接、不重抢」，避免把已持有的锁误报为超时
-    // （否则模型重发 lock(wait) 虽靠重入自愈，但中间一拍被误告「未持有」；此检查消除该 liveness 误报与锁滞留）。
+    // 收尾（abort / timeout）再查一次 lockHeldByMe：交接恰在 waitForChange resolve 与本检查之间落地时，锁可能已被交接给我
+    // → 返 ✅「已交接、不重抢」，避免把已持有的锁误报为取消/超时（否则模型重发虽靠重入自愈，但中间一拍被误告「未持有」、锁滞留）。
     if (await lockHeldByMe(target.ns, target.canonical, from)) {
-      diag(`lock wait→handed-at-timeout ns=${target.ns} res=${target.canonical} to=${from}`)
+      diag(`lock wait→handed-at-end ns=${target.ns} res=${target.canonical} to=${from} why=${why}`)
       return lockHandedToYou({ resource: target.canonical, ns: target.ns })
+    }
+    // abort（CC 超时/用户中断，经 signal）→ 优雅收尾文案；自定超时（LOCK_WAIT_TIMEOUT>0 时）→ ❌ 可重试。
+    if (why === 'aborted') {
+      diag(`lock wait→aborted ns=${target.ns} res=${target.canonical} by=${from}`)
+      return lockWaitAborted({ resource: target.canonical, ns: target.ns })
     }
     diag(`lock wait→timeout ns=${target.ns} res=${target.canonical} by=${from} why=${why}`)
     return lockWaitTimedOut({ resource: target.canonical, ns: target.ns })
@@ -81,7 +86,7 @@ async function waitThenAcquire(target, from, sid, { ttl_s, note }) {
     await lockUnsubscribe(target.ns, target.canonical, sid)
   }
 }
-async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
+async function lockAcquireText({ op, path, wait = false, ttl_s, note, signal }) {
   const sid = sessionId()
   const from = await resolveAlias(sid, aliasResolveBudget())
   if (!from) throw new Error(channelAliasNotReady())
@@ -94,8 +99,8 @@ async function lockAcquireText({ op, path, wait = false, ttl_s, note }) {
   diag(`lock acquire ns=${r.ns} res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
   if (r.held) return lockHeld({ resource: r.resource, ns: r.ns, from, reentrant: r.reentrant })
   if (!wait) return `${lockNotHeld({ resource: r.resource, holder: r.holder, state: r.holderState })}${lockRetryHint()}`
-  // wait=true：同步阻塞在 WatchPort 直到可获取或超时（§8.2）。sid 入口捕获、贯穿等待（finally 不重读 env）。
-  return waitThenAcquire(target, from, sid, { ttl_s, note })
+  // wait=true：同步阻塞在 WatchPort 直到可获取/交接或被 CC 取消（无自定超时，默认）。sid 入口捕获、贯穿等待（finally 不重读 env）。
+  return waitThenAcquire(target, from, sid, { ttl_s, note, signal })
 }
 // 选 notify=one 的交接目标：to 指定 → 该别名；否则**优先 async:false 活阻塞等待者**(其 lock(wait) 正 await，
 // WatchPort 谓词即醒、最可靠、不依赖 channel)，无则退而取最早的 async:true 异步订阅者(idle，靠 channel 唤醒)。
@@ -269,8 +274,8 @@ export const handlers = {
   },
   // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
-  async lock({ action, op, path, wait = false, ttl_s, note, notify, to }) {
-    if (action === 'acquire') return lockAcquireText({ op, path, wait, ttl_s, note })
+  async lock({ action, op, path, wait = false, ttl_s, note, notify, to }, signal = undefined) {
+    if (action === 'acquire') return lockAcquireText({ op, path, wait, ttl_s, note, signal })
     if (action === 'release') return lockReleaseText({ op, path, notify, to })
     if (action === 'subscribe') return lockSubscribeText({ op, path })
     if (action === 'unsubscribe') return lockUnsubscribeText({ op, path })
@@ -397,7 +402,7 @@ export function buildServer() {
   server.registerTool('lock',
     { description: dLock.summary,
       inputSchema: { action: z.enum(['acquire', 'release', 'subscribe', 'unsubscribe']).describe(dLock.params.action), op: opField.optional().describe(dLock.params.op), path: resourceField.optional().describe(dLock.params.path), wait: z.boolean().optional().describe(dLock.params.wait), ttl_s: z.number().int().nonnegative().optional().describe(dLock.params.ttl_s), note: z.string().max(200).optional().describe(dLock.params.note), notify: z.enum(['one', 'all']).optional().describe(dLock.params.notify), to: aliasField.optional().describe(dLock.params.to) } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.lock(a) }] }))
+    async (a, extra) => ({ content: [{ type: 'text', text: await handlers.lock(a, extra?.signal) }] }))
   // ── 房间工具（B1，§5）。活动锁的只读查看已并入 list（lock_list 工具移除）。──
   const dLr = descListRooms()
   server.registerTool('list_rooms',

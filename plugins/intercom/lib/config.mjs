@@ -24,10 +24,11 @@ export const sessionDeadTtl = () => intOption('SESSION_DEAD_TTL', 1800)
 // 锁租约：持有者 beat 超此秒数未刷新 → 视同遗弃可回收（beat 自动续约的窗口）。默认 1800（分钟级）。
 export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
 
-// lock(wait) 同步 handler 阻塞上限（秒，强制非 0；0/非法 → 默认）。
-// 压到 CC 工具调用超时之下（§17：25~50s），超时即返 ❌「可重试」、模型重发 lock(wait)——
-// 故此值与 CC 侧上限解耦（决策 4：失败重试覆盖），抢在任何 CC 砍调用前主动收束。
-export const lockWaitTimeout = () => intOption('LOCK_WAIT_TIMEOUT', 30)
+// lock(wait) 同步 handler 阻塞上限（秒）。**默认 0 = 无自定超时**：同步阻塞至获取/交接或被 CC 取消
+// （超时/中断都发 notifications/cancelled → abort 我们接的 signal → finally 退订，零孤儿；POC 实证见
+// exp/mcp-forced-wait/FINDINGS.md §六）。上限交给 CC 的 MCP 调用超时（默认 ≈27.78h、可调）。
+// 设 >0 则恢复自定上限（waitForChange 的 timeoutMs；到点返 ❌「可重试」）。
+export const lockWaitTimeout = () => intOption('LOCK_WAIT_TIMEOUT', 0)
 
 // 房间消息 GC（B1，§11）。两个保护轴 + 一个封顶：
 //  ① 绝对保留期下限（秒）：室消息无条件保留至少此久，给晚加入者确定的 query 补课窗口

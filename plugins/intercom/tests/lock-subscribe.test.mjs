@@ -156,3 +156,18 @@ t('release(notify=all) 给每个 async:true 订阅者投 wake:true，跳过 asyn
   assert.equal(a.length, 1, 'async:true 订阅者应被唤醒通知'); assert.equal(a[0].wake, true)
   assert.equal(b.length, 0, 'async:false 阻塞等待者由 WatchPort 自醒，不发冗余通知')
 })
+
+// ── Task5：lock(wait) 无自定超时 + 接 signal abort → 退订 + 优雅收尾 ──
+t('lock(wait) 被 signal abort：finally 退订 + 返回 aborted 文案', async () => {
+  await registerActive('crimson-fox', 'sidH'); await registerActive('amber-fox', 'sidA')
+  await asAlias('sidH', () => handlers.lock({ action: 'acquire', op: 'deploy' })) // 别人持有 → 等待者阻塞
+  const ac = new AbortController()
+  const p = asAlias('sidA', () => handlers.lock({ action: 'acquire', op: 'deploy', wait: true }, ac.signal))
+  await new Promise((r) => setTimeout(r, 100)) // 让它登记订阅 + 进入阻塞
+  const tg = T({ op: 'deploy' })
+  assert.equal((await listLockSubscribers(tg.ns, tg.canonical)).length, 1, '阻塞期间应有 1 个订阅')
+  ac.abort()
+  const out = await p
+  assert.match(out, /取消/, 'abort 应返回 aborted 文案')
+  assert.equal((await listLockSubscribers(tg.ns, tg.canonical)).length, 0, 'abort 后订阅应被 finally 清除（零孤儿）')
+})

@@ -184,6 +184,8 @@ export const lockUnsubscribed = ({ resource, ns }) => L({ zh: `已取消订阅 $
 export const lockHandoffWakeBody = ({ resource, ns, from }) => L({ zh: `🤝 ${from} 把锁 ${ns === 'op' ? 'op:' : ''}${resource} 交接给你——你现在已持有它（无需重抢），用完请 release。`, en: null })
 // release(notify=all) 释放时:通知曾订阅的异步订阅者可重抢。
 export const lockReleaseWakeBody = ({ resource, ns, from }) => L({ zh: `🔓 ${from} 释放了锁 ${ns === 'op' ? 'op:' : ''}${resource}——你之前订阅的，现在可重新 acquire。`, en: null })
+// lock(wait) 被 CC 取消(超时/用户中断)时的优雅收尾文案。订阅已在 finally 拆除(零孤儿)。
+export const lockWaitAborted = ({ resource, ns }) => L({ zh: `⏹️ 等待 ${ns === 'op' ? 'op:' : ''}${resource} 已被取消（超时或中断）；订阅已清。可重发 lock(wait) 继续等；若需长期等待，考虑在后台任务里运行并用 TaskOutput 轮询。`, en: null })
 
 // —— 活动锁行格式（lockListRow）：由 list 的「活动资源锁」区块复用装配（lock_list 工具已并入 list）。
 //    行 = `- [op:]资源 ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ENGAGED/AMBIGUOUS/DEAD 是协调依赖，勿丢。
