@@ -77,7 +77,7 @@ t('op 与 path 跨命名空间互不冲突', async () => {
   assert.match(await asAlias('sA', () => acquire({ op: 'deploy' })), /✅/)
   assert.match(await asAlias('sB', () => acquire({ path: 'deploy' })), /✅/)
 })
-// lock(wait) 同步阻塞 handler（§8.2）。压短 LOCK_WAIT_TIMEOUT 让超时分支快返，避免真等 30s。
+// lock(wait) 同步阻塞 handler（§8.2）。本测试显式压短 LOCK_WAIT_TIMEOUT 走超时分支快返（默认 0=无自定超时，不设会一直阻塞至获取/取消）。
 t('lock acquire wait=true 超时 → ❌「可重试」（无 Bash 悬空引用）', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_PLUGIN_OPTION_LOCK_WAIT_TIMEOUT = '1' // 1s 超时

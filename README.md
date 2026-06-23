@@ -103,7 +103,7 @@
 | `HEARTBEAT_TTL` | 数字秒 | `30` | 心跳新鲜窗口（ENGAGED）。**liveness 类，强制非 0**。默认容长工具调用。 |
 | `SESSION_DEAD_TTL` | 数字秒 | `1800` | beat 陈旧判 DEAD 的宽窗（跨机 / 无本机 PID 快路径时兜底）。**liveness 类**。 |
 | `LOCK_HOLD_TTL` | 数字秒 | `1800` | 锁租约窗口：持有者超此秒数无活动（beat 未刷）→ 锁视同遗弃可回收。 |
-| `LOCK_WAIT_TIMEOUT` | 数字秒 | `30` | `lock(wait=true)` 同步阻塞 handler 超时；超时返 ❌「可重试」（与 CC 工具调用上限**解耦**——压短亦可、重试补足）。**liveness 类，强制非 0**。 |
+| `LOCK_WAIT_TIMEOUT` | 数字秒 | `0` | `lock(wait=true)` 同步阻塞 handler 自定超时。**默认 `0`=无自定超时**：阻塞至获取/交接或被 CC 取消（超时/中断经 abort signal → 退订，零孤儿），上限交给 CC 的 MCP 调用超时。设 `>0` 恢复自定上限（到点返 ❌「可重试」）。 |
 | `STORAGE_BACKEND` | 字符串 | `redis` | **仅作 redis 连接地址旋钮、非后端开关**（Redis 是唯一后端）：`redis`（默认，连本地 `redis://127.0.0.1:6379`）/ `redis://host:port` / `rediss://...`（连指定地址·TLS，地址内联进取值）。**配了却连不上 → MCP server 启动 fail-fast、钩子快速退出**；无文件回退。端到端配置/跨机/排查见 [docs/redis-backend-config.md](docs/redis-backend-config.md)。 |
 
 > **存储/路径环境变量**：`STORAGE_BACKEND` 现为 **userConfig 旋钮**（见上表；CC 自动注入到 MCP server 与钩子，`.mcp.json` 亦显式转发）。`INTERCOM_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）、`INTERCOM_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`（锚定）仍为 env-only 高级旋钮（靠进程环境继承）。
