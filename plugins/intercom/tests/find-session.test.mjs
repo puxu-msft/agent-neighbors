@@ -78,11 +78,15 @@ async function seedInbox(sid, n) {
     await getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, { id: `m-${sid}-${i}`, from: 'x', body: 'hi' })
   }
 }
-function writeTranscript(sid, { slug = '-fake-proj', title = null } = {}) {
+function writeTranscript(sid, { slug = '-fake-proj', title = null, customTitle = null, lastPrompt = null, users = 1, assistants = 0 } = {}) {
   const d = join(claudeConfigDir(), 'projects', slug)
   mkdirSync(d, { recursive: true })
-  const lines = ['{"type":"user"}']
+  const lines = []
+  for (let i = 0; i < users; i++) lines.push(`{"type":"user","i":${i}}`)
+  for (let i = 0; i < assistants; i++) lines.push(`{"type":"assistant","i":${i}}`)
+  if (customTitle) lines.push(JSON.stringify({ type: 'custom-title', sessionId: sid, customTitle }))
   if (title) lines.push(JSON.stringify({ type: 'ai-title', sessionId: sid, aiTitle: title }))
+  if (lastPrompt) lines.push(JSON.stringify({ type: 'last-prompt', sessionId: sid, lastPrompt }))
   writeFileSync(join(d, `${sid}.jsonl`), lines.join('\n') + '\n')
 }
 
@@ -256,12 +260,12 @@ t('无转录 / 无 ai-title → title 为 null（不抛）', async () => {
   assert.equal(r.sessions.find((s) => s.alias === 'amber-owl').title, null)
 })
 
-t('renderText 显示标题行', async () => {
+t('renderText 头行显示标题（别名 · 标题）', async () => {
   await writeSelf('s-rt', 'jade-owl', NOW); registerAlive('s-rt')
   writeTranscript('s-rt', { title: '标题在文本输出里' })
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   const txt = renderText(r, { now: NOW })
-  assert.match(txt, /标题\s+标题在文本输出里/)
+  assert.match(txt, /jade-owl · 标题在文本输出里/)
 })
 
 t('renderAll 行内附带标题', async () => {
@@ -284,6 +288,64 @@ t('runCli：--field title 仅打印标题', async () => {
   const { code, out } = await runCli(['jade-owl', '--field', 'title'], { now: NOW })
   assert.equal(code, 0)
   assert.equal(out.trim(), '字段标题')
+})
+
+// ---------- 新信息：custom-title 优先 / last-prompt / 轮次 / 时长 / 颜色 ----------
+
+t('custom-title 优先 ai-title；titleSource 标记来源', async () => {
+  await writeSelf('s-ct', 'jade-owl', NOW); registerAlive('s-ct')
+  writeTranscript('s-ct', { customTitle: '用户标题', title: 'AI标题' })
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.equal(r.sessions[0].title, '用户标题')
+  assert.equal(r.sessions[0].titleSource, 'custom')
+})
+
+t('describeSessions 富化最近输入（last-prompt）；renderText 显示「最近」', async () => {
+  await writeSelf('s-lp', 'jade-owl', NOW); registerAlive('s-lp')
+  writeTranscript('s-lp', { lastPrompt: '我的最近一条输入' })
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.equal(r.sessions[0].lastPrompt, '我的最近一条输入')
+  assert.match(renderText(r, { now: NOW }), /最近\s+我的最近一条输入/)
+})
+
+t('轮次计数：单会话视图统计，--all 跳过（null）', async () => {
+  await writeSelf('s-tn', 'jade-owl', NOW); registerAlive('s-tn')
+  writeTranscript('s-tn', { users: 3, assistants: 5 })
+  const single = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.deepEqual(single.sessions[0].turns, { user: 3, assistant: 5 })
+  const all = await describeSessions({ all: true, now: NOW })
+  assert.equal(all.sessions.find((s) => s.alias === 'jade-owl').turns, null)
+})
+
+t('renderText：已运行时长（now − startedAt 派生）', async () => {
+  await writeSelf('s-ru', 'jade-owl', NOW)
+  registerAlive('s-ru', proj, { startedAt: NOW - 13 * 60_000 }) // 13 分钟前启动
+  const r = await describeSessions({ query: 'jade-owl', now: NOW })
+  assert.match(renderText(r, { now: NOW }), /已运行 13m/)
+})
+
+t('runCli：--field lastprompt 仅打印最近输入', async () => {
+  await writeSelf('s-fl', 'jade-owl', NOW); registerAlive('s-fl')
+  writeTranscript('s-fl', { lastPrompt: '管道取最近输入' })
+  const { out } = await runCli(['jade-owl', '--field', 'lastprompt'], { now: NOW })
+  assert.equal(out.trim(), '管道取最近输入')
+})
+
+t('颜色：color=true 含 ANSI 转义；默认无色（管道纯净）', async () => {
+  await writeSelf('s-cl', 'jade-owl', NOW); registerAlive('s-cl')
+  writeTranscript('s-cl', { title: '带色标题' })
+  const colored = await runCli(['jade-owl'], { now: NOW, color: true })
+  assert.match(colored.out, /\x1b\[/, 'color=true 应含 ANSI')
+  const plain = await runCli(['jade-owl'], { now: NOW })
+  assert.doesNotMatch(plain.out, /\x1b\[/, '默认无色')
+})
+
+t('颜色：--json 即便 color=true 也不染色（机器输出纯净）', async () => {
+  await writeSelf('s-cj', 'jade-owl', NOW); registerAlive('s-cj')
+  writeTranscript('s-cj', { title: 'JSON标题' })
+  const { out } = await runCli(['jade-owl', '--json'], { now: NOW, color: true })
+  assert.doesNotMatch(out, /\x1b\[/)
+  assert.equal(JSON.parse(out).sessions[0].title, 'JSON标题')
 })
 
 // ---------- 健壮性：磁盘上的畸形记录不得使整次列举崩溃（对抗审查回归） ----------

@@ -15,14 +15,13 @@ import { repoKeyFor } from '../lib/storage/redis/conn.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { lockList } from '../lib/locks.mjs'
 import { clockOf, nowStamp } from '../lib/timefmt.mjs'
-import { findTranscript, readSessionTitle } from '../lib/transcript.mjs'
+import { findTranscript, readSessionTitle, readLastPrompt, countTurns } from '../lib/transcript.mjs'
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 const HEX_RE = /^[0-9a-fA-F]{4,}$/
 const QUERY_RE = /^[A-Za-z0-9_-]+$/ // 别名(^[a-z0-9-]+$)∪ session id(^[A-Za-z0-9_-]+$) 的并集
 
 const GLYPH = { ENGAGED: '●', AMBIGUOUS: '◐', DEAD: '○' }
-const LABEL = { ENGAGED: '活跃', AMBIGUOUS: '空闲/卡死', DEAD: '离线' }
 const RANK = { ENGAGED: 0, AMBIGUOUS: 1, DEAD: 2 }
 const FILTERS = {
   engaged: (l) => l === 'ENGAGED',
@@ -109,9 +108,11 @@ export async function describeSessions({ query = null, all = false, global = fal
       const self = await readSelfInNamespace(rec.cwd, sid)
       const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self?.beat_ts, now) }, aliveSids, deadLocalSids)
       const transcript = findTranscript(configDir, sid)
+      const t = readSessionTitle(transcript?.path)
       sessions.push({
         alias: self?.alias ?? null, sessionId: sid, self, registry: rec, liveness,
-        online: liveness !== 'DEAD', transcript, title: readSessionTitle(transcript?.path),
+        online: liveness !== 'DEAD', transcript, title: t?.title ?? null, titleSource: t?.source ?? null,
+        lastPrompt: readLastPrompt(transcript?.path), turns: null, // global 多会话：不做全文扫描的轮次计数
         status: null, locks: [], inboxUnread: null, project: nd,
       })
     }
@@ -153,14 +154,18 @@ export async function describeSessions({ query = null, all = false, global = fal
   const statusFor = (sid) => statusCache.get(sid) ?? null
   const inboxFor = (sid) => inboxCache.get(sid) ?? 0
 
+  // 轮次计数须全文扫描转录（可能数百 MB），仅在单会话视图（alias/session）做；--all 列举时跳过。
+  const withTurns = mode === 'alias' || mode === 'session'
   const sessions = matched.map((self) => {
     const sid = self.session_id
     const registry = reg.get(sid) || null
     const liveness = aliveStateFromRec({ sid, ageMs: ageOf(self.beat_ts, now) }, aliveSids, deadLocalSids)
     const transcript = findTranscript(configDir, sid)
+    const t = readSessionTitle(transcript?.path)
     return {
       alias: self.alias, sessionId: sid, self, registry, liveness,
-      online: liveness !== 'DEAD', transcript, title: readSessionTitle(transcript?.path),
+      online: liveness !== 'DEAD', transcript, title: t?.title ?? null, titleSource: t?.source ?? null,
+      lastPrompt: readLastPrompt(transcript?.path), turns: withTurns ? countTurns(transcript?.path) : null,
       status: statusFor(sid), locks: lockByHolder.get(self.alias) || [],
       inboxUnread: inboxFor(sid),
     }
@@ -225,6 +230,7 @@ const FIELD_GETTERS = {
   alias: (d) => d.alias ?? '',
   sid: (d) => d.sessionId, sessionid: (d) => d.sessionId, session: (d) => d.sessionId,
   title: (d) => d.title ?? '',
+  lastprompt: (d) => d.lastPrompt ?? '',
   pid: (d) => d.registry?.pid ?? '',
   cwd: (d) => d.registry?.cwd ?? '',
   liveness: (d) => d.liveness,
@@ -241,64 +247,120 @@ const humanSize = (n) => {
   return `${i === 0 ? v : v.toFixed(1)} ${u[i]}`
 }
 
-export function renderText(result, { now = Date.now() } = {}) {
+// 时长（毫秒→精简「3d4h / 2h5m / 13m / 45s / <1s」，取两个最大量级）。负/非数 → ''。
+function humanDur(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  const s = Math.floor(ms / 1000)
+  if (s < 1) return '<1s'
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600)
+  const m = Math.floor((s % 3600) / 60), sec = s % 60
+  if (d) return h ? `${d}d${h}h` : `${d}d`
+  if (h) return m ? `${h}h${m}m` : `${h}h`
+  if (m) return sec ? `${m}m${sec}s` : `${m}m`
+  return `${sec}s`
+}
+
+// 把家目录前缀缩成 ~（仅展示用）。
+const HOME = process.env.HOME || ''
+const tildify = (p) => (HOME && p && (p === HOME || p.startsWith(HOME + '/')) ? '~' + p.slice(HOME.length) : p)
+
+// 截断到 n 个「显示宽度」（中日韩全角字计 2，其余计 1），超出加省略号。用于最近输入/状态等长文本。
+// 按 code point 迭代（for...of），避免在代理对（emoji）中间切断。
+function truncWidth(str, n) {
+  if (!str) return ''
+  let w = 0, out = ''
+  for (const ch of str) {
+    const code = ch.codePointAt(0)
+    const wide = code >= 0x1100 && (code <= 0x115f || (code >= 0x2e80 && code <= 0xa4cf) ||
+      (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6))
+    const cw = wide ? 2 : 1
+    if (w + cw > n) return out + '…'
+    w += cw; out += ch
+  }
+  return out
+}
+
+// ANSI 着色工厂：on=false 时所有方法恒等返回（管道/--json/NO_COLOR 时不染色，保字节纯净可解析）。
+function makeColor(on) {
+  const wrap = (code) => on ? (s) => `\x1b[${code}m${s}\x1b[0m` : (s) => s
+  return { bold: wrap(1), dim: wrap(2), green: wrap(32), yellow: wrap(33), magenta: wrap(35), cyan: wrap(36), gray: wrap(90) }
+}
+const NOCOLOR = makeColor(false)
+// 存活三态 → 着色器键（活跃绿 / 空闲卡死黄 / 离线灰）。
+const LIVENESS_TINT = { ENGAGED: 'green', AMBIGUOUS: 'yellow', DEAD: 'gray' }
+
+// 紧凑分组版式：每会话一个块——头行「字形 别名 · 标题」、副头「sid pid cwd」，
+// 其下按 活动/最近/协作/轮次/转录/版本 分组（缺省项整行省略）。时间一律绝对（timefmt 约定），
+// 时长（已运行）为派生跨度。color 注入（默认无色），便于测试确定性与管道纯净。
+export function renderText(result, { now = Date.now(), color = NOCOLOR } = {}) {
+  const c = color
   const out = []
   const head = result.mode === 'session' ? 'session id' : '别名'
-  out.push(`${head} ${result.query}  ·  当前时间 ${nowStamp(now)}`)
-  out.push(`intercom 目录：${result.intercomDir}`)
+  out.push(`${c.bold(`${head} ${result.query}`)}  ·  当前时间 ${nowStamp(now)}`)
+  out.push(c.dim(`intercom 目录：${result.intercomDir}`))
   // alias 模式下所有匹配会话同一别名 → 状态共享，置顶一次即可。session 模式（含前缀回退命中多个
   // 不同别名）下状态各异，改为在每个会话块内打印，避免只显示 sessions[0] 而丢掉其余。
   const status0 = result.sessions[0]?.status
-  if (result.mode === 'alias' && status0) out.push(`状态：${status0.text}  (${clockOf(status0.ts, now)})`)
-  if (result.registryStale) out.push('提示：PID 注册表疑似平台格式变更，存活判定可能失真。')
-  if (result.sessions.length > 1) out.push(`匹配到 ${result.sessions.length} 个会话（活跃优先，按心跳倒序）：`)
-  out.push('')
+  if (result.mode === 'alias' && status0) out.push(`状态：${status0.text}  ${c.dim(`(${clockOf(status0.ts, now)})`)}`)
+  if (result.registryStale) out.push(c.yellow('提示：PID 注册表疑似平台格式变更，存活判定可能失真。'))
+  if (result.sessions.length > 1) out.push(c.dim(`匹配到 ${result.sessions.length} 个会话（活跃优先，按心跳倒序）：`))
+  const sep = (s) => c.dim(s)
   for (const d of result.sessions) {
     const r = d.registry
-    out.push(`${GLYPH[d.liveness]} ${LABEL[d.liveness]}   session ${d.sessionId}`)
-    out.push(`  别名        ${d.alias ?? '—'}`)
-    out.push(`  标题        ${d.title ?? '—'}`)
-    if (result.mode !== 'alias' && d.status) out.push(`  状态        ${d.status.text}  (${clockOf(d.status.ts, now)})`)
-    if (r) {
-      out.push(`  pid         ${r.pid}${d.liveness === 'DEAD' ? '（无存活进程）' : ''}`)
-      if (r.cwd) out.push(`  cwd         ${r.cwd}`)
-      const meta = [r.version, r.kind, r.entrypoint].filter(Boolean).join(' · ')
-      if (meta) out.push(`  版本/入口   ${meta}`)
-      if (Number.isFinite(r.startedAt)) out.push(`  启动        ${clockOf(new Date(r.startedAt).toISOString(), now)}`)
-    } else {
-      out.push('  pid         —（注册表无记录，进程已退出且记录已清理）')
-    }
-    out.push(`  加入        ${clockOf(d.self?.ts, now)}`)
-    out.push(`  心跳        ${clockOf(d.self?.beat_ts, now) || '—'}   state=${d.self?.state ?? '?'}`)
-    if (d.locks?.length) out.push(`  持锁        ${d.locks.map((l) => l.resource).join('、')}`)
-    if (d.inboxUnread) out.push(`  未读私信    ${d.inboxUnread}`)
-    if (d.transcript) out.push(`  转录        ${d.transcript.path}  (${humanSize(d.transcript.size)}, ${clockOf(new Date(d.transcript.mtime).toISOString(), now)})`)
-    else out.push('  转录        —（未找到 .jsonl）')
+    const tint = c[LIVENESS_TINT[d.liveness]]
     out.push('')
+    // 头行：字形 + 别名（按存活着色）+ 标题（青；自定义标题加标记）。
+    const titleStr = d.title ? `${sep(' · ')}${c.cyan(d.title)}${d.titleSource === 'custom' ? c.dim(' (自定义)') : ''}` : ''
+    out.push(`${tint(GLYPH[d.liveness])} ${tint(c.bold(d.alias ?? '—'))}${titleStr}`)
+    // 副头：sid + pid + cwd。
+    const pidStr = r ? `pid ${r.pid}${d.liveness === 'DEAD' ? '(无存活进程)' : ''}` : 'pid —(注册表无记录)'
+    const cwdStr = r?.cwd ? `  ${tildify(r.cwd)}` : ''
+    out.push(c.dim(`  ${d.sessionId}  ${pidStr}${cwdStr}`))
+    out.push('')
+    const row = (label, body) => out.push(`  ${sep(label.padEnd(4))}  ${body}`)
+    // 活动：state · 心跳(绝对) · 已运行(派生时长)。
+    const beat = clockOf(d.self?.beat_ts, now)
+    const ran = Number.isFinite(r?.startedAt) ? humanDur(now - r.startedAt) : ''
+    const act = [`state=${d.self?.state ?? '?'}`, beat ? `心跳 ${beat}` : '心跳 —', ran && `已运行 ${ran}`].filter(Boolean).join(sep(' · '))
+    row('活动', act)
+    if (d.lastPrompt) row('最近', truncWidth(d.lastPrompt, 120))
+    // 协作：状态（不截断）/ 持锁 / 未读，按需多行。
+    if (result.mode !== 'alias' && d.status) row('状态', `${d.status.text}  ${c.dim(`(${clockOf(d.status.ts, now)})`)}`)
+    const coop = []
+    if (d.locks?.length) coop.push(`持锁 ${d.locks.map((l) => l.resource + (l.state && l.state !== 'ENGAGED' ? `(${l.state})` : '')).join('、')}`)
+    if (d.inboxUnread) coop.push(c.magenta(`未读 ${d.inboxUnread}`))
+    if (coop.length) row('协作', coop.join(sep(' · ')))
+    if (d.turns) row('轮次', c.dim(`user ${d.turns.user} · assistant ${d.turns.assistant}`))
+    if (d.transcript) row('转录', `${tildify(d.transcript.path)}  ${c.dim(`${humanSize(d.transcript.size)} · ${clockOf(new Date(d.transcript.mtime).toISOString(), now)}`)}`)
+    const meta = r && [r.version, r.kind, r.entrypoint].filter(Boolean).join(' · ')
+    if (meta) row('版本', c.dim(meta))
   }
   return out.join('\n').replace(/\n+$/, '')
 }
 
-export function renderAll(result, { now = Date.now() } = {}) {
+export function renderAll(result, { now = Date.now(), color = NOCOLOR } = {}) {
+  const c = color
   const ss = result.sessions
   const out = []
   const isGlobal = result.mode === 'global'
   const n = (l) => ss.filter((d) => d.liveness === l).length
-  out.push(`${isGlobal ? '全局会话' : '所有会话'} ${ss.length} 个（活跃 ${n('ENGAGED')} / 空闲卡死 ${n('AMBIGUOUS')} / 离线 ${n('DEAD')}）  ·  当前时间 ${nowStamp(now)}`)
-  if (!isGlobal) out.push(`intercom 目录：${result.intercomDir}`)
-  if (result.registryStale) out.push('提示：PID 注册表疑似平台格式变更，存活判定可能失真。')
+  out.push(`${c.bold(`${isGlobal ? '全局会话' : '所有会话'} ${ss.length} 个`)}（活跃 ${c.green(n('ENGAGED'))} / 空闲卡死 ${c.yellow(n('AMBIGUOUS'))} / 离线 ${c.gray(n('DEAD'))}）  ·  当前时间 ${nowStamp(now)}`)
+  if (!isGlobal) out.push(c.dim(`intercom 目录：${result.intercomDir}`))
+  if (result.registryStale) out.push(c.yellow('提示：PID 注册表疑似平台格式变更，存活判定可能失真。'))
   const w = Math.max(8, ...ss.map((d) => (d.alias ?? '—').length))
   const line = (d) => {
+    const tint = c[LIVENESS_TINT[d.liveness]]
     const sid8 = d.sessionId.slice(0, 8)
     const pid = d.registry ? `pid ${d.registry.pid}` : 'pid —'
-    const cwd = d.registry?.cwd || ''
-    const title = d.title ? `  · ${d.title}` : '' // 标题=最易读的人类标签，置行尾不破坏既有列对齐
-    return `  ${GLYPH[d.liveness]} ${(d.alias ?? '—').padEnd(w)}  ${sid8}  ${pid.padEnd(11)}  心跳 ${clockOf(d.self?.beat_ts, now) || '—'}  ${cwd}${title}`
+    const cwd = d.registry?.cwd ? tildify(d.registry.cwd) : ''
+    const title = d.title ? `  ${c.dim('·')} ${c.cyan(d.title)}` : '' // 标题=最易读的人类标签，置行尾不破坏列对齐
+    return `  ${tint(GLYPH[d.liveness])} ${tint((d.alias ?? '—').padEnd(w))}  ${c.dim(sid8)}  ${c.dim(pid.padEnd(11))}  心跳 ${clockOf(d.self?.beat_ts, now) || '—'}  ${c.dim(cwd)}${title}`
   }
-  for (const [state, title] of [['ENGAGED', '活跃'], ['AMBIGUOUS', '空闲/卡死'], ['DEAD', '离线']]) {
+  for (const [state, label] of [['ENGAGED', '活跃'], ['AMBIGUOUS', '空闲/卡死'], ['DEAD', '离线']]) {
     const grp = ss.filter((d) => d.liveness === state)
     if (!grp.length) continue
-    out.push(''); out.push(`${title} (${grp.length}):`)
+    out.push(''); out.push(c[LIVENESS_TINT[state]](`${label} (${grp.length}):`))
     for (const d of grp) out.push(line(d))
   }
   return out.join('\n')
@@ -322,7 +384,8 @@ export function renderJson(result, { now = Date.now() } = {}) {
     mode: result.mode, intercomDir: result.intercomDir, now: nowStamp(now),
     registryStale: result.registryStale ?? false,
     sessions: result.sessions.map((d) => ({
-      alias: d.alias, sessionId: d.sessionId, title: d.title ?? null, liveness: d.liveness, online: d.online,
+      alias: d.alias, sessionId: d.sessionId, title: d.title ?? null, titleSource: d.titleSource ?? null,
+      lastPrompt: d.lastPrompt ?? null, turns: d.turns ?? null, liveness: d.liveness, online: d.online,
       self: d.self, registry: d.registry, transcript: d.transcript,
       status: d.status ? { text: d.status.text, ts: d.status.ts } : null,
       locks: d.locks, inboxUnread: d.inboxUnread, ...(d.project ? { project: d.project } : {}),
@@ -353,12 +416,15 @@ const HELP = `用法:
   -h, --help         显示帮助
 
 存活三态：${GLYPH.ENGAGED} 活跃 / ${GLYPH.AMBIGUOUS} 空闲·卡死（进程在但心跳陈旧≈空闲或卡死）/ ${GLYPH.DEAD} 离线
-「标题」取自转录中 Claude 生成的会话标题（最后一条 ai-title）；短会话尚未生成时显示 —。`
+「标题」优先用户手设的 custom-title，其次 Claude 生成的 ai-title（取转录中最后一条）；未生成时显示 —。
+「最近」为会话最近一条用户输入（转录 last-prompt）；「轮次」仅单会话视图统计（须全文扫描转录）。
+颜色在终端（TTY）自动开启，管道/重定向/--json/--field/NO_COLOR 时自动关闭。`
 
 // ---------- CLI 编排 ----------
 
 // 返回 { code, out, err }。out/err 不含尾换行约定由调用方补；这里 out 末尾不强制换行。
-export async function runCli(argv, { now = Date.now() } = {}) {
+// color：是否着色（默认 false，保测试确定性/管道纯净）；json/field/transcript 输出恒不着色。
+export async function runCli(argv, { now = Date.now(), color = false } = {}) {
   const p = parseArgs(argv)
   if (p.help) return { code: 0, out: HELP, err: '' }
   if (p.error) return { code: 2, out: '', err: `${p.error}\n\n${HELP}` }
@@ -390,7 +456,8 @@ export async function runCli(argv, { now = Date.now() } = {}) {
     if (result.intercomDir) err += `\nintercom 目录：${result.intercomDir}`
     return { code: 1, out: '', err }
   }
-  const out = (opts.all || opts.global) ? renderAll(result, { now }) : renderText(result, { now })
+  const c = makeColor(color) // json/field/transcript 不走到这（提前 return），故无需再判
+  const out = (opts.all || opts.global) ? renderAll(result, { now, color: c }) : renderText(result, { now, color: c })
   return { code, out, err: '' }
 }
 
@@ -399,7 +466,9 @@ function isMain() {
   try { return import.meta.url === `file://${realpathSync(process.argv[1])}` } catch { return false }
 }
 if (isMain()) {
-  const { code, out, err } = await runCli(process.argv.slice(2))
+  // 着色仅当 stdout 是 TTY 且无 NO_COLOR；管道/重定向/CI 自动无色（runCli 内对 json/field/transcript 再强制无色）。
+  const color = !!process.stdout.isTTY && !process.env.NO_COLOR
+  const { code, out, err } = await runCli(process.argv.slice(2), { color })
   if (out) process.stdout.write(out.endsWith('\n') ? out : `${out}\n`)
   if (err) process.stderr.write(err.endsWith('\n') ? err : `${err}\n`)
   process.exit(code)
