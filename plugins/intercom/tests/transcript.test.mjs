@@ -103,16 +103,25 @@ test('两条 ai-title 隔着多块：取靠尾的那条（反向命中即最后�
   assert.equal(readSessionTitle(p), '靠尾的标题')
 })
 
-test('maxBytes 封顶：标题在尾部 cap 之外 → 返回 null（不全文反读）', () => {
+test('回归：唯一标题靠前、其后堆大量内容（>多块）→ 默认不封顶仍取到（不误报无标题）', () => {
+  const dir = tmp()
+  // 真实坑：会话只生成一次标题、且很靠前，之后转录增长到数 MB。尾部固定窗口会漏判 → false-clean。
+  // 默认不封顶必须扫到那条早标题。独立 oracle：唯一标题是 '唯一早标题'。
+  const pad = JSON.stringify({ type: 'assistant', blob: 'z'.repeat(500) })
+  const lines = [titleLine('s', '唯一早标题')]
+  for (let i = 0; i < 1000; i++) lines.push(pad) // 标题之后堆 ~500KB ≫ 64KB 块
+  const p = writeJsonl(dir, 't.jsonl', lines)
+  assert.equal(readSessionTitle(p), '唯一早标题')
+})
+
+test('maxBytes 逃生阀：显式封顶时，超窗口的早标题被放弃（opt-in 才提前止扫）', () => {
   const dir = tmp()
   const pad = JSON.stringify({ type: 'assistant', blob: 'z'.repeat(500) })
-  const lines = [titleLine('s', '远超 cap 的早标题')]
-  for (let i = 0; i < 1000; i++) lines.push(pad) // 标题之后堆 ~500KB
+  const lines = [titleLine('s', '远超窗口的早标题')]
+  for (let i = 0; i < 1000; i++) lines.push(pad)
   const p = writeJsonl(dir, 't.jsonl', lines)
-  // 仅允许回扫 4KB：标题在 ~500KB 之外 → 命中不到，返回 null（文档化的封顶行为）。
-  assert.equal(readSessionTitle(p, { maxBytes: 4096 }), null)
-  // 放开 cap 则取到。
-  assert.equal(readSessionTitle(p, { maxBytes: 4 * 1024 * 1024 }), '远超 cap 的早标题')
+  assert.equal(readSessionTitle(p, { maxBytes: 4096 }), null, '显式 4KB 窗口 → 提前止扫返回 null')
+  assert.equal(readSessionTitle(p), '远超窗口的早标题', '默认不封顶 → 取到')
 })
 
 test('lastLineWith：通用 marker 返回原始整行（不含换行）', () => {
