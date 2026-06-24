@@ -4,7 +4,7 @@ import { buildServer } from "../src/server";
 const live = process.env.CCM_LIVE === "1" ? test : test.skip;
 
 live("real claude completes a trivial turn end-to-end", async () => {
-  const app = buildServer({ claudeArgv: ["claude", "--print", "--output-format", "stream-json", "--input-format", "stream-json"], salt: "live" });
+  const app = buildServer({ claudeArgv: ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"], salt: "live" });
   const server = Bun.serve({ port: 0, fetch: app.fetch });
   const base = `http://localhost:${server.port}`;
   const H = { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY ?? "x", "anthropic-beta": "managed-agents-2026-04-01" };

@@ -55,7 +55,7 @@ Anthropic SDK (client.beta.sessions.*, base_url=http://localhost:PORT)
    └─ ids.ts        prefixed id generator (agent_/env_/session_/sevt_)
         │  spawn, stdio=stream-json
         ▼
-  claude --print --output-format stream-json --input-format stream-json [--model …]
+  claude --print --verbose --output-format stream-json --input-format stream-json [--model …]
 ```
 
 ### Component contracts
@@ -179,7 +179,7 @@ during implementation.
 | Missing `name`/`model` on agent create | 400 `invalid_request_error` |
 | Missing `agent` or `environment_id` on session create | 400 `invalid_request_error` |
 | Unrecognized inbound event `type` | 400 `invalid_request_error` (don't silently drop) |
-| Spawn failure at session create | 500 `api_error`; no session created |
+| Spawn failure at session create | surfaces **asynchronously** as `session.error` + `session.status_terminated` (see Known limitations) — **not** a synchronous `500`; create returns `idle` |
 | Unknown agent / environment / session id | 404 `not_found_error` |
 | Child crash mid-run | emit `session.error` + `session.status_terminated`; mark session dead |
 | SSE subscriber disconnects | unregister; keep child + other subscribers alive |
@@ -208,18 +208,25 @@ during implementation.
 1. **SDK release lag** — a released `anthropic` SDK may not yet expose `beta.sessions` (the beta is
    `2026-04-01`). Mitigation: raw-HTTP test client is the same wire; SDK variant optional. Surface
    early in the plan's first step.
-2. **Exact response shapes the SDK validates** — doc shapes (§6) are the start; pin every required
-   field against the SDK's model deserialization (agent `name`/`version`, session
-   `type`/`environment_id`/`updated_at`). A missing required field fails SDK-side parsing even when the
-   turn logic is correct.
+2. **Exact response shapes the SDK validates — currently UNVERIFIED, likely needs changes when
+   tested against a real SDK.** Doc shapes (§6) are the start; pin every required field against the
+   SDK's model deserialization (agent `name`/`version`, session `type`/`environment_id`/`updated_at`).
+   A missing required field fails SDK-side parsing even when the turn logic is correct. Specifically
+   still unverified: `stop_reason.type:"end_turn"` enum value; a typed deserializer may also require
+   `session.usage` and `agent.tools` fields we currently omit.
 3. **claude stream-json schema** — the text path (`assistant.message.content[].text`, `result`
    bare-string `stop_reason`) is **verified** against the captured fixture. The `tool_use` /
    `tool_result` / `thinking` mapping rows are **unverified** (no capture exists) — generate a
    tool-exercising capture and pin them, or keep them descoped. Re-verify against the installed
    `claude` version.
-4. **SSE `data.type` naming** — authoritative docs disagree (dotted `session.status_running` vs
-   suffix `status_idle`). Pin which form the SDK's SSE parser matches on before trusting either.
-5. **Model/cost in E2E** — use the cheapest model + a trivial prompt; mark the live E2E so it can be
+4. **SSE `data.type` naming — UNRESOLVED, likely needs changes when tested against a real SDK.**
+   Authoritative docs disagree (dotted `session.status_running` vs suffix `status_idle`). Pin which
+   form the SDK's SSE parser matches on before trusting either.
+5. **`POST /events` response shape — currently UNVERIFIED, likely rejected by a real SDK.** The
+   endpoint currently returns `{ok:true}`, which is **not** a documented MA shape. A real
+   `client.beta.sessions.events.send` may expect an event object / `202 Accepted` and could reject
+   `{ok:true}` during deserialization. Pin the real shape against the SDK before trusting it.
+6. **Model/cost in E2E** — use the cheapest model + a trivial prompt; mark the live E2E so it can be
    skipped in constrained runs.
 
 ## 10. Runtime

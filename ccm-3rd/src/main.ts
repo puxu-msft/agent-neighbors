@@ -1,6 +1,6 @@
 import { buildServer } from "./server";
 
-const DEFAULT_ARGV = ["claude", "--print", "--output-format", "stream-json", "--input-format", "stream-json"];
+const DEFAULT_ARGV = ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"];
 
 function parseClaudeArgv(raw: string | undefined): string[] {
   if (!raw) return DEFAULT_ARGV;
