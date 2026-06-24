@@ -1,6 +1,6 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { ToolInfo } from "./tools.ts";
-import type { ClaudeEvent, ClaudeUsageMeta } from "../meta-schema.ts";
+import type { ClaudeContentMeta, ClaudeEvent, ClaudeUsageMeta } from "../meta-schema.ts";
 
 /** Extra `_meta` root for our enrichment; Stage 1 only carries the tool name. */
 function toolMeta(toolName: string): Record<string, unknown> {
@@ -93,10 +93,15 @@ export function toolCallUpdate(
   toolCallId: string,
   toolName: string,
   fields: ToolCallUpdateFields,
+  contentMeta?: ClaudeContentMeta,
 ): SessionUpdate {
+  const claudeCode: Record<string, unknown> = { toolName };
+  if (contentMeta !== undefined) {
+    claudeCode.content = contentMeta;
+  }
   return {
     sessionUpdate: "tool_call_update",
-    _meta: toolMeta(toolName),
+    _meta: { claudeCode },
     toolCallId,
     ...fields,
   } as unknown as SessionUpdate;

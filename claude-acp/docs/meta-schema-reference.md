@@ -102,6 +102,38 @@ Every `tool_call` / `tool_call_update` carries `_meta.claudeCode.toolName` (the
 real Claude tool name) so intent survives ACP's ToolKind narrowing. The fork also
 maps `Bash rm/mv` → the `delete`/`move` ToolKinds the stock never emits.
 
+## Structured tool content — `_meta.claudeCode.content`  (Stage 3.1)
+
+The SDK delivers a per-tool **structured** result (`tool_use_result`:
+`WebFetchOutput`, `WebSearchOutput`, `FileReadOutput`, `BashOutput`, …) alongside
+the flattened string the stock adapter keeps and otherwise drops (gap 11). The
+fork passes it through **losslessly** on the completed `tool_call_update`:
+
+```jsonc
+{ "sessionUpdate": "tool_call_update",
+  "toolCallId": "toolu_…",
+  "status": "completed",
+  "content": [ { "type": "content", "content": { "type": "text", "text": "## …(page body)…" } } ],
+  "rawOutput": "## …(page body)…",
+  "_meta": { "claudeCode": {
+    "toolName": "WebFetch",
+    "content": { "tool": "WebFetch",
+                 "result": { "url": "https://…", "code": 200, "bytes": 2451,
+                             "codeText": "OK", "result": "…", "durationMs": 5072 } } } } }
+```
+
+Design: **A — lossless passthrough.** `content.result` is the raw `*Output`
+object (its shape is SDK-version-fragile, so it is not normalized; the reference
+helper interprets known tools). The native `rawOutput` text and the `content[]`
+text block are the **neutral floor** — a client that ignores `_meta` still gets
+the full result. Decode with `decodeContentMeta(frame)`; pull the body with
+`contentResultText(meta)`.
+
+Follow-up (Stage 3.2): upgrade single-payload/single-uri results (document,
+web-fetch page, image) to native ACP `resource` / `resource_link` / `image`
+ContentBlocks (Tier 1) where ACP can express them faithfully; image content and
+Read/Bash result fencing in the `content[]` blocks are also deferred.
+
 ## Raw passthrough (Tier 0)
 
 Not enabled by default: the stock `emitRawSDKMessages` → `_claude/sdkMessage` feed

@@ -94,6 +94,8 @@ export interface SdkUserMessage {
   parent_tool_use_id?: string | null;
   uuid?: string;
   isReplay?: boolean;
+  /** Per-tool structured result (gap 11): a `*Output` object the stock drops. */
+  tool_use_result?: unknown;
 }
 
 export interface SdkResultMessage {

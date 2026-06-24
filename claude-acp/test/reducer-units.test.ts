@@ -108,3 +108,89 @@ describe("reducer edge cases", () => {
     expect(reduce(s, { type: "control_response" } as unknown as SdkMessage).frames).toEqual([]);
   });
 });
+
+describe("structured tool result — join safety + content shapes", () => {
+  function seedTwoTools(): ReturnType<typeof createInitialState> {
+    const s = createInitialState();
+    reduce(s, {
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "t1", name: "Bash", input: { command: "echo a" } },
+          { type: "tool_use", id: "t2", name: "Read", input: { file_path: "/x" } },
+        ],
+      },
+    } as SdkMessage);
+    return s;
+  }
+
+  it("does NOT attribute a single tool_use_result across MULTIPLE tool_results (no misjoin)", () => {
+    const s = seedTwoTools();
+    const out = reduce(s, {
+      type: "user",
+      parent_tool_use_id: null,
+      tool_use_result: { stdout: "only-belongs-to-one" },
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t1", content: "out1" },
+          { type: "tool_result", tool_use_id: "t2", content: "out2" },
+        ],
+      },
+    } as SdkMessage);
+    expect(out.frames).toHaveLength(2);
+    for (const f of out.frames) {
+      const meta = (f as { _meta?: { claudeCode?: { content?: unknown } } })._meta;
+      expect(meta?.claudeCode?.content).toBeUndefined(); // omitted — safer than mis-joined
+    }
+  });
+
+  it("attributes tool_use_result when there is exactly one tool_result", () => {
+    const s = seedTwoTools();
+    // resolve t1 alone in its own message → gets the structured result
+    const out = reduce(s, {
+      type: "user",
+      parent_tool_use_id: null,
+      tool_use_result: { stdout: "hi" },
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t1", content: "hi" }],
+      },
+    } as SdkMessage);
+    const meta = (out.frames[0] as { _meta?: { claudeCode?: { content?: { tool?: string } } } })
+      ._meta;
+    expect(meta?.claudeCode?.content).toEqual({ tool: "Bash", result: { stdout: "hi" } } as never);
+  });
+
+  it("builds content[] text blocks from array content and marks is_error as failed", () => {
+    const s = seedTwoTools();
+    const out = reduce(s, {
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t1",
+            is_error: true,
+            content: [
+              { type: "text", text: "line1" },
+              { type: "image", source: {} }, // non-text → dropped (documented gap)
+              { type: "text", text: "line2" },
+            ] as never,
+          },
+        ],
+      },
+    } as SdkMessage);
+    const f = out.frames[0] as { status?: string; content?: unknown[]; rawOutput?: unknown };
+    expect(f.status).toBe("failed");
+    expect(f.content).toEqual([
+      { type: "content", content: { type: "text", text: "line1" } },
+      { type: "content", content: { type: "text", text: "line2" } },
+    ]);
+    expect(f.rawOutput).toBe("line1line2");
+  });
+});

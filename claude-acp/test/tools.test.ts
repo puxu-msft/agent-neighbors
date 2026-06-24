@@ -54,12 +54,11 @@ describe("toolInfoFromToolUse", () => {
     );
   });
 
-  it("Bash → command as title, execute kind", () => {
+  it("Bash → command as title, execute kind (no locations)", () => {
     expect(toolInfoFromToolUse({ name: "Bash", input: { command: "ls -la" } })).toEqual({
       title: "ls -la",
       kind: "execute",
       content: [],
-      locations: [],
     });
     expect(toolInfoFromToolUse({ name: "Bash", input: {} }).title).toBe("Bash");
   });
@@ -120,12 +119,11 @@ describe("toolInfoFromToolUse", () => {
     expect(info.locations).toEqual([]);
   });
 
-  it("unknown tool → description-or-name title, other kind", () => {
+  it("unknown tool → description-or-name title, other kind (no locations)", () => {
     expect(toolInfoFromToolUse({ name: "mcp__foo", input: { description: "do foo" } })).toEqual({
       title: "do foo",
       kind: "other",
       content: [],
-      locations: [],
     });
     expect(toolInfoFromToolUse({ name: "mcp__foo", input: {} }).title).toBe("mcp__foo");
   });

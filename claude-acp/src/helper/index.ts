@@ -4,4 +4,11 @@
 
 export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./usage.ts";
 export { decodeEventMeta, decodeEventNotification, renderEvent } from "./events.ts";
-export type { ClaudeUsageMeta, ClaudeCodeMeta, ClaudeEvent, FrameMeta } from "../meta-schema.ts";
+export { decodeContentMeta, contentResultText } from "./content.ts";
+export type {
+  ClaudeUsageMeta,
+  ClaudeCodeMeta,
+  ClaudeEvent,
+  ClaudeContentMeta,
+  FrameMeta,
+} from "../meta-schema.ts";

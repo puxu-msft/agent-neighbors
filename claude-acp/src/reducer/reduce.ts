@@ -17,6 +17,7 @@ import {
   toolCall,
   toolCallUpdate,
   usageUpdate,
+  type ToolCallUpdateFields,
 } from "./frames.ts";
 import { toolInfoFromToolUse } from "./tools.ts";
 import { eventTier, toEvent, userEventText } from "./events.ts";
@@ -233,6 +234,37 @@ function rawOutputFromResult(content: unknown): unknown {
   return content;
 }
 
+type TextContentBlock = { type: "content"; content: { type: "text"; text: string } };
+
+/**
+ * Reproduce the stock's tool_result → ACP `content[]` blocks (the flattened text
+ * a neutral client renders), so it isn't only in rawOutput. Write/Edit emit none
+ * (the stock's diff comes from a PostToolUse hook). v1 handles the TEXT case
+ * only; KNOWN parity gaps vs the stock, deferred to Stage 3.2: (a) base64 image
+ * blocks (stock → ACP `image`; we drop them from content[]/rawOutput, though the
+ * structured `tool_use_result` is still preserved under `_meta`); (b) error
+ * (`is_error`) text fencing (stock wraps in ``` fences; we emit raw); (c) Read/
+ * Bash-specific fencing.
+ */
+function resultContentBlocks(toolName: string, content: unknown): TextContentBlock[] {
+  if (toolName === "Write" || toolName === "Edit") {
+    return [];
+  }
+  const blocks = Array.isArray(content)
+    ? content
+    : [{ type: "text", text: typeof content === "string" ? content : "" }];
+  const out: TextContentBlock[] = [];
+  for (const b of blocks) {
+    if (b && typeof b === "object" && (b as { type?: string }).type === "text") {
+      const text = (b as { text?: unknown }).text;
+      if (typeof text === "string") {
+        out.push({ type: "content", content: { type: "text", text } });
+      }
+    }
+  }
+  return out;
+}
+
 function handleContentBlockDelta(
   state: SessionState,
   index: number | undefined,
@@ -337,22 +369,38 @@ function handleUser(state: SessionState, msg: SdkUserMessage): ReduceResult {
   if (!Array.isArray(content)) {
     return NONE;
   }
+  // The structured per-tool result (gap 11). `tool_use_result` is a SINGLE
+  // message-level field; a message MAY carry several tool_result blocks (parallel
+  // tool calls), in which case we cannot tell which one it belongs to — so we
+  // only attribute it when there is exactly ONE tool_result (mis-joining the
+  // wrong tool would be worse than omitting the structured copy).
+  const resultBlocks = content.filter(
+    (b) => b.type === "tool_result" && typeof b.tool_use_id === "string",
+  );
+  const toolUseResult = resultBlocks.length === 1 ? msg.tool_use_result : undefined;
   const frames: SessionUpdate[] = [];
-  for (const block of content) {
-    if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") {
-      continue;
-    }
-    const cached = state.toolUseCache.get(block.tool_use_id);
+  for (const block of resultBlocks) {
+    const toolUseId = block.tool_use_id as string;
+    const cached = state.toolUseCache.get(toolUseId);
     if (!cached) {
       continue; // orphan tool_result (no matching tool_use) — skip
     }
+    const contentMeta =
+      toolUseResult !== undefined ? { tool: cached.name, result: toolUseResult } : undefined;
+    const blocks = resultContentBlocks(cached.name, block.content);
     frames.push(
-      toolCallUpdate(block.tool_use_id, cached.name, {
-        status: block.is_error ? "failed" : "completed",
-        rawOutput: rawOutputFromResult(block.content),
-      }),
+      toolCallUpdate(
+        toolUseId,
+        cached.name,
+        {
+          status: block.is_error ? "failed" : "completed",
+          content: blocks.length > 0 ? (blocks as ToolCallUpdateFields["content"]) : undefined,
+          rawOutput: rawOutputFromResult(block.content),
+        },
+        contentMeta,
+      ),
     );
-    state.toolUseCache.delete(block.tool_use_id);
+    state.toolUseCache.delete(toolUseId);
   }
   return { frames };
 }

@@ -5,7 +5,8 @@ export interface ToolInfo {
   title: string;
   kind: ToolKind;
   content: ToolCallContent[];
-  locations: ToolCallLocation[];
+  /** Omitted (undefined) for tools the stock adapter leaves location-less (Bash/Grep/web/...). */
+  locations?: ToolCallLocation[];
 }
 
 export interface ToolUse {
@@ -150,7 +151,8 @@ export function toolInfoFromToolUse(toolUse: ToolUse, cwd?: string): ToolInfo {
 
     case "Bash": {
       const command = str(input, "command");
-      return { title: command ?? "Bash", kind: bashKind(command), content: [], locations: [] };
+      // Stock omits `locations` for Bash.
+      return { title: command ?? "Bash", kind: bashKind(command), content: [] };
     }
 
     case "Glob": {
@@ -169,26 +171,27 @@ export function toolInfoFromToolUse(toolUse: ToolUse, cwd?: string): ToolInfo {
     case "WebFetch": {
       const url = str(input, "url");
       const prompt = str(input, "prompt");
+      // Stock omits `locations` for WebFetch.
       return {
         title: url ? `Fetch ${url}` : "Fetch",
         kind,
         content: prompt ? [{ type: "content", content: { type: "text", text: prompt } }] : [],
-        locations: [],
       };
     }
 
     case "WebSearch": {
       const query = str(input, "query");
-      return { title: query ? `Search ${query}` : "Search", kind, content: [], locations: [] };
+      // Stock omits `locations` for WebSearch.
+      return { title: query ? `Search ${query}` : "Search", kind, content: [] };
     }
 
     default: {
       const description = str(input, "description");
+      // Stock omits `locations` for the generic / MCP fallback.
       return {
         title: description ?? name,
         kind,
         content: [],
-        locations: [],
       };
     }
   }

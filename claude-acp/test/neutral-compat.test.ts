@@ -45,7 +45,7 @@ function assertCoherentNeutralFrame(frame: Record<string, unknown>): void {
 }
 
 describe("neutral-client compatibility (zero _meta awareness)", () => {
-  for (const name of ["simple-turn", "tool-turn"]) {
+  for (const name of ["simple-turn", "tool-turn", "fetch-turn"]) {
     it(`${name}: every frame stays coherent standard ACP after stripping _meta`, () => {
       const { frames } = runReducer(name);
       for (const frame of frames) {
@@ -92,7 +92,7 @@ describe("neutral-client compatibility (zero _meta awareness)", () => {
   it("Tier-3 events never reach the session/update stream a neutral client reads", () => {
     // (events ride a separate `_claude/event` notification; a neutral client
     // ignores unknown methods — so the session/update stream is event-free here.)
-    for (const name of ["simple-turn", "tool-turn"]) {
+    for (const name of ["simple-turn", "tool-turn", "fetch-turn"]) {
       expect(runReducer(name).events).toEqual([]);
     }
   });

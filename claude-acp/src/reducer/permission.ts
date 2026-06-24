@@ -24,7 +24,7 @@ export interface PermissionRequest {
     title: string;
     kind: string;
     content: unknown[];
-    locations: unknown[];
+    locations?: unknown[];
   };
 }
 

@@ -147,11 +147,13 @@ on. **Stage 8 (v1 release)** — neutral-client compat proof, the published refe
 `claude` build-version drift guard, LICENSE/NOTICE (Apache-2.0 fork), and `bunx` packaging — is in.
 v1 is feature-complete; Stage 3.1 (structured content) and v2 (governance / server) remain.
 
-> Stage-3 scope (carried to Stage 3.1 / v1.1): **structured content blocks** (search_result /
-> document / web-search results → structured ACP content) are **deferred** — they are fixture-driven
-> and there are no real captures of that content to validate against (building the mapping on guessed
-> shapes would be unverified). gap-5 **subagent nesting** and gap-8 **rewind/fork-by-message** remain
-> v1.1. The reference helper decodes both event channels.
+> Stage-3 scope: **structured content** (gap 11) is now in (**Stage 3.1**, design A) — the per-tool
+> structured `tool_use_result` the stock flattens-and-drops is passed through losslessly under
+> `_meta.claudeCode.content`, with the flattened text kept as the neutral `content[]`/`rawOutput`
+> floor (validated by the `fetch-turn` WebFetch capture). Deferred: **Stage 3.2** native-ACP upgrades
+> (document/web/image → `resource`/`resource_link`/`image` ContentBlocks; result-block image/fencing
+> parity), and gap-5 **subagent nesting** + gap-8 **rewind/fork-by-message** (v1.1). The reference
+> helper decodes usage, both event channels, and structured content.
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

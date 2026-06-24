@@ -39,3 +39,20 @@ describe("reducer golden — tool-turn", () => {
     });
   });
 });
+
+describe("reducer golden — fetch-turn (WebFetch)", () => {
+  it("reproduces the stock ACP frame sequence (native fields; _meta additive)", () => {
+    const run = runReducer("fetch-turn");
+    const actual = run.frames.map(project);
+    expect(actual).toEqual(expectedFrames("fetch-turn"));
+  });
+
+  it("settles with the stock stopReason and neutral usage", () => {
+    const run = runReducer("fetch-turn");
+    const stock = loadStock("fetch-turn");
+    expect(run.settle).toEqual({
+      stopReason: stock.response.stopReason,
+      usage: stock.response.usage as never,
+    });
+  });
+});

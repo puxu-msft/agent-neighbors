@@ -34,11 +34,26 @@ export interface ClaudeEvent {
   data: Record<string, unknown>;
 }
 
+/**
+ * Structured tool-result content (gap 11): the SDK delivers a per-tool structured
+ * `tool_use_result` (`WebFetchOutput`, `WebSearchOutput`, `FileReadOutput`, …)
+ * alongside the flattened string the stock adapter keeps and otherwise drops. We
+ * pass it through LOSSLESSLY (design A) under `_meta.claudeCode.content`, keyed by
+ * the originating tool name; the native `rawOutput` text stays the neutral floor.
+ * `result` is the raw `*Output` object — its shape is SDK-version-fragile, so we
+ * don't normalize it (the reference helper interprets known tools).
+ */
+export interface ClaudeContentMeta {
+  tool: string;
+  result: unknown;
+}
+
 /** The `_meta.claudeCode` root object. Grows as later stages add enrichment. */
 export interface ClaudeCodeMeta {
   usage?: ClaudeUsageMeta;
   toolName?: string;
   event?: ClaudeEvent;
+  content?: ClaudeContentMeta;
 }
 
 /** An ACP frame's `_meta` with our vendor root. */
