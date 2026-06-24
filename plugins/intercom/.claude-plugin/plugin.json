@@ -63,6 +63,13 @@
       "default": 0,
       "min": 0
     },
+    "LOCK_MAX_HOLD_TTL": {
+      "type": "number",
+      "title": "锁绝对最长持有秒数 (Lock max hold TTL)",
+      "description": "锁的绝对最长持有时长（秒）；0 = 不限（默认）。设 N>0 则持有超 N 秒的任何锁都被强制回收，不论持有者是否在线——这是防「server 活但 Claude 循环卡死/被遗弃」的持有者永久占锁的止血网。注意它分不清「卡死」与「在干活的慢持有者」（缺 busy/idle 信号），故设得过短会把活跃慢工正在持有的锁也回收掉；建议设得宽松（如远大于一次正常持锁时长）。per-lock ttl_s 仍可单独更短地覆盖。",
+      "default": 0,
+      "min": 0
+    },
     "ROOM_RETENTION_FLOOR_S": {
       "type": "number",
       "title": "房间消息保留下限秒数 (Room retention floor)",

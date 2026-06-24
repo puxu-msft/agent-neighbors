@@ -39,6 +39,7 @@ beforeEach(async () => {
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-')))
   process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = NS
   delete process.env.INTERCOM_DIR
+  delete process.env.CLAUDE_PLUGIN_OPTION_LOCK_MAX_HOLD_TTL
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
 })
@@ -47,6 +48,7 @@ after(async () => {
   await __closeRedis()
   process.env.CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND = 'redis'
   delete process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE
+  delete process.env.CLAUDE_PLUGIN_OPTION_LOCK_MAX_HOLD_TTL
   __resetStores()
 })
 const online = (alias, sid) => registerActive(alias, sid) // 活 pid + 新鲜 beat（返回 promise，调用处 await）
@@ -163,3 +165,40 @@ t('别名复用不令死者锁假活：旧 holder 死、别名被活人复用 �
   await online('teal-cat', 's3')
   assert.equal((await acq({ path: 'src/auth' }, H('teal-cat', 's3'))).held, true, '死者锁被回收 → s3 可获（旧实现会 held=false 报 amber-fox 冲突）')
 })
+
+// ── LOCK_MAX_HOLD_TTL（绝对最长持有上限，与存活解耦的止血钝器）──
+// 动机：server 活但 Claude 循环卡死/被遗弃的持有者 beat 永新鲜 → ONLINE → 经 livenessTtl 永不回收（默认 ttl_s=0），
+// 是唯一能造永久死锁的窟窿。LOCK_MAX_HOLD_TTL>0 时，持锁超此时长即可回收，**不论持有者 ONLINE/DEAD**。
+// 注：lockList/lockFree/lockHolder 把注入的 now 透传给 reclaimable → 用未来 now 模拟「持锁已超 maxHold」而 holder 仍活，
+// 这正是与存活解耦的关键断言（holder 全程 ONLINE，若误把判据写成只在 DEAD 生效则抓不到 → 非 vacuous）。
+const HOUR = 3600_000
+t('LOCK_MAX_HOLD_TTL=0（默认）：ONLINE 持有者超长持锁不回收（保持现状）', async () => {
+  await online('amber-fox', 'sA')
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
+  const farFuture = Date.now() + 1000 * HOUR // 远超任何 maxHold，但旋钮关 → 不应回收
+  assert.equal(await aliveStateBySid('sA'), 'ONLINE', 'holder 全程在线')
+  assert.equal((await lockList(farFuture)).length, 1, '旋钮关 → 即便持锁 1000 小时也不回收')
+  assert.equal(await free({ path: 'src/auth' }, farFuture), false, '锁仍占用')
+})
+t('LOCK_MAX_HOLD_TTL=N>0：ONLINE 持有者持锁超 N 秒也被回收（与存活解耦的关键）', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_LOCK_MAX_HOLD_TTL = '600' // 10 分钟绝对上限
+  await online('amber-fox', 'sA')
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
+  assert.equal(await aliveStateBySid('sA'), 'ONLINE', 'holder 全程在线（非 DEAD——证回收源于绝对上限而非存活）')
+  // 未到上限（持锁 5 分钟 < 10 分钟）→ 仍持有
+  assert.equal((await lockList(Date.now() + 5 * 60_000)).length, 1, '未超 maxHold → 不回收')
+  // 越过上限（持锁 20 分钟 > 10 分钟）→ 回收，尽管 holder 仍 ONLINE
+  const past = Date.now() + 20 * 60_000
+  assert.equal((await lockList(past)).length, 0, 'ONLINE 持有者超 maxHold → 锁不计入活锁')
+  assert.equal(await free({ path: 'src/auth' }, past), true, 'ONLINE 持有者超 maxHold → 锁判空闲（可被他人抢）')
+})
+t('LOCK_MAX_HOLD_TTL：acquire 路径也回收超时锁（真实墙钟，小 maxHold）', async () => {
+  process.env.CLAUDE_PLUGIN_OPTION_LOCK_MAX_HOLD_TTL = '1' // 1 秒上限
+  await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
+  await new Promise((r) => setTimeout(r, 1100)) // 真实等待超 1 秒（acquire 内部 reclaimable 用默认 Date.now()）
+  assert.equal(await aliveStateBySid('sA'), 'ONLINE', '原持有者仍在线')
+  const r = await acq({ path: 'src/auth' }, H('jade-owl', 'sB'))
+  assert.equal(r.held, true, 'ONLINE 原持有者锁超 maxHold → acquireViaAtomic 偷走、jade-owl 可获')
+})
+

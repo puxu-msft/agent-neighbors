@@ -102,9 +102,10 @@
 | `ROOM_HARD_CAP_S` | 数字秒 | `2592000`（30 天）| 房间消息硬上限：超之无条件清（防长期空闲的活成员卡死永不 GC）。 |
 | `LIVENESS_TTL` | 数字秒 | `45` | 存活单一窗口：beat 在此窗口内＝在线（ONLINE），否则离线（DEAD）。合并 server 每 15s 必 beat，默认 45＝3 个 beat 容差。**liveness 类，强制非 0**（userConfig，插件配置 UI 可调）。锁回收随此窗口（无独立锁租约旋钮）。 |
 | `LOCK_WAIT_TIMEOUT` | 数字秒 | `0` | `lock(wait=true)` 同步阻塞 handler 自定超时。**默认 `0`=无自定超时**：阻塞至获取/交接或被 CC 取消（超时/中断经 abort signal → 退订，零孤儿），上限交给 CC 的 MCP 调用超时。设 `>0` 恢复自定上限（到点返 ❌「可重试」）。 |
+| `LOCK_MAX_HOLD_TTL` | 数字秒 | `0` | 锁的绝对最长持有时长，**与持有者存活解耦的止血钝器**。**默认 `0`=不限（关闭）**。设 `N>0` 则持锁超 N 秒的任何锁被强制回收，**不论持有者是否在线**——防「server 活但 Claude 循环卡死/被遗弃」的持有者永久占锁。注意它分不清「卡死」与「在干活的慢持有者」（缺 busy/idle 信号），故须设宽松（远大于一次正常持锁时长）；per-lock `ttl_s` 仍可单独更短覆盖。 |
 | `STORAGE_BACKEND` | 字符串 | `redis` | **仅作 redis 连接地址旋钮、非后端开关**（Redis 是唯一后端）：`redis`（默认，连本地 `redis://127.0.0.1:6379`）/ `redis://host:port` / `rediss://...`（连指定地址·TLS，地址内联进取值）。**配了却连不上 → MCP server 启动 fail-fast、钩子快速退出**；无文件回退。端到端配置/跨机/排查见 [docs/redis-backend-config.md](docs/redis-backend-config.md)。 |
 
-> **配置面**：上表所有数值/字符串旋钮（`LIVENESS_TTL`/`LOCK_WAIT_TIMEOUT`/`ROOM_RETENTION_FLOOR_S`/`ROOM_HARD_CAP_S`/`STORAGE_BACKEND` 等）均为 **userConfig**——在 CC 插件配置 UI 可见可调，CC 自动注入到 MCP server 与钩子（MCP-server 读的另在 `.mcp.json` 显式转发）。**仍为 env-only 的只有内部/锚定项**：`INTERCOM_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）、`INTERCOM_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`（路径锚定）、`INTERCOM_DIAG`（诊断）——靠进程环境继承。
+> **配置面**：上表所有数值/字符串旋钮（`LIVENESS_TTL`/`LOCK_WAIT_TIMEOUT`/`LOCK_MAX_HOLD_TTL`/`ROOM_RETENTION_FLOOR_S`/`ROOM_HARD_CAP_S`/`STORAGE_BACKEND` 等）均为 **userConfig**——在 CC 插件配置 UI 可见可调，CC 自动注入到 MCP server 与钩子（MCP-server 读的另在 `.mcp.json` 显式转发）。**仍为 env-only 的只有内部/锚定项**：`INTERCOM_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）、`INTERCOM_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`（路径锚定）、`INTERCOM_DIAG`（诊断）——靠进程环境继承。
 
 ## 重要约束
 - `~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/intercom/`（会话本地标记，如 `.watch`）须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。**域数据全在 Redis**（跨机），代价是依赖外部 Redis。

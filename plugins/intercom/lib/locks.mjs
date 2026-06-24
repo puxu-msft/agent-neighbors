@@ -1,11 +1,11 @@
-// 资源区段锁（advisory，协作模型）。经 LockStore 端口落盘：tryCreate(O_EXCL) 原子建 + lease 守护的 steal/remove（防 ABA）。
+// 资源区段锁（advisory，协作模型）。经 LockStore 端口落盘：单段原子 acquireExclusive（偷可回收 + 残留重叠即中止 + SET NX 建己），
+// lease 守护的 steal/remove（防 ABA）。Redis 是唯一后端、恒提供原子提交 → 无需 in-process mutex/verify-min 去重。
 // 存活用心跳（§heartbeat）：持有者 beat 在存活窗口内 → 在线、锁守住；持有者 DEAD（server 真死）→ 可回收。
-// 同资源 acquire 在进程内经 withKeyLock(acquire:id) 串行，消除 verify-min 的异步让步交错。
 import { createHash, randomUUID } from 'node:crypto'
 import { conflict } from './lockoverlap.mjs'
 import { aliveStateBySid, lastBeatBySid } from './heartbeat.mjs'
 import { getLockStore } from './storage/index.mjs'
-import { withKeyLock } from './storage/mutex.mjs'
+import { lockMaxHoldTtl } from './config.mjs'
 
 // lockId 非对称（向后兼容）：path 锁 = sha256(canonical)（与旧版字节相同 → 既有 path 锁 id 不变、零孤儿）；
 // op 锁 = sha256('op:'+canonical)。op 名禁 ':'、path canonical 不含 ':' → 两命名空间 id 永不撞。
@@ -19,17 +19,23 @@ export function lockId(ns, canonical) {
 function isLockRec(rec) { return rec && typeof rec.resource === 'string' && typeof rec.holder_sid === 'string' }
 async function listLocks() { return (await getLockStore().list()).filter(isLockRec) }
 
-// 可回收 ⟺ 持有者 sid DEAD（§6.0 二态，含本机崩溃 PID 快路径 + beat 超存活窗口）∨ 无 beat（lastBeatBySid null）∨ 显式 ttl_s 过期。
+// 可回收 ⟺ 持有者 sid DEAD（§6.0 二态，含本机崩溃 PID 快路径 + beat 超存活窗口）∨ 无 beat（lastBeatBySid null）
+//        ∨ 显式 per-lock ttl_s 过期 ∨ LOCK_MAX_HOLD_TTL（全局绝对上限）过期。
 // 阶段5：身份收口 sid——按 holder_sid 查存活（aliveStateBySid/lastBeatBySid），不再按 holder_alias 聚合 listFresh。
 // 根除别名复用 bug：别名 amber-fox 被回收后被新会话占用，旧 holder（holder_sid=死者 sid）经 aliveStateBySid 仍判 DEAD →
 // 正确回收；旧实现经 aliveState("amber-fox") 会查到新会话（活）→ 死者锁假活、不回收。
 // LOCK_HOLD_TTL「beat 超 holdMs 遗弃回收」路径已废：单一存活窗口取代——idle-but-alive 持有者仍每 15s beat → 在线 → 不回收；
 // 只有 server 真死才 beat 陈旧 → DEAD → 回收（「能协调才配持锁」）。aliveStateBySid/lastBeatBySid 均按 sid 直读
 // SessionStore.freshness（同源），二者均 async → 所有过滤站点 Promise.all-by-index（快照一致，不引入双授予）。
+// LOCK_MAX_HOLD_TTL（默认 0=关）是**与存活解耦的绝对时长上限**：不论 holder ONLINE/DEAD，持锁超此时长即可回收——
+// 止「server 活但 Claude 循环卡死/被遗弃」的持有者经 beat 永新鲜→ONLINE→永不回收的血（§10.1 天花板）。复用 acquired_ts，无新字段。
+// 与 per-lock ttl_s 并存（两者都是绝对时长，谁先到谁先触发回收）。
 async function reclaimable(rec, now = Date.now()) {
   if ((await aliveStateBySid(rec.holder_sid)) === 'DEAD') return true
   if ((await lastBeatBySid(rec.holder_sid)) === null) return true
   if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1000) return true
+  const maxHold = lockMaxHoldTtl()
+  if (maxHold > 0 && now - Date.parse(rec.acquired_ts) >= maxHold * 1000) return true
   return false
 }
 
@@ -37,19 +43,14 @@ async function reclaimable(rec, now = Date.now()) {
 function overlaps(rec, ns, canonical) {
   return conflict({ ns: rec.ns, canonical: rec.resource }, { ns, canonical })
 }
-const keyOf = (r) => `${r.acquired_ts}|${r.id}` // 总序：早 acquired_ts 优先，同则 id 字典序
 
 // 获取。holder = {sid, alias}（sid=身份/相等判定，alias=展示快照）。返回 {held, resource, holder, holderState?, conflictResource?, reentrant?}。
-// 后端能力分支：
-//  · 支持原子提交的后端（Redis 暴露 acquireExclusive）→ 走 acquireViaAtomic：reclaimable/overlap 判定留 JS
-//    （端口无关、保 per-port 混用），仅「偷可回收 + 残留重叠即中止 + 建己」由后端单段原子提交，
-//    天然消除跨进程双授，无需 in-process mutex/verify-min。
-//  · 否则（FS 同机）→ 走 acquireViaScan：整个重试循环在 withKeyLock(acquire:id) 内串行 + verify-min 总序去重。
+// Redis 适配器恒暴露 acquireExclusive 且 Redis 是唯一后端 → 走单一原子路径 acquireViaAtomic：
+// reclaimable/overlap 判定留 JS（端口无关），「偷可回收 + 残留重叠即中止 + 建己」由后端单段原子提交，
+// 天然消除跨进程双授，无需 in-process mutex/verify-min。
 export function lockAcquire(ns, canonical, holder, { ttlS = 0, note } = {}) {
   const id = lockId(ns, canonical)
-  const store = getLockStore()
-  if (typeof store.acquireExclusive === 'function') return acquireViaAtomic(store, ns, canonical, id, holder, { ttlS, note })
-  return withKeyLock(`acquire:${id}`, () => acquireViaScan(store, ns, canonical, id, holder, { ttlS, note }))
+  return acquireViaAtomic(getLockStore(), ns, canonical, id, holder, { ttlS, note })
 }
 
 // 原子后端路径（Redis）：每轮在 JS 算重叠 + 端口无关 reclaimable → 把可回收者作 steals 传入原子 Lua。
@@ -72,35 +73,6 @@ async function acquireViaAtomic(store, ns, canonical, id, holder, { ttlS, note }
       return { held: false, ns, resource: canonical, holder: res.holder, holderState: conflicting ? await aliveStateBySid(conflicting.holder_sid) : undefined, conflictResource: res.conflictResource }
     }
     // 并发新建 / 可回收性已变 → 重扫（下一轮要么判活报告、要么可偷）
-  }
-  return { held: false, ns, resource: canonical, error: 'retry-exhausted' }
-}
-
-// 同机后端路径（FS）：A2 重试循环在 withKeyLock(acquire:id) 内串行：保证 create 与随后 re-list 之间无同资源异步交错。
-async function acquireViaScan(store, ns, canonical, id, holder, { ttlS, note }) {
-  for (let attempt = 0; attempt < 16; attempt++) {
-    // 1) 扫重叠：回收可回收者（lease 守护 steal），记下首个存活冲突
-    let live = null
-    for (const rec of await listLocks()) {
-      if (!overlaps(rec, ns, canonical)) continue
-      if (await reclaimable(rec)) { await store.steal(rec.id, rec.lease); continue }
-      live = rec; break
-    }
-    if (live) {
-      if (live.id === id && live.holder_sid === holder.sid) return { held: true, ns, resource: canonical, holder: holder.alias, reentrant: true }
-      return { held: false, ns, resource: canonical, holder: live.holder_alias, holderState: await aliveStateBySid(live.holder_sid), conflictResource: live.resource }
-    }
-    // 2) 无存活冲突 → tryCreate 原子建（带 lease 代次）
-    const rec = { resource: canonical, ns, holder_sid: holder.sid, holder_alias: holder.alias, acquired_ts: new Date().toISOString(), ttl_s: ttlS, lease: randomUUID() }
-    if (note) rec.note = String(note)
-    if (!(await store.tryCreate(id, rec))) continue // EEXIST：被重占 → 重读循环
-    // 3) 重叠 verify-min（不同 id 但重叠的并发创建去重）：有更优先的重叠存活锁 → 我让位（删己锁，安全），退避
-    const mineKey = keyOf({ acquired_ts: rec.acquired_ts, id })
-    const overlapping = (await listLocks()).filter((r) => r.id !== id && overlaps(r, ns, canonical))
-    const ovRecl = await Promise.all(overlapping.map((r) => reclaimable(r)))
-    const rivals = overlapping.filter((_, i) => !ovRecl[i])
-    if (rivals.some((r) => keyOf(r) < mineKey)) { await store.remove(id, rec.lease); continue }
-    return { held: true, ns, resource: canonical, holder: holder.alias }
   }
   return { held: false, ns, resource: canonical, error: 'retry-exhausted' }
 }

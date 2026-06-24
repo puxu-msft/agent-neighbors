@@ -20,6 +20,14 @@ export const statusMaxChars = () => intOption('STATUS_MAX_CHARS')
 // 与 LOCK_HOLD_TTL（锁回收随存活窗口，被此窗口吸收：只有 server 真死才离线 → 回收）。
 export const livenessTtl = () => intOption('LIVENESS_TTL', 45)
 
+// 锁绝对最长持有时长（秒，liveness 类钝器）：持锁超此时长即强制可回收，**与持有者存活解耦**
+// （不论 ONLINE/DEAD）。**默认 0 = 不限（关闭，opt-in）**；0/非法 → 默认。
+// 动机：合并 server 进程活着但 Claude 主循环卡死/被遗弃时，beat 永新鲜 → ONLINE → 其锁经 livenessTtl
+// 永不回收（默认 ttl_s=0），是唯一能造成永久死锁的窟窿（「进程活≠循环推进」天花板，详见 ARCHITECTURE §10.1）。
+// 此全局上限作止血网。缺 busy/idle 信号 → 分不清「卡死」与「在干活的慢持有者」，故须设得宽松
+// （远大于一次正常持锁时长）。per-lock ttl_s 仍可单独更短地覆盖（两者都是绝对时长，谁先到谁先触发回收）。
+export const lockMaxHoldTtl = () => intOption('LOCK_MAX_HOLD_TTL', 0)
+
 // lock(wait) 同步 handler 阻塞上限（秒）。**默认 0 = 无自定超时**：同步阻塞至获取/交接或被 CC 取消
 // （超时/中断都发 notifications/cancelled → abort 我们接的 signal → finally 退订，零孤儿；POC 实证见
 // exp/mcp-forced-wait/FINDINGS.md §六）。上限交给 CC 的 MCP 调用超时（默认 ≈27.78h、可调）。
