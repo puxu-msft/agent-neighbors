@@ -52,7 +52,7 @@ describe("agent <-> client over an in-memory ACP connection", () => {
     const enhanced = (
       init.agentCapabilities as { _meta?: { claudeCode?: { enhanced?: { usage?: boolean } } } }
     )?._meta?.claudeCode?.enhanced;
-    expect(enhanced?.usage).toBe(false);
+    expect(enhanced?.usage).toBe(true);
 
     const session = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
     expect(typeof session.sessionId).toBe("string");

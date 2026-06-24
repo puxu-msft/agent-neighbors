@@ -1,4 +1,5 @@
 import type { RawUsage, ResponseUsage } from "./types.ts";
+import type { ClaudeUsageMeta } from "../meta-schema.ts";
 
 /** Internal 4-field token snapshot (raw Anthropic field semantics). */
 export interface UsageSnapshot {
@@ -78,3 +79,46 @@ export function inferContextWindow(model: string | undefined): number {
 }
 
 export { DEFAULT_CONTEXT_WINDOW };
+
+// ---- _meta.claudeCode.usage builders (Stage 2 enrichment) ---------------------
+
+/** Mid-stream usage _meta: token counts only (`final:false`). */
+export function midStreamUsageMeta(
+  snap: UsageSnapshot,
+  model: string | undefined,
+): ClaudeUsageMeta {
+  return {
+    final: false,
+    model,
+    input_tokens: snap.input,
+    output_tokens: snap.output,
+    cache_read_input_tokens: snap.cacheRead,
+    cache_creation_input_tokens: snap.cacheCreation,
+  };
+}
+
+/**
+ * Turn-final usage _meta (`final:true`): the authoritative turn token vector from
+ * result.usage plus the data the stock adapter drops — ungated cost, service
+ * tier, inference geo, and per-model breakdown (from result.modelUsage).
+ */
+export function finalUsageMeta(
+  usage: RawUsage | undefined,
+  model: string | undefined,
+  totalCostUsd: number | undefined,
+  perModel: Record<string, unknown> | undefined,
+): ClaudeUsageMeta {
+  const snap = snapshotFromUsage(usage);
+  return {
+    final: true,
+    model,
+    input_tokens: snap.input,
+    output_tokens: snap.output,
+    cache_read_input_tokens: snap.cacheRead,
+    cache_creation_input_tokens: snap.cacheCreation,
+    total_cost_usd: totalCostUsd,
+    service_tier: usage?.service_tier ?? undefined,
+    inference_geo: usage?.inference_geo ?? undefined,
+    perModel,
+  };
+}

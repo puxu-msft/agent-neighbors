@@ -20,6 +20,9 @@ export interface RawUsage {
   output_tokens?: number | null;
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
+  // Turn-final only (present on result.usage):
+  service_tier?: string | null;
+  inference_geo?: string | null;
 }
 
 export interface SdkSystemMessage {
@@ -98,7 +101,7 @@ export interface SdkResultMessage {
   stop_reason?: string | null;
   total_cost_usd?: number;
   usage?: RawUsage;
-  modelUsage?: Record<string, { contextWindow?: number }>;
+  modelUsage?: Record<string, { contextWindow?: number } & Record<string, unknown>>;
   parent_tool_use_id?: string | null;
   uuid?: string;
 }

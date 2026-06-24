@@ -28,7 +28,7 @@ describe("createAgent", () => {
     const caps = (
       res as { agentCapabilities?: { _meta?: { claudeCode?: { enhanced?: { usage?: boolean } } } } }
     ).agentCapabilities;
-    expect(caps?._meta?.claudeCode?.enhanced?.usage).toBe(false);
+    expect(caps?._meta?.claudeCode?.enhanced?.usage).toBe(true);
   });
 
   it("newSession returns a distinct session id each call", async () => {

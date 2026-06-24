@@ -62,8 +62,11 @@ poc/                             validating experiment (run stock adapter via AC
 src/                             implementation: index.ts (stdio entry) · serve.ts (ACP wiring) ·
                                  agent.ts (drives the SDK query() through the reducer) ·
                                  turn.ts (turn driver + canUseTool→request_permission) ·
-                                 capabilities.ts (_meta.claudeCode.enhanced) · reducer/ (the forked,
-                                 deterministic SDK-message→ACP mapping core) · lib.ts (library barrel)
+                                 capabilities.ts (_meta.claudeCode.enhanced) · meta-schema.ts (the
+                                 _meta.claudeCode payload contract) · reducer/ (the forked,
+                                 deterministic SDK-message→ACP mapping core) · helper/ (typed
+                                 reference client helper that decodes/renders the _meta) ·
+                                 lib.ts (library barrel)
 test/                            bun:test suite + the reusable TestAcpClient; test/fixtures/ golden corpus
 docs/adr/                        architecture decision records (0001 = fork the mapping core)
 ```
@@ -82,10 +85,13 @@ bun run lint
 bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
 ```
 
-Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)** and
-**Stage 1 (forked reducer mapping core + baseline parity)** are in — the deterministic reducer
-reproduces the stock adapter's ACP behavior on the golden fixtures and the agent drives real turns
-over stdio. Stages 2–3 + 8 add the usage/cost fidelity, events/tool/content fidelity, and release.
+Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)**,
+**Stage 1 (forked reducer mapping core + baseline parity)**, and **Stage 2 (rich usage/cost via
+`_meta.claudeCode.usage` + a reference helper that renders it)** are in — the deterministic reducer
+reproduces the stock adapter's ACP behavior on the golden fixtures, recovers the per-model /
+streaming-cache / ungated-cost the stock drops (under `_meta`, neutral fields unchanged), and a
+shipped typed helper decodes+renders it (`enhanced.usage` is advertised on). Stages 3 + 8 add
+events/tool/content fidelity and release.
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

@@ -19,3 +19,7 @@ export {
 } from "./reducer/permission.ts";
 export { toolInfoFromToolUse, toolKindFor } from "./reducer/tools.ts";
 export type { SdkMessage, ReduceResult, TurnSettle, ResponseUsage } from "./reducer/types.ts";
+
+// The _meta.claudeCode enrichment schema + the reference client helper.
+export type { ClaudeUsageMeta, ClaudeCodeMeta, FrameMeta } from "./meta-schema.ts";
+export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./helper/index.ts";

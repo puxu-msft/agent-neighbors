@@ -1,0 +1,35 @@
+// The `_meta.claudeCode` payload schema — the enrichment contract shared by the
+// producer (reducer/frames) and the consumer (reference client helper). Additive
+// + versioned by `enhanced.version`; every field optional and ignorable so a
+// neutral client that never reads `_meta` is unaffected.
+
+/**
+ * Rich usage/cost on a usage_update, split by availability (spec §4):
+ * mid-stream frames carry only token counts (`final:false`); the turn-final frame
+ * adds cost / service tier / geo / per-model (`final:true`). The streaming
+ * breakdown + per-model + ungated cost are the data the stock adapter drops.
+ */
+export interface ClaudeUsageMeta {
+  final: boolean;
+  model?: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  // Turn-final only (present when final === true):
+  total_cost_usd?: number;
+  service_tier?: string;
+  inference_geo?: string;
+  perModel?: Record<string, unknown>;
+}
+
+/** The `_meta.claudeCode` root object. Grows as later stages add enrichment. */
+export interface ClaudeCodeMeta {
+  usage?: ClaudeUsageMeta;
+  toolName?: string;
+}
+
+/** An ACP frame's `_meta` with our vendor root. */
+export interface FrameMeta {
+  claudeCode?: ClaudeCodeMeta;
+}

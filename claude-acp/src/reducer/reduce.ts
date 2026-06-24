@@ -20,12 +20,15 @@ import {
 import { toolInfoFromToolUse } from "./tools.ts";
 import {
   addUsage,
+  finalUsageMeta,
   inferContextWindow,
   mergeUsage,
+  midStreamUsageMeta,
   snapshotFromUsage,
   toResponseUsage,
   usedTotal,
 } from "./usage.ts";
+import type { ClaudeUsageMeta } from "../meta-schema.ts";
 
 /**
  * Fold one SDK message into the session state, returning the ACP frames it
@@ -55,16 +58,20 @@ const NONE: ReduceResult = { frames: [] };
 
 /**
  * Emit a usage_update from the running snapshot. Mid-stream frames are suppressed
- * unless `used` changed; the result frame always emits (it carries cost).
+ * unless `used` changed; the result frame always emits (it carries cost). The
+ * optional `meta` rides under `_meta.claudeCode.usage` (Stage-2 enrichment).
  */
-function usageFrames(state: SessionState, costUsd?: number): SessionUpdate[] {
+function usageFrames(
+  state: SessionState,
+  opts: { cost?: number; meta?: ClaudeUsageMeta },
+): SessionUpdate[] {
   const used = usedTotal(state.lastAssistant);
   const changed = used !== state.lastAssistantTotal;
-  if (costUsd === undefined && !changed) {
+  if (opts.cost === undefined && !changed) {
     return [];
   }
   state.lastAssistantTotal = used;
-  return [usageUpdate(used, state.contextWindowSize, costUsd)];
+  return [usageUpdate(used, state.contextWindowSize, opts.cost, opts.meta)];
 }
 
 // ---- system -------------------------------------------------------------------
@@ -98,7 +105,11 @@ function handleStreamEvent(state: SessionState, msg: SdkStreamEvent): ReduceResu
       }
       state.lastAssistant = snapshotFromUsage(event.message?.usage);
       state.lastAssistantModel = event.message?.model;
-      return { frames: usageFrames(state) };
+      return {
+        frames: usageFrames(state, {
+          meta: midStreamUsageMeta(state.lastAssistant, state.lastAssistantModel),
+        }),
+      };
     }
     case "content_block_start":
       return handleContentBlockStart(state, event.index, event.content_block);
@@ -106,7 +117,11 @@ function handleStreamEvent(state: SessionState, msg: SdkStreamEvent): ReduceResu
       return handleContentBlockDelta(state, event.index, event.delta);
     case "message_delta": {
       state.lastAssistant = mergeUsage(state.lastAssistant, event.usage);
-      return { frames: usageFrames(state) };
+      return {
+        frames: usageFrames(state, {
+          meta: midStreamUsageMeta(state.lastAssistant, state.lastAssistantModel),
+        }),
+      };
     }
     default:
       // content_block_stop / message_stop / ping
@@ -369,7 +384,10 @@ function handleResult(state: SessionState, msg: SdkResultMessage): ReduceResult 
   }
   state.stopReason = msg.stop_reason ?? state.stopReason;
 
-  const frames = usageFrames(state, msg.total_cost_usd);
+  const frames = usageFrames(state, {
+    cost: msg.total_cost_usd,
+    meta: finalUsageMeta(msg.usage, state.lastAssistantModel, msg.total_cost_usd, msg.modelUsage),
+  });
   return {
     frames,
     settle: { stopReason: state.stopReason, usage: toResponseUsage(state.accumulated) },

@@ -1,16 +1,29 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { ToolInfo } from "./tools.ts";
+import type { ClaudeUsageMeta } from "../meta-schema.ts";
 
 /** Extra `_meta` root for our enrichment; Stage 1 only carries the tool name. */
 function toolMeta(toolName: string): Record<string, unknown> {
   return { claudeCode: { toolName } };
 }
 
-/** A usage_update. `cost` is attached only on the result-driven frame. */
-export function usageUpdate(used: number, size: number, costUsd?: number): SessionUpdate {
+/**
+ * A usage_update. `cost` is attached only on the result-driven frame; `usageMeta`
+ * (when present) rides under `_meta.claudeCode.usage` — the Stage-2 enrichment a
+ * neutral client ignores.
+ */
+export function usageUpdate(
+  used: number,
+  size: number,
+  costUsd?: number,
+  usageMeta?: ClaudeUsageMeta,
+): SessionUpdate {
   const frame: Record<string, unknown> = { sessionUpdate: "usage_update", used, size };
   if (costUsd !== undefined) {
     frame.cost = { amount: costUsd, currency: "USD" };
+  }
+  if (usageMeta !== undefined) {
+    frame._meta = { claudeCode: { usage: usageMeta } };
   }
   return frame as unknown as SessionUpdate;
 }
