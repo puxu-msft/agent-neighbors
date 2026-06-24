@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { writeSelf, readSelf } from '../lib/identity.mjs'
+import { writeSelf } from '../lib/identity.mjs'
 import { canonicalizeTarget } from '../lib/paths.mjs'
 import { lockAcquire, lockRelease, lockList, lockFree, lockHolder, gcLocks } from '../lib/locks.mjs'
 import { onlineAliases } from '../lib/sessions.mjs'
@@ -48,8 +48,9 @@ after(async () => {
   __resetStores()
 })
 const online = (alias, sid) => registerActive(alias, sid) // 活 pid + 新鲜 beat（返回 promise，调用处 await）
-// 把某 self 的 beat_ts 倒拨 ms 毫秒。beat_ts 为数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。
-const ageBeat = async (sid, ms) => { const s = await readSelf(sid); const c = await getRedisClient(); await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ ...s, beat_ts: Date.now() - ms })) }
+// 把某 self 的 beat 倒拨 ms 毫秒（阶段2：beat_ts 拆独立子键 → 盖 beat 子键即可，self 主记录不动）。
+// beat 子键为数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。
+const ageBeat = async (sid, ms) => { const c = await getRedisClient(); await c.set(`${redisPrefix()}session:self:${sid}:beat`, String(Date.now() - ms)) }
 
 t('acquire 新资源 → 持有 + 规范化', async () => {
   await online('amber-fox', 'sA')

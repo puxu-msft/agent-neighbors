@@ -14,7 +14,8 @@ import { claimAlias } from '../../lib/alias-claim.mjs'
 import { collectUnread } from '../../lib/deliver.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../../lib/room.mjs'
 import { getMessageStore, getRoomStore, getSessionStore, __resetStores } from '../../lib/storage/index.mjs'
-import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../lib/storage/redis/conn.mjs'
+import { __closeRedis, __flushRedisNamespace, getRedisClient } from '../../lib/storage/redis/conn.mjs'
+import { seedSelfWithBeat } from '../helpers.mjs'
 
 const NS = 'test-xmachine'
 process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = NS
@@ -42,10 +43,9 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// 模拟某机器的活会话：直接种 self 记录（liveness 合一），beat_ts 给服务端可比的 epoch-ms。
+// 模拟某机器的活会话：直接种 self 记录（阶段2：beat_ts 拆独立子键），beat 给服务端可比的 epoch-ms。
 const liveSession = async (sid, alias) => {
-  const c = await getRedisClient()
-  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ alias, session_id: sid, state: 'active', beat_ts: Date.now() }))
+  await seedSelfWithBeat(sid, { alias, session_id: sid, state: 'active' }, Date.now())
 }
 
 t('排序抗时钟偏移：机器A 发"晚序"ULID、机器B 后发"早序"ULID → 读者按 seq 得 [A,B]（非 id 序）', async () => {
@@ -68,9 +68,8 @@ t('锁跨机原子：两机并发抢重叠区段 → 恰一胜（无跨进程双
 })
 
 t('存活用服务端 TIME：beat_ts 为服务端 epoch-ms 数值，跨机 freshness 与客户端墙钟无关', async () => {
-  const c = await getRedisClient()
-  // A 机种 self（客户端墙钟），再走 SessionStore.beat（服务端 TIME 盖 beat_ts）。
-  await c.set(`${redisPrefix()}session:self:sA`, JSON.stringify({ alias: 'mach-a', session_id: 'sA', state: 'active', beat_ts: 0 }))
+  // A 机种 self + 陈旧 beat 子键(0)，再走 SessionStore.beat（服务端 TIME 盖 beat 子键）。
+  await seedSelfWithBeat('sA', { alias: 'mach-a', session_id: 'sA', state: 'active' }, 0)
   await getSessionStore().beat('sA', { state: 'active' })
   const fresh = await getSessionStore().listFresh()
   const recA = fresh.find((r) => r.sid === 'sA')

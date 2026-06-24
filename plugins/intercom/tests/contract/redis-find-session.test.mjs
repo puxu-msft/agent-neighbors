@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { getMessageStore, __resetStores } from '../../lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix, __resetRepoKey, repoKeyFor } from '../../lib/storage/redis/conn.mjs'
 import { describeSessions } from '../../scripts/find-session.mjs'
+import { seedSelfWithBeat } from '../helpers.mjs'
 
 const NS = 'test-find-session'
 process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = NS
@@ -36,12 +37,11 @@ beforeEach(async () => {
 const t = (name, fn) => test(name, { skip: redisUp ? false : 'Redis 不可达，跳过' }, fn)
 
 const NOW = Date.parse('2026-06-16T12:00:00.000Z')
-// 经 raw client 种 self（键 session:self:<sid>；beat_ts 为数值——Redis 服务端 epoch-ms 真实格式，验证 parseBeat 兼容）。
+// 种 self（阶段2：beat_ts 拆独立子键）：写 self 主键(无 beat_ts) + beat 子键＝beatMs（可控数值）。
+// find-session 的 listSelf 读合并视图取 self.beat_ts（来自 beat 子键），对注入的 NOW 算 ageMs。
 // 直写而非 register：要保留可控数值 beat_ts（register 会盖为服务端 TIME），且部分用例故意无 beat。
 async function seedSelf(sid, alias, beatMs) {
-  const c = await getRedisClient()
-  await c.set(`${redisPrefix()}session:self:${sid}`,
-    JSON.stringify({ alias, session_id: sid, ts: new Date(NOW).toISOString(), beat_ts: beatMs, state: 'active' }))
+  await seedSelfWithBeat(sid, { alias, session_id: sid, ts: new Date(NOW).toISOString(), state: 'active' }, beatMs)
 }
 
 // ---------- 非 global：端口枚举 + 数值 beat_ts + 跨机三态 + 信箱 ----------
@@ -99,8 +99,10 @@ t('global：按会话 cwd 的工作区 namespace 跨 namespace 读 self，且循
   process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = projNs
   __resetStores()
   const cProj = await getRedisClient()
+  // 阶段2：self 主键(无 beat_ts) + beat 子键(NOW-5000)，写在 proj 的派生 namespace（redisPrefix() 现= projNs）。
   await cProj.set(`${redisPrefix()}session:self:sid-g`,
-    JSON.stringify({ alias: 'global-owl', session_id: 'sid-g', ts: new Date(NOW).toISOString(), beat_ts: NOW - 5_000, state: 'active' }))
+    JSON.stringify({ alias: 'global-owl', session_id: 'sid-g', ts: new Date(NOW).toISOString(), state: 'active' }))
+  await cProj.set(`${redisPrefix()}session:self:sid-g:beat`, String(NOW - 5_000))
   delete process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE
   __resetStores()
 

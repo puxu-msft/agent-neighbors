@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gcInboxCur, gcDeadSessions } from '../../lib/gc.mjs'
 import { getMessageStore, getSessionStore, __resetStores } from '../../lib/storage/index.mjs'
-import { registerActive, registerRaw } from '../helpers.mjs'
+import { registerActive, registerRaw, seedSelfWithBeat } from '../helpers.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient, redisPrefix } from '../../lib/storage/redis/conn.mjs'
 
 const NS = 'test-gc'
@@ -49,10 +49,10 @@ t('gcInboxCur：删 Redis cur 中超期已读私信（claimed_ts），留新近'
 t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox），活会话保留', async () => {
   const c = await getRedisClient()
   await registerActive('live-fox', 'liveSid') // 活会话:.self 经端口落 Redis + beat + 活 PID 注册
-  // 死会话:直接种 Redis（self 旧 beat_ts(31d)、cursor、status、inbox new）+ 死 PID 注册
-  // §2.1：status/inbox 按 sid(deadSid) keyed（非 alias）。
+  // 死会话:直接种 Redis（self 旧 beat 子键(31d)、cursor、status、inbox new）+ 死 PID 注册
+  // §2.1：status/inbox 按 sid(deadSid) keyed（非 alias）。阶段2：beat_ts 拆独立子键。
   const oldBeat = Date.now() - 31 * DAY
-  await c.set(`${redisPrefix()}session:self:deadSid`, JSON.stringify({ alias: 'dead-fox', session_id: 'deadSid', state: 'active', beat_ts: oldBeat }))
+  await seedSelfWithBeat('deadSid', { alias: 'dead-fox', session_id: 'deadSid', state: 'active' }, oldBeat)
   await getSessionStore().setStatus('deadSid', { alias: 'dead-fox', text: 'x', ts: 't' })
   await getMessageStore().post({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.INTERCOM_PROJECT_DIR, 2 ** 30) // 死 PID
@@ -66,8 +66,8 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
 t('gcDeadSessions：跨机活会话(server-clock 仍新鲜,无本机 PID)→ 保留(不误杀)', async () => {
   const c = await getRedisClient()
   await registerActive('live-fox', 'liveSid') // registry 非空
-  // 跨机活会话:self 新鲜 beat_ts,但无本机 PID 注册（模拟另一台机器）
-  await c.set(`${redisPrefix()}session:self:remoteSid`, JSON.stringify({ alias: 'remote-fox', session_id: 'remoteSid', state: 'active', beat_ts: Date.now() }))
+  // 跨机活会话:self 新鲜 beat 子键,但无本机 PID 注册（模拟另一台机器）
+  await seedSelfWithBeat('remoteSid', { alias: 'remote-fox', session_id: 'remoteSid', state: 'active' }, Date.now())
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.ok(await c.get(`${redisPrefix()}session:self:remoteSid`), 'server-clock 新鲜 → 即便无本机 PID 也保留(跨机活会话)')
 })

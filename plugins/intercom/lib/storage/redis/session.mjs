@@ -1,30 +1,45 @@
 // lib/storage/redis/session.mjs
-// SessionStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§2.6/§4/§5 R3）。
+// SessionStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§2.6/§4/§5 R3；存活重构阶段2 beat 拆子键）。
 // 「会话级 per-sid scalar 状态」单一所有权：被 gcDeadSessions 清的 per-sid 记录全归本端口。
-//   - self+liveness 合一记录 session:self:<sid>（原 kv:self:<sid>，含 alias/state/ts/beat_ts）：
-//     专用服务端 TIME Lua（register/beat/freshness/listFresh）+ readSelf/purgeSelf。
+//   - self 主记录 session:self:<sid>（含 alias/state/ts，**不再含 beat_ts**）：register 原子建 + readSelf/purgeSelf。
+//   - beat 子键 session:self:<sid>:beat（裸数值 epoch-ms）：register/beat 经服务端 TIME Lua 专写。
 //   - status session:status:<sid>（原 kv:status:<sid>）：经 kvbase（自有键 schema）。
 //   - cont   session:cont:<sid>（原 kv:cont:<sid>）：经 kvbase（自有键 schema，incr 原子自增）。
 //     三族键两段前缀两两不互含（self|status|cont）→ SCAN 物理隔离，self 枚举绝不串扫 status/cont。
 //
-// CRITICAL（§2.6 治③）：self+liveness 由本端口单一拥有（读/写/beat/删）。liveness 的服务端 TIME Lua
-// 是 session:self:<sid> 这条记录的专用 register/beat —— 自 R2 前的 liveness.mjs **逐字搬入**，语义零变化、
-// **仅把键名 `kv:self:`→`session:self:`**。它与 status/cont 的通用 kvbase 操作**物理隔离不同键**
-// （session:self:<sid> vs session:status:<sid> / session:cont:<sid>），故通用 kvbase RMW **绝不碰** beat_ts 字段。
+// ── 阶段2：写分离、读合并（消除「通用 kvbase RMW 绝不碰 beat_ts」铁律）──
+// beat_ts 从 self 记录字段物理搬到独立子键 session:self:<sid>:beat（裸服务端 epoch-ms 数值）：
+//   - 写入彻底分离：self 主记录与 beat 子键各自独立写（self 经 register/RMW；beat 经 beat 子键专写 Lua）。
+//     → 通用 kvbase RMW 改 self 主记录时**物理上碰不到 beat**，铁律自然消失。
+//   - 读取可合并：readSelf/listSelf 读 self 主记录 + beat 子键，返回 {...self, beat_ts} 合并视图，
+//     使所有 readSelf 消费者（find-session 的 beat_ts 时钟、mcp-beat 读 readSelf().beat_ts）零改动。
+// SCAN 隔离新碰撞源：`session:self:*` 同时命中 self 主键与 :beat 子键 → 按结构化分区剔除子键
+//   （selfSidFromKey：剥前缀后余串含冒号者为非-self 主键），得纯 self 键集；从 self 键解析 sid 派生对应 beat 子键。
 //
 // 时间权威（§6a）：所有时间取自 redis.call('TIME')（Redis 服务端时钟），绝不用 Date.now()/客户端墙钟——
-// 跨机 beat 在「同一个时钟」上可比，无时钟偏移。beat_ts 存为「服务端 epoch-ms 数值」（非 ISO 串）。
+// 跨机 beat 在「同一个时钟」上可比，无时钟偏移。beat 子键存为「服务端 epoch-ms 数值」（非 ISO 串）。
 // 契约只校验 freshness/listFresh 产出数值 age 且 beat_ts 存在，不断言 beat_ts 形态。
 import { getRedisClient, redisPrefix } from './conn.mjs'
 import { createKvBase } from './kvbase.mjs'
 
-// self+liveness 合一记录键 session:self:<sid>（原 kv:self:<sid>）。
+// self 主记录键 session:self:<sid>（原含 beat_ts，阶段2 后不含）。
 // 关键：必须是 `session:self:` 两段前缀，**不能**用裸 `session:<sid>` —— 否则 self 的 SCAN glob `session:*`
-// 会扫进同前缀段的 `session:status:<sid>`/`session:cont:<sid>` 兄弟键（status 记录还带 alias 字段 →
-// 会被 listFresh 的 `r.alias ~= nil` 过滤器误纳为幻影 self 记录）。三族（self/status/cont）各用
+// 会扫进同前缀段的 `session:status:<sid>`/`session:cont:<sid>` 兄弟键。三族（self/status/cont）各用
 // 互不前缀包含的两段键 → SCAN 物理隔离，彼此不串扫。
 const selfKey = (sid) => `${redisPrefix()}session:self:${sid}`
+// beat 子键 session:self:<sid>:beat（裸服务端 epoch-ms 数值）。注意：它落在 `session:self:*` glob 下，
+// 故 listFresh/listSelf 的 SCAN 须把它从 self 键集排除（见 selfSidFromKey 的结构化分区）。
+const beatKey = (sid) => `${redisPrefix()}session:self:${sid}:beat`
 const selfScanPrefix = () => `${redisPrefix()}session:self:`
+// SCAN `session:self:*` 同时命中 self 主键(`…self:<sid>`)与 beat 子键(`…self:<sid>:beat`)。
+// 结构化分区：剥掉 selfScanPrefix 后，self 主键的余串 = sid（sid 形态禁含冒号，见 SID_RE），
+// beat 子键的余串 = `<sid>:beat`（含冒号）。故「余串含 ':' ⟺ 非 self 主键」——比 endsWith(':beat')
+// 更稳健（即便某 sid 字面量恰为 'beat' 也不会把其 self 主键误判为子键）。
+// 返回纯 self 主键的 sid；非 self 主键（beat 子键等）返回 null。
+const selfSidFromKey = (fullKey, prefix) => {
+  const rest = fullKey.slice(prefix.length)
+  return rest.includes(':') ? null : rest
+}
 
 // status/cont 各自键 schema（经 kvbase，物理隔离于 selfKey）。三族 SCAN 前缀两两不互含（self|status|cont）。
 const statusKv = createKvBase({
@@ -36,58 +51,62 @@ const contKv = createKvBase({
   scanPrefix: () => `${redisPrefix()}session:cont:`,
 })
 
-// beat：GET → 无则 0（no-op，与 .self 未播种早退一致）；
-// 有则 decode，逐字段以 cjson 解码后合并，beat_ts 盖为服务端 TIME（epoch-ms 数值），SET，返回 1。
-// ARGV = [field1, valueJson1, field2, valueJson2, ...]
+// beat（写分离）：先 GET self 主记录（KEYS[1]）——**不存在则 no-op**（不凭空造 beat 子键，
+// 与原「.self 未播种则早退」语义一致）。存在则：① 把传入 fields（如 state）逐字段 patch 进 self 主记录
+// （RMW，**安全**——beat_ts 已不在 self 里，碰不到它）；② SET beat 子键（KEYS[2]）＝服务端 TIME（数值）。
+// beat_ts 物理隔离在 KEYS[2]，self 的 RMW 与 beat 写入互不串扰。ARGV = [field1, valueJson1, ...]。
 const BEAT_LUA = `
 local v = redis.call('GET', KEYS[1])
 if not v then return 0 end
-local r = cjson.decode(v)
-for i = 1, #ARGV, 2 do
-  r[ARGV[i]] = cjson.decode(ARGV[i + 1])
+if #ARGV > 0 then
+  local r = cjson.decode(v)
+  for i = 1, #ARGV, 2 do
+    r[ARGV[i]] = cjson.decode(ARGV[i + 1])
+  end
+  redis.call('SET', KEYS[1], cjson.encode(r))
 end
 local t = redis.call('TIME')
-r.beat_ts = t[1] * 1000 + math.floor(t[2] / 1000)
-redis.call('SET', KEYS[1], cjson.encode(r))
+redis.call('SET', KEYS[2], t[1] * 1000 + math.floor(t[2] / 1000))
 return 1
 `
 
-// register：单 EVAL 建/覆盖记录（逐字段 decode）+ 服务端 TIME 设 beat_ts → SET。**无「有记录无 beat_ts」窗口**
-// （根因消除 seed-then-crash 孤儿）。与 beat 区别：beat 缺记录则 no-op；register 总建（含初始 beat）。
+// register（两键原子）：单 EVAL 内 ① 建/覆盖 self 主记录（逐字段 decode，**不含 beat_ts**）+
+// ② SET beat 子键＝服务端 TIME。**无「已注册但无 beat」窗口**（根因消除 seed-then-crash 孤儿）。
 // ARGV = [field1, valueJson1, ...]。注：fields 恒非空（alias 等）→ cjson.encode 产出 object 非空表。
 const REGISTER_LUA = `
 local r = {}
 for i = 1, #ARGV, 2 do
   r[ARGV[i]] = cjson.decode(ARGV[i + 1])
 end
-local t = redis.call('TIME')
-r.beat_ts = t[1] * 1000 + math.floor(t[2] / 1000)
 redis.call('SET', KEYS[1], cjson.encode(r))
+local t = redis.call('TIME')
+redis.call('SET', KEYS[2], t[1] * 1000 + math.floor(t[2] / 1000))
 return 1
 `
 
-// freshness：GET → 无则 -1；decode → 无 beat_ts 则 -1；
+// freshness（读 beat 子键）：GET beat 子键（KEYS[1]）→ 无则 -1；
 // 否则 now（服务端 TIME，epoch-ms）- beat_ts，返回 age（ms）。now 与 beat_ts 同为服务端时间 → 单时钟，无偏移。
 const FRESHNESS_LUA = `
-local v = redis.call('GET', KEYS[1])
-if not v then return -1 end
-local r = cjson.decode(v)
-if not r.beat_ts then return -1 end
+local b = redis.call('GET', KEYS[1])
+if not b then return -1 end
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
-return now - r.beat_ts
+return now - tonumber(b)
 `
 
-// listFresh：单 Lua 跑遍传入的全部 self 键（KEYS），TIME 只读一次（单服务端时间快照），
-// 对每个键返回 {sid, alias, ts, beat_ts, ageMs} 的扁平五元组序列（含 seed ts，供 gc 对无-beat 记录兜底回收）：
+// listFresh：单 Lua 跑遍传入的全部 self 主键（KEYS[1..n]）+ 对应 beat 子键（KEYS[n+1..2n]），
+// TIME 只读一次（单服务端时间快照，跨机/跨键单时钟可比），对每个 self 键返回
+// {sid, alias, ts, beat_ts, ageMs} 的扁平五元组序列（含 seed ts，供 gc 对无-beat 记录兜底回收）：
 //   [sid1, alias1, ts1, beat_ts1, age1, sid2, ...]
-// 无 alias / 不可 decode 的记录跳过；**无 beat_ts 的记录仍纳入**（beat_ts/age 哨兵 -1→JS 映射 null），
-// 使 gc 看得到 seed-then-crash 孤儿、用 ts 兜底回收（②）。
+// ARGV[i] = sid_i（i ∈ 1..n）。KEYS[i] = self 主键、KEYS[n+i] = 对应 beat 子键。
+// 无 alias / 不可 decode 的记录跳过（r.alias ~= nil 纵深防御）；**无 beat 子键的记录仍纳入**
+// （beat_ts/age 哨兵 -1→JS 映射 null），使 gc 看得到 seed-then-crash 孤儿、用 ts 兜底回收（②）。
 const LIST_FRESH_LUA = `
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
+local n = #ARGV
 local out = {}
-for i = 1, #KEYS do
+for i = 1, n do
   local v = redis.call('GET', KEYS[i])
   if v then
     local ok, r = pcall(cjson.decode, v)
@@ -95,9 +114,11 @@ for i = 1, #KEYS do
       out[#out + 1] = ARGV[i]
       out[#out + 1] = r.alias
       out[#out + 1] = r.ts or ''
-      if r.beat_ts ~= nil then
-        out[#out + 1] = r.beat_ts
-        out[#out + 1] = now - r.beat_ts
+      local b = redis.call('GET', KEYS[n + i])
+      if b then
+        local beat = tonumber(b)
+        out[#out + 1] = beat
+        out[#out + 1] = now - beat
       else
         out[#out + 1] = -1
         out[#out + 1] = -1
@@ -110,64 +131,80 @@ return out
 
 export function createRedisSessionStore() {
   return {
-    // ── self+liveness 合一记录 session:self:<sid>（专用服务端 TIME Lua）。──
-    // beat：fields 合并 + 服务端 TIME 盖 beat_ts。记录缺失 no-op。state ∈ active|waiting。
+    // ── self 主记录 session:self:<sid> + beat 子键 session:self:<sid>:beat（写分离、读合并）。──
+    // beat（写分离）：self 记录存在才 ① patch fields（如 state，RMW 安全）+ ② 写 beat 子键＝服务端 TIME，
+    // 否则 no-op。beat_ts 物理隔离在 beat 子键，self 的字段 RMW 碰不到它。
     async beat(sid, fields = {}) {
       const c = await getRedisClient()
       const argv = []
       for (const [f, v] of Object.entries(fields)) {
         argv.push(f, JSON.stringify(v))
       }
-      await c.eval(BEAT_LUA, { keys: [selfKey(sid)], arguments: argv })
+      await c.eval(BEAT_LUA, { keys: [selfKey(sid), beatKey(sid)], arguments: argv })
     },
-    // register：原子建/覆盖记录 + 即时服务端 TIME beat_ts（无窗口；根因消除孤儿）。会话首登记/resume 刷新。
+    // register（两键原子）：建/覆盖 self 主记录（不含 beat_ts）+ 即时服务端 TIME 设 beat 子键
+    // （无窗口；根因消除孤儿）。会话首登记/resume 刷新。
     async register(sid, fields = {}) {
       const c = await getRedisClient()
       const argv = []
       for (const [f, v] of Object.entries(fields)) {
         argv.push(f, JSON.stringify(v))
       }
-      await c.eval(REGISTER_LUA, { keys: [selfKey(sid)], arguments: argv })
+      await c.eval(REGISTER_LUA, { keys: [selfKey(sid), beatKey(sid)], arguments: argv })
     },
-    // freshness：服务端单时钟 age；-1（缺失/无 beat_ts）→ null。
+    // freshness：读 beat 子键，服务端单时钟 age；-1（无 beat 子键）→ null。
     async freshness(sid) {
       const c = await getRedisClient()
-      const r = await c.eval(FRESHNESS_LUA, { keys: [selfKey(sid)], arguments: [] })
+      const r = await c.eval(FRESHNESS_LUA, { keys: [beatKey(sid)], arguments: [] })
       const age = Number(r)
       return age < 0 ? null : age
     },
-    // readSelf：读 self+liveness 合一记录（原 KVStore.get({ns:'self'}）；缺失 → null。
+    // readSelf（读合并）：读 self 主记录 + beat 子键，返回 {...self, beat_ts} 合并视图；缺 self → null。
+    // 无 beat 子键 → beat_ts 字段缺省（消费者按 null/undefined 处理，与原「记录无 beat_ts」一致）。
     async readSelf(sid) {
       const c = await getRedisClient()
       const s = await c.get(selfKey(sid))
-      return s ? JSON.parse(s) : null
+      if (!s) return null
+      const obj = JSON.parse(s)
+      const b = await c.get(beatKey(sid))
+      if (b != null) obj.beat_ts = Number(b)
+      return obj
     },
-    // listSelf：枚举本 namespace 全部 self 记录（find-session 的 listSelves 用；原 KVStore.list('self')）。
-    // 返回 [{ id: sid, obj: rec }]，跳过不可解析记录。
+    // listSelf：枚举本 namespace 全部 self 主记录（find-session 的 listSelves 用；原 KVStore.list('self')）。
+    // 返回 [{ id: sid, obj: {...self, beat_ts} }]，跳过不可解析记录；结构化剔除 beat 子键（selfSidFromKey）。
     async listSelf() {
       const c = await getRedisClient()
       const prefix = selfScanPrefix()
       const out = []
       for await (const fullKey of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) {
+        const sid = selfSidFromKey(fullKey, prefix) // 排除 beat 子键，只留纯 self 主键
+        if (sid === null) continue
         const s = await c.get(fullKey)
         if (!s) continue
         let obj
         try { obj = JSON.parse(s) } catch { continue }
-        out.push({ id: fullKey.slice(prefix.length), obj })
+        const b = await c.get(beatKey(sid))
+        if (b != null) obj.beat_ts = Number(b)
+        out.push({ id: sid, obj })
       }
       return out
     },
-    // listFresh：SCAN 收键 → 单 Lua 在一个服务端 TIME 快照下产出全部记录的 age。
+    // listFresh：SCAN 收 self 主键（过滤 :beat 子键）→ 派生对应 beat 子键 → 单 Lua 在一个服务端
+    // TIME 快照下读两键产出全部记录的 age（跨机单时钟可比，不退化成多次往返墙钟）。
     async listFresh() {
       const c = await getRedisClient()
       const prefix = selfScanPrefix()
-      const keys = []
+      const selfKeys = []
       const sids = []
       for await (const fullKey of c.scanIterator({ MATCH: `${prefix}*`, COUNT: 200 })) {
-        keys.push(fullKey)
-        sids.push(fullKey.slice(prefix.length))
+        const sid = selfSidFromKey(fullKey, prefix) // 排除 beat 子键，只对纯 self 主键计 freshness
+        if (sid === null) continue
+        selfKeys.push(fullKey)
+        sids.push(sid)
       }
-      if (keys.length === 0) return []
+      if (selfKeys.length === 0) return []
+      // KEYS = [self_1..self_n, beat_1..beat_n]；派生 beat 键与 self 键一一对应（同序），单 TIME 读两键。
+      const keys = [...selfKeys, ...sids.map(beatKey)]
       const flat = await c.eval(LIST_FRESH_LUA, { keys, arguments: sids })
       const out = []
       for (let i = 0; i < flat.length; i += 5) {
@@ -183,10 +220,10 @@ export function createRedisSessionStore() {
       }
       return out
     },
-    // purgeSelf：删 self+liveness 合一记录（gcDeadSessions 的清理哨兵——最后删）。幂等。
+    // purgeSelf：删 self 主记录 + beat 子键（两键；gcDeadSessions 的清理哨兵——最后删）。幂等。
     async purgeSelf(sid) {
       const c = await getRedisClient()
-      await c.del(selfKey(sid))
+      await c.del([selfKey(sid), beatKey(sid)])
     },
 
     // ── status session:status:<sid>（经 kvbase；按 sid keyed，记录内嵌 alias 作展示名）。──

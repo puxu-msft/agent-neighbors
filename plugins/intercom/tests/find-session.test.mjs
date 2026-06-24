@@ -8,7 +8,7 @@ import { setStatus } from '../lib/status.mjs'
 import { lockAcquire } from '../lib/locks.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
-import { registerRaw } from './helpers.mjs'
+import { registerRaw, seedSelfWithBeat } from './helpers.mjs'
 import {
   describeSessions, parseArgs, renderText, renderAll, runCli,
 } from '../scripts/find-session.mjs'
@@ -53,14 +53,12 @@ after(async () => {
 })
 
 // 写一条 self 记录（可控 beat_ts）经 Redis 端口（与运行时 readSelf 同 session:self:<sid> 键）。
-// Redis 后端 beat_ts 为服务端 epoch-ms 数值（liveness 端口 Lua 对其做算术）；故此处写数值而非 ISO 串。
+// 阶段2：beat_ts 拆独立子键 → 写 self 主键(无 beat_ts) + beat 子键＝beatMs（数值 epoch-ms）。
+// find-session 的 listSelf 读合并视图取 self.beat_ts（来自 beat 子键），对注入的 NOW 算 ageMs。
 async function writeSelf(sid, alias, beatMs = NOW, ts = NOW) {
-  await putSelf(sid, {
-    alias, session_id: sid, ts: new Date(ts).toISOString(),
-    beat_ts: beatMs, state: 'active',
-  })
+  await seedSelfWithBeat(sid, { alias, session_id: sid, ts: new Date(ts).toISOString(), state: 'active' }, beatMs)
 }
-// 直写任意 self 合一记录（键 session:self:<sid>；用于无 beat / 畸形记录 / 可控 beat_ts 等用例，register 会盖故须 raw）。
+// 直写任意 self 主记录（键 session:self:<sid>，不写 beat 子键；用于无 beat / 畸形记录 等用例，register 会盖故须 raw）。
 async function putSelf(sid, rec) {
   const c = await getRedisClient()
   await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify(rec))

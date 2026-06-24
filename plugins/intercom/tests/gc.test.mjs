@@ -44,8 +44,14 @@ const kvGet = async (ns, id) => {
   throw new Error(`未知 ns：${ns}`)
 }
 const kvHas = async (ns, id) => (await kvGet(ns, id)) !== null
-// 直写 self 合一记录（键 session:self:<sid>）——用于种无 beat_ts / 陈旧记录（register 会盖服务端 beat，故须 raw）。
-const setSelfRaw = async (sid, rec) => { const c = await getRedisClient(); await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify(rec)) }
+// 直写 self 主记录（键 session:self:<sid>）并删 beat 子键——用于种「无 beat_ts 孤儿」（register 会盖
+// 服务端 beat 子键，故须 raw 写 self + 显式删 beat 子键，才是真孤儿）。阶段2：beat_ts 已拆独立子键。
+const setSelfRaw = async (sid, rec) => {
+  const c = await getRedisClient()
+  const { beat_ts, ...selfRec } = rec // 剥除 beat_ts（即便传入也不入 self 主记录）
+  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify(selfRec))
+  await c.del(`${redisPrefix()}session:self:${sid}:beat`) // 删 beat 子键 → 真「无 beat」孤儿
+}
 // 项目室（广播）双水位（B2）：测试意图「会话读到 _order=X」⟺ chan 与 hook 都到 X → 本助手把
 // __project__ 的两水位都写到同值（单写者隔离不妨碍同测试两键各写一次）。取代旧 bccur writeCursor。
 const writeProjCursor = async (sid, order) => { await writeRoomChanWatermark(sid, PROJECT_RID, order); await writeRoomHookWatermark(sid, PROJECT_RID, order) }
@@ -110,9 +116,9 @@ const NOW = 1_000_000_000_000
 // 故 fixture 的 beat_ts 须为相对**真实 now** 的数值 epoch-ms（非 ISO 串！Redis liveness 对其做算术），
 // 才能让 ageMs 反映预期年龄。
 const ageSelf = async (sid, daysAgo) => {
-  const s = await kvGet('self', sid)
   const c = await getRedisClient()
-  await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify({ ...s, beat_ts: Date.now() - daysAgo * DAY }))
+  // 阶段2：beat_ts 拆独立子键 → 只盖 beat 子键到陈旧时刻（self 主记录不动）。
+  await c.set(`${redisPrefix()}session:self:${sid}:beat`, String(Date.now() - daysAgo * DAY))
 }
 async function seedDead(sid, alias) {
   await writeSelf(sid, alias)

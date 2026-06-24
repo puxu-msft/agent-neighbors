@@ -37,15 +37,25 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-t('writeSelf（register）经端口落 Redis session 记录（非 FS）+ 即设服务端 beat_ts', async () => {
+t('writeSelf（register）经端口落 Redis session 记录（非 FS）+ 即设服务端 beat 子键', async () => {
   await writeSelf('sid1', 'amber-fox')
   const c = await getRedisClient()
+  // 阶段2：beat_ts 拆独立子键。self 主记录落 session:self:<sid>（不含 beat_ts）。
   const raw = await c.get(`${redisPrefix()}session:self:sid1`)
-  assert.ok(raw, 'self 记录应真落 Redis session:self:<sid>')
+  assert.ok(raw, 'self 主记录应真落 Redis session:self:<sid>')
   const rec = JSON.parse(raw)
   assert.equal(rec.alias, 'amber-fox')
-  assert.equal(typeof rec.beat_ts, 'number', 'register 原子设服务端数值 beat_ts（无 seed-then-crash 孤儿窗口）')
-  assert.deepEqual(await readSelf('sid1'), rec, 'readSelf 经端口读同一记录')
+  assert.equal(rec.beat_ts, undefined, 'beat_ts 不再住 self 主记录（已拆子键）')
+  // beat 子键 session:self:<sid>:beat 含服务端数值 beat_ts（register 原子设，无 seed-then-crash 孤儿窗口）。
+  const beatRaw = await c.get(`${redisPrefix()}session:self:sid1:beat`)
+  assert.ok(beatRaw, 'beat 子键应真落 Redis session:self:<sid>:beat')
+  assert.equal(typeof Number(beatRaw), 'number')
+  assert.ok(Number.isFinite(Number(beatRaw)), 'beat 子键为数值 epoch-ms')
+  // readSelf 读合并视图：self 主记录字段 + beat 子键的 beat_ts。
+  const merged = await readSelf('sid1')
+  assert.equal(merged.alias, 'amber-fox', 'readSelf 合并视图含 self 字段')
+  assert.equal(typeof merged.beat_ts, 'number', 'readSelf 合并视图含数值 beat_ts（来自 beat 子键）')
+  assert.equal(merged.beat_ts, Number(beatRaw), 'readSelf 的 beat_ts 即 beat 子键值')
 })
 
 t('writeSelf（register）即时建 beat_ts → onlineAliases/aliveState 见会话 ENGAGED（生产 liveness 端到端）', async () => {

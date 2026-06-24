@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { writeSelf, readSelf } from '../lib/identity.mjs'
 import { beat, aliveState, aliveStateBySid, lastBeatBySid } from '../lib/heartbeat.mjs'
 import { getSessionStore, __resetStores } from '../lib/storage/index.mjs'
-import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
-import { registerActive, registerRaw } from './helpers.mjs'
+import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
+import { registerActive, registerRaw, seedBeatKey } from './helpers.mjs'
 
 // 阶段1 Redis 单后端：self/beat 全经 Redis 端口。用独立 namespace 隔离键空间，
 // 每个测试前 flush 本前缀（不 flushDb 全库，避免跨文件并行互相清空）。
@@ -63,10 +63,8 @@ t('aliveState：活 + beat 新鲜 → ENGAGED', async () => {
 // 合并 server 每 15s 必 beat（含推送泵），beat 陈旧 ⟺ server 死，活 PID 不再救活——server 死就是离线。
 t('aliveState：本机活 pid + beat 陈旧（超 livenessTtl）→ DEAD（核心反转，旧为 AMBIGUOUS）', async () => {
   await registerActive('amber-fox', 's1')
-  const self = await readSelf('s1')
-  // beat_ts 数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。直写 session 记录改陈旧 beat。
-  const c = await getRedisClient()
-  await c.set(`${redisPrefix()}session:self:s1`, JSON.stringify({ ...self, beat_ts: Date.now() - 3600_000 }))
+  // 阶段2：beat_ts 拆独立子键 → 把 beat 子键倒拨到陈旧时刻（self 主记录不动）。
+  await seedBeatKey('s1', Date.now() - 3600_000)
   assert.equal(await aliveState('amber-fox'), 'DEAD')
 })
 
@@ -80,9 +78,7 @@ t('aliveState：无存活会话持此别名 → DEAD', async () => {
 t('aliveStateBySid：活 + beat 新鲜 → ENGAGED；陈旧 beat → DEAD', async () => {
   await registerActive('amber-fox', 's1')
   assert.equal(await aliveStateBySid('s1'), 'ENGAGED')
-  const self = await readSelf('s1')
-  const c = await getRedisClient()
-  await c.set(`${redisPrefix()}session:self:s1`, JSON.stringify({ ...self, beat_ts: Date.now() - 3600_000 }))
+  await seedBeatKey('s1', Date.now() - 3600_000) // 阶段2：倒拨 beat 子键
   assert.equal(await aliveStateBySid('s1'), 'DEAD', '陈旧 beat → DEAD（活 PID 不救活）')
 })
 

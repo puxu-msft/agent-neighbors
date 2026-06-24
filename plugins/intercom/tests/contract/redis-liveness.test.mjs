@@ -60,11 +60,11 @@ skippingTest('[redis] §6a：beat_ts 为服务端 TIME（数值 epoch-ms，贴�
   await seed('srv1', 'bob')
   await s.beat('srv1')
 
-  // 读回合一记录，取 beat_ts。
-  const raw = await probedClient.get(`${redisPrefix()}session:self:srv1`)
-  const rec = JSON.parse(raw)
+  // 读回 beat 子键，取 beat_ts（阶段2：beat_ts 拆独立子键 session:self:<sid>:beat，非 self 主记录）。
+  const raw = await probedClient.get(`${redisPrefix()}session:self:srv1:beat`)
+  const rec = { beat_ts: Number(raw) }
 
-  // 数值而非 ISO 串（FS 是 ISO；Redis 是服务端 epoch-ms 数值 —— 这正是时间权威之变）。
+  // 数值而非 ISO 串（beat 子键存服务端 epoch-ms 数值 —— 这正是时间权威之所在）。
   assert.equal(typeof rec.beat_ts, 'number', 'beat_ts 应为数值 epoch-ms（服务端 TIME），非 ISO 串')
 
   // 取服务端 TIME，确认 beat_ts 贴近它（几秒内），证明用的是服务端时钟而非任意客户端值。
@@ -95,5 +95,20 @@ skippingTest('[redis] SCAN 隔离：status/cont 兄弟键不污染 listFresh/lis
   assert.ok(!fresh.some((r) => /^(status|cont):/.test(r.sid)), '不得含 status:/cont: 幻影 sid')
   const selves = await s.listSelf()
   assert.deepEqual(selves.map((r) => r.id), ['only'], 'listSelf 仅枚举 self 记录，不含 status:/cont: 键')
+})
+
+// SCAN 隔离·beat 子键（阶段2 新碰撞源）：beat 子键 `session:self:<sid>:beat` 落在 `session:self:*` glob 下，
+// 必须被结构化分区（selfSidFromKey：剥前缀后余串含冒号者非-self）剔除，绝不当成幻影 self。
+// 含边角：sid 字面量恰为 'beat' 时，其 self 主键 `…self:beat` 不可被 endsWith(':beat') 式后缀过滤误剔。
+skippingTest('[redis] SCAN 隔离：beat 子键不污染 listFresh/listSelf；sid="beat" 的 self 主键不被误剔', async () => {
+  const s = getSessionStore()
+  await s.register('a', { alias: 'amber-fox', session_id: 'a', ts: '2020-01-01T00:00:00Z', state: 'active' })   // 产 self:a + self:a:beat
+  await s.register('beat', { alias: 'jade-owl', session_id: 'beat', ts: '2020-01-01T00:00:00Z', state: 'active' }) // sid 字面量='beat' → self:beat + self:beat:beat
+  const fresh = await s.listFresh()
+  const sids = fresh.map((r) => r.sid).sort()
+  assert.deepEqual(sids, ['a', 'beat'], 'listFresh 恰两条真 self（a、beat），beat 子键不得作幻影串入')
+  assert.ok(fresh.every((r) => typeof r.ageMs === 'number'), '两条均经 beat 子键算出数值 age（证 beat 子键被正确派生读取）')
+  const selves = (await s.listSelf()).map((r) => r.id).sort()
+  assert.deepEqual(selves, ['a', 'beat'], 'listSelf 恰两条 self 主记录，sid="beat" 的主键不被结构化分区误剔')
 })
 
