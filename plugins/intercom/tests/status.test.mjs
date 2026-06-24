@@ -38,11 +38,16 @@ after(async () => {
   __resetStores()
 })
 t('set/get 覆盖', async () => {
-  // status 按 sid keyed（§2.1）：setStatus(sid, alias, text) / getStatus(sid)。
+  // 阶段3：status 并入 self（status_text/status_ts），按 sid keyed；依附已注册 self。
+  await registerActive('amber-fox', 's-amber')
   await setStatus('s-amber', 'amber-fox', '实现登录'); assert.equal((await getStatus('s-amber')).text, '实现登录')
   await setStatus('s-amber', 'amber-fox', '改为审查'); assert.equal((await getStatus('s-amber')).text, '改为审查')
 })
 t('get 不存在 null', async () => assert.equal(await getStatus('nobody'), null))
+t('setStatus 在 self 不存在时 no-op', async () => {
+  await setStatus('ghost', 'ghost-fox', '无宿主')
+  assert.equal(await getStatus('ghost'), null, 'self 未注册 → setStatus no-op')
+})
 t('listWithStatus 联表活跃同伴与状态（含 statusTs）', async () => {
   await registerActive('amber-fox', 's1'); await registerActive('jade-owl', 's2')
   await setStatus('s1', 'amber-fox', '正在写测试') // 按 sid keyed

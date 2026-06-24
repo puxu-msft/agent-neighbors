@@ -1,10 +1,11 @@
 import { getSessionStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
 
-// 状态记录经 SessionStore（键 session:status:<sid>），**按 sid keyed**（§2.1/§6——别名可回收复用、sid 才是稳定身份）。
-// 记录仍内嵌 alias 作展示名；list 展示时由在线会话的 sid 取其状态，sid→alias 已由 onlineAliases 给出。
+// 状态记录经 SessionStore（阶段3：并入 self 主记录的 status_text/status_ts 字段，无独立 session:status 键），
+// **按 sid keyed**（§2.1/§6——别名可回收复用、sid 才是稳定身份；alias 已在 self 记录里，status 不再单存）。
+// setStatus 在宿主 self 不存在时 no-op（status 依附已注册会话）；list 展示时由在线会话 sid 取其状态。
 export async function setStatus(sid, alias, text) {
-  await getSessionStore().setStatus(sid, { alias, text, ts: new Date().toISOString() })
+  await getSessionStore().setStatus(sid, { text, ts: new Date().toISOString() })
 }
 export async function getStatus(sid) { return getSessionStore().getStatus(sid) }
 

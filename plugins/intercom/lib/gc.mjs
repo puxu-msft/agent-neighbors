@@ -77,11 +77,11 @@ export async function gcInboxCur(now = Date.now(), retentionMs = CUR_RETENTION_M
 // fresh-by-server-clock 即活，无需本机 PID 可见）。
 // 安全不变量：① 跳过 currentSid；② 注册表空 → 整体跳过（无从判定谁活）；③ 保护"活会话"=本机活 PID（activeSids，
 // 全局，保护任何项目）∪ server-clock 仍新鲜（ageMs<=retention，含跨机活会话）。
-// **§2.1 sid-keying 后**：信箱/状态/游标全 keyed by **sid**，故死会话的这些键随 sid 一并清、**无须别名复用守卫**——
-// 复用别名的新会话有自己 sid 的信箱/状态，绝不继承死者的（这正是 sid-keying 根除「别名回收继承旧信箱」的所在）。
+// **§2.1 sid-keying 后**：信箱/游标全 keyed by **sid**，故死会话的这些键随 sid 一并清、**无须别名复用守卫**——
+// 复用别名的新会话有自己 sid 的信箱（status 并入 self、随 self 清），绝不继承死者的（这正是 sid-keying 根除「别名回收继承旧信箱」的所在）。
 // 别名认领记录（AliasStore）由 gcAliasClaims 经 lease 守卫单独回收，不在此清。
-// 删序：sid 各键先删（status/cont 经 SessionStore.deleteStatus/deleteChain），self **最后**删
-//（purgeSelf 清理哨兵——崩溃中断下轮 listFresh 仍见 self → 幂等重清）。
+// 删序：sid 各键先删（cont 经 SessionStore.deleteChain），self **最后**删（purgeSelf 清理哨兵——崩溃中断
+// 下轮 listFresh 仍见 self → 幂等重清）。status 已并入 self（阶段3），随 purgeSelf 一并清，无独立删步。
 // now 参数仅签名兼容，年龄取自 listFresh（server-clock 权威）。
 export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSION_RETENTION_MS, currentSid = null) {
   const active = activeSessions()
@@ -98,16 +98,15 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     let age = rec.ageMs
     if (age === null) { const seed = Date.parse(rec.ts); age = Number.isNaN(seed) ? null : now - seed }
     if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
-    // 信箱/状态/游标全 sid-keyed → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
+    // 信箱/游标 sid-keyed、status 并入 self → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
     try { await ms.deleteInbox(sid) } catch { /* 忽略 */ }
     // 房间残留（B1，§11）：删该 sid 在各所在房间的双水位键，从成员集移除，删反向 member:<sid> 集。
     try {
       for (const rid of await rs.memberRooms(sid)) { try { await rs.deleteWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
       await rs.purgeMemberSid(sid)
     } catch { /* 忽略 */ }
-    await ss.deleteStatus(sid)
     await ss.deleteChain(sid)
-    await ss.purgeSelf(sid) // self 最后删（清理哨兵）
+    await ss.purgeSelf(sid) // self 最后删（清理哨兵；status 并入 self，随此一并清）
   }
 }
 

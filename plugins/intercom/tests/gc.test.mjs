@@ -34,8 +34,8 @@ const pubB = (m) => getRoomStore().post(PROJECT_RID, m)
 const listB = () => getRoomStore().list(PROJECT_RID)
 const pubInbox = (sid, box, m) => getMessageStore().post({ kind: 'inbox', sid, box }, m)
 const listInbox = (sid, box) => getMessageStore().list({ kind: 'inbox', sid, box })
-// 会话级 scalar 读（R3：self/status/cont 经 SessionStore，键 session:* 物理隔离）。
-// ns ∈ self|status|cont → 各自端口读；用于 gc 后断言键存在/被回收。
+// 会话级 scalar 读（R3：self/cont 经 SessionStore，键 session:* 物理隔离；status 并入 self）。
+// ns ∈ self|status|cont → 各自端口读（status 经 getStatus 读 self 字段）；用于 gc 后断言键存在/被回收。
 const kvGet = async (ns, id) => {
   const ss = getSessionStore()
   if (ns === 'self') return ss.readSelf(id)

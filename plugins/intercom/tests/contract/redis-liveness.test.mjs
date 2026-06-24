@@ -82,19 +82,20 @@ skippingTest('[redis] §6a：beat_ts 为服务端 TIME（数值 epoch-ms，贴�
 })
 
 // SCAN 物理隔离回归（R3 CRITICAL）：self 记录键 `session:self:<sid>` 必须用两段前缀，不可裸 `session:<sid>`，
-// 否则 self 的 SCAN glob `session:*` 会串扫 `session:status:<sid>`（带 alias 字段→被 listFresh 误纳为幻影 self）
-// 与 `session:cont:<sid>`。本测试种一个活会话 + 其 status + cont，断言 listFresh/listSelf 恰一条、无幻影。
-skippingTest('[redis] SCAN 隔离：status/cont 兄弟键不污染 listFresh/listSelf（self 键两段前缀）', async () => {
+// 否则 self 的 SCAN glob `session:*` 会串扫 `session:cont:<sid>`。阶段3：status 已并入 self（无独立 status 键），
+// 故只剩 cont 兄弟键的隔离需验。本测试种一个活会话 + 其 status（并入 self）+ cont，断言 listFresh/listSelf 恰一条、无幻影。
+skippingTest('[redis] SCAN 隔离：cont 兄弟键不污染 listFresh/listSelf（self 键两段前缀；status 已并入 self）', async () => {
   const s = getSessionStore()
   await s.register('only', { alias: 'amber-fox', session_id: 'only', ts: '2020-01-01T00:00:00Z', state: 'active' })
-  await s.setStatus('only', { alias: 'amber-fox', text: 'hi', ts: 't' }) // status 记录带 alias（最易被误纳）
-  await s.bumpChain('only')                                              // cont 记录 {chain:1}
+  await s.setStatus('only', { text: 'hi', ts: 't' }) // status patch 进 self（不再是独立键）
+  await s.bumpChain('only')                           // cont 记录 {chain:1}
   const fresh = await s.listFresh()
-  assert.equal(fresh.length, 1, 'listFresh 应恰一条 self（status/cont 不得串入）')
-  assert.equal(fresh[0].sid, 'only', 'sid 应为真 sid，非 status:only / cont:only 幻影')
-  assert.ok(!fresh.some((r) => /^(status|cont):/.test(r.sid)), '不得含 status:/cont: 幻影 sid')
+  assert.equal(fresh.length, 1, 'listFresh 应恰一条 self（cont 不得串入）')
+  assert.equal(fresh[0].sid, 'only', 'sid 应为真 sid，非 cont:only 幻影')
+  assert.ok(!fresh.some((r) => /^cont:/.test(r.sid)), '不得含 cont: 幻影 sid')
+  assert.equal((await s.getStatus('only')).text, 'hi', 'status 并入 self 后 getStatus 仍读得')
   const selves = await s.listSelf()
-  assert.deepEqual(selves.map((r) => r.id), ['only'], 'listSelf 仅枚举 self 记录，不含 status:/cont: 键')
+  assert.deepEqual(selves.map((r) => r.id), ['only'], 'listSelf 仅枚举 self 记录，不含 cont: 键')
 })
 
 // SCAN 隔离·beat 子键（阶段2 新碰撞源）：beat 子键 `session:self:<sid>:beat` 落在 `session:self:*` glob 下，

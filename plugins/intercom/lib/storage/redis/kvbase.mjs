@@ -1,7 +1,7 @@
 // lib/storage/redis/kvbase.mjs
 // kvbase —— 单 JSON 记录的 scalar RMW 内部基座。每条记录存为单个 JSON 字符串。
 // 默认键 schema：${prefix}kv:${ns}:${id}（{ns,id} 入参）；域 store 可经 createKvBase({ keyOf, scanPrefix })
-// 注入自有键 schema（如 SessionStore 的 `session:status:<id>`、AliasStore 的 `alias:<id>`），把 id 直接当键尾段。
+// 注入自有键 schema（如 SessionStore 的 `session:cont:<id>`、AliasStore 的 `alias:<id>`），把 id 直接当键尾段。
 // RMW 操作（patch/casNumber/incr）用 Lua EVAL 保证跨进程原子性。
 // 适配器对象同步构造（不持有 client）；每个方法内部 await getRedisClient()，连接按需懒建。
 // 内部基座（不出现在 index.mjs 的 get*Store 工厂；R3 后由 SessionStore/AliasStore/RoomStore 复用）。

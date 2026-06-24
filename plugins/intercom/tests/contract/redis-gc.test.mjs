@@ -50,15 +50,14 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
   const c = await getRedisClient()
   await registerActive('live-fox', 'liveSid') // 活会话:.self 经端口落 Redis + beat + 活 PID 注册
   // 死会话:直接种 Redis（self 旧 beat 子键(31d)、cursor、status、inbox new）+ 死 PID 注册
-  // §2.1：status/inbox 按 sid(deadSid) keyed（非 alias）。阶段2：beat_ts 拆独立子键。
+  // §2.1：inbox 按 sid(deadSid) keyed（非 alias）。阶段2：beat_ts 拆独立子键。阶段3：status 并入 self（status_text/status_ts）。
   const oldBeat = Date.now() - 31 * DAY
-  await seedSelfWithBeat('deadSid', { alias: 'dead-fox', session_id: 'deadSid', state: 'active' }, oldBeat)
-  await getSessionStore().setStatus('deadSid', { alias: 'dead-fox', text: 'x', ts: 't' })
+  await seedSelfWithBeat('deadSid', { alias: 'dead-fox', session_id: 'deadSid', state: 'active', status_text: 'x', status_ts: 't' }, oldBeat)
   await getMessageStore().post({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.INTERCOM_PROJECT_DIR, 2 ** 30) // 死 PID
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
-  assert.equal(await c.get(`${redisPrefix()}session:self:deadSid`), null, 'self 已回收')
-  assert.equal(await c.get(`${redisPrefix()}session:status:deadSid`), null, 'status(按 sid) 已回收')
+  assert.equal(await c.get(`${redisPrefix()}session:self:deadSid`), null, 'self 已回收（status 并入 self、随之清）')
+  assert.equal(await getSessionStore().getStatus('deadSid'), null, 'status(并入 self) 随 self 回收')
   assert.deepEqual((await getMessageStore().list({ kind: 'inbox', sid: 'deadSid', box: 'new' })).map((m) => m.id), [], 'inbox(含 new/)已回收')
   assert.ok(await c.get(`${redisPrefix()}session:self:liveSid`), '活会话 self 保留')
 })

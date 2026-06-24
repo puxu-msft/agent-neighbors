@@ -1,11 +1,16 @@
 // lib/storage/redis/session.mjs
-// SessionStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§2.6/§4/§5 R3；存活重构阶段2 beat 拆子键）。
+// SessionStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§2.6/§4/§5 R3；存活重构阶段2 beat 拆子键、阶段3 status 并入 self）。
 // 「会话级 per-sid scalar 状态」单一所有权：被 gcDeadSessions 清的 per-sid 记录全归本端口。
-//   - self 主记录 session:self:<sid>（含 alias/state/ts，**不再含 beat_ts**）：register 原子建 + readSelf/purgeSelf。
+//   - self 主记录 session:self:<sid>（含 alias/state/ts + status_text/status_ts，**不含 beat_ts**）：register 原子建 + setStatus RMW patch + readSelf/purgeSelf。
 //   - beat 子键 session:self:<sid>:beat（裸数值 epoch-ms）：register/beat 经服务端 TIME Lua 专写。
-//   - status session:status:<sid>（原 kv:status:<sid>）：经 kvbase（自有键 schema）。
 //   - cont   session:cont:<sid>（原 kv:cont:<sid>）：经 kvbase（自有键 schema，incr 原子自增）。
-//     三族键两段前缀两两不互含（self|status|cont）→ SCAN 物理隔离，self 枚举绝不串扫 status/cont。
+//     两族键两段前缀互不包含（self|cont）→ SCAN 物理隔离，self 枚举绝不串扫 cont。
+//
+// ── 阶段3：status 并入 self 主记录（删独立 session:status:<sid> 键族）──
+// beat_ts 拆出 self 后（阶段2），self 主记录再无「RMW 绝不碰」的字段——status 原先单列一个键纯粹是为躲开
+// beat_ts，那条铁律既已消失，status 随之并入 self 走通用 RMW（SET_STATUS_LUA：GET self → patch
+// status_text/status_ts → SET，self 不存在则 no-op，与原 session:status 依附会话语义对齐、更安全）。
+// 收益：少一族键 + 少一次往返（getStatus 直接读 self；status 随 self 被 purgeSelf 一并清，gc 删序去掉 deleteStatus 步）。
 //
 // ── 阶段2：写分离、读合并（消除「通用 kvbase RMW 绝不碰 beat_ts」铁律）──
 // beat_ts 从 self 记录字段物理搬到独立子键 session:self:<sid>:beat（裸服务端 epoch-ms 数值）：
@@ -22,10 +27,9 @@
 import { getRedisClient, redisPrefix } from './conn.mjs'
 import { createKvBase } from './kvbase.mjs'
 
-// self 主记录键 session:self:<sid>（原含 beat_ts，阶段2 后不含）。
+// self 主记录键 session:self:<sid>（含 alias/state/ts + status_text/status_ts，阶段2 后不含 beat_ts）。
 // 关键：必须是 `session:self:` 两段前缀，**不能**用裸 `session:<sid>` —— 否则 self 的 SCAN glob `session:*`
-// 会扫进同前缀段的 `session:status:<sid>`/`session:cont:<sid>` 兄弟键。三族（self/status/cont）各用
-// 互不前缀包含的两段键 → SCAN 物理隔离，彼此不串扫。
+// 会扫进同前缀段的 `session:cont:<sid>` 兄弟键。两族（self/cont）各用互不前缀包含的两段键 → SCAN 物理隔离。
 const selfKey = (sid) => `${redisPrefix()}session:self:${sid}`
 // beat 子键 session:self:<sid>:beat（裸服务端 epoch-ms 数值）。注意：它落在 `session:self:*` glob 下，
 // 故 listFresh/listSelf 的 SCAN 须把它从 self 键集排除（见 selfSidFromKey 的结构化分区）。
@@ -41,11 +45,7 @@ const selfSidFromKey = (fullKey, prefix) => {
   return rest.includes(':') ? null : rest
 }
 
-// status/cont 各自键 schema（经 kvbase，物理隔离于 selfKey）。三族 SCAN 前缀两两不互含（self|status|cont）。
-const statusKv = createKvBase({
-  keyOf: ({ id }) => `${redisPrefix()}session:status:${id}`,
-  scanPrefix: () => `${redisPrefix()}session:status:`,
-})
+// cont 自有键 schema（经 kvbase，物理隔离于 selfKey）。两族 SCAN 前缀互不包含（self|cont）。
 const contKv = createKvBase({
   keyOf: ({ id }) => `${redisPrefix()}session:cont:${id}`,
   scanPrefix: () => `${redisPrefix()}session:cont:`,
@@ -92,6 +92,20 @@ if not b then return -1 end
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 return now - tonumber(b)
+`
+
+// setStatus（阶段3：RMW patch self 的 status 字段）：GET self 主记录（KEYS[1]）——**不存在则 no-op**（返回 0；
+// status 依附已注册会话，无宿主 self 时不凭空造记录，与原 session:status 依附会话语义对齐、更安全）。
+// 存在则把 ARGV[1]→status_text、ARGV[2]→status_ts 逐字段 patch 进 self（RMW，**安全**——beat_ts 已不在 self、
+// 物理碰不到；只动这两个 status 字段，绝不误清 alias/ts/state）。ARGV = [status_text, status_ts]。
+const SET_STATUS_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local r = cjson.decode(v)
+r.status_text = ARGV[1]
+r.status_ts = ARGV[2]
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
 `
 
 // listFresh：单 Lua 跑遍传入的全部 self 主键（KEYS[1..n]）+ 对应 beat 子键（KEYS[n+1..2n]），
@@ -226,17 +240,26 @@ export function createRedisSessionStore() {
       await c.del([selfKey(sid), beatKey(sid)])
     },
 
-    // ── status session:status:<sid>（经 kvbase；按 sid keyed，记录内嵌 alias 作展示名）。──
+    // ── status（阶段3：并入 self 主记录的 status_text/status_ts 字段，无独立键）。──
+    // setStatus：RMW patch self 的 status_text/status_ts（self 不存在则 no-op，见 SET_STATUS_LUA）。
+    // 入参 rec = { text, ts }（alias 冗余——self 已有 alias，故不再存）。
     async setStatus(sid, rec) {
-      await statusKv.put({ id: sid }, rec)
+      const c = await getRedisClient()
+      await c.eval(SET_STATUS_LUA, {
+        keys: [selfKey(sid)],
+        arguments: [String(rec?.text ?? ''), String(rec?.ts ?? '')],
+      })
     },
+    // getStatus：读 self 主记录的 status 字段，重建 { text, ts }；self 不存在或从未设过 status → null。
     async getStatus(sid) {
-      return statusKv.get({ id: sid })
+      const c = await getRedisClient()
+      const s = await c.get(selfKey(sid))
+      if (!s) return null
+      let obj
+      try { obj = JSON.parse(s) } catch { return null }
+      if (obj.status_ts == null) return null // 从未 setStatus（self 存在但无 status 字段）→ null
+      return { text: obj.status_text ?? '', ts: obj.status_ts }
     },
-    async deleteStatus(sid) {
-      await statusKv.delete({ id: sid })
-    },
-
     // ── cont session:cont:<sid>（经 kvbase；incr 原子自增，§5.3 消除丢更）。──
     async readChain(sid) {
       return (await contKv.get({ id: sid }))?.chain ?? 0
