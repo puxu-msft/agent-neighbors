@@ -34,16 +34,21 @@ export function keyspaceChannelPrefix() {
   return `__keyspace@${keyspaceDb()}__:`
 }
 
+// runtime 选择:bun → 内置 Bun.RedisClient(经 bun-redis-compat shim,加载 0ms);node → @redis/client。
+// 命令路径全经 getRedisClient → 钩子(纯命令、零 pub/sub)在 bun 上不加载任何 redis npm 包,每进程省 ~96ms。
+const IS_BUN = typeof Bun !== 'undefined'
+async function loadCommandCreateClient() {
+  if (IS_BUN) return (await import('../../bun-redis-compat/index.mjs')).createClient
+  // node 兜底:@redis/client(node-redis 核心子包,不经 umbrella;见下方 Phase 1 注记)。
+  return (await import('@redis/client')).createClient
+}
+
 // 懒连接单例：首次调用建连，后续复用。并发首调共享同一个连接 promise，避免重复 connect。
 export async function getRedisClient() {
   if (_client) return _client
   if (_connecting) return _connecting
   _connecting = (async () => {
-    // 直接 import @redis/client（node-redis 的核心子包），不经 umbrella `redis`——
-    // umbrella 的 dist/index.js 顶层 eager-require 了 bloom/graph/json/search/time-series 五个我们一律不用的
-    // 模块（实测多 ~30–40ms 包加载/每进程，钩子高频触发尤甚）；@redis/client 的 createClient 与 umbrella 等价
-    // （umbrella 只是再包一层并挂上那些模块命令），scanIterator/eval(Lua)/duplicate+pSubscribe 双 runtime 实测全通。
-    const { createClient } = await import('@redis/client')
+    const createClient = await loadCommandCreateClient()
     const url = redisUrl()
     const c = createClient({
       url,
@@ -67,6 +72,18 @@ export async function getRedisClient() {
     _connecting = null
     throw e
   }
+}
+
+// keyspace pub/sub 专用连接(供 pump/watch)。**始终用 @redis/client**(node-redis):Bun 原生 pub/sub
+// 只支持 exact subscribe、不支持模式订阅(pSubscribe),而 pump 需 room:*:z 模式订阅。仅服务器侧 pump/watch
+// 调用 → @redis/client 一次性加载(长寿命进程可忽略);钩子永不订阅 keyspace → 不加载、保持纯 Bun-native。
+// 返回**未连接**的 node-redis 客户端(同 duplicate() 语义):调用方自行 .on('error') + .connect() + subscribe/pSubscribe。
+export async function getKeyspaceSubscriber() {
+  const { createClient } = await import('@redis/client')
+  return createClient({
+    url: redisUrl(),
+    socket: { connectTimeout: 2000, reconnectStrategy: (retries) => (retries >= 2 ? new Error('Redis 不可达') : 100) },
+  })
 }
 
 // 键前缀的 namespace = 作用域感知（scope 阶段）。优先级:

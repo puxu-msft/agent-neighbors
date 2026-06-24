@@ -71,6 +71,14 @@ function wrap(client, url) {
       return client.send('SET', a)
     },
     async del(k) { const keys = Array.isArray(k) ? k : [k]; return keys.length ? client.send('DEL', keys) : 0 },
+    // node-redis v4 `time()` 返回 Date(带 .microseconds);其 getTime() 即服务端 epoch-ms。
+    // RESP TIME → [秒, 微秒](字符串);照 node-redis 组装成 Date 以对齐。
+    async time() {
+      const [s, us] = await client.send('TIME', [])
+      const d = new Date(Number(s) * 1000 + Math.floor(Number(us) / 1000))
+      d.microseconds = Number(us)
+      return d
+    },
     // node-redis v4 EXISTS 返回**数字**(存在键计数),不是布尔(对比 SISMEMBER/HEXISTS/HSETNX/EXPIRE 才是布尔)。
     // Bun 对 EXISTS 做了 →boolean 特殊处理,故须转回数字以对齐 node-redis oracle。
     async exists(k) { const r = await client.send('EXISTS', Array.isArray(k) ? k : [k]); return typeof r === 'boolean' ? (r ? 1 : 0) : Number(r) },

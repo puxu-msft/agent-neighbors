@@ -98,7 +98,9 @@ test('钩子入口传递闭包无逃出插件/裸包静态 import（裸层自包
   const seen = new Set()
   const offenders = []
   // redis 后端经 `await import('@redis/client')` 懒加载（可选依赖、由后端选择守卫），非裸层硬依赖 → 放行。
-  const SANCTIONED_BARE = new Set(['@redis/client'])
+  // `bun` 是 runtime 内建（同 node: 内建地位，非 node_module）：bun-redis-compat shim 经 `import 'bun'` 用内置
+  // Redis 客户端，仅在 bun runtime 上由 conn.mjs 动态加载（node 上走 @redis/client、绝不加载本模块）→ 放行。
+  const SANCTIONED_BARE = new Set(['@redis/client', 'bun'])
   // 三种 import 形式都查，防 side-effect `import 'x'` 与动态 `import('x')` 绕过守卫：
   //   静态 `import … from 'spec'` / 副作用 `import 'spec'` → 组1；动态 `import('spec')`/`await import('spec')` → 组2。
   const IMPORT_RE = /(?:from\s*|import\s*)['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g

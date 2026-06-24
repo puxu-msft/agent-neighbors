@@ -3,7 +3,7 @@
 import { formatMessages, scanPending } from '../lib/deliver.mjs'
 import { getMessageStore, getRoomStore } from '../lib/storage/index.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
-import { getRedisClient, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
+import { getRedisClient, getKeyspaceSubscriber, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
 
 // channel 推送泵引擎：把同项目同伴发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 合并后 chat 与 channel 同属一个 MCP server（统一进程：工具 + 推送泵 + beat 同源存活）——本模块只导出
@@ -85,8 +85,10 @@ export async function subscribeKeyspace(sid, onEvent) {
     const base = await getRedisClient()
     // best-effort：开启 keyspace 事件通知（'KEA'＝全类全事件）；失败（托管 Redis 禁 CONFIG）则纯靠轮询。
     try { await base.configSet('notify-keyspace-events', 'KEA') } catch { /* 靠轮询兜底 */ }
-    // pub/sub 须专用连接：复制并独立连接。
-    sub = base.duplicate()
+    // pub/sub 须专用连接，且须支持 pattern 订阅(roomPattern)：keyspace 订阅恒用 @redis/client
+    // (经 getKeyspaceSubscriber)——Bun 原生 pub/sub 不支持 pSubscribe。命令路径(base)在 bun 上仍走
+    // Bun-native shim;仅此 pub/sub 连接一次性加载 @redis/client(server 侧、长寿命可忽略)。
+    sub = await getKeyspaceSubscriber()
     sub.on('error', () => {}) // 防未捕获 error 事件
     await sub.connect()
     // 订阅每个目标键的 keyspace 事件通道：__keyspace@<db>__:<key>（db 由 URL 解析，同 WatchPort 范式）。
