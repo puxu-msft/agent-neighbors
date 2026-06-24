@@ -134,6 +134,10 @@ function wrap(client, url) {
       if (listener) return client.unsubscribe(channel, listener)
       return client.unsubscribe(channel)
     },
+    async pUnsubscribe(pattern) {
+      // 即便 pSubscribe 不支持(下方抛),保留 pUnsubscribe 作 node-redis 表面完整 + cleanup 安全(无模式订阅时 no-op)。
+      return pattern == null ? client.punsubscribe() : client.punsubscribe(pattern)
+    },
     async pSubscribe() {
       throw new Error('[bun-redis-compat] pSubscribe (pattern subscribe) is not supported by Bun pub/sub; use exact subscribe(channel, listener) or a different client for pattern subscriptions.')
     },
