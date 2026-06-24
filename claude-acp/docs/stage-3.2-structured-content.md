@@ -1,32 +1,149 @@
-# Stage 3.2 — native structured ContentBlocks (design, POC-grounded)
+# Stage 3.2 — native structured ContentBlocks (design + kick-off, PoC-grounded)
 
-Status: **designed, not implemented.** This doc is grounded in a PoC + two real
-captures (`fetch-turn`, `read-image`), not pure analysis — per the project's
-"PoC before spec" method. The PoC is preserved + re-runnable at
+Status: **designed, not implemented.** Grounded in a PoC + two real captures
+(`fetch-turn`, `read-image`), not pure analysis — per the project's "PoC before
+spec" method. The PoC is preserved + re-runnable at
 [`../exp/stage-3.2-structured-content/`](../exp/stage-3.2-structured-content/)
 (`bun exp/stage-3.2-structured-content/poc.ts`). Stage 3.1 already recovers ALL
 structured tool results losslessly under `_meta.claudeCode.content`; Stage 3.2 is
-about which kinds also get a **native ACP ContentBlock** so NEUTRAL clients
-render them structurally.
+about which kinds also get a **native ACP ContentBlock** so NEUTRAL clients render
+them structurally.
 
-## The key reframe the POC surfaced: two different natures
+---
 
-Stage 3.2 is NOT one thing. The POC split it cleanly:
+## Kick-off prompt — paste into a fresh, context-free session
+
+This block bootstraps everything a new session needs to implement Stage 3.2
+seamlessly (the convention mirrors [`implementation-prompts.md`](implementation-prompts.md)).
+Paste it verbatim; the design detail it refers to is the rest of THIS doc.
+
+```text
+You are implementing STAGE 3.2 (native structured ContentBlocks) of the `claude-acp`
+subproject in /home/xp/src/neighbors — a SHARED, multi-session, Bun-native git repo
+(other Claude sessions work here concurrently). Stages 0–3.1 + 8 are DONE and on main
+(v1 is feature-complete); this is an additive follow-up. CWD CONVENTION: run all
+`bun` / `git` / `tsc` commands from the `claude-acp/` subdir; the paths in this prompt
+are written relative to the neighbors repo ROOT — i.e. `claude-acp/...` from the root,
+but bare `exp/...` / `test/...` / `refs/...` resolve from INSIDE `claude-acp/`. Before
+doing anything, READ, in order:
+
+  1. claude-acp/docs/stage-3.2-structured-content.md  (THIS doc: the two-natures reframe,
+     the per-kind decision table, the golden-test strategy, the DECIDED choices, and the
+     file-by-file implementation plan + exit criteria below)
+  2. claude-acp/exp/stage-3.2-structured-content/RESULTS.md, then (from claude-acp/) run
+     `bun exp/stage-3.2-structured-content/poc.ts`  (re-demonstrates the findings live)
+  3. claude-acp/docs/meta-schema-reference.md (esp. "Structured tool content"),
+     claude-acp/docs/enrichment-encoding.md ("Content blocks" Tier 1/2/6),
+     claude-acp/docs/official-adapter-analysis.md item #11
+  4. The code you will change: claude-acp/src/reducer/reduce.ts (handleUser,
+     resultContentBlocks, rawOutputFromResult), src/reducer/tools.ts, src/reducer/frames.ts
+     (toolCallUpdate), src/helper/content.ts; the golden harness claude-acp/test/golden.ts
+     (project / isReducerReproduced — how divergences are filtered)
+  5. The fixtures: claude-acp/test/fixtures/{fetch-turn,read-image,tool-turn}.{acp.json,sdk.jsonl}
+  Reference (local-only, git-ignored): refs/claude-agent-acp/src/tools.ts
+  (toolUpdateFromToolResult ~469, toAcpContentBlock ~656) — the fork target for the image
+  mapping. DO NOT vendor or commit anything from refs/.
+
+LOCKED DECISIONS (inherited; do not relitigate):
+  - Bun-native `bunx` package; FORK the mapping core; deterministic reducer
+    (state, sdkMessage) -> frames[]; ALL extras live ONLY under `_meta.claudeCode` (a
+    neutral client must work with zero _meta awareness); `rawOutput` on a tool_call_update
+    is the NON-NEGOTIABLE neutral floor.
+  - Stage 3.1 ALREADY ships the lossless `_meta.claudeCode.content = {tool, result}`
+    passthrough (all kinds). Stage 3.2 ONLY adds NATIVE ACP ContentBlocks so neutral
+    clients render the few ACP-expressible structured kinds.
+  - TWO NATURES (the crux): IMAGE is a PARITY FIX — the stock already emits a native ACP
+    `image` block (its PATH-A toAcpContentBlock); Stage 3.1 DROPS it. Reproducing it is
+    ordinary stock parity, golden-testable, NO divergence. WEB-FETCH -> `resource` is an
+    ENHANCEMENT that DIVERGES from stock (stock = one-line text); its oracle is the spec +
+    the structured `tool_use_result`, and the upgraded frame is a DOCUMENTED divergence
+    handled like the existing hook-diff one.
+  - DECIDED: (a) web-fetch REPLACES the text content block with the `resource` (rawOutput
+    keeps the flattened text, so neutral clients lose nothing). (b) image sources its
+    `{data, mimeType}` from the tool_result image block's `source` — `block.source.data`
+    + `block.source.media_type` (snake_case), only when `block.source.type === "base64"`;
+    url/file image sources fall back to text (stock parity), NOT from tool_use_result.
+    (c) match the stock for image results exactly (no stray empty text block). (d) DEFER
+    web-search (WebSearch is API 400 on this account — uncapturable) and document (no
+    fixture); their structure is already in `_meta.claudeCode.content`, so enhanced clients
+    lose nothing — only neutral structured rendering waits for a fixture.
+
+TASK (follow the per-kind table + golden-test strategy + file-by-file plan in THIS doc):
+  1. IMAGE parity fix — `resultContentBlocks` maps a tool_result `image` block ->
+     `{type:"content", content:{type:"image", data, mimeType}}` (data from
+     `block.source.data`, mimeType from `block.source.media_type`; verify against
+     read-image.sdk.jsonl + match refs/ tools.ts toAcpContentBlock). You will also need to
+     WIDEN that function's local `TextContentBlock` return type to the ACP `ToolCallContent`
+     union (it already admits image/resource). Add `read-image` to the golden PARITY suite
+     (test/reducer.test.ts); it must reproduce the stock frames EXACTLY. Closes the
+     Stage-3.1 image-drop gap.
+  2. WEB-FETCH -> resource enhancement — on the completed tool_call_update, when the tool
+     is WebFetch and the structured tool_use_result has {url, result}, emit
+     `{type:"content", content:{type:"resource", resource:{uri:url, mimeType:"text/markdown", text:result}}}`
+     in content[] (REPLACING the text block); keep rawOutput. Handle the golden divergence
+     per the strategy: this is FIELD-level, NOT frame-level — the existing hook-diff filter
+     drops a whole stock frame; here you KEEP the WebFetch completed frame but exclude only
+     its `content[]` FIELD from the stock-parity comparison (a NEW field-level exclusion in
+     golden.ts) and assert `content[]` separately against the structured tool_use_result.
+     Keep fetch-turn's other 14 frames strict.
+  3. Tests FIRST (TDD): golden image parity (read-image), the web-fetch resource assertion,
+     and a neutral-compat assertion that stripping _meta from the new image/resource frames
+     still yields coherent standard ACP with rawOutput intact. Update src/helper/content.ts +
+     docs/meta-schema-reference.md if behavior changes. No new capability flag (structured
+     content rides the existing tool _meta + native blocks).
+
+HARD RULES:
+  - TDD: write tests/fixtures FIRST, then implement; >=80% per-file coverage (`bun test`).
+  - NEVER break a neutral client: strip every `_meta` -> still coherent standard ACP;
+    `rawOutput` is always the floor (assert it for the new frames).
+  - Build only on public surfaces; vendor nothing from refs/.
+  - SHARED-REPO GIT: stage ONLY claude-acp/ paths with an explicit pathspec; verify with
+    `git diff --cached --name-status`; conventional commits; pass the commit message via
+    `git commit -F <file>` (backticks in a `-m` double-quoted string get shell-substituted —
+    a real bug that already corrupted one message).
+  - COORDINATE: run the intercom `list`/`status` tools at start; announce the stage.
+  - BEFORE declaring done: dispatch an independent adversarial subagent (correctness +
+    neutral correctness + the golden-divergence honesty + the exit criteria); reach
+    consensus; fix findings.
+
+EXIT CRITERIA:
+  - `read-image` golden PARITY green — the native `image` block is reproduced EXACTLY; the
+    Stage-3.1 image-drop gap is closed.
+  - `fetch-turn` completed frame emits the `resource`, asserted against the structured
+    tool_use_result; the divergence is documented + isolated in golden.ts; fetch-turn's
+    other frames stay strict stock parity; `rawOutput` unchanged.
+  - Neutral-compat: stripping `_meta` from the new image/resource frames still yields
+    coherent standard ACP; the `rawOutput` floor is intact.
+  - `bun test` all green, >=80% per-file coverage; tsc/lint/format green; adversarial review SHIP.
+
+COMMIT (pathspec-scoped): `feat(claude-acp): stage 3.2 native structured content blocks`.
+Then update the living docs: meta-schema-reference.md (native blocks), README status, and this
+doc's Status (-> implemented). Defer web-search/document remain documented here as the next
+fixture-gated step.
+```
+
+---
+
+## The key reframe the PoC surfaced: two different natures
+
+Stage 3.2 is NOT one thing. The PoC split it cleanly:
 
 - **Parity fixes** — the stock adapter ALREADY emits a native structured block;
   our Stage 3.1 simplification *drops* it. Reproducing it is **stock parity**
   (golden-testable against a real capture, NO divergence). → **image**.
-- **Designed enhancements** — the stock flattens to text and there is no parity
-  to match; we emit a richer native block the stock never produced. This
-  **diverges** from stock; the oracle is the spec + the structured `*Output`, and
-  the existing golden must treat the upgraded frame as a documented divergence. →
-  **web-fetch → resource** (and document/web-search if/when capturable).
+- **Designed enhancements** — the stock flattens to text and there is no parity to
+  match; we emit a richer native block the stock never produced. This **diverges**
+  from stock; the oracle is the spec + the structured `*Output`, and the existing
+  golden must treat the upgraded frame as a documented divergence. → **web-fetch →
+  resource** (and document/web-search if/when capturable).
 
 This matters: a chunk of "Stage 3.2" is actually finishing Stage-1 parity (image),
 which is low-risk and fixture-backed — it should not be lumped with the riskier
 divergent enhancements.
 
-## POC findings (evidence)
+## PoC findings (evidence)
+
+The runnable PoC prints findings 1–3; (4) is a corollary that holds throughout.
 
 1. **`resource`, `resource_link`, and `image` all type-check as valid ACP
    `ToolCallContent`** (no cast) — so emitting them is schema-safe; a neutral
@@ -39,8 +156,8 @@ divergent enhancements.
    is `array[image]`** — the stock's PATH A maps it to a native ACP `image` block.
    Stage 3.1's text-only `resultContentBlocks` *drops* it. So image is a
    golden-testable parity fix (reproduce the stock `image` block).
-4. **rawOutput stays the neutral floor** regardless — a client that can't render a
-   `resource`/`image` still reads the flattened text in `rawOutput`.
+4. **(corollary) rawOutput stays the neutral floor** regardless — a client that
+   can't render a `resource`/`image` still reads the flattened text in `rawOutput`.
 
 ## Per-kind decision table
 
@@ -57,40 +174,59 @@ divergent enhancements.
 
 - **Parity kinds (image):** add `read-image` to the golden parity suite and
   reproduce the stock `image` block EXACTLY. No special handling — it's the same
-  oracle as every other golden (match stock, projection-compared). This also
-  fixes the documented Stage-3.1 image-drop gap and updates `rawOutput`/content
-  for image results.
+  oracle as every other golden (match stock, projection-compared). This also fixes
+  the documented Stage-3.1 image-drop gap and updates `rawOutput`/content for image
+  results.
 - **Enhancement kinds (web-fetch resource):** the completed `tool_call_update`'s
-  `content[]` intentionally differs from stock. Handle like the existing
-  hook-diff divergence: in `golden.ts`, for an upgraded frame, assert the
-  reducer's `content[]` against the DESIGNED target (built from the structured
-  `tool_use_result`), and exclude that field from the stock-parity comparison for
-  those frames (or assert the stock's text survives in `rawOutput`). Keep
-  `fetch-turn`'s other 14 frames under strict stock parity.
+  `content[]` intentionally differs from stock. This is a **field-level** divergence,
+  unlike the existing **frame-level** hook-diff filter (which drops a whole stock
+  frame the reducer never emits). In `golden.ts`, KEEP the WebFetch completed frame
+  but exclude only its `content[]` FIELD from the stock-parity comparison (a NEW
+  field-level exclusion), and assert that `content[]` separately against the DESIGNED
+  target (the `resource` built from the structured `tool_use_result`). Keep
+  `fetch-turn`'s other 14 frames under strict stock parity, and assert the stock's
+  text survives in `rawOutput`.
 
-## Recommended Stage 3.2 scope
+## Implementation plan (file-by-file)
 
-1. **Image parity fix** (do first — low-risk, fixture-backed, golden-testable):
-   `resultContentBlocks` maps a tool_result `image` block → ACP
-   `{type:"content", content:{type:"image", data, mimeType}}`; `read-image` joins
-   the golden parity suite. Also resolves the Stage-3.1 image-drop gap.
-2. **web-fetch → `resource`** (the one fixture-backed enhancement): build a
-   `resource` from `WebFetchOutput{url,result}`; `fetch-turn`'s completed frame
-   becomes a documented designed-divergence (resource in `content[]`, text in
-   `rawOutput`).
-3. **Defer** web-search / document (no capturable fixture here — WebSearch is API
-   400; building on guessed shapes would be unverified) and `is_error` content
-   fencing. Their structured data is ALREADY losslessly in `_meta.claudeCode.content`
-   (Stage 3.1), so enhanced clients lose nothing; only neutral structured
-   rendering waits for a fixture.
+1. **`src/reducer/reduce.ts`**
+   - `resultContentBlocks(toolName, content)` — extend the loop: in addition to
+     `text` blocks, map a tool_result `image` block →
+     `{type:"content", content:{type:"image", data, mimeType}}`, taking `data` from
+     `block.source.data` and `mimeType` from `block.source.media_type` (only when
+     `block.source.type === "base64"`); cross-check `read-image.sdk.jsonl` + the stock
+     `toAcpContentBlock` (refs/) for exact parity. WIDEN the function's local
+     `TextContentBlock` return type to the ACP `ToolCallContent` union (it already admits
+     the image/resource variants).
+   - `handleUser` — after building `blocks`, when `cached.name === "WebFetch"` and
+     the (single) `tool_use_result` has string `url` + `result`, REPLACE `blocks`
+     with the `resource` ContentBlock. Keep `rawOutput = rawOutputFromResult(...)`
+     and the existing `_meta.claudeCode.content` passthrough.
+   - `rawOutputFromResult` — unchanged (the text floor); for an image-only result it
+     is the empty/flattened text, matching stock.
+2. **`test/golden.ts`** — add a FIELD-level exclusion for the web-fetch
+   designed-divergence: for the WebFetch completed `tool_call_update`, omit `content[]`
+   from the projection used in the stock-parity comparison (assert `content[]`
+   separately in the content test). This is a NEW mechanism — the existing
+   `isReducerReproduced` hook-diff filter is frame-level (drops a whole frame), which is
+   not what web-fetch needs. `read-image` needs NO special handling (it's pure parity).
+3. **`test/reducer.test.ts`** — add a `read-image` golden block (frame sequence +
+   settle) under strict stock parity.
+4. **`test/content.test.ts`** — assert: (a) the WebFetch completed frame emits the
+   `resource` built from `tool_use_result.{url,result}` + keeps `rawOutput`; (b) the
+   Read-image completed frame emits the native `image` block.
+5. **`test/neutral-compat.test.ts`** — add `read-image`; assert stripping `_meta`
+   from the image/resource frames still yields coherent standard ACP (rawOutput floor).
+6. **`src/helper/content.ts` / `docs/meta-schema-reference.md`** — update only if the
+   `_meta` shape changes (it should not; the native blocks are standard ACP).
 
-## Open decisions (resolve at implementation)
+## Decided (was "open decisions" — resolved from PoC evidence)
 
-- web-fetch: **replace** the text block with `resource` (POC did this; rawOutput
-  is the neutral floor) vs **add alongside** (keep stock's text + add resource —
-  no neutral change but risks double-render for resource-capable clients).
-  Leaning replace.
-- `image` mimeType/data sourcing: from the tool_result `image` block vs the
-  `tool_use_result.file.base64` (cross-check both in `read-image`).
-- Whether image results should also drop the empty text block they currently
-  flatten to (`rawOutput` for an image is empty) — match stock exactly.
+- web-fetch: **replace** the text content block with `resource` (rawOutput is the
+  neutral floor, so no neutral loss; avoids the double-render of add-alongside).
+- `image` `{data, mimeType}`: source from the **tool_result `image` block** (PATH-A
+  parity with the stock), cross-checked against `read-image`.
+- Image results **match the stock exactly** (no stray empty text block).
+- web-search + document: **deferred** (no capturable fixture here); their structured
+  data is already losslessly under `_meta.claudeCode.content`. `is_error` content-text
+  fencing also stays deferred (named in `resultContentBlocks`' doc-comment).

@@ -214,6 +214,17 @@ This closes v1.
 
 ---
 
+## Post-v1 fidelity follow-ups (Stages 3.1 / 3.2)
+
+Stage 3.1 (structured tool content via `_meta.claudeCode.content`, design A) is **shipped**.
+Stage 3.2 (native ACP ContentBlocks — image parity + web-fetch `resource`) is **designed with a
+complete, paste-ready kick-off prompt** in its own doc — start it from there, not from a block here:
+
+> [`stage-3.2-structured-content.md`](stage-3.2-structured-content.md) — read its "Kick-off prompt"
+> section (PoC-grounded; the PoC is preserved + re-runnable under `../exp/stage-3.2-structured-content/`).
+
+---
+
 ## v2 stages (later — each needs its own design pass first; do NOT start until v1 ships)
 
 ```text
