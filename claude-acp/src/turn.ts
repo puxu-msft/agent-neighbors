@@ -19,12 +19,15 @@ import {
 export interface TurnConnection {
   sessionUpdate(params: SessionNotification): Promise<void>;
   requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
+  /** Send a custom (extension) notification, e.g. `_claude/event` for Tier-3 events. */
+  notify(method: string, params: Record<string, unknown>): Promise<void>;
 }
 
 /**
  * Drive one prompt turn: fold each SDK message through the reducer and send the
- * resulting ACP frames over the connection, returning the settle (stopReason +
- * neutral usage). The reducer holds all mapping logic; this is just the I/O loop.
+ * resulting ACP frames over the connection (plus Tier-3 `_claude/event`
+ * notifications), returning the settle (stopReason + neutral usage). The reducer
+ * holds all mapping logic; this is just the I/O loop.
  */
 export async function driveTurn(
   messages: AsyncIterable<SdkMessage>,
@@ -37,6 +40,9 @@ export async function driveTurn(
     const result = reduce(state, msg);
     for (const frame of result.frames) {
       await connection.sessionUpdate({ sessionId, update: frame });
+    }
+    for (const event of result.events ?? []) {
+      await connection.notify("_claude/event", { sessionId, event });
     }
     if (result.settle) {
       settle = result.settle;

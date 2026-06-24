@@ -13,11 +13,13 @@ import type { SessionState, StreamedBlock } from "./state.ts";
 import {
   agentMessageChunk,
   agentThoughtChunk,
+  eventChunk,
   toolCall,
   toolCallUpdate,
   usageUpdate,
 } from "./frames.ts";
 import { toolInfoFromToolUse } from "./tools.ts";
+import { eventTier, toEvent, userEventText } from "./events.ts";
 import {
   addUsage,
   finalUsageMeta,
@@ -87,7 +89,25 @@ function handleSystem(state: SessionState, msg: SdkSystemMessage): ReduceResult 
     }
     return NONE;
   }
-  // session_state_changed / status / hooks / etc. produce no neutral frame in v1.
+
+  // Subagent-scoped system events are not surfaced in v1 (subagent transparency
+  // is gap 5, deferred to v1.1) — consistent with the rest of the reducer, which
+  // gates subagent context.
+  if (msg.parent_tool_use_id !== null && msg.parent_tool_use_id !== undefined) {
+    return NONE;
+  }
+
+  // Surface dropped `system` subtypes (gap 4/6/7). Tier 4 (user-relevant) → a
+  // gated agent_message_chunk + _meta.claudeCode.event; Tier 3 → a standalone
+  // _claude/event notification (off the session/update stream, no neutral spam).
+  const tier = eventTier(msg.subtype);
+  if (tier === "tier4") {
+    return { frames: [eventChunk(userEventText(msg), toEvent(msg))] };
+  }
+  if (tier === "tier3") {
+    return { frames: [], events: [toEvent(msg)] };
+  }
+  // session_state_changed / status / hooks-internal / etc. produce no frame in v1.
   return NONE;
 }
 

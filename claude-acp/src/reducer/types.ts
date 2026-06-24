@@ -9,8 +9,10 @@
 // clients are correct by construction.
 
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
+import type { ClaudeEvent } from "../meta-schema.ts";
 
 export type { SessionUpdate };
+export type { ClaudeEvent };
 
 // ---- SDK input messages (only the fields we consume) --------------------------
 
@@ -133,5 +135,7 @@ export interface TurnSettle {
 /** What `reduce()` returns for a single input message. */
 export interface ReduceResult {
   frames: SessionUpdate[];
+  /** Tier-3 `_meta`-only events → sent as `_claude/event` notifications (off the session/update stream). */
+  events?: ClaudeEvent[];
   settle?: TurnSettle;
 }

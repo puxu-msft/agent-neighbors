@@ -4,8 +4,8 @@ import { ENHANCED_VERSION } from "./meta.ts";
 /**
  * The `_meta.claudeCode.enhanced` capability block, advertised in `initialize` so
  * enhanced clients can opt into our enrichment and neutral clients ignore it.
- * `usage` is ON from Stage 2 (rich usage/cost via usage_update._meta); the rest
- * flip on as later stages ship (`events` in Stage 3, …).
+ * `usage` (Stage 2) and `events` (Stage 3) are ON; the rest flip on as later
+ * stages ship.
  */
 export interface EnhancedCapabilities {
   version: number;
@@ -20,7 +20,7 @@ export function enhancedCapabilities(): EnhancedCapabilities {
   return {
     version: ENHANCED_VERSION,
     usage: true,
-    events: false,
+    events: true,
     subagent: false,
     governance: false,
     audit: false,

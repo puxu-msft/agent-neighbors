@@ -3,4 +3,5 @@
 // package as the concrete consumer of the enrichment schema.
 
 export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./usage.ts";
-export type { ClaudeUsageMeta, ClaudeCodeMeta, FrameMeta } from "../meta-schema.ts";
+export { decodeEventMeta, decodeEventNotification, renderEvent } from "./events.ts";
+export type { ClaudeUsageMeta, ClaudeCodeMeta, ClaudeEvent, FrameMeta } from "../meta-schema.ts";

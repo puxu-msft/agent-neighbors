@@ -12,6 +12,7 @@ const mockConnection: TurnConnection = {
   async requestPermission(): Promise<RequestPermissionResponse> {
     return { outcome: { outcome: "cancelled" } } as RequestPermissionResponse;
   },
+  async notify(_method: string, _params: Record<string, unknown>) {},
 };
 
 describe("createAgent", () => {

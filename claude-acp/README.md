@@ -86,12 +86,20 @@ bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a l
 ```
 
 Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)**,
-**Stage 1 (forked reducer mapping core + baseline parity)**, and **Stage 2 (rich usage/cost via
-`_meta.claudeCode.usage` + a reference helper that renders it)** are in — the deterministic reducer
-reproduces the stock adapter's ACP behavior on the golden fixtures, recovers the per-model /
-streaming-cache / ungated-cost the stock drops (under `_meta`, neutral fields unchanged), and a
-shipped typed helper decodes+renders it (`enhanced.usage` is advertised on). Stages 3 + 8 add
-events/tool/content fidelity and release.
+**Stage 1 (forked reducer mapping core + baseline parity)**, **Stage 2 (rich usage/cost via
+`_meta.claudeCode.usage` + a reference helper)**, and **Stage 3 (events / tool-kinds / data-loss)**
+are in — the deterministic reducer reproduces the stock adapter's ACP behavior on the golden
+fixtures, recovers the usage/cost the stock drops, surfaces dropped `system` subtypes
+(Tier-4 user-relevant ones as a gated chat line + `_meta.claudeCode.event`; Tier-3 as a
+neutral-invisible `_claude/event` notification), turns `mirror_error` into a data-loss warning, and
+maps `Bash rm/mv` → `delete`/`move` ToolKinds. `enhanced.usage` and `enhanced.events` are advertised
+on. Stage 8 is release.
+
+> Stage-3 scope (carried to Stage 3.1 / v1.1): **structured content blocks** (search_result /
+> document / web-search results → structured ACP content) are **deferred** — they are fixture-driven
+> and there are no real captures of that content to validate against (building the mapping on guessed
+> shapes would be unverified). gap-5 **subagent nesting** and gap-8 **rewind/fork-by-message** remain
+> v1.1. The reference helper decodes both event channels.
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

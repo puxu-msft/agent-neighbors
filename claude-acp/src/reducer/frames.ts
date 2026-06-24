@@ -1,6 +1,6 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { ToolInfo } from "./tools.ts";
-import type { ClaudeUsageMeta } from "../meta-schema.ts";
+import type { ClaudeEvent, ClaudeUsageMeta } from "../meta-schema.ts";
 
 /** Extra `_meta` root for our enrichment; Stage 1 only carries the tool name. */
 function toolMeta(toolName: string): Record<string, unknown> {
@@ -41,6 +41,20 @@ export function agentThoughtChunk(text: string, messageId: string | undefined): 
     sessionUpdate: "agent_thought_chunk",
     content: { type: "text", text },
     messageId,
+  } as unknown as SessionUpdate;
+}
+
+/**
+ * A Tier-4 event chunk: a neutral-visible agent_message_chunk carrying the event
+ * text, with the structured event under `_meta.claudeCode.event` for enhanced
+ * clients. (`messageId` omitted — these are standalone notices, not part of an
+ * assistant message.)
+ */
+export function eventChunk(text: string, event: ClaudeEvent): SessionUpdate {
+  return {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+    _meta: { claudeCode: { event } },
   } as unknown as SessionUpdate;
 }
 

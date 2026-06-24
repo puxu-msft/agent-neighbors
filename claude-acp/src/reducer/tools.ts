@@ -37,6 +37,26 @@ export function toolKindFor(name: string): ToolKind {
   return TOOL_KIND[name] ?? "other";
 }
 
+/**
+ * Refine a Bash tool's ACP ToolKind from its command's first token: `rm`-family →
+ * `delete`, `mv`/`rename` → `move`, else `execute`. The stock adapter never emits
+ * the `delete`/`move` kinds (gap 10) — forking lets us recover the semantic intent
+ * so a deletion/rename renders with the right icon instead of a generic execute.
+ */
+export function bashKind(command: string | undefined): ToolKind {
+  if (!command) {
+    return "execute";
+  }
+  const first = command.trim().split(/\s+/)[0];
+  if (first === "rm" || first === "rmdir" || first === "unlink") {
+    return "delete";
+  }
+  if (first === "mv" || first === "rename") {
+    return "move";
+  }
+  return "execute";
+}
+
 /** Convert an absolute path to a project-relative one for display (stock parity). */
 export function toDisplayPath(filePath: string, cwd?: string): string {
   if (!cwd) {
@@ -130,7 +150,7 @@ export function toolInfoFromToolUse(toolUse: ToolUse, cwd?: string): ToolInfo {
 
     case "Bash": {
       const command = str(input, "command");
-      return { title: command ?? "Bash", kind, content: [], locations: [] };
+      return { title: command ?? "Bash", kind: bashKind(command), content: [], locations: [] };
     }
 
     case "Glob": {

@@ -23,10 +23,22 @@ export interface ClaudeUsageMeta {
   perModel?: Record<string, unknown>;
 }
 
+/**
+ * A surfaced Claude event (a `system` subtype the stock adapter drops). Rides
+ * under `_meta.claudeCode.event` on a gated agent_message_chunk for user-relevant
+ * kinds (Tier 4), or as a standalone `_claude/event` notification for the rest
+ * (Tier 3, `_meta`-only — invisible to neutral clients).
+ */
+export interface ClaudeEvent {
+  kind: string;
+  data: Record<string, unknown>;
+}
+
 /** The `_meta.claudeCode` root object. Grows as later stages add enrichment. */
 export interface ClaudeCodeMeta {
   usage?: ClaudeUsageMeta;
   toolName?: string;
+  event?: ClaudeEvent;
 }
 
 /** An ACP frame's `_meta` with our vendor root. */

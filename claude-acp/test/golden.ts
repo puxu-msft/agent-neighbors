@@ -23,24 +23,29 @@ export function loadStock(name: string): StockFixture {
 
 export interface ReducerRun {
   frames: Record<string, unknown>[];
+  events: { kind: string; data: Record<string, unknown> }[];
   settle: TurnSettle | undefined;
 }
 
-/** Feed a fixture's SDK messages through the reducer; collect frames + settle. */
+/** Feed a fixture's SDK messages through the reducer; collect frames + events + settle. */
 export function runReducer(name: string): ReducerRun {
   const state = createInitialState();
   const frames: Record<string, unknown>[] = [];
+  const events: { kind: string; data: Record<string, unknown> }[] = [];
   let settle: TurnSettle | undefined;
   for (const msg of loadSdkMessages(name)) {
     const result = reduce(state, msg);
     for (const f of result.frames) {
       frames.push(f as unknown as Record<string, unknown>);
     }
+    for (const e of result.events ?? []) {
+      events.push(e);
+    }
     if (result.settle) {
       settle = result.settle;
     }
   }
-  return { frames, settle };
+  return { frames, events, settle };
 }
 
 // ---- behavioral projection ----------------------------------------------------

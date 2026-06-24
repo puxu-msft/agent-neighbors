@@ -19,14 +19,17 @@ async function* fromArray<T>(items: T[]): AsyncIterable<T> {
 function recordingConnection(): {
   conn: TurnConnection;
   frames: Record<string, unknown>[];
+  notifications: { method: string; params: Record<string, unknown> }[];
   permissionCalls: unknown[];
   permissionOutcome: { outcome: unknown };
 } {
   const frames: Record<string, unknown>[] = [];
+  const notifications: { method: string; params: Record<string, unknown> }[] = [];
   const permissionCalls: unknown[] = [];
   const permissionOutcome = { outcome: { outcome: "selected", optionId: "allow" } };
   return {
     frames,
+    notifications,
     permissionCalls,
     permissionOutcome,
     conn: {
@@ -36,6 +39,9 @@ function recordingConnection(): {
       async requestPermission(params) {
         permissionCalls.push(params);
         return permissionOutcome as never;
+      },
+      async notify(method: string, params: Record<string, unknown>) {
+        notifications.push({ method, params });
       },
     },
   };
@@ -76,6 +82,25 @@ describe("driveTurn", () => {
     const settle = await driveTurn(fromArray<SdkMessage>([]), createInitialState(), "s1", conn);
     expect(settle.stopReason).toBe("end_turn");
     expect(settle.usage.totalTokens).toBe(0);
+  });
+
+  it("sends Tier-3 events as `_claude/event` notifications (off the session/update stream)", async () => {
+    const { conn, frames, notifications } = recordingConnection();
+    const hookStarted = {
+      type: "system",
+      subtype: "hook_started",
+      uuid: "u",
+      session_id: "s",
+      name: "PostToolUse",
+    } as unknown as SdkMessage;
+    await driveTurn(fromArray<SdkMessage>([hookStarted]), createInitialState(), "s1", conn);
+    expect(frames).toEqual([]); // nothing on the session/update stream
+    expect(notifications).toEqual([
+      {
+        method: "_claude/event",
+        params: { sessionId: "s1", event: { kind: "hook_started", data: { name: "PostToolUse" } } },
+      },
+    ]);
   });
 });
 

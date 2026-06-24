@@ -64,6 +64,29 @@ describe("toolInfoFromToolUse", () => {
     expect(toolInfoFromToolUse({ name: "Bash", input: {} }).title).toBe("Bash");
   });
 
+  it("Bash rm/mv → delete/move ToolKind (gap 10 recovery)", () => {
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "rm -rf /tmp/x" } }).kind).toBe(
+      "delete",
+    );
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "rmdir /tmp/x" } }).kind).toBe(
+      "delete",
+    );
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "unlink a" } }).kind).toBe(
+      "delete",
+    );
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "mv a b" } }).kind).toBe("move");
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "rename a b" } }).kind).toBe(
+      "move",
+    );
+    // not the first token → stays execute (no false positives)
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "echo rm" } }).kind).toBe(
+      "execute",
+    );
+    expect(toolInfoFromToolUse({ name: "Bash", input: { command: "  rm   a" } }).kind).toBe(
+      "delete",
+    );
+  });
+
   it("Glob → Find with path/pattern and a location", () => {
     const info = toolInfoFromToolUse({ name: "Glob", input: { path: "/work", pattern: "*.ts" } });
     expect(info.title).toBe("Find `/work` `*.ts`");

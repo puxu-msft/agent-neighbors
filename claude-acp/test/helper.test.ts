@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { collectUsage, decodeUsageMeta, renderUsage, summarizeTurn } from "../src/helper/usage.ts";
+import { decodeEventMeta, decodeEventNotification, renderEvent } from "../src/helper/events.ts";
 import { runReducer } from "./golden.ts";
 import type { ClaudeUsageMeta } from "../src/meta-schema.ts";
 
@@ -67,5 +68,29 @@ describe("reference helper — render", () => {
     expect(line).toContain("good $0.5");
     expect(line).toContain("broken");
     expect(line).toContain("weird");
+  });
+});
+
+describe("reference helper — events", () => {
+  it("decodes a Tier-4 event off a frame's _meta.claudeCode.event", () => {
+    expect(
+      decodeEventMeta({ _meta: { claudeCode: { event: { kind: "notification", data: {} } } } })
+        ?.kind,
+    ).toBe("notification");
+    expect(decodeEventMeta({ sessionUpdate: "agent_message_chunk" })).toBeUndefined();
+    expect(decodeEventMeta(null)).toBeUndefined();
+  });
+
+  it("decodes a Tier-3 event off a `_claude/event` notification's params", () => {
+    expect(
+      decodeEventNotification({ sessionId: "s", event: { kind: "hook_started", data: {} } })?.kind,
+    ).toBe("hook_started");
+    expect(decodeEventNotification({ sessionId: "s" })).toBeUndefined();
+    expect(decodeEventNotification(null)).toBeUndefined();
+    expect(decodeEventNotification({ event: { data: {} } })).toBeUndefined(); // no kind
+  });
+
+  it("renders an event label", () => {
+    expect(renderEvent({ kind: "api_retry", data: { attempt: 2 } })).toBe("event(api_retry)");
   });
 });
