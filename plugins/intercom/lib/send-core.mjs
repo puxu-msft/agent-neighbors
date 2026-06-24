@@ -27,7 +27,7 @@ async function roomPresence(rs, rid) {
 // 无隐式回退、无静默错投。`@` 前缀可选（裸别名兼容现有 send 接口/测试，handler 的 zod 别名正则不含 #/@）。
 //
 // H2（self-skip sid 化，§17）：消息除 `from`=发送者别名（展示快照）外，携带 `from_sid`=发送者 sid。
-// 投递自跳过（pump/collectUnread）按 `from_sid` 比较——sid 是会话稳定身份、永不复用，故别名被回收复用后
+// 投递自跳过（pump/scanPending）按 `from_sid` 比较——sid 是会话稳定身份、永不复用，故别名被回收复用后
 // 新会话不会把旧同名别名的室消息误判成「自己发的」而跳过/越过（→丢失）。`from`（别名）只作展示，self-skip 不再用它。
 export async function sendMessage({ from, fromSid = null, to, body, reply_to = null, expects_reply = false, wake } = {}) {
   if (!from) throw new Error(missingFromSend())
