@@ -59,8 +59,26 @@ docs/
   plan.md                        multi-stage implementation plan (v1 = faithful adapter; v2 deferred)
   implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
 poc/                             validating experiment (run stock adapter via ACP + shim)
-src/                             implementation (per plan; added in later stages)
+src/                             implementation: index.ts (stdio entry) · serve.ts (ACP wiring) ·
+                                 agent.ts (Stage 0 no-op agent) · lib.ts (library barrel)
+test/                            vitest suite + the reusable TestAcpClient; test/fixtures/ golden corpus
 ```
+
+## Development
+
+Built and tested with Node ≥ 22.18 (sources run directly via Node's native TypeScript
+type-stripping — the smoke test spawns `node src/index.ts` over real stdio; `tsc` emits `dist/`).
+
+```sh
+npm install
+npm run build        # tsc -> dist/ (.ts import specifiers rewritten to .js)
+npm test             # vitest: handshake smoke test (subprocess) + in-process unit/connection tests
+npm run lint
+node test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
+```
+
+Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)** is in;
+Stages 1–3 + 8 build the forked reducer mapping core, the usage/cost fidelity, and release.
 
 ## Legal / handling
 

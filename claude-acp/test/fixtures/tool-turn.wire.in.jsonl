@@ -1,0 +1,5 @@
+{"request_id":"mvjkput4h2d","type":"control_request","request":{"subtype":"initialize","hooks":{"PostToolUse":[{"hookCallbackIds":["hook_0"]}],"TaskCreated":[{"hookCallbackIds":["hook_1"]}],"TaskCompleted":[{"hookCallbackIds":["hook_2"]}]}}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the Write tool to create a file at the absolute path /tmp/acp-fixture-external/note.txt containing exactly the text 'hello from fixture'. Use that exact path."}]},"session_id":"00c46202-86da-4f4f-b8a6-5b7f3a8d9edd","parent_tool_use_id":null,"uuid":"b3176008-c6b9-4ab0-ab43-1e9ca46da1f3"}
+{"type":"control_response","response":{"subtype":"success","request_id":"f348ccd3-1ded-4a68-80e1-98575d4e87c6","response":{"behavior":"allow","updatedInput":{"file_path":"/tmp/acp-fixture-external/note.txt","content":"hello from fixture"},"toolUseID":"toolu_012n1atpmfTAh7tkEi2ahYiT"}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"8a879ce9-477d-4df3-b891-62a4f4c17996","response":{"continue":true}}}
+{"request_id":"g7hau10runb","type":"control_request","request":{"subtype":"interrupt"}}
