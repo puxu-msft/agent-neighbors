@@ -31,8 +31,8 @@ async function pushOne(server, m) {
 }
 
 // 推送泵：经 scanPending 抓取本会话**一切待告知**（私信 new + 成员房间集含项目室 __project__=广播，两类 wake），
-// 应用**唤醒门**后按 _order 全序逐条处理、resolve 后即提交。投递游标统一（§3/§7）：channel 与 hook 共享 scanPending，
-// 房间用 per-(sid,rid) **单游标**（advanceWatermark 原子单调 max 前进）。
+// 应用**唤醒门**后按 _order 全序逐条 **claim-then-emit**（先 CAS 认领、抢到才投）。投递游标统一（§3/§7）：channel 与 hook
+// 共享 scanPending，房间用 per-(sid,rid) **单游标**（advanceWatermark 原子 CAS：单调 max + 返回赢/输，驱动跨进程去重）。
 // 唤醒门（核心）：仅本轮**有可投的 wake:true** 才投递——并捎带本批一切 wake:false 积压（piggyback）；
 //   全 wake:false → no-op（不投/不认领），裸 wake:false 不唤醒空闲 agent、留给钩子补课。
 // H2（self-skip sid 化，§17）：自跳过/越过按 `m.from_sid === sid`（会话稳定身份，别名可回收复用故不按展示名）。
@@ -115,9 +115,9 @@ export async function armChannelPump(server, sid) {
   if (!sid) { process.stderr.write('[intercom] CLAUDE_CODE_SESSION_ID 未注入；channel 推送禁用。\n'); return }
   const alias = await resolveAlias(sid)
   if (!alias) return // 别名未就绪：不武装监听（工具面不受影响，已由 chat 提供）。
-  // B2：无独立广播水位基线——项目室 __project__ 的 chan 基线由 SessionStart auto-join（joinProjectRoom）建立
-  // （join 基线=加入瞬间 max，不回放）。武装不再重置任何水位：room chan 水位由 pump 逐条推进；
-  // 私信无水位（积压历史私信由钩子按 wake 分轨投递/claim，channel 只 claim(true) 新到的 wake:true 私信）。
+  // B2：无独立广播水位基线——项目室 __project__ 的单游标基线由 SessionStart auto-join（joinProjectRoom）建立
+  // （join 基线=加入瞬间 max，不回放）。武装不再重置任何游标：room 单游标由 pump 逐条 CAS 认领推进；
+  // 私信无游标（靠 maildir claim 去重——channel 与钩子皆按消息自身 wake claim、CAS 单胜出，wake 不分轨）。
   // fs.watch 已退役：Redis 单后端下 send 是纯 publish、永不写 FS 目录。改用 Redis keyspace 通知触发。
   // keyspace 事件会突发多次；用 ~50ms 定时器合并为一次 pump。
   let timer = null

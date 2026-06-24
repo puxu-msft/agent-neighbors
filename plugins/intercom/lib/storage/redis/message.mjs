@@ -32,11 +32,13 @@ const stream = createStreamBase()
 // 取 new 的 seq（ZSCORE）以在 cur 保持原序；id 不在 new → 返回 0（已被认领/不存在）。
 // 胜出者：ZREM/HDEL 清 new，ZADD（同 seq）/HSET 入 cur（消息加 claimed_ts、保留 _order=seq）。
 //
-// wake 分轨（§7/§12 HIGH A4）：ARGV[3]=expectWake（'true'/'false'/''=不校验）。channel claim expectWake=true、
-// 钩子 claim expectWake=false——使「channel 只认领 wake:true、钩子只认领 wake:false」成为单 Lua 原子性质，
-// 而非两进程 JS 纪律。命门：wake 谓词必须**在 ZREM/HDEL 之前**判（否则先删后发现不归我=丢消息）；
-// 故先 HGET+decode 取 m.wake 校验，再搬移。Lua 里 nil ~= false 为真，用 (m.wake or false) 归一缺失=false。
-// 谓词不符 → 返回 -1（「不归我、跳过」，调用方与 0 同等当「没认到」）。
+// 返回 1=本调用胜出认领（应投这条）/ 0=不在 new（已被另一面认领/不存在，应跳过）——claim-then-emit 跨进程去重的私信原语。
+//
+// expectWake 守卫（ARGV[3]='true'/'false'/''=不校验）——**投递游标统一后已沦为 vestigial**：现所有调用方一律传消息
+// **自身 wake**（`!!m.wake`，见 deliver.mjs/channel-server pump），故 `mw === want` 恒成立、`-1` 分支不可达。
+// 保留为防御性守卫（若误传常数会拒认），但不再承载旧「channel 只认 wake:true、钩子只认 wake:false」的分轨语义
+// （wake 已降为打断标志、不再路由）。命门仍在：wake 谓词必须**在 ZREM/HDEL 之前**判（否则先删后发现不归我=丢消息）；
+// Lua 里 nil ~= false 为真，用 (m.wake or false) 归一缺失=false。谓词不符 → 返回 -1（调用方与 0 同等当「没认到」）。
 // KEYS = [newZ, newH, curZ, curH]；ARGV = [id, claimedTsIso, expectWake]
 const CLAIM_LUA = `
 local id = ARGV[1]
@@ -77,10 +79,10 @@ export function createRedisMessageStore() {
       return await stream.maxId(baseOf(channel))
     },
 
-    // 单胜出原子 claim：new→cur。并发由 Lua 原子性仲裁（exactly-one 返回 1）。
+    // 单胜出原子 claim：new→cur。并发由 Lua 原子性仲裁（exactly-one 返回 1）——claim-then-emit 跨进程去重原语。
     // sid=信箱所属会话稳定 id（§2.1 内部 sid-keyed），非别名。
-    // expectWake（§7/§12）：true=只认 wake:true（channel）、false=只认 wake:false（钩子）、
-    //   null/undefined=不校验（契约/通用搬移）。谓词不符返 -1，与 0 同等当「没认到」→ false。
+    // expectWake：true/false=校验消息 wake 须等于此值（不符返 -1，与 0 同等当「没认到」）、null=不校验。
+    //   **vestigial**：投递游标统一后所有调用方传消息自身 wake（`!!m.wake`）→ 守卫恒过、-1 不可达；wake 不再分轨（见 Lua 头注）。
     async claim(sid, id, expectWake = null) {
       if (!ID_RE.test(id)) return false
       const c = await getRedisClient()

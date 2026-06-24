@@ -142,7 +142,7 @@ t('manage_room：__project__ 不可置 closed（项目室不可解散）', async
   assert.equal(isProjectRoom('dev'), false)
 })
 
-// ── ⑥ 广播经项目室成员投递：wake:true 走 channel pump、wake:false 走钩子（分轨无双显）──
+// ── ⑥ 广播经项目室成员投递：channel 唤醒门有 wake:true 才投并捎带 wake:false（piggyback）、跨面 CAS 去重 ──
 t('广播游标统一：channel 唤醒门捎带 wake:false、跨轨零重复（经项目室成员路径）', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')

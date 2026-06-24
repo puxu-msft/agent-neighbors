@@ -53,7 +53,7 @@ const stream = createStreamBase()
 //   ② SADD members sid 探真新增（返 1=真新增 / 0=已在内）。
 //   ③ 仅真新增：写单游标基线（{"order":baseline}）——基线先于（④）反向 SADD（可见性标记）——再 SADD room:member sid。
 //   返回 {added, baseline}（cjson 数组 [added, baseline]）。
-// 投递游标重设计：channel(实时唤醒) 与 hook(补课) 共享此单游标，皆经 advanceWatermark 原子单调 max 前进。
+// 投递游标重设计：channel(实时唤醒) 与 hook(补课) 共享此单游标，皆经 advanceWatermark **原子 CAS**（单调 max + 返回赢/输）认领。
 // 水位写裸 SET 单 JSON 串，与 readWatermark 的 decodeWatermark 解析格式逐字一致（含 baseline=0→{"order":0}→读回 0 非 null）。
 const ADD_MEMBER_BASELINE_LUA = `
 local r = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
@@ -198,7 +198,7 @@ export function createRedisRoomStore() {
     },
 
     // ── per-(会话,房间) 单游标（room:cur:<sid>:<rid>，单 JSON {order}）。投递游标重设计：
-    //    双水位(chan/hook)塌缩为一个共享游标——channel(实时唤醒) 与 hook(补课) 共享、皆经 advanceWatermark 原子单调 max 前进。
+    //    双水位(chan/hook)塌缩为一个共享游标——channel(实时唤醒) 与 hook(补课) 共享、皆经 advanceWatermark 原子 CAS（单调 max + 返回赢/输）认领。
     //    令牌=streambase 的 _order（seq）。null=尚未读该房间任何消息（基线未建）。
     // 读游标：单键缺 → 迁移回落 min(旧 chan, 旧 hook)（保守、绝不漏投；上界差仅一次性有界重投 (min,max] 间隙），
     //    write-through 落单键、删旧对。两旧皆缺 → null（视为未读全部，投递后 commit 经 advanceWatermark 自建单键、自愈）。

@@ -13,8 +13,8 @@ import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/ind
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：播种经 store.publish、读断言经 store.list。用独立 namespace 隔离键空间。
-// channel-centric A1：钩子投**一切 wake:false**；广播读/写 hook 水位（双水位之一）。
-// B2：广播=项目室 __project__——收广播须先 joinProjectRoom（基线 null，先 join 再 publish）；广播 hook 水位即 roomcur:hook:<sid>:__project__。
+// 投递游标统一：钩子投本会话**一切待告知**（两类 wake，含 wake:true 兜底）；广播读/写**单游标**（claim-then-emit CAS 认领）。
+// B2：广播=项目室 __project__——收广播须先 joinProjectRoom（基线 null，先 join 再 publish）；广播游标即 roomcur:<sid>:__project__。
 const NS = 'test-hook-stop'
 
 // 顶层探测：Redis 不可达则整套 SKIP（无 Redis 环境 npm test 仍绿）。

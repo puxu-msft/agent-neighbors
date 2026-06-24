@@ -7,17 +7,16 @@ import { fileURLToPath } from 'node:url'
 import { writeSelf } from '../lib/identity.mjs'
 import { pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
 import { buildServer } from '../mcp/intercom-server.impl.mjs'
-// 投递游标重设计：chan/hook 双水位塌缩为单游标——本地 shim 经 getRoomStore() 复现 read/write 水位 API。
+// 投递游标重设计：chan/hook 双水位塌缩为单游标——本地 shim 经 getRoomStore() 复现 read 水位 API。
 const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
-const writeRoomWatermark = (sid, rid, order) => getRoomStore().writeWatermark(sid, rid, order)
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
-// 投递游标统一 + B2：channel 唤醒门——本轮**有可投 wake:true** 才投（并捎带 wake:false 积压 piggyback）+ 前进单游标；
-// 全 wake:false → no-op（不投/不前进，留给钩子）。逐条 await-resolve 后即提交（HIGH A3）。广播=项目室 __project__：
+// 投递游标统一 + B2：channel 唤醒门——本轮**有可投 wake:true** 才投（并捎带 wake:false 积压 piggyback）；
+// 全 wake:false → no-op（不投/不认领，留给钩子）。**claim-then-emit**：逐条先 CAS 认领、抢到才投（HIGH A3 改写）。广播=项目室 __project__：
 // pump 须本会话是成员才扫广播——凡测广播 pump 的会话先 joinProjectRoom。用独立 namespace 隔离键空间，每个测试前 flush 本前缀。
 const NS = 'test-channel-server'
 
@@ -229,7 +228,7 @@ t('pump 唤醒门：纯 wake=false 广播 → 一条不推，且单游标不前�
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 0, 'no-op 不前进游标（停在 join 基线 0；这条 wake:false 留给钩子投）')
 })
 
-// ── HIGH A3：逐条 await-resolve 后立即提交，任一 reject 停在其前、水位不越过、下轮重试不双显。 ──
+// ── claim-then-emit（HIGH A3 改写）：逐条先 CAS 认领、抢到才投；任一 reject 即停——该条已认领却未投出 = 丢失（at-most-once，非重投）。 ──
 t('pump claim-then-emit：中间一条 reject → 该条已认领却未投出 = 丢失（at-most-once，非重投）', async () => {
   const sid = 'sid-reject'
   await writeSelf(sid, 'amber-fox')

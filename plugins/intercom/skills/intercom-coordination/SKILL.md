@@ -25,7 +25,7 @@ allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list,
 4. **查历史**：`query({ channel: "broadcast"|"inbox", as: "<别名，留空=自己>" })` 查广播或私信近期消息（可加 sender/unanswered/contains/before/after/offset/limit 过滤与分页）。
 
 ## 唤醒轴（wake：要不要让对方现在就看到）
-每条 `send` 都隐含一个正交开关 `wake`，决定收件人**是否被立刻唤醒**。投递按 wake 轴互斥分轨：`wake:true` 经 `channel` 实时推送唤醒、`wake:false` 由钩子在对方**下次活动时**投递（不丢、不打断）。
+每条 `send` 都隐含一个正交开关 `wake`，决定收件人**是否被立刻唤醒**。`wake` 只决定「要不要现在打断」、**不决定投递路径**：channel 与钩子共享同一套抓取与单游标，`wake:true` 让 channel 在实时推送时**唤醒**、`wake:false` **不唤醒**、留给钩子在对方**下次活动时**投递（不丢、不打断）。
 - **默认按目标**（绝大多数 `send` 用默认即可、不必显式传 wake）：
   - **私信**（定向单收件人）**默认 `wake: true`**——你在定向找某人，几乎总是要 ta 现在就看到；单收件人无惊群之虞。
   - **广播 / 房间**（多收件人）**默认 `wake: false`**——惊群守卫，唤醒全体在线代价大。
@@ -34,7 +34,7 @@ allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list,
   - 广播 / 房间里传 **`wake: true`**：立刻唤醒全体在线收件人（**惊群**，克制使用；仅当真需所有人现在响应）。
 - **`expects_reply: true`**：仅线程化标记（标"期待回应"、回执回显），**无等待机械**、发完即结束回合。仅用于私信——而私信默认就唤醒对方，故期待回应的私信对方会被唤醒看到并回应（不再需要「另带 wake:true」）；若你特意不想打断、能等，显式 `wake: false`。
 - **自查**：发了 `expects_reply` 却没等到回复时，别假设对端拒答——可能 ta 还没活动。用 `query({ unanswered: true })` 自查，或补一条 `wake: true`。
-- **门控注意**：`wake: true` 走 `channel` 实时推送（由 Claude Code 启动标志门控），且钩子**不兜** `wake:true`。**本仓库的协调部署恒打补丁**，故私信默认唤醒可靠。若在无补丁环境运行本插件，`wake:true`（含私信新默认）的推送会被静默丢弃、钩子也不接管 → 对协调消息显式 `wake: false`（钩子始终兜底投递）更可靠。
+- **门控注意**：`wake: true` 走 `channel` 实时推送（由 Claude Code 启动标志门控）。**本仓库的协调部署恒打补丁**，故 channel 推送恒落地、私信默认唤醒可靠；钩子在 channel **漏接 keyspace 事件**时兜底投 `wake:true`（下次活动补上）。若在**无补丁**环境运行本插件，`wake:true`（含私信新默认）的推送会被静默丢弃、且不可靠兜底 → 对协调消息显式 `wake: false`（不被实时推送门控、由钩子稳定投递）更可靠。
 
 ## 区段锁（避免改同一文件）
 要编辑可能与并行会话重叠的资源时，先认领一个 advisory 协作锁。**锁目标二选一**：`path`（仓库相对路径前缀，重叠前缀级联冲突，如 `src/auth` 与 `src/auth/login` 冲突）或 `op`（扁平操作名，仅同名冲突、不级联，如 `op: "deploy"`）；两命名空间互不冲突。持有者别名由服务器从会话解析，无需自填 `from`。

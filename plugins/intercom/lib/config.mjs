@@ -49,8 +49,8 @@ export function intercomScope() {
 }
 
 // 广播是否触发 idle 唤醒已改为**请求级**（send/reply 的 wake 参数，存于消息 m.wake），不再是插件配置。
-// channel-centric A1：投递按 wake 轴互斥分轨（channel 投 wake:true、钩子投 wake:false），**零重叠、无去重层**
-// → DELIVERY_MODE 旋钮已删除（不再有「channel 已推则钩子去重」的协调模式）。
+// 投递游标统一：channel 与钩子共享 scanPending 投递两类 wake、按 per-message 原子 CAS 认领去重（claim-then-emit）；
+// wake 只决定唤醒、不路由 → DELIVERY_MODE 旋钮已删除（不再有「channel 已推则钩子去重」的协调模式）。
 
 // agent/用户面文本语言（部署级全局）：zh 默认；en opt-in。仅此两种（见 messages.mjs 双语机制）。
 export function lang() {
