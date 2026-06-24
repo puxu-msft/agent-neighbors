@@ -33,6 +33,7 @@ tools/     re-runnable scripts (extraction + experiments)
 | [`reports/ide-cli-ipc-channels.md`](reports/ide-cli-ipc-channels.md) | The **three** IPC channels (IDE-WS / local stream-json / cloud managed-agents) with empirical PoCs, and a proxy-feasibility matrix. |
 | [`reports/vscode-extension-ipc.md`](reports/vscode-extension-ipc.md) | How the VSCode extension talks to the CLI (SSE/WS bridge, lockfile + `CLAUDE_CODE_SSE_PORT`); partly superseded by `ide-cli-ipc-channels.md`. |
 | [`reports/binary-extraction-method.md`](reports/binary-extraction-method.md) | How the binary is extracted/analyzed (bun single-file exe → printable-run scan → beautify/strings). |
+| [`reports/acp-relationship.md`](reports/acp-relationship.md) | How the **Agent Client Protocol** (Zed's open editor↔agent standard) relates to our stream-json protocol: parallel designs, concept mapping, and that they **stack** (ACP via an adapter over the Agent SDK; the binary has no native ACP). Implications for which interception seam to use. |
 
 > The `managed-agents` cloud-API investigation lives in the peer's [`exp/managed-agents/`](../managed-agents/)
 > (the `ccm-3rd` local-backend), with extracted MA docs in `refs/claude-code-2.1.92/managed-agents-docs/`.
