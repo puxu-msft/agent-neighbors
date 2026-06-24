@@ -5,5 +5,8 @@
   "scripts": {
     "test": "bun test",
     "start": "bun run src/main.ts"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^0.105.0"
   }
 }
