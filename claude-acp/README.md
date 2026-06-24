@@ -70,6 +70,7 @@ src/                             implementation: index.ts (stdio entry) · serve
                                  lib.ts (library barrel)
 test/                            bun:test suite + the reusable TestAcpClient; test/fixtures/ golden corpus
 docs/adr/                        architecture decision records (0001 = fork the mapping core)
+exp/                             preserved PoCs (re-runnable; not shipped) — e.g. stage-3.2 native blocks
 ```
 
 ## Usage

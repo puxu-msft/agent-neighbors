@@ -1,8 +1,10 @@
 # Stage 3.2 — native structured ContentBlocks (design, POC-grounded)
 
-Status: **designed, not implemented.** This doc is grounded in a throwaway POC
-(reverted) + two real captures (`fetch-turn`, `read-image`), not pure analysis —
-per the project's "PoC before spec" method. Stage 3.1 already recovers ALL
+Status: **designed, not implemented.** This doc is grounded in a PoC + two real
+captures (`fetch-turn`, `read-image`), not pure analysis — per the project's
+"PoC before spec" method. The PoC is preserved + re-runnable at
+[`../exp/stage-3.2-structured-content/`](../exp/stage-3.2-structured-content/)
+(`bun exp/stage-3.2-structured-content/poc.ts`). Stage 3.1 already recovers ALL
 structured tool results losslessly under `_meta.claudeCode.content`; Stage 3.2 is
 about which kinds also get a **native ACP ContentBlock** so NEUTRAL clients
 render them structurally.
