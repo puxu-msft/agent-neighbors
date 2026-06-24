@@ -1,6 +1,6 @@
 # 别名接管（takeover）设计
 
-> **状态：设计稿 · 未实现（待施工）。** 经一次设计研讨 + 三路对抗审查(2026-06-25)硬化的定稿。**与已实现行为冲突时以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准**;实现落地后本文转为时点快照(加现状注解)。审查改了哪些见 §11。
+> **状态：设计稿 · 未实现（待施工）。** 经一次设计研讨 + 两轮三路对抗审查(2026-06-25)硬化的定稿。**与已实现行为冲突时以 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 为准**;落地后转时点快照。审查改了哪些见 §11。
 
 ## 1. 动机
 
@@ -8,96 +8,94 @@ worker 会话崩溃/离线后:① 发往它别名的**未来**消息变黑洞(�
 
 ## 2. 核心模型
 
-- **1 sid : N alias(追加式,self 存名集)**:会话的 self 记录持有一个**名集 `names[]`**(审查决定:存储迁移,self 即权威名集);takeover 给目标会话**追加**一个名,不替换其原名。每个活跃会话恒持 ≥1 名(§5 不变量)。`names[]` 同时充当 **sid→names 反向索引**(`send(from=)` 校验、resume 重申均 O(1) 读自己 self,无需全表扫描)。
-- **仅重路由、零迁移**:takeover **只改别名认领指向**(`aliases` map 中 name→sid)使未来 `send(to=alias)` 解析到新持有者。**不搬任何历史数据**——过去消息留老 sid 信箱,靠 `query(as=old_sid)` 读(§4)。
-- **两个真值源、各司其职**:① `aliases` HASH(name→{sid,version}) = **路由 + 当前归属**的权威(`sidForAlias` 解析、takeover 据此判当前持有者);② self `names[]` = **活会话自己的名册**(presence 展示、from 校验、resume 重申)。一致性:活会话在每次 beat/活动时**从 `aliases` HASH 把 sid==自己 的名同步进自己 `names[]`**(self 记录单会话所有权,第三方 takeover 只改 HASH,目标会话自行收编 X)。**presence 只枚举在线会话的 `names[]`**——离线会话不显示,故离线 A 名册里残留的已被夺名不影响 presence;短暂窗口内 X 已路由到 B 但 B 的 presence 尚未收编 X(可接受:路由即时生效,presence 随后追平)。
-- 内部一切仍按 **sid** 键控(信箱/游标/状态/锁不变);`from_sid` 恒真实 sid。
+- **1 sid : N alias(追加式,self 存名集)**:会话 self 记录持有名集 `names[]`;takeover 给目标会话**追加**一个名、不替换其原名。每个活跃会话恒持 ≥1 名(§5 不变量)。`names[]` 同时充当 **sid→names 反向索引**(`send(from=)` 校验、resume 重申均 O(1) 读自己 self)。
+- **两个真值源、各司其职**:① `aliases` HASH(name→{sid,version}) = **路由 + 当前归属**的权威(`sidForAlias` 解析、takeover 据此判持有者);② self `names[]` = **活会话自己的名册**(presence 展示、from 校验、resume 重申)。
+- **收编同步、无推迟(审查 C1 修复)**:`names[]` 做成**独立 per-sid SET `session:self:<sid>:names`**(与单会话所有权的 self 主记录分开,故可被 takeover 原子写而不与 B 的 status/beat RMW 抢)。`takeover(X, to=B)` 在 **MCP 调用内同步** `SADD X` 到 `to` 的 names SET + 改 aliases HASH(原子,无论 to=自己/第三方)→ B 的 presence/路由**即时**见 X。丢名者(离线 A)SET 里残留的 X 在其 **resume 时由 A 自己 `SREM`**(CAS 重申失败即移除);A 离线期不入 presence,残留不可见。`presence`/from 校验/resume 均读此 SET(O(1) `SISMEMBER`)。
+- **仅重路由、零迁移**:takeover 只改别名认领指向。过去消息留老 sid 信箱、`query(as=old_sid)` 读(§4)。内部一切仍按 **sid** 键控;`from_sid` 恒真实 sid。
 
-> **取舍**:刻意**不**重新启用「按别名键控信箱」(被根除的正确性洞,ARCHITECTURE §5.3)。零迁移使迁移原子性、房间游标碰撞、死信、丢上下文等问题不出现。
+> **取舍**:刻意不重启「按别名键控信箱」(被根除的正确性洞,ARCHITECTURE §5.3)。零迁移使迁移原子性、房间游标碰撞、死信、丢上下文不出现。
 
 ## 3. 接口
 
 ### 3.1 `takeover(alias, to, force=false)`
 
-把 `alias` 的认领重指到会话 `to`。
+把 `alias` 认领重指到会话 `to`。
 
-- **参数**:`alias`=要接管的别名;`to`=目标会话(身份,归一到 sid);`force`=是否越过启动宽限。`to` 可以是自己或第三方。
+- **参数**:`alias`、`to`(身份归一到 sid,可自己/第三方)、`force`(越过启动宽限)。
 - **前置(两道硬门)**:
-  1. `alias` 当前持有者 **offline**(`aliveStateBySid(holder)===DEAD`)。默认还须**过 60s `CLAIM_GRACE_MS`**(审查决定:与默认分配同口径,挡掉夺一个 beat 暂陈旧的健康/bootstrap 会话);**`force=true` 越过宽限**(操作者显式断言「确已死」),仍要求 DEAD。
-  2. `to` 必须解析到**在线**会话(`aliveStateBySid(to)===ONLINE`)——审查决定:硬前置,否则把名指给死 sid = 又造黑洞(`resolveIdentity` 会解析死 sid 而不报错)。
-- **效果(原子)**:`preempt`——`aliases` 里 `alias` 认领改指 `to`、`version++`,**并在同一 EVAL 内 append `{version, sid:to, ts}` 进该别名的族谱**(§3.3,审查决定:必须与 preempt 同原子,否则丢条目)。`to` 会话随后从 HASH 收编 X 进自己 `names[]`(§2)。
-- **单发、不循环**(审查决定,防 ping-pong):CAS miss 时**重读 + 重判前置**,若新持有者已在线则**报错**(不像 `claimAlias` 那样 loop-until-win);若字段已被 GC 清掉(absent)则退化为 `claimIfAbsent`(不误报失败)。
-- **授权**:任意同伴可发起、`to` 任意(信任仓库模型);**全程审计**(族谱记 version→sid + 发起者)。
-- **caveat(已接受)**:`force` 越过宽限后,理论上能夺一个「刚 claim<60s、bootstrap 中、beat 未写所以显 DEAD」的健康会话的名——这是 `force` 的显式操作者责任;非 force 路径由宽限挡住。脑裂由 §5 的 CAS 重申根除(非靠改名兜底)。
+  1. `alias` 持有者 **offline**(`aliveStateBySid===DEAD`)。默认须**过 60s `CLAIM_GRACE_MS`**;**`force=true` 越宽限**(force 亦越 §7 持名上限)。**裁定:抖动即死亡信号、死亡即允许抢占——这是被接受的正常语义**,force 无额外门、无冷却;唯一约束=族谱审计(§3.3 `by`)。
+  2. `to` 必须解析到**在线**会话(否则把名指向死 sid = 又造黑洞)。TOCTOU(`to` 在 resolve 后即死)容忍,由下次 GC/takeover 自愈。
+- **效果(原子,单 EVAL)**:`preempt`——`aliases` 里 `alias` 改指 `to`、`version++`,**同 EVAL 内 RPUSH 族谱** `{version, sid:to, ts, by}`(§3.3)。
+- **单发不循环**:CAS miss → 重读 + 重判前置,新持有者已在线则**报错**(不 loop-until-win,防 ping-pong);字段已被 GC 清(absent)→ 退化 `claimIfAbsent`。
+- **self-takeover no-op**:`to`==当前持有者 → 直接返回,不 preempt、不写族谱(防 version/审计噪声)。
+- **授权**:任意同伴发起、`to` 任意;全程族谱审计。
 
 ### 3.2 `send` 新增可选 `from`
 
-发送方指定**以自己持有的哪个名**发送。
+- **校验 O(1)**:`from` 必须 ∈ 调用者 self `names[]`。非自有 → 报错(只能在已验证自有的身份里挑,无法冒充)。
+- **默认值**:`reply_to` 在场且未给 → **X** = 被回复消息 `.to`;**定位不到、或 X 不在 caller `names[]`(旧信在 old_sid 信箱经 `as=` 读 / X 已讨回)→ 回退主名**(不报错、不产外来 from)。否则 → 主名。
+- `from` 仅展示;`from_sid` 恒真实 sid → self-skip 完整。
 
-- **校验 O(1)**:`from` 必须 ∈ 调用者 self `names[]`(读自己 self,无全表扫描)。非自有 → 报错。**不破坏「不信任模型自填 from」**:只能在已验证自有的身份里挑,无法冒充他人。
-- **默认值**:
-  - `reply_to` 在场且 `from` 未给 → 默认 **X** = 被回复消息的 `.to`。**查找与回退(审查补全)**:在 caller 当前可读的流里定位被回复消息读其 `.to`;**若定位不到、或 X 不在 caller `names[]`**(如旧信在 old_sid 信箱经 `as=` 读、或 X 已被讨回)→ **回退主名**(不报错、不产出外来 from)。
-  - 否则 → **主名**。
-- **不变**:`from` 仅作展示发送名;`from_sid` 恒真实 sid → self-skip 完整。`from` 是**发送时快照**(可能与事后归属漂移,可接受:`from_sid` 始终诚实)。
+### 3.3 族谱 / 审计（= 历史记录，强制）
 
-### 3.3 历史 / 审计 = 别名族谱（独立 append-only)
+别名 version→sid 历史存**独立 per-alias 历史键**(`aliases:hist:<name>`,append-only),**在 preempt/claim 同一 EVAL 内 RPUSH** `{version, sid, ts, by}`(原子,审查决定)。
 
-别名的 version→sid 历史**不嵌进 HASH 字段**(否则 preempt 变 O(history)、字段无界增长),而是**独立 per-alias 历史键**(append-only,如 `aliases:hist:<name>`),**在 preempt/claim 的同一 EVAL 内 `RPUSH` 追加**`{version, sid, ts, by}`(原子,审查决定)。有界(LTRIM 或 retention 上限,§7)。
+- **`by` = 服务器注入的发起者 `from_sid`(G1,强制;现 `PREEMPT_LUA` 未含 `by`,是必补的真值)**——这就是「审计」=用户要求的「历史记录」,§10 据此问责。
+- **持久(用户裁定)**:族谱**独立于别名/会话生命周期**——别名被 GC 为「无人持有」后**族谱仍保留**(作持久 provenance,占空间小、值得)。唯一硬上限 = LTRIM 200(防单名刷顶);**不随别名/会话 GC 删**,时间 GC 可调(默认保留)。注:族谱只记「谁何时持过该名」;实际旧**消息**可读性另受 §4 的 30 天会话断崖约束——**二者解耦**。
+- **拓扑**:多键(单例 `aliases` + per-name 历史键)原子 EVAL 须**单节点 Redis**(本部署即是)或两键 hash-tag 同槽;否则 Cluster 报 CROSSSLOT。
 
-- **历史 = 审计,合一**:`query(as=old_sid)` 要的老 sid 从族谱查;发起者(`by`)可追责。
+## 4. 过去消息（30 天断崖）
 
-## 4. 过去消息（含 30 天断崖）
+takeover 不搬。`query(as=old_sid)` 读旧**消息**,old_sid 从 §3.3 族谱查得(族谱持久)。**消息有 30 天硬断崖**(与族谱解耦):`gcDeadSessions` 逾保留期清老 sid 的 self+inbox 后,`query(as=old_sid)` 返 null、旧消息消失(族谱条目仍在、但指向已空)。读旧**消息**须在窗口内;查「谁持过该名」不受此限。
 
-takeover **不搬**。老持有者待处理消息留其 sid 信箱,`query(as=old_sid)` 读;old_sid 从 §3.3 族谱查。**审查决定:接受 30 天硬断崖**——`gcDeadSessions` 逾保留期清老 sid 的 self+inbox 后,`query(as=old_sid)` 解析为 null、旧消息消失、族谱条目成悬空指针(不加 refcount/pin)。读旧消息须在保留窗口内完成。
+## 5. 身份不变量、resume、讨回（CAS-不涨版，防脑裂）
 
-## 5. 身份不变量与 resume（CAS 重申，防脑裂）
+**不变量:活跃会话恒持 ≥1 名。** 丢名者必离线 → 永不会有在线会话被弄成无名,补名总在 resume。
 
-**不变量:活跃会话任一时刻持 ≥1 名。** 因 takeover 要求丢名者离线,永不会有在线会话被弄成无名——补名总在 resume 时。
+**resume(同 sid)** `registerSession` 改为:
 
-老持有者 **resume(同 sid)** 时,`registerSession` 改为:
+1. **逐名「重申不涨版」CAS**(审查 C2 修复):新 Lua = `若字段存在 ∧ version==expected ∧ sid==自己 → 仅刷 claimed_ts、不 version++、不写族谱;否则失败`。**`expected` 取自 self 存的快照、绝不现读 HASH**(现读 + preempt 之间被夺会让你 CAS 命中偷回 = 脑裂)。**绝不用现 `claimAlias` 同-sid 快路径**(那是「读」非 CAS)。
+2. CAS 成功 → 保留;失败(已被夺)→ 从 `names[]` 剔除、记「被谁夺」。
+3. 剩 ≥1 → 保留;归零 → 分配新名 + **通知 A 本人**(哪些名被夺、被谁夺)。
 
-1. **逐个 version-CAS 重申** self `names[]` 里的名(审查 CRITICAL 修复:**不能用现 `claimAlias` 同-sid 快路径**——它是「读」非 CAS,与并发 takeover 交错会让 B 和 C 都自认持 X = 脑裂。须 `preempt(name, expectedVersion, {sid:self})` 式重申,且 `writeSelf` **仅在 CAS 确认仍属自己时**才落该名)。
-2. CAS 确认仍属自己的名 → 保留;CAS 失败(已被 takeover)→ 从 `names[]` 剔除、记入「被夺」。
-3. 若**还剩 ≥1** → 保留,不补新名;若**归零** → 分配新别名 + **通知**(哪些名被夺、被谁夺、可讨回)。
+**讨回 `request-return`**:**持有者 DEAD → A 一定能抢回**(定义上即 `takeover(X, to=A)`,复用谓词,零新机制、无死锁);**持有者 ONLINE → 必须持有者主动 `release` 送出**(同意门)。单发不循环。
 
-**与 GC 的竞态(已接受)**:GC 可能在 resume 重申前刚释放某名;重申 CAS 失败/字段缺失 → 落入「被夺/补新名」分支,不脏写。
+## 6. 代码面映射（触及至少六面）
 
-**讨回**:被夺者(已改新名)发起 `request-return`,持有者同意则 `release` 还名(指回原主当前 sid,亦经 takeover 语义)。持有者离线时的兜底见 §7。
+- 🔧 **self 形态**:`session.mjs` self 加 `names[]`;`register`/`readSelf`/`listFresh`/`writeSelf` 随改(根层迁移)。
+- 🔧 **names SET**:独立键 `session:self:<sid>:names`;takeover **call 内同步 SADD**(任何 to)、resume 清自身 SET;无 beat 收编、无推迟。
+- 🔧 **presence**:`onlineAliases()` 枚举在线会话 `names[]`(每名一条);`list` **按 sid 折叠**(同会话 N 名归一行/标注,否则 peer 当 N 个 worker)。
+- 🔧 **别名键控存活(审查)**:`heartbeat.mjs::aliveState(alias)`/`lastBeatMs(alias)` 现按别名聚合 → 接管名永查成 DEAD(重蹈已修旧 bug)→ 改走 `sidForAlias→sid→aliveStateBySid`。
+- 🔧 **`alias-claim`/`AliasStore`**:takeover 谓词(offline + force 越宽限)、单发不循环、`to` 在线门、self-takeover no-op;**`preempt` 重写为「与族谱 RPUSH 同 EVAL 原子 + 写 `by`」**;**新增「重申不涨版」Lua**(§5)。
+- 🔧 **resume**:`identity.mjs::registerSession` 改 CAS-不涨版重申 + 区分被夺/正常回收 → 通知 A。
+- 🔧 **新接口**:`takeover`、`send.from`、`request-return`/`release`。
+- ✅ **不受影响**:`<online>/<count>`(按 sid 计数);self-skip(`from_sid`);death-GC 按 sid 清(死会话 N 名由 `gcAliasClaims` 逐字段独立回收)。
+- ⚠️ **房间成员展示 gap**:`list_room_members` 经 `aliasForSession`(sid→主名)→ 接管名不在房间成员里显示,只显主名(presence-可见性在房间面部分未达,已知 gap)。
 
-## 6. 代码面映射（审查校正：远不止 presence）
+## 7. 已定细则（本轮裁决）
 
-审查否掉了原稿「presence 是唯一主重构点」。实际触及**至少六个面**:
+- **持名上限**:**不用 force 时帽 4**、超则拒绝(「先释放一个 / 或用 force」);**用 force 无上限**(force 既越宽限亦越名集上限——大规模主管显式 force、自担 resume 的 O(names) CAS 扇出成本)。**绝不驱逐**(会重造黑洞)。
+- **persona 提示**:names SET 已在 call 内同步更新(§2),故 wake **仅为认知**——接管时经独立已验证的 `send(wake:true)` 告诉 B「你现持有 X(接管自 A)」,免其收到发给 X 的信困惑;`personaBlock` 枚举全 `names[]`。
+- **族谱有界**:见 §3.3(30 天 + LTRIM 200)。
+- **对端通知**:**只通知 A 本人**(resume 时告知被夺名 + 发起者),**不向项目室/任何其他人广播**;A 可主动 `query`/查族谱后自行重联其通信对象。
+- **讨回**:见 §5(死则可抢回 / 活则需主动送出)。
 
-- 🔧 **self 记录形态**:`session.mjs` self 记录加 `names[]` 字段;`register`/`readSelf`/`listFresh`/`writeSelf` 随之改(单 `alias` → 名集)。**这是根层迁移、不是分支微调。**
-- 🔧 **presence**:`sessions.mjs::onlineAliases()` 改为枚举在线会话 `names[]`(每名一条),`list` **按 sid 折叠**(同会话 N 名归一行/标注「同会话」,审查:否则 peer 把一个会话当 N 个 worker)。
-- 🔧 **别名键控存活函数(审查 CRITICAL)**:`heartbeat.mjs::aliveState(alias)`/`lastBeatMs(alias)` 现按别名聚合 self 记录 → 接管名(不在任何 self 主 `alias`)永远查成 DEAD,**重蹈已被 sid 化修掉的旧 bug**。须改走 `sidForAlias(alias)→sid→aliveStateBySid`(或基于 `names[]` 成员判定)。
-- 🔧 **`alias-claim` / `AliasStore`**:新增 takeover 谓词(offline + 可选越宽限)、单发不循环、`to` 在线门;`preempt` Lua 重写为**与族谱 append 同 EVAL 原子**(否原「抢占内核已在/near free」之说)。
-- 🔧 **resume**:`identity.mjs::registerSession` 改 CAS 重申(§5)+ 区分「被 takeover(可讨回)」vs 正常回收 → 通知。
-- 🔧 **新接口**:`takeover(alias,to,force)`、`send` 加 `from`、`request-return`/`release`。
-- ✅ **确不受影响**:`<online>/<count>`(按 sid 计数,一 sid N 名仍一成员);self-skip(`from_sid`);death-GC 按 sid 清(死会话其全部名由 `gcAliasClaims` 逐字段独立回收)。
-- ⚠️ **房间成员展示**:`list_room_members` 经 `aliasForSession`(sid→单名)→ 接管名不会在房间成员里显示,只显主名(presence-可见性目标在房间面**部分未达**,记为已知 gap)。
-
-## 7. 待定小项（施工时定）
-
-1. **讨回兜底**:原主讨名时持有者已离线 → 超时/自动释放策略。
-2. **持名上限**:一个 sid 可累积多少接管名?无界 vs 设帽(self 存名集后全表扫描成本已消,但 `names[]` 仍可能膨胀)。
-3. **多名 persona 提示**:接管者 SessionStart/persona 是否告知「你还持有 X」,免得收到发给 X 的消息困惑。
-4. **族谱有界策略**:LTRIM 固定条数 vs 时间 retention。
-5. **对端通知(审查 MEDIUM)**:是否给**原主的通信对象**发 presence「X 已易手 / A 现名 new-name」——否则 resumed-A 改名后,只知它为 X 的人都够不到它(寻址孤儿)。
+**仍待确认**:Redis 拓扑(单节点 vs Cluster hash-tag,§3.3)以最终部署为准。
 
 ## 8. 非目标
 
-- **不**做消息迁移、**不**做按别名键控信箱、**不**做并发竞争消费队列。
-- **不**改 `from_sid`/self-skip/房间计数的 sid 基础语义。
+不做消息迁移、不做按别名键控信箱、不做并发竞争消费队列;不改 `from_sid`/self-skip/房间计数的 sid 基础语义;不做对端广播通知、不做地址层别名转发(resumed-A 自行重联)。
 
 ## 9. 协调约束
 
-零迁移使 takeover 不碰 inbox/房间游标/投递,与 crimson-bear「统一房间投递游标 + `collectPending`」重构几乎不重叠。但根层动 `session.mjs`(self 名集)/`sessions.mjs`(presence)/`identity.mjs`(resume)/`alias-claim`+`AliasStore`(谓词+族谱 Lua)/`heartbeat.mjs`(别名存活)/`intercom-server.impl.mjs`(工具注册)。施工时 `list` 协调 `intercom-server.impl.mjs`、presence 两处共享文件。
+零迁移使 takeover 不碰 inbox/房间游标/投递,与 crimson-bear 投递重构几乎不重叠。但根层动 `session.mjs`(names[]+BEAT_LUA)/`sessions.mjs`(presence)/`identity.mjs`(resume)/`alias-claim`+`AliasStore`(谓词+族谱+重申 Lua)/`heartbeat.mjs`(别名存活)/`intercom-server.impl.mjs`(工具注册)。施工时 `list`/presence 与 `intercom-server.impl.mjs` 协调共享文件。
 
-## 10. 安全性（如实声明，审查校正）
+## 10. 安全性（如实声明）
 
-**takeover 授予发起者(或其指定 `to`)对该别名所有未来 p2p 私信的重路由+截获能力**——任意同伴可把离线 A 的名指向自己,A 的通信对象今后发给该名的私信**直接进接管者信箱、从不进 A 的信箱**。这与「`query(as=)` 读已落库旧信」是**两种不同权力**:read-past(已有)vs intercept-future(本特性新增的 MITM)。**审查决定:在信任仓库模型下接受,仅以族谱审计(发起者 `by` + version→sid)兜底问责。** 不加同意/限 to=self 等门。
+**takeover 授予发起者(或其 `to`)对该别名所有未来 p2p 私信的重路由+截获**——任意同伴可把离线 A 的名指向自己,A 的通信对象今后发给该名的私信**直接进接管者信箱、从不进 A 的信箱**。这是 intercept-future(新增 MITM),区别于「`query(as=)` 读已落库旧信」的 read-past。**裁定:信任仓库模型下接受,以族谱审计(`by` + version→sid)问责。** 通知面:**仅 A 本人在 resume 时被告知(被夺名 + 发起者)**;对端不被广播(用户裁定),A 自行重联。抖动即死亡即可抢占,亦为接受语义。
 
-## 11. 对抗审查改了什么（2026-06-25 溯源）
+## 11. 对抗审查改了什么（两轮，溯源）
 
-三路对抗审查(架构契合 / 并发原子 / 语义安全)相对初稿的硬化:① self 形态由「单主名」改「存名集」(连带消解反向索引);② takeover 谓词由「纯 offline」改「默认宽限 + `force` 越限」;③ resume 由「读式重申」改「version-CAS 重申」(根除脑裂);④ 族谱 append 由 JS RMW 改「与 preempt 同 EVAL 原子」+ 独立有界历史键;⑤ `to` 在线门由 §7 脚注升为硬前置;⑥ 补 `heartbeat.mjs` 别名存活函数须 sid 化、`list` 按 sid 折叠、reply-default-X 的查找流与回退、takeover 单发不循环;⑦ 安全性如实声明 intercept-future(不再用「query 本就能读」搪塞);⑧ 接受 `query(as=old_sid)` 30 天硬断崖。
+**第一轮**(架构/并发/语义):self 由「单主名」→「存名集」(消解反向索引);谓词「纯 offline」→「默认宽限 + force」;resume「读式」→「CAS 重申」;族谱 append → 与 preempt 同 EVAL 原子 + 独立有界历史键;`to` 在线门升硬前置;补 heartbeat 别名存活 sid 化、list 按 sid 折叠、reply-default-X 回退、takeover 单发;安全性如实声明 intercept-future;接受 30 天断崖。
+
+**第二轮**(硬化自身的回归):① `names[]` 收编「无处跑」→ **改 names 为独立 per-sid SET、takeover call 内同步 `SADD`**(无 beat 收编、无推迟;丢名者仅在自己 resume 时清自身 SET);② CAS 重申每次涨版污染审计 → **「重申不涨版」Lua + `expected` 取 self 快照(防 TOCTOU 偷回)**;③ force 是戏法 → **裁定接受「抖动=死亡=可抢占」、无冷却,唯靠族谱**;④ B 被指派名 → 接管 call 内同步 SADD 已更新其 SET,`wake` 仅作认知通知 + persona 枚举 names[];⑤ **`by` 审计字段是空气 → G1 强制补**(server 注入 `from_sid`,§10 据此问责);⑥ 持名上限:**无 force=4 / force 无上限**;⑦ 讨回:死可抢回/活需主动送出;⑧ 对端仅通知 A 本人、不广播;⑨ self-takeover no-op;⑩ 族谱**持久**(独立别名/会话生命周期、别名 GC 后仍留)、LTRIM 200 硬顶、**与消息 30 天断崖解耦**;⑪ 多键 EVAL 须单节点/hash-tag。
