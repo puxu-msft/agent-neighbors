@@ -29,7 +29,7 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
           { type: "session.error", message: String(line.result ?? "error") },
           { type: "session.status_terminated" },
         ];
-      return [{ type: "session.status_idle", stop_reason: { type: "end_turn", event_ids: [] } }];
+      return [{ type: "session.status_idle", stop_reason: { type: "end_turn" } }];
     }
     default:
       return [];

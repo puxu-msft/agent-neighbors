@@ -2,7 +2,7 @@ import { Store } from "./store";
 import { Session } from "./session";
 import { makeIdGen } from "./ids";
 import { formatSse, heartbeat } from "./sse";
-import type { MaEvent, SessionObj } from "./types";
+import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot } from "./types";
 
 type Live = { session: Session; subscribers: Set<(e: MaEvent) => void> };
 
@@ -27,7 +27,28 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
     if (m === "POST" && p === "/v1/agents") {
       const b = await readJson(req);
       if (!b?.name || !b?.model) return ERR(400, "invalid_request_error", "name and model are required");
-      const obj = { type: "agent", id: ids("agent"), name: b.name, model: b.model, system: b.system, tools: b.tools, version: "1", created_at: now() } as const;
+      // The client may send `model` as a bare string OR as a `{ id, speed }` object.
+      // The SDK's BetaManagedAgentsModelConfig is always an object, so normalize.
+      const model = typeof b.model === "string"
+        ? { id: b.model, speed: "standard" as const }
+        : { id: b.model.id, speed: b.model.speed ?? "standard" };
+      const obj: AgentObj = {
+        type: "agent",
+        id: ids("agent"),
+        name: b.name,
+        model,
+        version: 1,
+        description: b.description ?? null,
+        system: b.system ?? null,
+        tools: b.tools ?? [],
+        skills: b.skills ?? [],
+        mcp_servers: b.mcp_servers ?? [],
+        metadata: b.metadata ?? {},
+        multiagent: b.multiagent ?? null,
+        created_at: now(),
+        updated_at: now(),
+        archived_at: null,
+      };
       store.putAgent(obj);
       return Response.json(obj);
     }
@@ -40,7 +61,17 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
 
     if (m === "POST" && p === "/v1/environments") {
       const b = (await readJson(req)) ?? {};
-      const obj = { type: "environment", id: ids("env"), name: b.name, config: { type: "cloud" }, created_at: now() } as const;
+      const obj: EnvObj = {
+        type: "environment",
+        id: ids("env"),
+        name: b.name ?? "environment",
+        config: b.config ?? { type: "cloud", networking: { type: "unrestricted" }, packages: {} },
+        description: b.description ?? "",
+        metadata: b.metadata ?? {},
+        created_at: now(),
+        updated_at: now(),
+        archived_at: null,
+      };
       store.putEnv(obj);
       return Response.json(obj);
     }
@@ -55,7 +86,56 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
       const b = await readJson(req);
       if (!b?.agent || !b?.environment_id) return ERR(400, "invalid_request_error", "agent and environment_id are required");
       const id = ids("session");
-      const obj: SessionObj = { type: "session", id, status: "idle", created_at: now(), updated_at: now(), archived_at: null, environment_id: b.environment_id, agent: b.agent, resources: [], metadata: b.metadata ?? {} };
+      // The client sends `agent` as a bare id string OR `{ type, id, version }`.
+      // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the
+      // id, look up the created agent, and embed a snapshot built from it. If the
+      // referenced agent was never created here, synthesize a minimal snapshot.
+      const resolvedId: string = typeof b.agent === "string" ? b.agent : b.agent.id;
+      const found = store.getAgent(resolvedId);
+      const agentSnapshot: SessionAgentSnapshot = found
+        ? {
+            type: "agent",
+            id: found.id,
+            name: found.name,
+            model: found.model,
+            version: found.version,
+            description: found.description,
+            system: found.system,
+            tools: found.tools,
+            skills: found.skills,
+            mcp_servers: found.mcp_servers,
+            multiagent: null,
+          }
+        : {
+            type: "agent",
+            id: resolvedId,
+            name: "agent",
+            model: { id: "unknown", speed: "standard" },
+            version: 1,
+            description: null,
+            system: null,
+            tools: [],
+            skills: [],
+            mcp_servers: [],
+            multiagent: null,
+          };
+      const obj: SessionObj = {
+        type: "session",
+        id,
+        title: b.title ?? null,
+        status: "idle",
+        created_at: now(),
+        updated_at: now(),
+        archived_at: null,
+        environment_id: b.environment_id,
+        agent: agentSnapshot,
+        resources: [],
+        outcome_evaluations: [],
+        stats: {},
+        usage: {},
+        vault_ids: b.vault_ids ?? [],
+        metadata: b.metadata ?? {},
+      };
       store.putSession(obj);
       const subscribers = new Set<(e: MaEvent) => void>();
       const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: (e) => {
@@ -136,13 +216,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
         if (!["user.message", "user.interrupt", "interrupt"].includes(ev?.type))
           return ERR(400, "invalid_request_error", `unsupported event type: ${ev?.type}`);
       }
+      const echoedEvents: MaEvent[] = [];
       for (const ev of events) {
         const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev };
         store.appendEvent(mm[1], echoed);
+        echoedEvents.push(echoed);
         for (const sub of l.subscribers) sub(echoed);
         await l.session.send(ev);
       }
-      return Response.json({ ok: true });
+      return Response.json({ data: echoedEvents });
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);

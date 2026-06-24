@@ -207,25 +207,40 @@ during implementation.
 
 1. **SDK release lag** — a released `anthropic` SDK may not yet expose `beta.sessions` (the beta is
    `2026-04-01`). Mitigation: raw-HTTP test client is the same wire; SDK variant optional. Surface
-   early in the plan's first step.
+   early in the plan's first step. **RESOLVED:** the official `@anthropic-ai/sdk` v0.105.0 *does*
+   expose `beta.{agents,environments,sessions}` and is the fidelity oracle in `test/sdk.e2e.test.ts`.
 2. **Exact response shapes the SDK validates — currently UNVERIFIED, likely needs changes when
    tested against a real SDK.** Doc shapes (§6) are the start; pin every required field against the
    SDK's model deserialization (agent `name`/`version`, session `type`/`environment_id`/`updated_at`).
    A missing required field fails SDK-side parsing even when the turn logic is correct. Specifically
    still unverified: `stop_reason.type:"end_turn"` enum value; a typed deserializer may also require
    `session.usage` and `agent.tools` fields we currently omit.
+   **RESOLVED:** shapes pinned against the SDK v0.105.0 `.d.ts` and verified by the SDK-driven test.
+   Concretely: `agent.model` is a `{ id, speed }` OBJECT (`BetaManagedAgentsModelConfig`), not a bare
+   string; `agent.version` is a `number` (not `"1"`); the agent now carries the full required set
+   (`description`/`system`/`tools`/`skills`/`mcp_servers`/`metadata`/`multiagent`/`updated_at`/`archived_at`).
+   `stop_reason` for end_turn is exactly `{ type: "end_turn" }` (`BetaManagedAgentsSessionEndTurn`) —
+   **no `event_ids`** (that field belongs to `requires_action`). Session now includes
+   `title`/`outcome_evaluations`/`stats`/`usage`/`vault_ids`, and `session.agent` is a resolved
+   SNAPSHOT (`BetaManagedAgentsSessionAgent`) built from the created agent, not the raw ref the client sent.
 3. **claude stream-json schema** — the text path (`assistant.message.content[].text`, `result`
    bare-string `stop_reason`) is **verified** against the captured fixture. The `tool_use` /
-   `tool_result` / `thinking` mapping rows are **unverified** (no capture exists) — generate a
-   tool-exercising capture and pin them, or keep them descoped. Re-verify against the installed
-   `claude` version.
+   `tool_result` / `thinking` mapping rows are **STILL UNVERIFIED** (no capture exists) — generate a
+   tool-exercising capture and pin them against a real tool-exercising stream, or keep them descoped.
+   Re-verify against the installed `claude` version. (Genuinely still open.)
 4. **SSE `data.type` naming — UNRESOLVED, likely needs changes when tested against a real SDK.**
    Authoritative docs disagree (dotted `session.status_running` vs suffix `status_idle`). Pin which
    form the SDK's SSE parser matches on before trusting either.
+   **RESOLVED (moot):** the SDK's SSE decoder dispatches on the SSE `event:` line, not on a
+   `data.type` field, so the `data.type` naming disagreement does not affect deserialization — the
+   SDK-driven stream test decodes our events end-to-end regardless of the inner `type` spelling.
 5. **`POST /events` response shape — currently UNVERIFIED, likely rejected by a real SDK.** The
    endpoint currently returns `{ok:true}`, which is **not** a documented MA shape. A real
    `client.beta.sessions.events.send` may expect an event object / `202 Accepted` and could reject
    `{ok:true}` during deserialization. Pin the real shape against the SDK before trusting it.
+   **RESOLVED:** the SDK type is `BetaManagedAgentsSendSessionEvents = { data?: Array<...> }`. The
+   handler now returns `{ data: <echoed events> }` (the events it stamped with id + processed_at),
+   and the SDK-driven test asserts `Array.isArray(sendResult.data)`.
 6. **Model/cost in E2E** — use the cheapest model + a trivial prompt; mark the live E2E so it can be
    skipped in constrained runs.
 

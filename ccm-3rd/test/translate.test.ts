@@ -11,7 +11,7 @@ test("assistant text block -> agent.message with text from message.content[].tex
 test("result success -> status_idle with synthesized stop_reason OBJECT (not claude's string)", () => {
   const out = claudeToMa(resultLine as any);
   expect(out).toEqual([
-    { type: "session.status_idle", stop_reason: { type: "end_turn", event_ids: [] } },
+    { type: "session.status_idle", stop_reason: { type: "end_turn" } },
   ]);
   expect((out[0] as any).stop_reason).not.toBe("end_turn");
 });

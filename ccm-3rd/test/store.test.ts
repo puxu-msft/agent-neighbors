@@ -4,7 +4,23 @@ import type { MaEvent } from "../src/types";
 
 test("put/get round-trips agents, envs, sessions", () => {
   const s = new Store();
-  s.putAgent({ type: "agent", id: "agent_1", name: "n", model: "m", version: "1", created_at: "t" });
+  s.putAgent({
+    type: "agent",
+    id: "agent_1",
+    name: "n",
+    model: { id: "m", speed: "standard" },
+    version: 1,
+    description: null,
+    system: null,
+    tools: [],
+    skills: [],
+    mcp_servers: [],
+    metadata: {},
+    multiagent: null,
+    created_at: "t",
+    updated_at: "t",
+    archived_at: null,
+  });
   expect(s.getAgent("agent_1")?.name).toBe("n");
   expect(s.getAgent("missing")).toBeUndefined();
 });

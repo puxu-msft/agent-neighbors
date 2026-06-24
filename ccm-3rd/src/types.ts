@@ -1,35 +1,67 @@
+export type ModelConfig = { id: string; speed?: "standard" | "fast" };
+
 export type AgentObj = {
   type: "agent";
   id: string;
   name: string;
-  model: string;
-  system?: string;
-  tools?: unknown[];
-  version: string;
+  model: ModelConfig;
+  version: number;
+  description: string | null;
+  system: string | null;
+  tools: unknown[];
+  skills: unknown[];
+  mcp_servers: unknown[];
+  metadata: Record<string, unknown>;
+  multiagent: unknown | null;
   created_at: string;
+  updated_at: string;
+  archived_at: string | null;
 };
 
 export type EnvObj = {
   type: "environment";
   id: string;
-  name?: string;
-  config: { type: "cloud" };
+  name: string;
+  config: unknown;
+  description: string;
+  metadata: Record<string, unknown>;
   created_at: string;
+  updated_at: string;
+  archived_at: string | null;
 };
 
 export type SessionStatus = "running" | "idle" | "rescheduling" | "terminated";
 
+/** Resolved snapshot of an agent embedded in a session (SDK BetaManagedAgentsSessionAgent). */
+export type SessionAgentSnapshot = {
+  type: "agent";
+  id: string;
+  name: string;
+  model: ModelConfig;
+  version: number;
+  description: string | null;
+  system: string | null;
+  tools: unknown[];
+  skills: unknown[];
+  mcp_servers: unknown[];
+  multiagent: unknown | null;
+};
+
 export type SessionObj = {
   type: "session";
   id: string;
-  title?: string;
+  title: string | null;
   status: SessionStatus;
   created_at: string;
   updated_at: string;
   archived_at: string | null;
   environment_id: string;
-  agent: unknown;
+  agent: SessionAgentSnapshot;
   resources: unknown[];
+  outcome_evaluations: unknown[];
+  stats: Record<string, unknown>;
+  usage: Record<string, unknown>;
+  vault_ids: unknown[];
   metadata: Record<string, unknown>;
 };
 
