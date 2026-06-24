@@ -82,7 +82,7 @@ takeover 不搬。`query(as=old_sid)` 读旧**消息**,old_sid 从 §3.3 族谱�
 ## 7. 已定细则（裁决）
 
 - **持名上限**:**不用 force 时帽 4**、超则拒绝(「先释放一个 / 或用 force」);**用 force 无上限**(force 既越宽限亦越名集上限——大规模主管显式 force、自担 resume 的 O(names) CAS 扇出成本)。**绝不驱逐**(会重造黑洞)。
-- **persona 提示**:names HASH 已在 call 内同步更新(§2),故 wake **仅为认知**——接管时经独立已验证的 `send(wake:true)` 告诉 B「你现持有 X(接管自 A)」,免其收到发给 X 的信困惑;`personaBlock`/自见视图枚举全 `names`(每名附 `acquired_ts` + `source`,§2)。
+- **persona 提示**:names HASH 已在 call 内同步更新(§2),故 wake **仅为认知**——接管时经独立已验证的 `send(wake:true)` 告诉 B「你现持有 X(接管自 A)」,免其收到发给 X 的信困惑;`personaBlock`/自见视图枚举全 `names`(每名附 `acquired_ts` + `source`,§2)。注:新投递契约 at-most-once 下该 wake 注入可能偶尔少一次,但**无碍**——names HASH 已同步生效、通知消息仍留 B inbox 可 query,wake 本就只作认知。
 - **族谱有界**:见 §3.3(**LTRIM 200;持久,与消息 30 天断崖解耦**)。
 - **对端通知**:**只通知 A 本人**(resume 时告知被夺名 + 发起者),**不向项目室/任何其他人广播**;A 可主动 `query`/查族谱后自行重联其通信对象。
 - **讨回**:见 §5(死则可抢回 / 活则需主动送出)。
@@ -95,7 +95,9 @@ takeover 不搬。`query(as=old_sid)` 读旧**消息**,old_sid 从 §3.3 族谱�
 
 ## 9. 协调约束
 
-零迁移使 takeover 不碰 inbox/房间游标/投递,与 crimson-bear 投递重构几乎不重叠。但根层动 `session.mjs`(主名 + 另立 names HASH)/`sessions.mjs`(presence)/`identity.mjs`(resume + claim 写 names/族谱)/`alias-claim`+`AliasStore`(谓词+族谱+重申 Lua)/`heartbeat.mjs`(别名存活)/`intercom-server.impl.mjs`(工具注册)。施工时 `list`/presence 与 `intercom-server.impl.mjs` 协调共享文件。
+**前置已清(2026-06-25,经 crimson-bear 核准)**:统一投递游标重构已全部落地(`3e4868f` claim-then-emit,至 `6a00075`、562 测试绿)。三点确认:① **§4 的 `query(as=old_sid)` 离线消息恢复不受 at-most-once 翻转影响**——离线会话无投递面在跑 → 消息恒留 `inbox:new`、永不 claim;即便 claim-then-emit-fail 也只少注入一次活上下文、存储层不丢(new∪cur / room 流仍 query 得到);② `gc.mjs`(其改单游标 read/write/delete)与 `intercom-server.impl.mjs`(其加 list 待处理块)已稳定,takeover 的 `gcAliasClaims` 族谱回收 + 工具注册与之**不碰、可叠加**;③ `members()`/`memberCount()` 签名零改动。
+
+零迁移使 takeover 不碰 inbox/房间游标/投递。根层动 `session.mjs`(主名 + 另立 names HASH)/`sessions.mjs`(presence)/`identity.mjs`(resume + claim 写 names/族谱)/`alias-claim`+`AliasStore`(谓词+族谱+重申 Lua)/`heartbeat.mjs`(别名存活)/`intercom-server.impl.mjs`(工具注册,与 list 区块不碰、叠加)。
 
 ## 10. 安全性（如实声明）
 
