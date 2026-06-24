@@ -56,7 +56,8 @@ docs/
   managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend) + the 3-layer stack (Form C)
   enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
   spec.md                        detailed spec of the enhanced agent/server
-  plan.md                        multi-stage implementation plan
+  plan.md                        multi-stage implementation plan (v1 = faithful adapter; v2 deferred)
+  implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
 poc/                             validating experiment (run stock adapter via ACP + shim)
 src/                             implementation (per plan; added in later stages)
 ```

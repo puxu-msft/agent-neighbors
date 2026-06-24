@@ -64,7 +64,17 @@ the closest pairing of the three — differing only as *open standard* vs *propr
 
 Deepest convergences: **both use `end_turn`** for a normal turn end; the **permission gate** is the
 same shape (`request_permission` ≈ `requires_action` + `tool_confirmation`); and both reuse
-Anthropic/MCP content-block JSON. (Pinning MA's `stop_reason` to the object `{type:"end_turn"}` — *not*
+Anthropic/MCP content-block JSON.
+
+**MA `stop_reason` → ACP mapping (resolving the `turn end` row).** MA's idle reasons are *not* all
+ACP turn-ends — a Form-C adapter maps them as: `end_turn` → ACP `end_turn` (real turn end);
+**`requires_action` → NOT a stopReason** — it's the permission/custom-tool *pause*, so the adapter
+issues `session/request_permission` (or the custom-tool round-trip) and the ACP prompt **stays open**
+(the turn resumes on `user.tool_confirmation`); `retries_exhausted` → ACP `max_turn_requests` (or
+`internalError` if surfaced as a hard error). So MA's `requires_action` lands on the *permission*
+row, and only `end_turn`/`retries_exhausted` are genuine ACP turn-terminators.
+
+(Pinning MA's `stop_reason` to the object `{type:"end_turn"}` — *not*
 the bare string the binary emits — was a real fidelity point in the `exp/managed-agents` backend; it
 lands exactly on ACP's `end_turn`.)
 
@@ -96,9 +106,10 @@ A `claude-acp` agent whose backend is a **Managed Agents session** instead of a 
   cron `deployment`s, `self_hosted` environments — surface these to enhanced clients via `_meta`.
 - **Fidelity is actually easier here than over the SDK**: MA already emits structured
   `span.model_request_end.model_usage` (cache tokens, per-model) and explicit `session.status_*`
-  lifecycle as first-class events — much of the "12 dropped classes" the SDK abstracts is native on
-  the MA wire. The enrichment job shifts from *recovering* dropped data to *mapping* rich data into
-  ACP + `_meta`.
+  lifecycle as first-class events — much of the **dropped richness** the SDK abstracts (see
+  [`official-adapter-analysis.md`](official-adapter-analysis.md), a re-derived list, not a fixed "12")
+  is native on the MA wire. The enrichment job shifts from *recovering* dropped data to *mapping*
+  rich data into ACP + `_meta`.
 - **Cost:** remote, proprietary, beta, version-fragile; per-turn billing draws your org limits.
 
 ### The three-layer local stack (via `exp/managed-agents`)
