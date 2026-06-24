@@ -92,6 +92,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
       const stream = new ReadableStream({
         start(ctrl) {
           const enc = new TextEncoder();
+          // Prime the stream so the client's fetch() resolves and this subscriber
+          // is registered before any subsequent POST drives session events. Without
+          // an immediate first byte, Bun's loopback fetch() never resolves the
+          // response promise, so the caller would block before it can register.
+          ctrl.enqueue(enc.encode(heartbeat()));
           const push = (e: MaEvent) => ctrl.enqueue(enc.encode(formatSse(e.type, e)));
           l.subscribers.add(push);
           const hb = setInterval(() => ctrl.enqueue(enc.encode(heartbeat())), 15000);
