@@ -93,3 +93,11 @@ t('房间省略 wake → 默认 wake:false', async () => {
   const m = await roomMsg('dev', 'rmsg')
   assert.ok(!m.wake, '房间省略 wake 应默认不唤醒（惊群守卫）')
 })
+
+t('房间显式 wake:true → 覆盖默认', async () => {
+  await registerActive('amber-fox', 'sidA')
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await sendMessage({ from: 'amber-fox', fromSid: 'sidA', to: '#dev', body: 'rmsg', wake: true })
+  const m = await roomMsg('dev', 'rmsg')
+  assert.equal(m.wake, true, '显式 wake:true 应覆盖房间默认')
+})
