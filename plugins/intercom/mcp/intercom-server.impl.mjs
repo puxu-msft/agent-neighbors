@@ -181,9 +181,9 @@ async function lockUnsubscribeText({ op, path }) {
 }
 
 export const handlers = {
-  // 薄委托：发送逻辑唯一实现在 lib/send-core.mjs（channel 的 reply 也走它）。
+  // 薄委托：发送逻辑唯一实现在 lib/send-core.mjs。
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
-  // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from），与 channel reply 对称。
+  // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from）。
   async send(a) {
     const sid = sessionId()
     const from = await resolveAlias(sid, aliasResolveBudget())
@@ -452,7 +452,7 @@ export function buildServer() {
   return server
 }
 
-// MCP-beat（§9）：chat server 寿命≈会话 → 周期 beat 作**单一存活源**（取代 idle-rewake 的 ambient beat）。
+// MCP-beat（§10.1）：合并 server（含推送泵）寿命≈会话 → 周期 beat 作**唯一存活源**（取代 idle-rewake 的 ambient beat、及钩子活动 beat）。
 // SessionStart 仍打首次 beat 作冷启播种（server 冷启 >30s 期间靠它可寻址）；本循环续命。
 // **不 unref**：beat 须随会话常驻（exitOnDisconnect 在断开时主动 process.exit，活着时 beat 钉住事件循环、与之兼容）。
 // 抽出为可测函数：连接后立即一拍 + 周期 tick；返回 timer（便于测试清理）。sid 缺失 → 不武装（返回 null）。
@@ -476,7 +476,7 @@ export async function runStdio() {
   const server = buildServer()
   await server.connect(transport)
   exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；防 WSL/init 下孤儿累积)
-  startBeatLoop(sessionId()) // MCP-beat：单一存活源（§9）——合并后 beat 与推送泵同进程，存活即诚实地反映「可收推送」
+  startBeatLoop(sessionId()) // MCP-beat：唯一存活源（§10.1）——合并后 beat 与推送泵同进程，存活即诚实地反映「可收推送」
   // 武装 channel 推送泵：fire-and-forget，工具面在 connect 后即可用、不被别名解析阻塞。
   armChannelPump(server, sessionId()).catch(() => {})
 }

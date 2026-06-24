@@ -8,7 +8,7 @@ import { startBeatLoop } from '../mcp/intercom-server.impl.mjs'
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
-// MCP-beat（§9）：chat server 周期 beat 作单一存活源（取代 idle-rewake ambient beat）。
+// MCP-beat（§10.1）：合并 server 周期 beat 作唯一存活源（取代 idle-rewake ambient beat、及钩子活动 beat）。
 // startBeatLoop 抽出便于测：① 立即一拍刷新 beat_ts；② 周期续命；③ 无 sid → 不武装（返回 null）。
 const NS = 'test-mcp-beat'
 

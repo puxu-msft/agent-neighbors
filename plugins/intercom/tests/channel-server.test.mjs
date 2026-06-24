@@ -268,7 +268,7 @@ t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不�
 })
 
 t('pump 初始化基线：join 把 chan 水位设为加入瞬间广播 max（不重放积压）', async () => {
-  // 验 join 基线=加入瞬间项目室 max → pump 在水位已是 max 时不重推积压（B2：基线由 join 建，非 runChannel 重置）。
+  // 验 join 基线=加入瞬间项目室 max → pump 在水位已是 max 时不重推积压（B2：基线由 join 建，非 armChannelPump 武装时重置）。
   const sid = 'sid-base'
   await writeSelf(sid, 'amber-fox')
   await seedBroadcast(bcast('01OLD', 'backlog', true)) // seq=1，在 join 前

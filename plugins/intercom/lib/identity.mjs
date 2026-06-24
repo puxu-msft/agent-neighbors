@@ -88,7 +88,7 @@ export function ensureSessionRegistered(sid) {
 // 别名启动竞态 + 自愈：.self 记录由 SessionStart 钩子写,MCP server 启动时可能尚未就绪(或冷启竞态那一发没打中)。
 // 先短轮询现有记录(给在途 SessionStart 一点时间,默认 tries=8 gapMs=250≈2s)；仍无 → 调 ensureSessionRegistered
 // 自己注册并返回 alias(自愈)。终态绝不返回 null（除非 sid 缺失或 redis 真不可达时 ensureSessionRegistered 抛）——
-// 「别名尚未就绪」失败模式自此消失。两个 server 共用做懒解析：reply/send/status/lock 都不信任模型给的 from,
+// 「别名尚未就绪」失败模式自此消失。合并 server 的 send/status/query/lock 共用做懒解析：都不信任模型给的 from,
 // 而是从注入的 sid 解析后注入。
 export async function resolveAlias(sid, { tries = 8, gapMs = 250 } = {}) {
   if (!sid) return null

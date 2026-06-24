@@ -1,4 +1,4 @@
-// node: 零依赖 bootstrap 助手——确保运行时依赖就绪（C′ 范式命门）。两个 server 入口共用，防漂移。
+// node: 零依赖 bootstrap 助手——确保运行时依赖就绪（C′ 范式命门）。MCP server 入口（合并后唯一的 intercom-server.mjs）用，防漂移。
 // 顶层只 import node: 与 lib/depskey.mjs + mcp/_ensure-deps-core.mjs（皆零第三方），故在依赖尚未安装时
 // 加载本模块绝不崩。
 import { existsSync } from 'node:fs'

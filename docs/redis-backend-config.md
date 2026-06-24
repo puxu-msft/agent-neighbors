@@ -50,10 +50,10 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
   ```
 
 设好后 Claude Code 自动把它注入为 `CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND`，**同时到达**：
-- 两个 MCP server（`chat` 与 `channel`）——`.mcp.json` 的 `env` 里也用 `${user_config.STORAGE_BACKEND}` **显式转发**（双保险）；
+- MCP server（合并后唯一的 `chat`，含工具 + channel 推送泵）——`.mcp.json` 的 `env` 里也用 `${user_config.STORAGE_BACKEND}` **显式转发**（双保险）；
 - 所有钩子脚本（进程环境继承）。
 
-> ⚠️ 关键：必须让两条投递路径（MCP server + 钩子）看到**同一个** Redis 地址。用 userConfig（如上）天然满足；若你改用手动 export 环境变量，务必 export 到**整个会话进程环境**，否则会出现「钩子连一个 Redis、channel server 连另一个」的分裂。
+> ⚠️ 关键：必须让两条投递路径（MCP server + 钩子）看到**同一个** Redis 地址。用 userConfig（如上）天然满足；若你改用手动 export 环境变量，务必 export 到**整个会话进程环境**，否则会出现「钩子连一个 Redis、MCP server 连另一个」的分裂。
 
 ---
 

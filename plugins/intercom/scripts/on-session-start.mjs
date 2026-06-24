@@ -10,10 +10,10 @@ const sid = input.session_id
 if (!sid) process.exit(0)
 await assertBackendOrExit('on-session-start') // 配 redis 但不可达 → 优雅退出，不阻塞会话启动
 
-// 别名注册序列经 ensureSessionRegistered(§6/§9):readSelf→re-claim 或 pickAndClaimAlias→writeSelf→joinProjectRoom。
+// 别名注册序列经 ensureSessionRegistered(§6/§10.1):readSelf→re-claim 或 pickAndClaimAlias→writeSelf→joinProjectRoom。
 // 与本钩子内联三段等价(逐字搬入 identity.mjs)；MCP server 的 resolveAlias 自愈共用同一函数,故 SessionStart 那一发
 // 若没打中(冷启竞态优雅退出)时,首次工具调用会自愈补上同样的注册——单发不再是唯一注册时机。
-// 这个 writeSelf 的 beat_ts 即 §9 的「SessionStart 冷启播种」:chat MCP server 冷启可能 >30s(首次 npm ci),
+// 这个 writeSelf 的 beat_ts 即 §10.1 的「SessionStart 冷启播种」:合并 MCP server 冷启可能 >30s(首次 npm ci),
 // 期间无 MCP-beat;此处先播种 beat 使会话在 server 起来前也可寻址,server 起后由其周期 beat 续命。
 const alias = await ensureSessionRegistered(sid)
 

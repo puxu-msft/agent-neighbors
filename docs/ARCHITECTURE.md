@@ -168,7 +168,7 @@
 
 ### 10.1 存活：chat MCP server 单一 beat 源
 
-chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-disconnect.mjs`）连接后起一个**周期 `beat(sid)`（~15s，`startBeatLoop`）作单一存活源**——"server 活"是比 pid 更准的存活信号，取代旧钩子/idle-rewake 的全部 beat 点。**beat interval 不 unref**（随会话常驻；`exitOnDisconnect` 在断开时主动 `process.exit`、活着时 beat 钉住事件循环，二者兼容）。**SessionStart 仍打首次 beat 作冷启播种**（`writeSelf` 原子建 `beat_ts`）：chat server 冷启可能 >30s（首次 `npm ci`），期间靠它可寻址，server 起来后周期 beat 续命。真值源仍是 SessionStore 的 liveness 记录（Redis、服务端时钟）。**已知降级**：chat server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢（靠 `LOCK_HOLD_TTL` 兜底）。
+chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-disconnect.mjs`）连接后起一个**周期 `beat(sid)`（~15s，`startBeatLoop`）作单一存活源**——"server 活"是比 pid 更准的存活信号，取代旧钩子/idle-rewake 的全部 beat 点。**beat interval 不 unref**（随会话常驻；`exitOnDisconnect` 在断开时主动 `process.exit`、活着时 beat 钉住事件循环，二者兼容）。**SessionStart 仍打首次 beat 作冷启播种**（`writeSelf` 原子建 `beat_ts`）：chat server 冷启可能 >30s（首次 `npm ci`），期间靠它可寻址，server 起来后周期 beat 续命。真值源仍是 SessionStore 的 liveness 记录（Redis、服务端时钟）。**钩子不再打 beat**（合并后 online/ENGAGED 据合并 server 的 beat 诚实反映「server 活＝能收 wake:true 推送」；详见 §6 与 `scripts/on-post-tool-use.mjs`）。**已知降级**：① server 独立 beat 永新鲜 → 卡死会话被判 ENGAGED、死者锁/别名回收变慢（靠 `LOCK_HOLD_TTL` 兜底）；② 「server 死、CC 活」仅降到 AMBIGUOUS（本机 pid 快路径仍视活），要彻底判死需叠加 server-PID 校验（**未实现**的 follow-up）。
 
 ### 10.2 `lock(wait=true)`：同步阻塞 MCP handler + 失败重试（CRITICAL）
 

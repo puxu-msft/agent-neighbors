@@ -217,3 +217,16 @@
   - **保留**：仓库目录名 `neighbors`（本地 checkout 路径，未在本次范围）、`docs/archive/**`·`docs/superpowers/**` 历史快照、记忆库 `docs/memory/*.md` 文件名（冻结防断 `[[]]` 链）与其产品散文（recall 层）。
 
 升级须知：本次改了插件名 + marketplace 名，须**重新 `add`/`load` 为 `intercom@intercom-marketplace`**（等同一次插件重装）。480 测试绿。
+
+---
+
+## 合并 `channel` 推送泵进 `chat` 为单一 MCP server · 存活收口单 beat 源（06-24）
+
+> **推翻 06-17「合并 `neighbors-channel`（留两 server）」的「留两 server」决定**：当时合并插件但保留 `chat`+`channel` 两进程；本次进一步把两进程合一。
+
+### Changed
+- **`channel` 推送泵并入 `chat` 单一 MCP server**：删除独立 `channel` server 与其入口 `mcp/channel-server.mjs`、`.mcp.json` 的 `channel` 条目。`chat` server 现于构造期声明 `experimental.claude/channel` 能力（与 `registerTool` 自动声明的 `tools` 能力 SDK-merge 并存），`runStdio` 在 `connect` 后 fire-and-forget `armChannelPump(server, sid)` 武装推送泵。`channel-server.impl.mjs` 退化为泵引擎模块（导出 `pump`/`subscribeKeyspace`/`armChannelPump`，不再自建/连接 server）。**server 名仍 `chat`，工具名 `mcp__plugin_intercom_chat__*` 零变化**。动机：beat（存活）与推送泵从此同源——`online`/ENGAGED 诚实反映「合并 server 活＝能收 `wake:true` 推送」，消解了 beat 信号在「能收推送」与「能动手」两问题间的过载（该过载本源于原两进程可独立故障）。参照实现：claude-relay 单 server 即 `tools` + `claude/channel` 并存。门控 server 粒度白名单从 `server:channel`→`server:chat`。
+- **移除 `on-post-tool-use` 的活动 beat**：合并后 `startBeatLoop`（~15s）是唯一续命存活源；钩子再按工具活动续命会在「server 死、CC 仍跑别的工具」时把会话假续成 ENGAGED（实则收不到推送），破坏合并刚换来的诚实。删除后 ENGAGED 只由合并 server 的 beat 驱动；SessionStart 的 `register` 播种保留（身份引导 + 一次性自过期冷启种子，非续命）。`UserPromptSubmit` 钩子早已不 beat，本次收口最后一个漏网点。
+- **已知降级（未变 + 新增）**：① server 独立 beat 永新鲜 → 卡死会话仍被判 ENGAGED（`LOCK_HOLD_TTL` 兜底）；② 「server 死、CC 活」仅降到 AMBIGUOUS（本机 pid 快路径仍视活）——要做到「pump 死→真 offline」需叠加「记 server PID + 读取侧 `process.kill` 校验」，列为 follow-up（未实现）。
+
+526 测试全绿（新增「合并 server 同时协商 tools + claude/channel」真 SDK 握手断言）；过独立对抗复审（SDK 源码确认 `registerCapabilities` 为 merge、武装段与原 `runChannel` 字节等价、错误隔离完备）。

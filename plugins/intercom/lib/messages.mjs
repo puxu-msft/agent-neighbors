@@ -15,7 +15,7 @@
 //     re-acquire 警告三变体 / 自律提醒两变体(DELIVERY_REMINDER vs PERSONA_REPLY_NOTE) /
 //     行格式两变体(deliverLine vs queryLine) / re-arm 三前缀 / MISSING_FROM 谱系。
 //
-// 纯 lib 依赖（timefmt + config + vendored eta，无第三方包），故两个 MCP server 与裸钩子 scripts 均可直接导入。
+// 纯 lib 依赖（timefmt + config + vendored eta，无第三方包），故 MCP server 与裸钩子 scripts 均可直接导入。
 import { nowStamp } from './timefmt.mjs'
 import { lang } from './config.mjs'
 import { Eta } from './vendor/eta.mjs'
@@ -301,5 +301,5 @@ ${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
 })
 export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/query 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
 
-// ════════ channel-server 报错（channel-server.mjs） ════════
+// ════════ 工具别名懒解析报错（chat 的 send/status/query/lock 用） ════════
 export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // chat 的 send/status/query/lock 别名懒解析超预算时抛

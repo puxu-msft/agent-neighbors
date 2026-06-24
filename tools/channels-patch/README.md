@@ -28,8 +28,8 @@
 ## 为什么 neighbors 需要它
 
 neighbors 通过 Claude Code 的 `--channels` 能力，让 MCP server 向运行中的会话
-**主动推送**邻居消息（即 [`mcp/channel-server.mjs`](../../mcp/channel-server.mjs)
-所依赖的入站通道）。官方把 `--channels` 锁在「功能开关 + provider + allowlist」
+**主动推送**邻居消息（即合并后的 `chat` MCP server 声明 `claude/channel` 能力、
+内置推送泵所依赖的入站通道，见 [`plugins/intercom/mcp/channel-server.impl.mjs`](../../plugins/intercom/mcp/channel-server.impl.mjs)）。官方把 `--channels` 锁在「功能开关 + provider + allowlist」
 之后，API key / 第三方代理用户、以及未上架的本地插件/server 都用不了。本工具解除
 这些限制。
 
@@ -251,7 +251,7 @@ Backup   : /home/you/.local/share/claude/versions/<name>.bak
 
 ```bash
 claude --channels plugin:telegram@claude-plugins-official   # 插件通道
-claude --channels server:channel                            # 手动配置的 MCP server 通道
+claude --channels server:chat                               # 手动配置的 MCP server 通道（intercom 合并后即 chat）
 ```
 
 ### macOS 签名
