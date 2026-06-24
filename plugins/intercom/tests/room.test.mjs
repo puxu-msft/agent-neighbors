@@ -319,7 +319,7 @@ t('channel 唤醒门：本轮有 wake:true → 投全部并捎带 wake:false 积
   // channel pump（s2）：本轮有 wake:true → 投 WAKE 并捎带 wake:false 的 bg（piggyback）。
   // （join presence「jade-owl 加入房间」亦 wake:false、亦被捎带——故只断言含 WAKE/bg 且 bg 在 WAKE 后，不钉死全集。）
   const pushed = []
-  await pump(fakeServer(pushed), 's2', 'jade-owl')
+  await pump(fakeServer(pushed), 's2')
   const list = await rs().list('dev')
   const wakeMsg = list.find((m) => m.body === 'WAKE'); const bgMsg = list.find((m) => m.body === 'bg')
   assert.ok(pushed.includes(wakeMsg.id), 'channel 投 wake:true 室消息')
@@ -340,7 +340,7 @@ t('channel 唤醒门：全 wake:false → channel no-op（不投/不前进游标
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg2' }) // wake:false
   // channel pump：本轮无 wake:true → 一条不投（不唤醒空闲 agent），且**不前进单游标**（否则钩子见 ≤游标→漏投）
   const pushed = []
-  await pump(fakeServer(pushed), 's2', 'jade-owl')
+  await pump(fakeServer(pushed), 's2')
   assert.deepEqual(pushed, [], '无 wake:true → channel no-op，一条不投')
   // 游标未前进 → 钩子补投两条 wake:false，无 stranding/无漏投
   const { messages, commit } = await collectPending('s2')
@@ -387,7 +387,7 @@ t('C1：addMember 先写基线再标可见——pump 不回放 SADD→基线窗�
   await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
   // 加入瞬间 pump：基线=加入前 max → 不回放 h1/h2
   const pushed = []
-  await pump(fakeServer(pushed), 's2', 'jade-owl')
+  await pump(fakeServer(pushed), 's2')
   const hist = await rs().list('dev')
   const h1 = hist.find((m) => m.body === 'h1'); const h2 = hist.find((m) => m.body === 'h2')
   assert.ok(!pushed.includes(h1.id) && !pushed.includes(h2.id), '加入不回放 pre-join wake:true 历史')

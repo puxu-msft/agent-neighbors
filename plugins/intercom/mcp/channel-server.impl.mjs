@@ -2,7 +2,6 @@
 // 本模块仅由 intercom-server.impl.mjs（统一 server 的 runStdio）在依赖就绪后动态 import，故顶层 import 必成功。
 import { formatMessages, scanPending } from '../lib/deliver.mjs'
 import { getMessageStore, getRoomStore } from '../lib/storage/index.mjs'
-import { resolveAlias } from '../lib/identity.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 import { getRedisClient, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
 
@@ -36,8 +35,9 @@ async function pushOne(server, m) {
 // 唤醒门（核心）：仅本轮**有可投的 wake:true** 才投递——并捎带本批一切 wake:false 积压（piggyback）；
 //   全 wake:false → no-op（不投/不认领），裸 wake:false 不唤醒空闲 agent、留给钩子补课。
 // H2（self-skip sid 化，§17）：自跳过/越过按 `m.from_sid === sid`（会话稳定身份，别名可回收复用故不按展示名）。
-export async function pump(server, sid, alias) {
-  if (!alias) return
+// **只认 sid**：投递全程 sid-based，不依赖 alias（alias 仅展示用）；故不再有「无别名直接返回」的门。
+export async function pump(server, sid) {
+  if (!sid) return
   // 经 per-sid 进程内锁串行同进程内的并发泵运行（fire-and-forget 多次触发去抖后仍可能交错）。
   // **跨进程**（pump 与 hook 钩子进程）去重不靠锁——靠每条一次原子 CAS 认领（advanceWatermark/claim 返回赢/输）。
   return withKeyLock(`pump:${sid}`, async () => {
@@ -110,11 +110,11 @@ export async function subscribeKeyspace(sid, onEvent) {
 // 由统一 server 的 runStdio（intercom-server.impl.mjs）在 connect 之后调用：武装 channel 推送泵。
 // 不自建/连接 server、不挂 exitOnDisconnect、不做 assertBackendReady——这些已由 chat 的 runStdio 统一负责。
 // server = 已连接的统一 MCP server（其 server.server.notification 用于推送）；sid = 本会话 sid。
-// 连接不被别名解析阻塞：runStdio 以 fire-and-forget 调用本函数，工具面在 connect 后即可用。
+// **只认 sid（不解析/不依赖 alias）**：投递全程 sid-based（信箱 sid-keyed、self-skip 按 from_sid、游标 per-sid），alias 仅
+// 展示用、投递不碰它。故武装**不**等别名就绪——否则启动竞态（alias 还没被 SessionStart 钩子认领）会让这一次性武装早退、
+// 整会话无泵；且会把 channel 存活耦合到 alias 状态（对 alias 接管不利）。sid 进程注入、一进程一身份、永不复用，足够武装。
 export async function armChannelPump(server, sid) {
   if (!sid) { process.stderr.write('[intercom] CLAUDE_CODE_SESSION_ID 未注入；channel 推送禁用。\n'); return }
-  const alias = await resolveAlias(sid)
-  if (!alias) return // 别名未就绪：不武装监听（工具面不受影响，已由 chat 提供）。
   // B2：无独立广播水位基线——项目室 __project__ 的单游标基线由 SessionStart auto-join（joinProjectRoom）建立
   // （join 基线=加入瞬间 max，不回放）。武装不再重置任何游标：room 单游标由 pump 逐条 CAS 认领推进；
   // 私信无游标（靠 maildir claim 去重——channel 与钩子皆按消息自身 wake claim、CAS 单胜出，wake 不分轨）。
@@ -123,7 +123,7 @@ export async function armChannelPump(server, sid) {
   let timer = null
   const debouncedPump = () => {
     if (timer) return
-    timer = setTimeout(() => { timer = null; pump(server, sid, alias).catch(() => {}) }, 50)
+    timer = setTimeout(() => { timer = null; pump(server, sid).catch(() => {}) }, 50)
     timer.unref?.()
   }
   // Redis keyspace 订阅（尽力而为）：新广播/新私信 publish → keyspace 事件 → debouncedPump。
@@ -136,6 +136,6 @@ export async function armChannelPump(server, sid) {
   process.once('SIGINT', cleanup)
   // 短轮询兜底（~2s）：keyspace best-effort、不可靠（§17 平台3 托管 Redis 可能禁通知），
   // 轮询是正确性兜底，并兜住「武装与首推之间的 TOCTOU 间隙」。
-  setInterval(() => { pump(server, sid, alias).catch(() => {}) }, 2000).unref?.()
-  pump(server, sid, alias).catch(() => {})
+  setInterval(() => { pump(server, sid).catch(() => {}) }, 2000).unref?.()
+  pump(server, sid).catch(() => {})
 }

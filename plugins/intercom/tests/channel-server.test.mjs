@@ -101,14 +101,14 @@ t('push：wake:true 私信推一次 + claim(true) 移出 new；第二次不再�
     { id: '01B', ts: 't', from: 'jade-owl', to: 'amber-fox', body: '私信内容', reply_to: null, wake: true })
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 1, '应推一条')
   assert.equal(sent[0].method, 'notifications/claude/channel')
   assert.match(sent[0].params.content, /私信内容/)
   assert.equal(sent[0].params.meta.from, 'jade-owl')
   assert.equal(sent[0].params.meta.id, '01B')
   assert.deepEqual((await listInbox('sid-amber', 'new')).map((m) => m.id), [], 'channel claim(true) → 移出 new')
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 1, '已 claim，第二次不再推')
 })
 
@@ -119,7 +119,7 @@ t('wake:false 私信不由 channel 推（归钩子）', async () => {
     { id: '01F', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'fyi', reply_to: null }) // wake:false
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 0, 'wake:false 私信不经 channel')
   assert.deepEqual((await listInbox('sid-amber', 'new')).map((m) => m.id), ['01F'], '仍在 new（待钩子 claim(false)）')
 })
@@ -134,7 +134,7 @@ t('并发 pump 不重复推送（per-sid 串行）', async () => {
   const server = buildServer()
   const sent = spyNotifications(server)
   // 不在两次之间 await：若无锁，两个泵都先读旧水位→各推一次→重复（len===2）。
-  await Promise.all([pump(server, sid, 'amber-fox'), pump(server, sid, 'amber-fox')])
+  await Promise.all([pump(server, sid), pump(server, sid)])
   const pushed = sent.filter((n) => n.params?.meta?.id === '01OVL')
   assert.equal(pushed.length, 1, '同一消息在并发下应恰好推一次（per-sid 锁串行）')
 })
@@ -146,7 +146,7 @@ t('self-echo 抑制：from_sid===本会话 sid 的消息不推（self-skip 按 s
     { id: '01C', ts: 't', from: 'amber-fox', to: 'amber-fox', body: '自己', reply_to: null, wake: true, from_sid: sid })
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 0, '自己发的（from_sid===sid）不应推')
 })
 
@@ -158,7 +158,7 @@ t('别名回收：from_sid≠本会话 sid 的同名别名私信仍推（不当�
     { id: '01R', ts: 't', from: 'amber-fox', to: 'amber-fox', body: 'S1 旧私信', reply_to: null, wake: true, from_sid: 'sid1' })
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 1, 'from 别名同名但 from_sid=sid1≠本会话 sid → 正常推（别名回收洞已根治）')
   assert.equal(sent[0].params.meta.id, '01R')
 })
@@ -171,7 +171,7 @@ t('别名回收：from_sid≠本会话 sid 的同名别名广播仍推（房间 
     { id: '01RB', ts: 't', from: 'amber-fox', to: 'broadcast', body: 'S1 旧广播', reply_to: null, wake: true, from_sid: 'sid1' })
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.deepEqual(sent.map((n) => n.params.meta.id), ['01RB'], '同名别名旧广播按 from_sid 不跳过，正常推')
 })
 
@@ -182,20 +182,20 @@ t('meta 键安全：所有 meta 键匹配 /^[A-Za-z0-9_]+$/', async () => {
     { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'x', reply_to: null, wake: true })
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 1)
   for (const k of Object.keys(sent[0].params.meta)) {
     assert.match(k, /^[A-Za-z0-9_]+$/, `meta 键 ${k} 须仅含字母数字下划线`)
   }
 })
 
-t('别名竞态：未知 sid 无 .self → pump 无别名直接返回（不推、不崩）', async () => {
+t('未注册 sid（无成员房间、空信箱）→ pump 无可投、不推、不崩（channel 只认 sid，不依赖 alias）', async () => {
   const sid = 'sid-nobody'
   process.env.CLAUDE_CODE_SESSION_ID = sid
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, null)
-  assert.equal(sent.length, 0, '无别名时不应推送')
+  await pump(server, sid) // sid-based：未注册 sid 没加入任何房间、信箱空 → scanPending 空 → 无推送（非因 alias 门）
+  assert.equal(sent.length, 0, '未注册 sid 无可投')
 })
 
 // ── 广播单游标：channel 唤醒门——有 wake:true 才投并捎带 wake:false（piggyback）；全 wake:false → no-op 不前进游标。 ──
@@ -211,7 +211,7 @@ t('pump 唤醒门：本轮有 wake:true → 投全部并捎带 wake:false（pigg
   await seedBroadcast(bcast('01C', 'C-wake', true))
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.deepEqual(sent.map((n) => n.params.meta.id).sort(), ['01A', '01B', '01C'], '有 wake:true → 投 A/C 并捎带 wake:false 的 B（piggyback）')
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 3, '单游标推进到 max _order')
 })
@@ -223,7 +223,7 @@ t('pump 唤醒门：纯 wake=false 广播 → 一条不推，且单游标不前�
   await seedBroadcast(bcast('01S', 'silent', false))
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 0, '无 wake:true → 一条不推（不唤醒空闲 agent）')
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 0, 'no-op 不前进游标（停在 join 基线 0；这条 wake:false 留给钩子投）')
 })
@@ -239,13 +239,13 @@ t('pump claim-then-emit：中间一条 reject → 该条已认领却未投出 = 
   await seedBroadcast(bcast('01C', 'C', true))
   const server = buildServer()
   const sent = spyNotificationsRejecting(server, ['01B'])
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   // A：CAS 抢到 → 投成功；B：CAS 抢到（游标→2）→ pushOne reject → 停（B 已认领、未投出 = 丢）；C 本轮不到。
   assert.deepEqual(sent.map((n) => n.params.meta.id), ['01A', '01B'], 'A 投成功、B 尝试即 reject、C 本轮不到')
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 2, '游标已越过 B(_order=2)——claim-then-emit：认领在投之前')
   // 下一轮（传输恢复）：游标已过 B → **B 不再重投（已丢，at-most-once）**；只投 C。
   const sent2 = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.deepEqual(sent2.map((n) => n.params.meta.id), ['01C'], '只投 C；B 已认领过、永不重投（reject 即丢，契约翻转为 at-most-once）')
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 3, '游标推进到 C(_order=3)')
 })
@@ -256,14 +256,14 @@ t('pump claim-then-emit：私信 reject → 已 claim(移出 new)却未投出 = 
   await seedInboxNew('sid-dmreject', { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'dm', reply_to: null, wake: true })
   const server = buildServer()
   const sent1 = spyNotificationsRejecting(server, ['01D'])
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent1.length, 1, '尝试推一次')
   // claim-then-emit：先 claim(new→cur) 再 pushOne；reject → 01D 已在 cur（认领）却未投出 = 丢。
   assert.deepEqual((await listInbox('sid-dmreject', 'new')).map((m) => m.id), [], 'claim 在投之前 → 已移出 new')
   assert.deepEqual((await listInbox('sid-dmreject', 'cur')).map((m) => m.id), ['01D'], '在 cur（已认领）；但未投出 = 丢')
   // 下轮恢复：new 已空 → 不再扫到 01D → **不重投（已丢，at-most-once）**。
   const sent2 = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent2.length, 0, '下轮无可投：01D 已认领过、永不重投（reject 即丢）')
 })
 
@@ -275,11 +275,11 @@ t('pump 初始化基线：join 把单游标设为加入瞬间广播 max（不重
   await joinProjectRoom({ sid, alias: null }) // 基线=加入瞬间 max=1 → 积压不回放
   const server = buildServer()
   const sent = spyNotifications(server)
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.equal(sent.length, 0, 'join 基线=max → 积压不重放')
   // join 后新到的 wake:true 广播应推。
   await seedBroadcast(bcast('01NEW', 'after-join', true)) // seq=2
-  await pump(server, sid, 'amber-fox')
+  await pump(server, sid)
   assert.deepEqual(sent.map((n) => n.params.meta.id), ['01NEW'], 'join 后新广播推送')
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 2, '单游标推进到新广播 _order')
 })

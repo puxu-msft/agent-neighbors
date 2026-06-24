@@ -21,7 +21,7 @@ import { registerActive } from './helpers.mjs'
 //   ③ query(channel=broadcast) 查项目室历史；
 //   ④ 限频仍生效（按发往项目室判定）；
 //   ⑤ 项目室不可 closed（manage_room 守卫）；
-//   ⑥ 广播=项目室成员经房间路径投递（channel pump wake:true / 钩子 wake:false）。
+//   ⑥ 广播=项目室成员经房间路径投递（channel 唤醒门有 wake:true 才投并捎带 wake:false、跨面 CAS 去重）。
 const NS = 'test-project-room'
 let redisUp = false
 try { await getRedisClient(); redisUp = true } catch { redisUp = false }
@@ -151,7 +151,7 @@ t('广播游标统一：channel 唤醒门捎带 wake:false、跨轨零重复（�
   await sendMessage({ from: 'amber-fox', to: 'broadcast', body: 'bg' }) // wake:false
   // channel pump（s2）：本轮有 wake:true → 投 WAKE 并捎带 wake:false 的 bg（piggyback）
   const pushed = []
-  await pump(fakeServer(pushed), 's2', 'jade-owl')
+  await pump(fakeServer(pushed), 's2')
   const list = await getRoomStore().list(PROJECT_RID)
   const wakeMsg = list.find((m) => m.body === 'WAKE'); const bgMsg = list.find((m) => m.body === 'bg')
   assert.ok(pushed.includes(wakeMsg.id), 'channel 投 wake:true 广播')
