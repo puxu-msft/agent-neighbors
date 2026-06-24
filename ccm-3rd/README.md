@@ -36,3 +36,18 @@ git-ignored; this `ccm-3rd/` tree is committed.
 ## Status
 
 Spec phase — see `docs/2026-06-24-ma-local-backend-design.md`.
+
+## Run / test (PoC)
+
+```bash
+cd ccm-3rd
+bun test                       # unit + E2E (fake-claude, no cost)
+CCM_LIVE=1 bun test test/live.smoke.test.ts   # real claude turn (costs tokens)
+bun run start                  # serve on :8787, backed by real `claude`
+```
+
+Point an Anthropic-SDK / raw-HTTP managed-agents client at `http://localhost:8787`
+(`base_url` / `ANTHROPIC_BASE_URL`). Implemented surface: `POST /v1/agents`, `GET /v1/agents/{id}`,
+`POST /v1/environments`, `GET /v1/environments/{id}`, `POST|GET /v1/sessions[/{id}]`,
+`POST|GET /v1/sessions/{id}/events`, `GET /v1/sessions/{id}/events/stream`,
+`POST /v1/sessions/{id}/archive`. Scope + caveats: `docs/2026-06-24-ma-local-backend-design.md`.
