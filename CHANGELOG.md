@@ -250,3 +250,18 @@
 
 ### 死工具清理
 - 删 `scripts/migrate-fs-to-redis.mjs` 及其测试：FS→Redis 一次性迁移工具，FS 后端早已删除（Redis 唯一后端）、其迁移的源后端不复存在，且本次重构后它调用的 `ports.alias.claim`/lease 等 API 已删、运行即崩；不接任何 MCP/钩子/package.json 入口。
+
+## 存活重构收尾：plugin config 暴露 · 锁止血网 · 死路径清理 · 旧格式迁移脚本（06-24）
+
+> 上条存活/别名重构的配套收尾批次。
+
+### Changed
+- **高级运维旋钮暴露进 plugin config（userConfig）**：`LIVENESS_TTL`/`LOCK_WAIT_TIMEOUT`/`ROOM_RETENTION_FLOOR_S`/`ROOM_HARD_CAP_S`（及新增的 `LOCK_MAX_HOLD_TTL`）原本只在 config.mjs 用 `CLAUDE_PLUGIN_OPTION_` 读、未在 `plugin.json` 声明（不进 CC 插件配置 UI）；现声明进 userConfig，UI 可见可调（config.mjs 代码零改动，只补 manifest + `.mcp.json` 转发 MCP-server 读的那批）。仍 env-only 的只剩内部/锚定项（`INTERCOM_NAMESPACE`/`PROJECT_DIR`/`DIAG`）。`LANG` 有意未暴露（en 译文全 null、双语未实装）。
+- **「进程活 ≠ 循环在推进」记为未来必做设计**：修正 ARCHITECTURE §10.1 一处错述（原「卡死会话也判 DEAD」——实则 server 进程活、beat 照打 → 判 `ONLINE`）；记录 self 将预留 idle/busy 字段（当前恒 NULL，无从判断）作与存活正交的第二轴，待「主循环推进」可信信号设计后填充。
+
+### Added
+- **`LOCK_MAX_HOLD_TTL`（锁绝对最长持有时长，userConfig，默认 0=关）**：堵「server 活但 Claude 循环卡死/被遗弃的持有者永久占锁」这一死锁窟窿（§10.1 天花板）。`reclaimable` 加一条**与存活解耦**的判据（持锁超 N 秒即回收，不论 holder 在线，复用 `acquired_ts`、与 per-lock `ttl_s` 独立并存）。默认 0：它是分不清「卡死」与「活跃慢工」的钝器（缺 busy/idle 信号），默认开会误伤慢持有者——故 opt-in，description 诚实交代。
+- **`scripts/migrate-redis-format.mjs`（一次性 Redis 旧格式→新格式迁移）**：从「重构前」升级的部署用它把旧数据迁到新 schema——self 的 `beat_ts` 字段→`:beat` 子键 + 删 `state` + 加 `version` + 合并旧 `session:status` 键、`alias:<名>` 分散键→`aliases` HASH（version 取代 lease）、`lock` 的 `holder_alias`→反查落 `holder_sid`（查不到即删失效锁）。幂等、默认 dry-run（`--apply` 才写）、仅当前 namespace SCAN（绝不 KEYS/flushDb）。
+
+### Removed
+- **`acquireViaScan` FS 时代死路径**：Redis 适配器恒有 `acquireExclusive`、Redis 唯一后端 → scan 回退分支永不可达。删函数+条件分支+死 `keyOf`+死注释，`lockAcquire` 走单一原子路径（`withKeyLock` 仅从 locks.mjs 移除，`mutex.mjs` 仍被 deliver/channel-server 用）。
