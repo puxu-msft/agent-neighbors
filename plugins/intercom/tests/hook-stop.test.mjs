@@ -7,8 +7,8 @@ import { execFileSync } from 'node:child_process'
 import { writeSelf } from '../lib/identity.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 // R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
-const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
-import { collectUnread } from '../lib/deliver.mjs'
+const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
+import { collectPending } from '../lib/deliver.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
@@ -91,25 +91,27 @@ t('续跑上限：广播 cap=2 命中上限不推进 hook 水位(不丢)', async
   await pubBcast(bm('01C', 'b3'))
   assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }, CAP).trim(), '')
   // hook 水位推进到第二条广播（cap 命中前已 commit 的最后一条）。Redis 下水位值是 _order seq（≠字面 id），故锚 orderB。
-  assert.equal(await readRoomHookWatermark('sidA', PROJECT_RID), orderB)
-  assert.deepEqual((await collectUnread('sidA', 'amber-fox')).messages.map((m) => m.body), ['b3'])
+  assert.equal(await readRoomWatermark('sidA', PROJECT_RID), orderB)
+  assert.deepEqual((await collectPending('sidA')).messages.map((m) => m.body), ['b3'])
 })
 
-// ── wake 正交投递（channel-centric A1）：Stop 钩子只 block wake:false；wake:true 归 channel、钩子放行。 ──
-t('Stop：纯 wake:true 广播 → 钩子放行（归 channel），不 block', async () => {
+// ── 投递游标统一：Stop 钩子（hook 轨）投本会话**一切待告知**（两类 wake）；channel 未跑则 hook 兜底 wake:true、零 stranding。 ──
+t('Stop：纯 wake:true 广播 → 钩子也投（hook 兜底一切，无 stranding）', async () => {
   await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubBcast({ id: '01W', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'wake-bcast', reply_to: null, wake: true })
-  assert.equal(runHook({ session_id: 'sidA', stop_hook_active: false }).trim(), '', 'wake:true 广播不由钩子 block（归 channel）')
+  const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
+  assert.equal(p.decision, 'block')
+  assert.match(p.reason, /wake-bcast/, 'channel 未跑 → hook 兜底投 wake:true（零 stranding）')
 })
 
-t('Stop：wake:false 广播 → block 投递；夹心的 wake:true 跳过但 hook 水位越过它', async () => {
+t('Stop：钩子投两类 wake（wake:false + wake:true 都投，commit 后无残留）', async () => {
   await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
   await pubBcast({ id: '01S', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'silent-bcast', reply_to: null }) // wake:false
   await pubBcast({ id: '01W', ts: 't', from: 'jade-owl', to: 'broadcast', body: 'wake-bcast', reply_to: null, wake: true })
   const p = JSON.parse(runHook({ session_id: 'sidA', stop_hook_active: false }))
   assert.equal(p.decision, 'block')
-  assert.match(p.reason, /silent-bcast/, 'wake:false 广播须投递')
-  assert.doesNotMatch(p.reason, /wake-bcast/, 'wake:true 广播不由钩子投')
-  // hook 水位越过两条 max（含 wake:true），否则游标卡死
-  assert.deepEqual((await collectUnread('sidA', 'amber-fox')).messages.map((m) => m.body), [], 'commit 后无 wake:false 残留')
+  assert.match(p.reason, /silent-bcast/, 'wake:false 广播投递')
+  assert.match(p.reason, /wake-bcast/, 'wake:true 广播也由 hook 投（统一投递）')
+  // 单游标越过两条 max，commit 后无残留
+  assert.deepEqual((await collectPending('sidA')).messages.map((m) => m.body), [], 'commit 后无残留')
 })

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { collectUnread } from '../lib/deliver.mjs'
+import { collectPending } from '../lib/deliver.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
 import { registerActive, joinProject } from './helpers.mjs'
 import { getMessageStore, __resetStores } from '../lib/storage/index.mjs'
@@ -45,7 +45,7 @@ after(async () => {
   delete process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE
   __resetStores()
 })
-async function poll(sid, alias) { const { messages, commit } = await collectUnread(sid, alias); await commit(); return messages.map((m) => m.body) }
+async function poll(sid, alias) { const { messages, commit } = await collectPending(sid); await commit(); return messages.map((m) => m.body) }
 async function join2() {
   await registerActive('amber-fox', 'sidA'); await joinProject('sidA')
   await registerActive('jade-owl', 'sidB'); await joinProject('sidB')
@@ -73,12 +73,12 @@ t('广播积压不丢：join 后发的广播全数投到（按 _order）', async
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['b1', 'b2'])
 })
 t('私信无预建 inbox 也恰好投递一次（去重靠 new→cur 移动）', async () => {
-  // 信箱按 sid keyed（§2.1）：collectUnread('s1',...) 读 inbox:s1，故 seed 按 s1。
+  // 信箱按 sid keyed（§2.1）：collectPending('s1') 读 inbox:s1，故 seed 按 s1。
   await seedInboxNew('s1', { id: '01A', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'hi', reply_to: null })
-  const r = await collectUnread('s1', 'amber-fox')
+  const r = await collectPending('s1')
   assert.deepEqual(r.messages.map((m) => m.body), ['hi'])
   await r.commit()
   assert.equal((await listInboxNew('s1')).length, 0)
   assert.equal((await listInboxCur('s1')).length, 1)
-  assert.equal((await collectUnread('s1', 'amber-fox')).messages.length, 0) // 不重投
+  assert.equal((await collectPending('s1')).messages.length, 0) // 不重投
 })

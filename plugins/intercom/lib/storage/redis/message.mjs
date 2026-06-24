@@ -10,7 +10,7 @@
 //   <base>:h  HASH，field=id，value=JSON({...msg, _order:seq})（消息体 + 令牌）
 // 全局 seq 计数器（${prefix}msg:seq）由 streambase 内部独占（inbox/room 流共用，跨流全序）。
 //
-// R2 端口边界：「关于房间的一切」已迁出至 RoomStore（room 流/注册/meta/成员/双水位）。MessageStore 只留 inbox：
+// R2 端口边界：「关于房间的一切」已迁出至 RoomStore（room 流/注册/meta/成员/单游标）。MessageStore 只留 inbox：
 //   post/list/maxId/claim/deleteMessage + listInboxSids/deleteInbox。claim（new→cur 单胜出搬移）是 inbox maildir 专属、不入 streambase。
 //   消息流四原语（post/list/maxId/deleteMessage）委托 streambase（流键基址=inbox base）。
 import { getRedisClient, redisPrefix } from './conn.mjs'

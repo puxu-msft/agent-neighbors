@@ -4,11 +4,9 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gc, gcInboxCur, gcDeadSessions, gcAliasClaims } from '../lib/gc.mjs'
-// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
-const writeRoomChanWatermark = (sid, rid, order) => getRoomStore().writeChanWatermark(sid, rid, order)
-const writeRoomHookWatermark = (sid, rid, order) => getRoomStore().writeHookWatermark(sid, rid, order)
-const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
-const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
+// 投递游标重设计：chan/hook 双水位塌缩为单游标——本地 shim 经 getRoomStore() 复现 read/write 水位 API。
+const writeRoomWatermark = (sid, rid, order) => getRoomStore().writeWatermark(sid, rid, order)
+const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
 import { PROJECT_RID } from '../lib/room.mjs'
 import { writeSelf } from '../lib/identity.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
@@ -52,9 +50,9 @@ const setSelfRaw = async (sid, rec) => {
   await c.set(`${redisPrefix()}session:self:${sid}`, JSON.stringify(selfRec))
   await c.del(`${redisPrefix()}session:self:${sid}:beat`) // 删 beat 子键 → 真「无 beat」孤儿
 }
-// 项目室（广播）双水位（B2）：测试意图「会话读到 _order=X」⟺ chan 与 hook 都到 X → 本助手把
-// __project__ 的两水位都写到同值（单写者隔离不妨碍同测试两键各写一次）。取代旧 bccur writeCursor。
-const writeProjCursor = async (sid, order) => { await writeRoomChanWatermark(sid, PROJECT_RID, order); await writeRoomHookWatermark(sid, PROJECT_RID, order) }
+// 项目室（广播）单游标（B2）：测试意图「会话读到 _order=X」⟺ 单游标到 X → 本助手把
+// __project__ 单游标写到指定值（投递游标重设计：双水位塌缩为一）。取代旧 bccur writeCursor。
+const writeProjCursor = async (sid, order) => { await writeRoomWatermark(sid, PROJECT_RID, order) }
 
 beforeEach(async () => {
   process.env.INTERCOM_PROJECT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'proj-')))
@@ -137,8 +135,7 @@ t('gcDeadSessions 清死+逾期会话全部元数据（self/cursor/cont/status/i
   await registerActive('amber-fox', 'liveSid') // 注册表非空
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!(await kvHas('self', 'deadSid')))
-  assert.equal(await readRoomChanWatermark('deadSid', PROJECT_RID), null, '死会话项目室 chan 水位清')
-  assert.equal(await readRoomHookWatermark('deadSid', PROJECT_RID), null, '死会话项目室 hook 水位清')
+  assert.equal(await readRoomWatermark('deadSid', PROJECT_RID), null, '死会话项目室单游标清')
   assert.equal(await getRoomStore().isMember(PROJECT_RID, 'deadSid'), false, '死会话移出项目室成员集')
   assert.ok(!(await kvHas('cont', 'deadSid')))
   assert.ok(!(await kvHas('status', 'deadSid')))  // status 按 sid keyed
@@ -182,7 +179,7 @@ t('gcDeadSessions 永不删 currentSid（陈旧且注册表未列它）[C1]', as
   await registerActive('amber-fox', 'otherLive') // 注册表非空但不含 curSid
   await gcDeadSessions(NOW, 30 * DAY, 'curSid')
   assert.ok(await kvHas('self', 'curSid'))
-  assert.equal(await readRoomChanWatermark('curSid', PROJECT_RID), 1, 'currentSid 项目室水位保留')
+  assert.equal(await readRoomWatermark('curSid', PROJECT_RID), 1, 'currentSid 项目室水位保留')
   assert.deepEqual((await listInbox('curSid', 'new')).map((m) => m.id), ['01M'], 'currentSid 信箱保留')
 })
 

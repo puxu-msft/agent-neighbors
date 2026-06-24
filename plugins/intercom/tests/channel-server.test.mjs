@@ -7,18 +7,18 @@ import { fileURLToPath } from 'node:url'
 import { writeSelf } from '../lib/identity.mjs'
 import { pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
 import { buildServer } from '../mcp/intercom-server.impl.mjs'
-// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
-const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
-const writeRoomChanWatermark = (sid, rid, order) => getRoomStore().writeChanWatermark(sid, rid, order)
+// 投递游标重设计：chan/hook 双水位塌缩为单游标——本地 shim 经 getRoomStore() 复现 read/write 水位 API。
+const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
+const writeRoomWatermark = (sid, rid, order) => getRoomStore().writeWatermark(sid, rid, order)
 import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
-// channel-centric A1 + B2：channel 投**一切 wake:true**（项目室 __project__=广播的 chan 水位 + 私信 claim(expectWake=true)），
-// 逐条 await-resolve 后立即提交（HIGH A3）。广播=项目室 __project__：pump 须本会话是成员才扫广播——
-// 凡测广播 pump 的会话先 joinProjectRoom（基线 null）。用独立 namespace 隔离键空间，每个测试前 flush 本前缀。
+// 投递游标统一 + B2：channel 唤醒门——本轮**有可投 wake:true** 才投（并捎带 wake:false 积压 piggyback）+ 前进单游标；
+// 全 wake:false → no-op（不投/不前进，留给钩子）。逐条 await-resolve 后即提交（HIGH A3）。广播=项目室 __project__：
+// pump 须本会话是成员才扫广播——凡测广播 pump 的会话先 joinProjectRoom。用独立 namespace 隔离键空间，每个测试前 flush 本前缀。
 const NS = 'test-channel-server'
 
 let redisUp = false
@@ -199,10 +199,10 @@ t('别名竞态：未知 sid 无 .self → pump 无别名直接返回（不推�
   assert.equal(sent.length, 0, '无别名时不应推送')
 })
 
-// ── 广播双水位之 chan 键：仅推 wake:true，水位无条件越过 wake:false（防卡死）。 ──
+// ── 广播单游标：channel 唤醒门——有 wake:true 才投并捎带 wake:false（piggyback）；全 wake:false → no-op 不前进游标。 ──
 const bcast = (id, body, wake) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null, ...(wake ? { wake: true } : {}) })
 
-t('pump：wake=false 广播不推（防惊群），但 chan 水位仍推进越过其 _order（防卡死）', async () => {
+t('pump 唤醒门：本轮有 wake:true → 投全部并捎带 wake:false（piggyback），单游标推进到 max', async () => {
   const sid = 'sid-wakemix'
   await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
@@ -213,24 +213,24 @@ t('pump：wake=false 广播不推（防惊群），但 chan 水位仍推进越�
   const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
-  assert.deepEqual(sent.map((n) => n.params.meta.id).sort(), ['01A', '01C'], '只推 wake=true 广播 A/C，不推 wake=false 的 B（防惊群）')
-  assert.equal(await readRoomChanWatermark(sid, PROJECT_RID), 3, 'chan 水位推进到所有广播 max 的 _order（越过未推的 B），否则游标卡死')
+  assert.deepEqual(sent.map((n) => n.params.meta.id).sort(), ['01A', '01B', '01C'], '有 wake:true → 投 A/C 并捎带 wake:false 的 B（piggyback）')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 3, '单游标推进到 max _order')
 })
 
-t('pump：纯 wake=false 广播 → 一条不推，chan 水位仍推进到其 _order（水位与 wake 无关）', async () => {
+t('pump 唤醒门：纯 wake=false 广播 → 一条不推，且单游标不前进（留给钩子，绝不漏投）', async () => {
   const sid = 'sid-silent'
   await writeSelf(sid, 'amber-fox')
-  await joinProjectRoom({ sid, alias: null })
+  await joinProjectRoom({ sid, alias: null }) // 空项目室 → 基线=0
   await seedBroadcast(bcast('01S', 'silent', false))
   const server = buildServer()
   const sent = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
-  assert.equal(sent.length, 0, 'wake=false 广播不推（防惊群）')
-  assert.equal(await readRoomChanWatermark(sid, PROJECT_RID), 1, 'chan 水位仍推进越过它的 _order（防卡死）')
+  assert.equal(sent.length, 0, '无 wake:true → 一条不推（不唤醒空闲 agent）')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 0, 'no-op 不前进游标（停在 join 基线 0；这条 wake:false 留给钩子投）')
 })
 
 // ── HIGH A3：逐条 await-resolve 后立即提交，任一 reject 停在其前、水位不越过、下轮重试不双显。 ──
-t('pump 逐条提交：中间一条 reject → 停在其前，chan 水位只到前一条；下轮重试不双显', async () => {
+t('pump 逐条提交：中间一条 reject → 停在其前，单游标只到前一条；下轮重试不双显', async () => {
   const sid = 'sid-reject'
   await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
@@ -243,12 +243,12 @@ t('pump 逐条提交：中间一条 reject → 停在其前，chan 水位只到�
   await pump(server, sid, 'amber-fox')
   // A resolve → 推+提交；B reject → 停（C 不再尝试本轮）。
   assert.deepEqual(sent.map((n) => n.params.meta.id), ['01A', '01B'], 'A 推成功、B 尝试即 reject、C 本轮不推')
-  assert.equal(await readRoomChanWatermark(sid, PROJECT_RID), 1, '水位只推进到 A(_order=1)，不越过 reject 的 B')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 1, '单游标只推进到 A(_order=1)，不越过 reject 的 B')
   // 下一轮：传输恢复（全 resolve）。B、C 重试，A 不重推（水位已过）。
   const sent2 = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
   assert.deepEqual(sent2.map((n) => n.params.meta.id), ['01B', '01C'], '下轮只重试 B、C（A 不双显）')
-  assert.equal(await readRoomChanWatermark(sid, PROJECT_RID), 3, '全 resolve 后水位推进到 C(_order=3)')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 3, '全 resolve 后单游标推进到 C(_order=3)')
 })
 
 t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不双显', async () => {
@@ -267,7 +267,7 @@ t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不�
   assert.deepEqual((await listInbox('sid-dmreject', 'new')).map((m) => m.id), [], '本轮 claim(true) → 移出 new')
 })
 
-t('pump 初始化基线：join 把 chan 水位设为加入瞬间广播 max（不重放积压）', async () => {
+t('pump 初始化基线：join 把单游标设为加入瞬间广播 max（不重放积压）', async () => {
   // 验 join 基线=加入瞬间项目室 max → pump 在水位已是 max 时不重推积压（B2：基线由 join 建，非 armChannelPump 武装时重置）。
   const sid = 'sid-base'
   await writeSelf(sid, 'amber-fox')
@@ -281,17 +281,17 @@ t('pump 初始化基线：join 把 chan 水位设为加入瞬间广播 max（不
   await seedBroadcast(bcast('01NEW', 'after-join', true)) // seq=2
   await pump(server, sid, 'amber-fox')
   assert.deepEqual(sent.map((n) => n.params.meta.id), ['01NEW'], 'join 后新广播推送')
-  assert.equal(await readRoomChanWatermark(sid, PROJECT_RID), 2, '水位推进到新广播 _order')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 2, '单游标推进到新广播 _order')
 })
 
 // 源结构断言：channel-server 确实逐条 await-resolve 后提交（HIGH A3 命门），保持诚实。
-t('源断言：pump 逐条 await pushOne 后再写水位/claim（非批量末尾一次）', () => {
+t('源断言：pump 逐条 await pushOne 后再 advance 单游标/claim（非批量末尾一次）', () => {
   const src = readFileSync(
     join(dirname(fileURLToPath(import.meta.url)), '..', 'mcp', 'channel-server.impl.mjs'),
     'utf8')
-  assert.match(src, /await pushOne\(server, m\)/, '应逐条 await pushOne')
-  assert.match(src, /rs\.writeChanWatermark\(sid, rid, roomHigh\.get\(rid\)\)/, '房间(含项目室=广播) resolve 后逐条写 chan 水位')
-  assert.match(src, /claim\(sid,\s*m\.id,\s*true\)/, '私信 resolve 后 claim(expectWake=true)')
+  assert.match(src, /await pushOne\(server, it\.m\)/, '应逐条 await pushOne')
+  assert.match(src, /advanceWatermark\(sid, it\.rid, it\.m\._order\)/, '房间 resolve 后逐条 advance 单游标（原子单调 max）')
+  assert.match(src, /claim\(sid, it\.m\.id, !!it\.m\.wake\)/, '私信 resolve 后按其 wake claim')
 })
 
 // ── 阶段 A2a：pump 触发从 fsWatch 迁到 Redis keyspace 通知（+ 短轮询兜底）。 ──

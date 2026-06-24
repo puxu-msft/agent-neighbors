@@ -10,64 +10,70 @@ import { deliveryReminder, expectsReplyMark, broadcastLabel, selfRecipientLabel,
 // Redis 后端 _order=seq（服务端 INCR 单权威，跨机正确——ULID 内嵌各机墙钟会因偏移错序，seq 不会）。
 // 信箱按 sid keyed（§2.1）：own-inbox 读写一律传本会话自己的 sid，不再先解析别名。
 //
-// wake 正交投递（channel-centric A1，§3/§7）+ B2：channel 投一切 wake:true、钩子投一切 wake:false。
-//   - 房间（B1/B2）：per-(sid,rid) 双水位拆两键（RoomStore 双水位）。钩子扫本会话成员房间集（含项目室
-//     __project__=广播，SessionStart auto-join）、投 wake:false 室消息、推进各房间 hook 水位（越过一切、
-//     跳过 wake:true、跳过自己发的 presence）。B2 后**无独立 broadcast 专路**——__project__ 就是成员房间集之一。
-//   - 私信：maildir per-message claim 天然分轨——钩子 claim(expectWake=false) 只认 wake:false 私信，
-//     channel claim(expectWake=true) 只认 wake:true 私信，按 wake 互斥、零重叠、零去重。
+// 投递游标统一（§3/§7）：channel 与 hook **共享一套抓取 + 前进机制**（scanPending + 房间单游标），二者互补——
+// `wake` 不再是「路由到两条轨/两个水位」的分区键，只表示「值不值得唤醒空闲 agent」：
+//   - 房间（含项目室 __project__=广播，SessionStart auto-join）：per-(sid,rid) **单游标** room:cur:<sid>:<rid>，
+//     channel 与 hook 共享、皆经 advanceWatermark 原子单调 max 前进（旧 chan/hook 双水位已塌缩）。
+//   - hook（补课）：每 tick 投本会话**一切待告知**（两类 wake），推进单游标越过一切；wake:true 也由 hook 兜底，零 stranding。
+//   - channel（实时）：本轮**有可投的 wake:true**才投——并捎带本批一切 wake:false 积压（piggyback）+ 前进游标；
+//     全 wake:false → no-op（不投/不前进，留给 hook），故裸 wake:false 不唤醒空闲 agent。
+//   - 私信：maildir per-message claim（new→cur，幂等、跨轨天然安全）——channel 投出即 claim、hook 不再扫到。
+// 去重语义：**稳态零重复**（游标已越过 / 私信已 claim → 另一轨不再扫到）。channel 与 hook 是两个投递面、
+//   emit-before-commit（先投后推进游标/claim，崩溃绝不丢）——故二者**并发**同扫一条尚未越过的消息时最坏**重复投递一次**，
+//   落在系统既有「最坏重复一次、绝不丢」容忍内（§8）；消息带 #短号，agent 可辨重复。零重复是稳态保证、非并发瞬时保证。
 
-// 信箱 cur（已认领）的 id 集——供 new∩cur 崩溃残留对账（collectUnread 自愈，不重复投递）。
-async function inboxCurIds(sid) {
-  return new Set((await getMessageStore().list({ kind: 'inbox', sid, box: 'cur' })).map((m) => m && m.id).filter(Boolean))
-}
-// 钩子投递：收一切 wake:false（房间含项目室/广播 + 私信），推进各房间 hook 水位、claim(expectWake=false)。
-// 房间 hook 水位单调推过一切（投 wake:false、跳过 wake:true）——hook 独立于 chan，无 stranding。
-// H2（self-skip sid 化，§17）：自跳过按 `m.from_sid === sid`（会话稳定身份），不再按 `m.from === alias`（展示名）——
-// 别名可回收复用，旧同名别名的室消息不会被新会话误判成「自己发的」而跳过。`alias` 仅留作签名兼容（展示用，不参与 self-skip）。
-// 旧消息无 from_sid（决策 0.5 无 compat 负担、新代码恒写）→ from_sid===undefined 时不跳过（宁可重投不漏投，与既有容忍一致）。
-export async function collectUnread(sid, alias) {
+
+// 共享抓取核心（投递游标统一，§3/§7）：扫本会话成员房间集（含项目室 __project__=广播）+ 私信 new，
+// 收**一切待告知**——房间 _order>单游标（自发仍入、标 skip 以便越过水位）、私信 new（自发跳过、cur 残留标 residue）。
+// 两类 wake 都收（wake 不再路由、只决定唤醒）。channel(pump) 与 hook(collectPending) **共享此抓取**，各自决定投递/前进策略：
+//   - hook：全量投、无 reject → commit 推进各房间单游标到 max scanned（越过一切含自发）、claim 全部私信。
+//   - channel：唤醒门（仅本轮有可投 wake:true 才投）+ 逐条背压（reject 即停）+ 逐条 advanceWatermark/claim。
+// H2（self-skip sid 化，§17）：自跳过/越过按 `m.from_sid === sid`（会话稳定身份，别名可回收复用故不按展示名）。
+// 旧消息无 from_sid（决策 0.5 无 compat 负担）→ from_sid===undefined≠sid → 不跳过（宁可重投不漏投，与既有容忍一致）。
+export async function scanPending(sid) {
   const ms = getMessageStore()
   const rs = getRoomStore()
-  // 房间（B1/B2）：扫本会话成员房间集（含项目室 __project__=广播），每房间投 _order>roomcur:hook 的
-  // wake:false（跳过 wake:true、跳过自己发的）。
-  const rMsgs = []
-  const roomMax = new Map() // rid → 本会话该房间 hook 高水位（越过一切，投 wake:false）
+  const items = []          // { m, rid|null, skip:bool, residue:bool }，按 _order 升序
+  const roomMax = new Map() // rid → 本轮该房间 max scanned _order（越过一切，含自发/wake:true）
   for (const rid of await rs.memberRooms(sid)) {
-    const rh = await rs.readHookWatermark(sid, rid)
-    let mx = rh
+    const wm = await rs.readWatermark(sid, rid)
+    let mx = wm
     for (const m of await rs.list(rid)) {
       if (m._order == null) continue
-      if (mx === null || m._order > mx) mx = m._order // hook 水位无条件越过一切（含 wake:true，channel 投它）
-      if ((rh === null || m._order > rh) && m.from_sid !== sid && !m.wake) rMsgs.push(m) // 只投 wake:false 室消息（self-skip 按 sid）
+      if (mx === null || m._order > mx) mx = m._order // 单游标无条件越过一切（含自发）
+      if (wm === null || m._order > wm) items.push({ m, rid, skip: m.from_sid === sid, residue: false })
     }
     roomMax.set(rid, mx)
   }
-  const iMsgs = []
-  const inboxIds = []
-  // 崩溃残留对账：Redis claim 是单 Lua 原子搬移、永不 new∩cur，故此支恒不入（curIds 与 new 不相交）；
-  // 保留为防御性自愈（幂等：cur 已存在 → claim 只幂等清掉 orphan new、不动 cur、不影响投递），且不重复投递。
-  const curIds = await inboxCurIds(sid)
+  // 私信 cur（已认领）id 集——new∩cur 崩溃残留对账（hook 自愈 claim、channel 跳过，皆不重投）。
+  // Redis claim 是单 Lua 原子搬移、永不 new∩cur，故此集常空；保留为防御性自愈（幂等）。
+  const curIds = new Set((await ms.list({ kind: 'inbox', sid, box: 'cur' })).map((m) => m && m.id).filter(Boolean))
   for (const m of await ms.list({ kind: 'inbox', sid, box: 'new' })) {
-    if (typeof m.id !== 'string' || !m.id || m.from_sid === sid) continue // m.id（字符串）仍用于 claim；self-skip 按 sid
-    if (curIds.has(m.id)) { await ms.claim(sid, m.id, false); continue } // 残留：立即自愈清 orphan new，不投递
-    if (m.wake) continue // wake:true 私信归 channel（claim expectWake=true），钩子不碰——按 wake 互斥分轨
-    iMsgs.push(m); inboxIds.push(m.id)
+    if (m._order == null || typeof m.id !== 'string' || !m.id || m.from_sid === sid) continue // self-skip 按 sid；id 用于 claim
+    items.push({ m, rid: null, skip: false, residue: curIds.has(m.id) })
   }
-  const messages = [...rMsgs, ...iMsgs].sort((a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1 : 0))
+  items.sort((a, b) => (a.m._order < b.m._order ? -1 : a.m._order > b.m._order ? 1 : 0))
+  return { items, roomMax }
+}
+
+// 钩子投递（hook 轨，scripts/on-*.mjs）：投本轮**一切待告知**（两类 wake），commit 推进各房间单游标 + claim 私信。
+// 全量投、无 I/O reject（单 additionalContext 输出）→ 越过一切、零 stranding（含 channel 漏投的 wake:true 由 hook 兜底）。
+export async function collectPending(sid) {
+  const ms = getMessageStore()
+  const rs = getRoomStore()
+  const { items, roomMax } = await scanPending(sid)
+  const messages = items.filter((it) => !it.skip && !it.residue).map((it) => it.m) // 实际投递：非自、非残留
   async function commit() {
     return withKeyLock(`commit:${sid}`, async () => {
-      // 房间 hook 水位逐房间推进（单调取 max，防回退）。**并发钩子良性**，且勿误判为 §151 灾难：
-      // 此处是同一 hook 键被多 hook 进程做**同语义单调 max** RMW——并发最坏是同批被各自注入一次（幂等重复，
-      // §8「最坏重复注入一次、绝不丢」），水位单调收敛、不回退到已投批次之下。§7（行 151）警告的是「双水位**合一键**
-      // （chan+hook 不同语义 last-write-wins 互覆 → 双显+永不 GC）」，那是语义互毁，与此同序列单调推进两回事；
-      // 即便水位卡死，GC 硬上限（gc.mjs overCap 不读水位）兜底清，「永不 GC」已排除。UserPromptSubmit（§9）同构。
-      for (const [rid, mx] of roomMax) {
-        const p = await rs.readHookWatermark(sid, rid)
-        const next = (p === null || (mx !== null && mx > p)) ? mx : p
-        await rs.writeHookWatermark(sid, rid, next)
+      // 房间单游标逐房间推进到 max scanned（hook 全量投、越过一切含自发）。advanceWatermark 是 Redis 端原子单调 max
+      // ——跨锁（pump:sid vs commit:sid）多写者同语义、不回退、不重投，故无需此处再做 JS-RMW（§151 异语义灾难已与此无关）。
+      for (const [rid, mx] of roomMax) await rs.advanceWatermark(sid, rid, mx)
+      // 私信：投出的私信按其自身 wake claim（new→cur）；残留（new∩cur 崩溃残留）同样按自身 wake claim
+      // ——清 orphan new、不重投。**勿硬编码 false**：wake:true 残留若 claim(false) 会被 claim 的 wake-guard 拒、留孤儿（L1）。
+      for (const it of items) {
+        if (it.rid !== null) continue
+        await ms.claim(sid, it.m.id, !!it.m.wake)
       }
-      for (const id of inboxIds) await ms.claim(sid, id, false) // 钩子只认 wake:false 私信
     })
   }
   return { messages, commit }

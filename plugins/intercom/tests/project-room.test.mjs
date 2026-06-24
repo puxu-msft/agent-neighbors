@@ -8,12 +8,11 @@ import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/ind
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { handlers } from '../mcp/intercom-server.impl.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
-import { collectUnread } from '../lib/deliver.mjs'
+import { collectPending } from '../lib/deliver.mjs'
 import { pump } from '../mcp/channel-server.impl.mjs'
 import { joinProjectRoom, manageRoom, isProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 // R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
-const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
-const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
+const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
 import { registerActive } from './helpers.mjs'
 
 // B2 —— broadcast 并入项目室 __project__：
@@ -105,7 +104,7 @@ t('join 基线=加入瞬间 max：先有广播再 join → 不回放历史', asy
   await sendMessage({ from: 'amber-fox', to: 'broadcast', body: 'old2' })
   // s2 后 join → 基线=当前 max → 不回放 old1/old2
   await joinProjectRoom({ sid: 's2', alias: 'jade-owl' })
-  const { messages } = await collectUnread('s2', 'jade-owl')
+  const { messages } = await collectPending('s2')
   assert.ok(!messages.some((m) => /old/.test(m.body)), '加入不回放历史（基线=max）')
 })
 
@@ -144,29 +143,30 @@ t('manage_room：__project__ 不可置 closed（项目室不可解散）', async
 })
 
 // ── ⑥ 广播经项目室成员投递：wake:true 走 channel pump、wake:false 走钩子（分轨无双显）──
-t('广播分轨：wake:true 仅 channel pump 投、wake:false 仅钩子投（经项目室成员路径）', async () => {
+t('广播游标统一：channel 唤醒门捎带 wake:false、跨轨零重复（经项目室成员路径）', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await joinProjectRoom({ sid: 's2', alias: 'jade-owl' }) // s2 是项目室成员（收广播）
   await sendMessage({ from: 'amber-fox', to: 'broadcast', body: 'WAKE', wake: true })
   await sendMessage({ from: 'amber-fox', to: 'broadcast', body: 'bg' }) // wake:false
-  // channel pump（s2）：只投 wake:true
+  // channel pump（s2）：本轮有 wake:true → 投 WAKE 并捎带 wake:false 的 bg（piggyback）
   const pushed = []
   await pump(fakeServer(pushed), 's2', 'jade-owl')
-  const wakeMsg = (await getRoomStore().list(PROJECT_RID)).find((m) => m.body === 'WAKE')
-  assert.deepEqual(pushed, [wakeMsg.id], 'channel 只推 wake:true 广播（经项目室路径）')
-  // 钩子（s2）：只投 wake:false
-  const { messages } = await collectUnread('s2', 'jade-owl')
+  const list = await getRoomStore().list(PROJECT_RID)
+  const wakeMsg = list.find((m) => m.body === 'WAKE'); const bgMsg = list.find((m) => m.body === 'bg')
+  assert.ok(pushed.includes(wakeMsg.id), 'channel 投 wake:true 广播')
+  assert.ok(pushed.includes(bgMsg.id), 'channel 捎带投 wake:false 广播（piggyback）')
+  // channel 已投并前进单游标 → 钩子不再扫到 → 跨轨零重复
+  const { messages } = await collectPending('s2')
   const bodies = messages.map((m) => m.body)
-  assert.ok(bodies.includes('bg'), '钩子投 wake:false 广播')
-  assert.ok(!bodies.includes('WAKE'), '钩子不投 wake:true（无双显）')
+  assert.ok(!bodies.includes('bg') && !bodies.includes('WAKE'), 'channel 已投 → hook 不重投（单游标跨轨零重复）')
 })
 
 t('非成员不收广播（B2：广播经项目室成员路径，未 join 则收不到）', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('ghost-owl', 's3') // 未 joinProjectRoom
   await sendMessage({ from: 'amber-fox', to: 'broadcast', body: 'members-only' })
-  const { messages } = await collectUnread('s3', 'ghost-owl')
+  const { messages } = await collectPending('s3')
   assert.ok(!messages.some((m) => m.body === 'members-only'), '非项目室成员收不到广播（须 SessionStart auto-join）')
 })
 

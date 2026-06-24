@@ -9,9 +9,9 @@ import { joinProjectRoom, PROJECT_RID } from '../lib/room.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
-// UserPromptSubmit = 第四个 wake:false 投递点（§9）：补「人类驱动 + 纯文本回答轮」缺口——该轮无工具调用
+// UserPromptSubmit = 第三个钩子投递点（§9）：补「人类驱动 + 纯文本回答轮」缺口——该轮无工具调用
 // → PostToolUse 不触发，现状只有 Stop 在回答**之后**续跑补投；此钩子让模型在生成回答**之前**就知情。
-// 投递语义与 on-post-tool-use 同构（复用 collectUnread/commit、只投 wake:false、self-skip 按 sid、单调推进、幂等）。
+// 投递语义与 on-post-tool-use 同构（复用 collectPending/commit、投两类 wake、self-skip 按 sid、单调推进、幂等）。
 // 相位特有铁律 I7：UserPromptSubmit 任何 exit≠0 会**抹掉用户刚提交的 prompt**（CC 平台语义）——故全程 try/catch
 // 兜底 exit 0，宁可漏投（下次活动钩子必补）也绝不吞用户输入。本套件「非法输入不抹 prompt」即守护 I7。
 const NS = 'test-hook-ups'
@@ -76,24 +76,24 @@ t('非法 JSON 输入不抹 prompt（I7：兜底 exit 0、不崩、空输出）'
   assert.equal(runHook('this is not json{', { raw: true }).trim(), '')
 })
 
-// ── wake 正交投递（channel-centric A1）：钩子只投 wake:false（广播+私信），跳过 wake:true（归 channel）。 ──
-t('钩子投 wake:false 私信；跳过 wake:true 私信（归 channel），且只 claim wake:false', async () => {
+// ── 投递游标统一：钩子（hook 轨）投本会话**一切待告知**（两类 wake，广播+私信都投并 claim）；channel 未跑则兜底。 ──
+t('钩子投本会话一切待告知私信（wake:false + wake:true 都投并 claim）', async () => {
   await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
-  await pubInbox('sidA', pm('01F', 'fyi-dm', false))  // wake:false 私信 → 钩子投+claim
-  await pubInbox('sidA', pm('01U', 'urgent-dm', true)) // wake:true 私信 → 钩子跳过（channel claim）
+  await pubInbox('sidA', pm('01F', 'fyi-dm', false))  // wake:false 私信
+  await pubInbox('sidA', pm('01U', 'urgent-dm', true)) // wake:true 私信
   const p = JSON.parse(runHook({ session_id: 'sidA', prompt: '继续' }))
   const ctx = p.hookSpecificOutput.additionalContext
-  assert.match(ctx, /fyi-dm/, 'wake:false 私信须由钩子投递')
-  assert.doesNotMatch(ctx, /urgent-dm/, 'wake:true 私信不由钩子投（归 channel）')
-  assert.deepEqual((await listInbox('sidA')).map((m) => m.id).sort(), ['01U'], 'wake:true 私信仍在 new（钩子不碰）')
+  assert.match(ctx, /fyi-dm/, 'wake:false 私信投递')
+  assert.match(ctx, /urgent-dm/, 'wake:true 私信也由钩子投（统一投递、兜底）')
+  assert.deepEqual((await listInbox('sidA')).map((m) => m.id).sort(), [], '两类私信都按各自 wake claim 移出 new')
 })
 
-t('钩子投 wake:false 广播；跳过 wake:true 广播（归 channel）', async () => {
+t('钩子投本会话一切待告知广播（wake:false + wake:true 都投）', async () => {
   await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
-  await pubBcast(bm('01S', 'silent-bcast', false))   // wake:false → 钩子投
-  await pubBcast(bm('01W', 'wake-bcast', true))       // wake:true → 钩子跳过（channel 投）
+  await pubBcast(bm('01S', 'silent-bcast', false))
+  await pubBcast(bm('01W', 'wake-bcast', true))
   const p = JSON.parse(runHook({ session_id: 'sidA', prompt: '继续' }))
   const ctx = p.hookSpecificOutput.additionalContext
-  assert.match(ctx, /silent-bcast/, 'wake:false 广播须由钩子投递')
-  assert.doesNotMatch(ctx, /wake-bcast/, 'wake:true 广播不由钩子投（归 channel）')
+  assert.match(ctx, /silent-bcast/, 'wake:false 广播投递')
+  assert.match(ctx, /wake-bcast/, 'wake:true 广播也由钩子投（channel 未跑则兜底）')
 })

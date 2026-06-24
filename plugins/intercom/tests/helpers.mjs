@@ -44,7 +44,7 @@ export async function registerActive(alias, sid, cwd = process.env.INTERCOM_PROJ
   writeFileSync(join(sdir, `mock-${process.pid}-${seq++}.json`), JSON.stringify({ pid: process.pid, sessionId: sid, cwd }))
 }
 // 模拟 SessionStart 自动加入项目室 __project__（B2）：把 sid auto-join 进项目室（=广播全员室）。
-// 广播投递（channel pump / collectUnread）现统一走房间机制，须本会话是 __project__ 成员才会扫到广播——
+// 广播投递（channel pump / collectPending）现统一走房间机制，须本会话是 __project__ 成员才会扫到广播——
 // 测试里凡需「收广播」的会话，先 joinProject(sid, alias)（基线=加入瞬间 max，不回放历史，沿用真实语义）。
 export async function joinProject(sid, alias = null) {
   await joinProjectRoom({ sid, alias })

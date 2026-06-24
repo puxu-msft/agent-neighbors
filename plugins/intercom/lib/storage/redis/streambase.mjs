@@ -9,7 +9,7 @@
 //   <base>:h  HASH，field=id，value=JSON({...msg, _order:seq})（消息体 + 令牌）
 //
 // 全局 seq 计数器 ${prefix}msg:seq 是 streambase 内部独占常量 key（seqKey），
-// inbox 流与 room 流经 publish **共用同一 seq** → 跨流单调全序不变（collectUnread 归并依赖）。
+// inbox 流与 room 流经 publish **共用同一 seq** → 跨流单调全序不变（scanPending/pump 归并依赖）。
 // 它不归任何域 store，谁都不"拥有"——streambase 的内部细节。
 //
 // 内部基座（不出现在 index.mjs 的 get*Store 工厂；由 MessageStore/RoomStore 复用）。

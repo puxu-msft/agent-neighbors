@@ -4,9 +4,8 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-// R2：roomcursor 已迁入 RoomStore——本地 shim 经 getRoomStore() 复现原 read/write/delete 水位 API。
-const readRoomChanWatermark = (sid, rid) => getRoomStore().readChanWatermark(sid, rid)
-const readRoomHookWatermark = (sid, rid) => getRoomStore().readHookWatermark(sid, rid)
+// 投递游标重设计：chan/hook 双水位塌缩为单游标——本地 shim 经 getRoomStore() 复现 read 水位 API。
+const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
 import { PROJECT_RID } from '../lib/room.mjs'
 import { readSelf } from '../lib/identity.mjs'
 import { getStatus } from '../lib/status.mjs'
@@ -67,16 +66,14 @@ t('登记身份并注入；自动加入项目室（空项目基线=null）', asy
   assert.equal(await getStatus(alias), null, '不建占位 status')
   // B2：自动加入项目室 __project__（=广播全员室）。空项目 → join 基线=0（addMemberWithBaseline 空房基线=0，与 null 投递等价：seq≥1 恒 > 0）。
   assert.equal(await getRoomStore().isMember(PROJECT_RID, 'sidA'), true, '自动加入项目室')
-  assert.equal(await readRoomChanWatermark('sidA', PROJECT_RID), 0, '空项目 join 基线=0（从现在起听）')
-  assert.equal(await readRoomHookWatermark('sidA', PROJECT_RID), 0)
+  assert.equal(await readRoomWatermark('sidA', PROJECT_RID), 0, '空项目 join 基线=0（从现在起听）')
 })
 
 t('已有广播时自动 join 基线=当前 max（防淹没/不回放）', async () => {
   const { order } = await pubBcast({ id: '01A', ts: 't', from: 'x', to: 'broadcast', body: 'b', reply_to: null })
   runHook('on-session-start.mjs', { session_id: 'sidB', source: 'startup' })
-  // B2：join 基线=加入瞬间项目室 max（=当前广播 _order），不回放历史。chan + hook 双水位各建基线。
-  assert.equal(await readRoomChanWatermark('sidB', PROJECT_RID), order, '已有广播 → join 基线=当前 max')
-  assert.equal(await readRoomHookWatermark('sidB', PROJECT_RID), order, 'hook 水位同基线')
+  // B2：join 基线=加入瞬间项目室 max（=当前广播 _order），不回放历史。单游标建基线。
+  assert.equal(await readRoomWatermark('sidB', PROJECT_RID), order, '已有广播 → join 基线=当前 max（单游标）')
 })
 
 t('重入复用别名', () => {

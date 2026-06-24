@@ -21,7 +21,7 @@ const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claud
 //  覆盖项目室 __project__（=广播）与一切命名室——统一房间 GC，无独立广播专路。
 //  ① 绝对保留期下限：按消息内容 ts（ISO）年龄；未过下限 → 绝不清（保补课窗口，与 join 基线=max 解耦）。
 //  ② 只看活成员：水位投票只取在线成员（onlineAliases→sid ∩ 房间成员），死成员不 pin（同 gcBroadcast 不变量）。
-//     某活成员某房间水位 = min(roomcur:chan, roomcur:hook)（两类都已投才算「该成员已越过」）；
+//     某活成员某房间水位 = 该成员的单游标 readWatermark（channel 与 hook 共享、已越过=已投）；
 //     任一活成员水位为 null（基线未建/未读）→ 该房间不按水位清（仅硬上限可清）。
 //  ③ 硬上限：超此龄无条件清（防一个长期空闲的活成员卡死永不 GC）。
 //  ④ 顺序：在 gcDeadSessions 之后跑、按清理后活成员集重算（gc() 编排保证）。
@@ -35,15 +35,13 @@ export async function gcRooms(now = Date.now()) {
   for (const rid of await rs.listRooms()) {
     const memberSids = await rs.members(rid)
     const activeMemberSids = memberSids.filter((s) => onlineSids.has(s))
-    // 活成员水位线（min over 活成员的 min(chan,hook)）。无活成员 / 某活成员未建基线 → null（不按水位清）。
+    // 活成员水位线（min over 活成员的单游标）。无活成员 / 某活成员未建基线 → null（不按水位清）。
     let watermark = null
     let waterOk = activeMemberSids.length > 0
     for (const s of activeMemberSids) {
-      const chan = await rs.readChanWatermark(s, rid)
-      const hook = await rs.readHookWatermark(s, rid)
-      if (chan === null || hook === null || typeof chan !== typeof hook) { waterOk = false; break }
-      const mn = chan < hook ? chan : hook
-      watermark = watermark === null ? mn : (mn < watermark ? mn : watermark)
+      const wm = await rs.readWatermark(s, rid)
+      if (wm === null) { waterOk = false; break }
+      watermark = watermark === null ? wm : (wm < watermark ? wm : watermark)
     }
     for (const m of await rs.list(rid)) {
       if (m._order == null) continue
@@ -100,9 +98,9 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
     if (age === null || age <= retentionMs) continue // 仍新鲜（含跨机活会话）/ 无任何年龄信号 → 保留
     // 信箱/游标 sid-keyed、status 并入 self → 随 sid 一并清，无别名复用守卫（须单操作：Redis 单 DEL，崩溃幂等，勿拆成多 await）。
     try { await ms.deleteInbox(sid) } catch { /* 忽略 */ }
-    // 房间残留（B1，§11）：删该 sid 在各所在房间的双水位键，从成员集移除，删反向 member:<sid> 集。
+    // 房间残留（B1，§11）：删该 sid 在各所在房间的单游标键，从成员集移除，删反向 member:<sid> 集。
     try {
-      for (const rid of await rs.memberRooms(sid)) { try { await rs.deleteWatermarks(sid, rid) } catch { /* 忽略畸形 rid */ } }
+      for (const rid of await rs.memberRooms(sid)) { try { await rs.deleteWatermark(sid, rid) } catch { /* 忽略畸形 rid */ } }
       await rs.purgeMemberSid(sid)
     } catch { /* 忽略 */ }
     await ss.deleteChain(sid)

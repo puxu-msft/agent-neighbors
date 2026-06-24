@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { lockAcquire } from '../../lib/locks.mjs'
 import { claimAlias } from '../../lib/alias-claim.mjs'
-import { collectUnread } from '../../lib/deliver.mjs'
+import { collectPending } from '../../lib/deliver.mjs'
 import { joinProjectRoom, PROJECT_RID } from '../../lib/room.mjs'
 import { getMessageStore, getRoomStore, getSessionStore, __resetStores } from '../../lib/storage/index.mjs'
 import { __closeRedis, __flushRedisNamespace, getRedisClient } from '../../lib/storage/redis/conn.mjs'
@@ -54,7 +54,7 @@ t('排序抗时钟偏移：机器A 发"晚序"ULID、机器B 后发"早序"ULID 
   await joinProjectRoom({ sid: 'reader', alias: null })
   await getRoomStore().post(PROJECT_RID, { id: 'ZZZ-from-A', ts: 't', from: 'mach-a', to: 'broadcast', body: 'A-first', reply_to: null })
   await getRoomStore().post(PROJECT_RID, { id: 'AAA-from-B', ts: 't', from: 'mach-b', to: 'broadcast', body: 'B-second', reply_to: null })
-  const { messages } = await collectUnread('reader', 'mach-c')
+  const { messages } = await collectPending('reader')
   assert.deepEqual(messages.map((m) => m.body), ['A-first', 'B-second'], 'seq 序应胜过 ULID 序（后者会得 [B,A]）')
 })
 

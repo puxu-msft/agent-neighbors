@@ -1,5 +1,5 @@
 import { aliasForSession } from '../lib/identity.mjs'
-import { collectUnread, formatMessages } from '../lib/deliver.mjs'
+import { collectPending, formatMessages } from '../lib/deliver.mjs'
 import { continuationCap } from '../lib/config.mjs'
 import { readChain, bumpChain, resetChain } from '../lib/contchain.mjs'
 import { readStdin } from '../lib/stdin.mjs'
@@ -15,9 +15,10 @@ try {
   const alias = await aliasForSession(sid)
   if (!alias) process.exit(0)
 
-  // channel-centric A1：钩子投**一切 wake:false**（collectUnread 已按 wake 分轨过滤）；channel 投 wake:true。
-  // 二者按 wake 轴互斥、零重叠 → **去重彻底消失**（不再读 channel 标记/已推判定）。
-  const { messages, commit } = await collectUnread(sid, alias)
+  // 投递游标统一：钩子（hook 轨）投本会话**一切待告知**（两类 wake，含 channel 漏投的 wake:true 兜底）。
+  // channel 与 hook 共享 scanPending、房间单游标——稳态不重投（channel 投出即推进游标/claim，hook 不再扫到；
+  // 并发同扫窗口最坏重一次，落在系统「最坏重复一次、绝不丢」容忍内）。
+  const { messages, commit } = await collectPending(sid)
   // 无未读待投递 → 重置续跑链、放行（无已投递消息，无需 commit）。
   if (messages.length === 0) {
     await resetChain(sid)

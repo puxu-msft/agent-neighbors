@@ -1,7 +1,7 @@
 // lib/room.mjs —— 房间模型领域层（B1，§5/§6/§7）。
 // 命名聊天室：建房 / 改 description / closed 解散 / 成员增删 / presence 背景消息 / join 不回放基线。
 // 全 keyed by sid（成员集 of sid、反向房间集 of rid）；rid=房间名（不可变唯一 id，§2.1）。
-// R2 后房间状态全归 RoomStore（room 流/注册/meta/成员/双水位单端口拥有）；域层经 getRoomStore() 调用。
+// R2 后房间状态全归 RoomStore（room 流/注册/meta/成员/单游标单端口拥有）；域层经 getRoomStore() 调用。
 // 仅依赖 common/lib（node:-only + 本目录模块），install-by-copy 安全。
 import { getRoomStore } from './storage/index.mjs'
 import { ulid } from './ulid.mjs'
@@ -74,7 +74,7 @@ export async function addMember({ rid, sid, presence = false, fromAlias = null, 
   return added
 }
 
-// 移除成员（§5）。真移除（之前在内）→ 删本会话该房间双水位键（防 L1 孤儿泄漏：移出后 gcDeadSessions
+// 移除成员（§5）。真移除（之前在内）→ 删本会话该房间单游标键（防 L1 孤儿泄漏：移出后 gcDeadSessions
 // 经 memberRooms 已扫不到该房间）+ 可选发 presence「X 退出房间」（wake:false）。返回 true=真移除。
 // from = 操作者展示名；body 中的 X = 被移除成员展示名（whoAlias）。
 // fromSid（H2，§17）：presence 发送者 sid=**操作者** sid（缺省=sid：自离开；kick 须显式传操作者 sid）。
@@ -83,7 +83,7 @@ export async function removeMember({ rid, sid, presence = false, fromAlias = nul
   const rs = getRoomStore()
   const removed = await rs.removeMember(rid, sid)
   if (removed) {
-    await rs.deleteWatermarks(sid, rid) // 删水位（再 join 会重建基线；不删则成孤儿键，§L1）
+    await rs.deleteWatermark(sid, rid) // 删单游标（再 join 会重建基线；不删则成孤儿键，§L1）
     if (presence && fromAlias) await publishPresence(rid, fromAlias, fromSid ?? sid, roomLeftPresence(whoAlias || fromAlias))
   }
   return removed

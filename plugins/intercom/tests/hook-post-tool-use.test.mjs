@@ -10,8 +10,8 @@ import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/ind
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 
 // 阶段1 Redis 单后端：播种经 store.publish、读断言经 store.list。用独立 namespace 隔离键空间。
-// channel-centric A1：钩子投**一切 wake:false**（广播 + 私信），channel 投 wake:true，按 wake 互斥、无去重层。
-// B2：广播=项目室 __project__——收广播须先 joinProjectRoom（基线 null，先 join 再 publish 听后续）；取代旧 writeHookWatermark 基线。
+// 投递游标统一：钩子（hook 轨）投本会话**一切待告知**（两类 wake，广播+私信），channel 有 wake:true 才投并捎带 wake:false；单游标跨轨零重复。
+// B2：广播=项目室 __project__——收广播须先 joinProjectRoom（基线 null，先 join 再 publish 听后续）；取代旧 hook 水位基线。
 const NS = 'test-hook-ptu'
 
 // 顶层探测：Redis 不可达则整套 SKIP（无 Redis 环境 npm test 仍绿）。
@@ -61,30 +61,30 @@ t('无未读无输出（投递路径；idle-watch 关闭）', async () => {
 })
 t('未注册静默退出', () => assert.equal(runHook({ session_id: 'unknown', tool_name: 'Read' }).trim(), ''))
 
-// ── wake 正交投递（channel-centric A1）：钩子只投 wake:false（广播+私信），跳过 wake:true（归 channel）。 ──
+// ── 投递游标统一：钩子（hook 轨）投本会话**一切待告知**（两类 wake，广播+私信都投并 claim）；channel 未跑则 hook 兜底。 ──
 const pm = (id, body, wake = false) => ({ id, ts: 't', from: 'jade-owl', to: 'amber-fox', body, reply_to: null, ...(wake ? { wake: true } : {}) })
 const bm = (id, body, wake = false) => ({ id, ts: 't', from: 'jade-owl', to: 'broadcast', body, reply_to: null, ...(wake ? { wake: true } : {}) })
 
-t('钩子投 wake:false 广播；跳过 wake:true 广播（归 channel），但 hook 水位越过它（不卡死）', async () => {
+t('钩子投本会话一切待告知广播（wake:false + wake:true 都投，统一投递、兜底）', async () => {
   await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
-  await pubBcast(bm('01S', 'silent-bcast', false))   // wake:false → 钩子投
-  await pubBcast(bm('01W', 'wake-bcast', true))       // wake:true → 钩子跳过（channel 投）
+  await pubBcast(bm('01S', 'silent-bcast', false))
+  await pubBcast(bm('01W', 'wake-bcast', true))
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   const ctx = p.hookSpecificOutput.additionalContext
-  assert.match(ctx, /silent-bcast/, 'wake:false 广播须由钩子投递')
-  assert.doesNotMatch(ctx, /wake-bcast/, 'wake:true 广播不由钩子投（归 channel）')
+  assert.match(ctx, /silent-bcast/, 'wake:false 广播投递')
+  assert.match(ctx, /wake-bcast/, 'wake:true 广播也由钩子投（channel 未跑则兜底，零 stranding）')
 })
 
-t('钩子投 wake:false 私信；跳过 wake:true 私信（归 channel）', async () => {
+t('钩子投本会话一切待告知私信（wake:false + wake:true 都投并 claim）', async () => {
   await writeSelf('sidA', 'amber-fox'); await joinProjectRoom({ sid: 'sidA', alias: null })
-  await pubInbox('sidA', pm('01F', 'fyi-dm', false))  // wake:false 私信 → 钩子投+claim
-  await pubInbox('sidA', pm('01U', 'urgent-dm', true)) // wake:true 私信 → 钩子跳过（channel claim）
+  await pubInbox('sidA', pm('01F', 'fyi-dm', false))  // wake:false 私信
+  await pubInbox('sidA', pm('01U', 'urgent-dm', true)) // wake:true 私信
   const p = JSON.parse(runHook({ session_id: 'sidA', tool_name: 'Read' }, OFF))
   const ctx = p.hookSpecificOutput.additionalContext
-  assert.match(ctx, /fyi-dm/, 'wake:false 私信须由钩子投递')
-  assert.doesNotMatch(ctx, /urgent-dm/, 'wake:true 私信不由钩子投（归 channel）')
-  // 钩子只 claim(expectWake=false) → wake:false 移出 new，wake:true 仍留 new（待 channel claim）
-  assert.deepEqual((await listInbox('sidA')).map((m) => m.id).sort(), ['01U'], 'wake:true 私信仍在 new（钩子不碰）')
+  assert.match(ctx, /fyi-dm/, 'wake:false 私信投递')
+  assert.match(ctx, /urgent-dm/, 'wake:true 私信也由钩子投（统一投递、兜底）')
+  // 钩子投出即按各自 wake claim → 两条都移出 new
+  assert.deepEqual((await listInbox('sidA')).map((m) => m.id).sort(), [], '两类私信都 claim 移出 new')
 })
 
 // ── lock-free 唤醒呈现（.resolved 标记）与 needArm（agent 模式 re-arm）注入已随 A2b 删除：
