@@ -7,14 +7,16 @@ import { writeSelf } from '../lib/identity.mjs'
 import { canonicalizeTarget } from '../lib/paths.mjs'
 import { lockAcquire, lockRelease, lockList, lockFree, lockHolder, gcLocks } from '../lib/locks.mjs'
 import { onlineAliases } from '../lib/sessions.mjs'
+import { aliveState, aliveStateBySid } from '../lib/heartbeat.mjs'
 import { __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
 
 // 域层 API 现按 (ns, canonical) 工作；规范化在边界（canonicalizeTarget，单测见 lockprims）。
-// 这些 helper 用 {op}/{path} 原料构 target 再调，覆盖 op 与 path 两命名空间。
-const acq = (raw, alias, opts) => { const t = canonicalizeTarget(raw); return lockAcquire(t.ns, t.canonical, alias, opts) }
-const rel = (raw, alias) => { const t = canonicalizeTarget(raw); return lockRelease(t.ns, t.canonical, alias) }
+// 阶段5：holder 身份收口 sid——原语收 holder={sid,alias}（sid=身份/相等判定，alias=展示快照）。
+// 这些 helper 用 {op}/{path} 原料构 target 再调，覆盖 op 与 path 两命名空间。holder 二元由调用处给。
+const acq = (raw, holder, opts) => { const t = canonicalizeTarget(raw); return lockAcquire(t.ns, t.canonical, holder, opts) }
+const rel = (raw, holder) => { const t = canonicalizeTarget(raw); return lockRelease(t.ns, t.canonical, holder) }
 const free = (raw, now) => { const t = canonicalizeTarget(raw); return lockFree(t.ns, t.canonical, now) }
 const holderOf = (raw, now) => { const t = canonicalizeTarget(raw); return lockHolder(t.ns, t.canonical, now) }
 
@@ -48,75 +50,76 @@ after(async () => {
   __resetStores()
 })
 const online = (alias, sid) => registerActive(alias, sid) // 活 pid + 新鲜 beat（返回 promise，调用处 await）
+const H = (alias, sid) => ({ sid, alias }) // holder 二元（阶段5：身份=sid，展示=alias）
 // 把某 self 的 beat 倒拨 ms 毫秒（阶段2：beat_ts 拆独立子键 → 盖 beat 子键即可，self 主记录不动）。
 // beat 子键为数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。
 const ageBeat = async (sid, ms) => { const c = await getRedisClient(); await c.set(`${redisPrefix()}session:self:${sid}:beat`, String(Date.now() - ms)) }
 
 t('acquire 新资源 → 持有 + 规范化', async () => {
   await online('amber-fox', 'sA')
-  const r = await acq({ path: 'src/auth/' }, 'amber-fox')
+  const r = await acq({ path: 'src/auth/' }, H('amber-fox', 'sA'))
   assert.equal(r.held, true); assert.equal(r.resource, 'src/auth'); assert.equal(r.ns, 'path')
 })
 t('同资源被他人持有 → 未持有，返回持有者', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
-  assert.equal((await acq({ path: 'src/auth' }, 'amber-fox')).held, true)
-  const r = await acq({ path: 'src/auth' }, 'jade-owl')
+  assert.equal((await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))).held, true)
+  const r = await acq({ path: 'src/auth' }, H('jade-owl', 'sB'))
   assert.equal(r.held, false); assert.equal(r.holder, 'amber-fox')
 })
 t('重叠（父子）冲突；不重叠可并持', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
-  await acq({ path: 'src/auth' }, 'amber-fox')
-  assert.equal((await acq({ path: 'src/auth/login' }, 'jade-owl')).held, false, '子区段应冲突')
-  assert.equal((await acq({ path: 'src/api' }, 'jade-owl')).held, true, '不重叠可并持')
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
+  assert.equal((await acq({ path: 'src/auth/login' }, H('jade-owl', 'sB'))).held, false, '子区段应冲突')
+  assert.equal((await acq({ path: 'src/api' }, H('jade-owl', 'sB'))).held, true, '不重叠可并持')
 })
 t('op 命名空间：同名冲突、异名可并持', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
-  assert.equal((await acq({ op: 'deploy' }, 'amber-fox')).held, true)
-  assert.equal((await acq({ op: 'deploy' }, 'jade-owl')).held, false, '同名 op 冲突')
-  assert.equal((await acq({ op: 'migrate' }, 'jade-owl')).held, true, '异名 op 可并持')
+  assert.equal((await acq({ op: 'deploy' }, H('amber-fox', 'sA'))).held, true)
+  assert.equal((await acq({ op: 'deploy' }, H('jade-owl', 'sB'))).held, false, '同名 op 冲突')
+  assert.equal((await acq({ op: 'migrate' }, H('jade-owl', 'sB'))).held, true, '异名 op 可并持')
 })
 t('op 与 path 跨命名空间互不冲突', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
-  assert.equal((await acq({ op: 'deploy' }, 'amber-fox')).held, true)
-  assert.equal((await acq({ path: 'deploy' }, 'jade-owl')).held, true, 'op:deploy 与 path:deploy 不冲突')
+  assert.equal((await acq({ op: 'deploy' }, H('amber-fox', 'sA'))).held, true)
+  assert.equal((await acq({ path: 'deploy' }, H('jade-owl', 'sB'))).held, true, 'op:deploy 与 path:deploy 不冲突')
 })
 t('重入：同持有者重取同资源 → 持有(reentrant)', async () => {
   await online('amber-fox', 'sA')
-  await acq({ path: 'src/auth' }, 'amber-fox')
-  const r = await acq({ path: 'src/auth' }, 'amber-fox')
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
+  const r = await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
   assert.equal(r.held, true); assert.equal(r.reentrant, true)
 })
 t('持有者 DEAD → 锁被回收，他人可获', async () => {
   await writeSelf('sDead', 'ghost'); registerRaw('sDead', process.env.INTERCOM_PROJECT_DIR, 2 ** 30) // 死 pid
-  assert.equal((await acq({ path: 'src/auth' }, 'ghost')).held, true) // ghost 建锁（建后即 DEAD）
+  assert.equal((await acq({ path: 'src/auth' }, H('ghost', 'sDead'))).held, true) // ghost 建锁（建后即 DEAD）
   await online('amber-fox', 'sA')
-  assert.equal((await acq({ path: 'src/auth' }, 'amber-fox')).held, true, 'DEAD 持有者锁应被回收')
+  assert.equal((await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))).held, true, 'DEAD 持有者锁应被回收')
 })
 t('纯-beat DEAD（无注册表项 + beat_ts 超 livenessTtl）→ 锁被回收 [跨机分支]', async () => {
   await writeSelf('sFar', 'phantom') // 仅 .self，无 registerRaw/registerActive → 无 PID 注册表项
-  assert.equal((await acq({ path: 'src/auth' }, 'phantom')).held, true) // 建锁（此刻 beat 新鲜）
+  assert.equal((await acq({ path: 'src/auth' }, H('phantom', 'sFar'))).held, true) // 建锁（此刻 beat 新鲜）
   await ageBeat('sFar', 3600_000) // beat_ts 改为 1 小时前，超默认 45s livenessTtl → 纯-beat DEAD
   assert.deepEqual(await onlineAliases(), [], 'phantom 应被排除出在线集（DEAD）')
   await online('amber-fox', 'sA')
-  assert.equal((await acq({ path: 'src/auth' }, 'amber-fox')).held, true, '纯-beat DEAD 持有者锁应被回收')
+  assert.equal((await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))).held, true, '纯-beat DEAD 持有者锁应被回收')
 })
 t('核心反转：本机活 pid 持有者 beat 陈旧（超 livenessTtl）→ DEAD → 锁被回收（旧三态 AMBIGUOUS 不回收）', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
-  await acq({ path: 'src/auth' }, 'amber-fox')
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
   await ageBeat('sA', 7200_000) // sA 仍有活 PID，但 beat 倒拨 2 小时 → 二态判 DEAD（活 PID 不再救活陈旧 beat）
-  assert.equal((await acq({ path: 'src/auth' }, 'jade-owl')).held, true, '陈旧 beat 持有者锁应被回收')
+  assert.equal((await acq({ path: 'src/auth' }, H('jade-owl', 'sB'))).held, true, '陈旧 beat 持有者锁应被回收')
 })
 t('release：持有者可释放、非持有者不可；释放后他人可获', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
-  await acq({ path: 'src/auth' }, 'amber-fox')
-  assert.equal((await rel({ path: 'src/auth' }, 'jade-owl')).released, false)
-  assert.equal((await rel({ path: 'src/auth' }, 'amber-fox')).released, true)
-  assert.equal((await acq({ path: 'src/auth' }, 'jade-owl')).held, true)
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'))
+  assert.equal((await rel({ path: 'src/auth' }, H('jade-owl', 'sB'))).released, false)
+  assert.equal((await rel({ path: 'src/auth' }, H('amber-fox', 'sA'))).released, true)
+  assert.equal((await acq({ path: 'src/auth' }, H('jade-owl', 'sB'))).held, true)
 })
 t('lockFree / lockHolder / lockList', async () => {
   await online('amber-fox', 'sA')
   assert.equal(await free({ path: 'src/auth' }), true); assert.equal(await holderOf({ path: 'src/auth' }), null)
-  await acq({ path: 'src/auth' }, 'amber-fox', { note: '改登录' })
+  await acq({ path: 'src/auth' }, H('amber-fox', 'sA'), { note: '改登录' })
   assert.equal(await free({ path: 'src/auth' }), false)
   assert.equal(await free({ path: 'src/auth/x' }), false, '重叠也算不空闲')
   assert.equal(await free({ path: 'src/api' }), true)
@@ -127,7 +130,7 @@ t('lockFree / lockHolder / lockList', async () => {
 })
 t('gcLocks：清可回收（DEAD）锁', async () => {
   await writeSelf('sDead', 'ghost'); registerRaw('sDead', process.env.INTERCOM_PROJECT_DIR, 2 ** 30)
-  await acq({ path: 'src/auth' }, 'ghost')
+  await acq({ path: 'src/auth' }, H('ghost', 'sDead'))
   await online('amber-fox', 'sA')
   assert.equal((await lockList()).length, 0, 'DEAD 锁不计入 live list')
   await gcLocks()
@@ -136,4 +139,27 @@ t('gcLocks：清可回收（DEAD）锁', async () => {
 t('非法 path → canonicalizeTarget 抛', async () => {
   await online('amber-fox', 'sA')
   assert.throws(() => canonicalizeTarget({ path: '../escape' }))
+})
+
+// ── 阶段5 核心收益：别名复用锁不假活（holder 身份收口 sid）──
+// 场景：S1(sid1=s1, amber-fox) 持锁 → S1 死 → 别名 amber-fox 被 S2(sid2=s2，活) 复用占用。
+// 旧实现（holder 裸别名）：reclaimable 经 aliveState("amber-fox") 查到 S2（活）→ 误判死者锁仍被活人持有、不回收。
+// 新实现（holder_sid=s1）：reclaimable 经 aliveStateBySid("s1")=DEAD → 正确回收。
+// 本测试在旧实现下会 fail（锁假活、acq 报冲突 held=false），新实现下通过——用对比断言确保非 vacuous。
+t('别名复用不令死者锁假活：旧 holder 死、别名被活人复用 → 锁仍可回收（按 sid 判，非别名）', async () => {
+  // 1) S1 活、持锁
+  await online('amber-fox', 's1')
+  assert.equal((await acq({ path: 'src/auth' }, H('amber-fox', 's1'))).held, true, 'S1 建锁')
+  // 2) S1 死：beat 倒拨超 livenessTtl（活 PID 也不救活，§6.0 二态）
+  await ageBeat('s1', 7200_000)
+  assert.equal(await aliveStateBySid('s1'), 'DEAD', 'S1 已 DEAD')
+  // 3) 别名 amber-fox 被新会话 S2 复用占用且 S2 活（writeSelf 同别名 + 活 PID + 新鲜 beat）
+  await online('amber-fox', 's2')
+  // 对比断言（证非 vacuous）：旧的别名聚合查询会查到 S2 活——若 reclaimable 仍按别名，则死者锁假活、不回收。
+  assert.equal(await aliveState('amber-fox'), 'ENGAGED', '别名聚合查询仍见 amber-fox 在线（因 S2 复用占用、活）')
+  assert.equal(await aliveStateBySid('s2'), 'ENGAGED', 'S2 本身在线')
+  // 4) 关键不变量：死者(holder_sid=s1)的锁应判可回收 → 第三方(s3)可获、且 lockList 不再含该锁。
+  assert.equal((await lockList()).length, 0, '死者锁经 sid 判 DEAD → 不计入活锁（旧实现会因别名复用误判活、计 1）')
+  await online('teal-cat', 's3')
+  assert.equal((await acq({ path: 'src/auth' }, H('teal-cat', 's3'))).held, true, '死者锁被回收 → s3 可获（旧实现会 held=false 报 amber-fox 冲突）')
 })

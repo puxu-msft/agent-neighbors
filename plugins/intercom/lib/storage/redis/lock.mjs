@@ -8,6 +8,9 @@
 // 一次性提交（Redis 单线程 → 中间无并发 create 交错）。reclaimable 判定在 JS（端口无关、保 per-port 混用），
 // 经 steals=[{id,lease}] 传入；Lua 仅在 lease 匹配时偷（ABA 守卫），任何残留重叠（含并发新建、非本次预判可回收者）
 // 即中止 → 域层重扫重判。conflict() 在 Lua 内镜像（与 lockoverlap.conflict 同语义，有 parity 测试守漂移）。
+//
+// 锁记录 holder 二元（阶段5）：holder_sid（身份，相等/重入判定用——根除别名复用导致的锁假活）+
+// holder_alias（展示快照，list/报错文案用）。Lua 内一切持有者相等判定按 holder_sid。
 import { getRedisClient, redisPrefix } from './conn.mjs'
 
 const ID_RE = /^[A-Za-z0-9_-]+$/ // 防 id 含异常字符（与 FS lockPath 守卫对齐）
@@ -42,38 +45,41 @@ redis.call('DEL', KEYS[1])
 return 1
 `
 
-// handoff：lease 守卫的原子交接。GET→无则 0；lease 不符则 0；否则改 holder_alias/lease/acquired_ts、清 note，SET 回。
-// 单段 EVAL 原子（Redis 单线程 → 无 read-then-write 窗口），强原子（FS 仅 advisory TOCTOU）。
+// handoff：lease 守卫的原子交接。GET→无则 0；lease 不符则 0；否则改 holder_sid（身份）/holder_alias（展示快照）/
+// lease/acquired_ts、清 note，SET 回。单段 EVAL 原子（Redis 单线程 → 无 read-then-write 窗口），强原子（FS 仅 advisory TOCTOU）。
 const HANDOFF_LUA = `
 local v = redis.call('GET', KEYS[1])
 if not v then return 0 end
 local r = cjson.decode(v)
 if r.lease ~= ARGV[1] then return 0 end
-r.holder_alias = ARGV[2]
-r.lease = ARGV[3]
-r.acquired_ts = ARGV[4]
+r.holder_sid = ARGV[2]
+r.holder_alias = ARGV[3]
+r.lease = ARGV[4]
+r.acquired_ts = ARGV[5]
 r.note = nil
 redis.call('SET', KEYS[1], cjson.encode(r))
 return 1
 `
 
 // acquireExclusive：原子提交。ARGV[1]=lock 前缀；[2]=myId；[3]=myRecJSON；[4]=canonical；
-// [5]=stealsJSON([{id,lease}])；[6]=myHolderAlias。返回 JSON：
+// [5]=stealsJSON([{id,lease}])；[6]=myHolderSid（身份，相等/重入判定用）。返回 JSON：
 //   {held=true[,reentrant=true]} | {held=false,holder,conflictResource,conflictId[,sameId=true]}
-// 流程（单线程原子）：KEYS 枚举本前缀全部锁键 → 逐键 GET+decode（跳过非锁记录：缺 resource 或 holder_alias
+// （展示别名 holder_alias 已在 myRecJSON 内，落盘随 rec 写入、报错时直接读 rec.holder_alias，无需单独 ARGV。）
+// 流程（单线程原子）：KEYS 枚举本前缀全部锁键 → 逐键 GET+decode（跳过非锁记录：缺 resource 或 holder_sid
 //   字符串字段者，如半写/外部写——此 guard 与 JS isLockRec 严格镜像（纯防御），否则异形记录会被 Lua 当活冲突
 //   而 JS 丢弃 → 域层重试至 retry-exhausted，与 FS 分歧。注:别名认领已迁出 lock 键空间(独立 ns:alias),
 //   此 guard 不再为别名而设,仅留作健壮性）
 //   → conflict(canonical, rec.resource) 命中重叠时：若 id∈steals 且 lease 匹配 → DEL（lease 守卫偷可回收者）；
 //   否则即活冲突 → 立即返回 held=false（中止，未建己）。无残留重叠 → SET myKey NX 建己。
-// NX 失败＝同 canonical 被并发占：GET 之，holder==我 → reentrant；否则报该 holder。
+// NX 失败＝同 canonical 被并发占：GET 之，holder_sid==我 sid → reentrant；否则报该 holder（展示别名）。
+// 持有者相等判定一律按 holder_sid（身份），不再按别名——根除别名复用导致的锁假活/误重入。
 // conflict()/isPrefix()/segs() 镜像 lib/lockoverlap.mjs（边界感知分段前缀；parity 测试守漂移）。
 const ACQUIRE_LUA = `
 local prefix = ARGV[1]
 local myId = ARGV[2]
 local myKey = prefix .. myId
 local canonical = ARGV[4]
-local myAlias = ARGV[6]
+local mySid = ARGV[6]
 local myNs = (cjson.decode(ARGV[3])).ns or 'path'
 local steals = cjson.decode(ARGV[5])
 local stealMap = {}
@@ -103,11 +109,11 @@ for _, k in ipairs(keys) do
   local v = redis.call('GET', k)
   if v then
     local ok, rec = pcall(cjson.decode, v)
-    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_alias) == 'string' and conflict(rec.ns, rec.resource, myNs, canonical) then
+    if ok and type(rec) == 'table' and type(rec.resource) == 'string' and type(rec.holder_sid) == 'string' and conflict(rec.ns, rec.resource, myNs, canonical) then
       local lease = stealMap[id]
       if lease ~= nil and rec.lease == lease then
         redis.call('DEL', k)  -- 偷可回收者（含我自己同 canonical 的 DEAD 旧锁——故不跳过 myId）
-      elseif id == myId and rec.holder_alias == myAlias then
+      elseif id == myId and rec.holder_sid == mySid then
         return cjson.encode({ held = true, reentrant = true })
       else
         return cjson.encode({ held = false, holder = rec.holder_alias, conflictResource = rec.resource, conflictId = id, sameId = (id == myId) or nil })
@@ -120,7 +126,7 @@ if created then return cjson.encode({ held = true }) end
 -- 防御：原子内上方 loop 已处理 myKey（偷/reentrant/冲突），此处理论不可达。
 local mine = redis.call('GET', myKey)
 local mrec = cjson.decode(mine)
-if mrec.holder_alias == myAlias then return cjson.encode({ held = true, reentrant = true }) end
+if mrec.holder_sid == mySid then return cjson.encode({ held = true, reentrant = true }) end
 return cjson.encode({ held = false, holder = mrec.holder_alias, conflictResource = mrec.resource, conflictId = myId, sameId = true })
 `
 
@@ -169,19 +175,20 @@ export function createRedisLockStore() {
         arguments: [hasLease ? '1' : '', hasLease ? String(lease) : ''],
       })
     },
-    // 原子交接（强原子，单段 Lua）：lease 守卫 → 改 holder/lease/acquired_ts + 清 note。返回 {handed}。
-    async handoff(id, lease, newHolder, newLease, newTs) {
+    // 原子交接（强原子，单段 Lua）：lease 守卫 → 改 holder_sid（身份）/holder_alias（展示）/lease/acquired_ts + 清 note。返回 {handed}。
+    async handoff(id, lease, newHolderSid, newHolderAlias, newLease, newTs) {
       const c = await getRedisClient()
       const r = await c.eval(HANDOFF_LUA, {
         keys: [keyOf(id)],
-        arguments: [String(lease), String(newHolder), String(newLease), String(newTs)],
+        arguments: [String(lease), String(newHolderSid), String(newHolderAlias), String(newLease), String(newTs)],
       })
       return { handed: r === 1 }
     },
     // P6 原子获取：域层先在 JS 算出重叠中的可回收者（端口无关 reclaimable，保 per-port 混用），
     // 经 steals=[{id,lease}] 传入；本 Lua 原子完成「偷可回收 + 残留重叠即中止 + SET NX 建己」。
     // 存在即说明该后端支持原子提交 → 域层 lockAcquire 走此路（绕开 in-process mutex/verify-min）。
-    async acquireExclusive({ id, rec, canonical, holderAlias, steals = [] }) {
+    // holderSid 作身份（相等/重入判定）；展示别名 holder_alias 已在 rec 内，无需单传。
+    async acquireExclusive({ id, rec, canonical, holderSid, steals = [] }) {
       keyOf(id) // 校验 id 形态（与其它原语一致，非法即抛）
       const c = await getRedisClient()
       const out = await c.eval(ACQUIRE_LUA, {
@@ -189,7 +196,7 @@ export function createRedisLockStore() {
         arguments: [
           scanPrefix(), id, JSON.stringify(rec), canonical,
           JSON.stringify(steals.map((s) => ({ id: s.id, lease: String(s.lease) }))),
-          String(holderAlias),
+          String(holderSid),
         ],
       })
       return JSON.parse(out)

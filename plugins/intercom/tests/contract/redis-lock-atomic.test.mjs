@@ -33,11 +33,13 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
+// 阶段5：holder 身份收口 sid——锁记录带 holder_sid（身份）+ holder_alias（展示）。本适配器层测试不区分二者，
+// 用同一 holder 串同时充当 sid 与 alias（相等/重入判定按 holder_sid，与旧 holder_alias 测试同效）。
 const rec = (id, canonical, holder, lease, ns = 'path') => ({
-  resource: canonical, ns, holder_alias: holder, acquired_ts: new Date(Date.now()).toISOString(), ttl_s: 0, lease,
+  resource: canonical, ns, holder_sid: holder, holder_alias: holder, acquired_ts: new Date(Date.now()).toISOString(), ttl_s: 0, lease,
 })
 const acq = (store, id, canonical, holder, steals = [], lease = `lease-${id}`, ns = 'path') =>
-  store.acquireExclusive({ id, rec: rec(id, canonical, holder, lease, ns), canonical, holderAlias: holder, steals })
+  store.acquireExclusive({ id, rec: rec(id, canonical, holder, lease, ns), canonical, holderSid: holder, steals })
 
 t('单赢者：嵌套重叠链 N 并发 acquireExclusive → 恰 1 个 held（原子 scan+create）', async () => {
   const store = getLockStore()
@@ -90,7 +92,8 @@ t('ns parity：跨命名空间 op/path 同名不冲突', async () => {
 t('ns parity：旧记录无 ns 字段 → Lua 默认 path（与新 path 锁正常冲突）', async () => {
   const store = getLockStore()
   // 旧锁：rec 不含 ns 字段（模拟升级前记录）。Lua `rec.ns or 'path'` 应判其为 path → 与新 path 子区段冲突。
-  await store.tryCreate('legacy', { resource: 'src/auth', holder_alias: 'h1', acquired_ts: new Date().toISOString(), ttl_s: 0, lease: 'L1' })
+  // 阶段5：合法锁记录须带 holder_sid（身份字段，Lua guard 据此识别），同步带 holder_alias 展示。
+  await store.tryCreate('legacy', { resource: 'src/auth', holder_sid: 'h1', holder_alias: 'h1', acquired_ts: new Date().toISOString(), ttl_s: 0, lease: 'L1' })
   const b = await acq(store, 'mine', 'src/auth/login', 'h2', [], 'L2', 'path')
   assert.equal(b.held, false, '旧无-ns 锁默认 path → 与新 path 锁冲突')
   assert.equal(b.holder, 'h1')
@@ -149,9 +152,9 @@ t('同 id 异 holder：sameId held=false 报现持有者', async () => {
   assert.equal(r.holder, 'h1')
 })
 
-t('异形记录跳过（有 resource 无 holder_alias，镜像 isLockRec）→ 重叠 acquire 仍 held（与 FS parity）', async () => {
+t('异形记录跳过（有 resource 无 holder_sid，镜像 isLockRec）→ 重叠 acquire 仍 held（与 FS parity）', async () => {
   const store = getLockStore()
-  // 半写/外部写：lock 前缀下一条有 resource 但缺 holder_alias 的记录。JS isLockRec 丢弃它；
+  // 半写/外部写：lock 前缀下一条有 resource 但缺 holder_sid（身份字段）的记录。JS isLockRec 丢弃它；
   // 若 Lua guard 不镜像（只查 resource）会把它当活冲突 → 域层 retry-exhausted。guard 修复后应跳过。
   await store.tryCreate('bad', { resource: 'src/a', lease: 'Lx', acquired_ts: new Date(Date.now()).toISOString(), ttl_s: 0 })
   const r = await acq(store, 'mine', 'src/a/b', 'h2', [])

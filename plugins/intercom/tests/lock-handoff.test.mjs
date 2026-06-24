@@ -46,23 +46,24 @@ const T = (raw) => canonicalizeTarget(raw)
 async function asAlias(sid, fn) { process.env.CLAUDE_CODE_SESSION_ID = sid; try { return await fn() } finally { delete process.env.CLAUDE_CODE_SESSION_ID } }
 
 // ── 域层 handoff / lockHeldByMe ──
+// 阶段5：holder 身份收口 sid——lockAcquire 收 holder={sid,alias}；lockHeldByMe 按 sid；lockHandoff(ns,canonical,fromSid,{sid,alias})。
 t('lockHandoff：holder 改变；lockHeldByMe 反映新持有者', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   const t = T({ path: 'src/auth' })
-  await lockAcquire(t.ns, t.canonical, 'amber-fox')
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'amber-fox'), true)
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), false)
-  const h = await lockHandoff(t.ns, t.canonical, 'amber-fox', 'jade-owl')
+  await lockAcquire(t.ns, t.canonical, { sid: 'sA', alias: 'amber-fox' })
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sA'), true)
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sB'), false)
+  const h = await lockHandoff(t.ns, t.canonical, 'sA', { sid: 'sB', alias: 'jade-owl' })
   assert.equal(h.handed, true)
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, '交接后 jade-owl 持有')
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'amber-fox'), false)
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sB'), true, '交接后 jade-owl(sB) 持有')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sA'), false)
 })
 t('lockHandoff：非当前 holder 发起 → {handed:false}', async () => {
   await registerActive('amber-fox', 'sA')
   const t = T({ path: 'src/auth' })
-  await lockAcquire(t.ns, t.canonical, 'amber-fox')
-  assert.equal((await lockHandoff(t.ns, t.canonical, 'someone-else', 'jade-owl')).handed, false)
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'amber-fox'), true, '不变')
+  await lockAcquire(t.ns, t.canonical, { sid: 'sA', alias: 'amber-fox' })
+  assert.equal((await lockHandoff(t.ns, t.canonical, 'sOther', { sid: 'sB', alias: 'jade-owl' })).handed, false)
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sA'), true, '不变')
 })
 
 // ── 同步等待谓词：被交接者醒来 lockHeldByMe 命中（不重抢）vs notify=all 后 lockFree 命中（重抢） ──
@@ -72,8 +73,8 @@ t('handoff 后被交接者 lockHeldByMe 命中（同步 handler 据此返 ✅ �
   const t = T({ path: 'src/auth' })
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
   await lockSubscribe(t.ns, t.canonical, { alias: 'jade-owl', sid: 'sB' }) // sB 登记在等者
-  await lockHandoff(t.ns, t.canonical, 'amber-fox', 'jade-owl') // 交接给 sB 的别名
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, '被交接者谓词命中 → 已持有、不重抢')
+  await lockHandoff(t.ns, t.canonical, 'sA', { sid: 'sB', alias: 'jade-owl' }) // 交接给 sB
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sB'), true, '被交接者谓词命中 → 已持有、不重抢')
   assert.equal(await lockFree(t.ns, t.canonical), false, '锁未空（已易主），lockFree 分支不命中')
 })
 t('notify=all 释放后 lockFree 命中（同步 handler 据此重抢，惊群但无双授）', async () => {
@@ -82,7 +83,7 @@ t('notify=all 释放后 lockFree 命中（同步 handler 据此重抢，惊群�
   await asAlias('sA', () => handlers.lock({ action: 'acquire', path: 'src/auth' }))
   await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
   await asAlias('sA', () => handlers.lock({ action: 'release', path: 'src/auth', notify: 'all' }))
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), false, '非交接 → 未持有')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sB'), false, '非交接 → 未持有')
   assert.equal(await lockFree(t.ns, t.canonical), true, '锁释放 → lockFree 命中（醒来重抢）')
 })
 
@@ -94,7 +95,7 @@ t('release notify=one to=X → 交接给 X；X 持有、订阅清；释放方得
   await asAlias('sB', () => handlers.lock({ action: 'subscribe', path: 'src/auth' }))
   const out = await asAlias('sA', () => handlers.lock({ action: 'release', path: 'src/auth', notify: 'one', to: 'jade-owl' }))
   assert.match(out, /交接给 jade-owl|已把/)
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, 'jade-owl 现持有')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sB'), true, 'jade-owl(sB) 现持有')
   assert.deepEqual(await listLockSubscribers(t.ns, t.canonical), [], '被交接者移出订阅')
   // 交接给独立(action:subscribe → async:true)idle 订阅者后，应有 wake:true 通知投到其信箱（stranding 修复）。
   const { getMessageStore } = await import('../lib/storage/index.mjs')
@@ -111,7 +112,7 @@ t('release notify=one to=<sid>（身份输入）→ 按 sid 匹配订阅者交�
   // to 填 jade-owl 的 sid（s B）而非别名 → chooseHandoffTarget 按 s.sid 匹配
   const out = await asAlias('sA', () => handlers.lock({ action: 'release', path: 'src/auth', notify: 'one', to: 'sB' }))
   assert.match(out, /交接给 jade-owl|已把/, 'to=sid → 交接给该订阅者（展示别名）')
-  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'jade-owl'), true, 'jade-owl 现持有')
+  assert.equal(await lockHeldByMe(t.ns, t.canonical, 'sB'), true, 'jade-owl(sB) 现持有')
 })
 t('release notify=one 无合格订阅者 → 退化 all（锁释放）', async () => {
   await registerActive('amber-fox', 'sA')

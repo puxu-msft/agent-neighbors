@@ -46,11 +46,13 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 const plant = async (sid, alias, ageMs = 0) => {
   await seedSelfWithBeat(sid, { alias, session_id: sid, state: 'active' }, Date.now() - ageMs)
 }
+// 阶段5：holder 身份收口 sid——lockAcquire 收 holder={sid,alias}。各 plant(sid,alias) 的二元由此构。
+const H = (sid, alias) => ({ sid, alias })
 
 t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async () => {
   await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
-  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
-  const r = await lockAcquire('path', 'src/auth/login', 'h2')
+  assert.equal((await lockAcquire('path', 'src/auth', H('s1', 'h1'))).held, true)
+  const r = await lockAcquire('path', 'src/auth/login', H('s2', 'h2'))
   assert.equal(r.held, false)
   assert.equal(r.holder, 'h1')
   assert.equal(r.conflictResource, 'src/auth')
@@ -58,41 +60,54 @@ t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async
 
 t('DEAD 持有者被回收：死者持锁 → 活者经 steals 偷得', async () => {
   await plant('s1', 'h1', 3_000_000) // 远超 livenessTtl → DEAD → reclaimable
-  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true) // 死者建锁（建后即 DEAD）
+  assert.equal((await lockAcquire('path', 'src/auth', H('s1', 'h1'))).held, true) // 死者建锁（建后即 DEAD）
   await plant('s2', 'h2', 0)
-  assert.equal((await lockAcquire('path', 'src/auth/login', 'h2')).held, true, 'DEAD 持有者的重叠锁应被回收')
+  assert.equal((await lockAcquire('path', 'src/auth/login', H('s2', 'h2'))).held, true, 'DEAD 持有者的重叠锁应被回收')
 })
 
 t('DEAD 同资源回收：死者持 src/auth → 活者取同一 src/auth held（同 canonical 回收，曾漏）', async () => {
   await plant('s1', 'h1', 3_000_000)
-  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
+  assert.equal((await lockAcquire('path', 'src/auth', H('s1', 'h1'))).held, true)
   await plant('s2', 'h2', 0)
-  const r = await lockAcquire('path', 'src/auth', 'h2') // 完全相同的资源（同 lockId）
+  const r = await lockAcquire('path', 'src/auth', H('s2', 'h2')) // 完全相同的资源（同 lockId）
   assert.equal(r.held, true, 'DEAD 持有者的同 canonical 锁也应被回收（非报冲突）')
 })
 
 t('reentrant：活持有者重取同资源 → held reentrant（NX 失败→holder 自检）', async () => {
   await plant('s1', 'h1', 0)
-  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
-  const r = await lockAcquire('path', 'src/auth', 'h1')
+  assert.equal((await lockAcquire('path', 'src/auth', H('s1', 'h1'))).held, true)
+  const r = await lockAcquire('path', 'src/auth', H('s1', 'h1'))
   assert.equal(r.held, true)
   assert.equal(r.reentrant, true)
 })
 
 t('不重叠并持：活两持有者各取不相交区段均 held', async () => {
   await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
-  assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true)
-  assert.equal((await lockAcquire('path', 'src/api', 'h2')).held, true)
+  assert.equal((await lockAcquire('path', 'src/auth', H('s1', 'h1'))).held, true)
+  assert.equal((await lockAcquire('path', 'src/api', H('s2', 'h2'))).held, true)
 })
 
 t('并发竞速：两活持有者并发抢重叠区段 → 恰一胜（acquireViaAtomic 重试收敛）', async () => {
   await plant('s1', 'h1', 0); await plant('s2', 'h2', 0)
   const [a, b] = await Promise.all([
-    lockAcquire('path', 'src/auth', 'h1'),
-    lockAcquire('path', 'src/auth/login', 'h2'),
+    lockAcquire('path', 'src/auth', H('s1', 'h1')),
+    lockAcquire('path', 'src/auth/login', H('s2', 'h2')),
   ])
   const winners = [a, b].filter((r) => r.held)
   assert.equal(winners.length, 1, `应恰 1 胜，实得 ${winners.length}`)
   const loser = [a, b].find((r) => !r.held)
   assert.ok(loser.holder, '败者应报现持有者')
+})
+
+// 阶段5 核心收益（契约层）：别名复用不令死者锁假活。
+// h1@s1 持锁 → s1 死 → 别名 h1 被新会话 s9（活）复用占用。reclaimable 按 holder_sid=s1（DEAD）→ 回收，
+// 而非按别名 h1（经 s9 查到活）误判不可回收。旧 holder 裸别名实现下此测试 fail（死者锁假活、s2 取不到）。
+t('别名复用不假活：死者(s1,h1)锁 + 别名 h1 被活 s9 复用 → reclaimable 按 sid 仍回收', async () => {
+  await plant('s1', 'h1', 3_000_000) // s1 已 DEAD
+  assert.equal((await lockAcquire('path', 'src/auth', H('s1', 'h1'))).held, true) // 死者建锁
+  await plant('s9', 'h1', 0) // 别名 h1 被新会话 s9 复用且活（同别名 self 记录、新鲜 beat）
+  await plant('s2', 'h2', 0)
+  // 旧实现经 aliveState("h1") 查到 s9（活）→ held=false 报冲突；新实现经 aliveStateBySid("s1")=DEAD → 回收。
+  const r = await lockAcquire('path', 'src/auth', H('s2', 'h2'))
+  assert.equal(r.held, true, '死者锁按 holder_sid 判 DEAD → 被 s2 回收（非因别名复用误判活）')
 })

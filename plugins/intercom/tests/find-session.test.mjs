@@ -223,7 +223,7 @@ t('附带该别名持有的锁', async () => {
   // 须在真实墙钟下新鲜，否则二态下 beat 陈旧 → DEAD → 锁被回收（不再有旧三态「活 PID 救活陈旧 beat」）。
   const realNow = Date.now()
   await writeSelf('s-l', 'jade-owl', realNow, realNow); registerAlive('s-l')
-  const got = await lockAcquire('path', 'common/lib/foo.mjs', 'jade-owl')
+  const got = await lockAcquire('path', 'common/lib/foo.mjs', { sid: 's-l', alias: 'jade-owl' })
   assert.equal(got.held, true)
   const r = await describeSessions({ query: 'jade-owl', now: realNow }) // now 注入贯穿 lockList→reclaimable（ttl 判定）
   assert.equal(r.sessions[0].locks.length, 1)

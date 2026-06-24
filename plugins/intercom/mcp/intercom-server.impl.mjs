@@ -47,21 +47,21 @@ async function waitThenAcquire(target, from, sid, { ttl_s, note, signal }) {
   try {
     const { why } = await getWatchPort().waitForChange({
       targets: [lockKeyFor(target)],
-      // 谓词每 tick / keyspace 事件复查：已交接给我 ∨ 锁可获取（空闲/可回收）。
+      // 谓词每 tick / keyspace 事件复查：已交接给我（按 sid 身份）∨ 锁可获取（空闲/可回收）。
       predicate: async () =>
-        (await lockHeldByMe(target.ns, target.canonical, from)) ||
+        (await lockHeldByMe(target.ns, target.canonical, sid)) ||
         (await lockFree(target.ns, target.canonical)),
       timeoutMs: lockWaitTimeout() * 1000, // 默认 0=无自定超时；上限交给 CC 的 MCP 调用超时（FINDINGS §六）
       signal, // CC 超时/中断 → notifications/cancelled → abort 此 signal → finally 退订，零孤儿（POC 实证，FINDINGS §六）
     })
     // 命中可获取（preexisting/change）→ 先看是否已被交接给我（已持有、不重抢）。
     if (why === 'preexisting' || why === 'change') {
-      if (await lockHeldByMe(target.ns, target.canonical, from)) {
+      if (await lockHeldByMe(target.ns, target.canonical, sid)) {
         diag(`lock wait→handed ns=${target.ns} res=${target.canonical} to=${from}`)
         return lockHandedToYou({ resource: target.canonical, ns: target.ns })
       }
       // 否则尝试 acquire（acquireExclusive 单 Lua 原子；notify=all 惊群下至多一人 held）。
-      const r = await lockAcquire(target.ns, target.canonical, from, { ttlS: ttl_s || 0, note })
+      const r = await lockAcquire(target.ns, target.canonical, { sid, alias: from }, { ttlS: ttl_s || 0, note })
       diag(`lock wait→acquire ns=${target.ns} res=${target.canonical} by=${from} held=${r.held}`)
       if (r.held) return lockHeld({ resource: r.resource, ns: r.ns, from, reentrant: r.reentrant })
       // 被别的醒来者抢先（惊群竞争）→ ❌ 可重试。
@@ -69,7 +69,7 @@ async function waitThenAcquire(target, from, sid, { ttl_s, note, signal }) {
     }
     // 收尾（abort / timeout）再查一次 lockHeldByMe：交接恰在 waitForChange resolve 与本检查之间落地时，锁可能已被交接给我
     // → 返 ✅「已交接、不重抢」，避免把已持有的锁误报为取消/超时（否则模型重发虽靠重入自愈，但中间一拍被误告「未持有」、锁滞留）。
-    if (await lockHeldByMe(target.ns, target.canonical, from)) {
+    if (await lockHeldByMe(target.ns, target.canonical, sid)) {
       diag(`lock wait→handed-at-end ns=${target.ns} res=${target.canonical} to=${from} why=${why}`)
       return lockHandedToYou({ resource: target.canonical, ns: target.ns })
     }
@@ -94,7 +94,7 @@ async function lockAcquireText({ op, path, wait = false, ttl_s, note, signal }) 
   let target, r
   try {
     target = canonicalizeTarget({ op, path })
-    r = await lockAcquire(target.ns, target.canonical, from, { ttlS: ttl_s || 0, note })
+    r = await lockAcquire(target.ns, target.canonical, { sid, alias: from }, { ttlS: ttl_s || 0, note })
   } catch (e) { throw new Error(illegalResource(e.message)) }
   diag(`lock acquire ns=${r.ns} res=${r.resource} by=${from} held=${r.held}${r.reentrant ? ' reentrant=1' : ''}${r.held ? '' : ` holder=${r.holder} state=${r.holderState}`}${ttl_s ? ` ttl_s=${ttl_s}` : ''}${wait ? ' wait=1' : ''}`)
   if (r.held) return lockHeld({ resource: r.resource, ns: r.ns, from, reentrant: r.reentrant })
@@ -123,7 +123,7 @@ async function lockReleaseText({ op, path, notify = 'all', to }) {
   if (notify === 'one') {
     const chosen = await chooseHandoffTarget(target, to)
     if (chosen) {
-      const h = await lockHandoff(target.ns, target.canonical, from, chosen.alias)
+      const h = await lockHandoff(target.ns, target.canonical, sid, { sid: chosen.sid, alias: chosen.alias })
       if (h.handed) {
         await lockUnsubscribe(target.ns, target.canonical, chosen.sid) // 被交接者已得锁，移出订阅
         diag(`lock handoff ns=${target.ns} res=${target.canonical} from=${from} to=${chosen.alias}`)
@@ -140,7 +140,7 @@ async function lockReleaseText({ op, path, notify = 'all', to }) {
   }
   // notify=all（默认 / 退化）：释放锁 + 清订阅（订阅者各自被 keyspace 唤醒、谓词 lockFree 命中重抢——惊群但无双授）。
   let r
-  try { r = await lockRelease(target.ns, target.canonical, from) } catch (e) { throw new Error(illegalResource(e.message)) }
+  try { r = await lockRelease(target.ns, target.canonical, { sid, alias: from }) } catch (e) { throw new Error(illegalResource(e.message)) }
   diag(`lock release ns=${target.ns} res=${r.resource} by=${from} released=${r.released}${r.released ? '' : ` reason=${r.reason}${r.holder ? ` holder=${r.holder}` : ''}`}`)
   if (r.released) {
     const subs = await listLockSubscribers(target.ns, target.canonical) // 捕获后再清(清掉就枚举不到了)

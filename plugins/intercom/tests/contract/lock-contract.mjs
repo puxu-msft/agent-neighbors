@@ -69,14 +69,14 @@ export function lockContract(test, label, getStore) {
   test(`[${label}] listSubscribers 未知 id → 空数组`, async () => {
     assert.deepEqual(await getStore().listSubscribers('nope'), [])
   })
-  // ── 原子交接（handoff）──
-  test(`[${label}] handoff：lease 匹配 → 改 holder/lease/acquired_ts + 清 note；旧 lease 失效`, async () => {
+  // ── 原子交接（handoff）── 阶段5 签名：handoff(id, lease, newHolderSid, newHolderAlias, newLease, newTs)。
+  test(`[${label}] handoff：lease 匹配 → 改 holder_sid/holder_alias/lease/acquired_ts + 清 note；旧 lease 失效`, async () => {
     const s = getStore()
-    await s.tryCreate('L1', { resource: 'r', ns: 'path', holder_alias: 'x', lease: 'a', acquired_ts: 't0', note: 'mine' })
-    const r = await s.handoff('L1', 'a', 'y', 'b', 't1')
+    await s.tryCreate('L1', { resource: 'r', ns: 'path', holder_sid: 'sx', holder_alias: 'x', lease: 'a', acquired_ts: 't0', note: 'mine' })
+    const r = await s.handoff('L1', 'a', 'sy', 'y', 'b', 't1')
     assert.equal(r.handed, true)
     const rec = await s.read('L1')
-    assert.equal(rec.holder_alias, 'y'); assert.equal(rec.lease, 'b'); assert.equal(rec.acquired_ts, 't1')
+    assert.equal(rec.holder_sid, 'sy', '身份落新 sid'); assert.equal(rec.holder_alias, 'y'); assert.equal(rec.lease, 'b'); assert.equal(rec.acquired_ts, 't1')
     assert.ok(!('note' in rec) || rec.note == null, 'note 已清')
     // 旧 lease 'a' 已失效：旧持有者用旧 lease remove 不动新锁
     await s.remove('L1', 'a')
@@ -86,14 +86,14 @@ export function lockContract(test, label, getStore) {
   })
   test(`[${label}] handoff：lease 不符 → {handed:false}，记录不变`, async () => {
     const s = getStore()
-    await s.tryCreate('L1', { resource: 'r', ns: 'path', holder_alias: 'x', lease: 'a' })
-    const r = await s.handoff('L1', 'WRONG', 'y', 'b', 't1')
+    await s.tryCreate('L1', { resource: 'r', ns: 'path', holder_sid: 'sx', holder_alias: 'x', lease: 'a' })
+    const r = await s.handoff('L1', 'WRONG', 'sy', 'y', 'b', 't1')
     assert.equal(r.handed, false)
     assert.equal((await s.read('L1')).holder_alias, 'x', '不变')
   })
   test(`[${label}] handoff：锁不存在 → {handed:false}（不复活幽灵锁）`, async () => {
     const s = getStore()
-    const r = await s.handoff('ghost', 'a', 'y', 'b', 't1')
+    const r = await s.handoff('ghost', 'a', 'sy', 'y', 'b', 't1')
     assert.equal(r.handed, false)
     assert.equal(await s.read('ghost'), null, '不应建出幽灵锁')
   })
