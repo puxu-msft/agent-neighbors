@@ -1,15 +1,16 @@
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { TestAcpClient } from "./acp-client.ts";
 
 // End-to-end smoke test of the stdio agent: spawn the real entrypoint as a
-// subprocess (node running the TypeScript source via native type-stripping) and
-// complete an ACP `initialize` handshake over actual stdin/stdout pipes.
+// subprocess under the SHIP RUNTIME (Bun — `process.execPath` is the bun binary
+// when running under `bun test`) and complete an ACP `initialize` handshake over
+// actual stdin/stdout pipes.
 //
-// This is the one test that exercises the real transport, so it is also the
-// guard against STDOUT POLLUTION: index.ts redirects console.* to stderr so the
-// NDJSON channel stays clean. The hand-rolled client records any non-JSON stdout
-// line; we assert there are none.
+// This is the one test that exercises the real transport on the real runtime, so
+// it is also the guard against STDOUT POLLUTION: index.ts redirects console.* to
+// stderr so the NDJSON channel stays clean. The hand-rolled client records any
+// non-JSON stdout line; we assert there are none.
 
 const AGENT_ENTRY = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 

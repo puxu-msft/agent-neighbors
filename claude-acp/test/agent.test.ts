@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { createNoopAgent } from "../src/agent.ts";
 
 // Direct, in-process unit tests of the no-op agent's per-method behavior. These
 // run in the test process (unlike the stdio smoke test's subprocess), so they
-// are what v8 coverage actually sees.
+// are what in-process coverage actually sees.
 
 describe("createNoopAgent", () => {
   it("initialize advertises protocol version 1 and agent identity", () => {
@@ -28,10 +28,10 @@ describe("createNoopAgent", () => {
     expect((res as { _meta?: unknown })._meta).toBeUndefined();
   });
 
-  it("newSession returns a distinct session id each call", () => {
+  it("newSession returns a distinct session id each call", async () => {
     const agent = createNoopAgent();
-    const a = agent.newSession({ cwd: "/tmp", mcpServers: [] });
-    const b = agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    const a = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    const b = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
     expect(typeof a.sessionId).toBe("string");
     expect(a.sessionId).not.toBe(b.sessionId);
   });

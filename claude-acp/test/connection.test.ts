@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { ClientSideConnection, ndJsonStream } from "@agentclientprotocol/sdk";
 import type { Client, Stream } from "@agentclientprotocol/sdk";
 import { serve } from "../src/serve.ts";

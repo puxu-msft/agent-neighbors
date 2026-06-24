@@ -61,20 +61,21 @@ docs/
 poc/                             validating experiment (run stock adapter via ACP + shim)
 src/                             implementation: index.ts (stdio entry) · serve.ts (ACP wiring) ·
                                  agent.ts (Stage 0 no-op agent) · lib.ts (library barrel)
-test/                            vitest suite + the reusable TestAcpClient; test/fixtures/ golden corpus
+test/                            bun:test suite + the reusable TestAcpClient; test/fixtures/ golden corpus
 ```
 
 ## Development
 
-Built and tested with Node ≥ 22.18 (sources run directly via Node's native TypeScript
-type-stripping — the smoke test spawns `node src/index.ts` over real stdio; `tsc` emits `dist/`).
+Targets **Bun** — the product ships as a `bunx` package: `bunx claude-acp` executes the TypeScript
+`bin` (`src/index.ts`) directly under Bun, no build step. The stdio smoke test spawns the agent on
+Bun (the ship runtime); `tsc --noEmit` is type-check only.
 
 ```sh
-npm install
-npm run build        # tsc -> dist/ (.ts import specifiers rewritten to .js)
-npm test             # vitest: handshake smoke test (subprocess) + in-process unit/connection tests
-npm run lint
-node test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
+bun install
+bun test             # handshake smoke test (subprocess on Bun) + in-process unit/connection tests
+bun run typecheck    # tsc --noEmit (also type-checks the test sources)
+bun run lint
+bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
 ```
 
 Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)** is in;

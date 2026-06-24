@@ -81,10 +81,6 @@ export class TestAcpClient {
   /** Any stdout line that failed to parse as JSON — i.e. stdout pollution. */
   readonly malformedStdoutLines: string[] = [];
 
-  // NOTE: no TS parameter properties anywhere in this repo — we run sources
-  // through Node's strip-only TypeScript mode (the smoke test spawns `node
-  // src/index.ts`), which rejects non-erasable syntax. `erasableSyntaxOnly` in
-  // tsconfig enforces this at build time.
   constructor(options: TestAcpClientOptions) {
     this.options = options;
     this.onPermission = options.onPermission ?? DEFAULT_PERMISSION;

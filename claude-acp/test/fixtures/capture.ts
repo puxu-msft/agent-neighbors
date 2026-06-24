@@ -12,7 +12,7 @@
 //   <name>.wire.out.jsonl stream-json the binary wrote back, incl. the control
 //                         plane (can_use_tool / control_request) for the tool turn.
 //
-// Run:  node test/fixtures/capture.ts
+// Run:  bun test/fixtures/capture.ts
 // Requires a logged-in `claude` and the built stock adapter
 // (cd refs/claude-agent-acp && npm ci && npm run build).
 
@@ -38,6 +38,14 @@ function resolveClaude(): string {
     return process.env.REAL_CLAUDE;
   }
   return execFileSync("sh", ["-c", "command -v claude"], { encoding: "utf8" }).trim();
+}
+
+// The stock adapter is a Node package (shebang `#!/usr/bin/env node`), so run it
+// under Node explicitly — NOT `process.execPath`, which is the bun binary when
+// this script is launched with Bun. We want the reference adapter's real Node
+// behavior in the captures.
+function resolveNode(): string {
+  return execFileSync("sh", ["-c", "command -v node"], { encoding: "utf8" }).trim();
 }
 
 // An ISOLATED Claude config dir so captures are reproducible and the control
@@ -103,7 +111,7 @@ async function capture(scenario: Scenario, realClaude: string, configDir: string
   mkdirSync(cwd, { recursive: true });
 
   const client = new TestAcpClient({
-    command: process.execPath,
+    command: resolveNode(),
     args: [STOCK_ADAPTER],
     cwd,
     env: {

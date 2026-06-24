@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import * as lib from "../src/lib.ts";
 
 // The published library barrel: assert the Stage 0 public surface is intact so

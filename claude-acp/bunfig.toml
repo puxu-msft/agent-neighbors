@@ -1,0 +1,12 @@
+# Bun project config. The product runs on Bun (`bunx claude-acp` executes the
+# TypeScript bin directly); tests run with `bun test`.
+
+[test]
+# Coverage targets the shipped product code (src). The stdio smoke test spawns
+# the agent as a subprocess (out-of-process, invisible to in-process coverage);
+# src/index.ts is therefore validated end-to-end there, not by line coverage.
+# Everything under test/ is harness, not a coverage target.
+coverage = true
+coverageThreshold = 0.8
+coveragePathIgnorePatterns = ["test/**"]
+coverageReporter = ["text"]

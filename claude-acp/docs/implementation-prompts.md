@@ -68,8 +68,9 @@ Now do the STAGE task below.
 STAGE 0 — scaffold the claude-acp TypeScript project + test harness. No product logic yet.
 
 Deliverables:
-  - A TS project under claude-acp/ (src/, test/, package.json, tsconfig.json, vitest.config.ts,
-    eslint). Copy the stock adapter's tsconfig/eslint/vitest conventions (refs/claude-agent-acp) — but
+  - A TS project under claude-acp/ (src/, test/, package.json, tsconfig.json, bunfig.toml,
+    eslint). Copy the stock adapter's tsconfig/eslint conventions (refs/claude-agent-acp) onto a Bun
+    toolchain — but
     vendor NOTHING from refs/. Deps: @agentclientprotocol/sdk, @anthropic-ai/claude-agent-sdk, zod.
   - Promote claude-acp/poc/acp-client.mjs into a reusable in-repo TEST ACP CLIENT (src/test or test/):
     initialize -> session/new -> session/prompt -> collect session/update + response; able to answer
@@ -78,10 +79,10 @@ Deliverables:
     TOOL-USING turn (e.g. a "read package.json" or "run echo hi" prompt) so the control plane
     (can_use_tool) is represented — the PoC never exercised it. Store fixtures under test/fixtures/
     (these are derived captures of YOUR session; keep them small; do not include secrets).
-  - `npm run build`, `npm test`, `npm run lint` wired; a smoke test that boots a no-op agent and
+  - `bun test`, `tsc --noEmit` (type-check), `bun run lint` wired; a smoke test that boots a no-op agent and
     completes an ACP `initialize` handshake.
 
-Exit criteria: build + lint + the handshake smoke test green; fixture corpus (incl. a tool-using
+Exit criteria: type-check (tsc --noEmit) + lint + the handshake smoke test green; fixture corpus (incl. a tool-using
 capture) committed; test ACP client usable by later stages.
 
 Isolate any live `claude` you spawn with `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-acp-<something>`
@@ -202,10 +203,10 @@ Deliverables:
     build; the detector gates version-fragile behavior (and is needed by the v2 shim). Document the
     standing upstream-tracking tax of forking.
   - Docs: README/usage + the _meta.claudeCode SCHEMA reference; LICENSE/NOTICE for the Apache-2.0 fork.
-  - Packaging: an npm bin `claude-acp` (`npx claude-acp` boots the stdio agent).
+  - Packaging: a Bun bin `claude-acp` (`bunx claude-acp` boots the stdio agent).
 
 Exit criteria: works in Zed unchanged; reference helper renders usage/events; drift suite green on the
-current build; `npx claude-acp` runs.
+current build; `bunx claude-acp` runs.
 
 Review -> fix -> commit `feat(claude-acp): stage 8 v1 release — compat, helper, drift suite, packaging`.
 This closes v1.

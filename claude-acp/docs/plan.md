@@ -19,7 +19,8 @@ orphan subprocesses, plaintext-secret audit) and none is needed for the fidelity
 
 Decisions baked in: **fork** the mapping core (wrap cannot ungate cost); `_meta` consumer = generic +
 a shipped reference helper; Driver interface **deferred until a 2nd backend is actually built** (v1 is
-Local-SDK concrete only — no premature abstraction).
+Local-SDK concrete only — no premature abstraction); **runtime = Bun** — v1 ships as a `bunx` package
+that runs the TypeScript `bin` directly (no build step), tested with `bun test`.
 
 Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk/gate.
 
@@ -28,12 +29,12 @@ Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk
 # v1 — the faithful adapter
 
 ## Stage 0 — scaffold & harness  *(foundation)*
-- **D**: TS project under `claude-acp/` (`src/`, `test/`, build, lint, vitest), deps
+- **D**: TS project under `claude-acp/` (`src/`, `test/`, bunfig.toml, lint, `bun test`), deps
   (`@agentclientprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `zod`); promote `poc/acp-client.mjs`
   into a reusable **test ACP client**; a **`proto-sniff --jsonl` fixture corpus** (incl. a
-  **tool-using** capture — see Stage 1 R); CI-style `npm test`.
-- **A**: copy the stock adapter's tsconfig/eslint/vitest setup; vendor nothing.
-- **X**: `npm run build` + a smoke test (spawn a no-op agent, ACP `initialize` handshake) green.
+  **tool-using** capture — see Stage 1 R); CI-style `bun test`.
+- **A**: copy the stock adapter's tsconfig/eslint conventions onto a Bun toolchain (`bun test`); vendor nothing.
+- **X**: `tsc --noEmit` clean + a smoke test (spawn a no-op agent on Bun, ACP `initialize` handshake) green.
 - **R**: none. Pure setup.
 
 ## Stage 1 — fork the mapping core (decided) + baseline parity
@@ -79,11 +80,11 @@ Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk
 - **D**: neutral-client compat (drive under **Zed**, zero `_meta` awareness); a **published typed
   reference client helper** that decodes `_meta` (the concrete consumer, generic per the decision);
   drift test suite (golden vs each `claude` build) + a **runtime build-version detector**; docs
-  (README/usage/`_meta` schema) ; packaging (npm bin `claude-acp`); license/NOTICE (fork of
+  (README/usage/`_meta` schema) ; packaging (Bun bin `claude-acp`, run via `bunx`); license/NOTICE (fork of
   Apache-2.0).
 - **A**: CI; the helper is a v1 deliverable, not an afterthought.
 - **X**: works in Zed unchanged; the reference helper renders usage/events; drift suite green;
-  `npx claude-acp` runs.
+  `bunx claude-acp` runs.
 - **R**: upstream/protocol drift is a **standing tax** of forking — the drift suite + version detector
   are the guard; budget ongoing re-verification.
 
@@ -138,6 +139,6 @@ beta). Form C analysis: [`managed-agents-and-acp.md`](managed-agents-and-acp.md)
 - **v1:** a forked, strictly-more-faithful ACP Claude **agent** (stdio): ungated/incremental cost +
   per-model + streaming cache via `_meta`; events / `delete`·`move` / structured content / data-loss
   warnings; runs under neutral clients unchanged; a **shipped reference helper renders the `_meta`**;
-  golden + e2e + drift coverage ≥80%; `npx claude-acp`.
+  golden + e2e + drift coverage ≥80%; `bunx claude-acp`.
 - **v2 (later):** governance (policy/budget/redaction) + telemetry/audit + shim + server + MA drivers,
   each with the security/concurrency model above.

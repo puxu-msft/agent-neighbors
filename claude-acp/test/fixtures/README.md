@@ -29,7 +29,7 @@ Each turn is recorded in three correlated views:
 ## Regenerating
 
 ```sh
-node test/fixtures/capture.ts
+bun test/fixtures/capture.ts
 ```
 
 Requires a logged-in `claude` and the built stock adapter

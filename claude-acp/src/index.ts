@@ -1,11 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { Readable, Writable } from "node:stream";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 import { serve } from "./serve.ts";
 
 // This file is the thin I/O shell: it builds an ACP NDJSON stream over the
 // process's stdio, redirects logging off the wire, and manages process
-// lifecycle. It only runs in the spawned subprocess, so v8 in-process coverage
+// lifecycle. It only runs in the spawned subprocess, so in-process coverage
 // cannot see it — it is excluded from coverage and validated end-to-end by the
 // stdio smoke test (test/smoke.test.ts). Keep the testable logic in serve.ts.
 
