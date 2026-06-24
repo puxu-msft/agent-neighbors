@@ -39,7 +39,7 @@ beforeEach(async () => {
   process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'fs-cfg-')))
   process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = NS
   delete process.env.INTERCOM_DIR
-  delete process.env.CLAUDE_PLUGIN_OPTION_HEARTBEAT_TTL // 用默认 30s
+  delete process.env.CLAUDE_PLUGIN_OPTION_LIVENESS_TTL // 用默认 45s
   __resetStores()
   if (redisUp) await __flushRedisNamespace()
 })
@@ -90,7 +90,7 @@ function writeTranscript(sid, { slug = '-fake-proj', title = null, customTitle =
   writeFileSync(join(d, `${sid}.jsonl`), lines.join('\n') + '\n')
 }
 
-// ---------- describeSessions: liveness 三态 ----------
+// ---------- describeSessions: liveness 二态 ----------
 
 t('ENGAGED：pid 活 + 心跳新鲜', async () => {
   await writeSelf('s-eng', 'jade-owl', NOW - 5_000)
@@ -102,12 +102,13 @@ t('ENGAGED：pid 活 + 心跳新鲜', async () => {
   assert.equal(r.sessions[0].online, true)
 })
 
-t('AMBIGUOUS：pid 活但心跳陈旧（空闲/卡死）', async () => {
-  await writeSelf('s-amb', 'jade-owl', NOW - 60_000) // 超默认 30s TTL
+// 核心反转（二态）：pid 活但心跳陈旧（超 livenessTtl）→ DEAD（旧三态判 AMBIGUOUS 视活）。活 PID 不再救活。
+t('DEAD：pid 活但心跳陈旧（超 livenessTtl，旧为 AMBIGUOUS）', async () => {
+  await writeSelf('s-amb', 'jade-owl', NOW - 60_000) // 超默认 45s livenessTtl
   registerAlive('s-amb')
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
-  assert.equal(r.sessions[0].liveness, 'AMBIGUOUS')
-  assert.equal(r.sessions[0].online, true)
+  assert.equal(r.sessions[0].liveness, 'DEAD')
+  assert.equal(r.sessions[0].online, false)
 })
 
 t('DEAD：无存活 pid', async () => {
@@ -118,8 +119,8 @@ t('DEAD：无存活 pid', async () => {
   assert.equal(r.sessions[0].online, false)
 })
 
-// 端口化后 liveness 对齐运行时 aliveStateFromRec（跨机语义）：无本机注册表记录时按 beat 新鲜度纯判——
-// 新鲜=ENGAGED、heartbeatTtl~sessionDeadTtl 宽窗内=AMBIGUOUS、超宽窗/无 beat=DEAD。
+// 端口化后 liveness 对齐运行时 aliveStateFromRec（二态）：无本机注册表记录时纯按 beat 新鲜度——
+// 新鲜=ENGAGED、超 livenessTtl 或无 beat=DEAD。
 // （旧 FS 行为是「无注册表 → 恒 DEAD」；端口化后对齐运行时，使 Redis 跨机会话——有新鲜心跳但本机无 PID——不被误判离线。）
 t('无注册表 + 心跳新鲜 → ENGAGED（对齐运行时跨机语义）', async () => {
   await writeSelf('s-norec', 'jade-owl', NOW)
@@ -128,15 +129,15 @@ t('无注册表 + 心跳新鲜 → ENGAGED（对齐运行时跨机语义）', as
   assert.equal(r.sessions[0].registry, null)
 })
 
-t('无注册表 + 心跳陈旧但宽窗内 → AMBIGUOUS', async () => {
-  await writeSelf('s-norec2', 'jade-owl', NOW - 60_000) // 60s：超 30s heartbeatTtl、未超 1800s sessionDeadTtl
+t('无注册表 + 心跳陈旧（超 livenessTtl）→ DEAD', async () => {
+  await writeSelf('s-norec2', 'jade-owl', NOW - 60_000) // 60s：超 45s livenessTtl
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
-  assert.equal(r.sessions[0].liveness, 'AMBIGUOUS')
+  assert.equal(r.sessions[0].liveness, 'DEAD')
   assert.equal(r.sessions[0].registry, null)
 })
 
-t('无注册表 + 超宽窗 → DEAD', async () => {
-  await writeSelf('s-norec3', 'jade-owl', NOW - 3_600_000) // 1h：超 1800s sessionDeadTtl
+t('无注册表 + 远超窗口 → DEAD', async () => {
+  await writeSelf('s-norec3', 'jade-owl', NOW - 3_600_000) // 1h：远超 livenessTtl
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   assert.equal(r.sessions[0].liveness, 'DEAD')
 })
@@ -147,11 +148,12 @@ t('无注册表 + 无 beat → DEAD', async () => {
   assert.equal(r.sessions[0].liveness, 'DEAD')
 })
 
-t('心跳缺失但 pid 活 → AMBIGUOUS（非 ENGAGED）', async () => {
+// 核心反转（二态）：心跳缺失（无 beat）即便 pid 活 → DEAD（旧三态判 AMBIGUOUS 视活）。
+t('心跳缺失（无 beat）但 pid 活 → DEAD（旧为 AMBIGUOUS）', async () => {
   await putSelf('s-nb', { alias: 'jade-owl', session_id: 's-nb', ts: new Date(NOW).toISOString() })
   registerAlive('s-nb')
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
-  assert.equal(r.sessions[0].liveness, 'AMBIGUOUS')
+  assert.equal(r.sessions[0].liveness, 'DEAD')
 })
 
 // ---------- 查询模式辨别 ----------
@@ -191,13 +193,14 @@ t('未命中 → 空 sessions', async () => {
 
 // ---------- --all + 排序 + 过滤 ----------
 
-t('all 模式返回全部会话，活跃优先排序', async () => {
+t('all 模式返回全部会话，活跃优先排序（二态：ENGAGED 前、DEAD 后）', async () => {
   await writeSelf('s-d', 'a-dead', NOW); registerRaw('s-d', proj, DEAD_PID)
   await writeSelf('s-e', 'b-eng', NOW); registerAlive('s-e')
-  await writeSelf('s-a', 'c-amb', NOW - 60_000); registerAlive('s-a')
+  await writeSelf('s-stale', 'c-stale', NOW - 60_000); registerAlive('s-stale') // 活 pid 但 beat 陈旧 → 二态 DEAD
   const r = await describeSessions({ all: true, now: NOW })
   assert.equal(r.mode, 'all')
-  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ENGAGED', 'AMBIGUOUS', 'DEAD'])
+  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ENGAGED', 'DEAD', 'DEAD'])
+  assert.equal(r.sessions[0].alias, 'b-eng', 'ENGAGED 排首')
 })
 
 t('filter=dead 只留 DEAD', async () => {
@@ -207,21 +210,24 @@ t('filter=dead 只留 DEAD', async () => {
   assert.deepEqual(r.sessions.map((s) => s.alias), ['a-dead'])
 })
 
-t('filter=online 留 ENGAGED+AMBIGUOUS（pid 活）', async () => {
+t('filter=online 只留 ENGAGED（二态：陈旧 beat 的活 pid 已判 DEAD、不在线）', async () => {
   await writeSelf('s-e', 'b-eng', NOW); registerAlive('s-e')
-  await writeSelf('s-a', 'c-amb', NOW - 60_000); registerAlive('s-a')
+  await writeSelf('s-stale', 'c-stale', NOW - 60_000); registerAlive('s-stale') // 活 pid 但 beat 陈旧 → DEAD
   await writeSelf('s-d', 'a-dead', NOW); registerRaw('s-d', proj, DEAD_PID)
   const r = await describeSessions({ all: true, filter: 'online', now: NOW })
-  assert.deepEqual(r.sessions.map((s) => s.liveness).sort(), ['AMBIGUOUS', 'ENGAGED'])
+  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ENGAGED'])
 })
 
 // ---------- 协作上下文：锁 / 信箱 / 状态 / 转录 ----------
 
 t('附带该别名持有的锁', async () => {
-  await writeSelf('s-l', 'jade-owl', NOW); registerAlive('s-l')
+  // 锁富化经 lockList→reclaimable→aliveState，后者用真实墙钟判存活（不接注入 now）——故持有者 beat
+  // 须在真实墙钟下新鲜，否则二态下 beat 陈旧 → DEAD → 锁被回收（不再有旧三态「活 PID 救活陈旧 beat」）。
+  const realNow = Date.now()
+  await writeSelf('s-l', 'jade-owl', realNow, realNow); registerAlive('s-l')
   const got = await lockAcquire('path', 'common/lib/foo.mjs', 'jade-owl')
   assert.equal(got.held, true)
-  const r = await describeSessions({ query: 'jade-owl', now: NOW }) // now 注入贯穿 lockList→reclaimable → 确定性、无时间炸弹
+  const r = await describeSessions({ query: 'jade-owl', now: realNow }) // now 注入贯穿 lockList→reclaimable（ttl 判定）
   assert.equal(r.sessions[0].locks.length, 1)
   assert.equal(r.sessions[0].locks[0].resource, 'common/lib/foo.mjs')
 })

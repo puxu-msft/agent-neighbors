@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeSelf, readSelf } from '../lib/identity.mjs'
-import { beat, aliveState } from '../lib/heartbeat.mjs'
+import { beat, aliveState, aliveStateBySid, lastBeatBySid } from '../lib/heartbeat.mjs'
 import { getSessionStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient, redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { registerActive, registerRaw } from './helpers.mjs'
@@ -59,17 +59,40 @@ t('aliveState：活 + beat 新鲜 → ENGAGED', async () => {
   assert.equal(await aliveState('amber-fox'), 'ENGAGED')
 })
 
-t('aliveState：pid 活但 beat 陈旧 → AMBIGUOUS', async () => {
+// 核心语义反转（二态）：本机活 PID + beat 陈旧（超 livenessTtl）→ DEAD（旧三态判 AMBIGUOUS 视活）。
+// 合并 server 每 15s 必 beat（含推送泵），beat 陈旧 ⟺ server 死，活 PID 不再救活——server 死就是离线。
+t('aliveState：本机活 pid + beat 陈旧（超 livenessTtl）→ DEAD（核心反转，旧为 AMBIGUOUS）', async () => {
   await registerActive('amber-fox', 's1')
   const self = await readSelf('s1')
   // beat_ts 数值 epoch-ms（Redis liveness 端口对其做算术；ISO 串会报错）。直写 session 记录改陈旧 beat。
   const c = await getRedisClient()
   await c.set(`${redisPrefix()}session:self:s1`, JSON.stringify({ ...self, beat_ts: Date.now() - 3600_000 }))
-  assert.equal(await aliveState('amber-fox'), 'AMBIGUOUS')
+  assert.equal(await aliveState('amber-fox'), 'DEAD')
 })
 
 t('aliveState：无存活会话持此别名 → DEAD', async () => {
   await writeSelf('s1', 'amber-fox')
   registerRaw('s1', process.env.INTERCOM_PROJECT_DIR, 2 ** 30) // 几乎不可能存在的 pid
   assert.equal(await aliveState('amber-fox'), 'DEAD')
+})
+
+// ── sid-keyed 存活查询（阶段1 新增，供后续阶段把内部身份迁到 sid）──
+t('aliveStateBySid：活 + beat 新鲜 → ENGAGED；陈旧 beat → DEAD', async () => {
+  await registerActive('amber-fox', 's1')
+  assert.equal(await aliveStateBySid('s1'), 'ENGAGED')
+  const self = await readSelf('s1')
+  const c = await getRedisClient()
+  await c.set(`${redisPrefix()}session:self:s1`, JSON.stringify({ ...self, beat_ts: Date.now() - 3600_000 }))
+  assert.equal(await aliveStateBySid('s1'), 'DEAD', '陈旧 beat → DEAD（活 PID 不救活）')
+})
+
+t('aliveStateBySid：无记录 sid → DEAD', async () => {
+  assert.equal(await aliveStateBySid('ghost'), 'DEAD')
+})
+
+t('lastBeatBySid：新鲜记录返回近似 now 的 epoch ms；无记录 → null', async () => {
+  await registerActive('amber-fox', 's1')
+  const ms = await lastBeatBySid('s1')
+  assert.ok(typeof ms === 'number' && Math.abs(ms - Date.now()) < 5000, '新鲜 beat 贴近 now')
+  assert.equal(await lastBeatBySid('ghost'), null, '无记录 → null')
 })

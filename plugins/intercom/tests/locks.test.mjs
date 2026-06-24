@@ -91,19 +91,19 @@ t('持有者 DEAD → 锁被回收，他人可获', async () => {
   await online('amber-fox', 'sA')
   assert.equal((await acq({ path: 'src/auth' }, 'amber-fox')).held, true, 'DEAD 持有者锁应被回收')
 })
-t('纯-beat DEAD（无注册表项 + beat_ts 超 SESSION_DEAD_TTL）→ 锁被回收 [M4 跨机分支]', async () => {
+t('纯-beat DEAD（无注册表项 + beat_ts 超 livenessTtl）→ 锁被回收 [跨机分支]', async () => {
   await writeSelf('sFar', 'phantom') // 仅 .self，无 registerRaw/registerActive → 无 PID 注册表项
   assert.equal((await acq({ path: 'src/auth' }, 'phantom')).held, true) // 建锁（此刻 beat 新鲜）
-  await ageBeat('sFar', 3600_000) // beat_ts 改为 1 小时前，超默认 1800s 宽窗 → 纯-beat DEAD
-  assert.deepEqual(await onlineAliases(), [], 'phantom 应被排除出可寻址集（DEAD）')
+  await ageBeat('sFar', 3600_000) // beat_ts 改为 1 小时前，超默认 45s livenessTtl → 纯-beat DEAD
+  assert.deepEqual(await onlineAliases(), [], 'phantom 应被排除出在线集（DEAD）')
   await online('amber-fox', 'sA')
   assert.equal((await acq({ path: 'src/auth' }, 'amber-fox')).held, true, '纯-beat DEAD 持有者锁应被回收')
 })
-t('遗弃：持有者 beat 超 LOCK_HOLD_TTL → 回收', async () => {
+t('核心反转：本机活 pid 持有者 beat 陈旧（超 livenessTtl）→ DEAD → 锁被回收（旧三态 AMBIGUOUS 不回收）', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')
   await acq({ path: 'src/auth' }, 'amber-fox')
-  await ageBeat('sA', 7200_000) // 2 小时前，超默认 1800s
-  assert.equal((await acq({ path: 'src/auth' }, 'jade-owl')).held, true, '遗弃锁应被回收')
+  await ageBeat('sA', 7200_000) // sA 仍有活 PID，但 beat 倒拨 2 小时 → 二态判 DEAD（活 PID 不再救活陈旧 beat）
+  assert.equal((await acq({ path: 'src/auth' }, 'jade-owl')).held, true, '陈旧 beat 持有者锁应被回收')
 })
 t('release：持有者可释放、非持有者不可；释放后他人可获', async () => {
   await online('amber-fox', 'sA'); await online('jade-owl', 'sB')

@@ -1,10 +1,9 @@
 // 资源区段锁（advisory，协作模型）。经 LockStore 端口落盘：tryCreate(O_EXCL) 原子建 + lease 守护的 steal/remove（防 ABA）。
-// 存活/租约用心跳（§heartbeat）：持有者 beat 自动续约；DEAD 或超 LOCK_HOLD_TTL 未活动 → 可回收。
+// 存活用心跳（§heartbeat）：持有者 beat 在存活窗口内 → 在线、锁守住；持有者 DEAD（server 真死）→ 可回收。
 // 同资源 acquire 在进程内经 withKeyLock(acquire:id) 串行，消除 verify-min 的异步让步交错。
 import { createHash, randomUUID } from 'node:crypto'
 import { conflict } from './lockoverlap.mjs'
 import { aliveState, lastBeatMs } from './heartbeat.mjs'
-import { lockHoldTtl } from './config.mjs'
 import { getLockStore } from './storage/index.mjs'
 import { withKeyLock } from './storage/mutex.mjs'
 
@@ -20,15 +19,13 @@ export function lockId(ns, canonical) {
 function isLockRec(rec) { return rec && typeof rec.resource === 'string' && typeof rec.holder_alias === 'string' }
 async function listLocks() { return (await getLockStore().list()).filter(isLockRec) }
 
-// 可回收 ⟺ 持有者 DEAD（§6.0 三态，含本机崩溃 PID 快路径 + 跨机 beat 宽窗）/ 遗弃（beat 超 LOCK_HOLD_TTL 未刷）/ 显式 ttl_s 过期。
-// §6.0 倒置后 lastBeatMs 枚举全部 .self（不再隐式按存活 PID 过滤），故 DEAD 判定改走 aliveState（含 deadLocalSids 快路径）；
-// lastBeatMs 仅用于遗弃窗口（beat 陈旧但仍可寻址）判定。均为 async → 所有过滤站点改 Promise.all-by-index（快照一致，不引入双授予）。
+// 可回收 ⟺ 持有者 DEAD（§6.0 二态，含本机崩溃 PID 快路径 + beat 超存活窗口）∨ 无 beat（lastBeatMs null）∨ 显式 ttl_s 过期。
+// LOCK_HOLD_TTL「beat 超 holdMs 遗弃回收」路径已废：单一存活窗口取代——idle-but-alive 持有者仍每 15s beat → 在线 → 不回收；
+// 只有 server 真死才 beat 陈旧 → DEAD → 回收（「能协调才配持锁」）。§6.0 倒置后 lastBeatMs 枚举全部 .self，
+// 与 aliveState 同源；二者均 async → 所有过滤站点 Promise.all-by-index（快照一致，不引入双授予）。
 async function reclaimable(rec, now = Date.now()) {
   if ((await aliveState(rec.holder_alias)) === 'DEAD') return true
-  const beat = await lastBeatMs(rec.holder_alias)
-  if (beat === null) return true
-  const holdMs = lockHoldTtl() * 1000
-  if (holdMs > 0 && now - beat >= holdMs) return true
+  if ((await lastBeatMs(rec.holder_alias)) === null) return true
   if (rec.ttl_s > 0 && now - Date.parse(rec.acquired_ts) >= rec.ttl_s * 1000) return true
   return false
 }
@@ -170,15 +167,16 @@ export async function lockUnsubscribe(ns, canonical, sid) {
   await getLockStore().unsubscribe(lockId(ns, canonical), sid)
 }
 // 活订阅者（滤 DEAD；FIFO 序由 store 的 ts 排序保证）。供 lock_list 显示与 Phase 3 notify/handoff 选目标。
-// **刻意只滤 DEAD（非 reclaimable）**：订阅是"等锁释放再唤醒我"的长期意图，空闲等待者（AMBIGUOUS）不该因一时 idle 丢订阅。
-// 勿"对齐"成 reclaimable（含 beat 陈旧/ttl）——那会回收掉正在长等的活订阅者。
+// **刻意只滤 DEAD（非 reclaimable）**：订阅是"等锁释放再唤醒我"的长期意图，不该因 ttl/陈旧而丢。
+// 二态下 idle-but-alive 等待者仍每 15s beat（合并 server 含推送泵）→ 在线（ENGAGED）→ 订阅保留（无回归）。
+// 勿"对齐"成 reclaimable（含 ttl）——那会回收掉正在长等的活订阅者。
 export async function listLockSubscribers(ns, canonical) {
   const subs = await getLockStore().listSubscribers(lockId(ns, canonical))
   const states = await Promise.all(subs.map((s) => aliveState(s.alias)))
   return subs.filter((_, i) => states[i] !== 'DEAD')
 }
 // GC 订阅：清 DEAD 订阅者条目（+ FS 空目录顺带清，由 store.unsubscribe 负责）。SessionStart best-effort，与 gcLocks 并列。
-// 同上：只清 DEAD（不清 AMBIGUOUS）。注：存活按 alias 判，唤醒目标是 sid——别名跨会话回收时旧 sid 订阅可能假活
+// 同上：只清 DEAD（离线）。注：存活按 alias 判，唤醒目标是 sid——别名跨会话回收时旧 sid 订阅可能假活
 // （有界：不误唤醒，仅 list 锁区块多一行幽灵；release/handoff 真投递按 sid keyed inbox、DEAD 在线门兜底）。
 export async function gcLockSubs() {
   const store = getLockStore()

@@ -14,15 +14,11 @@ export const messageMaxChars = () => intOption('MESSAGE_MAX_CHARS')
 // 状态 text 字符上限；0=不限（默认，信任）。
 export const statusMaxChars = () => intOption('STATUS_MAX_CHARS')
 
-// 心跳新鲜窗口（秒，liveness 类）：beat 在此窗口内 = ENGAGED。默认 30（容长工具调用）；0/非法 → 默认。
-export const heartbeatTtl = () => intOption('HEARTBEAT_TTL', 30)
-
-// liveness DEAD 判定宽窗（秒）：跨机 / 无本机 PID 快路径时，按 beat 新鲜度兜底判 DEAD 的上限。
-// 须 ≫ heartbeatTtl：beat 超此窗口未刷新且无活 PID → DEAD。默认 1800（分钟级）；0/非法 → 默认。
-export const sessionDeadTtl = () => intOption('SESSION_DEAD_TTL', 1800)
-
-// 锁租约：持有者 beat 超此秒数未刷新 → 视同遗弃可回收（beat 自动续约的窗口）。默认 1800（分钟级）。
-export const lockHoldTtl = () => intOption('LOCK_HOLD_TTL', 1800)
+// 存活单一窗口（秒，liveness 类）：beat 在此窗口内 = 在线（ENGAGED），否则离线（DEAD）。
+// 合并 server 每 15s 必 beat（含推送泵），beat 陈旧 ⟺ server 死，无「空闲所以 beat 稀疏」，故单一阈值即可。
+// 默认 45（＝3 个 15s beat 的容差）；强制非 0；0/非法 → 默认。取代旧 HEARTBEAT_TTL+SESSION_DEAD_TTL 双阈值
+// 与 LOCK_HOLD_TTL（锁回收随存活窗口，被此窗口吸收：只有 server 真死才离线 → 回收）。
+export const livenessTtl = () => intOption('LIVENESS_TTL', 45)
 
 // lock(wait) 同步 handler 阻塞上限（秒）。**默认 0 = 无自定超时**：同步阻塞至获取/交接或被 CC 取消
 // （超时/中断都发 notifications/cancelled → abort 我们接的 signal → finally 退订，零孤儿；POC 实证见

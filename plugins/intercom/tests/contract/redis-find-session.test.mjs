@@ -53,14 +53,14 @@ t('非 global：listSelves 经 SessionStore 读 Redis self（此前后端下显�
   assert.ok(r.sessions.some((s) => s.alias === 'redis-owl'))
 })
 
-t('非 global：数值 beat_ts → 三态（无本机 pid：纯 beat 新鲜度，对齐运行时跨机语义）', async () => {
+t('非 global：数值 beat_ts → 二态（无本机 pid：纯 beat 新鲜度，对齐运行时跨机语义）', async () => {
   await seedSelf('sid-eng', 'eng-owl', NOW - 5_000)        // 新鲜 → ENGAGED
-  await seedSelf('sid-amb', 'amb-owl', NOW - 60_000)        // 30s<age<1800s → AMBIGUOUS
-  await seedSelf('sid-dead', 'dead-owl', NOW - 3_600_000)   // >1800s sessionDeadTtl → DEAD
+  await seedSelf('sid-stale', 'stale-owl', NOW - 60_000)    // 超 45s livenessTtl → DEAD
+  await seedSelf('sid-dead', 'dead-owl', NOW - 3_600_000)   // 远超 → DEAD
   const r = await describeSessions({ all: true, now: NOW })
   const by = Object.fromEntries(r.sessions.map((s) => [s.alias, s.liveness]))
   assert.equal(by['eng-owl'], 'ENGAGED')
-  assert.equal(by['amb-owl'], 'AMBIGUOUS')
+  assert.equal(by['stale-owl'], 'DEAD', '超 livenessTtl 的陈旧 beat → DEAD（二态，无中间态）')
   assert.equal(by['dead-owl'], 'DEAD')
   // beat_ts 来自 Redis 应为数值（确认 parseBeat 真在处理数值而非 ISO）。
   assert.equal(typeof r.sessions.find((s) => s.alias === 'eng-owl').self.beat_ts, 'number')

@@ -56,7 +56,7 @@ t('活持有者挡：父持有 → 子区段他人 held=false 报 holder', async
 })
 
 t('DEAD 持有者被回收：死者持锁 → 活者经 steals 偷得', async () => {
-  await plant('s1', 'h1', 3_000_000) // 远超 sessionDeadTtl/lockHoldTtl → DEAD → reclaimable
+  await plant('s1', 'h1', 3_000_000) // 远超 livenessTtl → DEAD → reclaimable
   assert.equal((await lockAcquire('path', 'src/auth', 'h1')).held, true) // 死者建锁（建后即 DEAD）
   await plant('s2', 'h2', 0)
   assert.equal((await lockAcquire('path', 'src/auth/login', 'h2')).held, true, 'DEAD 持有者的重叠锁应被回收')
