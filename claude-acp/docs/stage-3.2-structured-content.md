@@ -28,8 +28,9 @@ but bare `exp/...` / `test/...` / `refs/...` resolve from INSIDE `claude-acp/`. 
 doing anything, READ, in order:
 
   1. claude-acp/docs/stage-3.2-structured-content.md  (THIS doc: the two-natures reframe,
-     the per-kind decision table, the golden-test strategy, the DECIDED choices, and the
-     file-by-file implementation plan + exit criteria below)
+     the per-kind decision table, the golden-test strategy, the DECIDED choices, the
+     file-by-file implementation plan + exit criteria, AND the "Unresolved items" section —
+     items 1–2 there affect correctness/the test harness and are NOT yet pinned)
   2. claude-acp/exp/stage-3.2-structured-content/RESULTS.md, then (from claude-acp/) run
      `bun exp/stage-3.2-structured-content/poc.ts`  (re-demonstrates the findings live)
   3. claude-acp/docs/meta-schema-reference.md (esp. "Structured tool content"),
@@ -74,9 +75,11 @@ TASK (follow the per-kind table + golden-test strategy + file-by-file plan in TH
      `block.source.data`, mimeType from `block.source.media_type`; verify against
      read-image.sdk.jsonl + match refs/ tools.ts toAcpContentBlock). You will also need to
      WIDEN that function's local `TextContentBlock` return type to the ACP `ToolCallContent`
-     union (it already admits image/resource). Add `read-image` to the golden PARITY suite
-     (test/reducer.test.ts); it must reproduce the stock frames EXACTLY. Closes the
-     Stage-3.1 image-drop gap.
+     union (it already admits image/resource). ALSO FIX `rawOutput` for array content (see
+     Unresolved #1: the stock keeps the raw image-block array as rawOutput; the reducer
+     currently flattens arrays to text -> would diverge). Add `read-image` to the golden
+     PARITY suite (test/reducer.test.ts); it must reproduce the stock frames EXACTLY.
+     Closes the Stage-3.1 image-drop gap.
   2. WEB-FETCH -> resource enhancement — on the completed tool_call_update, when the tool
      is WebFetch and the structured tool_use_result has {url, result}, emit
      `{type:"content", content:{type:"resource", resource:{uri:url, mimeType:"text/markdown", text:result}}}`
@@ -157,7 +160,9 @@ The runnable PoC prints findings 1–3; (4) is a corollary that holds throughout
    Stage 3.1's text-only `resultContentBlocks` *drops* it. So image is a
    golden-testable parity fix (reproduce the stock `image` block).
 4. **(corollary) rawOutput stays the neutral floor** regardless — a client that
-   can't render a `resource`/`image` still reads the flattened text in `rawOutput`.
+   can't render a `resource`/`image` still reads the result in `rawOutput` (which is
+   the raw `tool_result.content`: the flattened text for text results, the raw block
+   array for an image — see Unresolved #1).
 
 ## Per-kind decision table
 
@@ -202,8 +207,13 @@ The runnable PoC prints findings 1–3; (4) is a corollary that holds throughout
      the (single) `tool_use_result` has string `url` + `result`, REPLACE `blocks`
      with the `resource` ContentBlock. Keep `rawOutput = rawOutputFromResult(...)`
      and the existing `_meta.claudeCode.content` passthrough.
-   - `rawOutputFromResult` — unchanged (the text floor); for an image-only result it
-     is the empty/flattened text, matching stock.
+   - `rawOutputFromResult` — **NEEDS A FIX for array content** (see Unresolved #1):
+     the stock sets `rawOutput` to the RAW `tool_result.content` (a string for text,
+     the `[{type:"image",source:{…}}]` array for an image — confirmed in
+     `read-image.acp.json` frame 2), but our `rawOutputFromResult` flattens arrays to
+     joined `.text` (→ `""` for an image). For `read-image` golden parity, `rawOutput`
+     must pass the raw content through (string and array alike). Existing string-content
+     fixtures (tool-turn, fetch-turn) are unaffected.
 2. **`test/golden.ts`** — add a FIELD-level exclusion for the web-fetch
    designed-divergence: for the WebFetch completed `tool_call_update`, omit `content[]`
    from the projection used in the stock-parity comparison (assert `content[]`
@@ -230,3 +240,39 @@ The runnable PoC prints findings 1–3; (4) is a corollary that holds throughout
 - web-search + document: **deferred** (no capturable fixture here); their structured
   data is already losslessly under `_meta.claudeCode.content`. `is_error` content-text
   fencing also stays deferred (named in `resultContentBlocks`' doc-comment).
+
+## Unresolved items (open / verify during implementation)
+
+The "Decided" choices above are firm defaults, but the design is NOT fully closed —
+these remain open (one is a defect the read-image fixture exposed after the first
+draft; the rest are unverified defaults):
+
+1. **`rawOutput` for array (image) content — a real divergence to fix.** The stock
+   passes the RAW `tool_result.content` through as `rawOutput` (a string for text, the
+   `[{type:"image",source:{…}}]` array for an image — `read-image.acp.json` frame 2),
+   but `rawOutputFromResult` flattens arrays to joined `.text` (→ `""` for an image).
+   The image parity fix MUST change `rawOutput` to pass raw content through (verify the
+   exact stock serialization; decide whether a multi-block text array is passed raw or
+   joined — no fixture for that case). This was mislabeled "empty/flattened text" in the
+   first draft.
+2. **The golden field-level exclusion mechanism is designed but NOT prototyped.** The
+   PoC proved the web-fetch divergence is one frame's `content[]`, but did not build the
+   `golden.ts` mechanism to exclude just that field (vs the existing frame-level hook-diff
+   filter). How to identify "the WebFetch completed frame" in the projection and assert
+   its `content[]` separately is an unproven implementation detail.
+3. **web-fetch `resource` defaults are unverified judgment calls:** `mimeType:
+   "text/markdown"` (the `.result` is markdown-ish, but not validated against what a
+   client expects vs the page's real `text/html`); **embedded `resource` vs
+   `resource_link`** (chose embed-the-text; the lighter pointer form is a real
+   alternative). No client-side validation was done (we can't run Zed here).
+4. **Non-base64 image sources are unverified** — DECIDED (b) falls back to text for
+   url/file image sources, but the only fixture is a base64 image; the stock's
+   `[image: <url>]` behavior is from the analysis, not a capture.
+5. **No capability flag for structured content** — decided, but it means an enhanced
+   client can't *negotiate* native-block support; it just receives standard ACP blocks.
+   Defensible (they're baseline ACP), but a deliberate choice worth revisiting if a
+   client needs to opt in.
+
+Items 1–2 should be resolved/prototyped during implementation (they affect correctness
+and the test harness); 3–5 are defaults that a fixture or a real neutral client would
+validate.
