@@ -43,6 +43,14 @@ ACP client →│ front-end:  agent (stdio NDJSON)  |  server (WS/HTTP, multi-se
   callback; stages can observe, mutate, inject, deny. (Generalizes `proto-sniff`.)
 - **Form-B shim**: optional; when configured, the engine sets `CLAUDE_CODE_EXECUTABLE` to our
   stream-json tap for below-SDK depth + governance of even non-SDK internals.
+- **Pluggable `Driver`**: the turn backend is one swappable module — **Local-SDK** (default, →binary,
+  optional shim), **Managed-Agents** cloud (Form C), or **Local-MA** (`exp/managed-agents`). Everything
+  above the driver (mapping, middleware, sinks) is driver-agnostic. See
+  [`design.md`](design.md#backend-drivers-pluggable--and-where-managed-agents-fits).
+- **Modularity is a requirement, not a nicety** — `Frontend`/`Driver`/`Mapper`/`Middleware`/`Sink`
+  are interfaces; one mapping handler per message type (no mega-switch); a pure deterministic mapping
+  core replayable against `proto-sniff --jsonl` captures; built-in structured tracing. Rationale:
+  correctness-checking, debugging, observability, extensibility (see `design.md` §Modularity).
 
 ## 3. Capability negotiation
 
@@ -65,6 +73,24 @@ function fully if the client advertises no enhanced capability (pure ACP path).
 
 > Full encoding strategy + the loss/trade-off account: [`enrichment-encoding.md`](enrichment-encoding.md)
 > (the 6-tier rule for projecting rich Claude info onto ACP).
+
+**ACP gives three sanctioned, opt-in extension axes** (overview: *"Add custom data using `_meta`
+fields"*, *"Create custom methods by prefixing their name with underscore (`_`)"*, *"Advertise
+custom capabilities during initialization"*; ACP reuses MCP's JSON conventions):
+1. **`_meta` sidecar** — an open object for arbitrary custom keys, attachable to messages
+   (capabilities, `session/update`, `tool_call`, `usage_update`, `request_permission`, …). Receivers
+   ignore unknown keys → carries *optional rich info only interested clients read*. (Empirically
+   confirmed: our PoC received `agentCapabilities._meta.claudeCode.promptQueueing`, and the stock
+   adapter already uses `_meta._claude/origin`, `_meta._claude/rateLimit`, `_meta.terminal_info`.)
+   Namespacing convention (MCP-derived): vendor-prefix keys (`claudeCode`/`_claude/`) to avoid
+   collisions; treat as additive + versioned.
+2. **Custom methods/notifications** — `_`-prefixed JSON-RPC methods (e.g. the stock
+   `_claude/sdkMessage` raw feed) for whole new messages a neutral client never invokes.
+3. **Custom capabilities in `initialize`** — advertise availability so only interested clients opt
+   in (§3).
+
+So the `_meta.claudeCode.*` plan below is the *intended* ACP extension mechanism, not a workaround:
+neutral clients ignore it; enhanced clients self-select.
 
 Namespace: **`_meta.claudeCode.*`** (aligns with stock usage like `_claude/origin`,
 `_claude/rateLimit`). Rules: additive only; versioned by `enhanced.version`; every `_meta` payload
