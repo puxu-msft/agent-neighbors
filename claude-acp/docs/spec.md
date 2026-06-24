@@ -63,6 +63,9 @@ function fully if the client advertises no enhanced capability (pure ACP path).
 
 ## 4. `_meta` extension schema
 
+> Full encoding strategy + the loss/trade-off account: [`enrichment-encoding.md`](enrichment-encoding.md)
+> (the 6-tier rule for projecting rich Claude info onto ACP).
+
 Namespace: **`_meta.claudeCode.*`** (aligns with stock usage like `_claude/origin`,
 `_claude/rateLimit`). Rules: additive only; versioned by `enhanced.version`; every `_meta` payload
 optional and ignorable. Core shapes:

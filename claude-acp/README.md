@@ -50,6 +50,7 @@ docs/
   official-adapter-analysis.md   what the stock adapter maps & drops (the baseline we beat)
   design.md                      forms A/B + recommended architecture
   managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend) + the 3-layer stack (Form C)
+  enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
   spec.md                        detailed spec of the enhanced agent/server
   plan.md                        multi-stage implementation plan
 poc/                             validating experiment (run stock adapter via ACP + shim)
