@@ -7,6 +7,13 @@
 > Regenerate it with [`extract-ma-docs.mjs`](extract-ma-docs.mjs) against your own local binary
 > extraction (see `refs/claude-code-2.1.92/README.md`). `MA-*.md` references below point into that
 > local-only tree.
+>
+> **Version note (verified).** The `refs/` directory is named `claude-code-2.1.92` after a **stale
+> on-disk binary filename** (`~/.local/share/claude/versions/2.1.92` was overwritten in place by an
+> update). Its actual content — and the source of every extraction in this report — is Claude Code
+> **2.1.175**, confirmed by 193 internal `"2.1.175"` version strings in `bundle.js`, `claude --version`
+> = `2.1.175`, and the differing sha256 of `versions/2.1.92` vs `versions/2.1.92.bak`. Read
+> `claude-code-2.1.92` as a path label, not a version.
 
 How a **non-Anthropic server** can plug into the Cloud Managed Agents product (beta
 `managed-agents-2026-04-01`). Grounded in the doc set Anthropic ships *inside the `claude` binary*
@@ -132,9 +139,10 @@ format as faithfully as you bother to. Re-verify event shapes against `MA-events
 
 ## Provenance / caveats
 
-- Extracted from `claude` 2.1.92 embedded `/claude-api` skill docs (`bundle.js` template-literal &
+- Extracted from `claude` **2.1.175** embedded `/claude-api` skill docs (`bundle.js` template-literal &
   string vars `Jp9/Tp9/mp9/Fp9/…`); decoder: [`extract-ma-docs.mjs`](extract-ma-docs.mjs) (committed
-  here; operates on the local-only `refs/.../bundle.js`). Beta `managed-agents-2026-04-01`.
+  here; operates on the local-only `refs/.../bundle.js`). Beta `managed-agents-2026-04-01`. (The `refs/`
+  dir name says `2.1.92` — a stale binary filename; the content is 2.1.175. See the Version note at top.)
 - These are Anthropic's *own* client-facing docs, so high fidelity — but beta, version-pinned, and
   some referenced pages (`shared/live-sources.md`, Console security checklist) resolve live, not embedded.
 - `refs/` is local-only / git-ignored (see top-level `refs/.../README.md`); proprietary Anthropic

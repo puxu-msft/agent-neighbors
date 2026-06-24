@@ -53,6 +53,7 @@ Point an official-SDK / raw-HTTP managed-agents client at `http://localhost:8787
 ## Source-of-truth data (local-only)
 
 The authoritative managed-agents docs and the captured real `claude` stream-json live under the
-git-ignored `refs/claude-code-2.1.92/` tree (proprietary Anthropic material — do not commit). Small
-representative captures are copied into `test/fixtures/` as committed test fixtures. See
+git-ignored `refs/claude-code-2.1.92/` tree (proprietary Anthropic material — do not commit). The dir
+name `2.1.92` is a stale binary filename; the actual extracted content is Claude Code **2.1.175**
+(verified). Small representative captures are copied into `test/fixtures/` as committed test fixtures. See
 [`reverse-engineering/README.md`](reverse-engineering/README.md) to regenerate.

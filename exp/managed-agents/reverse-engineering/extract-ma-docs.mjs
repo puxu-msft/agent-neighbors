@@ -7,6 +7,7 @@
 //
 // Input is the local-only binary extraction (proprietary Anthropic material, git-ignored):
 //   refs/claude-code-2.1.92/bundle.js   (see refs/claude-code-2.1.92/README.md for how it's made)
+// NOTE: the dir name "2.1.92" is a stale binary filename; the actual content is Claude Code 2.1.175.
 // Output goes next to it (also git-ignored). This script is committed; its inputs/outputs are not.
 //
 // Usage:
