@@ -25,6 +25,30 @@ test("a user.message drives running -> agent.message(echo) -> status_idle", asyn
   sess.stop();
 });
 
+test("child crash mid-run emits session.error then session.status_terminated", async () => {
+  process.env.CCM_FAKE_CRASH = "1";
+  try {
+    const events: any[] = [];
+    const sess = new Session({
+      id: "session_crash",
+      argv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`],
+      idGen: makeIdGen("crash"),
+      now: () => "2026-06-24T00:00:00.000Z",
+      onEvent: (e) => events.push(e),
+    });
+    sess.start();
+    await sess.send({ type: "user.message", content: "boom" });
+    await waitFor(() => events.some((e) => e.type === "session.status_terminated"), 3000);
+    const types = events.map((e) => e.type);
+    expect(types).toContain("session.error");
+    expect(types).toContain("session.status_terminated");
+    // status_running emitted on send; then crash -> error -> terminated. No status_idle.
+    expect(types).not.toContain("session.status_idle");
+  } finally {
+    delete process.env.CCM_FAKE_CRASH;
+  }
+});
+
 async function waitFor(pred: () => boolean, ms: number) {
   const t0 = Date.now();
   while (!pred()) {

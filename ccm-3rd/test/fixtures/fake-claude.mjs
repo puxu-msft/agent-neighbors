@@ -13,6 +13,7 @@ rl.on("line", (raw) => {
   } catch {
     return;
   }
+  if (process.env.CCM_FAKE_CRASH) { process.exit(1); }
   const assistant = {
     type: "assistant",
     message: { role: "assistant", content: [{ type: "text", text: `echo:${text}` }], stop_reason: null, type: "message" },

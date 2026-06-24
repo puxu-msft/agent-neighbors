@@ -11,11 +11,21 @@ export type SessionOpts = {
 
 export class Session {
   private child?: ReturnType<typeof Bun.spawn>;
+  private stopped = false;
+  private terminated = false;
   constructor(private opts: SessionOpts) {}
 
   start() {
-    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
-    this.pump();
+    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env } });
+    this.pump().catch((err) => this.fail(String(err)));
+    this.watchExit();
+  }
+
+  private async watchExit() {
+    const code = await this.child!.exited;
+    if (this.stopped || this.terminated) return;
+    if (code !== 0) this.fail(`claude exited with code ${code}`);
+    else this.terminate();
   }
 
   private async pump() {
@@ -23,19 +33,23 @@ export class Session {
     const reader = stream.getReader();
     const dec = new TextDecoder();
     let buf = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        let parsed: any;
-        try { parsed = JSON.parse(line); } catch { continue; }
-        for (const ev of claudeToMa(parsed)) this.emit(ev);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          let parsed: any;
+          try { parsed = JSON.parse(line); } catch { continue; }
+          for (const ev of claudeToMa(parsed)) this.emit(ev);
+        }
       }
+    } finally {
+      reader.releaseLock();
     }
   }
 
@@ -47,9 +61,10 @@ export class Session {
     }
     const line = maToClaudeStdin(event);
     if (line == null) return;
+    if (!this.child) throw new Error("session not started");
     this.emit({ type: "session.status_running" });
-    this.child!.stdin.write(new TextEncoder().encode(line));
-    await this.child!.stdin.flush();
+    this.child.stdin.write(new TextEncoder().encode(line));
+    await this.child.stdin.flush();
   }
 
   private emit(partial: PartialMaEvent) {
@@ -57,5 +72,17 @@ export class Session {
     this.opts.onEvent(ev);
   }
 
-  stop() { this.child?.kill(); }
+  private fail(message: string) {
+    if (this.terminated || this.stopped) return;
+    this.emit({ type: "session.error", message });
+    this.terminate();
+  }
+
+  private terminate() {
+    if (this.terminated) return;
+    this.terminated = true;
+    this.emit({ type: "session.status_terminated" });
+  }
+
+  stop() { this.stopped = true; this.child?.kill(); }
 }
