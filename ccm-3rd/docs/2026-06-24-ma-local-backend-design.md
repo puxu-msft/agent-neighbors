@@ -20,18 +20,26 @@ One session, multi-turn capable, happy path. Endpoints:
 
 | Method | Path | Behavior |
 |---|---|---|
-| `POST` | `/v1/agents` | Store `{model, system, tools?}`; return `agent_…` object |
+| `POST` | `/v1/agents` | Require `name` + `model`; store `{name, model, system?, tools?}`; return `agent_…` object **with `version`** |
+| `GET` | `/v1/agents/{id}` | Return agent object (SDK may GET to resolve "latest version" on string-shorthand session create) |
 | `POST` | `/v1/environments` | Accept + store; return `env_…` (local claude *is* the sandbox; no real sandbox semantics) |
-| `POST` | `/v1/sessions` | Spawn persistent `claude` child; return `session_…` object |
-| `GET` | `/v1/sessions/{id}` | Return session object (status, agent ref) |
-| `POST` | `/v1/sessions/{id}/events` | Accept `user.message` / `user.interrupt`; drive child |
+| `GET` | `/v1/environments/{id}` | Return environment object (SDK may retrieve after create) |
+| `POST` | `/v1/sessions` | Require `agent` + `environment_id` (400 if absent); spawn persistent `claude` child; return `session_…` object |
+| `GET` | `/v1/sessions/{id}` | Return full session object |
+| `POST` | `/v1/sessions/{id}/events` | Accept `user.message` / `interrupt` (and `user.interrupt`); drive child; echo the inbound event onto the stream |
 | `GET` | `/v1/sessions/{id}/events/stream` | SSE of translated live events |
 | `GET` | `/v1/sessions/{id}/events` | Paginated event history (consolidation/reconnect) |
 | `POST` | `/v1/sessions/{id}/archive` | Kill child, mark archived |
 
+The two GET-agent/GET-environment routes are cheap stubs that return the stored object; they hedge
+against the SDK resolving an agent version or retrieving a resource before the first turn (the review
+flagged these as a feasibility risk if missing).
+
 **Explicitly out of scope:** multiagent threads, outcomes/rubrics, custom tools, webhooks, vaults,
 memory stores, session resources (file/github mounts), deployments, the self-hosted *worker* model,
-`tool_confirmation` approval policies, agent versioning beyond a single implicit version.
+`tool_confirmation` approval policies, `system.message` mid-session prompt updates, `DELETE` of
+sessions, agent versioning beyond a single implicit `version`. Unrecognized inbound event types →
+400 `invalid_request_error` (don't silently drop).
 
 ## 3. Architecture
 
@@ -61,9 +69,11 @@ Anthropic SDK (client.beta.sessions.*, base_url=http://localhost:PORT)
     for the child's stdin.
   Pure + table-driven; the unit-test surface.
 - **`session.ts`** — owns one child process. `send(maEvent)` writes to stdin; emits MA events on an
-  `EventEmitter`/async iterator as the child produces output; tracks `status`
-  (`scheduled`→`running`→`idle`/`terminated`). Buffers all emitted events into the store's per-session
-  log. Handles spawn failure, crash, and SIGINT (interrupt).
+  `EventEmitter`/async iterator as the child produces output; tracks `status` — the MA enum is
+  exactly `running | idle | rescheduling | terminated` (there is **no** `scheduled`). Post-create the
+  session is `idle` (awaiting first `user.message`); a sent message → `running`; child `result` →
+  `idle`; crash → `terminated`. Buffers all emitted events into the store's per-session log. Handles
+  spawn failure, crash, and SIGINT (interrupt).
 - **`store.ts`** — in-memory maps; create/get for each resource; append/list events with pagination.
 - **`sse.ts`** — `formatEvent(type, dataObj) → "event: …\ndata: …\n\n"`; heartbeat writer.
 - **`server.ts`** — route table; parse/validate headers; marshal store objects to JSON responses;
@@ -71,69 +81,106 @@ Anthropic SDK (client.beta.sessions.*, base_url=http://localhost:PORT)
 
 ## 4. Data flow (one turn)
 
-1. `agents.create({model, system})` → `agent_…` stored.
+1. `agents.create({name, model, system})` → `agent_…` stored (with a `version`).
 2. `environments.create({config:{type:"cloud"}})` → `env_…` stored (decorative for local).
-3. `sessions.create({agent, environment_id})` → spawn `claude` child; session `status: scheduled`,
-   then ready; return `session_…`.
+3. `sessions.create({agent, environment_id})` → spawn `claude` child; session `status: idle`
+   (awaiting first message); return `session_…`.
 4. Client opens `events/stream` (SSE). Server registers a subscriber. **No replay** — only events
    emitted after this point (matches MA semantics). Heartbeats keep it alive.
-5. `events.send({type:"user.message", content:[{type:"text",text}]})` → server writes
-   `{type:"user",message:{role:"user",content:[…]}}` to child stdin; emits `session.status_running`.
-6. Child emits stream-json; `translate.claudeToMa` maps each line:
-   - `assistant` text block → `agent.message`
-   - `assistant` tool_use block → `agent.tool_use`
-   - tool result echo → `agent.tool_result`
-   - `result` → `session.status_idle` (with `stop_reason`)
+5. `events.send({type:"user.message", content:[{type:"text",text}]})` → server writes a stream-json
+   user line to child stdin (see §5 for the exact shape) and **echoes the `user.message` back onto
+   the stream**; emits `session.status_running`.
+6. Child emits stream-json lines; `translate.claudeToMa` maps each (see §5 table). The text path
+   (`assistant.message.content[].text` → `agent.message`) is the verified happy path; `result` →
+   `session.status_idle` with a **synthesized** MA `stop_reason` object.
 7. Each emitted MA event is assigned `sevt_…` + `processed_at`, pushed to SSE subscribers, and
    appended to the session event log (for `events.list`).
 8. Further `user.message`s are queued/streamed to the same child (multi-turn).
 
 ## 5. Event mapping
 
+> **Ground truth.** The shapes below are pinned against the real captured local-claude stream-json in
+> `refs/.../tools/cli-proxy.{in,out}.jsonl`. That capture contains **only** `system` / `assistant` /
+> `result` lines (text turn) — it has **no** `tool_use` / `tool_result` / thinking lines. So the
+> text path is verified; the tool/thinking rows below are **best-effort and unverified** and must be
+> confirmed against a fresh tool-exercising capture before they're trusted (they are not required for
+> the minimal text turn).
+
+Real `assistant` line (captured): `{"type":"assistant","message":{"content":[{"text":"ok","type":
+"text"}],"role":"assistant","stop_reason":null,…},"session_id":…}` — i.e. text lives at
+**`message.content[].text`**, and a `tool_use` (when present) is a **block inside that same
+`message.content[]` array** (`type:"tool_use"`), not a separate top-level line.
+
+Real `result` line (captured): `{"type":"result","subtype":"success","is_error":false,"result":"ok",
+"stop_reason":"end_turn","usage":{…},…}` — `stop_reason` is a **bare string** (`"end_turn"`), the
+Messages-API stop reason of the inner turn.
+
 **claude stream-json → MA event(s)** (`translate.claudeToMa`):
 
 | claude line | MA event | notes |
 |---|---|---|
-| first activity after a user message | `session.status_running` | derived/state-edge, not a claude line per se |
-| `assistant`, content text block | `agent.message` | one per text block |
-| `assistant`, content `tool_use` block | `agent.tool_use` | carries tool name + input |
-| `user`/tool_result line | `agent.tool_result` | local tools run inside claude |
-| `result` (`subtype: success`) | `session.status_idle` | `stop_reason.type: "end_turn"` |
-| `result` (error) / non-zero exit / stderr | `session.error` → `session.status_terminated` | |
-| `system`(init/hook) | — | structural; ignored (logged at debug) |
-| thinking block (if present) | `agent.thinking` | optional |
+| first activity after a `user.message` | `session.status_running` | derived state-edge, not a claude line |
+| `assistant` → `message.content[]` block `type:"text"` | `agent.message` | **verified.** one per text block; text at `.text` |
+| `assistant` → `message.content[]` block `type:"tool_use"` | `agent.tool_use` | *unverified* — tool name + input |
+| `user` line w/ `tool_result` block | `agent.tool_result` | *unverified* — local tools run inside claude |
+| `assistant` → `thinking` block | `agent.thinking` | *unverified* — optional |
+| `result` (`subtype:"success"`) | `session.status_idle` | with synthesized `stop_reason` object — see below |
+| `result` (`is_error`) / non-zero exit / stderr | `session.error` → `session.status_terminated` | |
+| `system` (init/hook) | — | structural; ignored (debug-logged) |
+
+**Synthesized `stop_reason` (CRITICAL — do not pass claude's string through).** MA `status_idle`
+carries a `stop_reason` **object** `{type, event_ids}` (MA-events-steering.md L168-180), not a string.
+The only semantically load-bearing value is `requires_action` (= blocked on a tool/confirmation; the
+documented idle-break gate is `status_idle && stop_reason?.type !== 'requires_action'`). For a normal
+text turn the session is *not* blocked, so translate emits `stop_reason: {type:"end_turn",
+event_ids:[]}` — any non-`requires_action` type satisfies the gate. The exact non-blocked `type` enum
+isn't named in the extracted docs; `end_turn` is provisional and **pinned against the SDK during
+implementation**. (Custom-tool `requires_action` flows are out of scope.)
 
 **MA inbound event → claude stdin** (`translate.maToClaudeStdin`):
 
 | MA event | action |
 |---|---|
-| `user.message` | write `{type:"user",message:{role:"user",content:[…]}}` to stdin |
-| `user.interrupt` | SIGINT the child; force `session.status_idle` (stop_reason `interrupted`) |
+| `user.message` | write `{"type":"user","message":{"role":"user","content":"<text>"}}` to stdin (captured input uses a **bare-string** `content`; the block-array form is also accepted by the Messages API — use the captured string form, verify the array form before relying on it) |
+| `interrupt` / `user.interrupt` | SIGINT the child; force `session.status_idle` (synthesized `stop_reason.type:"interrupted"`). Accept **both** type spellings — the wire payload examples use bare `interrupt` |
 
-The exact claude stream-json field names are pinned against captured fixtures
-(`refs/.../tools/cli-proxy.out.jsonl`) and one live local drive during implementation.
+The exact claude stream-json field names are pinned against the captured fixtures
+(`refs/.../tools/cli-proxy.{in,out}.jsonl`) and re-verified against the installed `claude` version
+during implementation.
+| thinking block (if present) | `agent.thinking` | optional |
 
 ## 6. Wire details
 
 - **SSE framing:** `event: <ma-type>\ndata: <json>\n\n`; periodic `: heartbeat\n\n`; response
   `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`. The `data`
-  JSON also carries the MA `type` field (the SDK keys off `data.type`; the `event:` line mirrors it).
-- **Object shapes:** start from the request/response shapes in
-  `refs/.../managed-agents-docs/MA-endpoint-reference.md` and `MA-events-steering.md`; pin exact
-  required fields against the SDK during implementation. Minimum: each object carries its `id`,
-  `type`, `created_at`; sessions carry `status` + `agent`; events carry `id`, `type`, `processed_at`.
-- **IDs:** prefixes `agent_`, `env_`, `session_`, `sevt_` (confirmed from binary strings).
+  JSON carries the MA `type` field; the `event:` line mirrors it. **Naming discrepancy to pin:** the
+  authoritative docs disagree on whether `data.type` is the dotted full name (`session.status_running`,
+  MA-curl-raw-http) or the suffix (`status_idle`, MA-events-steering L168-179). Default to the dotted
+  full name on both lines; verify against the SDK's SSE parser (which form it matches on) early.
+- **Object shapes (pin exact required fields against the SDK):**
+  - **agent:** `{ type:"agent", id, name, model, system?, tools?, version, created_at }` — `name` +
+    `model` required on create; response must include `version`.
+  - **environment:** `{ type:"environment", id, name?, config:{type:"cloud"}, created_at }`.
+  - **session:** `{ type:"session", id, title?, status, created_at, updated_at, archived_at:null,
+    environment_id, agent, resources:[], metadata:{}, usage? }` — a typed SDK model may require
+    `type`, `environment_id`, `updated_at` to deserialize, so include them.
+  - **event:** `{ id:"sevt_…", type, processed_at, …payload }` (`processed_at` may be `null` until
+    processed; a local backend processes immediately).
+- **IDs:** prefixes `agent_`, `env_`, `session_`, `sevt_` (confirmed from binary strings + fixtures).
 - **Auth:** local PoC accepts any `x-api-key`; accepts `anthropic-beta: managed-agents-2026-04-01`
   and `anthropic-version`. No real auth (documented limitation).
 - **Error envelope:** `{ "type":"error", "error":{"type","message"}, "request_id":"req_…" }`; unknown
-  session → 404 `not_found_error`; malformed → 400 `invalid_request_error`.
+  session → 404 `not_found_error`; malformed/missing-required → 400 `invalid_request_error`.
 
 ## 7. Error handling
 
 | Condition | Response |
 |---|---|
+| Missing `name`/`model` on agent create | 400 `invalid_request_error` |
+| Missing `agent` or `environment_id` on session create | 400 `invalid_request_error` |
+| Unrecognized inbound event `type` | 400 `invalid_request_error` (don't silently drop) |
 | Spawn failure at session create | 500 `api_error`; no session created |
-| Unknown session id | 404 `not_found_error` |
+| Unknown agent / environment / session id | 404 `not_found_error` |
 | Child crash mid-run | emit `session.error` + `session.status_terminated`; mark session dead |
 | SSE subscriber disconnects | unregister; keep child + other subscribers alive |
 | Child stdin backpressure | queue inbound messages (MA permits queueing) |
@@ -147,8 +194,11 @@ The exact claude stream-json field names are pinned against captured fixtures
   output — **not** self-referential.
 - **E2E — `turn.e2e.test.ts`:** start the server on an ephemeral port; drive a full turn with **raw
   HTTP `fetch`** (independent of the server's own code path): create agent → create session → open SSE
-  → send `user.message` → assert the SSE event order and a non-empty `agent.message`. Use a tiny/echo
-  agent config and a fast model to keep it cheap.
+  → send `user.message` → assert the SSE event order and a non-empty `agent.message`. Open the stream
+  **before/concurrent with** the send (stream-first; MA stream has no replay). To avoid the
+  buffered-batch race the docs warn about, assert the event *set/order* tolerantly and cross-check via
+  `GET …/events` (consolidation by `id`) rather than relying on exact live timing. Use a trivial
+  prompt + cheap model.
 - **SDK variant (if available):** if a local official SDK exposes `beta.sessions`, add a variant that
   drives the same turn through `client.beta.sessions.*` with `base_url` → server, as the highest-
   fidelity oracle. If not released yet, the raw-HTTP E2E stands and the SDK variant is deferred.
@@ -158,10 +208,18 @@ The exact claude stream-json field names are pinned against captured fixtures
 1. **SDK release lag** — a released `anthropic` SDK may not yet expose `beta.sessions` (the beta is
    `2026-04-01`). Mitigation: raw-HTTP test client is the same wire; SDK variant optional. Surface
    early in the plan's first step.
-2. **Exact response shapes the SDK validates** — doc shapes are the start; pin against the SDK/fixtures.
-3. **claude stream-json schema drift** — field names for `assistant`/`tool_use`/`result` pinned
-   against captured fixtures + one live drive; re-verify against the installed `claude` version.
-4. **Model/cost in E2E** — use the cheapest model + a trivial prompt; mark the live E2E so it can be
+2. **Exact response shapes the SDK validates** — doc shapes (§6) are the start; pin every required
+   field against the SDK's model deserialization (agent `name`/`version`, session
+   `type`/`environment_id`/`updated_at`). A missing required field fails SDK-side parsing even when the
+   turn logic is correct.
+3. **claude stream-json schema** — the text path (`assistant.message.content[].text`, `result`
+   bare-string `stop_reason`) is **verified** against the captured fixture. The `tool_use` /
+   `tool_result` / `thinking` mapping rows are **unverified** (no capture exists) — generate a
+   tool-exercising capture and pin them, or keep them descoped. Re-verify against the installed
+   `claude` version.
+4. **SSE `data.type` naming** — authoritative docs disagree (dotted `session.status_running` vs
+   suffix `status_idle`). Pin which form the SDK's SSE parser matches on before trusting either.
+5. **Model/cost in E2E** — use the cheapest model + a trivial prompt; mark the live E2E so it can be
    skipped in constrained runs.
 
 ## 10. Runtime
