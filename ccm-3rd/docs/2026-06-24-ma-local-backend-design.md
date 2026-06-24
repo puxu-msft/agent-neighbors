@@ -226,3 +226,16 @@ during implementation.
 
 Bun + TypeScript. `Bun.serve` for HTTP/SSE; `Bun.spawn` for the child. Node fallback possible but not
 targeted. No web framework — a small hand-rolled router (≤ the endpoint table above).
+
+## Known limitations (PoC)
+
+- **Unbounded store / `live` growth.** Sessions, events, and the `live` subscriber map are never
+  reaped. Archiving stops the child process but does not delete the session entry or its events;
+  long-lived servers accumulate memory.
+- **Spawn failure is asynchronous.** A failed `claude` spawn surfaces as a `session.error` /
+  `session.status_terminated` event stream, not a synchronous `500` at `POST /v1/sessions` create
+  time. The create call returns `idle` regardless.
+- **`readJson` uses `any`.** Request bodies are parsed at the boundary with `any`; field access is
+  unchecked rather than schema-validated.
+- **`SessionObj.status` is mutated in place.** The status field is reassigned on the stored object
+  (single-threaded Bun event loop, so no data race), rather than replaced immutably.

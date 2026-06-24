@@ -58,7 +58,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
       const obj: SessionObj = { type: "session", id, status: "idle", created_at: now(), updated_at: now(), archived_at: null, environment_id: b.environment_id, agent: b.agent, resources: [], metadata: b.metadata ?? {} };
       store.putSession(obj);
       const subscribers = new Set<(e: MaEvent) => void>();
-      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids as any, now, onEvent: (e) => {
+      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: (e) => {
         store.appendEvent(id, e);
         if (e.type === "session.status_running") obj.status = "running";
         if (e.type === "session.status_idle") obj.status = "idle";
@@ -92,15 +92,31 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
       const stream = new ReadableStream({
         start(ctrl) {
           const enc = new TextEncoder();
+          let closed = false;
+          let hb: ReturnType<typeof setInterval> | undefined;
           // Prime the stream so the client's fetch() resolves and this subscriber
           // is registered before any subsequent POST drives session events. Without
           // an immediate first byte, Bun's loopback fetch() never resolves the
           // response promise, so the caller would block before it can register.
           ctrl.enqueue(enc.encode(heartbeat()));
-          const push = (e: MaEvent) => ctrl.enqueue(enc.encode(formatSse(e.type, e)));
+          const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (hb) clearInterval(hb);
+            l.subscribers.delete(push);
+            try { ctrl.close(); } catch {}
+          };
+          const push = (e: MaEvent) => {
+            if (closed) return;
+            try { ctrl.enqueue(enc.encode(formatSse(e.type, e))); } catch {}
+            // When the session terminates, drain this subscriber: stop the
+            // heartbeat, deregister, and close the stream so the interval and
+            // closure are not retained forever.
+            if (e.type === "session.status_terminated") cleanup();
+          };
           l.subscribers.add(push);
-          const hb = setInterval(() => ctrl.enqueue(enc.encode(heartbeat())), 15000);
-          req.signal.addEventListener("abort", () => { clearInterval(hb); l.subscribers.delete(push); try { ctrl.close(); } catch {} });
+          hb = setInterval(() => { if (!closed) ctrl.enqueue(enc.encode(heartbeat())); }, 15000);
+          req.signal.addEventListener("abort", cleanup);
         },
       });
       return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" } });
@@ -110,14 +126,20 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
     if (m === "POST" && mm) {
       const l = live.get(mm[1]);
       if (!l) return ERR(404, "not_found_error", "session not found");
+      const s = store.getSession(mm[1]);
+      if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
       const b = await readJson(req);
       const events = b?.events ?? [];
+      // Validate the whole batch before mutating/echoing/sending anything, so an
+      // invalid event late in the batch cannot partially apply earlier ones.
       for (const ev of events) {
-        if (!["user.message", "user.interrupt", "interrupt"].includes(ev.type))
-          return ERR(400, "invalid_request_error", `unsupported event type: ${ev.type}`);
+        if (!["user.message", "user.interrupt", "interrupt"].includes(ev?.type))
+          return ERR(400, "invalid_request_error", `unsupported event type: ${ev?.type}`);
+      }
+      for (const ev of events) {
         const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev };
         store.appendEvent(mm[1], echoed);
-        for (const s of l.subscribers) s(echoed);
+        for (const sub of l.subscribers) sub(echoed);
         await l.session.send(ev);
       }
       return Response.json({ ok: true });
