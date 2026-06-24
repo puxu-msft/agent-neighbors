@@ -3,22 +3,19 @@
 > **Handling.** This report is original analysis and is committed to the repo. The **raw data** it is
 > built from — the verbatim docs extracted from the proprietary `claude` binary, the binary dumps, and
 > the captured stream-json — is **not** committed: it lives local-only in the git-ignored
-> `refs/claude-code-2.1.92/` tree (`managed-agents-docs/MA-*.md`, `bundle.js`, `tools/cli-proxy.*`).
+> `refs/claude-code-2.1.175/` tree (`managed-agents-docs/MA-*.md`, `bundle.js`, `tools/cli-proxy.*`).
 > Regenerate it with [`extract-ma-docs.mjs`](extract-ma-docs.mjs) against your own local binary
-> extraction (see `refs/claude-code-2.1.92/README.md`). `MA-*.md` references below point into that
+> extraction (see `refs/claude-code-2.1.175/README.md`). `MA-*.md` references below point into that
 > local-only tree.
 >
-> **Version note (verified).** The `refs/` directory is named `claude-code-2.1.92` after a **stale
-> on-disk binary filename** (`~/.local/share/claude/versions/2.1.92` was overwritten in place by an
-> update). Its actual content — and the source of every extraction in this report — is Claude Code
-> **2.1.175**, confirmed by 193 internal `"2.1.175"` version strings in `bundle.js`, `claude --version`
-> = `2.1.175`, and the differing sha256 of `versions/2.1.92` vs `versions/2.1.92.bak`. Read
-> `claude-code-2.1.92` as a path label, not a version.
+> **Source version: Claude Code 2.1.175** (verified: 193 internal `"2.1.175"` strings in `bundle.js`;
+> `claude --version` = 2.1.175). The binary file and `refs/` dir were briefly mislabeled `2.1.92` — a
+> stale on-disk filename — since corrected.
 
 How a **non-Anthropic server** can plug into the Cloud Managed Agents product (beta
 `managed-agents-2026-04-01`). Grounded in the doc set Anthropic ships *inside the `claude` binary*
 for its own `/claude-api` skill — extracted faithfully to the local-only
-`refs/claude-code-2.1.92/managed-agents-docs/MA-*.md` (16 files: endpoint reference, events &
+`refs/claude-code-2.1.175/managed-agents-docs/MA-*.md` (16 files: endpoint reference, events &
 steering, self-hosted sandboxes, webhooks, tools & skills, core, etc.). Those are the source of
 truth; this file is the orientation map.
 
@@ -141,8 +138,7 @@ format as faithfully as you bother to. Re-verify event shapes against `MA-events
 
 - Extracted from `claude` **2.1.175** embedded `/claude-api` skill docs (`bundle.js` template-literal &
   string vars `Jp9/Tp9/mp9/Fp9/…`); decoder: [`extract-ma-docs.mjs`](extract-ma-docs.mjs) (committed
-  here; operates on the local-only `refs/.../bundle.js`). Beta `managed-agents-2026-04-01`. (The `refs/`
-  dir name says `2.1.92` — a stale binary filename; the content is 2.1.175. See the Version note at top.)
+  here; operates on the local-only `refs/.../bundle.js`). Beta `managed-agents-2026-04-01`.
 - These are Anthropic's *own* client-facing docs, so high fidelity — but beta, version-pinned, and
   some referenced pages (`shared/live-sources.md`, Console security checklist) resolve live, not embedded.
 - `refs/` is local-only / git-ignored (see top-level `refs/.../README.md`); proprietary Anthropic

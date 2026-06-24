@@ -1,8 +1,8 @@
 # Claude Code idle/busy signals — what the binary actually exposes
 
-> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.92/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.92 (static extract) / 2.1.175 (live capture).
+> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.175/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.175 (static extract + live capture; the static binary was the file mislabeled `2.1.92`, since corrected).
 
-Reverse-engineered from the Claude Code 2.1.92 bun binary (see `../README.md` for method). This
+Reverse-engineered from the Claude Code 2.1.175 bun binary (see `../README.md` for method). This
 answers: *can an external process tell whether an interactive `claude` session is busy (mid-turn)
 or idle, at finer granularity than the documented turn-boundary hooks?*
 
@@ -46,12 +46,14 @@ ESC ] 0 ; <glyph> <space> <session title> BEL
        glyph == U+2733 (✳)     -> IDLE
 ```
 
-> NB this **corrects** an earlier static read of 2.1.92 ("title only changes via `/rename`,
+> NB this **corrects** an earlier static read of 2.1.175 ("title only changes via `/rename`,
 > `terminalTitleFromRename`"). There is a separate, always-on title-update path that writes the
 > state glyph + auto-generated session title; the `/rename` gate only governs user-driven renames.
-> The static 2.1.92 bundle here predates the live 2.1.175 build; the capture is authoritative.
+> (Static bundle and live build are the **same version, 2.1.175** — the `2.1.92` filename was a stale
+> mislabel, not an older build; so this wasn't version drift. The earlier static read simply missed the
+> always-on path; the live capture is authoritative as empirical truth.)
 
-## Terminal escape signaling — the code paths (static, 2.1.92)
+## Terminal escape signaling — the code paths (static, 2.1.175)
 
 Claude Code's terminal module (`bundle.js`, grep `SEMANTIC_PROMPT`, `MSH.PROGRESS`) defines an
 OSC code table and two *additional* (capability-gated) protocols for busy/waiting state:
@@ -104,8 +106,8 @@ so the gates pass. Still does **not** solve waking a fully-idle session — orth
 
 ## The tracker (`class b4H`, singleton)
 
-Recovered verbatim (minified) — see `refs/claude-code-2.1.92/raw/active-time-tracker-b4H.txt` and
-`refs/claude-code-2.1.92/bundle.js` (grep `USER_ACTIVITY_TIMEOUT_MS`):
+Recovered verbatim (minified) — see `refs/claude-code-2.1.175/raw/active-time-tracker-b4H.txt` and
+`refs/claude-code-2.1.175/bundle.js` (grep `USER_ACTIVITY_TIMEOUT_MS`):
 
 ```js
 class b4H {
@@ -171,7 +173,7 @@ m$.activeTimeCounter = meter.createCounter("claude_code.active_time.total",
 
 ## The external surface (OpenTelemetry)
 
-Full metric/event namespace recovered from the binary (grep `claude_code\.` in `refs/claude-code-2.1.92/strings-n6.txt`):
+Full metric/event namespace recovered from the binary (grep `claude_code\.` in `refs/claude-code-2.1.175/strings-n6.txt`):
 
 ```
 claude_code.active_time.total      <-- the busy/idle-derived counter

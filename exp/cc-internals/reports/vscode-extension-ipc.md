@@ -1,9 +1,9 @@
 # Claude Code VSCode extension — how it talks to the CLI (and does it use the OSC scheme?)
 
-> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.92/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.92 (static extract) / 2.1.175 (live capture).
+> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.175/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.175 (static extract + live capture; the static binary was the file mislabeled `2.1.92`, since corrected).
 
 Analysis of `anthropic.claude-code-2.1.178` (`~/.vscode-server/extensions/...`,
-`extension.js` 2.2 MB + `webview/`), cross-checked against the CLI binary (2.1.92 extract).
+`extension.js` 2.2 MB + `webview/`), cross-checked against the CLI binary (2.1.175 extract).
 
 > **⚠️ SUPERSEDED IN PART by empirical findings — see
 > [`ide-cli-ipc-channels.md`](ide-cli-ipc-channels.md).** This doc was static-only and conflated

@@ -6,8 +6,7 @@
 // `"`-quoted and the backtick-quoted passes — we run both and dedupe).
 //
 // Input is the local-only binary extraction (proprietary Anthropic material, git-ignored):
-//   refs/claude-code-2.1.92/bundle.js   (see refs/claude-code-2.1.92/README.md for how it's made)
-// NOTE: the dir name "2.1.92" is a stale binary filename; the actual content is Claude Code 2.1.175.
+//   refs/claude-code-2.1.175/bundle.js   (see refs/claude-code-2.1.175/README.md for how it's made)
 // Output goes next to it (also git-ignored). This script is committed; its inputs/outputs are not.
 //
 // Usage:
@@ -20,8 +19,8 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..", ".."); // exp/managed-agents/reverse-engineering -> repo root
-const BUNDLE = process.argv[2] ?? path.join(repoRoot, "refs/claude-code-2.1.92/bundle.js");
-const OUTDIR = process.argv[3] ?? path.join(repoRoot, "refs/claude-code-2.1.92/managed-agents-docs");
+const BUNDLE = process.argv[2] ?? path.join(repoRoot, "refs/claude-code-2.1.175/bundle.js");
+const OUTDIR = process.argv[3] ?? path.join(repoRoot, "refs/claude-code-2.1.175/managed-agents-docs");
 
 const src = fs.readFileSync(BUNDLE, "utf8");
 

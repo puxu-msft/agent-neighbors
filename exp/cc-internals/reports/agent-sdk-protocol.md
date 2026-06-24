@@ -1,6 +1,6 @@
 # Claude Agent SDK ↔ `claude` binary — complete wire protocol
 
-> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.92/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.92 (static extract) / 2.1.175 (live capture).
+> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.175/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.175 (static extract + live capture; the static binary was the file mislabeled `2.1.92`, since corrected).
 
 How `@anthropic-ai/claude-agent-sdk` (bundled in the VSCode extension, and the public SDK) drives a
 **local** Claude Code session: it spawns the `claude` binary and exchanges newline-delimited JSON
@@ -13,7 +13,7 @@ over the child's stdio. This document is the protocol on that pipe.
 
 > Scope: this is the **local** channel (SDK spawns the CLI). It is *not* the IDE WebSocket channel
 > (editor MCP tools — see `ide-cli-ipc-channels.md`) nor the cloud managed-agents API
-> (`/v1/sessions/.../events`, where `session.status_*` live — see `exp/managed-agents/` (peer's item) + `refs/claude-code-2.1.92/managed-agents-docs/`).
+> (`/v1/sessions/.../events`, where `session.status_*` live — see `exp/managed-agents/` (peer's item) + `refs/claude-code-2.1.175/managed-agents-docs/`).
 
 ---
 
@@ -201,8 +201,9 @@ unknown kinds); `elicitation {mcp_server_name, message, mode:enum["form","url"]?
 - **Opaque payloads** (`k.unknown()`): `user.message`, `assistant.message`, `stream_event.event`,
   `result.usage`, `mcp_message.message` — these defer to the Anthropic Messages SDK types, not
   re-declared here.
-- **Version drift:** schemas extracted from the 2.1.92 bundle; live capture from 2.1.175. Field
-  sets evolve between releases — re-extract (`extract.mjs` + grep the union region) before relying
+- **Version note:** the static schema extract and the live capture are the **same build, 2.1.175**
+  (the static binary's file was mislabeled `2.1.92` — corrected; no drift between them). Field
+  sets still evolve between releases — re-extract (`extract.mjs` + grep the union region) before relying
   on exact fields. This is a **semi-internal** protocol with no public-API stability guarantee.
 - **Reproduce / sniff:** `tools/cli-proxy.mjs` is a minimal tee; `tools/proto-sniff.mjs` is the
   full protocol-aware sniffer (per-frame decode, `--filter`/`--exclude`, `request_id` correlation,

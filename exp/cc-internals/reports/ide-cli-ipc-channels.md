@@ -1,6 +1,6 @@
 # IDE ↔ CLI IPC channels — PoC results + proxy feasibility
 
-> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.92/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.92 (static extract) / 2.1.175 (live capture).
+> Part of `exp/cc-internals/` — this session's reverse-engineering of Claude Code internals. Scripts cited as `../tools/…` live in this item. Raw extracted data and large capture artifacts (`refs/claude-code-2.1.175/…` — `bundle.js`, `strings-n6.txt`, `*.raw`, `*.jsonl`, `*.log`) are **local-only / gitignored** (proprietary-derived); regenerate them with the tools. Builds: CLI 2.1.175 (static extract + live capture; the static binary was the file mislabeled `2.1.92`, since corrected).
 
 Empirical mapping (live builds: CLI 2.1.175, extension 2.1.178) of how the VSCode extension and
 the `claude` binary communicate, which channel carries busy/idle, and whether a local IPC proxy can
@@ -21,7 +21,7 @@ That corrects my earlier "be the IDE to get session.status" advice — wrong twi
 ## PoC 1 — "play IDE" (`fake-ide.mjs`): channel #1 works, but no status
 
 A permissive WS MCP server + lockfile + `$CLAUDE_CODE_SSE_PORT`; launched the real CLI at it. The
-CLI connected and ran the full handshake (captured in `refs/claude-code-2.1.92/tools/fake-ide-frames.log`):
+CLI connected and ran the full handshake (captured in `refs/claude-code-2.1.175/tools/fake-ide-frames.log`):
 
 ```
 open  (auth = our token, echoed in x-claude-code-ide-authorization header)

@@ -2,7 +2,7 @@
 
 > Part of `exp/cc-internals/`. The **raw outputs** of this method (`bundle.js`, `bundle.pretty.js`,
 > `strings-n6.txt`, `printable-runs.txt`, `raw/`) are **local-only / gitignored** under
-> `refs/claude-code-2.1.92/` (proprietary-derived bulk). This report documents *how* they're
+> `refs/claude-code-2.1.175/` (proprietary-derived bulk). This report documents *how* they're
 > produced so the analysis is reproducible without committing Anthropic's source.
 
 ## The binary
@@ -36,7 +36,7 @@ non-printable byte splits a run).
 ## Working the extract
 
 ```sh
-R=refs/claude-code-2.1.92
+R=refs/claude-code-2.1.175
 grep -oE 'claude_code\.[a-z_.]+'  $R/strings-n6.txt | sort -u     # OTEL metric/event names
 grep -oE 'CLAUDE_[A-Z_]+'         $R/strings-n6.txt | sort -u     # env vars / feature flags
 grep -oE 'd\("tengu_[a-z_]+"'     $R/bundle.js      | sort -u     # internal analytics events
@@ -50,7 +50,7 @@ Key regions located this way: the activity tracker `class b4H` (busy/idle), the 
 ## Caveats
 
 - **Version drift:** identifiers and schemas change between releases; re-extract per build. The
-  static extract here is 2.1.92; live experiments ran against 2.1.175.
+  static extract and live experiments both ran against 2.1.175 (the static binary's file was mislabeled `2.1.92`).
 - **Legal:** this is decompiled proprietary software — kept local for understanding tooling
   behavior, not for redistribution. Only analysis (these reports) and original scripts are
   committed.

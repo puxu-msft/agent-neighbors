@@ -3,7 +3,7 @@
 The analysis and tooling behind this experiment's understanding of Anthropic's Cloud Managed Agents
 protocol. **Committed here:** original reports and the extraction script. **Not committed:** the raw
 data they derive from — that is proprietary Anthropic material kept local-only in the git-ignored
-`refs/claude-code-2.1.92/` tree.
+`refs/claude-code-2.1.175/` tree.
 
 ## Contents (committed)
 
@@ -14,14 +14,12 @@ data they derive from — that is proprietary Anthropic material kept local-only
 
 ## Raw data (local-only, NOT committed)
 
-Lives under `refs/claude-code-2.1.92/` (git-ignored via `.git/info/exclude` — proprietary Anthropic
+Lives under `refs/claude-code-2.1.175/` (git-ignored via `.git/info/exclude` — proprietary Anthropic
 software, do not commit or redistribute; see that tree's `README.md`):
 
-> **Version note (verified):** the directory is named `claude-code-2.1.92` after a **stale binary
-> filename** — `~/.local/share/claude/versions/2.1.92` was overwritten in place by an update. The
-> actual content is Claude Code **2.1.175** (193 internal `"2.1.175"` strings in `bundle.js`;
-> `claude --version` = 2.1.175; `versions/2.1.92` and `versions/2.1.92.bak` have different sha256).
-> Treat `2.1.92` in these paths as a label, not a version.
+> **Source version: Claude Code 2.1.175** (verified: 193 internal `"2.1.175"` strings in `bundle.js`;
+> `claude --version` = 2.1.175). The binary file and this `refs/` dir were briefly mislabeled `2.1.92`
+> (a stale on-disk filename) — since corrected.
 
 - `bundle.js` / `strings-n6.txt` — extraction of the `claude` binary (source of truth for the docs).
 - `managed-agents-docs/MA-*.md` — the 16 verbatim Managed Agents docs (regenerate with the script above).
