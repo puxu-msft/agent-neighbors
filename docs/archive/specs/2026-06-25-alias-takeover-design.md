@@ -10,7 +10,7 @@ worker 会话崩溃/离线后:① 发往它别名的**未来**消息变黑洞(�
 
 - **1 sid : N alias(追加式)**:takeover 给目标会话**追加**一个名、不替换其原名。每个活跃会话恒持 ≥1 名(§5 不变量)。
 - **`names` = 独立 per-sid HASH `session:self:<sid>:names`**:field=别名 → `{acquired_ts, source, by, version}`。`version`=获取该名时 `aliases` 中该名的版本(供 §5 CAS 重申读「expected」);`source` 见下「自见名带来源」。`names` 充当 **sid→names 反向索引**(`send(from=)` 校验、resume 重申 O(1) `HEXISTS`/`HGETALL`)。
-- **主名**:self 主记录保留单 `alias` 字段 = **主名**(路由展示 + `from` 默认锚点;初值=`system` 系统分配名;resume 归零补新名时更新为新名)。names HASH 是**含主名在内**的全量名集;takeover 获取的名为**副名**、不自动转正。
+- **主名**:self 主记录保留单 `alias` 字段 = **主名**(路由展示 + `from` 默认锚点;初值=`system` 系统分配名)。**会话可经 `status` 主动设主名为自己持有的任一名(§3.4)**;takeover 获取的名为**副名**、不自动转正,但可经 status 转正。resume 归零补新名 / 主名被夺则更新主名(择一转正,§5)。names HASH 是**含主名在内**的全量名集。
 - **两个真值源、各司其职**:① `aliases` HASH(name→{sid,version}) = **路由 + 当前归属 + 版本**的权威(`sidForAlias` 解析、takeover/重申 CAS 据 version 判);② self `names` HASH = **活会话自己的名册 + 每名元数据**(presence 展示、from 校验、resume 重申快照、自见来源)。
 - **收编同步、无推迟(审查 C1 修复)**:names HASH 与单会话所有权的 self 主记录是分开的键,故可被 takeover 原子 `HSET` 单字段写、不与 B 的 status/beat RMW 抢。`takeover(X, to=B)` 在 **MCP 调用内同步** `HSET` `X → {acquired_ts:now, source, by, version}` 到 `to` 的 names HASH + 改 aliases HASH(原子,无论 to=自己/第三方)→ B 的 presence/路由**即时**见 X。丢名者(离线 A)HASH 里残留的 X 字段在其 **resume 时由 A 自己 `HDEL`**(CAS 重申失败即移除);A 离线期不入 presence,残留不可见。`presence`/from 校验/resume 均读此 HASH。
 - **自见名带来源(用户要求)**:会话查看自己的名时,每个名附 `acquired_ts`(获取时刻)+ `source` 三态——`system`(SessionStart/resume 系统分配,`by`=自己、`source` 由 claim 路径写)/ `taken`(自己 `takeover(to=自己)` 主动获取,`by`==自己)/ `transferred`(他人 `takeover(to=我)` 主动转移,`by`=发起者 sid)。与族谱(§3.3)一致——族谱是全量历史,names HASH 是当前持有者的自见快照。
@@ -45,7 +45,11 @@ worker 会话崩溃/离线后:① 发往它别名的**未来**消息变黑洞(�
 
 - **`by` = 服务器注入的发起者 `from_sid`(G1,强制;现 `PREEMPT_LUA` 未含 `by`,是必补的真值)**——这就是「审计」=用户要求的「历史记录」,§10 据此问责。
 - **持久(用户裁定)**:族谱**独立于别名/会话生命周期**——别名被 GC 为「无人持有」后**族谱仍保留**(作持久 provenance,占空间小、值得)。**唯一硬上限 = LTRIM 200**(防单名刷顶);**不随别名/会话 GC 删**,时间 GC 可调(默认保留)。注:族谱只记「谁何时持过该名」;实际旧**消息**可读性另受 §4 的 30 天会话断崖约束——**二者解耦**。
-- **拓扑**:多键(单例 `aliases` + per-name 历史键)原子 EVAL 须**单节点 Redis**(本部署即是)或两键 hash-tag 同槽;否则 Cluster 报 CROSSSLOT。
+- **拓扑**:多键(单例 `aliases` + per-name 历史键)原子 EVAL **直接可行**——用户确认部署**恒单节点 Redis**,无 Cluster CROSSSLOT 顾虑(无需 hash-tag)。
+
+### 3.4 `status` 新增可选 `primary`（设主名）
+
+会话可在 `status` 调用里**设主名**:`primary` = 调用者 `names` 中的某个名(`HEXISTS` 校验,非自有→报错)→ 把 self 主记录 `alias` 设为它。改路由展示 + `from` 默认锚点;**不动 names 元数据**(`source`=获取来源,与是否主名正交——把 `taken`/`transferred` 的名设为主名,其 source 不变)。与 `status_text` 同写 self 主记录(原子)。省略 `primary` 则只更新状态文本、主名不变。
 
 ## 4. 过去消息（30 天断崖）
 
@@ -71,7 +75,7 @@ takeover 不搬。`query(as=old_sid)` 读旧**消息**,old_sid 从 §3.3 族谱�
 - 🔧 **别名键控存活(审查)**:`heartbeat.mjs::aliveState(alias)`/`lastBeatMs(alias)` 现按别名聚合 self 记录 → 接管名永查成 DEAD(重蹈已修旧 bug)→ 改走 `sidForAlias→sid→aliveStateBySid`。
 - 🔧 **`alias-claim`/`AliasStore`**:takeover 谓词(offline + force 越宽限)、单发不循环、`to` 在线门、self-takeover no-op;**`preempt` 重写为「与族谱 RPUSH + names `HSET` 同 EVAL 原子 + 写 `by`」**;**claim 路径亦写族谱根 + names(system)**;**新增「重申不涨版」Lua**(§5)。
 - 🔧 **resume**:`identity.mjs::registerSession` 改 CAS-不涨版重申 + 区分被夺/正常回收 → 通知 A + 主名转正/补名。
-- 🔧 **新接口**:`takeover`、`send.from`、`request-return`/`release`。
+- 🔧 **新接口/改接口**:`takeover`、`send.from`、`status.primary`(设主名)、`request-return`/`release`。
 - ✅ **不受影响**:`<online>/<count>`(按 sid 计数);self-skip(`from_sid`);death-GC 按 sid 清(死会话 N 名由 `gcAliasClaims` 逐字段独立回收)。
 - ⚠️ **房间成员展示 gap**:`list_room_members` 经 `aliasForSession`(sid→主名)→ 接管名不在房间成员里显示,只显主名(presence-可见性在房间面部分未达,已知 gap)。
 
@@ -83,7 +87,7 @@ takeover 不搬。`query(as=old_sid)` 读旧**消息**,old_sid 从 §3.3 族谱�
 - **对端通知**:**只通知 A 本人**(resume 时告知被夺名 + 发起者),**不向项目室/任何其他人广播**;A 可主动 `query`/查族谱后自行重联其通信对象。
 - **讨回**:见 §5(死则可抢回 / 活则需主动送出)。
 
-**仍待确认**:Redis 拓扑(单节点 vs Cluster hash-tag,§3.3)以最终部署为准。
+**无悬而未决项**:Redis 恒单节点(用户确认),§3.3 多键原子 EVAL 直接可行。
 
 ## 8. 非目标
 
