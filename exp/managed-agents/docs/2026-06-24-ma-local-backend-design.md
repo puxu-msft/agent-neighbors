@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-24
 **Status:** Approved design → spec review → implementation plan
-**Base:** `ccm-3rd/`
+**Base:** `exp/managed-agents/`
 
 ## 1. Goal
 
@@ -47,7 +47,7 @@ sessions, agent versioning beyond a single implicit `version`. Unrecognized inbo
 Anthropic SDK (client.beta.sessions.*, base_url=http://localhost:PORT)
         │  HTTPS/HTTP  /v1/{agents,environments,sessions,…}
         ▼
-  ccm-3rd server  (Bun.serve: router + SSE)
+  server  (Bun.serve: router + SSE)
    ├─ store.ts      in-memory agents / envs / sessions / per-session event log
    ├─ session.ts    per-session claude child lifecycle + in-process event bus
    ├─ translate.ts  claude stream-json  ↔  MA events  (pure functions)

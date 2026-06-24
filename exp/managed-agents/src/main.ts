@@ -23,4 +23,4 @@ const claudeArgv = parseClaudeArgv(process.env.CCM_CLAUDE_ARGV);
 const app = buildServer({ claudeArgv });
 const port = Number(process.env.PORT ?? "8787");
 Bun.serve({ port, fetch: app.fetch });
-console.log(`ccm-3rd MA backend on http://localhost:${port}  (claude: ${claudeArgv[0]})`);
+console.log(`managed-agents local backend on http://localhost:${port}  (claude: ${claudeArgv[0]})`);

@@ -1,5 +1,9 @@
 # MA Local Backend — Implementation Plan
 
+> **Historical record.** This is the original implementation plan, executed as written. Paths below
+> say `ccm-3rd/` — the experiment's original directory, since moved to `exp/managed-agents/`. The plan
+> is kept verbatim as the build record; substitute `exp/managed-agents/` for `ccm-3rd/` when reading.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A local Bun HTTP server that speaks the Anthropic managed-agents `/v1/sessions` wire protocol well enough for an official-SDK / raw-HTTP client to drive one full agent turn, backed by a persistent local `claude` stream-json subprocess.
