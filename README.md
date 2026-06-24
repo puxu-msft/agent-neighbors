@@ -57,7 +57,7 @@
 `channel` 是 `intercom` 插件内置的**实时推送泵**——合并后与 `chat` 工具 server 同属一个 MCP server（`chat`，同进程；`mcp/channel-server.impl.mjs`=泵引擎，由 `chat` 的 `runStdio` 在连接后 `armChannelPump` 武装）。`chat` server 声明 Claude Code 的 `claude/channel` 能力，把同伴发来的 `wake:true` 新消息**实时 PUSH** 进本会话上下文（`<channel source="channel">` 事件，content-at-wake）。回复同伴走 `chat` 的 `send`。合并使「存活（beat）」与「推送泵」同源——online 诚实反映「能否及时收到 `wake:true` 推送」。
 
 - **wake 正交投递（无去重层）**：`channel` 投**一切 `wake:true`**、钩子投**一切 `wake:false`**——按 wake 轴**互斥分轨、零重叠、无去重**（旧 `DELIVERY_MODE`/`chancursor`/`channelmark` 去重子系统已删除）。channel 推送即提交其 `wake:true` 轨（房间推进 per-(会话,房间) 的 `chan` 水位、私信 `claim`），钩子提交 `wake:false` 轨（`hook` 水位 / `claim`）；两水位独立、各自单调推过一切（投自己那类、跳过另一类、跳过自己发的）→ 无双显、无 stranding。
-- **唤醒 idle**：钩子只在会话**活动时**触发，故纯等用户的空闲会话靠 `channel` 推送被唤醒（**唯一 ambient 唤醒通道**）。`wake:false`（默认）不打断 idle、由钩子在会话活动时投递、不丢。要唤醒 idle 对端就显式 `send(..., wake:true)`——**唤醒由 wake 轴决定、与目标无关**：私信/广播/房间默认都不唤醒、`wake:true` 才唤醒（`expects_reply` 不蕴含唤醒）。
+- **唤醒 idle**：钩子只在会话**活动时**触发，故纯等用户的空闲会话靠 `channel` 推送被唤醒（**唯一 ambient 唤醒通道**）。**wake 默认按目标**：私信默认唤醒（定向单收件人，经 `channel` 实时推送）、广播/房间默认不唤醒（惊群守卫，由钩子在对方活动时投递、不丢）；显式 `wake`（含 `false`）覆盖。投递按 wake 轴互斥分轨——私信默认就唤醒对方，故 `expects_reply` 的私信对方会被唤醒看到。
 - **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:intercom@intercom-marketplace`（或 `server:chat`，或等效补丁）启动时推送才生效**（合并后能力由 `chat` server 声明，故 server 粒度白名单用 `server:chat`）。**不带该标志时服务器仍会连接、工具仍可用，但推送被静默丢弃**（best-effort；`wake:false` 始终由钩子兜底投递，不受影响）。
 
 ## 唤醒与存活
