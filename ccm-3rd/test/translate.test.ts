@@ -31,3 +31,18 @@ test("assistant tool_use block -> agent.tool_use (unverified shape, best-effort)
     { type: "agent.tool_use", tool_use_id: "tu_1", tool_name: "bash", input: { cmd: "ls" } },
   ]);
 });
+
+test("user.message string content -> claude user line with bare-string content", () => {
+  const line = maToClaudeStdin({ type: "user.message", content: "hi" });
+  expect(line).toBe(JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n");
+});
+
+test("user.message block-array content -> flattened to text string", () => {
+  const line = maToClaudeStdin({ type: "user.message", content: [{ type: "text", text: "a" }, { type: "text", text: "b" }] });
+  expect(line).toBe(JSON.stringify({ type: "user", message: { role: "user", content: "ab" } }) + "\n");
+});
+
+test("interrupt is handled out-of-band -> null stdin", () => {
+  expect(maToClaudeStdin({ type: "interrupt" })).toBeNull();
+  expect(maToClaudeStdin({ type: "user.interrupt" })).toBeNull();
+});
