@@ -52,7 +52,7 @@ t('gcDeadSessions：回收 Redis 死会话数据（self/cursor/status/inbox）�
   // 死会话:直接种 Redis（self 旧 beat 子键(31d)、cursor、status、inbox new）+ 死 PID 注册
   // §2.1：inbox 按 sid(deadSid) keyed（非 alias）。阶段2：beat_ts 拆独立子键。阶段3：status 并入 self（status_text/status_ts）。
   const oldBeat = Date.now() - 31 * DAY
-  await seedSelfWithBeat('deadSid', { alias: 'dead-fox', session_id: 'deadSid', state: 'active', status_text: 'x', status_ts: 't' }, oldBeat)
+  await seedSelfWithBeat('deadSid', { alias: 'dead-fox', session_id: 'deadSid', status_text: 'x', status_ts: 't' }, oldBeat)
   await getMessageStore().post({ kind: 'inbox', sid: 'deadSid', box: 'new' }, { id: 'm1', ts: 't', from: 'y', to: 'dead-fox', body: 'z', reply_to: null })
   registerRaw('deadSid', process.env.INTERCOM_PROJECT_DIR, 2 ** 30) // 死 PID
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
@@ -66,7 +66,7 @@ t('gcDeadSessions：跨机活会话(server-clock 仍新鲜,无本机 PID)→ 保
   const c = await getRedisClient()
   await registerActive('live-fox', 'liveSid') // registry 非空
   // 跨机活会话:self 新鲜 beat 子键,但无本机 PID 注册（模拟另一台机器）
-  await seedSelfWithBeat('remoteSid', { alias: 'remote-fox', session_id: 'remoteSid', state: 'active' }, Date.now())
+  await seedSelfWithBeat('remoteSid', { alias: 'remote-fox', session_id: 'remoteSid' }, Date.now())
   await gcDeadSessions(Date.now(), 30 * DAY, 'liveSid')
   assert.ok(await c.get(`${redisPrefix()}session:self:remoteSid`), 'server-clock 新鲜 → 即便无本机 PID 也保留(跨机活会话)')
 })

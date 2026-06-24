@@ -86,7 +86,7 @@ skippingTest('[redis] §6a：beat_ts 为服务端 TIME（数值 epoch-ms，贴�
 // 故只剩 cont 兄弟键的隔离需验。本测试种一个活会话 + 其 status（并入 self）+ cont，断言 listFresh/listSelf 恰一条、无幻影。
 skippingTest('[redis] SCAN 隔离：cont 兄弟键不污染 listFresh/listSelf（self 键两段前缀；status 已并入 self）', async () => {
   const s = getSessionStore()
-  await s.register('only', { alias: 'amber-fox', session_id: 'only', ts: '2020-01-01T00:00:00Z', state: 'active' })
+  await s.register('only', { alias: 'amber-fox', session_id: 'only', ts: '2020-01-01T00:00:00Z' })
   await s.setStatus('only', { text: 'hi', ts: 't' }) // status patch 进 self（不再是独立键）
   await s.bumpChain('only')                           // cont 记录 {chain:1}
   const fresh = await s.listFresh()
@@ -103,8 +103,8 @@ skippingTest('[redis] SCAN 隔离：cont 兄弟键不污染 listFresh/listSelf�
 // 含边角：sid 字面量恰为 'beat' 时，其 self 主键 `…self:beat` 不可被 endsWith(':beat') 式后缀过滤误剔。
 skippingTest('[redis] SCAN 隔离：beat 子键不污染 listFresh/listSelf；sid="beat" 的 self 主键不被误剔', async () => {
   const s = getSessionStore()
-  await s.register('a', { alias: 'amber-fox', session_id: 'a', ts: '2020-01-01T00:00:00Z', state: 'active' })   // 产 self:a + self:a:beat
-  await s.register('beat', { alias: 'jade-owl', session_id: 'beat', ts: '2020-01-01T00:00:00Z', state: 'active' }) // sid 字面量='beat' → self:beat + self:beat:beat
+  await s.register('a', { alias: 'amber-fox', session_id: 'a', ts: '2020-01-01T00:00:00Z' })   // 产 self:a + self:a:beat
+  await s.register('beat', { alias: 'jade-owl', session_id: 'beat', ts: '2020-01-01T00:00:00Z' }) // sid 字面量='beat' → self:beat + self:beat:beat
   const fresh = await s.listFresh()
   const sids = fresh.map((r) => r.sid).sort()
   assert.deepEqual(sids, ['a', 'beat'], 'listFresh 恰两条真 self（a、beat），beat 子键不得作幻影串入')

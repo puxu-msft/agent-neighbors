@@ -1,7 +1,7 @@
 // lib/storage/redis/session.mjs
 // SessionStore 的 Redis 适配器（storage-ports-refactor §1/§2.5/§2.6/§4/§5 R3；存活重构阶段2 beat 拆子键、阶段3 status 并入 self）。
 // 「会话级 per-sid scalar 状态」单一所有权：被 gcDeadSessions 清的 per-sid 记录全归本端口。
-//   - self 主记录 session:self:<sid>（含 alias/state/ts + status_text/status_ts，**不含 beat_ts**）：register 原子建 + setStatus RMW patch + readSelf/purgeSelf。
+//   - self 主记录 session:self:<sid>（含 alias/ts + status_text/status_ts，**不含 beat_ts**）：register 原子建 + setStatus RMW patch + readSelf/purgeSelf。
 //   - beat 子键 session:self:<sid>:beat（裸数值 epoch-ms）：register/beat 经服务端 TIME Lua 专写。
 //   - cont   session:cont:<sid>（原 kv:cont:<sid>）：经 kvbase（自有键 schema，incr 原子自增）。
 //     两族键两段前缀互不包含（self|cont）→ SCAN 物理隔离，self 枚举绝不串扫 cont。
@@ -27,7 +27,7 @@
 import { getRedisClient, redisPrefix } from './conn.mjs'
 import { createKvBase } from './kvbase.mjs'
 
-// self 主记录键 session:self:<sid>（含 alias/state/ts + status_text/status_ts，阶段2 后不含 beat_ts）。
+// self 主记录键 session:self:<sid>（含 alias/ts + status_text/status_ts，阶段2 后不含 beat_ts）。
 // 关键：必须是 `session:self:` 两段前缀，**不能**用裸 `session:<sid>` —— 否则 self 的 SCAN glob `session:*`
 // 会扫进同前缀段的 `session:cont:<sid>` 兄弟键。两族（self/cont）各用互不前缀包含的两段键 → SCAN 物理隔离。
 const selfKey = (sid) => `${redisPrefix()}session:self:${sid}`
@@ -52,9 +52,9 @@ const contKv = createKvBase({
 })
 
 // beat（写分离）：先 GET self 主记录（KEYS[1]）——**不存在则 no-op**（不凭空造 beat 子键，
-// 与原「.self 未播种则早退」语义一致）。存在则：① 把传入 fields（如 state）逐字段 patch 进 self 主记录
+// 与原「.self 未播种则早退」语义一致）。存在则：① 把传入 fields（若有）逐字段 patch 进 self 主记录
 // （RMW，**安全**——beat_ts 已不在 self 里，碰不到它）；② SET beat 子键（KEYS[2]）＝服务端 TIME（数值）。
-// beat_ts 物理隔离在 KEYS[2]，self 的 RMW 与 beat 写入互不串扰。ARGV = [field1, valueJson1, ...]。
+// beat_ts 物理隔离在 KEYS[2]，self 的 RMW 与 beat 写入互不串扰。ARGV = [field1, valueJson1, ...]（通常为空）。
 const BEAT_LUA = `
 local v = redis.call('GET', KEYS[1])
 if not v then return 0 end
@@ -97,7 +97,7 @@ return now - tonumber(b)
 // setStatus（阶段3：RMW patch self 的 status 字段）：GET self 主记录（KEYS[1]）——**不存在则 no-op**（返回 0；
 // status 依附已注册会话，无宿主 self 时不凭空造记录，与原 session:status 依附会话语义对齐、更安全）。
 // 存在则把 ARGV[1]→status_text、ARGV[2]→status_ts 逐字段 patch 进 self（RMW，**安全**——beat_ts 已不在 self、
-// 物理碰不到；只动这两个 status 字段，绝不误清 alias/ts/state）。ARGV = [status_text, status_ts]。
+// 物理碰不到；只动这两个 status 字段，绝不误清 alias/ts）。ARGV = [status_text, status_ts]。
 const SET_STATUS_LUA = `
 local v = redis.call('GET', KEYS[1])
 if not v then return 0 end
@@ -146,7 +146,7 @@ return out
 export function createRedisSessionStore() {
   return {
     // ── self 主记录 session:self:<sid> + beat 子键 session:self:<sid>:beat（写分离、读合并）。──
-    // beat（写分离）：self 记录存在才 ① patch fields（如 state，RMW 安全）+ ② 写 beat 子键＝服务端 TIME，
+    // beat（写分离）：self 记录存在才 ① patch fields（若有，RMW 安全）+ ② 写 beat 子键＝服务端 TIME，
     // 否则 no-op。beat_ts 物理隔离在 beat 子键，self 的字段 RMW 碰不到它。
     async beat(sid, fields = {}) {
       const c = await getRedisClient()

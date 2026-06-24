@@ -8,7 +8,7 @@ export function livenessContract(test, label, getStore, seed) {
     const s = getStore()
     assert.equal(await s.freshness('s1'), null)
     await seed('s1', 'alice')
-    await s.beat('s1', { state: 'active' })
+    await s.beat('s1')
     const age = await s.freshness('s1')
     assert.equal(typeof age, 'number')
     assert.equal(age >= 0 && age < 2000, true)
@@ -30,7 +30,7 @@ export function livenessContract(test, label, getStore, seed) {
   test(`[${label}] register：原子建记录 + 即时 beat_ts（无单独 beat 即 freshness≈0；根因消除 seed-then-crash 孤儿）`, async () => {
     const s = getStore()
     assert.equal(await s.freshness('s1'), null)
-    await s.register('s1', { alias: 'alice', session_id: 's1', ts: '2020-01-01T00:00:00.000Z', state: 'active' })
+    await s.register('s1', { alias: 'alice', session_id: 's1', ts: '2020-01-01T00:00:00.000Z' })
     const age = await s.freshness('s1')
     assert.equal(typeof age, 'number')
     assert.equal(age >= 0 && age < 2000, true, 'register 即建 fresh beat_ts')
@@ -42,8 +42,8 @@ export function livenessContract(test, label, getStore, seed) {
   })
   test(`[${label}] register：覆盖刷新（resume 再调 → beat_ts 仍新鲜）`, async () => {
     const s = getStore()
-    await s.register('s1', { alias: 'alice', session_id: 's1', state: 'active' })
-    await s.register('s1', { alias: 'alice', session_id: 's1', state: 'active' }) // resume
+    await s.register('s1', { alias: 'alice', session_id: 's1' })
+    await s.register('s1', { alias: 'alice', session_id: 's1' }) // resume
     const age = await s.freshness('s1')
     assert.equal(age >= 0 && age < 2000, true, 'resume 刷新 beat_ts → 仍新鲜')
   })

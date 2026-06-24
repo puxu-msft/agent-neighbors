@@ -176,7 +176,7 @@ export async function lockUnsubscribe(ns, canonical, sid) {
 }
 // 活订阅者（滤 DEAD；FIFO 序由 store 的 ts 排序保证）。供 lock_list 显示与 Phase 3 notify/handoff 选目标。
 // **刻意只滤 DEAD（非 reclaimable）**：订阅是"等锁释放再唤醒我"的长期意图，不该因 ttl/陈旧而丢。
-// 二态下 idle-but-alive 等待者仍每 15s beat（合并 server 含推送泵）→ 在线（ENGAGED）→ 订阅保留（无回归）。
+// 二态下 idle-but-alive 等待者仍每 15s beat（合并 server 含推送泵）→ 在线（ONLINE）→ 订阅保留（无回归）。
 // 勿"对齐"成 reclaimable（含 ttl）——那会回收掉正在长等的活订阅者。
 // 阶段5：存活按订阅记录的 sid 判（aliveStateBySid，身份）——订阅记录本就带 {alias,sid}，按 sid 与锁 holder 同口径，
 // 不再按别名聚合（别名复用时旧 sid 订阅按其真 sid 判 DEAD，被正确滤除）。

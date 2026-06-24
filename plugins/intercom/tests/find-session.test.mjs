@@ -56,7 +56,7 @@ after(async () => {
 // 阶段2：beat_ts 拆独立子键 → 写 self 主键(无 beat_ts) + beat 子键＝beatMs（数值 epoch-ms）。
 // find-session 的 listSelf 读合并视图取 self.beat_ts（来自 beat 子键），对注入的 NOW 算 ageMs。
 async function writeSelf(sid, alias, beatMs = NOW, ts = NOW) {
-  await seedSelfWithBeat(sid, { alias, session_id: sid, ts: new Date(ts).toISOString(), state: 'active' }, beatMs)
+  await seedSelfWithBeat(sid, { alias, session_id: sid, ts: new Date(ts).toISOString() }, beatMs)
 }
 // 直写任意 self 主记录（键 session:self:<sid>，不写 beat 子键；用于无 beat / 畸形记录 等用例，register 会盖故须 raw）。
 async function putSelf(sid, rec) {
@@ -90,13 +90,13 @@ function writeTranscript(sid, { slug = '-fake-proj', title = null, customTitle =
 
 // ---------- describeSessions: liveness 二态 ----------
 
-t('ENGAGED：pid 活 + 心跳新鲜', async () => {
+t('ONLINE：pid 活 + 心跳新鲜', async () => {
   await writeSelf('s-eng', 'jade-owl', NOW - 5_000)
   registerAlive('s-eng')
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   assert.equal(r.mode, 'alias')
   assert.equal(r.sessions.length, 1)
-  assert.equal(r.sessions[0].liveness, 'ENGAGED')
+  assert.equal(r.sessions[0].liveness, 'ONLINE')
   assert.equal(r.sessions[0].online, true)
 })
 
@@ -118,12 +118,12 @@ t('DEAD：无存活 pid', async () => {
 })
 
 // 端口化后 liveness 对齐运行时 aliveStateFromRec（二态）：无本机注册表记录时纯按 beat 新鲜度——
-// 新鲜=ENGAGED、超 livenessTtl 或无 beat=DEAD。
+// 新鲜=ONLINE、超 livenessTtl 或无 beat=DEAD。
 // （旧 FS 行为是「无注册表 → 恒 DEAD」；端口化后对齐运行时，使 Redis 跨机会话——有新鲜心跳但本机无 PID——不被误判离线。）
-t('无注册表 + 心跳新鲜 → ENGAGED（对齐运行时跨机语义）', async () => {
+t('无注册表 + 心跳新鲜 → ONLINE（对齐运行时跨机语义）', async () => {
   await writeSelf('s-norec', 'jade-owl', NOW)
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
-  assert.equal(r.sessions[0].liveness, 'ENGAGED')
+  assert.equal(r.sessions[0].liveness, 'ONLINE')
   assert.equal(r.sessions[0].registry, null)
 })
 
@@ -191,14 +191,14 @@ t('未命中 → 空 sessions', async () => {
 
 // ---------- --all + 排序 + 过滤 ----------
 
-t('all 模式返回全部会话，活跃优先排序（二态：ENGAGED 前、DEAD 后）', async () => {
+t('all 模式返回全部会话，活跃优先排序（二态：ONLINE 前、DEAD 后）', async () => {
   await writeSelf('s-d', 'a-dead', NOW); registerRaw('s-d', proj, DEAD_PID)
   await writeSelf('s-e', 'b-eng', NOW); registerAlive('s-e')
   await writeSelf('s-stale', 'c-stale', NOW - 60_000); registerAlive('s-stale') // 活 pid 但 beat 陈旧 → 二态 DEAD
   const r = await describeSessions({ all: true, now: NOW })
   assert.equal(r.mode, 'all')
-  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ENGAGED', 'DEAD', 'DEAD'])
-  assert.equal(r.sessions[0].alias, 'b-eng', 'ENGAGED 排首')
+  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ONLINE', 'DEAD', 'DEAD'])
+  assert.equal(r.sessions[0].alias, 'b-eng', 'ONLINE 排首')
 })
 
 t('filter=dead 只留 DEAD', async () => {
@@ -208,12 +208,12 @@ t('filter=dead 只留 DEAD', async () => {
   assert.deepEqual(r.sessions.map((s) => s.alias), ['a-dead'])
 })
 
-t('filter=online 只留 ENGAGED（二态：陈旧 beat 的活 pid 已判 DEAD、不在线）', async () => {
+t('filter=online 只留 ONLINE（二态：陈旧 beat 的活 pid 已判 DEAD、不在线）', async () => {
   await writeSelf('s-e', 'b-eng', NOW); registerAlive('s-e')
   await writeSelf('s-stale', 'c-stale', NOW - 60_000); registerAlive('s-stale') // 活 pid 但 beat 陈旧 → DEAD
   await writeSelf('s-d', 'a-dead', NOW); registerRaw('s-d', proj, DEAD_PID)
   const r = await describeSessions({ all: true, filter: 'online', now: NOW })
-  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ENGAGED'])
+  assert.deepEqual(r.sessions.map((s) => s.liveness), ['ONLINE'])
 })
 
 // ---------- 协作上下文：锁 / 信箱 / 状态 / 转录 ----------
@@ -359,7 +359,7 @@ t('畸形 alias 的 .self 不崩 --all，只降级该会话状态为 null', asyn
   // alias 含下划线/大写：assertAlias 会抛；不得波及整次列举。
   await putSelf('s-bad', {
     alias: 'Bad_Alias', session_id: 's-bad', ts: new Date(NOW).toISOString(),
-    beat_ts: new Date(NOW).toISOString(), state: 'active',
+    beat_ts: new Date(NOW).toISOString(),
   })
   registerAlive('s-bad')
   let r
@@ -386,7 +386,7 @@ t('global 模式畸形 sessionId 被丢弃，不拼越界路径、不崩（asser
 t('非 global：畸形 session_id 的 self 记录被丢弃，findTranscript 不 stat 越界路径', async () => {
   await putSelf('s-good', { // key 合法但内部 session_id 越界 → 按 session_id 丢弃
     alias: 'evil-owl', session_id: '../../../../tmp/leak', ts: new Date(NOW).toISOString(),
-    beat_ts: new Date(NOW).toISOString(), state: 'active',
+    beat_ts: new Date(NOW).toISOString(),
   })
   await writeSelf('s-ok', 'jade-owl', NOW); registerAlive('s-ok')
   let r
@@ -456,7 +456,7 @@ t('renderText 含状态字形与别名', async () => {
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   const txt = renderText(r, { now: NOW })
   assert.match(txt, /jade-owl/)
-  assert.match(txt, /●/) // ENGAGED 字形
+  assert.match(txt, /●/) // ONLINE 字形
 })
 
 t('renderAll 按存活分组并计数', async () => {
@@ -476,7 +476,7 @@ t('runCli：JSON 输出含 liveness 与 found', async () => {
   assert.equal(code, 0)
   const parsed = JSON.parse(out)
   assert.equal(parsed.found, 1)
-  assert.equal(parsed.sessions[0].liveness, 'ENGAGED')
+  assert.equal(parsed.sessions[0].liveness, 'ONLINE')
 })
 
 t('runCli：未命中 → 退出码 1', async () => {

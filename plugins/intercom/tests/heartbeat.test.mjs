@@ -42,21 +42,21 @@ after(async () => {
 t('writeSelf（register）原子播种身份 + beat_ts；beat 刷新保留身份', async () => {
   await writeSelf('s1', 'amber-fox')
   const a = await readSelf('s1')
-  assert.equal(a.alias, 'amber-fox'); assert.ok(a.beat_ts, 'register 原子建 beat_ts（无 seed-then-crash 窗口）'); assert.equal(a.state, 'active')
-  await beat('s1', 'waiting')
+  assert.equal(a.alias, 'amber-fox'); assert.ok(a.beat_ts, 'register 原子建 beat_ts（无 seed-then-crash 窗口）')
+  await beat('s1')
   const b = await readSelf('s1')
   assert.equal(b.alias, 'amber-fox'); assert.equal(b.session_id, 's1')
-  assert.equal(b.state, 'waiting'); assert.ok(b.beat_ts, 'beat 刷新 beat_ts')
+  assert.ok(b.beat_ts, 'beat 刷新 beat_ts')
 })
 
 t('beat：.self 不存在则 no-op（不创建）', async () => {
-  await beat('ghost', 'active')
+  await beat('ghost')
   assert.equal(await readSelf('ghost'), null)
 })
 
-t('aliveState：活 + beat 新鲜 → ENGAGED', async () => {
+t('aliveState：活 + beat 新鲜 → ONLINE', async () => {
   await registerActive('amber-fox', 's1')
-  assert.equal(await aliveState('amber-fox'), 'ENGAGED')
+  assert.equal(await aliveState('amber-fox'), 'ONLINE')
 })
 
 // 核心语义反转（二态）：本机活 PID + beat 陈旧（超 livenessTtl）→ DEAD（旧三态判 AMBIGUOUS 视活）。
@@ -75,9 +75,9 @@ t('aliveState：无存活会话持此别名 → DEAD', async () => {
 })
 
 // ── sid-keyed 存活查询（阶段1 新增，供后续阶段把内部身份迁到 sid）──
-t('aliveStateBySid：活 + beat 新鲜 → ENGAGED；陈旧 beat → DEAD', async () => {
+t('aliveStateBySid：活 + beat 新鲜 → ONLINE；陈旧 beat → DEAD', async () => {
   await registerActive('amber-fox', 's1')
-  assert.equal(await aliveStateBySid('s1'), 'ENGAGED')
+  assert.equal(await aliveStateBySid('s1'), 'ONLINE')
   await seedBeatKey('s1', Date.now() - 3600_000) // 阶段2：倒拨 beat 子键
   assert.equal(await aliveStateBySid('s1'), 'DEAD', '陈旧 beat → DEAD（活 PID 不救活）')
 })

@@ -54,21 +54,20 @@ export function registryLooksStale() {
   const { jsonFiles, shaped } = scanRegistry()
   return jsonFiles > 0 && shaped === 0
 }
-// 二态存活（§6.0）：由 listFresh 记录 + 本机 PID 快路径推导。在线 ⟺ 'ENGAGED'，离线 ⟺ 'DEAD'。
+// 二态存活（§6.0）：由 listFresh 记录 + 本机 PID 快路径推导。在线 ⟺ 'ONLINE'，离线 ⟺ 'DEAD'。
 //  · 本机崩溃 PID（deadLocalSids）→ 即时 DEAD（保旧 FS 行为，用户明确保留）。
-//  · 否则纯按 beat 新鲜度（单一 livenessTtl 窗口）：新鲜 = ENGAGED，否则 = DEAD。
+//  · 否则纯按 beat 新鲜度（单一 livenessTtl 窗口）：新鲜 = ONLINE，否则 = DEAD。
 // 删 AMBIGUOUS 中间态与 aliveSids 救活路径：合并 server 每 15s 必 beat（含推送泵），
 // beat 陈旧 ⟺ server 死，「本机活 PID + 陈旧 beat」不再保守视活——server 死就是离线（核心语义反转）。
-// 注：在线 token 暂用 'ENGAGED'（兼容 find-session 三态展示表）；阶段6 随展示重构改名 'ONLINE'。
 // 第三参 aliveSids 已退役（存活逻辑不读），保留入参以兼容现有调用点（find-session/heartbeat）。
 export function aliveStateFromRec(rec, _aliveSids, deadLocalSids) {
   if (deadLocalSids.has(rec.sid)) return 'DEAD'
   const fresh = rec.ageMs !== null && rec.ageMs < livenessTtl() * 1000
-  return fresh ? 'ENGAGED' : 'DEAD'
+  return fresh ? 'ONLINE' : 'DEAD'
 }
 // §6.0 枚举倒置：真值源 = SessionStore.listFresh()（扫作用域内 self 记录），PID 注册表退为本机 DEAD 快路径。
 // 破除 lastBeatMs→onlineAliases→aliveState→lastBeatMs 循环：本函数只依赖 listFresh + 同步 PID 扫描，不回调 heartbeat。
-// 返回在线（!= DEAD ≡ ENGAGED）会话。joinedAt 取记录 ts（listFresh 可能不带 → null）。
+// 返回在线（!= DEAD ≡ ONLINE）会话。joinedAt 取记录 ts（listFresh 可能不带 → null）。
 export async function onlineAliases() {
   const fresh = await getSessionStore().listFresh()
   const { aliveSids, deadLocalSids } = localPidLiveness()

@@ -234,7 +234,7 @@ t('gcAliasClaims 回收孤儿认领（claim 后崩溃未 writeSelf：无 .self �
   assert.equal(await aliasRec('amber-fox'), null, '孤儿认领应被兜底回收')
 })
 
-t('gcAliasClaims 保留活会话认领（registerActive → ENGAGED）', async () => {
+t('gcAliasClaims 保留活会话认领（registerActive → ONLINE）', async () => {
   await registerActive('amber-fox', 's1') // 活 .self
   await claimAlias('amber-fox', 's1', CLAIM_T0)
   await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 1) // 过 grace 但持有者活 → 保留

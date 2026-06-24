@@ -45,7 +45,7 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 // 模拟某机器的活会话：直接种 self 记录（阶段2：beat_ts 拆独立子键），beat 给服务端可比的 epoch-ms。
 const liveSession = async (sid, alias) => {
-  await seedSelfWithBeat(sid, { alias, session_id: sid, state: 'active' }, Date.now())
+  await seedSelfWithBeat(sid, { alias, session_id: sid }, Date.now())
 }
 
 t('排序抗时钟偏移：机器A 发"晚序"ULID、机器B 后发"早序"ULID → 读者按 seq 得 [A,B]（非 id 序）', async () => {
@@ -69,8 +69,8 @@ t('锁跨机原子：两机并发抢重叠区段 → 恰一胜（无跨进程双
 
 t('存活用服务端 TIME：beat_ts 为服务端 epoch-ms 数值，跨机 freshness 与客户端墙钟无关', async () => {
   // A 机种 self + 陈旧 beat 子键(0)，再走 SessionStore.beat（服务端 TIME 盖 beat 子键）。
-  await seedSelfWithBeat('sA', { alias: 'mach-a', session_id: 'sA', state: 'active' }, 0)
-  await getSessionStore().beat('sA', { state: 'active' })
+  await seedSelfWithBeat('sA', { alias: 'mach-a', session_id: 'sA' }, 0)
+  await getSessionStore().beat('sA')
   const fresh = await getSessionStore().listFresh()
   const recA = fresh.find((r) => r.sid === 'sA')
   assert.ok(recA, 'A 应在 listFresh 中')

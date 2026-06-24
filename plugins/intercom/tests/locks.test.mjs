@@ -156,8 +156,8 @@ t('别名复用不令死者锁假活：旧 holder 死、别名被活人复用 �
   // 3) 别名 amber-fox 被新会话 S2 复用占用且 S2 活（writeSelf 同别名 + 活 PID + 新鲜 beat）
   await online('amber-fox', 's2')
   // 对比断言（证非 vacuous）：旧的别名聚合查询会查到 S2 活——若 reclaimable 仍按别名，则死者锁假活、不回收。
-  assert.equal(await aliveState('amber-fox'), 'ENGAGED', '别名聚合查询仍见 amber-fox 在线（因 S2 复用占用、活）')
-  assert.equal(await aliveStateBySid('s2'), 'ENGAGED', 'S2 本身在线')
+  assert.equal(await aliveState('amber-fox'), 'ONLINE', '别名聚合查询仍见 amber-fox 在线（因 S2 复用占用、活）')
+  assert.equal(await aliveStateBySid('s2'), 'ONLINE', 'S2 本身在线')
   // 4) 关键不变量：死者(holder_sid=s1)的锁应判可回收 → 第三方(s3)可获、且 lockList 不再含该锁。
   assert.equal((await lockList()).length, 0, '死者锁经 sid 判 DEAD → 不计入活锁（旧实现会因别名复用误判活、计 1）')
   await online('teal-cat', 's3')

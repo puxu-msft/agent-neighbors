@@ -190,7 +190,7 @@ export const lockReleaseWakeBody = ({ resource, ns, from }) => L({ zh: `🔓 ${f
 export const lockWaitAborted = ({ resource, ns }) => L({ zh: `⏹️ 等待 ${ns === 'op' ? 'op:' : ''}${resource} 已被取消（超时或中断）；订阅已清。可重发 lock(wait) 继续等；若需长期等待，考虑在后台任务里运行并用 TaskOutput 轮询。`, en: null })
 
 // —— 活动锁行格式（lockListRow）：由 list 的「活动资源锁」区块复用装配（lock_list 工具已并入 list）。
-//    行 = `- [op:]资源 ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ENGAGED/AMBIGUOUS/DEAD 是协调依赖，勿丢。
+//    行 = `- [op:]资源 ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ONLINE/DEAD 是协调依赖，勿丢。
 const lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
   zh: `- ${ns === 'op' ? 'op:' : ''}${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）${subscribers && subscribers.length ? `　订阅者：${subscribers.join('、')}` : ''}`,
   en: null,

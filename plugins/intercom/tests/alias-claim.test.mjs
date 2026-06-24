@@ -79,7 +79,7 @@ t('过 grace + 持有者 DEAD（无 self）→ 他人抢占得手，version 递�
 })
 
 t('过 grace + 持有者活（registerActive）→ 他人被挡', async () => {
-  await registerActive('amber-fox', 's1') // 活 pid + 新鲜 beat → aliveStateBySid ENGAGED
+  await registerActive('amber-fox', 's1') // 活 pid + 新鲜 beat → aliveStateBySid ONLINE
   await claimAlias('amber-fox', 's1', T0)
   assert.equal((await claimAlias('amber-fox', 's2', T0 + GRACE + 1)).ok, false, '活持有者别名不可被偷')
   assert.equal((await claimRec('amber-fox')).sid, 's1')

@@ -41,7 +41,7 @@ const NOW = Date.parse('2026-06-16T12:00:00.000Z')
 // find-session 的 listSelf 读合并视图取 self.beat_ts（来自 beat 子键），对注入的 NOW 算 ageMs。
 // 直写而非 register：要保留可控数值 beat_ts（register 会盖为服务端 TIME），且部分用例故意无 beat。
 async function seedSelf(sid, alias, beatMs) {
-  await seedSelfWithBeat(sid, { alias, session_id: sid, ts: new Date(NOW).toISOString(), state: 'active' }, beatMs)
+  await seedSelfWithBeat(sid, { alias, session_id: sid, ts: new Date(NOW).toISOString() }, beatMs)
 }
 
 // ---------- 非 global：端口枚举 + 数值 beat_ts + 跨机三态 + 信箱 ----------
@@ -54,12 +54,12 @@ t('非 global：listSelves 经 SessionStore 读 Redis self（此前后端下显�
 })
 
 t('非 global：数值 beat_ts → 二态（无本机 pid：纯 beat 新鲜度，对齐运行时跨机语义）', async () => {
-  await seedSelf('sid-eng', 'eng-owl', NOW - 5_000)        // 新鲜 → ENGAGED
+  await seedSelf('sid-eng', 'eng-owl', NOW - 5_000)        // 新鲜 → ONLINE
   await seedSelf('sid-stale', 'stale-owl', NOW - 60_000)    // 超 45s livenessTtl → DEAD
   await seedSelf('sid-dead', 'dead-owl', NOW - 3_600_000)   // 远超 → DEAD
   const r = await describeSessions({ all: true, now: NOW })
   const by = Object.fromEntries(r.sessions.map((s) => [s.alias, s.liveness]))
-  assert.equal(by['eng-owl'], 'ENGAGED')
+  assert.equal(by['eng-owl'], 'ONLINE')
   assert.equal(by['stale-owl'], 'DEAD', '超 livenessTtl 的陈旧 beat → DEAD（二态，无中间态）')
   assert.equal(by['dead-owl'], 'DEAD')
   // beat_ts 来自 Redis 应为数值（确认 parseBeat 真在处理数值而非 ISO）。
@@ -101,7 +101,7 @@ t('global：按会话 cwd 的工作区 namespace 跨 namespace 读 self，且循
   const cProj = await getRedisClient()
   // 阶段2：self 主键(无 beat_ts) + beat 子键(NOW-5000)，写在 proj 的派生 namespace（redisPrefix() 现= projNs）。
   await cProj.set(`${redisPrefix()}session:self:sid-g`,
-    JSON.stringify({ alias: 'global-owl', session_id: 'sid-g', ts: new Date(NOW).toISOString(), state: 'active' }))
+    JSON.stringify({ alias: 'global-owl', session_id: 'sid-g', ts: new Date(NOW).toISOString() }))
   await cProj.set(`${redisPrefix()}session:self:sid-g:beat`, String(NOW - 5_000))
   delete process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE
   __resetStores()
@@ -117,7 +117,7 @@ t('global：按会话 cwd 的工作区 namespace 跨 namespace 读 self，且循
   const s = r.sessions.find((x) => x.sessionId === 'sid-g')
   assert.ok(s, 'global 应枚举该会话')
   assert.equal(s.alias, 'global-owl', 'self 应从 proj 的派生 namespace 跨 namespace 读到')
-  assert.equal(s.liveness, 'ENGAGED', 'alive pid + 新鲜 beat → ENGAGED')
+  assert.equal(s.liveness, 'ONLINE', 'alive pid + 新鲜 beat → ONLINE')
 
   // 清理 proj 的 namespace + 复原 NS。
   process.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE = projNs; __resetStores(); await __flushRedisNamespace()

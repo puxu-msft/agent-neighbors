@@ -14,7 +14,7 @@ export const messageMaxChars = () => intOption('MESSAGE_MAX_CHARS')
 // 状态 text 字符上限；0=不限（默认，信任）。
 export const statusMaxChars = () => intOption('STATUS_MAX_CHARS')
 
-// 存活单一窗口（秒，liveness 类）：beat 在此窗口内 = 在线（ENGAGED），否则离线（DEAD）。
+// 存活单一窗口（秒，liveness 类）：beat 在此窗口内 = 在线（ONLINE），否则离线（DEAD）。
 // 合并 server 每 15s 必 beat（含推送泵），beat 陈旧 ⟺ server 死，无「空闲所以 beat 稀疏」，故单一阈值即可。
 // 默认 45（＝3 个 15s beat 的容差）；强制非 0；0/非法 → 默认。取代旧 HEARTBEAT_TTL+SESSION_DEAD_TTL 双阈值
 // 与 LOCK_HOLD_TTL（锁回收随存活窗口，被此窗口吸收：只有 server 真死才离线 → 回收）。

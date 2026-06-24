@@ -24,7 +24,7 @@ export function generateAlias(existing) {
 // 阶段4：self 记录加 version 字段（别名注册表的代次快照，供 reader 知代次，为后续锁消歧铺垫）。
 export async function writeSelf(sid, alias, version = null) {
   const now = new Date().toISOString()
-  await getSessionStore().register(sid, { alias, version, session_id: sid, ts: now, state: 'active' })
+  await getSessionStore().register(sid, { alias, version, session_id: sid, ts: now })
 }
 export async function readSelf(sid) { return getSessionStore().readSelf(sid) }
 export async function aliasForSession(sid) { return (await readSelf(sid))?.alias ?? null }

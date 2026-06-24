@@ -58,15 +58,15 @@ t('writeSelf（register）经端口落 Redis session 记录（非 FS）+ 即设�
   assert.equal(merged.beat_ts, Number(beatRaw), 'readSelf 的 beat_ts 即 beat 子键值')
 })
 
-t('writeSelf（register）即时建 beat_ts → onlineAliases/aliveState 见会话 ENGAGED（生产 liveness 端到端）', async () => {
+t('writeSelf（register）即时建 beat_ts → onlineAliases/aliveState 见会话 ONLINE（生产 liveness 端到端）', async () => {
   await writeSelf('sid1', 'amber-fox') // register 含初始 beat → 无需单独 beat
   const online = await onlineAliases()
   assert.ok(online.some((o) => o.alias === 'amber-fox'), 'writeSelf 后即见该会话')
-  assert.equal(await aliveState('amber-fox'), 'ENGAGED', 'register 的 fresh server-TIME beat → ENGAGED')
+  assert.equal(await aliveState('amber-fox'), 'ONLINE', 'register 的 fresh server-TIME beat → ONLINE')
 })
 
-t('resume：writeSelf（register）二次 → 覆盖刷新 beat_ts、仍 ENGAGED（不回退 DEAD）', async () => {
+t('resume：writeSelf（register）二次 → 覆盖刷新 beat_ts、仍 ONLINE（不回退 DEAD）', async () => {
   await writeSelf('sid1', 'amber-fox') // 首次:register 建记录 + beat_ts
   await writeSelf('sid1', 'amber-fox') // resume:register 覆盖、刷新 beat_ts 为此刻（会话此刻活着）
-  assert.equal(await aliveState('amber-fox'), 'ENGAGED', 'resume register 刷新 beat_ts → ENGAGED')
+  assert.equal(await aliveState('amber-fox'), 'ONLINE', 'resume register 刷新 beat_ts → ONLINE')
 })

@@ -458,7 +458,7 @@ export function buildServer() {
 // 抽出为可测函数：连接后立即一拍 + 周期 tick；返回 timer（便于测试清理）。sid 缺失 → 不武装（返回 null）。
 export function startBeatLoop(sid, intervalMs = 15000) {
   if (!sid) return null
-  const tick = () => { beat(sid, 'active').catch(() => {}) }
+  const tick = () => { beat(sid).catch(() => {}) }
   tick() // 连接后立即一拍，不等首个 interval（与 SessionStart 冷启播种衔接）
   return setInterval(tick, intervalMs) // 不 unref：随会话常驻
 }

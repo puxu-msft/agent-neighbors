@@ -36,7 +36,7 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
 t('setStatus 经端口落 Redis self.status 字段；getStatus 跨机读；不存在→null', async () => {
   // 阶段3：status 并入 self 主记录（status_text/status_ts），按 sid keyed；依附已注册 self。
-  await getSessionStore().register('s-amber', { alias: 'amber-fox', session_id: 's-amber', state: 'active' })
+  await getSessionStore().register('s-amber', { alias: 'amber-fox', session_id: 's-amber' })
   await setStatus('s-amber', '写测试')
   const c = await getRedisClient()
   const raw = await c.get(`${redisPrefix()}session:self:s-amber`)
@@ -52,7 +52,7 @@ t('setStatus 经端口落 Redis self.status 字段；getStatus 跨机读；不�
 })
 
 t('setStatus 覆盖更新', async () => {
-  await getSessionStore().register('s-amber', { alias: 'amber-fox', session_id: 's-amber', state: 'active' })
+  await getSessionStore().register('s-amber', { alias: 'amber-fox', session_id: 's-amber' })
   await setStatus('s-amber', '一')
   await setStatus('s-amber', '二')
   assert.equal((await getStatus('s-amber')).text, '二')

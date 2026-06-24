@@ -41,10 +41,10 @@ beforeEach(async () => {
 const skipReason = redisUp ? false : 'Redis 不可达，跳过'
 const t = (name, fn) => test(name, { skip: skipReason }, fn)
 
-// 种子一条 self 记录（liveness 合一）：ageMs=0 → 新鲜 ENGAGED；ageMs 极大 → DEAD（可回收）。
+// 种子一条 self 记录（liveness 合一）：ageMs=0 → 新鲜 ONLINE；ageMs 极大 → DEAD（可回收）。
 // 阶段2：beat_ts 已拆独立子键 → 写 self 主键(无 beat_ts) + beat 子键(Date.now()-ageMs)。
 const plant = async (sid, alias, ageMs = 0) => {
-  await seedSelfWithBeat(sid, { alias, session_id: sid, state: 'active' }, Date.now() - ageMs)
+  await seedSelfWithBeat(sid, { alias, session_id: sid }, Date.now() - ageMs)
 }
 // 阶段5：holder 身份收口 sid——lockAcquire 收 holder={sid,alias}。各 plant(sid,alias) 的二元由此构。
 const H = (sid, alias) => ({ sid, alias })
