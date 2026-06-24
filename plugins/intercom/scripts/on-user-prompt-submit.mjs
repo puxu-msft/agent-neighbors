@@ -33,6 +33,7 @@ try {
   await commit() // 推进各房间 hook 水位 + claim wake:false 私信（与 PostToolUse 同一组单调门）
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: formatMessages(messages) } }))
   process.exit(0) // 显式收尾：redis 后端的开放 socket 吊住事件循环，须主动退出
-} catch {
-  process.exit(0) // I7 铁律：任何内部错误绝不非零退出（会抹用户 prompt），宁可漏投
+} catch (e) {
+  process.stderr.write(`[intercom on-user-prompt-submit] ${e?.message ?? e}\n`)
+  process.exit(0) // I7 铁律：任何内部错误绝不非零退出（会抹用户 prompt），宁可漏投；stderr 记一行保留可观测性
 }
