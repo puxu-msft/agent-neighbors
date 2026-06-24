@@ -56,9 +56,11 @@ t('广播/私信/回信/收敛', async () => {
   await sendMessage({ from: 'amber-fox', fromSid: 'sidA', to: 'broadcast', body: '大家好' })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['大家好'])
   assert.deepEqual(await poll('sidA', 'amber-fox'), []) // 自己发的广播 self-skip（from_sid=sidA===本会话 sid）
-  await sendMessage({ from: 'amber-fox', fromSid: 'sidA', to: 'jade-owl', body: '请审查' })
+  // P2P 私信现默认 wake:true（定向单收件人，归 channel）；本套验的是钩子投递的收敛回路，
+  // 故显式 wake:false 走钩子路径（背景 DM）。wake 默认本身由 send-wake-default.test 覆盖。
+  await sendMessage({ from: 'amber-fox', fromSid: 'sidA', to: 'jade-owl', body: '请审查', wake: false })
   assert.deepEqual(await poll('sidB', 'jade-owl'), ['请审查'])
-  await sendMessage({ from: 'jade-owl', fromSid: 'sidB', to: 'amber-fox', body: '已审查 OK' })
+  await sendMessage({ from: 'jade-owl', fromSid: 'sidB', to: 'amber-fox', body: '已审查 OK', wake: false })
   assert.deepEqual(await poll('sidA', 'amber-fox'), ['已审查 OK'])
   assert.deepEqual(await poll('sidA', 'amber-fox'), [])
   assert.deepEqual(await poll('sidB', 'jade-owl'), [])

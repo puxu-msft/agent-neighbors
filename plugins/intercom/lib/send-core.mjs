@@ -20,7 +20,7 @@ import { sentBroadcast, sentP2p, sentRoom, missingFromSend, missingToSend, messa
 // H2（self-skip sid 化，§17）：消息除 `from`=发送者别名（展示快照）外，携带 `from_sid`=发送者 sid。
 // 投递自跳过（pump/collectUnread）按 `from_sid` 比较——sid 是会话稳定身份、永不复用，故别名被回收复用后
 // 新会话不会把旧同名别名的室消息误判成「自己发的」而跳过/越过（→丢失）。`from`（别名）只作展示，self-skip 不再用它。
-export async function sendMessage({ from, fromSid = null, to, body, reply_to = null, expects_reply = false, wake = false }) {
+export async function sendMessage({ from, fromSid = null, to, body, reply_to = null, expects_reply = false, wake } = {}) {
   if (!from) throw new Error(missingFromSend())
   if (!to) throw new Error(missingToSend())
   assertAlias(from)
@@ -31,7 +31,11 @@ export async function sendMessage({ from, fromSid = null, to, body, reply_to = n
   const row = { id: ulid(), ts: new Date().toISOString(), from, to, body: text, reply_to }
   if (fromSid) row.from_sid = fromSid
   if (expects_reply) row.expects_reply = true // 仅线程化标记（回执/reply_to 显示）——end-turn 模型下无等待机械（§8.1）
-  if (wake) row.wake = true // 请求级：标记该消息应唤醒 idle 接收方（channel 投一切 wake:true）
+  // wake 默认「按目标分」（§8 唤醒轴）：私信=定向单收件人→默认唤醒（wake:true，立刻送达、无惊群之虞）；
+  // 广播/房间=多收件人→默认不唤醒（wake:false，惊群守卫）。显式传入的 wake（含 false）永远优先于按目标默认。
+  const directed = to !== 'broadcast' && !to.startsWith('#') // p2p 私信（其余=广播/房间）
+  const effWake = wake == null ? directed : !!wake
+  if (effWake) row.wake = true // 请求级：标记该消息应唤醒 idle 接收方（channel 投一切 wake:true）
   let base
   if (to === 'broadcast') {
     // 广播=项目室 __project__（B2）：限频按发往项目室判定（沿用 BROADCAST_MIN_INTERVAL）。项目室不可 closed，无需 closed 守卫。
