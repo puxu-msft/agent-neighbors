@@ -79,7 +79,25 @@ export async function collectPending(sid) {
   return { messages, commit }
 }
 
-// 只读：收集 `as` 已回复的消息短 ref 集——扫「候选发件人 senders 的信箱(new∪cur) + 项目室(广播)」中 from===as 的 reply_to。
+// 只读：list「待处理消息」区块的数据源。复用 scanPending——**不 claim、不前进游标**（纯观测、幂等，可反复调用；
+// 游标推进唯一权威是投递机制 channel/hook，list/query 绝不消费消息）。注：scanPending 内 readWatermark 可能触发
+// 一次性存储迁移写（双水位→单键），那是格式升级、游标值不变，非投递消费。
+// 「未读」= 会被投递的待告知集（scanPending 的非自[skip]、非残留[residue] 项）。私信/房间分别计数，
+// expectsReplyCount 只数 expects_reply flag（未读 = 尚未处理，无需 repliedRefsBy 的已回复对账）。
+export async function collectUnreadSummary(sid) {
+  const { items } = await scanPending(sid)
+  const unread = items.filter((it) => !it.skip && !it.residue)
+  const inboxCount = unread.filter((it) => it.rid === null).length
+  const roomCount = unread.length - inboxCount
+  const expectsReplyCount = unread.filter((it) => it.m.expects_reply === true).length
+  // 最近 3 条：未读集按 _order 倒序（全局 seq 跨私信/房间流可比）取 3，返回原始消息（渲染交 handler/messages）。
+  const recent = unread.slice()
+    .sort((a, b) => (a.m._order < b.m._order ? 1 : a.m._order > b.m._order ? -1 : 0))
+    .slice(0, 3).map((it) => it.m)
+  return { inboxCount, roomCount, expectsReplyCount, recent }
+}
+
+
 // 供 query 的 unanswered 过滤（与 reply-watcher 无关，§17 V5/4c：勿连带删）。信箱按 sid keyed → senders 别名经 sidForAlias 解析。
 // best-effort：被 gc 回收的旧回复不在此集；别名未认领→跳过其信箱。
 export async function repliedRefsBy(as, senders) {

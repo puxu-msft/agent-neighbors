@@ -49,7 +49,7 @@ export const descSend = () => ({
     wake: L({ zh: 'boolean. 是否唤醒 idle 接收方。**默认按目标分**：私信默认唤醒（true——定向单收件人，立刻送达、无惊群之虞）；广播/房间默认不唤醒（false——多收件人，避免惊群）。绝大多数情况用默认即可。**何时显式覆盖**：私信里设 wake:false 发不打断对方的背景 FYI（对方下次活动时由钩子投递、不丢）；广播/房间里设 wake:true 立刻唤醒全体在线收件人（慎用——会惊群）。', en: null }),
   },
 })
-export const descList = () => L({ zh: '一站式态势概览：在线同伴及其状态自述 + 当前活动资源锁（持有者/存活态/订阅者，无锁则略） + 我加入的房间（含项目室）。', en: null }) // 呈现给用户 UI 时排除自己
+export const descList = () => L({ zh: '一站式态势概览：在线同伴及其状态自述 + 待处理消息（未读私信/房间消息计数、其中期待回应数、最近 3 条及其 #短号，只读不动游标，无未读则略） + 当前活动资源锁（持有者/存活态/订阅者，无锁则略） + 我加入的房间（含项目室）。', en: null }) // 呈现给用户 UI 时排除自己
 export const descStatus = () => ({
   summary: L({ zh: '更新你的状态自述，供其他同伴查看。', en: null }),
   params: { text: L({ zh: '自述内容。', en: null }) },
@@ -105,17 +105,27 @@ const myRoomRow = ({ rid, description, count, closed }) => L({
   zh: `- #${rid}${closed ? '（已解散）' : ''}：${description || '（无描述）'}　成员 ${count}`,
   en: null,
 })
+// 待处理消息摘要行（list 的待处理区块）：未读私信/房间计数 + 其中期待回应数。最近 N 条由 recentLines 续在其后（具名 queryLine 渲染、带 #短号）。
+const pendingSummaryLine = ({ inboxCount, roomCount, expectsReplyCount }) => L({
+  zh: `未读私信 ${inboxCount}、未读房间 ${roomCount}${expectsReplyCount ? `（其中 ${expectsReplyCount} 条期待回应）` : ''}`,
+  en: null,
+})
 const listSectionHeads = () => ({
   peers: L({ zh: '在线同伴：', en: null }),
+  pending: L({ zh: '待处理消息：', en: null }),
   locks: L({ zh: '活动资源锁：', en: null }),
   rooms: L({ zh: '我的房间：', en: null }),
 })
-// listBlock：anchor + 三区块（同伴必有；活动锁/我的房间为空则整块略）。每块 = 区块头 + 行（具名 helper 预渲染 join）。
+// listBlock：anchor + 四区块（同伴必有；待处理/活动锁/我的房间为空则整块略）。每块 = 区块头 + 行（具名 helper 预渲染 join）。
 // peersEmpty 由 handler 供（无同伴时的文案，handler 据 registryLooksStale 选 noPeers/registryStale），故 list 永远至少有同伴区块。
-export const listBlock = ({ anchor, peers, peersEmpty, lockRows, roomRows }) => {
+// pending（只读、不动游标）：handler 经 collectUnreadSummary 算未读计数 + 最近 3 条（queryLine 预渲染、带 #短号便于和自动投递对账判重复）。
+export const listBlock = ({ anchor, peers, peersEmpty, lockRows, roomRows, pending }) => {
   const head = listSectionHeads()
   const peersBody = (peers && peers.length) ? peers.map(listPeerRow).join('\n') : peersEmpty
   const blocks = [`${head.peers}\n${peersBody}`]
+  if (pending && (pending.inboxCount || pending.roomCount)) {
+    blocks.push(`${head.pending}\n${[pendingSummaryLine(pending), ...pending.recentLines].join('\n')}`)
+  }
   if (lockRows && lockRows.length) blocks.push(`${head.locks}\n${lockRows.map(lockListRow).join('\n')}`)
   if (roomRows && roomRows.length) blocks.push(`${head.rooms}\n${roomRows.map(myRoomRow).join('\n')}`)
   return `${anchor}${blocks.join('\n\n')}`

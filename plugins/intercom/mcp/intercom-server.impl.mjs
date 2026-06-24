@@ -5,7 +5,7 @@ import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { assertAlias, canonicalizeTarget } from '../lib/paths.mjs'
 import { shortRef } from '../lib/store.mjs'
 import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storage/index.mjs'
-import { repliedRefsBy } from '../lib/deliver.mjs'
+import { repliedRefsBy, collectUnreadSummary } from '../lib/deliver.mjs'
 import { selectMessages } from '../lib/querycore.mjs'
 import { registryLooksStale } from '../lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../lib/status.mjs'
@@ -206,16 +206,30 @@ export const handlers = {
       subscribers: (await listLockSubscribers(l.ns, l.resource)).map((s) => s.alias),
     })))
     // ③ 我加入的房间（含项目室）：反向索引 memberRooms(sid) 直取，按 rid 排序。
+    // ④ 待处理消息（只读、不动游标）：collectUnreadSummary 复用 scanPending 算未读私信/房间计数 + 期待回应数 + 最近 3 条；空则整块略。
     const mySid = sessionId()
     const roomRows = []
+    let pending = null
     if (mySid) {
       const rs = getRoomStore()
       for (const rid of (await rs.memberRooms(mySid)).sort()) {
         const meta = (await rs.meta(rid)) || {}
         roomRows.push({ rid, description: meta.description || '', count: await rs.memberCount(rid), closed: meta.closed === '1' })
       }
+      const sum = await collectUnreadSummary(mySid)
+      if (sum.inboxCount || sum.roomCount) {
+        pending = {
+          inboxCount: sum.inboxCount, roomCount: sum.roomCount, expectsReplyCount: sum.expectsReplyCount,
+          // 最近 3 条经 queryLine 渲染（真实 to、带 #短号便于和自动投递对账判重复）；广播/项目室 presence → 「广播」标签。
+          recentLines: sum.recent.map((m) => queryLine({
+            ref: shortRef(m.id), from: m.from,
+            to: (m.to === 'broadcast' || m.to === '#__project__') ? broadcastLabel() : m.to,
+            label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '', body: m.body,
+          })),
+        }
+      }
     }
-    return listBlock({ anchor, peers, peersEmpty, lockRows, roomRows })
+    return listBlock({ anchor, peers, peersEmpty, lockRows, roomRows, pending })
   },
   async status({ text }) {
     const from = await resolveAlias(sessionId(), aliasResolveBudget())

@@ -9,6 +9,7 @@ import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive, joinProject, seedSelfWithBeat } from './helpers.mjs'
 import { releaseAlias, claimAlias } from '../lib/alias-claim.mjs'
+import { collectPending } from '../lib/deliver.mjs'
 import { noPeers, noMessages } from '../lib/messages.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -189,6 +190,44 @@ t('list 在注册表疑似格式失效时给出降级提示', async () => {
   const t = await handlers.list({})
   assert.match(t, /失效|更新.*插件/)
   assert.match(t, /收发不受影响|不受影响/)
+})
+// ── list 待处理消息区块（Phase 2：只读、不动游标；空则整块略）。──
+const nowIso = () => new Date().toISOString()
+t('list 待处理区块：未读私信/房间计数 + 期待回应数 + 最近 3 条带 #短号', async () => {
+  await registerActive('amber-fox', 's1')
+  await joinProject('s1') // s1 入项目室 → 收广播未读
+  // 2 私信（其中 1 期待回应）+ 2 广播（他人 s2 发）。全局 seq：DMa=1,DMb=2,BCa=3,BCb=4。
+  await seedInboxNew('s1', { id: '01DMa', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'amber-fox', body: '看下 PR', reply_to: null, expects_reply: true })
+  await seedInboxNew('s1', { id: '01DMb', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'amber-fox', body: '另一条', reply_to: null })
+  await seedBroadcast({ id: '01BCa', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'broadcast', body: '广播甲', reply_to: null })
+  await seedBroadcast({ id: '01BCb', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'broadcast', body: '广播乙', reply_to: null })
+  const out = await handlers.list({})
+  assert.match(out, /待处理消息：/, '出待处理区块')
+  assert.match(out, /未读私信 2、未读房间 2（其中 1 条期待回应）/, '分项计数 + 期待回应数（只数 expects_reply flag）')
+  // 最近 3 条 = _order 最高 3（广播乙=4、广播甲=3、另一条=2）；最旧「看下 PR」(=1) 被截断不显。
+  assert.match(out, /\[#\S+ jade-owl→.+\] 广播乙/, '最近条经 queryLine 渲染、带 #短号（便于和自动投递对账判重复）')
+  assert.match(out, /广播甲/); assert.match(out, /另一条/)
+  assert.doesNotMatch(out, /看下 PR/, '最近上限 3：最旧一条被截断')
+})
+t('list 待处理：无未读 → 整块略', async () => {
+  await registerActive('amber-fox', 's1')
+  await joinProject('s1')
+  assert.doesNotMatch(await handlers.list({}), /待处理消息/, '无未读 → 不出待处理块（与锁/房间块同样空则略）')
+})
+t('list 待处理只读：连调 byte 一致 + 不动游标 + 随后 collectPending 仍投全部', async () => {
+  await registerActive('amber-fox', 's1')
+  await joinProject('s1')
+  await seedInboxNew('s1', { id: '01RO', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'amber-fox', body: '只读私信', reply_to: null })
+  await seedBroadcast({ id: '01ROB', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'broadcast', body: '只读广播', reply_to: null })
+  const a = await handlers.list({}); const b = await handlers.list({})
+  assert.equal(a, b, 'list 连调 byte 一致（只读、不动游标）')
+  assert.match(a, /待处理消息/)
+  assert.equal((await listInboxNew('s1')).length, 1, '私信仍在 new（list 不 claim）')
+  assert.equal((await listInboxCur('s1')).length, 0, 'cur 仍空（未消费）')
+  // list 未消费 → 随后真投递（hook 路径）仍能投全部
+  const { messages } = await collectPending('s1')
+  const bodies = messages.map((m) => m.body)
+  assert.ok(bodies.includes('只读私信') && bodies.includes('只读广播'), 'collectPending 仍投全部（list 是观测、未消费游标）')
 })
 t('query 按渠道定界：broadcast 只出广播 / inbox 只出私信，且只读不移动', async () => {
   // 经 Redis 消息端口播种。信箱按 sid keyed（§2.1）：amber-fox 经 registerActive 建 claim（amber-fox→s1），
