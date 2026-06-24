@@ -59,7 +59,8 @@ model→`query.setModel`; effort/agent→`query.applyFlagSettings`. Sets `includ
 
 `Task/Agent`→`think`; `Bash`→`execute` (terminal via `_meta` if client opts in); `Read`→`read`;
 `Write`/`Edit`→`edit` (`{type:"diff"}`); `Glob`/`Grep`→`search`; `WebFetch`/`WebSearch`→`fetch`;
-`TodoWrite`→`plan`; `ExitPlanMode`→`switch_mode`; default→`other`. **`delete`/`move` kinds never
+`TodoWrite`→`think` (a separate `plan` `session/update` variant is emitted via the task/plan hooks —
+not the ToolKind); `ExitPlanMode`→`switch_mode`; default→`other`. **`delete`/`move` kinds never
 used.** Real edit diffs come from an injected **PostToolUse hook** (`structuredPatch`); terminals
 use a `_meta.terminal_info/terminal_output/terminal_exit` side-channel (codex-acp style).
 
@@ -80,24 +81,33 @@ use a `_meta.terminal_info/terminal_output/terminal_exit` side-channel (codex-ac
 
 ## Lossiness — what it drops (our enhancement targets)
 
-1. **Per-model `modelUsage`** — only `contextWindow` consumed; per-model token/cost split discarded.
-2. **Cache-token detail** in `usage_update` — collapsed to a single `used`; breakdown only in the
-   prompt *response* `usage`.
-3. **Cost only at turn end**, gated on `lastAssistantTotalUsage≠null` (some turns emit none); no
-   incremental cost.
-4. **Dropped `system` subtypes** (explicit no-op, `// Todo: process via status api`):
-   `hook_started/progress/response`, `files_persisted`, `task_started/notification/progress/updated`,
-   `worker_shutting_down`, `plugin_install`, `notification`, `api_retry`, `thinking_tokens`,
-   `model_refusal_fallback`.
-5. **Subagent (Task) prose/reasoning dropped** — only the parent tool_call shown.
-6. **`rate_limit_event`** only as opaque `_meta`, and only if usage non-null else dropped.
-7. **`mirror_error`** (history-persist failure ≈ data loss) **logged only**, never surfaced.
-8. **Rewind/fork-by-message** plumbed (`messageIdToUuid`) but "NOT READ YET" / unexposed.
-9. `tool_use_summary`, `auth_status`, `prompt_suggestion` top-level messages dropped.
-10. **ToolKind underuse** — no `delete`/`move`; deletions/renames lose semantic intent.
-11. **Content blocks dropped/flattened**: `document`, `search_result`, `container_upload`,
-    `compaction`, `advisor_tool_result`, web-search/fetch results → one-line text; URL/file images → `[image: …]`.
-12. **No telemetry/status-API stream** — the `// process via status api` TODO is unimplemented.
+> Re-derived strictly. These are heterogeneous (subtype-drops, ToolKind underuse, flattening). Each
+> is tagged by where it's recoverable: **[L]**=local stream-json (Form A/B), **[MA]**=Managed-Agents
+> wire only, **[?]**=presence on the local wire not yet confirmed. Not a fixed "12".
 
-These 12 are the concrete surface our enhanced agent fills (mostly via `_meta` so neutral ACP
-clients keep working). See [`design.md`](design.md).
+1. **Per-model `modelUsage`** [L] — only `contextWindow` consumed; per-model token/cost split discarded.
+2. **Cache-token detail** [L] — collapsed to a single `used` in `usage_update`; **but the
+   cache split DOES already reach a neutral client in the `session/prompt` *response* `usage`**
+   (`cachedReadTokens/cachedWriteTokens`). So the gap is the *streaming* `usage_update`, not the turn total.
+3. **Cost only at turn end**, gated on `lastAssistantTotalUsage≠null` (some turns emit none); no
+   incremental cost. [L] — **requires a fork to fix** (native suppression, not augmentable via `_meta`).
+4. **Dropped `system` subtypes** [L]. Three distinct code groups: (a) `plugin_install`,
+   `notification`, `api_retry`, `thinking_tokens`, `model_refusal_fallback` — the *only* ones under
+   the `// Todo: process via status api` comment (acp-agent.ts:1523); (b) `hook_started/progress/
+   response`, `files_persisted`, `task_*` — a separate **uncommented** no-op (1489-1497);
+   (c) `worker_shutting_down` — adapter-internal (Remote-Control), **NOT a local stream-json subtype**
+   [MA/internal — out of scope for local recovery].
+5. **Subagent (Task) prose/reasoning dropped** [L] — only the parent tool_call shown.
+6. **`rate_limit_event`** only as opaque `_meta`, and only if usage non-null else dropped. [L]
+7. **`mirror_error`** (history-persist failure ≈ data loss) **logged only**, never surfaced. [L]
+8. **Rewind/fork-by-message** plumbed (`messageIdToUuid`) but "NOT READ YET" / unexposed. [L]
+9. `tool_use_summary`, `auth_status`, `prompt_suggestion` top-level messages dropped. [?] — local-wire
+   presence not established by the protocol report; verify before treating as recoverable.
+10. **ToolKind underuse** [L] — no `delete`/`move`; deletions/renames lose semantic intent.
+11. **Content blocks dropped/flattened** [L]: `document`, `search_result`, `container_upload`,
+    `compaction`, `advisor_tool_result`, web-search/fetch results → one-line text; URL/file images → `[image: …]`.
+12. **No telemetry/status-API stream** [L] — overlaps #4; operator-facing (a sink, not ACP).
+
+The local-recoverable, additive ones (#1–7, 10, 11) are our v1 enhancement surface; #8 (rewind),
+#9 (`[?]`), and #12 (operator sink) are deferred/conditional. Encoding strategy:
+[`enrichment-encoding.md`](enrichment-encoding.md).

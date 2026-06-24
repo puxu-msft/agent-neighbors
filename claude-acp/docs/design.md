@@ -1,7 +1,7 @@
 # Design — enhanced ACP agent/server for Claude
 
 Goal: a **fully-featured** ACP agent for Claude that beats the official adapter on fidelity
-(surfaces the 12 dropped classes — see [`official-adapter-analysis.md`](official-adapter-analysis.md))
+(surfaces the local-recoverable dropped classes — see [`official-adapter-analysis.md`](official-adapter-analysis.md))
 and adds **operator-grade** capabilities (telemetry, cost, governance, audit), while staying
 **ACP-compatible** for neutral clients. Two deployment forms; a recommended hybrid; plus the
 agent-vs-server axis.
@@ -30,13 +30,14 @@ A stdio wrapper around the `claude` binary (our `proto-sniff`/`cli-proxy` lineag
 - **Cons:** enrichment goes to **our** side-channel (telemetry/audit/governance), not into the
   editor's ACP view; must tolerate stream-json version drift.
 
-### Recommended: hybrid (A ∘ B)
+### Recommended: hybrid (A ∘ B) — but v1 = A (fork) only
 
-A thin **fork (A)** for editor-facing fidelity, whose own `CLAUDE_CODE_EXECUTABLE` points at our
-**shim (B)** for the deepest data + a uniform governance/telemetry sink. The official code makes both
-low-friction (library exports + `CLAUDE_CODE_EXECUTABLE` + `emitRawSDKMessages` + `_meta`). Start
-with A using `emitRawSDKMessages` (the sanctioned raw feed) so we don't even need B for v1 fidelity;
-add B when we need below-SDK depth or to govern a *stock* adapter we don't control.
+A thin **fork (A)** for editor-facing fidelity, whose own `CLAUDE_CODE_EXECUTABLE` *can later* point
+at our **shim (B)** for the deepest data + a uniform governance/telemetry sink. **Decided: v1 forks
+the mapping core and re-maps from the SDK stream itself** — wrapping can't fix native fields (e.g.
+ungate cost), so it's not a fidelity option. `emitRawSDKMessages` is kept only as the **Tier-0 raw
+passthrough** for maximally-Claude-aware clients, *not* as the v1 fidelity source. B (shim) is **v2**
+(below-SDK depth + governing a stock adapter we don't control).
 
 ## Agent vs server (the deployment axis)
 
@@ -55,7 +56,7 @@ front-ends over the same engine.
 
 Grouped; each maps to a gap or a new operator capability.
 
-### Fidelity (recover the 12 dropped classes)
+### Fidelity (recover the local-recoverable dropped classes)
 - **Rich usage/cost** via `usage_update._meta.claudeCode.usage`: per-model breakdown, cache
   read/creation tokens, incremental (not just turn-end) cost, `total_cost_usd`.
 - **Surface dropped `system` subtypes**: `api_retry`, `notification`, `plugin_install`,
@@ -112,9 +113,13 @@ ACP front-end ──▶│ ACP↔Claude translate (fork of official mapping)    
 
 ## Backend drivers (pluggable) — and where Managed Agents fits
 
-The engine's **driver** (what actually runs the Claude turn) is a swappable module behind one
-interface; the front-end (agent/server) + enrichment/governance/telemetry middleware sit **above**
-it and are driver-agnostic:
+The engine's **driver** (what actually runs the Claude turn) is conceptually swappable; the
+front-end + enrichment/governance/telemetry middleware sit **above** it and are driver-agnostic.
+**v1 builds Local-SDK concretely and does NOT define the `Driver` interface** — the abstraction is
+*derived from a 2nd backend when one is actually built* (Local-SDK's synchronous `can_use_tool`
+callback and MA's async `requires_action` don't share a clean signature; abstracting against beta MA
+before shipping the stable local path would re-create the very lowest-common-denominator flattening
+this project exists to fix). The drivers below are the *candidates*, not a settled interface:
 
 | Driver | Runs the loop | Source profile |
 |---|---|---|
@@ -145,6 +150,9 @@ extensibility:
 - **Built-in observability**: a `proto-sniff`-style structured trace of every inbound/outbound frame
   + middleware decision (debug flag), so the pipeline is inspectable end-to-end; the enrichment
   `_meta` is itself a form of self-observation.
-- **Pure, deterministic mapping core** (no I/O) so it can be replayed against recorded captures
-  (`proto-sniff --jsonl`) — correctness-checking without a live `claude`.
+- **Deterministic reducer core** `(state, message) → (state', acpFrames[])` — pure (no I/O,
+  replayable against recorded captures) but **explicitly stateful per session**: the state (dedup
+  buffer for streamed-vs-consolidated messages, usage accumulator, `messageIdToUuid`,
+  tool-use→result correlation) is a first-class, named, tested artifact. Per-type handlers are pure
+  functions of `(message, state)` — *not* stateless maps (cross-message dedup is a fold, not a map).
 - **Extensibility**: new driver / new `_meta` field / new policy = add a module, not edit a monolith.

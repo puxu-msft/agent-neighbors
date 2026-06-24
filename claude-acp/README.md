@@ -6,17 +6,21 @@ cache tokens, per-model usage, dropped `system` subtypes, hook lifecycle, subage
 that the stock `@agentclientprotocol/claude-agent-acp` discards, while staying ACP-compatible for
 neutral clients via `_meta`.
 
-> **Status:** design + experiment phase. This directory holds the analysis, design, validating
-> PoC, spec, and multi-stage plan. Implementation follows the plan in [`docs/plan.md`](docs/plan.md).
+> **Status:** docs finalized post-review (2 adversarial reviewers); ready to implement. **Decided:**
+> v1 = "the faithful adapter" — a **forked**, more-faithful stdio agent (rich usage/cost + low-risk
+> fidelity gaps) with a **reference client helper** that renders the `_meta` (so the enrichment has a
+> concrete consumer). Governance / telemetry-audit / shim / server / Managed-Agents driver are **v2**.
+> Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
 
 ## Why
 
 The official adapter is a *lowest-common-denominator* translator (see
 [`docs/official-adapter-analysis.md`](docs/official-adapter-analysis.md)): correct ACP, but it
-no-ops ~12 classes of Claude-specific richness (its own source flags several with
-`// Todo: process via status api`). Our reverse-engineering of the Agent-SDK↔binary protocol tells
-us *exactly* what is dropped and how to recover it. Two insertion seams the official code leaves
-open make enhancement low-friction:
+no-ops a set of Claude-specific richness classes (one `// Todo: process via status api` comment
+covers 5 of them; others are uncommented no-ops). Our reverse-engineering of the Agent-SDK↔binary
+protocol tells us *exactly* what is dropped, which parts are recoverable from the local wire, and how
+to encode them. The fix is a **fork of the stock mapping core** (wrapping can't fix native fields
+like the gated cost). Two seams the official code leaves open also enable the v2 directions:
 
 - it spawns the binary via `pathToClaudeCodeExecutable: $CLAUDE_CODE_EXECUTABLE ?? claudeCliPath()`
   → a **stream-json shim** can sit underneath it;

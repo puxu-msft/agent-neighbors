@@ -45,14 +45,21 @@ cache-creation vs cache-read split, service tier, inference geo, speed, iteratio
 
 ## Conclusions (carried into the spec)
 
-1. The stock adapter **runs and speaks ACP**; the lossiness is **measured, not hypothetical**.
-2. **Form A is viable for v1 fidelity** without a shim: `emitRawSDKMessages` already exposes every
-   raw SDK message over ACP. An enhanced agent re-maps these into proper `session/update` +
-   `_meta.claudeCode.*` instead of dumping them raw.
+1. The stock adapter **runs and speaks ACP**; the **data-plane** lossiness is **measured, not
+   hypothetical**.
+2. **Fidelity is achievable** — but **by forking** the mapping core, not wrapping: ungating cost /
+   fixing native fields can't be done by augmenting the stock's already-emitted frames.
+   `emitRawSDKMessages` is proven as a Tier-0 raw passthrough, not the production fidelity source.
 3. **Form B works and reaches deeper** (the actual wire, below even the SDK) — the right seam for
-   governance/telemetry and for governing a *stock* adapter we don't control.
-4. The **recommended hybrid** (fork for ACP fidelity + optional shim for depth/governance) is
-   fully de-risked.
+   v2 governance/telemetry and for governing a *stock* adapter we don't control.
+
+> **⚠️ NOT exercised — control plane.** The prompt was "Say hi" → **no tool ran**, so the
+> `can_use_tool → request_permission` round-trip, deny/`updatedInput`, and `interrupt` were **never
+> triggered** (the client has an auto-allow handler that never fired; the shim sits under the SDK so
+> it'd see `can_use_tool` only if a tool ran). So this PoC de-risks the **data plane only**. The
+> control-plane mapping — which the entire (v2) governance pillar depends on — is **still
+> unvalidated**; add a tool-using capture (a `Read`/`Bash` prompt) before Stage 5. "Fully de-risked"
+> would be an overclaim.
 
 ## Reproduce
 

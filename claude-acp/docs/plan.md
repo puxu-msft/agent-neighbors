@@ -1,112 +1,143 @@
-# Multi-stage implementation plan — enhanced ACP agent/server
+# Multi-stage implementation plan — enhanced ACP agent (v1) → server/governance (v2)
 
-Drives [`spec.md`](spec.md) to a fully-featured implementation. Each stage is independently
-shippable and verifiable; later stages don't block earlier value. TDD throughout (write
-tests/fixtures first; ≥80% coverage), conventional commits, **per-stage commit** (pathspec-scoped —
-shared repo). Golden fixtures come from real captures (`proto-sniff --jsonl`).
+Drives [`spec.md`](spec.md). TDD throughout (tests/fixtures first; ≥80% coverage), conventional
+commits, **per-stage commit** (pathspec-scoped — shared repo). Golden fixtures from real captures
+(`proto-sniff --jsonl`).
+
+## MVP cut (decided)
+
+**v1 = "the faithful adapter."** One crisp, low-risk, PoC-validated product: a **forked**, strictly
+more-faithful ACP Claude agent (stdio) with rich usage/cost + low-risk fidelity gaps, a **reference
+client helper** that *renders* the `_meta` (so the enrichment is provably consumed, not write-only),
+neutral-client (Zed) graceful degradation, and packaging. **Stages 0–3 + 8.**
+
+**v2 = "the governance gateway / server"** — a *different* product sharing the engine: middleware
+telemetry/audit, governance (policy/budget/redaction), the Form-B shim, server mode (ACP-over-WS,
+multi-tenant), and the Managed-Agents/Local-MA drivers. **Stages 4–7**, shipped deliberately, each
+with its own design pass. Deferred because each carries production-incident risk (multi-tenancy,
+orphan subprocesses, plaintext-secret audit) and none is needed for the fidelity value prop.
+
+Decisions baked in: **fork** the mapping core (wrap cannot ungate cost); `_meta` consumer = generic +
+a shipped reference helper; Driver interface **deferred until a 2nd backend is actually built** (v1 is
+Local-SDK concrete only — no premature abstraction).
 
 Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk/gate.
 
 ---
 
+# v1 — the faithful adapter
+
 ## Stage 0 — scaffold & harness  *(foundation)*
 - **D**: TS project under `claude-acp/` (`src/`, `test/`, build, lint, vitest), deps
   (`@agentclientprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `zod`); promote `poc/acp-client.mjs`
-  into a reusable **test ACP client**; CI-style `npm test`.
+  into a reusable **test ACP client**; a **`proto-sniff --jsonl` fixture corpus** (incl. a
+  **tool-using** capture — see Stage 1 R); CI-style `npm test`.
 - **A**: copy the stock adapter's tsconfig/eslint/vitest setup; vendor nothing.
 - **X**: `npm run build` + a smoke test (spawn a no-op agent, ACP `initialize` handshake) green.
 - **R**: none. Pure setup.
 
-## Stage 1 — baseline enhanced agent + **fork-vs-wrap decision**
-- **D**: a working ACP **agent** (stdio) that equals stock behavior, plus the
-  `_meta.claudeCode.enhanced` capability block (all flags `false` initially); a **golden harness**
-  that feeds recorded SDK streams → asserts ACP output.
-- **A**: **Decision gate** — (a) *fork* the stock mapping (copy `acp-agent.ts` mapping, own it), or
-  (b) *wrap* it as a library (`runAcp`/`toAcpNotifications`) and post-process. Recommend **wrap for
-  v1** (less surface, track upstream) with a thin interception layer; revisit if upstream blocks a
-  feature. Record decision in an ADR.
-- **X**: neutral ACP client gets byte-equivalent-enough behavior to stock on the golden fixtures;
-  enhanced caps advertised.
-- **R**: wrap may not expose enough seams → fall back to fork. Decide here, not later.
+## Stage 1 — fork the mapping core (decided) + baseline parity
+- **D**: a working ACP **agent** (stdio) that equals stock *behavior*, built by **forking** the stock
+  mapping core (`runConsumer` + `toAcpNotifications` + `tools.ts` — the only part we own; the rest of
+  the 4633-line adapter is not needed). Plus the `_meta`-root capability block (enhanced flags
+  `false` initially). An ADR records **fork** (not "recommend wrap").
+- **A**: model the core as a **deterministic reducer** `(state, sdkMessage) → (state', acpFrames[])`
+  — pure (no I/O, replayable) but with **named per-session state** (streamed-vs-consolidated dedup
+  buffer, usage accumulator, `messageIdToUuid`, tool-use→result correlation). Per-type handlers are
+  pure functions of `(message, state)`, not stateless maps. **Capture a tool-using turn** (e.g. a
+  `Read`/`Bash` prompt) so the control-plane (`can_use_tool`→`request_permission`) is in the corpus —
+  the PoC never exercised it.
+- **X**: golden test — recorded SDK streams (incl. the tool-using one) reproduce stock-equivalent ACP
+  **frame sequence/types/key-fields** (behavioral oracle, not bytes); permission round-trip mapped.
+- **R**: the reducer's dedup/correlation state is the subtle part — fixtures must cover streamed +
+  consolidated + subagent + tool-result-across-messages.
 
-## Stage 2 — fidelity: rich usage & cost  *(highest value, PoC-validated)*
-- **D**: gaps **1–3** — `usage_update._meta.claudeCode.usage` with per-model, cache split,
-  service_tier/inference_geo, incremental + turn-final cost (ungated).
-- **A**: consume `result.modelUsage`/`result.usage`/stream usage (all confirmed in PoC view 3);
-  emit `_meta` per spec §4. Keep neutral `used`/`size`/`cost` fields correct.
-- **X**: golden test: a captured turn yields the full usage `_meta`; cost present even when stock
-  would drop it; neutral fields unchanged.
-- **R**: low — fields are PoC-confirmed.
+## Stage 2 — fidelity: rich usage & cost  *(headline; fork-enabled)*
+- **D**: gaps **1,3** (+ the streaming slice of 2) — **ungate + incrementalize cost** (only possible
+  now that we fork), per-model `modelUsage`, and the *streaming* cache breakdown, via the `_meta`
+  usage schema (mid-stream tokens vs turn-final vector — see [`enrichment-encoding.md`]). Keep neutral
+  `used`/`size`/`cost` correct. **A reference helper renders it.**
+- **A**: consume `result`/stream usage (PoC view 3 fields); emit per spec §4. Note: the *turn-total*
+  cache split already reaches neutral clients via the prompt response — so target the streaming +
+  per-model + cost-ungating, not the turn-total split.
+- **X**: golden test asserts the usage `_meta`; cost present on turns the stock would drop;
+  **the reference client renders cost/cache** (proves not write-only); neutral fields unchanged.
+- **R**: low — fields PoC-confirmed; the value is real only if a consumer renders it (hence the helper).
 
-## Stage 3 — fidelity: events, subagents, tools, rewind
-- **D**: gaps **4,5,6,7,9,10,11,8** — surface dropped `system` subtypes (`_meta.claudeCode.event`
-  + chunk for user-relevant), subagent transparency, `delete`/`move` ToolKinds, structured content
-  blocks, `mirror_error` warning, rewind/fork-by-message.
-- **A**: extend the outbound mapping/middleware; one sub-task per gap with its own fixtures.
-- **X**: per-gap golden tests; subagent reasoning visible; data-loss surfaced; a neutral client
-  still coherent.
-- **R**: subagent nesting + content-block structuring are the fiddly ones — fixture-driven.
+## Stage 3 — fidelity: events, tools, data-loss  *(low-risk, additive)*
+- **D**: gaps **4,6,7,10,11** — surface dropped `system` subtypes (`_meta` event + a *gated* chunk
+  for user-relevant: `notification`/`mirror_error`/`rate_limit`), `delete`/`move` ToolKinds (native
+  fix, fork-enabled), structured content blocks, `mirror_error` data-loss warning. **Defer** gap 5
+  (subagent nesting) and gap 8 (rewind/fork-by-message) to **v1.1** (the fiddly ones); gap 9 is `[?]`
+  (verify local-wire presence first).
+- **A**: extend the reducer's per-type handlers; one sub-task + fixtures per gap.
+- **X**: per-gap golden tests; data-loss surfaced; neutral client still coherent (no spam — chunk
+  gating verified).
+- **R**: content-block structuring is the fiddly part — fixture-driven.
 
-## Stage 4 — middleware pipeline + telemetry/audit
-- **D**: an ordered, pluggable middleware over every inbound/outbound frame + control callback;
-  **telemetry sink** (file/OTEL/HTTP) and **append-only audit log** (hash-chainable), gap **12**.
-- **A**: generalize `proto-sniff`'s decode/observe loop into typed stages; redaction stage stubbed
-  (filled in Stage 5). Per-turn telemetry record per spec §7.
-- **X**: telemetry emits a correct per-turn record; audit captures prompt/tool/decision; sinks
-  pluggable; overhead negligible.
-- **R**: ordering correctness (audit after redaction). Lock stage order in tests.
-
-## Stage 5 — governance: permission policy, budget, redaction
-- **D**: permission policy over `request_permission` (allow/deny matchers, path sandbox, **arg/secret
-  scrub via `updatedInput`**, offer **`reject_always`**, auto-decide); per-session/user **budget**
-  (cost cap → `interrupt` + typed deny); **redaction/DLP** matchers feeding audit/telemetry.
-- **A**: policy as data (config) + evaluator; budget from accumulated `total_cost_usd`; redaction
-  stage activated in the pipeline.
-- **X**: e2e — a denied tool is blocked with `reject_always` persisting; a budget breach interrupts;
-  secrets never reach audit. Policy decisions visible via `_meta.claudeCode.policy`.
-- **R**: must not deadlock the permission round-trip; cancellation semantics (`cancelled` outcome)
-  preserved.
-
-## Stage 6 — Form-B shim integration  *(below-SDK depth + govern stock)*
-- **D**: ship the `CLAUDE_CODE_EXECUTABLE` stream-json tap (productized `proto-sniff`) wired into the
-  engine (`CLAUDE_ACP_SHIM=on`); enables governing/observing even a **stock** adapter and capturing
-  what the SDK abstracts.
-- **A**: reuse `exp/cc-internals/tools/proto-sniff.mjs` core; add version-gated frame handling;
-  fail-open passthrough on unknown frames.
-- **X**: with shim on, engine sees below-SDK frames (PoC view 3); stock-adapter governance demo
-  (shim under unmodified `dist/index.js`) works.
-- **R**: stream-json **version drift** — gate behind detected build; passthrough on mismatch.
-
-## Stage 7 — server mode (ACP-over-WebSocket)
-- **D**: `CLAUDE_ACP_MODE=server` front-end: ACP over WS/HTTP, multi-session pool, auth/tenancy,
-  per-session isolation (cwd/`CLAUDE_CONFIG_DIR`/intercom ns), centralized policy/budget/audit.
-- **A**: second front-end over the same engine; session pool keyed by ACP `sessionId`; bearer auth →
-  tenant scope.
-- **X**: two concurrent remote sessions isolated; tenant budgets/policies enforced centrally;
-  graceful shutdown drains sessions.
-- **R**: concurrency/leaks (orphan SDK subprocesses) — lifecycle + caps; reuse the exit-on-disconnect
-  lessons from neighbors.
-
-## Stage 8 — hardening, compat, release
-- **D**: neutral-client compat (drive under **Zed**), drift test suite (golden + PoC vs each
-  `claude` build), docs (README/usage/`_meta` schema/operator guide), packaging (npm bin
-  `claude-acp` + `--server`), license/NOTICE if forking.
-- **A**: CI matrix; `_meta` typed client helper published for enhanced clients.
-- **X**: works in Zed with zero `_meta` awareness; enhanced client demo lights up features; drift
-  suite green on current build; `npx claude-acp` runs.
-- **R**: upstream/protocol drift is ongoing — drift suite is the guard.
+## Stage 8 (v1 close) — compat, reference helper, release
+- **D**: neutral-client compat (drive under **Zed**, zero `_meta` awareness); a **published typed
+  reference client helper** that decodes `_meta` (the concrete consumer, generic per the decision);
+  drift test suite (golden vs each `claude` build) + a **runtime build-version detector**; docs
+  (README/usage/`_meta` schema) ; packaging (npm bin `claude-acp`); license/NOTICE (fork of
+  Apache-2.0).
+- **A**: CI; the helper is a v1 deliverable, not an afterthought.
+- **X**: works in Zed unchanged; the reference helper renders usage/events; drift suite green;
+  `npx claude-acp` runs.
+- **R**: upstream/protocol drift is a **standing tax** of forking — the drift suite + version detector
+  are the guard; budget ongoing re-verification.
 
 ---
 
-## Sequencing & parallelism
-- Critical path: 0 → 1 → (2 ∥ 4) → 3 → 5 → 8. Stage 2 (usage/cost) ships value immediately after 1.
-- 4 (pipeline) can start alongside 2; 5 depends on 4. 6 and 7 are independent add-ons (after 4);
-  6 can be done anytime after Stage 1 since the shim already exists. 8 closes out.
-- Each stage: tests/fixtures first → implement → review (code + a focused adversarial pass) →
-  per-stage pathspec commit → update `claude-acp/docs` if behavior/`_meta` changed.
+# v2 — governance gateway / server  *(deferred; each needs its own design pass)*
 
-## Definition of done (whole project)
-Fully ACP-compliant Claude agent **and** server that: recovers all 12 fidelity gaps; enforces
-operator permission/budget/redaction policy; emits telemetry + audit; runs under neutral clients
-unchanged and lights up enhanced clients via `_meta.claudeCode.*`; optionally taps below the SDK via
-the shim; with golden + e2e + drift test coverage ≥80%.
+> Shares the v1 engine but is a distinct operator product. **Do not start until v1 ships.** Security
+> note: **redaction must land with/before any persistent sink** (audit/telemetry) — never a stage of
+> plaintext-secret audit. Config must split **client-overridable** (model/effort) vs
+> **operator-locked** (policy/budget/audit/redaction/shim); per-session `_meta` overrides only the
+> former (else a tenant escapes its own policy).
+
+## Stage 4 — middleware pipeline + telemetry/audit
+- **D**: ordered pluggable middleware over every frame + control callback; telemetry sink
+  (file/OTEL/HTTP, TLS/auth) + append-only/hash-chained audit (at-rest protection), gap 12.
+- **A/X/R**: generalize `proto-sniff`'s loop into typed stages; **redaction active before audit**
+  (fail-closed for audit); set an explicit per-chunk overhead budget and measure it (no "negligible"
+  by assertion); debug tracing zero-cost when off. Telemetry/audit record schemas **versioned**.
+
+## Stage 5 — governance: permission policy, budget, redaction
+- **D/A/X/R**: policy over `request_permission` (matchers, path sandbox, secret-scrub via
+  `updatedInput`, offer **`reject_always`**, auto-decide); per-session/user budget (cost cap →
+  `interrupt` + typed deny); redaction/DLP. Must not deadlock the permission round-trip; preserve
+  `cancelled` outcome. (Requires the tool-using fixtures from Stage 1.)
+
+## Stage 6 — Form-B shim integration
+- **D/A/X/R**: ship the `CLAUDE_CODE_EXECUTABLE` stream-json tap (productized `proto-sniff`,
+  `CLAUDE_ACP_SHIM=on`) for below-SDK depth + governing a *stock* adapter. Version-gated; fail-open
+  passthrough on unknown frames (needs the Stage-8 build-version detector).
+
+## Stage 7 — server mode (ACP-over-WebSocket)  *(own design doc required)*
+- **D/A/X/R**: `CLAUDE_ACP_MODE=server`; ACP over WS/HTTP, session pool, auth/tenancy, isolation.
+  **Underspecified as one stage** — needs its own design: concurrency/subprocess-fan-out ceiling,
+  **orphan-subprocess reaping on WS disconnect** (a known WSL failure mode — see neighbors
+  exit-on-disconnect), backpressure (per-tenant WS buffers), resource caps, token validation/rotation.
+
+## Drivers (Managed-Agents / Local-MA) — deferred abstraction
+The pluggable `Driver` interface is **derived from a 2nd working backend, not designed up front**
+(Local-SDK callback-permission vs MA async `requires_action` don't share a clean signature; MA is
+beta). Form C analysis: [`managed-agents-and-acp.md`](managed-agents-and-acp.md).
+
+---
+
+## Sequencing
+- **v1 critical path:** 0 → 1 → 2 → 3 → 8. Stage 2 ships the headline immediately after the fork.
+- Each stage: tests/fixtures first → implement → review (code + a focused adversarial pass) →
+  per-stage pathspec commit → update docs if behavior/`_meta` changed.
+- v2 starts only after v1 ships; Stage 7 + Drivers each get a design doc first.
+
+## Definition of done
+- **v1:** a forked, strictly-more-faithful ACP Claude **agent** (stdio): ungated/incremental cost +
+  per-model + streaming cache via `_meta`; events / `delete`·`move` / structured content / data-loss
+  warnings; runs under neutral clients unchanged; a **shipped reference helper renders the `_meta`**;
+  golden + e2e + drift coverage ≥80%; `npx claude-acp`.
+- **v2 (later):** governance (policy/budget/redaction) + telemetry/audit + shim + server + MA drivers,
+  each with the security/concurrency model above.

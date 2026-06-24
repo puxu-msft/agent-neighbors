@@ -45,9 +45,13 @@ unstructured and version-coupled. We offer it as opt-in, never as the default.
 
 - **Usage / cost** → Tier 2. Native: `usage_update.used` = context-occupancy proxy (`totalTokens`),
   `size` = context window, `cost = {amount: total_cost_usd, currency:"USD"}`. `_meta.claudeCode.usage`
-  = the full vector (`input/output/cache_creation/cache_read`, `service_tier`, `inference_geo`,
-  `speed`, `iterations`, `perModel` from `modelUsage`, `incremental` flag). Neutral client sees one
-  number + a cost; enhanced client renders cache economics + per-model.
+  = the fuller vector — **but split by availability**: *mid-stream* (`usage_update` during the turn)
+  only the token counts are known; the rest (`service_tier`, `inference_geo`, `speed`, `iterations`,
+  `total_cost_usd`, per-model `modelUsage`, full `cache_creation`/`cache_read`) is **turn-final only**
+  (`result`), so it rides the *final* `usage_update` / the prompt response, tagged `final:true`. Note
+  the stock already exposes the cache split to neutral clients in the **`session/prompt` response
+  `usage`** — so the recovered value here is the *streaming* breakdown + per-model + cost-ungating,
+  not the turn-total cache split.
 - **stopReason** → Tier 2. Native: collapse Claude's `result.subtype` onto the 5 ACP values
   (success→`end_turn`/`max_tokens`; `error_max_*`→`max_turn_requests`; cancelled→`cancelled`;
   refusal→`refusal`). `_meta.claudeCode.terminal` = `{subtype, is_error, api_error_status, stop_reason}`
@@ -67,9 +71,11 @@ unstructured and version-coupled. We offer it as opt-in, never as the default.
 ## Losses & trade-offs (the honest account)
 
 ### A. Structural losses (impedance mismatch — unavoidable)
-1. **Flattening for neutral clients.** A neutral client sees `usage_update.used` as *one* number and
-   `stopReason` as *one of five* — it **cannot** render per-model cost, cache economics, or the exact
-   terminal reason. The fidelity exists only for `_meta`-aware clients. This is a **two-tier
+1. **Flattening for neutral clients.** In the streaming `usage_update`, a neutral client sees `used`
+   as *one* number and `stopReason` as *one of five* — it **cannot** render per-model cost, the
+   *streaming* cache breakdown, or the exact terminal reason. (The turn-total cache split *does*
+   reach neutral clients via the `session/prompt` response `usage`; the loss is mid-stream + per-model
+   + precise outcome.) The recovered fidelity exists only for `_meta`-aware clients → **a two-tier
    experience by construction**.
 2. **Tool/content semantic narrowing.** Claude's open tool set and content types collapse onto 9
    kinds + a fixed block set; MCP/custom tools degrade to `other`, exotic content to text. `_meta`
@@ -96,10 +102,13 @@ unstructured and version-coupled. We offer it as opt-in, never as the default.
    (passthrough/omit) on unknown frames. Cost: on a new build, some enrichment may silently degrade
    to neutral until re-verified.
 4. **Wrap vs fork (affects what we can fix).** *Wrapping* the stock adapter lets us **add** `_meta`
-   but **not fix** its native-field choices — e.g. if the stock already collapsed `used`, we can
-   augment via `_meta`/raw but the *native* number stays the stock's. *Forking* lets us correct the
-   native mapping (un-gate cost, better tool kinds) at the cost of owning it and tracking upstream.
-   v1 wraps (faster, additive-only); we fork where a native fix matters (cost gating, delete/move).
+   but **not fix** its native-field choices — e.g. if the stock already collapsed `used` or
+   *suppressed* the turn-end cost notification (gated on `lastAssistantTotalUsage`), we can augment
+   via `_meta`/raw but the *native* number stays the stock's. So wrapping **cannot deliver** the
+   headline ungated/incremental cost. **Decision (finalized): v1 forks the mapping core**
+   (`toAcpNotifications`/`runConsumer` + `tools.ts` — the only part we need to own), so native fixes
+   (ungate cost, `delete`/`move` kinds) are in scope from day one. `emitRawSDKMessages` is kept only
+   as the Tier-0 raw passthrough, not as the fidelity source.
 5. **`_meta` schema stability vs iteration speed.** Enhanced clients couple to
    `_meta.claudeCode.*`; iterating it risks breaking them. We version it and treat changes as
    breaking — slowing schema churn.
