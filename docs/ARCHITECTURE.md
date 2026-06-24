@@ -214,7 +214,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 
 ## 13. 配置（`plugins/intercom/lib/config.mjs`；`plugin.json` userConfig + `.mcp.json` 转发 + env 继承）
 
-**约定：项目默认信任 AI Agent，数值型*限制*默认 `0=不限/关闭`、均 opt-in；liveness 类（`LIVENESS_TTL`，强制非 0、env-only）单独说明。`LOCK_WAIT_TIMEOUT` 默认 `0=无自定超时`（lock(wait) 同步阻塞至获取/交接或被 CC 取消，§10.2），设 >0 才恢复自定上限。** 数值项经 `intOption(key,def)` 防御式解析（空/非法/负 → 默认）。
+**约定：项目默认信任 AI Agent，数值型*限制*默认 `0=不限/关闭`、均 opt-in；liveness 类（`LIVENESS_TTL`，强制非 0）单独说明。`LOCK_WAIT_TIMEOUT` 默认 `0=无自定超时`（lock(wait) 同步阻塞至获取/交接或被 CC 取消，§10.2），设 >0 才恢复自定上限。** 数值项经 `intOption(key,def)` 防御式解析（空/非法/负 → 默认）。**所有这些数值旋钮（含 `LIVENESS_TTL`/`LOCK_WAIT_TIMEOUT`/`ROOM_RETENTION_FLOOR_S`/`ROOM_HARD_CAP_S`）均为 `plugin.json` userConfig**——在 CC 插件配置 UI 可见可调，经 `CLAUDE_PLUGIN_OPTION_<KEY>` 注入（MCP-server 读的另在 `.mcp.json` 显式转发、钩子-only 的靠 CC 自动注入，仿 `CONTINUATION_CAP`）。
 
 | 键（`CLAUDE_PLUGIN_OPTION_*`） | 类型 | 默认 | 作用 |
 |---|---|---|---|
@@ -225,7 +225,7 @@ chat MCP server（stdio、client-owned、寿命≈会话，见 `mcp/_exit-on-dis
 | `STATUS_MAX_CHARS` | number | `0`=不限 | 状态 text 字符上限 |
 | `ROOM_RETENTION_FLOOR_S` | number 秒 | `604800`（7 天）| 房间消息绝对保留期下限（§12 `gcRooms`；给晚加入者 query 补课窗口） |
 | `ROOM_HARD_CAP_S` | number 秒 | `2592000`（30 天）| 房间消息硬上限：超之无条件清（§12 `gcRooms`；防活成员卡死永不 GC） |
-| `LIVENESS_TTL` | number 秒 | `45` | 存活单一窗口：beat 在此窗口内＝`ONLINE`，否则 `DEAD`（§6 二态）。**liveness 类，强制非 0、env-only**（不经 userConfig）。默认 45＝3 个 15s beat 容差。取代旧 `HEARTBEAT_TTL`+`SESSION_DEAD_TTL` 双阈值 |
+| `LIVENESS_TTL` | number 秒 | `45` | 存活单一窗口：beat 在此窗口内＝`ONLINE`，否则 `DEAD`（§6 二态）。**liveness 类，强制非 0**（现为 userConfig，UI 可调）。默认 45＝3 个 15s beat 容差。取代旧 `HEARTBEAT_TTL`+`SESSION_DEAD_TTL` 双阈值 |
 | ~~`HEARTBEAT_TTL`~~ / ~~`SESSION_DEAD_TTL`~~ / ~~`LOCK_HOLD_TTL`~~ | —— | 已删除 | 存活二态化（§6）：三态 ENGAGED/AMBIGUOUS/DEAD → 二态 ONLINE/DEAD，双阈值窗口 → 单一 `LIVENESS_TTL`；锁回收随存活窗口（被吸收，holder 离线即可回收，§11）→ `LOCK_HOLD_TTL` 废弃 |
 | `LOCK_WAIT_TIMEOUT` | number 秒 | `0` | `lock(wait=true)` 同步阻塞 handler 自定超时。**默认 0=无自定超时**：阻塞至获取/交接或被 CC 取消（超时/中断经 abort signal → finally 退订，零孤儿，§10.2、`exp/mcp-forced-wait/FINDINGS.md` §六），上限交给 CC 的 MCP 调用超时。设 >0 恢复自定上限（到点返 ❌「可重试」） |
 | ~~`IDLE_WATCH`~~ / ~~`IDLE_WAKE_MODE`~~ / ~~`IDLE_WATCH_TIMEOUT`~~ / ~~`MAX_TRANSIENT_WATCHERS`~~ / ~~`REQUEST_DEFAULT_TIMEOUT`~~ | —— | 已删除 | channel-centric：唤醒收口到 channel 推送 + MCP-beat（§10），lock-wait 改同步 handler、reply 消解为线程化——整个 idle-rewake/transient-wait 子系统及其旋钮删除 |

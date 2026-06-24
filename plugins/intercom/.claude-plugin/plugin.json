@@ -48,6 +48,34 @@
       "title": "存储后端 (Storage backend)",
       "description": "持久化后端。Redis 是唯一后端（解除单机约束、跨机、原生 pub/sub），此旋钮不切换后端、仅内联 redis 连接地址、吃 scheme：\"redis\"（默认，连本地 redis://127.0.0.1:6379）、\"redis://host:port\" / \"rediss://...\"（连指定地址，地址内联进取值）。连不上时 MCP server 启动即失败终止、钩子快速退出（fail-fast，不带病、不挂起），无文件回退。",
       "default": "redis"
+    },
+    "LIVENESS_TTL": {
+      "type": "number",
+      "title": "存活窗口秒数 (Liveness TTL)",
+      "description": "判定会话在线的 beat 新鲜度窗口（秒）：合并 MCP server 每约 15s 打一次 beat，beat 在此窗口内＝在线（ONLINE），超窗或无 beat＝离线（DEAD）。默认 45（＝3 个 15s beat 的容差）；0/非法回落默认（强制非 0）。调小＝更快判离线但网络抖动易误判，调大＝更稳但判离线更慢。它也决定锁/别名的自动回收速度——持有者离线即可回收。",
+      "default": 45,
+      "min": 1
+    },
+    "LOCK_WAIT_TIMEOUT": {
+      "type": "number",
+      "title": "锁同步等待上限秒数 (Lock wait timeout)",
+      "description": "lock(action=\"acquire\", wait:true) 同步阻塞等待的最大秒数；0 = 无自定上限（默认，阻塞至获取/交接或被 Claude Code 取消，上限交给 CC 的 MCP 调用超时）。设为 N>0 则到点返回 ❌「可重试」。",
+      "default": 0,
+      "min": 0
+    },
+    "ROOM_RETENTION_FLOOR_S": {
+      "type": "number",
+      "title": "房间消息保留下限秒数 (Room retention floor)",
+      "description": "聊天室/项目室消息无条件保留至少这么久（秒），给晚加入的成员确定的 query 补课窗口；默认 604800（7 天）。低于此龄的消息即使已被所有活成员水位越过也不清，保证补课历史可达。",
+      "default": 604800,
+      "min": 0
+    },
+    "ROOM_HARD_CAP_S": {
+      "type": "number",
+      "title": "房间消息硬上限秒数 (Room hard cap)",
+      "description": "聊天室/项目室消息的年龄硬上限（秒）：超此龄无条件清，防一个长期空闲的活成员卡死历史、永不 GC；默认 2592000（30 天）。牺牲极端落后成员的可达性换取封顶。",
+      "default": 2592000,
+      "min": 0
     }
   }
 }
