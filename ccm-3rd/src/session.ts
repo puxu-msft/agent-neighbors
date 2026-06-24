@@ -56,7 +56,10 @@ export class Session {
   async send(event: InboundEvent) {
     if (event.type === "interrupt" || event.type === "user.interrupt") {
       this.child?.kill("SIGINT");
-      this.emit({ type: "session.status_idle", stop_reason: { type: "interrupted", event_ids: [] } });
+      // Interrupt leaves the agent idle and ready for the next user message — semantically an
+      // ended turn. `end_turn` is the only stop_reason union member (end_turn | requires_action |
+      // retries_exhausted) that fits; there is no "interrupted" member, so we must not invent one.
+      this.emit({ type: "session.status_idle", stop_reason: { type: "end_turn" } });
       return;
     }
     const line = maToClaudeStdin(event);

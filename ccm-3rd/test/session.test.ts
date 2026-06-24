@@ -49,6 +49,25 @@ test("child crash mid-run emits session.error then session.status_terminated", a
   }
 });
 
+test("interrupt forces status_idle with a union-valid stop_reason {type:'end_turn'}", async () => {
+  const events: any[] = [];
+  const sess = new Session({
+    id: "session_int",
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`],
+    idGen: makeIdGen("int"),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+  });
+  sess.start();
+  await sess.send({ type: "interrupt" });
+  const idle = events.find((e) => e.type === "session.status_idle");
+  expect(idle).toBeDefined();
+  // stop_reason must be a member of the SDK union (end_turn | requires_action | retries_exhausted);
+  // "interrupted" is not a member and event_ids belongs only to requires_action.
+  expect(idle.stop_reason).toEqual({ type: "end_turn" });
+  sess.stop();
+});
+
 async function waitFor(pred: () => boolean, ms: number) {
   const t0 = Date.now();
   while (!pred()) {
