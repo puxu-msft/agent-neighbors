@@ -15,7 +15,7 @@
 
 import { appendFileSync } from 'node:fs'
 
-const EMPTY = { parse: (x) => x } // 宽松 schema：ping 应答恒 {}，不需要校验
+const EMPTY = { safeParse: (data) => ({ success: true, data }) } // Zod-兼容宽松 schema：SDK 用 .safeParse 校验应答；ping 应答恒 {}
 
 export function startChannelProbe(server, sid, { intervalMs = 3000, timeoutMs = 1500, logPath } = {}) {
   const low = server?.server ?? server // 底层 Server（有 request/ping）
