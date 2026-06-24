@@ -1,0 +1,7 @@
+{"request_id":"2fxef84bk9","type":"control_request","request":{"subtype":"initialize","hooks":{"PostToolUse":[{"hookCallbackIds":["hook_0"]}],"TaskCreated":[{"hookCallbackIds":["hook_1"]}],"TaskCompleted":[{"hookCallbackIds":["hook_2"]}]}}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the Read tool to read the image file at the absolute path /tmp/acp-poc-image.png and describe it in one word."}]},"session_id":"1ecfcb79-ab6c-4794-a876-7341babf6a2b","parent_tool_use_id":null,"uuid":"cf178b13-34b5-4d35-a480-247d03d534b7"}
+{"type":"control_response","response":{"subtype":"success","request_id":"f3d31a21-6702-42b8-8fc2-7a3b0241dcb5","response":{"behavior":"allow","updatedInput":{"file_path":"/tmp/acp-poc-image.png"},"toolUseID":"toolu_01X8piv3wrVuKiAz7BccxG9b"}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"34d2725b-3776-4247-a64c-8fb83e97ed9c","response":{"continue":true}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"30142c66-a282-4132-8dd7-f0229a69b071","response":{"behavior":"allow","updatedInput":{"command":"file /tmp/acp-poc-image.png && ls -la /tmp/acp-poc-image.png && head -c 64 /tmp/acp-poc-image.png | xxd","description":"Inspect image file type and header bytes"},"toolUseID":"toolu_01VuR2qxF84Ebmk5KHgJJdgm"}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"eefefe8c-0856-4e8a-b548-9bcca1596836","response":{"continue":true}}}
+{"request_id":"0difvfd77wo5","type":"control_request","request":{"subtype":"interrupt"}}

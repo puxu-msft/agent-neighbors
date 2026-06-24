@@ -30,6 +30,11 @@ Each turn is recorded in three correlated views:
   alongside the flattened string `content` the stock adapter keeps — the structured data gap 11 /
   **Stage 3.1** recovers under `_meta.claudeCode`. (WebSearch would yield `search_result` blocks but
   is unsupported on this account — API 400 — so the structured-content corpus uses WebFetch.)
+- **`read-image`** — a Read of a 1×1 PNG (the capture harness writes `/tmp/acp-poc-image.png`). The
+  `tool_use_result` is `FileReadOutput{type:"image", file:{base64,…}}` and the tool_result content is
+  a native ACP `image` block — the **Stage 3.2** image-kind parity substrate (the stock emits the
+  `image` block; Stage 3.1 currently drops it). The model also runs a `Bash file` check, so the turn
+  doubles as a `BashOutput` capture.
 
 ## Regenerating
 

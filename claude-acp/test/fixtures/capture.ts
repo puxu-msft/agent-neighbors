@@ -113,6 +113,14 @@ const SCENARIOS: Scenario[] = [
     prompt:
       "Use the WebFetch tool to fetch https://agentclientprotocol.com and tell me in one sentence what ACP is.",
   },
+  {
+    name: "read-image",
+    // Read of an image file: tool_use_result = FileReadOutput{type:image}, and the
+    // tool_result content is a native ACP `image` block the stock maps (PATH A) but
+    // Stage 3.1 drops. The image-kind parity substrate for Stage 3.2.
+    prompt:
+      "Use the Read tool to read the image file at the absolute path /tmp/acp-poc-image.png and describe it in one word.",
+  },
 ];
 
 /** Optional argv filter: capture only the named scenarios (default: all). */
@@ -122,6 +130,16 @@ function selectedScenarios(): Scenario[] {
 }
 
 async function capture(scenario: Scenario, realClaude: string, configDir: string): Promise<void> {
+  if (scenario.name === "read-image") {
+    // A 1x1 PNG so the Read-image turn is reproducible (Read -> FileReadOutput image).
+    writeFileSync(
+      "/tmp/acp-poc-image.png",
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+  }
   const wirePrefix = resolve(HERE, `${scenario.name}.wire`);
   const cwd = resolve("/tmp", `acp-fixture-cwd-${scenario.name}`);
   mkdirSync(cwd, { recursive: true });

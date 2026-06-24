@@ -1,0 +1,593 @@
+{
+  "updates": [
+    {
+      "sessionUpdate": "available_commands_update",
+      "params": {
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [
+          {
+            "name": "deep-research",
+            "description": "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report. (dynamic workflow)",
+            "input": null
+          },
+          {
+            "name": "update-config",
+            "description": "Use this skill to configure the Claude Code harness via settings.json. Automated behaviors (\"from now on when X\", \"each time X\", \"whenever X\", \"before/after X\") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions (\"allow X\", \"add permission\", \"move permission to\"), env vars (\"set X=Y\"), hook troubleshooting, or any changes to settings.json/settings.local.json files. Examples: \"allow npm commands\", \"add bq permission to global settings\", \"move permission to user settings\", \"set DEBUG=true\", \"when claude stops show X\". For simple settings like theme/model, suggest the /config command.",
+            "input": null
+          },
+          {
+            "name": "verify",
+            "description": "Verify that a code change actually does what it's supposed to by running the app and observing behavior. Use when asked to verify a PR, confirm a fix works, test a change manually, check that a feature works, or validate local changes before pushing.",
+            "input": null
+          },
+          {
+            "name": "debug",
+            "description": "Enable debug logging for this session and help diagnose issues",
+            "input": {
+              "hint": "[issue description]"
+            }
+          },
+          {
+            "name": "code-review",
+            "description": "Review the current diff for correctness bugs and reuse/simplification/efficiency cleanups at the given effort level (low/medium: fewer, high-confidence findings; high→max: broader coverage, may include uncertain findings). Pass --comment to post findings as inline PR comments, or --fix to apply the findings to the working tree after the review.",
+            "input": {
+              "hint": "[low|medium|high|xhigh|max] [--fix] [--comment] [<target>]"
+            }
+          },
+          {
+            "name": "simplify",
+            "description": "Review the changed code for reuse, simplification, efficiency, and altitude cleanups, then apply the fixes. Quality only — it does not hunt for bugs; use /code-review for that.",
+            "input": {
+              "hint": "[<target>]"
+            }
+          },
+          {
+            "name": "batch",
+            "description": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents that each open a PR.",
+            "input": {
+              "hint": "<instruction>"
+            }
+          },
+          {
+            "name": "fewer-permission-prompts",
+            "description": "Scan your transcripts for common read-only Bash and MCP tool calls, then add a prioritized allowlist to project .claude/settings.json to reduce permission prompts.",
+            "input": null
+          },
+          {
+            "name": "loop",
+            "description": "Run a prompt or slash command on a recurring interval (e.g. /loop 5m /foo, defaults to 10m)",
+            "input": {
+              "hint": "[interval] <prompt>"
+            }
+          },
+          {
+            "name": "claude-api",
+            "description": "Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, tool use, MCP, agents, caching, token counting, model migration.\nTRIGGER — read BEFORE opening the target file; don't skip because it \"looks like a one-liner\" — whenever: the prompt names Claude/Anthropic in any form (Claude, Anthropic, Fable, Opus, Sonnet, Haiku, `anthropic`, `@anthropic-ai`, `claude-*`, `us.anthropic.*`, `[1m]`); the user asks about an LLM (pricing/model choice/limits/caching) — never answer from memory; OR the task is LLM-shaped with provider unstated (agent/MCP/tool-definition/multi-agent/RAG/LLM-judge/computer-use; generate/summarize/extract/classify/rewrite/converse over NL; debugging refusals/cutoffs/streaming/tool-calls/tokens).\nSKIP only when another provider is being worked on (overrides all triggers): OpenAI/GPT/Gemini/Llama/Mistral/Cohere/Ollama named in the query; OR `grep -rE 'openai|langchain_openai|google.generativeai|genai|mistralai|cohere|ollama'` over the project hits (run this grep FIRST if no provider named — don't Read the file).",
+            "input": null
+          },
+          {
+            "name": "run",
+            "description": "Launch and drive this project's app to see a change working. Use when asked to run, start, or screenshot the app, or to confirm a change works in the real app (not just tests). First looks for a project skill that already covers launching the app; otherwise falls back to built-in patterns per project type (CLI, server, TUI, Electron, browser-driven, library).",
+            "input": null
+          },
+          {
+            "name": "run-skill-generator",
+            "description": "Author or improve the run-<unit> skill — a per-project skill that tells agents how to build, launch, and drive this project's app. Use when the user asks to set up the project, get it running, write run instructions, or verify build/run steps work from a clean environment.",
+            "input": null
+          },
+          {
+            "name": "compact",
+            "description": "Free up context by summarizing the conversation so far",
+            "input": {
+              "hint": "<optional custom summarization instructions>"
+            }
+          },
+          {
+            "name": "context",
+            "description": "Show current context usage",
+            "input": null
+          },
+          {
+            "name": "heapdump",
+            "description": "Dump the JS heap to ~/Desktop",
+            "input": null
+          },
+          {
+            "name": "init",
+            "description": "Initialize a new CLAUDE.md file with codebase documentation",
+            "input": null
+          },
+          {
+            "name": "reload-skills",
+            "description": "Pick up skills added or changed on disk during this session",
+            "input": null
+          },
+          {
+            "name": "review",
+            "description": "Review a pull request",
+            "input": null
+          },
+          {
+            "name": "security-review",
+            "description": "Complete a security review of the pending changes on the current branch",
+            "input": null
+          },
+          {
+            "name": "usage",
+            "description": "Show the total cost and duration of the current session",
+            "input": null
+          },
+          {
+            "name": "insights",
+            "description": "Generate a report analyzing your Claude Code sessions",
+            "input": null
+          },
+          {
+            "name": "goal",
+            "description": "Set a goal — keep working until the condition is met",
+            "input": null
+          },
+          {
+            "name": "team-onboarding",
+            "description": "Help teammates ramp on Claude Code with a guide from your usage",
+            "input": null
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 26601,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": ""
+        },
+        "messageId": "msg_012ynTb5No3KF59Fs14q6YgJ"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "I"
+        },
+        "messageId": "msg_012ynTb5No3KF59Fs14q6YgJ"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "'ll read the image file."
+        },
+        "messageId": "msg_012ynTb5No3KF59Fs14q6YgJ"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Read"
+          }
+        },
+        "toolCallId": "toolu_01X8piv3wrVuKiAz7BccxG9b",
+        "sessionUpdate": "tool_call",
+        "rawInput": {},
+        "status": "pending",
+        "title": "Read File",
+        "kind": "read",
+        "locations": [],
+        "content": []
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Read"
+          }
+        },
+        "toolCallId": "toolu_01X8piv3wrVuKiAz7BccxG9b",
+        "sessionUpdate": "tool_call_update",
+        "rawInput": {
+          "file_path": "/tmp/acp-poc-image.png"
+        },
+        "title": "Read /tmp/acp-poc-image.png",
+        "kind": "read",
+        "locations": [
+          {
+            "path": "/tmp/acp-poc-image.png",
+            "line": 1
+          }
+        ],
+        "content": []
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 26670,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolResponse": {
+              "type": "image",
+              "file": {
+                "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "type": "image/png",
+                "originalSize": 70
+              }
+            },
+            "toolName": "Read"
+          }
+        },
+        "toolCallId": "toolu_01X8piv3wrVuKiAz7BccxG9b",
+        "sessionUpdate": "tool_call_update"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Read"
+          }
+        },
+        "toolCallId": "toolu_01X8piv3wrVuKiAz7BccxG9b",
+        "sessionUpdate": "tool_call_update",
+        "status": "completed",
+        "rawOutput": [
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+              "media_type": "image/png"
+            }
+          }
+        ],
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "image",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+              "mimeType": "image/png"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "API Error: an image in the conversation could not be processed and was removed. Re-read the file with a different approach if you still need it."
+        },
+        "messageId": "2f98253a-fd4d-4dfd-b11b-f0845043389c"
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 26879,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": ""
+        },
+        "messageId": "msg_01CYpRrf8qU6h1yX3YTp6qWJ"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "The image couldn't be processed by the Read tool. Let me inspect"
+        },
+        "messageId": "msg_01CYpRrf8qU6h1yX3YTp6qWJ"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": " the file directly."
+        },
+        "messageId": "msg_01CYpRrf8qU6h1yX3YTp6qWJ"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Bash"
+          }
+        },
+        "toolCallId": "toolu_01VuR2qxF84Ebmk5KHgJJdgm",
+        "sessionUpdate": "tool_call",
+        "rawInput": {},
+        "status": "pending",
+        "title": "Terminal",
+        "kind": "execute",
+        "content": []
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Bash"
+          }
+        },
+        "toolCallId": "toolu_01VuR2qxF84Ebmk5KHgJJdgm",
+        "sessionUpdate": "tool_call_update",
+        "rawInput": {
+          "command": "file /tmp/acp-poc-image.png && ls -la /tmp/acp-poc-image.png && head -c 64 /tmp/acp-poc-image.png | xxd",
+          "description": "Inspect image file type and header bytes"
+        },
+        "title": "file /tmp/acp-poc-image.png && ls -la /tmp/acp-poc-image.png && head -c 64 /tmp/acp-poc-image.png | xxd",
+        "kind": "execute",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "Inspect image file type and header bytes"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27022,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolResponse": {
+              "stdout": "/tmp/acp-poc-image.png: PNG image data, 1 x 1, 8-bit/color RGBA, non-interlaced\n-rw-r--r-- 1 xp xp 70 Jun 25 01:15 /tmp/acp-poc-image.png\n00000000: 8950 4e47 0d0a 1a0a 0000 000d 4948 4452  .PNG........IHDR\n00000010: 0000 0001 0000 0001 0806 0000 001f 15c4  ................\n00000020: 8900 0000 0b49 4441 5478 da63 fccf c050  .....IDATx.c...P\n00000030: 0f00 0485 0180 84a9 8c21 0000 0000 4945  .........!....IE",
+              "stderr": "",
+              "interrupted": false,
+              "isImage": false,
+              "noOutputExpected": false
+            },
+            "toolName": "Bash"
+          }
+        },
+        "toolCallId": "toolu_01VuR2qxF84Ebmk5KHgJJdgm",
+        "sessionUpdate": "tool_call_update"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Bash"
+          }
+        },
+        "toolCallId": "toolu_01VuR2qxF84Ebmk5KHgJJdgm",
+        "sessionUpdate": "tool_call_update",
+        "status": "completed",
+        "rawOutput": "/tmp/acp-poc-image.png: PNG image data, 1 x 1, 8-bit/color RGBA, non-interlaced\n-rw-r--r-- 1 xp xp 70 Jun 25 01:15 /tmp/acp-poc-image.png\n00000000: 8950 4e47 0d0a 1a0a 0000 000d 4948 4452  .PNG........IHDR\n00000010: 0000 0001 0000 0001 0806 0000 001f 15c4  ................\n00000020: 8900 0000 0b49 4441 5478 da63 fccf c050  .....IDATx.c...P\n00000030: 0f00 0485 0180 84a9 8c21 0000 0000 4945  .........!....IE",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "```console\n/tmp/acp-poc-image.png: PNG image data, 1 x 1, 8-bit/color RGBA, non-interlaced\n-rw-r--r-- 1 xp xp 70 Jun 25 01:15 /tmp/acp-poc-image.png\n00000000: 8950 4e47 0d0a 1a0a 0000 000d 4948 4452  .PNG........IHDR\n00000010: 0000 0001 0000 0001 0806 0000 001f 15c4  ................\n00000020: 8900 0000 0b49 4441 5478 da63 fccf c050  .....IDATx.c...P\n00000030: 0f00 0485 0180 84a9 8c21 0000 0000 4945  .........!....IE\n```"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27162,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": ""
+        },
+        "messageId": "msg_01JNegnk9G92seD8PfJNusue"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "The Read tool's API rejected the image, but I inspected it directly: it's a **1×1 pixel** PNG ("
+        },
+        "messageId": "msg_01JNegnk9G92seD8PfJNusue"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "RGBA).\n\nIn one word:\n\n**Pixel**"
+        },
+        "messageId": "msg_01JNegnk9G92seD8PfJNusue"
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27301,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27301,
+        "size": 1000000,
+        "cost": {
+          "amount": 0.22156449999999994,
+          "currency": "USD"
+        }
+      }
+    }
+  ],
+  "agentRequests": [
+    {
+      "method": "session/request_permission",
+      "params": {
+        "options": [
+          {
+            "kind": "allow_always",
+            "name": "Always Allow Read(//tmp/**)",
+            "optionId": "allow_always"
+          },
+          {
+            "kind": "allow_once",
+            "name": "Allow",
+            "optionId": "allow"
+          },
+          {
+            "kind": "reject_once",
+            "name": "Reject",
+            "optionId": "reject"
+          }
+        ],
+        "sessionId": "1ecfcb79-ab6c-4794-a876-7341babf6a2b",
+        "toolCall": {
+          "toolCallId": "toolu_01X8piv3wrVuKiAz7BccxG9b",
+          "rawInput": {
+            "file_path": "/tmp/acp-poc-image.png"
+          },
+          "title": "Read /tmp/acp-poc-image.png",
+          "kind": "read",
+          "locations": [
+            {
+              "path": "/tmp/acp-poc-image.png",
+              "line": 1
+            }
+          ],
+          "content": []
+        }
+      },
+      "response": {
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "allow"
+        }
+      }
+    },
+    {
+      "method": "session/request_permission",
+      "params": {
+        "options": [
+          {
+            "kind": "allow_always",
+            "name": "Always Allow Read(//tmp/**), Bash(xxd)",
+            "optionId": "allow_always"
+          },
+          {
+            "kind": "allow_once",
+            "name": "Allow",
+            "optionId": "allow"
+          },
+          {
+            "kind": "reject_once",
+            "name": "Reject",
+            "optionId": "reject"
+          }
+        ],
+        "sessionId": "1ecfcb79-ab6c-4794-a876-7341babf6a2b",
+        "toolCall": {
+          "toolCallId": "toolu_01VuR2qxF84Ebmk5KHgJJdgm",
+          "rawInput": {
+            "command": "file /tmp/acp-poc-image.png && ls -la /tmp/acp-poc-image.png && head -c 64 /tmp/acp-poc-image.png | xxd",
+            "description": "Inspect image file type and header bytes"
+          },
+          "title": "file /tmp/acp-poc-image.png && ls -la /tmp/acp-poc-image.png && head -c 64 /tmp/acp-poc-image.png | xxd",
+          "kind": "execute",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "Inspect image file type and header bytes"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "allow"
+        }
+      }
+    }
+  ],
+  "response": {
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 6214,
+      "outputTokens": 433,
+      "cachedReadTokens": 49564,
+      "cachedWriteTokens": 24782,
+      "totalTokens": 80993
+    }
+  }
+}
