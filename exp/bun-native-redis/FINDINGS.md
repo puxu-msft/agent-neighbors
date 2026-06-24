@@ -57,7 +57,16 @@
   2. **pump 房间模式订阅改写成 per-room exact `subscribe` + 成员变更时重订阅**（Bun 支持 exact、已验证收 keyspace）——可彻底去掉 node-redis 依赖，但**会动 crimson-bear 的 pump**。
 - shim 落在 `conn.mjs` 单点选择客户端（bun → Bun-native；node → `@redis/client` 兜底），适配器零改。
 
-## 五、风险 / 门
+## 五、现成方案调研（build vs reuse，2026-06）
+
+全面化前先查 npm/GitHub 有没有现成的「node-redis/ioredis 兼容层 over Bun 内置客户端」可复用——**结论：没有，得自己写薄 shim**。
+
+- npm registry text 搜索（`bun redis node-redis compatible` / `ioredis bun adapter` / `node-redis bun shim` 等多组词）+ 直名探测（`bun-redis`/`bun-ioredis`/`ioredis-bun`/`node-redis-bun`/`@bun/redis`…）：唯一存在的 `bun-redis` 是 **2022 年的空壳占位包**（`v0.0.1`、无 readme/repo/deps、从未更新），非真实现。其余命中全是普通 socket 客户端（`ioredis`/`@redis/client`/`@valkey/valkey-glide`/`iovalkey`）——它们都是 **npm 包、各有自己的加载成本**，用任何一个都**得不到** Bun 内置客户端「0ms 加载」的好处（那正是本优化的全部意义）。
+- GitHub 仓库搜索（`bun RedisClient node-redis compatible`）：**零匹配**。
+
+故 `scripts/shim.mjs` 这种「薄 shim over `Bun.RedisClient`、只覆盖代码库实际 API 面」是当前唯一路径。面很小（~25 方法 + 2 处 RESP3 形状归一），自维护成本低；无需引入新第三方依赖（反而能在 bun 路径上去掉 redis 包）。
+
+## 六、风险 / 门
 
 - **语义忠实**：shim 须归一**所有**代码触及的 RESP3 类型差，靠全套 contract 测试在 **bun 双跑**验证。
 - **协调门**：pump/适配器是 crimson-bear 正在重写的活跃区 → 全面化须协调，宜等其落地后在 worktree 做。
