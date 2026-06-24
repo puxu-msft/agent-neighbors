@@ -45,7 +45,7 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 import {
   noPeers, descList, broadcastLabel, deliveryReminder,
   descSend, descStatus, descQuery, descLock,
-  sentBroadcast, sentP2p, sentP2pOffline, lockHeld, lockNotYours, lockWaitTimedOut, messageTooLong,
+  sentBroadcast, sentP2p, lockHeld, lockNotYours, lockWaitTimedOut, messageTooLong,
 } from '../lib/messages.mjs'
 
 test('static string accessors: zh default, return non-empty strings', () => {
@@ -74,12 +74,13 @@ test('structured tool descriptions: summary + per-param describes (all non-empty
 test('simple functions: destructured params, vars wired, branch differs', () => {
   const bc = sentBroadcast({ from: 'me', id: '7', online: 2, count: 5 })
   for (const v of ['me', '7', '2/5']) assert.match(bc, new RegExp(v)) // from/id/在线计数 接线
-  const a = sentP2p({ from: 'me', to: 'you', id: '42', expects_reply: true })
-  const b = sentP2p({ from: 'me', to: 'you', id: '42', expects_reply: false })
+  const a = sentP2p({ from: 'me', to: 'you', id: '42', expects_reply: true, online: true })
+  const b = sentP2p({ from: 'me', to: 'you', id: '42', expects_reply: false, online: true })
   assert.notEqual(a, b) // expects_reply 分支可辨（不钉具体措辞）
   for (const s of [a, b]) { assert.match(s, /me/); assert.match(s, /you/); assert.match(s, /42/); assert.match(s, /在线/) } // 在线态标注（不钉措辞）
-  const off = sentP2pOffline({ from: 'me', to: 'you' })
-  assert.match(off, /you/); assert.match(off, /离线/); assert.doesNotMatch(off, /id=/) // 离线回执：标注对方 + 离线，且不含 id（未投递、无 row）
+  // online 分支可辨：在线/离线措辞不同，但**两者都已投递**（离线也含 id，非「未送达」）
+  const off = sentP2p({ from: 'me', to: 'you', id: '42', expects_reply: false, online: false })
+  assert.notEqual(b, off); assert.match(off, /离线/); assert.match(off, /42/)
   assert.match(lockHeld({ resource: 'rr', from: 'me', reentrant: true }), /rr/) // resource 接线
   const lny = lockNotYours({ resource: 'rr', holder: 'hh', from: 'me' })
   for (const v of ['rr', 'hh', 'me']) assert.ok(lny.includes(v)) // 三变量接线
@@ -160,8 +161,8 @@ test('en fallback: lang=en renders all blocks without throw (en pending → zh)'
   withLang('en', () => {
     assert.doesNotThrow(() => listBlock({ anchor: 'A', rows: [{ alias: 'a', text: 't', label: null }] }))
     assert.doesNotThrow(() => deliverBatch({ head: 'H', lines: ['l'], reminder: 'R' }))
-    assert.doesNotThrow(() => sentP2p({ from: 'a', to: 'b', id: '1', expects_reply: true }))
-    assert.doesNotThrow(() => sentP2pOffline({ from: 'a', to: 'b' }))
+    assert.doesNotThrow(() => sentP2p({ from: 'a', to: 'b', id: '1', expects_reply: true, online: true }))
+    assert.doesNotThrow(() => sentP2p({ from: 'a', to: 'b', id: '1', expects_reply: false, online: false }))
     assert.doesNotThrow(() => personaBlock({ alias: 'm', replyNote: 'r', anchor: 'a', idleArm: null }))
   })
 })

@@ -76,15 +76,15 @@ t('send 点对点校验在线并写 inbox/new', async () => {
   assert.equal((await listInboxNew('s2'))[0].body, '私信') // 信箱按收件 sid（jade-owl→s2）
   assert.match(out, /在线/, '在线投递回执标注对方在线态')
 })
-t('send 解析到但离线的同伴 → 软回执、不写信箱（不死信）', async () => {
+t('send 解析到但离线的同伴 → 投递成功（写信箱）、回执标离线', async () => {
   await registerActive('amber-fox', 's1') // 发送者在线
   // jade-owl 别名可解析（claim）但其会话 s2 beat 陈旧 → 离线（不在 onlineAliases，但 resolveIdentity 仍解析）。
   await claimAlias('jade-owl', 's2')
   await seedSelfWithBeat('s2', { alias: 'jade-owl', session_id: 's2', ts: new Date().toISOString() }, 1000)
   const out = await handlers.send({ to: 'jade-owl', body: '私信' })
-  assert.match(out, /未投递|离线/, '离线 → 明确「未投递」软回执，不抛错')
-  assert.doesNotMatch(out, /id=/, '未投递则回执无 id（无 row）')
-  assert.equal((await listInboxNew('s2')).length, 0, '不写信箱（避免死 sid 死信）')
+  assert.match(out, /离线/, '回执标注对方离线')
+  assert.match(out, /id=/, '已投递 → 回执含 id')
+  assert.equal((await listInboxNew('s2'))[0]?.body, '私信', '仍写信箱（待其活动/恢复时送达，不丢）')
 })
 t('广播回执带 <online>/<count> 在线计数（在线<总数 当有成员离线）', async () => {
   await registerActive('amber-fox', 's1') // 在线成员
