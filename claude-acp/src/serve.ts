@@ -1,6 +1,6 @@
 import { AgentSideConnection } from "@agentclientprotocol/sdk";
 import type { Agent, Stream } from "@agentclientprotocol/sdk";
-import { createNoopAgent } from "./agent.ts";
+import { createAgent } from "./agent.ts";
 
 export interface AgentService {
   connection: AgentSideConnection;
@@ -10,16 +10,19 @@ export interface AgentService {
 /**
  * Wire an {@link Agent} onto an ACP {@link Stream}. Transport-agnostic: the
  * production entrypoint passes a stdio stream, tests pass an in-memory stream.
- * This is the seam the forked mapping core grows into (Stage 1 swaps the
- * `makeAgent` factory for the reducer-backed agent).
+ * The agent factory receives the client connection (to send session/update and
+ * request_permission).
  */
-export function serve(stream: Stream, makeAgent: () => Agent = createNoopAgent): AgentService {
+export function serve(
+  stream: Stream,
+  makeAgent: (connection: AgentSideConnection) => Agent = createAgent,
+): AgentService {
   // The toAgent callback fires synchronously during AgentSideConnection
   // construction, so `agent` is assigned before this function returns (the `!`
   // is honest given that contract).
   let agent!: Agent;
-  const connection = new AgentSideConnection((_conn) => {
-    agent = makeAgent();
+  const connection = new AgentSideConnection((conn) => {
+    agent = makeAgent(conn);
     return agent;
   }, stream);
   return { connection, agent };

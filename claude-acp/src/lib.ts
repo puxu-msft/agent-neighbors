@@ -1,7 +1,21 @@
-// Public library surface for claude-acp. Stage 0 exposes the no-op agent and the
-// stdio wiring; later stages add the forked reducer mapping core, the _meta
-// schema, and the reference client helper.
+// Public library surface for claude-acp.
 
-export { createNoopAgent } from "./agent.ts";
+export { createAgent } from "./agent.ts";
 export { serve, type AgentService } from "./serve.ts";
-export { AGENT_NAME, AGENT_VERSION } from "./meta.ts";
+export {
+  buildAgentCapabilities,
+  enhancedCapabilities,
+  type EnhancedCapabilities,
+} from "./capabilities.ts";
+export { AGENT_NAME, AGENT_VERSION, ENHANCED_VERSION } from "./meta.ts";
+
+// The deterministic mapping reducer (forked stock core).
+export { reduce } from "./reducer/reduce.ts";
+export { createInitialState, type SessionState } from "./reducer/state.ts";
+export {
+  buildPermissionRequest,
+  mapPermissionOutcome,
+  describeAlwaysAllow,
+} from "./reducer/permission.ts";
+export { toolInfoFromToolUse, toolKindFor } from "./reducer/tools.ts";
+export type { SdkMessage, ReduceResult, TurnSettle, ResponseUsage } from "./reducer/types.ts";

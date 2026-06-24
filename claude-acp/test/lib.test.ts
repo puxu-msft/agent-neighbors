@@ -5,13 +5,17 @@ import * as lib from "../src/lib.ts";
 // downstream importers (and later stages) get a stable entrypoint.
 
 describe("lib public surface", () => {
-  it("exports the no-op agent factory and serve()", () => {
-    expect(typeof lib.createNoopAgent).toBe("function");
+  it("exports the agent factory, serve(), and the reducer core", () => {
+    expect(typeof lib.createAgent).toBe("function");
     expect(typeof lib.serve).toBe("function");
+    expect(typeof lib.reduce).toBe("function");
+    expect(typeof lib.createInitialState).toBe("function");
+    expect(typeof lib.buildAgentCapabilities).toBe("function");
   });
 
-  it("exports agent identity constants", () => {
+  it("exports agent identity + enrichment version constants", () => {
     expect(lib.AGENT_NAME).toBe("claude-acp");
     expect(typeof lib.AGENT_VERSION).toBe("string");
+    expect(typeof lib.ENHANCED_VERSION).toBe("number");
   });
 });

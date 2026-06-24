@@ -1,0 +1,91 @@
+import type {
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionNotification,
+} from "@agentclientprotocol/sdk";
+import type { SessionState } from "./reducer/state.ts";
+import { reduce } from "./reducer/reduce.ts";
+import { toResponseUsage } from "./reducer/usage.ts";
+import type { SdkMessage, TurnSettle } from "./reducer/types.ts";
+import {
+  buildPermissionRequest,
+  mapPermissionOutcome,
+  type CanUseToolResult,
+  type PermissionOutcome,
+  type PermissionSuggestion,
+} from "./reducer/permission.ts";
+
+/** The subset of the ACP client connection the turn driver needs. */
+export interface TurnConnection {
+  sessionUpdate(params: SessionNotification): Promise<void>;
+  requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
+}
+
+/**
+ * Drive one prompt turn: fold each SDK message through the reducer and send the
+ * resulting ACP frames over the connection, returning the settle (stopReason +
+ * neutral usage). The reducer holds all mapping logic; this is just the I/O loop.
+ */
+export async function driveTurn(
+  messages: AsyncIterable<SdkMessage>,
+  state: SessionState,
+  sessionId: string,
+  connection: TurnConnection,
+): Promise<TurnSettle> {
+  let settle: TurnSettle | undefined;
+  for await (const msg of messages) {
+    const result = reduce(state, msg);
+    for (const frame of result.frames) {
+      await connection.sessionUpdate({ sessionId, update: frame });
+    }
+    if (result.settle) {
+      settle = result.settle;
+    }
+  }
+  return settle ?? { stopReason: "end_turn", usage: toResponseUsage(state.accumulated) };
+}
+
+/** Flatten an ACP prompt (content blocks) to the plain text the SDK expects. */
+export function extractPromptText(blocks: ReadonlyArray<{ type?: string; text?: string }>): string {
+  return blocks
+    .filter((b) => b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("");
+}
+
+interface CanUseToolOptions {
+  signal?: AbortSignal;
+  suggestions?: PermissionSuggestion[];
+  toolUseID: string;
+}
+
+/**
+ * Build the SDK `canUseTool` callback: map can_use_tool → an ACP
+ * session/request_permission, then map the client's outcome back to the SDK
+ * permission result (allow / allow+rules / deny / throw-on-cancel).
+ */
+export function createCanUseTool(
+  connection: TurnConnection,
+  sessionId: string,
+  cwd: string | undefined,
+): (
+  toolName: string,
+  input: Record<string, unknown>,
+  options: CanUseToolOptions,
+) => Promise<CanUseToolResult> {
+  return async (toolName, input, options) => {
+    const request = buildPermissionRequest({
+      toolName,
+      toolInput: input,
+      toolUseId: options.toolUseID,
+      sessionId,
+      suggestions: options.suggestions,
+      cwd,
+    });
+    const response = await connection.requestPermission(
+      request as unknown as RequestPermissionRequest,
+    );
+    const outcome = (response as { outcome?: PermissionOutcome }).outcome;
+    return mapPermissionOutcome(outcome, toolName, input, options.suggestions);
+  };
+}

@@ -60,8 +60,12 @@ docs/
   implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
 poc/                             validating experiment (run stock adapter via ACP + shim)
 src/                             implementation: index.ts (stdio entry) · serve.ts (ACP wiring) ·
-                                 agent.ts (Stage 0 no-op agent) · lib.ts (library barrel)
+                                 agent.ts (drives the SDK query() through the reducer) ·
+                                 turn.ts (turn driver + canUseTool→request_permission) ·
+                                 capabilities.ts (_meta.claudeCode.enhanced) · reducer/ (the forked,
+                                 deterministic SDK-message→ACP mapping core) · lib.ts (library barrel)
 test/                            bun:test suite + the reusable TestAcpClient; test/fixtures/ golden corpus
+docs/adr/                        architecture decision records (0001 = fork the mapping core)
 ```
 
 ## Development
@@ -78,8 +82,22 @@ bun run lint
 bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
 ```
 
-Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)** is in;
-Stages 1–3 + 8 build the forked reducer mapping core, the usage/cost fidelity, and release.
+Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)** and
+**Stage 1 (forked reducer mapping core + baseline parity)** are in — the deterministic reducer
+reproduces the stock adapter's ACP behavior on the golden fixtures and the agent drives real turns
+over stdio. Stages 2–3 + 8 add the usage/cost fidelity, events/tool/content fidelity, and release.
+
+> Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
+> frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`
+> are not reproduced; SDK `stop_reason` values pass through un-mapped (fixtures settle `end_turn`).
+> Known stock-parity deltas for tools NOT in the golden fixtures (the fork's `toolInfoFromToolUse`
+> covers the common built-ins + a generic fallback): `Bash` empty-command title is `Bash` not
+> `Terminal`; `Grep`/`Task`/`Agent` route through the generic fallback rather than their bespoke
+> stock titles; `TodoWrite`/`Task*` emit a `think` tool_call instead of being folded into a `plan`.
+> The permission-request **interleave ordering** (request fires between the consolidated
+> `tool_call_update` and the `tool_result` update) is driven by the live SDK callback, not the pure
+> reducer, and is not asserted by a test. Subagent-nesting fidelity, richer `stop_reason` mapping, the
+> remaining tool titles, and `plan` surfacing are Stage 1.1 / Stage 3 follow-ups.
 
 ## Legal / handling
 

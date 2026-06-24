@@ -8,5 +8,8 @@
 # Everything under test/ is harness, not a coverage target.
 coverage = true
 coverageThreshold = 0.8
-coveragePathIgnorePatterns = ["test/**"]
+# src/index.ts and src/agent.ts are I/O shells: index.ts wires stdio; agent.ts
+# drives the live SDK query() (spawns claude). Neither can be measured by
+# in-process coverage — both are validated end-to-end by the stdio smoke test.
+coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts"]
 coverageReporter = ["text"]

@@ -34,7 +34,7 @@ describe("agent <-> client over an in-memory ACP connection", () => {
     cleanup = undefined;
   });
 
-  it("handshakes, opens a session, and ends a prompt turn", async () => {
+  it("handshakes and opens a session over a real in-memory ACP connection", async () => {
     const { agentStream, clientStream } = linkedStreams();
     const { connection: agentConn } = serve(agentStream);
     const client = new ClientSideConnection(() => clientHandlers, clientStream);
@@ -48,14 +48,15 @@ describe("agent <-> client over an in-memory ACP connection", () => {
     });
     expect(init.protocolVersion).toBe(1);
     expect(init.agentInfo).toMatchObject({ name: "claude-acp" });
+    // Stage 1 advertises the enhancement capability block (flags off).
+    const enhanced = (
+      init.agentCapabilities as { _meta?: { claudeCode?: { enhanced?: { usage?: boolean } } } }
+    )?._meta?.claudeCode?.enhanced;
+    expect(enhanced?.usage).toBe(false);
 
     const session = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
     expect(typeof session.sessionId).toBe("string");
-
-    const resp = await client.prompt({
-      sessionId: session.sessionId,
-      prompt: [{ type: "text", text: "hi" }],
-    });
-    expect(resp.stopReason).toBe("end_turn");
+    // prompt() drives the live SDK query() (spawns claude) — covered by the
+    // stdio smoke test, not in-process here.
   });
 });

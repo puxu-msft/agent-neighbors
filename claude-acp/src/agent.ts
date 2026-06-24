@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { query, type CanUseTool } from "@anthropic-ai/claude-agent-sdk";
 import { PROTOCOL_VERSION, type Agent } from "@agentclientprotocol/sdk";
 import type {
   AuthenticateRequest,
@@ -11,41 +12,100 @@ import type {
   PromptResponse,
 } from "@agentclientprotocol/sdk";
 import { AGENT_NAME, AGENT_VERSION } from "./meta.ts";
+import { buildAgentCapabilities } from "./capabilities.ts";
+import { createInitialState } from "./reducer/state.ts";
+import type { SdkMessage } from "./reducer/types.ts";
+import { createCanUseTool, driveTurn, extractPromptText, type TurnConnection } from "./turn.ts";
 
-// Stage 0 placeholder agent: a minimal, correct ACP `Agent` with NO product
-// logic. It exists only to (a) prove the stdio transport + handshake wiring and
-// (b) give later stages a typed seam to grow the forked reducer-backed mapping
-// core into. Every method returns the smallest valid response.
-//
-// Deliberately NOT advertising `_meta.claudeCode` capabilities yet — that block
-// (with enhancement flags) lands in Stage 1 alongside the forked mapping core,
-// keeping stage boundaries clean.
+interface Session {
+  cwd: string;
+  /** The SDK session id (from system:init), used to resume on the next prompt. */
+  sdkSessionId: string | undefined;
+  abort: AbortController | undefined;
+}
 
-export function createNoopAgent(): Agent {
+/**
+ * The forked ACP agent: drives @anthropic-ai/claude-agent-sdk and maps its
+ * stream to ACP through the deterministic reducer (see src/reducer/). This is
+ * the I/O shell — all mapping logic lives in the reducer/turn modules; it is
+ * validated end-to-end by the stdio smoke test (the live `query()` path can't be
+ * covered in-process), so it is excluded from in-process coverage.
+ */
+export function createAgent(connection: TurnConnection): Agent {
+  const sessions = new Map<string, Session>();
+
   return {
     initialize(_params: InitializeRequest): InitializeResponse {
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: AGENT_NAME, version: AGENT_VERSION },
-        agentCapabilities: {},
+        agentCapabilities: buildAgentCapabilities(),
       };
     },
 
-    newSession(_params: NewSessionRequest): NewSessionResponse {
-      return { sessionId: randomUUID() };
+    newSession(params: NewSessionRequest): NewSessionResponse {
+      const sessionId = randomUUID();
+      sessions.set(sessionId, { cwd: params.cwd, sdkSessionId: undefined, abort: undefined });
+      return { sessionId };
     },
 
     authenticate(_params: AuthenticateRequest): void {
-      // No auth scheme in v1 (the local Claude CLI handles its own login).
+      // The local Claude CLI handles its own login; no ACP auth scheme in v1.
     },
 
-    prompt(_params: PromptRequest): PromptResponse {
-      // No model is driven yet; immediately end the turn.
-      return { stopReason: "end_turn" };
+    async prompt(params: PromptRequest): Promise<PromptResponse> {
+      const session = sessions.get(params.sessionId);
+      if (!session) {
+        throw new Error(`unknown session: ${params.sessionId}`);
+      }
+      const text = extractPromptText(params.prompt as Array<{ type?: string; text?: string }>);
+      const state = createInitialState();
+      state.cwd = session.cwd;
+
+      const abort = new AbortController();
+      session.abort = abort;
+
+      const q = query({
+        prompt: text,
+        options: {
+          cwd: session.cwd,
+          resume: session.sdkSessionId,
+          abortController: abort,
+          // Our CanUseToolResult is structurally a PermissionResult; the cast
+          // bridges our loose `updatedPermissions` typing to the SDK's.
+          canUseTool: createCanUseTool(
+            connection,
+            params.sessionId,
+            session.cwd,
+          ) as unknown as CanUseTool,
+        },
+      });
+
+      const settle = await driveTurn(tapSessionId(q, session), state, params.sessionId, connection);
+      // stop_reason values pass through; cast bridges the raw SDK string to ACP's
+      // StopReason union (Stage 1 turns settle as "end_turn").
+      return {
+        stopReason: settle.stopReason as PromptResponse["stopReason"],
+        usage: settle.usage as PromptResponse["usage"],
+      };
     },
 
-    cancel(_params: CancelNotification): void {
-      // Nothing in-flight to cancel in the no-op agent.
+    async cancel(params: CancelNotification): Promise<void> {
+      sessions.get(params.sessionId)?.abort?.abort();
     },
   };
+}
+
+/** Pass SDK messages through, capturing the session id from system:init for resume. */
+async function* tapSessionId(
+  q: AsyncIterable<unknown>,
+  session: Session,
+): AsyncIterable<SdkMessage> {
+  for await (const raw of q) {
+    const msg = raw as SdkMessage & { session_id?: string };
+    if (msg.type === "system" && msg.subtype === "init" && typeof msg.session_id === "string") {
+      session.sdkSessionId = msg.session_id;
+    }
+    yield msg;
+  }
 }
