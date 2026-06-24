@@ -2,7 +2,7 @@
 // 存储工厂：Redis 单后端（阶段1 收口后 FS 后端与后端选择层已删除）。
 // 每个端口直接返回对应 Redis 适配器（经 singleton 缓存）。Redis 是唯一路径：
 // 跨机正确性（_order=seq、liveness=服务端时钟、namespace=repoKey）是默认且唯一语义。
-// redis 适配器静态 import 但零依赖：模块本身不导入 redis 包，其方法内部懒连接（首次运行才 import('redis')）。
+// redis 适配器静态 import 但零依赖：模块本身不导入 redis 包，其方法内部懒连接（首次运行才 import('@redis/client')）。
 // STORAGE_BACKEND 仍作「redis 地址内联旋钮」(conn.mjs redisUrl 解析其 scheme)，但不再是后端选择开关。
 import { createRedisMessageStore } from './redis/message.mjs'
 import { createRedisRoomStore } from './redis/room.mjs'
@@ -34,7 +34,7 @@ export function __resetStores() { singletons.clear() }
 
 // 启动期后端健康检查：总是探测一次 Redis 连接。配错（redis 不可达）即抛带清晰信息的错误，
 // 供 MCP server（connect 前调用 → fail-fast 终止）与 hook 入口（早期调用 → 快速失败退出，不带病、不 hang）使用。
-// 仅在被调用时才触发 redis 包加载与连接（getRedisClient 内 await import('redis')），保持模块零依赖契约。
+// 仅在被调用时才触发 redis 包加载与连接（getRedisClient 内 await import('@redis/client')），保持模块零依赖契约。
 export async function assertBackendReady() {
   const url = redisUrl()
   try {

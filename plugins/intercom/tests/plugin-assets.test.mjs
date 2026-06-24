@@ -90,15 +90,15 @@ test('hooks.json：A2b 已删 asyncRewake 武装（唤醒收口到 channel + loc
 // 裸层 install-by-copy 安全性：从每个钩子入口出发计算传递 import 闭包，闭包内每个 import 必须是 node:
 // 内建或解析后仍落在**插件根 plugins/intercom/ 内**的相对路径——不得逃出插件或为裸包。marketplace cache
 // 整拷 plugins/intercom/，故钩子 `../lib/X` 解析到插件内 lib/ 即安全；裸包则因 cache 无 node_modules 而
-// 在钩子运行期不可用（钩子零第三方：lib 唯一第三方 ulid 已 vendor，redis 仅 `await import` 懒加载、非静态）。
+// 在钩子运行期不可用（钩子零第三方：lib 唯一第三方 ulid 已 vendor，@redis/client 仅 `await import` 懒加载、非静态）。
 test('钩子入口传递闭包无逃出插件/裸包静态 import（裸层自包含）', () => {
   const scriptsDir = join(ROOT, 'scripts')
   const entries = ['ensure-deps', 'on-session-start', 'on-post-tool-use', 'on-stop']
     .map((n) => join(scriptsDir, `${n}.mjs`))
   const seen = new Set()
   const offenders = []
-  // redis 后端经 `await import('redis')` 懒加载（可选依赖、由后端选择守卫），非裸层硬依赖 → 放行。
-  const SANCTIONED_BARE = new Set(['redis'])
+  // redis 后端经 `await import('@redis/client')` 懒加载（可选依赖、由后端选择守卫），非裸层硬依赖 → 放行。
+  const SANCTIONED_BARE = new Set(['@redis/client'])
   // 三种 import 形式都查，防 side-effect `import 'x'` 与动态 `import('x')` 绕过守卫：
   //   静态 `import … from 'spec'` / 副作用 `import 'spec'` → 组1；动态 `import('spec')`/`await import('spec')` → 组2。
   const IMPORT_RE = /(?:from\s*|import\s*)['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g

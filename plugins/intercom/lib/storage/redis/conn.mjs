@@ -39,7 +39,11 @@ export async function getRedisClient() {
   if (_client) return _client
   if (_connecting) return _connecting
   _connecting = (async () => {
-    const { createClient } = await import('redis')
+    // 直接 import @redis/client（node-redis 的核心子包），不经 umbrella `redis`——
+    // umbrella 的 dist/index.js 顶层 eager-require 了 bloom/graph/json/search/time-series 五个我们一律不用的
+    // 模块（实测多 ~30–40ms 包加载/每进程，钩子高频触发尤甚）；@redis/client 的 createClient 与 umbrella 等价
+    // （umbrella 只是再包一层并挂上那些模块命令），scanIterator/eval(Lua)/duplicate+pSubscribe 双 runtime 实测全通。
+    const { createClient } = await import('@redis/client')
     const url = redisUrl()
     const c = createClient({
       url,
