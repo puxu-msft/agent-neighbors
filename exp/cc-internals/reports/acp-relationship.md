@@ -1,7 +1,7 @@
 # ACP (Agent Client Protocol) vs the Claude Agent-SDK ↔ binary protocol
 
 > Part of `exp/cc-internals/`. Empirical grep evidence is from the locally extracted build
-> (`refs/claude-code-2.1.92/` — **dir mislabeled; content is 2.1.175**, local-only/gitignored).
+> (`refs/claude-code-2.1.175/` — Claude Code 2.1.175, local-only/gitignored).
 > ACP facts are from the official spec (sources at the end), not memory.
 
 How the **Agent Client Protocol** relates to the proprietary stream-json protocol we reverse-engineered
@@ -146,7 +146,7 @@ the acronym and the goal of standardizing agent interaction.
 - agentclientprotocol.com/protocol/v1/tool-calls.md (`session/request_permission`, options, tool
   kinds/statuses)
 - Plus: initialization / session-setup / file-system / terminals pages (method groups)
-- Empirical: `refs/claude-code-2.1.92/` extract (build 2.1.175) — no ACP identifiers present.
+- Empirical: `refs/claude-code-2.1.175/` extract (build 2.1.175) — no ACP identifiers present.
 
 Fetched 2026-06-24. ACP is `protocol/v1`; the stream-json side is a moving, unversioned internal —
 re-verify both before depending on exact fields.

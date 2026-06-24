@@ -11,7 +11,7 @@ needs finer peer-liveness signals than the turn-boundary hooks expose.
   — original work, with small quoted code excerpts for documentation.
 - **NOT committed (deliberate):** the **raw extracted data** from Anthropic's proprietary binary
   (`bundle.js`, `bundle.pretty.js`, `strings-n6.txt`, `printable-runs.txt`, `raw/`, capture
-  artifacts). Those live in `refs/claude-code-2.1.92/` which is **git-ignored** (local-only). The
+  artifacts). Those live in `refs/claude-code-2.1.175/` which is **git-ignored** (local-only). The
   scripts here regenerate them from a locally-installed `claude`.
 
 This keeps proprietary-derived bulk out of the repo while preserving the findings and the means to
@@ -36,7 +36,7 @@ tools/     re-runnable scripts (extraction + experiments)
 | [`reports/acp-relationship.md`](reports/acp-relationship.md) | How the **Agent Client Protocol** (Zed's open editor↔agent standard) relates to our stream-json protocol: parallel designs, concept mapping, and that they **stack** (ACP via an adapter over the Agent SDK; the binary has no native ACP). Implications for which interception seam to use. |
 
 > The `managed-agents` cloud-API investigation lives in the peer's [`exp/managed-agents/`](../managed-agents/)
-> (the `ccm-3rd` local-backend), with extracted MA docs in `refs/claude-code-2.1.92/managed-agents-docs/`.
+> (the `ccm-3rd` local-backend), with extracted MA docs in `refs/claude-code-2.1.175/managed-agents-docs/`.
 
 ## Tools
 
@@ -53,9 +53,9 @@ tools/     re-runnable scripts (extraction + experiments)
 
 ```sh
 B="$(readlink -f "$(command -v claude)")"
-node tools/extract.mjs "$B" refs/claude-code-2.1.92            # -> bundle.js, printable-runs.txt
-node tools/format.mjs  refs/claude-code-2.1.92/bundle.js refs/claude-code-2.1.92/bundle.pretty.js
-strings -a -n 6 "$B" > refs/claude-code-2.1.92/strings-n6.txt
+node tools/extract.mjs "$B" refs/claude-code-2.1.175            # -> bundle.js, printable-runs.txt
+node tools/format.mjs  refs/claude-code-2.1.175/bundle.js refs/claude-code-2.1.175/bundle.pretty.js
+strings -a -n 6 "$B" > refs/claude-code-2.1.175/strings-n6.txt
 
 # experiments
 python3 tools/pty-capture.py --seconds 22 --send-after 5 --send 'hi\r'        # terminal OSC
@@ -65,6 +65,7 @@ node tools/proto-sniff.mjs --filter 'control_*,result' -- "$B" --print \
 
 ## Provenance
 
-Builds analyzed: **CLI 2.1.92** (static extraction) and **CLI 2.1.175** + extension **2.1.178**
-(live capture). Session date 2026-06-24. This is a **semi-internal** surface with no public-API
-stability guarantee — re-verify against the live build before relying on exact fields.
+Build analyzed: **CLI 2.1.175** (static extraction + live capture; the static binary was the file
+mislabeled `2.1.92`, since corrected) + extension **2.1.178**. Session date 2026-06-24. This is a
+**semi-internal** surface with no public-API stability guarantee — re-verify against the live build
+before relying on exact fields.
