@@ -1,0 +1,1 @@
+{ "type": "result", "subtype": "success", "is_error": false, "result": "ok", "stop_reason": "end_turn", "num_turns": 1, "session_id": "e4e6a070-b270-42b5-95e2-e5ecfa9bfab6", "usage": { "input_tokens": 39108, "output_tokens": 4 } }
