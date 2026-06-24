@@ -11,7 +11,16 @@ import { broadcastWaitSeconds } from './ratelimit.mjs'
 import { shortRef } from './store.mjs'
 import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
-import { sentBroadcast, sentP2p, sentRoom, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline, roomNotFound, roomSendClosed } from './messages.mjs'
+import { sentBroadcast, sentP2p, sentP2pOffline, sentRoom, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline, roomNotFound, roomSendClosed } from './messages.mjs'
+
+// 房间在线态（回执 <online>/<count>）：count=房间成员总数，online=成员中当前在线者（成员 sid ∩ 在线 sid）。
+// 在线判定与 list 同口径（onlineAliases）。注：按房间 members SET 的事实计数，**不保证含发送者**——发往未加入的
+// 房间（#room 不校验成员资格）、或项目室自动加入（fire-and-forget）尚未落地时，发送者可能不计入；非 bug。
+async function roomPresence(rs, rid) {
+  const members = await rs.members(rid)
+  const onlineSids = new Set((await onlineAliases()).map((o) => o.sid))
+  return { online: members.filter((s) => onlineSids.has(s)).length, count: members.length }
+}
 
 // 寻址前缀消歧（§2.1，裁决 P2）：to="@别名" 私信 / to="#房间名" 聊天室 / to="broadcast" 项目室。
 // B2：广播=项目室 __project__ 的便捷别名——`to="broadcast"` 等价于发 `#__project__` 房间（全员自动加入）。
@@ -45,14 +54,14 @@ export async function sendMessage({ from, fromSid = null, to, body, reply_to = n
       const wait = broadcastWaitSeconds(await rs.list(PROJECT_RID), from, Date.now(), min)
       if (wait > 0) throw new Error(broadcastTooFrequent({ wait, min }))
     }
-    await rs.post(PROJECT_RID, row); base = sentBroadcast({ from, id: shortRef(row.id) })
+    await rs.post(PROJECT_RID, row); base = sentBroadcast({ from, id: shortRef(row.id), ...(await roomPresence(rs, PROJECT_RID)) })
   } else if (to.startsWith('#')) {
     // 聊天室（§2.1）：#<rid> 发室消息。房间须存在；closed 拒发（§5）。
     const rid = assertRid(to.slice(1))
     const rs = getRoomStore()
     if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
     if (await isRoomClosed(rid)) throw new Error(roomSendClosed(rid))
-    await rs.post(rid, row); base = sentRoom({ from, rid, id: shortRef(row.id) })
+    await rs.post(rid, row); base = sentRoom({ from, rid, id: shortRef(row.id), ...(await roomPresence(rs, rid)) })
   } else {
     // p2p：to 是身份（同伴别名或会话 sid，可选 @ 前缀，§2.1）→ 解析成 {sid, alias}。
     const ident = await resolveIdentity(to)
@@ -60,8 +69,12 @@ export async function sendMessage({ from, fromSid = null, to, body, reply_to = n
     const toAlias = ident.alias, toSid = ident.sid
     // 自发自收禁止：按 sid 比（稳定身份）；缺 fromSid 时回退比 alias。
     if ((fromSid && toSid === fromSid) || toAlias === from) throw new Error(sendSelfForbidden())
-    // 在线门：在线发现按 alias 集判（解析出的展示名）。
-    if (!(await onlineAliases()).some((o) => o.alias === toAlias)) throw new Error(targetOffline(to))
+    // 在线门（在线发现按 alias 集判，解析出的展示名）。离线 = 软回执（用户裁定）：解析到了同伴但其离线 →
+    // **不投递**（信箱按 sid 存、死会话 sid 永不回收 → 投了即死信），返回明确「未投递」回执而非抛错。
+    if (!(await onlineAliases()).some((o) => o.alias === toAlias)) {
+      diag(`send-skip-offline ${from}→${toAlias} (offline)`)
+      return sentP2pOffline({ from, to: toAlias })
+    }
     // 信箱按 sid keyed（§2.1）：投递到 inbox:<toSid>。row.to 存解析出的别名（展示一致：query/投递渲染 from→to 用别名而非原始 sid/@输入）。
     row.to = toAlias
     await getMessageStore().post({ kind: 'inbox', sid: toSid, box: 'new' }, row); base = sentP2p({ from, to: toAlias, id: shortRef(row.id), expects_reply })

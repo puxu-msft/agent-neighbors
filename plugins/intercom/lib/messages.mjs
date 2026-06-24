@@ -72,13 +72,17 @@ export const channelInstructions = () => L({ zh: '本服务把同项目其他同
 // ════════ chat MCP server（intercom-server.mjs：send/list/status/query/lock） ════════
 
 // —— send：返回 + 报错 + reply 等待引导 ——
-export const sentBroadcast = ({ from, id }) => L({ zh: `${from} 已发送广播（id=${id}）。`, en: null })
+// 广播/房间回执带在线态 <online>/<count>：count=房间成员总数，online=其中当前在线者（与 list 同口径，按 members SET 事实计数）。
+export const sentBroadcast = ({ from, id, online, count }) => L({ zh: `${from} 已发送广播（id=${id}）；${online}/${count} 在线。`, en: null })
+// p2p 回执标注收件人在线态。在线=已投递（信箱按 sid 存）。
 export const sentP2p = ({ from, to, id, expects_reply }) => L({
-  zh: expects_reply ? `${from} 已发送消息（id=${id}）给 ${to} 并要求回应。` : `${from} 已投递消息（id=${id}）给 ${to}。`,
+  zh: expects_reply ? `${from} 已发送消息（id=${id}）给 ${to}（在线）并要求回应。` : `${from} 已投递消息（id=${id}）给 ${to}（在线）。`,
   en: null,
 })
+// p2p 离线软回执（用户裁定，§send 在线态）：解析到了同伴但其离线——不投递（死 sid 信箱永不回收→投了是死信），明确告知未送达。
+export const sentP2pOffline = ({ from, to }) => L({ zh: `${from} 未投递——${to} 当前离线（消息未入队）；先用 list 查看在线同伴。`, en: null })
 export const missingFromSend = () => L({ zh: '缺少 from：请填入你在 SessionStart 收到的本会话别名。', en: null }) // send-core 自身防御契约；handler 现自动解析别名，实际不经此
-export const sentRoom = ({ from, rid, id }) => L({ zh: `${from} 已发送到房间 #${rid}（id=${id}）。`, en: null })
+export const sentRoom = ({ from, rid, id, online, count }) => L({ zh: `${from} 已发送到房间 #${rid}（id=${id}）；${online}/${count} 在线。`, en: null })
 export const missingToSend = () => L({ zh: '缺少 to：填 "broadcast" / "#房间名" / 某同伴别名。', en: null })
 export const messageTooLong = ({ len, max }) => L({ zh: `消息过长（${len}>${max} 字符）；请精简/拆分，或调高 MESSAGE_MAX_CHARS。`, en: null })
 export const broadcastTooFrequent = ({ wait, min }) => L({ zh: `广播过于频繁：请再等约 ${wait}s（已设 ${min}s 最小间隔）；紧急可改用点对点。`, en: null })

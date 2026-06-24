@@ -7,8 +7,8 @@ import { handlers, buildServer } from '../mcp/intercom-server.impl.mjs'
 import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
-import { registerActive } from './helpers.mjs'
-import { releaseAlias } from '../lib/alias-claim.mjs'
+import { registerActive, joinProject, seedSelfWithBeat } from './helpers.mjs'
+import { releaseAlias, claimAlias } from '../lib/alias-claim.mjs'
 import { noPeers, noMessages } from '../lib/messages.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -72,8 +72,29 @@ t('send 广播写文件', async () => {
 t('send 点对点校验在线并写 inbox/new', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
-  await handlers.send({ to: 'jade-owl', body: '私信' })
+  const out = await handlers.send({ to: 'jade-owl', body: '私信' })
   assert.equal((await listInboxNew('s2'))[0].body, '私信') // 信箱按收件 sid（jade-owl→s2）
+  assert.match(out, /在线/, '在线投递回执标注对方在线态')
+})
+t('send 解析到但离线的同伴 → 软回执、不写信箱（不死信）', async () => {
+  await registerActive('amber-fox', 's1') // 发送者在线
+  // jade-owl 别名可解析（claim）但其会话 s2 beat 陈旧 → 离线（不在 onlineAliases，但 resolveIdentity 仍解析）。
+  await claimAlias('jade-owl', 's2')
+  await seedSelfWithBeat('s2', { alias: 'jade-owl', session_id: 's2', ts: new Date().toISOString() }, 1000)
+  const out = await handlers.send({ to: 'jade-owl', body: '私信' })
+  assert.match(out, /未投递|离线/, '离线 → 明确「未投递」软回执，不抛错')
+  assert.doesNotMatch(out, /id=/, '未投递则回执无 id（无 row）')
+  assert.equal((await listInboxNew('s2')).length, 0, '不写信箱（避免死 sid 死信）')
+})
+t('广播回执带 <online>/<count> 在线计数（在线<总数 当有成员离线）', async () => {
+  await registerActive('amber-fox', 's1') // 在线成员
+  await joinProject('s1', 'amber-fox')
+  // jade-owl 加入项目室但离线（陈旧 beat）→ 计入 count、不计入 online。
+  await claimAlias('jade-owl', 's2')
+  await seedSelfWithBeat('s2', { alias: 'jade-owl', session_id: 's2', ts: new Date().toISOString() }, 1000)
+  await joinProject('s2', 'jade-owl')
+  const bc = await handlers.send({ to: 'broadcast', body: 'hi' })
+  assert.match(bc, /1\/2 在线/, '2 成员、1 在线 → 1/2')
 })
 t('send 别名回收后投递到当前持有者 sid（§2.1 alias→sid 路由）', async () => {
   // jade-owl 别名先由 s2-old 持有、释放后由 s2-new 回收；send 解析为当前持有者 sid，投到其信箱、不投旧 sid。
