@@ -297,3 +297,22 @@
 - **`on-stop` 投递顺序修正（复审 HIGH）**：原 `commit()`→`bumpChain()`→emit，若 `bumpChain` 这个网络写 reject 会跳 catch、exit 0 而**不投出已认领批次 → 丢**（at-most-once 下比 `pushOne` reject 更常见的丢失面）。改为 `commit()`→**emit**→`bumpChain()`（best-effort），续跑计数掉一次无害、绝不吞掉已投出的 block。续跑上限 defer 路径仍在 `commit()` 之前返回 → 不认领、不丢。
 
 全套 562/562 绿（新增 advanceWatermark CAS 赢/输、两面 commit 同批 CAS 去重、`pushOne` reject 现为丢失（原重投测试反转为 at-most-once）、claim-then-emit 源断言 等）。过独立对抗复审（SOUND；修 HIGH：on-stop bumpChain 排到 emit 之后、best-effort）。
+
+## ping-gated beat · online 诚实反映 channel 健康（06-25）
+
+> **强化 06-24「合并 `channel` 推送泵进 `chat`、存活收口单 beat 源」的同源主张**：那次合并断言「beat 与推送泵同进程 → online 诚实反映可收推送」，但**只靠同进程同寿推断、未证 channel 真通**——beat 写 Redis、推送写 stdout，若 server→client stdout 管道 wedged（CC 停读），beat 照跳 → 同伴谎报 ONLINE、其 advisory 锁永不回收。本次用后台实验钉死「真实 CC 即便 idle 也 ~2ms 应答 `server.ping()`、背压下 SDK request 在 timeout 准时 reject」（证据见 `exp/channel-liveness/FINDINGS.md`），据此把 beat 改为 **ping-gated**：每拍先 `server.ping()` 证 channel 通才打。
+
+### Changed
+- **beat 改为 ping-gated**（`startBeatLoop(server, sid)`）：每拍先 `channelHealthy(server)`——`server.ping()`（与 `pushOne` 走同一条 server-stdout→CC-stdin 管道）通才 `beat(sid)`。wedged channel → ping 在 `CHANNEL_PING_TIMEOUT_MS`（默认 5000ms）准时 reject（SDK timeout timer 在 `transport.send` 之前 armed，`dist/esm/shared/protocol.js`）→ 跳过本拍 → 连续 ~3 拍（45s `LIVENESS_TTL` 窗口）后会话如实翻 `DEAD`，presence/锁回收/GC 自动跟随。**下游零改动**——既有 `freshness < livenessTtl` 二态逻辑直接吸收。
+- **新增 `channelHealthy(server, timeoutMs)`**（`channel-server.impl.mjs`）：真 zod schema `z.object({}).passthrough()`（经 `_deps` 的 `z`，非手搓 shim——SDK 经 `safeParse(resultSchema,…)` 自由函数按 z3/z4 分派校验）；`try → true / catch → false`（超时/断连/任何错均视不健康）。
+- **新增 userConfig `CHANNEL_PING_TIMEOUT_MS`**（默认 5000ms，§13）：登记进选项表；`intOption` `>0` 守卫。
+
+### 已知取舍
+- **精度边界**：ping 证「传输层在读、管道可排空＝推送送得到」（**能收推送**轴），**不证** Claude 主循环在推进（**能动手**轴——idle CC 照样 ~2ms 应答 ping）。§10.1 天花板就此**收窄到仅「能动手」轴**：「channel wedged」子轴已诚实，「主循环卡死但 channel 通」仍判 ONLINE（idle/busy 字段仍恒 NULL）。
+- **锁松弛**：channel wedged 但进程活的持有者 45s 后翻 DEAD → 其锁被回收（消灭「stdout 不通却永久持锁」的死锁，自动化 `LOCK_MAX_HOLD_TTL` 钝器的 channel 子轴）；代价是 at-most-one-holder 松弛——wedged 持有者若恢复仍以为持锁、而锁已被同伴接走（分区双持窗口）。本轮仅文档化（§10.1），`lockHeldByMe` 恢复后重核列为未来加固。
+- `beat()` 自身仍非超时保护（Redis `eval` 理论上可挂）——pre-existing、与本次正交。
+
+### 工程
+- 单次慢 ping 不误判健康会话离线：45s/3-beat 窗口本就需 ~3 连续失败才翻 DEAD（固有 3-strike 容差），故 5000ms 单样本门 + 此窗口已足，无需显式 K-of-M 状态。
+
+全套 575/575 绿（新增 mcp-beat 健康/不健康/恢复三态 + channelHealthy 布尔契约 + **必做背压集成测试**：真 `Server`+`PassThrough`，CC 停读→ping 在 ~timeout reject→false，验 timer 独立于 send 的 drain 阻塞、且 `PING_OK` 真 schema 走通真 SDK `safeParse`）。过独立对抗复审（3 blocker：真 schema 非手搓 shim、5000ms+45s 窗口吸收单次慢 ping、背压集成测试必做——均已并入）。
