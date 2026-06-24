@@ -230,7 +230,7 @@ t('pump 唤醒门：纯 wake=false 广播 → 一条不推，且单游标不前�
 })
 
 // ── HIGH A3：逐条 await-resolve 后立即提交，任一 reject 停在其前、水位不越过、下轮重试不双显。 ──
-t('pump 逐条提交：中间一条 reject → 停在其前，单游标只到前一条；下轮重试不双显', async () => {
+t('pump claim-then-emit：中间一条 reject → 该条已认领却未投出 = 丢失（at-most-once，非重投）', async () => {
   const sid = 'sid-reject'
   await writeSelf(sid, 'amber-fox')
   await joinProjectRoom({ sid, alias: null })
@@ -241,17 +241,17 @@ t('pump 逐条提交：中间一条 reject → 停在其前，单游标只到前
   const server = buildServer()
   const sent = spyNotificationsRejecting(server, ['01B'])
   await pump(server, sid, 'amber-fox')
-  // A resolve → 推+提交；B reject → 停（C 不再尝试本轮）。
-  assert.deepEqual(sent.map((n) => n.params.meta.id), ['01A', '01B'], 'A 推成功、B 尝试即 reject、C 本轮不推')
-  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 1, '单游标只推进到 A(_order=1)，不越过 reject 的 B')
-  // 下一轮：传输恢复（全 resolve）。B、C 重试，A 不重推（水位已过）。
+  // A：CAS 抢到 → 投成功；B：CAS 抢到（游标→2）→ pushOne reject → 停（B 已认领、未投出 = 丢）；C 本轮不到。
+  assert.deepEqual(sent.map((n) => n.params.meta.id), ['01A', '01B'], 'A 投成功、B 尝试即 reject、C 本轮不到')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 2, '游标已越过 B(_order=2)——claim-then-emit：认领在投之前')
+  // 下一轮（传输恢复）：游标已过 B → **B 不再重投（已丢，at-most-once）**；只投 C。
   const sent2 = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
-  assert.deepEqual(sent2.map((n) => n.params.meta.id), ['01B', '01C'], '下轮只重试 B、C（A 不双显）')
-  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 3, '全 resolve 后单游标推进到 C(_order=3)')
+  assert.deepEqual(sent2.map((n) => n.params.meta.id), ['01C'], '只投 C；B 已认领过、永不重投（reject 即丢，契约翻转为 at-most-once）')
+  assert.equal(await readRoomWatermark(sid, PROJECT_RID), 3, '游标推进到 C(_order=3)')
 })
 
-t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不双显', async () => {
+t('pump claim-then-emit：私信 reject → 已 claim(移出 new)却未投出 = 丢失（非留 new 重投）', async () => {
   const sid = 'sid-dmreject'
   await writeSelf(sid, 'amber-fox')
   await seedInboxNew('sid-dmreject', { id: '01D', ts: 't', from: 'jade-owl', to: 'amber-fox', body: 'dm', reply_to: null, wake: true })
@@ -259,12 +259,13 @@ t('pump 逐条提交：私信 reject → 不 claim、留 new、下轮重试不�
   const sent1 = spyNotificationsRejecting(server, ['01D'])
   await pump(server, sid, 'amber-fox')
   assert.equal(sent1.length, 1, '尝试推一次')
-  assert.deepEqual((await listInbox('sid-dmreject', 'new')).map((m) => m.id), ['01D'], 'reject → 不 claim，仍在 new')
-  // 下轮恢复：重试 claim 成功、移出 new。
+  // claim-then-emit：先 claim(new→cur) 再 pushOne；reject → 01D 已在 cur（认领）却未投出 = 丢。
+  assert.deepEqual((await listInbox('sid-dmreject', 'new')).map((m) => m.id), [], 'claim 在投之前 → 已移出 new')
+  assert.deepEqual((await listInbox('sid-dmreject', 'cur')).map((m) => m.id), ['01D'], '在 cur（已认领）；但未投出 = 丢')
+  // 下轮恢复：new 已空 → 不再扫到 01D → **不重投（已丢，at-most-once）**。
   const sent2 = spyNotifications(server)
   await pump(server, sid, 'amber-fox')
-  assert.equal(sent2.length, 1, '下轮重试推一次（不双显——上轮未 claim，本轮才 claim）')
-  assert.deepEqual((await listInbox('sid-dmreject', 'new')).map((m) => m.id), [], '本轮 claim(true) → 移出 new')
+  assert.equal(sent2.length, 0, '下轮无可投：01D 已认领过、永不重投（reject 即丢）')
 })
 
 t('pump 初始化基线：join 把单游标设为加入瞬间广播 max（不重放积压）', async () => {
@@ -284,14 +285,15 @@ t('pump 初始化基线：join 把单游标设为加入瞬间广播 max（不重
   assert.equal(await readRoomWatermark(sid, PROJECT_RID), 2, '单游标推进到新广播 _order')
 })
 
-// 源结构断言：channel-server 确实逐条 await-resolve 后提交（HIGH A3 命门），保持诚实。
-t('源断言：pump 逐条 await pushOne 后再 advance 单游标/claim（非批量末尾一次）', () => {
+// 源结构断言：channel-server 确实是 claim-then-emit（先 CAS 认领、抢到才 pushOne），保持诚实。
+t('源断言：pump claim-then-emit（先 advanceWatermark/claim 抢到、才逐条 await pushOne）', () => {
   const src = readFileSync(
     join(dirname(fileURLToPath(import.meta.url)), '..', 'mcp', 'channel-server.impl.mjs'),
     'utf8')
   assert.match(src, /await pushOne\(server, it\.m\)/, '应逐条 await pushOne')
-  assert.match(src, /advanceWatermark\(sid, it\.rid, it\.m\._order\)/, '房间 resolve 后逐条 advance 单游标（原子单调 max）')
-  assert.match(src, /claim\(sid, it\.m\.id, !!it\.m\.wake\)/, '私信 resolve 后按其 wake claim')
+  // 认领在投之前：CAS 守卫 `if (!(await advanceWatermark(...))) continue` / `if (!(await claim(...))) continue`，抢到才投。
+  assert.match(src, /if \(!\(await rs\.advanceWatermark\(sid, it\.rid, it\.m\._order\)\)\) continue/, '房间：CAS 抢到才投、输者跳过')
+  assert.match(src, /if \(!\(await ms\.claim\(sid, it\.m\.id, !!it\.m\.wake\)\)\) continue/, '私信：CAS claim 抢到才投、输者跳过')
 })
 
 // ── 阶段 A2a：pump 触发从 fsWatch 迁到 Redis keyspace 通知（+ 短轮询兜底）。 ──

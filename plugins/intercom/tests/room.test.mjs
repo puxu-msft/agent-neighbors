@@ -112,15 +112,16 @@ t('addMemberWithBaseline：真新增写基线+反向、重复 add 不重写基�
 })
 
 // ── 投递游标重设计：单游标原子单调 max + 迁移回落 ──
-t('advanceWatermark 原子单调 max：低值不覆高值、不回退、null no-op', async () => {
+t('advanceWatermark 原子 CAS：抢到返 true / 输返 false；低值不回退、null no-op（跨面去重原语）', async () => {
   await rs().register('dev')
   await rs().writeWatermark('s1', 'dev', 5)
-  await rs().advanceWatermark('s1', 'dev', 3) // 低值（模拟跨锁交错的旧值）
-  assert.equal(await rs().readWatermark('s1', 'dev'), 5, '低值不回退（防 channel/hook 跨锁 RMW 互覆）')
-  await rs().advanceWatermark('s1', 'dev', 8) // 高值
+  assert.equal(await rs().advanceWatermark('s1', 'dev', 3), false, '低值（≤cur）→ CAS 输、返 false（另一面已越过 → 该跳过不投）')
+  assert.equal(await rs().readWatermark('s1', 'dev'), 5, '低值不回退')
+  assert.equal(await rs().advanceWatermark('s1', 'dev', 8), true, '高值 → CAS 抢到、返 true（应投这条）')
   assert.equal(await rs().readWatermark('s1', 'dev'), 8, '高值前进')
-  await rs().advanceWatermark('s1', 'dev', null) // null → no-op
-  assert.equal(await rs().readWatermark('s1', 'dev'), 8, 'null no-op')
+  assert.equal(await rs().advanceWatermark('s1', 'dev', 8), false, '同值（=cur）→ CAS 输、返 false（已被认领，不双投）')
+  assert.equal(await rs().advanceWatermark('s1', 'dev', null), false, 'null → no-op、返 false')
+  assert.equal(await rs().readWatermark('s1', 'dev'), 8, 'null no-op 不动游标')
 })
 
 t('readWatermark 迁移回落：单键缺 → min(旧 chan, 旧 hook)，write-through 落单键、删旧对', async () => {

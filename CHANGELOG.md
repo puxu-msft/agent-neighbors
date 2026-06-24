@@ -285,3 +285,15 @@
 - **`readWatermark` 自愈迁移**：单游标键缺失 → 回退 `min(旧 chan, 旧 hook)`、经**原子单调 max** 播种新单键（非裸 set，防与并发 advance 竞态回退）、删旧对、回读。不依赖部署次序；水位 best-effort/可重建，最坏一次性有界重投 `(min,max]` 间隙、绝不丢。
 
 全套 561/561 绿（新增 advanceWatermark 原子 max 不回退、迁移回退、唤醒门 no-op、piggyback、跨面稳态不重投、`list` 待处理块只读/计数/最近 3 上限 等不变量；全仓旧双水位/分轨测试迁移到新语义）。过独立对抗复审（修 M1 迁移原子播种 + L1 残留 claim 按自身 wake；H1 跨面并发最坏重一次据实记入契约）。
+
+## 投递改 claim-then-emit · 契约由 at-least-once 翻转为 at-most-once（06-25）
+
+> **承上条单游标统一的收尾抉择**：上条把 channel/钩子两面收口到一个共享游标后，二者仍是 emit-before-commit（先投后推进），并发同扫一条未推进消息时最坏**重复投递一次**（at-least-once，绝不丢）。本次据「`pushOne` reject 罕见≈断连（channel 未启用是静默 resolve、非 reject），且 `withKeyLock` 仅进程内、无法跨「MCP-server 进程的 pump」与「独立钩子进程」串行化」的事实，把投递翻转为 **claim-then-emit**：每条**先经 Redis 原子 CAS 认领、抢到才投**。
+
+### Changed
+- **emit-before-commit → claim-then-emit（跨进程去重唯一可行机制）**：`advanceWatermark` 改为**原子 CAS**（`if order>cur then set;return won else lost`），私信 `claim` 本就单胜出返赢/输。pump 与钩子对每条**先认领**（房间 advanceWatermark / 私信 claim）、**只有赢家 emit、输家跳过**——两个进程的两个投递面抢同一条时由 Redis CAS 仲裁出唯一投递者，**绝不重复**。
+- **契约翻转 at-least-once → at-most-once**：代价是认领者若随后 emit 失败（`pushOne` reject，或进程崩在认领与 emit 之间），该条**已认领却未投出 → 丢失**（游标已推进/已移 cur，另一面 CAS 已输不补、单调游标不可回退）。权衡：reject 罕见且≈会话终态，选「**绝不重**」优于「绝不丢」；消息仍在房间史、可 `query` 补读。
+- **`pushOne` 注释纠错**：原注释「未启用 channel → 抛」**错误**；实测 SDK `notification()` 写入 stdout 即 resolve、不等 CC 渲染——**CC 未启用 channel 是静默丢弃式 resolve、非 reject**，仅真传输故障（管道断≈断连）才 reject。
+- **`on-stop` 投递顺序修正（复审 HIGH）**：原 `commit()`→`bumpChain()`→emit，若 `bumpChain` 这个网络写 reject 会跳 catch、exit 0 而**不投出已认领批次 → 丢**（at-most-once 下比 `pushOne` reject 更常见的丢失面）。改为 `commit()`→**emit**→`bumpChain()`（best-effort），续跑计数掉一次无害、绝不吞掉已投出的 block。续跑上限 defer 路径仍在 `commit()` 之前返回 → 不认领、不丢。
+
+全套 562/562 绿（新增 advanceWatermark CAS 赢/输、两面 commit 同批 CAS 去重、`pushOne` reject 现为丢失（原重投测试反转为 at-most-once）、claim-then-emit 源断言 等）。过独立对抗复审（SOUND；修 HIGH：on-stop bumpChain 排到 emit 之后、best-effort）。

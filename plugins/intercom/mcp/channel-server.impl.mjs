@@ -13,13 +13,16 @@ import { getRedisClient, redisPrefix, keyspaceChannelPrefix } from '../lib/stora
 //
 // 投递游标统一（§3/§7）+ B2：channel 与 hook **共享 scanPending 抓取**，wake 只决定唤醒、不再路由：
 //   channel 本轮**有可投 wake:true** 才投——并捎带本批一切 wake:false 积压（piggyback）；全 wake:false → no-op（留给钩子）。
-//   - 房间（含项目室 __project__/广播）：per-(sid,rid) **单游标** room:cur:<sid>:<rid>（advanceWatermark 原子单调 max，
+//   - 房间（含项目室 __project__/广播）：per-(sid,rid) **单游标** room:cur:<sid>:<rid>（advanceWatermark 原子 CAS，
 //     channel 与 hook 共写、不回退）。B2 后**无独立 broadcast 专路**——__project__ 是本会话成员房间集里被扫的一员。
-//   - 私信：maildir per-message claim（new→cur，幂等、跨轨天然安全）——channel 投出即 claim、hook 不再扫到（稳态不重投）。
-//   - **逐条 await-resolve 后立即提交**（§4 / HIGH A3）：每条先 await notification() resolve，再提交
-//     （房间→advanceWatermark 到该条 _order；私信→claim(按该条 wake)）；任一条 reject 即停在它之前（reject 那条下轮重试）。
+//   - 私信：maildir per-message claim（new→cur，单胜出原子 CAS）——claim-then-emit：抢到才投，跨进程绝不重复。
+//   - **claim-then-emit**（§4 / §8）：每条**先原子 CAS 认领**（房间 advanceWatermark / 私信 claim，返回赢/输）、**抢到才 await pushOne**；
+//     CAS 输（另一面已认领）→ 跳过。任一条 pushOne reject 即停在它之前——该条已认领却未投出 → **丢失**（at-most-once；reject 罕见≈断连）。
 
-// 单条推送：await notification() resolve 即「已投递」。reject（未启用 channel / 传输异常）→ 抛，调用方停在其前。
+// 单条推送：`server.server.notification()` 把通知**写进 stdout 即 resolve**——不等 CC 确认/渲染（SDK protocol.js：
+// assertNotificationCapability 过后走 transport.send，stdio 写完即 resolve）。故 **CC 未启用 channel（未打补丁）时
+// 通知照写、CC 收到后静默丢弃，调用方这里仍 resolve、不 reject**。**仅真·传输故障**（stdout 管道断＝CC 断连，
+// 此时 exitOnDisconnect 正让 server 退出）才 reject → 抛，调用方停在其前。即 reject 罕见、≈断连终态。
 async function pushOne(server, m) {
   await server.server.notification({
     method: 'notifications/claude/channel',
@@ -30,32 +33,33 @@ async function pushOne(server, m) {
 // 推送泵：经 scanPending 抓取本会话**一切待告知**（私信 new + 成员房间集含项目室 __project__=广播，两类 wake），
 // 应用**唤醒门**后按 _order 全序逐条处理、resolve 后即提交。投递游标统一（§3/§7）：channel 与 hook 共享 scanPending，
 // 房间用 per-(sid,rid) **单游标**（advanceWatermark 原子单调 max 前进）。
-// 唤醒门（核心）：仅本轮**有可投的 wake:true** 才投递并前进游标——并捎带本批一切 wake:false 积压（piggyback）；
-//   全 wake:false → no-op（不投/不前进/不 claim），裸 wake:false 不唤醒空闲 agent、留给钩子补课（绝不前进游标，否则钩子见 ≤游标→漏投）。
+// 唤醒门（核心）：仅本轮**有可投的 wake:true** 才投递——并捎带本批一切 wake:false 积压（piggyback）；
+//   全 wake:false → no-op（不投/不认领），裸 wake:false 不唤醒空闲 agent、留给钩子补课。
 // H2（self-skip sid 化，§17）：自跳过/越过按 `m.from_sid === sid`（会话稳定身份，别名可回收复用故不按展示名）。
 export async function pump(server, sid, alias) {
   if (!alias) return
-  // 经 per-sid 锁串行所有泵运行：pump 在 read→write 间有 await，多次 fire-and-forget 调用可能交错；
-  // 锁让同 sid 并发调用排队而非交错。游标前进经 advanceWatermark 原子单调 max，跨锁（与 hook 的 commit:sid）亦不回退。
+  // 经 per-sid 进程内锁串行同进程内的并发泵运行（fire-and-forget 多次触发去抖后仍可能交错）。
+  // **跨进程**（pump 与 hook 钩子进程）去重不靠锁——靠每条一次原子 CAS 认领（advanceWatermark/claim 返回赢/输）。
   return withKeyLock(`pump:${sid}`, async () => {
     const ms = getMessageStore()
     const rs = getRoomStore()
     const { items } = await scanPending(sid) // 共享抓取：{ m, rid|null, skip(自发), residue(私信残留) }，按 _order 升序
-    // 唤醒门：本轮有可投的 wake:true（非自、非残留）才投递+前进；否则 no-op（留给钩子）。
+    // 唤醒门：本轮有可投的 wake:true（非自、非残留）才投；否则 no-op（留给钩子）。
     if (!items.some((it) => it.m.wake && !it.skip && !it.residue)) return
-    // 逐条 await-resolve 后即提交（§4）：房间→advanceWatermark 原子推进到该条 _order（含越过自发 skip）；
-    //   私信→claim(按该条 wake)。任一条 reject 即停在其前（下轮重试）。
+    // **claim-then-emit**（§8）：每条先原子 CAS 认领（房间 advanceWatermark / 私信 claim），**抢到才 pushOne**；
+    //   CAS 输（另一面已认领）→ 跳过、不投（跨进程去重）。任一条 pushOne reject 即停在其前——
+    //   该条**已认领却未投出 → 丢失**（at-most-once；reject 罕见≈断连终态，§8 决策选「绝不重」优于「绝不丢」）。
     let stopped = false
     for (const it of items) {
       if (stopped) break
       if (it.rid !== null) { // 房间
-        if (it.skip) { await rs.advanceWatermark(sid, it.rid, it.m._order); continue } // 自发：不投，越过水位
-        try { await pushOne(server, it.m) } catch { stopped = true; break } // reject：停在其前
-        await rs.advanceWatermark(sid, it.rid, it.m._order) // resolve 后即推进单游标（原子单调 max）
+        if (it.skip) { await rs.advanceWatermark(sid, it.rid, it.m._order); continue } // 自发：不投，越过游标
+        if (!(await rs.advanceWatermark(sid, it.rid, it.m._order))) continue // CAS 输：另一面已认领 → 跳过
+        try { await pushOne(server, it.m) } catch { stopped = true; break } // 抢到才投；reject→停（这条已认领、丢）
       } else { // 私信
         if (it.residue) continue // 崩溃残留：不投（钩子自愈 claim），pump 不动
-        try { await pushOne(server, it.m) } catch { stopped = true; break } // reject：停（不 claim，下轮重试）
-        await ms.claim(sid, it.m.id, !!it.m.wake) // 投出即 claim（按该条 wake），hook 不再扫到（稳态不重投；并发窗口最坏重一次，§8 容忍内）
+        if (!(await ms.claim(sid, it.m.id, !!it.m.wake))) continue // CAS 输（另一面已 claim）→ 跳过
+        try { await pushOne(server, it.m) } catch { stopped = true; break } // 抢到才投；reject→停（这条已 claim、丢）
       }
     }
   })

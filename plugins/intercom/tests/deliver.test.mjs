@@ -79,6 +79,18 @@ t('commit 推进游标 + new→cur，二次为空（幂等）', async () => {
   assert.equal((await listInbox('s1', 'cur')).length, 1)
   assert.equal((await collectPending('s1')).messages.length, 0)
 })
+t('collectPending commit = claim-then-collect：两次 commit 同一批 → 第一次抢到、第二次空（CAS 跨面去重）', async () => {
+  // 模拟 channel/hook 两面**各自 scan 到同一批未认领消息**后并发 commit：每条一次原子 CAS 认领，只第一面抢到。
+  await joinProjectRoom({ sid: 's1', alias: null })
+  await pubB(msg('01A', 'jade-owl', 'broadcast', 'hi'))      // 房间（单游标 CAS）
+  await pubInbox('s1', msg('01C', 'jade-owl', 'amber-fox', '私信')) // 私信（maildir claim CAS）
+  const a = await collectPending('s1')
+  const b = await collectPending('s1') // 两面都扫到同一批（commit 尚未发生）
+  const wonA = await a.commit()
+  const wonB = await b.commit()
+  assert.deepEqual(wonA.map((m) => m.body).sort(), ['hi', '私信'].sort(), '第一面 commit 抢到全部（房间 + 私信各 CAS 赢）')
+  assert.deepEqual(wonB, [], '第二面 commit 全 CAS 输（已被第一面认领）→ 空、绝不重投')
+})
 // (删) FS maildir 两步 claim 崩溃残留对账（new∩cur 自愈 + O_EXCL 两步崩溃）属 FS 特有；
 // Redis claim 是单 Lua 原子搬移、永不 new∩cur（见 lib/deliver.mjs：curIds 与 new 恒不相交，自愈支恒不入），
 // 故「崩溃残留对账·new∩cur 自愈」「stranded-only 即时自愈」两用例在 Redis 下 vacuous，删除。

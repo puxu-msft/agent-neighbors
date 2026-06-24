@@ -67,9 +67,11 @@ if added == 1 then
 end
 return {added, baseline}
 `
-// 单游标原子单调 max 前进（投递游标重设计 load-bearing）：channel(pump:sid 锁) 与 hook(commit:sid 锁) 两把不同锁
-// 写同一游标，必须 Redis 端原子 max——否则 JS-RMW 跨锁交错会回退→重投。同语义原子 max 多写者良性（非 §151
-// 「异语义合一键 last-write-wins」灾难，那是双显+永不 GC；此处单语义单调收敛、不回退）。order 恒整数 seq → 字符串拼接无小数。
+// 单游标原子 CAS 前进（投递游标重设计 load-bearing + claim-then-emit 去重）：channel(pump:sid 锁) 与 hook(独立钩子进程)
+// 是**两个进程**——`withKeyLock` 仅进程内互斥、对它们无效，故跨面去重唯一可行机制是**这段 Redis 端原子 CAS**：
+//   `if order > cur then set; return 1（我抢到、应投）else return 0（已被另一面越过、应跳过）`。
+// 「commit 失败（返 0）→ 游标已被改 → 不投这条」正是另一面的「赢者」已认领。同语义单调 max、永不回退（非 §151 异语义灾难）。
+// order 恒整数 seq → 字符串拼接无小数。返回 1=本调用前进了（赢）/ 0=未前进（cur 已 ≥ order，输）。
 const ADVANCE_WATERMARK_LUA = `
 local cur = redis.call('GET', KEYS[1])
 local curOrder = -1
@@ -78,8 +80,8 @@ if cur then
   if ok and d and d.order ~= nil then curOrder = tonumber(d.order) end
 end
 local n = tonumber(ARGV[1])
-if n > curOrder then redis.call('SET', KEYS[1], '{"order":' .. n .. '}') end
-return n
+if n > curOrder then redis.call('SET', KEYS[1], '{"order":' .. n .. '}'); return 1 end
+return 0
 `
 
 export function createRedisRoomStore() {
@@ -217,11 +219,13 @@ export function createRedisRoomStore() {
       }
       return decodeWatermark(await c.get(roomCurKey(s, r)))
     },
-    // 原子单调 max 前进单游标（生产投递路径：channel pump / hook commit 皆经此）。order=null → no-op。
+    // 原子 CAS 前进单游标（生产投递 claim 路径）。返回 true=本调用抢到（cur<order，应投这条）/ false=已被另一面越过（应跳过）。
+    // order=null → no-op 返 false。自发/越过-skip 场景调用方忽略返回值（无论赢输，调用后 cur≥order）。
     async advanceWatermark(sid, rid, order) {
-      if (order == null) return
+      if (order == null) return false
       const c = await getRedisClient()
-      await c.eval(ADVANCE_WATERMARK_LUA, { keys: [roomCurKey(String(sid), assertRid(rid))], arguments: [String(order)] })
+      const r = await c.eval(ADVANCE_WATERMARK_LUA, { keys: [roomCurKey(String(sid), assertRid(rid))], arguments: [String(order)] })
+      return Number(r) === 1
     },
     // 裸写单游标（测试种子 / 基线场景；生产前进一律用 advanceWatermark 以保原子单调）。
     async writeWatermark(sid, rid, order) {

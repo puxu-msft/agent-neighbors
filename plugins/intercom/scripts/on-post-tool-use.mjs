@@ -22,8 +22,9 @@ try {
   // 同步 handler（§8.2），reply 已消解为线程化标记（§8.1）——本钩子不再注入 lock-progress / reply-timeout / re-arm。
   const { messages, commit } = await collectPending(sid)
   if (messages.length === 0) process.exit(0)
-  await commit() // 推进房间单游标 + claim 私信
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: formatMessages(messages) } }))
+  const delivered = await commit() // claim-then-collect：CAS 认领，返回抢到的（另一面并发抢走的不在内）
+  if (delivered.length === 0) process.exit(0) // 全被 channel 并发认领 → 无可投
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: formatMessages(delivered) } }))
   process.exit(0) // 显式收尾：redis 后端的开放 socket 吊住事件循环，须主动退出
 } catch (e) {
   process.stderr.write(`[intercom on-post-tool-use] ${e?.message ?? e}\n`)
