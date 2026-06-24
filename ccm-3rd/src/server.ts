@@ -1,0 +1,132 @@
+import { Store } from "./store";
+import { Session } from "./session";
+import { makeIdGen } from "./ids";
+import { formatSse, heartbeat } from "./sse";
+import type { MaEvent, SessionObj } from "./types";
+
+type Live = { session: Session; subscribers: Set<(e: MaEvent) => void> };
+
+const ERR = (status: number, type: string, message: string) =>
+  Response.json({ type: "error", error: { type, message }, request_id: "req_local" }, { status });
+
+export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
+  const store = new Store();
+  const ids = makeIdGen(opts.salt ?? "loc");
+  const now = () => new Date().toISOString();
+  const live = new Map<string, Live>();
+
+  async function readJson(req: Request): Promise<any> {
+    try { return await req.json(); } catch { return null; }
+  }
+
+  async function handle(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const p = url.pathname;
+    const m = req.method;
+
+    if (m === "POST" && p === "/v1/agents") {
+      const b = await readJson(req);
+      if (!b?.name || !b?.model) return ERR(400, "invalid_request_error", "name and model are required");
+      const obj = { type: "agent", id: ids("agent"), name: b.name, model: b.model, system: b.system, tools: b.tools, version: "1", created_at: now() } as const;
+      store.putAgent(obj);
+      return Response.json(obj);
+    }
+
+    let mm = p.match(/^\/v1\/agents\/([^/]+)$/);
+    if (m === "GET" && mm) {
+      const a = store.getAgent(mm[1]);
+      return a ? Response.json(a) : ERR(404, "not_found_error", "agent not found");
+    }
+
+    if (m === "POST" && p === "/v1/environments") {
+      const b = (await readJson(req)) ?? {};
+      const obj = { type: "environment", id: ids("env"), name: b.name, config: { type: "cloud" }, created_at: now() } as const;
+      store.putEnv(obj);
+      return Response.json(obj);
+    }
+
+    mm = p.match(/^\/v1\/environments\/([^/]+)$/);
+    if (m === "GET" && mm) {
+      const e = store.getEnv(mm[1]);
+      return e ? Response.json(e) : ERR(404, "not_found_error", "environment not found");
+    }
+
+    if (m === "POST" && p === "/v1/sessions") {
+      const b = await readJson(req);
+      if (!b?.agent || !b?.environment_id) return ERR(400, "invalid_request_error", "agent and environment_id are required");
+      const id = ids("session");
+      const obj: SessionObj = { type: "session", id, status: "idle", created_at: now(), updated_at: now(), archived_at: null, environment_id: b.environment_id, agent: b.agent, resources: [], metadata: b.metadata ?? {} };
+      store.putSession(obj);
+      const subscribers = new Set<(e: MaEvent) => void>();
+      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids as any, now, onEvent: (e) => {
+        store.appendEvent(id, e);
+        if (e.type === "session.status_running") obj.status = "running";
+        if (e.type === "session.status_idle") obj.status = "idle";
+        if (e.type === "session.status_terminated") obj.status = "terminated";
+        for (const s of subscribers) s(e);
+      } });
+      session.start();
+      live.set(id, { session, subscribers });
+      return Response.json(obj);
+    }
+
+    mm = p.match(/^\/v1\/sessions\/([^/]+)$/);
+    if (m === "GET" && mm) {
+      const s = store.getSession(mm[1]);
+      return s ? Response.json(s) : ERR(404, "not_found_error", "session not found");
+    }
+
+    mm = p.match(/^\/v1\/sessions\/([^/]+)\/archive$/);
+    if (m === "POST" && mm) {
+      const s = store.getSession(mm[1]);
+      if (!s) return ERR(404, "not_found_error", "session not found");
+      live.get(mm[1])?.session.stop();
+      s.status = "terminated"; s.archived_at = now();
+      return Response.json(s);
+    }
+
+    mm = p.match(/^\/v1\/sessions\/([^/]+)\/events\/stream$/);
+    if (m === "GET" && mm) {
+      const l = live.get(mm[1]);
+      if (!l) return ERR(404, "not_found_error", "session not found");
+      const stream = new ReadableStream({
+        start(ctrl) {
+          const enc = new TextEncoder();
+          const push = (e: MaEvent) => ctrl.enqueue(enc.encode(formatSse(e.type, e)));
+          l.subscribers.add(push);
+          const hb = setInterval(() => ctrl.enqueue(enc.encode(heartbeat())), 15000);
+          req.signal.addEventListener("abort", () => { clearInterval(hb); l.subscribers.delete(push); try { ctrl.close(); } catch {} });
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" } });
+    }
+
+    mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
+    if (m === "POST" && mm) {
+      const l = live.get(mm[1]);
+      if (!l) return ERR(404, "not_found_error", "session not found");
+      const b = await readJson(req);
+      const events = b?.events ?? [];
+      for (const ev of events) {
+        if (!["user.message", "user.interrupt", "interrupt"].includes(ev.type))
+          return ERR(400, "invalid_request_error", `unsupported event type: ${ev.type}`);
+        const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev };
+        store.appendEvent(mm[1], echoed);
+        for (const s of l.subscribers) s(echoed);
+        await l.session.send(ev);
+      }
+      return Response.json({ ok: true });
+    }
+
+    mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
+    if (m === "GET" && mm) {
+      const limit = Number(url.searchParams.get("limit") ?? "1000");
+      const page = Number(url.searchParams.get("page") ?? "0");
+      return Response.json({ data: store.listEvents(mm[1], { limit, page }) });
+    }
+
+    return ERR(404, "not_found_error", "unknown route");
+  }
+
+  return { fetch: handle, store };
+}
