@@ -110,15 +110,16 @@ export async function gcDeadSessions(now = Date.now(), retentionMs = DEAD_SESSIO
   }
 }
 
-// 兜底回收死别名认领（AliasStore）。复用 alias-claim 的 isClaimReclaimable + lease 守卫删除,与自愈回收逐字
-// 同级（Redis 强原子）。**listClaims 驱动**（非 listFresh 迭代）→ 够到孤儿认领:claim 后崩溃未
-// writeSelf 者（认领键存在、永无 self 记录 → listFresh 永不产出）、或 self 已被 gcDeadSessions 删除的残留键。
-// lease 守卫保别名复用:被新会话以新 lease 重认领 → release(casDelete) 不符 → no-op。幂等:已被偷/已删 → no-op。
+// 兜底回收死别名注册字段（AliasStore HASH）。复用 alias-claim 的 isClaimReclaimable + version 守卫删除，与自愈
+// 回收逐字同级（Redis 强原子）。**listClaims 驱动**（HGETALL，非 listFresh 迭代）→ 够到孤儿注册:claim 后崩溃未
+// writeSelf 者（注册字段存在、永无 self 记录 → listFresh 永不产出）、或 self 已被 gcDeadSessions 删除的残留字段。
+// version 守卫保别名复用:被新会话抢占后字段 version 已递增 → releaseIfVersion(entry.version) 不符 → no-op。
+// 幂等:已被偷/已删 → no-op。阶段4：HASH 化后逐字段查 aliveStateBySid(entry.sid)===DEAD（内部身份收口 sid）。
 export async function gcAliasClaims(now = Date.now()) {
   const as = getAliasStore()
-  for (const { id: alias, obj } of await as.listClaims()) {
-    if (await isClaimReclaimable(obj, alias, now)) {
-      try { await as.release(alias, obj.lease) } catch { /* 畸形/并发已删忽略 */ }
+  for (const entry of await as.listClaims()) {
+    if (await isClaimReclaimable(entry, now)) {
+      try { await as.releaseIfVersion(entry.alias, entry.version) } catch { /* 畸形/并发已删忽略 */ }
     }
   }
 }

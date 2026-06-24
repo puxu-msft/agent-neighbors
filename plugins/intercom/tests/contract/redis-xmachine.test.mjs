@@ -83,8 +83,8 @@ t('存活用服务端 TIME：beat_ts 为服务端 epoch-ms 数值，跨机 fresh
 
 t('别名跨机唯一：A 认领 shared-name 后 B 认领同名被挡', async () => {
   await liveSession('sA', 'shared-name') // A 活着且持有该别名认领
-  assert.equal(await claimAlias('shared-name', 'sA'), true)
-  assert.equal(await claimAlias('shared-name', 'sB'), false, '活会话占用的别名跨机不可重认领')
+  assert.equal((await claimAlias('shared-name', 'sA')).ok, true)
+  assert.equal((await claimAlias('shared-name', 'sB')).ok, false, '活会话占用的别名跨机不可重认领')
 })
 
 t('wake 跨机：A 给 B 发 wake:true 私信 → 落入 B 的 sid 信箱（channel 投递目标）', async () => {

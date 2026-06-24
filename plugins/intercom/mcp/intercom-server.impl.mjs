@@ -224,7 +224,7 @@ export const handlers = {
     const t = text ?? ''
     const max = statusMaxChars() // 0=不限（默认信任）
     if (max > 0 && t.length > max) throw new Error(statusTooLong({ len: t.length, max }))
-    await setStatus(sessionId(), from, t) // status 按 sid keyed（§2.1）；并入 self 主记录（self 已有 alias，不再单存）
+    await setStatus(sessionId(), t) // status 按 sid keyed（§2.1）；并入 self 主记录（self 已有 alias，不再单存）
     return statusUpdated(from)
   },
   async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {

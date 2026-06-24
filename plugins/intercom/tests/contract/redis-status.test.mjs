@@ -37,7 +37,7 @@ const t = (name, fn) => test(name, { skip: skipReason }, fn)
 t('setStatus 经端口落 Redis self.status 字段；getStatus 跨机读；不存在→null', async () => {
   // 阶段3：status 并入 self 主记录（status_text/status_ts），按 sid keyed；依附已注册 self。
   await getSessionStore().register('s-amber', { alias: 'amber-fox', session_id: 's-amber', state: 'active' })
-  await setStatus('s-amber', 'amber-fox', '写测试')
+  await setStatus('s-amber', '写测试')
   const c = await getRedisClient()
   const raw = await c.get(`${redisPrefix()}session:self:s-amber`)
   assert.ok(raw, 'self 主记录应真落 Redis session:self:<sid>')
@@ -53,12 +53,12 @@ t('setStatus 经端口落 Redis self.status 字段；getStatus 跨机读；不�
 
 t('setStatus 覆盖更新', async () => {
   await getSessionStore().register('s-amber', { alias: 'amber-fox', session_id: 's-amber', state: 'active' })
-  await setStatus('s-amber', 'amber-fox', '一')
-  await setStatus('s-amber', 'amber-fox', '二')
+  await setStatus('s-amber', '一')
+  await setStatus('s-amber', '二')
   assert.equal((await getStatus('s-amber')).text, '二')
 })
 
 t('setStatus 在 self 不存在时 no-op（status 依附已注册会话）', async () => {
-  await setStatus('s-ghost', 'ghost-fox', '无宿主')
+  await setStatus('s-ghost', '无宿主')
   assert.equal(await getStatus('s-ghost'), null, 'self 不存在 → setStatus no-op、getStatus null')
 })

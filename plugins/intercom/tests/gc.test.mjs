@@ -128,7 +128,7 @@ async function seedDead(sid, alias) {
   await getRoomStore().addMemberWithBaseline(PROJECT_RID, sid)
   await writeProjCursor(sid, 1)
   await bumpChain(sid) // cont 命名空间
-  await setStatus(sid, alias, 'x') // status 按 sid keyed（§2.1）
+  await setStatus(sid, 'x') // status 按 sid keyed（§2.1）
   await pubInbox(sid, 'new', { id: '01M', ts: 't', from: 'y', to: alias, body: 'z', reply_to: null }) // 信箱按 sid keyed
 }
 
@@ -191,7 +191,7 @@ t('gcDeadSessions 别名被活会话复用 → 死 sid 数据清空、复用别�
   // sid-keying 后：死 sid 的信箱/状态随 sid 一并清；活会话有自己 liveSid 的信箱/状态，绝不继承死者的。
   await seedDead('deadSid', 'amber-fox'); await ageSelf('deadSid', 31)
   await registerActive('amber-fox', 'liveSid') // 活会话复用 amber-fox 别名
-  await setStatus('liveSid', 'amber-fox', 'live') // 活会话自己 sid 的状态
+  await setStatus('liveSid', 'live') // 活会话自己 sid 的状态
   await gcDeadSessions(NOW, 30 * DAY, 'liveSid')
   assert.ok(!(await kvHas('self', 'deadSid')))      // 死 sid 键删
   assert.ok(!(await kvHas('status', 'deadSid')))    // 死 sid 状态删（不因别名复用而保留——它属 deadSid 非别名）
@@ -247,11 +247,11 @@ t('gcAliasClaims 启动宽限内不回收（护 claim→writeSelf 空窗，即�
   assert.ok(await aliasRec('amber-fox'), 'grace 内认领应保留')
 })
 
-t('gcAliasClaims lease 守卫保别名复用：现持有者活则不删（读 fresh lease）', async () => {
+t('gcAliasClaims version 守卫保别名复用：现持有者活则不删（读 fresh version）', async () => {
   await claimAlias('amber-fox', 's1', CLAIM_T0) // s1 孤儿（无 .self）
-  // 过 grace,此刻 amber-fox 仍 DEAD（无 self）→ s2 自愈回收并以新 lease 重认领
-  assert.equal(await claimAlias('amber-fox', 's2', CLAIM_T0 + CLAIM_GRACE + 1), true)
-  assert.equal((await aliasRec('amber-fox')).sid, 's2', '现持有者应为 s2（新 lease）')
+  // 过 grace,此刻 amber-fox 仍 DEAD（无 self）→ s2 自愈抢占并落新 version 重认领
+  assert.equal((await claimAlias('amber-fox', 's2', CLAIM_T0 + CLAIM_GRACE + 1)).ok, true)
+  assert.equal((await aliasRec('amber-fox')).sid, 's2', '现持有者应为 s2（version 递增）')
   await registerActive('amber-fox', 's2') // s2 赢得认领后登记为活会话
   await gcAliasClaims(CLAIM_T0 + CLAIM_GRACE + 2) // s2 活 → isClaimReclaimable=false → 不删
   assert.equal((await aliasRec('amber-fox'))?.sid, 's2', 's2 活认领应保留')

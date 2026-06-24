@@ -21,9 +21,10 @@ export function generateAlias(existing) {
 // register 写后端正确格式的 beat_ts（Redis=服务端数值），解决了「writeSelf 后端无关、无从知道格式」的初衷。
 // 覆盖语义:resume 再调即刷新 beat_ts 为此刻（会话此刻活着，比保留旧 beat 更正确）。
 // self+liveness 合一记录 session:self:<sid> 由 SessionStore 单端口拥有（§2.6）。
-export async function writeSelf(sid, alias) {
+// 阶段4：self 记录加 version 字段（别名注册表的代次快照，供 reader 知代次，为后续锁消歧铺垫）。
+export async function writeSelf(sid, alias, version = null) {
   const now = new Date().toISOString()
-  await getSessionStore().register(sid, { alias, session_id: sid, ts: now, state: 'active' })
+  await getSessionStore().register(sid, { alias, version, session_id: sid, ts: now, state: 'active' })
 }
 export async function readSelf(sid) { return getSessionStore().readSelf(sid) }
 export async function aliasForSession(sid) { return (await readSelf(sid))?.alias ?? null }
@@ -63,11 +64,21 @@ export async function resolveIdentity(input) {
 // redis 真不可达 → 内部 store 操作抛 → 让它抛(真失败被工具调用如实报),不吞成静默。
 async function registerSession(sid) {
   let alias = (await readSelf(sid))?.alias
-  // resume：重申自己的别名认领（幂等,claimAlias 对同 sid 返回 true）；若旧别名已被他人活会话占（极少）→ 置空改挑新名。
-  if (alias && !(await claimAlias(alias, sid))) alias = null
-  // 首登记 OR resume-被占 → 原子认领一个新别名。
-  if (!alias) alias = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid)
-  await writeSelf(sid, alias) // 原子登记身份 + 即时 beat_ts（首登记建/resume 刷新 → 会话即刻可寻址/上线）。
+  let version = null
+  // resume：重申自己的别名认领（幂等,claimAlias 对同 sid 返回 ok:true + 现有 version）；
+  // 若旧别名已被他人活会话占（极少）→ 置空改挑新名。
+  if (alias) {
+    const r = await claimAlias(alias, sid)
+    if (r.ok) version = r.version
+    else alias = null
+  }
+  // 首登记 OR resume-被占 → 原子认领一个新别名（pickAndClaimAlias 返回 { alias, version }）。
+  if (!alias) {
+    const picked = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid)
+    alias = picked.alias
+    version = picked.version
+  }
+  await writeSelf(sid, alias, version) // 原子登记身份(含 version)+ 即时 beat_ts（首登记建/resume 刷新 → 会话即刻可寻址/上线）。
   try { await joinProjectRoom({ sid, alias }) } catch {} // 自动加入项目室 __project__（幂等；真新增才发 presence/写基线）。
   return alias
 }

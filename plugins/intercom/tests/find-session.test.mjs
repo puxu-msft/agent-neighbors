@@ -239,7 +239,7 @@ t('附带未读信箱计数', async () => {
 
 t('附带状态简述与转录文件', async () => {
   await writeSelf('s-s', 'jade-owl', NOW); registerAlive('s-s')
-  await setStatus('s-s', 'jade-owl', '正在做某事') // status 按 sid keyed
+  await setStatus('s-s', '正在做某事') // status 按 sid keyed
   writeTranscript('s-s')
   const r = await describeSessions({ query: 'jade-owl', now: NOW })
   assert.equal(r.sessions[0].status.text, '正在做某事')
@@ -397,9 +397,9 @@ t('非 global：畸形 session_id 的 self 记录被丢弃，findTranscript 不 
 
 t('renderText：前缀命中多个不同别名时各会话状态都显示（不丢 sessions[0] 之外）', async () => {
   await writeSelf('abcd0000-0000-0000-0000-000000000001', 'owl-one', NOW)
-  registerAlive('abcd0000-0000-0000-0000-000000000001'); await setStatus('abcd0000-0000-0000-0000-000000000001', 'owl-one', 'STATUS-ONE')
+  registerAlive('abcd0000-0000-0000-0000-000000000001'); await setStatus('abcd0000-0000-0000-0000-000000000001', 'STATUS-ONE')
   await writeSelf('abcd0000-0000-0000-0000-000000000002', 'owl-two', NOW)
-  registerAlive('abcd0000-0000-0000-0000-000000000002'); await setStatus('abcd0000-0000-0000-0000-000000000002', 'owl-two', 'STATUS-TWO')
+  registerAlive('abcd0000-0000-0000-0000-000000000002'); await setStatus('abcd0000-0000-0000-0000-000000000002', 'STATUS-TWO')
   const r = await describeSessions({ query: 'abcd0000', now: NOW })
   assert.equal(r.mode, 'session')
   assert.equal(r.sessions.length, 2)

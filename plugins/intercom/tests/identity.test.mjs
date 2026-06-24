@@ -89,11 +89,11 @@ test('resolveIdentity：别名→{sid,alias}；sid→{sid,alias}；@ 前缀剥�
 
 // ── 别名注册自愈（CRITICAL bug 修复，§6/§9）：SessionStart 单发若没打中，工具调用经 resolveAlias 自愈注册 ──
 
-// 同 sid 在 AliasStore 里持有几个认领（应恒为 1，多于 1 即孤儿）。
-// listClaims() 返回 [{ id: alias, obj: rec }]，认领记录在 obj（含 sid / alias_claim）。
+// 同 sid 在 AliasStore 里持有几个别名注册（应恒为 1，多于 1 即孤儿）。
+// listClaims() 返回 [{ alias, version, sid, claimed_ts }]（阶段4：HASH 字段扁平结构，无 .obj/.alias_claim）。
 async function claimsForSid(sid) {
   const claims = await getAliasStore().listClaims()
-  return claims.map((c) => c.obj).filter((rec) => rec.sid === sid)
+  return claims.filter((rec) => rec.sid === sid)
 }
 
 t('① 无 SessionStart 注册时 resolveAlias 自愈：注册并返回别名 + 写 session:self + 加入 __project__', async () => {
@@ -118,8 +118,8 @@ t('② 并发多次 resolveAlias 同 sid 只认领一个别名（single-flight�
   assert.equal(new Set(results).size, 1, '并发自愈应收敛到同一别名')
   // AliasStore 中本 sid 只有一个认领记录（无孤儿）
   const mine = await claimsForSid(sid)
-  assert.equal(mine.length, 1, `本 sid 应只持有 1 个别名认领，实有 ${mine.length}（${mine.map((c) => c.alias_claim).join(',')}）`)
-  assert.equal(mine[0].alias_claim, results[0], '唯一认领即返回的别名')
+  assert.equal(mine.length, 1, `本 sid 应只持有 1 个别名注册，实有 ${mine.length}（${mine.map((c) => c.alias).join(',')}）`)
+  assert.equal(mine[0].alias, results[0], '唯一注册即返回的别名')
 })
 
 t('③ SessionStart 先注册后 resolveAlias 复用现有别名（不重认领）', async () => {

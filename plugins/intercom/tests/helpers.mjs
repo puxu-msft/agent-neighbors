@@ -37,8 +37,8 @@ export async function seedSelfWithBeat(sid, rec, beatMs = Date.now()) {
 // writeSelf 原子登记 self 主记录 + 即时新鲜 beat 子键（register 两键原子）→ ENGAGED + 在 PID 注册表写一条
 // alive 记录（pid=本进程）。beat 拆子键后 registerActive 经 writeSelf→register 已两键原子，本身无需改。
 export async function registerActive(alias, sid, cwd = process.env.INTERCOM_PROJECT_DIR) {
-  await claimAlias(alias, sid) // alias→sid 认领（send 寻址、status/inbox sid 解析依赖此映射，镜像真实 SessionStart）
-  await writeSelf(sid, alias) // register（两键原子）已含初始 beat 子键 → ENGAGED，无需单独 beat
+  const r = await claimAlias(alias, sid) // alias→sid 认领（send 寻址、status/inbox sid 解析依赖此映射，镜像真实 SessionStart）
+  await writeSelf(sid, alias, r.version) // register（两键原子）已含初始 beat 子键 → ENGAGED，无需单独 beat；self 带 version（阶段4）
   const sdir = join(claudeConfigDir(), 'sessions')
   mkdirSync(sdir, { recursive: true })
   writeFileSync(join(sdir, `mock-${process.pid}-${seq++}.json`), JSON.stringify({ pid: process.pid, sessionId: sid, cwd }))

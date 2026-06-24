@@ -23,7 +23,7 @@ test('恒 redis：backendFor 返回 redis，各端口返回适配器，单例稳
   assert.equal(typeof getMessageStore().post, 'function')
   assert.equal(typeof getLockStore().tryCreate, 'function')
   assert.equal(typeof getSessionStore().beat, 'function')
-  assert.equal(typeof getAliasStore().claim, 'function')
+  assert.equal(typeof getAliasStore().claimIfAbsent, 'function')
   assert.equal(typeof getWatchPort().waitForChange, 'function')
 })
 test('STORAGE_BACKEND 单旋钮吃 scheme：url 形式 → redisUrl 取内联地址；非 url（含旧 fs 值）→ 默认地址', () => {
