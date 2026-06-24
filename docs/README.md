@@ -16,6 +16,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
+| [`specs/2026-06-25-alias-takeover-design.md`](archive/specs/2026-06-25-alias-takeover-design.md) | **设计稿 · 未实现（待施工）** | 别名接管 `takeover(alias,to)`：1 sid:N alias 追加式、仅重路由零迁移、offline 专属谓词、version→sid 族谱=历史+审计、`send` 自选 `from`（reply 默认 X）、resume 补名+通知+讨回、呈现层枚举 alias map |
 | [`channel-centric-architecture-design.md`](archive/channel-centric-architecture-design.md) | **已实现**（见 ARCHITECTURE §7a/§8/§10） | 完整目标架构设计记录：三层消息（私信/聊天室/项目室=广播）、Redis 单后端、channel 中心（send-resolve=commit、per-room 双水位、删 idle-rewake/wait/去重/FS、lock 同步等待+重试、reply 自然消解）；patched-only |
 | [`storage-ports-refactor-design.md`](archive/storage-ports-refactor-design.md) | **已实现**（见 ARCHITECTURE §5） | 存储层端口重构研讨记录：6 端口(Message/Room/Session/Alias/Lock/Watch)+ 2 内部基座(kvbase/streambase)、按域实体分、键 taxonomy、分阶段计划 |
 | [`wake-direction-keep-asyncrewake.md`](archive/wake-direction-keep-asyncrewake.md) | **未采纳**（channel-centric 取而代之） | 唤醒架构候选 A：保留 asyncRewake、退役 channel——逐能力核对、盲动窗口、机制事实、质询实录 |
