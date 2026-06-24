@@ -265,3 +265,23 @@
 
 ### Removed
 - **`acquireViaScan` FS 时代死路径**：Redis 适配器恒有 `acquireExclusive`、Redis 唯一后端 → scan 回退分支永不可达。删函数+条件分支+死 `keyOf`+死注释，`lockAcquire` 走单一原子路径（`withKeyLock` 仅从 locks.mjs 移除，`mutex.mjs` 仍被 deliver/channel-server 用）。
+
+## 房间投递统一为单游标 · `wake` 降为纯打断标志 · `list` 加「待处理消息」块（06-25）
+
+> **推翻房间「双水位拆两键」设计**：原 per-(会话,房间) 双水位 `room:cur:chan|hook` 按 `wake` 把投递分轨到两条轨道（channel 投 wake:true、钩子投 wake:false），是「`wake` 身兼打断 + 路由」职责缠绕的产物。本次把双水位塌缩成一个共享游标、解开 `wake` 的双职。
+
+### Changed
+- **双水位 → 单一共享游标 `room:cur:<sid>:<rid>`**：channel（实时泵）与钩子（生命周期补课）**共享**一个 `scanPending(sid)` 取数 + 一个游标，各经 `advanceWatermark`（**同语义原子单调 max** Lua）推进。`wake` **降为「值不值得打断空闲 agent」的纯标志、不再是路由键**。二者互补——
+  - **钩子（`collectPending`，原 `collectUnread`）投一切未读**（两类 wake），越过一切、**兜底 channel 漏投的 wake:true**（零 stranding）；
+  - **channel pump WAKE GATE**：本批含 ≥1 可投 wake:true 才投、且投**整批**（搭便车 wake:false 积压）；批内全 wake:false → **no-op**（不投、不前进游标、不 claim），故裸 wake:false 不唤醒空闲 agent、留给钩子。
+- **去重语义据实改为「稳态零重复 + 并发窗口最坏重一次」**（原宣称「按 wake 轴互斥、零重叠、无去重层」）：稳态下游标已推进 / 私信已 claim → 另一面不再重扫；但二者是 emit-before-commit（绝不丢）的两个投递面，并发扫同一条尚未推进的消息时最坏重复投递一次，落在系统既有「最坏重复一次、绝不丢」容忍内。私信靠 maildir 逐条 `claim`（按自身 wake）跨面去重。
+- **GC `gcRooms`**：活成员水位从 `min(room:cur:chan, room:cur:hook)` 改为单游标 `readWatermark`。
+- **RoomStore 水位 API**：双 `read/write{Chan,Hook}Watermark`+`deleteWatermarks` → `readWatermark`/`advanceWatermark`（原子 max）/`writeWatermark`（裸写，测试/基线）/`deleteWatermark`；`addMemberWithBaseline` 写单游标基线（一键）。
+
+### Added
+- **`list` 第四区块「待处理消息」（只读）**：一站式概览新增未读私信计数 + 未读房间消息计数 + 其中期待回应数 + 最近 3 条（经 `queryLine` 渲染、带 `#短号`，便于与自动投递对账判重复）。**纯只读、绝不动游标 / 不 claim**（与 `query` 同纪律——游标推进唯一权威是 channel/钩子投递），可反复调用幂等；空则整块略。底层 `collectUnreadSummary(sid)` 复用 `scanPending`（投递统一后水到渠成）。
+
+### Migration
+- **`readWatermark` 自愈迁移**：单游标键缺失 → 回退 `min(旧 chan, 旧 hook)`、经**原子单调 max** 播种新单键（非裸 set，防与并发 advance 竞态回退）、删旧对、回读。不依赖部署次序；水位 best-effort/可重建，最坏一次性有界重投 `(min,max]` 间隙、绝不丢。
+
+全套 561/561 绿（新增 advanceWatermark 原子 max 不回退、迁移回退、唤醒门 no-op、piggyback、跨面稳态不重投、`list` 待处理块只读/计数/最近 3 上限 等不变量；全仓旧双水位/分轨测试迁移到新语义）。过独立对抗复审（修 M1 迁移原子播种 + L1 残留 claim 按自身 wake；H1 跨面并发最坏重一次据实记入契约）。
