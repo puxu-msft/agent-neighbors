@@ -230,3 +230,23 @@
 - **已知降级（未变 + 新增）**：① server 独立 beat 永新鲜 → 卡死会话仍被判 ENGAGED（`LOCK_HOLD_TTL` 兜底）；② 「server 死、CC 活」仅降到 AMBIGUOUS（本机 pid 快路径仍视活）——要做到「pump 死→真 offline」需叠加「记 server PID + 读取侧 `process.kill` 校验」，列为 follow-up（未实现）。
 
 526 测试全绿（新增「合并 server 同时协商 tools + claude/channel」真 SDK 握手断言）；过独立对抗复审（SDK 源码确认 `registerCapabilities` 为 merge、武装段与原 `runChannel` 字节等价、错误隔离完备）。
+
+## 存活二态化 · sid 身份 · 版本化别名注册表 · status/beat 重排（06-24）
+
+> **兑现上一条「存活收口单 beat 源」遗留的 follow-up**（删 AMBIGUOUS、消「server 死 CC 活假活」）。一次到位的最佳方案重构，非打补丁：存活、别名、锁 holder、status/beat 存储布局全部按合并后现实重排。机制 6 个 commit：`7529415`（存活二态 + sid 化查询）/ `8dccec3`（beat 拆子键）/ `3fea64d`（status 并入 self）/ `8904645`（别名 HASH + version）/ `93f6d96`（锁 holder → sid）/ `89d8f0f`（展示层收尾）。
+
+### Changed
+- **存活三态 → 二态（ONLINE/DEAD）**：删 `AMBIGUOUS` 中间态与「本机活 PID 救活陈旧 beat」路径。合并 server 每 15s 必 beat（含推送泵），beat 陈旧 ⟺ server 死，无「空闲所以 beat 稀疏」——故「本机活 PID + 陈旧 beat」不再保守视活，直接 `DEAD`（核心语义反转）。`aliveStateFromRec`：本机进程注册表 PID 死 → 即时 `DEAD`（保留快路径）；否则纯按单一窗口 `LIVENESS_TTL` 判 `ONLINE`/`DEAD`。存活查询全部按 sid（`aliveStateBySid`/`lastBeatBySid`）。
+- **旋钮收敛**：删 `HEARTBEAT_TTL`/`SESSION_DEAD_TTL` 双阈值 → 单一 `LIVENESS_TTL`（默认 45s ＝ 3 个 15s beat 容差，env-only、强制非 0）；删 `LOCK_HOLD_TTL`（锁回收被存活窗口吸收）；删 `state`(active/waiting) 死字段。
+- **beat 拆独立子键** `session:self:<sid>:beat`（裸服务端 epoch-ms 数值，专用 TIME Lua 写——写分离、读合并）：消除「通用 kvbase RMW 绝不碰 beat_ts」铁律，使 status RMW 进 self 物理碰不到 beat。
+- **status 并入 self 主记录**（`status_text`/`status_ts` 字段）：删独立 `session:status:<sid>` 键族；`setStatus` RMW patch self、`getStatus` 直读 self；GC 删序去掉 `deleteStatus` 步（status 随 self 由 `purgeSelf` 一并清）。self 主记录耐久无 TTL（靠 30 天 `gcDeadSessions`）。
+- **别名统一进 HASH `<prefix>aliases`**（field=别名名 → `{version,sid,claimed_ts}`，一名一活跃版本）：删分散的 `alias:<别名>` 键族。`version`（单调递增）取代随机 lease 做 CAS 守卫（claim 落 1、抢占 preempt 落 +1、释放 `releaseIfVersion` 仅当 version 仍符才删）。`gcAliasClaims` 改 HGETALL → 按 sid 判死 → version 守卫 HDEL，比原「逐键 release」简化一个数量级。
+- **锁 holder 收口到 sid**：锁记录 holder 从裸别名 → `{holder_sid（身份）, holder_alias（展示快照）}`，acquire/release/handoff/reentrant 一切相等判定按 `holder_sid`；reclaimable 判据合一为 `aliveStateBySid(holder_sid)===DEAD`。**根除别名复用导致的锁假活 bug**（别名被死者用过又被新会话回收时，按别名查存活会查到新会话「活」→ 死者锁假活不回收；按 sid 查死者 sid 仍 `DEAD` → 正确回收）。`list` 锁区块存活态值域随之二态（ONLINE/DEAD）。
+
+### 已知取舍（已认账）
+- 锁回收随存活窗口（~45s）而非旧 `LOCK_HOLD_TTL` 宽窗——但 idle-but-alive 持有者仍每 15s beat → 在线 → 不回收；只有 server 真死才 ~45s 后回收（「能协调才配持锁」）。
+- 卡死会话在二态下亦判 `ONLINE`/`DEAD`（取决于 beat），不再为「pid 活但卡死」单列一态——心跳证进程存活、非「循环在推进」。
+- 保留本机 PID 快路径 ＝ 保留对 `~/.claude/sessions` 未文档化格式的依赖（用户选定，换本机崩溃即时判死）。
+
+### 死工具清理
+- 删 `scripts/migrate-fs-to-redis.mjs` 及其测试：FS→Redis 一次性迁移工具，FS 后端早已删除（Redis 唯一后端）、其迁移的源后端不复存在，且本次重构后它调用的 `ports.alias.claim`/lease 等 API 已删、运行即崩；不接任何 MCP/钩子/package.json 入口。

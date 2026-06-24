@@ -62,16 +62,16 @@
 
 ## 唤醒与存活
 - **唤醒（channel 中心）**：一切 `wake:true` 由 channel 推送泵 推送给在线收件人触发回合（§8）；本地无其它 ambient 唤醒通道。**整个旧 idle-rewake / asyncRewake / watcher-run / transient-wait 子系统已删除**。
-- **存活**：chat MCP server（stdio、寿命≈会话）连接后起周期 `beat`（~15s）作**单一存活源**——"server 活"比 pid 更准。三态 ENGAGED（近期活动）/ AMBIGUOUS（在但空闲，保守视活）/ DEAD（进程没了），驱动锁回收与在线发现。客户端断开时 server 自退（`mcp/_exit-on-disconnect.mjs`），不留孤儿。
+- **存活**：chat MCP server（stdio、寿命≈会话）连接后起周期 `beat`（~15s）作**单一存活源**——"server 活"比 pid 更准。**二态** ONLINE（beat 在 `LIVENESS_TTL`≈45s 窗口内＝能收 `wake:true` 推送）/ DEAD（本机进程没了，或 beat 陈旧＝server 死），驱动锁回收与在线发现。客户端断开时 server 自退（`mcp/_exit-on-disconnect.mjs`），不留孤儿。
 
 ## 资源区段锁（协作避让，advisory）
 并发会话改同一代码库时，认领路径/操作避让冲突。
 
 - **区段锁**：`lock(action="acquire", path="src/auth/")` 认领路径前缀（含子区段级联冲突；或用 `op="<名>"` 认领扁平不级联的操作锁，两命名空间互不冲突；持有者别名由服务器从会话 sid 解析，无需自填 `from`）。被占且 `wait:true` 时**同步阻塞**到可获取并自动尝试，返 **✅**（已持有、可进）/ **❌**`lockWaitTimedOut`（超时或被抢先、仍未持有，可重发 `wait:true`）。**被交接**（`release(notify="one")`）醒来时**已持有**、直接进、绝不重抢。完成即 `lock(action="release", …)`。**advisory**：靠协作自律，非强制隔离；不做死锁检测。
-- **租约（免手动续期）**：持有者活动期心跳自动续约；持有者崩溃（DEAD）或长时间无活动（超 `LOCK_HOLD_TTL`）→ 锁视同遗弃可被回收。
+- **租约（免手动续期）**：持有者活动期心跳自动续约；持有者离线（DEAD——本机进程崩溃，或 server 真死致 beat 超存活窗口）→ 锁视同遗弃可被回收。锁回收随存活窗口（≈45s），无独立的锁租约旋钮。
 - **原子交接**：`release(notify="one"[, to=身份])` 把锁**原子交接**给一个订阅者（Redis 单 Lua）；`to` 可填同伴别名或会话 sid（可选 `@`），无指定则 FIFO 选最早活订阅者。`notify="all"`（默认）则所有等待者唤醒重抢（惊群但无双授）。
 - **同步请求/应答（消解）**：`send(..., expects_reply: true)` 仅作**线程化标记**——消息标"期待回应"、回执回显，**无等待机械**。回复作为普通消息按其 wake 经 channel/钩子自然到达。**已接受降级**：放弃"等不到主动告知超时 / 对端 DEAD"，同步请求-应答降为 best-effort。
-- **心跳三态**：会话存活分 ENGAGED / AMBIGUOUS / DEAD（见「唤醒与存活」），驱动锁回收。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态）。
+- **心跳二态**：会话存活分 ONLINE / DEAD（见「唤醒与存活」），驱动锁回收。**天花板**：心跳证进程存活，非"循环在推进"（空闲≡卡死，进程层同态——二态下卡死亦判 ONLINE 或 DEAD 取决于 beat）。
 
 ## 手动命令与协作 skill（P1）
 - `/intercom:intercom <自然语言>` —— 手动查看/发消息/更新状态/读历史（如 `/intercom:intercom send jade-owl 帮我看下 auth`）。
@@ -100,13 +100,11 @@
 | `STATUS_MAX_CHARS` | 数字 | `0`=不限 | 状态 text 字符上限（状态注入每个同伴的 `list`）。N>0 时超长被拒。 |
 | `ROOM_RETENTION_FLOOR_S` | 数字秒 | `604800`（7 天）| 房间消息（含广播）绝对保留期下限——给晚加入者确定的 `query` 补课窗口。 |
 | `ROOM_HARD_CAP_S` | 数字秒 | `2592000`（30 天）| 房间消息硬上限：超之无条件清（防长期空闲的活成员卡死永不 GC）。 |
-| `HEARTBEAT_TTL` | 数字秒 | `30` | 心跳新鲜窗口（ENGAGED）。**liveness 类，强制非 0**。默认容长工具调用。 |
-| `SESSION_DEAD_TTL` | 数字秒 | `1800` | beat 陈旧判 DEAD 的宽窗（跨机 / 无本机 PID 快路径时兜底）。**liveness 类**。 |
-| `LOCK_HOLD_TTL` | 数字秒 | `1800` | 锁租约窗口：持有者超此秒数无活动（beat 未刷）→ 锁视同遗弃可回收。 |
+| `LIVENESS_TTL` | 数字秒 | `45` | 存活单一窗口：beat 在此窗口内＝在线（ONLINE），否则离线（DEAD）。合并 server 每 15s 必 beat，默认 45＝3 个 beat 容差。**liveness 类，强制非 0；env-only**（非 userConfig，靠进程环境继承）。锁回收随此窗口（无独立锁租约旋钮）。 |
 | `LOCK_WAIT_TIMEOUT` | 数字秒 | `0` | `lock(wait=true)` 同步阻塞 handler 自定超时。**默认 `0`=无自定超时**：阻塞至获取/交接或被 CC 取消（超时/中断经 abort signal → 退订，零孤儿），上限交给 CC 的 MCP 调用超时。设 `>0` 恢复自定上限（到点返 ❌「可重试」）。 |
 | `STORAGE_BACKEND` | 字符串 | `redis` | **仅作 redis 连接地址旋钮、非后端开关**（Redis 是唯一后端）：`redis`（默认，连本地 `redis://127.0.0.1:6379`）/ `redis://host:port` / `rediss://...`（连指定地址·TLS，地址内联进取值）。**配了却连不上 → MCP server 启动 fail-fast、钩子快速退出**；无文件回退。端到端配置/跨机/排查见 [docs/redis-backend-config.md](docs/redis-backend-config.md)。 |
 
-> **存储/路径环境变量**：`STORAGE_BACKEND` 现为 **userConfig 旋钮**（见上表；CC 自动注入到 MCP server 与钩子，`.mcp.json` 亦显式转发）。`INTERCOM_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）、`INTERCOM_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`（锚定）仍为 env-only 高级旋钮（靠进程环境继承）。
+> **存储/路径环境变量**：`STORAGE_BACKEND` 现为 **userConfig 旋钮**（见上表；CC 自动注入到 MCP server 与钩子，`.mcp.json` 亦显式转发）。`LIVENESS_TTL`（存活窗口，见上表）、`INTERCOM_NAMESPACE`（Redis 跨机键前缀，默认取 git 根提交哈希）、`INTERCOM_PROJECT_DIR`/`CLAUDE_PROJECT_DIR`（锚定）均为 env-only 高级旋钮（靠进程环境继承）。
 
 ## 重要约束
 - `~/.claude/sessions/`（PID 注册表）与 `<锚>/.claude/intercom/`（会话本地标记，如 `.watch`）须位于 Linux 原生文件系统（WSL 勿放 `/mnt/c`）——依赖 `process.kill` 验活与 pidfile 语义。**域数据全在 Redis**（跨机），代价是依赖外部 Redis。
