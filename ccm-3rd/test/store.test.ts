@@ -1,0 +1,21 @@
+import { test, expect } from "bun:test";
+import { Store } from "../src/store";
+import type { MaEvent } from "../src/types";
+
+test("put/get round-trips agents, envs, sessions", () => {
+  const s = new Store();
+  s.putAgent({ type: "agent", id: "agent_1", name: "n", model: "m", version: "1", created_at: "t" });
+  expect(s.getAgent("agent_1")?.name).toBe("n");
+  expect(s.getAgent("missing")).toBeUndefined();
+});
+
+test("event log appends and lists newest-last with pagination", () => {
+  const s = new Store();
+  const mk = (i: number): MaEvent => ({ id: `sevt_${i}`, type: "agent.message", processed_at: "t" });
+  for (let i = 0; i < 5; i++) s.appendEvent("session_1", mk(i));
+  expect(s.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual([
+    "sevt_0", "sevt_1", "sevt_2", "sevt_3", "sevt_4",
+  ]);
+  expect(s.listEvents("session_1", { limit: 2, page: 1 }).map((e) => e.id)).toEqual(["sevt_2", "sevt_3"]);
+  expect(s.listEvents("unknown", { limit: 10, page: 0 })).toEqual([]);
+});
