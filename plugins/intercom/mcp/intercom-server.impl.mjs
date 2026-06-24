@@ -19,7 +19,7 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
-import { armChannelPump } from './channel-server.impl.mjs'
+import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
 import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
@@ -467,14 +467,17 @@ export function buildServer() {
 }
 
 // MCP-beat（§10.1）：合并 server（含推送泵）寿命≈会话 → 周期 beat 作**唯一存活源**（取代 idle-rewake 的 ambient beat、及钩子活动 beat）。
-// SessionStart 仍打首次 beat 作冷启播种（server 冷启 >30s 期间靠它可寻址）；本循环续命。
+// **ping-gated**：每拍先 channelHealthy(server) ——server.ping() 证 channel(stdout) 健康才打 beat；wedged channel（CC 停读）
+// → ping 超时 → 跳过本拍 → 连续 ~3 拍（45s livenessTtl）后会话如实翻 DEAD（presence/锁回收/GC 自动跟随），不再「进程活就谎报在线」。
+// 单次慢 ping 由 45s/3-beat 窗口吸收（不会误判健康会话离线）。SessionStart 仍打首次 beat 作冷启播种（server 冷启 >30s
+// 期间靠它可寻址；beat() 在 self 未播种时本就 no-op，故首拍 ping 失败也无害——存活由 register 播种、非本循环首拍）。
 // **不 unref**：beat 须随会话常驻（exitOnDisconnect 在断开时主动 process.exit，活着时 beat 钉住事件循环、与之兼容）。
 // 抽出为可测函数：连接后立即一拍 + 周期 tick；返回 timer（便于测试清理）。sid 缺失 → 不武装（返回 null）。
-export function startBeatLoop(sid, intervalMs = 15000) {
+export function startBeatLoop(server, sid, intervalMs = 15000) {
   if (!sid) return null
-  const tick = () => { beat(sid).catch(() => {}) }
-  tick() // 连接后立即一拍，不等首个 interval（与 SessionStart 冷启播种衔接）
-  return setInterval(tick, intervalMs) // 不 unref：随会话常驻
+  const tick = async () => { if (await channelHealthy(server)) beat(sid).catch(() => {}) }
+  tick().catch(() => {}) // 连接后立即一拍，不等首个 interval（与 SessionStart 冷启播种衔接）
+  return setInterval(() => { tick().catch(() => {}) }, intervalMs) // 不 unref：随会话常驻
 }
 
 // 由 bootstrap(intercom-server.mjs)在依赖就绪后调用：连 stdio 启动统一 MCP server（工具 + channel 推送泵 + beat）。
@@ -490,7 +493,7 @@ export async function runStdio() {
   const server = buildServer()
   await server.connect(transport)
   exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；防 WSL/init 下孤儿累积)
-  startBeatLoop(sessionId()) // MCP-beat：唯一存活源（§10.1）——合并后 beat 与推送泵同进程，存活即诚实地反映「可收推送」
+  startBeatLoop(server, sessionId()) // MCP-beat：唯一存活源（§10.1）——每拍先 server.ping() 证 channel 健康才打，online 诚实反映「可收推送」
   // 武装 channel 推送泵：fire-and-forget，工具面在 connect 后即可用、不被别名解析阻塞。
   armChannelPump(server, sessionId()).catch(() => {})
 }

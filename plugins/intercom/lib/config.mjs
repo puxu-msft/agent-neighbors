@@ -15,10 +15,18 @@ export const messageMaxChars = () => intOption('MESSAGE_MAX_CHARS')
 export const statusMaxChars = () => intOption('STATUS_MAX_CHARS')
 
 // 存活单一窗口（秒，liveness 类）：beat 在此窗口内 = 在线（ONLINE），否则离线（DEAD）。
-// 合并 server 每 15s 必 beat（含推送泵），beat 陈旧 ⟺ server 死，无「空闲所以 beat 稀疏」，故单一阈值即可。
-// 默认 45（＝3 个 15s beat 的容差）；强制非 0；0/非法 → 默认。取代旧 HEARTBEAT_TTL+SESSION_DEAD_TTL 双阈值
-// 与 LOCK_HOLD_TTL（锁回收随存活窗口，被此窗口吸收：只有 server 真死才离线 → 回收）。
+// 合并 server 每 15s 一拍、且**仅在 channel(server→client stdout)经 server.ping() 证明健康时才 beat**（见
+// channelPingTimeoutMs / startBeatLoop），故 beat 陈旧 ⟺ server 死 **或 channel wedged**，无「空闲所以 beat 稀疏」，单一阈值即可。
+// 默认 45（＝3 个 15s beat 的容差，亦即需 ~3 连续 ping 失败才翻 DEAD）；强制非 0；0/非法 → 默认。取代旧
+// HEARTBEAT_TTL+SESSION_DEAD_TTL 双阈值与 LOCK_HOLD_TTL（锁回收随存活窗口：server 死或 channel 持续推不动 → 离线 → 回收）。
 export const livenessTtl = () => intOption('LIVENESS_TTL', 45)
+
+// 每拍 channel 健康探针（server.ping()）的超时预算（毫秒，liveness 类）。beat 前先 ping 本会话自己的 CC：
+// 通(idle CC 实测 ~2ms 应答)→ channel 健康 → 打 beat；超时/断连 → 跳过该拍。默认 5000ms：远超正常 RTT，
+// 给「合法大推送占管道 / CC 偶发繁忙」留头，且 « 15s beat 间隔（无 tick 堆积）；单次失败由上面 45s/3-beat 窗口吸收。
+// 背压下 SDK request 在此超时准时 reject（timer 在 transport.send 之前 armed，dist/esm/shared/protocol.js）。
+// **注**：intOption 的 >0 守卫使 `=0`/负值静默回落 5000；测试要小超时须传小正整数（如 300）或显式 timeoutMs 实参。
+export const channelPingTimeoutMs = () => intOption('CHANNEL_PING_TIMEOUT_MS', 5000)
 
 // 锁绝对最长持有时长（秒，liveness 类钝器）：持锁超此时长即强制可回收，**与持有者存活解耦**
 // （不论 ONLINE/DEAD）。**默认 0 = 不限（关闭，opt-in）**；0/非法 → 默认。

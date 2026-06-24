@@ -1,9 +1,11 @@
 // 第三方依赖(SDK)经 _deps.mjs 的 createRequire shim 解析(裸 ESM import 不走 NODE_PATH，实测会崩)。
 // 本模块仅由 intercom-server.impl.mjs（统一 server 的 runStdio）在依赖就绪后动态 import，故顶层 import 必成功。
+import { z } from './_deps.mjs'
 import { formatMessages, scanPending } from '../lib/deliver.mjs'
 import { getMessageStore, getRoomStore } from '../lib/storage/index.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 import { getRedisClient, getKeyspaceSubscriber, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
+import { channelPingTimeoutMs } from '../lib/config.mjs'
 
 // channel 推送泵引擎：把同项目同伴发来的新消息实时 PUSH 进本会话上下文（Claude Code <channel> 事件）。
 // 合并后 chat 与 channel 同属一个 MCP server（统一进程：工具 + 推送泵 + beat 同源存活）——本模块只导出
@@ -27,6 +29,22 @@ async function pushOne(server, m) {
     method: 'notifications/claude/channel',
     params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
   })
+}
+
+// channel 健康探针：server→client `ping` 请求，证「stdout 管道在排空、CC 传输层在读 = 推送送得到」。
+// 与 pushOne 走**同一条** server-stdout→CC-stdin 管道：通则推送也通；CC 停读致背压 → ping 在 timeoutMs 准时
+// reject（-32001；SDK 的 timeout timer 在 transport.send 之前 armed，dist/esm/shared/protocol.js）→ false。
+// 实测（exp/channel-liveness）：真实 CC 即便 idle 也 ~2ms 应答；故这是 idle 不误判的精确「channel 是否健康」判据。
+// **精度**：证传输层可达/可排空，**不证** CC 已启用 channel 补丁、会渲染/据此行动（那是「能动手」轴，ping 不覆盖）。
+// 用 _deps 的真 zod schema（非手搓 shim：SDK 经 safeParse(resultSchema,…) 自由函数按 z3/z4 分派校验，ping 应答恒 {}）。
+const PING_OK = z.object({}).passthrough()
+export async function channelHealthy(server, timeoutMs = channelPingTimeoutMs()) {
+  try {
+    await server.server.request({ method: 'ping' }, PING_OK, { timeout: timeoutMs })
+    return true
+  } catch {
+    return false // 超时(-32001) / Not connected / 任何错 → 视为不健康（保守跳过本拍 beat）
+  }
 }
 
 // 推送泵：经 scanPending 抓取本会话**一切待告知**（私信 new + 成员房间集含项目室 __project__=广播，两类 wake），

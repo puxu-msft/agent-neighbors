@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeSelf } from '../lib/identity.mjs'
-import { pump, subscribeKeyspace } from '../mcp/channel-server.impl.mjs'
+import { pump, subscribeKeyspace, channelHealthy } from '../mcp/channel-server.impl.mjs'
 import { buildServer } from '../mcp/intercom-server.impl.mjs'
 // 投递游标重设计：chan/hook 双水位塌缩为单游标——本地 shim 经 getRoomStore() 复现 read 水位 API。
 const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
@@ -76,6 +76,13 @@ async function connectClient(server) {
   await Promise.all([server.connect(st), client.connect(ct)])
   return client
 }
+
+// channelHealthy 布尔契约（不碰 Redis：纯探针逻辑，故用裸 test 而非 t，无 Redis 也跑）。
+// 真背压-超时路径见 channel-health-backpressure.test.mjs。
+test('channelHealthy：ping resolve → true，ping reject → false', async () => {
+  assert.equal(await channelHealthy({ server: { request: () => Promise.resolve({}) } }), true)
+  assert.equal(await channelHealthy({ server: { request: () => Promise.reject(Object.assign(new Error('timed out'), { code: -32001 })) } }), false)
+})
 
 t('handshake：协商能力含 experimental claude/channel', async () => {
   const server = buildServer()
