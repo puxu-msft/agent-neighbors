@@ -1,0 +1,21 @@
+claude-acp
+Copyright 2026 the claude-acp authors
+
+This product is a derivative work: its ACP-mapping core is a fork (clean
+re-implementation) of the mapping logic in the official Agent Client Protocol
+adapter for Claude:
+
+  @agentclientprotocol/claude-agent-acp
+  Copyright Zed Industries
+  Licensed under the Apache License, Version 2.0
+  https://github.com/agentclientprotocol/claude-agent-acp
+
+The behavior reproduced for parity (SDK-message → ACP `session/update` mapping,
+the permission round-trip, and tool presentation) derives from that Apache-2.0
+work. No source from the upstream adapter, nor any extracted Anthropic binary
+source, is vendored or distributed here — only our own implementation built on
+public surfaces (@agentclientprotocol/sdk, @anthropic-ai/claude-agent-sdk, and
+the public ACP spec).
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this file except in compliance with the License. See the LICENSE file.

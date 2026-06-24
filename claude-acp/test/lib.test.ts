@@ -13,6 +13,13 @@ describe("lib public surface", () => {
     expect(typeof lib.buildAgentCapabilities).toBe("function");
   });
 
+  it("exports the reference helper + the drift detector", () => {
+    expect(typeof lib.summarizeTurn).toBe("function");
+    expect(typeof lib.decodeEventMeta).toBe("function");
+    expect(typeof lib.isBuildDrift).toBe("function");
+    expect(lib.FIXTURE_CLAUDE_BUILD).toBe("2.1.175");
+  });
+
   it("exports agent identity + enrichment version constants", () => {
     expect(lib.AGENT_NAME).toBe("claude-acp");
     expect(typeof lib.AGENT_VERSION).toBe("string");

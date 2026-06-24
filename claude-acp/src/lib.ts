@@ -24,3 +24,12 @@ export type { SdkMessage, ReduceResult, TurnSettle, ResponseUsage } from "./redu
 export type { ClaudeUsageMeta, ClaudeCodeMeta, ClaudeEvent, FrameMeta } from "./meta-schema.ts";
 export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./helper/index.ts";
 export { decodeEventMeta, decodeEventNotification, renderEvent } from "./helper/index.ts";
+
+// Drift guard — the `claude` build-version detector (the forking tax).
+export {
+  FIXTURE_CLAUDE_BUILD,
+  parseClaudeVersion,
+  claudeBuildFromInit,
+  isBuildDrift,
+  driftWarning,
+} from "./version.ts";

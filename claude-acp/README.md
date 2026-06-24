@@ -6,11 +6,12 @@ cache tokens, per-model usage, dropped `system` subtypes, hook lifecycle, subage
 that the stock `@agentclientprotocol/claude-agent-acp` discards, while staying ACP-compatible for
 neutral clients via `_meta`.
 
-> **Status:** docs finalized post-review (2 adversarial reviewers); ready to implement. **Decided:**
-> v1 = "the faithful adapter" — a **forked**, more-faithful stdio agent (rich usage/cost + low-risk
-> fidelity gaps) with a **reference client helper** that renders the `_meta` (so the enrichment has a
-> concrete consumer). Governance / telemetry-audit / shim / server / Managed-Agents driver are **v2**.
-> Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
+> **Status:** **v1 implemented** — Stages 0–3 + 8 have landed (forked reducer mapping core + baseline
+> parity, rich usage/cost `_meta` + reference helper, events/tool-kinds/data-loss, and the v1 release
+> close: neutral-client compat, drift guard, LICENSE/NOTICE, `bunx` packaging). v1 = "the faithful
+> adapter": a **forked**, more-faithful stdio agent with a **reference client helper** that consumes
+> the `_meta`. Remaining: Stage 3.1 (structured content), then v2 (governance / telemetry-audit /
+> shim / server / Managed-Agents driver). Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
 
 ## Why
 
@@ -71,6 +72,55 @@ test/                            bun:test suite + the reusable TestAcpClient; te
 docs/adr/                        architecture decision records (0001 = fork the mapping core)
 ```
 
+## Usage
+
+Run the agent (a stdio ACP agent over Bun):
+
+```sh
+bunx claude-acp        # or, from a checkout: bun src/index.ts
+```
+
+Point any ACP client at that command. **Neutral clients (e.g. Zed)** need zero
+configuration beyond the command — configure it as the Claude agent and standard
+ACP works; the `_meta.claudeCode` enrichment is ignored harmlessly. Example Zed
+`settings.json`:
+
+```jsonc
+{ "agent_servers": { "claude-acp": { "command": "bunx", "args": ["claude-acp"] } } }
+```
+
+**Enhanced clients** opt into the enrichment by reading `agentCapabilities._meta.claudeCode.enhanced`
+and using the shipped reference helper:
+
+```ts
+import { decodeUsageMeta, summarizeTurn, decodeEventMeta, decodeEventNotification } from "claude-acp";
+
+// On each usage_update frame → rich cost/cache/per-model the stock adapter drops:
+const usage = decodeUsageMeta(frame);            // { final, total_cost_usd, perModel, … } | undefined
+const line = summarizeTurn(framesThisTurn);      // "usage(final) … cost $0.0216 · standard/global · models: …"
+
+// Surfaced events:
+const ev = decodeEventMeta(frame);               // Tier-4 (on a chat chunk)
+const ev3 = decodeEventNotification(notifParams);// Tier-3 (on a `_claude/event` notification)
+```
+
+The full enrichment contract is [`docs/meta-schema-reference.md`](docs/meta-schema-reference.md).
+
+## Neutral-client compatibility & drift
+
+- **Neutral compatibility** is a hard invariant: every standard ACP field is correct on its own and
+  all extras live only under `_meta.claudeCode` / the `_claude/event` notification. A client that
+  strips all `_meta` still gets coherent, complete ACP — proven by `test/neutral-compat.test.ts`
+  (every fixture frame stays valid standard ACP with `_meta` removed).
+- **Upstream-tracking tax (forking).** The mapping is pinned to a `claude` build (the one the golden
+  fixtures were captured on — `FIXTURE_CLAUDE_BUILD`). The agent detects the live build from
+  `system:init` and logs a one-line **drift warning** to stderr when it differs. The **drift suite**
+  is the golden test set: re-capture the corpus against a new build
+  (`bun test/fixtures/capture.ts`) and run `bun test` — green means the mapping still holds; failures
+  localize the drift. Budget ongoing re-verification per build. (Re-capture is a maintainer task: it
+  drives the **stock** adapter in the git-ignored `refs/` RE checkout, so it isn't reproducible from a
+  published package.)
+
 ## Development
 
 Targets **Bun** — the product ships as a `bunx` package: `bunx claude-acp` executes the TypeScript
@@ -93,7 +143,9 @@ fixtures, recovers the usage/cost the stock drops, surfaces dropped `system` sub
 (Tier-4 user-relevant ones as a gated chat line + `_meta.claudeCode.event`; Tier-3 as a
 neutral-invisible `_claude/event` notification), turns `mirror_error` into a data-loss warning, and
 maps `Bash rm/mv` → `delete`/`move` ToolKinds. `enhanced.usage` and `enhanced.events` are advertised
-on. Stage 8 is release.
+on. **Stage 8 (v1 release)** — neutral-client compat proof, the published reference helper, the
+`claude` build-version drift guard, LICENSE/NOTICE (Apache-2.0 fork), and `bunx` packaging — is in.
+v1 is feature-complete; Stage 3.1 (structured content) and v2 (governance / server) remain.
 
 > Stage-3 scope (carried to Stage 3.1 / v1.1): **structured content blocks** (search_result /
 > document / web-search results → structured ACP content) are **deferred** — they are fixture-driven

@@ -16,6 +16,7 @@ import { buildAgentCapabilities } from "./capabilities.ts";
 import { createInitialState } from "./reducer/state.ts";
 import type { SdkMessage } from "./reducer/types.ts";
 import { createCanUseTool, driveTurn, extractPromptText, type TurnConnection } from "./turn.ts";
+import { claudeBuildFromInit, driftWarning, isBuildDrift } from "./version.ts";
 
 interface Session {
   cwd: string;
@@ -102,10 +103,22 @@ async function* tapSessionId(
   session: Session,
 ): AsyncIterable<SdkMessage> {
   for await (const raw of q) {
-    const msg = raw as SdkMessage & { session_id?: string };
-    if (msg.type === "system" && msg.subtype === "init" && typeof msg.session_id === "string") {
-      session.sdkSessionId = msg.session_id;
+    const msg = raw as SdkMessage & { session_id?: string; claude_code_version?: unknown };
+    if (msg.type === "system" && msg.subtype === "init") {
+      if (typeof msg.session_id === "string") {
+        session.sdkSessionId = msg.session_id;
+      }
+      warnOnBuildDrift(claudeBuildFromInit(msg));
     }
     yield msg;
+  }
+}
+
+let warnedDrift = false;
+/** Warn once (to stderr — never the ACP wire) if the live claude build drifted from the fixtures. */
+function warnOnBuildDrift(build: string | undefined): void {
+  if (!warnedDrift && build !== undefined && isBuildDrift(build)) {
+    warnedDrift = true;
+    console.error(driftWarning(build));
   }
 }

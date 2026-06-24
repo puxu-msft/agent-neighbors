@@ -1,7 +1,6 @@
 {
   "name": "claude-acp",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "A forked, more-faithful Agent Client Protocol (ACP) agent for Claude — surfaces cost/usage/events the stock adapter drops, while staying neutral-client compatible via _meta.claudeCode. Runs on Bun.",
   "type": "module",
   "bin": {
@@ -11,7 +10,9 @@
   "types": "src/lib.ts",
   "files": [
     "src/",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "start": "bun src/index.ts",
