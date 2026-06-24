@@ -49,6 +49,7 @@ Reference material (local-only, git-ignored): the official adapter source in
 docs/
   official-adapter-analysis.md   what the stock adapter maps & drops (the baseline we beat)
   design.md                      forms A/B + recommended architecture
+  managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend) + the 3-layer stack (Form C)
   spec.md                        detailed spec of the enhanced agent/server
   plan.md                        multi-stage implementation plan
 poc/                             validating experiment (run stock adapter via ACP + shim)
