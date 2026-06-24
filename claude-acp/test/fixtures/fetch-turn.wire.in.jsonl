@@ -1,0 +1,5 @@
+{"request_id":"rf0g8g78vu","type":"control_request","request":{"subtype":"initialize","hooks":{"PostToolUse":[{"hookCallbackIds":["hook_0"]}],"TaskCreated":[{"hookCallbackIds":["hook_1"]}],"TaskCompleted":[{"hookCallbackIds":["hook_2"]}]}}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the WebFetch tool to fetch https://agentclientprotocol.com and tell me in one sentence what ACP is."}]},"session_id":"224e7b2b-ca11-49d5-b0e1-0f77275398c3","parent_tool_use_id":null,"uuid":"8b81f999-ef37-46ac-86dd-e256fd9fa9c2"}
+{"type":"control_response","response":{"subtype":"success","request_id":"556f1084-3c88-4def-8dd7-6abbceb9f729","response":{"behavior":"allow","updatedInput":{"url":"https://agentclientprotocol.com","prompt":"What is ACP (Agent Client Protocol)? Summarize what it is."},"toolUseID":"toolu_016GfJaN6jYEihC18snHjyrz"}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"6e910caa-9506-49fc-b0d6-64d74b6ab463","response":{"continue":true}}}
+{"request_id":"2qo7ezchq6a","type":"control_request","request":{"subtype":"interrupt"}}

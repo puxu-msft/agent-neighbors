@@ -25,6 +25,11 @@ Each turn is recorded in three correlated views:
   `allow_always` / `allow_once` / `reject_once`), answered with `allow_once`, followed by the
   `tool_call` / `tool_call_update` lifecycle and `tool_use` → `tool_result` correlation across
   messages. The PoC never exercised this; Stage 1's permission-mapping golden test needs it.
+- **`fetch-turn`** — a WebFetch turn (network required). The `user` tool_result message carries a
+  **structured top-level `tool_use_result`** (`{bytes, code, codeText, result, durationMs, url}`)
+  alongside the flattened string `content` the stock adapter keeps — the structured data gap 11 /
+  **Stage 3.1** recovers under `_meta.claudeCode`. (WebSearch would yield `search_result` blocks but
+  is unsupported on this account — API 400 — so the structured-content corpus uses WebFetch.)
 
 ## Regenerating
 

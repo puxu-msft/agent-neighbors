@@ -103,7 +103,23 @@ const SCENARIOS: Scenario[] = [
     prompt:
       "Use the Write tool to create a file at the absolute path /tmp/acp-fixture-external/note.txt containing exactly the text 'hello from fixture'. Use that exact path.",
   },
+  {
+    name: "fetch-turn",
+    // A WebFetch turn. The `user` tool_result message carries a STRUCTURED
+    // top-level `tool_use_result` ({bytes, code, codeText, result}) alongside the
+    // flattened string `content` the stock adapter keeps — the structured data
+    // gap 11 / Stage 3.1 recovers. (WebSearch would give search_result blocks but
+    // is unsupported on this account — API 400.) Network required.
+    prompt:
+      "Use the WebFetch tool to fetch https://agentclientprotocol.com and tell me in one sentence what ACP is.",
+  },
 ];
+
+/** Optional argv filter: capture only the named scenarios (default: all). */
+function selectedScenarios(): Scenario[] {
+  const names = process.argv.slice(2);
+  return names.length > 0 ? SCENARIOS.filter((s) => names.includes(s.name)) : SCENARIOS;
+}
 
 async function capture(scenario: Scenario, realClaude: string, configDir: string): Promise<void> {
   const wirePrefix = resolve(HERE, `${scenario.name}.wire`);
@@ -173,7 +189,7 @@ const configDir = makeIsolatedConfigDir();
 console.error(`[capture] stock adapter: ${STOCK_ADAPTER}`);
 console.error(`[capture] real claude:   ${realClaude}`);
 console.error(`[capture] config dir:    ${configDir} (isolated: default mode, no allow-rules)`);
-for (const scenario of SCENARIOS) {
+for (const scenario of selectedScenarios()) {
   await capture(scenario, realClaude, configDir);
 }
 console.error("[capture] done.");
