@@ -10,12 +10,12 @@ HOST="claude-staging.fedstart.com"; PORT="${CCR_PORT:-8788}"
 SID="${CCR_SESSION_ID:-ccr-inj-$$}"
 WSURL="wss://${HOST}:${PORT}/v2/session_ingress/ws/${SID}"
 CA="${HERE}/certs/cert.pem"
-PAYLOAD="${1:-${HERE}/payloads/l2-user.json}"
+PAYLOADS=("$@"); [[ ${#PAYLOADS[@]} -eq 0 ]] && PAYLOADS=("${HERE}/payloads/l2-user.json")
 CLAUDE_BIN="${CLAUDE_BIN:-$(ls -t "$HOME"/.vscode-server/extensions/anthropic.claude-code-*-linux-x64/resources/native-binary/claude 2>/dev/null | head -1)}"
 
 [[ "$(getent hosts "$HOST" | awk '{print $1}' | head -1)" == "127.0.0.1" ]] || { echo "✗ 需 /etc/hosts: 127.0.0.1 $HOST" >&2; exit 2; }
-[[ -f "$PAYLOAD" ]] || { echo "✗ 载荷文件不存在: $PAYLOAD" >&2; exit 2; }
-echo "✓ host ok; payload=$PAYLOAD" >&2
+for P in "${PAYLOADS[@]}"; do [[ -f "$P" ]] || { echo "✗ 载荷文件不存在: $P" >&2; exit 2; }; done
+echo "✓ host ok; payloads=${PAYLOADS[*]}" >&2
 
 : > "${HERE}/findings/wire-log.jsonl"
 DBG="${HERE}/findings/child-debug.log"; : > "$DBG"
@@ -53,15 +53,18 @@ for i in $(seq 1 30); do
   sleep 0.3
 done
 grep -q '"dir":"sse-open"' "${HERE}/findings/wire-log.jsonl" || { echo "✗ worker 没连上 SSE" >&2; exit 1; }
-echo "✓ worker SSE 已连,注入载荷…" >&2
+echo "✓ worker SSE 已连,按序注入 ${#PAYLOADS[@]} 个载荷…" >&2
 sleep 0.5
 
-INJ=$(curl -s --cacert "$CA" --resolve "${HOST}:${PORT}:127.0.0.1" \
-  -X POST "https://${HOST}:${PORT}/__inject" --data-binary @"$PAYLOAD")
-echo "→ /__inject 返回: $INJ" >&2
+for P in "${PAYLOADS[@]}"; do
+  INJ=$(curl -s --cacert "$CA" --resolve "${HOST}:${PORT}:127.0.0.1" \
+    -X POST "https://${HOST}:${PORT}/__inject" --data-binary @"$P")
+  echo "→ /__inject [$(basename "$P")] 返回: $INJ" >&2
+  sleep "${CCR_GAP:-0.5}"
+done
 
-# 给 worker 时间 ingest + 处理/回放
-sleep 6
+# 给 worker 时间 ingest + 处理/回放(真回合更久,用 CCR_WAIT 调)
+sleep "${CCR_WAIT:-6}"
 
 echo "===== wire-log(sse-push 注入 + worker POST 回执 = ingest/处理证据)=====" >&2
 grep -E '"dir":"(sse-push|http-in)"' "${HERE}/findings/wire-log.jsonl" \

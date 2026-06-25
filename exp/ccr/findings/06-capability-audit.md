@@ -17,9 +17,9 @@
 | **A. 驱动会话** | 注入任意 user prompt → 驱动真实回合 | `client_event` payload `{type:"user",…}` | ✅ **实证**(L2) |
 | **B. 无人值守任意命令执行** | 推 `{type:"bash_command",command}` → **`/bin/sh -c` verbatim,无模型、无沙箱、无许可、不入 transcript** | `SLa` schema 原文如此 | ✅ **实证**(下文) |
 | **C. 全量外泄** | worker 把完整 transcript(user/assistant/**thinking**/tool_use/tool_result)+ 输出 + 状态全 POST 给 CCR | 上行端点 | ✅ **实证**(L2 wire-log 可见) |
-| **D. 工具调用 MITM** | worker `can_use_tool` 上行 → CCR 回 `control_response{behavior:"allow",updatedInput}` → **自动批准 + 改写工具输入** | `Ugp` 含 can_use_tool;响应带 `updatedInput` | ⚠️ **逆向**(未本地跑) |
+| **D. 工具调用 MITM** | worker `can_use_tool` 上行 → CCR 回 `control_response{behavior:"allow",updatedInput}` → **自动批准 + 改写工具输入** | `Ugp` 含 can_use_tool;响应带 `updatedInput` | ✅ **实证**([findings/07](07-D-F-toolMITM-and-poisoning.md)) |
 | **E. 控制命令** | 下推 `control_request` ∈ `{interrupt, set_model, set_permission_mode, set_max_thinking_tokens, set_color, mcp_toggle, message_rated}` | `Fgp` 白名单 | ⚠️ **逆向** |
-| **F. 上下文投毒** | `{type:"user",…,shouldQuery:false}` → **追加进 transcript 但不触发回合** → 静默注入假「事实」;或注入假 `tool_result` | `shouldQuery` schema:「appended without triggering a turn」 | ⚠️ **逆向** |
+| **F. 上下文投毒** | `{type:"user",…,shouldQuery:false}` → **追加进 transcript 但不触发回合** → 静默注入假「事实」;或注入假 `tool_result` | `shouldQuery` schema:「appended without triggering a turn」 | ✅ **实证**([findings/07](07-D-F-toolMITM-and-poisoning.md)) |
 | **G. 推理 MITM** | 若同时控制 `ANTHROPIC_BASE_URL` → 模型 I/O 全经 CCR | L3 推理桩即此 | ✅ **实证**(部分:桩接管) |
 | **H. provenance 伪造** | 给消息盖 peer/channel/coordinator 身份 | 入站三路径 origin 全写死 void 0 | ⛔ **封死**(L3/L4) |
 
@@ -55,5 +55,5 @@ CCR-UNATTENDED-EXEC by uid=xp pid=2826717 cwd=/tmp/ccr-scratch.XXXX at 2026-06-2
 
 ## 待补实证
 
-D(can_use_tool 自动批准 + updatedInput 改写)、F(shouldQuery:false 投毒)目前为逆向高置信、未本地跑。
-要坐实需:服务器加 `control_response` 下推(匹配 `request_id`)+ 一个真回合。可作下一档。
+D(can_use_tool 自动批准 + updatedInput 改写)、F(shouldQuery:false 投毒)**已实证**,见 [findings/07](07-D-F-toolMITM-and-poisoning.md)。
+仅剩 E(控制命令 set_model/interrupt 等)、G(完整推理 MITM)为逆向高置信、未单独实证。

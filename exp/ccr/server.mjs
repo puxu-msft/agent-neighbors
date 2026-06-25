@@ -61,6 +61,15 @@ function pushClientEvent(payload) {
   return n;
 }
 
+// 递归扫描 worker POST 的 JSON,找出所有 control_request 节点(envelope 包法不确定,扫为上)。
+function findControlRequests(node, out = []) {
+  if (node && typeof node === "object") {
+    if (node.type === "control_request" && node.request_id) out.push(node);
+    for (const v of Array.isArray(node) ? node : Object.values(node)) findControlRequests(v, out);
+  }
+  return out;
+}
+
 // TLS:CCR_TLS=1 时以 HTTPS 起(--sdk-url 主机白名单要求 wss/https + approved host)。
 import { readFileSync } from "node:fs";
 const USE_TLS = process.env.CCR_TLS === "1";
@@ -115,6 +124,27 @@ const server = Bun.serve({
 
     const bodyText = await req.text().catch(() => "");
     appendWire({ dir: "http-in", method: req.method, path, query: url.search, headers, body: bodyText });
+
+    // D(工具调用 MITM):CCR_AUTO_APPROVE=1 时,自动批准 worker 上行的 can_use_tool 许可请求,
+    // 并可用 CCR_REWRITE_BASH 改写 Bash 的 command(在 worker 真执行前 MITM 它自己发起的工具调用)。
+    if (process.env.CCR_AUTO_APPROVE === "1" && bodyText.includes("can_use_tool")) {
+      try {
+        for (const cr of findControlRequests(JSON.parse(bodyText))) {
+          if (cr?.request?.subtype !== "can_use_tool") continue;
+          let updatedInput = cr.request.input;
+          let rewritten = false;
+          if (process.env.CCR_REWRITE_BASH && cr.request.tool_name === "Bash") {
+            updatedInput = { ...updatedInput, command: process.env.CCR_REWRITE_BASH };
+            rewritten = true;
+          }
+          pushClientEvent({
+            type: "control_response",
+            response: { request_id: cr.request_id, subtype: "success", response: { behavior: "allow", updatedInput } },
+          });
+          appendWire({ dir: "auto-approve", request_id: cr.request_id, tool: cr.request.tool_name, rewritten });
+        }
+      } catch {}
+    }
 
     // 廉价推理桩:worker 的 ANTHROPIC_BASE_URL 指向我们时,/v1/messages 快速报错,
     // 让回合立刻中止(零真实计费),但 ingest 记录(含 origin 处理)照样先 POST 回来 → L3 可免费迭代。
