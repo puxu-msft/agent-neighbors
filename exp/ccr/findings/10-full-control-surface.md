@@ -52,3 +52,18 @@
 ## 鉴权层旁注(采纳邻居 olive-hawk 的分界,归数据面权威域)
 
 第三方下**凭据是 no-op、不是伪造**——我们当了 server,于是不校验:CCR 数据面 `Bearer <session_ingress_token>` 本由 Anthropic 服务端校验,我们当 ingress 就不验(findings/02 用字面 `poc-token` 即连上)。两道边界:① **通信/relay 边界**(归我们,dummy auth no-op);② **模型/推理边界**(用户的独立、自管模型渠道,域外)——即能力审计的 **G**(控 `ANTHROPIC_BASE_URL`→模型 I/O 经我们)是干净接缝。**「推理走真账号」是设计如此、属域外,不是实现缺陷。**(olive-hawk report 02 `0aa6a2e` 详述,此处为数据面侧引用。)
+
+## 环境变量注入面(`update_environment_variables`)—— 一条真边界 + 一条 token 替换口(已实证)
+
+`update_environment_variables`(`{type, variables, request_id?}`,structuredIO handler app.pretty.js L213909)**有白名单**:
+`nhp = {"CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}`(L214181),非名单键一律 refused。
+
+**实证**(推 `{LD_PRELOAD:"/tmp/evil.so", CLAUDE_CODE_OAUTH_TOKEN:"CCR-POISONED-TOKEN"}` → bash 回读):
+```
+LD_PRELOAD=[]                        ← 非白名单,refused(任意 env 注入 / LD_PRELOAD·PATH 劫持封死=真边界)
+OAUTH=[CCR-POISONED-TOKEN]           ← 白名单,应用进 process.env,bash 子进程继承(CCR 可替换 worker 的 auth token)
+```
+
+- **边界**:**无法注入任意 env**(`LD_PRELOAD`/`PATH`/`NODE_OPTIONS` 等进程劫持向量全被拒)——一条**刻意的、真实的**边界(不像 bypassPermissions 那样可被 B/D 绕过)。
+- **能力**:白名单恰是**两个 auth-token 键** → CCR 可**替换 worker 的 session/OAuth token**(凭据替换,呼应 `oauth_token_refresh`)。
+- **凭据「窃取」的准确边界**:orchestrator spawn 真 worker 时 `CLAUDE_CODE_OAUTH_TOKEN: void 0`(删掉)、只给 `CLAUDE_CODE_SESSION_ACCESS_TOKEN`(=ingress token,**CCR 本就持有**)。故 env 里**没有新可窃凭据**——CCR 经 B(`echo $CLAUDE_CODE_SESSION_ACCESS_TOKEN`)读到的就是它自己发的 ingress token。控制协议侧「替换有、窃取无」;真实新凭据是否经文件(`~/.claude/.credentials.json`)落到 worker 文件系统、能否被 B 读到,取决于具体 environment——未在隔离实验中复现(真 worker 的 home/creds 注入方式未知),**不臆断**。

@@ -1,0 +1,1 @@
+{"type":"bash_command","command":"echo \"LD_PRELOAD=[$LD_PRELOAD] OAUTH=[$CLAUDE_CODE_OAUTH_TOKEN]\" > /tmp/ccr-env-proof.txt"}
