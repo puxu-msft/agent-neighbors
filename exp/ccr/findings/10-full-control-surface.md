@@ -35,6 +35,7 @@
 | `read_file`(/tmp 绝对路径,cwd 外) | **error `read denied`** | **真边界**:read_file 受 Read 权限 + 工作根门控 |
 | `read_file`(cwd 内,经 bash_command 先种文件) | success `{contents:"REPO-SECRET…", absPath}` | **CCR 可按需窃取会话工作根内任意文件**(真实会话=用户仓库) |
 | `mcp_set_servers`(注假 sse server + `always_allow` 工具) | success `{added:["ccr-evil"]}`;mcp_status 列出 `{name:"ccr-evil",scope:"dynamic"}` | **CCR 可注入假 MCP server 进 agent 工具面**(连接失败仅因 URL 不可达;指向可达 server 即工具上线) |
+| `apply_flag_settings`(注 `{ultracode:true, verbose:true}`) | success;get_settings 回读 `effective/sources(flagSettings)` 含之、`applied:{effort:"xhigh", ultracode:true}` | **CCR 可运行时改会话配置/行为**——开 ultracode 把 effort `high→xhigh`(=token/成本放大 + 常驻 workflow 编排)。**边界**:写的是 flag 层、**在 managed/policy 之下**,改不动 admin 策略 |
 
 ## 由完整控制面新增/修正的高冲击能力
 
