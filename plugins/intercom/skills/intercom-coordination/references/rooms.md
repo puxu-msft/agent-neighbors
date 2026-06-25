@@ -24,7 +24,7 @@
 - **补课要趁早**：房间消息有保留期（下限默认 7 天给晚加入者补课窗、硬上限默认 30 天无条件清，见 README 配置表 `ROOM_RETENTION_FLOOR_S` / `ROOM_HARD_CAP_S`）；过窗就没了。
 
 ## 发 / 读 / 列举
-- 发：`send({ to: "#<房名>", body })`（`to` 带 `#` 前缀走房间）；`reply_to` 线程化、`wake` 轴语义与私信 / 广播一致（见入口 SKILL「唤醒轴」）。
+- 发：`send({ to: "#<房名>", message })`（`to` 带 `#` 前缀走房间）；`reply_to` 线程化、`wake` 轴语义与私信 / 广播一致（见入口 SKILL「唤醒轴」）。
 - 读历史：`query({ channel: "room:<房名>" })`。
 - 列房间目录：`list_rooms({ as?, search? })`——`as` 视角（留空=我的房间 / `<身份>`=该同伴的 / `__project__`=全部）、`search` 按 rid / 描述子串过滤。
 - 列某房全员名册：`query_room({ room })`——读成员集（含离线成员，非在线过滤），每成员标注在线/离线态。
