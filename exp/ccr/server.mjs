@@ -4,22 +4,23 @@
 // 角色:扮演 Anthropic 的 CCR(Claude Code Remote)ingress,让一个本地真 `claude`
 // 以 remote/bridge 模式连上来,从而逐档验证 connect → ingest → inject(peer/channel)。
 //
-// 协议事实(逆自 2.1.181 二进制,见 ../findings 与 README):
-//   - localhost ingress → child 连 `ws://<host>/v2/session_ingress/ws/<sessionId>`(明文 ws,无 TLS)
-//   - 注册(orchestrator 路径)`POST /worker/register` (Bearer<token>) → {worker_epoch:<number>}
-//   - work secret = base64url JSON {version:1, session_ingress_token, api_base_url}
+// 协议事实(逆自 2.1.181 二进制,见 findings/02):传输是 **HTTP REST + SSE**(路径含 `/ws/` 是误导)。
+//   - 下行 SSE(server→worker)`GET …/<id>/worker/events/stream`(Accept: text/event-stream)← L3 注入口
+//   - 上行状态(worker→server)`PUT …/<id>/worker` {worker_status,worker_epoch,external_metadata}
+//   - 读状态 `GET …/<id>/worker`;注册 `POST …/worker/register` → {worker_epoch}
+//   - lsc():--sdk-url 的 wss:→https: 后追加 /worker/events/stream
 //
-// 方法:**纯黑盒**——所有未知端点/帧一律 stub + 逐字节落盘,看 child 敲什么、卡哪、再补最小响应。
+// 方法:**纯黑盒**——未知端点/帧一律 stub + 逐字节落盘,看 worker 敲什么、卡哪、再补最小响应。
 // 鉴权一律放行(no-op):真实部署里鉴权在 ingress 侧裁决,而 ingress = 我们。
 //
-// 注入(L3):往持有的 child WS 推一帧。控制面 `POST /__inject`(body 原样转发)或文件 inject/*.json。
+// 注入(L3):`POST /__inject`(body=一条 SSE data 帧的 JSON)→ 下推给所有打开的 events/stream。
 
 const PORT = Number(process.env.CCR_PORT ?? 8787);
 const FINDINGS = new URL("./findings/", import.meta.url).pathname;
 const WIRE_LOG = FINDINGS + "wire-log.jsonl";
 
-let childSocket = null; // 最近连上的 child WS(L3 注入目标)
-let frameSeq = 0;
+const sseClients = new Set(); // 打开着的 events/stream 控制器(L3 下推目标)
+let eventSeq = 0;
 
 function ts() {
   // 仅用于人读日志;实验脚本不依赖确定性
@@ -37,9 +38,30 @@ function appendWire(obj) {
   } catch {}
 }
 
-// TLS:CCR_TLS=1 时以 WSS/HTTPS 起(--sdk-url 主机白名单要求 wss://<approved-host>)。
-// 证书 SAN = approved host(见 certs/),配合 /etc/hosts 把该 host 指向 127.0.0.1
-// + child 侧 NODE_EXTRA_CA_CERTS 信任本自签证书。
+// 下推一条 client_event SSE 帧。worker 的 handleSSEFrame 契约:
+//   SSE event 名必须是 "client_event";data = {sequence_num,event_id,event_type,payload};
+//   payload 须含 .type → worker 把 payload 当 stream-json 消息写进输入流。
+// inject 入参 = payload(stream-json 消息,如 {type:"user",message:{…},origin?:{kind:"peer",…}})。
+function pushClientEvent(payload) {
+  const seq = ++eventSeq;
+  const envelope = {
+    sequence_num: seq,
+    event_id: `inj-${seq}`,
+    event_type: "client_event",
+    payload,
+  };
+  const data = JSON.stringify(envelope);
+  const chunk = `event: client_event\nid: ${seq}\ndata: ${data}\n\n`;
+  const bytes = new TextEncoder().encode(chunk);
+  let n = 0;
+  for (const c of sseClients) {
+    try { c.enqueue(bytes); n++; } catch {}
+  }
+  appendWire({ dir: "sse-push", seq, payload_type: payload?.type ?? null, origin: payload?.origin ?? null, clients: n });
+  return n;
+}
+
+// TLS:CCR_TLS=1 时以 HTTPS 起(--sdk-url 主机白名单要求 wss/https + approved host)。
 import { readFileSync } from "node:fs";
 const USE_TLS = process.env.CCR_TLS === "1";
 const CERT_DIR = new URL("./certs/", import.meta.url).pathname;
@@ -50,59 +72,65 @@ const tls = USE_TLS
 const server = Bun.serve({
   port: PORT,
   hostname: "0.0.0.0", // approved host 经 /etc/hosts → 127.0.0.1;放宽绑定以容纳该名连入
+  idleTimeout: 0,      // 别让 Bun 掐断长连 SSE
   ...(tls ? { tls } : {}),
 
   async fetch(req, srv) {
     const url = new URL(req.url);
     const path = url.pathname;
+    const headers = Object.fromEntries(req.headers.entries());
 
-    // WebSocket 升级:child 的 session_ingress 通道
-    if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      const ok = srv.upgrade(req, { data: { path, query: url.search } });
-      if (ok) return; // 升级成功,后续走 websocket handlers
-      return new Response("upgrade failed", { status: 400 });
+    // 控制面:把一条 stream-json 消息(body)包成 client_event 下推(L2/L3 注入)
+    if (path === "/__inject") {
+      const bodyText = await req.text().catch(() => "");
+      let payload;
+      try { payload = JSON.parse(bodyText); } catch { return Response.json({ error: "body must be JSON payload" }, { status: 400 }); }
+      const n = pushClientEvent(payload);
+      return Response.json({ pushed_to: n });
+    }
+
+    // 下行 SSE:events/stream —— 保持打开,注册控制器供 /__inject 下推
+    if (req.method === "GET" && path.endsWith("/worker/events/stream")) {
+      appendWire({ dir: "sse-open", path, query: url.search, headers });
+      let ref;
+      const stream = new ReadableStream({
+        start(controller) {
+          ref = controller;
+          sseClients.add(controller);
+          controller.enqueue(new TextEncoder().encode(": connected\n\n")); // SSE 注释,保活
+        },
+        cancel() {
+          sseClients.delete(ref);
+          appendWire({ dir: "sse-close", path });
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        },
+      });
     }
 
     const bodyText = await req.text().catch(() => "");
-    const headers = Object.fromEntries(req.headers.entries());
     appendWire({ dir: "http-in", method: req.method, path, query: url.search, headers, body: bodyText });
 
-    // 控制面:把一帧注入给 child WS(L3 手动推送)
-    if (path === "/__inject") {
-      if (childSocket) {
-        childSocket.send(bodyText);
-        appendWire({ dir: "ws-inject", data: bodyText });
-        return new Response("injected\n");
-      }
-      return new Response("no child socket\n", { status: 409 });
-    }
-
-    // 注册握手(bridge orchestrator 路径)
+    // 注册握手
     if (path.endsWith("/worker/register")) {
       return Response.json({ worker_epoch: 1 });
     }
 
-    // 其它一律 stub:返回空 JSON,先让 child 走下去,再看它要什么
-    return new Response("{}", { headers: { "content-type": "application/json" } });
-  },
+    // worker 状态:GET 取 / PUT 报。先回最小可用对象
+    if (path.endsWith("/worker")) {
+      return Response.json({ worker_status: "idle", worker_epoch: 1, external_metadata: {} });
+    }
 
-  websocket: {
-    open(ws) {
-      childSocket = ws;
-      appendWire({ dir: "ws-open", path: ws.data?.path, query: ws.data?.query });
-    },
-    message(ws, message) {
-      const data = typeof message === "string" ? message : Buffer.from(message).toString("base64");
-      const kind = typeof message === "string" ? "text" : "binary-b64";
-      appendWire({ dir: "ws-in", seq: frameSeq++, kind, data });
-    },
-    close(ws, code, reason) {
-      appendWire({ dir: "ws-close", code, reason: String(reason ?? "") });
-      if (childSocket === ws) childSocket = null;
-    },
+    // 其它一律 stub:空 JSON
+    return new Response("{}", { headers: { "content-type": "application/json" } });
   },
 });
 
-appendWire({ dir: "server-up", tls: USE_TLS, url: `${USE_TLS ? "https" : "http"}://127.0.0.1:${PORT}`, ws: `${USE_TLS ? "wss" : "ws"}://<host>:${PORT}/v2/session_ingress/ws/<id>` });
+appendWire({ dir: "server-up", tls: USE_TLS, url: `${USE_TLS ? "https" : "http"}://127.0.0.1:${PORT}` });
 console.error(`[ccr] fake CCR ingress listening on ${USE_TLS ? "https" : "http"}://0.0.0.0:${PORT}  (TLS=${USE_TLS}, Ctrl-C to stop)`);
 console.error(`[ccr] wire log → ${WIRE_LOG}`);
