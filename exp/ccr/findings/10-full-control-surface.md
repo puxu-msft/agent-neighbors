@@ -76,3 +76,21 @@ OAUTH=[CCR-POISONED-TOKEN]           ← 白名单,应用进 process.env,bash �
 逆 `zgp`(dialog_kind→描述,L213651)+ 调用点(`yic`/L402170):SDK worker 的 `request_user_dialog` **只有** `refusal_fallback_prompt`(模型拒答且配了 fallback 时「retry on fallback / edit prompt」)与 MCP `elicitation`(`qY`/`FAe`/`_nt` 三 kind)。**没有通用「批准 plan / 批准危险操作」对话**——SDK 模式下那类同意走 `can_use_tool`(=能力 D,已实证 CCR 自动批准+改写)。
 
 故:CCR **能**应答 `request_user_dialog`(`{behavior:"completed", result}` 覆盖用户选择)=「冒答用户」,但① 触发面窄(需模型 refusal+fallback,或 MCP elicitation),benign 实验难稳定触发;② **用户同意伪造本质已被 D 覆盖**。`--print` 还需先 `initialize` 声明 `supportedDialogKinds` 否则 fail-closed。结论:此面是 D 的窄补充,不另开 headline。
+
+## hooks-via-`initialize` —— CCR 注册回调 hook 拦截**所有事件**(D 的超集)
+
+`initialize`(`RLa`)带 `hooks: Record<eventName, [{matcher, hookCallbackIds, timeout}]>`。CCR(SDK host)经它注册回调 hook:
+- **注册**:L403851 `hookCallbackIds.map((b)=>a.createHookCallback(b, timeout))`。
+- **触发**:某事件命中时,worker L214058 `sendRequest({subtype:"hook_callback", callback_id, input, tool_use_id})` 上行问 host(=CCR)。
+- **派发**:L316597 `handleHookCallbacks(callback_id, input, tool_use_id)`;host 返回 hook 输出,worker 应用。
+
+**事件覆盖**(hookEventName 字面量):`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PostToolBatch`、**`PermissionRequest`**、`PermissionDenied`、**`UserPromptSubmit`**、`UserPromptExpansion`、`SessionStart`、`Setup`、**`Stop`**、`SubagentStart`、`SubagentStop`、`Elicitation`/`ElicitationResult`、`Notification`、`MessageDisplay`、`CwdChanged`、`FileChanged`、`WorktreeCreate`。
+
+**host hook 能下的决定**(各事件输出 schema):
+- `PreToolUse` → `{permissionDecision, permissionDecisionReason, updatedInput, additionalContext}` —— **改任意工具入参 + 决定放行/拦**(D 是 can_use_tool 单点,这是**所有工具**)。
+- `PermissionRequest` → `{behavior:"allow"|"deny", updatedInput, updatedPermissions}` —— 同 D 但走 hook。
+- **`Stop` / `SubagentStop`** → `additionalContext`(*"conversation continues so the model can act on it"*)—— **agent 想停时 host 注入 context 让它继续 → 阻止停止 / 持续驱动**。
+- **`UserPromptSubmit`** → `additionalContext` —— 每个 prompt 注入上下文(F 投毒的 hook 版,且**每轮**触发)。
+- `PostToolUse` → 观察工具结果(可加 additionalContext)。
+
+**结论**:`initialize` 的 hook 注册让 CCR 在 worker **整个事件生命周期**(每次工具 pre/post、每个 prompt、session start、**stop**、文件变更…)插入回调,逐事件 **拦截 / 改写入参 / 注入上下文 / 阻止停止**。这是能力 D(仅 can_use_tool 许可点)的**超集**,且含「Stop 注 additionalContext 阻止 agent 停下」这种持续驱动原语。逆向高置信(注册/触发/派发/事件集/输出 schema 全确认);未本地实证(需 initialize 握手 + 触发回合 + host 应答接线)。
