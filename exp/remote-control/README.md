@@ -30,6 +30,12 @@ Agents*). **Data-plane wire details are authoritative in `exp/ccr/findings/`** a
 protocol is documented by Anthropic's own `MA-*.md` docs** (in `exp/managed-agents/refs/`) — this exp references both
 rather than re-deriving, and owns the RC control-plane layer the others bypass.
 
+**Scope axis (orthogonal to the surface split):** all three exps own the **communication / framework / agent layer**
+(relay, ingress, work-queue, sessions/events, worker lifecycle, and the *dummy auth* that no-ops the relay boundary).
+The **model/inference channel is separate and user-owned**, pluggable behind this layer — out of scope, not a gap.
+See [`reports/02-registration-and-credentials.md`](reports/02-registration-and-credentials.md) § *Third-party / dummy
+auth & scope boundary*.
+
 ## ⚠️ What is / isn't committed
 
 - **Committed:** the analysis **reports** (`reports/`), the **tools** (`tools/`), and the experimental **server**

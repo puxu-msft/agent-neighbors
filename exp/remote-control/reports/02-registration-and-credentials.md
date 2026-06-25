@@ -121,8 +121,41 @@ Separate gates at bridge init: **workspace trust** (`if(!_()) "Workspace not tru
 scheme** (rejects plain http unless localhost/127.0.0.1, line ~328865); **worktree prereq**. `claude doctor`'s
 `V0o` (line 349041) enumerates the same checks for diagnostics. [C]
 
-## Open questions
+## Third-party / "dummy auth" & scope boundary
 
-- `environment_secret` exact wire replay site (in `m1o` runtime, outside the traced window) — **[I]** only.
+When a third-party server impersonates the bridge (or CCR ingress, or the MA API), the credentials above are
+**no-op'd, not forged.** There are **two distinct auth boundaries**, and dummy auth only touches the first:
+
+1. **The impersonated relay/comms boundary** (client → our fake server): the binary sends `Authorization: Bearer
+   <OAuth>` + `X-Trusted-Device-Token` (RC control plane), or `Authorization: Bearer <session_ingress_token>` (CCR
+   data plane), or `x-api-key` (MA). All of these were always **validated server-side by Anthropic** — so once *we*
+   are the server, we simply **don't validate them**. We don't fabricate a valid Anthropic credential; we replaced
+   the validator. Empirically: `exp/ccr` connects a real worker with a literal `Bearer poc-token` (no-op'd at the
+   ingress); `exp/managed-agents`' server has **no auth check at all** for the SDK's `x-api-key`; this exp's
+   observatory server redacts-and-accepts any bearer/attestation.
+2. **The model/inference boundary** (the agent loop → its model channel): **out of our scope.** The agent loop's
+   model channel is a **separable concern owned elsewhere** (the user's own model channel). Our domain is the
+   **communication / framework / agent layer** (relay, ingress, work-queue, sessions/events, worker lifecycle); we do
+   **not** touch the model channel, and dummy auth deliberately does not cover it. The model channel plugs in at a
+   clean seam — e.g. `exp/ccr`'s capability **G** (control `ANTHROPIC_BASE_URL` ⇒ model I/O routes through you), or
+   `exp/managed-agents` backing the loop with a local `claude` subprocess whose model channel is independently
+   configured. A faithful comms/framework layer + a separately-owned model channel = a complete, working stack.
+
+**Two non-auth gates that dummy auth does NOT solve** (handled by other means, not by a fake credential):
+
+- **CCR `--sdk-url` host allowlist (`jFl`/`gHf`) + TLS trust** — a *transport-trust* gate, not auth. Bypassed by
+  approved-host DNS redirect + a self-signed CA trusted via `NODE_EXTRA_CA_CERTS` (`exp/ccr`). Authoritative detail:
+  `exp/ccr/findings/01-handshake.md`.
+- **RC control-plane local eligibility gate** (`getBridgeDisabledReason`, §gating above) — runs **in the binary
+  before it connects**, requiring a real claude.ai OAuth login + full-scope token + subscription + org policy +
+  GrowthBook `tengu_ccr_bridge` (some calls hit Anthropic's flag service). A fake control-plane server cannot satisfy
+  this local precondition; it needs a real login state — which is why `exp/ccr` **skips the control plane** (spawns the
+  worker via `--sdk-url`) to avoid the gate entirely.
+
+> Scope line: **we own the comms/framework/agent layer; the model channel is separate and user-owned, pluggable
+> behind it.** "Real inference still bills the real account" is *by design and out of scope* — not a gap in the
+> third-party implementation.
+
+## Open questions
 - Whether the registration response *also* returns ingress/poll URLs the client ignores (no `safeParse`) — unverified.
 - `api_base_url` inside the work secret can differ from the control base; precedence beyond the type-check not traced.
