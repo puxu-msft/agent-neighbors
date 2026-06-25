@@ -16,10 +16,12 @@
 
 我的 **D 实证**(can_use_tool 经 SSE 通)本就与「窄 JCl」矛盾——现在根因清楚了:**驱动 worker 的 CCR 用的是 full SDK loop,不是 JCl。**
 
+> **对抗复核强化(传输继承链 + 无 schema gate)**:`--sdk-url` 走的不是 stdin 类 `rUt`,而是子类 **`tgt`(L400997 `class tgt extends rUt`)**,工厂 L404072 `t6.sdkUrl ? new tgt(sdkUrl) : new rUt(...)` 选择。`tgt` 构造器 L401026 `this.transport.setOnData((m)=>this.inputStream.write(m))` —— **网络 wire 字节直接灌进同一个 `read()`→`processLine()`→L403145 分派循环**,`tgt` 不重写 `read`/`processLine`。且入站**无 zod 校验**:`processLine` 里的 `KNn`(L213636)只是 `requestId→request_id` 键名规整器、原样返回、不拒未知 subtype,分派纯靠字符串比较。→ full loop 对网络 CCR 确凿可达,旧「窄 JCl」论被传输继承链否定。
+
 ## 完整控制面(两个 zod union,line 213537)
 
 **client→loop(CCR→worker,`tNh` union)——CCR 能下发的命令**:
-`interrupt`、`initialize`、`set_permission_mode`、`set_model`、`set_max_thinking_tokens`、`rename_session`、`set_color`、`mcp_status`、`get_context_usage`、`get_session_cost`、`get_usage`、`get_binary_version`、**`mcp_call`**、`file_suggestions`、**`rewind_files`**、`cancel_async_message`、**`read_file`**、`seed_read_state`、**`mcp_set_servers`**、`register_repo_root`、`reload_plugins`、`reload_skills`、`mcp_reconnect`、`mcp_toggle`、`message_rated`、`stop_task`、`background_tasks`、**`apply_flag_settings`**、`get_settings`、`submit_feedback`、`remote_control`。
+`interrupt`、`initialize`、`set_permission_mode`、`set_model`、`set_max_thinking_tokens`、`rename_session`、`set_color`、`mcp_status`、`get_context_usage`、`get_session_cost`、`get_usage`、`get_binary_version`、**`mcp_call`**、`file_suggestions`、**`rewind_files`**、`cancel_async_message`、**`read_file`**、`seed_read_state`、**`mcp_set_servers`**、`register_repo_root`、`reload_plugins`、`reload_skills`、`mcp_reconnect`、`mcp_toggle`、`message_rated`、`stop_task`、`background_tasks`、**`apply_flag_settings`**、`get_settings`、`submit_feedback`(30 个声明成员)。另:`remote_control` **不是** `tNh` 声明成员(全文无 `H.literal("remote_control")` schema),但因入站无 zod gate,仍可达(循环 L403603 分派)——反更印证「无 schema 把关」。
 
 **loop→client(worker→CCR,`eNh` union)——worker 反过来求 CCR 的 RPC**:
 **`can_use_tool`**(D 已证)、`hook_callback`、**`mcp_message`**、**`oauth_token_refresh`**、**`host_auth_token_refresh`**、**`elicitation`**、**`request_user_dialog`**。
