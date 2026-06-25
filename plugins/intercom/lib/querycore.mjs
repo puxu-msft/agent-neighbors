@@ -8,7 +8,7 @@ const byOrderAsc = (a, b) => (a._order < b._order ? -1 : a._order > b._order ? 1
 // 返回 { page, footerDir, footerRef } 或 { error: 'not-found'|'ambiguous', ref }。
 export function selectMessages(messages, opts = {}) {
   const { sender = null, contains = null, unanswered = false, viewer = null, repliedRefs = null,
-    before = null, after = null, offset = 0, limit = 20 } = opts
+    sinceMs = null, untilMs = null, before = null, after = null, offset = 0, limit = 20 } = opts
   const sorted = messages.filter((m) => m && m._order != null).sort(byOrderAsc)
 
   // 锚点解析：对定界后、过滤前的集合，按 shortRef 定位（解析独立于过滤，改过滤不失效）。
@@ -22,10 +22,13 @@ export function selectMessages(messages, opts = {}) {
     dir = before ? 'before' : 'after'
   }
 
-  // 过滤（sender ∧ contains ∧ unanswered，AND 叠加）
+  // 过滤（sender ∧ contains ∧ since ∧ until ∧ unanswered，AND 叠加）
   let f = sorted
   if (sender) f = f.filter((m) => m.from === sender)
   if (contains) { const n = contains.toLowerCase(); f = f.filter((m) => (m.body || '').toLowerCase().includes(n)) }
+  // 时间区间（闭区间，按消息 ts 的 epoch ms）。无/非法 ts 的消息在启用时间过滤时被排除。
+  if (sinceMs != null) f = f.filter((m) => { const t = Date.parse(m.ts); return !Number.isNaN(t) && t >= sinceMs })
+  if (untilMs != null) f = f.filter((m) => { const t = Date.parse(m.ts); return !Number.isNaN(t) && t <= untilMs })
   if (unanswered) {
     const replied = repliedRefs || new Set()
     f = f.filter((m) => m.expects_reply === true && m.from !== viewer && !replied.has(shortRef(m.id)))

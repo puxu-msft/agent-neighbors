@@ -9,7 +9,7 @@ import { repliedRefsBy, collectUnreadSummary } from '../lib/deliver.mjs'
 import { selectMessages } from '../lib/querycore.mjs'
 import { registryLooksStale } from '../lib/sessions.mjs'
 import { setStatus, listWithStatus } from '../lib/status.mjs'
-import { timeLabel } from '../lib/timefmt.mjs'
+import { timeLabel, parseTimeBound } from '../lib/timefmt.mjs'
 import { statusMaxChars } from '../lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff, lockHeldByMe, lockFree } from '../lib/locks.mjs'
 import { resolveAlias, aliasResolveBudget, aliasForSession, resolveIdentity } from '../lib/identity.mjs'
@@ -20,7 +20,7 @@ import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat, aliveStateBySid } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descQueryRoom, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descQueryRoom, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -240,8 +240,13 @@ export const handlers = {
     await setStatus(sessionId(), t) // status 按 sid keyed（§2.1）；并入 self 主记录（self 已有 alias，不再单存）
     return statusUpdated(from)
   },
-  async query({ channel, as = null, sender = null, unanswered = false, contains = null, before = null, after = null, offset = 0, limit = 20 }) {
+  async query({ channel, as = null, sender = null, unanswered = false, contains = null, since = null, until = null, before = null, after = null, offset = 0, limit = 20 }) {
     if (before && after) throw new Error(queryCursorConflict())
+    // 时间区间边界解析（标准时间 ISO 8601；裸日期按本地含整日，见 parseTimeBound）。非法 → 报错。
+    let sinceMs = null, untilMs = null
+    if (since != null) { sinceMs = parseTimeBound(since, { end: false }); if (Number.isNaN(sinceMs)) throw new Error(queryTimeInvalid('since', since)) }
+    if (until != null) { untilMs = parseTimeBound(until, { end: true }); if (Number.isNaN(untilMs)) throw new Error(queryTimeInvalid('until', until)) }
+    if (sinceMs != null && untilMs != null && sinceMs > untilMs) throw new Error(queryTimeRange(since, until))
     // 视角：留空=自己（与 send 同源解析）。as 是身份（同伴别名或会话 sid，可选 @）→ 解析；未知身份报错。
     let viewer, viewerSid
     if (as) {
@@ -286,7 +291,7 @@ export const handlers = {
       const senders = [...new Set(scoped.filter((m) => m && m.expects_reply === true && m.from !== viewer).map((m) => m.from))]
       repliedRefs = await repliedRefsBy(viewer, senders)
     }
-    const r = selectMessages(scoped, { sender: senderAlias, contains, unanswered, viewer, repliedRefs, before, after, offset, limit: lim })
+    const r = selectMessages(scoped, { sender: senderAlias, contains, unanswered, viewer, repliedRefs, sinceMs, untilMs, before, after, offset, limit: lim })
     if (r.error === 'not-found') throw new Error(queryRefNotFound(r.ref))
     if (r.error === 'ambiguous') throw new Error(queryRefAmbiguous(r.ref))
     if (r.page.length === 0) return noMessages()
@@ -439,7 +444,7 @@ export function buildServer() {
   const dQuery = descQuery()
   server.registerTool('query',
     { description: dQuery.summary,
-      inputSchema: { channel: z.string().regex(/^(broadcast|inbox|room:[a-z0-9][a-z0-9_-]*)$/, 'channel：broadcast / inbox / room:<房间名>').describe(dQuery.params.channel), as: identityField.optional().describe(dQuery.params.as), sender: identityField.optional().describe(dQuery.params.sender), unanswered: z.boolean().optional().describe(dQuery.params.unanswered), contains: z.string().optional().describe(dQuery.params.contains), before: z.string().optional().describe(dQuery.params.before), after: z.string().optional().describe(dQuery.params.after), offset: z.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: z.number().int().positive().optional().describe(dQuery.params.limit) } },
+      inputSchema: { channel: z.string().regex(/^(broadcast|inbox|room:[a-z0-9][a-z0-9_-]*)$/, 'channel：broadcast / inbox / room:<房间名>').describe(dQuery.params.channel), as: identityField.optional().describe(dQuery.params.as), sender: identityField.optional().describe(dQuery.params.sender), unanswered: z.boolean().optional().describe(dQuery.params.unanswered), contains: z.string().optional().describe(dQuery.params.contains), since: z.string().optional().describe(dQuery.params.since), until: z.string().optional().describe(dQuery.params.until), before: z.string().optional().describe(dQuery.params.before), after: z.string().optional().describe(dQuery.params.after), offset: z.number().int().nonnegative().optional().describe(dQuery.params.offset), limit: z.number().int().positive().optional().describe(dQuery.params.limit) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.query(a) }] }))
   const dLock = descLock()
   server.registerTool('lock',

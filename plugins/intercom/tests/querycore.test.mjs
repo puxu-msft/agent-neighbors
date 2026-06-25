@@ -76,3 +76,53 @@ test('空集 → page 为空数组', () => {
   const { page } = selectMessages([], { limit: 20 })
   assert.deepEqual(page, [])
 })
+
+// ── 时间区间过滤（sinceMs/untilMs，闭区间）。独立 oracle：ts 与 _order 解耦 ──
+const T = (iso) => Date.parse(iso)
+test('sinceMs：保留 ts >= 下界（闭区间含等于）', () => {
+  const msgs = [
+    M('i1', 1, { ts: '2026-06-24T10:00:00Z' }),
+    M('i2', 2, { ts: '2026-06-25T00:00:00Z' }), // 恰等于下界
+    M('i3', 3, { ts: '2026-06-26T10:00:00Z' }),
+  ]
+  const { page } = selectMessages(msgs, { sinceMs: T('2026-06-25T00:00:00Z'), limit: 20 })
+  assert.deepEqual(page.map((m) => m.id), ['i2', 'i3'])
+})
+test('untilMs：保留 ts <= 上界（闭区间含等于）', () => {
+  const msgs = [
+    M('i1', 1, { ts: '2026-06-24T10:00:00Z' }),
+    M('i2', 2, { ts: '2026-06-25T23:59:59.999Z' }), // 恰等于上界
+    M('i3', 3, { ts: '2026-06-26T10:00:00Z' }),
+  ]
+  const { page } = selectMessages(msgs, { untilMs: T('2026-06-25T23:59:59.999Z'), limit: 20 })
+  assert.deepEqual(page.map((m) => m.id), ['i1', 'i2'])
+})
+test('since+until：闭区间内（含两端）', () => {
+  const msgs = [
+    M('i1', 1, { ts: '2026-06-23T10:00:00Z' }),
+    M('i2', 2, { ts: '2026-06-24T12:00:00Z' }),
+    M('i3', 3, { ts: '2026-06-26T12:00:00Z' }),
+    M('i4', 4, { ts: '2026-06-27T01:00:00Z' }),
+  ]
+  const r = selectMessages(msgs, { sinceMs: T('2026-06-24T00:00:00Z'), untilMs: T('2026-06-26T23:59:59.999Z'), limit: 20 })
+  assert.deepEqual(r.page.map((m) => m.id), ['i2', 'i3'])
+})
+test('时间与 sender/contains AND 叠加', () => {
+  const msgs = [
+    M('i1', 1, { from: 'a', body: 'hi', ts: '2026-06-25T10:00:00Z' }),
+    M('i2', 2, { from: 'b', body: 'hi', ts: '2026-06-25T10:00:00Z' }), // sender 不匹配
+    M('i3', 3, { from: 'a', body: 'bye', ts: '2026-06-25T10:00:00Z' }), // contains 不匹配
+    M('i4', 4, { from: 'a', body: 'hi', ts: '2026-06-20T10:00:00Z' }), // 时间不匹配
+  ]
+  const { page } = selectMessages(msgs, { sender: 'a', contains: 'hi', sinceMs: T('2026-06-24T00:00:00Z'), limit: 20 })
+  assert.deepEqual(page.map((m) => m.id), ['i1'])
+})
+test('启用时间过滤时，无/非法 ts 的消息被排除', () => {
+  const msgs = [
+    M('i1', 1, { ts: '2026-06-25T10:00:00Z' }),
+    M('i2', 2, { ts: '' }), // 空 ts
+    M('i3', 3, { ts: 'not-a-date' }), // 非法 ts
+  ]
+  const { page } = selectMessages(msgs, { sinceMs: T('2026-06-24T00:00:00Z'), limit: 20 })
+  assert.deepEqual(page.map((m) => m.id), ['i1'])
+})

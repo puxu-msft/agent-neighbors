@@ -174,8 +174,8 @@ t('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   await registerActive('amber-fox', 's1')
   await handlers.status({ text: '改 auth' })
   const t = await handlers.list({})
-  assert.match(t, /^## .+ · (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/m, '带 markdown 顶层标题 + 当前时间锚点（时间戳格式是契约；标题措辞不钉）')
-  assert.match(t, /\*\*amber-fox\*\* — 改 auth _\((\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)_/, '精简绝对时间（行内 _(…)_）')
+  assert.match(t, /^## .+ · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/m, '带 markdown 顶层标题 + 当前时间锚点（时间戳格式是契约；标题措辞不钉）')
+  assert.match(t, /\*\*amber-fox\*\* — 改 auth _\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)_/, '绝对时间（含全年份，行内 _(…)_）')
 })
 t('list 对无状态同伴不加新鲜度后缀', async () => {
   await registerActive('jade-owl', 's2')
@@ -247,13 +247,13 @@ t('query 按渠道定界：broadcast 只出广播 / inbox 只出私信，且只�
   assert.equal((await listInboxNew('s1')).length, 1)
   assert.equal((await listInboxCur('s1')).length, 0)
 })
-t('query 显示消息相对·绝对时间 + 当前时间锚点', async () => {
+t('query 显示消息绝对时间（含全年份）+ 当前时间锚点', async () => {
   const fresh = new Date().toISOString()
   await seedBroadcast({ id: '01Z', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '新鲜广播', reply_to: null })
   const t = await handlers.query({ channel: 'broadcast' })
-  assert.match(t, /^## .+ · (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/m, '带 markdown 顶层标题 + 当前时间锚点')
+  assert.match(t, /^## .+ · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/m, '带 markdown 顶层标题 + 当前时间锚点')
   assert.match(t, /新鲜广播/)
-  assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '精简绝对时间')
+  assert.match(t, /· \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '绝对时间（含全年份）')
 })
 t('query 显示 #编号与回复标记（线程化）', async () => {
   const fresh = new Date().toISOString()
@@ -262,6 +262,24 @@ t('query 显示 #编号与回复标记（线程化）', async () => {
   const t = await handlers.query({ channel: 'broadcast' })
   assert.match(t, /#234567/, '原帖应有自身短号')
   assert.match(t, /↩#234567/, '回帖应标注回复了 #234567')
+})
+t('query 时间区间过滤：since/until 闭区间 + 非法串/逆序报错', async () => {
+  await seedBroadcast({ id: '01T1', ts: '2026-06-20T10:00:00Z', from: 'jade-owl', to: 'broadcast', body: '太早了', reply_to: null })
+  await seedBroadcast({ id: '01T2', ts: '2026-06-25T10:00:00Z', from: 'jade-owl', to: 'broadcast', body: '区间内', reply_to: null })
+  await seedBroadcast({ id: '01T3', ts: '2026-06-30T10:00:00Z', from: 'jade-owl', to: 'broadcast', body: '太晚了', reply_to: null })
+  // since+until 闭区间（用带 Z 的绝对时间，断言不依赖测试机时区）
+  const win = await handlers.query({ channel: 'broadcast', since: '2026-06-24T00:00:00Z', until: '2026-06-26T00:00:00Z' })
+  assert.match(win, /区间内/)
+  assert.doesNotMatch(win, /太早了/)
+  assert.doesNotMatch(win, /太晚了/)
+  // 仅 since
+  const fromOnly = await handlers.query({ channel: 'broadcast', since: '2026-06-26T00:00:00Z' })
+  assert.match(fromOnly, /太晚了/)
+  assert.doesNotMatch(fromOnly, /区间内/)
+  // 非法时间串报错
+  await assert.rejects(() => handlers.query({ channel: 'broadcast', since: 'not-a-date' }), /无法解析|ISO/)
+  // 下界晚于上界报错
+  await assert.rejects(() => handlers.query({ channel: 'broadcast', since: '2026-06-26', until: '2026-06-24' }), /晚于|下界/)
 })
 t('安全：query 的 as 含路径穿越被拒（charset 守卫 → 不当 key、未知身份报错）', async () => {
   await assert.rejects(() => handlers.query({ channel: 'broadcast', as: '../../../../etc/x' }), /未知身份/)

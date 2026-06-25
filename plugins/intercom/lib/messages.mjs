@@ -153,6 +153,8 @@ export const descQuery = () => ({
     sender: L({ zh: '可选：只看该身份（同伴别名或会话 sid，可加 @ 前缀）发的消息。未知身份报错。', en: null }),
     unanswered: L({ zh: 'boolean. 可选：只看求回应（expects_reply）且 as 尚未回复的（近期历史的 triage 辅助；受 GC 影响、非持久账本）。', en: null }),
     contains: L({ zh: '可选：正文子串过滤（大小写不敏感）。', en: null }),
+    since: L({ zh: '可选：只看该时间起（含）及之后的消息。标准时间（ISO 8601）：裸日期 "2026-06-25" 按本地当天 00:00:00 算，带时间/时区的串（"2026-06-25T14:30:00+08:00"）按其自身语义。可与游标/sender/contains 叠加。', en: null }),
+    until: L({ zh: '可选：只看该时间（含）及之前的消息。标准时间（ISO 8601）：裸日期 "2026-06-25" 按本地当天 23:59:59 算。与 since 同给即区间查询（含两端整日）。', en: null }),
     before: L({ zh: '游标：返回早于该 #编号的更旧一页（与 after 互斥）。', en: null }),
     after: L({ zh: '游标：返回晚于该 #编号的更新一页（与 before 互斥）。', en: null }),
     offset: L({ zh: '偏移：从最近端跳过 N 条再取（与游标互斥；同给时游标优先）。', en: null }),
@@ -175,6 +177,9 @@ export const queryPageFooter = ({ dir, channel, ref }) => L({
 export const queryCursorConflict = () => L({ zh: 'before 与 after 不能同时给：二选一（都不给则取最近一页）。', en: null })
 export const queryRefNotFound = (ref) => L({ zh: `游标 #${ref} 在当前渠道找不到（可能已被回收）：不带游标重查即可看最近一页。`, en: null })
 export const queryRefAmbiguous = (ref) => L({ zh: `游标 #${ref} 有多条匹配（短编号碰撞）：请改用更完整编号或不带游标重查。`, en: null })
+// 时间过滤错误：非法时间串 / 区间下界晚于上界。
+export const queryTimeInvalid = (field, value) => L({ zh: `时间参数 ${field}="${value}" 无法解析：请用标准时间（ISO 8601），如 "2026-06-25" 或 "2026-06-25T14:30:00+08:00"。`, en: null })
+export const queryTimeRange = (since, until) => L({ zh: `since（${since}）晚于 until（${until}）：时间区间下界不能晚于上界。`, en: null })
 
 // —— lock acquire/release：文案 + 错误 + action 错误 ——
 // 锁目标参数渲染：op 锁 → op="..."；path 锁 → path="..."（ns 缺省视作 path，兼容旧记录）。
@@ -315,7 +320,7 @@ export const personaBlock = ({ alias, replyNote, anchor, idleArm }) => L({
 ${replyNote}${anchor}${idleArm ? `\n\n${idleArm}` : ''}`,
   en: null,
 })
-export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/query 与收到的消息均标注精简绝对时间（含秒、跨年才带年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
+export const personaStartAnchor = (now) => L({ zh: `（会话启动时间 ${nowStamp(now)}；list/query 与收到的消息均标注绝对时间（含秒、含全年份），并附"当前时间"锚点，可据此判断新旧。）`, en: null })
 
 // ════════ 工具别名懒解析报错（chat 的 send/status/query/lock 用） ════════
 export const channelAliasNotReady = () => L({ zh: '本会话别名尚未就绪，请稍后重试。', en: null }) // chat 的 send/status/query/lock 别名懒解析超预算时抛
