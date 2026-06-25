@@ -11,6 +11,20 @@ actually uses (`ks().BASE_API_URL`) is **hardcoded to `https://api.anthropic.com
 `ANTHROPIC_BASE_URL` does **not** feed it. The bridge-init scheme guard **explicitly allows `localhost`/`127.0.0.1`
 over plain http** — i.e. the redirect was *designed* but is currently *disabled by stubbing the override accessor*.
 
+> ## ⚠️ CORRECTION (empirically falsified by the sibling `exp/ccr`)
+>
+> The headline above is narrowly true — *the bridge **control plane** cannot be env-redirected*. But the
+> **conclusion I drew from it was wrong**: I claimed that therefore you must MITM `api.anthropic.com` or patch the
+> binary to drive a real worker. **You don't.** The control plane (environment registration + work-poll) is
+> *skippable* — you impersonate the **CCR data plane** directly: spawn the worker yourself with
+> `claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id>` (`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`),
+> DNS-redirect an approved host (`claude.fedstart.com`) to localhost, and bypass the `jFl`/`gHf` host allowlist with
+> a trusted self-signed cert. **No patch, no `api.anthropic.com` MITM.** This is exactly what `exp/ccr` proved (L1
+> connect + L2 inject-drives-a-real-turn). Two specific errors below: the `SESSION_INGRESS_URL` row (§3) wrongly
+> excludes it from the worker plane, and the "Routes" section over-scoped the problem to the whole bridge. See
+> `exp/ccr/findings/` for the empirical contract. *(Note: `exp/ccr` analyzed 2.1.181; the dead env levers in the
+> table are confirmed for 2.1.191 — the working route uses `--sdk-url`, not those env vars.)*
+
 ### Lever table
 
 | Lever | Wired? | Would redirect | Verdict |
@@ -24,7 +38,7 @@ over plain http** — i.e. the redirect was *designed* but is currently *disable
 | `ANTHROPIC_BASE_URL` | **NO (bridge)** | inference + teleport upload only | `ks()` never reads it |
 | `CLAUDE_CODE_API_BASE_URL` | NO (bridge) | teleport/Files-API only | single reader `OWa`, firstParty-gated |
 | `CLAUDE_CODE_CUSTOM_OAUTH_URL` | YES, **allowlisted** | `ks().BASE_API_URL` (→ bridge base) | throws unless URL ∈ `ksn` = 3 anthropic/fedstart hosts; **no localhost** |
-| `SESSION_INGRESS_URL` | YES (6 readers) | teleport/CCR session-ingress host | redirects the **teleport/cloud** plane, **not** the RC bridge worker plane |
+| `SESSION_INGRESS_URL` | YES (6 readers) | CCR/session-ingress host | redirects the data-plane ingress a worker connects to — **`exp/ccr` drove a real worker turn through it** (my earlier "not the RC worker plane" was wrong) |
 | work-secret `api_base_url` | YES, **server-supplied** | per-session data-plane base | only the *server* sets it (inbound) — useless to a client-side knob, but **your** server can use it once you are the control plane |
 | `$ns()` → `"local"` (`$Xc`, localhost:8000) | **DEAD** | everything to localhost | `$ns()` hardcoded `return "prod"` |
 
@@ -70,45 +84,49 @@ de = { …, apiBaseUrl: N, sessionIngressUrl: O };  // data-plane config (until 
 The **localhost-http carve-out in the guard is the key tell**: a `localhost` base is anticipated and accepted; only
 `que()`/`CLAUDE_BRIDGE_BASE_URL` being inert stops you from supplying one.
 
-## The routes to drive a real `claude` against `server/`
+## The routes to drive a real `claude` against a third-party server
 
-> Reality check: the extracted bundle is **not standalone-runnable** — it calls `Bun.*` APIs (`Bun.embeddedFiles`,
-> `Bun.spawn`, `Bun.hash`, …) and loads assets from the compiled exe's `$bunfs` embedded filesystem and `.node`
-> native modules. You cannot "patch the JS and run it under node/bun". Any patch must edit the **compiled binary**.
+> Framing fix: "drive a real worker" does **not** require redirecting the **control plane**. The control plane
+> (environment registration + work-poll) is *skippable*. You only need to impersonate the **CCR data plane** the
+> worker connects to. Routes below are ordered easiest→hardest.
 
-### Route A — binary patch (possible, but NOT a one-liner)
+### Route 0 — third-party CCR (skip the control plane) — **WORKS; proven by `exp/ccr`**
 
-The override is a real stub in the binary:
+Spawn the worker yourself and point it at your fake ingress:
 
-```js
-}function que(){return}                                  // getBridgeBaseUrlOverride — 22 bytes, returns undefined
-}function LVt(){return que()??ks().BASE_API_URL}         // getBridgeBaseUrl
+```
+claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id> \
+       --session-id <id> --input-format stream-json --output-format stream-json --replay-user-messages
+env: CLAUDE_CODE_ENVIRONMENT_KIND=bridge  CLAUDE_CODE_USE_CCR_V2=1  CLAUDE_CODE_WORKER_EPOCH=<n>
+     CLAUDE_CODE_SESSION_ACCESS_TOKEN=<ingress token>
 ```
 
-To make `LVt()` return `http://127.0.0.1:PORT` you must either (a) fit the change in the **same byte length**
-in-place — and there is **no room** (`function que(){return}` cannot grow to `…return"http://127.0.0.1:8787"`
-without expanding), or (b) grow the bundle and then **rewrite Bun's single-file trailer offsets** (the compiled exe
-records the embedded blob's offset/length at the end of the file; growing the middle shifts everything). (b) is doable
-but is real binary surgery, not a sed one-liner — out of scope for this experiment. There is **no same-length edit at
-`que`/`LVt`** that injects a localhost URL. (So the "localhost-http carve-out in the guard" is a tantalizing tell, but
-not reachable by a trivial patch in a stock build.)
+The only gate is the `--sdk-url` host allowlist `jFl`/`gHf` = {`api.anthropic.com`, `api-staging.anthropic.com`,
+`beacon.claude-ai.staging.ant.dev`, `claude.fedstart.com`, `claude-staging.fedstart.com`} (hostname-only, `wss:`/
+`https:` only). Bypass it the legitimate local way: DNS-redirect an approved host (use `claude.fedstart.com`, **not**
+`api.anthropic.com`, to avoid touching real auth/usage) to `127.0.0.1`, serve WSS with a self-signed cert trusted via
+`NODE_EXTRA_CA_CERTS`, and `--sdk-url wss://claude.fedstart.com:<port>/…` (the guard ignores the port). No patch, no
+`api.anthropic.com` MITM. `exp/ccr` reached L1 (connect) + L2 (inject stream-json → drives a real Claude turn) this
+way. This is the realistic route, and it sidesteps the entire "control-plane base is pinned" problem above.
 
-### Route B — TLS-MITM of `api.anthropic.com` (no patch; the realistic real-binary route)
+### Route A / B — impersonate the CONTROL plane too (only for full Remote Control)
 
-`hosts` entry `api.anthropic.com → 127.0.0.1`, a CA the binary trusts, and the bridge server behind a TLS terminator.
-This captures **both** planes (the server then steers the data plane to itself via the work-secret `api_base_url`).
-Caveats, all real: it also intercepts **auth and inference** to `api.anthropic.com`, so you must already hold valid
-cached claude.ai OAuth tokens (the local eligibility gate still runs and calls the feature-flag service — which you'd
-also be intercepting); and you must accept/replay the `Authorization`, `anthropic-beta`, and `X-Trusted-Device-Token`
-headers. Whether Bun honors `NODE_EXTRA_CA_CERTS` for this is **untested here**. `server/` ships a documented TLS-front
-helper for this route, marked UNTESTED.
+You'd only need these to be the *bridge orchestrator* (environment registry + work-poll + the claude.ai/code remote
+client), not merely to drive a worker:
 
-### What IS demonstrated now
+- **Binary patch** — `getBridgeBaseUrl` (`LVt(){return que()??ks().BASE_API_URL}`) with the override stub
+  `function que(){return}` (22 bytes). No same-length in-place edit fits a localhost URL; growing the bundle means
+  rewriting Bun's single-file trailer offsets. Real surgery, not a one-liner.
+- **TLS-MITM of `api.anthropic.com`** — captures the control plane, but also intercepts auth + inference and needs a
+  trusted CA; heavier and riskier than Route 0. Avoid unless you specifically need the control plane.
 
-`server/` is a faithful, runnable implementation of both planes, **proven against a mock worker by
-`server/test-selfcheck.mjs`** (the full register → poll → SSE-in → events-out loop). That is a **self-consistency**
-proof of the server, *not* proof that a stock binary connects — the independent oracle is a real `claude` via Route A
-or B, which has not been run end-to-end here. Stated plainly so the result isn't overread.
+### What IS demonstrated
+
+- `exp/ccr`: **a real worker connected and was driven through the CCR data plane** (L1+L2) — the genuine real-binary
+  result, via Route 0.
+- This `server/`: a faithful implementation of **both** planes, **self-consistency-proven against a mock worker**
+  (`test-selfcheck.mjs`, register → poll → SSE-in → events-out). It has *not* itself been connected to a stock binary;
+  the data-plane half it implements is the same surface `exp/ccr` drove for real. Stated plainly so nothing is overread.
 
 ## Gating chain (must pass before any session) [C]
 

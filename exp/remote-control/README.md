@@ -50,19 +50,21 @@ the bridge at `http(s)://localhost:PORT` is **stubbed dead** in 2.1.191:
 | `CLAUDE_CODE_CUSTOM_OAUTH_URL` | the *only* live lever into `BASE_API_URL`, but allowlisted to 3 anthropic/fedstart hosts (no localhost) |
 
 Notably the bridge-init scheme guard **explicitly allows `localhost`/`127.0.0.1` over plain http** — the redirect
-was *designed* but is currently *disabled by stubbing the override accessor*. But note: the extracted bundle is **not
-standalone-runnable** (it needs Bun's runtime + `$bunfs` embedded assets), and the override stub `function que(){return}`
-has **no room** for a same-length in-place patch. So the routes to drive a *real* `claude` against `server/` are:
+was *designed* but is currently *disabled by stubbing the override accessor*.
 
-1. **TLS-MITM** of `api.anthropic.com` (hosts entry + trusted CA + the server behind TLS) — no patch, captures both
-   planes, but also intercepts auth/inference and is heavier. The realistic real-binary route. **Untested here.**
-2. **Binary patch** of the compiled exe — possible but not a one-liner (must rewrite Bun's trailer offsets after
-   growing the bundle). Out of scope.
+> ⚠️ **But "no control-plane redirect" ≠ "can't drive a real worker."** (An earlier conclusion here over-scoped this —
+> corrected.) You **skip the control plane** and impersonate the **CCR data plane** directly: spawn the worker with
+> `claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id>` (`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`),
+> DNS-redirect an approved host (`claude.fedstart.com`) to localhost, bypass the `jFl`/`gHf` host allowlist with a
+> trusted self-signed cert. **No patch, no `api.anthropic.com` MITM.** This is the route the sibling **`exp/ccr`**
+> empirically proved (L1 connect + L2 inject-drives-a-real-turn). Patching the binary or MITM-ing `api.anthropic.com`
+> are only needed to impersonate the *control plane* (full Remote Control), not to drive a worker. See
+> [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md).
 
-What **is** demonstrated: `server/` faithfully implements both planes and passes a **self-consistency** test against a
-mock worker (`server/test-selfcheck.mjs`) — the full register → poll → SSE-in → events-out loop. That proves the
-server, not that a stock binary connects (the independent oracle is a real `claude` via route 1/2). See
-[`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md).
+What **is** demonstrated: `exp/ccr` drove a **real** worker through the CCR data plane (Route 0). This `server/`
+faithfully implements **both** planes and passes a **self-consistency** test against a mock worker
+(`server/test-selfcheck.mjs`) — register → poll → SSE-in → events-out — but has not itself been connected to a stock
+binary; the data-plane surface it implements is the same one `exp/ccr` drove for real.
 
 ## Reports
 

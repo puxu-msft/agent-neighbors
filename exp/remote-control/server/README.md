@@ -49,18 +49,21 @@ node test-selfcheck.mjs    # 11/11 checks: register → poll → decode work sec
 ## Driving a REAL `claude` against this server
 
 Per [`../reports/05-redirect-feasibility.md`](../reports/05-redirect-feasibility.md), **no env/config lever redirects
-a stock 2.1.191 binary** — the override accessor is stubbed and the base URL is pinned to `https://api.anthropic.com`.
-So:
+the bridge *control plane*** (override accessor stubbed, base pinned to `https://api.anthropic.com`). But that does
+**not** mean you can't drive a real worker — you **skip the control plane** and impersonate the **CCR data plane**:
 
-- **TLS-MITM of `api.anthropic.com`** (the realistic no-patch route): add `127.0.0.1 api.anthropic.com` to `hosts`,
-  put this server behind a TLS terminator with a cert the binary trusts, and let the server steer the data plane to
-  itself via the work-secret `api_base_url`. Caveats: it also intercepts **auth + inference** (you need valid cached
-  claude.ai OAuth, and the eligibility gate's feature-flag calls hit your interceptor too); whether Bun honors
-  `NODE_EXTRA_CA_CERTS` is **untested here**. This route has **not been run end-to-end** — it is the documented next
-  step, not a verified result.
-- **Binary patch** — possible but not a one-liner (the bundle isn't standalone-runnable, and the `function que(){return}`
-  stub has no room for a same-length in-place edit; growing it means rewriting Bun's single-file trailer offsets).
-  Out of scope.
+- **Route 0 — third-party CCR (works; proven by `exp/ccr`):** spawn the worker yourself with
+  `claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id>` (`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`),
+  DNS-redirect an approved host (`claude.fedstart.com`, **not** `api.anthropic.com`) to `127.0.0.1`, and bypass the
+  `jFl`/`gHf` host allowlist with a self-signed cert trusted via `NODE_EXTRA_CA_CERTS`. No patch, no MITM of
+  `api.anthropic.com`. `exp/ccr` reached L1+L2 this way. **This `server/`'s data-plane endpoints are the surface a
+  worker connects to under this route** (it would need to serve WSS on the approved host; the SSE/POST contract is the
+  same).
+- **Control-plane impersonation (only for full Remote Control):** binary patch (not a one-liner) or TLS-MITM of
+  `api.anthropic.com` (heavier — intercepts auth + inference). Not needed just to drive a worker.
+
+> ⚠️ An earlier version of this section claimed MITM/patch was *required* to drive a real binary. That over-scoped the
+> problem — corrected per `exp/ccr`'s empirical result.
 
 ## Endpoint coverage (maps to the reports)
 
@@ -73,4 +76,5 @@ silently missed.
 
 ## Status
 
-Self-consistency: **PASS (11/11)**. Real-binary connection: **not attempted** (requires MITM/patch above).
+Self-consistency: **PASS (11/11)**. Real-binary connection via this server: **not attempted** — but the same
+data-plane surface was driven for real by `exp/ccr` (Route 0 above).
