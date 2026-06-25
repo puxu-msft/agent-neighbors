@@ -100,3 +100,34 @@ chmod +x refs/claude-2.1.191-loaderhook
 CC_EXT="$PWD/cc-ext.example.cjs" refs/claude-2.1.191-loaderhook --version
 ```
 
+## thin-loader / 标准-bun 实验(实测)
+
+**问 1:能不能清掉内置 bundle?** 不能直接删——现在的 loader-hook 是「加法」(跑在内置 bundle 顶层、main 之前),删了它 hook 和 main 一起没;物理删字节又会撞穿 TOC(下游 offset 全平移,要重写 TOC+footer);Bun 引擎本体不可删(实测纯 loader stub 编出来 **94,582,912 字节 ≈ 94MB**,这是地板)。要真瘦身只能走 recompile thin-loader 路、让 Bun 自动重算 TOC。实测一个 `require(process.env.CC_EXT)` 的 stub 编出 94MB,外部 app `process.exit(0)` 即**完全接管**、引擎只当加载器——证明「替换」机制成立。
+
+**问 2:标准 `bun` + 提取资源 = 同效?** 是。这是本轮主结论,关键在于 claude 的**功能性资源极少**:
+
+- **整个 app = 一份纯 JS**:`refs/claude-code-<ver>/app.js`(~17MB)。它是 `// @bun-cjs` 包的**函数表达式**(尾 `Sfm();})`,靠二进制 trailer 调用、不自调;外部跑法 = `(0,eval)(读到的源)` 取出工厂函数,再 `factory(module.exports, require, module, __filename, __dirname)` 调用。
+- **Bun.embeddedFiles 仅 2 个原生件**:`audio-capture.node`(492,184 B)+ `image-processor.node`(1,464,760 B),都是可选音/图功能,均为真 ELF x86-64 共享对象。加载走相对路径 `./vendor/<name>/<platform>/<name>.node`(多候选回退)。
+- 其余 229MB = 引擎(~94MB)+ 字节码缓存 + **第二份 bundle 拷贝** + `/$bunfs/root/sourcemap.json` 等,全是冗余/可弃。
+
+**实测(标准 `bun` CLI,无任何嵌入资产,仅 app.js):**
+
+| 命令 | 结果 |
+|---|---|
+| `--version` | ✓ `2.1.191 (Claude Code)` |
+| `--help` | ✓ 完整 usage |
+| `mcp list` | ✓ `No MCP servers configured.` |
+| `doctor` | TUI 路径,管道下 124(交互/yoga 渲染,非资产缺失致命) |
+
+所有非 TUI 子命令在「裸 bun + app.js」下即跑通。复刻配方:**`bun` + `app.js`(17MB)+ 2 个 `.node`(2MB)≈ 114MB 功能完整等价物**,vs 229MB 单体。运行器见 `run-with-standard-bun.sh`(自包含、tracked)。
+
+**资源自提取(优雅办法):用 loader-hook 让 claude 自己吐。** 外部 bundle 跑在 claude 真实 bun 运行时里,`Bun.embeddedFiles` 已填充,遍历写盘即得 2 个 `.node`:
+
+```bash
+# ext-dump.cjs: 遍历 Bun.embeddedFiles,await f.arrayBuffer() 写到 DUMP_DIR,然后 process.exit(0)
+CC_EXT="$PWD/ext-dump.cjs" DUMP_DIR=<dir> refs/claude-2.1.191-loaderhook --version
+```
+
+**实验产物**(thinbin 94MB、解包入口、dump 的 .node 等)落在 gitignored 的 `refs/thin-loader-exp/`,不入库。
+
+
