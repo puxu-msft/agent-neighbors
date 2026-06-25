@@ -125,6 +125,7 @@
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**绝对时间**（`YYYY-MM-DD HH:MM:SS` 含秒、**总是带全年份**，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。时间区间查询（`query` 的 `since`/`until`）边界解析也由 `timefmt.parseTimeBound` 提供（裸日期按本地含整日）。
+- **入参命名对齐 VSCode header 摘要（`send` 的 `message`、非 `body`）**：VSCode 扩展对一切 `mcp__*` 工具用通用渲染器，**写死不渲染 IN（入参）行、只渲 OUT（结果）行**，仅在工具卡片 header 经一个白名单 `["query","message","channel","repo","url","path","title","search","text"]` 从入参里挑第一个命中的字符串做行内摘要。故 `send` 的消息正文入参**刻意命名为 `message`（命中白名单）而非 `body`（不命中）**，使工具卡片显示 `Chat [send] <消息前 40 字…>`、露出发送内容（零额外上下文成本——header 是从已在上下文的入参派生的 UI chrome）。**给后续工具设计者**：新增工具入参时优先用该白名单里的名字（`status` 的 `text`、`query` 的 `channel` 同理已命中）。机制全录与代码引用见 [exp/claude-vsc-ext/reports/tool-call-rendering.md](../exp/claude-vsc-ext/reports/tool-call-rendering.md)（内部记录字段仍按 `m.body`，仅公开入参改名，handler 边界映射 `message`→`body`）。
 
 ## 7a. 房间模型（命名聊天室 + 项目室；`lib/room.mjs` 域层 + `RoomStore`（`lib/storage/redis/room.mjs`）端口）
 

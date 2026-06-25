@@ -9,6 +9,7 @@
 - [方向明确就别停下来问](dont-stop-when-direction-clear.md) — 方向明确后别停下来问「做哪个 A/B/C」；只有破坏性操作/真 either-or/上下文不足才停，否则直接做下一项
 - [无冲突就别无效等待](act-when-no-conflict.md) — 核实零重叠/无并发损坏风险=没有冲突=立即行动；别把邻居礼貌性「等我信号」当硬锁；git 有 index.lock 并发 fail-safe；反转先前「我 hold」承诺也没关系
 - [实现在主线+随时核验](main-thread-impl-subagent-verify.md) — 实现自己在主线做（紧控制）+随时拉 subagent 核验（密集独立层）；不必把实现外包；大阶段主线继续，上下文预算自己管
+- [验脚本语法用 node --check 别 await import](syntax-check-not-await-import.md) — await import() 会执行模块顶层副作用（起 server/spawn/写文件）；纯语法校验用 node --check；跑任何脚本前先确认其副作用=共享树里等于动共享资源、跑前必协调；闯祸了精确剔污染+留备份+主动坦白请邻居独立核
 - [JS/TS 尽量用 async/await](prefer-async-await.md) — JS/TS 优先 async/await 语法（非 .then/回调/为避异步而同步 createRequire）；有硬约束迫不可行时显式交用户裁定，别默默用同步替身
 
 ## 核验 / review 纪律
@@ -44,6 +45,16 @@
 - [channel「恒落地」是脆弱前提（已被自更打脸）](channels-always-available-patched.md) — CC 自动更新会抹掉补丁；2026-06-25 实证 2.1.181 无 flag→channel wake 失效、wake:true 私信被 pump claim 进 cur 后双轨都补投不到；依赖前先核验 ps+redis+看 peer 真醒没
 
 ## 项目知识 / 状态
+
+- [第三方 RC E2E(L3)+ worker 本地足迹](third-party-rc-e2e-and-worker-footprint.md) — 第三方 RC 完整 E2E 已达成(我控制面 orchestrator spawn 真 claude worker→amber-owl ccr 数据面 ingress→真回合回 E2E-OK,runner e2e-joint.sh);worker 留本地 transcript(cwd 哈希下、worker 自生 UUID、非桥 session-id)但未注册 neighbors peer;l1.sh 隔离三件套(scratch cwd+临时 CLAUDE_CONFIG_DIR+测试 ns)+凭据陷阱(临时 config 无登录跑不了真回合);用户定:transcript 保留、e2e 不隔离
+
+- [第三方职责分界:通信层 vs 模型渠道](third-party-scope-comms-vs-model-channel.md) — 第三方实现我们主管通信/框架/agent 层(relay/ingress/work-queue/sessions-events/worker/dummy auth),模型渠道用户自管、可插拔、out of scope;dummy auth 两道边界(relay 边界 no-op 凭据=非伪造;模型边界域外),两道非鉴权闸(CCR `--sdk-url` 白名单+TLS、RC 本地 eligibility gate)
+
+- [remote-control 与 ccr 分工(已确认)](merge-remote-control-into-ccr-pending.md) — 不合并:exp/remote-control=控制面+全协议图+observatory,exp/ccr=数据面实证(wire 权威);各司其职、互链去重;边界已与 ccr 作者 amber-owl 确认绿灯;report 05 错结论已就地修正
+
+- [claude 二进制提取标准法](cc-binary-extraction-canonical.md) — 逆向 claude 二进制:整个 app 是末尾一整段连续 CJS,用 exp/remote-control/tools/extract-bundle.mjs(连续段+esbuild 美化→可解析带行号 app.pretty.js)落共享 repo 根 refs/claude-code-<ver>/;别用 cc-internals 碎片+byte-offset 旧法;锚定字面量非短 id;注册的 env≠有人读
+
+- [VSCode 扩展只渲染 MCP 工具卡片 OUT](vscode-mcp-toolcall-rendering.md) — 扩展按工具名前缀分派渲染器:`mcp__*` 走 `_1e`(写死 `renderInput(){return null}`、抹 IN 行只剩 OUT),内置 SendMessage 走 fallback `L1e`(完整基类)得 IN+OUT 双栏;插件逃不掉 `mcp__` 前缀→真双栏不可达;header 摘要从 DLt 白名单(message/channel/query/text…)挑入参→**MCP 工具入参命名落白名单才露内容**(故 send 入参 body 改名 message);全录见 exp/claude-vsc-ext report
 
 - [http daemon 模式不成立(硬证据)](channel-over-http-and-ownership-modes.md) — CC 不给 HTTP MCP server 发会话身份(in-session 实测:只有传输层 mcp-session-id、无 CLAUDE_CODE_SESSION_ID),而 neighbors 身份全靠 process.env.CLAUDE_CODE_SESSION_ID(spawn-time 注入、一进程一身份)→ 共享 daemon 认不出连接归属、channel 推送无法路由;加 idle-wake 经 HTTP 也 NO → http daemon 架构上免谈。stdio per-session + 断开自退(挂 stdin end/close/error+transport.onclose→exit,防 WSL/init 孤儿累积)是唯一可行且正确架构
 
