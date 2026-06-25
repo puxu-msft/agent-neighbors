@@ -1,0 +1,15 @@
+{
+  "name": "rc-third-party-control",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Third-party Claude Code Remote Control bridge control plane — modular, reverse-engineered. Consumes the ingress member's spawn contract + data plane. Learning artifact.",
+  "scripts": {
+    "start": "node bin/server.mjs",
+    "orchestrator": "node bin/orchestrator.mjs",
+    "drive": "node bin/drive.mjs",
+    "test": "node test-selfcheck.mjs",
+    "spawn-contract": "node scenarios/spawn-contract.mjs",
+    "e2e": "RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs"
+  }
+}

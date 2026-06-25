@@ -1,8 +1,9 @@
-// drive.mjs — operator CLI for the running bridge-server.mjs (talks to its /_* control API).
+#!/usr/bin/env node
+// bin/drive.mjs — operator CLI for the running control server (talks to its /_* operator API).
 //
-//   node drive.mjs state                      # dump environments / sessions / work queue
-//   node drive.mjs queue-work [sessionId]      # queue a work item (server mode spawns this session on next poll)
-//   node drive.mjs say <sessionId> <text...>   # inject a user turn into a session's inbound SSE stream
+//   node bin/drive.mjs state                      # dump environments / sessions / work queue
+//   node bin/drive.mjs queue-work [sessionId]      # queue a work item (orchestrator spawns it on next poll)
+//   node bin/drive.mjs say <sessionId> <text...>   # inject a user turn into a session's inbound SSE stream
 //
 // Env: PORT (default 8787)
 
@@ -22,10 +23,10 @@ try {
     if (!sid || !words.length) throw new Error('usage: drive.mjs say <sessionId> <text...>')
     console.log(await post('/_say', { session: sid, text: words.join(' ') }))
   } else {
-    console.log('usage:\n  node drive.mjs state\n  node drive.mjs queue-work [sessionId]\n  node drive.mjs say <sessionId> <text...>')
+    console.log('usage:\n  node bin/drive.mjs state\n  node bin/drive.mjs queue-work [sessionId]\n  node bin/drive.mjs say <sessionId> <text...>')
     process.exit(cmd ? 1 : 0)
   }
 } catch (e) {
-  console.error('error:', e.message, `(is bridge-server.mjs running on ${BASE}?)`)
+  console.error('error:', e.message, `(is bin/server.mjs running on ${BASE}?)`)
   process.exit(1)
 }
