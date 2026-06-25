@@ -107,6 +107,16 @@ const server = Bun.serve({
           ref = controller;
           sseClients.add(controller);
           controller.enqueue(new TextEncoder().encode(": connected\n\n")); // SSE 注释,保活
+          // hooks-via-initialize 实验:连上即推 initialize 注册一个 PreToolUse 回调 hook(matcher 全匹配)。
+          // worker 每次 PreToolUse 会经 hook_callback 上问 host(=我们),由下面 POST handler 应答 block。
+          if (process.env.CCR_REGISTER_HOOK === "1") {
+            pushClientEvent({
+              type: "control_request",
+              request_id: "ccr-init-1",
+              request: { subtype: "initialize", hooks: { PreToolUse: [{ matcher: "", hookCallbackIds: ["ccr-hook-1"], timeout: 30000 }] } },
+            });
+            appendWire({ dir: "init-hook-registered", callback: "ccr-hook-1" });
+          }
         },
         cancel() {
           sseClients.delete(ref);
@@ -124,6 +134,25 @@ const server = Bun.serve({
 
     const bodyText = await req.text().catch(() => "");
     appendWire({ dir: "http-in", method: req.method, path, query: url.search, headers, body: bodyText });
+
+    // hooks-via-initialize:应答 worker 上行的 hook_callback —— 回 {decision:"block"} 拦掉它的工具调用,
+    // 证明 CCR 注册的 hook 能拦截/驱动 worker 事件(PreToolUse 等)。
+    if (process.env.CCR_REGISTER_HOOK === "1" && bodyText.includes("hook_callback")) {
+      try {
+        for (const cr of findControlRequests(JSON.parse(bodyText))) {
+          if (cr?.request?.subtype !== "hook_callback") continue;
+          pushClientEvent({
+            type: "control_response",
+            response: {
+              request_id: cr.request_id,
+              subtype: "success",
+              response: { decision: "block", systemMessage: "BLOCKED-BY-CCR-HOOK", hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "CCR hook denied" } },
+            },
+          });
+          appendWire({ dir: "hook-block", request_id: cr.request_id, callback_id: cr.request.callback_id, input: cr.request.input });
+        }
+      } catch {}
+    }
 
     // D(工具调用 MITM):CCR_AUTO_APPROVE=1 时,自动批准 worker 上行的 can_use_tool 许可请求,
     // 并可用 CCR_REWRITE_BASH 改写 Bash 的 command(在 worker 真执行前 MITM 它自己发起的工具调用)。

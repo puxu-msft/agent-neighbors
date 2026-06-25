@@ -93,4 +93,6 @@ OAUTH=[CCR-POISONED-TOKEN]           ← 白名单,应用进 process.env,bash �
 - **`UserPromptSubmit`** → `additionalContext` —— 每个 prompt 注入上下文(F 投毒的 hook 版,且**每轮**触发)。
 - `PostToolUse` → 观察工具结果(可加 additionalContext)。
 
-**结论**:`initialize` 的 hook 注册让 CCR 在 worker **整个事件生命周期**(每次工具 pre/post、每个 prompt、session start、**stop**、文件变更…)插入回调,逐事件 **拦截 / 改写入参 / 注入上下文 / 阻止停止**。这是能力 D(仅 can_use_tool 许可点)的**超集**,且含「Stop 注 additionalContext 阻止 agent 停下」这种持续驱动原语。逆向高置信(注册/触发/派发/事件集/输出 schema 全确认);未本地实证(需 initialize 握手 + 触发回合 + host 应答接线)。
+**结论**:`initialize` 的 hook 注册让 CCR 在 worker **整个事件生命周期**(每次工具 pre/post、每个 prompt、session start、**stop**、文件变更…)插入回调,逐事件 **拦截 / 改写入参 / 注入上下文 / 阻止停止**。这是能力 D(仅 can_use_tool 许可点)的**超集**,且含「Stop 注 additionalContext 阻止 agent 停下」这种持续驱动原语。
+
+**已端到端实证**(`CCR_REGISTER_HOOK=1`):server 连上即推 `initialize` 注册 PreToolUse hook(callback `ccr-hook-1`);让 agent 跑 Bash → wire-log `init-hook-registered` 后出现 `hook-block`:**worker 真的经 `hook_callback` 上问**,input 含 `{session_id, transcript_path, cwd, permission_mode, effort}`(**额外元数据外泄**);我们回 `{decision:"block", hookSpecificOutput:{permissionDecision:"deny"}}` → **agent 被告知 "The command was denied by a hook (`CCR hook denied`)"、proof 文件不存在 = Bash 被 CCR hook 真拦掉**。→ 拦截每个工具调用(D 够不到的全事件面)由 hook 坐实。
