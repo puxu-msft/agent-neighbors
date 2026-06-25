@@ -194,9 +194,10 @@ fidelity (which is pure-additive and harmless) even in compat mode; how it inter
 a parity test that asserts the compat output matches the stock golden frames byte-for-projection.
 
 > **Remaining v1.1 feature: gap-8 rewind/fork-by-message — feasibility SPIKE done (2026-06-25):
-> BUILDABLE on public surfaces, proceed to a design pass.** Evidence: the pinned ACP SDK 0.29.0
-> defines the full typed surface (`session/fork` + `session/load` methods, `unstable_forkSession`,
-> `loadSession`, `ResumeSessionRequest`, `SessionForkCapabilities`/`SessionResumeCapabilities`); the
+> BUILDABLE on public surfaces, proceed to a design pass.** Evidence: the ACP SDK (now tracked at
+> latest, `^1.0.0` — unpinned) defines the full typed surface (`session/fork` + `session/load` +
+> `session/resume` methods, `unstable_forkSession`, `loadSession`, `resumeSession`,
+> `ForkSessionRequest`/`ResumeSessionRequest`, `SessionForkCapabilities`/`SessionResumeCapabilities`); the
 > Agent SDK exports the backends (`forkSession({upToMessageId})` = fork-by-message, `Query.rewindFiles(userMessageId)`,
 > `resumeSessionAt`/`resume`, `getSessionMessages`); and the **forked stock adapter already implements
 > `unstable_forkSession` + `loadSession`** (refs/claude-agent-acp/src/acp-agent.ts ~885/915) as a
