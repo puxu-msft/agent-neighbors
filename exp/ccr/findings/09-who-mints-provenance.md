@@ -44,3 +44,14 @@ async call(e, t, n, r) {                               // e=工具入参(含 e.t
 ## 跨会话 / 云中继的旁注
 
 schema 里 `inbound_origin`("Server-asserted ingest path")/`client_platform`("Injected by CCR ingress")暗示存在**云端跨会话**路径(如 Slack/跨机 teammates),由 Anthropic 后端在 ingress 盖章。但**在数据面 worker 处,这些 wire 字段不被读进结构化 origin**(=void 0,已验)。即:云盖的章用于后端/orchestrator 层的路由/归因,**到不了 worker 的 prompt 渲染**;worker 端能产出 peer/coordinator 框架的,仍只有本地 `SendMessageTool`。
+
+## 推论:CCR 通道 ≠ agent 间消息总线
+
+由上可直接推出(字节佐证:`in-process teammate` / `Found in-process task for` / `Marking in-process fallback as active`;SendMessage 具名收件方经 `getAppState`+`tasks[…]` 进程内投递):
+
+- **进程内 teammate fleet**(常见/已验):peer/coordinator 消息全在**进程内**流转——`SendMessageTool` 据发送方 agentId 铸造 origin、经 `o_({…})` 注入收件 agent 的**进程内队列**(appState/tasks),**不经 CCR / session-ingress wire**。
+- **CCR 通道的真实角色**:把**一个**会话连到**它的**控制器(云/orchestrator/冒充者),一会话一条链路、承载该会话的 I/O + 入站控制——**单会话控制器链路,不是 agent 间消息总线**。
+- **跨进程 / 跨会话**:存在云端多会话模式(进程内是 fallback),走 session-ingress 家族 + 后端中继(后端盖 server-asserted origin);但**数据面 worker 仍不读 wire origin(=void 0)**,故跨会话 origin 的落地归**控制面 / managed-agents**(olive-hawk 域)。
+- **与 neighbors 的连接**:内置进程内 teammate 机制**跨不了独立的本地 CLI 进程**——这正是 neighbors/intercom(跨进程 via Redis/MCP)存在的根因;且它经普通 MCP 工具投递、**拿不到原生 peer origin**。
+
+即:**「多进程 agent 会话」既不靠 CCR 通道互通(CCR 是单会话链路),也不靠内置 teammate 机制(那是进程内的);跨进程要么靠云端后端中继(控制面),要么靠 neighbors 这类第三方跨进程层。**
