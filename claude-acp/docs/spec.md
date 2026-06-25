@@ -145,8 +145,14 @@ optional and ignorable. Core shapes:
   "hook_started"|"hook_response"|"task_*"|"model_refusal_fallback"|"mirror_error", data: {...} }`.
   User-relevant ones (notification, mirror_error, rate_limit) ALSO emit an `agent_message_chunk` so
   neutral clients see them.
-- **Subagent transparency**: child (`parent_tool_use_id≠null`) text/thinking surfaced as nested
-  content under the parent `tool_call`, tagged `_meta.claudeCode.subagent = { taskId, agentType }`.
+- **Subagent transparency** (v1.1 gap 5): tool_call/tool_call_update that originate inside a Task
+  subagent (`parent_tool_use_id≠null`) are tagged `_meta.claudeCode.subagent = { parentToolUseId,
+  agentType, taskId }` so a client can attribute them to the parent Task. The subagent's prose is
+  NOT a separate frame: no streamed child text/thinking was observed on the wire (it is delivered
+  inside the Task `tool_result` under `_meta.claudeCode.content`, Stage 3.1); the stream path drops
+  any streamed subagent prose defensively (so it can't leak as a top-level chunk) — revisit nesting
+  only if a future capture shows streamed subagent text. Task completion/usage is surfaced as a
+  Tier-3 `task_notification` `_claude/event`.
 - **Governance decisions**: on `request_permission`/auto-decisions, `_meta.claudeCode.policy =
   { rule, decision, reason }` for audit visibility.
 
@@ -158,7 +164,7 @@ optional and ignorable. Core shapes:
 | 2 | cache-token detail | full cache_creation/cache_read in `usage._meta` (PoC-confirmed fields) |
 | 3 | cost only turn-end & gated | incremental cost from stream usage; always emit at result; ungate |
 | 4 | dropped `system` subtypes | surface per §4 (`_meta.claudeCode.event` + chunk where relevant) |
-| 5 | subagent prose dropped | surface per §4 (nested content) |
+| 5 | subagent prose dropped | tag subagent tool-calls `_meta.claudeCode.subagent`; prose via the Task result (3.1); completion via `task_notification` event (per §4) |
 | 6 | `rate_limit_event` opaque/gated | always surface as event + chunk |
 | 7 | `mirror_error` swallowed | client-visible warning (potential data loss) |
 | 8 | rewind/fork-by-message unexposed | expose `messageIdToUuid`; support `session/fork`/rewind by message id |

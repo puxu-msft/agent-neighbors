@@ -26,11 +26,13 @@ export type {
   ClaudeCodeMeta,
   ClaudeEvent,
   ClaudeContentMeta,
+  ClaudeSubagentMeta,
   FrameMeta,
 } from "./meta-schema.ts";
 export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./helper/index.ts";
 export { decodeEventMeta, decodeEventNotification, renderEvent } from "./helper/index.ts";
 export { decodeContentMeta, contentResultText } from "./helper/index.ts";
+export { decodeSubagentMeta, isSubagentFrame } from "./helper/index.ts";
 
 // Drift guard — the `claude` build-version detector (the forking tax).
 export {

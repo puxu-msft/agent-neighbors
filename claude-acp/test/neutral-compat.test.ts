@@ -45,7 +45,7 @@ function assertCoherentNeutralFrame(frame: Record<string, unknown>): void {
 }
 
 describe("neutral-client compatibility (zero _meta awareness)", () => {
-  for (const name of ["simple-turn", "tool-turn", "fetch-turn"]) {
+  for (const name of ["simple-turn", "tool-turn", "fetch-turn", "subagent-turn"]) {
     it(`${name}: every frame stays coherent standard ACP after stripping _meta`, () => {
       const { frames } = runReducer(name);
       for (const frame of frames) {
@@ -113,6 +113,24 @@ describe("neutral-client compatibility (zero _meta awareness)", () => {
     // the rawOutput floor is the stock text — a neutral client that can't render a
     // `resource` still reads the page content from here.
     expect(typeof strippedResource.rawOutput).toBe("string");
+  });
+
+  it("the subagent tag is additive _meta — stripping it leaves a coherent tool_call (gap 5)", () => {
+    const { frames } = runReducer("subagent-turn");
+    const bash = frames.find(
+      (f) =>
+        f.sessionUpdate === "tool_call" &&
+        (f._meta as { claudeCode?: { toolName?: string } } | undefined)?.claudeCode?.toolName ===
+          "Bash",
+    );
+    expect(bash).toBeDefined();
+    expect(
+      (bash!._meta as { claudeCode?: { subagent?: unknown } }).claudeCode?.subagent,
+    ).toBeDefined(); // tag present before stripping
+    expect((bash as Record<string, unknown>).subagent).toBeUndefined(); // tag is NOT a top-level field
+    const stripped = stripMeta(bash!);
+    assertCoherentNeutralFrame(stripped);
+    expect(stripped._meta).toBeUndefined(); // subagent grouping gone for a neutral client
   });
 
   it("the neutral PromptResponse usage carries the standard token fields", () => {

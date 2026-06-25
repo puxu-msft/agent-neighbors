@@ -157,9 +157,12 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 > `resource` (enhancement; a documented field-level golden divergence), and Bash result ```console
 > fencing; `rawOutput` is now the raw `tool_result.content` passed through (stock-faithful). Deferred
 > (no fixture): web-search → `resource_link`, document → `resource`, `is_error` fencing — their
-> structured data still rides under `_meta`. Also deferred: gap-5 **subagent nesting** + gap-8
-> **rewind/fork-by-message** (v1.1). The reference helper decodes usage, both event channels, and
-> structured content.
+> structured data still rides under `_meta`. **v1.1 gap-5 subagent transparency** is in: a Task
+> subagent's inner tool calls are tagged `_meta.claudeCode.subagent = {parentToolUseId, agentType,
+> taskId}`, its completion surfaces as a `task_notification` event, and its prose rides in the Task
+> result's `_meta.claudeCode.content` (Stage 3.1). Still deferred: gap-8 **rewind/fork-by-message**
+> (v1.1). The reference helper decodes usage, both event channels, structured content, and the
+> subagent tag.
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

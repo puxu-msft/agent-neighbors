@@ -28,6 +28,7 @@ const TIER3 = new Set([
   "task_started",
   "task_progress",
   "task_completed",
+  "task_notification",
 ]);
 
 export type EventTier = "tier4" | "tier3" | "none";

@@ -48,12 +48,28 @@ export interface ClaudeContentMeta {
   result: unknown;
 }
 
+/**
+ * Subagent provenance (gap 5) on a tool_call/tool_call_update that originated
+ * inside a Task subagent (`parent_tool_use_id != null`). Self-contained so an
+ * enhanced client can attribute the tool call to its parent Task in one read:
+ * `parentToolUseId` is the Task tool_use id; `agentType` is the Task input's
+ * `subagent_type`; `taskId` is the `task_started` task id (best-effort — omitted
+ * if `task_started` is absent). The subagent's own prose is NOT a separate frame;
+ * it rides in the Task tool_result under `content` (Stage 3.1).
+ */
+export interface ClaudeSubagentMeta {
+  parentToolUseId: string;
+  agentType?: string;
+  taskId?: string;
+}
+
 /** The `_meta.claudeCode` root object. Grows as later stages add enrichment. */
 export interface ClaudeCodeMeta {
   usage?: ClaudeUsageMeta;
   toolName?: string;
   event?: ClaudeEvent;
   content?: ClaudeContentMeta;
+  subagent?: ClaudeSubagentMeta;
 }
 
 /** An ACP frame's `_meta` with our vendor root. */

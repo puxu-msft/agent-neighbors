@@ -31,7 +31,7 @@ import {
   toResponseUsage,
   usedTotal,
 } from "./usage.ts";
-import type { ClaudeUsageMeta } from "../meta-schema.ts";
+import type { ClaudeSubagentMeta, ClaudeUsageMeta } from "../meta-schema.ts";
 
 /**
  * Fold one SDK message into the session state, returning the ACP frames it
@@ -91,11 +91,18 @@ function handleSystem(state: SessionState, msg: SdkSystemMessage): ReduceResult 
     return NONE;
   }
 
-  // Subagent-scoped system events are not surfaced in v1 (subagent transparency
-  // is gap 5, deferred to v1.1) — consistent with the rest of the reducer, which
-  // gates subagent context.
+  // Subagent-scoped system events (parent_tool_use_id != null) are not surfaced as
+  // their own frames — their relevant content reaches clients via the parent Task
+  // tool_call/result. (The top-level task_* events below ARE surfaced.)
   if (msg.parent_tool_use_id !== null && msg.parent_tool_use_id !== undefined) {
     return NONE;
+  }
+
+  // gap 5: task_started (top-level; `tool_use_id` = the Task tool_use id) carries
+  // the subagent's {task_id, subagent_type} — record it so subagent-originated tool
+  // frames can be tagged with `_meta.claudeCode.subagent`. Falls through to surface.
+  if (msg.subtype === "task_started") {
+    recordTaskStarted(state, msg);
   }
 
   // Surface dropped `system` subtypes (gap 4/6/7). Tier 4 (user-relevant) → a
@@ -133,9 +140,9 @@ function handleStreamEvent(state: SessionState, msg: SdkStreamEvent): ReduceResu
       };
     }
     case "content_block_start":
-      return handleContentBlockStart(state, event.index, event.content_block);
+      return handleContentBlockStart(state, event.index, event.content_block, msg.parent_tool_use_id);
     case "content_block_delta":
-      return handleContentBlockDelta(state, event.index, event.delta);
+      return handleContentBlockDelta(state, event.index, event.delta, msg.parent_tool_use_id);
     case "message_delta": {
       state.lastAssistant = mergeUsage(state.lastAssistant, event.usage);
       return {
@@ -168,16 +175,27 @@ function handleContentBlockStart(
   state: SessionState,
   index: number | undefined,
   block: AnthropicContentBlock | undefined,
+  parentToolUseId?: string | null,
 ): ReduceResult {
   if (!block) {
     return NONE;
   }
+  // gap 5: drop streamed subagent prose (consistent with handleAssistant, which
+  // drops consolidated subagent text/thinking) — otherwise it would leak as a
+  // top-level chunk misattributed to the main agent. Tool blocks still surface.
+  const fromSubagent = parentToolUseId !== null && parentToolUseId !== undefined;
   if (block.type === "text") {
+    if (fromSubagent) {
+      return NONE;
+    }
     const text = block.text ?? "";
     streamedSlot(state, index, "text").text += text;
     return { frames: [agentMessageChunk(text, state.currentStreamMessageId)] };
   }
   if (block.type === "thinking") {
+    if (fromSubagent) {
+      return NONE;
+    }
     const text = block.thinking ?? "";
     streamedSlot(state, index, "thinking").text += text;
     return text.length > 0
@@ -185,7 +203,7 @@ function handleContentBlockStart(
       : NONE;
   }
   if (block.type === "tool_use") {
-    return { frames: emitToolUse(state, block) };
+    return { frames: emitToolUse(state, block, parentToolUseId) };
   }
   return NONE;
 }
@@ -193,9 +211,14 @@ function handleContentBlockStart(
 /**
  * Emit the tool_use frame: first encounter of a tool_use id → tool_call (pending);
  * a later encounter (the consolidated assistant message with full input) → a
- * refining tool_call_update. Keyed by tool_use id via toolUseCache.
+ * refining tool_call_update. Keyed by tool_use id via toolUseCache. `parentToolUseId`
+ * (set for subagent-originated tool_uses) tags the frame with `_meta.claudeCode.subagent`.
  */
-function emitToolUse(state: SessionState, block: AnthropicContentBlock): SessionUpdate[] {
+function emitToolUse(
+  state: SessionState,
+  block: AnthropicContentBlock,
+  parentToolUseId?: string | null,
+): SessionUpdate[] {
   const id = block.id;
   if (id === undefined) {
     return [];
@@ -203,8 +226,19 @@ function emitToolUse(state: SessionState, block: AnthropicContentBlock): Session
   const name = block.name ?? "";
   const input = (block.input ?? {}) as Record<string, unknown>;
   const info = toolInfoFromToolUse({ name, input }, state.cwd);
+
+  // gap 5: if this tool_use IS a Task spawn, remember its agentType for tagging the
+  // subagent's inner tool calls. Merge non-destructively — the Task fires emitToolUse
+  // twice (empty-input stream start, then full-input consolidated), so a later pass
+  // must not erase a known agentType (and task_started may have already set taskId).
+  if ((name === "Agent" || name === "Task") && typeof input.subagent_type === "string") {
+    const prev = state.subagentParents.get(id) ?? {};
+    state.subagentParents.set(id, { agentType: input.subagent_type, taskId: prev.taskId });
+  }
+
+  const subagent = subagentTag(state, parentToolUseId);
   if (state.toolUseCache.has(id)) {
-    state.toolUseCache.set(id, { name, input });
+    state.toolUseCache.set(id, { name, input, subagent });
     return [
       toolCallUpdate(id, name, {
         rawInput: input,
@@ -212,11 +246,39 @@ function emitToolUse(state: SessionState, block: AnthropicContentBlock): Session
         kind: info.kind,
         content: info.content,
         locations: info.locations,
+        subagent,
       }),
     ];
   }
-  state.toolUseCache.set(id, { name, input });
-  return [toolCall(id, name, info, input)];
+  state.toolUseCache.set(id, { name, input, subagent });
+  return [toolCall(id, name, info, input, subagent)];
+}
+
+/** Build the subagent provenance tag for a tool_use whose parent is a Task (gap 5).
+ *  agentType/taskId come from the recorded parent map (best-effort). */
+function subagentTag(
+  state: SessionState,
+  parentToolUseId?: string | null,
+): ClaudeSubagentMeta | undefined {
+  if (parentToolUseId === null || parentToolUseId === undefined) {
+    return undefined;
+  }
+  const parent = state.subagentParents.get(parentToolUseId);
+  return { parentToolUseId, agentType: parent?.agentType, taskId: parent?.taskId };
+}
+
+/** Record a subagent's {taskId, agentType} from a top-level task_started system
+ *  message (keyed by its Task `tool_use_id`). Non-destructive merge (no `any`). */
+function recordTaskStarted(state: SessionState, msg: SdkSystemMessage): void {
+  const toolUseId = msg.tool_use_id;
+  if (typeof toolUseId !== "string") {
+    return;
+  }
+  const prev = state.subagentParents.get(toolUseId) ?? {};
+  state.subagentParents.set(toolUseId, {
+    taskId: typeof msg.task_id === "string" ? msg.task_id : prev.taskId,
+    agentType: typeof msg.subagent_type === "string" ? msg.subagent_type : prev.agentType,
+  });
 }
 
 function rawOutputFromResult(content: unknown): unknown {
@@ -318,8 +380,13 @@ function handleContentBlockDelta(
   state: SessionState,
   index: number | undefined,
   delta: SdkStreamEvent["event"]["delta"],
+  parentToolUseId?: string | null,
 ): ReduceResult {
   if (!delta) {
+    return NONE;
+  }
+  // gap 5: drop streamed subagent prose deltas (same rationale as the block start).
+  if (parentToolUseId !== null && parentToolUseId !== undefined) {
     return NONE;
   }
   if (delta.type === "text_delta") {
@@ -378,7 +445,7 @@ function handleAssistant(state: SessionState, msg: SdkAssistantMessage): ReduceR
       continue;
     }
     if (block.type === "tool_use") {
-      for (const frame of emitToolUse(state, block)) {
+      for (const frame of emitToolUse(state, block, msg.parent_tool_use_id)) {
         frames.push(frame);
       }
       continue;
@@ -453,6 +520,7 @@ function handleUser(state: SessionState, msg: SdkUserMessage): ReduceResult {
           status: block.is_error ? "failed" : "completed",
           content: blocks.length > 0 ? (blocks as ToolCallUpdateFields["content"]) : undefined,
           rawOutput: rawOutputFromResult(block.content),
+          subagent: cached.subagent, // gap 5: tag the completed update from the cache
         },
         contentMeta,
       ),

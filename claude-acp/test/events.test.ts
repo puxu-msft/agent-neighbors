@@ -85,7 +85,10 @@ describe("system events — none (no spurious events)", () => {
     expect(runReducer("tool-turn").events).toEqual([]);
   });
 
-  it("subagent-scoped system events are not surfaced (gap 5 deferred)", () => {
+  it("parent-scoped (non-task) system events are not surfaced as their own frames", () => {
+    // task_* events are surfaced (they are top-level, parent_tool_use_id === null);
+    // other subtypes scoped to a subagent (parent_tool_use_id != null) are not — their
+    // content reaches clients via the parent Task tool_call/result instead.
     const tier4 = reduce(createInitialState(), sys("mirror_error", { parent_tool_use_id: "tu_1" }));
     expect(tier4.frames).toEqual([]);
     expect(tier4.events ?? []).toEqual([]);

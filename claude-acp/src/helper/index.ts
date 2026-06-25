@@ -5,10 +5,12 @@
 export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./usage.ts";
 export { decodeEventMeta, decodeEventNotification, renderEvent } from "./events.ts";
 export { decodeContentMeta, contentResultText } from "./content.ts";
+export { decodeSubagentMeta, isSubagentFrame } from "./subagent.ts";
 export type {
   ClaudeUsageMeta,
   ClaudeCodeMeta,
   ClaudeEvent,
   ClaudeContentMeta,
+  ClaudeSubagentMeta,
   FrameMeta,
 } from "../meta-schema.ts";

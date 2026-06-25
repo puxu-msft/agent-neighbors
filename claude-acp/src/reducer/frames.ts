@@ -1,10 +1,20 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { ToolInfo } from "./tools.ts";
-import type { ClaudeContentMeta, ClaudeEvent, ClaudeUsageMeta } from "../meta-schema.ts";
+import type {
+  ClaudeContentMeta,
+  ClaudeEvent,
+  ClaudeSubagentMeta,
+  ClaudeUsageMeta,
+} from "../meta-schema.ts";
 
-/** Extra `_meta` root for our enrichment; Stage 1 only carries the tool name. */
-function toolMeta(toolName: string): Record<string, unknown> {
-  return { claudeCode: { toolName } };
+/** Extra `_meta` root for our enrichment; carries the tool name + (gap 5) the
+ *  subagent provenance when the tool call came from inside a Task subagent. */
+function toolMeta(toolName: string, subagent?: ClaudeSubagentMeta): Record<string, unknown> {
+  const claudeCode: Record<string, unknown> = { toolName };
+  if (subagent !== undefined) {
+    claudeCode.subagent = subagent;
+  }
+  return { claudeCode };
 }
 
 /**
@@ -64,10 +74,11 @@ export function toolCall(
   toolName: string,
   info: ToolInfo,
   rawInput: Record<string, unknown>,
+  subagent?: ClaudeSubagentMeta,
 ): SessionUpdate {
   return {
     sessionUpdate: "tool_call",
-    _meta: toolMeta(toolName),
+    _meta: toolMeta(toolName, subagent),
     toolCallId,
     rawInput,
     status: "pending",
@@ -87,6 +98,9 @@ export interface ToolCallUpdateFields {
   locations?: ToolInfo["locations"];
   status?: "pending" | "in_progress" | "completed" | "failed";
   rawOutput?: unknown;
+  /** Subagent provenance (gap 5); written under `_meta.claudeCode.subagent`, NOT
+   *  spread as a top-level frame field. */
+  subagent?: ClaudeSubagentMeta;
 }
 
 export function toolCallUpdate(
@@ -95,14 +109,18 @@ export function toolCallUpdate(
   fields: ToolCallUpdateFields,
   contentMeta?: ClaudeContentMeta,
 ): SessionUpdate {
+  const { subagent, ...rest } = fields;
   const claudeCode: Record<string, unknown> = { toolName };
   if (contentMeta !== undefined) {
     claudeCode.content = contentMeta;
+  }
+  if (subagent !== undefined) {
+    claudeCode.subagent = subagent;
   }
   return {
     sessionUpdate: "tool_call_update",
     _meta: { claudeCode },
     toolCallId,
-    ...fields,
+    ...rest,
   } as unknown as SessionUpdate;
 }

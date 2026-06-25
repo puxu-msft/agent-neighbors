@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createInitialState } from "../src/reducer/state.ts";
 import { reduce } from "../src/reducer/reduce.ts";
+import { decodeSubagentMeta, isSubagentFrame } from "../src/helper/subagent.ts";
 import type { SdkMessage } from "../src/reducer/types.ts";
 
 function frameTypes(frames: { sessionUpdate?: unknown }[]): unknown[] {
@@ -57,6 +58,99 @@ describe("reducer edge cases", () => {
       },
     } as SdkMessage);
     expect(frameTypes(out.frames)).toEqual(["tool_call"]);
+  });
+
+  it("tags a subagent tool call with agentType from the Task input even without task_started (gap 5)", () => {
+    const s = createInitialState();
+    // Top-level Task spawn records the agentType; NO task_started arrives (taskId stays undefined).
+    reduce(s, {
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "task1",
+            name: "Task",
+            input: { subagent_type: "general-purpose", description: "d", prompt: "p" },
+          },
+        ],
+      },
+    } as SdkMessage);
+    const out = reduce(s, {
+      type: "assistant",
+      parent_tool_use_id: "task1",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "echo hi" } }],
+      },
+    } as SdkMessage);
+    const f = out.frames[0] as Record<string, unknown>;
+    expect(isSubagentFrame(f)).toBe(true);
+    const tag = decodeSubagentMeta(f)!;
+    expect(tag.parentToolUseId).toBe("task1");
+    expect(tag.agentType).toBe("general-purpose");
+    expect(tag.taskId).toBeUndefined(); // no task_started → taskId omitted, tag still valid
+  });
+
+  it("task_started without a tool_use_id surfaces as an event but records no parent (gap 5 guard)", () => {
+    const s = createInitialState();
+    const out = reduce(s, {
+      type: "system",
+      subtype: "task_started",
+      uuid: "u",
+      session_id: "sess",
+      parent_tool_use_id: null,
+      task_id: "t9",
+      subagent_type: "general-purpose",
+      // tool_use_id intentionally ABSENT (non-string) → recordTaskStarted returns early.
+    } as SdkMessage);
+    expect((out.events ?? []).map((e) => e.kind)).toContain("task_started"); // still surfaced
+    // A later subagent tool under an unrecorded parent gets no agentType (nothing was recorded).
+    const tool = reduce(s, {
+      type: "assistant",
+      parent_tool_use_id: "unrecorded_task",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "bb", name: "Bash", input: { command: "ls" } }],
+      },
+    } as SdkMessage);
+    const tag = decodeSubagentMeta(tool.frames[0] as Record<string, unknown>);
+    expect(tag?.parentToolUseId).toBe("unrecorded_task");
+    expect(tag?.agentType).toBeUndefined();
+    expect(tag?.taskId).toBeUndefined();
+  });
+
+  it("drops STREAMED subagent prose (no top-level chunk leak) but keeps streamed subagent tools (gap 5)", () => {
+    const s = createInitialState();
+    const textStart = reduce(s, {
+      type: "stream_event",
+      parent_tool_use_id: "task1",
+      event: {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "subagent thinking out loud" },
+      },
+    } as SdkMessage);
+    expect(textStart.frames).toEqual([]); // gated — would otherwise misattribute to the main agent
+    const textDelta = reduce(s, {
+      type: "stream_event",
+      parent_tool_use_id: "task1",
+      event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "more" } },
+    } as SdkMessage);
+    expect(textDelta.frames).toEqual([]);
+    const toolStart = reduce(s, {
+      type: "stream_event",
+      parent_tool_use_id: "task1",
+      event: {
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "tool_use", id: "b2", name: "Bash", input: { command: "ls" } },
+      },
+    } as SdkMessage);
+    expect(frameTypes(toolStart.frames)).toEqual(["tool_call"]); // tool still surfaces
+    expect(isSubagentFrame(toolStart.frames[0] as Record<string, unknown>)).toBe(true);
   });
 
   it("forwards a consolidated text block that never streamed", () => {

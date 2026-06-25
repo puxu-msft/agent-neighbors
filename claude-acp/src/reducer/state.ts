@@ -1,4 +1,5 @@
 import { DEFAULT_CONTEXT_WINDOW, emptySnapshot, type UsageSnapshot } from "./usage.ts";
+import type { ClaudeSubagentMeta } from "../meta-schema.ts";
 
 /** One streamed text/thinking block, accumulated from deltas for dedup. */
 export interface StreamedBlock {
@@ -11,6 +12,9 @@ export interface StreamedBlock {
 export interface CachedToolUse {
   name: string;
   input: Record<string, unknown>;
+  /** Subagent provenance (gap 5), set when the tool_use came from a subagent — so
+   *  the later tool_result update can be tagged by cache lookup. */
+  subagent?: ClaudeSubagentMeta;
 }
 
 /**
@@ -40,6 +44,9 @@ export interface SessionState {
   stopReason: string;
   /** tool_use id → its name/input, set on first encounter, deleted at tool_result. */
   toolUseCache: Map<string, CachedToolUse>;
+  /** Parent Task tool_use id → {agentType, taskId} for subagent tagging (gap 5).
+   *  Populated from the Task tool_use input (subagent_type) and task_started. */
+  subagentParents: Map<string, { agentType?: string; taskId?: string }>;
   /** ACP messageId → SDK uuid. Recorded for future rewind/fork; not read in v1. */
   messageIdToUuid: Map<string, string>;
 }
@@ -56,6 +63,7 @@ export function createInitialState(): SessionState {
     accumulated: emptySnapshot(),
     stopReason: "end_turn",
     toolUseCache: new Map(),
+    subagentParents: new Map(),
     messageIdToUuid: new Map(),
   };
 }

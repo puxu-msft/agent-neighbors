@@ -20,7 +20,7 @@ the reference consumer is [`../src/helper/`](../src/helper/).
 { "version": 1,
   "usage": true,      // rich usage/cost via usage_update._meta  (Stage 2)
   "events": true,     // dropped system subtypes surfaced        (Stage 3)
-  "subagent": false,  // (v1.1)
+  "subagent": true,   // Task subagent tool-call tagging               (v1.1 gap 5)
   "governance": false,// (v2)
   "audit": false }    // (v2)
 ```
@@ -91,7 +91,10 @@ structured event on the same frame:
 
 `event.data` is the system message minus its envelope
 (`type`/`subtype`/`uuid`/`session_id`/`parent_tool_use_id`). `rate_limit_event`
-normalizes to `kind: "rate_limit"`. Subagent-scoped events are not surfaced in v1.
+normalizes to `kind: "rate_limit"`. The top-level `task_*` events (incl.
+`task_notification`, the subagent's completion + usage) are surfaced; events scoped
+INSIDE a subagent (`parent_tool_use_id != null`) are not — their content reaches
+clients via the parent Task tool_call/result.
 
 Decode with `decodeEventMeta(frame)` (Tier 4) / `decodeEventNotification(params)`
 (Tier 3).
@@ -156,6 +159,30 @@ Still deferred (no capturable fixture): web-search → `resource_link[]`, docume
 `resource`/`resource_link`, and `is_error` content-text fencing. Their structured
 data already rides losslessly under `_meta.claudeCode.content`, so enhanced clients
 lose nothing; only neutral *structured* rendering waits for a fixture.
+
+## Subagent transparency — `_meta.claudeCode.subagent`  (`enhanced.subagent`)
+
+When a turn spawns a Task subagent, the subagent's inner tool calls are surfaced at
+top level (stock parity) but additionally **tagged** so an enhanced client can group
+them under the parent Task:
+
+```jsonc
+// on a tool_call / tool_call_update that ran INSIDE a subagent
+{ "sessionUpdate": "tool_call", "toolCallId": "toolu_…(Bash)", "...": "...",
+  "_meta": { "claudeCode": { "toolName": "Bash", "subagent": {
+    "parentToolUseId": "toolu_…(the Task)",  // group under the parent Task tool_call
+    "agentType": "general-purpose",          // the Task's subagent_type
+    "taskId": "af83…"                        // task_started.task_id (best-effort, optional)
+  } } } }
+```
+
+The subagent's **prose is not a separate frame** — no streamed child text/thinking is
+on the wire; the subagent's full transcript is delivered inside the Task `tool_result`
+under `_meta.claudeCode.content` (decode with `decodeContentMeta`). The Task's
+completion + usage arrives as a Tier-3 `task_notification` `_claude/event`. Decode the
+tag with `decodeSubagentMeta(frame)` / `isSubagentFrame(frame)`. The native tool_call
+is unchanged, so a neutral client renders the subagent's tool calls normally — it just
+can't group them.
 
 ## Raw passthrough (Tier 0)
 
