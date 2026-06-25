@@ -329,4 +329,4 @@
 ### Added
 - **`lib/bun-redis-compat/`**：自包含、零项目内部依赖（仅 `import 'bun'`）的 **node-redis 兼容 `createClient` over `Bun.RedisClient`**（`1e4f694`）。带 README + package.json + 自有差分测试，**面向未来抽成独立可发布包**（当前 vendored 在 plugin 内、相对 import，符合「拷贝即跑、零安装」部署模型，非 npm workspace）。
 
-全套 **bun 575/575、node 562/0**（8 个 shim 差分用例 node 下跳过——`Bun.RedisClient` 不可用）。`bun test` 让全套 contract 测试**实际跑在 shim 上**＝对 `@redis/client` 的全量忠实性 oracle；`npm run test:node` 守 node 兜底路径。两步均过独立对抗复审（无真 bug；nit：补 `pUnsubscribe`、`time()` 等 node-redis 表面）。与并发同伴 crimson-bear 的 pump rewrite（`ab66774` ping-gated beat）正交共存、seam 完好。
+**两 runtime 全套绿**（落地时 bun 572、node 562 pass；现 main 叠加同伴 ping-gated beat 后更高——具体总数随测试增减漂移，故此处只记不变量：**node 下恒跳过 8 个 shim 差分用例**——`Bun.RedisClient` 不可用）。`bun test` 让全套 contract 测试**实际跑在 shim 上**＝对 `@redis/client` 的全量忠实性 oracle；`npm run test:node` 守 node 兜底路径。两步均过独立对抗复审（无真 bug；nit：补 `pUnsubscribe`、`time()` 等 node-redis 表面）。与并发同伴 crimson-bear 的 pump rewrite（`ab66774` ping-gated beat）正交共存、seam 完好。
