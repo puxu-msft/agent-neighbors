@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-24
 **Status:** Approved design → spec review → implementation plan
-**Base:** `exp/managed-agents/`
+**Base:** `claude-remote-3rd/sessions/`
 
 ## 1. Goal
 

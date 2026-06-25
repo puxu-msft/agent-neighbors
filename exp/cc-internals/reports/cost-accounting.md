@@ -5,7 +5,7 @@
 > price table to derive USD. The cost is a client-side estimate, never an upstream charge.**
 >
 > Line numbers reference the canonical extraction `refs/claude-code-2.1.191/app.pretty.js` (see
-> [`binary-extraction-method.md`](binary-extraction-method.md) / `exp/remote-control/tools/extract-bundle.mjs`).
+> [`binary-extraction-method.md`](binary-extraction-method.md) / `claude-remote-3rd/control/tools/extract-bundle.mjs`).
 > Re-verify per build — identifiers and rate constants change between releases.
 
 ## The call chain
@@ -85,7 +85,7 @@ model's rate / `I6u` (= `Jse`). A `getOpusPricingSuffix` exists for the `[1m]` p
 
 ## Worked example (empirical, the 3rd-RC E2E turn)
 
-The `result` event from a real `claude-opus-4-8[1m]` turn (`exp/ccr/findings/wire-log.jsonl`):
+The `result` event from a real `claude-opus-4-8[1m]` turn (`claude-remote-3rd/ingress/findings/wire-log.jsonl`):
 
 ```
 usage = { input_tokens: 32597, output_tokens: 8, cache_creation_input_tokens: 28732 (all 5m), cache_read: 0 }

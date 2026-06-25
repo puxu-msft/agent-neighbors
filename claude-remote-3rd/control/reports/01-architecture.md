@@ -92,7 +92,7 @@ or teleport session disconnects an active bridge (only one can own the claude.ai
 Remote Control is **not** a bespoke subsystem — it is the **Managed Agents "self-hosted environment worker" model,
 productized for end users**, on the same engine the public Managed Agents API (beta `managed-agents-2026-04-01`)
 exposes to developers. Evidence (see the official docs extracted in
-[`../../managed-agents/refs/.../managed-agents-docs/`](../../managed-agents/) — `MA-self-hosted-sandboxes.md`,
+[`../../sessions/refs/.../managed-agents-docs/`](../../sessions/) — `MA-self-hosted-sandboxes.md`,
 `MA-endpoint-reference.md`):
 
 - **Same work-queue subsystem.** MA documents `GET /v1/environments/{id}/work/stats` and
@@ -108,15 +108,15 @@ exposes to developers. Evidence (see the official docs extracted in
 loop** and your container runs only the **tools**; in RC, your local `claude` runs **both loop and tools**, and the
 cloud shrinks to a **relay** routing client events to/from your local worker. And the worker is **Anthropic-authored**
 (the `claude` CLI) rather than your own `EnvironmentWorker` code — so the third-party hard part is *redirecting* the
-worker (the `--sdk-url`/ingress route, see `exp/ccr`), not *writing* it.
+worker (the `--sdk-url`/ingress route, see `claude-remote-3rd/ingress`), not *writing* it.
 
 Spectrum, all on the same `/v1/sessions` + `/v1/environments` + events engine, varying only by *where the loop/tools
 run*: **MA cloud env** (loop+tools in cloud = Claude Code on the web) · **MA self-hosted** (loop cloud, tools your
 container) · **Remote Control** (loop+tools local, cloud relays) · **Teleport** (local state → cloud loop → resumed
 local). The three reverse-engineering exps are three impersonations of this one engine at different betas: this exp =
-the RC bridge (control plane), [`exp/ccr`](../../ccr/) = the CCR worker ingress (data plane), and
-[`exp/managed-agents`](../../managed-agents/) = the public MA `/v1/sessions` API (SDK-validated) — see its
-[four-role taxonomy](../../managed-agents/reverse-engineering/managed-agents-third-party-server.md) (all three are
+the RC bridge (control plane), [`claude-remote-3rd/ingress`](../../ingress/) = the CCR worker ingress (data plane), and
+[`claude-remote-3rd/sessions`](../../sessions/) = the public MA `/v1/sessions` API (SDK-validated) — see its
+[four-role taxonomy](../../sessions/reverse-engineering/managed-agents-third-party-server.md) (all three are
 "Role 4 — backend impersonator").
 
 ## Endpoint map (consolidated)

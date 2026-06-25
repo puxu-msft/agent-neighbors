@@ -1,8 +1,8 @@
-# exp/ccr findings — 索引 + 总判
+# claude-remote-3rd/ingress findings — 索引 + 总判
 
 > 第三方 CCR ingress(= managed-agents 四角色 taxonomy 的 **Role 4「backend impersonator-proxy」数据面**)的逆向 + 实证。
 > 全部基于 properly-extracted `refs/claude-code-claude/app.pretty.js`(2.1.181,行号可复核)+ 多轮独立对抗复核。
-> 控制面/全协议图见邻居 olive-hawk 的 [exp/remote-control](../../remote-control/)(CCR ⊂ RC)。
+> 控制面/全协议图见邻居 olive-hawk 的 [claude-remote-3rd/control](../../control/)(CCR ⊂ RC)。
 
 ## 一句话总判
 

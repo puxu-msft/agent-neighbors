@@ -1,6 +1,6 @@
 # patch-full-claude-binary — 让 claude 二进制加载外部 bundle js
 
-**问题**:我们已经能把 `claude` 二进制里的 js 逆向提取出来(见 `refs/claude-code-<ver>/app.js`,提取器 `exp/remote-control/tools/extract-bundle.mjs`)。**反过来**——能不能实验性地修改二进制,注入逻辑、或让它直接执行磁盘上一份外部 bundle js?
+**问题**:我们已经能把 `claude` 二进制里的 js 逆向提取出来(见 `refs/claude-code-<ver>/app.js`,提取器 `claude-remote-3rd/control/tools/extract-bundle.mjs`)。**反过来**——能不能实验性地修改二进制,注入逻辑、或让它直接执行磁盘上一份外部 bundle js?
 
 **结论:能,三条路全部实测成立,且这台机器上早已在做二进制 patch。** 下面是结构、证据、四条路线,以及那个关键追问「同步改长度常量就行吗」的精确回答。
 

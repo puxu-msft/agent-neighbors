@@ -12,8 +12,8 @@
 
 | 半 | 谁 | 内容 |
 |---|---|---|
-| 控制面 | olive-hawk（exp/remote-control） | `/v1/environments`+`/work/poll`+`/v1/sessions` server + orchestrator glue（poll→spawn） |
-| 数据面 | 本 exp（exp/ccr） | `server.mjs` ingress（worker 全部路径）+ TLS 旁路（approved-host + 自签 CA）+ 本 spec |
+| 控制面 | olive-hawk（claude-remote-3rd/control） | `/v1/environments`+`/work/poll`+`/v1/sessions` server + orchestrator glue（poll→spawn） |
+| 数据面 | 本 exp（claude-remote-3rd/ingress） | `server.mjs` ingress（worker 全部路径）+ TLS 旁路（approved-host + 自签 CA）+ 本 spec |
 
 worker **只连数据面**（`--sdk-url`）；控制面是 orchestrator↔RC-server 内部，**worker 不碰**。
 
@@ -22,9 +22,9 @@ worker **只连数据面**（`--sdk-url`）；控制面是 orchestrator↔RC-ser
 | 项 | 值 |
 |---|---|
 | **approved-host** | `claude-staging.fedstart.com`（∈ `gHf` 白名单;FedStart 端点,不会撞真实用量） |
-| **数据面端口 `<DATA_PORT>`** | `8788`（`CCR_TLS=1 CCR_PORT=8788 bun exp/ccr/server.mjs`） |
+| **数据面端口 `<DATA_PORT>`** | `8788`（`CCR_TLS=1 CCR_PORT=8788 bun claude-remote-3rd/ingress/server.mjs`） |
 | **`sdkUrl`** | `wss://claude-staging.fedstart.com:8788/v2/session_ingress/ws/<sessionId>` |
-| **自签 CA(`NODE_EXTRA_CA_CERTS`)** | `/home/xp/src/neighbors/exp/ccr/certs/cert.pem`（SAN = 上 host) |
+| **自签 CA(`NODE_EXTRA_CA_CERTS`)** | `/home/xp/src/neighbors/claude-remote-3rd/ingress/certs/cert.pem`（SAN = 上 host) |
 | **`/etc/hosts` 条目** | `127.0.0.1   claude-staging.fedstart.com`（已由用户**永久加入**,不再临时还原） |
 | **注入端点 `/__inject`** | `POST https://claude-staging.fedstart.com:8788/__inject`,body = 一条 stream-json 消息(见下) |
 
@@ -54,7 +54,7 @@ CLAUDE_CODE_ENVIRONMENT_KIND=bridge
 CLAUDE_CODE_USE_CCR_V2=1
 CLAUDE_CODE_WORKER_EPOCH=<N>            # 任意正整数(我 register 回的 worker_epoch=1 即可)
 CLAUDE_CODE_SESSION_ACCESS_TOKEN=<T>    # = work secret 的 session_ingress_token,任意值(我 ingress no-op)
-NODE_EXTRA_CA_CERTS=<exp/ccr/certs/cert.pem 的绝对路径>   # 让 worker 信任我的自签 TLS
+NODE_EXTRA_CA_CERTS=<claude-remote-3rd/ingress/certs/cert.pem 的绝对路径>   # 让 worker 信任我的自签 TLS
 # (CLAUDE_CODE_OAUTH_TOKEN 被删=void 0;推理用 worker 自己 settings.json 的 ANTHROPIC_BASE_URL/凭据,域外)
 ```
 TLS 前置(一次性):`<APPROVED_HOST>`(如 `claude-staging.fedstart.com`,∈ `gHf` 白名单)经 `/etc/hosts` 指 `127.0.0.1`;`certs/cert.pem` 的 SAN = 该 host。

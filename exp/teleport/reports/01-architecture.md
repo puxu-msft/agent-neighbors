@@ -9,7 +9,7 @@ terminal and an Anthropic-hosted **cloud environment**, in both directions, plus
 (**ultraplan**) that teleports a *plan* from the cloud back into the local terminal.
 
 It rides the same **agents / environments / sessions / events** engine that the sibling exps impersonate
-from the server side. Where `exp/remote-control` makes the local CLI a **worker** (cloud drives local),
+from the server side. Where `claude-remote-3rd/control` makes the local CLI a **worker** (cloud drives local),
 Teleport makes the local CLI an **orchestrator**: it *creates* cloud sessions (pushes the local checkout
 up) and *resumes* them (pulls the cloud branch + history back down).
 
@@ -91,7 +91,7 @@ Every teleport call is fenced by the same checks (see `w5`/`kWe` heads):
   command on `To() && allow_remote_sessions`.
 
 The data-plane base URL is `ks().BASE_API_URL` (defaults to `api.anthropic.com`), and the beta header on
-create/control calls is **`ccr-byoc-2025-07-29`** (`oGr`) — the same beta `exp/ccr` drives. Headers are
+create/control calls is **`ccr-byoc-2025-07-29`** (`oGr`) — the same beta `claude-remote-3rd/ingress` drives. Headers are
 built by `rE(token)` (adds `anthropic-version: 2023-06-01`), often plus `x-organization-uuid` and an
 optional `X-Trusted-Device-Token` (`x9()`/`yRe()` trusted-device path).
 
@@ -99,11 +99,11 @@ optional `X-Trusted-Device-Token` (`x9()`/`yRe()` trusted-device path).
 
 Teleport is the **request side** of the same wire the siblings answer from the server side:
 
-- `POST /v1/sessions` (teleport create) is the request that `exp/managed-agents` documents as the public
-  sessions API and that `exp/ccr`'s worker ingress / `exp/remote-control`'s bridge backstop must satisfy.
-- The `…/events` polling is the same data plane `exp/ccr` reverse-engineers — but teleport reads it as an
+- `POST /v1/sessions` (teleport create) is the request that `claude-remote-3rd/sessions` documents as the public
+  sessions API and that `claude-remote-3rd/ingress`'s worker ingress / `claude-remote-3rd/control`'s bridge backstop must satisfy.
+- The `…/events` polling is the same data plane `claude-remote-3rd/ingress` reverse-engineers — but teleport reads it as an
   **orchestrator/observer** over HTTP short-poll, not as the SSE **worker**.
-- Teleport never registers a bridge environment (that's `exp/remote-control`); it *consumes*
+- Teleport never registers a bridge environment (that's `claude-remote-3rd/control`); it *consumes*
   environments (`GET /v1/environment_providers`, auto-create via `POST
   /v1/environment_providers/cloud/create`).
 

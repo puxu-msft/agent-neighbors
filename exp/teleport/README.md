@@ -45,14 +45,14 @@ Teleport 是官方 `claude` 二进制里 **第一方客户端** 的「本地 ⇄
 `ccr-byoc-2025-07-29`),只对**第一方 Anthropic provider**(`jl()`)且 org 策略
 `allow_remote_sessions` 放行时可用,认证必须是 **Claude.ai OAuth token**(API key 不够)。
 
-## 与 `exp/ccr` / `exp/remote-control` / `exp/managed-agents` 的分工
+## 与 `claude-remote-3rd/ingress` / `claude-remote-3rd/control` / `claude-remote-3rd/sessions` 的分工
 
 这四个 exp 都围绕**同一个引擎**(Claude Code 的 sessions/events/environments 机器),但 **teleport 站在
 对立的一侧**:三个姊妹 exp 都在**扮演服务端 / 后端**(managed-agents 四角色 taxonomy 里的 **Role 4 —
 backend impersonator**),而 **本 exp 记录的是真·第一方客户端在引擎前到底发了什么**——即那些假服务端必须
 回答的「请求侧」。
 
-| | this `exp/teleport` | [`exp/remote-control`](../remote-control/) | [`exp/ccr`](../ccr/) | [`exp/managed-agents`](../managed-agents/) |
+| | this `exp/teleport` | [`claude-remote-3rd/control`](../control/) | [`claude-remote-3rd/ingress`](../ingress/) | [`claude-remote-3rd/sessions`](../sessions/) |
 |---|---|---|---|---|
 | 视角 | **第一方客户端**(orchestrator) | 服务端(控制面 bridge) | 服务端(数据面 worker ingress) | 服务端(public sessions API) |
 | 本地 CLI 扮演 | **创建者 / 恢复者**(把活推给云、把结果拉回来) | **worker**(云端驱动本地) | **worker**(被 `--sdk-url` 接管) | n/a(SDK 当 fidelity oracle) |
@@ -61,10 +61,10 @@ backend impersonator**),而 **本 exp 记录的是真·第一方客户端在引�
 
 关键关系:**Remote Control 里本地 CLI 是 worker(云端驱动本地);Teleport 里本地 CLI 是 orchestrator
 (本地把活推给云端、再拉回结果)——同一引擎、相反角色。** Teleport 的 `POST /v1/sessions`(create,带
-`ccr-byoc-2025-07-29` beta)正是 `exp/ccr` worker ingress / `exp/managed-agents` `/v1/sessions` 在另一端要
+`ccr-byoc-2025-07-29` beta)正是 `claude-remote-3rd/ingress` worker ingress / `claude-remote-3rd/sessions` `/v1/sessions` 在另一端要
 应答的那个请求;Teleport 的事件轮询 `GET …/events`、`GET …/teleport-events` 是同一条数据面,但 teleport
-作为 **observer/orchestrator** 用 HTTP 短轮询读,而不像 worker 走 SSE。**wire 契约细节以 `exp/ccr/findings/`
-为权威,公开 sessions/events 协议以 `exp/managed-agents/refs/` 的 `MA-*.md` 为准**,本 exp 引用而非重导,只
+作为 **observer/orchestrator** 用 HTTP 短轮询读,而不像 worker 走 SSE。**wire 契约细节以 `claude-remote-3rd/ingress/findings/`
+为权威,公开 sessions/events 协议以 `claude-remote-3rd/sessions/refs/` 的 `MA-*.md` 为准**,本 exp 引用而非重导,只
 拥有它们都不覆盖的「第一方客户端 push/resume 流」这一层。
 
 ## ⚠️ committed / not committed
@@ -73,7 +73,7 @@ backend impersonator**),而 **本 exp 记录的是真·第一方客户端在引�
   仅用于文档引证的短引用)——均为原创分析。
 - **NOT committed(应 gitignore)**:Anthropic 专有二进制的**原始整体抽取** live 在共享的 repo 根
   `refs/claude-code-<version>/`(`app.js`、`app.pretty.js`、`strings-n6.txt`)——本地复用,跨实验共享。
-  用 `node exp/remote-control/tools/extract-bundle.mjs` 重新生成。
+  用 `node claude-remote-3rd/control/tools/extract-bundle.mjs` 重新生成。
 
 ## 文件索引
 

@@ -1,10 +1,10 @@
-# exp/ccr — 第三方 CCR ingress(模块化学习制品)
+# claude-remote-3rd/ingress — 第三方 CCR ingress(模块化学习制品)
 
 在本地扮演 Anthropic 的 **CCR(Claude Code Remote)session-ingress 数据面**,让一个真 `claude` 以 bridge 模式连上来,从而逐档验证并实证「掌控 CCR ingress = 完全拥有 worker 会话」。本 workspace 是一个**自包含、模块化、面向学习示范**的逆向制品——把「逆自 2.1.181 二进制的协议事实」拆成可读、可单测、可组合的层。
 
 > 续自 [exp/notify-mechanism](../notify-mechanism/) 的结论:本地能盖章的 origin 只有 `task-notification`/`auto-continuation`;`peer/channel/coordinator` 由服务端 CCR ingress 注入。本实验「自己当 CCR」打通了那条数据面路(L1/L2),并发现 provenance 伪造(L3)是端到端封死的——而那是 CCR **唯一**做不到、也不需要的事。
 
-控制面(register environment + work-poll)+ 完整 bridge 协议全景图见邻居 olive-hawk 的 [**exp/remote-control**](../remote-control/);**第三方 RC 完整 E2E(控制面+数据面)已联合跑通**(见下「E2E 闭环」)。CCR ⊂ RC;数据面 wire 契约以本 exp 的 [findings/](findings/) 为权威源。
+控制面(register environment + work-poll)+ 完整 bridge 协议全景图见邻居 olive-hawk 的 [**claude-remote-3rd/control**](../control/);**第三方 RC 完整 E2E(控制面+数据面)已联合跑通**(见下「E2E 闭环」)。CCR ⊂ RC;数据面 wire 契约以本 exp 的 [findings/](findings/) 为权威源。
 
 ---
 

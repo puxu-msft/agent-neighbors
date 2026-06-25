@@ -11,7 +11,7 @@ actually uses (`ks().BASE_API_URL`) is **hardcoded to `https://api.anthropic.com
 `ANTHROPIC_BASE_URL` does **not** feed it. The bridge-init scheme guard **explicitly allows `localhost`/`127.0.0.1`
 over plain http** — i.e. the redirect was *designed* but is currently *disabled by stubbing the override accessor*.
 
-> ## ⚠️ CORRECTION (empirically falsified by the sibling `exp/ccr`)
+> ## ⚠️ CORRECTION (empirically falsified by the sibling `claude-remote-3rd/ingress`)
 >
 > The headline above is narrowly true — *the bridge **control plane** cannot be env-redirected*. But the
 > **conclusion I drew from it was wrong**: I claimed that therefore you must MITM `api.anthropic.com` or patch the
@@ -19,10 +19,10 @@ over plain http** — i.e. the redirect was *designed* but is currently *disable
 > *skippable* — you impersonate the **CCR data plane** directly: spawn the worker yourself with
 > `claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id>` (`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`),
 > DNS-redirect an approved host (`claude.fedstart.com`) to localhost, and bypass the `jFl`/`gHf` host allowlist with
-> a trusted self-signed cert. **No patch, no `api.anthropic.com` MITM.** This is exactly what `exp/ccr` proved (L1
+> a trusted self-signed cert. **No patch, no `api.anthropic.com` MITM.** This is exactly what `claude-remote-3rd/ingress` proved (L1
 > connect + L2 inject-drives-a-real-turn). The single real error was the "Routes" section over-scoping the problem to
-> the whole bridge; the worker is driven by `--sdk-url`, not by any base-URL env var. See `exp/ccr/findings/` for the
-> empirical contract. *(Note: `exp/ccr` analyzed 2.1.181; the dead env levers in the
+> the whole bridge; the worker is driven by `--sdk-url`, not by any base-URL env var. See `claude-remote-3rd/ingress/findings/` for the
+> empirical contract. *(Note: `claude-remote-3rd/ingress` analyzed 2.1.181; the dead env levers in the
 > table are confirmed for 2.1.191 — the working route uses `--sdk-url`, not those env vars.)*
 
 ### Lever table
@@ -90,7 +90,7 @@ The **localhost-http carve-out in the guard is the key tell**: a `localhost` bas
 > (environment registration + work-poll) is *skippable*. You only need to impersonate the **CCR data plane** the
 > worker connects to. Routes below are ordered easiest→hardest.
 
-### Route 0 — third-party CCR (skip the control plane) — **WORKS; proven by `exp/ccr`**
+### Route 0 — third-party CCR (skip the control plane) — **WORKS; proven by `claude-remote-3rd/ingress`**
 
 Spawn the worker yourself and point it at your fake ingress:
 
@@ -106,7 +106,7 @@ The only gate is the `--sdk-url` host allowlist `jFl`/`gHf` = {`api.anthropic.co
 `https:` only). Bypass it the legitimate local way: DNS-redirect an approved host (use `claude.fedstart.com`, **not**
 `api.anthropic.com`, to avoid touching real auth/usage) to `127.0.0.1`, serve WSS with a self-signed cert trusted via
 `NODE_EXTRA_CA_CERTS`, and `--sdk-url wss://claude.fedstart.com:<port>/…` (the guard ignores the port). No patch, no
-`api.anthropic.com` MITM. `exp/ccr` reached L1 (connect) + L2 (inject stream-json → drives a real Claude turn) this
+`api.anthropic.com` MITM. `claude-remote-3rd/ingress` reached L1 (connect) + L2 (inject stream-json → drives a real Claude turn) this
 way. This is the realistic route, and it sidesteps the entire "control-plane base is pinned" problem above.
 
 ### Route A / B — impersonate the CONTROL plane too (only for full Remote Control)
@@ -122,11 +122,11 @@ client), not merely to drive a worker:
 
 ### What IS demonstrated
 
-- `exp/ccr`: **a real worker connected and was driven through the CCR data plane** (L1+L2) — the genuine real-binary
+- `claude-remote-3rd/ingress`: **a real worker connected and was driven through the CCR data plane** (L1+L2) — the genuine real-binary
   result, via Route 0.
 - This `server/`: a faithful implementation of **both** planes, **self-consistency-proven against a mock worker**
   (`test-selfcheck.mjs`, register → poll → SSE-in → events-out). It has *not* itself been connected to a stock binary;
-  the data-plane half it implements is the same surface `exp/ccr` drove for real. Stated plainly so nothing is overread.
+  the data-plane half it implements is the same surface `claude-remote-3rd/ingress` drove for real. Stated plainly so nothing is overread.
 
 ## Gating chain (must pass before any session) [C]
 

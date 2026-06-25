@@ -54,7 +54,7 @@ ACP client →│ front-end:  agent (stdio NDJSON)  |  server (WS/HTTP, multi-se
 - **Form-B shim**: optional; when configured, the engine sets `CLAUDE_CODE_EXECUTABLE` to our
   stream-json tap for below-SDK depth + governance of even non-SDK internals.
 - **Pluggable `Driver`**: the turn backend is one swappable module — **Local-SDK** (default, →binary,
-  optional shim), **Managed-Agents** cloud (Form C), or **Local-MA** (`exp/managed-agents`). Everything
+  optional shim), **Managed-Agents** cloud (Form C), or **Local-MA** (`claude-remote-3rd/sessions`). Everything
   above the driver (mapping, middleware, sinks) is driver-agnostic. See
   [`design.md`](design.md#backend-drivers-pluggable--and-where-managed-agents-fits).
 - **Modularity is a requirement, not a nicety** — `Frontend`/`Driver`/`Mapper`/`Middleware`/`Sink`

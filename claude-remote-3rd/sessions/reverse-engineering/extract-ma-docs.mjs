@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, "..", "..", ".."); // exp/managed-agents/reverse-engineering -> repo root
+const repoRoot = path.resolve(here, "..", "..", ".."); // claude-remote-3rd/sessions/reverse-engineering -> repo root
 const BUNDLE = process.argv[2] ?? path.join(repoRoot, "refs/claude-code-2.1.175/bundle.js");
 const OUTDIR = process.argv[3] ?? path.join(repoRoot, "refs/claude-code-2.1.175/managed-agents-docs");
 

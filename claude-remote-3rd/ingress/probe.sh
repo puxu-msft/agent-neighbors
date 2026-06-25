@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# exp/ccr/probe.sh — 黑盒自举的 oracle:按需从 claude 二进制抽协议上下文。
+# claude-remote-3rd/ingress/probe.sh — 黑盒自举的 oracle:按需从 claude 二进制抽协议上下文。
 # 薄封装 ../notify-mechanism/scripts/ctx.sh。
 #   用法: ./probe.sh '<字面串>' [窗口字节]
 set -euo pipefail

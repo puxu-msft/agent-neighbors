@@ -13,7 +13,7 @@ over the child's stdio. This document is the protocol on that pipe.
 
 > Scope: this is the **local** channel (SDK spawns the CLI). It is *not* the IDE WebSocket channel
 > (editor MCP tools — see `ide-cli-ipc-channels.md`) nor the cloud managed-agents API
-> (`/v1/sessions/.../events`, where `session.status_*` live — see `exp/managed-agents/` (peer's item) + `refs/claude-code-2.1.175/managed-agents-docs/`).
+> (`/v1/sessions/.../events`, where `session.status_*` live — see `claude-remote-3rd/sessions/` (peer's item) + `refs/claude-code-2.1.175/managed-agents-docs/`).
 
 ---
 

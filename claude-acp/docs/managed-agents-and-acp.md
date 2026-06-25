@@ -5,7 +5,7 @@
 > Companion to [`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md)
 > (ACP ↔ local stream-json) — this doc adds the **third edge: ACP ↔ Managed Agents**. MA facts are from
 > the extracted `/claude-api` docs (`refs/claude-code-2.1.175/managed-agents-docs/`, local-only) and a
-> working local MA backend in [`../../exp/managed-agents/`](../../exp/managed-agents/) that the official
+> working local MA backend in [`../../claude-remote-3rd/sessions/`](../../claude-remote-3rd/sessions/) that the official
 > SDK drives end-to-end.
 
 ## TL;DR
@@ -21,7 +21,7 @@
   API** with cloud-infra primitives ACP has no concept of.
 - For this project that means a **third backend path**: a `claude-acp` agent that, instead of (or
   besides) spawning a local binary, drives a Managed Agents session (`client.beta.sessions.*`). And
-  because [`../../exp/managed-agents/`](../../exp/managed-agents/) is a local server that *speaks the MA
+  because [`../../claude-remote-3rd/sessions/`](../../claude-remote-3rd/sessions/) is a local server that *speaks the MA
   wire but executes via local stream-json*, the whole stack can be stood up on one machine, three
   protocols deep.
 
@@ -75,7 +75,7 @@ issues `session/request_permission` (or the custom-tool round-trip) and the ACP 
 row, and only `end_turn`/`retries_exhausted` are genuine ACP turn-terminators.
 
 (Pinning MA's `stop_reason` to the object `{type:"end_turn"}` — *not*
-the bare string the binary emits — was a real fidelity point in the `exp/managed-agents` backend; it
+the bare string the binary emits — was a real fidelity point in the `claude-remote-3rd/sessions` backend; it
 lands exactly on ACP's `end_turn`.)
 
 ## What's genuinely different (not just transport)
@@ -112,9 +112,9 @@ A `claude-acp` agent whose backend is a **Managed Agents session** instead of a 
   rich data into ACP + `_meta`.
 - **Cost:** remote, proprietary, beta, version-fragile; per-turn billing draws your org limits.
 
-### The three-layer local stack (via `exp/managed-agents`)
+### The three-layer local stack (via `claude-remote-3rd/sessions`)
 
-[`../../exp/managed-agents/`](../../exp/managed-agents/) is a local server that speaks the **MA wire**
+[`../../claude-remote-3rd/sessions/`](../../claude-remote-3rd/sessions/) is a local server that speaks the **MA wire**
 (`/v1/sessions` + SSE, validated against the official SDK) but **executes via local `claude`
 stream-json**. So Form C can run entirely offline-of-Anthropic-cloud:
 
@@ -123,14 +123,14 @@ Editor (ACP client)
    ⇅  ACP / JSON-RPC stdio                 ← portable, stable
 claude-acp agent  (Form C: MA-backed)
    ⇅  /v1/sessions + SSE  (baseURL→local)  ← Managed Agents wire (this doc)
-exp/managed-agents backend
+claude-remote-3rd/sessions backend
    ⇅  stream-json + control                ← proprietary, richest  (exp/cc-internals)
 claude binary
 ```
 
 This is the literal "three protocols stacked." It's useful as: a **test/mocking substrate** (drive an
 ACP agent against a deterministic local MA backend, no cloud cost), a **governance seam** at the MA
-altitude (sit between an MA client and execution — exactly what the `exp/managed-agents` server is), or
+altitude (sit between an MA client and execution — exactly what the `claude-remote-3rd/sessions` server is), or
 a path to **swap local↔cloud execution** behind one ACP face by repointing `baseURL`.
 
 ## Three interception altitudes (extends `acp-relationship.md`'s two)
@@ -141,7 +141,7 @@ a path to **swap local↔cloud execution** behind one ACP face by repointing `ba
 - **ACP** — cross-vendor governance/portability (same seam for any ACP agent).
 - **Managed Agents `/v1/sessions`** — Claude-hosted-fleet governance: session lifecycle, per-model
   usage/cost, custom-tool and permission (`requires_action`) gating, **without** the binary's
-  version-fragility. The `exp/managed-agents` server *is* an example of sitting on this seam.
+  version-fragility. The `claude-remote-3rd/sessions` server *is* an example of sitting on this seam.
 - **stream-json** — deepest Claude-internal telemetry (38 `system` subtypes, `hook_callback`, tengu,
   `total_cost_usd`); most fragile.
 
@@ -152,8 +152,8 @@ Agents; last-mile Claude-internal depth → stream-json.** Permission-gating is 
 
 - [`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md)
   — ACP ↔ stream-json (the local-binary edge; concept map + stacking).
-- [`../../exp/managed-agents/`](../../exp/managed-agents/) — working local MA backend (official-SDK
-  validated) + [`reverse-engineering/managed-agents-third-party-server.md`](../../exp/managed-agents/reverse-engineering/managed-agents-third-party-server.md)
+- [`../../claude-remote-3rd/sessions/`](../../claude-remote-3rd/sessions/) — working local MA backend (official-SDK
+  validated) + [`reverse-engineering/managed-agents-third-party-server.md`](../../claude-remote-3rd/sessions/reverse-engineering/managed-agents-third-party-server.md)
   (the four third-party-server roles; MA endpoints/events/auth).
 - [`design.md`](design.md) — the Form A / Form B / hybrid framing this extends with Form C.
 - MA wire source of truth: `refs/claude-code-2.1.175/managed-agents-docs/MA-*.md` (local-only).

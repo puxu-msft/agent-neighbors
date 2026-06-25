@@ -125,7 +125,7 @@ this project exists to fix). The drivers below are the *candidates*, not a settl
 |---|---|---|
 | **Local-SDK** (default) | local `@anthropic-ai/claude-agent-sdk` → `claude` binary (stream-json), optional Form-B shim | richest-but-lossy-via-SDK; we *recover* dropped data |
 | **Managed-Agents (cloud)** = **Form C** | Anthropic-hosted session over `/v1/sessions` + SSE | already structured (native per-model usage, `session.status_*` lifecycle); we mostly *map*, less to recover |
-| **Local-MA** | `exp/managed-agents` server (MA wire, executes via local stream-json) | a deterministic local substrate for tests/governance |
+| **Local-MA** | `claude-remote-3rd/sessions` server (MA wire, executes via local stream-json) | a deterministic local substrate for tests/governance |
 
 **Managed Agents is a backend driver, not a sink.** A *sink* (spec §7, Tier 5) is a telemetry/audit
 *destination*; MA is a turn *source/backend*. Folding it in = a third `Driver` implementation, so
@@ -133,7 +133,7 @@ the same `_meta` enrichment + governance + telemetry apply whether a turn ran lo
 cloud. Notably MA's wire is *less* lossy (it emits per-model usage + explicit lifecycle natively),
 which exercises the tiered encoding from the "map rich" rather than "recover dropped" direction.
 Full analysis: [`managed-agents-and-acp.md`](managed-agents-and-acp.md) (Form C + the 3-layer stack
-+ the third interception altitude). The `exp/managed-agents` server itself *is* a governance seam at
++ the third interception altitude). The `claude-remote-3rd/sessions` server itself *is* a governance seam at
 the MA altitude and can **feed** a sink.
 
 ## Modularity & observability (implementation principle)

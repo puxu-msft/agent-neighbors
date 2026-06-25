@@ -1,8 +1,8 @@
 # MA Local Backend — Implementation Plan
 
 > **Historical record.** This is the original implementation plan, executed as written. Paths below
-> say `ccm-3rd/` — the experiment's original directory, since moved to `exp/managed-agents/`. The plan
-> is kept verbatim as the build record; substitute `exp/managed-agents/` for `ccm-3rd/` when reading.
+> say `ccm-3rd/` — the experiment's original directory, since moved to `claude-remote-3rd/sessions/`. The plan
+> is kept verbatim as the build record; substitute `claude-remote-3rd/sessions/` for `ccm-3rd/` when reading.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

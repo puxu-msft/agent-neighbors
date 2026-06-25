@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# exp/ccr/l1.sh — L1 一键验证:本进程树内起 WSS 假 ingress + 按 worker spawn 契约拉真 claude,
+# claude-remote-3rd/ingress/l1.sh — L1 一键验证:本进程树内起 WSS 假 ingress + 按 worker spawn 契约拉真 claude,
 # 看它能否连上(ws-open)、注册、心跳。自管生命周期,避免后台任务被沙箱信号杀。
 #
 # 前置(用户代办一次,实验后还原):

@@ -36,7 +36,7 @@ tools/     re-runnable scripts (extraction + experiments)
 | [`reports/acp-relationship.md`](reports/acp-relationship.md) | How the **Agent Client Protocol** (Zed's open editor↔agent standard) relates to our stream-json protocol: parallel designs, concept mapping, and that they **stack** (ACP via an adapter over the Agent SDK; the binary has no native ACP). Implications for which interception seam to use. |
 | [`reports/cost-accounting.md`](reports/cost-accounting.md) | How `total_cost_usd` is computed: upstream returns **token usage only**, the CLI multiplies by a **locally-embedded per-model price table** (`L6u`/`k6u`, rate constants `Jse`/`Azs`/`vhn`/…) → USD. Client-side **estimate**, not an upstream bill; the worked example matches `$0.34276` to the cent. Non-official model channels mismatch unless the **server-pushed** `additional_model_costs` is injected. |
 
-> The `managed-agents` cloud-API investigation lives in the peer's [`exp/managed-agents/`](../managed-agents/)
+> The `managed-agents` cloud-API investigation lives in the peer's [`claude-remote-3rd/sessions/`](../sessions/)
 > (the `ccm-3rd` local-backend), with extracted MA docs in `refs/claude-code-2.1.175/managed-agents-docs/`.
 
 ## Tools

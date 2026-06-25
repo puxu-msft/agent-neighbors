@@ -1,127 +1,108 @@
-# exp/remote-control — Claude Code "Remote Control" / bridge (reverse-engineering)
+# control — third-party Claude Code Remote Control bridge control plane
+# control —— 第三方 Claude Code Remote Control bridge 控制面
 
-Reverse-engineering of how the `claude` binary implements **Remote Control** — the feature that lets you drive a
-local Claude Code session from claude.ai/code or the Claude mobile app — and an experimental **third-party bridge
-server** that speaks the same wire protocol.
+The `control` member impersonates Claude Code's **Remote Control bridge control plane**: it registers an
+"environment", hands out work over a poll queue, and orchestrates spawning a real `claude` worker — the
+`claude remote-control` server-mode role. It is the **outer shell** of the third-party stack; the inner core (the data
+plane the worker actually connects to) is the [`ingress`](../ingress/) member. Relationship: **CCR ⊂ RC** — driving a
+worker needs only `ingress`; impersonating the *whole* Remote Control feature adds this control plane.
 
-Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable). Re-verify against the live build
-before relying on exact fields — this is a semi-internal surface with no public-API stability guarantee.
+`control` 成员冒充 Claude Code 的 **Remote Control bridge 控制面**:注册一个「environment」、用轮询队列派工、编排 spawn 一个
+真 `claude` worker——也就是 `claude remote-control` server 模式的角色。它是第三方栈的**外壳**;内核(worker 真正连入的数据
+面)是 [`ingress`](../ingress/) 成员。关系:**CCR ⊂ RC**——驱动 worker 只需 `ingress`;冒充*整个* Remote Control 特性才加
+这层控制面。
 
-## Scope & division of labor with `exp/ccr` and `exp/managed-agents`
+Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable). Report line numbers reference the
+shared `<repo-root>/refs/claude-code-2.1.191/app.pretty.js` (regenerate with `../tools/extract-bundle.mjs`).
 
-This exp and the siblings [`exp/ccr`](../ccr/) and [`exp/managed-agents`](../managed-agents/) are **three
-impersonations of one engine** — Claude Code's `agents`/`environments`/`sessions`/`events` + environment-work-queue
-machinery — at different product surfaces/betas. All three are **"Role 4 — backend impersonator"** in
-[`exp/managed-agents`'s four-role taxonomy](../managed-agents/reverse-engineering/managed-agents-third-party-server.md).
-They are **complementary, not merged**:
+所逆 build:**Claude Code 2.1.191**(Linux x64,Bun 单文件可执行)。报告行号引用共享的
+`<repo 根>/refs/claude-code-2.1.191/app.pretty.js`(用 `../tools/extract-bundle.mjs` 重生)。
 
-| | this `exp/remote-control` | [`exp/ccr`](../ccr/) | [`exp/managed-agents`](../managed-agents/) |
-|---|---|---|---|
-| Surface | RC **bridge control plane** (register + work-poll) + full bridge map | CCR **worker ingress** (data plane) | public **Managed Agents `/v1/sessions` API** |
-| Beta | `environments-2025-11-01` | `ccr-byoc-2025-07-29` | `managed-agents-2026-04-01` |
-| Approach | static full-protocol RE + two-plane observatory server | black-box bootstrap — empirically drive a real worker | local backend driven by the **official SDK** (fidelity oracle) + real `claude` |
-| Owns | `/v1/environments/bridge` registration + work-poll, two-plane architecture, credential ladder, gating, message catalog | `--sdk-url` worker spawn, SSE-inject → real turn, worker-uplink endpoints, provenance | the `/v1/agents/environments/sessions/events` wire, SDK-validated |
+## Layout / 结构
 
-Key relationships: **third-party CCR ⊂ third-party Remote Control** (driving a real worker needs only the CCR data
-plane — `exp/ccr` skips the control plane via `--sdk-url`); and **Remote Control's bridge = Managed Agents'
-"self-hosted environment worker"** productized (same `/v1/environments/{id}/work/...` queue, shared
-`reclaim_older_than_ms` — see [`reports/01-architecture.md`](reports/01-architecture.md) § *Relationship to Managed
-Agents*). **Data-plane wire details are authoritative in `exp/ccr/findings/`** and **the public sessions/events
-protocol is documented by Anthropic's own `MA-*.md` docs** (in `exp/managed-agents/refs/`) — this exp references both
-rather than re-deriving, and owns the RC control-plane layer the others bypass.
+The original single-file server was split into named-export modules (mirroring `ingress`); behavior is byte-identical
+(guarded by `test-selfcheck.mjs` tier 3). The orchestrator imports the spawn contract from
+[`../ingress/src/spawn.mjs`](../ingress/src/spawn.mjs) — a single source of truth, no duplication.
 
-**Scope axis (orthogonal to the surface split):** all three exps own the **communication / framework / agent layer**
-(relay, ingress, work-queue, sessions/events, worker lifecycle, and the *dummy auth* that no-ops the relay boundary).
-The **model/inference channel is separate and user-owned**, pluggable behind this layer — out of scope, not a gap.
-See [`reports/02-registration-and-credentials.md`](reports/02-registration-and-credentials.md) § *Third-party / dummy
-auth & scope boundary*.
+原来的单文件 server 被拆成具名导出模块(对齐 `ingress`);行为逐字节不变(由 `test-selfcheck.mjs` tier 3 守护)。
+orchestrator 从 [`../ingress/src/spawn.mjs`](../ingress/src/spawn.mjs) 引入 spawn 契约——唯一权威源、零重复。
 
-## ⚠️ What is / isn't committed
+```
+control/
+├── bin/        server.mjs · orchestrator.mjs · drive.mjs        # thin entrypoints
+├── src/        log · state · work · http-util · data-plane ·    # the modular server + orchestrator
+│               control-plane · operator · server · orchestrator
+├── scenarios/  spawn-contract.mjs   # stub-worker contract demo (no billing)
+│               e2e-joint.mjs        # in-process real-worker E2E (control ⨝ ingress; billing-gated)
+├── test-selfcheck.mjs               # 3-tier byte-contract guard (no billing)
+└── reports/    01-06*.md            # the full static reverse-engineering of the bridge protocol
+```
 
-- **Committed:** the analysis **reports** (`reports/`), the **tools** (`tools/`), and the experimental **server**
-  (`server/`) — all original work, with small quoted code excerpts for documentation.
-- **NOT committed (gitignored):** the **raw extraction** from Anthropic's proprietary binary lives in the **shared,
-  repo-root `refs/claude-code-<version>/`** store (`app.js`, `app.pretty.js`, `strings-n6.txt`) — local-only, reused
-  across experiments (`cc-internals`, `remote-control`, …). Regenerate with `node tools/extract-bundle.mjs` (writes to
-  `<repo-root>/refs/` by default, regardless of cwd).
+## Run & verify / 运行与验证
 
-## TL;DR — what Remote Control is, architecturally
+The self-check and spawn-contract scenario need no real binary and no billing. The joint E2E spawns a real inference
+turn (~$0.34, your own model channel) and is therefore opt-in.
 
-The local CLI makes **outbound HTTPS only** (no inbound ports). It splits into two planes:
+自检与 spawn-contract scenario 无需真二进制、零计费。联合 E2E 会跑一次真推理回合(~$0.34,走你自管的模型渠道),故需显式
+开启。
 
-- **Control plane** → `https://api.anthropic.com` (the `anthropic-beta: environments-2025-11-01` API).
-  The CLI **registers an "environment"** (`POST /v1/environments/bridge`), then **short-polls** for work
-  (`GET /v1/environments/{id}/work/poll`, ~2 s). Each work item carries a base64url **work secret**
-  `{version:1, session_ingress_token, api_base_url}` — the server hands the CLI a per-session data-plane token
-  **and the data-plane base URL**.
-- **Data plane** (per session) → `${work_secret.api_base_url}/v1/code/sessions/{id}/worker/...` (the server can
-  point this at `bridge.claudeusercontent.com` or anywhere). **Inbound** = an **SSE GET** stream
-  (`…/worker/events/stream`, despite the legacy `repl_ws_*` event names it is *not* a WebSocket on the v2 path).
-  **Outbound** = batched **HTTP POSTs** (`…/worker/events`, `…/worker/events/delivery`, `PUT /worker`, `…/heartbeat`).
+```sh
+node test-selfcheck.mjs              # 3 tiers: pure builders · ingress spawn contract · live mock-worker loop
+node scenarios/spawn-contract.mjs    # control + orchestrator + stub worker → assert the exact spawn contract
+node bin/server.mjs                  # run the observatory server (PORT 8787; RC_VERBOSE=1; RC_DATAPLANE_WSS=…)
+node bin/drive.mjs queue-work sess1  # operator: queue a session   |   bin/drive.mjs say sess1 "hello"
+# real-worker joint E2E (opt-in):  /etc/hosts needs  127.0.0.1 claude-staging.fedstart.com
+RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
+```
 
-The wire payloads are the **Agent SDK stream-json control protocol** (`user` / `assistant` / `stream_event` /
-`result` / `control_request`+`control_response`) wrapped in an SSE/POST envelope keyed by a monotonic
-`sequence_num`. Remote permission prompts are SDK `can_use_tool` control requests surfaced as `worker_status:
-"requires_action"`. Mobile push is **server-driven** off that status (the CLI never sends a push directly).
+## Headline: redirect feasibility / 要点:重定向可行性
 
-## ⛔ Headline feasibility verdict (for the third-party server)
+**No stock-binary env/config lever redirects the bridge control plane to a custom relay** — every override hook is
+stubbed dead in 2.1.191 (`getBridgeBaseUrlOverride()` returns `undefined`, base pinned to `api.anthropic.com`). But
+that does **not** mean you can't drive a real worker: you **skip the control plane** and impersonate the **data plane**
+directly (the `ingress` member's `--sdk-url` + approved-host TLS bypass — no patch, no `api.anthropic.com` MITM).
+Patching/MITM are only needed to impersonate the *control plane* itself. Full trace:
+[`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md).
 
-**No stock-binary env/config lever redirects the bridge to a custom relay.** Every override hook that *could* point
-the bridge at `http(s)://localhost:PORT` is **stubbed dead** in 2.1.191:
+**stock 二进制没有任何 env/config 杠杆能把 bridge 控制面重定向到自建 relay**——2.1.191 里 override 钩子全是死桩
+(`getBridgeBaseUrlOverride()` 返回 `undefined`、base 钉死 `api.anthropic.com`)。但这**不**等于无法驱动真 worker:**跳过
+控制面**、直接冒充**数据面**(`ingress` 成员的 `--sdk-url` + approved-host TLS 旁路——不打补丁、不 MITM
+`api.anthropic.com`)。打补丁/MITM 只在要冒充*控制面本身*时才需要。完整溯源见
+[`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md)。
 
-| Lever | Status |
-|---|---|
-| `CLAUDE_BRIDGE_BASE_URL` / `_OAUTH_TOKEN` / `_SESSION_INGRESS_URL` | registered in env schema, **zero readers** |
-| `getBridgeBaseUrlOverride()` / `getBridgeTokenOverride()` | bodies are `return;` (always `undefined`) |
-| `CLAUDE_CODE_FORCE_BRIDGE` | `Nnr()` hardcoded `return false` |
-| `ANTHROPIC_BASE_URL` | does **not** feed the bridge base (only inference/teleport) |
-| `$ns()` env tier | hardcoded `return "prod"` → base pinned to `https://api.anthropic.com` |
-| `CLAUDE_CODE_CUSTOM_OAUTH_URL` | the *only* live lever into `BASE_API_URL`, but allowlisted to 3 anthropic/fedstart hosts (no localhost) |
+## E2E result + local footprint / E2E 结果 + 本地足迹
 
-Notably the bridge-init scheme guard **explicitly allows `localhost`/`127.0.0.1` over plain http** — the redirect
-was *designed* but is currently *disabled by stubbing the override accessor*.
+The full third-party bridge E2E (L3) was achieved: this control plane + orchestrator spawned a **real** `claude`
+2.1.191 worker that connected to the `ingress` data plane and ran a real turn — `assistant: "E2E-OK"`,
+`result success $0.34276`. Self-consistency: `test-selfcheck.mjs` (3-tier) + `scenarios/spawn-contract.mjs` pass with
+no billing.
 
-> ⚠️ **But "no control-plane redirect" ≠ "can't drive a real worker."** (An earlier conclusion here over-scoped this —
-> corrected.) You **skip the control plane** and impersonate the **CCR data plane** directly: spawn the worker with
-> `claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id>` (`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`),
-> DNS-redirect an approved host (`claude.fedstart.com`) to localhost, bypass the `jFl`/`gHf` host allowlist with a
-> trusted self-signed cert. **No patch, no `api.anthropic.com` MITM.** This is the route the sibling **`exp/ccr`**
-> empirically proved (L1 connect + L2 inject-drives-a-real-turn). Patching the binary or MITM-ing `api.anthropic.com`
-> are only needed to impersonate the *control plane* (full Remote Control), not to drive a worker. See
-> [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md).
+完整第三方 bridge E2E(L3)已达成:本控制面 + orchestrator spawn 了一个**真** `claude` 2.1.191 worker、连上 `ingress`
+数据面、跑了真回合——`assistant: "E2E-OK"`、`result success $0.34276`。自洽:`test-selfcheck.mjs`(三层)+
+`scenarios/spawn-contract.mjs` 零计费通过。
 
-What **is** demonstrated: **the full third-party bridge E2E (L3) was achieved (2026-06-25)** — this `server/`'s
-control plane + an orchestrator glue spawned a **real** `claude` worker that connected to `exp/ccr`'s data plane and
-ran a real turn (`assistant: "E2E-OK"`, `result success $0.34276`). The server faithfully implements **both** planes
-and passes self-consistency tests (`test-selfcheck.mjs` + `test-orchestrator.mjs`, 11/11 each); its own data-plane
-endpoints remain mock-tested (the real worker used `exp/ccr`'s ingress over the approved-host TLS bypass). See
-[`server/README.md`](server/README.md) § *E2E* + *Maturity ladder*.
+The E2E worker is **un-isolated by design** (matching the original run): it leaves a normal `~/.claude` session
+transcript, keyed by the worker's own UUID (not the bridge `--session-id`), under its cwd's project hash. It does
+**not** register as a neighbors peer. To run with zero local footprint, isolate like `ingress/l1.sh` (temp
+`CLAUDE_CONFIG_DIR` + scratch cwd + test namespace) — but a temp config has no login, so seed `~/.claude/.credentials.json`
+or the turn can't authenticate.
 
-## Reports
+E2E worker **按设计不隔离**(与原始 run 一致):会留一份正常的 `~/.claude` 会话 transcript,按 worker 自生 UUID(不是桥
+`--session-id`)、落在其 cwd 的 project 哈希下;**不**注册成 neighbors peer。若要零本地足迹,照 `ingress/l1.sh` 隔离(临时
+`CLAUDE_CONFIG_DIR` + scratch cwd + 测试 namespace)——但临时 config 没登录,需 seed `~/.claude/.credentials.json`,否则
+回合无法鉴权。
+
+## Reports (English) / 报告(英文)
+
+The deep reverse-engineering write-ups stay English-only (the bilingual convention is for new/rewritten docs). Index:
+
+深逆向写作保持纯英文(双语约定面向新写/重写的文档)。索引:
 
 | File | What |
 |------|------|
-| [`reports/01-architecture.md`](reports/01-architecture.md) | The two-plane model, session lifecycle, invocation modes, teleport-vs-bridge, the full endpoint map. |
-| [`reports/02-registration-and-credentials.md`](reports/02-registration-and-credentials.md) | `POST /v1/environments/bridge` request/response, the credential ladder (OAuth → work secret → session_ingress_token → trusted-device attestation), refresh, eligibility gating. |
-| [`reports/03-transport.md`](reports/03-transport.md) | The poll loop (intervals/backoff/give-up), the SSE inbound reader + POST outbound writer, reattach/reconnect by sequence number, the three heartbeats. |
-| [`reports/04-message-protocol.md`](reports/04-message-protocol.md) | The envelope; full catalog of inbound (`client→CLI`) and outbound (`CLI→client`) `payload.type`s; SDK control mapping; slash-command allowlist; push preferences. |
-| [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md) | The make-or-break: every redirect lever traced with accessor bodies; the patch and MITM routes; mock/test env vars. |
-| [`reports/06-extraction-method-and-lessons.md`](reports/06-extraction-method-and-lessons.md) | How the bundle is extracted now (single contiguous run + esbuild beautify) vs the old scatter method; reusable lessons. |
-
-## Tools
-
-| Script | What |
-|--------|------|
-| [`tools/extract-bundle.mjs`](tools/extract-bundle.mjs) | Canonical extractor: grab the single largest contiguous printable run (= the whole Bun-CJS app), esbuild-beautify it to a line-numbered, re-parseable `app.pretty.js`, dump strings. |
-
-## Reproduce
-
-```sh
-# run from the repo root; writes to the shared <repo-root>/refs/claude-code-<ver>/ (gitignored)
-node exp/remote-control/tools/extract-bundle.mjs
-grep -n 'registerBridgeEnvironment' refs/claude-code-2.1.191/app.pretty.js   # line-numbered, grep-friendly
-node --check refs/claude-code-2.1.191/app.pretty.js                          # the beautified bundle re-parses
-```
-
-All report line numbers reference `<repo-root>/refs/claude-code-2.1.191/app.pretty.js`.
-Then see `server/README.md` to run the experimental bridge server.
+| [`reports/01-architecture.md`](reports/01-architecture.md) | Two-plane model, session lifecycle, invocation modes, the Managed-Agents relationship, full endpoint map. |
+| [`reports/02-registration-and-credentials.md`](reports/02-registration-and-credentials.md) | `POST /v1/environments/bridge`, the credential ladder, eligibility gating, third-party *dummy auth* & the comms-vs-model-channel scope boundary. |
+| [`reports/03-transport.md`](reports/03-transport.md) | Poll loop (intervals/backoff/give-up), SSE inbound + POST outbound, reattach by sequence number, the three heartbeats. |
+| [`reports/04-message-protocol.md`](reports/04-message-protocol.md) | The envelope + full inbound/outbound `payload.type` catalog; SDK control mapping; slash-command allowlist; push. |
+| [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md) | Every redirect lever traced with accessor bodies; the `--sdk-url` data-plane route vs control-plane patch/MITM. |
+| [`reports/06-extraction-method-and-lessons.md`](reports/06-extraction-method-and-lessons.md) | The contiguous-run + esbuild extraction method and reusable lessons. |

@@ -15,7 +15,7 @@ interval** (server returns immediately; empty body = no work), `timeout: 10000`,
 
 > This is the **same environment work-queue** the public Managed Agents API documents for self-hosted workers
 > (`GET /v1/environments/{id}/work/stats`, `POST …/work/{wid}/stop`, `reclaim_older_than_ms`, `WorkPoller`) —
-> see `exp/managed-agents/refs/.../managed-agents-docs/MA-self-hosted-sandboxes.md`. RC's bridge poll loop is that
+> see `claude-remote-3rd/sessions/refs/.../managed-agents-docs/MA-self-hosted-sandboxes.md`. RC's bridge poll loop is that
 > mechanism with the Anthropic-shipped `claude` CLI as the worker. The shared `reclaim_older_than_ms` name (here in
 > `mbt` below; there in the SDK `WorkPoller`) pins it as one subsystem.
 

@@ -11,7 +11,7 @@
 #   ripgrep 不必带:app 回退到系统 rg(command -v rg)。
 #
 # 资源准备(一次性,产物落 gitignored 的 refs/):
-#   1) node ../remote-control/tools/extract-bundle.mjs        # -> refs/claude-code-<ver>/app.js
+#   1) node ../control/tools/extract-bundle.mjs        # -> refs/claude-code-<ver>/app.js
 #   2) 用 loader-hook 让 claude 吐出 2 个 .node 到 RES_DIR:
 #        cp "$(readlink -f "$(command -v claude)").bak" refs/claude-<ver>-loaderhook
 #        node patch-loader-hook.mjs refs/claude-<ver>-loaderhook
