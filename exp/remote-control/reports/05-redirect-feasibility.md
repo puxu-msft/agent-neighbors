@@ -20,9 +20,9 @@ over plain http** — i.e. the redirect was *designed* but is currently *disable
 > `claude --print --sdk-url wss://<approved-host>/v2/session_ingress/ws/<id>` (`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`),
 > DNS-redirect an approved host (`claude.fedstart.com`) to localhost, and bypass the `jFl`/`gHf` host allowlist with
 > a trusted self-signed cert. **No patch, no `api.anthropic.com` MITM.** This is exactly what `exp/ccr` proved (L1
-> connect + L2 inject-drives-a-real-turn). Two specific errors below: the `SESSION_INGRESS_URL` row (§3) wrongly
-> excludes it from the worker plane, and the "Routes" section over-scoped the problem to the whole bridge. See
-> `exp/ccr/findings/` for the empirical contract. *(Note: `exp/ccr` analyzed 2.1.181; the dead env levers in the
+> connect + L2 inject-drives-a-real-turn). The single real error was the "Routes" section over-scoping the problem to
+> the whole bridge; the worker is driven by `--sdk-url`, not by any base-URL env var. See `exp/ccr/findings/` for the
+> empirical contract. *(Note: `exp/ccr` analyzed 2.1.181; the dead env levers in the
 > table are confirmed for 2.1.191 — the working route uses `--sdk-url`, not those env vars.)*
 
 ### Lever table
@@ -38,7 +38,7 @@ over plain http** — i.e. the redirect was *designed* but is currently *disable
 | `ANTHROPIC_BASE_URL` | **NO (bridge)** | inference + teleport upload only | `ks()` never reads it |
 | `CLAUDE_CODE_API_BASE_URL` | NO (bridge) | teleport/Files-API only | single reader `OWa`, firstParty-gated |
 | `CLAUDE_CODE_CUSTOM_OAUTH_URL` | YES, **allowlisted** | `ks().BASE_API_URL` (→ bridge base) | throws unless URL ∈ `ksn` = 3 anthropic/fedstart hosts; **no localhost** |
-| `SESSION_INGRESS_URL` | YES (6 readers) | CCR/session-ingress host | redirects the data-plane ingress a worker connects to — **`exp/ccr` drove a real worker turn through it** (my earlier "not the RC worker plane" was wrong) |
+| `SESSION_INGRESS_URL` | YES (live readers) | MCP-url validation + remote-session attribution + cloud-session connect URL | **does NOT redirect the worker data-plane ingress** — feeds the session-ingress MCP-URL allowlist (`gyd`/`pGr`, L88793), remote-session attribution (`WHt()==="remote"`, L266651), and the claude.ai/code connect URL (`xb`, from:cli). The worker is driven by `--sdk-url`, not this var. (Confirmed in 2.1.191 + amber-owl's 2.1.181 check.) |
 | work-secret `api_base_url` | YES, **server-supplied** | per-session data-plane base | only the *server* sets it (inbound) — useless to a client-side knob, but **your** server can use it once you are the control plane |
 | `$ns()` → `"local"` (`$Xc`, localhost:8000) | **DEAD** | everything to localhost | `$ns()` hardcoded `return "prod"` |
 
