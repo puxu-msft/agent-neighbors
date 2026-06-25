@@ -8,6 +8,25 @@ Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable; 
 397db5e73d569118815b8037ca9ff2483a06bbfe`, `BUILD_TIME 2026-06-24T11:24:03Z`). Re-verify against the live
 build before relying on exact fields — this is a semi-internal surface with no public-API stability guarantee.
 
+## 术语澄清:「teleport」的两层含义
+
+`teleport` 在这个二进制里有**两个范围不同**的用法,本 exp 两者都覆盖,但读者需要分清:
+
+- **① 作动词** = 「把一个 code session 在机器之间搬运(本地 ⇄ 云端)」。开发者用它命名了**两个方向**的
+  内部函数——`teleportToRemote`(推到云端)和 `teleportFromSessionsAPI`(从云端拉回),它们共处同一个
+  核心模块 `bGt`。本 exp 是顺着这个**语义内核**追的,不是按词频拼凑孤立的字符串命中。
+- **② 作面向用户的特性名「Teleport」** = **专指云→本地的「拉回/恢复」方向**。Flag 文案把方向分得很清楚:
+  `--teleport [session]` = "**Resume** a teleport session"、`/teleport`(别名 `tp`)= "**Resume** a Claude
+  Code session from claude.ai"、对话框 `"Teleport to Repo"` / `"Teleport will switch git branches"`。
+  而**创建方向**(本地→云)面向用户的名字其实是 **"cloud session"**(`--cloud <desc>` = "Create a cloud
+  session"),**不叫 teleport**——`teleportToRemote` 只是它沿用①动词的内部函数名。
+
+**所以**:严格属于品牌「Teleport」(②)的是 **resume 方向**([report 03](reports/03-resume-and-replay.md) +
+[01](reports/01-architecture.md) 的 resume 部分);[report 02](reports/02-push-and-create.md)(`--cloud`
+创建)和 [report 04](reports/04-ultraplan.md)(ultraplan)严格说是 **"cloud session" / "ultraplan"** 品牌,
+本 exp 因它们共享 `bGt` 模块、共用①动词、且与 resume 构成**完整往返故事**而一并纳入。下方文件索引已逐条标注
+「Teleport 本体」还是「相邻机制」。
+
 ## TL;DR — Teleport 是什么
 
 Teleport 是官方 `claude` 二进制里 **第一方客户端** 的「本地 ⇄ 云端 session 往返」功能,两个方向:
@@ -58,18 +77,23 @@ backend impersonator**),而 **本 exp 记录的是真·第一方客户端在引�
 
 ## 文件索引
 
-- [`reports/01-architecture.md`](reports/01-architecture.md) — 全景:核心模块 `bGt` 函数清单、两个方向 +
-  ultraplan、引擎关系、门控与认证。
-- [`reports/02-push-and-create.md`](reports/02-push-and-create.md) — `teleportToRemote`(`w5`)深读:环境
-  选择/自建、source 决策树(github / bundle / empty)、GitHub preflight、git bundle 上传、`POST /v1/sessions`
-  payload 形状。
-- [`reports/03-resume-and-replay.md`](reports/03-resume-and-replay.md) — resume 全路径:CLI/`-p`/slash/交互
-  UI 路由、repo 校验、双路日志拉取(`teleport-events` v2 + `session_ingress` 回落)、分支 checkout、消息重放
-  与 continuation 横幅、首条消息遥测、auto-stash 对话框。
-- [`reports/04-ultraplan.md`](reports/04-ultraplan.md) — plan 传送回本地:ultraplan 是什么、`set_permission_mode`
-  的 `ultraplan` 标志、`__ULTRAPLAN_TELEPORT_LOCAL__` 哨兵的注入点/检测点、云端 plan → 本地终端交接。
-- [`reports/05-endpoint-and-analytics-catalog.md`](reports/05-endpoint-and-analytics-catalog.md) — 完整端点目录、
-  辅助 client 函数、session 状态、`tengu_teleport_*` 遥测、beta header、env var、门控函数速查。
+> 标注:**[Teleport 本体]** = 严格品牌「Teleport」(②,resume 方向);**[相邻机制]** = 共享 `bGt` 模块/①动词
+> 的 cloud-session / ultraplan,本 exp 因往返故事完整性纳入。
+
+- [`reports/01-architecture.md`](reports/01-architecture.md) — **[全景]** 核心模块 `bGt` 函数清单、两个方向 +
+  ultraplan、引擎关系、门控与认证。其中 resume 部分是 Teleport 本体。
+- [`reports/02-push-and-create.md`](reports/02-push-and-create.md) — **[相邻机制:cloud session]**
+  `teleportToRemote`(`w5`)深读:环境选择/自建、source 决策树(github / bundle / empty)、GitHub
+  preflight、git bundle 上传、`POST /v1/sessions` payload 形状。(面向用户名为 `--cloud`,非 teleport 品牌。)
+- [`reports/03-resume-and-replay.md`](reports/03-resume-and-replay.md) — **[Teleport 本体]** resume 全路径:
+  CLI/`-p`/slash/交互 UI 路由、repo 校验、双路日志拉取(`teleport-events` v2 + `session_ingress` 回落)、
+  分支 checkout、消息重放与 continuation 横幅、首条消息遥测、auto-stash 对话框。
+- [`reports/04-ultraplan.md`](reports/04-ultraplan.md) — **[相邻机制:ultraplan]** plan 传送回本地:ultraplan
+  是什么、`set_permission_mode` 的 `ultraplan` 标志、`__ULTRAPLAN_TELEPORT_LOCAL__` 哨兵的注入点/检测点、
+  云端 plan → 本地终端交接。
+- [`reports/05-endpoint-and-analytics-catalog.md`](reports/05-endpoint-and-analytics-catalog.md) — **[速查]**
+  完整端点目录、辅助 client 函数、session 状态、`tengu_teleport_*` 遥测、beta header、env var、门控函数(跨
+  本体与相邻机制)。
 - [`extracts/01-bGt-core-module.js`](extracts/01-bGt-core-module.js) — 核心模块 `bGt`(`app.pretty.js`
   217905–218423)逐行摘录,作为证据。
 
