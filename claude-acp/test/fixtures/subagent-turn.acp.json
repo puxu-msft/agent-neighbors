@@ -1,0 +1,480 @@
+{
+  "updates": [
+    {
+      "sessionUpdate": "available_commands_update",
+      "params": {
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [
+          {
+            "name": "deep-research",
+            "description": "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report. (dynamic workflow)",
+            "input": null
+          },
+          {
+            "name": "update-config",
+            "description": "Use this skill to configure the Claude Code harness via settings.json. Automated behaviors (\"from now on when X\", \"each time X\", \"whenever X\", \"before/after X\") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions (\"allow X\", \"add permission\", \"move permission to\"), env vars (\"set X=Y\"), hook troubleshooting, or any changes to settings.json/settings.local.json files. Examples: \"allow npm commands\", \"add bq permission to global settings\", \"move permission to user settings\", \"set DEBUG=true\", \"when claude stops show X\". For simple settings like theme/model, suggest the /config command.",
+            "input": null
+          },
+          {
+            "name": "verify",
+            "description": "Verify that a code change actually does what it's supposed to by running the app and observing behavior. Use when asked to verify a PR, confirm a fix works, test a change manually, check that a feature works, or validate local changes before pushing.",
+            "input": null
+          },
+          {
+            "name": "debug",
+            "description": "Enable debug logging for this session and help diagnose issues",
+            "input": {
+              "hint": "[issue description]"
+            }
+          },
+          {
+            "name": "code-review",
+            "description": "Review the current diff for correctness bugs and reuse/simplification/efficiency cleanups at the given effort level (low/medium: fewer, high-confidence findings; high→max: broader coverage, may include uncertain findings). Pass --comment to post findings as inline PR comments, or --fix to apply the findings to the working tree after the review.",
+            "input": {
+              "hint": "[low|medium|high|xhigh|max] [--fix] [--comment] [<target>]"
+            }
+          },
+          {
+            "name": "simplify",
+            "description": "Review the changed code for reuse, simplification, efficiency, and altitude cleanups, then apply the fixes. Quality only — it does not hunt for bugs; use /code-review for that.",
+            "input": {
+              "hint": "[<target>]"
+            }
+          },
+          {
+            "name": "batch",
+            "description": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents that each open a PR.",
+            "input": {
+              "hint": "<instruction>"
+            }
+          },
+          {
+            "name": "fewer-permission-prompts",
+            "description": "Scan your transcripts for common read-only Bash and MCP tool calls, then add a prioritized allowlist to project .claude/settings.json to reduce permission prompts.",
+            "input": null
+          },
+          {
+            "name": "loop",
+            "description": "Run a prompt or slash command on a recurring interval (e.g. /loop 5m /foo, defaults to 10m)",
+            "input": {
+              "hint": "[interval] <prompt>"
+            }
+          },
+          {
+            "name": "claude-api",
+            "description": "Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, tool use, MCP, agents, caching, token counting, model migration.\nTRIGGER — read BEFORE opening the target file; don't skip because it \"looks like a one-liner\" — whenever: the prompt names Claude/Anthropic in any form (Claude, Anthropic, Fable, Opus, Sonnet, Haiku, `anthropic`, `@anthropic-ai`, `claude-*`, `us.anthropic.*`, `[1m]`); the user asks about an LLM (pricing/model choice/limits/caching) — never answer from memory; OR the task is LLM-shaped with provider unstated (agent/MCP/tool-definition/multi-agent/RAG/LLM-judge/computer-use; generate/summarize/extract/classify/rewrite/converse over NL; debugging refusals/cutoffs/streaming/tool-calls/tokens).\nSKIP only when another provider is being worked on (overrides all triggers): OpenAI/GPT/Gemini/Llama/Mistral/Cohere/Ollama named in the query; OR `grep -rE 'openai|langchain_openai|google.generativeai|genai|mistralai|cohere|ollama'` over the project hits (run this grep FIRST if no provider named — don't Read the file).",
+            "input": null
+          },
+          {
+            "name": "run",
+            "description": "Launch and drive this project's app to see a change working. Use when asked to run, start, or screenshot the app, or to confirm a change works in the real app (not just tests). First looks for a project skill that already covers launching the app; otherwise falls back to built-in patterns per project type (CLI, server, TUI, Electron, browser-driven, library).",
+            "input": null
+          },
+          {
+            "name": "run-skill-generator",
+            "description": "Author or improve the run-<unit> skill — a per-project skill that tells agents how to build, launch, and drive this project's app. Use when the user asks to set up the project, get it running, write run instructions, or verify build/run steps work from a clean environment.",
+            "input": null
+          },
+          {
+            "name": "compact",
+            "description": "Free up context by summarizing the conversation so far",
+            "input": {
+              "hint": "<optional custom summarization instructions>"
+            }
+          },
+          {
+            "name": "config",
+            "description": "Set a setting by key",
+            "input": {
+              "hint": "key=value"
+            }
+          },
+          {
+            "name": "context",
+            "description": "Show current context usage",
+            "input": null
+          },
+          {
+            "name": "heapdump",
+            "description": "Dump the JS heap to ~/Desktop",
+            "input": null
+          },
+          {
+            "name": "init",
+            "description": "Initialize a new CLAUDE.md file with codebase documentation",
+            "input": null
+          },
+          {
+            "name": "reload-skills",
+            "description": "Pick up skills added or changed on disk during this session",
+            "input": null
+          },
+          {
+            "name": "review",
+            "description": "Review a GitHub pull request; for your working diff use /code-review",
+            "input": {
+              "hint": "[pr number]"
+            }
+          },
+          {
+            "name": "security-review",
+            "description": "Complete a security review of the pending changes on the current branch",
+            "input": null
+          },
+          {
+            "name": "usage",
+            "description": "Show session cost, plan usage, and what's contributing to your limits",
+            "input": null
+          },
+          {
+            "name": "insights",
+            "description": "Generate a report analyzing your Claude Code sessions",
+            "input": null
+          },
+          {
+            "name": "goal",
+            "description": "Set a goal — keep working until the condition is met",
+            "input": null
+          },
+          {
+            "name": "team-onboarding",
+            "description": "Help teammates ramp on Claude Code with a guide from your usage",
+            "input": null
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27446,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": ""
+        },
+        "messageId": "msg_01Lj1wTMVUX8euWew1Jt4Eys"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "I"
+        },
+        "messageId": "msg_01Lj1wTMVUX8euWew1Jt4Eys"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "'ll launch a general-purpose subagent with that exact instruction."
+        },
+        "messageId": "msg_01Lj1wTMVUX8euWew1Jt4Eys"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Agent"
+          }
+        },
+        "toolCallId": "toolu_01RZJrhMdKSkZpfroscUABe8",
+        "sessionUpdate": "tool_call",
+        "rawInput": {},
+        "status": "pending",
+        "title": "Task",
+        "kind": "think",
+        "content": []
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Agent"
+          }
+        },
+        "toolCallId": "toolu_01RZJrhMdKSkZpfroscUABe8",
+        "sessionUpdate": "tool_call_update",
+        "rawInput": {
+          "description": "Run echo command and report",
+          "prompt": "First write one sentence explaining what the echo command does. Then run the bash command `echo hello-from-subagent`. Then report exactly what it printed.",
+          "subagent_type": "general-purpose"
+        },
+        "title": "Run echo command and report",
+        "kind": "think",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "First write one sentence explaining what the echo command does. Then run the bash command `echo hello-from-subagent`. Then report exactly what it printed."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27619,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Bash",
+            "parentToolUseId": "toolu_01RZJrhMdKSkZpfroscUABe8"
+          }
+        },
+        "toolCallId": "toolu_01QejwX3ciUXDfB3ha9rKZoY",
+        "sessionUpdate": "tool_call",
+        "rawInput": {
+          "command": "echo hello-from-subagent",
+          "description": "Run echo command"
+        },
+        "status": "pending",
+        "title": "echo hello-from-subagent",
+        "kind": "execute",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "Run echo command"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolResponse": {
+              "stdout": "hello-from-subagent",
+              "stderr": "",
+              "interrupted": false,
+              "isImage": false,
+              "noOutputExpected": false
+            },
+            "toolName": "Bash"
+          }
+        },
+        "toolCallId": "toolu_01QejwX3ciUXDfB3ha9rKZoY",
+        "sessionUpdate": "tool_call_update"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Bash",
+            "parentToolUseId": "toolu_01RZJrhMdKSkZpfroscUABe8"
+          }
+        },
+        "toolCallId": "toolu_01QejwX3ciUXDfB3ha9rKZoY",
+        "sessionUpdate": "tool_call_update",
+        "status": "completed",
+        "rawOutput": "hello-from-subagent",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "```console\nhello-from-subagent\n```"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolResponse": {
+              "status": "completed",
+              "prompt": "First write one sentence explaining what the echo command does. Then run the bash command `echo hello-from-subagent`. Then report exactly what it printed.",
+              "agentId": "af833d212cc640c38",
+              "agentType": "general-purpose",
+              "content": [
+                {
+                  "text": "The echo command prints the text given to it as arguments to standard output.\n\nI ran `echo hello-from-subagent`, and it printed exactly:\n\n```\nhello-from-subagent\n```",
+                  "type": "text"
+                }
+              ],
+              "resolvedModel": "claude-opus-4-8",
+              "totalDurationMs": 7177,
+              "totalTokens": 14416,
+              "totalToolUseCount": 1,
+              "usage": {
+                "input_tokens": 2706,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 11650,
+                "output_tokens": 60,
+                "server_tool_use": {
+                  "web_search_requests": 0,
+                  "web_fetch_requests": 0
+                },
+                "service_tier": "standard",
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "inference_geo": "global",
+                "iterations": [],
+                "speed": "standard"
+              },
+              "toolStats": {
+                "readCount": 0,
+                "searchCount": 0,
+                "bashCount": 1,
+                "editFileCount": 0,
+                "linesAdded": 0,
+                "linesRemoved": 0,
+                "otherToolCount": 0
+              }
+            },
+            "toolName": "Agent"
+          }
+        },
+        "toolCallId": "toolu_01RZJrhMdKSkZpfroscUABe8",
+        "sessionUpdate": "tool_call_update"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "params": {
+        "_meta": {
+          "claudeCode": {
+            "toolName": "Agent"
+          }
+        },
+        "toolCallId": "toolu_01RZJrhMdKSkZpfroscUABe8",
+        "sessionUpdate": "tool_call_update",
+        "status": "completed",
+        "rawOutput": [
+          {
+            "text": "The echo command prints the text given to it as arguments to standard output.\n\nI ran `echo hello-from-subagent`, and it printed exactly:\n\n```\nhello-from-subagent\n```",
+            "type": "text"
+          },
+          {
+            "type": "text",
+            "text": "agentId: af833d212cc640c38 (use SendMessage with to: 'af833d212cc640c38', summary: '<5-10 word recap>' to continue this agent)\n<usage>subagent_tokens: 14416\ntool_uses: 1\nduration_ms: 7177</usage>"
+          }
+        ],
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "The echo command prints the text given to it as arguments to standard output.\n\nI ran `echo hello-from-subagent`, and it printed exactly:\n\n```\nhello-from-subagent\n```"
+            }
+          },
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "agentId: af833d212cc640c38 (use SendMessage with to: 'af833d212cc640c38', summary: '<5-10 word recap>' to continue this agent)\n<usage>subagent_tokens: 14416\ntool_uses: 1\nduration_ms: 7177</usage>"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27779,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": ""
+        },
+        "messageId": "msg_01Pu8W1RBHQKypRjf58vysuS"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "The"
+        },
+        "messageId": "msg_01Pu8W1RBHQKypRjf58vysuS"
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "params": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": " subagent explained that `echo` prints its arguments to standard output, ran `echo hello-from-subagent`, and confirmed it printed exactly `hello-from-subagent`."
+        },
+        "messageId": "msg_01Pu8W1RBHQKypRjf58vysuS"
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27839,
+        "size": 1000000
+      }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "params": {
+        "sessionUpdate": "usage_update",
+        "used": 27839,
+        "size": 1000000,
+        "cost": {
+          "amount": 0.09722,
+          "currency": "USD"
+        }
+      }
+    }
+  ],
+  "agentRequests": [],
+  "response": {
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 5623,
+      "outputTokens": 235,
+      "cachedReadTokens": 49600,
+      "cachedWriteTokens": 0,
+      "totalTokens": 55458
+    }
+  }
+}

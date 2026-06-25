@@ -121,6 +121,19 @@ const SCENARIOS: Scenario[] = [
     prompt:
       "Use the Read tool to read the image file at the absolute path /tmp/acp-poc-image.png and describe it in one word.",
   },
+  {
+    name: "subagent-turn",
+    // A Task turn that spawns a SUBAGENT, so the SDK stream carries child messages
+    // (`parent_tool_use_id` = the Task tool_use id): subagent assistant PROSE
+    // (text) AND an inner tool_use + its tool_result. The stock adapter DROPS the
+    // subagent prose (surfacing the inner tool_call untagged, with no parent
+    // linkage) — gap 5 / v1.1 subagent transparency. The inner `echo` is
+    // auto-approved (safe), so no nested control plane leaks in. The `task_started`
+    // system event carries {task_id, tool_use_id, subagent_type} for the _meta tag.
+    // The grounding substrate for the subagent-transparency design.
+    prompt:
+      "Use the Task tool to launch a general-purpose subagent. Give the subagent this exact instruction: 'First write one sentence explaining what the echo command does. Then run the bash command `echo hello-from-subagent`. Then report exactly what it printed.' After the subagent returns, summarize its result in one sentence.",
+  },
 ];
 
 /** Optional argv filter: capture only the named scenarios (default: all). */
