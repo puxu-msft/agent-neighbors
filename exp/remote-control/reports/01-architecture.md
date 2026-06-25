@@ -87,6 +87,38 @@ Both create a cloud session via `POST /v1/sessions` (`anthropic-beta: ccr-byoc-2
 They share the cloud-session data plane but differ in entry point and *where Claude executes*. Starting an ultraplan
 or teleport session disconnects an active bridge (only one can own the claude.ai/code interface). [C/I]
 
+## Relationship to Managed Agents (the shared engine)
+
+Remote Control is **not** a bespoke subsystem — it is the **Managed Agents "self-hosted environment worker" model,
+productized for end users**, on the same engine the public Managed Agents API (beta `managed-agents-2026-04-01`)
+exposes to developers. Evidence (see the official docs extracted in
+[`../../managed-agents/refs/.../managed-agents-docs/`](../../managed-agents/) — `MA-self-hosted-sandboxes.md`,
+`MA-endpoint-reference.md`):
+
+- **Same work-queue subsystem.** MA documents `GET /v1/environments/{id}/work/stats` and
+  `POST /v1/environments/{id}/work/{work_id}/stop` for self-hosted workers; RC's bridge uses the same
+  `/v1/environments/{id}/work/...` namespace (`/poll`, `/{wid}/ack|stop|heartbeat`). The **`reclaim_older_than_ms`**
+  lease-reclaim parameter appears in *both* MA's `WorkPoller` docs and RC's live poll config (`mbt`, report 03) — same
+  name, same mechanism. The 2.1.191 binary even embeds the MA poller vocabulary (`WorkPoller`, `self_hosted`,
+  `managed-agents-2026-04-01`). [C]
+- **Same client data plane.** The remote client (phone/web) drives an RC session via `POST /v1/sessions/{id}/events`
+  + `GET …/events/stream` (SSE) — the *same* events surface an MA SDK client uses. [C]
+
+**Where RC differs (it pushes self-hosting to the limit):** in MA's self-hosted Role 2, Anthropic runs the **agent
+loop** and your container runs only the **tools**; in RC, your local `claude` runs **both loop and tools**, and the
+cloud shrinks to a **relay** routing client events to/from your local worker. And the worker is **Anthropic-authored**
+(the `claude` CLI) rather than your own `EnvironmentWorker` code — so the third-party hard part is *redirecting* the
+worker (the `--sdk-url`/ingress route, see `exp/ccr`), not *writing* it.
+
+Spectrum, all on the same `/v1/sessions` + `/v1/environments` + events engine, varying only by *where the loop/tools
+run*: **MA cloud env** (loop+tools in cloud = Claude Code on the web) · **MA self-hosted** (loop cloud, tools your
+container) · **Remote Control** (loop+tools local, cloud relays) · **Teleport** (local state → cloud loop → resumed
+local). The three reverse-engineering exps are three impersonations of this one engine at different betas: this exp =
+the RC bridge (control plane), [`exp/ccr`](../../ccr/) = the CCR worker ingress (data plane), and
+[`exp/managed-agents`](../../managed-agents/) = the public MA `/v1/sessions` API (SDK-validated) — see its
+[four-role taxonomy](../../managed-agents/reverse-engineering/managed-agents-third-party-server.md) (all three are
+"Role 4 — backend impersonator").
+
 ## Endpoint map (consolidated)
 
 | Plane | Method | Path | Purpose |

@@ -7,23 +7,28 @@ server** that speaks the same wire protocol.
 Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable). Re-verify against the live build
 before relying on exact fields — this is a semi-internal surface with no public-API stability guarantee.
 
-## Scope & division of labor with `exp/ccr`
+## Scope & division of labor with `exp/ccr` and `exp/managed-agents`
 
-This exp and the sibling [`exp/ccr`](../ccr/) study the **same CCR/bridge machinery from opposite ends** — they are
-**complementary, not merged**. The boundary (proposed, pending the `exp/ccr` author's confirm):
+This exp and the siblings [`exp/ccr`](../ccr/) and [`exp/managed-agents`](../managed-agents/) are **three
+impersonations of one engine** — Claude Code's `agents`/`environments`/`sessions`/`events` + environment-work-queue
+machinery — at different product surfaces/betas. All three are **"Role 4 — backend impersonator"** in
+[`exp/managed-agents`'s four-role taxonomy](../managed-agents/reverse-engineering/managed-agents-third-party-server.md).
+They are **complementary, not merged**:
 
-| | this `exp/remote-control` | [`exp/ccr`](../ccr/) |
-|---|---|---|
-| Layer | **Control plane + full bridge protocol map** (outer shell) | **CCR data plane** (inner core) |
-| Approach | static full-protocol reverse-engineering + a two-plane observatory server | black-box bootstrapping — empirically drive a real worker |
-| Owns | `/v1/environments/bridge` registration + work-poll orchestration, two-plane architecture, credential ladder, eligibility gating, the message catalog, the observatory server | the session-ingress wire contract: `--sdk-url` worker spawn, SSE-inject → real turn, worker-uplink endpoints, provenance forgeability |
+| | this `exp/remote-control` | [`exp/ccr`](../ccr/) | [`exp/managed-agents`](../managed-agents/) |
+|---|---|---|---|
+| Surface | RC **bridge control plane** (register + work-poll) + full bridge map | CCR **worker ingress** (data plane) | public **Managed Agents `/v1/sessions` API** |
+| Beta | `environments-2025-11-01` | `ccr-byoc-2025-07-29` | `managed-agents-2026-04-01` |
+| Approach | static full-protocol RE + two-plane observatory server | black-box bootstrap — empirically drive a real worker | local backend driven by the **official SDK** (fidelity oracle) + real `claude` |
+| Owns | `/v1/environments/bridge` registration + work-poll, two-plane architecture, credential ladder, gating, message catalog | `--sdk-url` worker spawn, SSE-inject → real turn, worker-uplink endpoints, provenance | the `/v1/agents/environments/sessions/events` wire, SDK-validated |
 
-Relationship: **third-party CCR ⊂ third-party Remote Control.** Driving a real worker needs only the CCR data plane
-(`exp/ccr`'s domain — and it skips the control plane via `--sdk-url`); impersonating the *whole* Remote Control
-feature additionally needs the control plane (this exp's domain). **Data-plane wire details are authoritative in
-`exp/ccr/findings/`** — this exp references them rather than re-describing, and covers the control-plane layer that
-`exp/ccr` bypasses. See [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md) for the full
-control-vs-data-plane breakdown.
+Key relationships: **third-party CCR ⊂ third-party Remote Control** (driving a real worker needs only the CCR data
+plane — `exp/ccr` skips the control plane via `--sdk-url`); and **Remote Control's bridge = Managed Agents'
+"self-hosted environment worker"** productized (same `/v1/environments/{id}/work/...` queue, shared
+`reclaim_older_than_ms` — see [`reports/01-architecture.md`](reports/01-architecture.md) § *Relationship to Managed
+Agents*). **Data-plane wire details are authoritative in `exp/ccr/findings/`** and **the public sessions/events
+protocol is documented by Anthropic's own `MA-*.md` docs** (in `exp/managed-agents/refs/`) — this exp references both
+rather than re-deriving, and owns the RC control-plane layer the others bypass.
 
 ## ⚠️ What is / isn't committed
 
