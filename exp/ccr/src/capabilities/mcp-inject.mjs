@@ -28,6 +28,7 @@ export const mcpInject = {
   name: "mcp-inject",
   envFlag: "CCR_MCP_SERVER",
   onWorkerPost(parsed, { push, appendWire, rawText }) {
+    // 不变量:gate 用 rawText.includes,不可改成检查 parsed(见 tool-mitm.mjs 同款注释,关乎 wire 字节等价)。
     if (!rawText.includes("mcp_message")) return;
     try {
       for (const cr of findControlRequests(parsed)) {

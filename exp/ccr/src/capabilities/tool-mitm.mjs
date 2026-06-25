@@ -13,6 +13,8 @@ export const toolMitm = {
   name: "tool-mitm",
   envFlag: "CCR_AUTO_APPROVE",
   onWorkerPost(parsed, { push, appendWire, cfg, rawText }) {
+    // 不变量:gate 必须用 rawText.includes(原始字符串),**不可**改成检查 parsed——
+    // 否则「含子串但非合法 JSON」的 body 会改变 gate 结果 → wire-log 日志产生与否漂移 → 破坏 E2E 字节等价。
     if (!rawText.includes("can_use_tool")) return;
     try {
       for (const cr of findControlRequests(parsed)) {
