@@ -4,14 +4,15 @@ import { ENHANCED_VERSION } from "./meta.ts";
 /**
  * The `_meta.claudeCode.enhanced` capability block, advertised in `initialize` so
  * enhanced clients can opt into our enrichment and neutral clients ignore it.
- * `usage` (Stage 2), `events` (Stage 3), and `subagent` (v1.1 gap 5) are ON; the
- * rest flip on as later stages ship.
+ * `usage` (Stage 2), `events` (Stage 3), `subagent` (v1.1 gap 5), and `rewind`
+ * (v1.1 gap 8) are ON; the rest flip on as later stages ship.
  */
 export interface EnhancedCapabilities {
   version: number;
   usage: boolean;
   events: boolean;
   subagent: boolean;
+  rewind: boolean;
   governance: boolean;
   audit: boolean;
 }
@@ -22,6 +23,7 @@ export function enhancedCapabilities(): EnhancedCapabilities {
     usage: true,
     events: true,
     subagent: true,
+    rewind: true,
     governance: false,
     audit: false,
   };
@@ -30,7 +32,11 @@ export function enhancedCapabilities(): EnhancedCapabilities {
 /** Agent capabilities for the `initialize` response (incl. the `_meta` block). */
 export function buildAgentCapabilities(): NonNullable<InitializeResponse["agentCapabilities"]> {
   return {
+    // gap 8: advertise the session-control surface we implement (per-handler
+    // guarded by the ACP router — no obligation to also do list/delete/close).
+    // `loadSession` (history replay) stays off until its handler lands.
     loadSession: false,
+    sessionCapabilities: { fork: {}, resume: {} },
     _meta: { claudeCode: { enhanced: enhancedCapabilities() } },
   } as NonNullable<InitializeResponse["agentCapabilities"]>;
 }

@@ -12,6 +12,13 @@ export { AGENT_NAME, AGENT_VERSION, ENHANCED_VERSION } from "./meta.ts";
 // The deterministic mapping reducer (forked stock core).
 export { reduce } from "./reducer/reduce.ts";
 export { createInitialState, type SessionState } from "./reducer/state.ts";
+export { resolveRewindUuid } from "./reducer/rewind.ts";
+export {
+  createSessionManager,
+  defaultAgentSdk,
+  type AgentSdk,
+  type SessionManager,
+} from "./session.ts";
 export {
   buildPermissionRequest,
   mapPermissionOutcome,
@@ -27,6 +34,8 @@ export type {
   ClaudeEvent,
   ClaudeContentMeta,
   ClaudeSubagentMeta,
+  ClaudeRewindRequest,
+  ClaudeRequestMeta,
   FrameMeta,
 } from "./meta-schema.ts";
 export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./helper/index.ts";
