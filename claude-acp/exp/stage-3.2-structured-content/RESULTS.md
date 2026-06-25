@@ -66,5 +66,13 @@ modify production code).
   resource (rawOutput is the floor) vs **add alongside** (no neutral change,
   possible double-render). Leaning replace.
 
+> **Shipped** (feat `fd6f602`, design A graduated): web-fetch **replace** as above.
+> The implementation also surfaced two things this PoC had not: (1) `rawOutput` is
+> the RAW `tool_result.content` passed through (the old array-join was a Stage-1
+> defect), and (2) the `read-image` fixture's Bash result FORCES ```console fencing
+> + makes read-image a TARGETED (not full-frame) parity test. See
+> [`../../docs/stage-3.2-structured-content.md`](../../docs/stage-3.2-structured-content.md)
+> "What shipped".
+
 Captures used: [`../../test/fixtures/fetch-turn.*`](../../test/fixtures),
 [`../../test/fixtures/read-image.*`](../../test/fixtures).
