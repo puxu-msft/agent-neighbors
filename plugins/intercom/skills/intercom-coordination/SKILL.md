@@ -22,7 +22,7 @@ allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list,
 1. **报告并维护状态（诚实、及时）**：开工非琐碎任务时 `status({ from: "<你的别名>", text: "<你在做什么>" })`。**状态是给同伴看的实况，任务一旦变化就更新**：转向新任务就改成新方向；完成或交接就写明（含结论/提交号，别把已完成的留成"进行中"）；会话收尾下线时注明。若之前写过头了，如实更正——宁可朴素诚实，不要过时或夸大。
 2. **查重**：动手前 `list()` 看一站式态势——在线同伴及其当前任务（附状态新鲜度，如“5 分钟前”——过时状态可据此判断是否仍准）、当前活动资源锁（持有者/存活态/订阅者，无锁则不显示）、我已加入的房间（含项目室）；呈现时排除你自己；据此避免重复劳动。
 3. **协调/交接/请求审查**：`send({ from: "<你的别名>", to: "<某同伴别名>" 或 "broadcast", body: "<内容>" })`。点对点填别名，群发填 `"broadcast"`。回复某条具体消息时，把它的 `#编号`（query/注入里每条前缀的 `#xxxxxx`）填入 `reply_to`，让对方看清线程。
-4. **查历史**：`query({ channel: "broadcast"|"inbox", as: "<别名，留空=自己>" })` 查广播或私信近期消息（可加 sender/unanswered/contains/before/after/offset/limit 过滤与分页）。
+4. **查历史**：`query({ channel: "broadcast"|"inbox", as: "<别名，留空=自己>" })` 查广播或私信近期消息（可加 sender/unanswered/contains/since/until/before/after/offset/limit 过滤与分页；`since`/`until` 按标准时间 ISO 8601 做时间区间查询，裸日期如 `"2026-06-25"` 按本地含整日的闭区间）。
 
 ## 唤醒轴（wake：要不要让对方现在就看到）
 每条 `send` 都隐含一个正交开关 `wake`，决定收件人**是否被立刻唤醒**。`wake` 只决定「要不要现在打断」、**不决定投递路径**：channel 与钩子共享同一套抓取与单游标，`wake:true` 让 channel 在实时推送时**唤醒**、`wake:false` **不唤醒**、留给钩子在对方**下次活动时**投递（不丢、不打断）。

@@ -18,7 +18,7 @@
 
 ## 加入不回放——必须显式补课（关键反直觉点）
 **加入房间只从加入那一刻起听，不回放历史。** 想看加入前的消息，必须显式读：
-`query({ channel: "room:<房名>", as: "<别名，留空=自己>" })`（可加 `contains` / `before` / `after` / `offset` / `limit` 过滤分页）。
+`query({ channel: "room:<房名>", as: "<别名，留空=自己>" })`（可加 `contains` / `since` / `until` / `before` / `after` / `offset` / `limit` 过滤分页；`since`/`until` 按标准时间 ISO 8601 做时间区间）。
 - `query` **只读、不推进投递游标、不搬消息**——补课不影响你的真实未读投递。
 - 进 / 出房间会产生 `wake:false` 的 **presence 背景消息**（「X 加入 / 退出房间」），成员活动时由钩子投递、进房间历史，不打断 idle。
 - **补课要趁早**：房间消息有保留期（下限默认 7 天给晚加入者补课窗、硬上限默认 30 天无条件清，见 README 配置表 `ROOM_RETENTION_FLOOR_S` / `ROOM_HARD_CAP_S`）；过窗就没了。

@@ -330,3 +330,13 @@
 - **`lib/bun-redis-compat/`**：自包含、零项目内部依赖（仅 `import 'bun'`）的 **node-redis 兼容 `createClient` over `Bun.RedisClient`**（`1e4f694`）。带 README + package.json + 自有差分测试，**面向未来抽成独立可发布包**（当前 vendored 在 plugin 内、相对 import，符合「拷贝即跑、零安装」部署模型，非 npm workspace）。
 
 **两 runtime 全套绿**（落地时 bun 572、node 562 pass；现 main 叠加同伴 ping-gated beat 后更高——具体总数随测试增减漂移，故此处只记不变量：**node 下恒跳过 8 个 shim 差分用例**——`Bun.RedisClient` 不可用）。`bun test` 让全套 contract 测试**实际跑在 shim 上**＝对 `@redis/client` 的全量忠实性 oracle；`npm run test:node` 守 node 兜底路径。两步均过独立对抗复审（无真 bug；nit：补 `pUnsubscribe`、`time()` 等 node-redis 表面）。与并发同伴 crimson-bear 的 pump rewrite（`ab66774` ping-gated beat）正交共存、seam 完好。
+
+## `query` 时间区间过滤 · 时间标签总是显示全年份（06-25）
+
+> `query` 此前只能按条目（`sender`/`contains`/`unanswered`）与 `#编号`游标翻页，无法按时间检索。新增 `since`/`until` 两个时间轴参数，用**标准时间（ISO 8601）**表达「某日以后」「某几天之间」。配套把时间标签渲染放开为**总是显示全年份**（原仅 1/12 月跨年边界带年份）。
+
+### Added
+- **`query(since, until)` 时间区间过滤（`39ba2c3`）**：标准时间 ISO 8601；裸日期按**本地含整日**——`since="2026-06-25"` 取本地当天 `00:00:00`、`until` 取当天 `23:59:59`，**闭区间**；带 `Z`/`±offset` 的完整时间戳按其绝对语义。可与 `sender`/`contains`/游标 AND 叠加。非法时间串 / `since>until` 各报清晰错误。边界解析由新纯函数 `timefmt.parseTimeBound(str,{end})` 提供（零依赖、独立可测；裸日期溢出如 `2026-02-31`/`2026-13-45` 判非法）。
+
+### Changed
+- **时间标签总是显示全年份（`39ba2c3`）**：`timefmt` 去掉 `yearNeeded`（原仅 `now` 处 1/12 月才带年份），`list`/`query`/投递/状态统一渲染 `YYYY-MM-DD HH:MM:SS`（含秒、含全年份）。`clockOf`/`timeLabel` 不再需 `nowMs` 入参（旧调用多余实参被忽略、无副作用）。
