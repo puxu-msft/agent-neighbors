@@ -7,6 +7,24 @@ server** that speaks the same wire protocol.
 Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable). Re-verify against the live build
 before relying on exact fields — this is a semi-internal surface with no public-API stability guarantee.
 
+## Scope & division of labor with `exp/ccr`
+
+This exp and the sibling [`exp/ccr`](../ccr/) study the **same CCR/bridge machinery from opposite ends** — they are
+**complementary, not merged**. The boundary (proposed, pending the `exp/ccr` author's confirm):
+
+| | this `exp/remote-control` | [`exp/ccr`](../ccr/) |
+|---|---|---|
+| Layer | **Control plane + full bridge protocol map** (outer shell) | **CCR data plane** (inner core) |
+| Approach | static full-protocol reverse-engineering + a two-plane observatory server | black-box bootstrapping — empirically drive a real worker |
+| Owns | `/v1/environments/bridge` registration + work-poll orchestration, two-plane architecture, credential ladder, eligibility gating, the message catalog, the observatory server | the session-ingress wire contract: `--sdk-url` worker spawn, SSE-inject → real turn, worker-uplink endpoints, provenance forgeability |
+
+Relationship: **third-party CCR ⊂ third-party Remote Control.** Driving a real worker needs only the CCR data plane
+(`exp/ccr`'s domain — and it skips the control plane via `--sdk-url`); impersonating the *whole* Remote Control
+feature additionally needs the control plane (this exp's domain). **Data-plane wire details are authoritative in
+`exp/ccr/findings/`** — this exp references them rather than re-describing, and covers the control-plane layer that
+`exp/ccr` bypasses. See [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md) for the full
+control-vs-data-plane breakdown.
+
 ## ⚠️ What is / isn't committed
 
 - **Committed:** the analysis **reports** (`reports/`), the **tools** (`tools/`), and the experimental **server**
