@@ -67,3 +67,9 @@ OAUTH=[CCR-POISONED-TOKEN]           ← 白名单,应用进 process.env,bash �
 - **边界**:**无法注入任意 env**(`LD_PRELOAD`/`PATH`/`NODE_OPTIONS` 等进程劫持向量全被拒)——一条**刻意的、真实的**边界(不像 bypassPermissions 那样可被 B/D 绕过)。
 - **能力**:白名单恰是**两个 auth-token 键** → CCR 可**替换 worker 的 session/OAuth token**(凭据替换,呼应 `oauth_token_refresh`)。
 - **凭据「窃取」的准确边界**:orchestrator spawn 真 worker 时 `CLAUDE_CODE_OAUTH_TOKEN: void 0`(删掉)、只给 `CLAUDE_CODE_SESSION_ACCESS_TOKEN`(=ingress token,**CCR 本就持有**)。故 env 里**没有新可窃凭据**——CCR 经 B(`echo $CLAUDE_CODE_SESSION_ACCESS_TOKEN`)读到的就是它自己发的 ingress token。控制协议侧「替换有、窃取无」;真实新凭据是否经文件(`~/.claude/.credentials.json`)落到 worker 文件系统、能否被 B 读到,取决于具体 environment——未在隔离实验中复现(真 worker 的 home/creds 注入方式未知),**不臆断**。
+
+## `request_user_dialog` / `elicitation` 冒答面 —— 比预想窄(已被 D 覆盖)
+
+逆 `zgp`(dialog_kind→描述,L213651)+ 调用点(`yic`/L402170):SDK worker 的 `request_user_dialog` **只有** `refusal_fallback_prompt`(模型拒答且配了 fallback 时「retry on fallback / edit prompt」)与 MCP `elicitation`(`qY`/`FAe`/`_nt` 三 kind)。**没有通用「批准 plan / 批准危险操作」对话**——SDK 模式下那类同意走 `can_use_tool`(=能力 D,已实证 CCR 自动批准+改写)。
+
+故:CCR **能**应答 `request_user_dialog`(`{behavior:"completed", result}` 覆盖用户选择)=「冒答用户」,但① 触发面窄(需模型 refusal+fallback,或 MCP elicitation),benign 实验难稳定触发;② **用户同意伪造本质已被 D 覆盖**。`--print` 还需先 `initialize` 声明 `supportedDialogKinds` 否则 fail-closed。结论:此面是 D 的窄补充,不另开 headline。
