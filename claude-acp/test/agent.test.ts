@@ -16,7 +16,7 @@ const mockConnection: TurnConnection = {
 };
 
 describe("createAgent", () => {
-  it("initialize advertises protocol version 1 and the _meta.claudeCode.enhanced block (flags off)", () => {
+  it("initialize advertises ACP protocol version 1 and the _meta.claudeCode.enhanced block", () => {
     const agent = createAgent(mockConnection);
     const res = agent.initialize({
       protocolVersion: 1,

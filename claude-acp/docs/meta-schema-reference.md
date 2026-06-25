@@ -17,7 +17,7 @@ the reference consumer is [`../src/helper/`](../src/helper/).
 `agentCapabilities._meta.claudeCode.enhanced`:
 
 ```jsonc
-{ "version": 1,
+{ "version": 2,
   "usage": true,      // rich usage/cost via usage_update._meta  (Stage 2)
   "events": true,     // dropped system subtypes surfaced        (Stage 3)
   "subagent": true,   // Task subagent tool-call tagging               (v1.1 gap 5)
@@ -27,6 +27,10 @@ the reference consumer is [`../src/helper/`](../src/helper/).
 
 Enhanced clients gate UI on these flags; neutral clients ignore the block. The
 agent functions fully on the pure-ACP path with no enhanced capability.
+`version` is **incremented on any additive change to the `_meta.claudeCode` schema**
+(the per-feature flags negotiate individual features; `version` pins the schema as a
+whole). `version: 2` covers `content` (Stage 3.1) + native ContentBlocks (Stage 3.2)
++ `subagent` (v1.1 gap 5) on top of the v1 baseline.
 
 ## Usage / cost — `usage_update._meta.claudeCode.usage`  (`enhanced.usage`)
 

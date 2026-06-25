@@ -150,11 +150,10 @@ beta). Form C analysis: [`managed-agents-and-acp.md`](managed-agents-and-acp.md)
 Surfaced by adversarial review during the post-v1 fidelity work; recorded here for a future
 decision rather than fixed now (each is low-stakes / a conscious trade-off):
 
-- **`enhanced.version` bump policy.** Additive `_meta.claudeCode` changes — Stage 3.1 `content`,
-  Stage 3.2 native blocks, v1.1 gap-5 `subagent` — have all kept `enhanced.version === 1`, relying on
-  the per-feature flags (`usage`/`events`/`subagent`/…) for negotiation. Decide the rule: bump on the
-  first *breaking* change only (current implicit policy), or bump on each additive field. Affects how
-  an enhanced client pins compatibility. (`src/meta.ts` ENHANCED_VERSION.)
+- **`enhanced.version` bump policy — RESOLVED (2026-06-25).** Policy adopted: `enhanced.version` is
+  **incremented on any additive change to the `_meta.claudeCode` schema** (per-feature flags negotiate
+  individual features; `version` pins the schema as a whole). Bumped `1 → 2` to cover the `content`
+  (3.1) + native ContentBlocks (3.2) + `subagent` (gap 5) accretion. (`src/meta.ts`.)
 - **`subagentParents` map eviction (gap 5).** The parent-Task→{agentType,taskId} map in
   `src/reducer/state.ts` is never evicted within a session (one entry per Task spawn; tiny payload,
   bounded by spawn count). Could delete the entry when the Task `tool_result` resolves, mirroring
@@ -170,6 +169,29 @@ decision rather than fixed now (each is low-stakes / a conscious trade-off):
 - **Nested-subagent ancestry (gap 5).** `_meta.claudeCode.subagent.parentToolUseId` points one level
   up, not a full chain — a subagent spawning a subagent tags only its immediate parent. No nested
   fixture exists; revisit if multi-level attribution is needed.
+
+### Future feature — stock-compatible output mode (`CLAUDE_ACP_STOCK_COMPAT`, opt-in)
+
+An opt-in mode that makes the agent's wire output **maximally compatible with the public stock
+`@agentclientprotocol/claude-agent-acp`**, for clients/tooling built against that adapter rather than
+our fork's richer schema. The fork deliberately diverges in several places to be *more* faithful to
+Claude; this mode trades that richness for drop-in parity with the public version. Candidate
+behaviors to flip back to stock shapes when enabled:
+
+- **`_meta.claudeCode` keys:** emit the stock's flat `parentToolUseId` and `toolResponse` instead of
+  our grouped `subagent` / `content` objects (see the gap-5 decision: we chose self-contained nested
+  keys; this mode would restore the stock shapes a stock-aware client reads).
+- **Native blocks:** suppress the fork-only divergent blocks — web-fetch → one-line `text` (not the
+  `resource` enhancement); keep image parity (the stock already emits it).
+- **Tool presentation:** match stock titles/content — Task title `"Task"` (not the generic-fallback
+  `"Agent"`), Bash `"Terminal"` + the `description` content block, etc.
+- **Extra channels:** optionally suppress the `_claude/event` notifications + the gated event chunks
+  that the stock never emits.
+
+Open questions: per-divergence granularity vs one master toggle; whether to keep `rawOutput`/usage
+fidelity (which is pure-additive and harmless) even in compat mode; how it interacts with
+`enhanced.*` capability advertisement (likely advertise nothing when on). Needs its own design pass +
+a parity test that asserts the compat output matches the stock golden frames byte-for-projection.
 
 > Remaining v1.1 feature: **gap-8 rewind/fork-by-message** (own design pass — new session-control
 > protocol methods; `messageIdToUuid` is already plumbed in the reducer state).
