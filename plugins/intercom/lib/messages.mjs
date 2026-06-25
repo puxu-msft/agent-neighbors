@@ -104,9 +104,9 @@ const listPeerRow = ({ alias, text, label }) => L({
   zh: `- **${alias}** — ${text ?? '（无任务简述）'}${label ? ` _(${label})_` : ''}`,
   en: null,
 })
-// 我的房间行（list 的房间区块；全是「我在内」故不标 [我在内]，但保留「已解散」标记）。
+// 我的房间行（list 的房间区块；全是「我在内」故不标 [我在内]，但保留「已关闭」标记）。
 const myRoomRow = ({ rid, description, count, closed }) => L({
-  zh: `- **#${rid}**${closed ? '（已解散）' : ''} — ${description || '（无描述）'} · 成员 ${count}`,
+  zh: `- **#${rid}**${closed ? '（已关闭）' : ''} — ${description || '（无描述）'} · 成员 ${count}`,
   en: null,
 })
 // 待处理消息摘要行（list 的待处理区块）：未读私信/房间计数 + 其中期待回应数。最近 N 条由 recentLines 续在其后（具名 queryLine 渲染、带 #短号）。
@@ -230,17 +230,11 @@ export const descQueryRoom = () => ({
   params: { room: L({ zh: '房间名（rid）。', en: null }) },
 })
 export const descManageRoom = () => ({
-  summary: L({ zh: '建房 / 改信息 / 解散：不存在→创建（你自动加入）；已存在→改 description 或置 closed（解散=仅禁新发，历史保留）。房间名=不可变唯一 id。', en: null }),
+  summary: L({ zh: '房间写一站式：不存在→创建（你自动加入）；已存在→改 description / 关闭·重开（closed）/ 增删成员（add/remove）。关闭=仅禁新发（成员/历史/查询/重开均不受影响、可逆）。房间名=不可变唯一 id。', en: null }),
   params: {
-    room: L({ zh: '房间名（rid，不可变唯一 id；/^[a-z0-9][a-z0-9_-]*$/）。重名建房=操作已存在房间，不新建。', en: null }),
+    room: L({ zh: '房间名（rid，不可变唯一 id；/^[a-z0-9][a-z0-9_-]*$/）。不存在则创建，已存在则按下列字段更新。', en: null }),
     description: L({ zh: '房间用途/话题描述（建房须设、可后续更新）；list_rooms 展示之。', en: null }),
-    closed: L({ zh: 'boolean. true=解散（此后拒绝任何新 send，历史保留、仍可 query/leave）；false=重开。', en: null }),
-  },
-})
-export const descUpdateRoomMembers = () => ({
-  summary: L({ zh: '改成员集——收编 join/leave/invite/kick：add 拉人入房、remove 移出。权限全开放。', en: null }),
-  params: {
-    room: L({ zh: '房间名（rid，须已由 manage_room 创建）。', en: null }),
+    closed: L({ zh: 'boolean. true=关闭（此后拒绝任何新 send，历史/成员保留、仍可 query/leave，可重开）；false=重开。项目室不可关闭。', en: null }),
     add: L({ zh: '要加入的成员数组（每项=同伴别名或会话 sid，可加 @ 前缀；join 自己 / invite 他人）。', en: null }),
     remove: L({ zh: '要移出的成员数组（每项=同伴别名或会话 sid，可加 @ 前缀；leave 自己 / kick 他人）。', en: null }),
   },
@@ -251,28 +245,33 @@ export const roomLeftPresence = (who) => L({ zh: `${who} 退出房间`, en: null
 // 项目室（B2，§5）：固定描述 + 自动 join presence（每会话一次）。
 export const projectRoomDescription = () => L({ zh: '项目级，全员自动加入（广播）', en: null })
 export const projectRoomJoinedPresence = (who) => L({ zh: `${who} 加入项目室`, en: null })
-// 项目室不可解散守卫（manage_room closed:true on __project__，§5/§95）。
-export const projectRoomNotCloseable = () => L({ zh: '项目室不可解散（全员自动加入的项目级广播房间）。', en: null })
-// manage_room 结果
-export const roomCreated = ({ rid }) => L({ zh: `✅ 已创建房间 #${rid}，你已自动加入。`, en: null })
-export const roomUpdated = ({ rid }) => L({ zh: `已更新房间 #${rid} 的信息。`, en: null })
-export const roomClosedNow = ({ rid }) => L({ zh: `已解散房间 #${rid}（此后拒绝新消息；历史保留，成员仍可 query 补读 / 退出）。`, en: null })
-export const roomReopened = ({ rid }) => L({ zh: `已重开房间 #${rid}。`, en: null })
+// 项目室不可关闭守卫（manage_room closed:true on __project__，§5/§95）。
+export const projectRoomNotCloseable = () => L({ zh: '项目室不可关闭（全员自动加入的项目级广播房间）。', en: null })
+// manage_room 合并结果：一句话汇总本次房间写的全部增量（建房 / 关闭·重开 / 改描述 / 成员增删）。
+//   - 建房：「✅ 已创建房间 #rid，你已自动加入」+ 可选增量后缀。
+//   - 非建房：把发生的变更子句拼成一句；无任何变更 → 「无变更」。
+//   - open/close 语义：closed:true→关闭（仅禁新发、可逆），closed:false→重开；成员/历史/查询不受影响。
+export const roomManaged = ({ rid, created, closed, descriptionSet, added, removed }) => {
+  const clauses = []
+  if (closed === true) clauses.push('已关闭（仅禁新发，可重开）')
+  if (closed === false) clauses.push('已重开')
+  if (descriptionSet) clauses.push('已更新描述')
+  if (added && added.length) clauses.push(`加入 ${added.join('、')}`)
+  if (removed && removed.length) clauses.push(`移出 ${removed.join('、')}`)
+  if (created) return L({ zh: `✅ 已创建房间 #${rid}，你已自动加入${clauses.length ? `；${clauses.join('；')}` : ''}。`, en: null })
+  return L({ zh: clauses.length ? `已更新 #${rid}：${clauses.join('；')}。` : `#${rid} 无变更。`, en: null })
+}
 export const roomNameTaken = ({ rid }) => L({ zh: `房间 #${rid} 已存在（房间名是不可变唯一 id）。`, en: null }) // 仅作守卫文案；manage_room 幂等更新不报此
-// update_room_members 结果 / 错误
+// 房间写错误（query/query_room 的房间不存在守卫复用 roomNotFound；成员解析失败用 roomMemberOffline）
 export const roomNotFound = (rid) => L({ zh: `房间 #${rid} 不存在；先用 manage_room 创建。`, en: null })
-export const roomSendClosed = (rid) => L({ zh: `房间 #${rid} 已解散（closed），拒绝新消息；可 query 补读历史或重开（manage_room closed=false）。`, en: null })
-export const roomMembersUpdated = ({ rid, added, removed }) => L({
-  zh: `已更新 #${rid} 成员${added.length ? `：加入 ${added.join('、')}` : ''}${removed.length ? `${added.length ? '；' : '：'}移出 ${removed.join('、')}` : ''}${added.length || removed.length ? '。' : '（无变更）。'}`,
-  en: null,
-})
+export const roomSendClosed = (rid) => L({ zh: `房间 #${rid} 已关闭（closed），拒绝新消息；可 query 补读历史或重开（manage_room closed=false）。`, en: null })
 export const roomMemberOffline = (alias) => L({ zh: `"${alias}" 不在线或不存在，无法加入房间；先用 list 查看。`, en: null })
 // list_rooms 空态 / 装配
 export const noRooms = () => L({ zh: '当前没有聊天室。', en: null })
 // 过滤后无匹配（as 视角/search 命中空集，与"一个房间都没有"区分，便于判断是过滤太窄还是真没房间）。
 export const noRoomsMatch = () => L({ zh: '没有匹配的聊天室（可调整 as 视角或 search 重试）。', en: null })
 const roomsRow = ({ rid, description, count, mine, closed }) => L({
-  zh: `- **#${rid}**${closed ? '（已解散）' : ''} — ${description || '（无描述）'} · 成员 ${count}${mine ? ' [我在内]' : ''}`,
+  zh: `- **#${rid}**${closed ? '（已关闭）' : ''} — ${description || '（无描述）'} · 成员 ${count}${mine ? ' [我在内]' : ''}`,
   en: null,
 })
 // roomsBlock：`## 聊天室 · 时间` 标题 + 每房一行。纯拼接（行 join 在装配函数）→ JS 模板字面。

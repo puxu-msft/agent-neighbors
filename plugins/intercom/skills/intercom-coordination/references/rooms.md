@@ -10,10 +10,10 @@
 
 ## 建房
 `manage_room({ room: "<房名>", description: "<用途>" })`——**描述必填**；**房名即不可变唯一 id**（全局唯一、不可改名、重名即操作已存在的房间而非新建）。创建者自动加入。
-- 改描述 / 解散都复用 `manage_room`：`manage_room({ room, description })` 更新描述；`manage_room({ room, closed: true })` 解散。
+- `manage_room` 是**唯一的房间写工具**，一站式覆盖建房 / 改描述 / 关闭·重开 / 成员增删：`manage_room({ room, description })` 改描述；`manage_room({ room, closed: true|false })` 关闭/重开；`manage_room({ room, add, remove })` 增删成员。可一次组合（如建房 + 拉人：`manage_room({ room, description, add: [...] })` 原子完成）。
 
 ## 成员增删
-`update_room_members({ room, add: [...], remove: [...] })`——`add` = join 自己 / invite 他人；`remove` = leave 自己 / kick 他人。**权限全开放**（信任模型：同一用户、协作非对抗）。成员项填身份（别名或 sid，可选 `@` 前缀）。
+`manage_room({ room, add: [...], remove: [...] })`——`add` = join 自己 / invite 他人；`remove` = leave 自己 / kick 他人。**权限全开放**（信任模型：同一用户、协作非对抗）。成员项填身份（别名或 sid，可选 `@` 前缀）。房间不存在时 `manage_room` 会自动建房再拉人（manage=确保房间处于目标状态）。
 - **在线 ≠ 成员**：成员身份跨离线持久，下线只是 liveness 变化、不发 leave；死会话由 GC 静默清成员条目。
 
 ## 加入不回放——必须显式补课（关键反直觉点）
@@ -30,8 +30,8 @@
 - 列某房全员名册：`query_room({ room })`——读成员集（含离线成员，非在线过滤），每成员标注在线/离线态。
 - 我加入了哪些房间也直接看 `list()` 的房间区块（含项目室）。
 
-## 解散
-`manage_room({ room, closed: true })`——此后**拒绝任何新 `send`**，但**历史保留**、仍可 `query` / leave。`closed: false` 重开。项目室 `__project__` 不可解散。
+## 关闭 / 重开
+`manage_room({ room, closed: true })`——此后**拒绝任何新 `send`**，但**成员 / 历史全保留**、仍可 `query` 补读 / leave、可重开。`closed: false` 重开。**关闭是可逆的封闭新发，不是解散**（不散成员、不删历史；真删只有保留期 GC）。项目室 `__project__` 不可关闭。
 
 ## 礼仪
 该私信的别塞进房间（噪声给全体成员）；该房间的别刷广播（打扰全员）。房间是给**成员**看的实况频道，进出和发言都会进每个在场成员的上下文。

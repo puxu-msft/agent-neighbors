@@ -40,7 +40,7 @@
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `query` | 查历史：`channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）、`as` 视角（留空=自己 / 填**身份**看该同伴信箱，身份=别名或 sid，可选 `@`；未知身份报错）、过滤 `sender`（同为身份）/`unanswered`/`contains`、**时间区间 `since`/`until`**（标准时间 ISO 8601，裸日期按本地含整日的闭区间）、分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条标 `#编号`、绝对时间（含全年份）、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道） |
 | `list_rooms` / `query_room` | （只读）`list_rooms` 列聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 `as` 视角过滤（视角身份=别名或 sid，可选 `@`；留空=我的房间 / `<身份>`=该同伴 / `__project__`=全部；未知身份报错）、`search`（rid/描述子串）搜索；`query_room({ room })` 列某房间全员名册（含离线成员，每成员标注在线/离线态） |
-| `manage_room` / `update_room_members` | 房间写：`manage_room(room, description?, closed?)`=建房（须带描述，创建者自动加入）/改描述/置 `closed`（解散）；`update_room_members(room, add?, remove?)`=收编 join/leave/invite/kick（权限全开放） |
+| `manage_room` | 房间写一站式：`manage_room(room, description?, closed?, add?, remove?)`=建房（须带描述，创建者自动加入）/改描述/关闭·重开（`closed`，可逆、仅禁新发，成员/历史/查询不受影响）/成员增删（`add`/`remove`，收编 join/leave/invite/kick，权限全开放）。可一次组合（如建房+拉人原子完成） |
 | `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时**同步阻塞**到可获取并自动尝试；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有**。活动锁的只读查看见 `list` |
 
 > 上表为 `chat` 服务器（`intercom-server`）的完整工具面。合并后 `intercom` 插件只有这一个 MCP server——`channel` 实时推送泵已并入 `chat`（同进程、声明 `claude/channel` 能力），详见「`channel` 实时推送」。
@@ -49,8 +49,8 @@
 统一建在房间机制上——命名聊天室与项目室同构、共用房间投递/水位/GC：
 
 - **私信（1-1）**：`send(to="身份")`（身份=同伴别名或会话 sid，可选 `@` 前缀），maildir 语义，未读注入收件会话。
-- **命名聊天室**：`send(to="#房间名")`。先 `manage_room(room, description)` 建（**须带描述**，房间名即不可变唯一 id、不可改名、全局唯一）；成员经 `update_room_members(add/remove)` 增删（join/leave/invite/kick，全开放权限）。**加入不回放**——从加入起听，补历史用 `query(channel="room:<rid>")` 显式读。解散 = `manage_room(room, closed:true)`（此后拒发、历史保留、仍可 query/leave）。
-- **项目室 `__project__` = 广播**：保留房间，全员 SessionStart **自动加入**。`to="broadcast"` 是 `#__project__` 的便捷别名（`send(to="broadcast")` 发广播、`query(channel="broadcast")` 查广播历史）。不可解散。
+- **命名聊天室**：`send(to="#房间名")`。先 `manage_room(room, description)` 建（**须带描述**，房间名即不可变唯一 id、不可改名、全局唯一）；成员经 `manage_room(add/remove)` 增删（join/leave/invite/kick，全开放权限）。**加入不回放**——从加入起听，补历史用 `query(channel="room:<rid>")` 显式读。关闭 = `manage_room(room, closed:true)`（此后拒发、成员/历史保留、仍可 query/leave，可逆——`closed:false` 重开；非解散，不散成员不删历史）。
+- **项目室 `__project__` = 广播**：保留房间，全员 SessionStart **自动加入**。`to="broadcast"` 是 `#__project__` 的便捷别名（`send(to="broadcast")` 发广播、`query(channel="broadcast")` 查广播历史）。不可关闭。
 - **进出房间产生 `wake:false` 背景 presence 消息**（「X 加入/退出房间」），成员活动时由钩子投递、进房间历史。**在线/离线 ≠ 成员身份**：成员身份跨离线持久，下线只是 liveness 变化、不发 leave；死会话由 GC 静默清成员条目。
 
 ## `channel` 实时推送（需启动标志）

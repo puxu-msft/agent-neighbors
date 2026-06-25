@@ -20,7 +20,7 @@ import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat, aliveStateBySid } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descQueryRoom, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descQueryRoom, descManageRoom, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomManaged, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -362,30 +362,16 @@ export const handlers = {
     members.sort((a, b) => a.alias.localeCompare(b.alias))
     return roomMembersBlock({ now: Date.now(), rid, members })
   },
-  // manage_room：建房（创建者自动加入 + 发 join presence）/ 改 description / 置 closed（解散/重开）。
-  async manage_room({ room, description = undefined, closed = undefined }) {
+  // manage_room：单一房间写工具——建房（创建者自动加入 + 发 join presence）/ 改 description / 关闭·重开（closed，open/close 语义）/ 成员增删（add/remove，收编 join/leave/invite/kick）。
+  // 一次调用可组合多项增量：先 manageRoom 确保房间存在（不存在则建）并应用 description/closed，再按序 add/remove 成员；结果由 roomManaged 汇总成一句。
+  async manage_room({ room, description = undefined, closed = undefined, add = [], remove = [] }) {
     const sid = sessionId()
     const from = await resolveAlias(sid, aliasResolveBudget())
     if (!from) throw new Error(channelAliasNotReady())
     const rid = assertRoomRid(room)
-    const r = await manageRoom({ rid, description, closed, creatorSid: sid }) // r.created 原子（M1：SADD-returns-1）
-    if (r.created) {
-      await addMember({ rid, sid, presence: true, fromAlias: from, whoAlias: from }) // 创建者自动加入（写 join 基线后标可见）+ 发 join presence
-      diag(`room create rid=${rid} by=${from}`)
-      return roomCreated({ rid })
-    }
-    diag(`room update rid=${rid} by=${from} closed=${closed}`)
-    if (closed === true) return roomClosedNow({ rid })
-    if (closed === false) return roomReopened({ rid })
-    return roomUpdated({ rid })
-  },
-  // update_room_members：add/remove 成员（收编 join/leave/invite/kick）。每个真增删发 wake:false presence。
-  async update_room_members({ room, add = [], remove = [] }) {
-    const sid = sessionId()
-    const from = await resolveAlias(sid, aliasResolveBudget())
-    if (!from) throw new Error(channelAliasNotReady())
-    const rid = assertRoomRid(room)
-    if (!(await getRoomStore().exists(rid))) throw new Error(roomNotFound(rid))
+    const r = await manageRoom({ rid, description, closed, creatorSid: sid }) // r.created 原子（M1：SADD-returns-1）；同时应用 description/closed
+    if (r.created) await addMember({ rid, sid, presence: true, fromAlias: from, whoAlias: from }) // 创建者自动加入（写 join 基线后标可见）+ 发 join presence
+    // 成员增删（房间此刻必存在——新建已在上面建好）。每真增删发 wake:false presence。
     const addList = Array.isArray(add) ? add : []
     const remList = Array.isArray(remove) ? remove : []
     const added = []
@@ -402,8 +388,8 @@ export const handlers = {
       if (!ident) continue // 解析不到 → 已不在（leave 已离线者）：幂等跳过，不报错
       if (await removeMember({ rid, sid: ident.sid, presence: true, fromAlias: from, fromSid: sid, whoAlias: ident.alias })) removed.push(ident.alias)
     }
-    diag(`room members rid=${rid} by=${from} add=${added.join(',')} remove=${removed.join(',')}`)
-    return roomMembersUpdated({ rid, added, removed })
+    diag(`room manage rid=${rid} by=${from} created=${r.created} closed=${closed} add=${added.join(',')} remove=${removed.join(',')}`)
+    return roomManaged({ rid, created: r.created, closed, descriptionSet: !r.created && description !== undefined && description !== null, added, removed })
   },
 }
 
@@ -464,13 +450,8 @@ export function buildServer() {
   const dMr = descManageRoom()
   server.registerTool('manage_room',
     { description: dMr.summary,
-      inputSchema: { room: roomField.describe(dMr.params.room), description: z.string().optional().describe(dMr.params.description), closed: z.boolean().optional().describe(dMr.params.closed) } },
+      inputSchema: { room: roomField.describe(dMr.params.room), description: z.string().optional().describe(dMr.params.description), closed: z.boolean().optional().describe(dMr.params.closed), add: z.array(identityField).optional().describe(dMr.params.add), remove: z.array(identityField).optional().describe(dMr.params.remove) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.manage_room(a) }] }))
-  const dUrm = descUpdateRoomMembers()
-  server.registerTool('update_room_members',
-    { description: dUrm.summary,
-      inputSchema: { room: roomField.describe(dUrm.params.room), add: z.array(identityField).optional().describe(dUrm.params.add), remove: z.array(identityField).optional().describe(dUrm.params.remove) } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.update_room_members(a) }] }))
   return server
 }
 

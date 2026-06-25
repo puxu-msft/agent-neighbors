@@ -25,7 +25,7 @@ const DEAD_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000 // 30 天（与 Claud
 //     任一活成员水位为 null（基线未建/未读）→ 该房间不按水位清（仅硬上限可清）。
 //  ③ 硬上限：超此龄无条件清（防一个长期空闲的活成员卡死永不 GC）。
 //  ④ 顺序：在 gcDeadSessions 之后跑、按清理后活成员集重算（gc() 编排保证）。
-// closed 房间不在此特殊处理：历史照常受①②③回收（§5/§11「解散=封闭，非删除」）。
+// closed 房间不在此特殊处理：历史照常受①②③回收（§5/§11「关闭=封闭，非删除」）。
 export async function gcRooms(now = Date.now()) {
   const floorMs = roomRetentionFloorMs()
   const capMs = roomHardCapMs()

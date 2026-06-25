@@ -162,7 +162,7 @@ t('manage_room 建房：创建者自动加入 + 发 join presence + join 基线=
   assert.ok(!messages.some((m) => /amber-fox 加入房间/.test(m.body)), '创建者不收自己的 join presence')
 })
 
-t('manage_room 重名=操作已存在（不新建）+ 改 description + closed 解散/重开', async () => {
+t('manage_room 重名=操作已存在（不新建）+ 改 description + closed 关闭/重开', async () => {
   await registerActive('amber-fox', 's1')
   await handlers.manage_room({ room: 'dev', description: 'v1' })
   const before = (await rs().list('dev')).length
@@ -170,9 +170,9 @@ t('manage_room 重名=操作已存在（不新建）+ 改 description + closed �
   assert.match(r2, /已更新/)
   assert.equal((await rs().meta('dev')).description, 'v2')
   assert.equal((await rs().list('dev')).length, before, '重名不重发 join presence')
-  // closed 解散
+  // closed 关闭
   const rc = await handlers.manage_room({ room: 'dev', closed: true })
-  assert.match(rc, /已解散/)
+  assert.match(rc, /已关闭/)
   assert.equal(await isRoomClosed('dev'), true)
   // 重开
   const ro = await handlers.manage_room({ room: 'dev', closed: false })
@@ -180,46 +180,60 @@ t('manage_room 重名=操作已存在（不新建）+ 改 description + closed �
   assert.equal(await isRoomClosed('dev'), false)
 })
 
-// ── update_room_members：invite/kick + presence；全开放；leave 离线者幂等 ──
-t('update_room_members add/remove：真增删发 presence、幂等', async () => {
+// ── manage_room 成员增删（原 update_room_members 已并入）：invite/kick + presence；全开放；leave 离线者幂等 ──
+t('manage_room add/remove：真增删发 presence、幂等', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.manage_room({ room: 'dev', description: 'd' })
-  const r = await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  const r = await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   assert.match(r, /加入 jade-owl/)
   assert.equal(await rs().isMember('dev', 's2'), true)
   const hist = await rs().list('dev')
   assert.ok(hist.some((m) => /jade-owl 加入房间/.test(m.body)), 'add 发 join presence')
   // 重复 add → 无变更（幂等，不重发 presence）
   const before = hist.length
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   assert.equal((await rs().list('dev')).length, before)
   // remove → leave presence
-  const rr = await handlers.update_room_members({ room: 'dev', remove: ['jade-owl'] })
+  const rr = await handlers.manage_room({ room: 'dev', remove: ['jade-owl'] })
   assert.match(rr, /移出 jade-owl/)
   assert.ok((await rs().list('dev')).some((m) => /jade-owl 退出房间/.test(m.body)))
 })
 
-t('update_room_members：房间不存在报错 / add 离线别名报错', async () => {
+t('manage_room 合并：建房 + 成员一次原子完成（create + add 同调用）', async () => {
   await registerActive('amber-fox', 's1')
-  await assert.rejects(handlers.update_room_members({ room: 'nope', add: ['amber-fox'] }), /不存在/)
-  await handlers.manage_room({ room: 'dev', description: 'd' })
-  await assert.rejects(handlers.update_room_members({ room: 'dev', add: ['ghost'] }), /不在线或不存在/)
+  await registerActive('jade-owl', 's2')
+  const r = await handlers.manage_room({ room: 'dev', description: 'd', add: ['jade-owl'] }) // 不存在→建 + 拉人，一次完成
+  assert.match(r, /已创建房间 #dev/)
+  assert.match(r, /加入 jade-owl/, '建房与拉人同一结果汇总')
+  assert.equal(await rs().isMember('dev', 's1'), true, '创建者自动加入')
+  assert.equal(await rs().isMember('dev', 's2'), true, 'add 的成员已入房')
 })
 
-t('update_room_members add 接受 sid / @ 前缀（身份输入）：等价别名', async () => {
+t('manage_room：成员-only 调用自动建房（manage=确保房间存在）/ add 离线别名报错', async () => {
+  await registerActive('amber-fox', 's1')
+  // 房间不存在 + 仅 add → manage_room 自动建房再拉人（与其 create-or-update 本性一致，不再报「房间不存在」）
+  const r = await handlers.manage_room({ room: 'fresh', add: ['amber-fox'] })
+  assert.match(r, /已创建房间 #fresh/)
+  assert.equal(await rs().isMember('fresh', 's1'), true)
+  // add 解析不到的身份 → 报错（须可解析才能拉入）
+  await handlers.manage_room({ room: 'dev', description: 'd' })
+  await assert.rejects(handlers.manage_room({ room: 'dev', add: ['ghost'] }), /不在线或不存在/)
+})
+
+t('manage_room add 接受 sid / @ 前缀（身份输入）：等价别名', async () => {
   await registerActive('amber-fox', 's1'); await registerActive('jade-owl', 's2'); await registerActive('teal-lynx', 's3')
   await handlers.manage_room({ room: 'dev', description: 'd' })
   // add by sid：s2 → jade-owl 入房（结果展示用别名）
-  const r = await handlers.update_room_members({ room: 'dev', add: ['s2'] })
+  const r = await handlers.manage_room({ room: 'dev', add: ['s2'] })
   assert.match(r, /加入 jade-owl/, 'add by sid → 解析成别名展示')
   assert.equal(await rs().isMember('dev', 's2'), true)
   // add by @别名：teal-lynx 入房
-  const r2 = await handlers.update_room_members({ room: 'dev', add: ['@teal-lynx'] })
+  const r2 = await handlers.manage_room({ room: 'dev', add: ['@teal-lynx'] })
   assert.match(r2, /加入 teal-lynx/, 'add by @别名 → 剥 @ 等价')
   assert.equal(await rs().isMember('dev', 's3'), true)
   // remove by sid：s2 移出
-  const rr = await handlers.update_room_members({ room: 'dev', remove: ['s2'] })
+  const rr = await handlers.manage_room({ room: 'dev', remove: ['s2'] })
   assert.match(rr, /移出 jade-owl/, 'remove by sid → 解析成别名展示')
 })
 
@@ -228,7 +242,7 @@ t('list_rooms：名+描述+成员数+我是否在内；query_room 展示全员�
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.manage_room({ room: 'dev', description: '开发' })
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   const lr = await handlers.list_rooms()
   assert.match(lr, /#dev/)
   assert.match(lr, /开发/)
@@ -305,7 +319,7 @@ t('send to="#dev" 发室消息；closed 拒发；不存在报错', async () => {
   await assert.rejects(sendMessage({ from: 'amber-fox', to: '#ghost', body: 'x' }), /不存在/)
   // closed 拒发
   await handlers.manage_room({ room: 'dev', closed: true })
-  await assert.rejects(sendMessage({ from: 'amber-fox', to: '#dev', body: 'y' }), /已解散/)
+  await assert.rejects(sendMessage({ from: 'amber-fox', to: '#dev', body: 'y' }), /已关闭/)
 })
 
 // ── 房间投递游标统一：channel 唤醒门（有 wake:true 才投并捎带 wake:false）、跨轨零重复、全 wake:false → no-op ──
@@ -313,7 +327,7 @@ t('channel 唤醒门：本轮有 wake:true → 投全部并捎带 wake:false 积
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2') // s2 是收件成员
   await handlers.manage_room({ room: 'dev', description: 'd' })
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   // jade-owl(s2) 视角：amber-fox 发两条——一条 wake:true、一条 wake:false
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'WAKE', wake: true })
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg' }) // wake:false
@@ -336,7 +350,7 @@ t('channel 唤醒门：全 wake:false → channel no-op（不投/不前进游标
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.manage_room({ room: 'dev', description: 'd' })
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg1' }) // wake:false
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'bg2' }) // wake:false
   // channel pump：本轮无 wake:true → 一条不投（不唤醒空闲 agent），且**不前进单游标**（否则钩子见 ≤游标→漏投）
@@ -361,7 +375,7 @@ t('加入不回放历史（基线=max），query(room:<rid>) 补读未 GC 历史
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'old1' })
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'old2' })
   // jade-owl 后加入：基线=当前 max → 不回放 old1/old2
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   const { messages } = await collectPending('s2')
   assert.ok(!messages.some((m) => /old/.test(m.body)), '加入不回放历史')
   // query 补读历史
@@ -385,7 +399,7 @@ t('C1：addMember 先写基线再标可见——pump 不回放 SADD→基线窗�
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'h1', wake: true })
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'h2', wake: true })
   // jade-owl 加入：基线必在 member:rooms 可见前落盘
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   // 加入瞬间 pump：基线=加入前 max → 不回放 h1/h2
   const pushed = []
   await pump(fakeServer(pushed), 's2')
@@ -413,10 +427,10 @@ t('L1：removeMember 删本会话该房间双水位（无孤儿）', async () =>
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.manage_room({ room: 'dev', description: 'd' })
-  await handlers.update_room_members({ room: 'dev', add: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
   await sendMessage({ from: 'amber-fox', to: '#dev', body: 'x' })
   await collectPending('s2').then((r) => r.commit()) // 推进 s2 hook 水位非 null
-  await handlers.update_room_members({ room: 'dev', remove: ['jade-owl'] })
+  await handlers.manage_room({ room: 'dev', remove: ['jade-owl'] })
   assert.equal(await readRoomWatermark('s2', 'dev'), null, 'remove 后单游标已删')
 })
 

@@ -1,5 +1,5 @@
 // lib/room.mjs —— 房间模型领域层（B1，§5/§6/§7）。
-// 命名聊天室：建房 / 改 description / closed 解散 / 成员增删 / presence 背景消息 / join 不回放基线。
+// 命名聊天室：建房 / 改 description / closed 关闭 / 成员增删 / presence 背景消息 / join 不回放基线。
 // 全 keyed by sid（成员集 of sid、反向房间集 of rid）；rid=房间名（不可变唯一 id，§2.1）。
 // R2 后房间状态全归 RoomStore（room 流/注册/meta/成员/单游标单端口拥有）；域层经 getRoomStore() 调用。
 // 仅依赖 common/lib（node:-only + 本目录模块），install-by-copy 安全。
@@ -22,8 +22,8 @@ export function isValidRid(rid) {
 }
 
 // 建房 / 更新信息（§5）。rid 不存在 → 创建并把创建者自动加入；已存在 → 改 description / 置 closed。
-// closed:true=解散（仅禁新 send，历史保留，§5/§11）；closed:false=重开。返回 {created, rid}。
-// 项目室守卫（B2，§5/§95）：__project__ 不可置 closed（项目室不可解散）——closed:true 抛错。
+// closed:true=关闭（仅禁新 send，历史保留，§5/§11）；closed:false=重开。返回 {created, rid}。
+// 项目室守卫（B2，§5/§95）：__project__ 不可置 closed（项目室不可关闭）——closed:true 抛错。
 export async function manageRoom({ rid, description, closed, creatorSid }) {
   assertRid(rid)
   if (isProjectRoom(rid) && closed === true) throw new Error(projectRoomNotCloseable())
@@ -50,7 +50,7 @@ export async function manageRoom({ rid, description, closed, creatorSid }) {
   return { created: false, rid }
 }
 
-// 房间是否 closed（解散）——send 到 closed 房间拒发（§5）。不存在 → false（由调用方另判存在性）。
+// 房间是否 closed（关闭）——send 到 closed 房间拒发（§5）。不存在 → false（由调用方另判存在性）。
 export async function isRoomClosed(rid) {
   const m = await getRoomStore().meta(assertRid(rid))
   return !!(m && m.closed === '1')
@@ -116,5 +116,5 @@ export async function joinProjectRoom({ sid, alias }) {
   return addMember({ rid: PROJECT_RID, sid, presence: !!alias, fromAlias: alias, whoAlias: alias, joinedBody: projectRoomJoinedPresence(alias) })
 }
 
-// 是否项目室（manage_room closed 守卫用：项目室不可解散，§5/§95）。
+// 是否项目室（manage_room closed 守卫用：项目室不可关闭，§5/§95）。
 export function isProjectRoom(rid) { return rid === PROJECT_RID }

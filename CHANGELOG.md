@@ -340,3 +340,22 @@
 
 ### Changed
 - **时间标签总是显示全年份（`39ba2c3`）**：`timefmt` 去掉 `yearNeeded`（原仅 `now` 处 1/12 月才带年份），`list`/`query`/投递/状态统一渲染 `YYYY-MM-DD HH:MM:SS`（含秒、含全年份）。`clockOf`/`timeLabel` 不再需 `nowMs` 入参（旧调用多余实参被忽略、无副作用）。
+
+## `list` 系列 markdown 层级化 · `list_room_members`→`query_room`（含成员存活态）（06-25）
+
+> `list`/`list_rooms`/`query_room`/`query` 的返回从扁平「头：\n- 行」纯文本改为 **markdown 层级**（`##` 顶层标题 + `###` 子区块 + `- ` 列表项 + 行内 `**粗体**`/`` `代码` ``/`_斜体_`），态势概览一眼可扫。同时把只读成员工具 `list_room_members` 更名 `query_room` 并给每个成员标注在线/离线态——填上「`list` 只看在线、看不到房间全员」的缺口。
+
+### Changed
+- **`list` 系列 markdown 层级渲染（`23e1b4f` + 文档 `30ee830`）**：四区块（在线同伴/待处理消息/活动资源锁/我的房间）改 `###` 子标题 + 列表项；顶层 `## <标题> · <时间>` 承载 fresh 当前时间锚点。
+- **`list_room_members` → `query_room`（`23e1b4f`）**：读房间全员成员集（含离线、非在线过滤），每成员标注在线/离线态（复用 `aliveStateBySid`，与锁/同伴区块同口径）。`allowed-tools` 白名单同步（`plugin-assets` 测试强制其 === handler 键集）。
+
+## 房间写工具合并进 `manage_room` · 「解散」改 open/close 语义（06-25）
+
+> 房间写从两个工具（`manage_room` + `update_room_members`）合并为**单一 `manage_room`**，与 `lock`（4 动作合一）/`list`（吸收 `lock_list`）/`query`（3 渠道）的合并范式一致。同时把误导词「解散」全面更正为 **open/close（关闭/重开）**——`closed` 只禁新发、成员/历史/查询全保留且可逆，本就是「关闭」而非「解散」（不散成员、不删历史；真删只有保留期 GC）。
+
+### Changed
+- **`update_room_members` 合并进 `manage_room`**：`manage_room(room, description?, closed?, add?, remove?)` 单一房间写工具；一次调用可组合多项增量（先确保房间存在并应用 description/closed，再按序 add/remove 成员），结果由 `roomManaged` 汇总成一句（如建房+拉人原子完成）。成员-only 调用对不存在的房间自动建房（manage=确保房间处于目标状态）。工具数 9→8。
+- **房间「解散」改 open/close 语义**：`closed:true`=关闭（仅禁新发、成员/历史/查询不受影响、可逆），`closed:false`=重开；列表标记「已解散」→「已关闭」、「项目室不可解散」→「项目室不可关闭」、结果文案与代码注释全仓统一。`closed` 参数名保留（技术上即「关闭新消息入口」，是 GitHub issue 式标准词）。
+
+### Removed
+- **`update_room_members` 工具**（能力已并入 `manage_room`；`allowed-tools` 白名单与工具注册同步去除）。

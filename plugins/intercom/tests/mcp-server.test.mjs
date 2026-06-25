@@ -304,7 +304,7 @@ t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'query_room', 'send', 'status', 'update_room_members'])
+    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'query_room', 'send', 'status'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')

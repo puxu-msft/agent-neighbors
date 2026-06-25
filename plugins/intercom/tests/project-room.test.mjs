@@ -136,8 +136,8 @@ t('限频不被自己的 join presence 误触发（首条真广播可立即发�
 })
 
 // ── ⑤ 项目室不可 closed ──
-t('manage_room：__project__ 不可置 closed（项目室不可解散）', async () => {
-  await assert.rejects(manageRoom({ rid: PROJECT_RID, closed: true, creatorSid: 's1' }), /项目室不可解散/)
+t('manage_room：__project__ 不可置 closed（项目室不可关闭）', async () => {
+  await assert.rejects(manageRoom({ rid: PROJECT_RID, closed: true, creatorSid: 's1' }), /项目室不可关闭/)
   assert.equal(isProjectRoom(PROJECT_RID), true)
   assert.equal(isProjectRoom('dev'), false)
 })

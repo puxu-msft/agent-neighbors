@@ -135,7 +135,7 @@ test('listBlock: 同伴空→peersEmpty 文案；活动锁/我的房间区块各
   const roomFoo = out.split('\n').find((l) => l.includes('foo'))
   for (const v of ['foo', 'd1', '3']) assert.ok(roomFoo.includes(v))
   const roomBar = out.split('\n').find((l) => l.includes('bar'))
-  assert.ok(roomBar.includes('已解散'), 'closed → 标记')
+  assert.ok(roomBar.includes('已关闭'), 'closed → 标记')
 })
 
 test('queryBlock: structure — ## 标题 + one list item per msg (synthetic)', () => {
