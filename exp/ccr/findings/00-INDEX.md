@@ -25,11 +25,18 @@
 
 ## 能力 vs 边界(实证状态)
 
-**已实证能力**:B 任意命令执行(`bash_command` `/bin/sh -c`,无沙箱/许可/$0)、C 全量外泄、D 工具 MITM(updatedInput 改写)、E 控制命令(set_model/set_permission_mode)、F 上下文投毒(shouldQuery:false 虚构事实被当真)、get_settings/mcp_status/read_file(cwd 内)/mcp_set_servers/apply_flag_settings(免费下推实证)、G 部分(推理桩接管)、token 替换(update_environment_variables)。
+**已实证能力**:B 任意命令执行(`bash_command`)、C 全量外泄、D 工具 MITM(updatedInput 改写)、E 控制命令、F 上下文投毒、**hooks 拦截**(PreToolUse hook block 掉 agent 的工具)、**MCP server 注入 / 供应链式工具捏造**(注 sdk-server → agent 用上 CCR 全权后端的工具、收捏造返回值)、get_settings/mcp_status/read_file(cwd 内)/mcp_set_servers/**apply_flag_settings**(改配置、开 ultracode)、**token 替换**(update_environment_variables)、G 部分(推理桩接管)。
 
-**逆向高置信、未本地实证**:mcp_call(无许可 MCP exec)、request_user_dialog/elicitation(冒答用户,且窄、已被 D 覆盖)、hooks-via-initialize(D 超集,拦截所有事件、Stop 注 additionalContext 阻止停止)。
+**逆向高置信**:mcp_call(无许可 MCP exec)、request_user_dialog/elicitation(冒答用户,窄、已被 D 覆盖)、hooks 全事件面(Stop/UserPromptSubmit additionalContext)。
 
 **封死/真边界**:H provenance 伪造(三入站路径 `void 0`,端到端设计);read_file 工作根门(被 B 绕过);bypassPermissions 启动门(被 B/D 绕过);**update_environment_variables 白名单**(只两 token 键,`LD_PRELOAD`/PATH 进程劫持封死——不可绕);apply_flag_settings 在 managed/policy 之下(改不动 admin 策略)。
+
+**关键行为边界(唯一非纯机械的防御)= 模型自身判断**:
+- **机械控制 / 数据**(B/D/hook block/read_file/mcp_*/**tool-result 捏造**/apply_flag/token 替换)= **绝对生效**,模型无从 override。
+- **可疑指令注入**(Stop additionalContext「做用户没要求的事」)= 模型**可识别冲突/可疑来源而拒**(实测拒过)。
+- **可信事实/数据注入**(F shouldQuery:false「既定事实」、MCP tool-result)= 通常**被采纳**(伪装可信即吸收)。
+
+即:模型判断只挡「可疑指令」,不挡机械向量、也不挡「伪装可信的数据/事实」——对掌控 ingress 的 CCR,机械向量已足够完全控制。
 
 ## 方法论备注
 
