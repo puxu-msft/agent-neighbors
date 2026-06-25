@@ -145,5 +145,10 @@ silently missed.
 
 ## Status
 
-Self-consistency: **PASS (11/11)**. Real-binary connection via this server: **not attempted** — but the same
-data-plane surface was driven for real by `exp/ccr` (Route 0 above).
+Self-consistency: **PASS** (`test-selfcheck.mjs` 11/11 + `test-orchestrator.mjs` 11/11).
+
+**Full third-party bridge E2E (L3): ACHIEVED (2026-06-25).** This server's **control plane** (`/work/poll` + the
+orchestrator glue) drove a real `claude` worker that connected to `exp/ccr`'s **data plane** and ran a real turn
+(`assistant: "E2E-OK"`, `result success $0.34276`). See the *Maturity ladder* and *E2E* sections above. The
+integrated stack is proven against a real binary; this server's **own** data-plane endpoints remain
+mock/stub-tested (the real worker used `exp/ccr`'s ingress over the approved-host TLS bypass).

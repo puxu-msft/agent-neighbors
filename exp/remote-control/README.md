@@ -90,10 +90,12 @@ was *designed* but is currently *disabled by stubbing the override accessor*.
 > are only needed to impersonate the *control plane* (full Remote Control), not to drive a worker. See
 > [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md).
 
-What **is** demonstrated: `exp/ccr` drove a **real** worker through the CCR data plane (Route 0). This `server/`
-faithfully implements **both** planes and passes a **self-consistency** test against a mock worker
-(`server/test-selfcheck.mjs`) — register → poll → SSE-in → events-out — but has not itself been connected to a stock
-binary; the data-plane surface it implements is the same one `exp/ccr` drove for real.
+What **is** demonstrated: **the full third-party bridge E2E (L3) was achieved (2026-06-25)** — this `server/`'s
+control plane + an orchestrator glue spawned a **real** `claude` worker that connected to `exp/ccr`'s data plane and
+ran a real turn (`assistant: "E2E-OK"`, `result success $0.34276`). The server faithfully implements **both** planes
+and passes self-consistency tests (`test-selfcheck.mjs` + `test-orchestrator.mjs`, 11/11 each); its own data-plane
+endpoints remain mock-tested (the real worker used `exp/ccr`'s ingress over the approved-host TLS bypass). See
+[`server/README.md`](server/README.md) § *E2E* + *Maturity ladder*.
 
 ## Reports
 
