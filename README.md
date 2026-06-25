@@ -39,7 +39,7 @@
 | `send` | 发消息：`to`=`"broadcast"`（项目室广播）/ 身份（点对点，**同伴别名或会话 sid，可选 `@` 前缀**）/ `"#房间名"`（命名聊天室）；`reply_to`=对方 `#编号` 线程化；`expects_reply: true` 标线程化期待回应（回复作为普通消息自然到达）；`wake: true` 发"惊群广播"唤醒在线全体 |
 | `status` | 更新你正在做什么（任务转向/完成时诚实更新） |
 | `query` | 查历史：`channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）、`as` 视角（留空=自己 / 填**身份**看该同伴信箱，身份=别名或 sid，可选 `@`；未知身份报错）、过滤 `sender`（同为身份）/`unanswered`/`contains`、分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条标 `#编号`、精简绝对时间、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道） |
-| `list_rooms` / `list_room_members` | （只读）列聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 `as` 视角过滤（视角身份=别名或 sid，可选 `@`；留空=我的房间 / `<身份>`=该同伴 / `__project__`=全部；未知身份报错）、`search`（rid/描述子串）搜索 / 列某房间成员 |
+| `list_rooms` / `query_room` | （只读）`list_rooms` 列聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 `as` 视角过滤（视角身份=别名或 sid，可选 `@`；留空=我的房间 / `<身份>`=该同伴 / `__project__`=全部；未知身份报错）、`search`（rid/描述子串）搜索；`query_room({ room })` 列某房间全员名册（含离线成员，每成员标注在线/离线态） |
 | `manage_room` / `update_room_members` | 房间写：`manage_room(room, description?, closed?)`=建房（须带描述，创建者自动加入）/改描述/置 `closed`（解散）；`update_room_members(room, add?, remove?)`=收编 join/leave/invite/kick（权限全开放） |
 | `lock` | 认领/释放/订阅资源区段（advisory 协作锁）：`action="acquire"\|"release"\|"subscribe"\|"unsubscribe"`；目标 `op`（扁平精确名）或 `path`（路径前缀，级联冲突）二选一，两命名空间互不冲突；`wait:true` 被占时**同步阻塞**到可获取并自动尝试；`release` 可 `notify="one"`（+可选 `to`）把锁**原子交接**给一订阅者。**仅返回 ✅ 才算持有**。活动锁的只读查看见 `list` |
 

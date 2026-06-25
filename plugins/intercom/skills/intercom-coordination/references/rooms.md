@@ -27,7 +27,7 @@
 - 发：`send({ to: "#<房名>", body })`（`to` 带 `#` 前缀走房间）；`reply_to` 线程化、`wake` 轴语义与私信 / 广播一致（见入口 SKILL「唤醒轴」）。
 - 读历史：`query({ channel: "room:<房名>" })`。
 - 列房间目录：`list_rooms({ as?, search? })`——`as` 视角（留空=我的房间 / `<身份>`=该同伴的 / `__project__`=全部）、`search` 按 rid / 描述子串过滤。
-- 列某房成员：`list_room_members({ room })`。
+- 列某房全员名册：`query_room({ room })`——读成员集（含离线成员，非在线过滤），每成员标注在线/离线态。
 - 我加入了哪些房间也直接看 `list()` 的房间区块（含项目室）。
 
 ## 解散
