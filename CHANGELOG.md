@@ -316,3 +316,17 @@
 - 单次慢 ping 不误判健康会话离线：45s/3-beat 窗口本就需 ~3 连续失败才翻 DEAD（固有 3-strike 容差），故 5000ms 单样本门 + 此窗口已足，无需显式 K-of-M 状态。
 
 全套 575/575 绿（新增 mcp-beat 健康/不健康/恢复三态 + channelHealthy 布尔契约 + **必做背压集成测试**：真 `Server`+`PassThrough`，CC 停读→ping 在 ~timeout reject→false，验 timer 独立于 send 的 drain 阻塞、且 `PING_OK` 真 schema 走通真 SDK `safeParse`）。过独立对抗复审（3 blocker：真 schema 非手搓 shim、5000ms+45s 窗口吸收单次慢 ping、背压集成测试必做——均已并入）。
+
+## 启动优化：Redis 客户端命令路径 Bun-native（06-25）
+
+> **每个钩子进程（尤其每次工具调用都触发的 `PostToolUse`）最大的启动成本是加载 redis 客户端包**——实测 ~78–160ms，远超真正的 connect+probe（~18ms）。分两步削：① `redis` umbrella → `@redis/client`（绕开 eager-load 的 bloom/graph/json/search/time-series 五个无用子模块）；② bun（默认 runtime）命令路径改用 Bun **内置** `Bun.RedisClient`（加载 0ms、原生 Zig、connect+首命令 ~0.6ms）。每进程 redis 成本 **~96ms → ~1ms**；`on-post-tool-use` 端到端 **~150–200ms → ~40ms**。npm/GitHub 调研无现成 shim 可复用（见 `exp/bun-native-redis/FINDINGS.md`），故自写薄 shim。
+
+### Changed
+- **`redis` umbrella → `@redis/client`（`331a208`）**：唯一 import 站点（`conn.mjs`）改直接依赖 node-redis 核心子包；umbrella 顶层 eager-require 了 bloom/graph/json/search/time-series（一律不用），`@redis/client.createClient` 与之等价。整株移除 umbrella，冷装 `npm ci` 少装 ~1.4MB。每进程省 ~30–40ms。
+- **命令客户端按 runtime 选（`7b0cbc1`）**：`conn.mjs::getRedisClient()` —— bun → 内置 `Bun.RedisClient`（经新 shim `lib/bun-redis-compat/`）；node → `@redis/client`。所有 storage 适配器经此取客户端 → **bun 上钩子（纯命令、零 pub/sub）不加载任何 redis npm 包**。shim 把 RESP3-vs-RESP2 返回形状归一（`hSetNX/hExists/sIsMember/expire`→bool、`exists`→数字、`zRangeWithScores`→`[{value,score}]`、`time()`→Date），适配器零改、双 runtime 等价。
+- **keyspace pub/sub 走 `getKeyspaceSubscriber()`（恒 `@redis/client`）**：Bun 原生 pub/sub **不支持模式订阅 `pSubscribe`**，而 pump 需 `room:*:z` 模式订阅；故 keyspace 订阅连接不走 Bun-native，改用 node-redis（仅 server 侧 pump 一次性加载）。pump（`channel-server.impl.mjs`）的 `base.duplicate()` → `await getKeyspaceSubscriber()`（命令仍走 `base`）；`watch.mjs` 不改（只 exact subscribe、Bun 原生支持）。
+
+### Added
+- **`lib/bun-redis-compat/`**：自包含、零项目内部依赖（仅 `import 'bun'`）的 **node-redis 兼容 `createClient` over `Bun.RedisClient`**（`1e4f694`）。带 README + package.json + 自有差分测试，**面向未来抽成独立可发布包**（当前 vendored 在 plugin 内、相对 import，符合「拷贝即跑、零安装」部署模型，非 npm workspace）。
+
+全套 **bun 575/575、node 562/0**（8 个 shim 差分用例 node 下跳过——`Bun.RedisClient` 不可用）。`bun test` 让全套 contract 测试**实际跑在 shim 上**＝对 `@redis/client` 的全量忠实性 oracle；`npm run test:node` 守 node 兜底路径。两步均过独立对抗复审（无真 bug；nit：补 `pUnsubscribe`、`time()` 等 node-redis 表面）。与并发同伴 crimson-bear 的 pump rewrite（`ab66774` ping-gated beat）正交共存、seam 完好。

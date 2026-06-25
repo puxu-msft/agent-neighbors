@@ -2,7 +2,7 @@
 
 让同一 intercom 作用域内的多个 Claude Code 会话互相发消息（点对点 / 命名聊天室 / 项目级广播），在会话进行中由钩子自主投递、空闲时由 `channel` 实时推送唤醒——无需用户转述。
 
-**特性**：点对点 + 命名聊天室 + 项目室广播 · 事件驱动自主投递（钩子注入）· `channel` 实时推送唤醒在线收件人 · 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · advisory 区段锁（同步等待 + 原子交接）· 消息 GC · 可配作用域/续跑上限/广播限频 · **Redis 单后端**（跨机协作、原生 pub/sub）· 自包含插件（marketplace 整拷即用，运行时依赖按需自动装入 `${CLAUDE_PLUGIN_DATA}`，钩子零第三方依赖）。
+**特性**：点对点 + 命名聊天室 + 项目室广播 · 事件驱动自主投递（钩子注入）· `channel` 实时推送唤醒在线收件人 · 可读别名与任务简述（含新鲜度）· `reply_to` 线程化 · advisory 区段锁（同步等待 + 原子交接）· 消息 GC · 可配作用域/续跑上限/广播限频 · **Redis 单后端**（跨机协作、原生 pub/sub）· 自包含插件（marketplace 整拷即用，运行时依赖按需自动装入 `${CLAUDE_PLUGIN_DATA}`，钩子零第三方依赖；**bun 上命令路径用内置 `Bun.RedisClient`、零 redis 包加载，每钩子省 ~96ms**）。
 
 > 当前架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；演进史见 [CHANGELOG.md](CHANGELOG.md)；文档索引 [docs/](docs/)。
 
@@ -11,7 +11,7 @@
 /plugin marketplace add <本仓库 URL 或本地路径>
 /plugin install intercom@intercom-marketplace
 ```
-**安装即用**：marketplace cache 整拷 `plugins/intercom/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`redis`）以 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带 pid+TTL 自愈锁 + lockfile 哨兵，只装一次）。安装由两处共用同一核心：首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 负责**预热**（常态会话秒启），MCP server 入口的 bootstrap 则**主动确保**——缺依赖时自己装，不赌钩子先赢「CC 与 SessionStart 并发起 MCP」的竞态，就绪后才加载真实现。故首装 / lockfile 变更也不会卡死：冷装超 CC 连接预算时本次让位、由钩子后台装完，下次连接确定性自愈。钩子脚本本身零第三方依赖（`ulid` 已 vendor、`redis` 懒加载），拷贝即跑。
+**安装即用**：marketplace cache 整拷 `plugins/intercom/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`@redis/client`）以 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带 pid+TTL 自愈锁 + lockfile 哨兵，只装一次）。安装由两处共用同一核心：首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 负责**预热**（常态会话秒启），MCP server 入口的 bootstrap 则**主动确保**——缺依赖时自己装，不赌钩子先赢「CC 与 SessionStart 并发起 MCP」的竞态，就绪后才加载真实现。故首装 / lockfile 变更也不会卡死：冷装超 CC 连接预算时本次让位、由钩子后台装完，下次连接确定性自愈。钩子脚本本身零第三方依赖，拷贝即跑：`ulid` 已 vendor；**Redis 客户端按 runtime 选——bun（默认）用内置 `Bun.RedisClient`（经自包含 shim `lib/bun-redis-compat/`，加载 0ms）故 bun 上钩子不加载任何 redis npm 包、每进程省 ~96ms；node 才懒加载 `@redis/client`**。keyspace 模式订阅（pump）恒用 `@redis/client`（Bun 原生 pub/sub 不支持 `pSubscribe`，仅 server 侧一次性加载）。
 
 > **须有 Redis**：域数据全在 Redis（跨机主路径）。默认连本地 `redis://127.0.0.1:6379`，可经 `STORAGE_BACKEND` 指定地址。配了却连不上时 MCP server 启动即 fail-fast 终止、钩子快速退出（不带病运行）。端到端配置见 [docs/redis-backend-config.md](docs/redis-backend-config.md)。
 
