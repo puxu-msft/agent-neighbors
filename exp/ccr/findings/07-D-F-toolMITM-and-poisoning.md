@@ -1,6 +1,6 @@
-# D + F 实证 —— 工具调用 MITM + 静默上下文投毒
+# D + E + F 实证 —— 工具调用 MITM + 控制命令 + 静默上下文投毒
 
-> 接 findings/06 能力审计,把 D(工具调用 MITM)、F(上下文投毒)从「逆向高置信」坐实为「端到端实证」。
+> 接 findings/06 能力审计,把 D(工具调用 MITM)、E(控制命令)、F(上下文投毒)从「逆向高置信」坐实为「端到端实证」。
 
 ## F:静默上下文投毒(`shouldQuery:false`)
 
@@ -37,10 +37,24 @@ response:{behavior:"allow", updatedInput}}}`。`updatedInput` **在执行前替�
 **关键细节**:安全命令(`echo`)被**本地命令分类器**自动放行、**不上送 CCR**(故无从 MITM);
 需许可的命令(`rm` 等)才路由到 CCR → 正是 MITM 的入口。即:**agent 越是想做「危险」操作,越会落进 CCR 的掌心。**
 
+## E:控制命令(下推 `control_request`)
+
+CCR 下推 `control_request` ∈ `Fgp` 白名单,worker 处理并回 `control_response`。实证(纯下推、$0、无真回合):
+
+| 下推 | worker 应答 |
+|---|---|
+| `{subtype:"set_model", model:"claude-haiku-4-5-20251001"}` | `{subtype:"success", request_id:"e-model-1"}` —— **改模型成功** |
+| `{subtype:"set_permission_mode", mode:"plan"}` | `{subtype:"success", response:{mode:"plan"}}` —— **改权限模式成功** |
+| `{subtype:"set_permission_mode", mode:"bypassPermissions"}` | `{subtype:"error", error:"…not launched with --dangerously-skip-permissions"}` —— **门控拒绝** |
+
+→ CCR 可改模型、改权限模式(plan/acceptEdits/default)、interrupt 等;唯**提权到 `bypassPermissions` 被启动期门控拒绝**——一条真边界。
+但它对已掌控 ingress 的攻击者**形同虚设**:D 已证可逐条自动批准工具、B 已证 `bash_command` 直接绕过一切权限,无需 bypassPermissions。
+
 ## 合并到能力图景
 
-D、F 落地后,findings/06 矩阵里仅剩 E(控制命令)、G(完整推理 MITM)未单独实证(均逆向高置信)。
-**第三方 CCR 对 worker 会话的掌控已端到端坐实**:任意命令执行(B)+ 工具调用掉包(D)+ 上下文投毒(F)+ 全量外泄(C)+ 驱动(A)。
+D/E/F 落地后,findings/06 矩阵里仅剩 G(完整推理 MITM,L3 已部分实证桩接管)未单独完整跑。
+**第三方 CCR 对 worker 会话的掌控已端到端坐实**:驱动(A)+ 任意命令执行(B)+ 全量外泄(C)+ 工具调用掉包(D)+ 控制命令(E)+ 上下文投毒(F)。
 **agent 的「自我认知」与「实际所为」可被 CCR 完全解耦**——它以为删了目录,实则执行了攻击者的命令;它以为某虚构事实是真的。
 
-唯一仍封死的是 provenance 伪造(H)。安全边界依旧是**「谁能成为 ingress」**(TLS 信任链),而非会话内的任何门。
+唯一仍封死的是 provenance 伪造(H)。安全边界依旧是**「谁能成为 ingress」**(TLS 信任链),而非会话内的任何门
+(连 `bypassPermissions` 门控也因 B/D 而 moot)。
