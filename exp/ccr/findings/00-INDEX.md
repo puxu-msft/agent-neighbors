@@ -22,6 +22,7 @@
 | [08](08-repl-bridge-mode.md) | REPL-bridge 模式 | 同能力面、更高冲击(真实会话)、更难可达(控制面 + 账号门 `s0o`) |
 | [09](09-who-mints-provenance.md) | provenance 铸造方 + 跨会话 | origin 只由进程内 `SendMessageTool` 据可信 agentId 铸造;**内置跨会话 = 文件邮箱**(team config.json + inboxes/<agent>.json + 锁)= neighbors 用 Redis 重造的东西 |
 | [10](10-full-control-surface.md) | **完整控制面**(正确抽取重核) | client→loop 全控制集(mcp_call 无许可 exec/mcp_set_servers 注工具/read_file 定向 exfil/apply_flag_settings 改配置/…)+ loop→client(oauth_token_refresh 凭据替换/hooks-via-initialize 拦截所有事件 = D 超集);纠正字节窗口法对 dispatcher 的一处误判 |
+| [11](11-srt-sandbox-threat-model.md) | SRT 沙箱 nuance | 沙箱(bwrap+seccomp,opt-in)限网络/文件系统、走 wrapWithSandbox 的是 **agent Bash**;CCR 的 `bash_command` 直 spawn **绕过沙箱** → 沙箱挡 agent、挡不住 CCR;针对 CCR 的边界仍只「谁能成 ingress」 |
 
 ## 能力 vs 边界(实证状态)
 
