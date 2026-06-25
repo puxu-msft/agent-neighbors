@@ -79,3 +79,19 @@ async call(e, t, n, r) {                               // e=工具入参(含 e.t
 - neighbors/intercom 是**功能重叠的第三方实现**(Redis/MCP),其 `<channel source="...">` 包裹与内置 `<cross-session-message from="...">` 是**同类文本包裹约定**(二进制 L28912 同时含 `<channel source="` / `cross-session-message` / `teammate-message` 三个常量)。两者都靠**文本包裹 + 系统提示**赋低权威,**都拿不到结构化 peer origin**——这与「wire origin 恒 void 0、结构化 origin 只进程内铸造」完全一致。
 
 > 这块(三传输 ccr/ssh/direct + presence + 发现 + uds 同机 socket)是一个**新的大面**,目前仅做到「证实存在 + 文本包裹机制」层面;传输实现细节(uds socket 路径/注册表/发现协议)未深逆。
+
+### 已坐实的地址解析(`_0a`,app.pretty.js L211019)
+```js
+function _0a(e){
+  if (e.startsWith("uds:"))        return {scheme:"uds",    target:e.slice(4)};   // 同机:Unix socket 路径
+  if (e.startsWith("bridge:"))     return {scheme:"bridge", target:e.slice(7)};   // 跨机:Remote Control
+  if (e.startsWith("/"))           return {scheme:"uds",    target:e};            // 裸绝对路径=uds socket
+  if (e.startsWith("\\\\.\\pipe\\")) return {scheme:"uds",  target:e};            // Windows 命名管道=uds
+  return {scheme:"other", target:e};
+}
+```
+即 `uds` target 就是一个 **Unix domain socket 路径 / Windows 命名管道**;同机会话各自 listen 一个 socket,SendMessage 按地址连过去。`ListAgents`(别名 `ListPeers`,L35043)做发现。
+
+### 本面待跑/待逆(留给后续)
+- **uds 发现注册表**:同机会话在哪个目录登记 socket、ListAgents 如何枚举(`listSessions` L34757 是会话日志存储、非此;需细跟 peer-transport 模块)。
+- **`request_user_dialog` 冒答用户实证**:worker park 等 host 应答 `{behavior:"completed",result}`(=用户作答);但 `--print` 需先 `initialize` 声明 `supportedDialogKinds` 否则 fail-closed。要 server 加 initialize + 应答 + 一个触发 dialog 的真回合。
