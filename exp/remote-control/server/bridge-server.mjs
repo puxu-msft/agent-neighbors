@@ -20,6 +20,12 @@ const PORT = Number(process.env.PORT || 8787)
 const VERBOSE = process.env.RC_VERBOSE === '1'
 const BASE = `http://127.0.0.1:${PORT}` // handed to the worker as the data-plane api_base_url
 
+// Data-plane base the spawned worker's --sdk-url points at. For a JOINT E2E with exp/ccr, set this to
+// the approved-host TLS endpoint ccr serves (e.g. wss://claude.fedstart.com:8788). Defaults to this
+// server's own /v1/code/... data plane over plain ws (self-test only — a real worker needs the ccr
+// TLS-bypass to reach an approved host). The orchestrator reads work.spawn.sdkUrl from /work/poll.
+const DATAPLANE_WSS = process.env.RC_DATAPLANE_WSS || `ws://127.0.0.1:${PORT}`
+
 // ───────────────────────────── in-memory state ─────────────────────────────
 const environments = new Map() // envId -> { id, secret, registeredAt, body }
 const sessions = new Map() // sid   -> { id, epoch, lastInboundSeq, inbound:[], subscribers:Set<res>, status, outbound:[] }
@@ -138,14 +144,24 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       return res.end('') // empty body ⇒ CLI treats as "no work" (report 03 §poll)
     }
+    const sessionIngressToken = `sk-ant-si-fake-${randomUUID()}` // ccr ingress no-ops this — any value works
     const secret = b64urlJson({
       version: 1,
-      session_ingress_token: `sk-ant-si-fake-${randomUUID()}`,
+      session_ingress_token: sessionIngressToken,
       api_base_url: BASE, // ← steer the per-session data plane back to this server (report 01)
       use_code_sessions: true,
     })
-    log('in', `WORK POLL env=${mm[1]} → dispatch work ${work.id} session=${work.sessionId}`)
-    return json(res, 200, { id: work.id, data: { type: 'session', id: work.sessionId }, secret })
+    // Seam to the orchestrator (exp/ccr integration): the exact fields the bridge worker spawn contract needs.
+    // sdkUrl carries the data-plane host the worker dials (must be an approved host under TLS for a real worker).
+    const spawn = {
+      sessionId: work.sessionId,
+      sdkUrl: `${DATAPLANE_WSS}/v2/session_ingress/ws/${work.sessionId}`,
+      session_ingress_token: sessionIngressToken,
+      workerEpoch: session(work.sessionId).epoch,
+      useCcrV2: true,
+    }
+    log('in', `WORK POLL env=${mm[1]} → dispatch work ${work.id} session=${work.sessionId} sdkUrl=${spawn.sdkUrl}`)
+    return json(res, 200, { id: work.id, data: { type: 'session', id: work.sessionId }, secret, spawn })
   }
   if ((mm = P(/^\/v1\/environments\/([^/]+)\/work\/([^/]+)\/(ack|stop|heartbeat)$/)) && m === 'POST') {
     await readBody(req)

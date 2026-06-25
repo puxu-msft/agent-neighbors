@@ -6,6 +6,7 @@
   "description": "Experimental third-party Claude Code Remote Control bridge server (reverse-engineered protocol).",
   "scripts": {
     "start": "node bridge-server.mjs",
-    "test": "node test-selfcheck.mjs"
+    "orchestrator": "node orchestrator.mjs",
+    "test": "node test-selfcheck.mjs && node test-orchestrator.mjs"
   }
 }

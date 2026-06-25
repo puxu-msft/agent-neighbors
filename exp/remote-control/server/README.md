@@ -21,8 +21,10 @@ It is **not** a faithful re-host of Anthropic's service — just the minimum tha
 | File | What |
 |---|---|
 | `bridge-server.mjs` | the server (control plane + data plane + `/_*` operator API). No deps; `node ≥ 18`. |
+| `orchestrator.mjs` | the poll→spawn glue: registers, polls `/work/poll`, spawns a real `claude` worker per the bridge worker contract. Exports `spawnArgsFor` for testing. |
 | `drive.mjs` | operator CLI: `state` / `queue-work` / `say`. |
-| `test-selfcheck.mjs` | spawns the server and drives the full loop with a **mock worker**. Self-consistency proof. |
+| `test-selfcheck.mjs` | spawns the server and drives the full data-plane loop with a **mock worker**. Self-consistency proof. |
+| `test-orchestrator.mjs` | spawns server + orchestrator + a **stub worker**; asserts the spawn contract (argv/env) is assembled exactly. |
 
 ## Run
 
@@ -38,13 +40,57 @@ node drive.mjs state
 ## Verify (self-consistency)
 
 ```sh
-node test-selfcheck.mjs    # 11/11 checks: register → poll → decode work secret → worker register → SSE in → events out
+node test-selfcheck.mjs      # 11/11: register → poll → decode work secret → worker register → SSE in → events out
+node test-orchestrator.mjs   # 11/11: /work/poll spawn fields → orchestrator assembles the exact bridge worker contract
 ```
 
-> ⚠️ **What this proves and doesn't.** The self-check exercises the server against a **mock worker** — it proves the
-> server is an internally-consistent implementation of the documented protocol. It does **not** prove a stock `claude`
-> binary connects. The independent oracle is a real, *redirected* binary (below). Self-consistent ≠ verified against
-> the real wire peer.
+> ⚠️ **What this proves and doesn't.** Both tests exercise the server against a **mock/stub worker** — they prove the
+> server + glue are internally consistent and assemble the documented contract. They do **not** prove a stock `claude`
+> binary connects. The independent oracle is a real worker — the **joint E2E with `exp/ccr`** (next section).
+
+## E2E: 3rd-RC control plane ⨝ 3rd-CCR data plane (Route 0)
+
+The realized path to a **real** worker turn (per [`../reports/05-redirect-feasibility.md`](../reports/05-redirect-feasibility.md)
+§Route 0): we **become the orchestrator** rather than redirect the stock `claude remote-control` (which is blocked by
+the pinned control-plane base + local eligibility gate). `orchestrator.mjs` registers with our control plane, polls
+`/work/poll`, and spawns a real `claude` worker per the bridge worker contract; the worker connects to **`exp/ccr`'s
+data-plane ingress** over an approved host + TLS bypass, which drives the turn.
+
+```
+node bridge-server.mjs   (control plane, localhost — no host/TLS constraint)        ┐  our half
+node orchestrator.mjs    (registers, polls, spawns `claude --print --sdk-url …`)     ┘  (3rd RC)
+        │  work item .spawn = { sessionId, sdkUrl, session_ingress_token, workerEpoch }
+        ▼  claude worker  (CCR_V2 → SSE /worker/events/stream + POST uplink)
+exp/ccr  server.mjs       (data-plane ingress on claude-staging.fedstart.com:8788, self-signed TLS)  ┐  amber-owl's half
+exp/ccr  e2e-inject.sh    (waits for sse-open, then POSTs /__inject to drive the turn)               ┘  (3rd CCR)
+```
+
+**Joint run (coordinated with `exp/ccr`):**
+
+```sh
+# amber-owl's half: data-plane ingress on the approved host
+CCR_TLS=1 CCR_PORT=8788 bun exp/ccr/server.mjs
+# /etc/hosts (sudo, joint-run time, reverted after):  127.0.0.1  claude-staging.fedstart.com
+
+# our half: point the spawn at ccr's data plane + trust its CA
+RC_DATAPLANE_WSS=wss://claude-staging.fedstart.com:8788 node bridge-server.mjs
+RC_NODE_EXTRA_CA_CERTS=$PWD/exp/ccr/certs/cert.pem node exp/remote-control/server/orchestrator.mjs
+node exp/remote-control/server/drive.mjs queue-work sess_e2e   # → orchestrator spawns the real worker
+bash exp/ccr/e2e-inject.sh "say hello"                          # → drives a real turn once the worker connects
+```
+
+Expected: `sse-open` + worker `register` (L1) → injected turn → real assistant `result` (L2) = full E2E. Inference is
+**not** proxied — the worker uses its own `ANTHROPIC_BASE_URL`/creds (the user-owned model channel; out of scope).
+
+## Maturity ladder
+
+| Rung | Status |
+|---|---|
+| L0 full two-plane protocol map | ✅ (reports) |
+| L1 server implements both planes, self-consistent | ✅ `test-selfcheck.mjs` 11/11 |
+| L1.5 orchestrator glue assembles the spawn contract | ✅ `test-orchestrator.mjs` 11/11 |
+| L2 real worker driven (data plane E2E) | ✅ proven by `exp/ccr` (and the joint run above wires our control plane to it) |
+| L3 full third-party bridge E2E (our control plane → spawn → ccr data plane → real turn) | 🟡 wired & ready; awaiting a joint run |
 
 ## Driving a REAL `claude` against this server
 
