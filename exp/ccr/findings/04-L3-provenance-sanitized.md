@@ -51,8 +51,22 @@ o_({ value:u, mode:"prompt", uuid:i, skipSlashCommands:!0,
 | **L2 ingest/turn** | ✅ 注入任意 stream-json 消息 → 唤醒 → 驱动**真实 Claude 回合** |
 | **L3 forge provenance** | ⚠️ `--print` worker 路径**按设计消毒** client origin(`Dr=void 0`);peer/channel 框架不可经此路伪造。repl-bridge 路径认 origin,但需驱动 SDK control 协议(未做) |
 
-**核心论断更新**:notify-mechanism 说「peer/channel 由服务端 CCR 注入、客户端不可伪造」。
-本实验证明:**自建第三方 CCR ingress 完全可行,且能注入内容 + 唤醒 + 驱动真实回合**
-(wake+content 通道完全归我们)——但**「peer/channel 的服务端断言 provenance」在 worker 输入层有第二道消毒**
-(`Dr=void 0`),并非只靠「客户端设不了 inbound_origin」的 schema 注释。要伪造 provenance 须改走 repl-bridge,
-属更深一层、本 POC 暂止于此。
+## 独立对抗复审加固(2026-06-25)
+
+派独立 Explore agent 试图**反驳** L3 结论,结果 **CONFIRMED** 并补了三条更硬的证据:
+
+1. **`Dr=void 0` 全二进制仅此一处**;worker 区内无第二个 `Dr=` 赋值。`T2l(e){return}` 逐字节确认 no-op。
+2. **入站 user 消息根本没有结构化 `origin` 字段**:`it.origin`/`message.origin` 全二进制**零命中**;
+   解析器 `M7n` 只读 `uuid`/`client_platform`/`inbound_origin`(后者是**字符串**)。
+   即 wire 上压根不接受结构化 `{kind:"peer"}`。
+3. **连 `inbound_origin` 字符串杠杆也被掐死**:它只流向 `E2l→rAt→CTf/ITf`,而 `vTf(){return!1}`/`wTf(){return!1}`
+   硬编码 false → `inbound_origin` 至多影响 priority/`verifiedSlackHumanTurn`,**永不**合成结构化 peer/channel origin。
+4. **合法 peer origin 来自进程内可信路径**(offset 223883203):intercom **send 工具的 `call()` handler**——
+   `origin = agentId&&sender ? {kind:"peer",from:sender,senderTaskId:agentId} : {kind:"coordinator"}`,
+   取自**可信工具调用上下文**(契合 schema 注释「senderTaskId… stamped by the harness from the sending loop,
+   **never from tool input**」)。这条路**不经任何网络输入**,第三方 CCR 够不着。
+
+**修订**:前文「repl-bridge 路径认 origin」需收紧——即便那条路的 `a?.kind==="peer"` 成立,
+真正可信的 origin 也由**进程内 send 工具上下文**生成,而非 wire 携带。所以 provenance 伪造的本质障碍是:
+**peer/coordinator origin 由 harness 在发送侧用自己的 task 上下文盖章,从不从入站消息读取**——
+这比「客户端设不了 inbound_origin」强得多,是端到端的设计。
