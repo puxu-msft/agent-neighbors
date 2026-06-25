@@ -85,3 +85,18 @@ $ CC_EXT=/tmp/cc-ext.cjs ./claude-poc --version
 - `node patch-loader-hook.mjs <目标二进制副本>` —— 对**副本**打 loader-hook;脚本默认拒绝直接改 `versions/` 下的 live 二进制(需 `--force`)。
 - `bash verify-end-to-end.sh` —— 一键:从 `.bak` 拷副本 → 打桩 → 跑 `--version` 对照/注入。
 - 专有衍生物(229MB 二进制副本、提取的 `app.js`)**不入库**;只提交分析与原创脚本。
+
+## 已打好的副本存放(refs/,gitignored)
+
+loader-hook 已打好的 2.1.191 副本放在 `exp/patch-full-claude-binary/refs/claude-2.1.191-loaderhook`。`refs/` 被 `.git/info/exclude` 的 `refs/` 规则整体忽略(任意深度的 `refs` 目录),所以这枚 229MB 专有衍生二进制**不入库**。再生(从干净 `.bak` 拷、绝不碰 live):
+
+```bash
+cd exp/patch-full-claude-binary
+cp "$(readlink -f "$(command -v claude)").bak" refs/claude-2.1.191-loaderhook
+node patch-loader-hook.mjs refs/claude-2.1.191-loaderhook   # 等长打桩、size 不变
+chmod +x refs/claude-2.1.191-loaderhook
+
+# 用:外部 bundle 由 CC_EXT 指定,在 main 之前执行
+CC_EXT="$PWD/cc-ext.example.cjs" refs/claude-2.1.191-loaderhook --version
+```
+
