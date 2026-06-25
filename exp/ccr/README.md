@@ -35,6 +35,8 @@ notify-mechanism 当时判「架构封死」,实则**驱动真 worker 根本不�
 + 完整 bridge 协议全景图 + 双平面 observatory 见邻居 olive-hawk 的 [**exp/remote-control**](../remote-control/)(**外壳**·静态)。
 两者各司其职、互链去重:数据面 wire 契约以本 exp 的 [findings/](findings/) 为权威源。
 
+**统一 orientation**:三个 exp 是**同一引擎、不同 beta** 下「第三方 server 插入」的不同角色,统一锚到 managed-agents 逆向的四角色 taxonomy([exp/managed-agents/reverse-engineering/](../managed-agents/reverse-engineering/managed-agents-third-party-server.md)):本 exp(CCR ingress)= **Role 4「backend impersonator-proxy」的数据面**(冒充 worker 连接的后端、`--sdk-url`+TLS 旁路接管);CCR ⊂ RC(控制面)。
+
 **总评**:第三方 CCR ingress **完全成立**——wake + content 通道整条归我们,能注入消息并驱动真实回合。
 唯 peer/channel 的**服务端断言 provenance** **不可伪造**:worker 入站层三条路径全把 origin 写死 `void 0`、
 根本不从 wire 读 origin,真 origin 只由进程内可信 send 工具用 harness 自己的 task 上下文盖章。
