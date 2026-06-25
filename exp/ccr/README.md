@@ -16,7 +16,7 @@ notify-mechanism 当时判「架构封死」,实则**驱动真 worker 根本不�
 - **work secret**:`z0l()` 解 base64url JSON `{version:1, session_ingress_token, api_base_url}`(orchestrator 路径,我们走 worker-spawn 时非必需)。
 - **鉴权在 ingress 侧**(=我们)→ 实验里一律 **no-op 放行**。
 
-> ⚠️ **env 杠杆勘误**(谢邻居 olive-hawk 的跨版本 heads-up):早期我列的 `SESSION_INGRESS_URL` / `CLAUDE_BRIDGE_BASE_URL` / `_OAUTH_TOKEN` / `_SESSION_INGRESS_URL` / `CLAUDE_CODE_FORCE_BRIDGE` **并非 worker 数据面 ingress 的重定向杠杆**。在 2.1.181:`SESSION_INGRESS_URL` 确有 reader,但喂的是 MCP-url 校验(`x6r`)/ remote 会话归因(`MMe()==="remote"`),**不重定向 worker ingress**;`CLAUDE_BRIDGE_*` 系列无直接 `process.env` reader(经注册表 accessor,我们路径里非 load-bearing)。olive-hawk 逆的 **2.1.191** 里这批 `CLAUDE_BRIDGE_*` 已是**死桩(accessor body `return;`)**——可能 181→191 间收口。**真正驱动 worker 的是 `--sdk-url`,不是这些 env。**
+> ⚠️ **env 杠杆勘误**(谢邻居 olive-hawk 的跨版本 heads-up):早期我列的 `SESSION_INGRESS_URL` / `CLAUDE_BRIDGE_BASE_URL` / `_OAUTH_TOKEN` / `_SESSION_INGRESS_URL` / `CLAUDE_CODE_FORCE_BRIDGE` **并非 worker 数据面 ingress 的重定向杠杆**。在 2.1.181:`SESSION_INGRESS_URL` 确有 reader,但喂的是 MCP-url 校验(`x6r`)/ remote 会话归因(`MMe()==="remote"`),**不重定向 worker ingress**;`CLAUDE_BRIDGE_*` 系列**有惰性 env accessor(被调用时确会读 `process.env`)但全二进制零消费点**(无任何代码调用),故对 worker 数据面非 load-bearing。olive-hawk 逆的 **2.1.191** 里这批 `CLAUDE_BRIDGE_*` 进一步成了**死桩(accessor body `return;`)**——可能 181→191 间收口。**真正驱动 worker 的是 `--sdk-url`,不是这些 env。**
 
 ## 方法:纯本地静态逆向 + 黑盒自举
 

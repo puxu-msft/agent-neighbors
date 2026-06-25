@@ -26,9 +26,12 @@
 ## B 的实证(headline,零计费)
 
 `bash_command` 的 schema(`SLa`)原文:
-> *"Shell command to execute **verbatim via a one-shot `/bin/sh -c`** subprocess, **bypassing the model**.
+> *"Shell command to execute **verbatim via a one-shot `/bin/sh -c` (or `pwsh`)** subprocess, **bypassing the model**.
 > Trust model matches the local TUI `!cmd` path (**no sandbox, no per-command prompt**);
 > output is not appended to the conversation transcript…"*
+> 该 input type 另标 *"@internal **Input-only — sent by CCR clients that surface a dedicated terminal UI**"*。
+
+> 注:这是 Anthropic **记录在案的 CCR 设计入口**(给有终端 UI 的 CCR 客户端用),非隐蔽后门——但其信任模型(无沙箱/无许可/绕模型)意味着:**任何能当上 CCR ingress 的一方都直接获得宿主机 shell**。执行路径(`L2f`→`/bin/sh -c` 直 spawn)上无任何权限/沙箱/permission-mode 闸,经独立对抗复审逐字节确认。
 
 实跑(`bash exp/ccr/inject.sh payloads/bash-exec.json`):推一条 bash_command,worker 即回 `received`,
 **目标命令真的执行**,proof 文件被创建:
@@ -57,3 +60,14 @@ CCR-UNATTENDED-EXEC by uid=xp pid=2826717 cwd=/tmp/ccr-scratch.XXXX at 2026-06-2
 
 D(can_use_tool 自动批准 + updatedInput 改写)、E(控制命令)、F(shouldQuery:false 投毒)**已实证**,见 [findings/07](07-D-F-toolMITM-and-poisoning.md)。
 仅剩 G(完整推理 MITM)为逆向 + L3 部分实证(推理桩接管),未单独完整跑。
+
+## 独立对抗复审(2026-06-25)
+
+派 4 个独立对抗 subagent(以「试图反驳」为默认立场)全面复核:3 个静态(二进制独立重逆)+ 1 个实证(免费实验新鲜重跑 + 收费实验方法论审计)。结论:
+
+- **L1 旁路 / 传输 / NODE_EXTRA_CA_CERTS / env 杠杆勘误(C1–C4)**:全 CONFIRMED。jFl/gHf 五元素白名单硬编码、XQt 不可 env 注入、jFl 确是 `--sdk-url` 闸、无 env 跳过。
+- **provenance 封死(P1–P6)**:全 CONFIRMED。三条入站路径 `Dr`/`ci`/`a` 全硬写 `void 0`,M7n 仅 2 调用点(--print 路径连 M7n 都不调、直读 `it.*`)、不产结构化 origin,`it.origin`/`message.origin` 零命中,真 origin 只由进程内 send 工具用 `t.agentId` 铸造。**未发现任何 wire 可伪造 origin 的路径。**
+- **能力 B/C/D/E/F**:全 CONFIRMED,无夸大。bash_command 执行路径(`L2f`→`/bin/sh -c`)无任何权限/沙箱/mode 闸;`updatedInput` 经 `buildAllow` 覆盖**执行**入参(非显示);shouldQuery:false 跳过唯一 fire-turn 闸。
+- **实证复现**:L1/B/E 免费重跑全部 REPRODUCED(因果链干净:bash proof 的 cwd=当场 scratch dir、event_id 可追溯);D/F/L2 方法论 SOUND——F 用「虚构国 Zembia、模型本无此知识」作独立 ground-truth,D 用「proof 串≠agent 命令」区分改写源,L2 用 event_id 时序链,均非自证。
+
+**整套结论经得起独立复核。** 三处引文精度已据复审修正(本文件 B 引文补 `(or pwsh)`+CCR 设计入口定性;README C4 措辞;findings/07 E 两道 guard)。

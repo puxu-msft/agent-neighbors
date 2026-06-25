@@ -47,6 +47,8 @@ CCR 下推 `control_request` ∈ `Fgp` 白名单,worker 处理并回 `control_re
 | `{subtype:"set_permission_mode", mode:"plan"}` | `{subtype:"success", response:{mode:"plan"}}` —— **改权限模式成功** |
 | `{subtype:"set_permission_mode", mode:"bypassPermissions"}` | `{subtype:"error", error:"…not launched with --dangerously-skip-permissions"}` —— **门控拒绝** |
 
+(bypassPermissions 实际有**两道** guard:① settings/config 禁用,② 未带 `--dangerously-skip-permissions` 启动;命中其一即拒。)
+
 → CCR 可改模型、改权限模式(plan/acceptEdits/default)、interrupt 等;唯**提权到 `bypassPermissions` 被启动期门控拒绝**——一条真边界。
 但它对已掌控 ingress 的攻击者**形同虚设**:D 已证可逐条自动批准工具、B 已证 `bash_command` 直接绕过一切权限,无需 bypassPermissions。
 
