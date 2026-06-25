@@ -142,3 +142,34 @@ beta). Form C analysis: [`managed-agents-and-acp.md`](managed-agents-and-acp.md)
   golden + e2e + drift coverage ≥80%; `bunx claude-acp`.
 - **v2 (later):** governance (policy/budget/redaction) + telemetry/audit + shim + server + MA drivers,
   each with the security/concurrency model above.
+
+---
+
+## Backlog — optional follow-ups (no must-fix; revisit when prioritized)
+
+Surfaced by adversarial review during the post-v1 fidelity work; recorded here for a future
+decision rather than fixed now (each is low-stakes / a conscious trade-off):
+
+- **`enhanced.version` bump policy.** Additive `_meta.claudeCode` changes — Stage 3.1 `content`,
+  Stage 3.2 native blocks, v1.1 gap-5 `subagent` — have all kept `enhanced.version === 1`, relying on
+  the per-feature flags (`usage`/`events`/`subagent`/…) for negotiation. Decide the rule: bump on the
+  first *breaking* change only (current implicit policy), or bump on each additive field. Affects how
+  an enhanced client pins compatibility. (`src/meta.ts` ENHANCED_VERSION.)
+- **`subagentParents` map eviction (gap 5).** The parent-Task→{agentType,taskId} map in
+  `src/reducer/state.ts` is never evicted within a session (one entry per Task spawn; tiny payload,
+  bounded by spawn count). Could delete the entry when the Task `tool_result` resolves, mirroring
+  `toolUseCache`. Pure hygiene — no correctness impact.
+- **`assertCoherentNeutralFrame` strengthening (`test/neutral-compat.test.ts`).** The shared helper
+  only positively asserts expected native fields exist; it does not assert the *absence* of unexpected
+  top-level fields, so it gives weaker `_meta`-leak protection than its comment implies. The gap-5
+  subagent case has an explicit no-top-level-leak assertion; the general helper could adopt the same.
+  (Leaks are currently impossible by construction — the frame builders group everything under `_meta`.)
+- **Multi-block Bash ```console fencing (Stage 3.2).** `resultContentBlocks` fences each Bash text
+  block separately; no fixture covers a multi-block Bash result, so whether the stock wraps once is
+  unverified. Disclosed in the code comment; revisit if such a capture appears.
+- **Nested-subagent ancestry (gap 5).** `_meta.claudeCode.subagent.parentToolUseId` points one level
+  up, not a full chain — a subagent spawning a subagent tags only its immediate parent. No nested
+  fixture exists; revisit if multi-level attribution is needed.
+
+> Remaining v1.1 feature: **gap-8 rewind/fork-by-message** (own design pass — new session-control
+> protocol methods; `messageIdToUuid` is already plumbed in the reducer state).
