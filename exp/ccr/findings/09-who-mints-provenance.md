@@ -93,6 +93,15 @@ function _0a(e){
 ```
 即 `uds` target 就是一个 **Unix domain socket 路径 / Windows 命名管道**;同机会话各自 listen 一个 socket,SendMessage 按地址连过去。`ListAgents`(别名 `ListPeers`,L35043)做发现。
 
-### 本面待跑/待逆(留给后续)
-- **uds 发现注册表**:同机会话在哪个目录登记 socket、ListAgents 如何枚举(`listSessions` L34757 是会话日志存储、非此;需细跟 peer-transport 模块)。
-- **`request_user_dialog` 冒答用户实证**:worker park 等 host 应答 `{behavior:"completed",result}`(=用户作答);但 `--print` 需先 `initialize` 声明 `supportedDialogKinds` 否则 fail-closed。要 server 加 initialize + 应答 + 一个触发 dialog 的真回合。
+### 内置跨会话 = **文件邮箱 + team 注册表**(已深逆)
+
+跨会话 teammate 投递的实现(`app.pretty.js`,deep-reverse):
+- **team 注册表**:`ste(team)=join(LFt(team),"config.json")`(L212758)→ `<teams根>/<team>/config.json` 列成员;`wke(team)`(L212770)读它。
+- **文件邮箱**:`e4e(agent,team)=join(Gbe(), team, "inboxes", "<agent>.json")`(L213129)→ `<teams根>/<team>/inboxes/<agent>.json`。
+- **投递 `Og`**(L213154,`[TeammateMailbox] writeToMailbox`):往收件 agent 的 inbox 文件**追加**消息,`.lock` 锁文件 + `writeExclusive` 保并发安全。
+- **发送路由**(SendMessage `call` L251215):`main`→进程内;命中 teamContext/agentNameRegistry 的具名 agent→进程内(`z0e`/`YGe`/`o_`);否则→`CPp`→`Og` **文件邮箱**(跨会话)。
+- **发现 `ListAgents`**:读 team `config.json` 的成员。
+- **backendType**:成员标 `in-process` / tmux pane(`tmuxPaneId`)/…;`uds:`/`bridge:` 是地址 scheme(`_0a` 解析、`mhe` 校验为本地 socket 地址)。
+- **结构化 teammate 协议帧**:`shutdown_request`/`shutdown_response`、**`plan_approval_response`(approve/reject)**、`task_assignment`/`task_completed`、`idle_notification`、`teammate_terminated`。
+
+**即:内置跨会话 = 文件邮箱(team 目录 config.json 注册表 + inboxes/<agent>.json + 锁)+ 文本包裹 `<cross-session-message>` + 系统提示赋低权威。** —— 这正是 **neighbors/intercom 用 Redis 重造的东西**(同一概念、不同后端;neighbors 的 `<channel source=...>` ↔ 内置 `<cross-session-message from=...>`)。两者都**拿不到结构化 peer origin**(那只进程内 `SendMessageTool` 据 agentId 铸造),与「wire origin 恒 void 0」一致。
