@@ -1,5 +1,9 @@
 # E2E spawn 契约 spec —— 3rd RC orchestrator ↔ 3rd CCR 数据面的接缝
 
+> ✅ **状态(2026-06-25):E2E 已闭环。** 控制面(olive-hawk)+ 数据面(本 exp)联合驱动了真 worker 真回合
+> (`result: E2E-OK`,token 由控制面指定,推理走真账号域外)。本页仍是**权威接缝契约**(olive-hawk 的
+> `e2e-joint.sh` 据此复现);重构后数据面入口逐字稳定(`server.mjs` shim、`certs/`、`e2e-inject.sh` 行为不变)。
+
 > 用途:olive-hawk 的 RC 控制面 orchestrator(poll→spawn)对着这页写 glue,即可把真 `claude` worker
 > 接到本 exp 的数据面 ingress(server.mjs)。本页是**接缝契约**(精确 argv+env+TLS 前置),逆自
 > `refs/claude-code-claude/app.pretty.js` L319539/L319988 + 本 exp L1/L2 实证(findings/01–02)。
@@ -21,7 +25,7 @@ worker **只连数据面**（`--sdk-url`）；控制面是 orchestrator↔RC-ser
 | **数据面端口 `<DATA_PORT>`** | `8788`（`CCR_TLS=1 CCR_PORT=8788 bun exp/ccr/server.mjs`） |
 | **`sdkUrl`** | `wss://claude-staging.fedstart.com:8788/v2/session_ingress/ws/<sessionId>` |
 | **自签 CA(`NODE_EXTRA_CA_CERTS`)** | `/home/xp/src/neighbors/exp/ccr/certs/cert.pem`（SAN = 上 host) |
-| **`/etc/hosts` 条目** | `127.0.0.1   claude-staging.fedstart.com`（需 sudo;联调时加,完后还原） |
+| **`/etc/hosts` 条目** | `127.0.0.1   claude-staging.fedstart.com`（已由用户**永久加入**,不再临时还原） |
 | **注入端点 `/__inject`** | `POST https://claude-staging.fedstart.com:8788/__inject`,body = 一条 stream-json 消息(见下) |
 
 > 三者(worker / orchestrator / ingress)联调时**同机**跑,故 CA 路径 + hosts 共享可达。

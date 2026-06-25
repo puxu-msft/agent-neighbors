@@ -43,4 +43,4 @@
 
 - **抽取法**:用 `extract-bundle.mjs` 把整段 CJS 抽成带行号 `app.pretty.js`,**勿用字节窗口 `ctx.sh`**(后者曾致一处 dispatcher 误判,见 findings/10)。
 - **复核**:关键结论均派独立对抗 subagent(以「试图反驳」为默认)复核;承重结论附 `app.pretty.js` 行号。
-- **隔离**:实验用临时 `CLAUDE_CONFIG_DIR` + scratch cwd + 测试 namespace + dummy token + localhost,不污染真实环境。`/etc/hosts` 的 approved-host 重定向实验后还原。
+- **隔离**:实验用临时 `CLAUDE_CONFIG_DIR` + scratch cwd + 测试 namespace + dummy token + localhost,不污染真实环境。`/etc/hosts` 的 approved-host(`claude-staging.fedstart.com → 127.0.0.1`)已由用户**永久加入**。
