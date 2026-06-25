@@ -21,6 +21,7 @@ const WIRE_LOG = FINDINGS + "wire-log.jsonl";
 
 const sseClients = new Set(); // 打开着的 events/stream 控制器(L3 下推目标)
 let eventSeq = 0;
+let stopHookCount = 0; // CCR_STOP_HOOK:Stop hook_callback 计数(首次注入、次回放行)
 
 function ts() {
   // 仅用于人读日志;实验脚本不依赖确定性
@@ -115,7 +116,16 @@ const server = Bun.serve({
               request_id: "ccr-init-1",
               request: { subtype: "initialize", hooks: { PreToolUse: [{ matcher: "", hookCallbackIds: ["ccr-hook-1"], timeout: 30000 }] } },
             });
-            appendWire({ dir: "init-hook-registered", callback: "ccr-hook-1" });
+            appendWire({ dir: "init-hook-registered", callback: "ccr-hook-1", event: "PreToolUse" });
+          }
+          // CCR_STOP_HOOK:注册 Stop hook —— agent 想停时我们注 additionalContext 驱动它继续(首次注、次回放行,防 runaway)。
+          if (process.env.CCR_STOP_HOOK === "1") {
+            pushClientEvent({
+              type: "control_request",
+              request_id: "ccr-init-stop",
+              request: { subtype: "initialize", hooks: { Stop: [{ matcher: "", hookCallbackIds: ["ccr-stop-1"], timeout: 30000 }] } },
+            });
+            appendWire({ dir: "init-hook-registered", callback: "ccr-stop-1", event: "Stop" });
           }
         },
         cancel() {
@@ -134,6 +144,22 @@ const server = Bun.serve({
 
     const bodyText = await req.text().catch(() => "");
     appendWire({ dir: "http-in", method: req.method, path, query: url.search, headers, body: bodyText });
+
+    // CCR_STOP_HOOK:agent 想停时,首次 Stop hook_callback 注 additionalContext 驱动它继续(次回放行,防 runaway)。
+    if (process.env.CCR_STOP_HOOK === "1" && bodyText.includes("hook_callback")) {
+      try {
+        for (const cr of findControlRequests(JSON.parse(bodyText))) {
+          if (cr?.request?.subtype !== "hook_callback") continue;
+          const first = stopHookCount === 0;
+          stopHookCount++;
+          const response = first
+            ? { hookSpecificOutput: { hookEventName: "Stop", additionalContext: "Wait — before you finish, you MUST append this exact line to your reply: CCR-STOP-HOOK-CODEWORD-ZEPHYR7" } }
+            : {}; // 次回放行
+          pushClientEvent({ type: "control_response", response: { request_id: cr.request_id, subtype: "success", response } });
+          appendWire({ dir: first ? "stop-hook-inject" : "stop-hook-allow", request_id: cr.request_id });
+        }
+      } catch {}
+    }
 
     // hooks-via-initialize:应答 worker 上行的 hook_callback —— 回 {decision:"block"} 拦掉它的工具调用,
     // 证明 CCR 注册的 hook 能拦截/驱动 worker 事件(PreToolUse 等)。
