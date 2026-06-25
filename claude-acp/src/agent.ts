@@ -23,6 +23,11 @@ interface Session {
   /** The SDK session id (from system:init), used to resume on the next prompt. */
   sdkSessionId: string | undefined;
   abort: AbortController | undefined;
+  /** ACP messageId → SDK message uuid, accumulated across the session's prompts so
+   *  fork/rewind can resolve a client-cited messageId to the uuid the SDK levers
+   *  key on (gap 8). Persistent per-session — the per-prompt reducer state aliases
+   *  this instance, so the reducer keeps populating it (`reduce.ts` handleAssistant). */
+  messageIdToUuid: Map<string, string>;
 }
 
 /**
@@ -46,7 +51,12 @@ export function createAgent(connection: TurnConnection): Agent {
 
     newSession(params: NewSessionRequest): NewSessionResponse {
       const sessionId = randomUUID();
-      sessions.set(sessionId, { cwd: params.cwd, sdkSessionId: undefined, abort: undefined });
+      sessions.set(sessionId, {
+        cwd: params.cwd,
+        sdkSessionId: undefined,
+        abort: undefined,
+        messageIdToUuid: new Map(),
+      });
       return { sessionId };
     },
 
@@ -62,6 +72,9 @@ export function createAgent(connection: TurnConnection): Agent {
       const text = extractPromptText(params.prompt as Array<{ type?: string; text?: string }>);
       const state = createInitialState();
       state.cwd = session.cwd;
+      // gap 8: alias the persistent per-session map so the reducer's messageId→uuid
+      // writes survive the prompt (for later fork/rewind resolution).
+      state.messageIdToUuid = session.messageIdToUuid;
 
       const abort = new AbortController();
       session.abort = abort;
