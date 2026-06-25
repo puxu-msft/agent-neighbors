@@ -69,10 +69,11 @@ async function asAlias(alias, sid, fn) {
 // ── list（一站式概览：同伴 + 活动锁 + 我的房间；空区块整块略）──
 t('list 空态：无同伴时同伴区块走空态文案，且不渲染锁/房间区块（行为）', async () => {
   const r = await handlers.list({})
-  assert.match(r, /在线同伴：/, '恒有同伴区块头')
+  assert.match(r, /### 在线同伴/, '恒有同伴区块（markdown ### 子标题）')
+  assert.match(r, /^## /m, '顶层 markdown 标题')
   assert.ok(r.includes(noPeers()), '无同伴 → 空态文案')
-  assert.ok(!r.includes('活动资源锁：'), '无锁 → 略锁区块')
-  assert.ok(!r.includes('我的房间：'), '无 sid → 略房间区块')
+  assert.ok(!r.includes('### 活动资源锁'), '无锁 → 略锁区块')
+  assert.ok(!r.includes('### 我的房间'), '无 sid → 略房间区块')
 })
 t('list 把在线同伴逐行列出（结构：每同伴一行）', async () => {
   await registerActive('jade-owl', 's2')
@@ -153,18 +154,18 @@ t('lock acquire 非法 path → 抛错', async () => {
 // ── list 的「活动资源锁」区块（原 lock_list 工具并入 list；lock_list 已移除）──
 t('list 无锁时不含活动资源锁区块（行为：空块略）', async () => {
   const r = await asAlias('amber-fox', 'sA', () => handlers.list({}))
-  assert.ok(!r.includes('活动资源锁：'), '无锁 → 不渲染锁区块')
+  assert.ok(!r.includes('### 活动资源锁'), '无锁 → 不渲染锁区块')
 })
-t('list 活动资源锁区块行骨架（- resource ← holder；含 note / 无 note 两支）', async () => {
+t('list 活动资源锁区块行骨架（- `resource` ← holder；含 note / 无 note 两支）', async () => {
   await asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'acquire', path: 'src/auth', note: '改登录' }))
   const withNote = await asAlias('amber-fox', 'sA', () => handlers.list({}))
-  assert.match(withNote, /活动资源锁：/, '有锁 → 渲染锁区块头')
-  assert.ok(withNote.split('\n').some((l) => /^- src\/auth ← amber-fox/.test(l)), '结构：- resource ← holder')
+  assert.match(withNote, /### 活动资源锁/, '有锁 → 渲染锁区块（markdown ### 子标题）')
+  assert.ok(withNote.split('\n').some((l) => /^- `src\/auth` ← amber-fox/.test(l)), '结构：- `resource`(行内代码) ← holder')
   assert.match(withNote, /改登录/, 'note 透传呈现')
   await asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'release', path: 'src/auth' }))
   await asAlias('amber-fox', 'sA', () => handlers.lock({ action: 'acquire', path: 'src/db' }))
   const noNote = await asAlias('amber-fox', 'sA', () => handlers.list({}))
-  assert.ok(noNote.split('\n').some((l) => /^- src\/db ← amber-fox/.test(l)), '无 note 行结构')
+  assert.ok(noNote.split('\n').some((l) => /^- `src\/db` ← amber-fox/.test(l)), '无 note 行结构')
 })
 
 // ── send-core 报错（group B2）──

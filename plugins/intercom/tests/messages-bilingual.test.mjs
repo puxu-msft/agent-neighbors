@@ -92,15 +92,17 @@ test('simple functions: destructured params, vars wired, branch differs', () => 
 // ════════ Eta 装配块：结构性断言（合成输入，不钉中文措辞——文本自由可改） ════════
 import { listBlock, queryBlock, deliverBatch, personaBlock } from '../lib/messages.mjs'
 
-test('listBlock: structure — anchor+同伴头同行，每同伴一行（可选 label / null-text 占位），空锁/空房间区块整块略', () => {
-  const out = listBlock({ anchor: 'A|', peers: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }], peersEmpty: 'EMPTY', lockRows: [], roomRows: [] })
+test('listBlock: structure — ## 顶层标题 + ### 在线同伴 每同伴一行（可选 label / null-text 占位），空锁/空房间区块整块略', () => {
+  const out = listBlock({ now: 0, peers: [{ alias: 'aa', text: 't1', label: '5m' }, { alias: 'bb', text: null, label: null }], peersEmpty: 'EMPTY', lockRows: [], roomRows: [] })
+  assert.ok(out.startsWith('## '), 'markdown 顶层标题')
+  assert.match(out, /### 在线同伴/, '同伴 ### 子标题')
   const lines = out.split('\n')
-  assert.ok(lines[0].startsWith('A|')) // anchor 前缀（与同伴头同行）
-  for (const v of ['aa', 't1', '5m']) assert.ok(lines[1].includes(v)) // 行1 字段接线
-  assert.ok(lines[2].includes('bb'))
-  assert.ok(!lines[2].includes('5m')) // label 缺省 → 不带 label
-  assert.ok(lines[2].length > 'bb'.length + 2) // text 缺省 → 仍有占位内容（非空，措辞不钉）
-  assert.ok(!out.includes('活动资源锁：') && !out.includes('我的房间：'), '空锁/空房间 → 整块略')
+  const aa = lines.find((l) => l.includes('aa'))
+  for (const v of ['aa', 't1', '5m']) assert.ok(aa.includes(v)) // 行字段接线
+  const bb = lines.find((l) => l.includes('bb'))
+  assert.ok(!bb.includes('5m')) // label 缺省 → 不带 label
+  assert.ok(bb.length > 'bb'.length + 2) // text 缺省 → 仍有占位内容（非空，措辞不钉）
+  assert.ok(!out.includes('### 活动资源锁') && !out.includes('### 我的房间'), '空锁/空房间 → 整块略')
 })
 
 test('deliverBatch: structure — head, one line per msg, reminder tail (synthetic)', () => {
@@ -109,7 +111,7 @@ test('deliverBatch: structure — head, one line per msg, reminder tail (synthet
 
 test('listBlock: 同伴空→peersEmpty 文案；活动锁/我的房间区块各一行装配（合成输入，行格式骨架）', () => {
   const out = listBlock({
-    anchor: 'A|', peers: [], peersEmpty: 'EMPTY-PEERS',
+    now: 0, peers: [], peersEmpty: 'EMPTY-PEERS',
     lockRows: [
       { resource: 'rr', ns: 'path', holder: 'hh', state: 'ss', note: 'nn', subscribers: ['sub1'] },
       { resource: 'r2', ns: 'op', holder: 'h2', state: 's2', note: null, subscribers: [] },
@@ -121,7 +123,7 @@ test('listBlock: 同伴空→peersEmpty 文案；活动锁/我的房间区块各
   })
   assert.ok(out.includes('EMPTY-PEERS'), '同伴空 → peersEmpty 文案')
   // 活动锁区块：每锁一行，含 resource/holder/state、可选 note、订阅者；op 命名空间带 op: 前缀
-  assert.match(out, /活动资源锁：/)
+  assert.match(out, /### 活动资源锁/)
   const lockLine1 = out.split('\n').find((l) => l.includes('rr'))
   for (const v of ['rr', 'hh', 'ss', 'nn', 'sub1']) assert.ok(lockLine1.includes(v))
   const lockLine2 = out.split('\n').find((l) => l.includes('r2'))
@@ -129,15 +131,17 @@ test('listBlock: 同伴空→peersEmpty 文案；活动锁/我的房间区块各
   assert.ok(!lockLine2.includes('nn'), 'note 缺省 → 不带')
   assert.ok(lockLine2.includes('op:'), 'op 命名空间前缀')
   // 我的房间区块：每房间一行，含 rid/描述/成员数；closed → 标记
-  assert.match(out, /我的房间：/)
+  assert.match(out, /### 我的房间/)
   const roomFoo = out.split('\n').find((l) => l.includes('foo'))
   for (const v of ['foo', 'd1', '3']) assert.ok(roomFoo.includes(v))
   const roomBar = out.split('\n').find((l) => l.includes('bar'))
   assert.ok(roomBar.includes('已解散'), 'closed → 标记')
 })
 
-test('queryBlock: structure — anchor + one line per msg (synthetic)', () => {
-  assert.deepEqual(queryBlock({ anchor: 'A|', lines: ['x', 'y'], footer: '' }).split('\n'), ['A|', 'x', 'y'])
+test('queryBlock: structure — ## 标题 + one list item per msg (synthetic)', () => {
+  const out = queryBlock({ now: 0, lines: ['x', 'y'], footer: '' }).split('\n')
+  assert.ok(out[0].startsWith('## '), 'markdown 顶层标题')
+  assert.deepEqual(out.slice(1), ['- x', '- y'], '每条一个 `- ` 列表项')
 })
 
 test('lockWaitTimedOut: structure — resource + ns prefix + retry-acquire command (functional contract)', () => {
@@ -159,7 +163,7 @@ test('personaBlock: structure — alias wired, tool names listed, replyNote+anch
 
 test('en fallback: lang=en renders all blocks without throw (en pending → zh)', () => {
   withLang('en', () => {
-    assert.doesNotThrow(() => listBlock({ anchor: 'A', rows: [{ alias: 'a', text: 't', label: null }] }))
+    assert.doesNotThrow(() => listBlock({ now: 0, peers: [{ alias: 'a', text: 't', label: null }], peersEmpty: 'E', lockRows: [], roomRows: [] }))
     assert.doesNotThrow(() => deliverBatch({ head: 'H', lines: ['l'], reminder: 'R' }))
     assert.doesNotThrow(() => sentP2p({ from: 'a', to: 'b', id: '1', expects_reply: true, online: true }))
     assert.doesNotThrow(() => sentP2p({ from: 'a', to: 'b', id: '1', expects_reply: false, online: false }))

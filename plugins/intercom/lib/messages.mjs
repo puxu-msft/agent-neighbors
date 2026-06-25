@@ -35,8 +35,12 @@ const renderBlock = (compiled, data) => pick(compiled).call(eta, data)
 // ════════ 跨面共享原语（多个 surface 复用） ════════
 // "当前时间"锚点：list/query 渲染时取 fresh now 的统一前缀
 //（注：deliver 用"（当前 X）"、persona 用"会话启动时间 X"，格式各异、不共用此函数）。
-export const currentTimeAnchor = (now) => L({ zh: `当前时间 ${nowStamp(now)}。`, en: null })
 export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'broadcast' 的收件方显示名（query 与 deliver 共用）
+// markdown 层级标题（list/list_rooms/query_room/query 概览/查询接口共用）：
+//   - mdHeading：每次工具调用一个顶层 `## <标题> · <时间戳>`（标题由调用方按语言预选、传 localized 串；## / · 语言中性，故不再 L 包裹）。
+//   - mdSubHeading：list 内部多区块的 `### <区块名>`。层级靠 markdown 标题，行靠列表（- ）+ 行内 **粗体**/`代码`/_斜体_ 表达。
+export const mdHeading = (title, now) => `## ${title} · ${nowStamp(now)}`
+export const mdSubHeading = (title) => `### ${title}`
 
 // ════════ 工具/服务描述（registerTool） ════════
 export const descSend = () => ({
@@ -95,40 +99,42 @@ export const unknownIdentity = (input) => L({ zh: `未知身份 "${input}"：既
 // —— list：一站式态势概览（同伴 + 活动锁 + 我的房间）。空态 / 注册表失效降级 / 三区块装配 ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })
 export const registryStale = () => L({ zh: '（在线同伴探测机制可能已失效：注册表里有会话文件但均无法识别（Claude Code 升级更改了格式？）。同伴消息的收发不受影响；若持续，请更新 intercom 插件。）', en: null })
-// 三区块行格式 = 具名双语 helper；区块头文案各一具名 helper；装配在 listBlock（条件略空块）。
+// 三区块行格式 = 具名双语 helper；区块名各一具名 helper；装配在 listBlock（### 子标题 + 行，条件略空块）。
 const listPeerRow = ({ alias, text, label }) => L({
-  zh: `- ${alias}：${text ?? '（无任务简述）'}${label ? `（${label}）` : ''}`,
+  zh: `- **${alias}** — ${text ?? '（无任务简述）'}${label ? ` _(${label})_` : ''}`,
   en: null,
 })
 // 我的房间行（list 的房间区块；全是「我在内」故不标 [我在内]，但保留「已解散」标记）。
 const myRoomRow = ({ rid, description, count, closed }) => L({
-  zh: `- #${rid}${closed ? '（已解散）' : ''}：${description || '（无描述）'}　成员 ${count}`,
+  zh: `- **#${rid}**${closed ? '（已解散）' : ''} — ${description || '（无描述）'} · 成员 ${count}`,
   en: null,
 })
 // 待处理消息摘要行（list 的待处理区块）：未读私信/房间计数 + 其中期待回应数。最近 N 条由 recentLines 续在其后（具名 queryLine 渲染、带 #短号）。
 const pendingSummaryLine = ({ inboxCount, roomCount, expectsReplyCount }) => L({
-  zh: `未读私信 ${inboxCount}、未读房间 ${roomCount}${expectsReplyCount ? `（其中 ${expectsReplyCount} 条期待回应）` : ''}`,
+  zh: `未读私信 ${inboxCount} · 未读房间 ${roomCount}${expectsReplyCount ? `（其中 ${expectsReplyCount} 条期待回应）` : ''}`,
   en: null,
 })
 const listSectionHeads = () => ({
-  peers: L({ zh: '在线同伴：', en: null }),
-  pending: L({ zh: '待处理消息：', en: null }),
-  locks: L({ zh: '活动资源锁：', en: null }),
-  rooms: L({ zh: '我的房间：', en: null }),
+  peers: L({ zh: '在线同伴', en: null }),
+  pending: L({ zh: '待处理消息', en: null }),
+  locks: L({ zh: '活动资源锁', en: null }),
+  rooms: L({ zh: '我的房间', en: null }),
 })
-// listBlock：anchor + 四区块（同伴必有；待处理/活动锁/我的房间为空则整块略）。每块 = 区块头 + 行（具名 helper 预渲染 join）。
+// listBlock：`## 态势概览 · 时间` 顶层标题 + 四区块（同伴必有；待处理/活动锁/我的房间为空则整块略）。每块 = `### 区块名` + 行（具名 helper 预渲染 join）。
 // peersEmpty 由 handler 供（无同伴时的文案，handler 据 registryLooksStale 选 noPeers/registryStale），故 list 永远至少有同伴区块。
 // pending（只读、不动游标）：handler 经 collectUnreadSummary 算未读计数 + 最近 3 条（queryLine 预渲染、带 #短号便于和自动投递对账判重复）。
-export const listBlock = ({ anchor, peers, peersEmpty, lockRows, roomRows, pending }) => {
+export const listBlock = ({ now, peers, peersEmpty, lockRows, roomRows, pending }) => {
   const head = listSectionHeads()
+  const section = (title, body) => `${mdSubHeading(title)}\n${body}`
   const peersBody = (peers && peers.length) ? peers.map(listPeerRow).join('\n') : peersEmpty
-  const blocks = [`${head.peers}\n${peersBody}`]
+  const blocks = [section(head.peers, peersBody)]
   if (pending && (pending.inboxCount || pending.roomCount)) {
-    blocks.push(`${head.pending}\n${[pendingSummaryLine(pending), ...pending.recentLines].join('\n')}`)
+    // 摘要行（prose，无 bullet）+ 最近 N 条（queryLine 预渲染，加 `- ` 列表前缀）。
+    blocks.push(section(head.pending, [pendingSummaryLine(pending), ...pending.recentLines.map((l) => `- ${l}`)].join('\n')))
   }
-  if (lockRows && lockRows.length) blocks.push(`${head.locks}\n${lockRows.map(lockListRow).join('\n')}`)
-  if (roomRows && roomRows.length) blocks.push(`${head.rooms}\n${roomRows.map(myRoomRow).join('\n')}`)
-  return `${anchor}${blocks.join('\n\n')}`
+  if (lockRows && lockRows.length) blocks.push(section(head.locks, lockRows.map(lockListRow).join('\n')))
+  if (roomRows && roomRows.length) blocks.push(section(head.rooms, roomRows.map(myRoomRow).join('\n')))
+  return `${mdHeading(L({ zh: '态势概览', en: null }), now)}\n\n${blocks.join('\n\n')}`
 }
 
 // —— status：过长 / 成功 ——
@@ -158,13 +164,8 @@ export const queryLine = ({ ref, from, to, label, replyRef, body }) => L({
   zh: `[#${ref} ${from}→${to}${label ? ` · ${label}` : ''}${replyRef ? ` ↩#${replyRef}` : ''}] ${body}`,
   en: null,
 })
-// queryBlock：anchor + 每条一行 + 可选页脚（footer 已含前导换行或空串，由装配函数拼）。
-const QUERY_TPL = compilePair({
-  zh: `<%= it.anchor %>
-<%= it.body %><%= it.footer %>`,
-  en: null,
-})
-export const queryBlock = ({ anchor, lines, footer }) => renderBlock(QUERY_TPL, { anchor, body: lines.join('\n'), footer: footer ? `\n${footer}` : '' })
+// queryBlock：`## 消息历史 · 时间` 标题 + 每条一行（queryLine 预渲染，装配层加 `- ` 列表前缀，queryLine 契约骨架不变）+ 可选页脚。
+export const queryBlock = ({ now, lines, footer }) => `${mdHeading(L({ zh: '消息历史', en: null }), now)}\n${lines.map((l) => `- ${l}`).join('\n')}${footer ? `\n${footer}` : ''}`
 // 分页页脚：按方向给下一页锚点提示。
 export const queryPageFooter = ({ dir, channel, ref }) => L({
   zh: dir === 'after' ? `更新 → query(channel="${channel}", after="${ref}")` : `更早 → query(channel="${channel}", before="${ref}")`,
@@ -205,9 +206,9 @@ export const lockReleaseWakeBody = ({ resource, ns, from }) => L({ zh: `🔓 ${f
 export const lockWaitAborted = ({ resource, ns }) => L({ zh: `⏹️ 等待 ${ns === 'op' ? 'op:' : ''}${resource} 已被取消（超时或中断）；订阅已清。可重发 lock(wait) 继续等；若需长期等待，考虑在后台任务里运行并用 TaskOutput 轮询。`, en: null })
 
 // —— 活动锁行格式（lockListRow）：由 list 的「活动资源锁」区块复用装配（lock_list 工具已并入 list）。
-//    行 = `- [op:]资源 ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ONLINE/DEAD 是协调依赖，勿丢。
+//    行 = `- ` + `[op:]资源`（反引号包，markdown 行内代码）` ← 持有者（存活态[；备注]）[　订阅者：…]`；存活态 ONLINE/DEAD 是协调依赖，勿丢。
 const lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
-  zh: `- ${ns === 'op' ? 'op:' : ''}${resource} ← ${holder}（${state}${note ? `；${note}` : ''}）${subscribers && subscribers.length ? `　订阅者：${subscribers.join('、')}` : ''}`,
+  zh: `- \`${ns === 'op' ? 'op:' : ''}${resource}\` ← ${holder}（${state}${note ? `；${note}` : ''}）${subscribers && subscribers.length ? `　订阅者：${subscribers.join('、')}` : ''}`,
   en: null,
 })
 
@@ -219,8 +220,8 @@ export const descListRooms = () => ({
     search: L({ zh: '可选：子串过滤（大小写不敏感），匹配房间 id 或描述。可与 as 叠加。', en: null }),
   },
 })
-export const descListRoomMembers = () => ({
-  summary: L({ zh: '列出某聊天室的成员（展示别名）。', en: null }),
+export const descQueryRoom = () => ({
+  summary: L({ zh: '查某聊天室的全员名册（非在线过滤——读成员集，含离线成员），每个成员标注在线/离线态。', en: null }),
   params: { room: L({ zh: '房间名（rid）。', en: null }) },
 })
 export const descManageRoom = () => ({
@@ -266,17 +267,17 @@ export const noRooms = () => L({ zh: '当前没有聊天室。', en: null })
 // 过滤后无匹配（as 视角/search 命中空集，与"一个房间都没有"区分，便于判断是过滤太窄还是真没房间）。
 export const noRoomsMatch = () => L({ zh: '没有匹配的聊天室（可调整 as 视角或 search 重试）。', en: null })
 const roomsRow = ({ rid, description, count, mine, closed }) => L({
-  zh: `- #${rid}${closed ? '（已解散）' : ''}：${description || '（无描述）'}　成员 ${count}${mine ? '　[我在内]' : ''}`,
+  zh: `- **#${rid}**${closed ? '（已解散）' : ''} — ${description || '（无描述）'} · 成员 ${count}${mine ? ' [我在内]' : ''}`,
   en: null,
 })
-const ROOMS_TPL = compilePair({ zh: `<%= it.anchor %>聊天室：
-<%= it.body %>`, en: null })
-export const roomsBlock = ({ anchor, rows }) => renderBlock(ROOMS_TPL, { anchor, body: rows.map(roomsRow).join('\n') })
-// list_room_members 空态 / 装配
+// roomsBlock：`## 聊天室 · 时间` 标题 + 每房一行。纯拼接（行 join 在装配函数）→ JS 模板字面。
+export const roomsBlock = ({ now, rows }) => `${mdHeading(L({ zh: '聊天室', en: null }), now)}\n${rows.map(roomsRow).join('\n')}`
+// query_room 空态 / 装配（成员名册，含离线；每行标在线/离线态）
 export const noRoomMembers = (rid) => L({ zh: `房间 #${rid} 当前没有成员。`, en: null })
-const ROOM_MEMBERS_TPL = compilePair({ zh: `<%= it.anchor %>#<%= it.rid %> 成员：
-<%= it.body %>`, en: null })
-export const roomMembersBlock = ({ anchor, rid, members }) => renderBlock(ROOM_MEMBERS_TPL, { anchor, rid, body: members.map((a) => `- ${a}`).join('\n') })
+// 成员行：alias + 存活态（与 list 同伴区块/锁区块同口径，复用 aliveStateBySid）。alias 解析不到（死会话残留）时由 handler 退回 sid。
+const roomMemberRow = ({ alias, alive }) => L({ zh: `- ${alias}（${alive ? '在线' : '离线'}）`, en: null })
+// roomMembersBlock：`## #<rid> 成员 · 时间` 标题 + 每成员一行。members = [{ alias, alive }]。
+export const roomMembersBlock = ({ now, rid, members }) => `${mdHeading(L({ zh: `#${rid} 成员`, en: null }), now)}\n${members.map(roomMemberRow).join('\n')}`
 
 
 // ════════ deliver / formatMessages（deliver.mjs：投递批推入会话上下文） ════════

@@ -18,9 +18,9 @@ import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID } from '../
 import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
-import { beat } from '../lib/heartbeat.mjs'
+import { beat, aliveStateBySid } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { currentTimeAnchor, descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descListRoomMembers, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descQueryRoom, descManageRoom, descUpdateRoomMembers, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomCreated, roomUpdated, roomClosedNow, roomReopened, roomMembersUpdated, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -194,7 +194,6 @@ export const handlers = {
   // list：一站式态势概览（同伴 + 活动锁 + 我的房间）。三区块装配，空区块（无锁/无房间）整块略。
   async list() {
     const now = Date.now()
-    const anchor = currentTimeAnchor(now)
     // ① 在线同伴（含自己；UI 层排除自己）。空 → registryLooksStale 选 registryStale / noPeers 文案。
     const peerList = await listWithStatus()
     const peers = peerList.map((x) => ({ alias: x.alias, text: x.text, label: timeLabel(x.statusTs, now) }))
@@ -229,7 +228,7 @@ export const handlers = {
         }
       }
     }
-    return listBlock({ anchor, peers, peersEmpty, lockRows, roomRows, pending })
+    return listBlock({ now, peers, peersEmpty, lockRows, roomRows, pending })
   },
   async status({ text }) {
     const from = await resolveAlias(sessionId(), aliasResolveBudget())
@@ -298,7 +297,7 @@ export const handlers = {
       label: timeLabel(m.ts, now), replyRef: m.reply_to ? shortRef(m.reply_to) : '', body: m.body,
     }))
     const footer = r.footerDir ? queryPageFooter({ dir: r.footerDir, channel, ref: r.footerRef }) : ''
-    return queryBlock({ anchor: currentTimeAnchor(now), lines, footer })
+    return queryBlock({ now, lines, footer })
   },
   // 合并的锁变更工具：一次授权即可 acquire/release/subscribe/unsubscribe（matched group，同风险等级）。查看活动锁用只读 list。
   // 目标 op/path 二选一由 canonicalizeTarget 在 handler 边界强制（恰一，挡空串/双填/全空 → illegalResource）。
@@ -340,19 +339,23 @@ export const handlers = {
       rows.push({ rid, description, count: await rs.memberCount(rid), mine: callerSid ? await rs.isMember(rid, callerSid) : false, closed: meta.closed === '1' })
     }
     if (rows.length === 0) return noRoomsMatch() // as 视角无房间 / search 滤空（与"一个房间都没有"区分）
-    return roomsBlock({ anchor: currentTimeAnchor(Date.now()), rows })
+    return roomsBlock({ now: Date.now(), rows })
   },
-  // list_room_members：列某房间成员（sid→alias 展示）。
-  async list_room_members({ room }) {
+  // query_room：查某房间全员名册（sid→alias 展示，含离线；每成员标在线/离线态——复用 aliveStateBySid，与 list 同伴/锁区块同口径）。
+  async query_room({ room }) {
     const rid = assertRoomRid(room)
     const rs = getRoomStore()
     if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
     const sids = await rs.members(rid)
     if (sids.length === 0) return noRoomMembers(rid)
     const members = []
-    for (const s of sids) members.push((await aliasForSession(s)) || s) // 解析不到展示名（死会话残留）→ 退回 sid
-    members.sort()
-    return roomMembersBlock({ anchor: currentTimeAnchor(Date.now()), rid, members })
+    for (const s of sids) {
+      const alias = (await aliasForSession(s)) || s // 解析不到展示名（死会话残留）→ 退回 sid
+      const alive = (await aliveStateBySid(s)) !== 'DEAD' // 二态：非 DEAD 即在线（与锁/同伴区块同口径）
+      members.push({ alias, alive })
+    }
+    members.sort((a, b) => a.alias.localeCompare(b.alias))
+    return roomMembersBlock({ now: Date.now(), rid, members })
   },
   // manage_room：建房（创建者自动加入 + 发 join presence）/ 改 description / 置 closed（解散/重开）。
   async manage_room({ room, description = undefined, closed = undefined }) {
@@ -449,10 +452,10 @@ export function buildServer() {
     { description: dLr.summary,
       inputSchema: { as: identityField.optional().describe(dLr.params.as), search: z.string().optional().describe(dLr.params.search) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.list_rooms(a) }] }))
-  const dLrm = descListRoomMembers()
-  server.registerTool('list_room_members',
-    { description: dLrm.summary, inputSchema: { room: roomField.describe(dLrm.params.room) } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.list_room_members(a) }] }))
+  const dQr = descQueryRoom()
+  server.registerTool('query_room',
+    { description: dQr.summary, inputSchema: { room: roomField.describe(dQr.params.room) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.query_room(a) }] }))
   const dMr = descManageRoom()
   server.registerTool('manage_room',
     { description: dMr.summary,

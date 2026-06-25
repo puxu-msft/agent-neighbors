@@ -223,8 +223,8 @@ t('update_room_members add 接受 sid / @ 前缀（身份输入）：等价别�
   assert.match(rr, /移出 jade-owl/, 'remove by sid → 解析成别名展示')
 })
 
-// ── list_rooms / list_room_members ──
-t('list_rooms：名+描述+成员数+我是否在内；list_room_members 展示别名', async () => {
+// ── list_rooms / query_room ──
+t('list_rooms：名+描述+成员数+我是否在内；query_room 展示全员名册 + 在线/离线态', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.manage_room({ room: 'dev', description: '开发' })
@@ -234,15 +234,16 @@ t('list_rooms：名+描述+成员数+我是否在内；list_room_members 展示�
   assert.match(lr, /开发/)
   assert.match(lr, /成员 2/)
   assert.match(lr, /\[我在内\]/) // s1 是成员
-  const lm = await handlers.list_room_members({ room: 'dev' })
+  const lm = await handlers.query_room({ room: 'dev' })
   assert.match(lm, /amber-fox/)
   assert.match(lm, /jade-owl/)
+  assert.match(lm, /（在线）|（离线）/) // 每成员标存活态（与 list 同伴/锁区块同口径）
 })
 
-t('list_rooms 空态 / list_room_members 房间不存在报错', async () => {
+t('list_rooms 空态 / query_room 房间不存在报错', async () => {
   await registerActive('amber-fox', 's1')
   assert.match(await handlers.list_rooms(), /没有聊天室/)
-  await assert.rejects(handlers.list_room_members({ room: 'nope' }), /不存在/)
+  await assert.rejects(handlers.query_room({ room: 'nope' }), /不存在/)
 })
 
 // ── list_rooms 视角过滤：as（留空=自己 / 别名=该同伴 / __project__=全部）+ search（rid/描述子串）──
@@ -286,10 +287,10 @@ t('list_rooms search：按 rid / 描述子串过滤（大小写不敏感），�
 t('list 我的房间区块：含我加入的房间（memberRooms 反向索引），未加入任何房间则整块略', async () => {
   await registerActive('amber-fox', 's1')
   const before = await asSid('s1', () => handlers.list({}))
-  assert.ok(!before.includes('我的房间：'), '无房间成员 → 略房间区块')
+  assert.ok(!before.includes('### 我的房间'), '无房间成员 → 略房间区块')
   await asSid('s1', () => handlers.manage_room({ room: 'dev', description: '开发' })) // 建房 → 自动加入
   const after = await asSid('s1', () => handlers.list({}))
-  assert.match(after, /我的房间：/)
+  assert.match(after, /### 我的房间/)
   assert.match(after, /#dev/); assert.match(after, /开发/); assert.match(after, /成员 1/)
 })
 

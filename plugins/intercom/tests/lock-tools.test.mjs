@@ -158,10 +158,10 @@ t('lock release 持有者可、非持有者不可', async () => {
 })
 t('list 活动资源锁区块 空/有', async () => {
   await registerActive('amber-fox', 'sA')
-  assert.ok(!(await asAlias('sA', () => handlers.list({}))).includes('活动资源锁：'), '空：略锁区块')
+  assert.ok(!(await asAlias('sA', () => handlers.list({}))).includes('### 活动资源锁'), '空：略锁区块')
   await asAlias('sA', () => acquire({ path: 'src/auth', note: '改登录' }))
   const l = await asAlias('sA', () => handlers.list({}))
-  assert.match(l, /活动资源锁：/); assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)
+  assert.match(l, /### 活动资源锁/); assert.match(l, /src\/auth/); assert.match(l, /amber-fox/); assert.match(l, /改登录/)
 })
 t('lock acquire 非法 path → 抛', async () => {
   await registerActive('amber-fox', 'sA')

@@ -174,14 +174,14 @@ t('list 显示状态新鲜度+绝对时间+当前时间锚点', async () => {
   await registerActive('amber-fox', 's1')
   await handlers.status({ text: '改 auth' })
   const t = await handlers.list({})
-  assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。/, '带当前时间锚点（时间戳格式是契约；头部措辞不钉）')
-  assert.match(t, /amber-fox：改 auth（(\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}）/, '精简绝对时间')
+  assert.match(t, /^## .+ · (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/m, '带 markdown 顶层标题 + 当前时间锚点（时间戳格式是契约；标题措辞不钉）')
+  assert.match(t, /\*\*amber-fox\*\* — 改 auth _\((\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)_/, '精简绝对时间（行内 _(…)_）')
 })
 t('list 对无状态同伴不加新鲜度后缀', async () => {
   await registerActive('jade-owl', 's2')
   const t = await handlers.list({})
-  assert.match(t, /jade-owl：（无任务简述）/)
-  assert.doesNotMatch(t, /（无任务简述）（/)
+  assert.match(t, /\*\*jade-owl\*\* — （无任务简述）/)
+  assert.doesNotMatch(t, /（无任务简述） _\(/)
 })
 t('list 在注册表疑似格式失效时给出降级提示', async () => {
   const sdir = join(process.env.CLAUDE_CONFIG_DIR, 'sessions')
@@ -202,8 +202,8 @@ t('list 待处理区块：未读私信/房间计数 + 期待回应数 + 最近 3
   await seedBroadcast({ id: '01BCa', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'broadcast', body: '广播甲', reply_to: null })
   await seedBroadcast({ id: '01BCb', ts: nowIso(), from: 'jade-owl', from_sid: 's2', to: 'broadcast', body: '广播乙', reply_to: null })
   const out = await handlers.list({})
-  assert.match(out, /待处理消息：/, '出待处理区块')
-  assert.match(out, /未读私信 2、未读房间 2（其中 1 条期待回应）/, '分项计数 + 期待回应数（只数 expects_reply flag）')
+  assert.match(out, /### 待处理消息/, '出待处理区块')
+  assert.match(out, /未读私信 2 · 未读房间 2（其中 1 条期待回应）/, '分项计数 + 期待回应数（只数 expects_reply flag）')
   // 最近 3 条 = _order 最高 3（广播乙=4、广播甲=3、另一条=2）；最旧「看下 PR」(=1) 被截断不显。
   assert.match(out, /\[#\S+ jade-owl→.+\] 广播乙/, '最近条经 queryLine 渲染、带 #短号（便于和自动投递对账判重复）')
   assert.match(out, /广播甲/); assert.match(out, /另一条/)
@@ -251,7 +251,7 @@ t('query 显示消息相对·绝对时间 + 当前时间锚点', async () => {
   const fresh = new Date().toISOString()
   await seedBroadcast({ id: '01Z', ts: fresh, from: 'jade-owl', to: 'broadcast', body: '新鲜广播', reply_to: null })
   const t = await handlers.query({ channel: 'broadcast' })
-  assert.match(t, /^当前时间 (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}。/, '带当前时间锚点')
+  assert.match(t, /^## .+ · (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/m, '带 markdown 顶层标题 + 当前时间锚点')
   assert.match(t, /新鲜广播/)
   assert.match(t, /· (\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '精简绝对时间')
 })
@@ -286,7 +286,7 @@ t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'list_room_members', 'list_rooms', 'lock', 'manage_room', 'query', 'send', 'status', 'update_room_members'])
+    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'query_room', 'send', 'status', 'update_room_members'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')

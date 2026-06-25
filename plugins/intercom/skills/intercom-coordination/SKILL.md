@@ -1,7 +1,7 @@
 ---
 name: intercom-coordination
 description: Coordinate work with other concurrent Claude Code sessions in the same repository using the intercom plugin. Use this when you receive an injected message from another peer, when the user mentions another session/agent/worktree, or before starting substantial work that could overlap with parallel sessions — call list to see who is online, and status / send to coordinate. Skip for ordinary solo tasks.
-allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list, mcp__plugin_intercom_chat__status, mcp__plugin_intercom_chat__query, mcp__plugin_intercom_chat__lock, mcp__plugin_intercom_chat__list_rooms, mcp__plugin_intercom_chat__list_room_members, mcp__plugin_intercom_chat__manage_room, mcp__plugin_intercom_chat__update_room_members
+allowed-tools: mcp__plugin_intercom_chat__send, mcp__plugin_intercom_chat__list, mcp__plugin_intercom_chat__status, mcp__plugin_intercom_chat__query, mcp__plugin_intercom_chat__lock, mcp__plugin_intercom_chat__list_rooms, mcp__plugin_intercom_chat__query_room, mcp__plugin_intercom_chat__manage_room, mcp__plugin_intercom_chat__update_room_members
 ---
 
 # 与项目内其他 Claude 会话协作（intercom）
