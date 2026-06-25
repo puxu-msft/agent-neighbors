@@ -130,4 +130,49 @@ CC_EXT="$PWD/ext-dump.cjs" DUMP_DIR=<dir> refs/claude-2.1.191-loaderhook --versi
 
 **实验产物**(thinbin 94MB、解包入口、dump 的 .node 等)落在 gitignored 的 `refs/thin-loader-exp/`,不入库。
 
+## 完整复刻实验:标准 bun + 提取资源目录(实测达成完整功能等价)
+
+不打包回二进制,而是在 `refs/standalone/` 把资源目录搭出来、把 native 接到 app 探测的真实路径,做全面验证。
+
+**native 加载机制(app.pretty.js 实读):**
+
+```js
+var dqo = Q((..) => { ..exports = require("/$bunfs/root/image-processor.node"); });
+var pqo = Q((..) => { ..exports = require("/$bunfs/root/audio-capture.node");   });
+// 音频 loader:先试 pqo()(虚拟 FS),catch 后回退相对路径
+let t3 = `x64-${platform}`;  // = "x64-linux"
+let n = [`./vendor/audio-capture/${t3}/audio-capture.node`, `../audio-capture/${t3}/audio-capture.node`];
+```
+
+- 两 native 主路径都是 `require("/$bunfs/root/<name>.node")`;全仓**仅这 2 处** `/$bunfs/root/` 引用。
+- `image-processor` **无相对回退**,`audio-capture` 有(`./vendor/audio-capture/x64-linux/`)。
+- **最干净的接法 = 重定向**:eval app.js 前把源码里 `/$bunfs/root/` 整体替换成提取出的 `resources/`,一次解决两者(并覆盖无回退的 image-processor)。
+
+**搭建的 `refs/standalone/` 布局:**
+
+```
+resources/audio-capture.node            # dump 出的原生件(重定向目标)
+resources/image-processor.node
+vendor/audio-capture/x64-linux/audio-capture.node   # 同时验 audio 的相对回退路径
+run.cjs                                 # eval+redirect 入口
+```
+
+**全面 battery(标准 `bun`,无专有二进制):**
+
+| 验证项 | 结果 |
+|---|---|
+| `--version` / `--help` / `mcp list` | ✓ |
+| 两 native dlopen(bun 1.3.14) | ✓ audio 出 8 exports(startRecording/microphoneAuthorizationStatus…)、image 出 4(processImage/readClipboardImage/ImageProcessor) |
+| 重定向后 app 原样 `require` 解析 | ✓ 两者各解析到 resources/ |
+| audio 相对回退 `vendor/x64-linux/` | ✓ 解析 |
+| **交互 TUI(PTY)** | ✓ 完整渲染 onboarding:主题选择、框线字符、语法高亮 diff、Monokai —— **yoga/Ink 内联在 app.js,零外部资产即渲染** |
+| **`doctor`(PTY)** | ✓ 跑诊断:`Platform: linux-x64`、`Path: …/bun`、`Search: OK (/usr/bin/rg)`(ripgrep 走系统回退) |
+
+上一版 `doctor` 管道下的 124 **纯属交互等待无 TTY**,非资产缺失。
+
+**结论:`bun` + `app.js`(17MB)+ 2 个 redirect 的 `.node`(2MB)≈ 114MB,达成完整功能等价**——CLI、交互 TUI、doctor、原生音/图模块、ripgrep 系统回退全通。唯二未实测:真实模型 API 回合(需鉴权/网络/计费,域外)与实际录音/读剪贴板图(需硬件/交互),但其加载与渲染机制均已验证就绪。
+
+**工具**:`run-with-standard-bun.sh`(自包含运行器,带 `/$bunfs/root/`→`RES_DIR` 重定向)、`dump-embedded-resources.cjs`(自提取 native)、`pty-probe.py`(TUI/交互探针)。`refs/standalone/` 产物 gitignored,不入库。
+
+
 
