@@ -89,8 +89,22 @@ Expected: `sse-open` + worker `register` (L1) → injected turn → real assista
 | L0 full two-plane protocol map | ✅ (reports) |
 | L1 server implements both planes, self-consistent | ✅ `test-selfcheck.mjs` 11/11 |
 | L1.5 orchestrator glue assembles the spawn contract | ✅ `test-orchestrator.mjs` 11/11 |
-| L2 real worker driven (data plane E2E) | ✅ proven by `exp/ccr` (and the joint run above wires our control plane to it) |
-| L3 full third-party bridge E2E (our control plane → spawn → ccr data plane → real turn) | 🟡 wired & ready; awaiting a joint run |
+| L2 real worker driven (data plane E2E) | ✅ proven by `exp/ccr` (and the joint run below wires our control plane to it) |
+| L3 full third-party bridge E2E (our control plane → spawn → ccr data plane → real turn) | ✅ **ACHIEVED 2026-06-25** — see below |
+
+**L3 result (joint run, `e2e-joint.sh`):** a real `claude` 2.1.191 worker, **spawned by our control-plane
+orchestrator**, connected to `exp/ccr`'s data-plane ingress over the approved-host TLS bypass (`sse-open` +
+`worker/register` with **our** minted `Bearer sk-ant-si-fake-…` token = L1), was driven by `e2e-inject.sh` to a
+**real inference turn** that returned the requested token:
+
+```
+assistant.text: "E2E-OK"
+result: { subtype: "success", is_error: false, num_turns: 1, total_cost_usd: 0.34276, result: "E2E-OK" }
+```
+
+Independent oracle (real worker, real turn), not self-consistency. Inference billed the real account (the user-owned
+model channel; out of scope). Reproduce with `bash exp/remote-control/server/e2e-joint.sh` (needs the `/etc/hosts`
+entry + `exp/ccr` checked out; spawns a real turn → costs tokens).
 
 ## Driving a REAL `claude` against this server
 
