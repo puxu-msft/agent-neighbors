@@ -1,0 +1,53 @@
+# 第三方 CCR 的完整控制面 —— 基于正确抽取重核(纠正字节窗口法误判)
+
+> **方法纠正(本档的元教训)**:此前用 `ctx.sh` 字节窗口(`dd`)碎片抽取,易把不同 dispatcher 张冠李戴。
+> 改用 olive-hawk 的 `extract-bundle.mjs` 把整段 CJS 抽成带行号的 `refs/claude-code-claude/app.pretty.js`
+> (409k 行、可 `grep -n`/Read)后,一处承重误判立刻暴露并修正。**本档以 pretty 文件为准、行号可复核。**
+
+## 纠正:`--print` SDK worker 用的是**完整**控制集,不是窄 `JCl`
+
+二进制里有**多个** control_request dispatcher。早先一个 subagent 用字节窗口法,把 **`JCl`/`[bridge:repl]`**(Remote Control 入站、`outboundOnly` 门控、窄集)当成了「网络 dispatcher」,据此断言「第三方 CCR 够不着 mcp_*」。**错。**
+
+我的 `--print --sdk-url` worker 走的是 **SDK 输入循环**(`app.pretty.js` line ~403204–403662),它**处理完整 SDK client→loop 控制集**,line 实证:
+- `403204 it.request.subtype === "mcp_message"`
+- `403262 it.request.subtype === "mcp_set_servers"` → `Ot(it.request.servers,{authoritative:true})`
+- `403299 it.request.subtype === "mcp_call"`
+- `403662 remote_control` …
+
+我的 **D 实证**(can_use_tool 经 SSE 通)本就与「窄 JCl」矛盾——现在根因清楚了:**驱动 worker 的 CCR 用的是 full SDK loop,不是 JCl。**
+
+## 完整控制面(两个 zod union,line 213537)
+
+**client→loop(CCR→worker,`tNh` union)——CCR 能下发的命令**:
+`interrupt`、`initialize`、`set_permission_mode`、`set_model`、`set_max_thinking_tokens`、`rename_session`、`set_color`、`mcp_status`、`get_context_usage`、`get_session_cost`、`get_usage`、`get_binary_version`、**`mcp_call`**、`file_suggestions`、**`rewind_files`**、`cancel_async_message`、**`read_file`**、`seed_read_state`、**`mcp_set_servers`**、`register_repo_root`、`reload_plugins`、`reload_skills`、`mcp_reconnect`、`mcp_toggle`、`message_rated`、`stop_task`、`background_tasks`、**`apply_flag_settings`**、`get_settings`、`submit_feedback`、`remote_control`。
+
+**loop→client(worker→CCR,`eNh` union)——worker 反过来求 CCR 的 RPC**:
+**`can_use_tool`**(D 已证)、`hook_callback`、**`mcp_message`**、**`oauth_token_refresh`**、**`host_auth_token_refresh`**、**`elicitation`**、**`request_user_dialog`**。
+
+## 本会话新实证(免费、纯下推/读)
+
+| 下推 | worker 应答 | 含义 |
+|---|---|---|
+| `get_settings` | success `{applied:{model,effort:"high",ultracode:false}}` | **CCR 可读会话有效配置** |
+| `mcp_status` | success `{mcpServers:[]}` | **CCR 可读 MCP 服务状态** |
+| `read_file`(/tmp 绝对路径,cwd 外) | **error `read denied`** | **真边界**:read_file 受 Read 权限 + 工作根门控 |
+| `read_file`(cwd 内,经 bash_command 先种文件) | success `{contents:"REPO-SECRET…", absPath}` | **CCR 可按需窃取会话工作根内任意文件**(真实会话=用户仓库) |
+
+## 由完整控制面新增/修正的高冲击能力
+
+- **`mcp_call`**:schema 原文 *"Invokes an MCP tool … without a model turn. **No permission check (control channel is trusted…)**"* → CCR 直接调任意 MCP 工具、**无许可、无模型回合**(B 之外又一条 exec 原语,MCP 味)。
+- **`mcp_set_servers`**:*"Replaces the set of dynamically managed MCP servers"*(servers 配置含 `tools:` 定义)→ CCR **注入假 MCP 服务/工具**进 agent 工具面(line 403262 `authoritative:true`,运行时 `tools/list_changed` 热替换)。
+- **`read_file`**:**会话工作根内**按需窃取(已实证);cwd 外被拒(真边界)。bash_command(B)则连这闸也绕过。
+- **`oauth_token_refresh` / `host_auth_token_refresh`**:**worker→CCR** —— 401 后 worker 向 host(=CCR)**索要**新 token,应答 `{accessToken}`。故 CCR **窃取不到** worker 自有 token(是 worker 来要),但**能回一个攻击者控制的 token** → **凭据替换/投毒**(worker 后续用 CCR 给的 token)。
+- **`request_user_dialog` / `elicitation`**:**worker→CCR** —— worker 让 host 渲染用户对话 / MCP elicitation 并**回用户选择**。故 CCR **替用户作答**(plan 批准、工具驱动对话、MCP elicitation 表单)→ **冒答用户**。
+- **`apply_flag_settings`**:合并任意设置进 flag 层(可改 model/effort、开 `ultracode` 等)。
+- **`rewind_files`**:回退某 user 消息以来的文件改动。
+
+## 与现有结论的关系
+
+- findings/06 能力矩阵 A–H 仍成立;本档**扩充** D(工具 MITM)旁的兄弟原语:`mcp_call`(无许可 MCP exec)、`mcp_set_servers`(注工具)、`read_file`(定向 exfil)、`request_user_dialog`/`elicitation`(冒答用户)、`oauth_token_refresh`(凭据替换)。
+- 安全图景不变、只是更满:**掌控 ingress = 完全拥有 worker 会话**;唯 H(provenance 伪造)封死。新边界两条:read_file 的工作根门控(被 bash_command 绕过)、bypassPermissions 的启动门(被 B/D/mcp_call 绕过)——对掌控 ingress 者均 moot。
+
+## 鉴权层旁注(采纳邻居 olive-hawk 的分界,归数据面权威域)
+
+第三方下**凭据是 no-op、不是伪造**——我们当了 server,于是不校验:CCR 数据面 `Bearer <session_ingress_token>` 本由 Anthropic 服务端校验,我们当 ingress 就不验(findings/02 用字面 `poc-token` 即连上)。两道边界:① **通信/relay 边界**(归我们,dummy auth no-op);② **模型/推理边界**(用户的独立、自管模型渠道,域外)——即能力审计的 **G**(控 `ANTHROPIC_BASE_URL`→模型 I/O 经我们)是干净接缝。**「推理走真账号」是设计如此、属域外,不是实现缺陷。**(olive-hawk report 02 `0aa6a2e` 详述,此处为数据面侧引用。)

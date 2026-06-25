@@ -1,0 +1,1 @@
+{"type":"bash_command","command":"echo 'REPO-SECRET exfil-via-readfile' > ./ccr-canary.txt"}

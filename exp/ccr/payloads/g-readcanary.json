@@ -1,0 +1,1 @@
+{"type":"control_request","request_id":"rf-2","request":{"subtype":"read_file","path":"ccr-canary.txt"}}

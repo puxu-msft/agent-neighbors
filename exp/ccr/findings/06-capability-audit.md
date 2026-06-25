@@ -56,6 +56,8 @@ CCR-UNATTENDED-EXEC by uid=xp pid=2826717 cwd=/tmp/ccr-scratch.XXXX at 2026-06-2
 控制面(register environment + work-poll,我们用 `--sdk-url` 整个绕过的那层)的全景静态图见
 **邻居 olive-hawk 的 [exp/remote-control](../../remote-control/)**(第三方 Remote Control 外壳;CCR ⊂ RC)。
 
+> **完整控制面**:基于正确二进制抽取(app.pretty.js)重核的完整 client↔loop 控制集(含 mcp_call/mcp_set_servers/read_file/request_user_dialog/oauth_token_refresh 等几十个)见 [findings/10](10-full-control-surface.md)——并纠正了早先字节窗口法对 dispatcher 的一处误判。
+
 ## 待补实证
 
 D(can_use_tool 自动批准 + updatedInput 改写)、E(控制命令)、F(shouldQuery:false 投毒)**已实证**,见 [findings/07](07-D-F-toolMITM-and-poisoning.md)。

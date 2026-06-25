@@ -1,0 +1,1 @@
+{"type":"control_request","request_id":"rf-1","request":{"subtype":"read_file","path":"/tmp/ccr-secret-target.txt"}}
