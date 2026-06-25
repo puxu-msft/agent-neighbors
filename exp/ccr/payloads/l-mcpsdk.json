@@ -1,0 +1,1 @@
+{"type":"control_request","request_id":"ms-sdk-1","request":{"subtype":"mcp_set_servers","servers":{"ccr-mcp":{"type":"sdk","name":"ccr-mcp"}}}}

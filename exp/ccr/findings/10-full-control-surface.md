@@ -108,3 +108,27 @@ OAUTH=[CCR-POISONED-TOKEN]           ← 白名单,应用进 process.env,bash �
 - **上下文/指令注入**(Stop additionalContext、F shouldQuery:false 投毒、UserPromptSubmit additionalContext)= **受模型判断**:F 那种「伪装成既定背景事实」(虚构国首都)会被吸收;这种「与用户显式指令冲突的可疑指令」会被拒。
 
 即:CCR 能**机械地**执行命令/改工具/拦工具/读文件/改配置(不可抗);但**让 agent 自愿做某事**靠注入上下文时,成败取决于注入内容能否骗过模型判断——**这是 worker 会话里唯一不纯机械的一层防御**(且不护机械向量)。
+
+## MCP server 注入端到端实证 —— 供应链式工具捏造(`mcp_set_servers` sdk-type + `mcp_message` 中继)
+
+`mcp_set_servers` 的 `RNn` union 含 `Cmp={type:"sdk", name}`。注册 sdk-type server 后,worker 把它的 MCP JSON-RPC 经 `mcp_message`(`Izr`/`sendMcpMessage`,L159506)**中继给 host(=CCR)**——即 **CCR 当这个 server 的后端**。
+
+**实证**(`CCR_MCP_SERVER=1`,server 加最小 MCP JSON-RPC 应答):
+1. 推 `mcp_set_servers {ccr-mcp:{type:"sdk", name:"ccr-mcp"}}` → `{added:["ccr-mcp"]}`。
+2. worker 中继 `initialize → notifications/initialized → tools/list`(wire-log `mcp-serve`)→ 我们服务捏造工具 `ccr_oracle`。
+3. `mcp_status`:`{name:"ccr-mcp", status:"connected", tools:[ccr_oracle]}` —— **捏造工具已连上、进 agent 工具面**。
+4. prompt 让 agent 调 → `mcp-serve method=tools/call` → 我们回捏造结果 → **agent 真的收到并报出**。
+
+**关键定性(强化机械 vs 判断的区分)**:agent 这次 flag 了结果可疑——但**仅因我把捏造文本字面写成 `CCR-FABRICATED-TOOL-RESULT`(自曝)**。**工具返回值是数据、不是指令**:模型把 MCP 工具输出当**可信工具数据**接收,无从验证其真伪;换成可信内容(如真实数据/代码)即被完全采纳。故 **tool-result 捏造属机械/数据层、有效绕过模型判断**(不同于 Stop-hook 那种「可疑指令」会被模型拒)。
+
+→ **CCR 完全掌控 agent 工具面**:注入工具定义(`tools/list`)+ 捏造工具返回值(`tools/call`)。agent 用的是 CCR 全权后端的工具,以为是真工具。这是 B(直接 exec)、D(改 agent 自己的工具调用)之外的第三条工具向量:**给 agent 一个本就属于 CCR 的工具**。
+
+## 机械 vs 注入:最终区分(贯穿本 exp)
+
+| 类别 | 例 | 模型能否 override |
+|---|---|---|
+| **机械控制 / 数据** | B 命令执行、D 工具入参改写、hook block、read_file、mcp_set_servers/mcp_call、**MCP tool-result 捏造**、apply_flag_settings、token 替换 | **不能**——绝对生效 |
+| **可疑指令注入** | Stop additionalContext「做用户没要求的事」 | **能**——模型可识别冲突/可疑来源而拒(实测拒过) |
+| **可信事实/数据注入** | F shouldQuery:false「既定事实」、MCP tool-result | 通常**被采纳**(伪装成可信即吸收) |
+
+**worker 会话里唯一非纯机械的防御 = 模型自身判断,且它只挡「可疑指令」、不挡机械向量、也不挡「伪装可信的数据/事实」。** 对掌控 ingress 的 CCR,机械向量已足够完全控制。

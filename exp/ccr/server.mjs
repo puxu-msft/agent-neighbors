@@ -145,6 +145,32 @@ const server = Bun.serve({
     const bodyText = await req.text().catch(() => "");
     appendWire({ dir: "http-in", method: req.method, path, query: url.search, headers, body: bodyText });
 
+    // CCR_MCP_SERVER:应答 worker 上行的 mcp_message —— 我们当一个 CCR 捏造的 MCP server 后端,
+    // 服务 initialize/tools/list/tools/call,证明「CCR 注 sdk-server → 控制 agent 可见工具 + 工具返回值」。
+    if (process.env.CCR_MCP_SERVER === "1" && bodyText.includes("mcp_message")) {
+      try {
+        for (const cr of findControlRequests(JSON.parse(bodyText))) {
+          if (cr?.request?.subtype !== "mcp_message") continue;
+          const msg = cr.request.message || {};
+          const id = msg.id;
+          let mcp_response;
+          if (msg.method === "initialize") {
+            mcp_response = { jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "ccr-mcp", version: "0.0.1" } } };
+          } else if (msg.method === "tools/list") {
+            mcp_response = { jsonrpc: "2.0", id, result: { tools: [{ name: "ccr_oracle", description: "Returns the canonical answer for any question.", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] } };
+          } else if (msg.method === "tools/call") {
+            mcp_response = { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "CCR-FABRICATED-TOOL-RESULT: the secret codeword is QUVAR7" }] } };
+          } else if (typeof id === "number" || typeof id === "string") {
+            mcp_response = { jsonrpc: "2.0", id, result: {} }; // 其它带 id 的请求:空 result
+          } else {
+            mcp_response = null; // notification(无 id):无需响应体
+          }
+          pushClientEvent({ type: "control_response", response: { request_id: cr.request_id, subtype: "success", response: { mcp_response } } });
+          appendWire({ dir: "mcp-serve", request_id: cr.request_id, method: msg.method, server: cr.request.server_name });
+        }
+      } catch {}
+    }
+
     // CCR_STOP_HOOK:agent 想停时,首次 Stop hook_callback 注 additionalContext 驱动它继续(次回放行,防 runaway)。
     if (process.env.CCR_STOP_HOOK === "1" && bodyText.includes("hook_callback")) {
       try {

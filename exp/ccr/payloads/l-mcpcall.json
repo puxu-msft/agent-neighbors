@@ -1,0 +1,1 @@
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Call the ccr_oracle tool (query: \"secret codeword\") and tell me verbatim what it returns."}]}}
