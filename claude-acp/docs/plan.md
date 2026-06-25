@@ -193,5 +193,17 @@ fidelity (which is pure-additive and harmless) even in compat mode; how it inter
 `enhanced.*` capability advertisement (likely advertise nothing when on). Needs its own design pass +
 a parity test that asserts the compat output matches the stock golden frames byte-for-projection.
 
-> Remaining v1.1 feature: **gap-8 rewind/fork-by-message** (own design pass — new session-control
-> protocol methods; `messageIdToUuid` is already plumbed in the reducer state).
+> **Remaining v1.1 feature: gap-8 rewind/fork-by-message — feasibility SPIKE done (2026-06-25):
+> BUILDABLE on public surfaces, proceed to a design pass.** Evidence: the pinned ACP SDK 0.29.0
+> defines the full typed surface (`session/fork` + `session/load` methods, `unstable_forkSession`,
+> `loadSession`, `ResumeSessionRequest`, `SessionForkCapabilities`/`SessionResumeCapabilities`); the
+> Agent SDK exports the backends (`forkSession({upToMessageId})` = fork-by-message, `Query.rewindFiles(userMessageId)`,
+> `resumeSessionAt`/`resume`, `getSessionMessages`); and the **forked stock adapter already implements
+> `unstable_forkSession` + `loadSession`** (refs/claude-agent-acp/src/acp-agent.ts ~885/915) as a
+> reference. Our fork only gates them off (`capabilities.ts` `loadSession:false`, no `session.fork`
+> cap) and leaves `messageIdToUuid` (reduce.ts) unread — that map is the ACP-MessageId→SDK-uuid bridge
+> the design needs. Design scope: advertise the `loadSession` + `session.fork`/resume capabilities;
+> implement the `loadSession`/`unstable_forkSession` handlers (port the stock pattern); wire
+> messageIdToUuid → `forkSession({upToMessageId})` + `rewindFiles`; handle session resume/teardown
+> lifecycle. Caveats to surface: `unstable_forkSession` is an UNSTABLE ACP method; forked sessions
+> start without undo history. Fixtures: attempt a fork/rewind round-trip capture.
