@@ -189,7 +189,9 @@ export const handlers = {
     const from = await resolveAlias(sid, aliasResolveBudget())
     if (!from) throw new Error(channelAliasNotReady())
     // H2（§17）：携带发送者 sid 作 self-skip 稳定身份（别名可回收复用、from 仅展示）。
-    return sendMessage({ ...a, from, fromSid: sid })
+    // 公开入参 message → 内部记录字段 body 的边界映射（内部 sendMessage/m.body 一律按 body，不随 UI 关键词改名）。
+    const { message, ...rest } = a
+    return sendMessage({ ...rest, body: message, from, fromSid: sid })
   },
   // list：一站式态势概览（同伴 + 活动锁 + 我的房间）。三区块装配，空区块（无锁/无房间）整块略。
   async list() {
@@ -417,7 +419,7 @@ export function buildServer() {
   const dSend = descSend()
   server.registerTool('send',
     { description: dSend.summary,
-      inputSchema: { to: sendToField.describe(dSend.params.to), body: z.string().describe(dSend.params.body), reply_to: z.string().nullable().optional().describe(dSend.params.reply_to), expects_reply: z.boolean().optional().describe(dSend.params.expects_reply), wake: z.boolean().optional().describe(dSend.params.wake) } },
+      inputSchema: { to: sendToField.describe(dSend.params.to), message: z.string().describe(dSend.params.message), reply_to: z.string().nullable().optional().describe(dSend.params.reply_to), expects_reply: z.boolean().optional().describe(dSend.params.expects_reply), wake: z.boolean().optional().describe(dSend.params.wake) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
     { description: descList(), inputSchema: {} },

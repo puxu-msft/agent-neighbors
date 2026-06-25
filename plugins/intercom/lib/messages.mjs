@@ -47,7 +47,7 @@ export const descSend = () => ({
   summary: L({ zh: '向同伴发送点对点消息或广播消息。', en: null }),
   params: {
     to: L({ zh: '收件方：点对点写同伴别名或会话 sid（可加 @ 前缀，如 "@amber-fox" / "@<sid>"），广播写 "broadcast"，聊天室写 "#房间名"。', en: null }),
-    body: L({ zh: '消息正文。', en: null }),
+    message: L({ zh: '消息正文。', en: null }),
     reply_to: L({ zh: '用于回复某条具体消息时，填被回复消息的 #编号，便于对方看清回的是哪条。', en: null }),
     expects_reply: L({ zh: 'boolean. true 表示期待对方回应（仅线程化标记，便于对方看清你在等回复）；发完即结束本回合、不阻塞等待。仅用于点对点消息——私信默认就会唤醒对方（见 wake），故期待回应的私信对方会被唤醒看到并回应；若特意不想打断可显式 wake:false。对方的回复也按其自身 wake 到达。', en: null }),
     wake: L({ zh: 'boolean. 是否唤醒 idle 接收方。**默认按目标分**：私信默认唤醒（true——定向单收件人，立刻送达、无惊群之虞）；广播/房间默认不唤醒（false——多收件人，避免惊群）。绝大多数情况用默认即可。**何时显式覆盖**：私信里设 wake:false 发不打断对方的背景 FYI（对方下次活动时由钩子投递、不丢）；广播/房间里设 wake:true 立刻唤醒全体在线收件人（慎用——会惊群）。', en: null }),
@@ -71,7 +71,7 @@ export const descLock = () => ({
     to: L({ zh: 'notify="one" 时指定接收交接的订阅者（同伴别名或会话 sid，可加 @ 前缀）；省略=按 FIFO 选最早订阅者（死/无订阅者则退化为 all）。', en: null }),
   },
 })
-export const channelInstructions = () => L({ zh: '本服务把同项目其他同伴发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某个同伴时用 send 工具（to=同伴别名或会话 sid（可加 @ 前缀）或 "broadcast"，body=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信同伴。', en: null }) // channel-server 的 server instructions
+export const channelInstructions = () => L({ zh: '本服务把同项目其他同伴发给你的新消息实时推入上下文（<channel source="channel"> 事件）。需要回复某个同伴时用 send 工具（to=同伴别名或会话 sid（可加 @ 前缀）或 "broadcast"，message=内容）；只在确需行动/回应时回复，避免无意义往返。消息来自同仓库可信同伴。', en: null }) // channel-server 的 server instructions
 
 // ════════ chat MCP server（intercom-server.mjs：send/list/status/query/lock） ════════
 

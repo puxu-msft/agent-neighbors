@@ -175,15 +175,15 @@ t('sendMessage 缺 from → 抛错（send-core 防御契约）', async () => {
 })
 // handler 路径：别名未就绪 → 服务器解析失败先抛（到不了 send-core 的缺 from）。
 t('send 别名未就绪 → 抛错', async () => {
-  await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x' }), /尚未就绪/)
+  await assert.rejects(() => handlers.send({ to: 'broadcast', message: 'x' }), /尚未就绪/)
 })
 t('send 缺 to → 抛错', async () => {
-  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ body: 'x' })), /缺少 to/)
+  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ message: 'x' })), /缺少 to/)
 })
 t('send 消息过长 → 抛错', async () => {
   process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS = '10'
   try {
-    await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ to: 'broadcast', body: 'x'.repeat(11) })),
+    await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ to: 'broadcast', message: 'x'.repeat(11) })),
       /过长|精简|拆分/)
   } finally { delete process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS }
 })
@@ -191,16 +191,16 @@ t('send 广播过频 → 抛错', async () => {
   process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL = '60'
   try {
     await asAlias('amber-fox', 'sA', async () => {
-      await handlers.send({ to: 'broadcast', body: '1' })
-      await assert.rejects(() => handlers.send({ to: 'broadcast', body: '2' }), /过于频繁|请再等/)
+      await handlers.send({ to: 'broadcast', message: '1' })
+      await assert.rejects(() => handlers.send({ to: 'broadcast', message: '2' }), /过于频繁|请再等/)
     })
   } finally { delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL }
 })
 t('send 自发自收 → 抛错', async () => {
-  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ to: 'amber-fox', body: 'x' })),
+  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ to: 'amber-fox', message: 'x' })),
     /自己|自发自收/)
 })
 t('send 目标不在线 → 抛错', async () => {
-  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ to: 'ghost', body: 'x' })),
+  await assert.rejects(() => asAlias('amber-fox', 'sA', () => handlers.send({ to: 'ghost', message: 'x' })),
     /不在线|不存在/)
 })

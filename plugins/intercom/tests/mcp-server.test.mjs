@@ -65,7 +65,7 @@ after(async () => {
 })
 t('send 广播写文件', async () => {
   await registerActive('amber-fox', 's1')
-  assert.match(await handlers.send({ to: 'broadcast', body: 'hi' }), /已发送/)
+  assert.match(await handlers.send({ to: 'broadcast', message: 'hi' }), /已发送/)
   const rows = await listBroadcast()
   assert.equal(rows.length, 1); assert.equal(rows[0].body, 'hi'); assert.ok(rows[0].id)
   assert.equal(rows[0].from, 'amber-fox', 'from 由服务器从 sid 解析回填')
@@ -73,7 +73,7 @@ t('send 广播写文件', async () => {
 t('send 点对点校验在线并写 inbox/new', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
-  const out = await handlers.send({ to: 'jade-owl', body: '私信' })
+  const out = await handlers.send({ to: 'jade-owl', message: '私信' })
   assert.equal((await listInboxNew('s2'))[0].body, '私信') // 信箱按收件 sid（jade-owl→s2）
   assert.match(out, /在线/, '在线投递回执标注对方在线态')
 })
@@ -82,7 +82,7 @@ t('send 解析到但离线的同伴 → 投递成功（写信箱）、回执标�
   // jade-owl 别名可解析（claim）但其会话 s2 beat 陈旧 → 离线（不在 onlineAliases，但 resolveIdentity 仍解析）。
   await claimAlias('jade-owl', 's2')
   await seedSelfWithBeat('s2', { alias: 'jade-owl', session_id: 's2', ts: new Date().toISOString() }, 1000)
-  const out = await handlers.send({ to: 'jade-owl', body: '私信' })
+  const out = await handlers.send({ to: 'jade-owl', message: '私信' })
   assert.match(out, /离线/, '回执标注对方离线')
   assert.match(out, /id=/, '已投递 → 回执含 id')
   assert.equal((await listInboxNew('s2'))[0]?.body, '私信', '仍写信箱（待其活动/恢复时送达，不丢）')
@@ -94,7 +94,7 @@ t('广播回执带 <online>/<count> 在线计数（在线<总数 当有成员离
   await claimAlias('jade-owl', 's2')
   await seedSelfWithBeat('s2', { alias: 'jade-owl', session_id: 's2', ts: new Date().toISOString() }, 1000)
   await joinProject('s2', 'jade-owl')
-  const bc = await handlers.send({ to: 'broadcast', body: 'hi' })
+  const bc = await handlers.send({ to: 'broadcast', message: 'hi' })
   assert.match(bc, /1\/2 在线/, '2 成员、1 在线 → 1/2')
 })
 t('send 别名回收后投递到当前持有者 sid（§2.1 alias→sid 路由）', async () => {
@@ -103,18 +103,18 @@ t('send 别名回收后投递到当前持有者 sid（§2.1 alias→sid 路由�
   await registerActive('jade-owl', 's2-old')
   await releaseAlias('jade-owl', 's2-old')      // 旧持有者释放别名认领
   await registerActive('jade-owl', 's2-new')    // 新会话回收复用 jade-owl（claim 改指 s2-new）
-  await handlers.send({ to: 'jade-owl', body: '给当前持有者' })
+  await handlers.send({ to: 'jade-owl', message: '给当前持有者' })
   assert.equal((await listInboxNew('s2-new'))[0]?.body, '给当前持有者', '投递到当前持有者 sid')
   assert.equal((await listInboxNew('s2-old')).length, 0, '旧 sid 信箱不收（已非持有者）')
 })
 t('send 目标不在线报错', async () => {
   await registerActive('amber-fox', 's1')
-  await assert.rejects(() => handlers.send({ to: 'ghost', body: 'x' }), /不在线|不存在/)
+  await assert.rejects(() => handlers.send({ to: 'ghost', message: 'x' }), /不在线|不存在/)
 })
 t('send 会话别名未就绪时自愈注册（不再抛「尚未就绪」）', async () => {
   // 不预先注册 s1 的 .self → 旧行为 resolveAlias 返回 null、抛 channelAliasNotReady。
   // 新行为（CRITICAL 修复）：resolveAlias 自愈注册 s1，send 成功。
-  const out = await handlers.send({ to: 'broadcast', body: 'x' })
+  const out = await handlers.send({ to: 'broadcast', message: 'x' })
   assert.match(out, /已发送/, 'send 经自愈注册后成功')
   // 自愈副作用：s1 已注册（self 记录 + 加入项目室）。
   const { readSelf } = await import('../lib/identity.mjs')
@@ -123,18 +123,18 @@ t('send 会话别名未就绪时自愈注册（不再抛「尚未就绪」）', 
 })
 t('send 默认不限 body 长度（信任）；设 MESSAGE_MAX_CHARS 后过长被拒', async () => {
   await registerActive('amber-fox', 's1')
-  assert.match(await handlers.send({ to: 'broadcast', body: 'x'.repeat(50000) }), /已发送/)
+  assert.match(await handlers.send({ to: 'broadcast', message: 'x'.repeat(50000) }), /已发送/)
   process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS = '100'
   try {
-    await assert.rejects(() => handlers.send({ to: 'broadcast', body: 'x'.repeat(101) }), /过长|精简|拆分/)
-    assert.match(await handlers.send({ to: 'broadcast', body: 'x'.repeat(100) }), /已发送/)
+    await assert.rejects(() => handlers.send({ to: 'broadcast', message: 'x'.repeat(101) }), /过长|精简|拆分/)
+    assert.match(await handlers.send({ to: 'broadcast', message: 'x'.repeat(100) }), /已发送/)
   } finally {
     delete process.env.CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS
   }
 })
 t('send 拒绝自发自收（to===from）', async () => {
   await registerActive('amber-fox', 's1')
-  await assert.rejects(() => handlers.send({ to: 'amber-fox', body: 'x' }), /自己|self|自发自收/)
+  await assert.rejects(() => handlers.send({ to: 'amber-fox', message: 'x' }), /自己|self|自发自收/)
 })
 t('status 默认不限长度（信任）；设 STATUS_MAX_CHARS 后过长被拒', async () => {
   await registerActive('amber-fox', 's1')
@@ -151,18 +151,18 @@ t('send 广播限频：设 BROADCAST_MIN_INTERVAL 后过频被拒；点对点不
   await registerActive('amber-fox', 's1')
   process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL = '60'
   try {
-    assert.match(await handlers.send({ to: 'broadcast', body: '一' }), /已发送/)
-    await assert.rejects(() => handlers.send({ to: 'broadcast', body: '二' }), /过于频繁|等/)
+    assert.match(await handlers.send({ to: 'broadcast', message: '一' }), /已发送/)
+    await assert.rejects(() => handlers.send({ to: 'broadcast', message: '二' }), /过于频繁|等/)
     await registerActive('jade-owl', 's2') // 点对点不受广播限频影响
-    assert.match(await handlers.send({ to: 'jade-owl', body: '私' }), /jade-owl/)
+    assert.match(await handlers.send({ to: 'jade-owl', message: '私' }), /jade-owl/)
   } finally {
     delete process.env.CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL
   }
 })
 t('send 广播默认不限频', async () => {
   await registerActive('amber-fox', 's1')
-  await handlers.send({ to: 'broadcast', body: '1' })
-  assert.match(await handlers.send({ to: 'broadcast', body: '2' }), /已发送/)
+  await handlers.send({ to: 'broadcast', message: '1' })
+  assert.match(await handlers.send({ to: 'broadcast', message: '2' }), /已发送/)
 })
 t('status 更新后 list 呈现', async () => {
   await registerActive('amber-fox', 's1')
@@ -286,13 +286,13 @@ t('安全：query 的 as 含路径穿越被拒（charset 守卫 → 不当 key�
 })
 t('安全：send 的 to 含路径穿越被拒（charset 守卫 → 不当 key、目标不存在报错）', async () => {
   await registerActive('amber-fox', 's1')
-  await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', body: 'x' }), /不在线或不存在/)
+  await assert.rejects(() => handlers.send({ to: '../../../tmp/evil', message: 'x' }), /不在线或不存在/)
 })
 t('懒创建：list/query 空项目不抛错；send 自建落盘', async () => {
   assert.ok((await handlers.list({})).includes(noPeers()), 'list 空项目不抛错、同伴区块走空态文案')
   await registerActive('amber-fox', 's1') // 建视角/发方 sid→别名映射（query as 须为已知身份）
   assert.equal(await handlers.query({ channel: 'inbox', as: 'amber-fox' }), noMessages()) // 已知身份的空信箱 → 不抛、noMessages
-  await handlers.send({ to: 'broadcast', body: 'hi' })
+  await handlers.send({ to: 'broadcast', message: 'hi' })
   assert.equal((await listBroadcast())[0].body, 'hi')
 })
 t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
@@ -305,7 +305,7 @@ t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
     ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'query_room', 'send', 'status'])
-  const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', body: 'hi-mcp' } })
+  const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', message: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')
   await client.close()

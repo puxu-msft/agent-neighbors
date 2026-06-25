@@ -58,7 +58,7 @@ test('static string accessors: zh default, return non-empty strings', () => {
 
 test('structured tool descriptions: summary + per-param describes (all non-empty), keys match schema fields', () => {
   const cases = [
-    [descSend, ['to', 'body', 'reply_to', 'expects_reply', 'wake']],
+    [descSend, ['to', 'message', 'reply_to', 'expects_reply', 'wake']],
     [descStatus, ['text']],
     [descQuery, ['channel', 'as', 'sender', 'unanswered', 'contains', 'since', 'until', 'before', 'after', 'offset', 'limit']],
     [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note', 'notify', 'to']],

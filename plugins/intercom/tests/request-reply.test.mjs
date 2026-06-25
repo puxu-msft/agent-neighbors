@@ -59,7 +59,7 @@ t('send expects_reply → 仅线程化：返回不带等待机械文案；消息
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    const r = await handlers.send({ to: 'jade-owl', body: '帮看下 auth', expects_reply: true })
+    const r = await handlers.send({ to: 'jade-owl', message: '帮看下 auth', expects_reply: true })
     // 无任何等待/武装机械引用（end-turn 模型下回合自然结束）。
     assert.doesNotMatch(r, /--reply-to|--responder|watcher-run|run_in_background|结束本回合即可|自动唤醒/)
     const msgs = await inboxNewMsgs('sB')
@@ -70,19 +70,19 @@ t('send to 接受 sid / @ 前缀（身份输入）：投递到该会话信箱', 
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    const r = await handlers.send({ to: 'sB', body: 'by-sid' }) // to=对端 sid → 投到 jade-owl(sB) 信箱
+    const r = await handlers.send({ to: 'sB', message: 'by-sid' }) // to=对端 sid → 投到 jade-owl(sB) 信箱
     assert.match(r, /jade-owl/, '回执展示解析出的别名')
     const m1 = await inboxNewMsgs('sB'); assert.equal(m1.length, 1); assert.equal(m1[0].body, 'by-sid')
-    await handlers.send({ to: '@jade-owl', body: 'by-at' }) // to=@别名 → 剥 @ 等价
+    await handlers.send({ to: '@jade-owl', message: 'by-at' }) // to=@别名 → 剥 @ 等价
     assert.equal((await inboxNewMsgs('sB')).length, 2)
-    await assert.rejects(handlers.send({ to: 'sA', body: 'self' }), /不能是你自己|自发自收/) // to=自己 sid → 禁自发自收
+    await assert.rejects(handlers.send({ to: 'sA', message: 'self' }), /不能是你自己|自发自收/) // to=自己 sid → 禁自发自收
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
 t('query as 接受 sid / @ 前缀（身份输入）；未知身份报错', async () => {
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    await handlers.send({ to: 'jade-owl', body: 'for-jade' })
+    await handlers.send({ to: 'jade-owl', message: 'for-jade' })
     assert.match(await handlers.query({ channel: 'inbox', as: 'sB' }), /for-jade/, 'as=sid → 看该会话信箱')
     assert.match(await handlers.query({ channel: 'inbox', as: '@jade-owl' }), /for-jade/, 'as=@别名 等价')
     await assert.rejects(handlers.query({ channel: 'inbox', as: 'ghost' }), /未知身份/) // 未知身份 → 报错
@@ -92,7 +92,7 @@ t('send 普通（无 expects_reply）→ 不带 expects_reply；#4：回执 id �
   await registerActive('amber-fox', 'sA'); await registerActive('jade-owl', 'sB')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    const r = await handlers.send({ to: 'jade-owl', body: 'hi' })
+    const r = await handlers.send({ to: 'jade-owl', message: 'hi' })
     // 回执含解析出的发方别名（amber-fox）+ 收件方——不钉死动词措辞（受 from 注入设计、可演化）。
     assert.match(r, /amber-fox/); assert.match(r, /jade-owl/)
     const msg = (await inboxNewMsgs('sB'))[0]
@@ -110,7 +110,7 @@ t('send 广播 expects_reply → 仅线程化，无等待机械文案', async ()
   await registerActive('amber-fox', 'sA')
   process.env.CLAUDE_CODE_SESSION_ID = 'sA'
   try {
-    const r = await handlers.send({ to: 'broadcast', body: '谁熟悉 auth?', expects_reply: true })
+    const r = await handlers.send({ to: 'broadcast', message: '谁熟悉 auth?', expects_reply: true })
     assert.doesNotMatch(r, /--reply-to|--responder|watcher-run|结束本回合即可|自动唤醒/)
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
 })
@@ -120,7 +120,7 @@ t('reply_to 线程化：回复方写 shortRef 进 reply_to，消息落入发起�
   const fullId = '01ABCDEFGHJKMNPQRSTVWXYZ12' // 26 位完整 ULID 形态；shortRef → 末 6 位
   process.env.CLAUDE_CODE_SESSION_ID = 'sB'
   try {
-    await handlers.send({ to: 'amber-fox', body: 're', reply_to: shortRef(fullId) })
+    await handlers.send({ to: 'amber-fox', message: 're', reply_to: shortRef(fullId) })
   } finally { delete process.env.CLAUDE_CODE_SESSION_ID }
   const msg = (await inboxNewMsgs('sA'))[0]
   assert.equal(msg.from, 'jade-owl')
