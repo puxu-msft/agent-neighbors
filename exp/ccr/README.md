@@ -24,11 +24,15 @@ notify-mechanism 当时判「架构封死」,但二进制里其实有一整套**
 
 | 档 | 目标 | 状态 |
 |---|---|---|
-| **L1 connect** | 真 child 连上假 ingress、注册握手返回成功 | ⏳ 进行中 |
-| **L2 ingest** | 推一个良性内部事件(transcript hydrate 等)被 child 吃下 | — |
-| **L3 inject** | 推 `peer`/`channel`/`coordinator` origin 的 queued_command,观测 idle child 带该 origin 醒来 | — |
+| **L1 connect** | 真 worker 连上假 ingress(approved-host DNS + 自签 TLS 旁路 `--sdk-url` 白名单) | ✅ [findings/02](findings/02-L1-achieved-http-sse.md) |
+| **L2 ingest/turn** | 注入任意 stream-json 消息 → 唤醒 → 驱动**真实 Claude 回合** | ✅ [findings/03](findings/03-L2-inject-drives-turn.md) |
+| **L3 forge provenance** | 注入 `origin:peer/channel` 并被当真 | ⚠️ `--print` worker 按设计消毒 client origin(`Dr=void 0`);repl-bridge 路径认 origin 但需 SDK control 协议 [findings/04](findings/04-L3-provenance-sanitized.md) |
 
-L3 首探捷径:`CLAUDE_CODE_REMOTE_RAW_EVENTS_FILE`(「raw events file」)若能从文件喂原始事件,或可绕开网络推送。
+**总评**:第三方 CCR ingress **完全成立**——wake + content 通道整条归我们,能注入消息并驱动真实回合。
+唯 peer/channel 的**服务端断言 provenance** 在 worker 输入层有第二道消毒(不止 schema 注释),
+经 `--print` 路径不可伪造;要伪造须改走更深的 repl-bridge 模式(本 POC 暂止)。
+
+传输是 **HTTP REST + SSE**(非 WebSocket)。完整协议/契约见 [findings/](findings/)。
 
 ## 拦路闸:`--sdk-url` 主机白名单(L1 现状)
 

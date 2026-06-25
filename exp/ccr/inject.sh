@@ -29,9 +29,16 @@ sleep 1.2
 ss -ltn 2>/dev/null | grep -q ":${PORT} " || { echo "✗ ingress 没起来" >&2; exit 1; }
 
 # 拉 worker(后台),等它连上并 idle
+# CCR_FAKE_INFERENCE=1:把 ANTHROPIC_BASE_URL 也指向假 server → 回合在推理处快速中止(零计费),
+# 但 ingest 记录(promptSource/origin)照样先回流,可免费迭代 L3。
+FAKE_INF_ENV=()
+if [[ "${CCR_FAKE_INFERENCE:-0}" == "1" ]]; then
+  FAKE_INF_ENV=(ANTHROPIC_BASE_URL="https://${HOST}:${PORT}")
+  echo "  (推理桩开:ANTHROPIC_BASE_URL→假 server,回合零计费)" >&2
+fi
 env -C "$SCRATCH" \
   CLAUDE_CONFIG_DIR="$CFGDIR" CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE="ccr-poc-test" \
-  NODE_EXTRA_CA_CERTS="$CA" \
+  NODE_EXTRA_CA_CERTS="$CA" "${FAKE_INF_ENV[@]}" \
   CLAUDE_CODE_ENVIRONMENT_KIND="bridge" CLAUDE_CODE_USE_CCR_V2="1" CLAUDE_CODE_WORKER_EPOCH="1" \
   CLAUDE_CODE_SESSION_ACCESS_TOKEN="poc-token" \
   SESSION_INGRESS_URL="https://${HOST}:${PORT}" CLAUDE_BRIDGE_OAUTH_TOKEN="poc-token" \

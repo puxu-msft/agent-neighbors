@@ -116,6 +116,15 @@ const server = Bun.serve({
     const bodyText = await req.text().catch(() => "");
     appendWire({ dir: "http-in", method: req.method, path, query: url.search, headers, body: bodyText });
 
+    // 廉价推理桩:worker 的 ANTHROPIC_BASE_URL 指向我们时,/v1/messages 快速报错,
+    // 让回合立刻中止(零真实计费),但 ingest 记录(含 origin 处理)照样先 POST 回来 → L3 可免费迭代。
+    if (path.endsWith("/v1/messages")) {
+      return Response.json(
+        { type: "error", error: { type: "invalid_request_error", message: "ccr-poc: inference stubbed" } },
+        { status: 400 },
+      );
+    }
+
     // 注册握手
     if (path.endsWith("/worker/register")) {
       return Response.json({ worker_epoch: 1 });
