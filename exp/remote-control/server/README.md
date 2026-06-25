@@ -106,6 +106,15 @@ Independent oracle (real worker, real turn), not self-consistency. Inference bil
 model channel; out of scope). Reproduce with `bash exp/remote-control/server/e2e-joint.sh` (needs the `/etc/hosts`
 entry + `exp/ccr` checked out; spawns a real turn → costs tokens).
 
+**Local footprint (un-isolated by design).** The spawned worker is a normal `claude` session: it writes a transcript
+to `~/.claude/projects/<worker-cwd-hash>/<worker-uuid>.jsonl` (input/output/attachments/file-history) + a
+`.ccr-tip.json` bridge marker. The transcript is keyed by the worker's **own UUID**, not the bridge `--session-id`
+(separate namespaces); it lands under the worker's **cwd** hash. It does **not** register as a neighbors peer
+(`--print`/bridge skips that hook) and leaves no todos/history/Redis pollution. These are kept as normal runtime
+files. To run with **zero** local footprint, isolate the worker like `exp/ccr/l1.sh`: a scratch cwd
+(`env -C "$(mktemp -d)"`), a temp `CLAUDE_CONFIG_DIR` (**seed `~/.claude/.credentials.json` into it** or the turn
+can't authenticate), and a test `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE`. (Not applied here by choice.)
+
 ## Driving a REAL `claude` against this server
 
 Per [`../reports/05-redirect-feasibility.md`](../reports/05-redirect-feasibility.md), **no env/config lever redirects
