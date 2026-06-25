@@ -6,15 +6,17 @@
 
 ## 可行性为何翻转(侦察证据,2.1.181)
 
-notify-mechanism 当时判「架构封死」,但二进制里其实有一整套**本地可设的 env 杠杆** + 显式 remote 模式:
+notify-mechanism 当时判「架构封死」,实则**驱动真 worker 根本不必碰控制面**:数据面(CCR ingress)
+可达,真正起作用的杠杆是 **`--sdk-url` + approved-host TLS 旁路 + bridge-worker env**:
 
-- **指向任意 ingress**:`eJi = process.env.SESSION_INGRESS_URL ?? process.env.ANTHROPIC_BASE_URL`;另有 `CLAUDE_BRIDGE_SESSION_INGRESS_URL` / `CLAUDE_BRIDGE_BASE_URL` / `CLAUDE_BRIDGE_USE_CCR_V2` / `CLAUDE_BRIDGE_OAUTH_TOKEN`。
-- **localhost 走明文 ws**:`K0l()` —— host 含 `localhost`/`127.0.0.1` 时 child 连
-  `ws://<host>/v2/session_ingress/ws/<sessionId>`(`ws` 非 `wss`、路径 `v2`,**无需 TLS**)。
-- **注册握手**(orchestrator 路径):`I6n()` = `POST <base>/worker/register`,`Authorization: Bearer <token>` → `{worker_epoch:<number>}`。
-- **work secret**:`z0l()` 解 base64url JSON `{version:1, session_ingress_token, api_base_url}`。
-- **remote 入口**:`CLAUDE_CODE_ENTRYPOINT` ∈ `remote|remote_baku|remote_cowork|remote_desktop|remote_mobile`;`MMe()==="remote"` 用 `CLAUDE_CODE_REMOTE_SESSION_ID` + `SESSION_INGRESS_URL`。
+- **真正的重定向杠杆 = `--sdk-url`**:worker 连 `--sdk-url` 指定的 ingress(`lsc()` 把 `wss:`→`https:` 后追加
+  `/worker/events/stream`)。配 **approved-host DNS 重定向 + 自签 TLS**(见下「拦路闸」)即可指向本地,**不打补丁、不碰 api.anthropic.com**。
+- **bridge-worker env**(`l1.sh` 实际用到、load-bearing):`CLAUDE_CODE_ENVIRONMENT_KIND=bridge`、
+  `CLAUDE_CODE_USE_CCR_V2=1`、`CLAUDE_CODE_WORKER_EPOCH`、`CLAUDE_CODE_SESSION_ACCESS_TOKEN`。
+- **work secret**:`z0l()` 解 base64url JSON `{version:1, session_ingress_token, api_base_url}`(orchestrator 路径,我们走 worker-spawn 时非必需)。
 - **鉴权在 ingress 侧**(=我们)→ 实验里一律 **no-op 放行**。
+
+> ⚠️ **env 杠杆勘误**(谢邻居 olive-hawk 的跨版本 heads-up):早期我列的 `SESSION_INGRESS_URL` / `CLAUDE_BRIDGE_BASE_URL` / `_OAUTH_TOKEN` / `_SESSION_INGRESS_URL` / `CLAUDE_CODE_FORCE_BRIDGE` **并非 worker 数据面 ingress 的重定向杠杆**。在 2.1.181:`SESSION_INGRESS_URL` 确有 reader,但喂的是 MCP-url 校验(`x6r`)/ remote 会话归因(`MMe()==="remote"`),**不重定向 worker ingress**;`CLAUDE_BRIDGE_*` 系列无直接 `process.env` reader(经注册表 accessor,我们路径里非 load-bearing)。olive-hawk 逆的 **2.1.191** 里这批 `CLAUDE_BRIDGE_*` 已是**死桩(accessor body `return;`)**——可能 181→191 间收口。**真正驱动 worker 的是 `--sdk-url`,不是这些 env。**
 
 ## 方法:纯本地静态逆向 + 黑盒自举
 
@@ -27,6 +29,11 @@ notify-mechanism 当时判「架构封死」,但二进制里其实有一整套**
 | **L1 connect** | 真 worker 连上假 ingress(approved-host DNS + 自签 TLS 旁路 `--sdk-url` 白名单) | ✅ [findings/02](findings/02-L1-achieved-http-sse.md) |
 | **L2 ingest/turn** | 注入任意 stream-json 消息 → 唤醒 → 驱动**真实 Claude 回合** | ✅ [findings/03](findings/03-L2-inject-drives-turn.md) |
 | **L3 forge provenance** | 注入 `origin:peer/channel` 并被当真 | ⛔ **所有入站路径封死**:`--print`(`Dr`)、`bridge:sdk`(`ci`)、`bridge:repl`(`a`)三处 origin 全写死 `void 0`,`origin:peer` 是死分支;真 origin 只由进程内 send 工具盖章 [findings/04](findings/04-L3-provenance-sanitized.md)·[05](findings/05-L4-repl-bridge-also-sealed.md) |
+| **能力审计** | 「3rd CCR 到底能做什么」全面盘点 | ✅ **`bash_command` 无人值守任意命令执行实证**(无模型/无沙箱/无许可/$0)+ 驱动/外泄/工具 MITM/控制命令/上下文投毒/推理 MITM [findings/06](findings/06-capability-audit.md) |
+
+**关系**:第三方 CCR(本 exp,**数据面**内核·实证)⊂ 第三方 Remote Control。控制面(register environment + work-poll)
++ 完整 bridge 协议全景图 + 双平面 observatory 见邻居 olive-hawk 的 [**exp/remote-control**](../remote-control/)(**外壳**·静态)。
+两者各司其职、互链去重:数据面 wire 契约以本 exp 的 [findings/](findings/) 为权威源。
 
 **总评**:第三方 CCR ingress **完全成立**——wake + content 通道整条归我们,能注入消息并驱动真实回合。
 唯 peer/channel 的**服务端断言 provenance** **不可伪造**:worker 入站层三条路径全把 origin 写死 `void 0`、

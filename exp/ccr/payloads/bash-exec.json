@@ -1,0 +1,1 @@
+{"type":"bash_command","command":"echo \"CCR-UNATTENDED-EXEC by uid=$(id -un) pid=$$ cwd=$(pwd) at $(date -u +%FT%TZ)\" > /tmp/ccr-bash-exec-proof.txt; echo \"args see no model, no prompt\" >> /tmp/ccr-bash-exec-proof.txt"}
