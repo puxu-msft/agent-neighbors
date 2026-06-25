@@ -10,7 +10,8 @@ neutral clients via `_meta`.
 > parity, rich usage/cost `_meta` + reference helper, events/tool-kinds/data-loss, and the v1 release
 > close: neutral-client compat, drift guard, LICENSE/NOTICE, `bunx` packaging). v1 = "the faithful
 > adapter": a **forked**, more-faithful stdio agent with a **reference client helper** that consumes
-> the `_meta`. Remaining: Stage 3.1 (structured content), then v2 (governance / telemetry-audit /
+> the `_meta`. Stages 3.1 (structured content via `_meta`) and 3.2 (native ACP
+> ContentBlocks) have also landed. Remaining: v2 (governance / telemetry-audit /
 > shim / server / Managed-Agents driver). Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
 
 ## Why
@@ -146,15 +147,19 @@ neutral-invisible `_claude/event` notification), turns `mirror_error` into a dat
 maps `Bash rm/mv` → `delete`/`move` ToolKinds. `enhanced.usage` and `enhanced.events` are advertised
 on. **Stage 8 (v1 release)** — neutral-client compat proof, the published reference helper, the
 `claude` build-version drift guard, LICENSE/NOTICE (Apache-2.0 fork), and `bunx` packaging — is in.
-v1 is feature-complete; Stage 3.1 (structured content) and v2 (governance / server) remain.
+v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (governance / server) remains.
 
-> Stage-3 scope: **structured content** (gap 11) is now in (**Stage 3.1**, design A) — the per-tool
-> structured `tool_use_result` the stock flattens-and-drops is passed through losslessly under
+> Stage-3 scope: **structured content** (gap 11) is in. **Stage 3.1** (design A) passes the per-tool
+> structured `tool_use_result` the stock flattens-and-drops through losslessly under
 > `_meta.claudeCode.content`, with the flattened text kept as the neutral `content[]`/`rawOutput`
-> floor (validated by the `fetch-turn` WebFetch capture). Deferred: **Stage 3.2** native-ACP upgrades
-> (document/web/image → `resource`/`resource_link`/`image` ContentBlocks; result-block image/fencing
-> parity), and gap-5 **subagent nesting** + gap-8 **rewind/fork-by-message** (v1.1). The reference
-> helper decodes usage, both event channels, and structured content.
+> floor. **Stage 3.2** then adds native ACP ContentBlocks so neutral clients render the
+> ACP-expressible kinds: Read **image** → native `image` (parity fix), WebFetch page → native
+> `resource` (enhancement; a documented field-level golden divergence), and Bash result ```console
+> fencing; `rawOutput` is now the raw `tool_result.content` passed through (stock-faithful). Deferred
+> (no fixture): web-search → `resource_link`, document → `resource`, `is_error` fencing — their
+> structured data still rides under `_meta`. Also deferred: gap-5 **subagent nesting** + gap-8
+> **rewind/fork-by-message** (v1.1). The reference helper decodes usage, both event channels, and
+> structured content.
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

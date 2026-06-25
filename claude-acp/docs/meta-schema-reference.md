@@ -129,10 +129,33 @@ text block are the **neutral floor** — a client that ignores `_meta` still get
 the full result. Decode with `decodeContentMeta(frame)`; pull the body with
 `contentResultText(meta)`.
 
-Follow-up (Stage 3.2): upgrade single-payload/single-uri results (document,
-web-fetch page, image) to native ACP `resource` / `resource_link` / `image`
-ContentBlocks (Tier 1) where ACP can express them faithfully; image content and
-Read/Bash result fencing in the `content[]` blocks are also deferred.
+## Native structured ContentBlocks  (Stage 3.2)
+
+Stage 3.2 adds **native ACP ContentBlocks** to the completed `tool_call_update`'s
+`content[]` so *neutral* clients render the few ACP-expressible structured kinds —
+on top of the lossless `_meta.claudeCode.content` above. These blocks are **standard
+ACP** (not `_meta`); `rawOutput` stays the neutral floor in every case.
+
+- **Read image → native `image`** (a parity fix: the stock already emits this; Stage
+  3.1's text-only mapping dropped it). `{type:"content", content:{type:"image", data,
+  mimeType}}`, sourced from the base64 image block's `source.{data, media_type}`.
+  `rawOutput` is the raw image-block array (passed through unchanged). url/file image
+  sources have no fixture and fall back to the text/rawOutput floor.
+- **WebFetch page → native `resource`** (an enhancement that *diverges* from the
+  stock's one-line text): `{type:"content", content:{type:"resource", resource:{uri:
+  <url>, mimeType:"text/markdown", text:<result>}}}`, built from the structured
+  `tool_use_result.{url, result}`. It **replaces** the text block; `rawOutput` keeps
+  the stock text, so a neutral client that can't render a `resource` loses nothing.
+- **Bash result fencing**: Bash `content[]` text is wrapped in a ```console code
+  block (stock parity); `rawOutput` stays the raw, unfenced text.
+
+`rawOutput` on a tool result is now the **raw `tool_result.content`** passed through
+(a string for text, the raw block array for an image) — matching the stock exactly.
+
+Still deferred (no capturable fixture): web-search → `resource_link[]`, document →
+`resource`/`resource_link`, and `is_error` content-text fencing. Their structured
+data already rides losslessly under `_meta.claudeCode.content`, so enhanced clients
+lose nothing; only neutral *structured* rendering waits for a fixture.
 
 ## Raw passthrough (Tier 0)
 

@@ -220,49 +220,98 @@ function emitToolUse(state: SessionState, block: AnthropicContentBlock): Session
 }
 
 function rawOutputFromResult(content: unknown): unknown {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (Array.isArray(content)) {
-    const text = content
-      .map((b) =>
-        b && typeof b === "object" && "text" in b ? String((b as { text: unknown }).text) : "",
-      )
-      .join("");
-    return text;
-  }
+  // The stock sets rawOutput to the RAW tool_result.content (a string for text, the
+  // raw block array for an image — read-image.acp.json frame 2). Pass it through.
   return content;
 }
+
+type ImageContentBlock = { type: "content"; content: { type: "image"; data: string; mimeType: string } };
+type ResourceContentBlock = {
+  type: "content";
+  content: { type: "resource"; resource: { uri: string; mimeType: string; text: string } };
+};
+type ResultContentBlock = TextContentBlock | ImageContentBlock;
 
 type TextContentBlock = { type: "content"; content: { type: "text"; text: string } };
 
 /**
- * Reproduce the stock's tool_result → ACP `content[]` blocks (the flattened text
- * a neutral client renders), so it isn't only in rawOutput. Write/Edit emit none
- * (the stock's diff comes from a PostToolUse hook). v1 handles the TEXT case
- * only; KNOWN parity gaps vs the stock, deferred to Stage 3.2: (a) base64 image
- * blocks (stock → ACP `image`; we drop them from content[]/rawOutput, though the
- * structured `tool_use_result` is still preserved under `_meta`); (b) error
- * (`is_error`) text fencing (stock wraps in ``` fences; we emit raw); (c) Read/
- * Bash-specific fencing.
+ * Reproduce the stock's tool_result → ACP `content[]` blocks (what a neutral
+ * client renders), so it isn't only in rawOutput. Write/Edit emit none (the
+ * stock's diff comes from a PostToolUse hook). Handles TEXT (the common case)
+ * and base64 IMAGE blocks (Read on an image → the stock's PATH-A native ACP
+ * `image`; closing the Stage-3.1 image-drop gap). KNOWN parity gaps still
+ * deferred: (a) `is_error` text fencing (stock wraps in ``` fences; we emit
+ * raw); (b) url/file image sources fall back to text (no fixture). The lossless
+ * structured copy is always preserved under `_meta.claudeCode.content`.
  */
-function resultContentBlocks(toolName: string, content: unknown): TextContentBlock[] {
+function resultContentBlocks(toolName: string, content: unknown): ResultContentBlock[] {
   if (toolName === "Write" || toolName === "Edit") {
     return [];
   }
   const blocks = Array.isArray(content)
     ? content
     : [{ type: "text", text: typeof content === "string" ? content : "" }];
-  const out: TextContentBlock[] = [];
+  const out: ResultContentBlock[] = [];
   for (const b of blocks) {
-    if (b && typeof b === "object" && (b as { type?: string }).type === "text") {
+    if (!b || typeof b !== "object") {
+      continue;
+    }
+    const type = (b as { type?: string }).type;
+    if (type === "text") {
       const text = (b as { text?: unknown }).text;
       if (typeof text === "string") {
-        out.push({ type: "content", content: { type: "text", text } });
+        // Bash/terminal output is fenced by the stock as a ```console code block
+        // (read-image.acp.json Bash frame); rawOutput stays the raw text. No
+        // fixture for other exec tools or multi-block Bash output → Bash-only.
+        const rendered = toolName === "Bash" ? "```console\n" + text + "\n```" : text;
+        out.push({ type: "content", content: { type: "text", text: rendered } });
+      }
+      continue;
+    }
+    if (type === "image") {
+      // Stock PATH-A parity: a base64 image block → native ACP `image`
+      // ({data, mimeType} from the block's `source`). url/file sources have no
+      // fixture and fall back to text (handled by the result staying in rawOutput).
+      const source = (b as { source?: { type?: string; data?: unknown; media_type?: unknown } })
+        .source;
+      if (
+        source &&
+        source.type === "base64" &&
+        typeof source.data === "string" &&
+        typeof source.media_type === "string"
+      ) {
+        out.push({
+          type: "content",
+          content: { type: "image", data: source.data, mimeType: source.media_type },
+        });
       }
     }
   }
   return out;
+}
+
+/**
+ * WebFetch → native ACP `resource` (Stage 3.2 enhancement; DIVERGES from stock,
+ * which flattens to a one-line text block). Sourced from the structured
+ * tool_use_result `{url, result}`; `mimeType:"text/markdown"` because the SDK's
+ * `result` is the page rendered to markdown. Returns undefined for any other
+ * tool or shape (→ caller keeps the stock text blocks).
+ */
+function webFetchResource(
+  toolName: string,
+  toolUseResult: unknown,
+): ResourceContentBlock | undefined {
+  if (toolName !== "WebFetch") {
+    return undefined;
+  }
+  const r = toolUseResult as { url?: unknown; result?: unknown } | undefined;
+  if (typeof r?.url !== "string" || typeof r?.result !== "string") {
+    return undefined;
+  }
+  return {
+    type: "content",
+    content: { type: "resource", resource: { uri: r.url, mimeType: "text/markdown", text: r.result } },
+  };
 }
 
 function handleContentBlockDelta(
@@ -387,7 +436,15 @@ function handleUser(state: SessionState, msg: SdkUserMessage): ReduceResult {
     }
     const contentMeta =
       toolUseResult !== undefined ? { tool: cached.name, result: toolUseResult } : undefined;
-    const blocks = resultContentBlocks(cached.name, block.content);
+    const baseBlocks = resultContentBlocks(cached.name, block.content);
+    // WebFetch ENHANCEMENT (Stage 3.2 designed divergence): when the structured
+    // tool_use_result carries {url, result}, REPLACE the flattened text with a
+    // native ACP `resource` so neutral clients render it structurally. rawOutput
+    // keeps the stock text either way (the neutral floor), so nothing is lost.
+    const resource = webFetchResource(cached.name, toolUseResult);
+    const blocks: Array<ResultContentBlock | ResourceContentBlock> = resource
+      ? [resource]
+      : baseBlocks;
     frames.push(
       toolCallUpdate(
         toolUseId,

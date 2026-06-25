@@ -75,6 +75,46 @@ describe("neutral-client compatibility (zero _meta awareness)", () => {
     expect(stripped._meta).toBeUndefined(); // the structured event is gone for a neutral client
   });
 
+  it("structured content blocks (image / resource) survive _meta stripping with the rawOutput floor", () => {
+    // Stage 3.2: the native image/resource ContentBlocks are STANDARD ACP (not
+    // _meta), so a zero-_meta client still renders them; and even a client that
+    // can't render a given block reads the result from the rawOutput floor.
+    const imageFrame = runReducer("read-image").frames.find(
+      (f) =>
+        f.sessionUpdate === "tool_call_update" &&
+        Array.isArray(f.content) &&
+        (f.content as Array<{ content?: { type?: string } }>).some((b) => b.content?.type === "image"),
+    );
+    expect(imageFrame).toBeDefined();
+    const strippedImage = stripMeta(imageFrame!);
+    expect(strippedImage._meta).toBeUndefined();
+    expect(
+      (strippedImage.content as Array<{ content: { type: string } }>).some(
+        (b) => b.content.type === "image",
+      ),
+    ).toBe(true);
+    expect(strippedImage.rawOutput).toBeDefined(); // floor present
+
+    const resourceFrame = runReducer("fetch-turn").frames.find(
+      (f) =>
+        f.sessionUpdate === "tool_call_update" &&
+        Array.isArray(f.content) &&
+        (f.content as Array<{ content?: { type?: string } }>).some(
+          (b) => b.content?.type === "resource",
+        ),
+    );
+    expect(resourceFrame).toBeDefined();
+    const strippedResource = stripMeta(resourceFrame!);
+    expect(
+      (strippedResource.content as Array<{ content: { type: string } }>).some(
+        (b) => b.content.type === "resource",
+      ),
+    ).toBe(true);
+    // the rawOutput floor is the stock text — a neutral client that can't render a
+    // `resource` still reads the page content from here.
+    expect(typeof strippedResource.rawOutput).toBe("string");
+  });
+
   it("the neutral PromptResponse usage carries the standard token fields", () => {
     const { settle } = runReducer("tool-turn");
     expect(settle).toBeDefined();

@@ -1,13 +1,35 @@
 # Stage 3.2 — native structured ContentBlocks (design + kick-off, PoC-grounded)
 
-Status: **designed, not implemented.** Grounded in a PoC + two real captures
-(`fetch-turn`, `read-image`), not pure analysis — per the project's "PoC before
-spec" method. The PoC is preserved + re-runnable at
+Status: **IMPLEMENTED** (shipped on `main`). Grounded in a PoC + two real captures
+(`fetch-turn`, `read-image`) — per the project's "PoC before spec" method — and the
+PoC then graduated into the implementation. The runnable PoC is preserved at
 [`../exp/stage-3.2-structured-content/`](../exp/stage-3.2-structured-content/)
-(`bun exp/stage-3.2-structured-content/poc.ts`). Stage 3.1 already recovers ALL
-structured tool results losslessly under `_meta.claudeCode.content`; Stage 3.2 is
-about which kinds also get a **native ACP ContentBlock** so NEUTRAL clients render
-them structurally.
+(`bun exp/stage-3.2-structured-content/poc.ts`). The shipped contract lives in
+[`meta-schema-reference.md` → "Native structured ContentBlocks"](meta-schema-reference.md).
+
+**What shipped (and where it deviated from the original plan below):**
+- **image** native ACP block — parity fix, as planned.
+- **web-fetch → `resource`** — enhancement, as planned; the golden divergence is
+  handled by a FIELD-level exclusion in `golden.ts` (`divergentToolCallIds` +
+  `projectParity`/`expectedFramesParity`), asserting the resource separately.
+- **`rawOutput` passthrough** — the original draft mislabeled the image rawOutput as
+  "empty/flattened text"; it is the RAW `tool_result.content` (string or block array).
+  The PoC corrected `rawOutputFromResult` to a straight passthrough (the old array-join
+  was an unverified Stage-1 guess; one unit test that encoded it was fixed).
+- **Bash ```console fencing** — was listed "deferred", but the `read-image` fixture's
+  Bash result FORCES it for parity, so it shipped (Bash-only, `content[]`-only;
+  multi-block Bash fencing stays unverified — no fixture).
+- **read-image is NOT a full-frame strict-parity golden** (the plan's claim was wrong):
+  its Bash *pending* tool_call hits a pre-existing Stage-1 title delta (stock
+  `"Terminal"` vs the fork's `"Bash"`; the refining update recovers the command +
+  rawInput identically in both). That input-side delta is orthogonal to Stage 3.2, so
+  read-image asserts TARGETED result-frame parity (image block + Bash fencing) instead.
+
+The original design + kick-off are kept below as the historical record.
+
+Stage 3.1 already recovers ALL structured tool results losslessly under
+`_meta.claudeCode.content`; Stage 3.2 is about which kinds also get a **native ACP
+ContentBlock** so NEUTRAL clients render them structurally.
 
 ---
 
@@ -241,38 +263,35 @@ The runnable PoC prints findings 1–3; (4) is a corollary that holds throughout
   data is already losslessly under `_meta.claudeCode.content`. `is_error` content-text
   fencing also stays deferred (named in `resultContentBlocks`' doc-comment).
 
-## Unresolved items (open / verify during implementation)
+## Unresolved items — RESOLVED by the PoC (kept for the record)
 
-The "Decided" choices above are firm defaults, but the design is NOT fully closed —
-these remain open (one is a defect the read-image fixture exposed after the first
-draft; the rest are unverified defaults):
+The first draft listed these as open. The PoC (which graduated into the shipped
+implementation) resolved 1–2 and corrected the read-image assumption; 3–5 remain
+defensible defaults a future fixture / real neutral client would validate. See the
+"What shipped" banner at the top for the as-built summary.
 
-1. **`rawOutput` for array (image) content — a real divergence to fix.** The stock
-   passes the RAW `tool_result.content` through as `rawOutput` (a string for text, the
-   `[{type:"image",source:{…}}]` array for an image — `read-image.acp.json` frame 2),
-   but `rawOutputFromResult` flattens arrays to joined `.text` (→ `""` for an image).
-   The image parity fix MUST change `rawOutput` to pass raw content through (verify the
-   exact stock serialization; decide whether a multi-block text array is passed raw or
-   joined — no fixture for that case). This was mislabeled "empty/flattened text" in the
-   first draft.
-2. **The golden field-level exclusion mechanism is designed but NOT prototyped.** The
-   PoC proved the web-fetch divergence is one frame's `content[]`, but did not build the
-   `golden.ts` mechanism to exclude just that field (vs the existing frame-level hook-diff
-   filter). How to identify "the WebFetch completed frame" in the projection and assert
-   its `content[]` separately is an unproven implementation detail.
+1. **`rawOutput` for array (image) content — RESOLVED (was a real defect).** The stock
+   passes the RAW `tool_result.content` through as `rawOutput` (string for text, the
+   `[{type:"image",source:{…}}]` array for an image — `read-image.acp.json` frame 2);
+   the old `rawOutputFromResult` flattened arrays to joined `.text`. Fixed to a straight
+   passthrough; verified byte-identical to stock across all four fixtures. A multi-block
+   *text* array is also passed raw (no fixture, but consistent with the rule).
+2. **The golden field-level exclusion mechanism — RESOLVED (built + adversarially
+   probed).** `golden.ts` now has `divergentToolCallIds` (identifies the WebFetch
+   completed update by its emitted `resource` block), `projectParity` (drops only that
+   frame's `content[]`), and `expectedFramesParity`. The fetch-turn golden gates
+   `divergent.size === 1` and asserts the resource separately; probes confirmed it still
+   catches regressions in every other field/frame (not vacuous).
 3. **web-fetch `resource` defaults are unverified judgment calls:** `mimeType:
-   "text/markdown"` (the `.result` is markdown-ish, but not validated against what a
-   client expects vs the page's real `text/html`); **embedded `resource` vs
-   `resource_link`** (chose embed-the-text; the lighter pointer form is a real
-   alternative). No client-side validation was done (we can't run Zed here).
-4. **Non-base64 image sources are unverified** — DECIDED (b) falls back to text for
-   url/file image sources, but the only fixture is a base64 image; the stock's
-   `[image: <url>]` behavior is from the analysis, not a capture.
-5. **No capability flag for structured content** — decided, but it means an enhanced
-   client can't *negotiate* native-block support; it just receives standard ACP blocks.
-   Defensible (they're baseline ACP), but a deliberate choice worth revisiting if a
-   client needs to opt in.
+   "text/markdown"` (the `.result` is markdown-ish) and embedded `resource` vs the
+   lighter `resource_link`. No client-side validation (we can't run Zed here).
+4. **Non-base64 image sources are unverified** — url/file image sources fall back to the
+   text/rawOutput floor; the only fixture is a base64 image. (Original draft also
+   over-claimed read-image as full parity — corrected: it is targeted result-frame
+   parity, see the top banner.)
+5. **No capability flag for structured content** — deliberate: the native blocks are
+   baseline ACP, so an enhanced client needn't negotiate them. Revisit only if a client
+   needs to opt in.
 
-Items 1–2 should be resolved/prototyped during implementation (they affect correctness
-and the test harness); 3–5 are defaults that a fixture or a real neutral client would
-validate.
+**Latent (shipped, disclosed):** multi-block Bash output fences each text block
+separately (no fixture to confirm stock wraps once) — noted in `resultContentBlocks`.

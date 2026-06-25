@@ -135,9 +135,77 @@ export function isReducerReproduced(frame: {
   return true;
 }
 
+// ---- Stage-3.2 designed-divergence (FIELD-level) exclusion --------------------
+//
+// The hook-diff filter above is FRAME-level: it drops a whole stock frame the
+// reducer never emits. The web-fetch `resource` enhancement is different — the
+// reducer DOES emit the WebFetch completed tool_call_update (matching the stock in
+// every field) but INTENTIONALLY replaces its `content[]` (stock one-line text →
+// native `resource`). So we keep the frame under strict parity and exclude only
+// the one diverging FIELD, asserting that field separately against the structured
+// tool_use_result. The divergent frames are identified by toolCallId (shared with
+// the stock) so the same positions are excluded on both sides.
+
+function frameContent(f: Record<string, unknown>): Array<Record<string, unknown>> | undefined {
+  const c = f.content;
+  return Array.isArray(c) ? (c as Array<Record<string, unknown>>) : undefined;
+}
+
+/**
+ * toolCallIds where the reducer emitted a Stage-3.2 designed divergence: a
+ * completed tool_call_update whose `content[]` carries a native `resource` block
+ * (intentionally unlike the stock's flattened text). Derived from the reducer's
+ * own output so the test states which frames it is excusing.
+ */
+export function divergentToolCallIds(frames: Record<string, unknown>[]): Set<string> {
+  const ids = new Set<string>();
+  for (const f of frames) {
+    if (f.sessionUpdate !== "tool_call_update" || f.status !== "completed") {
+      continue;
+    }
+    const block = frameContent(f)?.[0]?.content as { type?: string } | undefined;
+    if (block?.type === "resource") {
+      ids.add(f.toolCallId as string);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Like `project`, but for the stock-parity comparison: drops `content[]` from a
+ * completed tool_call_update whose toolCallId is a known designed-divergence, so
+ * parity asserts every OTHER field strictly while the diverging content[] is
+ * asserted separately (see the content test).
+ */
+export function projectParity(
+  u: Record<string, unknown>,
+  divergent: Set<string>,
+): Record<string, unknown> {
+  const p = project(u);
+  if (
+    p.su === "tool_call_update" &&
+    p.status === "completed" &&
+    divergent.has(p.toolCallId as string)
+  ) {
+    delete p.content;
+  }
+  return p;
+}
+
 /** The stock fixture's frames, filtered to what the fork reproduces, projected. */
 export function expectedFrames(name: string): Record<string, unknown>[] {
   return loadStock(name)
     .updates.filter(isReducerReproduced)
     .map((u) => project(u.params));
+}
+
+/**
+ * The stock-parity expected frames with the designed-divergence FIELD excluded —
+ * pass the reducer's own divergent toolCallIds so the same frames are excused on
+ * both the expected (stock) and actual (reducer) sides.
+ */
+export function expectedFramesParity(name: string, divergent: Set<string>): Record<string, unknown>[] {
+  return loadStock(name)
+    .updates.filter(isReducerReproduced)
+    .map((u) => projectParity(u.params, divergent));
 }

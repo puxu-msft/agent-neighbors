@@ -174,11 +174,11 @@ describe("structured tool result — join safety + content shapes", () => {
         content: [
           {
             type: "tool_result",
-            tool_use_id: "t1",
+            tool_use_id: "t2",
             is_error: true,
             content: [
               { type: "text", text: "line1" },
-              { type: "image", source: {} }, // non-text → dropped (documented gap)
+              { type: "image", source: {} }, // non-base64 image → no native block (url/file gap)
               { type: "text", text: "line2" },
             ] as never,
           },
@@ -191,6 +191,12 @@ describe("structured tool result — join safety + content shapes", () => {
       { type: "content", content: { type: "text", text: "line1" } },
       { type: "content", content: { type: "text", text: "line2" } },
     ]);
-    expect(f.rawOutput).toBe("line1line2");
+    // rawOutput is the RAW tool_result.content passed through (stock parity), NOT a
+    // flattened/joined string — the stock keeps whatever shape the result carried.
+    expect(f.rawOutput).toEqual([
+      { type: "text", text: "line1" },
+      { type: "image", source: {} },
+      { type: "text", text: "line2" },
+    ]);
   });
 });
