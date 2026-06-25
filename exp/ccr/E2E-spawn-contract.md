@@ -13,6 +13,29 @@
 
 worker **只连数据面**（`--sdk-url`）；控制面是 orchestrator↔RC-server 内部，**worker 不碰**。
 
+## 联调具体值(给 orchestrator 直接用)
+
+| 项 | 值 |
+|---|---|
+| **approved-host** | `claude-staging.fedstart.com`（∈ `gHf` 白名单;FedStart 端点,不会撞真实用量） |
+| **数据面端口 `<DATA_PORT>`** | `8788`（`CCR_TLS=1 CCR_PORT=8788 bun exp/ccr/server.mjs`） |
+| **`sdkUrl`** | `wss://claude-staging.fedstart.com:8788/v2/session_ingress/ws/<sessionId>` |
+| **自签 CA(`NODE_EXTRA_CA_CERTS`)** | `/home/xp/src/neighbors/exp/ccr/certs/cert.pem`（SAN = 上 host) |
+| **`/etc/hosts` 条目** | `127.0.0.1   claude-staging.fedstart.com`（需 sudo;联调时加,完后还原） |
+| **注入端点 `/__inject`** | `POST https://claude-staging.fedstart.com:8788/__inject`,body = 一条 stream-json 消息(见下) |
+
+> 三者(worker / orchestrator / ingress)联调时**同机**跑,故 CA 路径 + hosts 共享可达。
+
+### `/__inject` body 形状(orchestrator spawn 后注入 user turn 用)
+```jsonc
+// body = 内层 stream-json 消息(server 会包成 client_event SSE 帧推给已连 worker)
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<prompt>"}]}}
+```
+curl 例:`curl -s --cacert <CA> --resolve claude-staging.fedstart.com:8788:127.0.0.1 -X POST https://claude-staging.fedstart.com:8788/__inject --data-binary @msg.json`
+
+⚠️ **注入时机**:`/__inject` 推给**当时已连的** SSE worker。orchestrator 须**等 worker SSE 连上再注入**(否则丢)。就绪信号:我 ingress 的 `findings/wire-log.jsonl` 出现 `"dir":"sse-open"`。建议:orchestrator spawn 后,我提供一个 `e2e-inject.sh`(轮询 sse-open→注入),orchestrator 调它即可——见下「验证顺序」。
+
+
 ## orchestrator spawn 契约(逐字,L319539)
 
 ```
