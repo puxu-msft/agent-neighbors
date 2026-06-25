@@ -1,14 +1,16 @@
 ---
 name: channels-always-available-patched
-description: 用户给 Claude Code 打了补丁，claude/channel 推送恒为开启——本环境不要再纠结 allowlist/flag 门控
+description: 「CC 已打补丁、channel 推送恒落地」是会被 CC 自动更新悄悄打掉的脆弱前提——依赖前先核验（ps 查 flag + redis 查 cur/new + 看 peer 真醒没），别盲信
 metadata:
   node_type: memory
   type: project
   originSessionId: 25975b52-ac9c-444b-9be1-66838e5c6442
 ---
 
-用户给自己的 Claude Code 打了补丁，使 `claude/channel` 通道**恒可用**——`notifications/claude/channel` 推送总能落进上下文，与 `--dangerously-load-development-channels` 标志或 per-plugin allowlist 无关。
+用户曾给 Claude Code 打补丁让 `claude/channel` 通道恒可用（`notifications/claude/channel` 推送恒落进上下文，与 `--dangerously-load-development-channels` flag / per-plugin allowlist 无关）。**但这是绑定具体二进制版本的脆弱前提：VS Code 扩展会自动更新 claude 原生二进制，把补丁悄悄抹掉。**
 
-**Why:** 这消除了 channel 推送去重工作的关键不确定性。fire-and-forget 推送不会再被静默丢弃，故「`chancursor` 推进 == 内容确实到达了上下文」。
+**2026-06-25 实证打脸：** crimson-bear `send` 给 azure-puma，回执「已投递·online」但**对方没醒**。排查链（全部 live 证据）：① 运行中的 CC 二进制已自更到 2.1.177/179/181，`ps -eww | grep -F dangerously-load-development-channels` **零命中**（含 azure-puma `--resume c347b910…` 与 crimson-bear `--resume ea2af0d1…` 自己）；② 故 pump 的 `pushOne`（写 stdout 即 resolve、不证 CC 渲染，channel-server.impl.mjs:23-26）被**客户端静默丢弃**（line 13 明载此门控）；③ beat 仍 fresh 因 `startBeatLoop`(intercom-server.impl.mjs:478) 只 gate 在 `channelHealthy`=MCP `ping`——证传输层应答、**不证 agent 循环会动**（heartbeat.mjs:2 自承「进程级存活≠Claude 循环在推进」，line 38 自承 ping 不覆盖「能动手」轴）；④ **放大器**：pump 先 claim（`new`→`cur`）后 emit，emit 静默失败也不回滚 → 该 wake:true 私信卡死 `cur`，而 `scanPending`(deliver.mjs:48-52) 私信只从 `new` 抓、`cur` 仅用于 new∩cur residue 对账 → pump 与 hook **双双再也投不到它**，只剩 `query` 能捞。
 
-**How to apply:** 做 channel/投递去重时（`DELIVERY_MODE=auto` 对 channel 已推消息的重显，见 [[storage-1b-carried-followups]] 与 golden-puma 的 de-dup Step1+2），**不要**设计能力探测 / 落地探测。本前提下按 chancursor 去重无条件安全——原本的悬念是「能否得知推送落地」，此处答案恒为「是」。别再翻出 allowlist/flag 顾虑。产品化注记：未打补丁的用户仍需安全门控，故正式改动须保留 fallback——但 POC/本环境工作按恒开假设。
+**Why:** 旧前提「chancursor 推进 == 内容确实到达上下文」在补丁失效后**反转成有害**——它让 wake:true 私信被 pump 吃进 cur 且不可补投（hook 补课只读 new）。「online」只诚实反映 bytes-written + ping 新鲜，对「客户端是否渲染 channel」「队列是否还可补投」两件真正要紧的事保持沉默。
+
+**How to apply:** 别再把「channel 恒落地」当无条件前提。**依赖 channel 实时 wake 前先核验**：`ps -eww | grep -F dangerously-load-development-channels`（flag 在不在）+ redis 看目标 peer 的 `msg:inbox:<sid>:cur:h` 有没有 claimed 却没被消费的 wake:true 私信 + 直接观察 peer 有没有真的醒。要可靠唤醒 idle 邻居别赌 channel，用独立已验证的 hook 路径（peer 下次 tool/prompt/stop 活动时由 `collectPending` 从 `new` 投；故 wake:false 消息安全、wake:true 私信才有 cur-吞没风险）。补丁需重新打到当前二进制版本才恢复 channel wake。关联 [[mcp-tool-fix-needs-reload]]、[[channel-over-http-and-ownership-modes]]、[[storage-1b-carried-followups]]。

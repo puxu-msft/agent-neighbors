@@ -9,6 +9,7 @@
 - [方向明确就别停下来问](dont-stop-when-direction-clear.md) — 方向明确后别停下来问「做哪个 A/B/C」；只有破坏性操作/真 either-or/上下文不足才停，否则直接做下一项
 - [无冲突就别无效等待](act-when-no-conflict.md) — 核实零重叠/无并发损坏风险=没有冲突=立即行动；别把邻居礼貌性「等我信号」当硬锁；git 有 index.lock 并发 fail-safe；反转先前「我 hold」承诺也没关系
 - [实现在主线+随时核验](main-thread-impl-subagent-verify.md) — 实现自己在主线做（紧控制）+随时拉 subagent 核验（密集独立层）；不必把实现外包；大阶段主线继续，上下文预算自己管
+- [JS/TS 尽量用 async/await](prefer-async-await.md) — JS/TS 优先 async/await 语法（非 .then/回调/为避异步而同步 createRequire）；有硬约束迫不可行时显式交用户裁定，别默默用同步替身
 
 ## 核验 / review 纪律
 
@@ -39,6 +40,7 @@
 - [项目根 .mcp.json 路径变量](mcp-json-project-dir-default.md) — 项目根 .mcp.json 引用项目内脚本须用 `${CLAUDE_PROJECT_DIR:-.}/`，裸 `${CLAUDE_PROJECT_DIR}` 只在插件 .mcp.json 自动替换，否则 -32000 Connection closed
 - [CC 插件运行时依赖加载](cc-plugin-runtime-deps.md) — 裸 ESM import 不走 NODE_PATH(须 createRequire.resolve+import(fileURL) shim)；bun 连 createRequire.resolve 也不认 NODE_PATH→双 runtime 改锚定 PLUGIN_DATA(探测+回落)；CLAUDE_PLUGIN_DATA 到达钩子且按插件共享；MCP 与 SessionStart 并发启动(竞态真,bootstrap 改主动确保者 ensureDepsReady 缺哨兵自己装、不赌钩子赢竞态)；${user_config.RUNTIME} 可用于 command 字段选运行时；bun test 兼容 node:test；钩子零第三方靠 vendor+懒加载
 - [MCP 工具改完要重载才生效](mcp-tool-fix-needs-reload.md) — MCP server/钩子在会话启动时载入代码,同会话改了工具代码、运行中调用仍跑旧代码:既无法 dogfood 自己的修复,用「刚修的工具」去协调时用的也是旧逻辑(战例:修完 lock stranding 后用 lock 交接协调,邻居反被旧代码 strand);需可靠唤醒 idle 邻居别赌刚改的机制、用独立已验证的 send(wake:true)
+- [channel「恒落地」是脆弱前提（已被自更打脸）](channels-always-available-patched.md) — CC 自动更新会抹掉补丁；2026-06-25 实证 2.1.181 无 flag→channel wake 失效、wake:true 私信被 pump claim 进 cur 后双轨都补投不到；依赖前先核验 ps+redis+看 peer 真醒没
 
 ## 项目知识 / 状态
 

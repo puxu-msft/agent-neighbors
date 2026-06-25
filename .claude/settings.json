@@ -3,12 +3,15 @@
     "allow": [
       "Read(//**)",
       "Skill",
+      "mcp__plugin_intercom_chat__list_rooms",
       "mcp__plugin_intercom_chat__list",
-      "mcp__plugin_intercom_chat__status",
-      "mcp__plugin_intercom_chat__send",
-      "mcp__plugin_intercom_chat__query",
       "mcp__plugin_intercom_chat__lock_list",
-      "mcp__plugin_intercom_chat__lock"
+      "mcp__plugin_intercom_chat__lock",
+      "mcp__plugin_intercom_chat__query",
+      "mcp__plugin_intercom_chat__send",
+      "mcp__plugin_intercom_chat__status",
+      "mcp__plugin_neighbors_chat__list_rooms",
+      "mcp__plugin_neighbors_chat__manage_room"
     ],
     "additionalDirectories": []
   },
@@ -43,8 +46,11 @@
   },
   "enableAllProjectMcpServers": false,
   "enabledMcpjsonServers": [
-    "chat",
-    "channel"
+    "chat"
+  ],
+  "channelsEnabled": true,
+  "allowedChannelPlugins": [
+    { "marketplace": "intercom-official", "plugin": "intercom" }
   ],
   "hooks": {
     "PreToolUse": [
