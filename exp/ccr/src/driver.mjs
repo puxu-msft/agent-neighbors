@@ -52,6 +52,15 @@ function collectMessages(node, out = []) {
   return out;
 }
 
+// 递归收集 worker 上行的 control_response(我们下推 control_request 后,worker 执行完上回的应答)。
+function collectControlResponses(node, out = []) {
+  if (node && typeof node === "object") {
+    if (node.type === "control_response") out.push(node);
+    for (const v of Array.isArray(node) ? node : Object.values(node)) collectControlResponses(v, out);
+  }
+  return out;
+}
+
 // 从 assistant 消息抽纯文本(content[].text 拼接)。
 function assistantText(msg) {
   const content = msg?.message?.content ?? msg?.content ?? [];
@@ -87,6 +96,8 @@ export class Driver {
     this.epoch = epoch;
     this._spawnCount = 0;
     this._messages = [];
+    this._controlResponses = [];
+    this._controlWaiters = new Map();
     this._tmpDirs = [];
   }
 
@@ -113,6 +124,12 @@ export class Driver {
     for (const msg of collectMessages(parsed)) {
       this._messages.push(msg);
       if (msg.type === "result") this._result.resolve(msg);
+    }
+    for (const cr of collectControlResponses(parsed)) {
+      this._controlResponses.push(cr);
+      const rid = cr.response?.request_id ?? cr.request_id;
+      const w = this._controlWaiters.get(rid);
+      if (w) { w.resolve(cr); this._controlWaiters.delete(rid); }
     }
   }
 
@@ -165,6 +182,19 @@ export class Driver {
 
   async awaitResult(timeoutMs = 120000) {
     return withTimeout(this._result.promise, timeoutMs, "回合未返回 result");
+  }
+
+  // 等某个 request_id 的 control_response 上行回来(control_request 剧目用)。
+  awaitControlResponse(requestId, timeoutMs = 30000) {
+    const existing = this._controlResponses.find((cr) => (cr.response?.request_id ?? cr.request_id) === requestId);
+    if (existing) return Promise.resolve(existing);
+    const def = deferred();
+    this._controlWaiters.set(requestId, def);
+    return withTimeout(def.promise, timeoutMs, `control_response ${requestId} 未返回`);
+  }
+
+  controlResponses() {
+    return this._controlResponses;
   }
 
   // 已观测到的 assistant 文本(按到达序拼接)。

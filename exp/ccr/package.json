@@ -1,0 +1,12 @@
+{
+  "name": "ccr-third-party-ingress",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Experimental third-party Claude Code Remote (CCR) session-ingress data plane — modular, reverse-engineered (2.1.181). Learning artifact.",
+  "scripts": {
+    "ingress": "bun bin/ingress.mjs",
+    "drive": "bun bin/drive.mjs",
+    "test": "bun test-selfcheck.mjs"
+  }
+}
