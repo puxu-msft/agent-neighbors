@@ -174,6 +174,11 @@ run.cjs                                 # eval+redirect 入口
 
 **工具**:`run-with-standard-bun.sh`(自包含运行器,带 `/$bunfs/root/`→`RES_DIR` 重定向)、`dump-embedded-resources.cjs`(自提取 native)、`pty-probe.py`(TUI/交互探针)。`refs/standalone/` 产物 gitignored,不入库。
 
+### 打包形态:claude-shim(极简入口 + 外置资源)
+
+把上面的复刻固化成一个可发行布局:**极简 `claude-shim` 二进制 + 同行的 `claude-resources/`**。shim 只负责按序找 loader 并 `require`(`CC_EXT` → `<shim目录>/claude-resources/loader.js` → `<shim目录>/loader.js`,②③ 相对 `process.execPath` 解析,跨 cwd 可用),loader 加载 `app.js` 并重定向原生件。源码 + 生成脚本见 [`claude-shim/`](claude-shim/)(`claude-shim-entry.js`、`loader.js`、`build.sh`、README);实测 CLI/TUI(PTY)/三级解析/可移植全通,总量 ≈109MB,产物落 gitignored 的 `refs/shim-dist/`。
+
+
 ## 为什么差 115MB 却功能等价?——体积构成实测
 
 分析脚本 `analyze-binary-layout.mjs`(读 ELF section + 扫 `.bun` 段内大可打印块)。2.1.191 实测:
