@@ -174,5 +174,31 @@ run.cjs                                 # eval+redirect 入口
 
 **工具**:`run-with-standard-bun.sh`(自包含运行器,带 `/$bunfs/root/`→`RES_DIR` 重定向)、`dump-embedded-resources.cjs`(自提取 native)、`pty-probe.py`(TUI/交互探针)。`refs/standalone/` 产物 gitignored,不入库。
 
+## 为什么差 115MB 却功能等价?——体积构成实测
+
+分析脚本 `analyze-binary-layout.mjs`(读 ELF section + 扫 `.bun` 段内大可打印块)。2.1.191 实测:
+
+| 构成 | 大小 | 说明 |
+|---|---|---|
+| 引擎 `.text`+`.rodata` | 76.6 MB | Bun/JavaScriptCore 本体(= `bun` 可执行) |
+| `.bun` 段 JS 源码(**一份**) | 16.6 MB | 头部 `// @bun @bytecode @bun-cjs`,即 extract 出的 app.js |
+| 2 个 `.node` 原生 | 2.0 MB | audio/image |
+| **JSC 字节码** | **~127 MB** | `--bytecode` 预编译,**115MB 差额的主体** |
+| 合计 | 228.3 MB | |
+
+**关键洞见:那 115MB 几乎全是 JSC 字节码,它和那 16.6MB 源码是同一个程序的两种形态,不是额外功能。** Bun `--compile --bytecode` 把 JS 预编译成 JavaScriptCore 字节码,让启动跳过解析;但字节码远大于源码(此处 17MB 源 → ~127MB 字节码,膨胀 ~7×)。裸 bun 只带源码时,bun 启动时自己解析/JIT,**行为完全一致、只是冷启动略慢**。
+
+**启动耗时实测(`--version`,三次取最快):**
+
+| | 时间 |
+|---|---|
+| 原二进制(带字节码) | 0.12 s |
+| 裸 bun + app.js 源码(每次解析) | 1.05 s |
+
+即:那 115MB 字节码买的就是这 ~0.9s 冷启动,功能零差异。这就是「砍掉 115MB 功能不变」的根因。(上一轮猜的「第二份 bundle 拷贝」被实测推翻:源码只有一份,大头是字节码。)
+
+> 用 `node analyze-binary-layout.mjs [binary]` 复现本节;默认量干净 `.bak` 副本。
+
+
 
 
