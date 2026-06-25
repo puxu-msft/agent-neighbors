@@ -26,11 +26,12 @@ notify-mechanism 当时判「架构封死」,但二进制里其实有一整套**
 |---|---|---|
 | **L1 connect** | 真 worker 连上假 ingress(approved-host DNS + 自签 TLS 旁路 `--sdk-url` 白名单) | ✅ [findings/02](findings/02-L1-achieved-http-sse.md) |
 | **L2 ingest/turn** | 注入任意 stream-json 消息 → 唤醒 → 驱动**真实 Claude 回合** | ✅ [findings/03](findings/03-L2-inject-drives-turn.md) |
-| **L3 forge provenance** | 注入 `origin:peer/channel` 并被当真 | ⚠️ `--print` worker 按设计消毒 client origin(`Dr=void 0`);repl-bridge 路径认 origin 但需 SDK control 协议 [findings/04](findings/04-L3-provenance-sanitized.md) |
+| **L3 forge provenance** | 注入 `origin:peer/channel` 并被当真 | ⛔ **所有入站路径封死**:`--print`(`Dr`)、`bridge:sdk`(`ci`)、`bridge:repl`(`a`)三处 origin 全写死 `void 0`,`origin:peer` 是死分支;真 origin 只由进程内 send 工具盖章 [findings/04](findings/04-L3-provenance-sanitized.md)·[05](findings/05-L4-repl-bridge-also-sealed.md) |
 
 **总评**:第三方 CCR ingress **完全成立**——wake + content 通道整条归我们,能注入消息并驱动真实回合。
-唯 peer/channel 的**服务端断言 provenance** 在 worker 输入层有第二道消毒(不止 schema 注释),
-经 `--print` 路径不可伪造;要伪造须改走更深的 repl-bridge 模式(本 POC 暂止)。
+唯 peer/channel 的**服务端断言 provenance** **不可伪造**:worker 入站层三条路径全把 origin 写死 `void 0`、
+根本不从 wire 读 origin,真 origin 只由进程内可信 send 工具用 harness 自己的 task 上下文盖章。
+notify-mechanism 原判「客户端不可伪造」结论对、理由要修正(不是够不着 CCR,而是入站层不读 wire origin)。
 
 传输是 **HTTP REST + SSE**(非 WebSocket)。完整协议/契约见 [findings/](findings/)。
 
