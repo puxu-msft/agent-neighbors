@@ -1,0 +1,94 @@
+# exp/remote-control — Claude Code "Remote Control" / bridge (reverse-engineering)
+
+Reverse-engineering of how the `claude` binary implements **Remote Control** — the feature that lets you drive a
+local Claude Code session from claude.ai/code or the Claude mobile app — and an experimental **third-party bridge
+server** that speaks the same wire protocol.
+
+Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable). Re-verify against the live build
+before relying on exact fields — this is a semi-internal surface with no public-API stability guarantee.
+
+## ⚠️ What is / isn't committed
+
+- **Committed:** the analysis **reports** (`reports/`), the **tools** (`tools/`), and the experimental **server**
+  (`server/`) — all original work, with small quoted code excerpts for documentation.
+- **NOT committed (gitignored):** the **raw extraction** from Anthropic's proprietary binary lives in the **shared,
+  repo-root `refs/claude-code-<version>/`** store (`app.js`, `app.pretty.js`, `strings-n6.txt`) — local-only, reused
+  across experiments (`cc-internals`, `remote-control`, …). Regenerate with `node tools/extract-bundle.mjs` (writes to
+  `<repo-root>/refs/` by default, regardless of cwd).
+
+## TL;DR — what Remote Control is, architecturally
+
+The local CLI makes **outbound HTTPS only** (no inbound ports). It splits into two planes:
+
+- **Control plane** → `https://api.anthropic.com` (the `anthropic-beta: environments-2025-11-01` API).
+  The CLI **registers an "environment"** (`POST /v1/environments/bridge`), then **short-polls** for work
+  (`GET /v1/environments/{id}/work/poll`, ~2 s). Each work item carries a base64url **work secret**
+  `{version:1, session_ingress_token, api_base_url}` — the server hands the CLI a per-session data-plane token
+  **and the data-plane base URL**.
+- **Data plane** (per session) → `${work_secret.api_base_url}/v1/code/sessions/{id}/worker/...` (the server can
+  point this at `bridge.claudeusercontent.com` or anywhere). **Inbound** = an **SSE GET** stream
+  (`…/worker/events/stream`, despite the legacy `repl_ws_*` event names it is *not* a WebSocket on the v2 path).
+  **Outbound** = batched **HTTP POSTs** (`…/worker/events`, `…/worker/events/delivery`, `PUT /worker`, `…/heartbeat`).
+
+The wire payloads are the **Agent SDK stream-json control protocol** (`user` / `assistant` / `stream_event` /
+`result` / `control_request`+`control_response`) wrapped in an SSE/POST envelope keyed by a monotonic
+`sequence_num`. Remote permission prompts are SDK `can_use_tool` control requests surfaced as `worker_status:
+"requires_action"`. Mobile push is **server-driven** off that status (the CLI never sends a push directly).
+
+## ⛔ Headline feasibility verdict (for the third-party server)
+
+**No stock-binary env/config lever redirects the bridge to a custom relay.** Every override hook that *could* point
+the bridge at `http(s)://localhost:PORT` is **stubbed dead** in 2.1.191:
+
+| Lever | Status |
+|---|---|
+| `CLAUDE_BRIDGE_BASE_URL` / `_OAUTH_TOKEN` / `_SESSION_INGRESS_URL` | registered in env schema, **zero readers** |
+| `getBridgeBaseUrlOverride()` / `getBridgeTokenOverride()` | bodies are `return;` (always `undefined`) |
+| `CLAUDE_CODE_FORCE_BRIDGE` | `Nnr()` hardcoded `return false` |
+| `ANTHROPIC_BASE_URL` | does **not** feed the bridge base (only inference/teleport) |
+| `$ns()` env tier | hardcoded `return "prod"` → base pinned to `https://api.anthropic.com` |
+| `CLAUDE_CODE_CUSTOM_OAUTH_URL` | the *only* live lever into `BASE_API_URL`, but allowlisted to 3 anthropic/fedstart hosts (no localhost) |
+
+Notably the bridge-init scheme guard **explicitly allows `localhost`/`127.0.0.1` over plain http** — the redirect
+was *designed* but is currently *disabled by stubbing the override accessor*. But note: the extracted bundle is **not
+standalone-runnable** (it needs Bun's runtime + `$bunfs` embedded assets), and the override stub `function que(){return}`
+has **no room** for a same-length in-place patch. So the routes to drive a *real* `claude` against `server/` are:
+
+1. **TLS-MITM** of `api.anthropic.com` (hosts entry + trusted CA + the server behind TLS) — no patch, captures both
+   planes, but also intercepts auth/inference and is heavier. The realistic real-binary route. **Untested here.**
+2. **Binary patch** of the compiled exe — possible but not a one-liner (must rewrite Bun's trailer offsets after
+   growing the bundle). Out of scope.
+
+What **is** demonstrated: `server/` faithfully implements both planes and passes a **self-consistency** test against a
+mock worker (`server/test-selfcheck.mjs`) — the full register → poll → SSE-in → events-out loop. That proves the
+server, not that a stock binary connects (the independent oracle is a real `claude` via route 1/2). See
+[`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md).
+
+## Reports
+
+| File | What |
+|------|------|
+| [`reports/01-architecture.md`](reports/01-architecture.md) | The two-plane model, session lifecycle, invocation modes, teleport-vs-bridge, the full endpoint map. |
+| [`reports/02-registration-and-credentials.md`](reports/02-registration-and-credentials.md) | `POST /v1/environments/bridge` request/response, the credential ladder (OAuth → work secret → session_ingress_token → trusted-device attestation), refresh, eligibility gating. |
+| [`reports/03-transport.md`](reports/03-transport.md) | The poll loop (intervals/backoff/give-up), the SSE inbound reader + POST outbound writer, reattach/reconnect by sequence number, the three heartbeats. |
+| [`reports/04-message-protocol.md`](reports/04-message-protocol.md) | The envelope; full catalog of inbound (`client→CLI`) and outbound (`CLI→client`) `payload.type`s; SDK control mapping; slash-command allowlist; push preferences. |
+| [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md) | The make-or-break: every redirect lever traced with accessor bodies; the patch and MITM routes; mock/test env vars. |
+| [`reports/06-extraction-method-and-lessons.md`](reports/06-extraction-method-and-lessons.md) | How the bundle is extracted now (single contiguous run + esbuild beautify) vs the old scatter method; reusable lessons. |
+
+## Tools
+
+| Script | What |
+|--------|------|
+| [`tools/extract-bundle.mjs`](tools/extract-bundle.mjs) | Canonical extractor: grab the single largest contiguous printable run (= the whole Bun-CJS app), esbuild-beautify it to a line-numbered, re-parseable `app.pretty.js`, dump strings. |
+
+## Reproduce
+
+```sh
+# run from the repo root; writes to the shared <repo-root>/refs/claude-code-<ver>/ (gitignored)
+node exp/remote-control/tools/extract-bundle.mjs
+grep -n 'registerBridgeEnvironment' refs/claude-code-2.1.191/app.pretty.js   # line-numbered, grep-friendly
+node --check refs/claude-code-2.1.191/app.pretty.js                          # the beautified bundle re-parses
+```
+
+All report line numbers reference `<repo-root>/refs/claude-code-2.1.191/app.pretty.js`.
+Then see `server/README.md` to run the experimental bridge server.
