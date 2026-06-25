@@ -227,9 +227,9 @@ const server = Bun.serve({
       } catch {}
     }
 
-    // 廉价推理桩:worker 的 ANTHROPIC_BASE_URL 指向我们时,/v1/messages 快速报错,
-    // 让回合立刻中止(零真实计费),但 ingest 记录(含 origin 处理)照样先 POST 回来 → L3 可免费迭代。
-    if (path.endsWith("/v1/messages")) {
+    // 廉价推理桩:仅 CCR_FAKE_INFERENCE=1 时启用——worker 的 ANTHROPIC_BASE_URL 指向我们时 /v1/messages 快速报错,
+    // 让回合立刻中止(零真实计费)、ingest 记录照样先回 → 免费迭代。E2E 联调**不设**此旗标:worker 真连模型上游。
+    if (process.env.CCR_FAKE_INFERENCE === "1" && path.endsWith("/v1/messages")) {
       return Response.json(
         { type: "error", error: { type: "invalid_request_error", message: "ccr-poc: inference stubbed" } },
         { status: 400 },
