@@ -334,6 +334,25 @@ POC 证明一条 wire;可用的栈能扛重启、能枚举资源、能回收死�
 
 ---
 
+### ADR-016 — One canonical data plane: `control`'s standalone `data-plane.mjs` is subsumed by `ccr-ingress`
+### ADR-016 —— 单一规范数据面:`control` 自带的 `data-plane.mjs` 并入 `ccr-ingress`
+
+**Status:** Accepted · **Decided:** 2026-06-27
+
+**Statement / 主张:** Today there are **two** worker data-plane implementations: `control/src/data-plane.mjs` (a permissive, no-TLS "observatory" used by `control/src/server.mjs`) and the real `ingress` data plane (TLS + capabilities, consumed by the joint E2E). The migration keeps **one**: `ccr-ingress` is the single canonical data plane. `control`'s observatory variant is not carried over as a separate implementation; any in-process convenience it offered is provided by `ccr-ingress` directly.
+
+如今存在**两套** worker 数据面实现:`control/src/data-plane.mjs`(一个宽松、无 TLS 的「observatory」,被 `control/src/server.mjs` 用)和真正的 `ingress` 数据面(TLS + capabilities,被联合 E2E 消费)。迁移只保**一套**:`ccr-ingress` 是唯一规范数据面。`control` 的 observatory 变体不作为独立实现保留;它提供的进程内便利由 `ccr-ingress` 直接给出。
+
+**Why / 为何:** A maturation goal (ADR-013) is no redundant shells. Two divergent data-plane implementations is exactly the kind of duplication that drifts; consolidating onto `ccr-ingress` makes the real-worker path and the `bridge-driver` path share one wire implementation with one fidelity oracle.
+
+成熟化目标(ADR-013)之一是「无冗余空壳」。两套分叉的数据面实现正是会漂移的那种重复;统一到 `ccr-ingress`,让真 worker 路径与 `bridge-driver` 路径共享一套 wire 实现、一个保真 oracle。
+
+**Realized in / 落地于:** Spec §Migration map (control split); `rc-bridge` consumes `ccr-ingress` for all data-plane traffic.
+
+**Changelog:** 2026-06-27 created (discovered during migration-surface grounding; folds into the "one data plane" principle of ADR-002/ADR-013).
+
+---
+
 ## Stability dashboard / 稳定性仪表盘
 
 The audit surface. `Revisions` counts how many times a decision changed during design — higher = more churn = a design area that was harder to settle (review it harder; watch it on the roadmap).
@@ -357,6 +376,7 @@ The audit surface. `Revisions` counts how many times a decision changed during d
 | ADR-013 | preliminary-mature, durable, not POC | Accepted | 2026-06-27 | 0 | stable |
 | ADR-014 | horizontal × vertical modularization | Accepted | 2026-06-27 | 0 | stable |
 | ADR-015 | decisions tracked; churn = audit axis | Accepted | 2026-06-27 | 0 | stable |
+| ADR-016 | one data plane; control's subsumed | Accepted | 2026-06-27 | 0 | stable |
 
 **Roadmap reading / 路线图解读:** The two `Revised` decisions (ADR-006 standalone-RC adapter, ADR-009 version-compat seam) both concern the **API-vs-engine boundary** — that boundary churned twice in one session, flagging it as the design's most delicate seam. Watch it: the first real `2025-11` inconsistency that lands in `api-compat`, or the first attempt to co-mount both adapters, is where this could re-open. Everything else settled on first pass.
 
