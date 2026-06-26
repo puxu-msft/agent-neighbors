@@ -163,8 +163,9 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 > result's `_meta.claudeCode.content` (Stage 3.1). **v1.1 gap-8 rewind/fork-by-message** is in (core):
 > an ACP client can `session/fork` (whole-session) or **fork at a chosen message** via
 > `_meta.claudeCode.rewind.{messageId}` (→ `forkSession({upToMessageId})`), plus `session/load` (history
-> replay) and `session/resume`; the ACP session id is unified with the SDK session id for cross-process
-> reconnect. Deferred: in-place rewind (`resumeSessionAt` POC) + file-state rewind. See
+> replay), `session/resume`, and **in-place rewind** (`session/resume` + `_meta.rewind` →
+> `resumeSessionAt` conversation truncation); the ACP session id is unified with the SDK session id for
+> cross-process reconnect. Deferred: file-state rewind only. See
 > [`docs/gap-8-rewind-fork.md`](docs/gap-8-rewind-fork.md). The reference helper decodes usage, both
 > event channels, structured content, and the subagent tag.
 

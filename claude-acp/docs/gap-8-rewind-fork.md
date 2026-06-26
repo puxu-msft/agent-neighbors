@@ -2,11 +2,12 @@
 
 > 文档约定：本文「英文一段 + 中文一段」交叉双语撰写(用户母语为中文)。代码标识符、类型名、方法名保持英文半角原样。
 
-> **Status: fork-to-new core + loadSession SHIPPED** (v1.1 gap 8). In-place rewind and file-state
-> rewind are deferred experiments (see "Deferred" below). Design + the 3-round adversarial-review
-> record: [`.claude/plans` gap-8 plan]; this doc is the as-built reference.
+> **Status: SHIPPED** (v1.1 gap 8) — fork-to-new (whole + by-message), loadSession history replay,
+> resumeSession, and in-place rewind (`session/resume` + `_meta.rewind` → `resumeSessionAt` truncation).
+> Only file-state rewind remains deferred (see "Deferred" below). Design + the 3-round
+> adversarial-review record: [`.claude/plans` gap-8 plan]; this doc is the as-built reference.
 >
-> **状态:fork-to-new 核心 + loadSession 已交付**(v1.1 gap 8)。in-place rewind 与文件状态 rewind 是推迟的实验(见下文「Deferred」)。设计与 3 轮对抗复审记录见 gap-8 计划;本文是 as-built 参考。
+> **状态:已交付**(v1.1 gap 8)—— fork-to-new(整会话 + 按消息)、loadSession 历史回放、resumeSession、in-place rewind(`session/resume` + `_meta.rewind` → `resumeSessionAt` 截断)。仅文件状态 rewind 仍推迟(见下文「Deferred」)。设计与 3 轮对抗复审记录见 gap-8 计划;本文是 as-built 参考。
 
 ## What it is / 这是什么
 
@@ -38,6 +39,12 @@ standard request can't carry the point, it rides in `_meta.claudeCode.rewind` on
 - **resumeSession** (`session/resume`): adopts a (possibly cross-process) id so the next prompt
   continues the persisted transcript, without replay.
   **resumeSession**(`session/resume`):认领一个(可能跨进程的)id,使下一个 prompt 续上持久 transcript,不回放。
+- **In-place rewind** (`session/resume` + `_meta.claudeCode.rewind.{messageId}`): resolves the cited
+  messageId to the assistant uuid and arms a one-shot `Options.resumeSessionAt` on the next prompt,
+  which TRUNCATES the conversation at that point (discarding the later turns) — same session, no new
+  branch. The truncation behaviour was confirmed by experiment
+  ([`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/)).
+  **In-place rewind**(`session/resume` + `_meta.claudeCode.rewind.{messageId}`):把引用的 messageId 解析成 assistant uuid,在下一个 prompt 上武装一次性 `Options.resumeSessionAt`,**截断**该点之后的对话(丢弃后续轮次)—— 同一会话、不开新分支。截断行为已由实验确认([`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/))。
 - **R1 — id unification:** the ACP sessionId IS the SDK session id (the first prompt passes
   `options.sessionId`, omits `resume`; thereafter resumes), so a client persists one id and reconnects
   cross-process.
@@ -48,11 +55,12 @@ standard request can't carry the point, it rides in `_meta.claudeCode.rewind` on
 
 ## The request contract / 请求契约
 
-An enhanced client adds the by-message point to a STANDARD `session/fork` request; a neutral client
-omits it and gets a whole-session fork. (Request-side `_meta`, not frame `_meta` — neutral-frame
-compatibility is untouched.)
+An enhanced client adds the by-message point to a STANDARD `session/fork` request (→ fork-to-new at
+that message) or a `session/resume` request (→ in-place truncation on the next prompt); a neutral
+client omits it and gets a whole-session fork / a plain resume. (Request-side `_meta`, not frame
+`_meta` — neutral-frame compatibility is untouched.)
 
-enhanced 客户端把按消息落点加在**标准** `session/fork` 请求上;neutral 客户端省略它、得到整会话 fork。(请求侧 `_meta`,非帧 `_meta`——中性帧兼容性不受影响。)
+enhanced 客户端把按消息落点加在**标准** `session/fork` 请求(→ 在该消息处 fork-to-new)或 `session/resume` 请求(→ 下一个 prompt 原地截断)上;neutral 客户端省略它、得到整会话 fork / 普通 resume。(请求侧 `_meta`,非帧 `_meta`——中性帧兼容性不受影响。)
 
 ```jsonc
 // session/fork request params
@@ -92,12 +100,6 @@ mutation probes in the adversarial review. loadSession replay is contract-tested
 
 ## Deferred / 推迟
 
-- **In-place rewind** (`session/resume` + `_meta.claudeCode.rewind`): truncate the conversation in
-  place via `Options.resumeSessionAt`. **POC confirmed FEASIBLE** —
-  [`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/) showed `resumeSessionAt` genuinely
-  TRUNCATES (a 3-turn memory probe: resuming at turn 1 discards turn 2). The remaining step is wiring
-  `session/resume` to read `rewind.{messageId}` → arm a one-shot `resumeSessionAt`; not yet shipped.
-  **In-place rewind**(`session/resume` + `_meta.claudeCode.rewind`):用 `Options.resumeSessionAt` 原地截断对话。**POC 已确认可行** —— [`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/) 证明 `resumeSessionAt` 真会截断(3 轮记忆探针:在第 1 轮处 resume 会丢弃第 2 轮)。剩余步骤是把 `session/resume` 接成读 `rewind.{messageId}` → 武装一次性 `resumeSessionAt`;尚未交付。
 - **File-state rewind** (`rewindFiles: true`): needs `enableFileCheckpointing` set at query creation
   (a global per-turn behaviour change), a live `Query` handle (our per-prompt query is torn down each
   turn), AND a user-message uuid the assistant-keyed map doesn't hold. Rejected with a typed error for

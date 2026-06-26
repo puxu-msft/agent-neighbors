@@ -43,6 +43,11 @@ interface Session {
   abort: AbortController | undefined;
   /** ACP messageId → SDK message uuid, accumulated across prompts (gap 8). */
   messageIdToUuid: Map<string, string>;
+  /** gap-8 in-place rewind: a one-shot SDK assistant uuid armed by `session/resume`
+   *  + `_meta.claudeCode.rewind`; the next prompt passes it as `options.resumeSessionAt`
+   *  (which truncates the conversation at that point — confirmed by exp/gap-8-in-place-rewind)
+   *  then clears it. */
+  resumeAt: string | undefined;
   /** R4: a prompt or a fork/resume op is in flight — reject overlapping ops. */
   busy: boolean;
 }
@@ -71,6 +76,7 @@ function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Sessio
     sdkSessionId,
     abort: undefined,
     messageIdToUuid: new Map(),
+    resumeAt: undefined,
     busy: false,
   };
 }
@@ -221,6 +227,10 @@ export function createSessionManager(
         // R1: a brand-new session (no SDK transcript yet) adopts the ACP id as the
         // SDK session id (unified, cross-process resumable); thereafter resume by it.
         const firstPrompt = session.sdkSessionId === undefined;
+        // gap-8 in-place rewind: apply a one-shot armed truncation point (only valid
+        // with `resume`, which is set whenever firstPrompt is false), then clear it.
+        const resumeAt = session.resumeAt;
+        session.resumeAt = undefined;
 
         const q = sdk.query({
           prompt: text,
@@ -229,6 +239,7 @@ export function createSessionManager(
             ...(firstPrompt
               ? { sessionId: params.sessionId }
               : { resume: session.sdkSessionId }),
+            ...(!firstPrompt && resumeAt !== undefined ? { resumeSessionAt: resumeAt } : {}),
             abortController: abort,
             canUseTool: createCanUseTool(
               connection,
@@ -278,6 +289,14 @@ export function createSessionManager(
       const session = adopt(params.sessionId, params.cwd);
       enter(session, params.sessionId);
       try {
+        // gap-8 in-place rewind: with _meta.claudeCode.rewind.{messageId}, resolve the
+        // truncation point and ARM it — the next prompt passes options.resumeSessionAt,
+        // discarding the turns after that message (confirmed truncating, exp/gap-8-in-place-rewind).
+        const sdkSessionId = session.sdkSessionId ?? params.sessionId;
+        const uuid = await rewindPoint(session, sdkSessionId, params.cwd, params._meta);
+        if (uuid !== undefined) {
+          session.resumeAt = uuid;
+        }
         return {};
       } finally {
         session.busy = false;

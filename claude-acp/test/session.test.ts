@@ -57,12 +57,16 @@ function fakeSdk(overrides: Partial<AgentSdk> = {}): {
   sdk: AgentSdk;
   forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }>;
   getMessagesCalls: string[];
+  queryCalls: Array<Record<string, unknown>>;
 } {
   const forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }> = [];
   const getMessagesCalls: string[] = [];
+  const queryCalls: Array<Record<string, unknown>> = [];
   const sdk: AgentSdk = {
-    query: ((args: { options?: { sessionId?: string; resume?: string } }) => {
-      const sid = args.options?.sessionId ?? args.options?.resume ?? "sess_unknown";
+    query: ((args: { options?: Record<string, unknown> }) => {
+      const opts = args.options ?? {};
+      queryCalls.push(opts);
+      const sid = (opts.sessionId as string) ?? (opts.resume as string) ?? "sess_unknown";
       const messages = fakeStream(sid);
       return (async function* () {
         for (const m of messages) yield m;
@@ -78,7 +82,7 @@ function fakeSdk(overrides: Partial<AgentSdk> = {}): {
     }) as unknown as AgentSdk["getSessionMessages"],
     ...overrides,
   };
-  return { sdk, forkCalls, getMessagesCalls };
+  return { sdk, forkCalls, getMessagesCalls, queryCalls };
 }
 
 describe("resolveRewindUuid", () => {
@@ -152,6 +156,26 @@ describe("session manager — gap-8 fork core", () => {
     const mgr = createSessionManager(noopConnection(), sdk);
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow();
+  });
+
+  it("in-place rewind: session/resume + rewind arms resumeSessionAt on the next prompt (one-shot)", async () => {
+    const { sdk, queryCalls } = fakeSdk();
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    // Prompt populates the map (msg_1 -> uuid_1) and sets sdkSessionId.
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    // session/resume + rewind arms the truncation point.
+    await mgr.resumeSession({
+      sessionId,
+      cwd: "/tmp",
+      _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
+    } as never);
+    // The NEXT prompt carries options.resumeSessionAt = the resolved uuid.
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] } as never);
+    expect(queryCalls[queryCalls.length - 1]!.resumeSessionAt).toBe("uuid_1");
+    // One-shot: a subsequent prompt does NOT carry resumeSessionAt.
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "third" }] } as never);
+    expect(queryCalls[queryCalls.length - 1]!.resumeSessionAt).toBeUndefined();
   });
 
   it("resumeSession adopts an external (cross-process) id so the next prompt resumes it", async () => {

@@ -197,13 +197,13 @@ a parity test that asserts the compat output matches the stock golden frames byt
 > by-message via `_meta.claudeCode.rewind` → `forkSession({upToMessageId})`) + `loadSession` history
 > replay + `resumeSession` + R1 id-unification + R4 busy flag are on `main` (commits b33e890, c2d704d,
 > 9dcfd70); each passed an independent adversarial review (contract tests proven non-vacuous). As-built
-> reference: [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md). Deferred follow-ups: **in-place rewind**
-> — POC DONE ([`exp/gap-8-in-place-rewind/`](gap-8-rewind-fork.md)): `resumeSessionAt` genuinely
-> TRUNCATES, so it is FEASIBLE; only the `session/resume`→`resumeSessionAt` wiring remains unshipped.
-> **File-state rewind** (`rewindFiles` — needs `enableFileCheckpointing` + a live `Query` + a
-> user-message uuid the assistant-keyed map doesn't hold; Phase 4). The **stock-parity load-replay
-> golden** (our `reduce` vs stock `toAcpNotifications` — gated/maintainer capture). **Neutral-client
+> reference: [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md). **In-place rewind is now SHIPPED too**
+> (`session/resume` + `_meta.rewind` arms a one-shot `resumeSessionAt`; the POC
+> [`exp/gap-8-in-place-rewind/`](gap-8-rewind-fork.md) confirmed it genuinely truncates). **Neutral-client
 > reconnect — POC DONE** ([`exp/gap-8-neutral-reconnect/`](gap-8-rewind-fork.md)): `session/load` is
-> client-initiated, a neutral client is unaffected → DECISION accept, no guard.
+> client-initiated, a neutral client is unaffected → DECISION accept, no guard. Remaining deferred:
+> **file-state rewind** (`rewindFiles` — needs `enableFileCheckpointing` + a live `Query` + a
+> user-message uuid the assistant-keyed map doesn't hold; Phase 4) and the **stock-parity load-replay
+> golden** (our `reduce` vs stock `toAcpNotifications` — gated/maintainer capture).
 >
-> 中文摘要:gap-8(rewind/fork-by-message)核心已交付到 main —— fork-to-new(整会话 + 按消息)、loadSession 历史回放、resumeSession、R1 id 统一、R4 busy flag,各过独立对抗复审;as-built 见 gap-8-rewind-fork.md。两个 POC 已做(都保存在 exp/):in-place rewind 经实验确认 resumeSessionAt 真截断、可行(仅剩接线);neutral 重连决策接受、无需护栏。仍推迟:in-place rewind 接线、文件 rewind(Phase 4)、stock-parity load-replay golden(维护者捕获)。
+> 中文摘要:gap-8(rewind/fork-by-message)已交付到 main —— fork-to-new(整会话 + 按消息)、loadSession 历史回放、resumeSession、in-place rewind(resumeSessionAt 截断)、R1 id 统一、R4 busy flag,各过独立对抗复审;两个 POC 已做并保存在 exp/(in-place rewind 已据此接线交付;neutral 重连决策接受、无护栏)。仅余:文件 rewind(Phase 4)、stock-parity load-replay golden(维护者捕获)。as-built 见 gap-8-rewind-fork.md。
