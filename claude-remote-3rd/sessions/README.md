@@ -1,20 +1,12 @@
 # claude-remote-3rd/sessions — local Anthropic-compatible Managed Agents backend
 
 Experiment: **run Claude Code agents locally behind a self-hosted, Anthropic-compatible managed-agents
-`/v1/sessions` endpoint.** A local server speaks the Cloud Managed Agents wire protocol (beta
-`managed-agents-2026-04-01`); the agent loop executes locally via a `claude` stream-json subprocess.
-The official `@anthropic-ai/sdk` (pointed at the server via `baseURL`) drives it unmodified — verified
-end-to-end against real `claude`.
+`/v1/sessions` endpoint.** A local server speaks the Cloud Managed Agents wire protocol (beta `managed-agents-2026-04-01`); the agent loop executes locally via a `claude` stream-json subprocess.
+The official `@anthropic-ai/sdk` (pointed at the server via `baseURL`) drives it unmodified — verified end-to-end against real `claude`.
 
 ## Why
 
-The Managed Agents API (`/v1/agents`, `/v1/sessions`, `/v1/sessions/{id}/events…`) is plain HTTPS with
-header-only auth. A client (the official SDK, `ant`, or your own orchestrator) drives *sessions* by
-sending/receiving *events*. Nothing forces the backend to be Anthropic's cloud: point the client's
-`baseURL` at a local server that speaks the same wire, and the agent loop can execute wherever you
-want — here, a local `claude` subprocess. Execution and data stay on your machine while reusing the
-managed-agents client surface. This is **Role 4** ("backend impersonator / self-hosted MA backend")
-from [`reverse-engineering/managed-agents-third-party-server.md`](reverse-engineering/managed-agents-third-party-server.md).
+The Managed Agents API (`/v1/agents`, `/v1/sessions`, `/v1/sessions/{id}/events…`) is plain HTTPS with header-only auth. A client (the official SDK, `ant`, or your own orchestrator) drives *sessions* by sending/receiving *events*. Nothing forces the backend to be Anthropic's cloud: point the client's `baseURL` at a local server that speaks the same wire, and the agent loop can execute wherever you want — here, a local `claude` subprocess. Execution and data stay on your machine while reusing the managed-agents client surface. This is **Role 4** ("backend impersonator / self-hosted MA backend") from [`reverse-engineering/managed-agents-third-party-server.md`](reverse-engineering/managed-agents-third-party-server.md).
 
 ## Layout
 
@@ -44,16 +36,8 @@ CCM_LIVE=1 bun test test/live.smoke.test.ts   # real claude turns (costs tokens;
 bun run start                  # serve on :8787, backed by real `claude`
 ```
 
-Point an official-SDK / raw-HTTP managed-agents client at `http://localhost:8787` (`baseURL` /
-`ANTHROPIC_BASE_URL`). Implemented surface: `POST /v1/agents`, `GET /v1/agents/{id}`,
-`POST /v1/environments`, `GET /v1/environments/{id}`, `POST|GET /v1/sessions[/{id}]`,
-`POST|GET /v1/sessions/{id}/events`, `GET /v1/sessions/{id}/events/stream`,
-`POST /v1/sessions/{id}/archive`. Scope + caveats: [`docs/2026-06-24-ma-local-backend-design.md`](docs/2026-06-24-ma-local-backend-design.md).
+Point an official-SDK / raw-HTTP managed-agents client at `http://localhost:8787` (`baseURL` / `ANTHROPIC_BASE_URL`). Implemented surface: `POST /v1/agents`, `GET /v1/agents/{id}`, `POST /v1/environments`, `GET /v1/environments/{id}`, `POST|GET /v1/sessions[/{id}]`, `POST|GET /v1/sessions/{id}/events`, `GET /v1/sessions/{id}/events/stream`, `POST /v1/sessions/{id}/archive`. Scope + caveats: [`docs/2026-06-24-ma-local-backend-design.md`](docs/2026-06-24-ma-local-backend-design.md).
 
 ## Source-of-truth data (local-only)
 
-The authoritative managed-agents docs and the captured real `claude` stream-json live under the
-git-ignored `refs/claude-code-2.1.175/` tree (proprietary Anthropic material — do not commit). The
-extracted content is Claude Code **2.1.175** (verified). Small representative captures are copied into
-`test/fixtures/` as committed test fixtures. See
-[`reverse-engineering/README.md`](reverse-engineering/README.md) to regenerate.
+The authoritative managed-agents docs and the captured real `claude` stream-json live under the git-ignored `refs/claude-code-2.1.175/` tree (proprietary Anthropic material — do not commit). The extracted content is Claude Code **2.1.175** (verified). Small representative captures are copied into `test/fixtures/` as committed test fixtures. See [`reverse-engineering/README.md`](reverse-engineering/README.md) to regenerate.

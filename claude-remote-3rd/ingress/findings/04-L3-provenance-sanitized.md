@@ -26,8 +26,7 @@ o_({ …, value, uuid:it.uuid, priority:is, shouldQuery:it.shouldQuery,
 ```
 
 `Dr` 写死 `void 0`、`T2l` 桩返回 undefined → `wr` 恒 undefined → **peer 分支永不触发**。
-这就是反伪造在 worker 输入层的落点:**即便消息经可信 ingress(=我们)的 SSE 送达,
-`--print` worker 也拒绝把 client 携带的 `origin` 当真。**
+这就是反伪造在 worker 输入层的落点:**即便消息经可信 ingress(=我们)的 SSE 送达, `--print` worker 也拒绝把 client 携带的 `origin` 当真。**
 
 ## 但 repl-bridge 路径**认** origin
 
@@ -39,9 +38,7 @@ o_({ value:u, mode:"prompt", uuid:i, skipSlashCommands:!0,
                       : { bridgeOrigin:!0, clientPlatform:s.clientPlatform, … } });
 ```
 
-这里 origin `a` 取自消息、被尊重。区别:这是 **REPL bridge**(SDK 传输 `connected` 时 `jbe(!0)` 激活的
-交互式远程会话),不是 `--print` worker。要走它得驱动 SDK control-request 协议(`mn.sendControlRequest` 等),
-是另一摊更重的逆向 + 实现。
+这里 origin `a` 取自消息、被尊重。区别:这是 **REPL bridge**(SDK 传输 `connected` 时 `jbe(!0)` 激活的交互式远程会话),不是 `--print` worker。要走它得驱动 SDK control-request 协议(`mn.sendControlRequest` 等),是另一摊更重的逆向 + 实现。
 
 ## 结论(POC 三档总评)
 
@@ -66,7 +63,4 @@ o_({ value:u, mode:"prompt", uuid:i, skipSlashCommands:!0,
    取自**可信工具调用上下文**(契合 schema 注释「senderTaskId… stamped by the harness from the sending loop,
    **never from tool input**」)。这条路**不经任何网络输入**,第三方 CCR 够不着。
 
-**修订**:前文「repl-bridge 路径认 origin」需收紧——即便那条路的 `a?.kind==="peer"` 成立,
-真正可信的 origin 也由**进程内 send 工具上下文**生成,而非 wire 携带。所以 provenance 伪造的本质障碍是:
-**peer/coordinator origin 由 harness 在发送侧用自己的 task 上下文盖章,从不从入站消息读取**——
-这比「客户端设不了 inbound_origin」强得多,是端到端的设计。
+**修订**:前文「repl-bridge 路径认 origin」需收紧——即便那条路的 `a?.kind==="peer"` 成立,真正可信的 origin 也由**进程内 send 工具上下文**生成,而非 wire 携带。所以 provenance 伪造的本质障碍是: **peer/coordinator origin 由 harness 在发送侧用自己的 task 上下文盖章,从不从入站消息读取**——这比「客户端设不了 inbound_origin」强得多,是端到端的设计。

@@ -1,8 +1,6 @@
 # MA Local Backend — Implementation Plan
 
-> **Historical record.** This is the original implementation plan, executed as written. Paths below
-> say `ccm-3rd/` — the experiment's original directory, since moved to `claude-remote-3rd/sessions/`. The plan
-> is kept verbatim as the build record; substitute `claude-remote-3rd/sessions/` for `ccm-3rd/` when reading.
+> **Historical record.** This is the original implementation plan, executed as written. Paths below say `ccm-3rd/` — the experiment's original directory, since moved to `claude-remote-3rd/sessions/`. The plan is kept verbatim as the build record; substitute `claude-remote-3rd/sessions/` for `ccm-3rd/` when reading.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -1089,10 +1087,7 @@ git commit -m "test(ccm-3rd): skippable live smoke test against real claude"
 ## Run / test (PoC)
 
 ```bash
-cd ccm-3rd
-bun test                       # unit + E2E (fake-claude, no cost)
-CCM_LIVE=1 bun test test/live.smoke.test.ts   # real claude turn (costs tokens)
-bun run start                  # serve on :8787, backed by real `claude`
+cd ccm-3rd bun test                       # unit + E2E (fake-claude, no cost) CCM_LIVE=1 bun test test/live.smoke.test.ts   # real claude turn (costs tokens) bun run start                  # serve on :8787, backed by real `claude`
 ```
 
 Point an Anthropic-SDK / raw-HTTP managed-agents client at `http://localhost:8787`

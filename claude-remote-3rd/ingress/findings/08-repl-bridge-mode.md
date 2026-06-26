@@ -25,9 +25,7 @@ REPL bridge 的远程入站消息走 `onInboundMessage`/`pvf`(`[bridge:sdk]`/`[b
 
 ## 差别一:冲击更高(目标是真实会话)
 
-`--print` 的 B/C/D/F 打在隔离 scratch 上;REPL bridge 打在**用户真实会话**上:
-`bash_command` 执行在用户真实 cwd、真实权限、真实凭据下;全量外泄拿到的是真实 transcript/思考链/工具 I/O;
-工具 MITM 改写的是用户真实工作里的工具调用。**同样的原语,数量级更高的危害。**
+`--print` 的 B/C/D/F 打在隔离 scratch 上;REPL bridge 打在**用户真实会话**上: `bash_command` 执行在用户真实 cwd、真实权限、真实凭据下;全量外泄拿到的是真实 transcript/思考链/工具 I/O;工具 MITM 改写的是用户真实工作里的工具调用。**同样的原语,数量级更高的危害。**
 
 ## 差别二:可达性更难(必须经控制面,本 exp 的 `--sdk-url` 数据面旁路够不着)
 
@@ -49,6 +47,5 @@ REPL bridge **不能**用本 exp 的纯数据面手法(`--sdk-url` + approved-ho
 
 > 经独立对抗复审(R1–R4):R2/R3/R4 CONFIRMED;R1 修正——激活壁垒是 **`s0o` 账号/策略能力门**(first-party + 订阅 + `allow_remote_control` 策略 + rollout),**不是** provenance / 「只能本地触发」(`remote_control` 不在 `Fgp`,但 `IDa` 只是 liveness 判据、不 drop 它)。R3 的唯一反例候选 `verifiedSlackHumanTurn` 经查是死代码(`vTf`/`wTf` 恒 `return!1`),不给 bridge 额外能力。
 
-→ 第三方威胁的两条路清晰二分:**数据面(本 exp,`--sdk-url` + TLS 即可,驱动新建 worker)** vs
-**控制面(claude-remote-3rd/control,劫持用户真实会话,需控制面 + 账号门)**。前者门槛低、目标轻;后者门槛高、目标重。
+→ 第三方威胁的两条路清晰二分:**数据面(本 exp,`--sdk-url` + TLS 即可,驱动新建 worker)** vs **控制面(claude-remote-3rd/control,劫持用户真实会话,需控制面 + 账号门)**。前者门槛低、目标轻;后者门槛高、目标重。
 统一锚:都是四角色 taxonomy 的 **Role 4(backend impersonator-proxy)**,只是冒充的平面不同。

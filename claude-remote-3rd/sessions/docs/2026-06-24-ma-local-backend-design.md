@@ -6,10 +6,7 @@
 
 ## 1. Goal
 
-A local HTTP server implementing the Anthropic Cloud Managed Agents `/v1/sessions` wire protocol
-(beta `managed-agents-2026-04-01`) with enough fidelity that the **official Anthropic SDK**
-(`client.beta.*`, with `base_url` pointed at this server) can drive **one full agent turn**. The agent
-loop executes **locally**, via a persistent `claude` stream-json subprocess.
+A local HTTP server implementing the Anthropic Cloud Managed Agents `/v1/sessions` wire protocol (beta `managed-agents-2026-04-01`) with enough fidelity that the **official Anthropic SDK** (`client.beta.*`, with `base_url` pointed at this server) can drive **one full agent turn**. The agent loop executes **locally**, via a persistent `claude` stream-json subprocess.
 
 Non-goal: be Anthropic's cloud for arbitrary clients in production. This is a faithful-enough local
 backend for SDK-driven sessions, kept on your machine.
@@ -31,15 +28,9 @@ One session, multi-turn capable, happy path. Endpoints:
 | `GET` | `/v1/sessions/{id}/events` | Paginated event history (consolidation/reconnect) |
 | `POST` | `/v1/sessions/{id}/archive` | Kill child, mark archived |
 
-The two GET-agent/GET-environment routes are cheap stubs that return the stored object; they hedge
-against the SDK resolving an agent version or retrieving a resource before the first turn (the review
-flagged these as a feasibility risk if missing).
+The two GET-agent/GET-environment routes are cheap stubs that return the stored object; they hedge against the SDK resolving an agent version or retrieving a resource before the first turn (the review flagged these as a feasibility risk if missing).
 
-**Explicitly out of scope:** multiagent threads, outcomes/rubrics, custom tools, webhooks, vaults,
-memory stores, session resources (file/github mounts), deployments, the self-hosted *worker* model,
-`tool_confirmation` approval policies, `system.message` mid-session prompt updates, `DELETE` of
-sessions, agent versioning beyond a single implicit `version`. Unrecognized inbound event types →
-400 `invalid_request_error` (don't silently drop).
+**Explicitly out of scope:** multiagent threads, outcomes/rubrics, custom tools, webhooks, vaults, memory stores, session resources (file/github mounts), deployments, the self-hosted *worker* model, `tool_confirmation` approval policies, `system.message` mid-session prompt updates, `DELETE` of sessions, agent versioning beyond a single implicit `version`. Unrecognized inbound event types →400 `invalid_request_error` (don't silently drop).
 
 ## 3. Architecture
 
@@ -99,21 +90,11 @@ Anthropic SDK (client.beta.sessions.*, base_url=http://localhost:PORT)
 
 ## 5. Event mapping
 
-> **Ground truth.** The shapes below are pinned against the real captured local-claude stream-json in
-> `refs/.../tools/cli-proxy.{in,out}.jsonl`. That capture contains **only** `system` / `assistant` /
-> `result` lines (text turn) — it has **no** `tool_use` / `tool_result` / thinking lines. So the
-> text path is verified; the tool/thinking rows below are **best-effort and unverified** and must be
-> confirmed against a fresh tool-exercising capture before they're trusted (they are not required for
-> the minimal text turn).
+> **Ground truth.** The shapes below are pinned against the real captured local-claude stream-json in `refs/.../tools/cli-proxy.{in,out}.jsonl`. That capture contains **only** `system` / `assistant` / `result` lines (text turn) — it has **no** `tool_use` / `tool_result` / thinking lines. So the text path is verified; the tool/thinking rows below are **best-effort and unverified** and must be confirmed against a fresh tool-exercising capture before they're trusted (they are not required for the minimal text turn).
 
-Real `assistant` line (captured): `{"type":"assistant","message":{"content":[{"text":"ok","type":
-"text"}],"role":"assistant","stop_reason":null,…},"session_id":…}` — i.e. text lives at
-**`message.content[].text`**, and a `tool_use` (when present) is a **block inside that same
-`message.content[]` array** (`type:"tool_use"`), not a separate top-level line.
+Real `assistant` line (captured): `{"type":"assistant","message":{"content":[{"text":"ok","type": "text"}],"role":"assistant","stop_reason":null,…},"session_id":…}` — i.e. text lives at **`message.content[].text`**, and a `tool_use` (when present) is a **block inside that same `message.content[]` array** (`type:"tool_use"`), not a separate top-level line.
 
-Real `result` line (captured): `{"type":"result","subtype":"success","is_error":false,"result":"ok",
-"stop_reason":"end_turn","usage":{…},…}` — `stop_reason` is a **bare string** (`"end_turn"`), the
-Messages-API stop reason of the inner turn.
+Real `result` line (captured): `{"type":"result","subtype":"success","is_error":false,"result":"ok", "stop_reason":"end_turn","usage":{…},…}` — `stop_reason` is a **bare string** (`"end_turn"`), the Messages-API stop reason of the inner turn.
 
 **claude stream-json → MA event(s)** (`translate.claudeToMa`):
 
@@ -128,14 +109,8 @@ Messages-API stop reason of the inner turn.
 | `result` (`is_error`) / non-zero exit / stderr | `session.error` → `session.status_terminated` | |
 | `system` (init/hook) | — | structural; ignored (debug-logged) |
 
-**Synthesized `stop_reason` (CRITICAL — do not pass claude's string through).** MA `status_idle`
-carries a `stop_reason` **object** `{type, event_ids}` (MA-events-steering.md L168-180), not a string.
-The only semantically load-bearing value is `requires_action` (= blocked on a tool/confirmation; the
-documented idle-break gate is `status_idle && stop_reason?.type !== 'requires_action'`). For a normal
-text turn the session is *not* blocked, so translate emits `stop_reason: {type:"end_turn",
-event_ids:[]}` — any non-`requires_action` type satisfies the gate. The exact non-blocked `type` enum
-isn't named in the extracted docs; `end_turn` is provisional and **pinned against the SDK during
-implementation**. (Custom-tool `requires_action` flows are out of scope.)
+**Synthesized `stop_reason` (CRITICAL — do not pass claude's string through).** MA `status_idle` carries a `stop_reason` **object** `{type, event_ids}` (MA-events-steering.md L168-180), not a string.
+The only semantically load-bearing value is `requires_action` (= blocked on a tool/confirmation; the documented idle-break gate is `status_idle && stop_reason?.type !== 'requires_action'`). For a normal text turn the session is *not* blocked, so translate emits `stop_reason: {type:"end_turn", event_ids:[]}` — any non-`requires_action` type satisfies the gate. The exact non-blocked `type` enum isn't named in the extracted docs; `end_turn` is provisional and **pinned against the SDK during implementation**. (Custom-tool `requires_action` flows are out of scope.)
 
 **MA inbound event → claude stdin** (`translate.maToClaudeStdin`):
 
@@ -144,9 +119,7 @@ implementation**. (Custom-tool `requires_action` flows are out of scope.)
 | `user.message` | write `{"type":"user","message":{"role":"user","content":"<text>"}}` to stdin (captured input uses a **bare-string** `content`; the block-array form is also accepted by the Messages API — use the captured string form, verify the array form before relying on it) |
 | `interrupt` / `user.interrupt` | SIGINT the child; force `session.status_idle` (synthesized `stop_reason.type:"interrupted"`). Accept **both** type spellings — the wire payload examples use bare `interrupt` |
 
-The exact claude stream-json field names are pinned against the captured fixtures
-(`refs/.../tools/cli-proxy.{in,out}.jsonl`) and re-verified against the installed `claude` version
-during implementation.
+The exact claude stream-json field names are pinned against the captured fixtures (`refs/.../tools/cli-proxy.{in,out}.jsonl`) and re-verified against the installed `claude` version during implementation.
 | thinking block (if present) | `agent.thinking` | optional |
 
 ## 6. Wire details
@@ -246,8 +219,7 @@ during implementation.
 
 ## 10. Runtime
 
-Bun + TypeScript. `Bun.serve` for HTTP/SSE; `Bun.spawn` for the child. Node fallback possible but not
-targeted. No web framework — a small hand-rolled router (≤ the endpoint table above).
+Bun + TypeScript. `Bun.serve` for HTTP/SSE; `Bun.spawn` for the child. Node fallback possible but not targeted. No web framework — a small hand-rolled router (≤ the endpoint table above).
 
 ## Known limitations (PoC)
 

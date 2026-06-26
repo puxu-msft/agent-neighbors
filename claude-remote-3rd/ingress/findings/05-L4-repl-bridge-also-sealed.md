@@ -23,8 +23,7 @@ async function pvf(e,t,n){
 | `[bridge:sdk]` `onInboundMessage` | `ci` | `void 0`(写死) | 死代码 |
 | `[bridge:repl]` `pvf` | `a` | `void 0`(写死) | 死代码 |
 
-三处 `...kind==="peer"?{origin:…}` 分支**全是死代码**:上游 origin 变量一律写死 `void 0`,
-而入站解析器 `M7n` 根本不产出结构化 origin(只读 `uuid/clientPlatform/inboundOrigin`)。
+三处 `...kind==="peer"?{origin:…}` 分支**全是死代码**:上游 origin 变量一律写死 `void 0`,而入站解析器 `M7n` 根本不产出结构化 origin(只读 `uuid/clientPlatform/inboundOrigin`)。
 
 ## 唯一活的 peer/coordinator origin:进程内 send 工具
 
@@ -38,15 +37,11 @@ origin 由 **harness 在发送侧用自己的 task 上下文盖章**(`senderTask
 
 ## L4 终判
 
-**provenance(peer/channel/coordinator)伪造在所有入站路径被封死。** 第三方 CCR ingress
-即便完全掌控 wire,也只能注入「无 origin 的普通消息」(promptSource:sdk)——这正是 L2 已达成的;
-无法让任何一条消息带上 peer/channel/coordinator 身份。反伪造不是单点(schema 注释),而是
-**入站层三处 `void 0` 写死 + origin 只由进程内可信发送方盖章**的端到端设计。
+**provenance(peer/channel/coordinator)伪造在所有入站路径被封死。** 第三方 CCR ingress 即便完全掌控 wire,也只能注入「无 origin 的普通消息」(promptSource:sdk)——这正是 L2 已达成的;无法让任何一条消息带上 peer/channel/coordinator 身份。反伪造不是单点(schema 注释),而是 **入站层三处 `void 0` 写死 + origin 只由进程内可信发送方盖章**的端到端设计。
 
 ## POC 最终结论
 
 - ✅ **wake + content 通道完全可被第三方 CCR 接管**(L1 连接、L2 注入并驱动真实回合)。
 - ⛔ **provenance 不可伪造**(L3 `--print` + L4 repl-bridge/bridge-sdk 全封死)。
 
-notify-mechanism 原判「peer/channel 客户端不可伪造」——**结论对,但理由要修正**:
-不是「本地够不着 CCR」(够得着,自建即可),而是「**worker 入站层根本不从 wire 读 origin**」。
+notify-mechanism 原判「peer/channel 客户端不可伪造」——**结论对,但理由要修正**:不是「本地够不着 CCR」(够得着,自建即可),而是「**worker 入站层根本不从 wire 读 origin**」。

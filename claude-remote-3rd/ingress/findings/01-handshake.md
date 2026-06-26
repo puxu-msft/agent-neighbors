@@ -15,8 +15,7 @@ env:  CLAUDE_CODE_ENVIRONMENT_KIND=bridge
       CLAUDE_CODE_WORKER_EPOCH=<n>
 ```
 
-worker 侧:`this.transport = lsc(this.url, headers, sessionId, …)`(WS 传输,Bearer=ingress token),
-`this.ccrClient = new e8t(this.transport, this.url)` → `initialize()` → `/worker/register` → 心跳 `keep_alive` → `readInternalEvents`/`writeInternalEvent`。失败即 `cli_worker_lifecycle_init_failed` 退出。
+worker 侧:`this.transport = lsc(this.url, headers, sessionId, …)`(WS 传输,Bearer=ingress token), `this.ccrClient = new e8t(this.transport, this.url)` → `initialize()` → `/worker/register` → 心跳 `keep_alive` → `readInternalEvents`/`writeInternalEvent`。失败即 `cli_worker_lifecycle_init_failed` 退出。
 
 `this.url` = `--sdk-url` 的值。localhost 形态由 `K0l()` 给出 `ws://<host>/v2/session_ingress/ws/<id>`。
 
@@ -50,8 +49,7 @@ function jFl(e){ const t=new URL(e);
 - `claude.fedstart.com`
 - `claude-staging.fedstart.com`
 
-→ `--sdk-url` 必须是 `wss://<上述之一>/…`(明文 ws / 任意 host 一律拒)。实证报错:
-`--sdk-url rejected: host "127.0.0.1" is not an approved Anthropic endpoint`。
+→ `--sdk-url` 必须是 `wss://<上述之一>/…`(明文 ws / 任意 host 一律拒)。实证报错: `--sdk-url rejected: host "127.0.0.1" is not an approved Anthropic endpoint`。
 
 ## 由此定出的 L1 旁路(bounded,可行)
 

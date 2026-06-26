@@ -4,8 +4,7 @@
 
 ## L1 结果(绿)
 
-`bash claude-remote-3rd/ingress/l1.sh` → worker(真 `claude` 2.1.181)连上 `wss://claude-staging.fedstart.com:8788`,
-`Bearer poc-token` no-op 鉴权通过,持续 ~22s 与我们对话直到 timeout(非被拒即退)。证明:
+`bash claude-remote-3rd/ingress/l1.sh` → worker(真 `claude` 2.1.181)连上 `wss://claude-staging.fedstart.com:8788`, `Bearer poc-token` no-op 鉴权通过,持续 ~22s 与我们对话直到 timeout(非被拒即退)。证明:
 
 - `--sdk-url` 主机白名单 `jFl/gHf` 旁路成立:**approved host + 自签 TLS(`NODE_EXTRA_CA_CERTS`)** 即可。
 - 我们就是 ingress → 鉴权随便给。L1 connect + worker 注册/上报齐活。
@@ -22,11 +21,9 @@
 | 读 | `GET …/<id>/worker` | 取 worker 状态 |
 | 注册 | `POST …/worker/register` → `{worker_epoch}` | 仅在未由 env 给 epoch 时(`I6n`) |
 
-SSE 帧带 `event_id`(reader 类 `n8t`,CCR 客户端 `e8t` 包装它)。worker 每 ~1s 重连 SSE,
-是因为 stub 立刻关流;需把流**保持打开**并按 SSE 帧格式下推事件。
+SSE 帧带 `event_id`(reader 类 `n8t`,CCR 客户端 `e8t` 包装它)。worker 每 ~1s 重连 SSE,是因为 stub 立刻关流;需把流**保持打开**并按 SSE 帧格式下推事件。
 
-请求头实样:`authorization: Bearer poc-token`、`anthropic-client-platform: claude_code_vscode`、
-`anthropic-version: 2023-06-01`、`user-agent: claude-code/2.1.181`。
+请求头实样:`authorization: Bearer poc-token`、`anthropic-client-platform: claude_code_vscode`、`anthropic-version: 2023-06-01`、`user-agent: claude-code/2.1.181`。
 
 ## 下一步(L2/L3)
 

@@ -1,35 +1,15 @@
 # Managed Agents — third-party server integration surface
 
-> **Handling.** This report is original analysis and is committed to the repo. The **raw data** it is
-> built from — the verbatim docs extracted from the proprietary `claude` binary, the binary dumps, and
-> the captured stream-json — is **not** committed: it lives local-only in the git-ignored
-> `refs/claude-code-2.1.175/` tree (`managed-agents-docs/MA-*.md`, `bundle.js`, `tools/cli-proxy.*`).
-> Regenerate it with [`extract-ma-docs.mjs`](extract-ma-docs.mjs) against your own local binary
-> extraction (see `refs/claude-code-2.1.175/README.md`). `MA-*.md` references below point into that
-> local-only tree.
+> **Handling.** This report is original analysis and is committed to the repo. The **raw data** it is built from — the verbatim docs extracted from the proprietary `claude` binary, the binary dumps, and the captured stream-json — is **not** committed: it lives local-only in the git-ignored `refs/claude-code-2.1.175/` tree (`managed-agents-docs/MA-*.md`, `bundle.js`, `tools/cli-proxy.*`).
+> Regenerate it with [`extract-ma-docs.mjs`](extract-ma-docs.mjs) against your own local binary extraction (see `refs/claude-code-2.1.175/README.md`). `MA-*.md` references below point into that local-only tree.
 >
-> **Source version: Claude Code 2.1.175** (verified: 193 internal `"2.1.175"` strings in `bundle.js`;
-> `claude --version` = 2.1.175). The binary file and `refs/` dir were briefly mislabeled `2.1.92` — a
-> stale on-disk filename — since corrected.
+> **Source version: Claude Code 2.1.175** (verified: 193 internal `"2.1.175"` strings in `bundle.js`; `claude --version` = 2.1.175). The binary file and `refs/` dir were briefly mislabeled `2.1.92` — a stale on-disk filename — since corrected.
 
-How a **non-Anthropic server** can plug into the Cloud Managed Agents product (beta
-`managed-agents-2026-04-01`). Grounded in the doc set Anthropic ships *inside the `claude` binary*
-for its own `/claude-api` skill — extracted faithfully to the local-only
-`refs/claude-code-2.1.175/managed-agents-docs/MA-*.md` (16 files: endpoint reference, events &
-steering, self-hosted sandboxes, webhooks, tools & skills, core, etc.). Those are the source of
-truth; this file is the orientation map.
+How a **non-Anthropic server** can plug into the Cloud Managed Agents product (beta `managed-agents-2026-04-01`). Grounded in the doc set Anthropic ships *inside the `claude` binary* for its own `/claude-api` skill — extracted faithfully to the local-only `refs/claude-code-2.1.175/managed-agents-docs/MA-*.md` (16 files: endpoint reference, events & steering, self-hosted sandboxes, webhooks, tools & skills, core, etc.). Those are the source of truth; this file is the orientation map.
 
 ## What Managed Agents is (one paragraph)
 
-A **hosted agent loop**. You define a reusable, versioned **agent** (`agent_…`: model, system prompt,
-tools, skills, MCP servers) and an **environment** (`env_…`: the sandbox). Each run is a **session**
-(`session_…`). Anthropic runs the agent loop; tools execute in a per-session container. You drive a
-session by **sending events** (`user.message`, `user.interrupt`, …) and **receiving events**
-(`agent.message`, `agent.tool_use`, `session.status_idle`, …) over SSE / polling / webhooks. Control
-plane (agents, environments) is static config; data plane (sessions, events) is per-task. Plain HTTPS
-REST under `https://api.anthropic.com/v1/{agents,sessions,environments,…}`; auth is **header-only**:
-`x-api-key` + `anthropic-version: 2023-06-01` + `anthropic-beta: managed-agents-2026-04-01`. No SDK
-required — see `../managed-agents-docs/MA-curl-raw-http.md`.
+A **hosted agent loop**. You define a reusable, versioned **agent** (`agent_…`: model, system prompt, tools, skills, MCP servers) and an **environment** (`env_…`: the sandbox). Each run is a **session** (`session_…`). Anthropic runs the agent loop; tools execute in a per-session container. You drive a session by **sending events** (`user.message`, `user.interrupt`, …) and **receiving events** (`agent.message`, `agent.tool_use`, `session.status_idle`, …) over SSE / polling / webhooks. Control plane (agents, environments) is static config; data plane (sessions, events) is per-task. Plain HTTPS REST under `https://api.anthropic.com/v1/{agents,sessions,environments,…}`; auth is **header-only**: `x-api-key` + `anthropic-version: 2023-06-01` + `anthropic-beta: managed-agents-2026-04-01`. No SDK required — see `../managed-agents-docs/MA-curl-raw-http.md`.
 
 ## "Third-party server" is four distinct roles — pick the one you mean
 
@@ -40,17 +20,13 @@ required — see `../managed-agents-docs/MA-curl-raw-http.md`.
 | 3 | **Custom-tool handler + webhook sink** | the *tool logic / event sink* | Anthropic / Anthropic (+your custom tools) | you dial out; Anthropic POSTs to you (webhooks) | `x-api-key` + `whsec_…` |
 | 4 | **Backend impersonator / proxy** | *standing in for `api.anthropic.com`* | you (or you forward) | a Claude SDK/CLI client dials *you* | whatever you choose to honor |
 
-Roles 1–3 are **blessed, documented integration points**. Role 4 is the un-blessed "be the cloud"
-direction (mock / record / MITM / gateway) — feasible only because the wire format is plain and
-documented; cross-ref `ide-cli-ipc-channels.md` (which first identified `session.status_*` as the
-*cloud* channel, not the local CLI).
+Roles 1–3 are **blessed, documented integration points**. Role 4 is the un-blessed "be the cloud" direction (mock / record / MITM / gateway) — feasible only because the wire format is plain and documented; cross-ref `ide-cli-ipc-channels.md` (which first identified `session.status_*` as the *cloud* channel, not the local CLI).
 
 ---
 
 ## Role 1 — API client / orchestrator (the default reading)
 
-Your backend holds an org `x-api-key` and drives everything remotely. Anthropic runs both the loop
-and the sandbox (`environment.config.type: "cloud"`).
+Your backend holds an org `x-api-key` and drives everything remotely. Anthropic runs both the loop and the sandbox (`environment.config.type: "cloud"`).
 
 Minimal flow (raw HTTP, `MA-curl-raw-http.md` + `MA-endpoint-reference.md`):
 1. `POST /v1/agents` → `agent_…` (model/system/tools live **here**, not on the session; there is no
@@ -61,20 +37,13 @@ Minimal flow (raw HTTP, `MA-curl-raw-http.md` + `MA-endpoint-reference.md`):
    receive. **Open the stream before/concurrent with the first send** — the stream has no replay and
    no backfill (`MA-events-steering.md` § Stream-first; `MA-common-client-patterns.md` Patterns 1,5,7).
 
-Idle-break gate, interrupts, message queuing, `stop_reason: requires_action` semantics: all in
-`MA-events-steering.md`. Rate limits: 300 RPM creates / 600 RPM other (org-scoped); model inference
-still draws your normal ITPM/OTPM. Scheduled/cron firing → **Deployments** (`depl_`/`drun_`).
+Idle-break gate, interrupts, message queuing, `stop_reason: requires_action` semantics: all in `MA-events-steering.md`. Rate limits: 300 RPM creates / 600 RPM other (org-scoped); model inference still draws your normal ITPM/OTPM. Scheduled/cron firing → **Deployments** (`depl_`/`drun_`).
 
 ## Role 2 — Self-hosted environment worker (you *are* the sandbox)
 
-This is the most literal "be a server that backs managed agents." `config.type: "self_hosted"`: the
-**agent loop stays on Anthropic**, but `bash` / file ops / code execute **in a container you control**
-— filesystem and network egress never leave your infra. Full doc: `MA-self-hosted-sandboxes.md`.
+This is the most literal "be a server that backs managed agents." `config.type: "self_hosted"`: the **agent loop stays on Anthropic**, but `bash` / file ops / code execute **in a container you control**— filesystem and network egress never leave your infra. Full doc: `MA-self-hosted-sandboxes.md`.
 
-**Key architectural fact: connectivity is outbound-only.** Your worker **long-polls** Anthropic's work
-queue; *Anthropic never dials into your network.* So you need **no public ingress and no inbound
-server** — it is not a webhook receiver and not an impersonation of `api.anthropic.com`. (Webhook wake
-is an optional optimization, Role 3-style, layered on top.)
+**Key architectural fact: connectivity is outbound-only.** Your worker **long-polls** Anthropic's work queue; *Anthropic never dials into your network.* So you need **no public ingress and no inbound server** — it is not a webhook receiver and not an impersonation of `api.anthropic.com`. (Webhook wake is an optional optimization, Role 3-style, layered on top.)
 
 - Create env `{type:"self_hosted"}` (bare — no networking/packages sub-fields).
 - Generate an **environment key** in Console (`sk-ant-oat01-…`) — scoped to *one env's work queue*,
@@ -110,9 +79,7 @@ Two sub-modes; both work with a **cloud** environment (no compute hosting needed
 
 ## Role 4 — Backend impersonator / proxy (be the cloud the client talks to)
 
-Because the API is plain HTTPS with documented routes and header-only auth, a server can **serve the
-`/v1/sessions/*` surface itself**; an Anthropic SDK (or the `ant` CLI) pointed at
-`ANTHROPIC_BASE_URL=https://your-host` will talk to it. Uses:
+Because the API is plain HTTPS with documented routes and header-only auth, a server can **serve the `/v1/sessions/*` surface itself**; an Anthropic SDK (or the `ant` CLI) pointed at `ANTHROPIC_BASE_URL=https://your-host` will talk to it. Uses:
 
 - **Mock / record / replay** sessions in tests without burning real inference.
 - **Transparent proxy / gateway / MITM** — observe or rewrite events between a real client and
@@ -121,8 +88,7 @@ Because the API is plain HTTPS with documented routes and header-only auth, a se
 - **Policy/egress gateway** in front of the real API.
 
 Caveat: this is **un-blessed** — you're not fulfilling a public contract, only emulating the wire
-format as faithfully as you bother to. Re-verify event shapes against `MA-events-steering.md` /
-`MA-endpoint-reference.md` and the live API before relying on it.
+format as faithfully as you bother to. Re-verify event shapes against `MA-events-steering.md` / `MA-endpoint-reference.md` and the live API before relying on it.
 
 ---
 

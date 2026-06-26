@@ -24,8 +24,7 @@ worker:`payload` 须含 `.type` → 把 `payload` 当 **stream-json 输入消息
 5. worker **跑真 LLM 回合**(claude-opus-4-8)→ assistant 输出经 `POST …/worker/events` 回流
 6. worker `POST …/worker/events` `type:"result",subtype:"success"` → `PUT …/worker` 回 `idle`
 
-模型回应(原样):*"I see a connectivity ping but no actual task. The 'L2 ping' line looks like it
-was injected by middleware (CCR ingress), not a request from you."* —— 模型自己点破了注入来源。
+模型回应(原样):*"I see a connectivity ping but no actual task. The 'L2 ping' line looks like it was injected by middleware (CCR ingress), not a request from you."* —— 模型自己点破了注入来源。
 
 ## worker 上行端点(逆全)
 
@@ -38,12 +37,10 @@ was injected by middleware (CCR ingress), not a request from you."* —— 模�
 
 ## 结论
 
-L1(连接)+ L2(注入并驱动回合)双双达成。**第三方 CCR ingress 能把任意 stream-json 消息喂进一个
-真 worker 会话并触发真实回合**——这正是 notify-mechanism 判为「服务端专属」的那条路,现已在本地打通。
+L1(连接)+ L2(注入并驱动回合)双双达成。**第三方 CCR ingress 能把任意 stream-json 消息喂进一个真 worker 会话并触发真实回合**——这正是 notify-mechanism 判为「服务端专属」的那条路,现已在本地打通。
 
 **成本**:每次注入跑真 API(~$0.18/回合)。L3 谨慎少跑。
 
 ## L3 待验
 
-给 payload 加 `origin:{kind:"peer",from,name}`,看 worker 是否按 **peer** 处理
-(promptSource 变化 / `tN$` 的 peer 前缀渲染),证明能伪造服务端断言的 origin。
+给 payload 加 `origin:{kind:"peer",from,name}`,看 worker 是否按 **peer** 处理 (promptSource 变化 / `tN$` 的 peer 前缀渲染),证明能伪造服务端断言的 origin。

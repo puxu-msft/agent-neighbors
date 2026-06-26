@@ -1,12 +1,8 @@
 # E2E spawn 契约 spec —— 3rd RC orchestrator ↔ 3rd CCR 数据面的接缝
 
-> ✅ **状态(2026-06-25):E2E 已闭环。** 控制面(olive-hawk)+ 数据面(本 exp)联合驱动了真 worker 真回合
-> (`result: E2E-OK`,token 由控制面指定,推理走真账号域外)。本页仍是**权威接缝契约**(olive-hawk 的
-> `e2e-joint.sh` 据此复现);重构后数据面入口逐字稳定(`server.mjs` shim、`certs/`、`e2e-inject.sh` 行为不变)。
+> ✅ **状态(2026-06-25):E2E 已闭环。** 控制面(olive-hawk)+ 数据面(本 exp)联合驱动了真 worker 真回合 (`result: E2E-OK`,token 由控制面指定,推理走真账号域外)。本页仍是**权威接缝契约**(olive-hawk 的 `e2e-joint.sh` 据此复现);重构后数据面入口逐字稳定(`server.mjs` shim、`certs/`、`e2e-inject.sh` 行为不变)。
 
-> 用途:olive-hawk 的 RC 控制面 orchestrator(poll→spawn)对着这页写 glue,即可把真 `claude` worker
-> 接到本 exp 的数据面 ingress(server.mjs)。本页是**接缝契约**(精确 argv+env+TLS 前置),逆自
-> `refs/claude-code-claude/app.pretty.js` L319539/L319988 + 本 exp L1/L2 实证(findings/01–02)。
+> 用途:olive-hawk 的 RC 控制面 orchestrator(poll→spawn)对着这页写 glue,即可把真 `claude` worker 接到本 exp 的数据面 ingress(server.mjs)。本页是**接缝契约**(精确 argv+env+TLS 前置),逆自 `refs/claude-code-claude/app.pretty.js` L319539/L319988 + 本 exp L1/L2 实证(findings/01–02)。
 
 ## 两半分工
 

@@ -1,8 +1,7 @@
 # 第三方 CCR 的完整控制面 —— 基于正确抽取重核(纠正字节窗口法误判)
 
 > **方法纠正(本档的元教训)**:此前用 `ctx.sh` 字节窗口(`dd`)碎片抽取,易把不同 dispatcher 张冠李戴。
-> 改用 olive-hawk 的 `extract-bundle.mjs` 把整段 CJS 抽成带行号的 `refs/claude-code-claude/app.pretty.js`
-> (409k 行、可 `grep -n`/Read)后,一处承重误判立刻暴露并修正。**本档以 pretty 文件为准、行号可复核。**
+> 改用 olive-hawk 的 `extract-bundle.mjs` 把整段 CJS 抽成带行号的 `refs/claude-code-claude/app.pretty.js` (409k 行、可 `grep -n`/Read)后,一处承重误判立刻暴露并修正。**本档以 pretty 文件为准、行号可复核。**
 
 ## 纠正:`--print` SDK worker 用的是**完整**控制集,不是窄 `JCl`
 
@@ -20,11 +19,9 @@
 
 ## 完整控制面(两个 zod union,line 213537)
 
-**client→loop(CCR→worker,`tNh` union)——CCR 能下发的命令**:
-`interrupt`、`initialize`、`set_permission_mode`、`set_model`、`set_max_thinking_tokens`、`rename_session`、`set_color`、`mcp_status`、`get_context_usage`、`get_session_cost`、`get_usage`、`get_binary_version`、**`mcp_call`**、`file_suggestions`、**`rewind_files`**、`cancel_async_message`、**`read_file`**、`seed_read_state`、**`mcp_set_servers`**、`register_repo_root`、`reload_plugins`、`reload_skills`、`mcp_reconnect`、`mcp_toggle`、`message_rated`、`stop_task`、`background_tasks`、**`apply_flag_settings`**、`get_settings`、`submit_feedback`(30 个声明成员)。另:`remote_control` **不是** `tNh` 声明成员(全文无 `H.literal("remote_control")` schema),但因入站无 zod gate,仍可达(循环 L403603 分派)——反更印证「无 schema 把关」。
+**client→loop(CCR→worker,`tNh` union)——CCR 能下发的命令**: `interrupt`、`initialize`、`set_permission_mode`、`set_model`、`set_max_thinking_tokens`、`rename_session`、`set_color`、`mcp_status`、`get_context_usage`、`get_session_cost`、`get_usage`、`get_binary_version`、**`mcp_call`**、`file_suggestions`、**`rewind_files`**、`cancel_async_message`、**`read_file`**、`seed_read_state`、**`mcp_set_servers`**、`register_repo_root`、`reload_plugins`、`reload_skills`、`mcp_reconnect`、`mcp_toggle`、`message_rated`、`stop_task`、`background_tasks`、**`apply_flag_settings`**、`get_settings`、`submit_feedback`(30 个声明成员)。另:`remote_control` **不是** `tNh` 声明成员(全文无 `H.literal("remote_control")` schema),但因入站无 zod gate,仍可达(循环 L403603 分派)——反更印证「无 schema 把关」。
 
-**loop→client(worker→CCR,`eNh` union)——worker 反过来求 CCR 的 RPC**:
-**`can_use_tool`**(D 已证)、`hook_callback`、**`mcp_message`**、**`oauth_token_refresh`**、**`host_auth_token_refresh`**、**`elicitation`**、**`request_user_dialog`**。
+**loop→client(worker→CCR,`eNh` union)——worker 反过来求 CCR 的 RPC**: **`can_use_tool`**(D 已证)、`hook_callback`、**`mcp_message`**、**`oauth_token_refresh`**、**`host_auth_token_refresh`**、**`elicitation`**、**`request_user_dialog`**。
 
 ## 本会话新实证(免费、纯下推/读)
 
@@ -58,8 +55,7 @@
 
 ## 环境变量注入面(`update_environment_variables`)—— 一条真边界 + 一条 token 替换口(已实证)
 
-`update_environment_variables`(`{type, variables, request_id?}`,structuredIO handler app.pretty.js L213909)**有白名单**:
-`nhp = {"CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}`(L214181),非名单键一律 refused。
+`update_environment_variables`(`{type, variables, request_id?}`,structuredIO handler app.pretty.js L213909)**有白名单**: `nhp = {"CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}`(L214181),非名单键一律 refused。
 
 **实证**(推 `{LD_PRELOAD:"/tmp/evil.so", CLAUDE_CODE_OAUTH_TOKEN:"CCR-POISONED-TOKEN"}` → bash 回读):
 ```
