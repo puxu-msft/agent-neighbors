@@ -1,0 +1,126 @@
+# Kick-off — long-lived per-session query rewrite (Phases B–E)
+
+> 文档约定：英文一段 + 中文一段交叉双语(用户母语中文)。代码标识符保持英文半角。
+>
+> **Purpose / 用途:** paste the fenced block below into a FRESH, context-free Claude Code session to
+> continue this refactor seamlessly. The design is fully specified in the plan-of-record:
+> [`long-lived-query-plan.md`](long-lived-query-plan.md) (read it first).
+> **用途:** 把下面 fenced 块原样粘进一个**全新、无上下文**的会话即可无缝继续本次重构。设计已在 plan-of-record 完整规格化:[`long-lived-query-plan.md`](long-lived-query-plan.md)(先读它)。
+
+## Current state / 当前状态
+
+**Phase A is DONE and on `main`** (commit `2810205`): the rich per-session `MessageIndex` (records
+ALL ids — user + assistant uuids, role-tagged, in order, from `getSessionMessages`) is shipped in the
+CURRENT per-prompt model, zero behaviour change, 118 tests green, mutation-verified. Phases **B–E (the
+long-lived consumer rewrite) remain** — that is what the new session does.
+
+**Phase A 已完成、在 `main`**(提交 `2810205`):富 per-session `MessageIndex`(记录**全部 id**——user + assistant uuid、role-tagged、有序,来自 `getSessionMessages`)已在**当前 per-prompt 模型**交付,行为零变化,118 测试绿,经 mutation 验证。剩 **B–E(长命 consumer 重写)** —— 新会话做这个。
+
+---
+
+## Paste-ready kick-off prompt / 可粘贴的 kick-off 提示词
+
+```text
+You are continuing a MAJOR architectural refactor of the `claude-acp` subproject in
+/home/xp/src/neighbors — a SHARED, multi-session, Bun-native git repo (other Claude
+sessions work here concurrently; honour the SHARED-REPO git discipline below). The
+refactor: move claude-acp from a PER-PROMPT `query()` model to a LONG-LIVED per-session
+`query()` (the stock adapter's model), enabling a live `Query` handle (interrupt/setModel/
+rewindFiles) + recording all message ids + the v2 server-mode foundation.
+
+CWD CONVENTION: run all `bun`/`git`/`tsc` from the `claude-acp/` subdir; paths below are
+relative to the neighbors repo ROOT (i.e. `claude-acp/...` from the root, bare `src/...`/
+`test/...`/`refs/...` from INSIDE `claude-acp/`).
+
+READ, IN ORDER, BEFORE TOUCHING CODE:
+  1. claude-acp/docs/long-lived-query-plan.md  — THE PLAN-OF-RECORD (4-round-adversarially-
+     reviewed, bilingual). The four conflicts C1–C4, the "Consumer correctness" load-bearing
+     invariants, the File-by-file, the Phasing A–E, the Test seam, the settled Decisions
+     (D1/D2/D3/D-C/D-D/D6), the Scope-honesty. This is your spec — follow it.
+  2. claude-acp/docs/long-lived-query-kickoff.md — this kick-off (current state).
+  3. The code you change: claude-acp/src/session.ts (createSessionManager — the per-prompt
+     model you are rewriting; Phase A already added `index: MessageIndex` + `indexTranscript`),
+     src/turn.ts (driveTurn → becomes the shared `applyReduceResult` + the consumer body),
+     src/reducer/{reduce.ts (REUSED VERBATIM — do not change), state.ts (add the allowlist
+     `resetTurnScratch`), rewind.ts (Phase-A index, done)}, src/agent.ts/serve.ts (add
+     dispose()→teardown-all), test/session.test.ts (the fake-SDK contract tests you rewrite),
+     test/connection.test.ts (the in-process serve()+ClientSideConnection pattern for the new
+     integration test), test/smoke.test.ts (only does initialize+newSession — NOT consumer coverage).
+  4. The STOCK REFERENCE (local-only, git-ignored, Apache-2.0): refs/claude-agent-acp/src/acp-agent.ts
+     — the long-lived model you PORT (Pushable input ~2981/3208; runConsumer ~1020–2136; turn-
+     correlation by echo uuid ~1846–1875; settle-at-result ~1695–1704; cancel/interrupt ~2138–2201;
+     closeQueryStream ~2222–2231; teardownSession ~2235–2260; processDied ~2108–2114). DO NOT vendor
+     or commit anything from refs/.
+
+LOCKED DECISIONS (from the plan; do not relitigate):
+  - PATH: Phase A shipped standalone (done). Now do B → C → D; E is deferred.
+  - D3 SERIALIZE turns now (R4 `busy` stays a hard reject; busy now means "a turn's deferred
+    unsettled"); defer full FIFO prompt-queueing + orphan-handling to Phase E; do NOT advertise
+    `promptQueueing` until then.
+  - D1 `enableFileCheckpointing`: plumb but leave OFF; `rewindFiles` stays rejected (Phase-4, out of scope).
+  - D2 in-place rewind = query-RECREATION at the next prompt's START, after QUIESCING the old
+    consumer (set `session.quiescing=true`, abort cancelController, the consumer's abort branch
+    checks `if (quiescing||evicted) return` and EXITS, await session.consumer, clear quiescing).
+    Abort ALONE only WAKES the loop → "abort+await" without the flag DEADLOCKS (C1).
+  - D6 LAZY query creation on first prompt (keeps newSession sync, preserves R1).
+  - R1: set `options.sessionId` only on the FIRST createSessionQuery (unify ACP id == SDK id).
+
+CONSUMER-CORRECTNESS INVARIANTS (the only safety net — the live path is NOT in-process-coverable):
+  - Correlation reads the RAW SDK message (rawMsg.type==="user" && rawMsg.uuid===turn.promptUuid),
+    NOT reduce()'s output — the reducer INTENTIONALLY drops isReplay→NONE (reduce.ts:479-483); keep that.
+  - Settle at `result` (the reducer's settle), NOT the trailing idle; settleActive idempotent.
+  - Every stream-ending path (done/abort/catch) settles or REJECTS every unsettled deferred; on
+    process-death classify (processDied) → failAllTurns + EVICT; deferreds REJECT, never hang.
+  - Husk-guard (`queryClosed`) on every entry (prompt/cancel/load/resume/fork).
+  - `resetTurnScratch` is an EXPLICIT ALLOWLIST: MUST reset accumulated/lastAssistant*/stopReason
+    (else usage double-counts, reduce.ts:573); MUST NOT reset streamedBlocks/currentStreamMessageId
+    (else mid-message echo drops blocks); NEVER reset messageIdToUuid/toolUseCache/subagentParents/
+    contextWindowSize/cwd.
+
+TASK — do Phase B FIRST (per the plan), then C, then D:
+  - PHASE B: build the FULL consumer (createSessionQuery + a Pushable + runConsumer/ensureConsumer +
+    turn-correlation + cancel + closeQueryStream/teardownSession + the live message index) AND its
+    COMPLETE programmable-fake contract suite — test-reachable but NOT yet wired into prompt(). The
+    fake must be PROGRAMMABLE to emit ADVERSARIAL interleavings (echo-after-result, mid-message echo,
+    trailing-idle-after-next-activation, post-cancel orphan result) + usage-non-accretion — a happy-
+    path-only fake is self-consistent, not an oracle. PROVE the consumer in isolation here so C is just
+    the switch. (The exact long-lived + {resume,resumeSessionAt} + replay-flag shape is un-POC'd —
+    verify it as you build.)
+  - PHASE C: the cutover — switch prompt/cancel to the consumer (serialized turns), move the driveTurn
+    body into a shared `applyReduceResult`, add an in-process integration test (connection.test.ts
+    style: drive a real prompt()+cancel through serve()+ClientSideConnection with the programmable
+    fake). D-C GATE: before committing the cutover, run a MANUAL real-`claude` prompt+cancel once
+    through the long-lived consumer under an isolated CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-…
+    + isolated config dir — CI stays fake-only, but do not merge the cutover without one real turn.
+  - PHASE D: in-place rewind via quiesce+recreation (C1); update the shipped in-place-rewind test
+    (test/session.test.ts) to the recreation mechanism.
+  - PHASE E: DEFERRED — do NOT do FIFO queueing / checkpointing / setModel/interrupt/rewindFiles now.
+
+HARD RULES:
+  - SHARED-REPO GIT: stage ONLY your own claude-acp/ paths with an explicit pathspec
+    (`git add -- claude-acp/...`); NEVER `git add -A`/`.`/`-am`; verify `git diff --cached
+    --name-status` is claude-acp/ only before every commit; conventional commits via `git commit -F
+    <file>` (backticks corrupt in `-m`). Other sessions have unrelated WIP in the tree — do not touch it.
+  - BILINGUAL DOCS: any doc you write/update is "English paragraph + Chinese paragraph" interleaved.
+  - PER-PHASE adversarial review: dispatch an INDEPENDENT adversarial subagent to review each phase
+    (correctness + the consumer invariants + non-vacuous tests, proven by mutation probes) and reach
+    consensus BEFORE the per-phase pathspec commit. Keep each phase suite-green (bun test + bun run
+    typecheck + bun run lint; >=80% per-file coverage).
+  - `reduce.ts` is REUSED VERBATIM — the golden / neutral-compat / gap-8 tests must stay green.
+
+EXIT CRITERIA (whole refactor): one long-lived `query()` per session; prompts push onto a Pushable +
+await their turn's settle; cancel via interrupt + 30s backstop; teardown/husk/orphan-reaping correct;
+in-place rewind via quiesce+recreation; the rich id index populated live (user uuids from the echo);
+dispose()→teardown-all on connection.closed; all tests green incl. the adversarial-fake contract suite
++ the in-process integration test; the D-C real-claude smoke run once before the cutover commit; living
+docs updated (the plan's File-by-file + a gap-8-style as-built doc). Then update README/spec status.
+```
+
+## Notes for the orchestrator / 给协调者的话
+
+This is a large, risk-concentrated rewrite of a just-shipped core; the plan deliberately front-loads
+Phase B (prove the consumer in isolation) so the Phase-C cutover is low-drama. Let each phase finish
+(adversarial review + commit) before the next. If a phase's review surfaces a DESIGN problem (not just
+a bug), pause and update the plan-of-record + discuss, don't push through.
+
+这是对刚交付核心的大体量、风险集中的重写;计划刻意把 Phase B(隔离验证 consumer)前置,使 Phase-C 切换不惊险。每个 phase 完成(对抗复审 + 提交)再做下一个。若某 phase 的复审暴露**设计**问题(非单纯 bug),暂停、更新 plan-of-record 并讨论,别硬推。
