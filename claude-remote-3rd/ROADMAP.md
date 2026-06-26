@@ -38,9 +38,9 @@ Direction for `claude-remote-3rd` beyond the 0.1.0 consolidation. This is a rese
 
 ## Further surfaces / 更多面
 
-The execution-location spectrum has more points worth a member or a findings note: **Teleport** (upload local state →cloud loop → resume local; partially mapped in `exp/teleport/`), **Dispatch** (message a task from the phone → Desktop spawns a session), and **Claude Code on the web** (the cloud end of the same `/v1/sessions` engine).
+The execution-location spectrum has more points worth a member or a findings note: **Teleport** (upload local state →cloud loop → resume local; partially mapped in `exp/teleport/`) and **Claude Code on the web** (the cloud end of the same `/v1/sessions` engine). **Dispatch** is now mapped — see [`docs/dispatch-surface.md`](docs/dispatch-surface.md): it is **not** a Desktop-spawn cloud surface but **CLI-native local machinery** (a background-agent daemon + a `claude-cli://` deep-link trampoline), off the cloud-engine axis, so it has no wire to impersonate.
 
-执行位置谱系上还有几个点值得加成员或 findings:**Teleport**(上传本地状态 → 云端 loop → 本地恢复;`exp/teleport/` 已部分映射)、**Dispatch**(手机派任务 → Desktop spawn 会话)、**Claude Code on the web**(同一 `/v1/sessions` 引擎的云端)。
+执行位置谱系上还有几个点值得加成员或 findings:**Teleport**(上传本地状态 → 云端 loop → 本地恢复;`exp/teleport/` 已部分映射)、**Claude Code on the web**(同一 `/v1/sessions` 引擎的云端)。**Dispatch** 已查证——见 [`docs/dispatch-surface.md`](docs/dispatch-surface.md):它**不是** Desktop-spawn 的云面,而是 **CLI 原生的本地机制**(后台 agent daemon + `claude-cli://` deep-link 跳板),不在云引擎那根轴上,故无 wire 可冒充。
 
 ## Out of scope / 域外(明确不做)
 

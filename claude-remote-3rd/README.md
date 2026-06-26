@@ -1,9 +1,9 @@
 # claude-remote-3rd — a third-party Claude Code session/bridge stack
 # claude-remote-3rd —— 第三方 Claude Code session/bridge 栈
 
-Claude Code drives every "remote" surface — Claude Code on the web, Remote Control, Teleport, Dispatch — through **one** internal engine: reusable **agents** + **environments** + per-run **sessions**, driven by **events**, fed by an **environment work-queue**. This project reconstructs that engine from the outside: three reverse-engineered, mutually-consuming **third-party servers**, each impersonating one surface of it.
+Claude Code drives its **cloud** "remote" surfaces — Claude Code on the web, Remote Control, Teleport — through **one** internal engine: reusable **agents** + **environments** + per-run **sessions**, driven by **events**, fed by an **environment work-queue**. This project reconstructs that engine from the outside: three reverse-engineered, mutually-consuming **third-party servers**, each impersonating one surface of it. (**Dispatch** is a separate, *local* spawn surface — CLI daemon + `claude-cli://` deep-link, no cloud wire — see [`docs/dispatch-surface.md`](docs/dispatch-surface.md).)
 
-Claude Code 的每一个「远程」面——Claude Code on the web、Remote Control、Teleport、Dispatch——都跑在**同一个**内部引擎上：可复用的 **agents** + **environments** + 每次运行的 **sessions**,由 **events** 驱动、由 **environment 工作队列** 喂入。本项目从外部重建这套引擎：三个逆向出来、彼此消费的**第三方 server**,各冒充其中一个面。
+Claude Code 的**云**「远程」面——Claude Code on the web、Remote Control、Teleport——都跑在**同一个**内部引擎上：可复用的 **agents** + **environments** + 每次运行的 **sessions**,由 **events** 驱动、由 **environment 工作队列** 喂入。本项目从外部重建这套引擎：三个逆向出来、彼此消费的**第三方 server**,各冒充其中一个面。(**Dispatch** 是另一个*本地* spawn 面——CLI daemon + `claude-cli://` deep-link、无云 wire——见 [`docs/dispatch-surface.md`](docs/dispatch-surface.md)。)
 
 > Handling: independent reverse-engineering for interoperability research — see [`NOTICE.md`](NOTICE.md). The raw binary extraction and runtime secrets are git-ignored / local-only.
 >
@@ -113,6 +113,7 @@ cd control  && RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
 ## Docs / 文档
 
 - [`docs/roles.md`](docs/roles.md) — the four-role taxonomy (the conceptual hub) and where each member sits.
+- [`docs/dispatch-surface.md`](docs/dispatch-surface.md) — why **Dispatch** is CLI-native local (background-agent daemon + `claude-cli://` deep-link), **not** a Desktop-spawn cloud surface — off the cloud-engine axis, with no wire to impersonate.
 - [`NOTICE.md`](NOTICE.md) — handling, provenance, operational safety.
 - [`ROADMAP.md`](ROADMAP.md) — direction beyond 0.1.0.
 - [`CHANGELOG.md`](CHANGELOG.md) — version history.
