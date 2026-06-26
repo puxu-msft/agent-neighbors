@@ -1,0 +1,8 @@
+{
+  "name": "claude-remote-3rd",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A third-party Claude Code session/bridge stack: three reverse-engineered backend-impersonator servers for one engine — ingress (CCR data plane), control (RC bridge control plane), sessions (Managed Agents /v1/sessions backend). Reverse-engineering learning artifact.",
+  "//": "No aggregate test runner by design — each member is tested in its own directory (control: node test-selfcheck.mjs; ingress: bun test-selfcheck.mjs; sessions: bun test). The layering is control → ingress (control consumes ingress/src/spawn.mjs), so test the lower member, then the higher."
+}
