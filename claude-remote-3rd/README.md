@@ -114,6 +114,7 @@ cd control  && RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
 
 - [`docs/roles.md`](docs/roles.md) — the four-role taxonomy (the conceptual hub) and where each member sits.
 - [`docs/dispatch-surface.md`](docs/dispatch-surface.md) — why **Dispatch** is CLI-native local (background-agent daemon + `claude-cli://` deep-link), **not** a Desktop-spawn cloud surface — off the cloud-engine axis, with no wire to impersonate.
+- [`docs/dispatch-internals.md`](docs/dispatch-internals.md) — deep reverse-engineering of the `claude agents` / `--bg` background-agent subsystem: daemon lifecycle, PTY worker state machine, control-socket IPC, security model, coordinator mode, teammates, and the dormant CCR/BYOC cloud backend.
 - [`NOTICE.md`](NOTICE.md) — handling, provenance, operational safety.
 - [`ROADMAP.md`](ROADMAP.md) — direction beyond 0.1.0.
 - [`CHANGELOG.md`](CHANGELOG.md) — version history.

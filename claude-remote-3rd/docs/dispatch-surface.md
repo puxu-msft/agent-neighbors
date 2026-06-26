@@ -13,6 +13,10 @@
 
 ## Mechanism 1 — FleetView / `claude agents`: a local background-agent daemon / 本地后台 agent daemon
 
+> **Deep dive:** this section is the orientation summary; the full reverse-engineering of the daemon, worker state machine, IPC, security model, coordinator mode, teammates, and the dormant cloud backend is in [`dispatch-internals.md`](dispatch-internals.md).
+>
+> **深挖:** 本节是定位摘要;daemon、worker 状态机、IPC、安全模型、coordinator 模式、teammate、休眠云后端的完整逆向见 [`dispatch-internals.md`](dispatch-internals.md)。
+
 This is where the word *dispatch* actually lives in the code (the whole `tengu_bg_dispatch_*` telemetry family). [C]
 
 这才是代码里 *dispatch* 一词真正的战场(整族 `tengu_bg_dispatch_*` telemetry)。[C]
