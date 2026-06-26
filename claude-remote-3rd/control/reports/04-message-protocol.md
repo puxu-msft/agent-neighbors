@@ -1,7 +1,6 @@
 # 04 — Message protocol catalog
 
-> Line numbers reference `refs/claude-code-2.1.191/app.pretty.js`. **[C]** certain, **[I]** inferred. The bridge wire
-> payloads **are** the Agent SDK stream-json control protocol wrapped in an SSE/POST envelope.
+> Line numbers reference `refs/claude-code-2.1.191/app.pretty.js`. **[C]** certain, **[I]** inferred. The bridge wire payloads **are** the Agent SDK stream-json control protocol wrapped in an SSE/POST envelope.
 
 ## Envelope
 
@@ -15,8 +14,7 @@ SSE `event:` is always `client_event`; `data:` is JSON:
   payload: { type, ... } }                               // payload.type is the real dispatch key
 ```
 
-`event_type` is a redundant top-level mirror of `payload.type`. `id:` of each SSE frame carries `sequence_num`.
-Parsed at line 359242 (worker) / 322452 (client). [C]
+`event_type` is a redundant top-level mirror of `payload.type`. `id:` of each SSE frame carries `sequence_num`. Parsed at line 359242 (worker) / 322452 (client). [C]
 
 ### Outbound (worker→server) bodies
 
@@ -28,14 +26,9 @@ PUT  …/worker                  { worker_epoch, worker_status, requires_action_
 POST …/worker/heartbeat        { session_id, worker_epoch }
 ```
 
-`toClientEvent` wraps each outbound payload: `{ payload:{...sdkMessage, uuid}, historical?, ephemeral? }`. Stream
-deltas are coalesced and flushed `ephemeral:true`. The **remote client** (phone/web) sends user input on a *different*
-path: `POST /v1/code/sessions/{id}/events {events:[{payload}]}` (line 88508); rename `PUT /v1/code/sessions/{id}
-{title}`; plus `…/mark_read`, `…/client/presence`. [C]
+`toClientEvent` wraps each outbound payload: `{ payload:{...sdkMessage, uuid}, historical?, ephemeral? }`. Stream deltas are coalesced and flushed `ephemeral:true`. The **remote client** (phone/web) sends user input on a *different* path: `POST /v1/code/sessions/{id}/events {events:[{payload}]}` (line 88508); rename `PUT /v1/code/sessions/{id} {title}`; plus `…/mark_read`, `…/client/presence`. [C]
 
-The frame validators are **hand-written type-guards, not zod** (`pGl`, `M$o`, `qLf`/`zLf`, `z$o`, `mRf`). Zod is used
-for config/state schemas (notif prefs, usage), not wire frames. The client-mirror passthrough allowlist for
-non-worker sources is `q$o = Set{"user","env_manager_log"}`. [C]
+The frame validators are **hand-written type-guards, not zod** (`pGl`, `M$o`, `qLf`/`zLf`, `z$o`, `mRf`). Zod is used for config/state schemas (notif prefs, usage), not wire frames. The client-mirror passthrough allowlist for non-worker sources is `q$o = Set{"user","env_manager_log"}`. [C]
 
 ## Inbound `payload.type` catalog (client → worker)
 
@@ -71,19 +64,11 @@ These are emitted as SDK stream-json messages verbatim. [C]
 | `system` (misc) | `post_turn_summary`, `task_started/progress/updated/notification`, `hook_started/progress/response`, `commands_changed`, `elicitation_complete`, `files_persisted`, `local_command`, … | 406312, 360528 |
 | `keep_alive` | liveness | 358860 |
 
-**Worker status** (out-of-band via `PUT /worker`, not an event): `worker_status ∈ {idle, running, requires_action,
-archived}`. `requires_action_details = {tool_name, display_tool_name, action_description, raw_command, request_id,
-tool_use_id}`. `external_metadata = {pending_action, task_summary, current_branches?, post_turn_summary?, recap?,
-goal?}`. Client-side abstraction enum `["busy","shell","idle","waiting"]`. [C]
+**Worker status** (out-of-band via `PUT /worker`, not an event): `worker_status ∈ {idle, running, requires_action, archived}`. `requires_action_details = {tool_name, display_tool_name, action_description, raw_command, request_id, tool_use_id}`. `external_metadata = {pending_action, task_summary, current_branches?, post_turn_summary?, recap?, goal?}`. Client-side abstraction enum `["busy","shell","idle","waiting"]`. [C]
 
 ## SDK control mapping (the bridge IS the SDK control protocol over SSE)
 
-**Worker→client permission prompts.** When the SDK loop needs tool permission it emits
-`control_request{subtype:"can_use_tool", tool_name, display_name, input, tool_use_id, description,
-permission_suggestions?, blocked_path?}` and tees it into `ke("requires_action", …)` + `reportMetadata({pending_action})`
-— **this is what surfaces the prompt remotely and drives push.** The client answers with
-`control_response{response:{subtype:"success", request_id, response}}`; the worker's `onResponse` map resolves the
-pending tool gate. `control_cancel_request` cancels. [C]
+**Worker→client permission prompts.** When the SDK loop needs tool permission it emits `control_request{subtype:"can_use_tool", tool_name, display_name, input, tool_use_id, description, permission_suggestions?, blocked_path?}` and tees it into `ke("requires_action", …)` + `reportMetadata({pending_action})`— **this is what surfaces the prompt remotely and drives push.** The client answers with `control_response{response:{subtype:"success", request_id, response}}`; the worker's `onResponse` map resolves the pending tool gate. `control_cancel_request` cancels. [C]
 
 **Client→worker RPCs** (`sendControlRequest` → worker `G4l` switch, line 321763):
 
@@ -102,22 +87,15 @@ pending tool gate. `control_cancel_request` cancels. [C]
 | `interrupt` | — | success |
 | `side_question` | — | (longer timeout) |
 
-`outboundOnly` mode rejects every subtype except `initialize`. Correlation by `request_id`; the worker dedups its own
-issued ids. Telemetry `tengu_sdk_control_roundtrip`. [C]
+`outboundOnly` mode rejects every subtype except `initialize`. Correlation by `request_id`; the worker dedups its own issued ids. Telemetry `tengu_sdk_control_roundtrip`. [C]
 
 ## Slash commands over the bridge
 
-Inbound `user` messages are queued `skipSlashCommands:true`, so prompt-type slash commands arrive as plain text —
-**except the immediate-command fast path**: if `isImmediateCommand(content)` (registry `type === "local"`), it runs
-now without enqueue. So the "allowlist" is **structural**: only `type:"local"` commands (`/compact`, `/clear`,
-`/config`, `/context`, …) execute remotely; prompt-expanding commands fall through to text. `/mcp` is additionally
-reachable via the `mcp_*` control RPCs. Telemetry `tengu_immediate_command_executed{bridgeOrigin:true}`. [C]
+Inbound `user` messages are queued `skipSlashCommands:true`, so prompt-type slash commands arrive as plain text —**except the immediate-command fast path**: if `isImmediateCommand(content)` (registry `type === "local"`), it runs now without enqueue. So the "allowlist" is **structural**: only `type:"local"` commands (`/compact`, `/clear`, `/config`, `/context`, …) execute remotely; prompt-expanding commands fall through to text. `/mcp` is additionally reachable via the `mcp_*` control RPCs. Telemetry `tengu_immediate_command_executed{bridgeOrigin:true}`. [C]
 
 ## Push notifications (server-driven)
 
-The CLI **never sends a push directly.** It sets `worker_status:"requires_action"` + `pending_action` (via
-`PUT /worker`); the **server** turns that into a mobile push per the account's prefs at
-`/api/claude_code/notification/preferences`:
+The CLI **never sends a push directly.** It sets `worker_status:"requires_action"` + `pending_action` (via `PUT /worker`); the **server** turns that into a mobile push per the account's prefs at `/api/claude_code/notification/preferences`:
 
 ```js
 { account_id?, organization_id?,
