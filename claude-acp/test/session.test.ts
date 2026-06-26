@@ -212,8 +212,13 @@ describe("session manager — gap-8 fork core", () => {
       },
     ];
     const { connection } = recordingConnection();
+    // Return history ONLY on the first (replay) call → the fork can resolve msg_a
+    // ONLY if replaySessionHistory populated the session map (not via the fork's own
+    // backfill, which would see []). This isolates "replay backfilled the map".
+    let getCalls = 0;
     const { sdk, forkCalls } = fakeSdk({
-      getSessionMessages: (async () => history) as unknown as AgentSdk["getSessionMessages"],
+      getSessionMessages: (async () =>
+        getCalls++ === 0 ? history : []) as unknown as AgentSdk["getSessionMessages"],
     });
     const mgr = createSessionManager(connection, sdk);
     await mgr.loadSession({ sessionId: "sess-x", cwd: "/tmp" } as never);

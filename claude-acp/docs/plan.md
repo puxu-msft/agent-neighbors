@@ -193,18 +193,16 @@ fidelity (which is pure-additive and harmless) even in compat mode; how it inter
 `enhanced.*` capability advertisement (likely advertise nothing when on). Needs its own design pass +
 a parity test that asserts the compat output matches the stock golden frames byte-for-projection.
 
-> **Remaining v1.1 feature: gap-8 rewind/fork-by-message — feasibility SPIKE done (2026-06-25):
-> BUILDABLE on public surfaces, proceed to a design pass.** Evidence: the ACP SDK (now tracked at
-> latest, `^1.0.0` — unpinned) defines the full typed surface (`session/fork` + `session/load` +
-> `session/resume` methods, `unstable_forkSession`, `loadSession`, `resumeSession`,
-> `ForkSessionRequest`/`ResumeSessionRequest`, `SessionForkCapabilities`/`SessionResumeCapabilities`); the
-> Agent SDK exports the backends (`forkSession({upToMessageId})` = fork-by-message, `Query.rewindFiles(userMessageId)`,
-> `resumeSessionAt`/`resume`, `getSessionMessages`); and the **forked stock adapter already implements
-> `unstable_forkSession` + `loadSession`** (refs/claude-agent-acp/src/acp-agent.ts ~885/915) as a
-> reference. Our fork only gates them off (`capabilities.ts` `loadSession:false`, no `session.fork`
-> cap) and leaves `messageIdToUuid` (reduce.ts) unread — that map is the ACP-MessageId→SDK-uuid bridge
-> the design needs. Design scope: advertise the `loadSession` + `session.fork`/resume capabilities;
-> implement the `loadSession`/`unstable_forkSession` handlers (port the stock pattern); wire
-> messageIdToUuid → `forkSession({upToMessageId})` + `rewindFiles`; handle session resume/teardown
-> lifecycle. Caveats to surface: `unstable_forkSession` is an UNSTABLE ACP method; forked sessions
-> start without undo history. Fixtures: attempt a fork/rewind round-trip capture.
+> **v1.1 feature: gap-8 rewind/fork-by-message — SHIPPED (core), 2026-06-26.** Fork-to-new (whole +
+> by-message via `_meta.claudeCode.rewind` → `forkSession({upToMessageId})`) + `loadSession` history
+> replay + `resumeSession` + R1 id-unification + R4 busy flag are on `main` (commits b33e890, c2d704d,
+> 9dcfd70); each passed an independent adversarial review (contract tests proven non-vacuous). As-built
+> reference: [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md). Deferred follow-ups: **in-place rewind POC**
+> (`resumeSessionAt` truncation semantics — ship fork-to-new first, then experiment, per the decision);
+> **file-state rewind** (`rewindFiles` — needs `enableFileCheckpointing` + a live `Query` + a
+> user-message uuid the assistant-keyed map doesn't hold; Phase 4); the **stock-parity load-replay
+> golden** (our `reduce` vs stock `toAcpNotifications` — gated/maintainer capture); and a
+> **neutral-client reconnect POC** (does a neutral client attempt `session/load` now that
+> `loadSession:true` is advertised?).
+>
+> 中文摘要:gap-8(rewind/fork-by-message)核心已交付到 main —— fork-to-new(整会话 + 按消息)、loadSession 历史回放、resumeSession、R1 id 统一、R4 busy flag,各过独立对抗复审;as-built 见 gap-8-rewind-fork.md。推迟:in-place rewind POC、文件 rewind(Phase 4)、stock-parity load-replay golden(维护者捕获)、neutral 重连 POC。

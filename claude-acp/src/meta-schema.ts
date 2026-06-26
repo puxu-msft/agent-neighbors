@@ -78,13 +78,14 @@ export interface FrameMeta {
 }
 
 /**
- * REQUEST-side `_meta.claudeCode` (gap 8): the by-message fork/rewind point an
- * enhanced client adds to a STANDARD `session/fork` or `session/resume` request
- * (the standard request body has no message-id field). A neutral client omits it
- * and gets a whole-session fork/resume. `messageId` is an ACP messageId the client
- * saw on an `agent_message_chunk`/`agent_thought_chunk` frame (resolved to the SDK
- * message uuid the fork/rewind levers key on). `rewindFiles` also rewinds tracked
- * files — deferred (Phase 4), rejected for now.
+ * REQUEST-side `_meta.claudeCode` (gap 8): the by-message fork point an enhanced
+ * client adds to a STANDARD `session/fork` request (the standard request body has no
+ * message-id field). A neutral client omits it and gets a whole-session fork.
+ * `messageId` is an ACP messageId the client saw on an `agent_message_chunk`/
+ * `agent_thought_chunk` frame (resolved to the SDK message uuid the fork lever keys
+ * on). `rewindFiles` also rewinds tracked files — deferred (Phase 4), rejected for
+ * now. (The `session/resume` in-place-rewind path that would also read this is a
+ * deferred POC; today only `session/fork` consumes `rewind`.)
  */
 export interface ClaudeRewindRequest {
   messageId: string;

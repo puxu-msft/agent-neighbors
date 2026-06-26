@@ -17,10 +17,11 @@ the reference consumer is [`../src/helper/`](../src/helper/).
 `agentCapabilities._meta.claudeCode.enhanced`:
 
 ```jsonc
-{ "version": 2,
+{ "version": 3,
   "usage": true,      // rich usage/cost via usage_update._meta  (Stage 2)
   "events": true,     // dropped system subtypes surfaced        (Stage 3)
   "subagent": true,   // Task subagent tool-call tagging               (v1.1 gap 5)
+  "rewind": true,     // session/fork accepts _meta.claudeCode.rewind  (v1.1 gap 8)
   "governance": false,// (v2)
   "audit": false }    // (v2)
 ```
@@ -29,8 +30,9 @@ Enhanced clients gate UI on these flags; neutral clients ignore the block. The
 agent functions fully on the pure-ACP path with no enhanced capability.
 `version` is **incremented on any additive change to the `_meta.claudeCode` schema**
 (the per-feature flags negotiate individual features; `version` pins the schema as a
-whole). `version: 2` covers `content` (Stage 3.1) + native ContentBlocks (Stage 3.2)
-+ `subagent` (v1.1 gap 5) on top of the v1 baseline.
+whole). `version: 3` covers `content` (Stage 3.1) + native ContentBlocks (Stage 3.2)
++ `subagent` (v1.1 gap 5) + the first REQUEST-side `rewind` (v1.1 gap 8) on top of the
+v1 baseline.
 
 ## Usage / cost — `usage_update._meta.claudeCode.usage`  (`enhanced.usage`)
 
@@ -187,6 +189,26 @@ completion + usage arrives as a Tier-3 `task_notification` `_claude/event`. Deco
 tag with `decodeSubagentMeta(frame)` / `isSubagentFrame(frame)`. The native tool_call
 is unchanged, so a neutral client renders the subagent's tool calls normally — it just
 can't group them.
+
+## Session rewind / fork-by-message — REQUEST `_meta.claudeCode.rewind`  (`enhanced.rewind`)
+
+The first **request-side** `_meta` (gap 8): on a STANDARD `session/fork` request (which carries no
+message-id field), an enhanced client adds the by-message fork point. A neutral client omits it and
+gets a whole-session fork. `messageId` is an ACP messageId the client saw on an
+`agent_message_chunk`/`agent_thought_chunk` frame; the agent resolves it to the SDK message uuid and
+slices the fork at that point.
+
+```jsonc
+// session/fork request params._meta
+{ "claudeCode": { "rewind": {
+  "messageId": "msg_…",   // resolved to the SDK uuid via the per-session map
+  "rewindFiles": false    // also rewind tracked files — DEFERRED (rejected for now)
+} } }
+```
+
+Full as-built reference (capabilities, loadSession replay, R1 id unification, deferred in-place/file
+rewind): [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md). Decode the client-side request type as
+`ClaudeRequestMeta` / `ClaudeRewindRequest`.
 
 ## Raw passthrough (Tier 0)
 

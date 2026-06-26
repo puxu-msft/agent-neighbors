@@ -80,10 +80,11 @@ ACP client →│ front-end:  agent (stdio NDJSON)  |  server (WS/HTTP, multi-se
 In `initialize` response, augment `agentCapabilities._meta.claudeCode`:
 ```jsonc
 { "enhanced": {
-    "version": 2,             // integer; +1 on any additive _meta.claudeCode change
+    "version": 3,             // integer; +1 on any additive _meta.claudeCode change
     "usage": true,        // rich usage/cost via usage_update._meta
     "events": true,       // dropped system subtypes surfaced
     "subagent": true,     // Task/subagent transparency
+    "rewind": true,       // session/fork accepts _meta.claudeCode.rewind (gap 8)
     "governance": true,   // server/operator policy active
     "audit": true,
     "rawSdk": true        // _claude/sdkMessage opt-in available

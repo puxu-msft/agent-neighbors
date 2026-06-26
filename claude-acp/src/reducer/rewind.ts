@@ -53,7 +53,7 @@ export function userMessageText(sm: SessionMessage): string | undefined {
   }
   const content = (sm.message as { content?: unknown } | null | undefined)?.content;
   if (typeof content === "string") {
-    return content;
+    return content.length > 0 ? content : undefined;
   }
   if (!Array.isArray(content)) {
     return undefined;
