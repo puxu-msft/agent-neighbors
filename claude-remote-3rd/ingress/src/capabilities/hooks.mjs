@@ -8,8 +8,7 @@
 
 import { findControlRequests, controlResponse, initializeHooks, hookSpec } from "../protocol.mjs";
 
-// 不变量(两个能力共用):onWorkerPost 的 gate 必须用 rawText.includes("hook_callback"),
-// 不可改成检查 parsed——否则「含子串但非合法 JSON」的 body 会改变 gate 结果 → wire-log 漂移 → 破坏 E2E 字节等价。
+// 不变量(两个能力共用):onWorkerPost 的 gate 必须用 rawText.includes("hook_callback"),不可改成检查 parsed——否则「含子串但非合法 JSON」的 body 会改变 gate 结果 → wire-log 漂移 → 破坏 E2E 字节等价。
 
 // PreToolUse:注册 → 每次工具调用前 worker 上问 → 我们回 block。
 export const registerHook = {

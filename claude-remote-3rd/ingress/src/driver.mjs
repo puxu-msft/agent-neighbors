@@ -1,8 +1,7 @@
 // src/driver.mjs — 自治编排循环:组合 transport + spawn + capabilities,一句话驱动一整趟。
 //
 // 这是 workspace 里唯一**真正新增**的能力——取代散落的 shell 脚本 + payloads/*.json + 手动 curl。
-// 它把「起 ingress → spawn 真 worker → 等连上 → 注入任务 → 处理 worker 的 control_request → 观测结果 → 收摊」
-// 收成一个进程内对象,信号全走**进程内 promise**(不 grep wire-log 文件):
+// 它把「起 ingress → spawn 真 worker → 等连上 → 注入任务 → 处理 worker 的 control_request → 观测结果 → 收摊」收成一个进程内对象,信号全走**进程内 promise**(不 grep wire-log 文件):
 //   waitReady   ← transport 的 onSseOpen 回调(SSE-open 即 resolve)
 //   awaitResult ← transport 的 onWorkerEvent 回调(解析 worker 上行,见到 type:result 即 resolve)
 //

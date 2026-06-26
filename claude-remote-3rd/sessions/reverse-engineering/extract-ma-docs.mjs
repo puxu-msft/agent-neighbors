@@ -1,9 +1,6 @@
 // extract-ma-docs.mjs — recover the embedded Managed Agents docs from the claude binary's bundle.
 //
-// Anthropic ships its `/claude-api` skill docs as plain markdown inside JS string/template-literal
-// vars in the binary's bundle. This walks those vars and writes each "# Managed Agents — …" doc to
-// an `MA-<slug>.md` file. Faithful within a run; lossy at run boundaries (some docs need both the
-// `"`-quoted and the backtick-quoted passes — we run both and dedupe).
+// Anthropic ships its `/claude-api` skill docs as plain markdown inside JS string/template-literal vars in the binary's bundle. This walks those vars and writes each "# Managed Agents — …" doc to an `MA-<slug>.md` file. Faithful within a run; lossy at run boundaries (some docs need both the `"`-quoted and the backtick-quoted passes — we run both and dedupe).
 //
 // Input is the local-only binary extraction (proprietary Anthropic material, git-ignored):
 //   refs/claude-code-2.1.175/bundle.js   (see refs/claude-code-2.1.175/README.md for how it's made)

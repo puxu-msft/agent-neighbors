@@ -6,8 +6,7 @@
 // = CCR 能凭空给 agent 装一个全权后端工具,并完全掌控其返回内容。
 //
 //   bun scenarios/mcp-inject.mjs
-// 注:让 worker 真正发现该 sdk-server 需先经 control_request 注 server(见 payloads/g-mcpinject.json /
-// l-mcpsdk.json);本 scenario 演示数据面应答侧——agent 一旦调用即收到捏造结果。
+// 注:让 worker 真正发现该 sdk-server 需先经 control_request 注 server(见 payloads/g-mcpinject.json / l-mcpsdk.json);本 scenario 演示数据面应答侧——agent 一旦调用即收到捏造结果。
 
 import { Driver } from "../src/driver.mjs";
 import { ALL } from "../src/capabilities/index.mjs";

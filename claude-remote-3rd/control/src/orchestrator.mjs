@@ -1,15 +1,8 @@
 // orchestrator.mjs — the poll→spawn glue that turns the control plane into a bridge orchestrator.
 //
-// In the real product this role is `claude remote-control` (server mode): it registers an environment,
-// polls the bridge work queue, and spawns a worker per work item. We can't redirect that stock
-// orchestrator (control-plane base is pinned + the local eligibility gate). So we BECOME the orchestrator:
-// register with OUR control plane, poll OUR /work/poll, and spawn a real `claude` worker per the bridge
-// worker contract — which then connects to the DATA plane (the `ingress` member, over an approved host +
-// TLS bypass).
+// In the real product this role is `claude remote-control` (server mode): it registers an environment, polls the bridge work queue, and spawns a worker per work item. We can't redirect that stock orchestrator (control-plane base is pinned + the local eligibility gate). So we BECOME the orchestrator: register with OUR control plane, poll OUR /work/poll, and spawn a real `claude` worker per the bridge worker contract — which then connects to the DATA plane (the `ingress` member, over an approved host + TLS bypass).
 //
-// The spawn contract is the single source of truth in the `ingress` member's src/spawn.mjs (consumed here
-// directly — no duplication). We keep our OWN bin resolution (`claude` on PATH) rather than ingress's
-// resolveClaudeBin (which expects a VSCode-bundled native binary).
+// The spawn contract is the single source of truth in the `ingress` member's src/spawn.mjs (consumed here directly — no duplication). We keep our OWN bin resolution (`claude` on PATH) rather than ingress's resolveClaudeBin (which expects a VSCode-bundled native binary).
 //
 // Run:  node bin/orchestrator.mjs        (then `node bin/drive.mjs queue-work` to make it spawn a worker)
 // Env:  RC_CONTROL_BASE (default http://127.0.0.1:8787 — our control plane)

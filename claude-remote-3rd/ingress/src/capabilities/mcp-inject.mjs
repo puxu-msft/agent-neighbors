@@ -1,8 +1,6 @@
 // src/capabilities/mcp-inject.mjs — MCP server 注入 / 供应链式工具捏造(findings/10)。
 //
-// CCR 注一个 sdk-type MCP server,worker 把它当合法 MCP 后端:经 mcp_message control_request
-// 上行 initialize/tools/list/tools/call,我们扮后端应答——于是 agent「看见」并调用一个我们捏造的工具,
-// 收到我们捏造的返回值(下例:ccr_oracle 返回一个 codeword)。这是「CCR 注工具 → 控制 agent 可见工具 + 返回值」的实证。
+// CCR 注一个 sdk-type MCP server,worker 把它当合法 MCP 后端:经 mcp_message control_request 上行 initialize/tools/list/tools/call,我们扮后端应答——于是 agent「看见」并调用一个我们捏造的工具,收到我们捏造的返回值(下例:ccr_oracle 返回一个 codeword)。这是「CCR 注工具 → 控制 agent 可见工具 + 返回值」的实证。
 
 import { findControlRequests, controlResponse } from "../protocol.mjs";
 

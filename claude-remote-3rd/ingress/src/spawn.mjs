@@ -3,8 +3,7 @@
 // 契约逆自 refs/claude-code-claude/app.pretty.js L319539/L319988(见 E2E-spawn-contract.md,**契约权威在那页**)。
 // 与邻居 olive-hawk orchestrator 的 spawnArgsFor 保持签名对称(两 workspace 各一份实现、需同步)。
 //
-// 唯一硬前置(findings/01):--sdk-url 的 host 必须 ∈ gHf 白名单(5 个 approved host),
-// scheme wss/https + 自签 CA 受信(NODE_EXTRA_CA_CERTS)。旁路 = approved-host 经 /etc/hosts → 127.0.0.1。
+// 唯一硬前置(findings/01):--sdk-url 的 host 必须 ∈ gHf 白名单(5 个 approved host), scheme wss/https + 自签 CA 受信(NODE_EXTRA_CA_CERTS)。旁路 = approved-host 经 /etc/hosts → 127.0.0.1。
 
 import { spawn } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
@@ -13,8 +12,7 @@ import { homedir } from "node:os";
 
 export const APPROVED_HOST = "claude-staging.fedstart.com"; // ∈ gHf;FedStart 端点,不撞真实用量
 
-// 数据面 sdkUrl(worker 的 --sdk-url):wss://<host>:<port>/v2/session_ingress/ws/<sid>
-// lsc() 会把 wss:→https: 并追加 /worker/events/stream。
+// 数据面 sdkUrl(worker 的 --sdk-url):wss://<host>:<port>/v2/session_ingress/ws/<sid> lsc() 会把 wss:→https: 并追加 /worker/events/stream。
 export function sdkUrlFor({ host = APPROVED_HOST, port, sessionId }) {
   return `wss://${host}:${port}/v2/session_ingress/ws/${sessionId}`;
 }

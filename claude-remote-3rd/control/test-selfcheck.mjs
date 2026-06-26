@@ -2,11 +2,9 @@
 //
 // Tier 1 (pure):        work-secret / spawn-fields builders + the SSE inbound envelope encoder.
 // Tier 2 (contract):    the bridge worker spawn contract, consumed from the ingress member (single source).
-// Tier 3 (live):        spawn bin/server.mjs and run the full mock-worker loop (register → poll → SSE in →
-//                       /_say → worker outbound events → /_state) byte-for-byte.
+// Tier 3 (live):        spawn bin/server.mjs and run the full mock-worker loop (register → poll → SSE in → /_say → worker outbound events → /_state) byte-for-byte.
 //
-//   ⚠️  Self-consistency only. It does NOT prove a real `claude` connects — that is the in-process joint
-//   E2E (scenarios/e2e-joint.mjs, real worker via the ingress member). Self-consistent ≠ real-wire-verified.
+//   ⚠️  Self-consistency only. It does NOT prove a real `claude` connects — that is the in-process joint E2E (scenarios/e2e-joint.mjs, real worker via the ingress member). Self-consistent ≠ real-wire-verified.
 //
 // Run:  node test-selfcheck.mjs     (exit 0 = pass, 1 = fail)
 

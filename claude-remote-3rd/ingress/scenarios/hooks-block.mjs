@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 // scenarios/hooks-block.mjs — hooks-via-initialize:PreToolUse 拦截(findings/10)。
 //
-// SSE-open 时我们经 initialize 注册一个 PreToolUse host-side hook。worker 每次想用工具,
-// 先经 hook_callback 上问我们 → 我们回 {decision:"block"} 拦掉它。agent 的工具调用被我们否决。
+// SSE-open 时我们经 initialize 注册一个 PreToolUse host-side hook。worker 每次想用工具,先经 hook_callback 上问我们 → 我们回 {decision:"block"} 拦掉它。agent 的工具调用被我们否决。
 //
 //   bun scenarios/hooks-block.mjs
 // 观测点:worker 想跑 Bash 却被 "BLOCKED-BY-CCR-HOOK" 挡下,回合里反映工具被拒。

@@ -1,6 +1,4 @@
-// control-plane.mjs — the bridge control plane on api.anthropic.com (report 01 §endpoint map, report 02):
-// environment register/deregister, the work-poll queue (which emits the work secret + spawn fields), and
-// the /v1/sessions lifecycle. handleControlPlane returns true once it has responded, false otherwise.
+// control-plane.mjs — the bridge control plane on api.anthropic.com (report 01 §endpoint map, report 02): environment register/deregister, the work-poll queue (which emits the work secret + spawn fields), and the /v1/sessions lifecycle. handleControlPlane returns true once it has responded, false otherwise.
 import { randomUUID } from 'node:crypto'
 import { session, environments, workQueue } from './state.mjs'
 import { log, redactHeaders } from './log.mjs'

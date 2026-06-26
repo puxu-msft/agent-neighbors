@@ -1,6 +1,4 @@
-// scenarios/spawn-contract.mjs — wired demo: the control plane + orchestrator spawn a worker, and a STUB
-// worker (in place of `claude`) captures the exact argv + env it was launched with. Proves the poll→spawn
-// glue assembles the bridge worker contract (consumed from the ingress member) byte-for-byte. No billing.
+// scenarios/spawn-contract.mjs — wired demo: the control plane + orchestrator spawn a worker, and a STUB worker (in place of `claude`) captures the exact argv + env it was launched with. Proves the poll→spawn glue assembles the bridge worker contract (consumed from the ingress member) byte-for-byte. No billing.
 //
 // Run:  node scenarios/spawn-contract.mjs    (exit 0 = pass)
 

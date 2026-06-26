@@ -1,5 +1,4 @@
-// operator.mjs — the operator / driver API (NOT part of the bridge protocol): inspect state, inject a
-// user turn, queue work. handleOperator returns true once it has responded, false otherwise.
+// operator.mjs — the operator / driver API (NOT part of the bridge protocol): inspect state, inject a user turn, queue work. handleOperator returns true once it has responded, false otherwise.
 import { randomUUID } from 'node:crypto'
 import { environments, sessions, workQueue, session } from './state.mjs'
 import { pushClientEvent } from './data-plane.mjs'

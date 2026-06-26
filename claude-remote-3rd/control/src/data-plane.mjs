@@ -1,7 +1,5 @@
 // data-plane.mjs — the per-session worker data plane: {api_base_url}/v1/code/sessions/{sid}/worker/...
-// (report 03/04). Inbound SSE push to the worker + the worker's outbound event uplink. handleDataPlane
-// returns true once it has handled (responded to) a request, false otherwise. Routes are checked in the
-// original order — the SSE `/worker/events/stream` GET MUST precede the generic `/worker` GET.
+// (report 03/04). Inbound SSE push to the worker + the worker's outbound event uplink. handleDataPlane returns true once it has handled (responded to) a request, false otherwise. Routes are checked in the original order — the SSE `/worker/events/stream` GET MUST precede the generic `/worker` GET.
 import { randomUUID } from 'node:crypto'
 import { session } from './state.mjs'
 import { log, VERBOSE } from './log.mjs'

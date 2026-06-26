@@ -21,8 +21,7 @@ export function frameClientEvent(seq, payload) {
   return `event: client_event\nid: ${seq}\ndata: ${JSON.stringify(envelope)}\n\n`;
 }
 
-// 造下行推送器。**单一闭包**持有私有 eventSeq(全局单调,决定 SSE 帧 id/sequence_num/event_id 字节);
-// 所有能力共享同一个 push 引用,序列号才不会分叉。这是行为等价的关键(见 plan C3)。
+// 造下行推送器。**单一闭包**持有私有 eventSeq(全局单调,决定 SSE 帧 id/sequence_num/event_id 字节);所有能力共享同一个 push 引用,序列号才不会分叉。这是行为等价的关键(见 plan C3)。
 //   push(payload) → 包帧、下推给所有打开的 SSE 控制器、落 sse-push 日志、返回送达数。
 export function createPush({ sseClients, appendWire }) {
   let eventSeq = 0;
@@ -45,8 +44,7 @@ export function createPush({ sseClients, appendWire }) {
 // ── 上行扫描 ─────────────────────────────────────────────────────────────────
 
 // 递归扫描 worker POST 的 JSON,找出所有 control_request 节点(envelope 包法不确定,扫为上)。
-// 遍历顺序(Object.values / 数组顺序)决定多 request 时的 response push 顺序 → 经全局 seq 影响字节,
-// 故**原样保留遍历顺序**,勿"优化"成 for...in。
+// 遍历顺序(Object.values / 数组顺序)决定多 request 时的 response push 顺序 → 经全局 seq 影响字节,故**原样保留遍历顺序**,勿"优化"成 for...in。
 export function findControlRequests(node, out = []) {
   if (node && typeof node === "object") {
     if (node.type === "control_request" && node.request_id) out.push(node);

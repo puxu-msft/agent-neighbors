@@ -2,8 +2,7 @@
 // test-selfcheck.mjs — 协议/能力/传输 单测,**无需真 worker**。守「行为逐字不变」契约。
 //
 // 跑:`bun test-selfcheck.mjs`(扮 operator + mock worker 跑全环,沿用 olive-hawk selfcheck 范式)。
-// 重点(plan M3 + olive-hawk 依赖):字节级断言 SSE 帧格式、register/worker/catch-all 精确响应、
-// wire-log 的「每条 http-in 一行、body 原样字符串」格式(olive-hawk e2e-joint.sh 据此提证据)。
+// 重点(plan M3 + olive-hawk 依赖):字节级断言 SSE 帧格式、register/worker/catch-all 精确响应、wire-log 的「每条 http-in 一行、body 原样字符串」格式(olive-hawk e2e-joint.sh 据此提证据)。
 
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";

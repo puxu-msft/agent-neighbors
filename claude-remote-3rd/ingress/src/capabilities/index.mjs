@@ -7,11 +7,9 @@
 // **顺序锁定(plan H3)**:两相的源码顺序在原 server.mjs 里**不一致**,这里逐字保留:
 //   onWorkerPost 源码顺序 = mcp → stop-hook → register-hook → tool-mitm
 //   onConnect    源码顺序 = register-hook → stop-hook
-// 多帧下推经全局 seq 编号,故顺序错位会让 SSE 帧字节漂移。E2E 路径不开任何 hook 旗标(纯 inject),
-// dual-enable 非任何 scenario;此处仍按源码序排,保单旗标场景与 dual-enable 都字节忠实。
+// 多帧下推经全局 seq 编号,故顺序错位会让 SSE 帧字节漂移。E2E 路径不开任何 hook 旗标(纯 inject), dual-enable 非任何 scenario;此处仍按源码序排,保单旗标场景与 dual-enable 都字节忠实。
 //
-// fakeInference 不是 push 型能力(它返回 HTTP 400 而非下推 SSE),故不在能力数组里,
-// 由 transport 作骨架路由处理——这里只透传旗标。
+// fakeInference 不是 push 型能力(它返回 HTTP 400 而非下推 SSE),故不在能力数组里,由 transport 作骨架路由处理——这里只透传旗标。
 
 import { toolMitm } from "./tool-mitm.mjs";
 import { registerHook, stopHook } from "./hooks.mjs";
