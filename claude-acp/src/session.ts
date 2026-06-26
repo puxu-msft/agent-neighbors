@@ -23,9 +23,12 @@ import { createInitialState } from "./reducer/state.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { userMessageChunk } from "./reducer/frames.ts";
 import {
+  buildMessageIndex,
+  messageIdOf,
   resolveRewindUuid,
   sessionMessageToSdk,
   userMessageText,
+  type MessageIndex,
   type SessionMessage,
 } from "./reducer/rewind.ts";
 import type { SdkMessage } from "./reducer/types.ts";
@@ -41,8 +44,14 @@ interface Session {
    *  sessions), used to resume on the next prompt. */
   sdkSessionId: string | undefined;
   abort: AbortController | undefined;
-  /** ACP messageId → SDK message uuid, accumulated across prompts (gap 8). */
+  /** ACP messageId → SDK message uuid, accumulated across prompts (gap 8). The
+   *  assistant projection that `resolveRewindUuid` reads. */
   messageIdToUuid: Map<string, string>;
+  /** The complete per-session message index (gap-8 "record all the ids"): every
+   *  user + assistant id→uuid, role-tagged, in order. The assistant subset mirrors
+   *  `messageIdToUuid`; the user subset is what a future `rewindFiles` needs. Built
+   *  from the persisted transcript (`getSessionMessages`) at load/backfill time. */
+  index: MessageIndex;
   /** gap-8 in-place rewind: a one-shot SDK assistant uuid armed by `session/resume`
    *  + `_meta.claudeCode.rewind`; the next prompt passes it as `options.resumeSessionAt`
    *  (which truncates the conversation at that point — confirmed by exp/gap-8-in-place-rewind)
@@ -76,6 +85,7 @@ function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Sessio
     sdkSessionId,
     abort: undefined,
     messageIdToUuid: new Map(),
+    index: { byAcpId: new Map(), order: [] },
     resumeAt: undefined,
     busy: false,
   };
@@ -153,19 +163,31 @@ export function createSessionManager(
     return uuid;
   }
 
-  /** Backfill `messageIdToUuid` from the persisted transcript (no model re-run). */
+  /** Record a persisted transcript into the session's full id index (user +
+   *  assistant, role-tagged) AND the assistant `messageIdToUuid` projection that
+   *  `resolveRewindUuid` reads (gap-8 "record all the ids"). Idempotent. */
+  function indexTranscript(session: Session, messages: ReadonlyArray<SessionMessage>): void {
+    const built = buildMessageIndex(messages);
+    for (const entry of built.order) {
+      if (!session.index.byAcpId.has(entry.acpMessageId)) {
+        session.index.order.push(entry);
+      }
+      session.index.byAcpId.set(entry.acpMessageId, entry);
+      if (entry.role === "assistant") {
+        session.messageIdToUuid.set(entry.acpMessageId, entry.uuid);
+      }
+    }
+  }
+
+  /** Backfill the id index + `messageIdToUuid` from the persisted transcript (no
+   *  model re-run) — for resolving a rewind point not yet in the live map. */
   async function backfillMessageMap(
     session: Session,
     sdkSessionId: string,
     cwd: string,
   ): Promise<void> {
     const messages = (await sdk.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
-    for (const m of messages) {
-      const id = messageIdOf(m);
-      if (id !== undefined && typeof m.uuid === "string") {
-        session.messageIdToUuid.set(id, m.uuid);
-      }
-    }
+    indexTranscript(session, messages);
   }
 
   /**
@@ -182,6 +204,7 @@ export function createSessionManager(
   ): Promise<void> {
     const sdkSessionId = session.sdkSessionId ?? acpSessionId; // unified id
     const messages = (await sdk.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    indexTranscript(session, messages); // record the full id index (user + assistant)
     const state = createInitialState();
     state.cwd = session.cwd;
     state.messageIdToUuid = session.messageIdToUuid; // backfill as we replay
@@ -348,18 +371,6 @@ export function createSessionManager(
       yield msg;
     }
   }
-}
-
-/** The ACP messageId key for a persisted SessionMessage (the Anthropic `msg_…` id
- *  for assistant turns, else the SDK uuid) — mirrors the reducer's keying. */
-function messageIdOf(m: { type?: string; uuid?: string; message?: unknown }): string | undefined {
-  if (m.type === "assistant") {
-    const id = (m.message as { id?: unknown } | null | undefined)?.id;
-    if (typeof id === "string" && id.length > 0) {
-      return id;
-    }
-  }
-  return typeof m.uuid === "string" ? m.uuid : undefined;
 }
 
 let warnedDrift = false;

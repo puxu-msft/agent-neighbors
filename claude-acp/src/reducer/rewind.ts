@@ -25,6 +25,66 @@ export interface SessionMessage {
   parent_tool_use_id?: string | null;
 }
 
+/** One entry in the per-session message index (gap-8 "record all the ids"). */
+export interface MessageIndexEntry {
+  /** The ACP messageId a client sees (assistant: the Anthropic `msg_…`; else the SDK uuid). */
+  acpMessageId: string;
+  /** The SDK message uuid the rewind levers key on (`resumeSessionAt` wants assistant; `rewindFiles` wants user). */
+  uuid: string;
+  role: "user" | "assistant";
+}
+
+/** A complete per-session message index: every user + assistant id, in order, and a
+ *  by-ACP-id lookup. The assistant subset is the `resolveRewindUuid` projection; the
+ *  user subset is what a future `rewindFiles` (Phase 4) needs (a user-message uuid). */
+export interface MessageIndex {
+  byAcpId: Map<string, MessageIndexEntry>;
+  order: MessageIndexEntry[];
+}
+
+/** The ACP messageId for a persisted message — the Anthropic `msg_…` for assistant
+ *  turns (so it matches the live `agent_message_chunk.messageId`), else the SDK uuid.
+ *  Mirrors the reducer's `messageIdForGrouping`. */
+export function messageIdOf(m: { type?: string; uuid?: string; message?: unknown }): string | undefined {
+  if (m.type === "assistant") {
+    const id = (m.message as { id?: unknown } | null | undefined)?.id;
+    if (typeof id === "string" && id.length > 0) {
+      return id;
+    }
+  }
+  return typeof m.uuid === "string" ? m.uuid : undefined;
+}
+
+/**
+ * Build the complete per-session message index from a persisted transcript
+ * (`getSessionMessages`), recording BOTH user and assistant ids → uuids (gap-8
+ * "record all the ids"). System messages carry no addressable turn id and are
+ * skipped. Pure + unit-testable.
+ */
+export function buildMessageIndex(messages: ReadonlyArray<SessionMessage>): MessageIndex {
+  const index: MessageIndex = { byAcpId: new Map(), order: [] };
+  for (const m of messages) {
+    if (m.type !== "user" && m.type !== "assistant") {
+      continue;
+    }
+    const acpMessageId = messageIdOf(m);
+    if (acpMessageId === undefined || typeof m.uuid !== "string") {
+      continue;
+    }
+    const entry: MessageIndexEntry = { acpMessageId, uuid: m.uuid, role: m.type };
+    index.byAcpId.set(acpMessageId, entry);
+    index.order.push(entry);
+  }
+  return index;
+}
+
+/** The SDK user-message uuid for a client-cited ACP messageId (what `rewindFiles`
+ *  needs), or undefined. The index records these from the persisted transcript. */
+export function userUuidForMessageId(index: MessageIndex, messageId: string): string | undefined {
+  const entry = index.byAcpId.get(messageId);
+  return entry?.role === "user" ? entry.uuid : undefined;
+}
+
 /**
  * Adapt a persisted `SessionMessage` to the `SdkMessage` shape the reducer consumes
  * on the live path, so `loadSession` can replay history through the same `reduce()`

@@ -12,7 +12,15 @@ export { AGENT_NAME, AGENT_VERSION, ENHANCED_VERSION } from "./meta.ts";
 // The deterministic mapping reducer (forked stock core).
 export { reduce } from "./reducer/reduce.ts";
 export { createInitialState, type SessionState } from "./reducer/state.ts";
-export { resolveRewindUuid } from "./reducer/rewind.ts";
+export {
+  resolveRewindUuid,
+  buildMessageIndex,
+  userUuidForMessageId,
+  messageIdOf,
+  type MessageIndex,
+  type MessageIndexEntry,
+  type SessionMessage,
+} from "./reducer/rewind.ts";
 export {
   createSessionManager,
   defaultAgentSdk,
