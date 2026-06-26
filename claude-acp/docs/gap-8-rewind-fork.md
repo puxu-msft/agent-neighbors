@@ -93,10 +93,11 @@ mutation probes in the adversarial review. loadSession replay is contract-tested
 ## Deferred / 推迟
 
 - **In-place rewind** (`session/resume` + `_meta.claudeCode.rewind`): truncate the conversation in
-  place via `Options.resumeSessionAt`. Deferred to a POC — the SDK doc only says "resume up to," so
-  whether the next prompt truncates the tail or errors is unverified; per the decision, ship
-  fork-to-new first, then settle `resumeSessionAt` semantics by experiment.
-  **In-place rewind**(`session/resume` + `_meta.claudeCode.rewind`):用 `Options.resumeSessionAt` 原地截断对话。推迟为 POC——SDK 文档只说「resume 到…为止」,下一轮 prompt 是否截断尾巴并未验证;按既定决策,先交付 fork-to-new,再用实验坐实 `resumeSessionAt` 语义。
+  place via `Options.resumeSessionAt`. **POC confirmed FEASIBLE** —
+  [`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/) showed `resumeSessionAt` genuinely
+  TRUNCATES (a 3-turn memory probe: resuming at turn 1 discards turn 2). The remaining step is wiring
+  `session/resume` to read `rewind.{messageId}` → arm a one-shot `resumeSessionAt`; not yet shipped.
+  **In-place rewind**(`session/resume` + `_meta.claudeCode.rewind`):用 `Options.resumeSessionAt` 原地截断对话。**POC 已确认可行** —— [`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/) 证明 `resumeSessionAt` 真会截断(3 轮记忆探针:在第 1 轮处 resume 会丢弃第 2 轮)。剩余步骤是把 `session/resume` 接成读 `rewind.{messageId}` → 武装一次性 `resumeSessionAt`;尚未交付。
 - **File-state rewind** (`rewindFiles: true`): needs `enableFileCheckpointing` set at query creation
   (a global per-turn behaviour change), a live `Query` handle (our per-prompt query is torn down each
   turn), AND a user-message uuid the assistant-keyed map doesn't hold. Rejected with a typed error for
@@ -107,6 +108,9 @@ mutation probes in the adversarial review. loadSession replay is contract-tested
   task (needs new capture-harness code + a logged-in `claude`). Behaviour is covered by the contract
   tests above.
   **stock-parity 的 load-replay golden:** 我们的回放走 `reduce`,stock 走 `toAcpNotifications`——两个引擎,故逐投影 parity golden 是 gated/维护者任务(需新 capture-harness 代码 + 登录的 `claude`)。行为由上述契约测试覆盖。
-- **Neutral-client reconnect POC:** confirm by experiment whether a neutral client attempts
-  `session/load` on reconnect now that `loadSession: true` is advertised, then decide accept-vs-guard.
-  **Neutral 客户端重连 POC:** 既然广告了 `loadSession: true`,用实验确认 neutral 客户端重连时是否会试 `session/load`,再定接受还是加护栏。
+- **Neutral-client reconnect — POC DONE, DECISION: accept (no guard).**
+  [`../exp/gap-8-neutral-reconnect/`](../exp/gap-8-neutral-reconnect/) showed (in-process over a real
+  ACP connection) that `session/load` is client-initiated: a neutral client that never calls it
+  receives ZERO notifications (unaffected), while a reconnecting client that does call it gets the
+  replay. Advertising `loadSession:true` is a pure opt-in offer — nothing to guard.
+  **Neutral 客户端重连 —— POC 已做,决策:接受(无需护栏)。** [`../exp/gap-8-neutral-reconnect/`](../exp/gap-8-neutral-reconnect/) 在真实 ACP 连接上证明 `session/load` 是客户端发起的:不调它的 neutral 客户端收到**零**通知(不受影响),而调它的重连客户端拿到回放。广告 `loadSession:true` 纯属 opt-in 邀约 —— 无可护栏。
