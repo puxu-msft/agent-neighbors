@@ -20,6 +20,24 @@ function noopConnection(): TurnConnection {
   };
 }
 
+/** A connection that records the `session/update` frames it receives (for replay tests). */
+function recordingConnection(): {
+  connection: TurnConnection;
+  frames: Array<Record<string, unknown>>;
+} {
+  const frames: Array<Record<string, unknown>> = [];
+  const connection: TurnConnection = {
+    async sessionUpdate(params) {
+      frames.push((params as { update: Record<string, unknown> }).update);
+    },
+    async requestPermission() {
+      return { outcome: { outcome: "selected", optionId: "allow" } } as never;
+    },
+    async notify() {},
+  };
+  return { connection, frames };
+}
+
 /** A minimal SDK stream for one prompt: system:init (carries the session id) + one
  *  assistant message (id `msg_1`, uuid `uuid_1`) + a result. */
 function fakeStream(sessionId: string): SdkMessage[] {
@@ -154,6 +172,57 @@ describe("session manager — gap-8 fork core", () => {
     await expect(
       mgr.prompt({ sessionId: "nope", prompt: [{ type: "text", text: "hi" }] } as never),
     ).rejects.toThrow();
+  });
+
+  it("loadSession replays history: a user_message_chunk for past prompts + assistant frames", async () => {
+    const history = [
+      { type: "user", uuid: "u1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+      {
+        type: "assistant",
+        uuid: "uuid_a",
+        message: { id: "msg_a", role: "assistant", model: "m", content: [{ type: "text", text: "hi there" }] },
+      },
+    ];
+    const { connection, frames } = recordingConnection();
+    const { sdk } = fakeSdk({
+      getSessionMessages: (async () => history) as unknown as AgentSdk["getSessionMessages"],
+    });
+    const mgr = createSessionManager(connection, sdk);
+    const res = await mgr.loadSession({ sessionId: "sess-x", cwd: "/tmp" } as never);
+    expect(res).toEqual({});
+    const kinds = frames.map((f) => f.sessionUpdate);
+    // The MUST-FIX: a past USER prompt is surfaced as a user_message_chunk (the reducer
+    // never emits these on the live path).
+    expect(kinds).toContain("user_message_chunk");
+    expect(kinds).toContain("agent_message_chunk");
+    expect(
+      (frames.find((f) => f.sessionUpdate === "user_message_chunk")!.content as { text: string }).text,
+    ).toBe("hello");
+    expect(
+      (frames.find((f) => f.sessionUpdate === "agent_message_chunk")!.content as { text: string }).text,
+    ).toBe("hi there");
+  });
+
+  it("loadSession backfills the map so a later fork-by-message resolves a replayed id", async () => {
+    const history = [
+      {
+        type: "assistant",
+        uuid: "uuid_a",
+        message: { id: "msg_a", role: "assistant", model: "m", content: [{ type: "text", text: "x" }] },
+      },
+    ];
+    const { connection } = recordingConnection();
+    const { sdk, forkCalls } = fakeSdk({
+      getSessionMessages: (async () => history) as unknown as AgentSdk["getSessionMessages"],
+    });
+    const mgr = createSessionManager(connection, sdk);
+    await mgr.loadSession({ sessionId: "sess-x", cwd: "/tmp" } as never);
+    await mgr.unstable_forkSession({
+      sessionId: "sess-x",
+      cwd: "/tmp",
+      _meta: { claudeCode: { rewind: { messageId: "msg_a" } } },
+    } as never);
+    expect(forkCalls[0]!.options.upToMessageId).toBe("uuid_a"); // resolved from the replayed history
   });
 
   it("R4: rejects an overlapping fork while a prompt is in flight, then succeeds after it settles", async () => {

@@ -32,9 +32,11 @@ export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultA
     newSession: sessions.newSession,
     prompt: sessions.prompt,
     cancel: sessions.cancel,
-    // gap 8: session control. resumeSession adopts a (possibly cross-process)
-    // session id; unstable_forkSession forks the whole session, or — with
-    // _meta.claudeCode.rewind.{messageId} — forks at a chosen message.
+    // gap 8: session control. loadSession replays a persisted transcript;
+    // resumeSession adopts a (possibly cross-process) session id; unstable_forkSession
+    // forks the whole session, or — with _meta.claudeCode.rewind.{messageId} — forks
+    // at a chosen message.
+    loadSession: sessions.loadSession,
     resumeSession: sessions.resumeSession,
     unstable_forkSession: sessions.unstable_forkSession,
   };

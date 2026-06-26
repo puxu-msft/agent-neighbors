@@ -55,6 +55,20 @@ export function agentThoughtChunk(text: string, messageId: string | undefined): 
 }
 
 /**
+ * A `user_message_chunk` — only emitted when REPLAYING a loaded session's history
+ * (gap 8): a fresh client needs to see the past user turns. The live turn path never
+ * emits this (the live client already holds its own prompt), so it is injected by the
+ * replay loop, not the reducer.
+ */
+export function userMessageChunk(text: string, messageId: string | undefined): SessionUpdate {
+  return {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "text", text },
+    messageId,
+  } as unknown as SessionUpdate;
+}
+
+/**
  * A Tier-4 event chunk: a neutral-visible agent_message_chunk carrying the event
  * text, with the structured event under `_meta.claudeCode.event` for enhanced
  * clients. (`messageId` omitted — these are standalone notices, not part of an

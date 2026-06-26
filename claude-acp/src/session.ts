@@ -10,6 +10,8 @@ import type {
   CancelNotification,
   ForkSessionRequest,
   ForkSessionResponse,
+  LoadSessionRequest,
+  LoadSessionResponse,
   NewSessionRequest,
   NewSessionResponse,
   PromptRequest,
@@ -18,7 +20,14 @@ import type {
   ResumeSessionResponse,
 } from "@agentclientprotocol/sdk";
 import { createInitialState } from "./reducer/state.ts";
-import { resolveRewindUuid } from "./reducer/rewind.ts";
+import { reduce } from "./reducer/reduce.ts";
+import { userMessageChunk } from "./reducer/frames.ts";
+import {
+  resolveRewindUuid,
+  sessionMessageToSdk,
+  userMessageText,
+  type SessionMessage,
+} from "./reducer/rewind.ts";
 import type { SdkMessage } from "./reducer/types.ts";
 import type { ClaudeRequestMeta } from "./meta-schema.ts";
 import { createCanUseTool, driveTurn, extractPromptText, type TurnConnection } from "./turn.ts";
@@ -51,6 +60,7 @@ export interface SessionManager {
   newSession(params: NewSessionRequest): NewSessionResponse;
   prompt(params: PromptRequest): Promise<PromptResponse>;
   cancel(params: CancelNotification): Promise<void>;
+  loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse>;
   resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse>;
   unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse>;
 }
@@ -143,11 +153,47 @@ export function createSessionManager(
     sdkSessionId: string,
     cwd: string,
   ): Promise<void> {
-    const messages = await sdk.getSessionMessages(sdkSessionId, { dir: cwd });
+    const messages = (await sdk.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
     for (const m of messages) {
       const id = messageIdOf(m);
       if (id !== undefined && typeof m.uuid === "string") {
         session.messageIdToUuid.set(id, m.uuid);
+      }
+    }
+  }
+
+  /**
+   * Replay a loaded session's persisted history as `session/update` notifications,
+   * folding each message through the SAME reducer as the live path. The reducer
+   * never emits `user_message_chunk` (it maps only tool_result blocks), so past USER
+   * prompts are injected here, outside `reduce`, keeping the reducer pure and the
+   * live goldens untouched. Also backfills `messageIdToUuid` for later fork/rewind.
+   */
+  async function replaySessionHistory(
+    acpSessionId: string,
+    session: Session,
+    cwd: string,
+  ): Promise<void> {
+    const sdkSessionId = session.sdkSessionId ?? acpSessionId; // unified id
+    const messages = (await sdk.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const state = createInitialState();
+    state.cwd = session.cwd;
+    state.messageIdToUuid = session.messageIdToUuid; // backfill as we replay
+    for (const sm of messages) {
+      const userText = userMessageText(sm);
+      if (userText !== undefined) {
+        await connection.sessionUpdate({
+          sessionId: acpSessionId,
+          update: userMessageChunk(userText, messageIdOf(sm)),
+        });
+        continue;
+      }
+      const result = reduce(state, sessionMessageToSdk(sm) as SdkMessage);
+      for (const frame of result.frames) {
+        await connection.sessionUpdate({ sessionId: acpSessionId, update: frame });
+      }
+      for (const event of result.events ?? []) {
+        await connection.notify("_claude/event", { sessionId: acpSessionId, event });
       }
     }
   }
@@ -209,6 +255,21 @@ export function createSessionManager(
 
     async cancel(params: CancelNotification): Promise<void> {
       sessions.get(params.sessionId)?.abort?.abort();
+    },
+
+    async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
+      // Adopt the (possibly cross-process, unified) id, then replay the persisted
+      // transcript as session/update notifications so a fresh client sees the full
+      // conversation — no model re-run. (History replay is what distinguishes
+      // loadSession from resumeSession.)
+      const session = adopt(params.sessionId, params.cwd);
+      enter(session, params.sessionId);
+      try {
+        await replaySessionHistory(params.sessionId, session, params.cwd);
+        return {};
+      } finally {
+        session.busy = false;
+      }
     },
 
     async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {

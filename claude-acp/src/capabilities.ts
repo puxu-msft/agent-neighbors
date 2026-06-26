@@ -34,8 +34,7 @@ export function buildAgentCapabilities(): NonNullable<InitializeResponse["agentC
   return {
     // gap 8: advertise the session-control surface we implement (per-handler
     // guarded by the ACP router — no obligation to also do list/delete/close).
-    // `loadSession` (history replay) stays off until its handler lands.
-    loadSession: false,
+    loadSession: true,
     sessionCapabilities: { fork: {}, resume: {} },
     _meta: { claudeCode: { enhanced: enhancedCapabilities() } },
   } as NonNullable<InitializeResponse["agentCapabilities"]>;

@@ -18,12 +18,12 @@ describe("capabilities", () => {
     });
   });
 
-  it("advertises the gap-8 session-control surface (fork + resume), loadSession off", () => {
+  it("advertises the gap-8 session-control surface (load + fork + resume)", () => {
     const caps = buildAgentCapabilities() as {
       loadSession?: boolean;
       sessionCapabilities?: { fork?: unknown; resume?: unknown };
     };
-    expect(caps.loadSession).toBe(false);
+    expect(caps.loadSession).toBe(true);
     expect(caps.sessionCapabilities).toEqual({ fork: {}, resume: {} });
   });
 
