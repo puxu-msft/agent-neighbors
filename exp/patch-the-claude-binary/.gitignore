@@ -1,0 +1,6 @@
+/dumped
+/refs
+*.node
+
+/claude-shim/claude-resources
+/claude-shim/claude-shim

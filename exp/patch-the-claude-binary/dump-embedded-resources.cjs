@@ -1,14 +1,18 @@
-// dump-embedded-resources.cjs — 用 loader-hook 让 claude 自己吐出内置原生资产。
+// dump-embedded-resources.cjs —  让 claude 自己吐出内置原生资产。
 //
-// 经 patch-loader-hook 注入后,本文件跑在 claude **真实 bun 运行时**里(由 CC_EXT 指向),
-// 此时 Bun.embeddedFiles 已填充。遍历写盘即得那些 `with { type: "file" }` 嵌入的原生件。
+// 前置条件：claude binary 经 patch-loader-hook 注入，支持用 CC_EXT 指向外部入口
 //
-// 用法:
+// 本文件跑在 claude **真实 bun 运行时**里，此时 Bun.embeddedFiles 已填充。遍历写盘即得那些 `with { type: "file" }` 嵌入的原生件。
+//
+// 用法：
 //   CC_EXT=/abs/dump-embedded-resources.cjs DUMP_DIR=/abs/out \
 //     refs/claude-<ver>-loaderhook --version
 //
-// 2.1.191 实测吐出 2 个:audio-capture.node(0.5MB)、image-processor.node(1.5MB)。
-// 注:整个 app 是纯 JS(用 extract-bundle.mjs 提取的 app.js),不在 embeddedFiles 里。
+// 2.1.191 实测吐出 2 个：
+//   audio-capture.node(0.5MB)
+//   image-processor.node(1.5MB)
+// 注：整个 app 是纯 JS，可以用 extract-bundle.mjs 提取，不在 embeddedFiles 里。
+//
 ;(async () => {
   const fs = require('node:fs')
   const path = require('node:path')
