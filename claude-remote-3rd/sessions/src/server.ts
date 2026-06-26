@@ -87,9 +87,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
       if (!b?.agent || !b?.environment_id) return ERR(400, "invalid_request_error", "agent and environment_id are required");
       const id = ids("session");
       // The client sends `agent` as a bare id string OR `{ type, id, version }`.
-      // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the
-      // id, look up the created agent, and embed a snapshot built from it. If the
-      // referenced agent was never created here, synthesize a minimal snapshot.
+      // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the id, look up the created agent, and embed a snapshot built from it. If the referenced agent was never created here, synthesize a minimal snapshot.
       const resolvedId: string = typeof b.agent === "string" ? b.agent : b.agent.id;
       const found = store.getAgent(resolvedId);
       const agentSnapshot: SessionAgentSnapshot = found
@@ -174,10 +172,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
           const enc = new TextEncoder();
           let closed = false;
           let hb: ReturnType<typeof setInterval> | undefined;
-          // Prime the stream so the client's fetch() resolves and this subscriber
-          // is registered before any subsequent POST drives session events. Without
-          // an immediate first byte, Bun's loopback fetch() never resolves the
-          // response promise, so the caller would block before it can register.
+          // Prime the stream so the client's fetch() resolves and this subscriber is registered before any subsequent POST drives session events. Without an immediate first byte, Bun's loopback fetch() never resolves the response promise, so the caller would block before it can register.
           ctrl.enqueue(enc.encode(heartbeat()));
           const cleanup = () => {
             if (closed) return;
@@ -189,9 +184,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
           const push = (e: MaEvent) => {
             if (closed) return;
             try { ctrl.enqueue(enc.encode(formatSse(e.type, e))); } catch {}
-            // When the session terminates, drain this subscriber: stop the
-            // heartbeat, deregister, and close the stream so the interval and
-            // closure are not retained forever.
+            // When the session terminates, drain this subscriber: stop the heartbeat, deregister, and close the stream so the interval and closure are not retained forever.
             if (e.type === "session.status_terminated") cleanup();
           };
           l.subscribers.add(push);
@@ -210,8 +203,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
       if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
       const b = await readJson(req);
       const events = b?.events ?? [];
-      // Validate the whole batch before mutating/echoing/sending anything, so an
-      // invalid event late in the batch cannot partially apply earlier ones.
+      // Validate the whole batch before mutating/echoing/sending anything, so an invalid event late in the batch cannot partially apply earlier ones.
       for (const ev of events) {
         if (!["user.message", "user.interrupt", "interrupt"].includes(ev?.type))
           return ERR(400, "invalid_request_error", `unsupported event type: ${ev?.type}`);

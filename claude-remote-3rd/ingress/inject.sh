@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# claude-remote-3rd/ingress/inject.sh — L2/L3:worker 连上并 idle 后,经 /__inject 下推一条 stream-json 消息,
-# 观测 worker 是否 ingest(SSE 收到)+ 处理/回放(POST 回 .../worker/events)。
+# claude-remote-3rd/ingress/inject.sh — L2/L3:worker 连上并 idle 后,经 /__inject 下推一条 stream-json 消息,观测 worker 是否 ingest(SSE 收到)+ 处理/回放(POST 回 .../worker/events)。
 #
 # 注入载荷:$1=payload 文件(默认 claude-remote-3rd/ingress/payloads/l2-user.json)。
 # 前置同 l1.sh:/etc/hosts 把 claude-staging.fedstart.com → 127.0.0.1。

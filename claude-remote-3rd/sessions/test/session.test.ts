@@ -62,8 +62,7 @@ test("interrupt forces status_idle with a union-valid stop_reason {type:'end_tur
   await sess.send({ type: "interrupt" });
   const idle = events.find((e) => e.type === "session.status_idle");
   expect(idle).toBeDefined();
-  // stop_reason must be a member of the SDK union (end_turn | requires_action | retries_exhausted);
-  // "interrupted" is not a member and event_ids belongs only to requires_action.
+  // stop_reason must be a member of the SDK union (end_turn | requires_action | retries_exhausted); "interrupted" is not a member and event_ids belongs only to requires_action.
   expect(idle.stop_reason).toEqual({ type: "end_turn" });
   sess.stop();
 });

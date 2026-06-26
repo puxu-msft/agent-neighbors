@@ -35,8 +35,7 @@ test("POST /events with an unsupported event type returns 400 and appends nothin
 
   const session = await makeSession(base);
 
-  // Batch: a valid event followed by an invalid one. Whole batch must be rejected
-  // BEFORE the valid one is appended/echoed (no partial application).
+  // Batch: a valid event followed by an invalid one. Whole batch must be rejected BEFORE the valid one is appended/echoed (no partial application).
   const res = await fetch(`${base}/v1/sessions/${session.id}/events`, {
     method: "POST",
     headers: H,
