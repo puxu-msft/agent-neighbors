@@ -29,7 +29,7 @@ Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk
 # v1 — the faithful adapter
 
 ## Stage 0 — scaffold & harness  *(foundation)*
-- **D**: TS project under `claude-acp/` (`src/`, `test/`, bunfig.toml, lint, `bun test`), deps
+- **D**: TS project under `claude-remote-3rd/acp-adapter/` (`src/`, `test/`, bunfig.toml, lint, `bun test`), deps
   (`@agentclientprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `zod`); promote `poc/acp-client.mjs`
   into a reusable **test ACP client**; a **`proto-sniff --jsonl` fixture corpus** (incl. a
   **tool-using** capture — see Stage 1 R); CI-style `bun test`.

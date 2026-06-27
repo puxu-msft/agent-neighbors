@@ -18,7 +18,7 @@
 //   Scenario B — a reconnecting client that DOES call session/load:
 //     receives the replayed transcript (user_message_chunk + assistant frames).
 //
-// Run (from claude-acp/):  bun exp/gap-8-neutral-reconnect/poc.ts
+// Run (from claude-remote-3rd/acp-adapter/):  bun exp/gap-8-neutral-reconnect/poc.ts
 
 import { ClientSideConnection, ndJsonStream } from "@agentclientprotocol/sdk";
 import type { Client, SessionNotification, Stream } from "@agentclientprotocol/sdk";

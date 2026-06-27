@@ -1,5 +1,5 @@
 // A reusable, dependency-light ACP client for tests. Promoted from the PoC
-// (claude-acp/poc/acp-client.mjs) and typed.
+// (claude-remote-3rd/acp-adapter/poc/acp-client.mjs) and typed.
 //
 // It is intentionally a HAND-ROLLED JSON-RPC/NDJSON speaker rather than the
 // @agentclientprotocol/sdk client, so it is an INDEPENDENT ORACLE of the stdio

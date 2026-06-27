@@ -28,17 +28,17 @@ refactor: move claude-acp from a PER-PROMPT `query()` model to a LONG-LIVED per-
 `query()` (the stock adapter's model), enabling a live `Query` handle (interrupt/setModel/
 rewindFiles) + recording all message ids + the v2 server-mode foundation.
 
-CWD CONVENTION: run all `bun`/`git`/`tsc` from the `claude-acp/` subdir; paths below are
-relative to the neighbors repo ROOT (i.e. `claude-acp/...` from the root, bare `src/...`/
-`test/...`/`refs/...` from INSIDE `claude-acp/`).
+CWD CONVENTION: run all `bun`/`git`/`tsc` from the `claude-remote-3rd/acp-adapter/` subdir; paths below are
+relative to the neighbors repo ROOT (i.e. `claude-remote-3rd/acp-adapter/...` from the root, bare `src/...`/
+`test/...`/`refs/...` from INSIDE `claude-remote-3rd/acp-adapter/`).
 
 READ, IN ORDER, BEFORE TOUCHING CODE:
-  1. claude-acp/docs/long-lived-query-plan.md  — THE PLAN-OF-RECORD (4-round-adversarially-
+  1. claude-remote-3rd/acp-adapter/docs/long-lived-query-plan.md  — THE PLAN-OF-RECORD (4-round-adversarially-
      reviewed, bilingual). The four conflicts C1–C4, the "Consumer correctness" load-bearing
      invariants, the File-by-file, the Phasing A–E, the Test seam, the settled Decisions
      (D1/D2/D3/D-C/D-D/D6), the Scope-honesty. This is your spec — follow it.
-  2. claude-acp/docs/long-lived-query-kickoff.md — this kick-off (current state).
-  3. The code you change: claude-acp/src/session.ts (createSessionManager — the per-prompt
+  2. claude-remote-3rd/acp-adapter/docs/long-lived-query-kickoff.md — this kick-off (current state).
+  3. The code you change: claude-remote-3rd/acp-adapter/src/session.ts (createSessionManager — the per-prompt
      model you are rewriting; Phase A already added `index: MessageIndex` + `indexTranscript`),
      src/turn.ts (driveTurn → becomes the shared `applyReduceResult` + the consumer body),
      src/reducer/{reduce.ts (REUSED VERBATIM — do not change), state.ts (add the allowlist
@@ -97,9 +97,9 @@ TASK — do Phase B FIRST (per the plan), then C, then D:
   - PHASE E: DEFERRED — do NOT do FIFO queueing / checkpointing / setModel/interrupt/rewindFiles now.
 
 HARD RULES:
-  - SHARED-REPO GIT: stage ONLY your own claude-acp/ paths with an explicit pathspec
-    (`git add -- claude-acp/...`); NEVER `git add -A`/`.`/`-am`; verify `git diff --cached
-    --name-status` is claude-acp/ only before every commit; conventional commits via `git commit -F
+  - SHARED-REPO GIT: stage ONLY your own claude-remote-3rd/acp-adapter/ paths with an explicit pathspec
+    (`git add -- claude-remote-3rd/acp-adapter/...`); NEVER `git add -A`/`.`/`-am`; verify `git diff --cached
+    --name-status` is claude-remote-3rd/acp-adapter/ only before every commit; conventional commits via `git commit -F
     <file>` (backticks corrupt in `-m`). Other sessions have unrelated WIP in the tree — do not touch it.
   - BILINGUAL DOCS: any doc you write/update is "English paragraph + Chinese paragraph" interleaved.
   - PER-PHASE adversarial review: dispatch an INDEPENDENT adversarial subagent to review each phase

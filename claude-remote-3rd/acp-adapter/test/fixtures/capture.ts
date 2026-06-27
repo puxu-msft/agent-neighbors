@@ -27,7 +27,7 @@ import {
   type TestAcpClientOptions,
 } from "../acp-client.ts";
 
-const HERE = dirname(fileURLToPath(import.meta.url)); // claude-acp/test/fixtures
+const HERE = dirname(fileURLToPath(import.meta.url)); // claude-remote-3rd/acp-adapter/test/fixtures
 const REPO = resolve(HERE, "../../../.."); // neighbors repo root
 const STOCK_ADAPTER = resolve(REPO, "refs/claude-agent-acp/dist/index.js");
 const PROTO_SNIFF = resolve(REPO, "exp/cc-internals/tools/proto-sniff.mjs");

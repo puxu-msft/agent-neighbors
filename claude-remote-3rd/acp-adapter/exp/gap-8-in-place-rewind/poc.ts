@@ -12,7 +12,7 @@
 //   If resumeSessionAt TRUNCATES, T3 sees only T1 → knows BANANA, NOT ELEPHANT.
 //   If it does NOT truncate,        T3 sees T1+T2 → knows BOTH.
 //
-// Run (from claude-acp/):  bun exp/gap-8-in-place-rewind/poc.ts
+// Run (from claude-remote-3rd/acp-adapter/):  bun exp/gap-8-in-place-rewind/poc.ts
 // Needs a logged-in `claude`. Isolated config dir + intercom namespace so it does
 // not pollute the real namespace / spam peers.
 

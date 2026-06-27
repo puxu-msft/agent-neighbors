@@ -29,9 +29,9 @@ fake SDK so no live `claude` is needed. Two scenarios:
 - **Scenario A — neutral client:** `initialize` + `newSession` only, never calls `session/load`.
 - **Scenario B — reconnecting client:** also calls `session/load(prior id)`.
 
-Re-runnable: `bun exp/gap-8-neutral-reconnect/poc.ts` (from `claude-acp/`).
+Re-runnable: `bun exp/gap-8-neutral-reconnect/poc.ts` (from `claude-remote-3rd/acp-adapter/`).
 
-可复跑:`bun exp/gap-8-neutral-reconnect/poc.ts`(在 `claude-acp/` 下)。
+可复跑:`bun exp/gap-8-neutral-reconnect/poc.ts`(在 `claude-remote-3rd/acp-adapter/` 下)。
 
 ## Result / 结果
 

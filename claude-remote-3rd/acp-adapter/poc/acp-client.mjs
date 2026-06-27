@@ -16,7 +16,7 @@ const child = spawn("node", [adapter], {
   stdio: ["pipe", "pipe", "inherit"],
   env: {
     ...process.env,
-    CLAUDE_CODE_EXECUTABLE: "/home/xp/src/neighbors/claude-acp/poc/claude-shim.sh",
+    CLAUDE_CODE_EXECUTABLE: "/home/xp/src/neighbors/claude-remote-3rd/acp-adapter/poc/claude-shim.sh",
     CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "test-acp-poc",
   },
 });

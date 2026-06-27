@@ -24,9 +24,9 @@ intercom namespace:
 - **T3**: "List the words" → `resume(T1)` + `resumeSessionAt = T1's assistant uuid`.
 - If `resumeSessionAt` truncates, T3 sees only T1 → knows BANANA, NOT ELEPHANT. If not, T3 knows both.
 
-Re-runnable: `bun exp/gap-8-in-place-rewind/poc.ts` (from `claude-acp/`; needs a logged-in `claude`).
+Re-runnable: `bun exp/gap-8-in-place-rewind/poc.ts` (from `claude-remote-3rd/acp-adapter/`; needs a logged-in `claude`).
 
-可复跑:`bun exp/gap-8-in-place-rewind/poc.ts`(在 `claude-acp/` 下;需登录的 `claude`)。
+可复跑:`bun exp/gap-8-in-place-rewind/poc.ts`(在 `claude-remote-3rd/acp-adapter/` 下;需登录的 `claude`)。
 
 ## Result / 结果
 

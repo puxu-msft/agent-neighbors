@@ -16,12 +16,12 @@ rules; the stage block is the task. Copy the fenced blocks verbatim.
 You are implementing the `claude-acp` subproject in /home/xp/src/neighbors (a SHARED, multi-session
 git repo — other Claude sessions work here concurrently). Before doing anything, READ these, in order:
 
-  1. claude-acp/README.md, claude-acp/docs/plan.md  (the staged plan + the MVP cut)
-  2. claude-acp/docs/spec.md                         (the spec; sections tagged [v1]/[v2])
-  3. claude-acp/docs/design.md                       (architecture, forms, modularity, reducer)
-  4. claude-acp/docs/enrichment-encoding.md          (how rich info maps onto ACP + _meta; the 6-tier rule)
-  5. claude-acp/docs/official-adapter-analysis.md    (the stock adapter we FORK; its dropped classes + seams)
-  6. claude-acp/poc/RESULTS.md                        (validated PoC; note its control-plane caveat)
+  1. claude-remote-3rd/acp-adapter/README.md, claude-remote-3rd/acp-adapter/docs/plan.md  (the staged plan + the MVP cut)
+  2. claude-remote-3rd/acp-adapter/docs/spec.md                         (the spec; sections tagged [v1]/[v2])
+  3. claude-remote-3rd/acp-adapter/docs/design.md                       (architecture, forms, modularity, reducer)
+  4. claude-remote-3rd/acp-adapter/docs/enrichment-encoding.md          (how rich info maps onto ACP + _meta; the 6-tier rule)
+  5. claude-remote-3rd/acp-adapter/docs/official-adapter-analysis.md    (the stock adapter we FORK; its dropped classes + seams)
+  6. claude-remote-3rd/acp-adapter/poc/RESULTS.md                        (validated PoC; note its control-plane caveat)
   7. exp/cc-internals/reports/agent-sdk-protocol.md and acp-relationship.md  (the stream-json wire + ACP mapping)
   Reference (local-only, git-ignored): refs/claude-agent-acp/src/*  (the stock adapter source you fork),
   refs/claude-code-2.1.175/ (binary extract). DO NOT vendor or commit anything from refs/.
@@ -47,14 +47,14 @@ HARD RULES:
   - Build ONLY on public surfaces (@agentclientprotocol/sdk, @anthropic-ai/claude-agent-sdk, the public
     ACP spec, our documented protocol understanding). NEVER commit/vendor the extracted Anthropic source.
   - SHARED-REPO GIT DISCIPLINE (see /home/xp/src/neighbors/CLAUDE.md): stage ONLY your own paths with an
-    explicit pathspec — `git add -- claude-acp/...`. NEVER `git add -A` / `git add .` / `git commit -am`.
+    explicit pathspec — `git add -- claude-remote-3rd/acp-adapter/...`. NEVER `git add -A` / `git add .` / `git commit -am`.
     Verify with `git diff --cached --name-status` before every commit. Conventional commits. refs/ is
     git-ignored (local-only) and must stay so.
-  - COORDINATE: run the intercom `list`/`status` tools at start; if other sessions touch claude-acp/,
+  - COORDINATE: run the intercom `list`/`status` tools at start; if other sessions touch claude-remote-3rd/acp-adapter/,
     coordinate before editing shared files. Announce your stage.
   - BEFORE declaring the stage done: dispatch an independent adversarial subagent to review your work
     (correctness + the stage's exit criteria); reach consensus; fix findings. Then commit.
-  - When done: per-stage conventional commit (pathspec-scoped), and update claude-acp/docs if any
+  - When done: per-stage conventional commit (pathspec-scoped), and update claude-remote-3rd/acp-adapter/docs if any
     behavior/_meta/decision changed.
 
 Now do the STAGE task below.
@@ -68,11 +68,11 @@ Now do the STAGE task below.
 STAGE 0 — scaffold the claude-acp TypeScript project + test harness. No product logic yet.
 
 Deliverables:
-  - A TS project under claude-acp/ (src/, test/, package.json, tsconfig.json, bunfig.toml,
+  - A TS project under claude-remote-3rd/acp-adapter/ (src/, test/, package.json, tsconfig.json, bunfig.toml,
     eslint). Copy the stock adapter's tsconfig/eslint conventions (refs/claude-agent-acp) onto a Bun
     toolchain — but
     vendor NOTHING from refs/. Deps: @agentclientprotocol/sdk, @anthropic-ai/claude-agent-sdk, zod.
-  - Promote claude-acp/poc/acp-client.mjs into a reusable in-repo TEST ACP CLIENT (src/test or test/):
+  - Promote claude-remote-3rd/acp-adapter/poc/acp-client.mjs into a reusable in-repo TEST ACP CLIENT (src/test or test/):
     initialize -> session/new -> session/prompt -> collect session/update + response; able to answer
     request_permission. Keep it dependency-light/transparent.
   - A FIXTURE CORPUS: capture real SDK streams with proto-sniff --jsonl, INCLUDING at least one
@@ -88,8 +88,8 @@ capture) committed; test ACP client usable by later stages.
 Isolate any live `claude` you spawn with `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-acp-<something>`
 to avoid polluting the real neighbors namespace.
 
-Review (adversarial subagent) -> fix -> commit: `git add -- claude-acp/` then
-`git commit -m "feat(claude-acp): stage 0 scaffold + test harness + fixture corpus" -- claude-acp/`.
+Review (adversarial subagent) -> fix -> commit: `git add -- claude-remote-3rd/acp-adapter/` then
+`git commit -m "feat(claude-acp): stage 0 scaffold + test harness + fixture corpus" -- claude-remote-3rd/acp-adapter/`.
 ```
 
 ---
@@ -114,7 +114,7 @@ Deliverables:
     correlation. Per-type handlers = pure functions of (message, state). No I/O in the core.
   - Advertise agentCapabilities._meta.claudeCode.enhanced = { version, usage:false, events:false, ... }
     (all enhancement flags FALSE at this stage).
-  - An ADR (claude-acp/docs/adr/0001-fork-mapping-core.md) recording the FORK decision (not "wrap").
+  - An ADR (claude-remote-3rd/acp-adapter/docs/adr/0001-fork-mapping-core.md) recording the FORK decision (not "wrap").
 
 Exit criteria: GOLDEN TESTS — feed the Stage-0 fixtures (incl. the tool-using one) through the reducer
 and assert the ACP output matches stock BEHAVIOR: same frame sequence / types / key fields (a behavioral

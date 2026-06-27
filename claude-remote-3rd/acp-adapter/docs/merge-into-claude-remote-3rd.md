@@ -43,7 +43,7 @@ as a hard invariant — it stands alone as a publishable product.
 Should the owner later want one combined repo, the move is mechanical and bounded — kept here as a
 reference, not a plan of record:
 
-1. `git mv claude-acp claude-remote-3rd/claude-acp` (src/ self-contained → no import rewrites).
+1. `git mv claude-acp claude-remote-3rd/acp-adapter` (src/ self-contained → no import rewrites).
 2. Re-depth outbound doc links one level (`../exp`→`../../exp`, `../refs`→`../../refs`) with the
    `repo-wide-sweep` skill; fix `test/fixtures/capture.ts` `REPO = "../../.."` → `"../../../.."`.
 3. Register it in claude-remote-3rd's README **as a distinct-role member** (ACP front-end, not a

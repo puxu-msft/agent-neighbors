@@ -44,25 +44,25 @@ You are implementing STAGE 3.2 (native structured ContentBlocks) of the `claude-
 subproject in /home/xp/src/neighbors — a SHARED, multi-session, Bun-native git repo
 (other Claude sessions work here concurrently). Stages 0–3.1 + 8 are DONE and on main
 (v1 is feature-complete); this is an additive follow-up. CWD CONVENTION: run all
-`bun` / `git` / `tsc` commands from the `claude-acp/` subdir; the paths in this prompt
-are written relative to the neighbors repo ROOT — i.e. `claude-acp/...` from the root,
-but bare `exp/...` / `test/...` / `refs/...` resolve from INSIDE `claude-acp/`. Before
+`bun` / `git` / `tsc` commands from the `claude-remote-3rd/acp-adapter/` subdir; the paths in this prompt
+are written relative to the neighbors repo ROOT — i.e. `claude-remote-3rd/acp-adapter/...` from the root,
+but bare `exp/...` / `test/...` / `refs/...` resolve from INSIDE `claude-remote-3rd/acp-adapter/`. Before
 doing anything, READ, in order:
 
-  1. claude-acp/docs/stage-3.2-structured-content.md  (THIS doc: the two-natures reframe,
+  1. claude-remote-3rd/acp-adapter/docs/stage-3.2-structured-content.md  (THIS doc: the two-natures reframe,
      the per-kind decision table, the golden-test strategy, the DECIDED choices, the
      file-by-file implementation plan + exit criteria, AND the "Unresolved items" section —
      items 1–2 there affect correctness/the test harness and are NOT yet pinned)
-  2. claude-acp/exp/stage-3.2-structured-content/RESULTS.md, then (from claude-acp/) run
+  2. claude-remote-3rd/acp-adapter/exp/stage-3.2-structured-content/RESULTS.md, then (from claude-remote-3rd/acp-adapter/) run
      `bun exp/stage-3.2-structured-content/poc.ts`  (re-demonstrates the findings live)
-  3. claude-acp/docs/meta-schema-reference.md (esp. "Structured tool content"),
-     claude-acp/docs/enrichment-encoding.md ("Content blocks" Tier 1/2/6),
-     claude-acp/docs/official-adapter-analysis.md item #11
-  4. The code you will change: claude-acp/src/reducer/reduce.ts (handleUser,
+  3. claude-remote-3rd/acp-adapter/docs/meta-schema-reference.md (esp. "Structured tool content"),
+     claude-remote-3rd/acp-adapter/docs/enrichment-encoding.md ("Content blocks" Tier 1/2/6),
+     claude-remote-3rd/acp-adapter/docs/official-adapter-analysis.md item #11
+  4. The code you will change: claude-remote-3rd/acp-adapter/src/reducer/reduce.ts (handleUser,
      resultContentBlocks, rawOutputFromResult), src/reducer/tools.ts, src/reducer/frames.ts
-     (toolCallUpdate), src/helper/content.ts; the golden harness claude-acp/test/golden.ts
+     (toolCallUpdate), src/helper/content.ts; the golden harness claude-remote-3rd/acp-adapter/test/golden.ts
      (project / isReducerReproduced — how divergences are filtered)
-  5. The fixtures: claude-acp/test/fixtures/{fetch-turn,read-image,tool-turn}.{acp.json,sdk.jsonl}
+  5. The fixtures: claude-remote-3rd/acp-adapter/test/fixtures/{fetch-turn,read-image,tool-turn}.{acp.json,sdk.jsonl}
   Reference (local-only, git-ignored): refs/claude-agent-acp/src/tools.ts
   (toolUpdateFromToolResult ~469, toAcpContentBlock ~656) — the fork target for the image
   mapping. DO NOT vendor or commit anything from refs/.
@@ -122,7 +122,7 @@ HARD RULES:
   - NEVER break a neutral client: strip every `_meta` -> still coherent standard ACP;
     `rawOutput` is always the floor (assert it for the new frames).
   - Build only on public surfaces; vendor nothing from refs/.
-  - SHARED-REPO GIT: stage ONLY claude-acp/ paths with an explicit pathspec; verify with
+  - SHARED-REPO GIT: stage ONLY claude-remote-3rd/acp-adapter/ paths with an explicit pathspec; verify with
     `git diff --cached --name-status`; conventional commits; pass the commit message via
     `git commit -F <file>` (backticks in a `-m` double-quoted string get shell-substituted —
     a real bug that already corrupted one message).
