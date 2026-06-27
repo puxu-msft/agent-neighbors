@@ -68,3 +68,33 @@ test("buildServer with dataDir persists an agent across an API restart", async (
   expect(reloaded.name).toBe("persisted");
   server2.stop(true);
 });
+
+test("archiving a session persists across an API restart (durable status transition)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ma-arch-"));
+
+  // Seed an env + session directly on disk (avoids spawning a real cloud-driver worker).
+  const seed = new Store(dir);
+  seed.putEnv({ type: "environment", id: "env_1", name: "e", config: { type: "cloud" }, description: "",
+    metadata: {}, created_at: "t", updated_at: "t", archived_at: null });
+  seed.putSession({ type: "session", id: "session_arch", title: null, status: "idle", created_at: "t", updated_at: "t",
+    archived_at: null, environment_id: "env_1",
+    agent: { type: "agent", id: "agent_1", name: "x", model: { id: "m", speed: "standard" }, version: 1,
+      description: null, system: null, tools: [], skills: [], mcp_servers: [], multiagent: null },
+    resources: [], outcome_evaluations: [], stats: {}, usage: {}, vault_ids: [], metadata: {} });
+
+  const app1 = buildServer({ claudeArgv: [], dataDir: dir });
+  const server1 = Bun.serve({ port: 0, fetch: app1.fetch });
+  const base1 = `http://localhost:${server1.port}`;
+  const archived = await (await fetch(`${base1}/v1/sessions/session_arch/archive`, { method: "POST", headers: H })).json();
+  expect(archived.status).toBe("terminated");
+  server1.stop(true);
+
+  // Fresh server over the SAME dataDir — the archive transition must have been persisted.
+  const app2 = buildServer({ claudeArgv: [], dataDir: dir });
+  const server2 = Bun.serve({ port: 0, fetch: app2.fetch });
+  const base2 = `http://localhost:${server2.port}`;
+  const reloaded = await (await fetch(`${base2}/v1/sessions/session_arch`, { headers: H })).json();
+  expect(reloaded.status).toBe("terminated");
+  expect(reloaded.archived_at).not.toBeNull();
+  server2.stop(true);
+});

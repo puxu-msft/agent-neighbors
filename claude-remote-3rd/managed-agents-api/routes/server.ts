@@ -166,7 +166,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const s = store.getSession(mm[1]);
       if (!s) return ERR(404, "not_found_error", "session not found");
       live.get(mm[1])?.session.stop();
-      s.status = "terminated"; s.archived_at = now();
+      s.status = "terminated"; s.archived_at = now(); store.putSession(s); // persist the archive transition (ADR-013 durable catalog)
       return Response.json(s);
     }
 
