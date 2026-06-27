@@ -1,4 +1,4 @@
-import { buildServer } from "./server";
+import { buildServer } from "./routes/server";
 
 const DEFAULT_ARGV = ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"];
 
