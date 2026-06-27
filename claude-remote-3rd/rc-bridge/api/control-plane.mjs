@@ -1,29 +1,33 @@
 // control-plane.mjs — the bridge control plane on api.anthropic.com (report 01 §endpoint map, report 02): environment register/deregister, the work-poll queue (which emits the work secret + spawn fields), and the /v1/sessions lifecycle. handleControlPlane returns true once it has responded, false otherwise.
 import { randomUUID } from 'node:crypto'
-import { session, environments, workQueue } from './state.mjs'
 import { log, redactHeaders } from './log.mjs'
 import { readBody, json } from './http-util.mjs'
-import { workSecretFor, spawnFieldsFor } from './work.mjs'
+import { workSecretFor, spawnFieldsFor } from '../engine/work.mjs'
+
+const LEASE_MS = Number(process.env.RC_LEASE_MS || 30000)
 
 export async function handleControlPlane(req, res, ctx) {
-  const { pathname, method: m, BASE, DATAPLANE_WSS } = ctx
+  const { pathname, method: m, BASE, DATAPLANE_WSS, engine } = ctx
   const P = (re) => re.exec(pathname)
   let mm
+  // best-effort session-status map on the engine (environments + work-queue are the persisted bar, ADR-013)
+  const sess = (id) => (engine._state.sessions[id] ??= { id, status: 'unknown' })
 
   // register environment
   if (pathname === '/v1/environments/bridge' && m === 'POST') {
     const body = await readBody(req)
     const id = `env_${randomUUID().slice(0, 8)}`
-    environments.set(id, { id, secret: `envsec_${randomUUID()}`, registeredAt: Date.now(), body })
+    const env = { id, secret: `envsec_${randomUUID()}`, registeredAt: Date.now(), body }
+    engine.registerEnvironment(env)
     log('in', `REGISTER environment → ${id}  machine=${body.machine_name} dir=${body.directory} max=${body.max_sessions}`, {
       headers: redactHeaders(req.headers), body,
     })
-    json(res, 200, { environment_id: id, environment_secret: environments.get(id).secret })
+    json(res, 200, { environment_id: id, environment_secret: env.secret })
     return true
   }
   // deregister environment (real binary issues DELETE on teardown — report 01 endpoint map)
   if ((mm = P(/^\/v1\/environments\/bridge\/([^/]+)$/)) && m === 'DELETE') {
-    environments.delete(mm[1])
+    engine.deleteEnvironment(mm[1])
     log('in', `DEREGISTER environment ${mm[1]}`)
     json(res, 200, { ok: true })
     return true
@@ -31,7 +35,7 @@ export async function handleControlPlane(req, res, ctx) {
 
   // work poll — hand out a queued work item (with a work secret pointing the data plane at us)
   if ((mm = P(/^\/v1\/environments\/([^/]+)\/work\/poll$/)) && m === 'GET') {
-    const work = workQueue.shift()
+    const work = engine.claimWork(LEASE_MS, Date.now())
     if (!work) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end('') // empty body ⇒ CLI treats as "no work" (report 03 §poll)
@@ -45,7 +49,7 @@ export async function handleControlPlane(req, res, ctx) {
       sessionId: work.sessionId,
       sdkUrl: `${DATAPLANE_WSS}/v2/session_ingress/ws/${work.sessionId}`,
       sessionIngressToken,
-      epoch: session(work.sessionId).epoch,
+      epoch: 1, // sessions start at epoch 1; ccr-ingress owns worker-epoch progression (ADR-016), engine has no session epoch
     })
     log('in', `WORK POLL env=${mm[1]} → dispatch work ${work.id} session=${work.sessionId} sdkUrl=${spawn.sdkUrl}`)
     json(res, 200, { id: work.id, data: { type: 'session', id: work.sessionId }, secret, spawn })
@@ -53,6 +57,8 @@ export async function handleControlPlane(req, res, ctx) {
   }
   if ((mm = P(/^\/v1\/environments\/([^/]+)\/work\/([^/]+)\/(ack|stop|heartbeat)$/)) && m === 'POST') {
     await readBody(req)
+    if (mm[3] === 'heartbeat') engine.heartbeatWork(mm[2], LEASE_MS, Date.now())
+    else engine.ackWork(mm[2]) // ack | stop
     log('in', `WORK ${mm[3].toUpperCase()} env=${mm[1]} work=${mm[2]}`)
     json(res, 200, mm[3] === 'heartbeat' ? { lease_extended: true, state: 'active' } : { ok: true })
     return true
@@ -67,17 +73,17 @@ export async function handleControlPlane(req, res, ctx) {
   if (pathname === '/v1/sessions' && m === 'POST') {
     const body = await readBody(req)
     const id = body.id || `sess_${randomUUID().slice(0, 8)}`
-    session(id).status = 'created'
+    sess(id).status = 'created'
     log('in', `CREATE session → ${id}  source=${body.source} title=${body.title ?? '∅'}`, body)
     json(res, 200, { id })
     return true
   }
   if ((mm = P(/^\/v1\/sessions\/([^/]+)$/)) && m === 'GET') {
-    json(res, 200, { id: mm[1], status: session(mm[1]).status })
+    json(res, 200, { id: mm[1], status: sess(mm[1]).status })
     return true
   }
   if ((mm = P(/^\/v1\/sessions\/([^/]+)\/archive$/)) && m === 'POST') {
-    session(mm[1]).status = 'archived'
+    sess(mm[1]).status = 'archived'
     log('in', `ARCHIVE session ${mm[1]}`)
     json(res, 200, { ok: true })
     return true
