@@ -1,4 +1,4 @@
-# claude-remote-3rd/ingress — 第三方 CCR ingress(模块化学习制品)
+# claude-remote-3rd/ccr-ingress — 第三方 CCR ingress(模块化学习制品)
 
 在本地扮演 Anthropic 的 **CCR(Claude Code Remote)session-ingress 数据面**,让一个真 `claude` 以 bridge 模式连上来,从而逐档验证并实证「掌控 CCR ingress = 完全拥有 worker 会话」。本 workspace 是一个**自包含、模块化、面向学习示范**的逆向制品——把「逆自 2.1.181 二进制的协议事实」拆成可读、可单测、可组合的层。
 

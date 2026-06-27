@@ -1,9 +1,9 @@
 # control — third-party Claude Code Remote Control bridge control plane
 # control —— 第三方 Claude Code Remote Control bridge 控制面
 
-The `control` member impersonates Claude Code's **Remote Control bridge control plane**: it registers an "environment", hands out work over a poll queue, and orchestrates spawning a real `claude` worker — the `claude remote-control` server-mode role. It is the **outer shell** of the third-party stack; the inner core (the data plane the worker actually connects to) is the [`ingress`](../ingress/) member. Relationship: **CCR ⊂ RC** — driving a worker needs only `ingress`; impersonating the *whole* Remote Control feature adds this control plane.
+The `control` member impersonates Claude Code's **Remote Control bridge control plane**: it registers an "environment", hands out work over a poll queue, and orchestrates spawning a real `claude` worker — the `claude remote-control` server-mode role. It is the **outer shell** of the third-party stack; the inner core (the data plane the worker actually connects to) is the [`ingress`](../ccr-ingress/) member. Relationship: **CCR ⊂ RC** — driving a worker needs only `ingress`; impersonating the *whole* Remote Control feature adds this control plane.
 
-`control` 成员冒充 Claude Code 的 **Remote Control bridge 控制面**:注册一个「environment」、用轮询队列派工、编排 spawn 一个真 `claude` worker——也就是 `claude remote-control` server 模式的角色。它是第三方栈的**外壳**;内核(worker 真正连入的数据面)是 [`ingress`](../ingress/) 成员。关系:**CCR ⊂ RC**——驱动 worker 只需 `ingress`;冒充*整个* Remote Control 特性才加这层控制面。
+`control` 成员冒充 Claude Code 的 **Remote Control bridge 控制面**:注册一个「environment」、用轮询队列派工、编排 spawn 一个真 `claude` worker——也就是 `claude remote-control` server 模式的角色。它是第三方栈的**外壳**;内核(worker 真正连入的数据面)是 [`ingress`](../ccr-ingress/) 成员。关系:**CCR ⊂ RC**——驱动 worker 只需 `ingress`;冒充*整个* Remote Control 特性才加这层控制面。
 
 Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable). Report line numbers reference the shared `<repo-root>/refs/claude-code-2.1.191/app.pretty.js` (regenerate with the shared `../../exp/patch-full-claude-binary/extract-bundle.mjs`).
 
@@ -11,9 +11,9 @@ Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable).
 
 ## Layout / 结构
 
-The original single-file server was split into named-export modules (mirroring `ingress`); behavior is byte-identical (guarded by `test-selfcheck.mjs` tier 3). The orchestrator imports the spawn contract from [`../ingress/src/spawn.mjs`](../ingress/src/spawn.mjs) — a single source of truth, no duplication.
+The original single-file server was split into named-export modules (mirroring `ingress`); behavior is byte-identical (guarded by `test-selfcheck.mjs` tier 3). The orchestrator imports the spawn contract from [`../ccr-ingress/src/spawn.mjs`](../ccr-ingress/src/spawn.mjs) — a single source of truth, no duplication.
 
-原来的单文件 server 被拆成具名导出模块(对齐 `ingress`);行为逐字节不变(由 `test-selfcheck.mjs` tier 3 守护)。orchestrator 从 [`../ingress/src/spawn.mjs`](../ingress/src/spawn.mjs) 引入 spawn 契约——唯一权威源、零重复。
+原来的单文件 server 被拆成具名导出模块(对齐 `ingress`);行为逐字节不变(由 `test-selfcheck.mjs` tier 3 守护)。orchestrator 从 [`../ccr-ingress/src/spawn.mjs`](../ccr-ingress/src/spawn.mjs) 引入 spawn 契约——唯一权威源、零重复。
 
 ```
 control/
