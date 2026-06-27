@@ -11,11 +11,11 @@ import { mkdtempSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execSync } from 'node:child_process'
-import { startIngress } from '../../ingress/src/transport.mjs'
-import { createWireLog } from '../../ingress/src/wire-log.mjs'
-import { capabilitySet } from '../../ingress/src/capabilities/index.mjs'
-import { userTurn } from '../../ingress/src/protocol.mjs'
-import { spawnWorker } from '../../ingress/src/spawn.mjs'
+import { startIngress } from '../../ccr-ingress/src/transport.mjs'
+import { createWireLog } from '../../ccr-ingress/src/wire-log.mjs'
+import { capabilitySet } from '../../ccr-ingress/src/capabilities/index.mjs'
+import { userTurn } from '../../ccr-ingress/src/protocol.mjs'
+import { spawnWorker } from '../../ccr-ingress/src/spawn.mjs'
 import { createServer } from '../src/server.mjs'
 
 const HOST = 'claude-staging.fedstart.com'
@@ -23,7 +23,7 @@ const DATA_PORT = 8788
 const CTRL_PORT = 8787
 const CTRL = `http://127.0.0.1:${CTRL_PORT}`
 const DATAPLANE_WSS = `wss://${HOST}:${DATA_PORT}`
-const CERT_DIR = new URL('../../ingress/certs/', import.meta.url).pathname
+const CERT_DIR = new URL('../../ccr-ingress/certs/', import.meta.url).pathname
 const CERT = CERT_DIR + 'cert.pem'
 const PROMPT = process.argv[2] || 'Reply with exactly the token: E2E-OK'
 const CLAUDE = process.env.RC_CLAUDE || process.env.CLAUDE_BIN || 'claude'
@@ -44,7 +44,7 @@ function preflight() {
     process.exit(2)
   }
   if (!existsSync(CERT)) {
-    console.error(`✗ missing ${CERT}  (self-signed cert, SAN=${HOST}; regen recipe in ../../ingress/E2E-spawn-contract.md)`)
+    console.error(`✗ missing ${CERT}  (self-signed cert, SAN=${HOST}; regen recipe in ../../ccr-ingress/E2E-spawn-contract.md)`)
     process.exit(2)
   }
 }

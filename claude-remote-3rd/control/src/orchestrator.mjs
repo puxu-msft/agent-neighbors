@@ -11,7 +11,7 @@
 //       RC_POLL_MS      (default 1000)
 
 import { spawn } from 'node:child_process'
-import { spawnArgsFor, spawnEnvFor } from '../../ingress/src/spawn.mjs'
+import { spawnArgsFor, spawnEnvFor } from '../../ccr-ingress/src/spawn.mjs'
 
 const CONTROL = (process.env.RC_CONTROL_BASE || 'http://127.0.0.1:8787').replace(/\/$/, '')
 const CLAUDE = process.env.RC_CLAUDE || process.env.CLAUDE_BIN || 'claude'

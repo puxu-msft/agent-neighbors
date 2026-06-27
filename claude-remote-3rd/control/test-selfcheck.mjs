@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { workSecretFor, spawnFieldsFor } from './src/work.mjs'
 import { pushClientEvent } from './src/data-plane.mjs'
 import { session } from './src/state.mjs'
-import { spawnArgsFor, spawnEnvFor } from '../ingress/src/spawn.mjs'
+import { spawnArgsFor, spawnEnvFor } from '../ccr-ingress/src/spawn.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const PORT = 8799
@@ -48,7 +48,7 @@ function tier1() {
 
 // ── Tier 2: spawn contract consumed from the ingress member ──
 function tier2() {
-  console.log('Tier 2 — spawn contract (consumed from ../ingress/src/spawn.mjs):')
+  console.log('Tier 2 — spawn contract (consumed from ../ccr-ingress/src/spawn.mjs):')
   const args = spawnArgsFor({ sessionId: 'sess_x', sdkUrl: 'wss://claude-staging.fedstart.com:8788/v2/session_ingress/ws/sess_x' })
   const a = args.join(' ')
   check('argv: --print --sdk-url <wss approved-host> --session-id sess_x', a.startsWith('--print --sdk-url wss://claude-staging.fedstart.com:8788/v2/session_ingress/ws/sess_x --session-id sess_x'))
