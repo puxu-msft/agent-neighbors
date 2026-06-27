@@ -88,6 +88,7 @@ export async function main() {
         )
       }, HEARTBEAT_MS)
       child.on('exit', () => clearInterval(hb))
+      child.on('error', () => clearInterval(hb)) // spawn failure (e.g. ENOENT) may emit 'error' without 'exit' — don't leak a phantom-lease heartbeat
     }
     await new Promise((r) => setTimeout(r, POLL_MS))
   }

@@ -70,7 +70,7 @@ async function main() {
     console.log('FAILED:', failed.map((c) => c.name).join('; '))
     process.exit(1)
   }
-  console.log('SPAWN CONTRACT: PASS (poll→spawn assembles the exact bridge worker contract from ingress/src/spawn.mjs)')
+  console.log('SPAWN CONTRACT: PASS (poll→spawn assembles the exact bridge worker contract from ../ccr-ingress/src/spawn.mjs)')
   console.log('NEXT: the real-worker joint E2E — RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs')
   process.exit(0)
 }

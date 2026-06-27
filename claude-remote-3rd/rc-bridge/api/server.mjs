@@ -39,7 +39,7 @@ export function listen(port = PORT, opts = {}) {
   server.listen(port, '127.0.0.1', () => {
     log('·', `third-party bridge server on ${opts.base ?? BASE}`)
     log('·', `point a (patched) claude at it:  CLAUDE_BRIDGE_BASE_URL=${opts.base ?? BASE}  (needs the bundle patch — see README)`)
-    log('·', `drive it:  node bin/drive.mjs say <sessionId> "your prompt"   |   self-test: node test-selfcheck.mjs`)
+    log('·', `drive it:  bun broker/drive.mjs say <sessionId> "your prompt"   |   self-test: bun test-selfcheck.mjs`)
   })
   return server
 }
