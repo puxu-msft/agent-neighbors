@@ -171,14 +171,31 @@ class QuickStatusTests(unittest.TestCase):
             self.assertEqual(patch.quick_status(data), full)
 
     def test_distant_decoy_register_does_not_fool(self):
-        # 真决策体之前 >DECISION_WINDOW 处放一个无关的 register 诱饵：
-        # 必须遍历到真决策体，仍判 clean（与 classify_binary 一致），不被诱饵带偏。
+        # rfind 从尾往前找：真决策体之前(更靠头)放无关 register 诱饵，rfind 先命中
+        # 真决策体，直接判 clean，诱饵根本不看。
         decoy = b'return{action:"register"}'
         filler = b"x" * (patch.DECISION_WINDOW * 2)
         data = decoy + filler + bytes(make_bundle())
         self.assertEqual(patch.quick_status(data), "clean")
         full, _ = patch.classify_binary(data)
         self.assertEqual(patch.quick_status(data), full)
+
+    def test_trailing_decoy_register_triggers_backward_skip(self):
+        # 真决策体之后(更靠尾)放无关 register 诱饵：rfind 先命中诱饵、窗内无决策体，
+        # 需回退(end=reg)继续往前找到真决策体，仍判 clean。锁住向尾回退分支。
+        decoy = b'return{action:"register"}'
+        filler = b"x" * (patch.DECISION_WINDOW * 2)
+        data = bytes(make_bundle()) + filler + decoy
+        self.assertEqual(patch.quick_status(data), "clean")
+        full, _ = patch.classify_binary(data)
+        self.assertEqual(patch.quick_status(data), full)
+
+    def test_multiple_trailing_decoys_backward_skip(self):
+        # 多个尾部诱饵：rfind 需逐个回退多轮才到真决策体，验证循环不漏不死。
+        decoy = b'return{action:"register"}'
+        gap = b"x" * (patch.DECISION_WINDOW * 2)
+        data = bytes(make_bundle()) + gap + decoy + gap + decoy + gap + decoy
+        self.assertEqual(patch.quick_status(data), "clean")
 
 
 class ApplyPatchTests(unittest.TestCase):
@@ -310,9 +327,11 @@ class ExtractVersionTests(unittest.TestCase):
         data = b'overview",VERSION:"2.1.175' + b"0" * 40
         self.assertIsNone(patch.extract_version(data))
 
-    def test_takes_first_occurrence(self):
+    def test_takes_last_occurrence(self):
+        # rfind 从尾部往前扫 → 取末处。真机里所有出现值都相同，故末处==任意处；
+        # 此处用不同值仅为验证「从尾取」这一实现语义。
         data = b'overview",VERSION:"2.1.83" ... overview",VERSION:"9.9.9"'
-        self.assertEqual(patch.extract_version(data), "2.1.83")
+        self.assertEqual(patch.extract_version(data), "9.9.9")
 
 
 class ProbeBinaryTests(unittest.TestCase):

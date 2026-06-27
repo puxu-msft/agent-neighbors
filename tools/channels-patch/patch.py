@@ -78,9 +78,14 @@ session / marketplace / allowlist，且对未来在同函数内新增的门禁�
 （管道 / CI）时不弹菜单，直接处理。版本按二进制内嵌字面量抽取（不执行二进制），
 故即便安装器原地覆盖导致**文件名与自报版本不符**，显示的也是真实版本。
 
-探测走 ``mmap`` 只读映射 + 字节锚点开窗判级（``quick_status``），**不整读 240MB、
-不全量解码**，比早期「整读 + ``classify_binary``」快约一个数量级（实测 ~690ms →
-~90ms / 台）。扫描偏慢时用 ``--profile`` 逐台量化 version / status / 总耗时。
+探测走 ``mmap`` 只读映射 + 字节锚点**从尾部** ``rfind`` 开窗判级（``quick_status``）：
+决策码与版本字面量都在 SEA 二进制尾部(实测 ~96–99% 处)，从尾扫只触及最后约几个
+百分点，**不整读 240MB、不全量解码**，比早期「整读 + ``classify_binary``」快约两个
+数量级（实测 ~690ms → ~6ms / 台）。扫描偏慢时用 ``--profile`` 逐台量化耗时。
+
+（注：探测改 ``rfind`` 后单台仅 ~6ms，多台总耗时已是几十毫秒级，**故意不引入
+多进程并行**——实测进程池启动开销(fork ~44ms / spawn ~830ms)反而**超过**全部扫描
+工作量，净负收益；线程并行则因 GIL 对纯 Python 扫描无效。）
 
 打补丁后（注意：通道注册只在真实 TTY 触发，-p 打印模式不触发）::
 
@@ -613,12 +618,16 @@ def _classify_capability_strip(data: bytes) -> tuple[str, str | None]:
 def extract_version(data: bytes | mmap.mmap) -> str | None:
     """从二进制字节里**只读**抽取自报版本（如 ``2.1.175``）；取不到返回 None。
 
-    ``data`` 可为 ``bytes`` 或 ``mmap`` 视图（二者都支持 ``find`` 与切片）。
-    锚定内嵌文档 URL 后紧跟的 ``VERSION:"<ver>"`` 字面量。该字节本就因状态分类
-    而被读入，故抽版本零额外 IO、零子进程。文件名可能与自报版本不符（安装器
-    原地覆盖不改名），此处取的是二进制**真实**自报的版本。
+    ``data`` 可为 ``bytes`` 或 ``mmap`` 视图（二者都支持 ``rfind`` 与切片）。
+    锚定内嵌文档 URL 后紧跟的 ``VERSION:"<ver>"`` 字面量。
+
+    用 ``rfind`` **从文件尾部往前扫**：SEA 二进制的 JS bundle 位于尾部(实测版本
+    锚点稳定在 ~99% 处)，故从尾扫只触及最后约 1% 字节，比从头 ``find`` 整扫
+    240MB 快约一个数量级。该锚点在 bundle 里重复出现且**值全相同**（都是 CLI
+    自报版本），故取末处与取首处等价。文件名可能与自报版本不符（安装器原地覆盖
+    不改名），此处取的是二进制**真实**自报的版本。
     """
-    idx = data.find(VERSION_ANCHOR)
+    idx = data.rfind(VERSION_ANCHOR)
     if idx == -1:
         return None
     start = idx + len(VERSION_ANCHOR)
@@ -691,17 +700,17 @@ def quick_status(view: bytes | mmap.mmap) -> str:
     ``±DECISION_WINDOW`` 开一个小窗解码，再跑既有的精确判定器。实测比
     ``classify_binary`` 快约一个数量级，且 clean/patched/unsupported 判定与之一致。
 
-    为与 ``classify_binary``（扫描**全部** feature-message 站点）的鲁棒性对齐，
-    这里**遍历每一处** register 出现并各自开窗试判——某处是别处的无关 register
-    （窗内无决策体）时继续看下一处，只有全都试空才判 ``unsupported``。实测
-    register 在二进制里仅出现一次，故正常只跑一轮，无额外开销。
+    用 ``rfind`` **从尾部往前**找 register：决策函数在 bundle 里、bundle 在 SEA
+    二进制尾部(实测 register 稳定在 ~96% 处)，从尾扫只触及最后约 4% 字节。并
+    **逐处回退**（找到的若是别处无关 register、窗内无决策体，就继续往更靠前找）
+    以与 ``classify_binary``（扫全部站点）同等鲁棒；实测 register 仅一处，正常只跑一轮。
 
     不细分 ``mixed``（部分字节补丁这种边角情形）：以决策函数体状态为准，
     需要逐项细节时用 ``--check``（走完整 ``classify_binary``）。
     """
-    start = 0
+    end = len(view)
     while True:
-        reg = view.find(REGISTER_RETURN_BYTES, start)
+        reg = view.rfind(REGISTER_RETURN_BYTES, 0, end)
         if reg == -1:
             return "unsupported"
         lo = max(0, reg - DECISION_WINDOW)
@@ -711,7 +720,7 @@ def quick_status(view: bytes | mmap.mmap) -> str:
             return "patched"
         if locate_decision_bodies(window):
             return "clean"
-        start = reg + 1  # 这处是无关 register，看下一处
+        end = reg  # 这处是无关 register，继续往更靠前找
 
 
 # ── 二进制检测 ─────────────────────────────────────────────────────────────

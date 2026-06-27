@@ -219,13 +219,20 @@ python3 patch.py revert
 python3 patch.py revert --binary /path/to/claude
 ```
 
-> **探测很快**：对每台二进制用 `mmap` 只读映射 + 字节锚点**开窗**判级
-> （`quick_status`：只在决策区 `±DECISION_WINDOW` 解码一小段跑精确判定器），
-> **不整读 240MB、不全量解码**。比早期「整读 + `classify_binary`」快约一个数量级
-> （实测单台 ~690ms → ~90ms；7 台累计 ~4.8s → ~0.65s）。快速判级与完整
-> `classify_binary` 的 clean/patched/unsupported 结论一致（有专门的实机一致性测试守护），
-> 仅不细分 `mixed`（那一边角细节看 `--check`）。扫描偏慢时 `python3 patch.py --profile`
-> 逐台定位是哪台、哪一段慢。
+> **探测很快**：对每台二进制用 `mmap` 只读映射 + 字节锚点**从尾部** `rfind` **开窗**
+> 判级（`quick_status`：只在决策区 `±DECISION_WINDOW` 解码一小段跑精确判定器）。
+> 决策码与版本字面量都在 SEA 二进制**尾部**（实测 register ~96%、version ~99% 处），
+> 故 `rfind` 从尾扫只触及最后约几个百分点，**不整读 240MB、不全量解码**。比早期
+> 「整读 + `classify_binary`」快约**两个数量级**（实测单台 ~690ms → ~6ms；7 台累计
+> ~4.8s → ~0.04s）。快速判级与完整 `classify_binary` 的 clean/patched/unsupported
+> 结论一致（有实机一致性测试守护），仅不细分 `mixed`（那一边角细节看 `--check`）。
+> 扫描偏慢时 `python3 patch.py --profile` 逐台定位是哪台、哪一段慢。
+>
+> **为何不并行**：探测改 `rfind` 后单台仅 ~6ms、多台总耗时几十毫秒级，**多进程
+> 反而更慢**——实测进程池启动开销（fork ~44ms / spawn ~830ms，spawn 还是 macOS/
+> Windows 默认）就**超过**全部扫描工作量，净负收益；线程并行则受 GIL 限制对纯
+> Python 扫描无效。并行只在「单任务工作量 ≫ 启动/IPC 开销」时才划算，而 `rfind`
+> 已把单台压到远低于该门槛。结论：**`rfind` 顺序扫描即最优**。
 
 > **交互选择**：检测到**多个**二进制时，先对每个做**只读探测**——自报版本、
 > 补丁状态、体积、是否有 `.bak`（逐个打印作进度反馈）——再让你按编号多选
