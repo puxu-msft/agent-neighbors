@@ -1,0 +1,9 @@
+{
+  "name": "rc-bridge",
+  "private": true,
+  "type": "module",
+  "description": "Third-party Claude Code Remote Control bridge: engine (lease-reclaim work-queue + persisted state) + api (RC-native adapter) + broker (poll->spawn). Run whole = standalone RC server. Consumes ccr-ingress.",
+  "scripts": {
+    "test": "bun test"
+  }
+}
