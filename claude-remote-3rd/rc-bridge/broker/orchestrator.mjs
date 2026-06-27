@@ -4,11 +4,12 @@
 //
 // The spawn contract is the single source of truth in the `ingress` member's src/spawn.mjs (consumed here directly — no duplication). We keep our OWN bin resolution (`claude` on PATH) rather than ingress's resolveClaudeBin (which expects a VSCode-bundled native binary).
 //
-// Run:  node bin/orchestrator.mjs        (then `node bin/drive.mjs queue-work` to make it spawn a worker)
+// Run:  bun broker/bin.mjs        (then `bun broker/drive.mjs queue-work` to make it spawn a worker)
 // Env:  RC_CONTROL_BASE (default http://127.0.0.1:8787 — our control plane)
 //       RC_CLAUDE / CLAUDE_BIN (default "claude" on PATH — override with a stub for contract tests)
 //       RC_NODE_EXTRA_CA_CERTS (path to ingress's self-signed CA, for the joint E2E)
 //       RC_POLL_MS      (default 1000)
+//       RC_HEARTBEAT_MS (default 10000 — must be shorter than the engine's lease/reclaim window)
 
 import { spawn } from 'node:child_process'
 import { spawnArgsFor, spawnEnvFor } from '../../ccr-ingress/src/spawn.mjs'
@@ -17,6 +18,7 @@ const CONTROL = (process.env.RC_CONTROL_BASE || 'http://127.0.0.1:8787').replace
 const CLAUDE = process.env.RC_CLAUDE || process.env.CLAUDE_BIN || 'claude'
 const CA = process.env.RC_NODE_EXTRA_CA_CERTS || ''
 const POLL_MS = Number(process.env.RC_POLL_MS || 1000)
+const HEARTBEAT_MS = Number(process.env.RC_HEARTBEAT_MS || 10000)
 
 function ingressBaseFromSdkUrl(sdkUrl) {
   try {
@@ -77,7 +79,15 @@ export async function main() {
     if (work?.spawn && !spawned.has(work.id)) {
       spawned.add(work.id)
       await jpost(`/v1/environments/${env.environment_id}/work/${work.id}/ack`, {})
-      spawnWorker(work.spawn)
+      const child = spawnWorker(work.spawn)
+      // Heartbeat the lease while the worker is live so the engine's lease-reclaim
+      // does not re-queue a running worker. Fixed interval, shorter than the lease.
+      const hb = setInterval(() => {
+        jpost(`/v1/environments/${env.environment_id}/work/${work.id}/heartbeat`, {}).catch((e) =>
+          console.error(`[orchestrator] heartbeat error work=${work.id}: ${e.message}`),
+        )
+      }, HEARTBEAT_MS)
+      child.on('exit', () => clearInterval(hb))
     }
     await new Promise((r) => setTimeout(r, POLL_MS))
   }

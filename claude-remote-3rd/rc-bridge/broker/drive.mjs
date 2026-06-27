@@ -1,9 +1,9 @@
-#!/usr/bin/env node
-// bin/drive.mjs — operator CLI for the running control server (talks to its /_* operator API).
+#!/usr/bin/env bun
+// broker/drive.mjs — operator CLI for the running control server (talks to its /_* operator API).
 //
-//   node bin/drive.mjs state                      # dump environments / sessions / work queue
-//   node bin/drive.mjs queue-work [sessionId]      # queue a work item (orchestrator spawns it on next poll)
-//   node bin/drive.mjs say <sessionId> <text...>   # inject a user turn into a session's inbound SSE stream
+//   bun broker/drive.mjs state                      # dump environments / sessions / work queue
+//   bun broker/drive.mjs queue-work [sessionId]      # queue a work item (orchestrator spawns it on next poll)
+//   bun broker/drive.mjs say <sessionId> <text...>   # inject a user turn into a session's inbound SSE stream
 //
 // Env: PORT (default 8787)
 
@@ -23,10 +23,10 @@ try {
     if (!sid || !words.length) throw new Error('usage: drive.mjs say <sessionId> <text...>')
     console.log(await post('/_say', { session: sid, text: words.join(' ') }))
   } else {
-    console.log('usage:\n  node bin/drive.mjs state\n  node bin/drive.mjs queue-work [sessionId]\n  node bin/drive.mjs say <sessionId> <text...>')
+    console.log('usage:\n  bun broker/drive.mjs state\n  bun broker/drive.mjs queue-work [sessionId]\n  bun broker/drive.mjs say <sessionId> <text...>')
     process.exit(cmd ? 1 : 0)
   }
 } catch (e) {
-  console.error('error:', e.message, `(is bin/server.mjs running on ${BASE}?)`)
+  console.error('error:', e.message, `(is the api server running on ${BASE}?)`)
   process.exit(1)
 }
