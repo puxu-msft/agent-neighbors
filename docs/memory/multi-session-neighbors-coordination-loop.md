@@ -21,4 +21,4 @@ metadata:
 
 **Why:** 比「闷头改 + 提交时才发现冲突」省大量返工；预告 + 快绿提交把共享树的阻塞窗口压到最小。
 
-**How to apply:** 任何共享树多 agent 场景。与 [[git-fine-grained-staging]]（提交隔离的 git 机制）、[[git-commit-per-stage]]（提交节奏）、[[intercom-coordination-expects-reply]]（需确认就带 expects_reply）配套——本条是行为协调侧；命令级的进阶 git 配方（filtered-patch、partial stash、隔离阶梯）见 `avoiding-shared-worktree-conflicts` skill。
+**How to apply:** 任何共享树多 agent 场景。与 [[git-fine-grained-staging]]（提交隔离的 git 机制 + 提交节奏）、[[intercom-coordination-expects-reply]]（需确认就带 expects_reply）配套——本条是行为协调侧；命令级的进阶 git 配方（filtered-patch、partial stash、隔离阶梯）见 `avoiding-shared-worktree-conflicts` skill。

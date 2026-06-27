@@ -10,7 +10,7 @@
 
 - **暂存只用精确 pathspec；绝不对共享树做整树破坏性操作。** 一律 `git add -- <paths>` / `git commit -- <paths>`，**绝不** `git add -A` / `git add .` / `git commit -am`——否则会把别人未提交的改动 sweep 进你的提交。提交前 `git diff --cached --name-status` 验暂存集只含自己的文件。**同理绝不对共享 main 树跑 `git clean -d` / `git restore` / `git reset --hard`**——它们对别人未提交的 WIP 没有 pathspec 安全，会**永久摧毁**同伴的在途改动；确需清理**别用裸 `git stash -u`**（会把同伴未提交 WIP 一并卷进你的 stash）——按 skill 的 partial-stash 配方只藏自己点名的文件，或在自己的 `git worktree` 里做。背景见 [docs/memory/git-fine-grained-staging.md](docs/memory/git-fine-grained-staging.md)。
 
-- **每阶段落绿即提交。** 每完成一个逻辑阶段、构建绿了就用 pathspec 提交（conventional commits），不堆 catch-all、不让半成品 / 红工作树长期挡住别人。背景见 [docs/memory/git-commit-per-stage.md](docs/memory/git-commit-per-stage.md)。
+- **每阶段落绿即提交。** 每完成一个逻辑阶段、构建绿了就用 pathspec 提交（conventional commits），不堆 catch-all、不让半成品 / 红工作树长期挡住别人。背景见 [docs/memory/git-fine-grained-staging.md](docs/memory/git-fine-grained-staging.md)。
 
 - **碰共享文件前先协调。** 开工 `list` 看同伴在改什么、`status` 设自己的任务区域；改共享文件前 `send` 预告要碰的文件 / 区段并确认**零重叠**才动手；需对方确认才闭环时带 `expects_reply: true`（裸消息会被吸收、不回）。共享资源（构建输出目录、`lock` 锁、外部独占资源）即使代码零重叠也要串行化。背景见 [docs/memory/multi-session-neighbors-coordination-loop.md](docs/memory/multi-session-neighbors-coordination-loop.md)、[docs/memory/neighbors-coordination-expects-reply.md](docs/memory/neighbors-coordination-expects-reply.md)。
 
