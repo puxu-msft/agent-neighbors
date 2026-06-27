@@ -1,6 +1,6 @@
 // scenarios/spawn-contract.mjs — wired demo: the control plane + orchestrator spawn a worker, and a STUB worker (in place of `claude`) captures the exact argv + env it was launched with. Proves the poll→spawn glue assembles the bridge worker contract (consumed from the ingress member) byte-for-byte. No billing.
 //
-// Run:  node scenarios/spawn-contract.mjs    (exit 0 = pass)
+// Run:  bun scenarios/spawn-contract.mjs    (exit 0 = pass)
 
 import { spawn } from 'node:child_process'
 import { chmodSync, readFileSync, existsSync, rmSync } from 'node:fs'
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url)) // scenarios/
-const root = join(here, '..') // control/
+const root = join(here, '..') // rc-bridge/
 const PORT = 8801
 const CONTROL = `http://127.0.0.1:${PORT}`
 const DATAPLANE = 'wss://claude-staging.fedstart.com:8788' // the ingress member's approved-host data plane
@@ -29,11 +29,11 @@ async function main() {
   if (existsSync(STUB_OUT)) rmSync(STUB_OUT)
   chmodSync(STUB, 0o755)
 
-  const srv = spawn('node', [join(root, 'bin/server.mjs')], {
+  const srv = spawn('bun', [join(root, 'api/bin.mjs')], {
     env: { ...process.env, PORT: String(PORT), RC_DATAPLANE_WSS: DATAPLANE },
     stdio: ['ignore', 'ignore', 'inherit'],
   })
-  const orch = spawn('node', [join(root, 'bin/orchestrator.mjs')], {
+  const orch = spawn('bun', [join(root, 'broker/bin.mjs')], {
     env: { ...process.env, RC_CONTROL_BASE: CONTROL, RC_CLAUDE: STUB, RC_NODE_EXTRA_CA_CERTS: FAKE_CA, STUB_OUT, RC_POLL_MS: '300' },
     stdio: ['ignore', 'ignore', 'inherit'],
   })

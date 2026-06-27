@@ -16,7 +16,7 @@ import { createWireLog } from '../../ccr-ingress/src/wire-log.mjs'
 import { capabilitySet } from '../../ccr-ingress/src/capabilities/index.mjs'
 import { userTurn } from '../../ccr-ingress/src/protocol.mjs'
 import { spawnWorker } from '../../ccr-ingress/src/spawn.mjs'
-import { createServer } from '../src/server.mjs'
+import { createServer } from '../api/server.mjs'
 
 const HOST = 'claude-staging.fedstart.com'
 const DATA_PORT = 8788

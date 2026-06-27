@@ -35,7 +35,9 @@ export async function handleControlPlane(req, res, ctx) {
 
   // work poll — hand out a queued work item (with a work secret pointing the data plane at us)
   if ((mm = P(/^\/v1\/environments\/([^/]+)\/work\/poll$/)) && m === 'GET') {
-    const work = engine.claimWork(LEASE_MS, Date.now())
+    const now = Date.now()
+    engine.reclaimWork(now)              // recover items whose worker died (lease expired) before dispatching
+    const work = engine.claimWork(LEASE_MS, now)
     if (!work) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end('') // empty body ⇒ CLI treats as "no work" (report 03 §poll)
