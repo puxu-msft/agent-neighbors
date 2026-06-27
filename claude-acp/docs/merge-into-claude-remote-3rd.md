@@ -1,55 +1,52 @@
-# Proposal — merge claude-acp into claude-remote-3rd as a workspace member
+# claude-acp ↔ claude-remote-3rd — relationship, and why claude-acp stays independent
 
-Status: **decision recorded (by the project owner); execution deferred to the claude-remote-3rd
-restructure.** This is input for that restructure's decision-record/spec (owned by the session
-writing claude-remote-3rd's restructure docs), NOT a unilateral move — claude-remote-3rd is being
-actively restructured (Stage 0 `git mv ingress/ → ccr-ingress/` + Bun unification in flight).
+Status: **DECIDED (revised 2026-06-27) — keep claude-acp INDEPENDENT.** Not a member of
+claude-remote-3rd; a separate, independently-publishable sibling that *composes* with it at one
+wire seam. This supersedes the earlier "promote to workspace member" idea (see *Why independent
+wins* below).
 
-## Decision (owner)
+## The relationship
 
-- **Form:** *workspace member*. Move `claude-acp/` under `claude-remote-3rd/` as a sibling of
-  `control/`, `ccr-ingress/`, `sessions/` — **keeping its own `package.json`, build, test, and
-  publish independent**. Co-locate for shared lineage; **do not** code-merge into the impersonators.
-- **Positioning:** *both* — claude-acp stays an **independently publishable** client product
-  (`bunx claude-acp`, neutral-client compat is a hard invariant) **and** is a member of the
-  "Claude interoperability stack" narrative.
-
-## Why this fits (assessment)
-
-- **claude-acp is a different ROLE** from claude-remote-3rd's three members. The latter are
-  **Role-4 backend impersonators** (impersonate Anthropic's *cloud*: `ccr-ingress` data plane,
-  `control` RC control plane, `sessions` Managed-Agents API). claude-acp is the **client/editor-facing
-  ACP front-end** (the adapter an editor spawns; drives Claude *locally* via the Agent SDK). So it
-  joins as a **4th member of a distinct role**, not a 4th impersonator.
-- **They compose, not duplicate.** The only real overlap is the Managed-Agents seam: claude-acp's
+- **Different roles.** claude-remote-3rd's finalized identity is **"one engine, three Role-4
+  backend impersonators"** — `ccr-ingress` (CCR data plane), `control` (RC bridge control plane),
+  `sessions` (Managed-Agents `/v1/sessions`). Its decision record carves members **by which Role-4
+  wire surface each impersonates**, and roles.md states *"all three members of this project are
+  Role 4."* **claude-acp is NOT Role 4** — it is the **client/editor-facing ACP front-end** (the
+  adapter an editor spawns; drives Claude *locally* via the Agent SDK).
+- **They compose, not duplicate.** The only contact point is the Managed-Agents seam: claude-acp's
   **v2 Form-C driver** would consume `claude-remote-3rd/sessions` over the MA wire — making the
-  3-layer stack (editor → ACP → claude-acp → sessions → local binary) intra-repo. v1 has **zero**
-  dependency on claude-remote-3rd.
-- **Independence is intact today:** shipped `src/` has zero cross-repo imports; `files: ["src/"]`;
-  118 tests green; 3 public deps. It can be a workspace member without losing standalone publishability.
+  3-layer stack (editor → ACP → claude-acp → sessions → local binary) runnable intra-repo. **v1 has
+  zero dependency on claude-remote-3rd.**
 
-## Migration steps (mechanical, bounded)
+## Why independent wins (the conflict, resolved)
 
-1. **Sequence after** golden-puma's Stage-0 `git mv`/Bun-unification settles (don't collide with an
-   in-flight tree move). Coordinate via intercom.
-2. `git mv claude-acp claude-remote-3rd/claude-acp` (one move; src/ is self-contained so no import
-   rewrites).
-3. **Fix the outbound relative links** (moved one level deeper → `../` becomes `../../`): ~9 docs
-   reference `../exp/cc-internals`, `../refs/`, `../../exp/managed-agents`, etc. Use the
-   `repo-wide-sweep` skill — `../exp`→`../../exp`, `../refs`→`../../refs`, `../../exp`→`../../../exp`.
-4. **Fix the one code anchor:** `test/fixtures/capture.ts` `REPO = resolve(HERE, "../../..")` →
-   `"../../../.."` (maintainer-only re-capture; not shipped).
-5. **Register the member** in claude-remote-3rd: add claude-acp to the README member table (noting
-   its *distinct role* — ACP front-end, not an impersonator) + ROADMAP; if claude-remote-3rd adopts
-   a Bun workspace, add it to `workspaces` while keeping its own scripts/publish.
-6. **Verify:** `cd claude-remote-3rd/claude-acp && bun test` green (118); `bunx`/`bun src/index.ts`
-   still boots; all moved doc links resolve.
-7. Keep `refs/` and `exp/cc-internals/` where they are (neighbors-root, git-ignored / RE archive);
-   claude-acp keeps *referencing* them — only the relative depth changes.
+Making claude-acp a 4th member would **contradict claude-remote-3rd's own thesis** ("three Role-4
+surfaces" — a vertical cut by impersonated wire). A non-impersonator front-end doesn't fit that
+identity, and claude-remote-3rd's restructure plan correctly **excludes** claude-acp as a member
+(it only touched claude-acp to repoint dangling links — see below). Forcing it in would blur both
+projects. claude-acp's independence is also a concrete asset: self-contained `src/` (zero cross-repo
+imports), `files: ["src/"]`, 118 tests green, 3 public deps, `bunx claude-acp`, neutral-client compat
+as a hard invariant — it stands alone as a publishable product.
 
-## Open coordination
+→ **Decision: keep claude-acp as an independent sibling.** Cross-link the two; don't merge.
 
-- The claude-remote-3rd restructure (decision-record → spec → stage-plans, in progress) should
-  **absorb this as a stage** ("add the ACP front-end member"), sequenced after the ingress→ccr-ingress
-  rename. This doc is the hand-off.
-- No move happens from the claude-acp side unilaterally.
+## What actually changed (no conflict remaining)
+
+- The three RE experiments were promoted into `claude-remote-3rd/{ccr-ingress,control,sessions}`
+  (done). As part of that, the restructure's cross-reference pass repointed claude-acp's MA links
+  `../../exp/managed-agents/` → `../../claude-remote-3rd/sessions/` — those resolve correctly now.
+- No code/test/ownership conflict with claude-acp. The only prior contradiction was *this doc's*
+  "workspace member" proposal, now reconciled to "independent sibling."
+
+## If ever revisited (a future "full interoperability stack" framing)
+
+Should the owner later want one combined repo, the move is mechanical and bounded — kept here as a
+reference, not a plan of record:
+
+1. `git mv claude-acp claude-remote-3rd/claude-acp` (src/ self-contained → no import rewrites).
+2. Re-depth outbound doc links one level (`../exp`→`../../exp`, `../refs`→`../../refs`) with the
+   `repo-wide-sweep` skill; fix `test/fixtures/capture.ts` `REPO = "../../.."` → `"../../../.."`.
+3. Register it in claude-remote-3rd's README **as a distinct-role member** (ACP front-end, not a
+   4th impersonator) — which requires the project to first broaden its "three Role-4 surfaces"
+   thesis. That reframing is the real prerequisite, not the file move.
+4. Verify `bun test` (118) green; `bunx` still boots.
