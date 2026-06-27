@@ -25,7 +25,7 @@
 - Create: `rc-bridge/engine/work-queue.mjs`
 - Test: `rc-bridge/engine/work-queue.test.mjs`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```js
 import { test, expect } from "bun:test";
@@ -55,12 +55,12 @@ test("heartbeat extends a lease so a live worker is not reclaimed", () => {
 });
 ```
 
-- [ ] **Step 2: Run it — expect failure**
+- [x] **Step 2: Run it — expect failure**
 
 Run: `cd rc-bridge && bun test engine/work-queue.test.mjs`
 Expected: FAIL — `createWorkQueue is not defined` / module not found.
 
-- [ ] **Step 3: Implement the minimal queue**
+- [x] **Step 3: Implement the minimal queue**
 
 ```js
 // work-queue.mjs — a lease-reclaiming work queue. Items are enqueued, claimed under
@@ -107,12 +107,12 @@ export function createWorkQueue() {
 }
 ```
 
-- [ ] **Step 4: Run — expect pass**
+- [x] **Step 4: Run — expect pass**
 
 Run: `cd rc-bridge && bun test engine/work-queue.test.mjs`
 Expected: PASS (2 tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- rc-bridge/engine/work-queue.mjs rc-bridge/engine/work-queue.test.mjs
@@ -125,7 +125,7 @@ git commit -m "feat(rc-bridge): lease-reclaiming work-queue (replaces claim-once
 - Create: `rc-bridge/engine/store.mjs`
 - Test: `rc-bridge/engine/store.test.mjs`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```js
 import { test, expect } from "bun:test";
@@ -152,12 +152,12 @@ test("a fresh store on an empty dir starts with the canonical empty shape", () =
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd rc-bridge && bun test engine/store.test.mjs`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement the store**
+- [x] **Step 3: Implement the store**
 
 ```js
 // store.mjs — file-backed JSON persistence for engine state. Durable backend behind
@@ -177,12 +177,12 @@ export function createStore(dataDir) {
 }
 ```
 
-- [ ] **Step 4: Run — expect pass**
+- [x] **Step 4: Run — expect pass**
 
 Run: `cd rc-bridge && bun test engine/store.test.mjs`
 Expected: PASS (2 tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- rc-bridge/engine/store.mjs rc-bridge/engine/store.test.mjs
@@ -195,7 +195,7 @@ git commit -m "feat(rc-bridge): file-backed engine store (survives restart, ADR-
 - Create: `rc-bridge/engine/work.mjs` (copied verbatim from `control/src/work.mjs`)
 - Test: `rc-bridge/engine/work.test.mjs`
 
-- [ ] **Step 1: Write the byte-pinning test FIRST (field order is load-bearing)**
+- [x] **Step 1: Write the byte-pinning test FIRST (field order is load-bearing)**
 
 ```js
 import { test, expect } from "bun:test";
@@ -214,21 +214,21 @@ test("spawnFieldsFor emits the exact bridge worker contract keys", () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd rc-bridge && bun test engine/work.test.mjs`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Copy `control/src/work.mjs` verbatim to `rc-bridge/engine/work.mjs`**
+- [x] **Step 3: Copy `control/src/work.mjs` verbatim to `rc-bridge/engine/work.mjs`**
 
 Copy the file unchanged. The field order is load-bearing (the bridge worker contract reads positionally) and is guaranteed only by the fixed literal-construction order in `work.mjs` — the existing `control` spawn-contract asserts field *values*, not key order, so the byte-pinning test in Step 1 is *new, stronger* coverage, not a pre-existing assertion. Preserve the construction order exactly. Do NOT delete `control/src/work.mjs` yet — Stage 2 removes it when `control` migrates.
 
-- [ ] **Step 4: Run — expect pass**
+- [x] **Step 4: Run — expect pass**
 
 Run: `cd rc-bridge && bun test engine/work.test.mjs`
 Expected: PASS (2 tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- rc-bridge/engine/work.mjs rc-bridge/engine/work.test.mjs
@@ -241,7 +241,7 @@ git commit -m "feat(rc-bridge): bring work-secret/spawn-fields builders into eng
 - Create: `rc-bridge/engine/index.mjs`
 - Test: `rc-bridge/engine/index.test.mjs`
 
-- [ ] **Step 1: Write the failing test (the restart-resume acceptance criterion)**
+- [x] **Step 1: Write the failing test (the restart-resume acceptance criterion)**
 
 ```js
 import { test, expect } from "bun:test";
@@ -273,12 +273,12 @@ test("a reclaimed work item is re-claimable through the engine", () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd rc-bridge && bun test engine/index.test.mjs`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement `createEngine` composing store + queue, autosaving**
+- [x] **Step 3: Implement `createEngine` composing store + queue, autosaving**
 
 ```js
 // index.mjs — the rc-bridge engine: persisted environment/session state + a
@@ -310,12 +310,12 @@ export function createEngine(dataDir) {
 }
 ```
 
-- [ ] **Step 4: Run — expect pass**
+- [x] **Step 4: Run — expect pass**
 
 Run: `cd rc-bridge && bun test engine/`
 Expected: PASS (all engine tests: work-queue, store, work, index).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- rc-bridge/engine/index.mjs rc-bridge/engine/index.test.mjs
@@ -327,7 +327,7 @@ git commit -m "feat(rc-bridge): compose engine (persisted state + reclaim queue,
 **Files:**
 - Create: `rc-bridge/package.json`
 
-- [ ] **Step 1: Create the package**
+- [x] **Step 1: Create the package**
 
 ```json
 {
@@ -341,12 +341,12 @@ git commit -m "feat(rc-bridge): compose engine (persisted state + reclaim queue,
 }
 ```
 
-- [ ] **Step 2: Run the whole engine suite via the package script**
+- [x] **Step 2: Run the whole engine suite via the package script**
 
 Run: `cd rc-bridge && bun test`
 Expected: PASS (all engine tests green).
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add -- rc-bridge/package.json
@@ -355,6 +355,6 @@ git commit -m "chore(rc-bridge): package.json + bun test wiring"
 
 ### Stage 1 exit criteria / 退出判据
 
-- [ ] `cd rc-bridge && bun test` green — work-queue (reclaim + heartbeat), store (restart), work (byte-pinned), engine (restart-resume + reclaim) all pass.
-- [ ] `control/` untouched and still green (`cd control && bun test-selfcheck.mjs`) — engine is additive; migration onto it is Stage 2.
-- [ ] Lease-reclaim and persistence acceptance criteria from spec §3.2 demonstrably tested.
+- [x] `cd rc-bridge && bun test` green — work-queue (reclaim + heartbeat), store (restart), work (byte-pinned), engine (restart-resume + reclaim) all pass.
+- [x] `control/` untouched and still green (`cd control && bun test-selfcheck.mjs`) — engine is additive; migration onto it is Stage 2.
+- [x] Lease-reclaim and persistence acceptance criteria from spec §3.2 demonstrably tested.
