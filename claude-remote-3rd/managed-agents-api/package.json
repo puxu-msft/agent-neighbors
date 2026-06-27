@@ -1,5 +1,5 @@
 {
-  "name": "ccm-3rd-ma-backend",
+  "name": "managed-agents-api",
   "private": true,
   "type": "module",
   "scripts": {
