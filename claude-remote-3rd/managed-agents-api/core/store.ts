@@ -69,4 +69,12 @@ export class Store {
     const start = opts.page * opts.limit;
     return log.slice(start, start + opts.limit);
   }
+
+  listAgents({ limit, page }: { limit: number; page: number }): AgentObj[] {
+    return [...this.agents.values()].slice(page * limit, page * limit + limit);
+  }
+
+  listSessions({ limit, page }: { limit: number; page: number }): SessionObj[] {
+    return [...this.sessions.values()].slice(page * limit, page * limit + limit);
+  }
 }

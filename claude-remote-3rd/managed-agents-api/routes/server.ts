@@ -60,6 +60,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       return a ? Response.json(a) : ERR(404, "not_found_error", "agent not found");
     }
 
+    if (m === "GET" && p === "/v1/agents") {
+      const limit = Number(url.searchParams.get("limit") ?? "100");
+      const page = Number(url.searchParams.get("page") ?? "0");
+      return Response.json({ data: store.listAgents({ limit, page }) });
+    }
+
     if (m === "POST" && p === "/v1/environments") {
       const b = (await readJson(req)) ?? {};
       const obj: EnvObj = {
@@ -153,6 +159,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "GET" && mm) {
       const s = store.getSession(mm[1]);
       return s ? Response.json(s) : ERR(404, "not_found_error", "session not found");
+    }
+
+    if (m === "GET" && p === "/v1/sessions") {
+      const limit = Number(url.searchParams.get("limit") ?? "100");
+      const page = Number(url.searchParams.get("page") ?? "0");
+      return Response.json({ data: store.listSessions({ limit, page }) });
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/archive$/);
