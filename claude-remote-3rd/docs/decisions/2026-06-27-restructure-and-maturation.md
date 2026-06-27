@@ -250,9 +250,9 @@ engine 内部规范模型是 `managed-agents-2026-04-01`。版本差异在边界
 
 所有成员跑在 Bun 上。把 `control` 残留的 `node test-selfcheck.mjs` 路径从 Node 迁出。
 
-**Why / 为何：** Low risk and partly proven — the heavy joint E2E already runs under Bun (`#!/usr/bin/env bun`, "control's server (node:http; bun runs it)"); control's only Node APIs are `node:{child_process,crypto,http}`, all Bun-compatible.
+**Why / 为何：** Low risk and partly proven — the heavy joint E2E already runs under Bun (`#!/usr/bin/env bun`, "control's server (node:http; bun runs it)"). The Node APIs `control` uses (`node:{child_process,crypto,http,url,path,fs,os}`) are all Bun-compatible. The `node` invocations to switch are control's 4 `package.json` scripts **plus** the in-scenario `spawn('node', …)` calls in `scenarios/{spawn-contract,e2e-joint}.mjs` — enumerated in Stage 2, not a single call.
 
-低风险且半数已验证——重路径联合 E2E 已在 Bun 下跑（`#!/usr/bin/env bun`、"control's server （node:http; bun runs it）"）;control 仅用 `node:{child_process,crypto,http}`，全 Bun 兼容。
+低风险且半数已验证——重路径联合 E2E 已在 Bun 下跑（`#!/usr/bin/env bun`、"control's server （node:http; bun runs it）"）。`control` 用到的 Node API（`node:{child_process,crypto,http,url,path,fs,os}`）全 Bun 兼容。需切的 `node` 调用是 control 的 4 个 `package.json` 脚本**加上** `scenarios/{spawn-contract,e2e-joint}.mjs` 里的 `spawn('node', …)`——Stage 2 逐一列出,非单一调用。
 
 **Rejected / 被否：** Keeping `control` on Node.
 

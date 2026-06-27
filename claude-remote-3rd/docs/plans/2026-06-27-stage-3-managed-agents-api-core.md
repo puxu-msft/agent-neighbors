@@ -91,6 +91,10 @@ Expected: FAIL — `Store` takes no dir / does not persist.
 
 In `core/store.ts`, accept an optional `dataDir`; when present, load the four Maps from `join(dataDir, "ma-catalog.json")` on construct and write them on every mutation (`putAgent/putEnv/putSession/appendEvent`). When absent, behave exactly as today (pure in-memory) so the existing suite is untouched.
 
+- [ ] **Step 3b: Thread `dataDir` through `buildServer` so persistence is reachable via the API (not just the bare Store)**
+
+The real `buildServer(opts)` signature is `{ claudeArgv, salt? }` and constructs `new Store()` internally. Widen it to `{ claudeArgv, salt?, dataDir?, engine? }` (the `engine?` is consumed in Stage 4's dispatch) and pass `dataDir` into `new Store(dataDir)`. Add a server-level restart test: `buildServer({ claudeArgv: [], dataDir })` → create an agent → a fresh `buildServer({ claudeArgv: [], dataDir })` → `GET /v1/agents/{id}` still returns it. Without this, spec §3.3(c) "catalog persisted across restart" is only proven on the bare `Store`, never through the running API.
+
 - [ ] **Step 4: Run — expect pass; then the full suite**
 
 Run: `cd managed-agents-api && bun test test/store.persist.test.ts && bun test`

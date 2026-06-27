@@ -29,7 +29,10 @@
 mkdir -p rc-bridge/broker
 git mv control/src/orchestrator.mjs rc-bridge/broker/orchestrator.mjs
 git mv control/bin/orchestrator.mjs rc-bridge/broker/bin.mjs
+git mv control/bin/drive.mjs rc-bridge/broker/drive.mjs   # operator CLI: state|queue-work|say
 ```
+
+After moving, in `rc-bridge/broker/drive.mjs` rewrite any `../src/…` import to the new `rc-bridge/api/…` location, and switch its shebang/scripts from `node` to `bun`.
 
 - [ ] **Step 2: Fix the spawn import path depth**
 
@@ -64,6 +67,7 @@ git commit -m "refactor(rc-bridge): move orchestrator -> broker/, add heartbeat 
 mkdir -p rc-bridge/api
 git mv control/src/control-plane.mjs rc-bridge/api/control-plane.mjs
 git mv control/src/server.mjs rc-bridge/api/server.mjs
+git mv control/bin/server.mjs rc-bridge/api/bin.mjs        # listen() entry; rewrite ../src/server.mjs import; switch node->bun
 git mv control/src/http-util.mjs rc-bridge/api/http-util.mjs
 git mv control/src/log.mjs rc-bridge/api/log.mjs
 ```
@@ -75,6 +79,10 @@ In `rc-bridge/api/control-plane.mjs`, replace imports from `./state.mjs` and `./
 - [ ] **Step 3: Rewire the server composition (drop the data plane)**
 
 In `rc-bridge/api/server.mjs`, remove the `handleDataPlane` import and its dispatch (the data plane is `ccr-ingress` now, ADR-016). Compose `operator → control-plane → 404`. Construct one `engine` (with a `dataDir`) at startup and thread it through `ctx`.
+
+- [ ] **Step 4: Export a `fetch`-style handler for co-mount (Stage 5 depends on it)**
+
+The current server is `node:http` `(req, res)`-style. Stage 5's one-server co-mount needs a Bun-`fetch` adapter. Add an exported `handleRcBridge(req: Request, ctx: { engine }): Promise<Response | null>` that runs the same operator + control-plane routing against a `Request` and returns a `Response` when it owns the route, or `null` to fall through to `managed-agents-api`. Implement the existing `(req,res)` `listen()` path in terms of this handler (or keep both, sharing the routing core) so standalone and co-mount agree. Without this export Stage 5 cannot co-mount the two adapters.
 
 - [ ] **Step 4: Commit (still red until operator moves — that's Task 2.3)**
 
@@ -112,6 +120,10 @@ git commit -m "refactor(rc-bridge): move operator -> api/, inject via ccr-ingres
 ```
 
 ### Task 2.4: Delete the superseded `control` modules
+
+> **PREREQUISITE — run AFTER Task 2.5.** `control/test-selfcheck.mjs` imports `pushClientEvent` from `./src/data-plane.mjs` and `session` from `./src/state.mjs`; the operator self-check Tiers also use them. Deleting the trio before Task 2.5 moves+rewires those consumers would leave the tree red and the guard grep below would still match them. Execute Task 2.5 first, confirm its grep is clean, then return here.
+>
+> **前置——在 Task 2.5 之后执行。** `control/test-selfcheck.mjs` 从 `./src/data-plane.mjs` import `pushClientEvent`、从 `./src/state.mjs` import `session`;operator 自检各 Tier 也用它们。在 Task 2.5 移动+重接这些消费方之前删除三件套会让树变红、下面的守门 grep 仍会命中。先执行 Task 2.5、确认其 grep 干净,再回到此处。
 
 **Files:**
 - Delete: `control/src/data-plane.mjs`, `control/src/state.mjs`, `control/src/work.mjs`
@@ -151,7 +163,7 @@ git mv control/test-stub-worker.mjs rc-bridge/test-stub-worker.mjs
 
 - [ ] **Step 2: Rewire their imports to engine + ccr-ingress + api**
 
-In the moved files, repoint: the spawn/transport/protocol/capabilities/wire-log imports to `../ccr-ingress/src/…` (depth now one-up from `rc-bridge/`); the spawn-fields builder import to `./engine/work.mjs`; the control-plane/server to `./api/…`; the `engine` to `./engine/index.mjs` with a temp `dataDir`.
+In the moved files, repoint: the spawn/transport/protocol/capabilities/wire-log imports to `../ccr-ingress/src/…` (depth now one-up from `rc-bridge/`); the spawn-fields builder import to `./engine/work.mjs`; the control-plane/server to `./api/…`; the `engine` to `./engine/index.mjs` with a temp `dataDir`. **Also switch the in-scenario `spawn('node', …)` calls** — `spawn-contract.mjs` and `e2e-joint.mjs` launch `bin/server.mjs`/`bin/orchestrator.mjs` as `node` subprocesses; change `'node'` → `'bun'` and the paths to the new `rc-bridge/{api/bin.mjs, broker/bin.mjs}` locations (ADR-011). Rewrite `test-selfcheck.mjs`'s `pushClientEvent`/`session` imports off the deleted modules to the engine + the `ccr-ingress` push.
 
 - [ ] **Step 3: Run the byte-level spawn-contract self-check (no billing)**
 

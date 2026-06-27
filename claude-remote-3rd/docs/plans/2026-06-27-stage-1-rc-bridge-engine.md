@@ -221,7 +221,7 @@ Expected: FAIL — module not found.
 
 - [ ] **Step 3: Copy `control/src/work.mjs` verbatim to `rc-bridge/engine/work.mjs`**
 
-Copy the file unchanged (the field order and `b64urlJson` are byte-asserted by control's spawn-contract; preserve exactly). Do NOT delete `control/src/work.mjs` yet — Stage 2 removes it when `control` migrates.
+Copy the file unchanged. The field order is load-bearing (the bridge worker contract reads positionally) and is guaranteed only by the fixed literal-construction order in `work.mjs` — the existing `control` spawn-contract asserts field *values*, not key order, so the byte-pinning test in Step 1 is *new, stronger* coverage, not a pre-existing assertion. Preserve the construction order exactly. Do NOT delete `control/src/work.mjs` yet — Stage 2 removes it when `control` migrates.
 
 - [ ] **Step 4: Run — expect pass**
 

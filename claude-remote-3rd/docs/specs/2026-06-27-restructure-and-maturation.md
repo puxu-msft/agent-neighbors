@@ -104,6 +104,8 @@ Old → new, file-level. The only cross-module code coupling is `control → ing
 | `control/src/control-plane.mjs` | `rc-bridge/api/` | move (RC-native HTTP) |
 | `control/src/{server,operator,http-util,log}.mjs` | `rc-bridge/api/` | move; server drops data-plane wiring |
 | `control/src/orchestrator.mjs` + `control/bin/orchestrator.mjs` | `rc-bridge/broker/` | move; rewrite `../../ingress/src/spawn.mjs` → `../../ccr-ingress/src/spawn.mjs` |
+| `control/bin/server.mjs` | `rc-bridge/api/bin.mjs` | move; rewrite `../src/server.mjs` import; switch `node`→`bun` |
+| `control/bin/drive.mjs` | `rc-bridge/broker/drive.mjs` | move (operator CLI: state/queue-work/say); switch `node`→`bun` |
 | `control/src/data-plane.mjs` | **delete** | subsumed by `ccr-ingress` (ADR-016) |
 | `control/scenarios/{e2e-joint,spawn-contract}.mjs` | `rc-bridge/scenarios/` | move; rewrite all 6 `../../ingress/...` imports + cert path → `ccr-ingress` |
 | `control/test-selfcheck.mjs`, `test-stub-worker.mjs` | `rc-bridge/` | move; rewrite `../ingress/src/spawn.mjs` → `../ccr-ingress/src/spawn.mjs` |
@@ -125,17 +127,21 @@ Old → new, file-level. The only cross-module code coupling is `control → ing
 
 **版本兼容（ADR-009/010）。** engine 与 routes 只说 2026-04 规范模型。`api-compat/` 是唯一读 `anthropic-beta`、把非规范 req/resp 形状与规范互相映射的地方。今日它是 identity 直通，带一个 `register(version, {toCanonical, fromCanonical})` 点和「每登记版本一个契约测试」。我们**不**预先枚举 `2025-11` 的 delta；只在真客户端 choke 时加分支。`rc-bridge/api` 本身就是单版本 `2025-11` 边，无需子缝。
 
-**Persistence (ADR-013).** Both `rc-bridge/engine` state and `managed-agents-api/core` catalog persist across restart. The store interface stays the repository shape (`put`/`get`/`list`/`delete`); the durable backend is a single small adapter behind it (file-backed JSON is acceptable for "preliminary mature" — the point is survival across restart, not scale). In-memory stays available for tests via the same interface.
+**Persistence (ADR-013).** Both `rc-bridge/engine` state and `managed-agents-api/core` catalog persist across restart. Each store keeps its own shape (see the Store-shape correction below — they are not one uniform interface); the durable backend behind each is a single small file-backed JSON adapter (acceptable for "preliminary mature" — survival across restart, not scale). In-memory stays the default for tests so existing suites are untouched.
 
-**持久化（ADR-013）。** `rc-bridge/engine` 状态与 `managed-agents-api/core` 目录都跨重启持久化。store 接口保持 repository 形状（`put`/`get`/`list`/`delete`）；持久后端是其背后一个小 adapter（文件 JSON 对「初步成熟」可接受——重点是扛重启、不是规模）。内存版经同一接口仍供测试用。
+**持久化（ADR-013）。** `rc-bridge/engine` 状态与 `managed-agents-api/core` 目录都跨重启持久化。每个 store 保持自己的形状（见下方 Store 形状更正——它们不是一个统一接口）；各自背后的持久后端是一个小的文件 JSON adapter（对「初步成熟」可接受——扛重启、不是规模）。测试默认内存，既有套件不动。
 
 **Testing & oracles.** Each member keeps its own oracle (no aggregate runner): `ccr-ingress` — byte-guard self-check; `rc-bridge` — spawn-contract byte self-check + real-worker joint E2E; `managed-agents-api` — official `@anthropic-ai/sdk` suite. New maturity features ship TDD: lease-reclaim, persistence-across-restart, list/pagination, referential-integrity rejection, and the `bridge-driver` real-turn each get a failing test first. The `api-compat` seam gets a contract test per registered version.
 
 **测试与 oracle。** 每个成员保留自己的 oracle（无聚合 runner）：`ccr-ingress`——字节守门自检；`rc-bridge`——spawn-契约字节自检 + 真 worker 联合 E2E；`managed-agents-api`——官方 `@anthropic-ai/sdk` 套件。新成熟度特性走 TDD：租约回收、跨重启持久化、list/分页、引用完整性拒绝、`bridge-driver` 真回合各自先写失败测试。`api-compat` 缝按登记版本各配一个契约测试。
 
-**Runtime (ADR-011).** All members on Bun. `node:{child_process,crypto,http}` are Bun-compatible; only `control`'s `node test-selfcheck.mjs` invocation needs switching to `bun`.
+**Runtime (ADR-011).** All members on Bun. The Node APIs `control` actually uses — `node:{child_process,crypto,http,url,path,fs,os}` — are all Bun-compatible. The `node` invocations to switch are: `control/package.json`'s 4 scripts (`start`/`orchestrator`/`drive`/`test-selfcheck`) **and** the in-scenario `spawn('node', …)` calls in `control/scenarios/{spawn-contract,e2e-joint}.mjs` (these spawn `bin/server.mjs`/`bin/orchestrator.mjs` as `node` subprocesses). Stage 2 enumerates and switches all of them.
 
-**运行时（ADR-011）。** 所有成员跑 Bun。`node:{child_process,crypto,http}` 与 Bun 兼容；只有 `control` 的 `node test-selfcheck.mjs` 调用需切到 `bun`。
+**运行时（ADR-011）。** 所有成员跑 Bun。`control` 实际用到的 Node API——`node:{child_process,crypto,http,url,path,fs,os}`——全 Bun 兼容。需切的 `node` 调用是:`control/package.json` 的 4 个脚本（`start`/`orchestrator`/`drive`/`test-selfcheck`）**以及** `control/scenarios/{spawn-contract,e2e-joint}.mjs` 里的 `spawn('node', …)`（它们把 `bin/server.mjs`/`bin/orchestrator.mjs` 作 `node` 子进程 spawn）。Stage 2 逐一列出并切换。
+
+**Store shape (correction).** The two stores are NOT a single `put/get/list/delete` repository — they have distinct shapes the spec earlier overstated: `rc-bridge/engine` store is `createStore(dataDir) → { state, save }` (raw persisted state the engine mutates), while `managed-agents-api/core` store is the typed `Store` class (`putAgent/getAgent/…/listAgents/listSessions`). Both gain file-backed persistence behind their own shape; they share the *durability mechanism* (file-backed JSON, in-memory default for tests), not one interface.
+
+**Store 形状（更正）。** 两个 store **不是**单一 `put/get/list/delete` repository——它们形状不同（本规格早先夸大了）:`rc-bridge/engine` store 是 `createStore(dataDir) → { state, save }`（engine 直接改的原始持久状态），`managed-agents-api/core` store 是类型化 `Store` 类（`putAgent/getAgent/…/listAgents/listSessions`）。两者各按自己的形状加文件持久化;它们共享的是*持久化机制*（文件 JSON、测试默认内存），不是同一接口。
 
 ## 6. One-server composition / 单 server 组合
 
