@@ -2,14 +2,14 @@
 
 Dedicated home for the **explicit design decisions** behind `claude-remote-3rd`. Decisions are recorded as ADRs; the **stability vs. churn** of each is a first-class audit signal and a roadmap input (a decision that keeps being revised marks an unstable design area; one that holds is trusted foundation).
 
-`claude-remote-3rd` 背后**显式设计决策**的专属之家。决策以 ADR 记录;每条的**稳定 vs 反复**是一等审核信号与路线图输入(反复被修订的决策标记不稳定设计区;站得住的是可信地基)。
+`claude-remote-3rd` 背后**显式设计决策**的专属之家。决策以 ADR 记录；每条的**稳定 vs 反复**是一等审核信号与路线图输入（反复被修订的决策标记不稳定设计区；站得住的是可信地基）。
 
 ## Records / 记录
 
-- [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) — the restructure (`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`) and maturation to a preliminary-mature, durable third-party remote stack. 15 ADRs + a stability dashboard. / 重构(`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`)与成熟化为初步成熟、持久的第三方远端栈。15 条 ADR + 稳定性仪表盘。
+- [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) — the restructure (`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`) and maturation to a preliminary-mature, durable third-party remote stack. 15 ADRs + a stability dashboard. / 重构（`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`）与成熟化为初步成熟、持久的第三方远端栈。15 条 ADR + 稳定性仪表盘。
 
 ## Discipline / 纪律
 
 When a future change touches a recorded decision, **append a changelog entry and bump its revision count in the dashboard** — never silently rewrite a decision in place. New initiatives get a new dated record file listed above.
 
-未来改动触及某记录决策时,**追加变更日志并在仪表盘累加修订计数**——绝不就地无声重写。新议题新建一份带日期的记录文件、登记在上。
+未来改动触及某记录决策时，**追加变更日志并在仪表盘累加修订计数**——绝不就地无声重写。新议题新建一份带日期的记录文件、登记在上。
