@@ -24,21 +24,21 @@
 **Files:**
 - Move: `ingress/**` → `ccr-ingress/**`
 
-- [ ] **Step 1: Verify the baseline self-check is green BEFORE moving**
+- [x] **Step 1: Verify the baseline self-check is green BEFORE moving**
 
 Run: `cd ingress && bun test-selfcheck.mjs`
 Expected: PASS (3-tier byte guard green). Record the output; it is the oracle for "no behavior change".
 
-- [ ] **Step 2: Rename the directory with git mv (preserves history)**
+- [x] **Step 2: Rename the directory with git mv (preserves history)**
 
 Run: `git mv ingress ccr-ingress`
 
-- [ ] **Step 3: Verify internal imports survived (they are all relative)**
+- [x] **Step 3: Verify internal imports survived (they are all relative)**
 
 Run: `cd ccr-ingress && bun test-selfcheck.mjs`
 Expected: PASS — identical output to Step 1. If it fails, an import used an absolute/cross path; fix it to relative before continuing.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add -- ccr-ingress ingress
@@ -50,16 +50,16 @@ git commit -m "refactor: rename ingress member to ccr-ingress (ADR-007)"
 **Files:**
 - Modify: `ccr-ingress/package.json`
 
-- [ ] **Step 1: Update name + scripts**
+- [x] **Step 1: Update name + scripts**
 
 In `ccr-ingress/package.json`: set `"name": "ccr-ingress"` (was `ccr-third-party-ingress`); ensure every script uses `bun` (the `ingress`/`drive` scripts already do — confirm no `node ` invocation remains).
 
-- [ ] **Step 2: Verify scripts run under Bun**
+- [x] **Step 2: Verify scripts run under Bun**
 
 Run: `cd ccr-ingress && bun test-selfcheck.mjs`
 Expected: PASS.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add -- ccr-ingress/package.json
@@ -73,29 +73,29 @@ git commit -m "chore: rename ccr-ingress package, confirm Bun scripts (ADR-011)"
 - Modify: `control/test-selfcheck.mjs:17,51`
 - Modify: `control/scenarios/e2e-joint.mjs:14-18,26,47`
 
-- [ ] **Step 1: Rewrite the runtime import in orchestrator**
+- [x] **Step 1: Rewrite the runtime import in orchestrator**
 
 In `control/src/orchestrator.mjs`, change `'../../ingress/src/spawn.mjs'` → `'../../ccr-ingress/src/spawn.mjs'`.
 
-- [ ] **Step 2: Rewrite the test-selfcheck import + log string**
+- [x] **Step 2: Rewrite the test-selfcheck import + log string**
 
 In `control/test-selfcheck.mjs`: `'../ingress/src/spawn.mjs'` → `'../ccr-ingress/src/spawn.mjs'` (line 17), and the log text `../ingress/src/spawn.mjs` → `../ccr-ingress/src/spawn.mjs` (line 51).
 
-- [ ] **Step 3: Rewrite the 5 e2e-joint imports + cert dir + error string**
+- [x] **Step 3: Rewrite the 5 e2e-joint imports + cert dir + error string**
 
 In `control/scenarios/e2e-joint.mjs`, replace all `../../ingress/` with `../../ccr-ingress/` (the 5 `import` lines 14-18, the `CERT_DIR` URL line 26, and the error-message path line 47).
 
-- [ ] **Step 4: Verify control still passes (it now consumes ccr-ingress)**
+- [x] **Step 4: Verify control still passes (it now consumes ccr-ingress)**
 
 Run: `cd control && bun test-selfcheck.mjs && bun scenarios/spawn-contract.mjs`
 Expected: both PASS — control consumes the renamed member transparently.
 
-- [ ] **Step 5: Grep for any stray `ingress/` reference in control**
+- [x] **Step 5: Grep for any stray `ingress/` reference in control**
 
 Run: `grep -rnE "(\.\./)+ingress/" control/ || echo CLEAN`
 Expected: `CLEAN` (no remaining old-path references).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -- control/src/orchestrator.mjs control/test-selfcheck.mjs control/scenarios/e2e-joint.mjs
@@ -108,20 +108,20 @@ git commit -m "refactor: rewire control to consume ccr-ingress (renamed from ing
 - Modify: `control/README.md:4,6,14,16`
 - Modify: `ccr-ingress/README.md` (any self-references), and `ingress/README.md`'s old `../control/` link if present
 
-- [ ] **Step 1: Rewrite control/README links**
+- [x] **Step 1: Rewrite control/README links**
 
 In `control/README.md`, replace `../ingress/` → `../ccr-ingress/` (4 occurrences: lines 4,6,14,16).
 
-- [ ] **Step 2: Fix ccr-ingress/README self-name**
+- [x] **Step 2: Fix ccr-ingress/README self-name**
 
 In `ccr-ingress/README.md`, replace any `ingress/`-as-this-member phrasing with `ccr-ingress/`; keep cross-link `../control/` for now (control renames in Stage 2).
 
-- [ ] **Step 3: Verify no broken relative links to the old name remain in these two files**
+- [x] **Step 3: Verify no broken relative links to the old name remain in these two files**
 
 Run: `grep -rnE "\]\((\.\./)*ingress/" ccr-ingress/README.md control/README.md || echo CLEAN`
 Expected: `CLEAN`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add -- control/README.md ccr-ingress/README.md
@@ -134,7 +134,7 @@ git commit -m "docs: update member README links for ccr-ingress rename"
 
 ### Stage 0 exit criteria / 退出判据
 
-- [ ] `cd ccr-ingress && bun test-selfcheck.mjs` green (byte-identical to baseline).
-- [ ] `cd control && bun test-selfcheck.mjs && bun scenarios/spawn-contract.mjs` green.
-- [ ] `grep -rnE "(\.\./)+ingress/" control/ ccr-ingress/` returns nothing.
-- [ ] One data plane exists in code under `ccr-ingress/`; `control/src/data-plane.mjs` still present (its removal is Stage 2, ADR-016).
+- [x] `cd ccr-ingress && bun test-selfcheck.mjs` green (byte-identical to baseline).
+- [x] `cd control && bun test-selfcheck.mjs && bun scenarios/spawn-contract.mjs` green.
+- [x] `grep -rnE "(\.\./)+ingress/" control/ ccr-ingress/` returns nothing.
+- [x] One data plane exists in code under `ccr-ingress/`; `control/src/data-plane.mjs` still present (its removal is Stage 2, ADR-016).
