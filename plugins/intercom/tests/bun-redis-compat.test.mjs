@@ -64,7 +64,7 @@ t('set: sAdd / sMembers / sIsMember / sCard / sRem', async () => {
   eq(await bun.sRem(NS + 'set', 'a'), await nod.sRem(NS + 'set2', 'a'))
 })
 
-t('hash: hSet / hGet / hGetAll / hGetAll-empty / hSetNX / hmGet / hExists / hDel', async () => {
+t('hash: hSet / hGet / hGetAll / hGetAll-empty / hSetNX / hmGet / hKeys / hLen / hExists / hDel', async () => {
   await bun.hSet(NS + 'h', 'f1', 'v1'); await nod.hSet(NS + 'h2', 'f1', 'v1')
   eq(await bun.hGet(NS + 'h', 'f1'), await nod.hGet(NS + 'h2', 'f1'))
   eq(await bun.hGetAll(NS + 'h'), await nod.hGetAll(NS + 'h2'))
@@ -72,6 +72,9 @@ t('hash: hSet / hGet / hGetAll / hGetAll-empty / hSetNX / hmGet / hExists / hDel
   eq(await bun.hSetNX(NS + 'h', 'f2', 'v2'), await nod.hSetNX(NS + 'h2', 'f2', 'v2')) // 新 → true
   eq(await bun.hSetNX(NS + 'h', 'f1', 'zzz'), await nod.hSetNX(NS + 'h2', 'f1', 'zzz')) // 存在 → false
   eq(await bun.hmGet(NS + 'h', ['f1', 'f2', 'fx']), await nod.hmGet(NS + 'h2', ['f1', 'f2', 'fx']))
+  eq([...await bun.hKeys(NS + 'h')].sort(), [...await nod.hKeys(NS + 'h2')].sort()) // 字段名集(顺序无关)
+  eq(await bun.hLen(NS + 'h'), await nod.hLen(NS + 'h2')) // 2（数字）
+  eq(await bun.hLen(NS + 'noh'), await nod.hLen(NS + 'noh2')) // 缺键 → 0
   eq(await bun.hExists(NS + 'h', 'f1'), await nod.hExists(NS + 'h2', 'f1'))
   eq(await bun.hExists(NS + 'h', 'fx'), await nod.hExists(NS + 'h2', 'fx'))
   eq(await bun.hDel(NS + 'h', 'f1'), await nod.hDel(NS + 'h2', 'f1'))

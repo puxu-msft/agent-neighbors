@@ -25,7 +25,7 @@ Covers the node-redis surface used in practice (extend as needed — the passthr
 - **scripting/scan**: `eval({keys,arguments})`, `evalSha`, `scanIterator({MATCH,COUNT,TYPE})`
 - **strings/keys**: `get`, `set` (+EX/PX/NX/XX), `del`, `exists`, `expire`, `flushDb`, `configSet`
 - **sets**: `sAdd`, `sRem`, `sMembers`, `sIsMember`, `sCard`
-- **hashes**: `hGet`, `hSet` (field-value or object), `hSetNX`, `hGetAll`, `hmGet`, `hDel`, `hExists`
+- **hashes**: `hGet`, `hSet` (field-value or object), `hSetNX`, `hGetAll`, `hmGet`, `hKeys`, `hLen`, `hDel`, `hExists`
 - **sorted sets**: `zAdd`, `zRangeByScore`, `zRangeWithScores`
 
 ## Pub/Sub limitation (important)

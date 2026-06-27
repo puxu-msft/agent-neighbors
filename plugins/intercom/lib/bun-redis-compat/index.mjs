@@ -108,6 +108,8 @@ function wrap(client, url) {
     async hmGet(k, fs) { return client.send('HMGET', [k, ...fs]) },
     async hDel(k, f) { return client.send('HDEL', [k, ...(Array.isArray(f) ? f : [f])]) },
     async hExists(k, f) { return asBool(await client.send('HEXISTS', [k, f])) },
+    async hKeys(k) { return client.send('HKEYS', [k]) }, // 字段名数组(同 node-redis)
+    async hLen(k) { return Number(await client.send('HLEN', [k])) },
 
     // ── 有序集 ────────────────────────────────────────────────
     async zAdd(k, members) {

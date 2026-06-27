@@ -111,6 +111,37 @@ t('addMemberWithBaseline：真新增写基线+反向、重复 add 不重写基�
   assert.equal(await rs().readWatermark('s-x', 'dev'), max, '重复 add 不重写基线（不回退到 0）')
 })
 
+// ── 成员 record（HASH payload）+ join_ts + SET→HASH 迁移 ──
+t('memberRecords：真 add 的成员带 join_ts（非0 时间戳，单一来源 addMemberWithBaseline）', async () => {
+  await rs().register('dev')
+  await rs().addMemberWithBaseline('dev', 's-x')
+  const recs = await rs().memberRecords('dev')
+  assert.equal(recs.length, 1)
+  assert.equal(recs[0].sid, 's-x')
+  assert.ok(recs[0].join_ts > 0, 'addMemberWithBaseline 内部记真 join_ts')
+})
+
+t('members SET→HASH 迁移：种旧 SET → migrate → HASH 成员保全、join_ts=0、幂等', async () => {
+  const c = await getRedisClient()
+  const ns = redisPrefix()
+  const mkey = `${ns}room:legacy:members`
+  await rs().register('legacy')
+  await c.sAdd(mkey, ['sid-a', 'sid-b']) // 种旧格式 SET
+  assert.equal(await c.sendCommand(['TYPE', mkey]), 'set', '迁移前是 SET')
+  const n = await rs().migrateMembersToHash()
+  assert.ok(n >= 1, '至少迁移 legacy 一房')
+  assert.equal(await c.sendCommand(['TYPE', mkey]), 'hash', 'SET→HASH 类型变更')
+  const recs = await rs().memberRecords('legacy')
+  assert.deepEqual(recs.map((r) => r.sid).sort(), ['sid-a', 'sid-b'], '成员保全')
+  assert.ok(recs.every((r) => r.join_ts === 0), '迁移来的旧成员 join_ts=0（未知，展示「—」）')
+  assert.equal(await rs().memberCount('legacy'), 2)
+  assert.equal(await rs().isMember('legacy', 'sid-a'), true)
+  // 幂等：重跑不改类型、不丢成员
+  await rs().migrateMembersToHash()
+  assert.equal(await c.sendCommand(['TYPE', mkey]), 'hash')
+  assert.equal(await rs().memberCount('legacy'), 2)
+})
+
 // ── 投递游标重设计：单游标原子单调 max + 迁移回落 ──
 t('advanceWatermark 原子 CAS：抢到返 true / 输返 false；低值不回退、null no-op（跨面去重原语）', async () => {
   await rs().register('dev')
