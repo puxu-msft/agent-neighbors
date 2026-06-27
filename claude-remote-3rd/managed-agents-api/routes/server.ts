@@ -92,38 +92,32 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "POST" && p === "/v1/sessions") {
       const b = await readJson(req);
       if (!b?.agent || !b?.environment_id) return ERR(400, "invalid_request_error", "agent and environment_id are required");
-      const id = ids("session");
+      // Referential integrity (ADR-013): a session must reference resources that actually exist.
+      // Reject a dangling `environment_id` or `agent` with 404 not_found_error rather than creating
+      // a session that points at nothing (the old silent-stub behavior).
+      if (!store.getEnv(b.environment_id)) return ERR(404, "not_found_error", "environment not found");
       // The client sends `agent` as a bare id string OR `{ type, id, version }`.
-      // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the id, look up the created agent, and embed a snapshot built from it. If the referenced agent was never created here, synthesize a minimal snapshot.
+      // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the id, look up the
+      // created agent, and embed a snapshot built from it.
       const resolvedId: string = typeof b.agent === "string" ? b.agent : b.agent.id;
       const found = store.getAgent(resolvedId);
-      const agentSnapshot: SessionAgentSnapshot = found
-        ? {
-            type: "agent",
-            id: found.id,
-            name: found.name,
-            model: found.model,
-            version: found.version,
-            description: found.description,
-            system: found.system,
-            tools: found.tools,
-            skills: found.skills,
-            mcp_servers: found.mcp_servers,
-            multiagent: null,
-          }
-        : {
-            type: "agent",
-            id: resolvedId,
-            name: "agent",
-            model: { id: "unknown", speed: "standard" },
-            version: 1,
-            description: null,
-            system: null,
-            tools: [],
-            skills: [],
-            mcp_servers: [],
-            multiagent: null,
-          };
+      if (!found) return ERR(404, "not_found_error", "agent not found");
+      // Both referential-integrity checks have passed; only now mint the session id (no id-counter
+      // side effect on a rejected request).
+      const id = ids("session");
+      const agentSnapshot: SessionAgentSnapshot = {
+        type: "agent",
+        id: found.id,
+        name: found.name,
+        model: found.model,
+        version: found.version,
+        description: found.description,
+        system: found.system,
+        tools: found.tools,
+        skills: found.skills,
+        mcp_servers: found.mcp_servers,
+        multiagent: null,
+      };
       const obj: SessionObj = {
         type: "session",
         id,
