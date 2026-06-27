@@ -169,6 +169,12 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 > [`docs/gap-8-rewind-fork.md`](docs/gap-8-rewind-fork.md). The reference helper decodes usage, both
 > event channels, structured content, and the subagent tag.
 
+> **In progress — long-lived per-session query refactor** (extend `query()` to session granularity +
+> record all message ids; the live `Query` handle + v2 server-mode foundation). Phase A (a rich
+> per-session message-id index in the current model) is shipped; Phases B–E (the consumer rewrite)
+> remain — approved plan: [`docs/long-lived-query-plan.md`](docs/long-lived-query-plan.md); a fresh
+> session continues from [`docs/long-lived-query-kickoff.md`](docs/long-lived-query-kickoff.md).
+
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`
 > are not reproduced; SDK `stop_reason` values pass through un-mapped (fixtures settle `end_turn`).
