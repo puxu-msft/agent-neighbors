@@ -5,7 +5,7 @@
 // 仅依赖 common/lib（node:-only + 本目录模块），install-by-copy 安全。
 import { getRoomStore } from './storage/index.mjs'
 import { ulid } from './ulid.mjs'
-import { roomNameTaken, roomJoinedPresence, roomLeftPresence, projectRoomDescription, projectRoomJoinedPresence, projectRoomNotCloseable } from './messages.mjs'
+import { roomNameTaken, roomJoinedPresence, roomLeftPresence, projectRoomDescription, projectRoomJoinedPresence, projectRoomNotCloseable, roomNeedsDescription } from './messages.mjs'
 
 // 项目室保留 rid（B2，§2.1/§5）：广播=「全员自动加入的项目室」。`to="broadcast"`=`#__project__` 别名。
 export const PROJECT_RID = '__project__'
@@ -28,6 +28,10 @@ export async function manageRoom({ rid, description, closed, creatorSid }) {
   assertRid(rid)
   if (isProjectRoom(rid) && closed === true) throw new Error(projectRoomNotCloseable())
   const rs = getRoomStore()
+  // 建房须带描述（① + 堵 typo footgun）：房间不存在（将新建）且无非空 description → 抛。
+  // TOCTOU 良性:exists→register 间被他人抢建(必带描述)则我落更新分支;我若是真建者则上面已因无描述抛、绝不会无描述建房。
+  const hasDescription = description !== undefined && description !== null && String(description).trim() !== ''
+  if (!hasDescription && !(await rs.exists(rid))) throw new Error(roomNeedsDescription(rid))
   // 建房竞态（M1）：用 register 的原子 SADD-returns-1 作「我是真建者」判据——并发两个 manage_room
   // 只有一个得 true（做 meta 初始化 + 由 handler 发 join presence），另一个落到更新分支（不重发 presence、不 clobber 元）。
   const isNew = await rs.register(rid)

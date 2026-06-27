@@ -241,15 +241,29 @@ t('manage_room 合并：建房 + 成员一次原子完成（create + add 同调�
   assert.equal(await rs().isMember('dev', 's2'), true, 'add 的成员已入房')
 })
 
-t('manage_room：成员-only 调用自动建房（manage=确保房间存在）/ add 离线别名报错', async () => {
+t('manage_room：无描述建房被拒（成员-only 调用对不存在房间不再自动建空房）/ add 离线别名报错', async () => {
   await registerActive('amber-fox', 's1')
-  // 房间不存在 + 仅 add → manage_room 自动建房再拉人（与其 create-or-update 本性一致，不再报「房间不存在」）
-  const r = await handlers.manage_room({ room: 'fresh', add: ['amber-fox'] })
-  assert.match(r, /已创建房间 #fresh/)
+  // 房间不存在 + 无描述（仅 add）→ 报错「建房须带描述」，绝不自动建空房（堵 typo footgun，① 使「描述必填」成真）
+  await assert.rejects(handlers.manage_room({ room: 'fresh', add: ['amber-fox'] }), /建房须带描述|描述/)
+  assert.equal(await rs().exists('fresh'), false, '被拒后房间未建')
+  // 带描述则建房 + 拉人一次完成
+  const ok = await handlers.manage_room({ room: 'fresh', description: '新房', add: ['amber-fox'] })
+  assert.match(ok, /已创建房间 #fresh/)
   assert.equal(await rs().isMember('fresh', 's1'), true)
   // add 解析不到的身份 → 报错（须可解析才能拉入）
   await handlers.manage_room({ room: 'dev', description: 'd' })
   await assert.rejects(handlers.manage_room({ room: 'dev', add: ['ghost'] }), /不在线或不存在/)
+})
+
+t('manage_room：add 已在房者 → 结果区分「已在房中」、不报错、不重发 presence（④.3）', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('jade-owl', 's2')
+  await handlers.manage_room({ room: 'dev', description: 'd', add: ['jade-owl'] })
+  const before = (await rs().list('dev')).length
+  const r = await handlers.manage_room({ room: 'dev', add: ['jade-owl'] }) // 重复 add
+  assert.match(r, /jade-owl 已在房中/, '区分已在房中')
+  assert.doesNotMatch(r, /加入 jade-owl/, '非真新增,不报「加入」')
+  assert.equal((await rs().list('dev')).length, before, '不重发 join presence')
 })
 
 t('manage_room add 接受 sid / @ 前缀（身份输入）：等价别名', async () => {

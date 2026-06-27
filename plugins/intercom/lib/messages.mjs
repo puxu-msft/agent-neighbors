@@ -247,17 +247,21 @@ export const projectRoomDescription = () => L({ zh: '项目级，全员自动加
 export const projectRoomJoinedPresence = (who) => L({ zh: `${who} 加入项目室`, en: null })
 // 项目室不可关闭守卫（manage_room closed:true on __project__，§5/§95）。
 export const projectRoomNotCloseable = () => L({ zh: '项目室不可关闭（全员自动加入的项目级广播房间）。', en: null })
-// manage_room 合并结果：一句话汇总本次房间写的全部增量（建房 / 关闭·重开 / 改描述 / 成员增删）。
+// 建房须带描述守卫（manage_room 创建新房间时 description 缺/空 → 抛；既使「描述必填」成真，也堵死「成员-only 调用 typo 自动建空房」）。
+export const roomNeedsDescription = (rid) => L({ zh: `建房须带描述：创建新房间 #${rid} 必须给 description（房间用途/话题）。若想操作已有房间，请确认房名无误。`, en: null })
+// manage_room 合并结果：一句话汇总本次房间写的全部增量（建房 / 关闭·重开 / 改描述 / 成员增删 / 已在房中）。
 //   - 建房：「✅ 已创建房间 #rid，你已自动加入」+ 可选增量后缀。
 //   - 非建房：把发生的变更子句拼成一句；无任何变更 → 「无变更」。
 //   - open/close 语义：closed:true→关闭（仅禁新发、可逆），closed:false→重开；成员/历史/查询不受影响。
-export const roomManaged = ({ rid, created, closed, descriptionSet, added, removed }) => {
+//   - alreadyMembers：add 的目标已在房中（非真新增）→ 与「加入 X」区分呈现（④.3）。
+export const roomManaged = ({ rid, created, closed, descriptionSet, added, removed, alreadyMembers }) => {
   const clauses = []
   if (closed === true) clauses.push('已关闭（仅禁新发，可重开）')
   if (closed === false) clauses.push('已重开')
   if (descriptionSet) clauses.push('已更新描述')
   if (added && added.length) clauses.push(`加入 ${added.join('、')}`)
   if (removed && removed.length) clauses.push(`移出 ${removed.join('、')}`)
+  if (alreadyMembers && alreadyMembers.length) clauses.push(`${alreadyMembers.join('、')} 已在房中`)
   if (created) return L({ zh: `✅ 已创建房间 #${rid}，你已自动加入${clauses.length ? `；${clauses.join('；')}` : ''}。`, en: null })
   return L({ zh: clauses.length ? `已更新 #${rid}：${clauses.join('；')}。` : `#${rid} 无变更。`, en: null })
 }

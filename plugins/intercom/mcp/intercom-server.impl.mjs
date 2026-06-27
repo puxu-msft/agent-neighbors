@@ -377,12 +377,14 @@ export const handlers = {
     const addList = Array.isArray(add) ? add : []
     const remList = Array.isArray(remove) ? remove : []
     const added = []
+    const alreadyMembers = [] // ④.3：resolve 成功但 addMember 返 false（已在房中）→ 与「加入」区分,不报错
     for (const entry of addList) {
       // 成员项可填同伴别名或会话 sid（可选 @ 前缀）→ 解析；解析不到 → roomMemberOffline（须可解析才能拉入）。
       const ident = await resolveIdentity(entry)
       if (!ident) throw new Error(roomMemberOffline(entry))
       // presence fromSid=操作者 sid（self-skip 稳定身份，与 from 别名配对）；sid=被加入成员 sid（成员/水位）；whoAlias=展示名。
       if (await addMember({ rid, sid: ident.sid, presence: true, fromAlias: from, fromSid: sid, whoAlias: ident.alias })) added.push(ident.alias)
+      else alreadyMembers.push(ident.alias) // 已在房中（真新增=false）：不重发 presence、结果区分呈现
     }
     const removed = []
     for (const entry of remList) {
@@ -390,8 +392,8 @@ export const handlers = {
       if (!ident) continue // 解析不到 → 已不在（leave 已离线者）：幂等跳过，不报错
       if (await removeMember({ rid, sid: ident.sid, presence: true, fromAlias: from, fromSid: sid, whoAlias: ident.alias })) removed.push(ident.alias)
     }
-    diag(`room manage rid=${rid} by=${from} created=${r.created} closed=${closed} add=${added.join(',')} remove=${removed.join(',')}`)
-    return roomManaged({ rid, created: r.created, closed, descriptionSet: !r.created && description !== undefined && description !== null, added, removed })
+    diag(`room manage rid=${rid} by=${from} created=${r.created} closed=${closed} add=${added.join(',')} already=${alreadyMembers.join(',')} remove=${removed.join(',')}`)
+    return roomManaged({ rid, created: r.created, closed, descriptionSet: !r.created && description !== undefined && description !== null, added, removed, alreadyMembers })
   },
 }
 

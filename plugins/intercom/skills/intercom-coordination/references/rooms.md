@@ -13,7 +13,7 @@
 - `manage_room` 是**唯一的房间写工具**，一站式覆盖建房 / 改描述 / 关闭·重开 / 成员增删：`manage_room({ room, description })` 改描述；`manage_room({ room, closed: true|false })` 关闭/重开；`manage_room({ room, add, remove })` 增删成员。可一次组合（如建房 + 拉人：`manage_room({ room, description, add: [...] })` 原子完成）。
 
 ## 成员增删
-`manage_room({ room, add: [...], remove: [...] })`——`add` = join 自己 / invite 他人；`remove` = leave 自己 / kick 他人。**权限全开放**（信任模型：同一用户、协作非对抗）。成员项填身份（别名或 sid，可选 `@` 前缀）。房间不存在时 `manage_room` 会自动建房再拉人（manage=确保房间处于目标状态）。
+`manage_room({ room, add: [...], remove: [...] })`——`add` = join 自己 / invite 他人；`remove` = leave 自己 / kick 他人。**权限全开放**（信任模型：同一用户、协作非对抗）。成员项填身份（别名或 sid，可选 `@` 前缀）。**对不存在的房间须先带 `description` 建房**（无描述的成员-only 调用会被拒，绝不自动建空房）；`add` 已在房者不报错，结果标「已在房中」。
 - **在线 ≠ 成员**：成员身份跨离线持久，下线只是 liveness 变化、不发 leave；死会话由 GC 静默清成员条目。
 
 ## 加入不回放——必须显式补课（关键反直觉点）
