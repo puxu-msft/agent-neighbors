@@ -85,6 +85,18 @@ class BraceMatcherTests(unittest.TestCase):
     def test_non_brace_start_returns_none(self):
         self.assertIsNone(patch.find_matching_brace("ab", 0))
 
+    def test_ignores_brace_in_block_comment(self):
+        t = "{a/* } */b}"
+        self.assertEqual(patch.find_matching_brace(t, 0), len(t) - 1)
+
+    def test_ignores_escaped_quote_in_string(self):
+        t = '{a="\\"}";b}'
+        self.assertEqual(patch.find_matching_brace(t, 0), len(t) - 1)
+
+    def test_ignores_escaped_backtick_in_template(self):
+        t = "{x=`\\`}`;y}"
+        self.assertEqual(patch.find_matching_brace(t, 0), len(t) - 1)
+
 
 class LocatorTests(unittest.TestCase):
     def setUp(self):
@@ -136,6 +148,37 @@ class ClassifyTests(unittest.TestCase):
     def test_unsupported_when_no_decision(self):
         status, _ = patch.classify_binary(b"no channel decision function here")
         self.assertEqual(status, "unsupported")
+
+
+class QuickStatusTests(unittest.TestCase):
+    def test_clean_bundle(self):
+        self.assertEqual(patch.quick_status(bytes(make_bundle())), "clean")
+
+    def test_patched_bundle(self):
+        data = make_bundle()
+        patch.apply_patch(data)
+        self.assertEqual(patch.quick_status(bytes(data)), "patched")
+
+    def test_unsupported_without_register(self):
+        self.assertEqual(patch.quick_status(b"no decision function here"), "unsupported")
+
+    def test_agrees_with_classify_on_synthetic(self):
+        clean = bytes(make_bundle())
+        patched = make_bundle()
+        patch.apply_patch(patched)
+        for data in (clean, bytes(patched)):
+            full, _ = patch.classify_binary(data)
+            self.assertEqual(patch.quick_status(data), full)
+
+    def test_distant_decoy_register_does_not_fool(self):
+        # 真决策体之前 >DECISION_WINDOW 处放一个无关的 register 诱饵：
+        # 必须遍历到真决策体，仍判 clean（与 classify_binary 一致），不被诱饵带偏。
+        decoy = b'return{action:"register"}'
+        filler = b"x" * (patch.DECISION_WINDOW * 2)
+        data = decoy + filler + bytes(make_bundle())
+        self.assertEqual(patch.quick_status(data), "clean")
+        full, _ = patch.classify_binary(data)
+        self.assertEqual(patch.quick_status(data), full)
 
 
 class ApplyPatchTests(unittest.TestCase):
@@ -403,11 +446,12 @@ class SelectionPromptTests(unittest.TestCase):
 
 class SelectBinariesTests(unittest.TestCase):
     class _Args:
-        def __init__(self, binary=None, check=False, all=False, action="patch"):
+        def __init__(self, binary=None, check=False, all=False, action="patch", profile=False):
             self.binary = binary
             self.check = check
             self.all = all
             self.action = action
+            self.profile = profile
 
     def test_explicit_binary_skips_detection(self):
         out = patch.select_binaries(self._Args(binary="/x/claude"), interactive=True)
@@ -418,6 +462,14 @@ class SelectBinariesTests(unittest.TestCase):
         with unittest.mock.patch.object(patch, "detect_binaries", return_value=bins):
             out = patch.select_binaries(self._Args(all=True), interactive=True)
         self.assertEqual(out, bins)
+
+    def test_profile_flag_skips_prompt(self):
+        bins = [Path("/a/claude"), Path("/b/claude")]
+        with unittest.mock.patch.object(patch, "detect_binaries", return_value=bins), \
+             unittest.mock.patch.object(patch, "prompt_binary_selection") as p:
+            out = patch.select_binaries(self._Args(profile=True), interactive=True)
+        self.assertEqual(out, bins)
+        p.assert_not_called()
 
     def test_single_binary_skips_prompt(self):
         bins = [Path("/a/claude")]
@@ -469,6 +521,125 @@ class MainContractTests(unittest.TestCase):
         self.assertEqual(patch.main(["revert", "--check"]), 2)
 
 
+class RunCommandTests(unittest.TestCase):
+    """run_patch / run_check / run_revert 的真文件端到端（用合成迷你 bundle，不碰真二进制）。"""
+
+    def _capture(self, fn, *a):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn(*a)
+        return buf.getvalue()
+
+    def test_run_patch_creates_backup_and_patches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            binary.write_bytes(bytes(make_bundle()))
+            out = self._capture(patch.run_patch, binary)
+            self.assertIn("Patched", out)
+            self.assertTrue(patch.backup_path(binary).exists())
+            status, _ = patch.classify_binary(binary.read_bytes())
+            self.assertEqual(status, "patched")
+            # 备份是干净原文
+            clean, _ = patch.classify_binary(patch.backup_path(binary).read_bytes())
+            self.assertEqual(clean, "clean")
+
+    def test_run_patch_idempotent_second_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            binary.write_bytes(bytes(make_bundle()))
+            self._capture(patch.run_patch, binary)
+            snapshot = binary.read_bytes()
+            out = self._capture(patch.run_patch, binary)
+            self.assertIn("Already patched", out)
+            self.assertEqual(binary.read_bytes(), snapshot)
+
+    def test_run_revert_restores_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            original = bytes(make_bundle())
+            binary.write_bytes(original)
+            self._capture(patch.run_patch, binary)
+            self.assertNotEqual(binary.read_bytes(), original)
+            out = self._capture(patch.run_revert, binary)
+            self.assertIn("Reverted", out)
+            self.assertEqual(binary.read_bytes(), original)
+
+    def test_run_revert_without_backup_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            binary.write_bytes(bytes(make_bundle()))
+            out = self._capture(patch.run_revert, binary)
+            self.assertIn("No backup", out)
+
+    def test_run_check_reports_status_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "claude"
+            binary.write_bytes(bytes(make_bundle()))
+            out = self._capture(patch.run_check, binary)
+            self.assertIn("Status   : clean", out)
+            self.assertIn("Version  : 2.1.175", out)
+
+    def test_run_check_missing_binary(self):
+        out = self._capture(patch.run_check, Path("/nonexistent/claude"))
+        self.assertIn("not found", out)
+
+
+class ByteSitesTests(unittest.TestCase):
+    def test_essential_missing_raises(self):
+        with self.assertRaises(ValueError):
+            patch._apply_byte_sites(
+                bytearray(b"x"), [], patch.BYTE_TRUE, patch.BYTE_FALSE,
+                "demo", essential=True, log=lambda _m: None,
+            )
+
+    def test_optional_missing_skips(self):
+        n = patch._apply_byte_sites(
+            bytearray(b"x"), [], patch.BYTE_TRUE, patch.BYTE_FALSE,
+            "demo", essential=False, log=lambda _m: None,
+        )
+        self.assertEqual(n, 0)
+
+    def test_unexpected_value_raises(self):
+        data = bytearray(b"Z")  # 既非 expected 也非 replacement
+        with self.assertRaises(ValueError):
+            patch._apply_byte_sites(
+                data, [0], patch.BYTE_TRUE, patch.BYTE_FALSE,
+                "demo", essential=True, log=lambda _m: None,
+            )
+
+    def test_already_target_is_skipped(self):
+        data = bytearray(bytes([patch.BYTE_FALSE]))
+        n = patch._apply_byte_sites(
+            data, [0], patch.BYTE_TRUE, patch.BYTE_FALSE,
+            "demo", essential=True, log=lambda _m: None,
+        )
+        self.assertEqual(n, 0)  # 已是目标值 → 不计入改动
+
+
+class ProfileScanTests(unittest.TestCase):
+    def test_times_real_files_and_returns_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b1 = Path(tmp) / "claude1"
+            b2 = Path(tmp) / "claude2"
+            b1.write_bytes(bytes(make_bundle()))
+            b2.write_bytes(bytes(make_bundle()))
+            out_lines = []
+            rows = patch.profile_scan([b1, b2], out=out_lines.append)
+        self.assertEqual(len(rows), 2)
+        for path, ver_ms, st_ms, total_ms in rows:
+            self.assertGreaterEqual(total_ms, 0.0)
+        text = "\n".join(out_lines)
+        self.assertIn("PROFILE", text)
+        self.assertIn("总计", text)
+
+    def test_unreadable_binary_is_skipped_not_fatal(self):
+        out_lines = []
+        rows = patch.profile_scan([Path("/nonexistent/claude")], out=out_lines.append)
+        self.assertEqual(rows, [])
+        self.assertIn("读不动", "\n".join(out_lines))
+
+
 class LiveSmokeTest(unittest.TestCase):
     """若本机能检测到二进制，跑一个只读的 --check 冒烟测试（永不修改文件）。"""
 
@@ -480,6 +651,20 @@ class LiveSmokeTest(unittest.TestCase):
         status, details = patch.classify_binary(data)
         self.assertIn(status, {"clean", "patched", "mixed", "unsupported"})
         self.assertTrue(details)
+
+    def test_quick_status_agrees_with_classify_on_real_binaries(self):
+        # 快速判级是性能优化，必须与完整 classify_binary 的 clean/patched/unsupported
+        # 判定一致（mixed 这一边角放行：quick 不细分，折叠到 clean/patched）。
+        binaries = patch.detect_binaries()
+        if not binaries:
+            self.skipTest("本机未检测到 Claude Code 二进制")
+        for binary in binaries:
+            full, _ = patch.classify_binary(binary.read_bytes())
+            quick = patch.probe_binary(binary).status
+            if full == "mixed":
+                self.assertIn(quick, {"clean", "patched"}, msg=str(binary))
+            else:
+                self.assertEqual(quick, full, msg=str(binary))
 
 
 if __name__ == "__main__":

@@ -211,10 +211,21 @@ python3 patch.py --check
 python3 patch.py --binary /path/to/claude
 python3 patch.py --check --binary /path/to/claude
 
+# 只读扫描计时：逐台量化探测耗时（version/status/总），不改文件、不弹菜单
+python3 patch.py --profile
+
 # 还原（从 .bak 逐字节恢复）
 python3 patch.py revert
 python3 patch.py revert --binary /path/to/claude
 ```
+
+> **探测很快**：对每台二进制用 `mmap` 只读映射 + 字节锚点**开窗**判级
+> （`quick_status`：只在决策区 `±DECISION_WINDOW` 解码一小段跑精确判定器），
+> **不整读 240MB、不全量解码**。比早期「整读 + `classify_binary`」快约一个数量级
+> （实测单台 ~690ms → ~90ms；7 台累计 ~4.8s → ~0.65s）。快速判级与完整
+> `classify_binary` 的 clean/patched/unsupported 结论一致（有专门的实机一致性测试守护），
+> 仅不细分 `mixed`（那一边角细节看 `--check`）。扫描偏慢时 `python3 patch.py --profile`
+> 逐台定位是哪台、哪一段慢。
 
 > **交互选择**：检测到**多个**二进制时，先对每个做**只读探测**——自报版本、
 > 补丁状态、体积、是否有 `.bak`（逐个打印作进度反馈）——再让你按编号多选

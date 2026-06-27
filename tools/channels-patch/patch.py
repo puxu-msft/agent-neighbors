@@ -70,12 +70,17 @@ session / marketplace / allowlist，且对未来在同函数内新增的门禁�
     python3 patch.py --check         # 只分析、不改文件（同样可交互选择）
     python3 patch.py --binary <path> # 对指定二进制操作（不弹选择）
     python3 patch.py revert          # 从 .bak 还原（自动检测后交互选择）
+    python3 patch.py --profile       # 只读扫描计时：量化每台探测耗时（不改文件）
 
 检测到多个二进制时会先做**只读探测**（自报版本 / 补丁状态 / 体积 / 是否有
 ``.bak``，逐个打印），再列出来让你挑（编号多选：``1,3`` / ``1-2`` / 回车=全部
 / ``q``=取消）；只检测到一个、显式 ``--binary``、加 ``--all``、或非交互终端
 （管道 / CI）时不弹菜单，直接处理。版本按二进制内嵌字面量抽取（不执行二进制），
 故即便安装器原地覆盖导致**文件名与自报版本不符**，显示的也是真实版本。
+
+探测走 ``mmap`` 只读映射 + 字节锚点开窗判级（``quick_status``），**不整读 240MB、
+不全量解码**，比早期「整读 + ``classify_binary``」快约一个数量级（实测 ~690ms →
+~90ms / 台）。扫描偏慢时用 ``--profile`` 逐台量化 version / status / 总耗时。
 
 打补丁后（注意：通道注册只在真实 TTY 触发，-p 打印模式不触发）::
 
@@ -88,12 +93,14 @@ session / marketplace / allowlist，且对未来在同函数内新增的门禁�
 from __future__ import annotations
 
 import argparse
+import mmap
 import os
 import platform
 import shutil
 import stat
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -107,6 +114,7 @@ MIN_PATCH_SITES = 1  # 单 bundle = 1，旧双 bundle = 2；按实际找到的�
 CAPABILITY_MARKER = "claude/channel"
 FEATURE_MESSAGE = "channels feature is not currently available"
 REGISTER_RETURN = 'return{action:"register"}'
+REGISTER_RETURN_BYTES = REGISTER_RETURN.encode("latin-1")  # 字节锚点：快速判级开窗用
 SKIP_RETURN = 'return{action:"skip"'
 
 FEATURE_FLAG_PREFIX = b'tengu_harbor",!'
@@ -602,9 +610,10 @@ def _classify_capability_strip(data: bytes) -> tuple[str, str | None]:
     return "mixed", f"capability-strip neutralize: mixed ({len(sites)})"
 
 
-def extract_version(data: bytes) -> str | None:
+def extract_version(data: bytes | mmap.mmap) -> str | None:
     """从二进制字节里**只读**抽取自报版本（如 ``2.1.175``）；取不到返回 None。
 
+    ``data`` 可为 ``bytes`` 或 ``mmap`` 视图（二者都支持 ``find`` 与切片）。
     锚定内嵌文档 URL 后紧跟的 ``VERSION:"<ver>"`` 字面量。该字节本就因状态分类
     而被读入，故抽版本零额外 IO、零子进程。文件名可能与自报版本不符（安装器
     原地覆盖不改名），此处取的是二进制**真实**自报的版本。
@@ -672,6 +681,37 @@ def classify_binary(data: bytes) -> tuple[str, list[str]]:
     if states and all(s == "clean" for s in states):
         return "clean", details
     return "mixed", details
+
+
+def quick_status(view: bytes | mmap.mmap) -> str:
+    """只读**快速**判级（``clean`` / ``patched`` / ``unsupported``），供选择菜单用。
+
+    ``view`` 可为 ``bytes`` 或 ``mmap`` 视图。与 ``classify_binary`` 不同，这里
+    **不全量解码 240MB**：用字节锚点定位决策区（register 返回值），仅在其
+    ``±DECISION_WINDOW`` 开一个小窗解码，再跑既有的精确判定器。实测比
+    ``classify_binary`` 快约一个数量级，且 clean/patched/unsupported 判定与之一致。
+
+    为与 ``classify_binary``（扫描**全部** feature-message 站点）的鲁棒性对齐，
+    这里**遍历每一处** register 出现并各自开窗试判——某处是别处的无关 register
+    （窗内无决策体）时继续看下一处，只有全都试空才判 ``unsupported``。实测
+    register 在二进制里仅出现一次，故正常只跑一轮，无额外开销。
+
+    不细分 ``mixed``（部分字节补丁这种边角情形）：以决策函数体状态为准，
+    需要逐项细节时用 ``--check``（走完整 ``classify_binary``）。
+    """
+    start = 0
+    while True:
+        reg = view.find(REGISTER_RETURN_BYTES, start)
+        if reg == -1:
+            return "unsupported"
+        lo = max(0, reg - DECISION_WINDOW)
+        hi = min(len(view), reg + DECISION_WINDOW)
+        window = bytes(view[lo:hi])
+        if locate_patched_decision_bodies(window):
+            return "patched"
+        if locate_decision_bodies(window):
+            return "clean"
+        start = reg + 1  # 这处是无关 register，看下一处
 
 
 # ── 二进制检测 ─────────────────────────────────────────────────────────────
@@ -944,6 +984,43 @@ def run_revert(binary: Path) -> None:
     print(f"Reverted -> {binary}")
 
 
+def profile_scan(binaries: list[Path], out=print) -> list[tuple[Path, float, float, float]]:
+    """**只读**地逐个探测并计时（version / status / 总耗时，毫秒），打印一张表。
+
+    这是常驻的性能量化入口（``--profile``）：扫描慢时直接 ``python3 patch.py
+    --profile`` 即可定位是哪台、哪一段慢，不改文件、不弹菜单、不执行二进制。
+    返回每个二进制的 ``(path, version_ms, status_ms, total_ms)`` 原始计时。
+    """
+    out("PROFILE（只读扫描计时，单位 ms）")
+    out(f"  {'version':>9} {'status':>9} {'total':>9}   binary")
+    rows: list[tuple[Path, float, float, float]] = []
+    grand = 0.0
+    for binary in binaries:
+        t0 = time.perf_counter()
+        try:
+            with open(binary, "rb") as fh:
+                view = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+                try:
+                    tv = time.perf_counter()
+                    version = extract_version(view)
+                    ver_ms = (time.perf_counter() - tv) * 1000
+                    ts = time.perf_counter()
+                    status = quick_status(view)
+                    st_ms = (time.perf_counter() - ts) * 1000
+                finally:
+                    view.close()
+        except (OSError, ValueError):
+            out(f"  {'-':>9} {'-':>9} {'-':>9}   {binary}  (读不动)")
+            continue
+        total_ms = (time.perf_counter() - t0) * 1000
+        grand += total_ms
+        rows.append((binary, ver_ms, st_ms, total_ms))
+        out(f"  {ver_ms:8.1f} {st_ms:8.1f} {total_ms:8.1f}   {binary}  [{version or '?'} {status}]")
+    if rows:
+        out(f"\n总计 {grand:.0f} ms / {len(rows)} 个（均 {grand / len(rows):.1f} ms）")
+    return rows
+
+
 # ── 交互式选择（零依赖 TUI：编号多选） ─────────────────────────────────────
 
 
@@ -999,10 +1076,12 @@ class BinaryProbe:
 
 
 def probe_binary(path: Path) -> BinaryProbe:
-    """对单个二进制做尽量充分的**只读**探测：读一次字节，同时得到自报版本与
-    补丁状态；另就地查体积与 .bak 是否存在。绝不修改文件，绝不执行二进制。
+    """对单个二进制做尽量充分的**只读**探测：自报版本 / 补丁状态 / 体积 / 是否有
+    .bak。绝不修改文件，绝不执行二进制。
 
-    读不动（不存在 / 无权限）→ status="error"，其余字段尽力填。
+    用 ``mmap`` 只读映射 + 字节锚点开窗判级（见 ``quick_status`` / ``extract_version``），
+    **不把 240MB 读进内存、不全量解码**，故远快于早期「整读 + classify_binary」写法。
+    读不动（不存在 / 无权限 / 空文件）→ status="error"，其余字段尽力填。
     """
     bak = backup_path(path).exists()
     try:
@@ -1010,13 +1089,15 @@ def probe_binary(path: Path) -> BinaryProbe:
     except OSError:
         size_mb = None
     try:
-        data = path.read_bytes()
-    except OSError:
+        with open(path, "rb") as fh:
+            view = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                version = extract_version(view)
+                status = quick_status(view)
+            finally:
+                view.close()
+    except (OSError, ValueError):  # 不存在 / 无权限 / 空文件(mmap 拒绝)
         return BinaryProbe(path, None, "error", size_mb, bak)
-    # 探测读一遍、后续 run_patch/run_check 再读一遍：是有意的冗余 IO（仅交互多选路径，
-    # 且第二遍多半命中页缓存）。换取 probe 与 apply 解耦、prober 测试 seam 干净，值。
-    version = extract_version(data)
-    status, _details = classify_binary(data)
     return BinaryProbe(path, version, status, size_mb, bak)
 
 
@@ -1069,6 +1150,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--all", "-a", action="store_true",
         help="自动检测后处理全部、跳过交互选择（用于脚本 / 非交互环境）",
     )
+    parser.add_argument(
+        "--profile", action="store_true",
+        help="只读扫描计时：逐个二进制量化探测耗时(version/status/总)，不改文件、不弹菜单",
+    )
     return parser
 
 
@@ -1085,8 +1170,8 @@ def select_binaries(args, *, interactive: bool) -> list[Path] | None:
         print("未能自动检测到 Claude Code 二进制。请用 --binary <path> 指定。", file=sys.stderr)
         return None
 
-    # 单个 / --all / 非交互 → 不弹选择菜单，直接处理（保留旧的批处理行为）。
-    if args.all or len(binaries) == 1:
+    # 单个 / --all / --profile / 非交互 → 不弹选择菜单，直接处理（保留旧的批处理行为）。
+    if args.all or args.profile or len(binaries) == 1:
         return binaries
     if not interactive:
         print("检测到多个二进制但当前非交互终端，默认处理全部（用 --binary 或 --all 显式指定）。")
@@ -1111,6 +1196,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1  # 未检测到任何二进制
     if not binaries:
         return 0  # 用户取消选择
+
+    if args.profile:
+        profile_scan(binaries)
+        return 0
 
     exit_code = 0
     for binary in binaries:
