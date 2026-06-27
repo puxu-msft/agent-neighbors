@@ -6,7 +6,9 @@
 
 本项目常被**多个并行 Claude 会话（peers）同时开发，它们共享同一个 git 工作树与 index**。这是本仓库区别于普通单人仓库的根本约束——以下纪律因此**必须始终遵守**（每条的来龙去脉、战例见所指记忆，本处只给铁律）：
 
-- **暂存只用精确 pathspec；绝不对共享树做整树破坏性操作。** 一律 `git add -- <paths>` / `git commit -- <paths>`，**绝不** `git add -A` / `git add .` / `git commit -am`——否则会把别人未提交的改动 sweep 进你的提交。提交前 `git diff --cached --name-status` 验暂存集只含自己的文件。**同理绝不对共享 main 树跑 `git clean -d` / `git restore` / `git reset --hard`**——它们对别人未提交的 WIP 没有 pathspec 安全，会**永久摧毁**同伴的在途改动；确需清理先 `git stash -u`，或在自己的 `git worktree` 里做。背景见 [docs/memory/git-fine-grained-staging.md](docs/memory/git-fine-grained-staging.md)。
+> **命令级操作手册在配套 skill**：这套纪律的可移植、**完整命令级 how-to**，已固化为 `git-commit-discipline` 插件的 **`avoiding-shared-worktree-conflicts`** skill（含本节覆盖不到的进阶配方：同文件 hunk 共存的 **filtered-patch**、只藏自己文件的 **partial stash**、worktree→lock→pathspec 的**隔离阶梯**）。**做并发编辑的 git 操作前优先用 Skill 工具调用它取配方**；本节与 `docs/memory/` 只保留必守铁律 + 指针，skill 是深层手册。该 skill 移植自本仓库的 [scripts/hooks/git-discipline-guard.mjs](scripts/hooks/git-discipline-guard.mjs)（reactive 拦截护栏），二者同源、互为正反面（hook 拦坏命令，skill 教对的工作流）。
+
+- **暂存只用精确 pathspec；绝不对共享树做整树破坏性操作。** 一律 `git add -- <paths>` / `git commit -- <paths>`，**绝不** `git add -A` / `git add .` / `git commit -am`——否则会把别人未提交的改动 sweep 进你的提交。提交前 `git diff --cached --name-status` 验暂存集只含自己的文件。**同理绝不对共享 main 树跑 `git clean -d` / `git restore` / `git reset --hard`**——它们对别人未提交的 WIP 没有 pathspec 安全，会**永久摧毁**同伴的在途改动；确需清理**别用裸 `git stash -u`**（会把同伴未提交 WIP 一并卷进你的 stash）——按 skill 的 partial-stash 配方只藏自己点名的文件，或在自己的 `git worktree` 里做。背景见 [docs/memory/git-fine-grained-staging.md](docs/memory/git-fine-grained-staging.md)。
 
 - **每阶段落绿即提交。** 每完成一个逻辑阶段、构建绿了就用 pathspec 提交（conventional commits），不堆 catch-all、不让半成品 / 红工作树长期挡住别人。背景见 [docs/memory/git-commit-per-stage.md](docs/memory/git-commit-per-stage.md)。
 

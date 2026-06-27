@@ -12,7 +12,7 @@ metadata:
 1. **开工先 `list`** 看在线同伴在改什么 + **`status` 设自己任务简述**（含将要碰的文件 / 区域），让别人能避让。任务转向 / 完成 / 下线时诚实改 status，别留过时的「进行中」。
 2. **碰共享文件前 `send` 预告区域**：说清要改哪个文件的哪一段（行号区间 / 符号），并问对方未提交改动在哪——确认**区域不重叠**才动手。需对方确认时带 `expects_reply`（见 [[intercom-coordination-expects-reply]]）。
 3. **每步落到「构建绿」就立即提交**（用 pathspec，见 [[git-fine-grained-staging]]），不让红 / 半成品工作树挡住别人。中途若不慎破构建，别人会即时提醒——快速补绿再提交。
-4. **同一文件与别人 hunk 共存**（对方未提交改动 + 你的改动在同文件不同区）→ filtered-patch：`git diff HEAD file > /tmp/x.diff`，删掉对方的 hunk（按 `@@` 行区间），`git apply --cached` 自己的 → 裸 `git commit`（读 index）。提交后 `git diff HEAD file` 应只剩对方的 hunk = 没碰到对方工作，再 `send` 告知对方「你的 hunk 原样留着，可以提交了」。
+4. **同一文件与别人 hunk 共存**（对方未提交改动 + 你的改动在同文件不同区）→ 用 **filtered-patch** 只把自己的 hunk 暂存提交、对方 hunk 原样留着；提交后**务必**校验只剩对方的 hunk（别只信 apply 退出码），再 `send` 告知对方「你的 hunk 原样留着、可以提交了」。命令级配方见 `avoiding-shared-worktree-conflicts` skill。
 5. **同改同一结构** → 一方持有自己的改动不提交、等另一方落绿提交后再上，用消息排序；或各自 filtered-patch 只提交自己 hunk。
 6. **共享资源是临界区，不只代码文件**：共享构建输出目录、`lock` 锁、外部独占资源（测试用的外部账户 / 端口 / 上游配额）——即使代码改动零重叠，这些仍会互踩。用前 `send` 问「现在有人在用吗」串行化，或用 `lock` 工具认领区段。协调维度 = **代码文件 hunk（git 可见）+ 共享资源 / 锁（git 看不见）两条线**，后者最易被忽略因为代码层一切正常。
 7. **派生共享产物（由多个源 build 生成的 bundle / 生成代码 / 镜像 / 编译物）是跨多源的共享物**：当别人正改某个源、其改动还没提交时，你 rebuild 这个产物会把**别人未提交的源**一起打包进去；你再提交它，就等于把对方的未提交改动夹带进你的提交（违 [[git-fine-grained-staging]] 的「不 sweep 别人未提交改动」）。所以：**只提交你自己改的源（pathspec），派生产物先不要 rebuild、也不要提交**——留给「等所有相关源都提交了、由某一方统一 rebuild 再提交」那一步。代价要透明化：统一 rebuild 之前，「产物 vs 源」一致性校验会短暂红（你提交的源是新的、工作树里的产物还是旧的），属过渡态、统一 rebuild 后转绿——提交前先 `send` 跟对方讲清这个过渡红，别让人误以为坏了。（本仓库现已**无 bundle / 派生物**，见 `docs/ARCHITECTURE.md` §14——改 `lib/*` / `mcp/*` 直接提交即可；此条作为**通用原则**保留，适用于任何有派生共享产物的仓库。）
@@ -21,4 +21,4 @@ metadata:
 
 **Why:** 比「闷头改 + 提交时才发现冲突」省大量返工；预告 + 快绿提交把共享树的阻塞窗口压到最小。
 
-**How to apply:** 任何共享树多 agent 场景。与 [[git-fine-grained-staging]]（提交隔离的 git 机制）、[[git-commit-per-stage]]（提交节奏）、[[intercom-coordination-expects-reply]]（需确认就带 expects_reply）配套——本条是行为协调侧。
+**How to apply:** 任何共享树多 agent 场景。与 [[git-fine-grained-staging]]（提交隔离的 git 机制）、[[git-commit-per-stage]]（提交节奏）、[[intercom-coordination-expects-reply]]（需确认就带 expects_reply）配套——本条是行为协调侧；命令级的进阶 git 配方（filtered-patch、partial stash、隔离阶梯）见 `avoiding-shared-worktree-conflicts` skill。

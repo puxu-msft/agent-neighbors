@@ -30,11 +30,13 @@
 
 ## 多会话 / git / neighbors 协调
 
+> **本组 git 协作纪律的命令级 how-to 已固化为配套 `git-commit-discipline` 插件的 `avoiding-shared-worktree-conflicts` skill**（filtered-patch 同文件 hunk 共存、partial stash、worktree→lock→pathspec 隔离阶梯；与本仓库 `scripts/hooks/git-discipline-guard.mjs` 同源）——做并发编辑的 git 操作前优先用 Skill 工具调用它取配方；下列记忆只管「为什么 + 铁律」。
+
 - [测试改 Redis 用测试前缀+清理](redis-test-namespace-isolation.md) — 手动验证/探测写 Redis 前设独立测试 namespace(`CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-…`)、事后清,勿污染真实命名空间(本会话曾往真 ns 写 fake-sid/verify-room 致 123 孤儿);契约测试套件自带隔离、不在此列;键前缀现 `intercom:{ns}:`
-- [细粒度 git 暂存](git-fine-grained-staging.md) — 一律 pathspec `git add/commit -- <paths>`，绝不 `git add -A`；多会话共享一个工作树/index
+- [细粒度 git 暂存](git-fine-grained-staging.md) — 一律 pathspec `git add/commit -- <paths>`，绝不 `git add -A`；清理用 `git stash push -u -- <你的文件>`(勿目录 pathspec/勿裸 `-u`，否则卷走同伴 WIP)；多会话共享一个工作树/index；命令级配方见 `avoiding-shared-worktree-conflicts` skill
 - [每阶段就提交](git-commit-per-stage.md) — 每完成一个阶段任务就 git commit；conventional commits；不堆 catch-all；隔离粒度仍按 fine-grained-staging
 - [协调要带 expects_reply](neighbors-coordination-expects-reply.md) — 需要邻居确认才闭环时，发送带 `expects_reply: true`；裸消息会被吸收、不回
-- [多会话 neighbors 协调闭环](multi-session-neighbors-coordination-loop.md) — 共享树多 agent：开工设状态/碰共享文件前预告区域/落绿即提交/同文件 filtered-patch/共享资源（输出目录/锁/外部）串行化/派生共享产物别人有未提交源时只提自己的源、不 rebuild 连产物一起提/交接确认归属（本仓库现已无 bundle，此条作通用原则保留）
+- [多会话 neighbors 协调闭环](multi-session-neighbors-coordination-loop.md) — 共享树多 agent：开工设状态/碰共享文件前预告区域确认不重叠/落绿即提交/同文件 filtered-patch（加固配方见 `avoiding-shared-worktree-conflicts` skill）/共享资源（输出目录/锁/外部）串行化/派生共享产物别人有未提交源时只提自己的源、不 rebuild 连产物一起提/交接确认归属（本仓库现已无 bundle，此条作通用原则保留）
 - [收尾盘点按归属 triage](closeout-triage-by-ownership.md) — 收尾相（协调闭环的姊妹）：不信 channel 的 git 状态断言、用真 git（show author + list 活动锁区块）核；邻居把任务派给你≠归你，按 list 活动锁区块+commit author 判归属，不归你就 redirect 不 clobber；只提交暂存集纯净的自己文件
 - [channel 推送恒可用（已打补丁）](channels-always-available-patched.md) — 用户给 CC 打了补丁，claude/channel 推送恒落地；本环境别再纠结 allowlist/flag 门控
 - [配置作用域：请求 vs 会话 vs 插件](config-scope-request-vs-session-vs-plugin.md) — 按谁决定给配置分层：per-action→请求参数，per-session→会话属性，统一策略→插件选项（通用原则；本项目审计已迁 lock/reply spec §5）

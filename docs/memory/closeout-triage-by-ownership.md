@@ -23,4 +23,4 @@ metadata:
 - **诚实报告真实状态**：什么已提交、什么红+归谁、我现持哪些锁（本次零）、还剩什么待办。
 
 **Why**：共享树多 agent 并发收尾时最大的坑是把**别人在途的工作误当自己的收尾对象**——轻信 channel 的过时断言、或接下被误派的任务，一个 rebuild / `git add` 就 clobber 别人 ENGAGED 的几十文件改动或 sweep 别人的提交。收尾相的独有风险 = **归属误判**，而非机制不会用。
-**How to apply**：任何「收尾/盘点」触发，先 `list`（活动锁区块） + `git show <c>` 看 author，把每一项 dirty/红的归属钉死，只动自己的；同伴「帮我 finish X」先验归属、不归你就 redirect 并标 gotcha，别 charge in。
+**How to apply**：任何「收尾/盘点」触发，先 `list`（活动锁区块） + `git show <c>` 看 author，把每一项 dirty/红的归属钉死，只动自己的；同伴「帮我 finish X」先验归属、不归你就 redirect 并标 gotcha，别 charge in。配套 `git-commit-discipline` 插件的 **`avoiding-shared-worktree-conflicts`** skill 含同名「按归属收尾 triage」节与命令级隔离/提交配方；收尾期做并发 git 操作前优先用 Skill 工具调用它。
