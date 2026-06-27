@@ -1,4 +1,4 @@
-# claude-remote-3rd/sessions — local Anthropic-compatible Managed Agents backend
+# claude-remote-3rd/managed-agents-api — local Anthropic-compatible Managed Agents backend
 
 Experiment: **run Claude Code agents locally behind a self-hosted, Anthropic-compatible managed-agents
 `/v1/sessions` endpoint.** A local server speaks the Cloud Managed Agents wire protocol (beta `managed-agents-2026-04-01`); the agent loop executes locally via a `claude` stream-json subprocess.
@@ -29,7 +29,7 @@ The Managed Agents API (`/v1/agents`, `/v1/sessions`, `/v1/sessions/{id}/events�
 ## Run / test
 
 ```bash
-cd claude-remote-3rd/sessions
+cd claude-remote-3rd/managed-agents-api
 bun install                    # @anthropic-ai/sdk (devDependency, the fidelity oracle)
 bun test                       # unit + E2E (fake-claude + official SDK, no cost)
 CCM_LIVE=1 bun test test/live.smoke.test.ts   # real claude turns (costs tokens; needs claude on PATH)
