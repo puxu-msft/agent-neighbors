@@ -4,7 +4,7 @@ How the enhanced agent projects Claude's richer stream-json information onto ACP
 vendor-neutral vocabulary **plus** the `_meta` extension channel — the "best scheme" we adopt, and
 an honest account of what is lost or traded off. Concrete field names are PoC-confirmed
 ([`../poc/RESULTS.md`](../poc/RESULTS.md)) / ACP-spec-confirmed
-([`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md)).
+([`../../../exp/cc-internals/reports/acp-relationship.md`](../../../exp/cc-internals/reports/acp-relationship.md)).
 
 ## The core problem
 

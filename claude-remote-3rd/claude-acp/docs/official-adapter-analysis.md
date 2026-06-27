@@ -1,6 +1,6 @@
 # Official adapter analysis — `@agentclientprotocol/claude-agent-acp`
 
-Baseline we enhance. Apache-2.0, v0.50.0. Source (local): `../refs/claude-agent-acp/src/`
+Baseline we enhance. Apache-2.0, v0.50.0. Source (local): `../../../refs/claude-agent-acp/src/`
 (`acp-agent.ts` 4633 lines + `tools.ts` 997 + `settings.ts`/`elicitation.ts`/`utils.ts`/`lib.ts`).
 Line refs are `acp-agent.ts` unless noted.
 

@@ -28,7 +28,7 @@ import {
 } from "../acp-client.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // claude-acp/test/fixtures
-const REPO = resolve(HERE, "../../.."); // neighbors repo root
+const REPO = resolve(HERE, "../../../.."); // neighbors repo root
 const STOCK_ADAPTER = resolve(REPO, "refs/claude-agent-acp/dist/index.js");
 const PROTO_SNIFF = resolve(REPO, "exp/cc-internals/tools/proto-sniff.mjs");
 const SHIM = resolve(HERE, "claude-sniff-shim.sh");

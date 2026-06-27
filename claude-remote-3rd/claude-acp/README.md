@@ -35,19 +35,19 @@ B: invisible `CLAUDE_CODE_EXECUTABLE` shim) and the recommended hybrid.
 
 ## Foundations (referenced, not duplicated)
 
-The reverse-engineering this builds on lives in [`../exp/cc-internals/`](../exp/cc-internals/) (the
+The reverse-engineering this builds on lives in [`../../exp/cc-internals/`](../../exp/cc-internals/) (the
 RE archive — kept there, per separation of "research" vs "product"):
 
-- [`../exp/cc-internals/reports/agent-sdk-protocol.md`](../exp/cc-internals/reports/agent-sdk-protocol.md)
+- [`../../exp/cc-internals/reports/agent-sdk-protocol.md`](../../exp/cc-internals/reports/agent-sdk-protocol.md)
   — the complete Agent-SDK↔binary stream-json wire protocol (data + control plane).
-- [`../exp/cc-internals/reports/acp-relationship.md`](../exp/cc-internals/reports/acp-relationship.md)
+- [`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md)
   — how ACP relates to that protocol (concept mapping, the stacking architecture).
-- [`../exp/cc-internals/tools/proto-sniff.mjs`](../exp/cc-internals/tools/proto-sniff.mjs),
-  [`cli-proxy.mjs`](../exp/cc-internals/tools/cli-proxy.mjs) — the stdio-tee/sniffer tools the
+- [`../../exp/cc-internals/tools/proto-sniff.mjs`](../../exp/cc-internals/tools/proto-sniff.mjs),
+  [`cli-proxy.mjs`](../../exp/cc-internals/tools/cli-proxy.mjs) — the stdio-tee/sniffer tools the
   shim form reuses.
 
 Reference material (local-only, git-ignored): the official adapter source in
-`../refs/claude-agent-acp/` and the binary extract in `../refs/claude-code-2.1.175/`.
+`../../refs/claude-agent-acp/` and the binary extract in `../../refs/claude-code-2.1.175/`.
 
 ## Layout
 
@@ -191,5 +191,5 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 
 Build only on **public** surfaces: `@agentclientprotocol/sdk`, the public Claude Agent SDK, the
 public ACP spec, and our *documented understanding* of the stream-json protocol. **Do not** vendor
-or ship the extracted Anthropic binary source (that stays local in `../refs/`). The official
+or ship the extracted Anthropic binary source (that stays local in `../../refs/`). The official
 adapter is Apache-2.0, so forking/extending it is clean; respect its license/notices if used.

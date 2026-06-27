@@ -3,7 +3,7 @@
 Status: draft v0.1 (post-PoC). Audience: implementers. Builds on
 [`design.md`](design.md), [`official-adapter-analysis.md`](official-adapter-analysis.md), the
 validated [`../poc/RESULTS.md`](../poc/RESULTS.md), and the protocol foundations in
-[`../../exp/cc-internals/reports/`](../../exp/cc-internals/reports/).
+[`../../../exp/cc-internals/reports/`](../../../exp/cc-internals/reports/).
 
 ## 1. Goals / non-goals
 

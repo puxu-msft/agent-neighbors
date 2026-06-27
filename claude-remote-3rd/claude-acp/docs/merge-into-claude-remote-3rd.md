@@ -34,7 +34,7 @@ as a hard invariant — it stands alone as a publishable product.
 
 - The three RE experiments were promoted into `claude-remote-3rd/{ccr-ingress,control,sessions}`
   (done). As part of that, the restructure's cross-reference pass repointed claude-acp's MA links
-  `../../exp/managed-agents/` → `../../claude-remote-3rd/sessions/` — those resolve correctly now.
+  `../../exp/managed-agents/` → `../../sessions/` — those resolve correctly now.
 - No code/test/ownership conflict with claude-acp. The only prior contradiction was *this doc's*
   "workspace member" proposal, now reconciled to "independent sibling."
 
