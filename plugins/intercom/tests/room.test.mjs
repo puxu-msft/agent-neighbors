@@ -142,6 +142,19 @@ t('members SET→HASH 迁移：种旧 SET → migrate → HASH 成员保全、jo
   assert.equal(await rs().memberCount('legacy'), 2)
 })
 
+t('purgeMemberSid 在未迁移 SET 上不 WRONGTYPE（守卫先迁移）：gcDeadSessions 先于 gcRooms 跑的首个成员 op', async () => {
+  const c = await getRedisClient()
+  const ns = redisPrefix()
+  await rs().register('legacy')
+  await c.sAdd(`${ns}room:legacy:members`, ['s-dead', 's-alive']) // 旧 SET
+  await c.sAdd(`${ns}room:member:s-dead`, ['legacy']) // 反向索引
+  // purge 是本实例首个成员 op → 守卫先迁移 legacy SET→HASH，再 hDel（不 WRONGTYPE、不抛）
+  await rs().purgeMemberSid('s-dead')
+  assert.equal(await c.sendCommand(['TYPE', `${ns}room:legacy:members`]), 'hash', '守卫已迁移 SET→HASH')
+  assert.equal(await rs().isMember('legacy', 's-dead'), false, 's-dead 已移出')
+  assert.equal(await rs().isMember('legacy', 's-alive'), true, 's-alive 保留')
+})
+
 // ── 投递游标重设计：单游标原子单调 max + 迁移回落 ──
 t('advanceWatermark 原子 CAS：抢到返 true / 输返 false；低值不回退、null no-op（跨面去重原语）', async () => {
   await rs().register('dev')

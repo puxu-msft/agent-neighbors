@@ -20,7 +20,7 @@ import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomManaged, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, noOnlineRoomMembers, roomNotFound, roomManaged, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -343,8 +343,9 @@ export const handlers = {
       const rid = assertRoomRid(room)
       if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
       const full = await roomMemberList(rs, rid, onlineSids)
+      if (full.length === 0) return noRoomMembers(rid) // 真空房（无任何成员）
       const display = members === 'online' ? full.filter((m) => m.alive) : full
-      if (display.length === 0) return noRoomMembers(rid)
+      if (display.length === 0) return noOnlineRoomMembers(rid) // 有成员但全离线（members:"online" 过滤空）——与真空房区分
       return roomMembersBlock({ now: Date.now(), rid, members: display })
     }
     // ── 目录视角。──

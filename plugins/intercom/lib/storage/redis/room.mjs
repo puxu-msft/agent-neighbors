@@ -238,6 +238,7 @@ export function createRedisRoomStore() {
     // 死会话清理（gcDeadSessions）：从所有所在房间正向成员 HASH 移除该 sid field，并删其反向 member:<sid> 集。幂等。
     async purgeMemberSid(sid) {
       const c = await getRedisClient()
+      await ensureMembersMigrated(c) // 与其它成员 op 同守卫:gcDeadSessions 先于 gcRooms 跑,可能是本进程首个成员 op,未迁移 SET 撞 hDel 会 WRONGTYPE
       const s = String(sid)
       const rooms = await c.sMembers(memberRoomsKey(s))
       for (const rid of rooms) {

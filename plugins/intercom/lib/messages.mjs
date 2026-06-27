@@ -295,6 +295,8 @@ export const roomsBlock = ({ now, rows, footer = '' }) => {
 }
 // 单房名册空态。
 export const noRoomMembers = (rid) => L({ zh: `房间 #${rid} 当前没有成员。`, en: null })
+// 单房 members:"online" 但成员全离线（有成员、无在线者）——与「真空房」区分。
+export const noOnlineRoomMembers = (rid) => L({ zh: `房间 #${rid} 当前没有在线成员（成员均离线；用 members:"all" 看全员）。`, en: null })
 // roomMembersBlock：`## #<rid> 成员 · 时间` 标题 + 每成员一行（平铺）。members = [{ alias, alive, join_ts }]（在线优先排序由 handler 做）。
 export const roomMembersBlock = ({ now, rid, members }) => `${mdHeading(L({ zh: `#${rid} 成员`, en: null }), now)}\n${members.map((m) => roomMemberLine(m)).join('\n')}`
 
