@@ -1,4 +1,4 @@
-import type { ClaudeLine, PartialMaEvent, InboundEvent } from "./types";
+import type { ClaudeLine, PartialMaEvent, InboundEvent } from "../core/types";
 
 /** Map one claude stream-json line to zero+ MA events (pre-stamp). Pure. */
 export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {

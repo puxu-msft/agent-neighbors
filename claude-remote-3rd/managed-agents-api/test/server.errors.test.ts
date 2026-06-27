@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { buildServer } from "../src/server";
+import { buildServer } from "../routes/server";
 
 const H = { "content-type": "application/json", "x-api-key": "sk-test", "anthropic-beta": "managed-agents-2026-04-01" };
 

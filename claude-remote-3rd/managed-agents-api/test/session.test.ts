@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
-import { Session } from "../src/session";
-import { makeIdGen } from "../src/ids";
+import { Session } from "../cloud-driver/session";
+import { makeIdGen } from "../core/ids";
 
 test("a user.message drives running -> agent.message(echo) -> status_idle", async () => {
   const events: any[] = [];

@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import Anthropic from "@anthropic-ai/sdk";
-import { buildServer } from "../src/server";
+import { buildServer } from "../routes/server";
 
 const live = process.env.CCM_LIVE === "1" ? test : test.skip;
 

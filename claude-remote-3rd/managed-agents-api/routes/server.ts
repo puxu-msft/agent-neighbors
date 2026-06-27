@@ -1,8 +1,8 @@
-import { Store } from "./store";
-import { Session } from "./session";
-import { makeIdGen } from "./ids";
-import { formatSse, heartbeat } from "./sse";
-import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot } from "./types";
+import { Store } from "../core/store";
+import { Session } from "../cloud-driver/session";
+import { makeIdGen } from "../core/ids";
+import { formatSse, heartbeat } from "../core/sse";
+import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot } from "../core/types";
 
 type Live = { session: Session; subscribers: Set<(e: MaEvent) => void> };
 

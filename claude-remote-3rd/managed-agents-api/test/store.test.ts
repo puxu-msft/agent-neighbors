@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
-import { Store } from "../src/store";
-import type { MaEvent } from "../src/types";
+import { Store } from "../core/store";
+import type { MaEvent } from "../core/types";
 
 test("put/get round-trips agents, envs, sessions", () => {
   const s = new Store();

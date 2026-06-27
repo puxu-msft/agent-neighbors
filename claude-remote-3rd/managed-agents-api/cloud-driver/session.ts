@@ -1,5 +1,5 @@
 import { claudeToMa, maToClaudeStdin } from "./translate";
-import type { MaEvent, PartialMaEvent, InboundEvent } from "./types";
+import type { MaEvent, PartialMaEvent, InboundEvent } from "../core/types";
 
 export type SessionOpts = {
   id: string;

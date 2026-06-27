@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { makeIdGen } from "../src/ids";
+import { makeIdGen } from "../core/ids";
 
 test("ids carry the requested prefix and are unique + monotonic", () => {
   const gen = makeIdGen("tst");

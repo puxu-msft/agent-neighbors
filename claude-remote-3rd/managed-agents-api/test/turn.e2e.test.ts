@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { buildServer } from "../src/server";
+import { buildServer } from "../routes/server";
 
 test("official-shape turn: agent -> session -> send -> SSE yields running, message, idle", async () => {
   const app = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`], salt: "e2e" });

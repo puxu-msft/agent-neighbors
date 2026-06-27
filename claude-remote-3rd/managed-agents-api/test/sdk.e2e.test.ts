@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import Anthropic from "@anthropic-ai/sdk";
-import { buildServer } from "../src/server";
+import { buildServer } from "../routes/server";
 
 // Drives the local backend with the REAL official SDK (@anthropic-ai/sdk) pointed at it via baseURL. The SDK is the fidelity oracle: if its beta.{agents,environments,sessions}.* calls and its SSE stream decoder accept our responses, the wire shapes are compatible. Backed by the deterministic fake-claude stub, so no cost / no real claude needed.
 test("official SDK drives a full turn against the local backend", async () => {

@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test"]
+  "include": ["core", "routes", "cloud-driver", "main.ts", "test"]
 }

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { claudeToMa, maToClaudeStdin } from "../src/translate";
+import { claudeToMa, maToClaudeStdin } from "../cloud-driver/translate";
 import assistantLine from "./fixtures/captured-assistant.json";
 import resultLine from "./fixtures/captured-result.json";
 
