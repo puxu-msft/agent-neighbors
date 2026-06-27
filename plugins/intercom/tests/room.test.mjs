@@ -282,27 +282,43 @@ t('manage_room add 接受 sid / @ 前缀（身份输入）：等价别名', asyn
   assert.match(rr, /移出 jade-owl/, 'remove by sid → 解析成别名展示')
 })
 
-// ── list_rooms / query_room ──
-t('list_rooms：名+描述+成员数+我是否在内；query_room 展示全员名册 + 在线/离线态', async () => {
+// ── list_rooms（目录 + 成员档；含旧 query_room 折入的单房名册）──
+t('list_rooms：名+描述+成员 M/N 在线+我是否在内；members 展开 + room 单房名册（含离线 + 加入时间）', async () => {
   await registerActive('amber-fox', 's1')
   await registerActive('jade-owl', 's2')
   await handlers.manage_room({ room: 'dev', description: '开发' })
   await handlers.manage_room({ room: 'dev', add: ['jade-owl'] })
+  // 目录 none 档：M/N 在线计数
   const lr = await handlers.list_rooms()
   assert.match(lr, /#dev/)
   assert.match(lr, /开发/)
-  assert.match(lr, /成员 2/)
+  assert.match(lr, /成员 \d+\/2 在线/, 'M/N 在线计数（②）')
   assert.match(lr, /\[我在内\]/) // s1 是成员
-  const lm = await handlers.query_room({ room: 'dev' })
-  assert.match(lm, /amber-fox/)
-  assert.match(lm, /jade-owl/)
-  assert.match(lm, /（在线）|（离线）/) // 每成员标存活态（与 list 同伴/锁区块同口径）
+  // 目录 all 档：展开成员（缩进子列表 + 加入时间）
+  const exp = await handlers.list_rooms({ members: 'all' })
+  assert.match(exp, /amber-fox/); assert.match(exp, /jade-owl/)
+  assert.match(exp, /加入/, '成员行显示加入时间')
+  // room 单房名册（= 旧 query_room）：`## #dev 成员` + 每成员存活态
+  const lm = await handlers.list_rooms({ room: 'dev' })
+  assert.match(lm, /#dev 成员/)
+  assert.match(lm, /amber-fox/); assert.match(lm, /jade-owl/)
+  assert.match(lm, /（在线）|（离线）/) // 每成员标存活态
 })
 
-t('list_rooms 空态 / query_room 房间不存在报错', async () => {
+t('list_rooms 空态 / room 单房不存在报错', async () => {
   await registerActive('amber-fox', 's1')
   assert.match(await handlers.list_rooms(), /没有聊天室/)
-  await assert.rejects(handlers.query_room({ room: 'nope' }), /不存在/)
+  await assert.rejects(handlers.list_rooms({ room: 'nope' }), /不存在/)
+})
+
+t('list_rooms members 成本闸：目录房间过多 → 不逐房展开、给收窄尾注；room= 不受闸限', async () => {
+  await registerActive('amber-fox', 's1')
+  for (let i = 0; i < 9; i++) await handlers.manage_room({ room: `room${i}`, description: `d${i}` }) // 9 房 > 阈值 8
+  const out = await handlers.list_rooms({ as: '__project__', members: 'all' })
+  assert.match(out, /room=|收窄|房间较多/, '超阈值给收窄尾注')
+  assert.doesNotMatch(out, /· 加入 /, '未逐房展开成员（无加入时间行）')
+  const one = await handlers.list_rooms({ room: 'room0' }) // 单房不受成本闸
+  assert.match(one, /#room0 成员/)
 })
 
 // ── list_rooms 视角过滤：as（留空=自己 / 别名=该同伴 / __project__=全部）+ search（rid/描述子串）──

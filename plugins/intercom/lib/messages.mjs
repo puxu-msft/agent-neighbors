@@ -105,8 +105,8 @@ const listPeerRow = ({ alias, text, label }) => L({
   en: null,
 })
 // 我的房间行（list 的房间区块；全是「我在内」故不标 [我在内]，但保留「已关闭」标记）。
-const myRoomRow = ({ rid, description, count, closed }) => L({
-  zh: `- **#${rid}**${closed ? '（已关闭）' : ''} — ${description || '（无描述）'} · 成员 ${count}`,
+const myRoomRow = ({ rid, description, count, online, closed }) => L({
+  zh: `- **#${rid}**${closed ? '（已关闭）' : ''} — ${description || '（无描述）'} · 成员 ${online}/${count} 在线`,
   en: null,
 })
 // 待处理消息摘要行（list 的待处理区块）：未读私信/房间计数 + 其中期待回应数。最近 N 条由 recentLines 续在其后（具名 queryLine 渲染、带 #短号）。
@@ -219,15 +219,13 @@ const lockListRow = ({ resource, ns, holder, state, note, subscribers }) => L({
 
 // ════════ 房间模型（B1，§5）：4 工具描述 + 结果 + presence 背景消息 ════════
 export const descListRooms = () => ({
-  summary: L({ zh: '列出聊天室目录（名 + 描述 + 成员数 + 我是否在内），按 as 视角过滤、按 id/描述搜索。查看自己加入的房间也可用 list。', en: null }),
+  summary: L({ zh: '列聊天室目录（名 + 描述 + 成员 在线/总 + 我是否在内），按 as 视角过滤、按 id/描述搜索；可选 members 档展开成员名册（含在线/离线 + 加入时间，在线优先）。查看自己加入的房间也可用 list。', en: null }),
   params: {
-    as: L({ zh: '视角身份（看谁加入的房间，同伴别名或会话 sid，可加 @ 前缀）：留空=自己 / "<别名或 sid>"=该同伴加入的房间 / "__project__"=全部房间（全局哨兵，与 broadcast 同义的项目级视角）。未知身份报错。', en: null }),
-    search: L({ zh: '可选：子串过滤（大小写不敏感），匹配房间 id 或描述。可与 as 叠加。', en: null }),
+    as: L({ zh: '视角身份（看谁加入的房间，同伴别名或会话 sid，可加 @ 前缀）：留空=自己 / "<别名或 sid>"=该同伴加入的房间 / "__project__"=全部房间（全局哨兵，与 broadcast 同义的项目级视角）。未知身份报错。给 room 时忽略。', en: null }),
+    search: L({ zh: '可选：子串过滤（大小写不敏感），匹配房间 id 或描述。可与 as 叠加。给 room 时忽略。', en: null }),
+    room: L({ zh: '可选：只看某一房间的全员名册（单房视角，等价旧 query_room）；给定时忽略 as/search，members 默认视作 "all"。', en: null }),
+    members: L({ zh: '可选成员展开档："none"（默认，只显示 在线/总 计数）/ "online"（展开但只列在线成员）/ "all"（展开全员含离线，每成员标在线/离线 + 加入时间）。无 room/search 收窄且目录房间过多时，按成本闸只给计数、不逐房展开。', en: null }),
   },
-})
-export const descQueryRoom = () => ({
-  summary: L({ zh: '查某聊天室的全员名册（非在线过滤——读成员集，含离线成员），每个成员标注在线/离线态。', en: null }),
-  params: { room: L({ zh: '房间名（rid）。', en: null }) },
 })
 export const descManageRoom = () => ({
   summary: L({ zh: '房间写一站式：不存在→创建（你自动加入）；已存在→改 description / 关闭·重开（closed）/ 增删成员（add/remove）。关闭=仅禁新发（成员/历史/查询/重开均不受影响、可逆）。房间名=不可变唯一 id。', en: null }),
@@ -274,18 +272,31 @@ export const roomMemberOffline = (alias) => L({ zh: `"${alias}" 不在线或不�
 export const noRooms = () => L({ zh: '当前没有聊天室。', en: null })
 // 过滤后无匹配（as 视角/search 命中空集，与"一个房间都没有"区分，便于判断是过滤太窄还是真没房间）。
 export const noRoomsMatch = () => L({ zh: '没有匹配的聊天室（可调整 as 视角或 search 重试）。', en: null })
-const roomsRow = ({ rid, description, count, mine, closed }) => L({
-  zh: `- **#${rid}**${closed ? '（已关闭）' : ''} — ${description || '（无描述）'} · 成员 ${count}${mine ? ' [我在内]' : ''}`,
+const roomsRow = ({ rid, description, count, online, mine, closed }) => L({
+  zh: `- **#${rid}**${closed ? '（已关闭）' : ''} — ${description || '（无描述）'} · 成员 ${online}/${count} 在线${mine ? ' [我在内]' : ''}`,
   en: null,
 })
-// roomsBlock：`## 聊天室 · 时间` 标题 + 每房一行。纯拼接（行 join 在装配函数）→ JS 模板字面。
-export const roomsBlock = ({ now, rows }) => `${mdHeading(L({ zh: '聊天室', en: null }), now)}\n${rows.map(roomsRow).join('\n')}`
-// query_room 空态 / 装配（成员名册，含离线；每行标在线/离线态）
+// 成员行（单房名册平铺 / 目录展开缩进共用）：alias + 存活态 + 加入时间（join_ts=0→「—」未知）。indent=目录展开缩进。
+const roomMemberLine = ({ alias, alive, join_ts }, indent = '') => L({
+  zh: `${indent}- ${alias}（${alive ? '在线' : '离线'}）· 加入 ${join_ts > 0 ? nowStamp(join_ts) : '—'}`,
+  en: null,
+})
+// 成员展开被成本闸截断时的尾注（list_rooms members!='none' 但目录房间过多、未逐房展开）。
+export const roomsExpandTruncated = () => L({ zh: '（房间较多，未逐房展开成员；传 room=<房名> 或 search 收窄以查看成员名册）', en: null })
+// roomsBlock：`## 聊天室 · 时间` 标题 + 每房一行；行可带 .members（[{alias,alive,join_ts}]）→ 缩进展开成员子列表。footer 可选（成本闸尾注）。
+export const roomsBlock = ({ now, rows, footer = '' }) => {
+  const body = rows.map((r) => {
+    const head = roomsRow(r)
+    if (!r.members) return head
+    if (r.members.length === 0) return `${head}\n  - （无成员）`
+    return `${head}\n${r.members.map((m) => roomMemberLine(m, '  ')).join('\n')}`
+  }).join('\n')
+  return `${mdHeading(L({ zh: '聊天室', en: null }), now)}\n${body}${footer ? `\n${footer}` : ''}`
+}
+// 单房名册空态。
 export const noRoomMembers = (rid) => L({ zh: `房间 #${rid} 当前没有成员。`, en: null })
-// 成员行：alias + 存活态（与 list 同伴区块/锁区块同口径，复用 aliveStateBySid）。alias 解析不到（死会话残留）时由 handler 退回 sid。
-const roomMemberRow = ({ alias, alive }) => L({ zh: `- ${alias}（${alive ? '在线' : '离线'}）`, en: null })
-// roomMembersBlock：`## #<rid> 成员 · 时间` 标题 + 每成员一行。members = [{ alias, alive }]。
-export const roomMembersBlock = ({ now, rid, members }) => `${mdHeading(L({ zh: `#${rid} 成员`, en: null }), now)}\n${members.map(roomMemberRow).join('\n')}`
+// roomMembersBlock：`## #<rid> 成员 · 时间` 标题 + 每成员一行（平铺）。members = [{ alias, alive, join_ts }]（在线优先排序由 handler 做）。
+export const roomMembersBlock = ({ now, rid, members }) => `${mdHeading(L({ zh: `#${rid} 成员`, en: null }), now)}\n${members.map((m) => roomMemberLine(m)).join('\n')}`
 
 
 // ════════ deliver / formatMessages（deliver.mjs：投递批推入会话上下文） ════════

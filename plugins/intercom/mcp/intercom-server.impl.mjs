@@ -14,13 +14,13 @@ import { statusMaxChars } from '../lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff, lockHeldByMe, lockFree } from '../lib/locks.mjs'
 import { resolveAlias, aliasResolveBudget, aliasForSession, resolveIdentity } from '../lib/identity.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
-import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID } from '../lib/room.mjs'
+import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID, roomPresence, onlineSidSet } from '../lib/room.mjs'
 import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
-import { beat, aliveStateBySid } from '../lib/heartbeat.mjs'
+import { beat } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descQueryRoom, descManageRoom, roomsBlock, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomManaged, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, roomNotFound, roomManaged, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -180,6 +180,19 @@ async function lockUnsubscribeText({ op, path }) {
   return lockUnsubscribed({ resource: target.canonical, ns: target.ns })
 }
 
+// 房间成员名册（list_rooms 单房视角 + 目录展开共用）：memberRecords 一次拿全员 sid+join_ts → 解析展示名 + 标存活态
+// （onlineSids 预算共享,免 per-成员 N+1），**在线优先排序**（次 join_ts 升序=早加入在前,再别名）。返回 [{alias, alive, join_ts}]。
+async function roomMemberList(rs, rid, onlineSids) {
+  const recs = await rs.memberRecords(rid)
+  const members = await Promise.all(recs.map(async (r) => ({
+    alias: (await aliasForSession(r.sid)) || r.sid, // 解析不到展示名（死会话残留）→ 退回 sid
+    alive: onlineSids.has(r.sid),
+    join_ts: r.join_ts,
+  })))
+  members.sort((a, b) => (Number(b.alive) - Number(a.alive)) || (a.join_ts - b.join_ts) || a.alias.localeCompare(b.alias))
+  return members
+}
+
 export const handlers = {
   // 薄委托：发送逻辑唯一实现在 lib/send-core.mjs。
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
@@ -213,9 +226,11 @@ export const handlers = {
     let pending = null
     if (mySid) {
       const rs = getRoomStore()
+      const onlineSids = await onlineSidSet() // 一次 listFresh,供各房计数(免 per-房 N+1)
       for (const rid of (await rs.memberRooms(mySid)).sort()) {
         const meta = (await rs.meta(rid)) || {}
-        roomRows.push({ rid, description: meta.description || '', count: await rs.memberCount(rid), closed: meta.closed === '1' })
+        const { online, count } = await roomPresence(rid, onlineSids)
+        roomRows.push({ rid, description: meta.description || '', count, online, closed: meta.closed === '1' })
       }
       const sum = await collectUnreadSummary(mySid)
       if (sum.inboxCount || sum.roomCount) {
@@ -316,11 +331,24 @@ export const handlers = {
     throw new Error(unknownLockAction(action))
   },
   // ── 房间工具（B1，§5）。全开放权限；from 由 sid 解析（不接受自报）。──
-  // list_rooms：房间目录（名 + 描述 + 成员数 + 我是否在内），按 as 视角过滤、按 id/描述子串搜索。
-  // as 视角（看谁加入的房间，与 query 的 as= 同轴）：留空=自己 / "<别名>"=该同伴 / "__project__"=全部（全局哨兵，与 broadcast==#__project__ 对称）。
-  async list_rooms({ as = null, search = null } = {}) {
+  // list_rooms：房间目录（名 + 描述 + 成员 在线/总 + 我是否在内），按 as 视角过滤、按 id/描述子串搜索；可选 members 档展开成员名册。
+  // as 视角（看谁加入的房间，与 query 的 as= 同轴）：留空=自己 / "<别名>"=该同伴 / "__project__"=全部。
+  // room 给定 → 单房视角（忽略 as/search，等价旧 query_room；members 默认 all）。
+  async list_rooms({ as = null, search = null, room = null, members = 'none' } = {}) {
     const rs = getRoomStore()
     const callerSid = sessionId()
+    const onlineSids = await onlineSidSet() // 一次 listFresh,各房/各成员 presence 共用,免 N+1
+    // ── 单房视角（room 给定）：忽略 as/search,展开该房名册（= 旧 query_room）。──
+    if (room != null) {
+      const rid = assertRoomRid(room)
+      if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
+      const full = await roomMemberList(rs, rid, onlineSids)
+      const display = members === 'online' ? full.filter((m) => m.alive) : full
+      if (display.length === 0) return noRoomMembers(rid)
+      return roomMembersBlock({ now: Date.now(), rid, members: display })
+    }
+    // ── 目录视角。──
+    const mode = (members === 'online' || members === 'all') ? members : 'none'
     let rids, anyRoom
     if (as === PROJECT_RID) {
       rids = await rs.listRooms() // 全局视角：全部房间
@@ -338,31 +366,34 @@ export const handlers = {
     }
     if (!anyRoom) return noRooms() // 一个房间都没有（空项目）
     const q = (search ?? '').trim().toLowerCase()
-    const rows = []
+    const matched = []
     for (const rid of rids.sort()) {
       const meta = (await rs.meta(rid)) || {}
       const description = meta.description || ''
       if (q && !(rid.toLowerCase().includes(q) || description.toLowerCase().includes(q))) continue
-      rows.push({ rid, description, count: await rs.memberCount(rid), mine: callerSid ? await rs.isMember(rid, callerSid) : false, closed: meta.closed === '1' })
+      matched.push({ rid, description, closed: meta.closed === '1' })
     }
-    if (rows.length === 0) return noRoomsMatch() // as 视角无房间 / search 滤空（与"一个房间都没有"区分）
-    return roomsBlock({ now: Date.now(), rows })
-  },
-  // query_room：查某房间全员名册（sid→alias 展示，含离线；每成员标在线/离线态——复用 aliveStateBySid，与 list 同伴/锁区块同口径）。
-  async query_room({ room }) {
-    const rid = assertRoomRid(room)
-    const rs = getRoomStore()
-    if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
-    const sids = await rs.members(rid)
-    if (sids.length === 0) return noRoomMembers(rid)
-    const members = []
-    for (const s of sids) {
-      const alias = (await aliasForSession(s)) || s // 解析不到展示名（死会话残留）→ 退回 sid
-      const alive = (await aliveStateBySid(s)) !== 'DEAD' // 二态：非 DEAD 即在线（与锁/同伴区块同口径）
-      members.push({ alias, alive })
-    }
-    members.sort((a, b) => a.alias.localeCompare(b.alias))
-    return roomMembersBlock({ now: Date.now(), rid, members })
+    if (matched.length === 0) return noRoomsMatch() // as 视角无房间 / search 滤空（与"一个房间都没有"区分）
+    // 成本闸（M1）：成员展开仅当目录房间数 ≤ 阈值;超出只给计数 + 尾注提示传 room/search 收窄。
+    const EXPAND_CAP = 8
+    const expand = mode !== 'none' && matched.length <= EXPAND_CAP
+    const truncated = mode !== 'none' && matched.length > EXPAND_CAP
+    // 跨房并发取 presence(+ 可选成员名册)——让客户端连接层批处理。
+    const rows = await Promise.all(matched.map(async (m) => {
+      const mine = callerSid ? await rs.isMember(m.rid, callerSid) : false
+      const row = { rid: m.rid, description: m.description, closed: m.closed, mine }
+      if (expand) {
+        const full = await roomMemberList(rs, m.rid, onlineSids) // memberRecords 一次拿全员+join_ts;count/online 由此派生(免再 roomPresence)
+        row.count = full.length
+        row.online = full.filter((x) => x.alive).length
+        row.members = mode === 'online' ? full.filter((x) => x.alive) : full
+      } else {
+        const p = await roomPresence(m.rid, onlineSids)
+        row.count = p.count; row.online = p.online
+      }
+      return row
+    }))
+    return roomsBlock({ now: Date.now(), rows, footer: truncated ? roomsExpandTruncated() : '' })
   },
   // manage_room：单一房间写工具——建房（创建者自动加入 + 发 join presence）/ 改 description / 关闭·重开（closed，open/close 语义）/ 成员增删（add/remove，收编 join/leave/invite/kick）。
   // 一次调用可组合多项增量：先 manageRoom 确保房间存在（不存在则建）并应用 description/closed，再按序 add/remove 成员；结果由 roomManaged 汇总成一句。
@@ -445,12 +476,8 @@ export function buildServer() {
   const dLr = descListRooms()
   server.registerTool('list_rooms',
     { description: dLr.summary,
-      inputSchema: { as: identityField.optional().describe(dLr.params.as), search: z.string().optional().describe(dLr.params.search) } },
+      inputSchema: { as: identityField.optional().describe(dLr.params.as), search: z.string().optional().describe(dLr.params.search), room: roomField.optional().describe(dLr.params.room), members: z.enum(['none', 'online', 'all']).optional().describe(dLr.params.members) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.list_rooms(a) }] }))
-  const dQr = descQueryRoom()
-  server.registerTool('query_room',
-    { description: dQr.summary, inputSchema: { room: roomField.describe(dQr.params.room) } },
-    async (a) => ({ content: [{ type: 'text', text: await handlers.query_room(a) }] }))
   const dMr = descManageRoom()
   server.registerTool('manage_room',
     { description: dMr.summary,

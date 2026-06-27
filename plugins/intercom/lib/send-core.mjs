@@ -4,7 +4,7 @@ import { assertAlias } from './paths.mjs'
 import { getMessageStore, getRoomStore } from './storage/index.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { resolveIdentity } from './identity.mjs'
-import { isRoomClosed, assertRid, PROJECT_RID } from './room.mjs'
+import { isRoomClosed, assertRid, PROJECT_RID, roomPresence } from './room.mjs'
 import { messageMaxChars } from './config.mjs'
 import { broadcastMinInterval } from './config.mjs'
 import { broadcastWaitSeconds } from './ratelimit.mjs'
@@ -13,14 +13,7 @@ import { ulid } from './ulid.mjs'
 import { diag } from './diag.mjs'
 import { sentBroadcast, sentP2p, sentRoom, missingFromSend, missingToSend, messageTooLong, broadcastTooFrequent, sendSelfForbidden, targetOffline, roomNotFound, roomSendClosed } from './messages.mjs'
 
-// 房间在线态（回执 <online>/<count>）：count=房间成员总数，online=成员中当前在线者（成员 sid ∩ 在线 sid）。
-// 在线判定与 list 同口径（onlineAliases）。注：按房间 members SET 的事实计数，**不保证含发送者**——发往未加入的
-// 房间（#room 不校验成员资格）、或项目室自动加入（fire-and-forget）尚未落地时，发送者可能不计入；非 bug。
-async function roomPresence(rs, rid) {
-  const members = await rs.members(rid)
-  const onlineSids = new Set((await onlineAliases()).map((o) => o.sid))
-  return { online: members.filter((s) => onlineSids.has(s)).length, count: members.length }
-}
+// 房间在线态计数（回执 <online>/<count>）由 room.mjs::roomPresence 提供（list/list_rooms 同口径单一来源）。
 
 // 寻址前缀消歧（§2.1，裁决 P2）：to="@别名" 私信 / to="#房间名" 聊天室 / to="broadcast" 项目室。
 // B2：广播=项目室 __project__ 的便捷别名——`to="broadcast"` 等价于发 `#__project__` 房间（全员自动加入）。
@@ -54,14 +47,14 @@ export async function sendMessage({ from, fromSid = null, to, body, reply_to = n
       const wait = broadcastWaitSeconds(await rs.list(PROJECT_RID), from, Date.now(), min)
       if (wait > 0) throw new Error(broadcastTooFrequent({ wait, min }))
     }
-    await rs.post(PROJECT_RID, row); base = sentBroadcast({ from, id: shortRef(row.id), ...(await roomPresence(rs, PROJECT_RID)) })
+    await rs.post(PROJECT_RID, row); base = sentBroadcast({ from, id: shortRef(row.id), ...(await roomPresence(PROJECT_RID)) })
   } else if (to.startsWith('#')) {
     // 聊天室（§2.1）：#<rid> 发室消息。房间须存在；closed 拒发（§5）。
     const rid = assertRid(to.slice(1))
     const rs = getRoomStore()
     if (!(await rs.exists(rid))) throw new Error(roomNotFound(rid))
     if (await isRoomClosed(rid)) throw new Error(roomSendClosed(rid))
-    await rs.post(rid, row); base = sentRoom({ from, rid, id: shortRef(row.id), ...(await roomPresence(rs, rid)) })
+    await rs.post(rid, row); base = sentRoom({ from, rid, id: shortRef(row.id), ...(await roomPresence(rid)) })
   } else {
     // p2p：to 是身份（同伴别名或会话 sid，可选 @ 前缀，§2.1）→ 解析成 {sid, alias}。
     const ident = await resolveIdentity(to)

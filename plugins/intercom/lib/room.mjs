@@ -5,6 +5,7 @@
 // 仅依赖 common/lib（node:-only + 本目录模块），install-by-copy 安全。
 import { getRoomStore } from './storage/index.mjs'
 import { ulid } from './ulid.mjs'
+import { onlineAliases } from './sessions.mjs'
 import { roomNameTaken, roomJoinedPresence, roomLeftPresence, projectRoomDescription, projectRoomJoinedPresence, projectRoomNotCloseable, roomNeedsDescription } from './messages.mjs'
 
 // 项目室保留 rid（B2，§2.1/§5）：广播=「全员自动加入的项目室」。`to="broadcast"`=`#__project__` 别名。
@@ -122,3 +123,14 @@ export async function joinProjectRoom({ sid, alias }) {
 
 // 是否项目室（manage_room closed 守卫用：项目室不可关闭，§5/§95）。
 export function isProjectRoom(rid) { return rid === PROJECT_RID }
+
+// ── 在线态共享原语（send 回执 + list/list_rooms 计数同口径单一来源）──
+// 当前在线会话 sid 集（一次 listFresh，避免 per-成员 N+1）。
+export async function onlineSidSet() { return new Set((await onlineAliases()).map((o) => o.sid)) }
+// 房间在线/总成员计数。onlineSids 可预算共享（list_rooms 多房一次 listFresh）；缺省自取。
+// 在线判定与 list 同口径（onlineAliases）。按 members 事实计数，不保证含发送者（发未加入的房间/auto-join 未落地时）。
+export async function roomPresence(rid, onlineSids = null) {
+  const sids = await getRoomStore().members(rid)
+  const set = onlineSids ?? await onlineSidSet()
+  return { online: sids.filter((s) => set.has(s)).length, count: sids.length }
+}
