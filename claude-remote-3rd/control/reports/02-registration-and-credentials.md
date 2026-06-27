@@ -1,6 +1,8 @@
 # 02 — Registration & credentials
 
 > Line numbers reference `refs/claude-code-2.1.191/app.pretty.js`. **[C]** certain, **[I]** inferred.
+>
+> **Naming-transition note (Stage 0, 2026-06-27):** this report predates the `ingress` → `ccr-ingress` member rename (ADR-007). Body references to `claude-remote-3rd/ingress` (and `ingress/…` paths) now live under `claude-remote-3rd/ccr-ingress/`. The prose is preserved verbatim as the point-in-time reverse-engineering record; the repo-wide name migration is batched into Stage 5.
 
 ## Disambiguation (read first)
 
