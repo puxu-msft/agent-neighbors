@@ -9,8 +9,9 @@ type Live = { session: Session; subscribers: Set<(e: MaEvent) => void> };
 const ERR = (status: number, type: string, message: string) =>
   Response.json({ type: "error", error: { type, message }, request_id: "req_local" }, { status });
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string }) {
-  const store = new Store();
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; engine?: string }) {
+  // `engine` is accepted for forward-compatibility (Stage 4's dispatch consumes it); ignored for now.
+  const store = new Store(opts.dataDir);
   const ids = makeIdGen(opts.salt ?? "loc");
   const now = () => new Date().toISOString();
   const live = new Map<string, Live>();
