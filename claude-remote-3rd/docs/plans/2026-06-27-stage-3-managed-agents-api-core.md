@@ -23,12 +23,12 @@
 - Move: `sessions/**` → `managed-agents-api/**`
 - Move within: `src/{store,ids,sse,types}.ts` → `core/`; `src/{session,translate}.ts` → `cloud-driver/`; `src/server.ts` → `routes/server.ts`; `src/main.ts` → `main.ts`
 
-- [ ] **Step 1: Baseline — record the green oracle suite before moving**
+- [x] **Step 1: Baseline — record the green oracle suite before moving**
 
 Run: `cd sessions && bun install && bun test`
 Expected: PASS. This SDK-validated suite is the oracle for "no regression".
 
-- [ ] **Step 2: git mv the member, then reorganize internals**
+- [x] **Step 2: git mv the member, then reorganize internals**
 
 ```bash
 git mv sessions managed-agents-api
@@ -40,16 +40,16 @@ git mv src/server.ts routes/server.ts
 git mv src/main.ts main.ts
 ```
 
-- [ ] **Step 3: Fix the relative imports after the reshuffle**
+- [x] **Step 3: Fix the relative imports after the reshuffle**
 
 Update import specifiers: `routes/server.ts` imports `../core/{store,types,ids,sse}` and `../cloud-driver/session`; `cloud-driver/session.ts` imports `../core/types` and `./translate`; tests in `test/` import `../routes/server` / `../core/*` / `../cloud-driver/*` as moved.
 
-- [ ] **Step 4: Run the oracle suite on the reorganized tree**
+- [x] **Step 4: Run the oracle suite on the reorganized tree**
 
 Run: `cd managed-agents-api && bun test`
 Expected: PASS — byte-identical behavior to Step 1; only paths changed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api sessions
@@ -62,7 +62,7 @@ git commit -m "refactor: migrate sessions -> managed-agents-api (core/routes/clo
 - Modify: `managed-agents-api/core/store.ts`
 - Test: `managed-agents-api/test/store.persist.test.ts`
 
-- [ ] **Step 1: Write the failing restart test**
+- [x] **Step 1: Write the failing restart test**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -82,25 +82,25 @@ test("Store persists agents to disk and a fresh instance reloads them", () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd managed-agents-api && bun test test/store.persist.test.ts`
 Expected: FAIL — `Store` takes no dir / does not persist.
 
-- [ ] **Step 3: Add an optional file-backed dir to `Store` (keep in-memory default for existing tests)**
+- [x] **Step 3: Add an optional file-backed dir to `Store` (keep in-memory default for existing tests)**
 
 In `core/store.ts`, accept an optional `dataDir`; when present, load the four Maps from `join(dataDir, "ma-catalog.json")` on construct and write them on every mutation (`putAgent/putEnv/putSession/appendEvent`). When absent, behave exactly as today (pure in-memory) so the existing suite is untouched.
 
-- [ ] **Step 3b: Thread `dataDir` through `buildServer` so persistence is reachable via the API (not just the bare Store)**
+- [x] **Step 3b: Thread `dataDir` through `buildServer` so persistence is reachable via the API (not just the bare Store)**
 
 The real `buildServer(opts)` signature is `{ claudeArgv, salt? }` and constructs `new Store()` internally. Widen it to `{ claudeArgv, salt?, dataDir?, engine? }` (the `engine?` is consumed in Stage 4's dispatch) and pass `dataDir` into `new Store(dataDir)`. Add a server-level restart test: `buildServer({ claudeArgv: [], dataDir })` → create an agent → a fresh `buildServer({ claudeArgv: [], dataDir })` → `GET /v1/agents/{id}` still returns it. Without this, spec §3.3(c) "catalog persisted across restart" is only proven on the bare `Store`, never through the running API.
 
-- [ ] **Step 4: Run — expect pass; then the full suite**
+- [x] **Step 4: Run — expect pass; then the full suite**
 
 Run: `cd managed-agents-api && bun test test/store.persist.test.ts && bun test`
 Expected: both PASS (persistence works; no regression).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api/core/store.ts managed-agents-api/test/store.persist.test.ts
@@ -114,7 +114,7 @@ git commit -m "feat(managed-agents-api): persist catalog across restart (ADR-013
 - Modify: `managed-agents-api/routes/server.ts` (add `GET /v1/agents`, `GET /v1/sessions`)
 - Test: `managed-agents-api/test/list.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -133,21 +133,21 @@ test("GET /v1/agents lists created agents with pagination", async () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd managed-agents-api && bun test test/list.test.ts`
 Expected: FAIL — `GET /v1/agents` returns 404 (no list route).
 
-- [ ] **Step 3: Implement `listAgents` in the store + the route**
+- [x] **Step 3: Implement `listAgents` in the store + the route**
 
 In `core/store.ts` add `listAgents({limit,page})` / `listSessions({limit,page})` slicing the Map values (insertion order). In `routes/server.ts` add `if (m==="GET" && p==="/v1/agents") return Response.json({ data: store.listAgents({limit,page}) })` (read `limit`/`page` from query, defaults `limit=100,page=0`), same for `/v1/sessions`.
 
-- [ ] **Step 4: Run — expect pass; then full suite**
+- [x] **Step 4: Run — expect pass; then full suite**
 
 Run: `cd managed-agents-api && bun test test/list.test.ts && bun test`
 Expected: both PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api/core/store.ts managed-agents-api/routes/server.ts managed-agents-api/test/list.test.ts
@@ -160,7 +160,7 @@ git commit -m "feat(managed-agents-api): list endpoints + pagination for agents/
 - Modify: `managed-agents-api/routes/server.ts` (`POST /v1/sessions` validation)
 - Test: `managed-agents-api/test/integrity.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -179,21 +179,21 @@ test("POST /v1/sessions rejects an unknown environment_id (no silent stub)", asy
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd managed-agents-api && bun test test/integrity.test.ts`
 Expected: FAIL — today the session is created with the dangling id (no validation).
 
-- [ ] **Step 3: Add the reference check**
+- [x] **Step 3: Add the reference check**
 
 In `routes/server.ts` `POST /v1/sessions`, before creating the session: if `store.getEnv(environment_id)` is undefined → `ERR(404, "not_found_error", "environment not found")`; if the referenced agent id is unknown → `ERR(404, "not_found_error", "agent not found")` (replacing today's synthesized minimal stub). Keep the resolved-snapshot embedding for known agents.
 
-- [ ] **Step 4: Run — expect pass; then full suite (watch for oracle tests that relied on stubbing)**
+- [x] **Step 4: Run — expect pass; then full suite (watch for oracle tests that relied on stubbing)**
 
 Run: `cd managed-agents-api && bun test test/integrity.test.ts && bun test`
 Expected: both PASS. If an existing oracle test created a session without first creating the env, update that test to create the env first (the integrity rule is the new correct behavior).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api/routes/server.ts managed-agents-api/test/integrity.test.ts
@@ -205,11 +205,11 @@ git commit -m "feat(managed-agents-api): referential integrity on session create
 **Files:**
 - Modify: `managed-agents-api/package.json`
 
-- [ ] **Step 1: Rename the package**
+- [x] **Step 1: Rename the package**
 
 Set `"name": "managed-agents-api"` (was `ccm-3rd-ma-backend`); confirm `test` script is `bun test`.
 
-- [ ] **Step 2: Full suite + commit**
+- [x] **Step 2: Full suite + commit**
 
 Run: `cd managed-agents-api && bun test`
 Expected: PASS (SDK oracle + all new maturity tests).
@@ -221,7 +221,7 @@ git commit -m "chore(managed-agents-api): rename package"
 
 ### Stage 3 exit criteria / 退出判据
 
-- [ ] `cd managed-agents-api && bun test` green — SDK-oracle suite + persistence + list/pagination + integrity tests all pass.
-- [ ] Catalog survives restart; `GET /v1/agents`/`/v1/sessions` paginate; unknown env/agent on session-create is rejected (404), not stubbed.
-- [ ] `cloud-driver/` runs the in-proc happy path unchanged (the turn E2E test stays green).
-- [ ] `sessions/` no longer exists.
+- [x] `cd managed-agents-api && bun test` green — SDK-oracle suite + persistence + list/pagination + integrity tests all pass.
+- [x] Catalog survives restart; `GET /v1/agents`/`/v1/sessions` paginate; unknown env/agent on session-create is rejected (404), not stubbed.
+- [x] `cloud-driver/` runs the in-proc happy path unchanged (the turn E2E test stays green).
+- [x] `sessions/` no longer exists.
