@@ -1,5 +1,5 @@
 {
-  "name": "ccr-third-party-ingress",
+  "name": "ccr-ingress",
   "version": "0.0.1",
   "private": true,
   "type": "module",
