@@ -84,7 +84,7 @@ In `rc-bridge/api/server.mjs`, remove the `handleDataPlane` import and its dispa
 
 The current server is `node:http` `(req, res)`-style. Stage 5's one-server co-mount needs a Bun-`fetch` adapter. Add an exported `handleRcBridge(req: Request, ctx: { engine }): Promise<Response | null>` that runs the same operator + control-plane routing against a `Request` and returns a `Response` when it owns the route, or `null` to fall through to `managed-agents-api`. Implement the existing `(req,res)` `listen()` path in terms of this handler (or keep both, sharing the routing core) so standalone and co-mount agree. Without this export Stage 5 cannot co-mount the two adapters.
 
-- [ ] **Step 4: Commit (still red until operator moves — that's Task 2.3)**
+- [ ] **Step 5: Commit (still red until operator moves — that's Task 2.3)**
 
 ```bash
 git add -- rc-bridge/api control/src/control-plane.mjs control/src/server.mjs control/src/http-util.mjs control/src/log.mjs
@@ -119,33 +119,11 @@ git add -- rc-bridge/api/operator.mjs control/src/operator.mjs
 git commit -m "refactor(rc-bridge): move operator -> api/, inject via ccr-ingress (ADR-016)"
 ```
 
-### Task 2.4: Delete the superseded `control` modules
+### Task 2.4: Move the scenarios + self-checks, rewire imports, prove the E2E oracle
 
-> **PREREQUISITE — run AFTER Task 2.5.** `control/test-selfcheck.mjs` imports `pushClientEvent` from `./src/data-plane.mjs` and `session` from `./src/state.mjs`; the operator self-check Tiers also use them. Deleting the trio before Task 2.5 moves+rewires those consumers would leave the tree red and the guard grep below would still match them. Execute Task 2.5 first, confirm its grep is clean, then return here.
+> Run this **before** the delete (Task 2.5): the moved `test-selfcheck.mjs` + scenarios must be rewired off `data-plane.mjs`/`state.mjs`/`work.mjs` first, so the delete's guard grep comes back clean.
 >
-> **前置——在 Task 2.5 之后执行。** `control/test-selfcheck.mjs` 从 `./src/data-plane.mjs` import `pushClientEvent`、从 `./src/state.mjs` import `session`;operator 自检各 Tier 也用它们。在 Task 2.5 移动+重接这些消费方之前删除三件套会让树变红、下面的守门 grep 仍会命中。先执行 Task 2.5、确认其 grep 干净,再回到此处。
-
-**Files:**
-- Delete: `control/src/data-plane.mjs`, `control/src/state.mjs`, `control/src/work.mjs`
-
-- [ ] **Step 1: Confirm nothing still imports them**
-
-Run: `grep -rnE "data-plane|/state\.mjs|/work\.mjs" rc-bridge control 2>/dev/null || echo CLEAN`
-Expected: `CLEAN` — `rc-bridge` uses the engine; no live references to the old trio remain.
-
-- [ ] **Step 2: Delete the files**
-
-```bash
-git rm control/src/data-plane.mjs control/src/state.mjs control/src/work.mjs
-```
-
-- [ ] **Step 3: Commit**
-
-```bash
-git commit -m "refactor(rc-bridge): delete control's data-plane/state/work (subsumed by engine+ccr-ingress, ADR-016)"
-```
-
-### Task 2.5: Move the scenarios + self-checks, rewire imports, prove the E2E oracle
+> 在删除（Task 2.5）**之前**跑:移动后的 `test-selfcheck.mjs` + scenarios 必须先重接、脱离 `data-plane.mjs`/`state.mjs`/`work.mjs`，删除的守门 grep 才会干净。
 
 **Files:**
 - Move: `control/scenarios/{e2e-joint,spawn-contract}.mjs` → `rc-bridge/scenarios/`
@@ -163,7 +141,7 @@ git mv control/test-stub-worker.mjs rc-bridge/test-stub-worker.mjs
 
 - [ ] **Step 2: Rewire their imports to engine + ccr-ingress + api**
 
-In the moved files, repoint: the spawn/transport/protocol/capabilities/wire-log imports to `../ccr-ingress/src/…` (depth now one-up from `rc-bridge/`); the spawn-fields builder import to `./engine/work.mjs`; the control-plane/server to `./api/…`; the `engine` to `./engine/index.mjs` with a temp `dataDir`. **Also switch the in-scenario `spawn('node', …)` calls** — `spawn-contract.mjs` and `e2e-joint.mjs` launch `bin/server.mjs`/`bin/orchestrator.mjs` as `node` subprocesses; change `'node'` → `'bun'` and the paths to the new `rc-bridge/{api/bin.mjs, broker/bin.mjs}` locations (ADR-011). Rewrite `test-selfcheck.mjs`'s `pushClientEvent`/`session` imports off the deleted modules to the engine + the `ccr-ingress` push.
+In the moved files, repoint: the spawn/transport/protocol/capabilities/wire-log imports to `../ccr-ingress/src/…` (depth now one-up from `rc-bridge/`); the spawn-fields builder import to `./engine/work.mjs`; the control-plane/server to `./api/…`; the `engine` to `./engine/index.mjs` with a temp `dataDir`. **Also switch the in-scenario `spawn('node', …)` calls** — `spawn-contract.mjs` and `e2e-joint.mjs` launch `bin/server.mjs`/`bin/orchestrator.mjs` as `node` subprocesses; change `'node'` → `'bun'` and the paths to the new `rc-bridge/{api/bin.mjs, broker/bin.mjs}` locations (ADR-011). Rewrite `test-selfcheck.mjs`'s `pushClientEvent`/`session` imports off the (about-to-be-deleted) modules to the engine + the `ccr-ingress` push.
 
 - [ ] **Step 3: Run the byte-level spawn-contract self-check (no billing)**
 
@@ -185,6 +163,32 @@ Expected: `assistant: "E2E-OK"`, `result success`. This proves the data-plane co
 ```bash
 git add -- rc-bridge/scenarios rc-bridge/test-selfcheck.mjs rc-bridge/test-stub-worker.mjs control/scenarios control/test-selfcheck.mjs control/test-stub-worker.mjs
 git commit -m "refactor(rc-bridge): move scenarios+selfchecks, joint E2E green on migrated layout"
+```
+
+### Task 2.5: Delete the superseded `control` modules
+
+> Runs **after** Task 2.4 (the move + rewire). By now nothing imports the trio, so the guard grep below is clean. (Defect #7 from review-notes.md: this delete must follow the rewire, hence its position here.)
+>
+> 在 Task 2.4（移动 + 重接）**之后**跑。此时已无人 import 三件套，下面的守门 grep 干净。（review-notes.md 缺陷 #7:删除须在重接之后，故置于此。）
+
+**Files:**
+- Delete: `control/src/data-plane.mjs`, `control/src/state.mjs`, `control/src/work.mjs`
+
+- [ ] **Step 1: Confirm nothing still imports them**
+
+Run: `grep -rnE "data-plane|/state\.mjs|/work\.mjs" rc-bridge control 2>/dev/null || echo CLEAN`
+Expected: `CLEAN` — `rc-bridge` uses the engine; no live references to the old trio remain. If this is NOT clean, Task 2.4's rewire was incomplete — fix it before deleting.
+
+- [ ] **Step 2: Delete the files**
+
+```bash
+git rm control/src/data-plane.mjs control/src/state.mjs control/src/work.mjs
+```
+
+- [ ] **Step 3: Commit**
+
+```bash
+git commit -m "refactor(rc-bridge): delete control's data-plane/state/work (subsumed by engine+ccr-ingress, ADR-016)"
 ```
 
 ### Task 2.6: Remove the empty `control/` shell + its README/reports

@@ -33,7 +33,16 @@ These are real (MAJOR/MINOR) but do not block staged execution; fold them in dur
 - **[MINOR #1/#2]** Standardize the `e2e-joint.mjs` reference count as "5 import lines + 2 path strings (26, 47)"; add `test-selfcheck.mjs:51` to the spec's grounded reference list.
 - **[MINOR #10/#13/#20/#21]** Wording/precision: verify the `managed-agents-api/test → ../../rc-bridge/` relative depth at execution; declare the final `buildServer` union type once; state precisely "today: unknown agent → stubbed snapshot; unknown environment_id → accepted unchecked" (Stage 3.4 rejects both); don't over-generalize "the E2E runs under bun" to all scenarios.
 
-## Method note / 方法注
+## Round 2 — consensus reached / 第 2 轮——达成共识
+
+The fixes were sent **back to the same reviewer** (resumed via its agentId) to verify — closing the loop rather than self-certifying. Verdict: **all 5 BLOCKERs genuinely resolved (not relabeled), all 4 false-claim corrections factually accurate against the real code; execution-ready modulo the logged follow-ups, no round-2 BLOCKER.** It raised two residual MINORs from the fixes themselves, both now closed:
+
+修复被**送回同一复审者**(经 agentId 续起)核验——闭环而非自证。结论:**5 个 BLOCKER 全真解决(非改标签)、4 处虚假声明更正对照真代码全准确;除已登记后续外可执行,无第 2 轮 BLOCKER。** 它指出修复本身引入的两个残留 MINOR,现均已闭合:
+
+- **[from #9 fix] Duplicate "Step 4" in Stage 2 Task 2.2** — the fetch-handler step and the commit step were both "Step 4". Fixed: commit renumbered to Step 5.
+- **[#7 robustness] prose prerequisite → physical renumber** — Tasks 2.4/2.5 physically swapped so the delete (now 2.5) follows the move+rewire (now 2.4); executor-proof for an isolated per-task subagent, not reliant on a banner being read.
+
+
 
 The review inspected the real `control/`/`ingress/`/`sessions/` source, not just the docs — which is how it caught the orphaned `bin/` files, the `spawn('node',…)` calls, and the `buildServer` signature. The BLOCKERs were re-verified against the code before fixing (receiving-code-review discipline). A round-2 review after the follow-ups land would close the loop.
 
