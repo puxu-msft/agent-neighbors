@@ -17,16 +17,16 @@
 
 ## 2. MCP 服务器就绪
 
-- [x] **已真机验证（更名前的旧工具名）**：新会话中 intercom MCP 工具可用（当时为 `neighbors_send/list/status/read`）。**注**：工具已更名（`read`→`query`）、现为 8 工具集（`send/list/status/query/lock` + 3 房间工具 `list_rooms/query_room/manage_room`；原 `lock_list` 已并入 `list` 的「活动资源锁」区块）、MCP server `neighbors`→`chat`，新名需重装后复验（见 §3）。
+- [x] **已真机验证（更名前的旧工具名）**：新会话中 intercom MCP 工具可用（当时为 `neighbors_send/list/status/read`）。**注**：工具已更名（`read`→`query`）、现为 7 工具集（`send/list/status/query/lock` + 2 房间工具 `list_rooms/manage_room`；原 `lock_list` 已并入 `list` 的「活动资源锁」区块）、MCP server `neighbors`→`chat`，新名需重装后复验（见 §3）。
 - [x] **已真机验证**：SessionStart 注入身份（出现"你是同伴 **violet-crane**"），`intercom:intercom-coordination` skill 自动加载。
 - [x] **顺带验证 pid 活性发现**：磁盘存在一个已死会话 `indigo-fox` 的残留 `.self`/inbox/status，但 `list` 仅显示在线的 `violet-crane`——死会话被正确排除（残留元数据即 §12 延后清理项）。
 
 ## 3. 验收保留项 1 —— 真实工具 id（更名后需复验）
 
-skill `skills/intercom-coordination/SKILL.md` 的 `allowed-tools` 现为 8 工具集 `mcp__plugin_intercom_chat__{send,list,status,query,lock,list_rooms,query_room,manage_room}`（去 leaf 前缀 + MCP server 改 `chat` 后；原 `lock_list` 已并入 `list`）。
+skill `skills/intercom-coordination/SKILL.md` 的 `allowed-tools` 现为 7 工具集 `mcp__plugin_intercom_chat__{send,list,status,query,lock,list_rooms,manage_room}`（去 leaf 前缀 + MCP server 改 `chat` 后；原 `lock_list` 已并入 `list`）。
 
 - [x] **历史真机验证（2026-06-13，会话 violet-crane，更名前）**：彼时真实 id = `mcp__plugin_intercom_neighbors__neighbors_{list,send,status,read}`，**证实 id 结构 = `mcp__plugin_<插件名>_<.mcp.json server key>__<registerTool 名>`**。
-- [ ] **更名后需复验**：现 server key=`chat`、registerTool 名去前缀（`read`→`query`、新增锁/房间工具）→ 按上述结构推导新 id = `mcp__plugin_intercom_chat__{send,list,status,query,lock,list_rooms,query_room,manage_room}`（8 工具，原 `lock_list` 已并入 `list`），已据此更新 `allowed-tools`。重装后真机确认实际 id 与之一致（结构确定，风险低）。
+- [ ] **更名后需复验**：现 server key=`chat`、registerTool 名去前缀（`read`→`query`、新增锁/房间工具）→ 按上述结构推导新 id = `mcp__plugin_intercom_chat__{send,list,status,query,lock,list_rooms,manage_room}`（7 工具，原 `lock_list` 已并入 `list`），已据此更新 `allowed-tools`。重装后真机确认实际 id 与之一致（结构确定，风险低）。
 - [ ] 设 `CONTINUATION_CAP=N` 后，在钩子内 `env | grep CLAUDE_PLUGIN_OPTION_CONTINUATION_CAP` 确认 env 名与大小写（折叠行为未文档化）；若实际 env 名不同，相应调整 `lib/config.mjs`。（注：本会话的 Bash 子进程未携带该 env，需在 intercom 钩子内确认。）
 
 ## 4. 验收保留项 2 —— 命令与 skill 加载/触发

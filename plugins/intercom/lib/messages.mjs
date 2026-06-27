@@ -36,7 +36,7 @@ const renderBlock = (compiled, data) => pick(compiled).call(eta, data)
 // "当前时间"锚点：list/query 渲染时取 fresh now 的统一前缀
 //（注：deliver 用"（当前 X）"、persona 用"会话启动时间 X"，格式各异、不共用此函数）。
 export const broadcastLabel = () => L({ zh: '广播', en: null }) // m.to === 'broadcast' 的收件方显示名（query 与 deliver 共用）
-// markdown 层级标题（list/list_rooms/query_room/query 概览/查询接口共用）：
+// markdown 层级标题（list/list_rooms/query 概览/查询接口共用）：
 //   - mdHeading：每次工具调用一个顶层 `## <标题> · <时间戳>`（标题由调用方按语言预选、传 localized 串；## / · 语言中性，故不再 L 包裹）。
 //   - mdSubHeading：list 内部多区块的 `### <区块名>`。层级靠 markdown 标题，行靠列表（- ）+ 行内 **粗体**/`代码`/_斜体_ 表达。
 export const mdHeading = (title, now) => `## ${title} · ${nowStamp(now)}`
@@ -264,7 +264,7 @@ export const roomManaged = ({ rid, created, closed, descriptionSet, added, remov
   return L({ zh: clauses.length ? `已更新 #${rid}：${clauses.join('；')}。` : `#${rid} 无变更。`, en: null })
 }
 export const roomNameTaken = ({ rid }) => L({ zh: `房间 #${rid} 已存在（房间名是不可变唯一 id）。`, en: null }) // 仅作守卫文案；manage_room 幂等更新不报此
-// 房间写错误（query/query_room 的房间不存在守卫复用 roomNotFound；成员解析失败用 roomMemberOffline）
+// 房间写/读错误（query 房间渠道 / list_rooms 单房视角 的房间不存在守卫复用 roomNotFound；成员解析失败用 roomMemberOffline）
 export const roomNotFound = (rid) => L({ zh: `房间 #${rid} 不存在；先用 manage_room 创建。`, en: null })
 export const roomSendClosed = (rid) => L({ zh: `房间 #${rid} 已关闭（closed），拒绝新消息；可 query 补读历史或重开（manage_room closed=false）。`, en: null })
 export const roomMemberOffline = (alias) => L({ zh: `"${alias}" 不在线或不存在，无法加入房间；先用 list 查看。`, en: null })

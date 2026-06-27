@@ -41,5 +41,5 @@
 | 配置解析 | `plugins/intercom/lib/config.mjs` |
 | 限频 | `plugins/intercom/lib/ratelimit.mjs` |
 | 钩子 | `plugins/intercom/scripts/on-{session-start,post-tool-use,stop}.mjs` + `ensure-deps.mjs` |
-| MCP `chat` server（`send/list/status/query/lock` + 4 房间工具） | `plugins/intercom/mcp/intercom-server.impl.mjs`（真实现；`intercom-server.mjs`=零依赖 bootstrap） |
+| MCP `chat` server（`send/list/status/query/lock` + 2 房间工具） | `plugins/intercom/mcp/intercom-server.impl.mjs`（真实现；`intercom-server.mjs`=零依赖 bootstrap） |
 | channel 实时推送（push，并入 `chat` server 的推送泵） | `plugins/intercom/mcp/channel-server.impl.mjs`（泵引擎：`pump`/`subscribeKeyspace`/`armChannelPump`，由 `chat` 的 `runStdio` 武装） |

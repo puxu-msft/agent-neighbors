@@ -359,3 +359,23 @@
 
 ### Removed
 - **`update_room_members` 工具**（能力已并入 `manage_room`；`allowed-tools` 白名单与工具注册同步去除）。
+
+## 房间存储 members SET→HASH · `query_room` 折入 `list_rooms` · `manage_room` 强制描述（06-27）
+
+> 收口「房间工具一致性」一轮:① 正向成员存储从纯 SET 升级为 HASH（field=sid → JSON `{join_ts,...}`），为承载 per-成员属性打地基（join_ts 现，role/muted/last_read… 未来）；审计确认旧 SET 只用 5 个非集合代数 op、HASH 是其严格超集。投递游标 `room:cur:<sid>:<rid>`（每条消息原子 CAS 的热路径）**刻意保持独立、不并入成员 HASH**（冷属性 vs 热游标，访问模式相反）。② 撤 `query_room`，功能折进 `list_rooms`（工具 8→7），与 `lock`/`list`/`query` 的合并范式一致。③ `manage_room` 建房强制 `description`，堵死成员-only typo 自动建空房。
+
+### Added
+- **成员 record 携带 `join_ts`**：`addMemberWithBaseline` 内单一来源取 `Date.now()`（所有 `addMember` 路径自动带，含创建者自动加入 / `__project__` auto-join）；`memberRecords(rid)` 一次 `HGETALL` 拿全员 sid+join_ts。
+- **`list_rooms` 成员选项 `members`**：`none`（默认，只 `成员 在线/总` 计数）/ `online`（只展开在线成员）/ `all`（展开全员含离线，每成员标在线/离线 + 加入时间，**在线优先排序**）；`room=<名>` → 单房全员名册（忽略 as/search，等价旧 `query_room`）。提速:一次 `listFresh` 算 presence + 成员 `HGETALL` + 跨房 `Promise.all`；目录房间过多且展开 → 成本闸只给计数 + 收窄尾注。
+- **成员在线/总计数（②）**：`list`/`list_rooms` 房间行显示 `成员 3/5 在线`（复用从 `send-core` 提取到 `room.mjs` 的共享 `roomPresence`，与发送回执 `<online>/<count>` 口径单一来源）。
+- **`bun-redis-compat` 补 `hKeys`/`hLen`**（+ 契约测试）：members HASH op 在默认 bun runtime 所需。
+
+### Changed
+- **正向 `room:<rid>:members` SET → HASH**：成员 op 1:1 换（`HSETNX`/`HKEYS`/`HLEN`/`HEXISTS`/`HDEL`，`HSETNX`-returns-1 探新增语义同旧 `SADD`）；`addMemberWithBaseline` 单 EVAL 原子性保持。反向 `room:member:<sid>` 仍 SET（纯索引）；watermark 仍独立键。
+- **`manage_room` 建房强制 `description`**（缺则抛 `roomNeedsDescription`）：使「描述必填」成真，并堵死「成员-only 调用 typo 自动建空房」footgun。`add` 已在房者不报错、结果标「已在房中」（④.3）。
+
+### Migration
+- **`room:<rid>:members` SET→HASH 是类型变更**：进程级一次性守卫 `ensureMembersMigrated` 在首个成员 op 前跑 TYPE-guarded 原子 Lua（幂等、race-safe；旧成员 `join_ts=0`→展示「—」）。WRONGTYPE 不会暴露给消费者。
+
+### Removed
+- **`query_room` 工具**（能力折入 `list_rooms({room, members})`；`allowed-tools`/工具注册/文档同步去除，工具数 8→7）。
