@@ -1,16 +1,21 @@
 import { Store } from "../core/store";
 import { Session } from "../cloud-driver/session";
+import { createBridgeDriver } from "../bridge-driver";
 import { makeIdGen } from "../core/ids";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot } from "../core/types";
 
-type Live = { session: Session; subscribers: Set<(e: MaEvent) => void> };
+// A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
+// so `session` is optional; only the cloud path populates it.
+type Live = { session?: Session; subscribers: Set<(e: MaEvent) => void> };
 
 const ERR = (status: number, type: string, message: string) =>
   Response.json({ type: "error", error: { type, message }, request_id: "req_local" }, { status });
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; engine?: string }) {
-  // `engine` is accepted for forward-compatibility (Stage 4's dispatch consumes it); ignored for now.
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => void } }) {
+  // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
+  // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
+  // an in-proc cloud-driver Session.
   const store = new Store(opts.dataDir);
   const ids = makeIdGen(opts.salt ?? "loc");
   const now = () => new Date().toISOString();
@@ -95,7 +100,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // Referential integrity (ADR-013): a session must reference resources that actually exist.
       // Reject a dangling `environment_id` or `agent` with 404 not_found_error rather than creating
       // a session that points at nothing (the old silent-stub behavior).
-      if (!store.getEnv(b.environment_id)) return ERR(404, "not_found_error", "environment not found");
+      const env = store.getEnv(b.environment_id);
+      if (!env) return ERR(404, "not_found_error", "environment not found");
       // The client sends `agent` as a bare id string OR `{ type, id, version }`.
       // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the id, look up the
       // created agent, and embed a snapshot built from it.
@@ -137,6 +143,18 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       };
       store.putSession(obj);
       const subscribers = new Set<(e: MaEvent) => void>();
+      // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
+      // is identical for both paths; only where the turn actually runs differs.
+      const envType = (env.config as { type?: string } | null)?.type;
+      if (envType === "bridge") {
+        // bridge env requires an injected rc-bridge engine to enqueue onto; without one this
+        // is an unsupported config (e.g. a standalone MA server with no broker behind it).
+        if (!opts.engine) return ERR(400, "invalid_request_error", "bridge environment requires an injected rc-bridge engine");
+        createBridgeDriver({ engine: opts.engine }).start({ sessionId: id });
+        // No in-proc Session; subscribers retained for future bridge event plumbing (Stage 4.4).
+        live.set(id, { subscribers });
+        return Response.json(obj);
+      }
       const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: (e) => {
         store.appendEvent(id, e);
         if (e.type === "session.status_running") obj.status = "running";
@@ -165,7 +183,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "POST" && mm) {
       const s = store.getSession(mm[1]);
       if (!s) return ERR(404, "not_found_error", "session not found");
-      live.get(mm[1])?.session.stop();
+      live.get(mm[1])?.session?.stop();
       s.status = "terminated"; s.archived_at = now(); store.putSession(s); // persist the archive transition (ADR-013 durable catalog)
       return Response.json(s);
     }
@@ -221,7 +239,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         store.appendEvent(mm[1], echoed);
         echoedEvents.push(echoed);
         for (const sub of l.subscribers) sub(echoed);
-        await l.session.send(ev);
+        // Bridge sessions have no in-proc Session (events plumb to the rc-bridge data-plane in
+        // Stage 4.4); guard the optional `session` so cloud delivery is unchanged and bridge is a no-op for now.
+        await l.session?.send(ev);
       }
       return Response.json({ data: echoedEvents });
     }
