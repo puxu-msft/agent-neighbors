@@ -21,7 +21,7 @@ session 的 environment 带类型;`cloud` → `cloud-driver`(进程内 claude,St
 - Create: `managed-agents-api/api-compat/index.ts`
 - Test: `managed-agents-api/test/api-compat.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -45,12 +45,12 @@ test("a registered version's mappers are used (the point-fix seam)", () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd managed-agents-api && bun test test/api-compat.test.ts`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement the seam (identity default + registry)**
+- [x] **Step 3: Implement the seam (identity default + registry)**
 
 ```ts
 // api-compat/index.ts — the version-negotiation seam. Routes/engine speak the
@@ -68,12 +68,12 @@ export function negotiate(beta: string | null | undefined): Mapper {
 }
 ```
 
-- [ ] **Step 4: Run — expect pass; then full suite**
+- [x] **Step 4: Run — expect pass; then full suite**
 
 Run: `cd managed-agents-api && bun test test/api-compat.test.ts && bun test`
 Expected: both PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api/api-compat managed-agents-api/test/api-compat.test.ts
@@ -86,7 +86,7 @@ git commit -m "feat(managed-agents-api): api-compat version seam (identity + reg
 - Create: `managed-agents-api/bridge-driver/index.ts`
 - Test: `managed-agents-api/test/bridge-driver.test.ts`
 
-- [ ] **Step 1: Write the failing test (enqueue-on-start, no real worker)**
+- [x] **Step 1: Write the failing test (enqueue-on-start, no real worker)**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -104,12 +104,12 @@ test("bridge-driver enqueues a work item on the rc-bridge engine for the session
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd managed-agents-api && bun test test/bridge-driver.test.ts`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement the driver (interface-parallel to cloud-driver)**
+- [x] **Step 3: Implement the driver (interface-parallel to cloud-driver)**
 
 ```ts
 // bridge-driver/index.ts — execution backend B (ADR-004): instead of running claude
@@ -126,12 +126,12 @@ export function createBridgeDriver({ engine }: { engine: any }) {
 }
 ```
 
-- [ ] **Step 4: Run — expect pass; then full suite**
+- [x] **Step 4: Run — expect pass; then full suite**
 
 Run: `cd managed-agents-api && bun test test/bridge-driver.test.ts && bun test`
 Expected: both PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api/bridge-driver managed-agents-api/test/bridge-driver.test.ts
@@ -144,7 +144,7 @@ git commit -m "feat(managed-agents-api): bridge-driver delegates execution to rc
 - Modify: `managed-agents-api/routes/server.ts`
 - Test: `managed-agents-api/test/dispatch.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -168,21 +168,21 @@ test("a bridge-type environment routes session execution to the bridge-driver", 
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `cd managed-agents-api && bun test test/dispatch.test.ts`
 Expected: FAIL — `buildServer` ignores `engine`; sessions always use cloud-driver.
 
-- [ ] **Step 3: Implement the fork**
+- [x] **Step 3: Implement the fork**
 
 In `routes/server.ts`, accept an optional `engine` in `buildServer` opts. In `POST /v1/sessions`, after referential-integrity checks, read the resolved environment's `config.type`: `"bridge"` → `createBridgeDriver({ engine }).start({ sessionId })`; otherwise (`"cloud"`/default) → the existing `cloud-driver` `Session` path. Keep event/SSE plumbing identical for both.
 
-- [ ] **Step 4: Run — expect pass; then full suite**
+- [x] **Step 4: Run — expect pass; then full suite**
 
 Run: `cd managed-agents-api && bun test test/dispatch.test.ts && bun test`
 Expected: both PASS — cloud path unchanged, bridge path enqueues.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- managed-agents-api/routes/server.ts managed-agents-api/test/dispatch.test.ts
@@ -194,16 +194,16 @@ git commit -m "feat(managed-agents-api): dispatch session execution by environme
 **Files:**
 - Create: `managed-agents-api/scenarios/bridge-turn-e2e.mjs`
 
-- [ ] **Step 1: Write the scenario**
+- [x] **Step 1: Write the scenario**
 
 Compose: a `rc-bridge` engine + broker + a `ccr-ingress` data plane (reuse `rc-bridge/scenarios/e2e-joint.mjs` wiring); a `managed-agents-api` server with the spy-free real `engine` injected and a `bridge`-type environment; create a session, push a user turn, assert the worker's outbound `result success` surfaces as a `session.status_idle` MA event. Mark billed (`RC_E2E_BILL=1`, ~$0.34).
 
-- [ ] **Step 2: Run the billed E2E**
+- [x] **Step 2: Run the billed E2E**
 
 Run: `cd managed-agents-api && RC_E2E_BILL=1 bun scenarios/bridge-turn-e2e.mjs`
 Expected: a real turn completes through the public API → bridge-driver → rc-bridge → ccr-ingress → real worker, surfacing a terminal MA event. This proves execution backend B end to end.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add -- managed-agents-api/scenarios/bridge-turn-e2e.mjs
@@ -212,7 +212,7 @@ git commit -m "test(managed-agents-api): bridge-driver real-turn E2E via rc-brid
 
 ### Stage 4 exit criteria / 退出判据
 
-- [ ] `cd managed-agents-api && bun test` green — api-compat (identity + register), bridge-driver (enqueue), env-type dispatch, plus all Stage-3 tests.
-- [ ] The billed bridge-turn E2E completes a real turn through the public API's bridge path.
-- [ ] `api-compat` exists with an identity 2026-04 branch and a `register()` point; no `2025-11` branch written (ADR-010).
-- [ ] cloud path (Stage 3) unchanged — SDK oracle suite still green.
+- [x] `cd managed-agents-api && bun test` green — api-compat (identity + register), bridge-driver (enqueue), env-type dispatch, plus all Stage-3 tests.
+- [x] The billed bridge-turn E2E completes a real turn through the public API's bridge path.
+- [x] `api-compat` exists with an identity 2026-04 branch and a `register()` point; no `2025-11` branch written (ADR-010).
+- [x] cloud path (Stage 3) unchanged — SDK oracle suite still green.
