@@ -37,7 +37,6 @@
 - [协调要带 expects_reply](neighbors-coordination-expects-reply.md) — 需要邻居确认才闭环时，发送带 `expects_reply: true`；裸消息会被吸收、不回
 - [多会话 neighbors 协调闭环](multi-session-neighbors-coordination-loop.md) — 共享树多 agent：开工设状态/碰共享文件前预告区域确认不重叠/落绿即提交/同文件 filtered-patch（加固配方见 `avoiding-shared-worktree-conflicts` skill）/共享资源（输出目录/锁/外部）串行化/派生共享产物别人有未提交源时只提自己的源、不 rebuild 连产物一起提/交接确认归属（本仓库现已无 bundle，此条作通用原则保留）
 - [收尾盘点按归属 triage](closeout-triage-by-ownership.md) — 收尾相（协调闭环的姊妹）：不信 channel 的 git 状态断言、用真 git（show author + list 活动锁区块）核；邻居把任务派给你≠归你，按 list 活动锁区块+commit author 判归属，不归你就 redirect 不 clobber；只提交暂存集纯净的自己文件
-- [channel 推送恒可用（已打补丁）](channels-always-available-patched.md) — 用户给 CC 打了补丁，claude/channel 推送恒落地；本环境别再纠结 allowlist/flag 门控
 - [配置作用域：请求 vs 会话 vs 插件](config-scope-request-vs-session-vs-plugin.md) — 按谁决定给配置分层：per-action→请求参数，per-session→会话属性，统一策略→插件选项（通用原则；本项目审计已迁 lock/reply spec §5）
 - [项目根 .mcp.json 路径变量](mcp-json-project-dir-default.md) — 项目根 .mcp.json 引用项目内脚本须用 `${CLAUDE_PROJECT_DIR:-.}/`，裸 `${CLAUDE_PROJECT_DIR}` 只在插件 .mcp.json 自动替换，否则 -32000 Connection closed
 - [CC 插件运行时依赖加载](cc-plugin-runtime-deps.md) — 裸 ESM import 不走 NODE_PATH(须 createRequire.resolve+import(fileURL) shim)；bun 连 createRequire.resolve 也不认 NODE_PATH→双 runtime 改锚定 PLUGIN_DATA(探测+回落)；CLAUDE_PLUGIN_DATA 到达钩子且按插件共享；MCP 与 SessionStart 并发启动(竞态真,bootstrap 改主动确保者 ensureDepsReady 缺哨兵自己装、不赌钩子赢竞态)；${user_config.RUNTIME} 可用于 command 字段选运行时；bun test 兼容 node:test；钩子零第三方靠 vendor+懒加载
