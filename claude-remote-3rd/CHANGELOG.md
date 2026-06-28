@@ -4,6 +4,34 @@ All notable changes to **claude-remote-3rd** are recorded here. Format follows [
 
 **claude-remote-3rd** 的重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/),版本遵循 [SemVer](https://semver.org/)。按本项目文档约定,每条目英文在先、附中文镜像。
 
+## [Unreleased] — 2026-06-27
+
+Restructure + maturation: the three reverse-engineering members were renamed to match the wire surface each impersonates, and the stack was matured from a POC into a **preliminary-mature, durable** third-party remote stack. Full rationale in the decision record [`docs/decisions/2026-06-27-restructure-and-maturation.md`](docs/decisions/2026-06-27-restructure-and-maturation.md); the implementation contract in the spec [`docs/specs/2026-06-27-restructure-and-maturation.md`](docs/specs/2026-06-27-restructure-and-maturation.md).
+
+重构 + 成熟化:三个逆向成员按各自冒充的 wire 面改名,整栈从 POC 成熟为一个**初步成熟、持久**的第三方远端栈。完整理由见决策记录 [`docs/decisions/2026-06-27-restructure-and-maturation.md`](docs/decisions/2026-06-27-restructure-and-maturation.md);实现契约见 spec [`docs/specs/2026-06-27-restructure-and-maturation.md`](docs/specs/2026-06-27-restructure-and-maturation.md)。
+
+### Changed / 变更
+- **Three-pillar rename.** Members renamed by impersonated wire surface: `ingress` → `ccr-ingress` (CCR data plane), `control` → `rc-bridge` (RC server / control plane), `sessions` → `managed-agents-api` (public Managed Agents `/v1/sessions` backend).
+- **Bun unification + one-server co-mount.** The members run on a single runtime; `rc-bridge/api` and `managed-agents-api` co-mount behind one listener, dispatching the overlapping route (`POST /v1/sessions`) on `anthropic-beta`.
+- **三支柱改名。** 成员按冒充的 wire 面改名:`ingress` → `ccr-ingress`(CCR 数据面)、`control` → `rc-bridge`(RC server / 控制面)、`sessions` → `managed-agents-api`(公开 Managed Agents `/v1/sessions` 后端)。
+- **Bun 统一 + 一 server co-mount。** 成员跑在单一 runtime 上;`rc-bridge/api` 与 `managed-agents-api` co-mount 到一个 listener 之后,重叠路由(`POST /v1/sessions`)按 `anthropic-beta` 分派。
+
+### Added / 新增
+- **Durable persistence** — state survives restart (no longer pure in-memory).
+- **Resource collections + pagination** — list endpoints enumerate resources with pagination.
+- **Referential integrity** — requests citing an unknown environment / agent are rejected instead of dangling.
+- **Lease-reclaiming work-queue** — dead work is reclaimed (`reclaim_older_than_ms`), replacing claim-once `shift()`.
+- **Both execution drivers wired** — `POST /v1/sessions` dispatches by environment type (cloud → in-process `cloud-driver`; bridge → `bridge-driver`, delegating to `rc-bridge`).
+- **`api-compat` version seam** — canonical internal model `managed-agents-2026-04-01`; version differences absorbed at `managed-agents-api/api-compat/`, dispatching on `anthropic-beta` (the `2025-11` environments-beta wire re-verification now lives at this seam).
+- Two billed real-worker E2Es pass against this stack — the in-process joint bridge E2E (real `claude` worker → `ccr-ingress` data plane → real turn, `result success`) and the `managed-agents-api` cloud-driver path — both billing-gated.
+- **持久化** —— 状态跨重启存活(不再纯内存)。
+- **资源集合 + 分页** —— list 端点带分页枚举资源。
+- **引用完整性** —— 引用未知 environment / agent 的请求被拒,而非悬空。
+- **租约回收 work-queue** —— 死任务被回收(`reclaim_older_than_ms`),取代 claim-once 的 `shift()`。
+- **两条执行 driver 接线** —— `POST /v1/sessions` 按 environment 类型分流(cloud → 进程内 `cloud-driver`;bridge → `bridge-driver`,委派给 `rc-bridge`)。
+- **`api-compat` 版本缝** —— 规范内部模型 `managed-agents-2026-04-01`;版本差异在 `managed-agents-api/api-compat/` 按 `anthropic-beta` 吸收(`2025-11` environments-beta wire 的复核现落在此缝)。
+- 两个计费的真 worker E2E 在本栈上通过——进程内联合 bridge E2E(真 `claude` worker → `ccr-ingress` 数据面 → 真回合,`result success`)与 `managed-agents-api` cloud-driver 路径——均计费加闸。
+
 ## [0.1.0] — 2026-06-26
 
 First consolidated release: three reverse-engineered third-party servers — `ingress` (CCR data plane), `control` (RC bridge control plane), `sessions` (Managed Agents `/v1/sessions` backend) — promoted from loose experiments into one in-repo project, unified by the four-role taxonomy and composed into a real-worker end-to-end demo.
