@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// scenarios/e2e-joint.mjs — the full third-party bridge E2E in ONE process, the cleanest expression of "CCR ⊂ RC": this control member imports the ingress member's library and drives a real `claude` worker end to end. It replaces the old multi-process e2e-joint.sh (path-spawn `bun ingress/server.mjs` + shell e2e-inject.sh + wire-log grep) with in-process promises.
+// scenarios/e2e-joint.mjs — the full third-party bridge E2E in ONE process, the cleanest expression of "CCR ⊂ RC": this rc-bridge member imports the ccr-ingress member's library and drives a real `claude` worker end to end. It replaces the old multi-process e2e-joint.sh (path-spawn `bun ccr-ingress/server.mjs` + shell e2e-inject.sh + wire-log grep) with in-process promises.
 //
 // Flow: start ingress (TLS, port 8788, in-process) → start control's server (node:http, port 8787) → register env + queue a session via control → poll /work/poll for spawn fields → spawn a REAL claude worker (ingress spawn contract) → it connects to the in-process ingress (onSseOpen) → push a user turn in-process → await the worker's `result` → assert E2E-OK → cleanup.
 //
