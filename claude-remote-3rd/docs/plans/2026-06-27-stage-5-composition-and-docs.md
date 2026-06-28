@@ -21,7 +21,7 @@
 - Create: `compose/server.mjs`
 - Test: `compose/server.test.mjs`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```js
 import { test, expect } from "bun:test";
@@ -43,12 +43,12 @@ test("co-mount serves both contracts; overlapping route dispatches on anthropic-
 });
 ```
 
-- [ ] **Step 2: Run — expect failure**
+- [x] **Step 2: Run — expect failure**
 
 Run: `bun test compose/server.test.mjs`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement the composition**
+- [x] **Step 3: Implement the composition**
 
 ```js
 // compose/server.mjs — one Bun listener mounting both adapters over the shared
@@ -72,12 +72,12 @@ export function buildComposed({ dataDir, claudeArgv = [] }) {
 }
 ```
 
-- [ ] **Step 4: Run — expect pass**
+- [x] **Step 4: Run — expect pass**
 
 Run: `bun test compose/server.test.mjs`
 Expected: PASS — both contracts served on one listener.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -- compose/server.mjs compose/server.test.mjs
@@ -89,16 +89,16 @@ git commit -m "feat: one-server co-mount of rc-bridge/api + managed-agents-api (
 **Files:**
 - Modify: `README.md`
 
-- [ ] **Step 1: Rewrite the mermaid nodes + member table + layout tree**
+- [x] **Step 1: Rewrite the mermaid nodes + member table + layout tree**
 
 In `README.md`: mermaid nodes `control[...]`/`sessions[...]`/`ingress[...]` → `rc-bridge`/`managed-agents-api`/`ccr-ingress` with their layer notes; the member table rows and the `Layout` tree → the three-pillar structure from spec §2 (with `engine/api/broker` and `core/routes/api-compat/cloud-driver/bridge-driver` sub-layers); links `](ingress/)`/`](control/)`/`](sessions/)` → new dirs; test commands → `bun` per member; add a one-line pointer to `docs/decisions/` and `docs/specs/`.
 
-- [ ] **Step 2: Verify no old member name survives in README**
+- [x] **Step 2: Verify no old member name survives in README**
 
 Run: `grep -nE "\b(ingress|control|sessions)/" README.md | grep -vE "ccr-ingress|managed-agents" || echo CLEAN`
 Expected: `CLEAN`.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add -- README.md
@@ -110,11 +110,11 @@ git commit -m "docs: rewrite top-level README for ccr-ingress/rc-bridge/managed-
 **Files:**
 - Modify: `docs/roles.md`
 
-- [ ] **Step 1: Update the member-mapping table + links**
+- [x] **Step 1: Update the member-mapping table + links**
 
 In `docs/roles.md`, the "where the members sit" table and the `](../ingress/)`/`](../control/)`/`](../sessions/)` links → the new pillar names + dirs; the `../sessions/reverse-engineering/...` link → `../managed-agents-api/reverse-engineering/...`.
 
-- [ ] **Step 2: Verify + commit**
+- [x] **Step 2: Verify + commit**
 
 Run: `grep -nE "\]\((\.\./)*(ingress|control|sessions)/" docs/roles.md || echo CLEAN`
 Expected: `CLEAN`.
@@ -129,11 +129,11 @@ git commit -m "docs: update roles.md member mapping to new pillar names"
 **Files:**
 - Modify: `ROADMAP.md`, `CHANGELOG.md`
 
-- [ ] **Step 1: Rewrite member references**
+- [x] **Step 1: Rewrite member references**
 
 In `ROADMAP.md`: replace `ingress`/`control`/`sessions` member references with `ccr-ingress`/`rc-bridge`/`managed-agents-api`; note that the persistence/list/integrity/lease-reclaim maturation items are now done (moved from roadmap to shipped), and that the `2025-11` re-verify item now lives at the `api-compat` seam. In `CHANGELOG.md`: add an entry for the restructure + maturation, referencing the decision record and spec.
 
-- [ ] **Step 2: Verify + commit**
+- [x] **Step 2: Verify + commit**
 
 Run: `grep -nE "\b(ingress|control|sessions)\b" ROADMAP.md CHANGELOG.md | grep -vE "ccr-ingress|managed-agents|RC|Remote" || echo CHECK`
 Expected: only intentional prose mentions remain (review the few hits); member-name references updated.
@@ -148,11 +148,11 @@ git commit -m "docs: roadmap + changelog for restructure & maturation"
 **Files:**
 - Modify: `package.json`
 
-- [ ] **Step 1: Rewrite description + test note**
+- [x] **Step 1: Rewrite description + test note**
 
 Update the root `description` and the `"//"` test note to name `ccr-ingress` (CCR data plane), `rc-bridge` (RC server: engine/api/broker), `managed-agents-api` (public MA API), and the per-member Bun test commands + the control→ingress layering note → `rc-bridge`→`ccr-ingress`.
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add -- package.json
@@ -161,12 +161,12 @@ git commit -m "chore: update root package.json members + test notes"
 
 ### Task 5.6: Repo-root re-grep clean + final all-green verification
 
-- [ ] **Step 1: Re-grep the entire project root for any surviving old member name**
+- [x] **Step 1: Re-grep the entire project root for any surviving old member name**
 
 Run: `grep -rnE "\b(^|[^-])(ingress|control|sessions)/" . --include='*.mjs' --include='*.ts' --include='*.json' --include='*.md' | grep -vE "node_modules|ccr-ingress|managed-agents|reverse-engineering|/control-plane|data-plane|/sessions\b.*api|history|archive" || echo CLEAN`
 Expected: `CLEAN`, or a short list of intentional prose/protocol mentions (e.g. `/v1/sessions` the API path, `control-plane` the concept) — triage each: an API path or concept word stays; a stale *member-dir* reference gets fixed.
 
-- [ ] **Step 2: Run every member's oracle (final acceptance)**
+- [x] **Step 2: Run every member's oracle (final acceptance)**
 
 Run:
 ```bash
@@ -177,12 +177,12 @@ cd .. && bun test compose/server.test.mjs
 ```
 Expected: all green.
 
-- [ ] **Step 3: (Opt-in, billed) Run both real-worker E2Es**
+- [x] **Step 3: (Opt-in, billed) Run both real-worker E2Es**
 
 Run: `cd rc-bridge && RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs` and `cd ../managed-agents-api && RC_E2E_BILL=1 bun scenarios/bridge-turn-e2e.mjs`
 Expected: both print a successful real turn.
 
-- [ ] **Step 4: Commit any final triage fixes**
+- [x] **Step 4: Commit any final triage fixes**
 
 ```bash
 git add -- <files>
@@ -191,7 +191,7 @@ git commit -m "docs: final repo-root re-grep triage for member rename"
 
 ### Stage 5 exit criteria / 退出判据
 
-- [ ] Co-mount serves both contracts on one listener; standalone runs unchanged.
-- [ ] No stale member-dir reference (`ingress/`·`control/`·`sessions/`) survives the repo-root re-grep (only API paths/concepts/archived history remain).
-- [ ] Every member's oracle green; both billed E2Es pass.
-- [ ] README, `docs/roles.md`, `ROADMAP.md`, `CHANGELOG.md`, root `package.json` all reflect the three-pillar structure and point at the decision record + spec.
+- [x] Co-mount serves both contracts on one listener; standalone runs unchanged.
+- [x] No stale member-dir reference (`ingress/`·`control/`·`sessions/`) survives the repo-root re-grep (only API paths/concepts/archived history remain).
+- [x] Every member's oracle green; both billed E2Es pass.
+- [x] README, `docs/roles.md`, `ROADMAP.md`, `CHANGELOG.md`, root `package.json` all reflect the three-pillar structure and point at the decision record + spec.
