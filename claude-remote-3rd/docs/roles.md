@@ -1,9 +1,9 @@
 # The four-role taxonomy — how a third party plugs into Claude Code
 # 四角色 taxonomy —— 第三方如何接入 Claude Code
 
-This is the conceptual hub of `claude-remote-3rd`. "Third-party server" is not one thing — Claude Code's session engine admits **four distinct integration roles**. This taxonomy was extracted from the binary's own Managed Agents documentation; the full write-up lives in [`sessions/reverse-engineering/managed-agents-third-party-server.md`](../sessions/reverse-engineering/managed-agents-third-party-server.md). This page is the short orientation that places the three members.
+This is the conceptual hub of `claude-remote-3rd`. "Third-party server" is not one thing — Claude Code's session engine admits **four distinct integration roles**. This taxonomy was extracted from the binary's own Managed Agents documentation; the full write-up lives in [`managed-agents-api/reverse-engineering/managed-agents-third-party-server.md`](../managed-agents-api/reverse-engineering/managed-agents-third-party-server.md). This page is the short orientation that places the three members.
 
-这是 `claude-remote-3rd` 的概念枢纽。「第三方 server」不是单一概念——Claude Code 的 session 引擎容许**四种不同的集成角色**。这套 taxonomy 取自二进制自带的 Managed Agents 文档;完整版见 [`sessions/reverse-engineering/managed-agents-third-party-server.md`](../sessions/reverse-engineering/managed-agents-third-party-server.md)。本页是把三个成员对位进去的简短定位。
+这是 `claude-remote-3rd` 的概念枢纽。「第三方 server」不是单一概念——Claude Code 的 session 引擎容许**四种不同的集成角色**。这套 taxonomy 取自二进制自带的 Managed Agents 文档；完整版见 [`managed-agents-api/reverse-engineering/managed-agents-third-party-server.md`](../managed-agents-api/reverse-engineering/managed-agents-third-party-server.md)。本页是把三个成员对位进去的简短定位。
 
 ## The four roles / 四种角色
 
@@ -22,13 +22,13 @@ Role 1–3 是**被祝福、有文档**的集成点。Role 4 是未被祝福的�
 
 | Member | Role 4 of which surface | The wire it serves |
 |---|---|---|
-| [`ingress/`](../ingress/) | the **CCR data plane** — the session-ingress a worker connects to | SSE in (`…/worker/events/stream`) + POST out (`…/worker/events`, `PUT …/worker`) |
-| [`control/`](../control/) | the **RC bridge control plane** — environment registration + work-poll | `POST /v1/environments/bridge`, `GET …/work/poll`, `POST /v1/sessions` |
-| [`sessions/`](../sessions/) | the public **Managed Agents `/v1/sessions`** API | `/v1/{agents,environments,sessions}` + `/v1/sessions/{id}/events` (send) + `…/events/stream` (SSE) |
+| [`ccr-ingress/`](../ccr-ingress/) | the **CCR data plane** — the session-ingress a worker connects to | SSE in (`…/worker/events/stream`) + POST out (`…/worker/events`, `PUT …/worker`) |
+| [`rc-bridge/`](../rc-bridge/) | the **RC bridge control plane** — environment registration + work-poll | `POST /v1/environments/bridge`, `GET …/work/poll`, `POST /v1/sessions` |
+| [`managed-agents-api/`](../managed-agents-api/) | the public **Managed Agents `/v1/sessions`** API | `/v1/{agents,environments,sessions}` + `/v1/sessions/{id}/events` (send) + `…/events/stream` (SSE) |
 
-Note the lineage: `control` (the bridge control plane) is literally **Role 2 (self-hosted environment worker) productized** — Claude Code ships `claude remote-control` as a turnkey worker that long-polls Anthropic's `/v1/environments/{id}/work/...` queue, the same queue a developer's own Role-2 worker would poll. So the same role appears twice: as the public MA self-hosted worker, and as the consumer Remote Control feature.
+Note the lineage: `rc-bridge` (the bridge control plane) is literally **Role 2 (self-hosted environment worker) productized** — Claude Code ships `claude remote-control` as a turnkey worker that long-polls Anthropic's `/v1/environments/{id}/work/...` queue, the same queue a developer's own Role-2 worker would poll. So the same role appears twice: as the public MA self-hosted worker, and as the consumer Remote Control feature.
 
-注意这条脉络:`control`(bridge 控制面)其实就是 **Role 2(自托管 environment worker)的产品化**——Claude Code 把 `claude remote-control` 作为一个开箱即用的 worker 发布,它出站轮询 Anthropic 的 `/v1/environments/{id}/work/...` 队列,正是开发者自己的 Role-2 worker 会轮询的同一个队列。所以同一角色出现两次:作为公开 MA 自托管 worker,以及作为消费级 Remote Control 特性。
+注意这条脉络:`rc-bridge`(bridge 控制面)其实就是 **Role 2(自托管 environment worker)的产品化**——Claude Code 把 `claude remote-control` 作为一个开箱即用的 worker 发布,它出站轮询 Anthropic 的 `/v1/environments/{id}/work/...` 队列,正是开发者自己的 Role-2 worker 会轮询的同一个队列。所以同一角色出现两次:作为公开 MA 自托管 worker,以及作为消费级 Remote Control 特性。
 
 ## The scope boundary / 职责边界
 
