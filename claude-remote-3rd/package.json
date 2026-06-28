@@ -3,6 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A third-party Claude Code session/bridge stack: three reverse-engineered backend-impersonator servers for one engine — ingress (CCR data plane), control (RC bridge control plane), sessions (Managed Agents /v1/sessions backend). Reverse-engineering learning artifact.",
-  "//": "No aggregate test runner by design — each member is tested in its own directory (control: node test-selfcheck.mjs; ingress: bun test-selfcheck.mjs; sessions: bun test). The layering is control → ingress (control consumes ingress/src/spawn.mjs), so test the lower member, then the higher."
+  "description": "A third-party Claude Code session/bridge stack: three reverse-engineered backend-impersonator servers for one engine — ccr-ingress (CCR/BYOC worker data plane), rc-bridge (Remote Control server: engine/api/broker), managed-agents-api (public Managed Agents /v1/sessions API: core/routes/api-compat/cloud-driver/bridge-driver). Reverse-engineering learning artifact.",
+  "//": "No aggregate test runner by design — each member is tested in its own directory, all on Bun (ccr-ingress: bun test-selfcheck.mjs; rc-bridge: bun test && bun scenarios/spawn-contract.mjs && bun test-selfcheck.mjs; managed-agents-api: bun test; compose: bun test compose/server.test.mjs). The layering is rc-bridge → ccr-ingress (rc-bridge consumes ccr-ingress/src/spawn.mjs), so test the lower member, then the higher. Design rationale: docs/decisions/ + docs/specs/."
 }
