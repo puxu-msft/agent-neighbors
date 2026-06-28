@@ -15,11 +15,11 @@ import { createEngine } from '../engine/index.mjs'
 export const PORT = Number(process.env.PORT || 8787)
 export const BASE = `http://127.0.0.1:${PORT}` // handed to the worker as the data-plane api_base_url
 
-// Data-plane base the spawned worker's --sdk-url points at. For a JOINT E2E with the ingress member, set this to the approved-host TLS endpoint ingress serves (e.g. wss://claude-staging.fedstart.com:8788).
-// Defaults to plain ws (self-test only — a real worker needs the ingress TLS-bypass to reach an approved host). The orchestrator reads work.spawn.sdkUrl.
+// Data-plane base the spawned worker's --sdk-url points at. For a JOINT E2E with the ccr-ingress member, set this to the approved-host TLS endpoint ccr-ingress serves (e.g. wss://claude-staging.fedstart.com:8788).
+// Defaults to plain ws (self-test only — a real worker needs the ccr-ingress TLS-bypass to reach an approved host). The orchestrator reads work.spawn.sdkUrl.
 export const DATAPLANE_WSS = process.env.RC_DATAPLANE_WSS || `ws://127.0.0.1:${PORT}`
 
-// createServer({ base, dataplaneWss, dataDir }) — opts override the env-derived defaults. The in-process E2E uses this to point the data plane at the ingress member without relying on env-load ordering (ESM imports are hoisted, so env set in the importing module would be too late for the module-level consts above). One engine is constructed at startup and threaded through ctx.
+// createServer({ base, dataplaneWss, dataDir }) — opts override the env-derived defaults. The in-process E2E uses this to point the data plane at the ccr-ingress member without relying on env-load ordering (ESM imports are hoisted, so env set in the importing module would be too late for the module-level consts above). One engine is constructed at startup and threaded through ctx.
 export function createServer({ base = BASE, dataplaneWss = DATAPLANE_WSS, dataDir } = {}) {
   const engine = createEngine(dataDir ?? process.env.RC_DATA_DIR ?? mkdtempSync(join(tmpdir(), 'rc-bridge-')))
   return http.createServer(async (req, res) => {

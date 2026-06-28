@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // scenarios/e2e-joint.mjs — the full third-party bridge E2E in ONE process, the cleanest expression of "CCR ⊂ RC": this rc-bridge member imports the ccr-ingress member's library and drives a real `claude` worker end to end. It replaces the old multi-process e2e-joint.sh (path-spawn `bun ccr-ingress/server.mjs` + shell e2e-inject.sh + wire-log grep) with in-process promises.
 //
-// Flow: start ingress (TLS, port 8788, in-process) → start control's server (node:http, port 8787) → register env + queue a session via control → poll /work/poll for spawn fields → spawn a REAL claude worker (ingress spawn contract) → it connects to the in-process ingress (onSseOpen) → push a user turn in-process → await the worker's `result` → assert E2E-OK → cleanup.
+// Flow: start ingress (TLS, port 8788, in-process) → start rc-bridge's server (node:http, port 8787) → register env + queue a session via rc-bridge → poll /work/poll for spawn fields → spawn a REAL claude worker (ccr-ingress spawn contract) → it connects to the in-process ingress (onSseOpen) → push a user turn in-process → await the worker's `result` → assert E2E-OK → cleanup.
 //
 //   ⚠️  Runs a REAL inference turn (~$0.34, the user's own model channel) and leaves a real ~/.claude transcript (un-isolated, by design — matches the original joint run). GATED: only runs when invoked directly AND RC_E2E_BILL=1. Never wired into `test`.
 //
@@ -73,7 +73,7 @@ async function main() {
   })
   console.log(`[e2e] ✓ ingress (TLS) on ${DATAPLANE_WSS}`)
 
-  // 2. control's server (node:http; bun runs it), data plane steered at the ingress
+  // 2. rc-bridge's server (node:http; bun runs it), data plane steered at the ingress
   const ctrl = createServer({ dataplaneWss: DATAPLANE_WSS })
   await new Promise((r) => ctrl.listen(CTRL_PORT, '127.0.0.1', r))
   console.log(`[e2e] ✓ control plane on ${CTRL}`)
@@ -87,7 +87,7 @@ async function main() {
     const { sessionId, sdkUrl, session_ingress_token, workerEpoch } = work.spawn
     console.log(`[e2e] work dispatched: session=${sessionId} sdkUrl=${sdkUrl}`)
 
-    // 4. spawn a REAL worker via the ingress spawn contract (the same contract control's orchestrator uses)
+    // 4. spawn a REAL worker via the ccr-ingress spawn contract (the same contract rc-bridge's orchestrator uses)
     worker = spawnWorker({
       claudeBin: CLAUDE, sessionId, sdkUrl, caPath: CERT,
       token: session_ingress_token, epoch: workerEpoch,
@@ -105,7 +105,7 @@ async function main() {
     const ok = /E2E-OK/.test(assistantText) || res.result === 'E2E-OK'
     console.log(`\n[e2e] assistant: ${JSON.stringify(assistantText.slice(0, 120))}`)
     console.log(`[e2e] result: ${JSON.stringify({ subtype: res.subtype, is_error: res.is_error, num_turns: res.num_turns, total_cost_usd: res.total_cost_usd })}`)
-    console.log(ok ? '\nE2E: ✅ PASS — real worker driven control⨝ingress → E2E-OK' : '\nE2E: ✗ FAIL — token not returned')
+    console.log(ok ? '\nE2E: ✅ PASS — real worker driven rc-bridge⨝ccr-ingress → E2E-OK' : '\nE2E: ✗ FAIL — token not returned')
     process.exitCode = ok ? 0 : 1
   } finally {
     try { worker?.kill('SIGTERM') } catch {}

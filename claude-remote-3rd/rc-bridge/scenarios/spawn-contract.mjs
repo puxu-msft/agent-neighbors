@@ -1,4 +1,4 @@
-// scenarios/spawn-contract.mjs — wired demo: the control plane + orchestrator spawn a worker, and a STUB worker (in place of `claude`) captures the exact argv + env it was launched with. Proves the poll→spawn glue assembles the bridge worker contract (consumed from the ingress member) byte-for-byte. No billing.
+// scenarios/spawn-contract.mjs — wired demo: the control plane + orchestrator spawn a worker, and a STUB worker (in place of `claude`) captures the exact argv + env it was launched with. Proves the poll→spawn glue assembles the bridge worker contract (consumed from the ccr-ingress member) byte-for-byte. No billing.
 //
 // Run:  bun scenarios/spawn-contract.mjs    (exit 0 = pass)
 
@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url)) // scenarios/
 const root = join(here, '..') // rc-bridge/
 const PORT = 8801
 const CONTROL = `http://127.0.0.1:${PORT}`
-const DATAPLANE = 'wss://claude-staging.fedstart.com:8788' // the ingress member's approved-host data plane
+const DATAPLANE = 'wss://claude-staging.fedstart.com:8788' // the ccr-ingress member's approved-host data plane
 const STUB = join(root, 'test-stub-worker.mjs')
 const STUB_OUT = '/tmp/rc-orch-stub.json'
 const FAKE_CA = '/tmp/rc-fake-ca.pem'
@@ -57,7 +57,7 @@ async function main() {
       check('spawned argv hits approved-host sdkUrl for the right session', a.includes(`--sdk-url ${DATAPLANE}/v2/session_ingress/ws/sess_e2e`))
       check('spawned argv: --session-id sess_e2e + stream-json contract', a.includes('--session-id sess_e2e') && a.includes('--input-format stream-json') && a.includes('--replay-user-messages'))
       check('spawned env: bridge contract present (core vars)', cap.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && cap.env.CLAUDE_CODE_USE_CCR_V2 === '1' && !!cap.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN)
-      check('spawned env: NODE_EXTRA_CA_CERTS = the ingress CA path', cap.env.NODE_EXTRA_CA_CERTS === FAKE_CA)
+      check('spawned env: NODE_EXTRA_CA_CERTS = the ccr-ingress CA path', cap.env.NODE_EXTRA_CA_CERTS === FAKE_CA)
     }
   } finally {
     orch.kill('SIGTERM')

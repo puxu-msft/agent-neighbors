@@ -45,7 +45,7 @@ export async function handleControlPlane(req, res, ctx) {
     }
     const sessionIngressToken = `sk-ant-si-fake-${randomUUID()}` // ccr ingress no-ops this — any value works
     const secret = workSecretFor({ sessionIngressToken, apiBaseUrl: BASE }) // ← steer data plane back at us (report 01)
-    // Seam to the orchestrator (ingress integration): the exact fields the bridge worker spawn contract needs.
+    // Seam to the orchestrator (ccr-ingress integration): the exact fields the bridge worker spawn contract needs.
     // sdkUrl carries the data-plane host the worker dials (must be an approved host under TLS for a real worker).
     const spawn = spawnFieldsFor({
       sessionId: work.sessionId,

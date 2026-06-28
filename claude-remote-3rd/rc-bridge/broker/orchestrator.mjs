@@ -1,13 +1,13 @@
 // orchestrator.mjs — the poll→spawn glue that turns the control plane into a bridge orchestrator.
 //
-// In the real product this role is `claude remote-control` (server mode): it registers an environment, polls the bridge work queue, and spawns a worker per work item. We can't redirect that stock orchestrator (control-plane base is pinned + the local eligibility gate). So we BECOME the orchestrator: register with OUR control plane, poll OUR /work/poll, and spawn a real `claude` worker per the bridge worker contract — which then connects to the DATA plane (the `ingress` member, over an approved host + TLS bypass).
+// In the real product this role is `claude remote-control` (server mode): it registers an environment, polls the bridge work queue, and spawns a worker per work item. We can't redirect that stock orchestrator (control-plane base is pinned + the local eligibility gate). So we BECOME the orchestrator: register with OUR control plane, poll OUR /work/poll, and spawn a real `claude` worker per the bridge worker contract — which then connects to the DATA plane (the `ccr-ingress` member, over an approved host + TLS bypass).
 //
-// The spawn contract is the single source of truth in the `ingress` member's src/spawn.mjs (consumed here directly — no duplication). We keep our OWN bin resolution (`claude` on PATH) rather than ingress's resolveClaudeBin (which expects a VSCode-bundled native binary).
+// The spawn contract is the single source of truth in the `ccr-ingress` member's src/spawn.mjs (consumed here directly — no duplication). We keep our OWN bin resolution (`claude` on PATH) rather than ccr-ingress's resolveClaudeBin (which expects a VSCode-bundled native binary).
 //
 // Run:  bun broker/bin.mjs        (then `bun broker/drive.mjs queue-work` to make it spawn a worker)
 // Env:  RC_CONTROL_BASE (default http://127.0.0.1:8787 — our control plane)
 //       RC_CLAUDE / CLAUDE_BIN (default "claude" on PATH — override with a stub for contract tests)
-//       RC_NODE_EXTRA_CA_CERTS (path to ingress's self-signed CA, for the joint E2E)
+//       RC_NODE_EXTRA_CA_CERTS (path to ccr-ingress's self-signed CA, for the joint E2E)
 //       RC_POLL_MS      (default 1000)
 //       RC_HEARTBEAT_MS (default 10000 — must be shorter than the engine's lease/reclaim window)
 
@@ -30,7 +30,7 @@ function ingressBaseFromSdkUrl(sdkUrl) {
 
 export function spawnWorker(spawnFields) {
   const { sessionId, sdkUrl, session_ingress_token, workerEpoch } = spawnFields
-  const args = spawnArgsFor({ sessionId, sdkUrl }) // ingress contract — flags only, no bin
+  const args = spawnArgsFor({ sessionId, sdkUrl }) // ccr-ingress contract — flags only, no bin
   const env = spawnEnvFor({ caPath: CA, token: session_ingress_token, epoch: workerEpoch, ingressBaseUrl: ingressBaseFromSdkUrl(sdkUrl) })
   console.log(`[orchestrator] spawn worker session=${sessionId}: ${CLAUDE} ${args.join(' ')}`)
   if (CA) console.log(`[orchestrator]   NODE_EXTRA_CA_CERTS=${CA}`)
@@ -74,7 +74,7 @@ export async function main() {
       const text = await r.text()
       work = text ? JSON.parse(text) : null
     } catch (e) {
-      console.error(`[orchestrator] poll error: ${e.message} (is the control server up on ${CONTROL}?)`)
+      console.error(`[orchestrator] poll error: ${e.message} (is the rc-bridge server up on ${CONTROL}?)`)
     }
     if (work?.spawn && !spawned.has(work.id)) {
       spawned.add(work.id)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// broker/drive.mjs — operator CLI for the running control server (talks to its /_* operator API).
+// broker/drive.mjs — operator CLI for the running rc-bridge server (talks to its /_* operator API).
 //
 //   bun broker/drive.mjs state                      # dump environments / sessions / work queue
 //   bun broker/drive.mjs queue-work [sessionId]      # queue a work item (orchestrator spawns it on next poll)

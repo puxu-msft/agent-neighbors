@@ -3,13 +3,13 @@
 // ITS own byte-guard + the billed joint E2E (scenarios/e2e-joint.mjs); nothing here drives it.
 //
 // Tier 1 (pure builders): work-secret bytes + spawn-fields shape (the control-plane → orchestrator seam).
-// Tier 2 (spawn contract): the bridge worker spawn contract, consumed from the ingress member (single source).
+// Tier 2 (spawn contract): the bridge worker spawn contract, consumed from the ccr-ingress member (single source).
 // Tier 3 (live):          spawn `bun api/bin.mjs` and drive control-plane + operator + engine over HTTP —
 //                         register → queue → poll (work secret + spawn fields) → ack → /_state drained,
 //                         _say validation/409, and the DD2 lease-reclaim-on-poll proof end-to-end.
 //
 //   ⚠️  Self-consistency only. It does NOT prove a real `claude` connects — that is the in-process joint E2E
-//       (scenarios/e2e-joint.mjs, real worker via the ingress member). Self-consistent ≠ real-wire-verified.
+//       (scenarios/e2e-joint.mjs, real worker via the ccr-ingress member). Self-consistent ≠ real-wire-verified.
 //
 // Run:  bun test-selfcheck.mjs     (exit 0 = pass, 1 = fail)
 
@@ -45,7 +45,7 @@ function tier1() {
   check('spawn fields: {sessionId,sdkUrl,session_ingress_token,workerEpoch,useCcrV2}', sf.sessionId === 's1' && sf.sdkUrl === 'wss://h/x' && sf.session_ingress_token === 'tok' && sf.workerEpoch === 1 && sf.useCcrV2 === true)
 }
 
-// ── Tier 2: spawn contract consumed from the ingress member ──
+// ── Tier 2: spawn contract consumed from the ccr-ingress member ──
 function tier2() {
   console.log('Tier 2 — spawn contract (consumed from ../ccr-ingress/src/spawn.mjs):')
   const args = spawnArgsFor({ sessionId: 'sess_x', sdkUrl: 'wss://claude-staging.fedstart.com:8788/v2/session_ingress/ws/sess_x' })
@@ -132,7 +132,7 @@ main()
       console.log('FAILED:', failed.map((c) => c.name).join('; '))
       process.exit(1)
     }
-    console.log('SELF-CONSISTENCY: PASS (3 tiers — pure builders, ingress spawn contract, live control+operator+engine incl. lease-reclaim)')
+    console.log('SELF-CONSISTENCY: PASS (3 tiers — pure builders, ccr-ingress spawn contract, live control+operator+engine incl. lease-reclaim)')
     console.log('NOTE: not a real-binary test — see scenarios/e2e-joint.mjs + reports/05-redirect-feasibility.md')
     process.exit(0)
   })
