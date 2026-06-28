@@ -15,4 +15,4 @@ metadata:
 
 **Why:** 用户在别的项目见过我连攒多阶段不提交、全靠用户那个 catch-all 兜底——丢失可追溯的阶段历史、也违 conventional commits；而共享树里宽泛暂存 / 整树破坏更会咬人。**两起 2026-06-16 事故的完整复盘**（broad commit 把别会话 de-dup 文件扫进 `8b1d72c`、靠 pathspec 部分提交 `dd70e48` 恢复；storage 会话的 subagent `git clean` 险些抹掉 untracked WIP，仅因都已提交/已建分支走运没丢）**见 skill 的 incidents 节，不在此重复。**
 
-**命令级配方一律查配套 skill：** pathspec/exclude 暂存、partial stash（`git stash push -u -- <文件>`）、同文件 hunk 共存的 filtered-patch、worktree→lock→pathspec 隔离阶梯，全在 `git-commit-discipline` 插件的 **`avoiding-shared-worktree-conflicts`** skill（与本仓库 `scripts/hooks/git-discipline-guard.mjs` 同源）——做并发编辑前用 Skill 工具调用它取配方。本记忆只管「为什么 + 铁律」。见 [[multi-session-neighbors-coordination-loop]]。
+**命令级配方一律查配套 skill：** pathspec/exclude 暂存、partial stash（`git stash push -u -- <文件>`）、同文件 hunk 共存的 filtered-patch、worktree→lock→pathspec 隔离阶梯，全在 `git-commit-discipline` 插件的 **`avoiding-shared-worktree-conflicts`** skill（该插件同时提供 reactive PreToolUse guard hook + 本 skill，互为正反面）——做并发编辑前用 Skill 工具调用它取配方。本记忆只管「为什么 + 铁律」。见 [[multi-session-neighbors-coordination-loop]]。

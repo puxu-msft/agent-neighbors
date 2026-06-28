@@ -30,7 +30,7 @@
 
 ## 多会话 / git / neighbors 协调
 
-> **本组 git 协作纪律的命令级 how-to 已固化为配套 `git-commit-discipline` 插件的 `avoiding-shared-worktree-conflicts` skill**（filtered-patch 同文件 hunk 共存、partial stash、worktree→lock→pathspec 隔离阶梯；与本仓库 `scripts/hooks/git-discipline-guard.mjs` 同源）——做并发编辑的 git 操作前优先用 Skill 工具调用它取配方；下列记忆只管「为什么 + 铁律」。
+> **本组 git 协作纪律的命令级 how-to 已固化为配套 `git-commit-discipline` 插件的 `avoiding-shared-worktree-conflicts` skill**（filtered-patch 同文件 hunk 共存、partial stash、worktree→lock→pathspec 隔离阶梯；该插件同时提供 reactive PreToolUse guard hook + 本 skill，互为正反面，本仓库已不再自带 hook 脚本）——做并发编辑的 git 操作前优先用 Skill 工具调用它取配方；下列记忆只管「为什么 + 铁律」。
 
 - [测试改 Redis 用测试前缀+清理](redis-test-namespace-isolation.md) — 手动验证/探测写 Redis 前设独立测试 namespace(`CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-…`)、事后清,勿污染真实命名空间(本会话曾往真 ns 写 fake-sid/verify-room 致 123 孤儿);契约测试套件自带隔离、不在此列;键前缀现 `intercom:{ns}:`
 - [git 提交纪律(细粒度暂存+每阶段提交)](git-fine-grained-staging.md) — 一律 pathspec `git add/commit -- <paths>`、绝不 `git add -A`；清理用 `git stash push -u -- <你的文件>`(勿目录 pathspec/勿裸 `-u`，否则卷走同伴 WIP)；每个绿色阶段就提交、不堆 catch-all；多会话共享一个工作树/index；命令级配方与 2026-06-16 事故复盘见 `avoiding-shared-worktree-conflicts` skill
