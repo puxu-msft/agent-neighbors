@@ -22,23 +22,25 @@ flowchart TB
     A2["/v1/sessions + events (SSE)"]
     A3["/v1/code/sessions/{id}/worker/*"]
   end
-  control["control/ — RC bridge control plane<br/>(environments-2025-11-01)"] -->|register + work-poll| A1
-  control -->|create session| A2
-  sessions["sessions/ — Managed Agents API<br/>(managed-agents-2026-04-01)"] -->|agents/env/sessions/events| A2
-  ingress["ingress/ — CCR data plane<br/>(ccr-byoc-2025-07-29)"] -->|worker SSE in + POST out| A3
+  rc-bridge["rc-bridge/ — RC bridge control plane<br/>(environments-2025-11-01)"] -->|register + work-poll| A1
+  rc-bridge -->|create session| A2
+  managed-agents-api["managed-agents-api/ — Managed Agents API<br/>(managed-agents-2026-04-01)"] -->|agents/env/sessions/events| A2
+  ccr-ingress["ccr-ingress/ — CCR data plane<br/>(ccr-byoc-2025-07-29)"] -->|worker SSE in + POST out| A3
 ```
 
-| Member | Surface impersonated | Runtime |
-|---|---|---|
-| [`ingress/`](ingress/) | the **CCR data plane** — the worker session-ingress (SSE in + POST out) | Bun |
-| [`control/`](control/) | the **RC bridge control plane** — environment register + work-poll | Node |
-| [`sessions/`](sessions/) | the public **Managed Agents `/v1/sessions`** API | Bun / TS |
+Three vertical pillars, each with horizontal layers (spec §2). Dependencies point strictly downward; `ccr-ingress` is the shared data-plane foundation, parallel to `rc-bridge`, never nested in it.
+
+| Pillar | Surface impersonated | Sub-layers | Runtime |
+|---|---|---|---|
+| [`ccr-ingress/`](ccr-ingress/) | **PILLAR 1 — CCR data plane** — the worker session-ingress (SSE in + POST out) | `src/` (transport · protocol · driver · spawn) · `src/capabilities/` (tool-MITM · mcp-inject · hooks) · `bin/` | Bun |
+| [`rc-bridge/`](rc-bridge/) | **PILLAR 2 — RC bridge** — environment register + work-poll; run whole = standalone RC server | `engine/` (work-queue · lifecycle · state · persistence) · `api/` (RC-native HTTP + operator surface) · `broker/` (poll→spawn glue) | Bun |
+| [`managed-agents-api/`](managed-agents-api/) | **PILLAR 3 — public Managed Agents `/v1/sessions` API** | `core/` (persisted catalog) · `routes/` (2026-04 handlers) · `api-compat/` (version-negotiation seam) · `cloud-driver/` (in-proc claude) · `bridge-driver/` (delegate to `rc-bridge`) | Bun |
 
 ## Execution-location spectrum / 执行位置谱系
 
-The product surfaces differ only in *where the agent loop and tools run* — all ride the same plumbing. `control` (the bridge) is literally Managed Agents' "self-hosted environment worker" productized (same `/v1/environments/{id}/work/...` queue, same `reclaim_older_than_ms`).
+The product surfaces differ only in *where the agent loop and tools run* — all ride the same plumbing. `rc-bridge` (the bridge) is literally Managed Agents' "self-hosted environment worker" productized (same `/v1/environments/{id}/work/...` queue, same `reclaim_older_than_ms`).
 
-各产品面只在*agent loop 与 tools 在哪跑*上不同——全骑同一套管道。`control`(bridge)其实就是 Managed Agents「自托管 environment worker」的产品化(同一 `/v1/environments/{id}/work/...` 队列、同一 `reclaim_older_than_ms`)。
+各产品面只在*agent loop 与 tools 在哪跑*上不同——全骑同一套管道。`rc-bridge`(bridge)其实就是 Managed Agents「自托管 environment worker」的产品化(同一 `/v1/environments/{id}/work/...` 队列、同一 `reclaim_older_than_ms`)。
 
 | Feature | Loop runs | Tools run |
 |---|---|---|
@@ -49,21 +51,21 @@ The product surfaces differ only in *where the agent loop and tools run* — all
 
 ## How they compose: the real-worker E2E / 它们如何组合：真 worker E2E
 
-`control` and `ingress` consume each other in one process — exactly **CCR ⊂ RC**: driving a real worker needs only the data plane (`ingress`); impersonating the whole Remote Control feature adds the control plane (`control`). The joint E2E (`control/scenarios/e2e-joint.mjs`) was verified end to end (`assistant: "E2E-OK"`, `result success`).
+`rc-bridge` and `ccr-ingress` consume each other in one process — exactly **CCR ⊂ RC**: driving a real worker needs only the data plane (`ccr-ingress`); impersonating the whole Remote Control feature adds the control plane (`rc-bridge`). The joint E2E (`rc-bridge/scenarios/e2e-joint.mjs`) was verified end to end (`assistant: "E2E-OK"`, `result success`).
 
-`control` 与 `ingress` 在一个进程内互相消费——正是 **CCR ⊂ RC**：驱动真 worker 只需数据面(`ingress`);冒充整个 Remote Control 特性才加控制面(`control`)。联合 E2E(`control/scenarios/e2e-joint.mjs`)端到端验证通过(`assistant: "E2E-OK"`、`result success`)。
+`rc-bridge` 与 `ccr-ingress` 在一个进程内互相消费——正是 **CCR ⊂ RC**：驱动真 worker 只需数据面(`ccr-ingress`);冒充整个 Remote Control 特性才加控制面(`rc-bridge`)。联合 E2E(`rc-bridge/scenarios/e2e-joint.mjs`)端到端验证通过(`assistant: "E2E-OK"`、`result success`)。
 
 ```mermaid
 sequenceDiagram
   participant Op as operator
-  participant Ctl as control (control plane)
+  participant Ctl as rc-bridge (control plane)
   participant Orc as orchestrator
   participant W as real claude worker
-  participant Ing as ingress (data plane, TLS)
+  participant Ing as ccr-ingress (data plane, TLS)
   Op->>Ctl: POST /_queue-work {session}
   Orc->>Ctl: register env + GET /work/poll
   Ctl-->>Orc: work item { spawn: sdkUrl, token, epoch }
-  Orc->>W: spawn (ingress spawnArgsFor/spawnEnvFor)
+  Orc->>W: spawn (ccr-ingress spawnArgsFor/spawnEnvFor)
   W->>Ing: connect --sdk-url (approved-host TLS)  [sse-open]
   Op->>Ing: push(userTurn)  [in-process]
   W->>W: real inference turn
@@ -76,10 +78,30 @@ sequenceDiagram
 ```
 claude-remote-3rd/
 ├── README.md · NOTICE.md · ROADMAP.md · CHANGELOG.md · docs/roles.md   # docs (bilingual)
-├── ingress/   # CCR data plane    (bin/ + src/ + scenarios/ + test-selfcheck + findings/)
-├── control/   # RC control plane  (bin/ + src/ + scenarios/ + test-selfcheck + reports/)
-└── sessions/  # Managed Agents backend (src/ + test/ + reverse-engineering/)
+├── ccr-ingress/             # PILLAR 1 — CCR data plane (foundation, 0 deps)
+│   ├── src/                 #   transport (TLS SSE in + POST out) · protocol · driver · spawn · wire-log
+│   ├── src/capabilities/    #   control-surface capabilities: tool-MITM · mcp-inject · hooks
+│   ├── bin/                 #   ingress server + drive entrypoints
+│   └── (findings/ · certs/ · scenarios/ · test-selfcheck)
+├── rc-bridge/               # PILLAR 2 — RC bridge; run whole = standalone RC server
+│   ├── engine/              #   work-queue (lease-reclaim) · worker lifecycle · state · persistence
+│   ├── api/                 #   RC-native HTTP adapter (environments-2025-11-01) + operator surface
+│   ├── broker/              #   poll→spawn glue: long-poll queue, spawn real claude (consumes ccr-ingress)
+│   └── (reports/ · scenarios/ · test-selfcheck)
+└── managed-agents-api/      # PILLAR 3 — public Managed Agents /v1/sessions API
+    ├── core/                #   persisted resource catalog: agents · environments · sessions · events · ids/sse/types
+    ├── routes/              #   version-agnostic 2026-04 handlers
+    ├── api-compat/          #   version-negotiation seam (dispatch on anthropic-beta)
+    ├── cloud-driver/        #   execution backend A: in-process claude via stdio
+    ├── bridge-driver/       #   execution backend B: delegate to ../rc-bridge
+    └── (reverse-engineering/ · test/)
 ```
+
+Dependency DAG (spec §2): `ccr-ingress` (0 deps) ← `rc-bridge` (broker→ccr-ingress, api→engine) ; `managed-agents-api` (bridge-driver→`rc-bridge`+`ccr-ingress`). No cycles — `ccr-ingress` is the shared data plane both bridge paths use.
+
+依赖图(spec §2)：`ccr-ingress`(0 依赖)← `rc-bridge`(broker→ccr-ingress、api→engine)；`managed-agents-api`(bridge-driver→`rc-bridge`+`ccr-ingress`)。无环——`ccr-ingress` 是两条 bridge 路径共用的数据面。
+
+Design rationale: [`docs/decisions/`](docs/decisions/) · [`docs/specs/`](docs/specs/).
 
 The binary extractor that regenerates the gitignored repo-root `refs/` is the shared [`exp/patch-full-claude-binary/extract-bundle.mjs`](../exp/patch-full-claude-binary/extract-bundle.mjs) (it extracts + esbuild-beautifies the `claude` Bun binary; reused by other experiments, so it lives outside this project).
 
@@ -87,9 +109,9 @@ The binary extractor that regenerates the gitignored repo-root `refs/` is the sh
 
 ## Setup / 安装前置
 
-Requirements: a logged-in `claude` on PATH (`claude auth login`), `node` ≥ 18, and `bun` (for `ingress`/`sessions` and the E2E). The real-worker E2E additionally needs a one-time `/etc/hosts` entry so the worker's approved-host `--sdk-url` resolves locally, plus the gitignored TLS cert (regen recipe in [`ingress/E2E-spawn-contract.md`](ingress/E2E-spawn-contract.md)).
+Requirements: a logged-in `claude` on PATH (`claude auth login`), `node` ≥ 18, and `bun` (all members run under Bun, as does the E2E). The real-worker E2E additionally needs a one-time `/etc/hosts` entry so the worker's approved-host `--sdk-url` resolves locally, plus the gitignored TLS cert (regen recipe in [`ccr-ingress/E2E-spawn-contract.md`](ccr-ingress/E2E-spawn-contract.md)).
 
-需求：PATH 上有已登录的 `claude`(`claude auth login`)、`node` ≥ 18、`bun`(供 `ingress`/`sessions` 与 E2E)。真 worker E2E 还需一次性 `/etc/hosts` 条目(让 worker 的 approved-host `--sdk-url` 在本地解析)+ 被 gitignore 的 TLS 证书(重生方法见 [`ingress/E2E-spawn-contract.md`](ingress/E2E-spawn-contract.md))。
+需求：PATH 上有已登录的 `claude`(`claude auth login`)、`node` ≥ 18、`bun`(各成员与 E2E 均跑在 Bun 下)。真 worker E2E 还需一次性 `/etc/hosts` 条目(让 worker 的 approved-host `--sdk-url` 在本地解析)+ 被 gitignore 的 TLS 证书(重生方法见 [`ccr-ingress/E2E-spawn-contract.md`](ccr-ingress/E2E-spawn-contract.md))。
 
 ```sh
 # one-time, for the E2E only (chosen so it never touches api.anthropic.com):
@@ -98,16 +120,16 @@ echo '127.0.0.1  claude-staging.fedstart.com' | sudo tee -a /etc/hosts
 
 ## Test — per member / 测试 —— 各模块独立
 
-By design there is no aggregate runner: each member is tested in its own directory. The layering is control → ingress (control consumes `ingress/src/spawn.mjs`), so the lower member can be tested first.
+By design there is no aggregate runner: each member is tested in its own directory. The layering is `rc-bridge` → `ccr-ingress` (rc-bridge's broker consumes the `ccr-ingress` spawn contract), so the lower member can be tested first.
 
-按设计无聚合 runner：每个成员在自己目录里测。分层是 control → ingress(control 消费 `ingress/src/spawn.mjs`),可先测低层。
+按设计无聚合 runner：每个成员在自己目录里测。分层是 `rc-bridge` → `ccr-ingress`(rc-bridge 的 broker 消费 `ccr-ingress` spawn 契约),可先测低层。
 
 ```sh
-cd ingress  && bun test-selfcheck.mjs                                # 3-tier byte guard
-cd control  && node test-selfcheck.mjs && node scenarios/spawn-contract.mjs   # 3-tier + spawn contract
-cd sessions && bun install && bun test                               # SDK-validated suite
+cd ccr-ingress       && bun test-selfcheck.mjs                              # 3-tier byte guard
+cd rc-bridge         && bun test-selfcheck.mjs && bun scenarios/spawn-contract.mjs   # 3-tier + spawn contract
+cd managed-agents-api && bun install && bun test                           # SDK-validated suite
 # real-worker joint E2E (opt-in, ~$0.34, leaves a ~/.claude transcript):
-cd control  && RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
+cd rc-bridge         && RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
 ```
 
 ## Docs / 文档
@@ -119,4 +141,4 @@ cd control  && RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
 - [`ROADMAP.md`](ROADMAP.md) — direction beyond 0.1.0.
 - [`CHANGELOG.md`](CHANGELOG.md) — version history.
 - [`docs/plans/`](docs/plans/) — historical implementation plans (executed as written; build records).
-- Per-member deep reverse-engineering: [`control/reports/`](control/reports/), [`ingress/findings/`](ingress/findings/), [`sessions/reverse-engineering/`](sessions/reverse-engineering/).
+- Per-member deep reverse-engineering: [`rc-bridge/reports/`](rc-bridge/reports/), [`ccr-ingress/findings/`](ccr-ingress/findings/), [`managed-agents-api/reverse-engineering/`](managed-agents-api/reverse-engineering/).
