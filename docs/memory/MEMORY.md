@@ -2,8 +2,6 @@
 
 ## 用户偏好 / 工作方式
 
-- [中文语言规范](chinese-language-convention.md) — 面向用户的回复一律中文（绝不日语）；自建/改的记忆正文与 description 也用中文，slug 保 kebab-ASCII，不擅改邻居的英文记忆；中文散文标点用全角、`+``=` 与代码保半角
-- [拒绝无意义硬折行](no-meaningless-line-wrapping.md) — 用户极度厌恶为列宽硬折行；散文/注释/文档/记忆一段一行，靠软换行
 - [要「有意义的完整」](meaningful-complete-not-minimal.md) — 工作单元以「完整能用」为目标而非「最小能交付」；可拆基础/高级阶段但绝不为最小化砍掉让事情真正能用的部分
 - [只认长远正确不认 ROI](long-term-correctness-over-roi.md) — 永远不拿成本/工作量/ROI 劝阻长远正确方向；可读性/一致性是独立目标轴；内部 ROI 更难自查；subagent 默认 ROI 裁定须主动推翻
 - [方向明确就别停下来问](dont-stop-when-direction-clear.md) — 方向明确后别停下来问「做哪个 A/B/C」；只有破坏性操作/真 either-or/上下文不足才停，否则直接做下一项
@@ -46,13 +44,9 @@
 
 ## 项目知识 / 状态
 
-- [第三方 RC E2E(L3)+ worker 本地足迹](third-party-rc-e2e-and-worker-footprint.md) — 第三方 RC 完整 E2E 已达成(我控制面 orchestrator spawn 真 claude worker→amber-owl ccr 数据面 ingress→真回合回 E2E-OK,runner e2e-joint.sh);worker 留本地 transcript(cwd 哈希下、worker 自生 UUID、非桥 session-id)但未注册 neighbors peer;l1.sh 隔离三件套(scratch cwd+临时 CLAUDE_CONFIG_DIR+测试 ns)+凭据陷阱(临时 config 无登录跑不了真回合);用户定:transcript 保留、e2e 不隔离
+- [WSL/Windows commit 耗尽致 VSCode 崩溃](wsl-windows-commit-exhaustion-crash.md) — 用户主机 XPU-2 上 VSCode/OneDrive 集体崩的根因是 Windows 虚拟内存(commit)耗尽,头号元凶 vmmemWSL(.wslconfig memory=200GB,被多 Claude 会话+22 remote-wsl exthost 顶满,占 209GB)+ 罗技 logioptionsplus 泄漏 54GB;查 Windows 事件日志 Event 2004(wevtutil 非 powershell)、WER、Crashpad;WSL 内 free -h 是崩溃后快照会骗人;修复=下调 .wslconfig memory + 治罗技泄漏
 
-- [第三方职责分界:通信层 vs 模型渠道](third-party-scope-comms-vs-model-channel.md) — 第三方实现我们主管通信/框架/agent 层(relay/ingress/work-queue/sessions-events/worker/dummy auth),模型渠道用户自管、可插拔、out of scope;dummy auth 两道边界(relay 边界 no-op 凭据=非伪造;模型边界域外),两道非鉴权闸(CCR `--sdk-url` 白名单+TLS、RC 本地 eligibility gate)
-
-- [remote-control 与 ccr 分工(已确认)](merge-remote-control-into-ccr-pending.md) — 不合并:exp/remote-control=控制面+全协议图+observatory,exp/ccr=数据面实证(wire 权威);各司其职、互链去重;边界已与 ccr 作者 amber-owl 确认绿灯;report 05 错结论已就地修正
-
-- [claude 二进制提取标准法](cc-binary-extraction-canonical.md) — 逆向 claude 二进制:整个 app 是末尾一整段连续 CJS,用 exp/remote-control/tools/extract-bundle.mjs(连续段+esbuild 美化→可解析带行号 app.pretty.js)落共享 repo 根 refs/claude-code-<ver>/;别用 cc-internals 碎片+byte-offset 旧法;锚定字面量非短 id;注册的 env≠有人读
+- **claude-remote-3rd 子项目相关记忆已迁入** [claude-remote-3rd/docs/memory/](../../claude-remote-3rd/docs/memory/)（bilingual-docs、cc-binary-extraction、merge-remote-control、third-party-rc-e2e、third-party-scope）——RC 桥/逆向/E2E 知识就近就地。
 
 - [VSCode 扩展只渲染 MCP 工具卡片 OUT](vscode-mcp-toolcall-rendering.md) — 扩展按工具名前缀分派渲染器:`mcp__*` 走 `_1e`(写死 `renderInput(){return null}`、抹 IN 行只剩 OUT),内置 SendMessage 走 fallback `L1e`(完整基类)得 IN+OUT 双栏;插件逃不掉 `mcp__` 前缀→真双栏不可达;header 摘要从 DLt 白名单(message/channel/query/text…)挑入参→**MCP 工具入参命名落白名单才露内容**(故 send 入参 body 改名 message);全录见 exp/claude-vsc-ext report
 
