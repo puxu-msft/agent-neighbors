@@ -46,9 +46,15 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 
 **把 co-mount 的 `POST /v1/sessions` 按 `anthropic-beta` 分派接线。** 现在 `compose/` 是直通(先 RC 后 MA),重叠的 `POST /v1/sessions` 被 `rc-bridge` 先 serve、MA 那条公开 create 被 shadow。应让该重叠经 `managed-agents-api/api-compat` 按 `anthropic-beta`(RC vs MA)分派,使一个 listener 上两条 create 都可达——缝已存在(`api-compat` identity 分支),只差 compose 的分派未接。
 
-**Per-module CI.** No aggregate runner by design — wire CI to run each member's self-check in its own job (`rc-bridge`: node; `ccr-ingress`/`managed-agents-api`: bun), respecting the `rc-bridge`→`ccr-ingress` layering.
+**Per-module CI.** No aggregate runner by design — wire CI to run each member's self-check in its own job (`rc-bridge`/`ccr-ingress`/`managed-agents-api`: bun`ccr-ingress`/`managed-agents-api`: bun), respecting the `rc-bridge`→`ccr-ingress` layering.
 
-**按模块 CI。** 按设计无聚合 runner——让 CI 每个成员各跑一个 job(`rc-bridge`:node;`ccr-ingress`/`managed-agents-api`:bun),尊重 `rc-bridge`→`ccr-ingress` 的分层。
+**按模块 CI。** 按设计无聚合 runner——让 CI 每个成员各跑一个 job(`rc-bridge`:bun;`ccr-ingress`/`managed-agents-api`:bun),尊重 `rc-bridge`→`ccr-ingress` 的分层。
+
+### Maturation backlog (deferred review minors) / 成熟化待办（终审延期 Minor）
+
+These are non-blocking minors flagged during stage reviews — none block use; harden when touched. **Persistence durability:** `managed-agents-api/core/store.ts` + `rc-bridge/engine/store.mjs` write whole-file non-atomically with no corrupt-file recovery (write-temp-then-rename + schema-on-load). **List query hardening:** a malformed `?limit=` returns an empty page; if fixed, do `agents`+`sessions`+`events` uniformly. **Full bridge event translation:** `bridge-driver.handleWorkerEvent` only maps `result`→`session.status_idle`; map assistant/tool/system worker events too, and guard duplicate `result` in a batch. **Sink dedup:** cloud + bridge event sinks are duplicated — extract a shared helper; make `Live` a discriminated union (`{kind:cloud,session}` | `{kind:bridge,driver}`). **Report banners:** historical RE banners cite only `ingress`→`ccr-ingress`; could list all three renames.
+
+均为各阶段复审标记的非阻塞 Minor——都不挡用,改到时再硬化。**持久化耐久:** store 全文件非原子写、无损坏恢复(宜 temp+rename + load 时校验)。**list 查询硬化:** 畸形 `?limit=` 返回空页;修则 agents/sessions/events 三处统一。**完整 bridge 事件翻译:** 现仅 `result`→`session.status_idle`,补 assistant/tool/system + 批内 result 去重。**sink 去重:** cloud/bridge 事件 sink 重复——抽共享 helper,Live 改判别联合。**报告 banner:** 历史 RE banner 只提 ingress→ccr-ingress,可列全三改名。
 
 ## Mid term / 中期
 
