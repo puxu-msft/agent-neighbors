@@ -1,10 +1,4 @@
 import { randomUUID } from "node:crypto";
-import {
-  query,
-  forkSession,
-  getSessionMessages,
-  type CanUseTool,
-} from "@anthropic-ai/claude-agent-sdk";
 import { RequestError } from "@agentclientprotocol/sdk";
 import type {
   CancelNotification,
@@ -34,7 +28,15 @@ import {
 import type { SdkMessage } from "./reducer/types.ts";
 import type { ClaudeRequestMeta } from "./meta-schema.ts";
 import { createCanUseTool, driveTurn, extractPromptText, type TurnConnection } from "./turn.ts";
-import { claudeBuildFromInit, driftWarning, isBuildDrift } from "./version.ts";
+import { type AgentSdk, defaultAgentSdk, createLocalSdkDriver } from "./driver/local-sdk.ts";
+import type { Driver } from "./driver/types.ts";
+
+// The execution-backend seam: AgentSdk (the local Agent SDK fns) stays the public injection point
+// (re-exported for back-compat); a Driver wraps it. createSessionManager builds a LocalSdkDriver from
+// the injected sdk, so the prompt/fork/load paths go through the Driver and a 2nd backend (Managed
+// Agents) can slot in unchanged downstream.
+export { defaultAgentSdk } from "./driver/local-sdk.ts";
+export type { AgentSdk } from "./driver/local-sdk.ts";
 
 /** Per-session lifecycle state. The ACP sessionId IS the SDK session id (unified,
  *  R1) so a client can persist one id and reconnect. */
@@ -61,14 +63,8 @@ interface Session {
   busy: boolean;
 }
 
-/** The SDK functions the manager depends on — injectable so tests can spy/stub. */
-export interface AgentSdk {
-  query: typeof query;
-  forkSession: typeof forkSession;
-  getSessionMessages: typeof getSessionMessages;
-}
-
-export const defaultAgentSdk: AgentSdk = { query, forkSession, getSessionMessages };
+/** The SDK functions the manager depends on — injectable so tests can spy/stub.
+ *  (Defined in ./driver/local-sdk.ts; re-exported above for back-compat.) */
 
 export interface SessionManager {
   newSession(params: NewSessionRequest): NewSessionResponse;
@@ -102,6 +98,9 @@ export function createSessionManager(
   connection: TurnConnection,
   sdk: AgentSdk = defaultAgentSdk,
 ): SessionManager {
+  // The injected AgentSdk is wrapped in the local driver; everything below talks to the Driver seam,
+  // so a Managed-Agents driver (B1) can replace it without touching the prompt/fork/load logic.
+  const driver: Driver = createLocalSdkDriver(sdk);
   const sessions = new Map<string, Session>();
 
   function requireSession(sessionId: string): Session {
@@ -186,7 +185,7 @@ export function createSessionManager(
     sdkSessionId: string,
     cwd: string,
   ): Promise<void> {
-    const messages = (await sdk.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const messages = (await driver.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
     indexTranscript(session, messages);
   }
 
@@ -203,7 +202,7 @@ export function createSessionManager(
     cwd: string,
   ): Promise<void> {
     const sdkSessionId = session.sdkSessionId ?? acpSessionId; // unified id
-    const messages = (await sdk.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const messages = (await driver.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
     indexTranscript(session, messages); // record the full id index (user + assistant)
     const state = createInitialState();
     state.cwd = session.cwd;
@@ -255,25 +254,20 @@ export function createSessionManager(
         const resumeAt = session.resumeAt;
         session.resumeAt = undefined;
 
-        const q = sdk.query({
+        const stream = driver.runTurn({
           prompt: text,
-          options: {
-            cwd: session.cwd,
-            ...(firstPrompt
-              ? { sessionId: params.sessionId }
-              : { resume: session.sdkSessionId }),
-            ...(!firstPrompt && resumeAt !== undefined ? { resumeSessionAt: resumeAt } : {}),
-            abortController: abort,
-            canUseTool: createCanUseTool(
-              connection,
-              params.sessionId,
-              session.cwd,
-            ) as unknown as CanUseTool,
-          },
+          cwd: session.cwd,
+          sessionId: params.sessionId,
+          firstPrompt,
+          sdkSessionId: session.sdkSessionId,
+          resumeSessionAt: resumeAt,
+          abort,
+          resolvePermission: createCanUseTool(connection, params.sessionId, session.cwd),
+          onSessionId: (id) => { session.sdkSessionId = id; },
         });
 
         const settle = await driveTurn(
-          tapSessionId(q, session),
+          stream,
           state,
           params.sessionId,
           connection,
@@ -338,7 +332,7 @@ export function createSessionManager(
         // gap-8: by-message fork when the request carries _meta.claudeCode.rewind;
         // whole-session fork otherwise.
         const upToMessageId = await rewindPoint(src, srcSdkId, params.cwd, params._meta);
-        const forked = await sdk.forkSession(srcSdkId, {
+        const forked = await driver.forkSession(srcSdkId, {
           dir: params.cwd,
           ...(upToMessageId !== undefined ? { upToMessageId } : {}),
         });
@@ -353,31 +347,5 @@ export function createSessionManager(
       }
     },
   };
-
-  /** Pass SDK messages through, capturing the session id from system:init for
-   *  resume + warning once on a claude build drift. */
-  async function* tapSessionId(
-    q: AsyncIterable<unknown>,
-    session: Session,
-  ): AsyncIterable<SdkMessage> {
-    for await (const raw of q) {
-      const msg = raw as SdkMessage & { session_id?: string; claude_code_version?: unknown };
-      if (msg.type === "system" && msg.subtype === "init") {
-        if (typeof msg.session_id === "string") {
-          session.sdkSessionId = msg.session_id;
-        }
-        warnOnBuildDrift(claudeBuildFromInit(msg));
-      }
-      yield msg;
-    }
-  }
 }
 
-let warnedDrift = false;
-/** Warn once (to stderr — never the ACP wire) if the live claude build drifted. */
-function warnOnBuildDrift(build: string | undefined): void {
-  if (!warnedDrift && build !== undefined && isBuildDrift(build)) {
-    warnedDrift = true;
-    console.error(driftWarning(build));
-  }
-}
