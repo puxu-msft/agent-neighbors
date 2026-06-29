@@ -1,12 +1,17 @@
-// log.mjs — stdout logging for the control-plane server (verbatim from the original bridge-server.mjs).
+// log.mjs — control-plane logging, now wrapping the shared structured logger (JSONL + levels)
+// while preserving the original log(dir, msg, extra) call sites. `dir` maps to a direction tag;
+// RC_VERBOSE keeps the old "include bodies" behavior by raising this module to debug detail.
+import { createLogger } from "../../shared/log.mjs";
+
 const VERBOSE = process.env.RC_VERBOSE === '1'
+const logger = createLogger("rc-bridge.api")
 
 export const ts = () => new Date().toISOString().slice(11, 23)
 
 export function log(dir, msg, extra) {
-  const arrow = dir === 'in' ? '←' : dir === 'out' ? '→' : '·'
-  process.stdout.write(`${ts()} ${arrow} ${msg}\n`)
-  if (VERBOSE && extra !== undefined) process.stdout.write('            ' + JSON.stringify(extra) + '\n')
+  const fields = { dir }
+  if (VERBOSE && extra !== undefined) fields.extra = extra
+  logger.info(msg, fields)
 }
 
 export const redactHeaders = (h) => {
@@ -15,4 +20,5 @@ export const redactHeaders = (h) => {
   return o
 }
 
-export { VERBOSE }
+export { VERBOSE, logger }
+

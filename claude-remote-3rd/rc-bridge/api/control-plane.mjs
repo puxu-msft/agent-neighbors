@@ -1,6 +1,6 @@
 // control-plane.mjs — the bridge control plane on api.anthropic.com (report 01 §endpoint map, report 02): environment register/deregister, the work-poll queue (which emits the work secret + spawn fields), and the /v1/sessions lifecycle. handleControlPlane returns true once it has responded, false otherwise.
 import { randomUUID } from 'node:crypto'
-import { log, redactHeaders } from './log.mjs'
+import { log, logger, redactHeaders } from './log.mjs'
 import { readBody, json } from './http-util.mjs'
 import { workSecretFor, spawnFieldsFor } from '../engine/work.mjs'
 import { decidePush, FEATURE } from './notifications.mjs'
@@ -105,6 +105,7 @@ export async function handleControlPlane(req, res, ctx) {
     // a malformed PUT can't poison the chain decidePush reads. (report 04 also lists `bogosort`; only
     // code_requires_action is modeled here — the §push scope.)
     if (body?.preferences?.feature_preference) notif.prefs = body.preferences
+    else logger.warn('notif_prefs.rejected_malformed', { reason: 'no feature_preference; kept prior prefs' })
     json(res, 200, { preferences: notif.prefs })
     return true
   }

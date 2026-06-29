@@ -4,6 +4,8 @@ import { createBridgeDriver } from "../bridge-driver";
 import { makeIdGen } from "../core/ids";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent } from "../core/types";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createLogger, newRequestId } from "../../shared/log.mjs";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the
@@ -15,8 +17,14 @@ type Live =
   | { kind: "cloud"; session: Session; subscribers: Set<(e: MaEvent) => void> }
   | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent) => void> };
 
+// Per-request correlation id, carried implicitly so the error envelope and logs can cite it
+// without threading it through every handler. Set once at the request boundary (see handle()).
+const reqCtx = new AsyncLocalStorage<{ reqId: string }>();
+const log = createLogger("managed-agents-api");
+
 const ERR = (status: number, type: string, message: string) =>
-  Response.json({ type: "error", error: { type, message }, request_id: "req_local" }, { status });
+  Response.json({ type: "error", error: { type, message }, request_id: reqCtx.getStore()?.reqId ?? "req_local" }, { status });
+
 
 // Parse ?limit/?page defensively: a malformed/negative value falls back to a sane default
 // instead of NaN (which would slice to an empty page). limit is also capped.
@@ -38,15 +46,45 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   const ids = makeIdGen(opts.salt ?? "loc");
   const now = () => new Date().toISOString();
   const live = new Map<string, Live>();
+  // Zero-dependency counters for /healthz + introspection (live = live.size; the rest are totals).
+  const metrics = { events_emitted: 0, sse_subscribers: 0, sessions_created: 0 };
+  const startedAt = Date.now();
 
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
   }
 
+  // The request boundary: mint/propagate a correlation id, run the route inside its context, time
+  // it, log one line per request, and convert any unexpected throw into a 500 envelope (so a
+  // handler bug never crashes the listener or leaks a stack to the client).
   async function handle(req: Request): Promise<Response> {
+    const reqId = req.headers.get("x-request-id") || newRequestId();
+    return reqCtx.run({ reqId }, async () => {
+      const url = new URL(req.url);
+      const started = Date.now();
+      try {
+        const res = await route(req);
+        log.info("request", { reqId, method: req.method, path: url.pathname, status: res.status, ms: Date.now() - started });
+        res.headers.set("x-request-id", reqId);
+        return res;
+      } catch (err) {
+        log.error("request.error", { reqId, method: req.method, path: url.pathname, ms: Date.now() - started, error: String(err && (err as Error).stack || err) });
+        const res = ERR(500, "api_error", "internal error");
+        res.headers.set("x-request-id", reqId);
+        return res;
+      }
+    });
+  }
+
+  async function route(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
     const m = req.method;
+
+    // Liveness/readiness for probes (no auth, no side effects). live = process is up; ready = can serve.
+    if (m === "GET" && (p === "/healthz" || p === "/readyz")) {
+      return Response.json({ status: "ok", uptime_ms: Date.now() - startedAt, live_sessions: live.size, ...metrics });
+    }
 
     if (m === "POST" && p === "/v1/agents") {
       const b = await readJson(req);
@@ -158,10 +196,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         metadata: b.metadata ?? {},
       };
       store.putSession(obj);
+      metrics.sessions_created++;
+      log.info("session.create", { sessionId: id, kind: (env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud", environment_id: b.environment_id });
       const subscribers = new Set<(e: MaEvent) => void>();
       // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
       const makeSink = () => (e: MaEvent) => {
         store.appendEvent(id, e);
+        metrics.events_emitted++;
         if (e.type === "session.status_running") obj.status = "running";
         if (e.type === "session.status_idle") obj.status = "idle";
         if (e.type === "session.status_terminated") obj.status = "terminated";
@@ -221,6 +262,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             closed = true;
             if (hb) clearInterval(hb);
             l.subscribers.delete(push);
+            metrics.sse_subscribers--;
             try { ctrl.close(); } catch {}
           };
           const push = (e: MaEvent) => {
@@ -230,6 +272,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             if (e.type === "session.status_terminated") cleanup();
           };
           l.subscribers.add(push);
+          metrics.sse_subscribers++;
           hb = setInterval(() => { if (!closed) ctrl.enqueue(enc.encode(heartbeat())); }, 15000);
           req.signal.addEventListener("abort", cleanup);
         },

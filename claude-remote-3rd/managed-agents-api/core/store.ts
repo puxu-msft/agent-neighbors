@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentObj, EnvObj, SessionObj, MaEvent } from "./types";
+import { createLogger } from "../../shared/log.mjs";
+
+const log = createLogger("managed-agents-api.store");
 
 /** On-disk shape of the catalog: each Map serialized as an array of entries. */
 type CatalogSnapshot = {
@@ -38,6 +41,7 @@ export class Store {
       // Corrupt catalog (e.g. a crash mid-write before atomic rename landed): set it aside
       // and start fresh rather than crash-looping on load. Durability is best-effort, not lossless.
       renameSync(this.file, `${this.file}.corrupt`);
+      log.warn("catalog.corrupt_reset", { file: this.file, corrupt: `${this.file}.corrupt` });
       return;
     }
     this.agents = new Map(snap.agents ?? []);

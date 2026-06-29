@@ -16,6 +16,17 @@ test("co-mount serves both contracts; overlapping route dispatches on anthropic-
   expect(agents.status).toBe(200);
 });
 
+test("co-mount serves a merged /healthz (both bridge + MA counters reachable)", async () => {
+  const { fetch } = buildComposed({ dataDir: mkdtempSync(join(tmpdir(), "compose-")) });
+  const r = await fetch(new Request("http://x/healthz"));
+  expect(r.status).toBe(200);
+  const b = await r.json();
+  expect(b.status).toBe("ok");
+  expect(b.bridge).toBeDefined();
+  expect(b.ma).toBeDefined();                       // MA counters not shadowed by rc-bridge's /healthz
+  expect(b.ma).toHaveProperty("events_emitted");
+});
+
 test("overlapping POST /v1/sessions selects adapter by anthropic-beta", async () => {
   const { fetch } = buildComposed({ dataDir: mkdtempSync(join(tmpdir(), "compose-")) });
   const maBeta = { "content-type": "application/json", "anthropic-beta": "managed-agents-2026-04-01" };

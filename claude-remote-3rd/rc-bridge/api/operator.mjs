@@ -8,11 +8,20 @@ import { userTurn } from '../../ccr-ingress/src/protocol.mjs'
 export async function handleOperator(req, res, ctx) {
   const { pathname, method: m, engine } = ctx
 
+  // Liveness/readiness for probes (no auth, no side effects).
+  if ((pathname === '/healthz' || pathname === '/readyz') && m === 'GET') {
+    const s = engine._state
+    json(res, 200, { status: 'ok', environments: Object.keys(s.environments).length, sessions: Object.keys(s.sessions).length, queued: s.queue.queued.length })
+    return true
+  }
+
   if (pathname === '/_state' && m === 'GET') {
     json(res, 200, {
       environments: Object.values(engine._state.environments).map((e) => ({ id: e.id })),
       sessions: Object.values(engine._state.sessions).map((s) => ({ id: s.id, status: s.status })),
       workQueue: engine._state.queue.queued,
+      // surface the last server-driven push decision so a misfire is queryable, not only in logs.
+      notifications: engine._state.notifications?.lastDecision ?? null,
     })
     return true
   }
