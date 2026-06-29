@@ -19,10 +19,11 @@ Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable).
 rc-bridge/
 ├── engine/     index · store · work-queue · work          # lease-reclaim queue + persisted state + builders (pure, no HTTP)
 ├── api/        bin · server · control-plane · operator ·   # RC-native control plane + operator API over the engine
-│               http-util · log                             #   bin.mjs = standalone server; server.mjs exports handleRcBridge
+│               notifications · http-util · log             #   server.mjs exports handleRcBridge; notifications = push decision
 ├── broker/     bin · orchestrator · drive                  # register → poll → spawn a real worker; drive.mjs = operator CLI
 ├── scenarios/  spawn-contract.mjs   # stub-worker contract demo (no billing)
 │               e2e-joint.mjs        # in-process real-worker E2E (rc-bridge ⨝ ccr-ingress; billing-gated)
+│               push-decision.mjs    # server-driven push decision: requires_action + prefs (no billing)
 ├── test-selfcheck.mjs               # byte-contract guard (no billing)
 └── reports/    01-06*.md            # the full static reverse-engineering of the bridge protocol
 ```

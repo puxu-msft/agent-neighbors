@@ -66,9 +66,9 @@ These are non-blocking minors flagged during stage reviews — none block use; h
 
 **用 SDK / CLI 验证 `rc-bridge`。** `managed-agents-api` 用官方 `@anthropic-ai/sdk` 当保真 oracle。`rc-bridge` 的数据面目前只 mock 测试 (真 worker 是经 E2E 的 oracle)。更紧的核验是用真 SDK/CLI 客户端驱动 `rc-bridge` 并断言字节,像 `managed-agents-api` 那样。
 
-**Exercise the server-driven push path.** `rc-bridge/reports/04-message-protocol.md` maps mobile push (server-driven off `worker_status: requires_action` + the notification-preferences API) but does not exercise it. A scenario could trigger a `requires_action` and observe the push decision.
+**Exercise the server-driven push path.** Done — `rc-bridge/api/notifications.mjs` models the push decision (`decidePush(worker_status, prefs)`); the prefs endpoint `GET/PUT /api/claude_code/notification/preferences` + a `PUT /v1/sessions/{id}/worker_status` seam record the decision into `_state`. Scenario `scenarios/push-decision.mjs` (unbilled) sets prefs → raises `requires_action` → asserts the decision (default never pushes). Delivery payload (APNs/FCM) + token registration stay out of scope (mobile/server-side, report 04).
 
-**跑通服务端推送路径。** `rc-bridge/reports/04-message-protocol.md` 映射了手机推送(由 `worker_status: requires_action` + 通知偏好 API 驱动),但未实跑。可加一个 scenario 触发 `requires_action` 并观测推送决策。
+**跑通服务端推送路径。** 已完成——`rc-bridge/api/notifications.mjs` 建模推送决策(`decidePush(worker_status, prefs)`);prefs 端点 `GET/PUT /api/claude_code/notification/preferences` + `PUT /v1/sessions/{id}/worker_status` 缝把决策记入 `_state`。场景 `scenarios/push-decision.mjs`(不计费)设偏好→升 `requires_action`→断言决策(缺省不推)。投递负载(APNs/FCM)+ token 注册仍域外(手机/服务端,报告 04)。
 
 **Optional zero-footprint E2E.** The E2E is un-isolated by design (leaves a `~/.claude` transcript). An opt-in isolated variant would seed `~/.claude/.credentials.json` into a temp `CLAUDE_CONFIG_DIR` + scratch cwd + test namespace (`ccr-ingress/l1.sh`'s recipe), so a run leaves no real local trace while still doing a real turn.
 

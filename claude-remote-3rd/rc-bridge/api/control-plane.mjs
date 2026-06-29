@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { log, redactHeaders } from './log.mjs'
 import { readBody, json } from './http-util.mjs'
 import { workSecretFor, spawnFieldsFor } from '../engine/work.mjs'
+import { decidePush, FEATURE } from './notifications.mjs'
 
 const LEASE_MS = Number(process.env.RC_LEASE_MS || 30000)
 
@@ -12,6 +13,8 @@ export async function handleControlPlane(req, res, ctx) {
   let mm
   // best-effort session-status map on the engine (environments + work-queue are the persisted bar, ADR-013)
   const sess = (id) => (engine._state.sessions[id] ??= { id, status: 'unknown' })
+  // notifications: account-level preferences + the last push decision (report 04 §push). Default = all off.
+  const notif = (engine._state.notifications ??= { prefs: { feature_preference: { [FEATURE]: { enable_email: false, enable_push: false } } }, lastDecision: null })
 
   // register environment
   if (pathname === '/v1/environments/bridge' && m === 'POST') {
@@ -88,6 +91,34 @@ export async function handleControlPlane(req, res, ctx) {
     sess(mm[1]).status = 'archived'
     log('in', `ARCHIVE session ${mm[1]}`)
     json(res, 200, { ok: true })
+    return true
+  }
+
+  // notification preferences — the account's push/email toggles the server consults (report 04 §push)
+  if (pathname === '/api/claude_code/notification/preferences' && m === 'GET') {
+    json(res, 200, { preferences: notif.prefs, push_reachability: { has_active_channel: false, platforms: [] } })
+    return true
+  }
+  if (pathname === '/api/claude_code/notification/preferences' && m === 'PUT') {
+    const body = await readBody(req)
+    // Accept only a well-formed bundle (must carry feature_preference); else keep the old prefs, so
+    // a malformed PUT can't poison the chain decidePush reads. (report 04 also lists `bogosort`; only
+    // code_requires_action is modeled here — the §push scope.)
+    if (body?.preferences?.feature_preference) notif.prefs = body.preferences
+    json(res, 200, { preferences: notif.prefs })
+    return true
+  }
+
+  // worker status — the real worker reports requires_action + pending_action via `PUT …/worker`
+  // (data plane); this `…/worker_status` route is a modeling seam so the SERVER's push decision
+  // (it never pushes directly) is observable via _state. Mirror idle/running/requires_action.
+  if ((mm = P(/^\/v1\/sessions\/([^/]+)\/worker_status$/)) && m === 'PUT') {
+    const body = await readBody(req)
+    const decision = decidePush(body.worker_status, notif.prefs)
+    if (['idle', 'running', 'requires_action', 'archived'].includes(body.worker_status)) sess(mm[1]).status = body.worker_status
+    notif.lastDecision = { sessionId: mm[1], pending_action: body.pending_action ?? null, ...decision }
+    log('in', `WORKER STATUS ${mm[1]} → ${body.worker_status}  push=${decision.push} email=${decision.email}`)
+    json(res, 200, { ...decision, pending_action: body.pending_action ?? null })
     return true
   }
 
