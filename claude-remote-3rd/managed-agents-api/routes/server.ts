@@ -154,6 +154,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       };
       store.putSession(obj);
       const subscribers = new Set<(e: MaEvent) => void>();
+      // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
+      const makeSink = () => (e: MaEvent) => {
+        store.appendEvent(id, e);
+        if (e.type === "session.status_running") obj.status = "running";
+        if (e.type === "session.status_idle") obj.status = "idle";
+        if (e.type === "session.status_terminated") obj.status = "terminated";
+        for (const s of subscribers) s(e);
+      };
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
       // is identical for both paths; only where the turn actually runs differs.
       const envType = (env.config as { type?: string } | null)?.type;
@@ -161,27 +169,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // bridge env requires an injected rc-bridge engine to enqueue onto; without one this
         // is an unsupported config (e.g. a standalone MA server with no broker behind it).
         if (!opts.engine) return ERR(400, "invalid_request_error", "bridge environment requires an injected rc-bridge engine");
-        // Mirror the cloud path's event sink so bridge worker events surface as MA events
-        // (appendEvent + status transition + fan-out to SSE subscribers).
-        const onEvent = (e: MaEvent) => {
-          store.appendEvent(id, e);
-          if (e.type === "session.status_running") obj.status = "running";
-          if (e.type === "session.status_idle") obj.status = "idle";
-          if (e.type === "session.status_terminated") obj.status = "terminated";
-          for (const s of subscribers) s(e);
-        };
-        const driver = createBridgeDriver({ engine: opts.engine, onEvent, idGen: ids, now });
+        const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now });
         driver.start({ sessionId: id });
         live.set(id, { subscribers, driver });
         return Response.json(obj);
       }
-      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: (e) => {
-        store.appendEvent(id, e);
-        if (e.type === "session.status_running") obj.status = "running";
-        if (e.type === "session.status_idle") obj.status = "idle";
-        if (e.type === "session.status_terminated") obj.status = "terminated";
-        for (const s of subscribers) s(e);
-      } });
+      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink() });
       session.start();
       live.set(id, { session, subscribers });
       return Response.json(obj);
@@ -274,7 +267,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
   // ingestWorkerEvent — the composition (Stage 4.4 / Stage 5) feeds a bridge session's
   // worker outbound batch (as parsed by ccr-ingress) back in, so it surfaces as MA events.
-  const ingestWorkerEvent = (sessionId: string, parsed: { events?: Array<{ payload?: { type?: string } }> }) =>
+  const ingestWorkerEvent = (sessionId: string, parsed: { events?: Array<{ payload?: { type: string } & Record<string, any> }> }) =>
     live.get(sessionId)?.driver?.handleWorkerEvent(parsed);
 
   return { fetch: handle, store, ingestWorkerEvent };
