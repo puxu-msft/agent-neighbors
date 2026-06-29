@@ -3,9 +3,9 @@ import { claudeToMa, maToClaudeStdin } from "../cloud-driver/translate";
 import assistantLine from "./fixtures/captured-assistant.json";
 import resultLine from "./fixtures/captured-result.json";
 
-test("assistant text block -> agent.message with text from message.content[].text", () => {
+test("assistant text block -> agent.message with oracle content block array", () => {
   const out = claudeToMa(assistantLine as any);
-  expect(out).toEqual([{ type: "agent.message", text: "ok" }]);
+  expect(out).toEqual([{ type: "agent.message", content: [{ type: "text", text: "ok" }] }]);
 });
 
 test("result success -> status_idle with synthesized stop_reason OBJECT (not claude's string)", () => {
@@ -31,6 +31,13 @@ test("assistant tool_use block -> agent.tool_use with oracle field names {id,nam
   const line = { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_1", name: "bash", input: { cmd: "ls" } }] } };
   expect(claudeToMa(line as any)).toEqual([
     { type: "agent.tool_use", id: "tu_1", name: "bash", input: { cmd: "ls" } },
+  ]);
+});
+
+test("user tool_result with bare-string content -> agent.tool_result content normalized to a block array", () => {
+  const line = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_1", content: "File created", is_error: false }] } };
+  expect(claudeToMa(line as any)).toEqual([
+    { type: "agent.tool_result", tool_use_id: "tu_1", content: [{ type: "text", text: "File created" }], is_error: false },
   ]);
 });
 

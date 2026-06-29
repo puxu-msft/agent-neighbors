@@ -40,7 +40,7 @@ test("official-shape turn: agent -> session -> send -> SSE yields running, messa
 
   const hist = await (await fetch(`${base}/v1/sessions/${session.id}/events`, { headers: H })).json();
   const msg = hist.data.find((e: any) => e.type === "agent.message");
-  expect(msg.text).toBe("echo:hi");
+  expect(msg.content[0].text).toBe("echo:hi");
 
   reader.cancel().catch(() => {});
   server.stop(true);

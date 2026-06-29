@@ -60,6 +60,9 @@ export class Session {
   async send(event: InboundEvent) {
     if (event.type === "interrupt" || event.type === "user.interrupt") {
       this.child?.kill("SIGINT");
+      // Drop any open permission gates — the child is gone, so a later confirmation must not write to a dead pipe.
+      this.pending.clear();
+      this.toolMap.clear();
       // Interrupt leaves the agent idle and ready for the next user message — semantically an ended turn. `end_turn` is the only stop_reason union member (end_turn | requires_action | retries_exhausted) that fits; there is no "interrupted" member, so we must not invent one.
       this.emit({ type: "session.status_idle", stop_reason: { type: "end_turn" } });
       return;
@@ -95,6 +98,8 @@ export class Session {
   private emitCorrelated(ev: PartialMaEvent): void {
     if (ev.type === "agent.tool_use") {
       const { id: claudeToolId, ...rest } = ev as any; // `id` carries the claude block id (toolu_); strip so emit stamps a sevt_ event id
+      // Don't double-emit: a control_request may have already synthesized + mapped this tool (out-of-order arrival).
+      if (typeof claudeToolId === "string" && this.toolMap.has(claudeToolId)) return;
       const eventId = this.emit(rest);
       if (typeof claudeToolId === "string") this.toolMap.set(claudeToolId, eventId);
       return;
@@ -102,6 +107,7 @@ export class Session {
     if (ev.type === "agent.tool_result") {
       const claudeToolId = (ev as any).tool_use_id;
       this.emit({ ...ev, tool_use_id: this.toolMap.get(claudeToolId) ?? claudeToolId });
+      this.toolMap.delete(claudeToolId); // evict after correlation — bounded growth over a long session
       return;
     }
     this.emit(ev);
@@ -114,7 +120,7 @@ export class Session {
     let eventId = this.toolMap.get(claudeToolId);
     if (!eventId) {
       // Defensive: a control_request without a preceding assistant tool_use block — synthesize the event.
-      eventId = this.emit({ type: "agent.tool_use", name: req.tool_name, input: req.input, evaluated_permission: "ask" });
+      eventId = this.emit({ type: "agent.tool_use", name: req.tool_name, input: req.input });
       this.toolMap.set(claudeToolId, eventId);
     }
     this.pending.set(eventId, { requestId: line.request_id, input: req.input });
@@ -127,6 +133,7 @@ export class Session {
 
   /** Resolve a permission gate: write the control_response to claude stdin, then re-emit the remaining requires_action or resume the turn. Idempotent: an unknown/already-resolved id is a no-op. */
   private async resolveConfirmation(event: InboundEvent): Promise<void> {
+    if (this.terminated || this.stopped || !this.child) return; // child gone — nothing to answer
     const eventId = (event as any).tool_use_id as string;
     const p = this.pending.get(eventId);
     if (!p) return;
@@ -154,8 +161,10 @@ export class Session {
   private terminate() {
     if (this.terminated) return;
     this.terminated = true;
+    this.pending.clear();
+    this.toolMap.clear();
     this.emit({ type: "session.status_terminated" });
   }
 
-  stop() { this.stopped = true; this.child?.kill(); }
+  stop() { this.stopped = true; this.pending.clear(); this.toolMap.clear(); this.child?.kill(); }
 }

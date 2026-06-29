@@ -7,7 +7,7 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
       const blocks: any[] = line.message?.content ?? [];
       const out: PartialMaEvent[] = [];
       for (const b of blocks) {
-        if (b.type === "text") out.push({ type: "agent.message", text: b.text });
+        if (b.type === "text") out.push({ type: "agent.message", content: [{ type: "text", text: b.text }] });
         else if (b.type === "tool_use")
           // Oracle field names {id, name, input} (events.d.ts BetaManagedAgentsAgentToolUseEvent).
           // `id` carries the claude block id (toolu_…); the Session remaps it to the stamped event id.
@@ -21,7 +21,8 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
       const out: PartialMaEvent[] = [];
       for (const b of blocks) {
         if (b.type === "tool_result")
-          out.push({ type: "agent.tool_result", tool_use_id: b.tool_use_id, content: b.content, is_error: !!b.is_error });
+          // Oracle requires content as a block array (events.d.ts); real claude often emits a bare string -> normalize.
+          out.push({ type: "agent.tool_result", tool_use_id: b.tool_use_id, content: toContentBlocks(b.content), is_error: !!b.is_error });
       }
       return out;
     }
@@ -36,6 +37,13 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
     default:
       return [];
   }
+}
+
+/** Normalize claude tool_result content (a bare string or a block array) to the oracle's block-array shape. */
+function toContentBlocks(content: unknown): unknown[] {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  if (Array.isArray(content)) return content;
+  return [];
 }
 
 /** Extract plain text from MA content (string or block-array). */

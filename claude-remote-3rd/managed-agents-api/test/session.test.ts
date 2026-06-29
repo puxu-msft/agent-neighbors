@@ -19,7 +19,7 @@ test("a user.message drives running -> agent.message(echo) -> status_idle", asyn
   const types = events.map((e) => e.type);
   expect(types).toEqual(["session.status_running", "agent.message", "session.status_idle"]);
   const msg = events.find((e) => e.type === "agent.message");
-  expect(msg.text).toBe("echo:hi");
+  expect(msg.content[0].text).toBe("echo:hi");
   expect(msg.id.startsWith("sevt_")).toBe(true);
   expect(msg.processed_at).toBe("2026-06-24T00:00:00.000Z");
   sess.stop();
@@ -154,6 +154,22 @@ test("two pending tools: resolving one re-emits requires_action with the remaini
   // resolve the second -> turn resumes -> end_turn
   await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: id2 } as any);
   await waitFor(() => events.some((e) => e.type === "session.status_idle" && e.stop_reason?.type === "end_turn"), 3000);
+  sess.stop();
+});
+
+test("interrupt during a pending gate clears it; a later confirmation is a no-op (no write to a dead child)", async () => {
+  const events: any[] = [];
+  const sess = toolSession("session_int_gate", "intgate", events);
+  sess.start();
+  await sess.send({ type: "user.message", content: "USE_TOOL" });
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "requires_action"), 3000);
+  const toolUse = events.find((e) => e.type === "agent.tool_use");
+
+  await sess.send({ type: "interrupt" });
+  const after = events.length;
+  // The gate was cleared by the interrupt, so confirming it now must do nothing.
+  await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: toolUse.id } as any);
+  expect(events.length).toBe(after);
   sess.stop();
 });
 
