@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "Read(//**)",
+      "Edit(/.claude/**)",
       "Skill",
       "mcp__plugin_intercom_chat__list_rooms",
       "mcp__plugin_intercom_chat__list",
@@ -16,24 +17,18 @@
       "mcp__plugin_intercom_chat__manage_room",
       "mcp__plugin_intercom_chat__update_room_members"
     ],
-    "additionalDirectories": []
-  },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/git-discipline-guard.mjs\""
-          }
-        ]
-      }
+    "additionalDirectories": [
+      "/home/xp/.claude/my/git-commit-discipline",
+      "/home/xp/.claude/projects/-home-xp-src-neighbors/**",
+      "/home/xp/src/neighbors/.claude/**",
+      "/home/xp/src/neighbors/docs/memory/**",
+      "/mnt/c/Users/puxu/AppData/Local/Temp/"
     ]
   },
   "enabledPlugins": {
     "claude-api@anthropic-agent-skills": true,
     "ecc@ecc": true,
+    "git-commit-discipline@my-marketplace": true,
     "hookify@claude-plugins-official": true,
     "intercom@intercom-marketplace": true,
     "serena@claude-plugins-official": true,
@@ -43,6 +38,7 @@
     "anthropic-agent-skills": { "source": { "source": "github", "repo": "anthropics/skills" } },
     "ecc": { "source": { "source": "github", "repo": "affaan-m/ECC" } },
     "intercom-marketplace": { "source": { "source": "directory", "path": "." } },
+    "my-marketplace": { "source": { "source": "directory", "path": "/home/xp/.claude/my" } },
     "superpowers-marketplace": { "source": { "source": "github", "repo": "obra/superpowers-marketplace" } }
   },
   "pluginConfigs": {
