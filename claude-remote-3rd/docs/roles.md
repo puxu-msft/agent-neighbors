@@ -34,4 +34,8 @@ Note the lineage: `rc-bridge` (the bridge control plane) is literally **Role 2 (
 
 Role 4 impersonation covers the **relay / comms boundary** — the credentials the client sends (`Bearer`, `x-api-key`, `session_ingress_token`) are **no-op'd, not forged**, because *we* became the server that validates them. It does **not** cover the **model/inference channel**: the agent loop still talks to a model upstream, which is the user's own separately-owned channel and out of scope. "Inference still bills the real account" is by design, not a gap.
 
+Because auth is a load-bearing no-op (a real CLI must connect), the operational **perimeter is bind-address + resource limits, not authentication** — servers bind `127.0.0.1` by default and enforce DoS/footgun caps (body/batch/session/SSE), per the production-hardening decision record [`decisions/2026-06-29-production-hardening.md`](decisions/2026-06-29-production-hardening.md) ADR-018. Adding real client auth is explicitly rejected: it would break the impersonator.
+
 Role 4 冒充覆盖的是 **relay / 通信边界**——客户端发来的凭据(`Bearer`、`x-api-key`、`session_ingress_token`)被 **no-op、不是伪造**,因为*我们*成了校验它们的那个 server。它**不**覆盖**模型/推理渠道**:agent loop 仍与上游模型对话,那是用户自管的独立渠道、属域外。「推理仍计入真账号」是设计如此,不是缺口。
+
+由于 auth 是承重的 no-op(真 CLI 必须连进来),运行**周界是绑定地址 + 资源上限、不是鉴权**——server 默认绑 `127.0.0.1` 并强制 DoS/footgun 上限(body/batch/session/SSE),见生产硬化决策记录 [`decisions/2026-06-29-production-hardening.md`](decisions/2026-06-29-production-hardening.md) ADR-018。加真客户端鉴权被明确否决:那会破坏替代器。

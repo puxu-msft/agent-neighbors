@@ -3,6 +3,10 @@
 
 **Status:** Draft for review · **Decisions:** [`docs/decisions/2026-06-27-restructure-and-maturation.md`](../decisions/2026-06-27-restructure-and-maturation.md) (ADR-001…016) · **Convention:** bilingual, English paragraph first then Chinese; code/trees/tables stay technical.
 
+> **Update 2026-06-29:** the "preliminary-mature, **not production**" non-goal (§1) was later superseded — the stack was production-hardened (observability, perimeter, persistence perf) while preserving Role-4 semantics. The current posture and its ADRs (017–020) live in [`docs/decisions/2026-06-29-production-hardening.md`](../decisions/2026-06-29-production-hardening.md); ADR-013's durability bar is unchanged. This spec remains accurate for the restructure itself.
+>
+> **2026-06-29 更新:** 「初步成熟、**非生产**」非目标(§1)后被取代——整栈已生产硬化(可观测、周界、持久化性能),同时保留 Role-4 语义。当前定位与其 ADR(017–020)见 [`docs/decisions/2026-06-29-production-hardening.md`](../decisions/2026-06-29-production-hardening.md);ADR-013 的durability门槛不变。本 spec 对重构本身仍准确。
+
 This spec turns the three reverse-engineering members (`ingress` / `control` / `sessions`) into a **preliminary-mature, durable** third-party remote stack, organized as three vertical pillars with clean horizontal layers. It is the single source of truth that the stage plans and per-stage prompts execute against. Every structural choice here traces to a numbered ADR in the decision record.
 
 本规格把三个逆向成员（`ingress` / `control` / `sessions`）变成一个**初步成熟、持久**的第三方远端栈，组织为三根垂直支柱、每根有清晰的横向分层。它是 stage plans 与 per-stage prompts 据以执行的唯一权威源。这里每个结构选择都可追溯到决策记录里一条编号 ADR。

@@ -8,6 +8,15 @@ All notable changes to **claude-remote-3rd** are recorded here. Format follows [
 
 Post-restructure functional work off the ROADMAP — the mid/near-term items that needed code, not re-verification (review-only items deferred).
 
+### Production hardening (Role-4-preserving) / 生产硬化（保留 Role-4）
+Decision record: [`docs/decisions/2026-06-29-production-hardening.md`](docs/decisions/2026-06-29-production-hardening.md) (ADR-017…020). Posture: preliminary-mature → **production-hardened**, impersonator semantics intact.
+- **Observability** — shared zero-dep structured JSONL logger (`shared/log.mjs`), per-request correlation id via AsyncLocalStorage (`x-request-id` in/out + error envelope, replacing `req_local`), `/healthz`·`/readyz`, counters, silent-failure warns.
+- **Perimeter** — bind `127.0.0.1` by default (`CCR_BIND`/`MA_BIND` to widen; closes the `0.0.0.0`-exposed unauthenticated `/__inject`); body-size/event-batch/live-session/SSE-subscriber limits; `shared/lifecycle.mjs` crash guards + graceful shutdown (stops in-proc cloud sessions only — bridge workers self-exit + lease-reclaim). Auth stays no-op by design.
+- **Performance** — MA event log → per-session append-only `events/<sid>.jsonl` (O(1) sync durable append), dropping the per-event whole-catalog rewrite; synchronous durability (ADR-013) preserved.
+- **可观测** —— 共享零依赖结构化 JSONL logger、AsyncLocalStorage 每请求 correlation id（`x-request-id` 进出 + 错误信封，替 `req_local`）、`/healthz`·`/readyz`、计数器、静默失败 warn。
+- **周界** —— 默认绑 `127.0.0.1`（`CCR_BIND`/`MA_BIND` 放开；关掉 `0.0.0.0` 暴露的无鉴权 `/__inject`）；body/event-batch/会话/SSE 上限；`shared/lifecycle.mjs` crash guard + 优雅关停（只停进程内 cloud 会话——bridge worker 自退 + 租约回收）。auth 按设计保持 no-op。
+- **性能** —— MA 事件日志改 per-session append-only `events/<sid>.jsonl`（O(1) 同步 durable 追加），去掉每事件整 catalog 重写;同步durability（ADR-013）保持。
+
 ### Added / 新增
 - **Co-mount beta dispatch.** `POST /v1/sessions` is dispatched on `anthropic-beta` via a registry (`managed-agents-*`→MA, `ccr-byoc-*`/`environments-*`→RC, default RC); fall-through clones the request so MA still sees the body after RC drains it. Both creates reachable on one listener.
 - **HTTP remote client.** `managed-agents-api/remote-client/` — pure-HTTP create + events-stream SSE + send (the claude.ai/code side); cloud path unbilled-tested, bridge path opt-in real-worker scenario.
