@@ -1,0 +1,22 @@
+{
+  "type": "control_request",
+  "request_id": "0faeeb63-f9e3-4040-925b-490304810e8a",
+  "request": {
+    "subtype": "can_use_tool",
+    "tool_name": "Write",
+    "display_name": "Write",
+    "input": {
+      "file_path": "/tmp/acp-a0-gate/probe.txt",
+      "content": "GATEOK"
+    },
+    "description": "/tmp/acp-a0-gate/probe.txt",
+    "permission_suggestions": [
+      {
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+      }
+    ],
+    "tool_use_id": "toolu_01PFm694u3h6u7MrqCp85eRV"
+  }
+}
