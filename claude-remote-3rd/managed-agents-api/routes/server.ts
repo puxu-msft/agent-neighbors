@@ -8,7 +8,12 @@ import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot } from
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the
 // bridge path so the composition can feed worker events back in via ingestWorkerEvent.
-type Live = { session?: Session; subscribers: Set<(e: MaEvent) => void>; driver?: ReturnType<typeof createBridgeDriver> };
+// A live session is exactly one of two kinds: cloud (in-proc Session) or bridge (driver feeding
+// worker events back via ingestWorkerEvent). Discriminated on `kind` so each path's handle is
+// non-optional rather than two parallel maybe-fields.
+type Live =
+  | { kind: "cloud"; session: Session; subscribers: Set<(e: MaEvent) => void> }
+  | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent) => void> };
 
 const ERR = (status: number, type: string, message: string) =>
   Response.json({ type: "error", error: { type, message }, request_id: "req_local" }, { status });
@@ -171,12 +176,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         if (!opts.engine) return ERR(400, "invalid_request_error", "bridge environment requires an injected rc-bridge engine");
         const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now });
         driver.start({ sessionId: id });
-        live.set(id, { subscribers, driver });
+        live.set(id, { kind: "bridge", subscribers, driver });
         return Response.json(obj);
       }
       const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink() });
       session.start();
-      live.set(id, { session, subscribers });
+      live.set(id, { kind: "cloud", session, subscribers });
       return Response.json(obj);
     }
 
@@ -194,7 +199,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "POST" && mm) {
       const s = store.getSession(mm[1]);
       if (!s) return ERR(404, "not_found_error", "session not found");
-      live.get(mm[1])?.session?.stop();
+      const l = live.get(mm[1]);
+      if (l?.kind === "cloud") l.session.stop();
       s.status = "terminated"; s.archived_at = now(); store.putSession(s); // persist the archive transition (ADR-013 durable catalog)
       return Response.json(s);
     }
@@ -251,8 +257,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         echoedEvents.push(echoed);
         for (const sub of l.subscribers) sub(echoed);
         // Bridge sessions have no in-proc Session (events plumb to the rc-bridge data-plane in
-        // Stage 4.4); guard the optional `session` so cloud delivery is unchanged and bridge is a no-op for now.
-        await l.session?.send(ev);
+        // Stage 4.4); the cloud kind delivers to its Session, bridge is a no-op for now.
+        if (l.kind === "cloud") await l.session.send(ev);
       }
       return Response.json({ data: echoedEvents });
     }
@@ -267,8 +273,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
   // ingestWorkerEvent — the composition (Stage 4.4 / Stage 5) feeds a bridge session's
   // worker outbound batch (as parsed by ccr-ingress) back in, so it surfaces as MA events.
-  const ingestWorkerEvent = (sessionId: string, parsed: { events?: Array<{ payload?: { type: string } & Record<string, any> }> }) =>
-    live.get(sessionId)?.driver?.handleWorkerEvent(parsed);
+  const ingestWorkerEvent = (sessionId: string, parsed: { events?: Array<{ payload?: { type: string } & Record<string, any> }> }) => {
+    const l = live.get(sessionId);
+    if (l?.kind === "bridge") l.driver.handleWorkerEvent(parsed);
+  };
 
   return { fetch: handle, store, ingestWorkerEvent };
 }
