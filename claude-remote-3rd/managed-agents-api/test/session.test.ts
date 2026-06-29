@@ -74,3 +74,100 @@ async function waitFor(pred: () => boolean, ms: number) {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+function toolSession(id: string, salt: string, events: any[]) {
+  return new Session({
+    id,
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-tool.mjs`],
+    idGen: makeIdGen(salt),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+  });
+}
+
+test("a permission-gated tool emits agent.tool_use then status_idle{requires_action} keyed by the event id", async () => {
+  const events: any[] = [];
+  const sess = toolSession("session_tool", "tool", events);
+  sess.start();
+  await sess.send({ type: "user.message", content: "please USE_TOOL now" });
+
+  await waitFor(() => events.some((e) => e.type === "session.status_idle" && e.stop_reason?.type === "requires_action"), 3000);
+
+  const toolUse = events.find((e) => e.type === "agent.tool_use");
+  expect(toolUse).toBeDefined();
+  expect(toolUse.name).toBe("Write");
+  expect(toolUse.id.startsWith("sevt_")).toBe(true); // event id, not the claude toolu_ id
+  const idle = events.find((e) => e.type === "session.status_idle");
+  expect(idle.stop_reason).toEqual({ type: "requires_action", event_ids: [toolUse.id] });
+  sess.stop();
+});
+
+test("allow confirmation writes control_response -> status_running -> tool_result -> status_idle{end_turn}", async () => {
+  const events: any[] = [];
+  const sess = toolSession("session_allow", "allow", events);
+  sess.start();
+  await sess.send({ type: "user.message", content: "USE_TOOL" });
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "requires_action"), 3000);
+
+  const toolUse = events.find((e) => e.type === "agent.tool_use");
+  await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: toolUse.id } as any);
+
+  await waitFor(() => events.some((e) => e.type === "session.status_idle" && e.stop_reason?.type === "end_turn"), 3000);
+  const result = events.find((e) => e.type === "agent.tool_result");
+  expect(result.tool_use_id).toBe(toolUse.id); // correlated to the event id, not toolu_
+  expect(result.is_error).toBe(false);
+  expect(result.content?.[0]?.text).toBe("confirmed:allow"); // the Session wrote behavior:allow
+  expect(events.some((e) => e.type === "session.status_running")).toBe(true);
+  sess.stop();
+});
+
+test("deny confirmation writes a deny control_response (tool_result echoes deny)", async () => {
+  const events: any[] = [];
+  const sess = toolSession("session_deny", "deny", events);
+  sess.start();
+  await sess.send({ type: "user.message", content: "USE_TOOL" });
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "requires_action"), 3000);
+
+  const toolUse = events.find((e) => e.type === "agent.tool_use");
+  await sess.send({ type: "user.tool_confirmation", result: "deny", tool_use_id: toolUse.id, deny_message: "no" } as any);
+
+  await waitFor(() => events.some((e) => e.type === "agent.tool_result"), 3000);
+  const result = events.find((e) => e.type === "agent.tool_result");
+  expect(result.content?.[0]?.text).toBe("confirmed:deny");
+  expect(result.is_error).toBe(true);
+  sess.stop();
+});
+
+test("two pending tools: resolving one re-emits requires_action with the remaining event id", async () => {
+  const events: any[] = [];
+  const sess = toolSession("session_two", "two", events);
+  sess.start();
+  await sess.send({ type: "user.message", content: "USE_TWO" });
+
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "requires_action" && e.stop_reason.event_ids.length === 2), 3000);
+  const firstIdle = [...events].reverse().find((e) => e.stop_reason?.type === "requires_action");
+  const [id1, id2] = firstIdle.stop_reason.event_ids;
+
+  await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: id1 } as any);
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "requires_action" && e.stop_reason.event_ids.length === 1 && e.stop_reason.event_ids[0] === id2), 3000);
+
+  // resolve the second -> turn resumes -> end_turn
+  await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: id2 } as any);
+  await waitFor(() => events.some((e) => e.type === "session.status_idle" && e.stop_reason?.type === "end_turn"), 3000);
+  sess.stop();
+});
+
+test("double-confirm of a resolved gate is a no-op (idempotent)", async () => {
+  const events: any[] = [];
+  const sess = toolSession("session_idem", "idem", events);
+  sess.start();
+  await sess.send({ type: "user.message", content: "USE_TOOL" });
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "requires_action"), 3000);
+  const toolUse = events.find((e) => e.type === "agent.tool_use");
+  await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: toolUse.id } as any);
+  await waitFor(() => events.some((e) => e.stop_reason?.type === "end_turn"), 3000);
+  const before = events.length;
+  await sess.send({ type: "user.tool_confirmation", result: "allow", tool_use_id: toolUse.id } as any); // already resolved
+  expect(events.length).toBe(before); // no new events
+  sess.stop();
+});

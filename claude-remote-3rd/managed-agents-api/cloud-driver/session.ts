@@ -13,6 +13,10 @@ export class Session {
   private child?: ReturnType<typeof Bun.spawn>;
   private stopped = false;
   private terminated = false;
+  /** MA event-id (of the agent.tool_use) -> the pending permission gate (claude request_id to answer + the tool input). */
+  private pending = new Map<string, { requestId: string; input: Record<string, unknown> }>();
+  /** claude tool_use id (toolu_…) -> MA agent.tool_use event id (sevt_…), for tool_result + requires_action correlation. */
+  private toolMap = new Map<string, string>();
   constructor(private opts: SessionOpts) {}
 
   start() {
@@ -45,7 +49,7 @@ export class Session {
           if (!line) continue;
           let parsed: any;
           try { parsed = JSON.parse(line); } catch { continue; }
-          for (const ev of claudeToMa(parsed)) this.emit(ev);
+          this.handleLine(parsed);
         }
       }
     } finally {
@@ -60,6 +64,10 @@ export class Session {
       this.emit({ type: "session.status_idle", stop_reason: { type: "end_turn" } });
       return;
     }
+    if (event.type === "user.tool_confirmation") {
+      await this.resolveConfirmation(event);
+      return;
+    }
     const line = maToClaudeStdin(event);
     if (line == null) return;
     if (!this.child) throw new Error("session not started");
@@ -68,9 +76,73 @@ export class Session {
     await this.child.stdin.flush();
   }
 
-  private emit(partial: PartialMaEvent) {
+  private emit(partial: PartialMaEvent): string {
     const ev: MaEvent = { id: this.opts.idGen("sevt"), processed_at: this.opts.now(), ...partial };
     this.opts.onEvent(ev);
+    return ev.id;
+  }
+
+  /** Process one parsed claude stdout line: gate permission control_requests; else translate + correlate ids. */
+  private handleLine(parsed: any): void {
+    if (parsed?.type === "control_request" && parsed.request?.subtype === "can_use_tool") {
+      this.handleCanUseTool(parsed);
+      return;
+    }
+    for (const ev of claudeToMa(parsed)) this.emitCorrelated(ev);
+  }
+
+  /** Emit a translated event, maintaining the claude-tool-id -> MA-event-id map so tool_result and requires_action reference the agent.tool_use *event* id (the oracle's `tool_use_id`), not the claude toolu_ id. */
+  private emitCorrelated(ev: PartialMaEvent): void {
+    if (ev.type === "agent.tool_use") {
+      const { id: claudeToolId, ...rest } = ev as any; // `id` carries the claude block id (toolu_); strip so emit stamps a sevt_ event id
+      const eventId = this.emit(rest);
+      if (typeof claudeToolId === "string") this.toolMap.set(claudeToolId, eventId);
+      return;
+    }
+    if (ev.type === "agent.tool_result") {
+      const claudeToolId = (ev as any).tool_use_id;
+      this.emit({ ...ev, tool_use_id: this.toolMap.get(claudeToolId) ?? claudeToolId });
+      return;
+    }
+    this.emit(ev);
+  }
+
+  /** A control_request{can_use_tool} from claude: surface the gated tool as agent.tool_use (if not already) + a requires_action idle, holding the pending gate keyed by the agent.tool_use event id. */
+  private handleCanUseTool(line: any): void {
+    const req = line.request ?? {};
+    const claudeToolId: string = req.tool_use_id;
+    let eventId = this.toolMap.get(claudeToolId);
+    if (!eventId) {
+      // Defensive: a control_request without a preceding assistant tool_use block — synthesize the event.
+      eventId = this.emit({ type: "agent.tool_use", name: req.tool_name, input: req.input, evaluated_permission: "ask" });
+      this.toolMap.set(claudeToolId, eventId);
+    }
+    this.pending.set(eventId, { requestId: line.request_id, input: req.input });
+    this.emitRequiresAction();
+  }
+
+  private emitRequiresAction(): void {
+    this.emit({ type: "session.status_idle", stop_reason: { type: "requires_action", event_ids: [...this.pending.keys()] } });
+  }
+
+  /** Resolve a permission gate: write the control_response to claude stdin, then re-emit the remaining requires_action or resume the turn. Idempotent: an unknown/already-resolved id is a no-op. */
+  private async resolveConfirmation(event: InboundEvent): Promise<void> {
+    const eventId = (event as any).tool_use_id as string;
+    const p = this.pending.get(eventId);
+    if (!p) return;
+    const allowed = (event as any).result === "allow";
+    const inner = allowed
+      ? { behavior: "allow", updatedInput: p.input }
+      : { behavior: "deny", message: (event as any).deny_message ?? "denied" };
+    // control_response envelope (mirrors ccr-ingress/src/protocol.mjs controlResponse, proven by the A0 gate; inner toolUseID is unnecessary — A0 confirmed allow resumes without it).
+    const responseLine = JSON.stringify({ type: "control_response", response: { request_id: p.requestId, subtype: "success", response: inner } }) + "\n";
+    if (this.child) {
+      this.child.stdin.write(new TextEncoder().encode(responseLine));
+      await this.child.stdin.flush();
+    }
+    this.pending.delete(eventId);
+    if (this.pending.size > 0) this.emitRequiresAction();
+    else this.emit({ type: "session.status_running" });
   }
 
   private fail(message: string) {
