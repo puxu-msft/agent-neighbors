@@ -15,11 +15,11 @@
 ## 核验 / review 纪律
 
 - [完成/报告/实施前都要独立对抗复审](review-on-completion.md) — 完成/报告/实施前派独立对抗 subagent 复审达成共识；无条件（连翻译/改记忆这种琐碎也不跳）；发现与修复方案都要过，别在未复审方案上 ExitPlanMode
-- [修全部比较点](fix-all-comparison-sites.md) — 归一化键/id 粒度类 bug 常在多处比较点复发，grep 全仓逐处修，别只修显眼那处
-- [改名/删符号 grep 全仓全类型](rename-grep-all-surfaces.md) — 重命名/删一个有名字的符号（尤其 MCP 工具名）波及非代码面（allowed-tools 白名单=能力门/persona/文档表/测试名串/注释/json）；逻辑导向对抗复审系统性漏掉（本会话 read→query 咬了 4 次）；收尾强制对该符号 grep **`.` 仓库根**（非枚举子目录，否则漏根级 README/CHANGELOG）、全类型、逐 hit triage（改名目标 vs 同形 read(id)/readJson/unread vs 历史档案保留）
+- [修全部比较点](fix-all-comparison-sites.md) — 归一化键/id 粒度类 bug 常在多处比较点复发，grep 全仓逐处修，别只修显眼那处；全仓配方→skill `intercom-sweep`
+- [改名/删符号 grep 全仓全类型](rename-grep-all-surfaces.md) — 改名/删有名字符号波及非代码面（allowed-tools 白名单/persona/文档表/测试名串/manifest），逻辑复审系统性漏，声明完成前全仓全类型 grep 逐 hit triage；完整 how-to→skill `intercom-sweep`
 - [通过/空/干净不自证](pass-null-clean-not-self-validating.md) — 下「失败/通过/无残留」结论前先确认检查真执行到目标（工具真跑没/oracle 验真属性没/扫全域没），否则绿灯是假象
-- [self-consistent 需独立 oracle](self-consistent-needs-independent-oracle.md) — 自己两端共享的假设不能当判据（自测自洽也照绿）；wire/格式判据用独立 oracle（协议语义/参考实现/真对端）；reviewer 修复建议照搬前也要自验
-- [测行为不测模板文本](tests-behavior-not-template-text.md) — 测试断言行为/结构/接线（回执含解析出的发方+收件方+`id=`、报错判路径/类别用稳定子串、行格式只钉骨架 `[#…→…]`/`↩#`、分支可辨），绝不对面向用户/agent 的模板文案做「全量字节不变」常驻测试；文本须能自由改，byte 保持只靠重构期 throwaway diff；真·契约串与「派生产物==源」一致性断言例外
+- [self-consistent 需独立 oracle](self-consistent-needs-independent-oracle.md) — 自己两端共享的假设不能当判据（自测自洽也照绿）；wire/格式判据用独立 oracle；reviewer 修复建议照搬前自验；完整版→skill `intercom-test-discipline`
+- [测行为不测模板文本](tests-behavior-not-template-text.md) — 测试断言行为/结构/接线，绝不对模板文案做全量字节不变断言；真·契约串与「派生产物==源」例外；示例→skill `intercom-test-discipline`
 
 ## 记忆 / 文档元纪律
 
