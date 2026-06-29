@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentObj, EnvObj, SessionObj, MaEvent } from "./types";
 
@@ -31,7 +31,15 @@ export class Store {
 
   private load(): void {
     if (!this.file || !existsSync(this.file)) return;
-    const snap = JSON.parse(readFileSync(this.file, "utf8")) as CatalogSnapshot;
+    let snap: CatalogSnapshot;
+    try {
+      snap = JSON.parse(readFileSync(this.file, "utf8")) as CatalogSnapshot;
+    } catch {
+      // Corrupt catalog (e.g. a crash mid-write before atomic rename landed): set it aside
+      // and start fresh rather than crash-looping on load. Durability is best-effort, not lossless.
+      renameSync(this.file, `${this.file}.corrupt`);
+      return;
+    }
     this.agents = new Map(snap.agents ?? []);
     this.envs = new Map(snap.envs ?? []);
     this.sessions = new Map(snap.sessions ?? []);
@@ -47,7 +55,10 @@ export class Store {
       events: [...this.events],
     };
     mkdirSync(dirname(this.file), { recursive: true });
-    writeFileSync(this.file, JSON.stringify(snap));
+    // Atomic write: a crash mid-write leaves the old file intact (temp is partial, never the target).
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(snap));
+    renameSync(tmp, this.file);
   }
 
   putAgent(a: AgentObj) { this.agents.set(a.id, a); this.persist(); }

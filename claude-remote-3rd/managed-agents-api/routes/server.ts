@@ -13,6 +13,18 @@ type Live = { session?: Session; subscribers: Set<(e: MaEvent) => void>; driver?
 const ERR = (status: number, type: string, message: string) =>
   Response.json({ type: "error", error: { type, message }, request_id: "req_local" }, { status });
 
+// Parse ?limit/?page defensively: a malformed/negative value falls back to a sane default
+// instead of NaN (which would slice to an empty page). limit is also capped.
+const MAX_LIMIT = 1000;
+function paging(url: URL, defLimit: number): { limit: number; page: number } {
+  const limit = Math.floor(Number(url.searchParams.get("limit")));
+  const page = Math.floor(Number(url.searchParams.get("page")));
+  return {
+    limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, MAX_LIMIT) : defLimit,
+    page: Number.isFinite(page) && page > 0 ? page : 0,
+  };
+}
+
 export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => void } }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
@@ -67,9 +79,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
 
     if (m === "GET" && p === "/v1/agents") {
-      const limit = Number(url.searchParams.get("limit") ?? "100");
-      const page = Number(url.searchParams.get("page") ?? "0");
-      return Response.json({ data: store.listAgents({ limit, page }) });
+      return Response.json({ data: store.listAgents(paging(url, 100)) });
     }
 
     if (m === "POST" && p === "/v1/environments") {
@@ -184,9 +194,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
 
     if (m === "GET" && p === "/v1/sessions") {
-      const limit = Number(url.searchParams.get("limit") ?? "100");
-      const page = Number(url.searchParams.get("page") ?? "0");
-      return Response.json({ data: store.listSessions({ limit, page }) });
+      return Response.json({ data: store.listSessions(paging(url, 100)) });
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/archive$/);
@@ -258,9 +266,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "GET" && mm) {
-      const limit = Number(url.searchParams.get("limit") ?? "1000");
-      const page = Number(url.searchParams.get("page") ?? "0");
-      return Response.json({ data: store.listEvents(mm[1], { limit, page }) });
+      return Response.json({ data: store.listEvents(mm[1], paging(url, 1000)) });
     }
 
     return ERR(404, "not_found_error", "unknown route");

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../core/store";
@@ -28,6 +28,14 @@ test("Store persists agents to disk and a fresh instance reloads them", () => {
     created_at: "t", updated_at: "t", archived_at: null });
   const b = new Store(dir); // restart
   expect(b.getAgent("agent_1")?.name).toBe("x");
+});
+
+test("a corrupt catalog is set aside and the Store starts fresh, not crash-looping", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ma-corrupt-"));
+  writeFileSync(join(dir, "ma-catalog.json"), "{ not valid json"); // truncated/corrupt mid-write
+  const s = new Store(dir); // must not throw
+  expect(s.getAgent("agent_1")).toBeUndefined();
+  expect(existsSync(join(dir, "ma-catalog.json.corrupt"))).toBe(true); // preserved for forensics
 });
 
 test("Store persists envs, sessions, and events across a fresh instance", () => {

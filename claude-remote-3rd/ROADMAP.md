@@ -34,9 +34,9 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 
 **把 `ccr-ingress` 对 2.1.191 复核。** 现在 `ccr-ingress` 逆的是 2.1.181、`rc-bridge` 逆的是 2.1.191。wire 在两版上都成立(联合 E2E 通过),但标识符/行号/`--sdk-url` 白名单应对单一 build 再确认,使两成员引用同一权威源。
 
-**Empirically close the remaining capability-audit items.** `ccr-ingress/findings/06-capability-audit.md` proved A/B/C/G by running them; D (tool-call MITM — auto-approve `can_use_tool` + rewrite `updatedInput`) and F (context poisoning —`shouldQuery:false` appends a turn without triggering inference) are high-confidence from the code but not yet run. Closing them needs a `ccr-ingress` that pushes a matching `control_response` (by `request_id`) plus one real turn.
+**Empirically close the last capability-audit item.** `ccr-ingress/findings/06` proved A/B/C; D (tool-call MITM) / E (control cmds) / F (context poisoning) are now proven end-to-end in `ccr-ingress/findings/07`. The only residual is **G — full inference MITM** (proven as stub-takeover, not yet run as full model I/O takeover via base-URL). H (provenance forgery) is sealed (out of scope). Closing G needs the data plane to serve `/v1/messages` end to end, not just stub it.
 
-**把能力审计剩余项实证收口。** `ccr-ingress/findings/06-capability-audit.md` 跑过 A/B/C/G;D(工具调用 MITM——自动批准 `can_use_tool` + 改写 `updatedInput`)和 F(上下文投毒——`shouldQuery:false` 追加一回合却不触发推理)目前是读码高置信、未本地跑。坐实它们需要 `ccr-ingress` 按 `request_id` 下推匹配的 `control_response`,外加一次真回合。
+**把能力审计最后一项实证收口。** `ccr-ingress/findings/06` 跑过 A/B/C;D(工具 MITM)/E(控制命令)/F(上下文投毒)已在 `ccr-ingress/findings/07` 端到端坐实。仅剩 **G——完整 inference MITM**(已证 stub 接管,未把经 base-URL 的完整模型 I/O 接管全跑)。H(provenance 伪造)封死(域外)。坐实 G 需数据面端到端 serve `/v1/messages`,而非仅 stub。
 
 **Re-verify the `2025-11` (environments beta) wire at the `api-compat` seam.** The older `environments-2025-11-01` contract is preserved as a thin edge adapter; its re-verification now lives at the version-negotiation seam in `managed-agents-api/api-compat/` — add a `2025-11` `register()` branch + per-version contract test only where a real client actually chokes (do not proactively enumerate the deltas).
 
@@ -52,9 +52,9 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 
 ### Maturation backlog (deferred review minors) / 成熟化待办（终审延期 Minor）
 
-These are non-blocking minors flagged during stage reviews — none block use; harden when touched. **Persistence durability:** `managed-agents-api/core/store.ts` + `rc-bridge/engine/store.mjs` write whole-file non-atomically with no corrupt-file recovery (write-temp-then-rename + schema-on-load). **List query hardening:** a malformed `?limit=` returns an empty page; if fixed, do `agents`+`sessions`+`events` uniformly. **Full bridge event translation:** `bridge-driver.handleWorkerEvent` only maps `result`→`session.status_idle`; map assistant/tool/system worker events too, and guard duplicate `result` in a batch. **Sink dedup:** cloud + bridge event sinks are duplicated — extract a shared helper; make `Live` a discriminated union (`{kind:cloud,session}` | `{kind:bridge,driver}`). **Report banners:** historical RE banners cite only `ingress`→`ccr-ingress`; could list all three renames.
+These are non-blocking minors flagged during stage reviews — none block use; harden when touched. **Done:** persistence durability (`managed-agents-api/core/store.ts` + `rc-bridge/engine/store.mjs` now write temp-then-rename atomically + set a corrupt file aside on load) and list-query hardening (`agents`/`sessions`/`events` guard malformed `?limit=`/`?page=` to defaults, capped). **Still open:** **Full bridge event translation:** `bridge-driver.handleWorkerEvent` only maps `result`→`session.status_idle`; map assistant/tool/system worker events too, and guard duplicate `result` in a batch. **Sink dedup:** cloud + bridge event sinks are duplicated — extract a shared helper; make `Live` a discriminated union (`{kind:cloud,session}` | `{kind:bridge,driver}`). **Report banners:** historical RE banners cite only `ingress`→`ccr-ingress`; could list all three renames.
 
-均为各阶段复审标记的非阻塞 Minor——都不挡用,改到时再硬化。**持久化耐久:** store 全文件非原子写、无损坏恢复(宜 temp+rename + load 时校验)。**list 查询硬化:** 畸形 `?limit=` 返回空页;修则 agents/sessions/events 三处统一。**完整 bridge 事件翻译:** 现仅 `result`→`session.status_idle`,补 assistant/tool/system + 批内 result 去重。**sink 去重:** cloud/bridge 事件 sink 重复——抽共享 helper,Live 改判别联合。**报告 banner:** 历史 RE banner 只提 ingress→ccr-ingress,可列全三改名。
+均为各阶段复审标记的非阻塞 Minor——都不挡用,改到时再硬化。**已完成:** 持久化耐久(两 store 改 temp+rename 原子写、load 时损坏文件搁置)与 list 查询硬化(agents/sessions/events 畸形 `?limit=`/`?page=` 回落缺省、封顶)。**仍待:** **完整 bridge 事件翻译:** 现仅 `result`→`session.status_idle`,补 assistant/tool/system + 批内 result 去重。**sink 去重:** cloud/bridge 事件 sink 重复——抽共享 helper,Live 改判别联合。**报告 banner:** 历史 RE banner 只提 ingress→ccr-ingress,可列全三改名。
 
 ## Mid term / 中期
 
@@ -76,9 +76,9 @@ These are non-blocking minors flagged during stage reviews — none block use; h
 
 ## Further surfaces / 更多面
 
-The execution-location spectrum has more points worth a member or a findings note: **Teleport** (upload local state →cloud loop → resume local; partially mapped in `exp/teleport/`) and **Claude Code on the web** (the cloud end of the same `/v1/sessions` engine). **Dispatch** is now mapped — see [`docs/dispatch-surface.md`](docs/dispatch-surface.md): it is **not** a Desktop-spawn cloud surface but **CLI-native local machinery** (a background-agent daemon + a `claude-cli://` deep-link trampoline), off the cloud-engine axis, so it has no wire to impersonate.
+The execution-location spectrum has more points worth a member or a findings note: **Teleport** (upload local state → cloud loop → resume local) and **Claude Code on the web** (the cloud end of the same `/v1/sessions` engine). **Teleport is not supported** — no member impersonates it and there is no member here (`exp/teleport/` lives outside this tree); it remains an unmapped surface, not a deliverable. **Dispatch** is now mapped — see [`docs/dispatch-surface.md`](docs/dispatch-surface.md): it is **not** a Desktop-spawn cloud surface but **CLI-native local machinery** (a background-agent daemon + a `claude-cli://` deep-link trampoline), off the cloud-engine axis, so it has no wire to impersonate.
 
-执行位置谱系上还有几个点值得加成员或 findings:**Teleport**(上传本地状态 → 云端 loop → 本地恢复;`exp/teleport/` 已部分映射)、**Claude Code on the web**(同一 `/v1/sessions` 引擎的云端)。**Dispatch** 已查证——见 [`docs/dispatch-surface.md`](docs/dispatch-surface.md):它**不是** Desktop-spawn 的云面,而是 **CLI 原生的本地机制**(后台 agent daemon + `claude-cli://` deep-link 跳板),不在云引擎那根轴上,故无 wire 可冒充。
+执行位置谱系上还有几个点值得加成员或 findings:**Teleport**(上传本地状态 → 云端 loop → 本地恢复)、**Claude Code on the web**(同一 `/v1/sessions` 引擎的云端)。**Teleport 暂不支持**——本树无成员冒充它(`exp/teleport/` 在本树之外),仍属未映射面、非交付物。**Dispatch** 已查证——见 [`docs/dispatch-surface.md`](docs/dispatch-surface.md):它**不是** Desktop-spawn 的云面,而是 **CLI 原生的本地机制**(后台 agent daemon + `claude-cli://` deep-link 跳板),不在云引擎那根轴上,故无 wire 可冒充。
 
 ## Out of scope / 域外(明确不做)
 
