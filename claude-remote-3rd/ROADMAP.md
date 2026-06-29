@@ -46,7 +46,7 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 
 **把 co-mount 的 `POST /v1/sessions` 按 `anthropic-beta` 分派接线。** 现在 `compose/` 是直通(先 RC 后 MA),重叠的 `POST /v1/sessions` 被 `rc-bridge` 先 serve、MA 那条公开 create 被 shadow。应让该重叠经 `managed-agents-api/api-compat` 按 `anthropic-beta`(RC vs MA)分派,使一个 listener 上两条 create 都可达——缝已存在(`api-compat` identity 分支),只差 compose 的分派未接。
 
-**Per-module CI.** No aggregate runner by design — wire CI to run each member's self-check in its own job (`rc-bridge`/`ccr-ingress`/`managed-agents-api`: bun`ccr-ingress`/`managed-agents-api`: bun), respecting the `rc-bridge`→`ccr-ingress` layering.
+**Per-module CI.** No aggregate runner by design — wire CI to run each member's self-check in its own job (`rc-bridge`/`ccr-ingress`/`managed-agents-api`: bun), respecting the `rc-bridge`→`ccr-ingress` layering.
 
 **按模块 CI。** 按设计无聚合 runner——让 CI 每个成员各跑一个 job(`rc-bridge`:bun;`ccr-ingress`/`managed-agents-api`:bun),尊重 `rc-bridge`→`ccr-ingress` 的分层。
 
