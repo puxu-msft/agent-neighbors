@@ -4,6 +4,23 @@ All notable changes to **claude-remote-3rd** are recorded here. Format follows [
 
 **claude-remote-3rd** 的重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/),版本遵循 [SemVer](https://semver.org/)。按本项目文档约定,每条目英文在先、附中文镜像。
 
+## [Unreleased] — 2026-06-29
+
+Post-restructure functional work off the ROADMAP — the mid/near-term items that needed code, not re-verification (review-only items deferred).
+
+### Added / 新增
+- **Co-mount beta dispatch.** `POST /v1/sessions` is dispatched on `anthropic-beta` via a registry (`managed-agents-*`→MA, `ccr-byoc-*`/`environments-*`→RC, default RC); fall-through clones the request so MA still sees the body after RC drains it. Both creates reachable on one listener.
+- **HTTP remote client.** `managed-agents-api/remote-client/` — pure-HTTP create + events-stream SSE + send (the claude.ai/code side); cloud path unbilled-tested, bridge path opt-in real-worker scenario.
+- **Server-driven push decision.** `rc-bridge/api/notifications.mjs` models `decidePush(worker_status, prefs)` + the `/api/claude_code/notification/preferences` endpoint (honest default: never push uninvited); APNs/FCM delivery stays out of scope.
+
+### Changed / 变更
+- **Durable stores.** `managed-agents-api/core/store.ts` + `rc-bridge/engine/store.mjs` now write temp-then-rename atomically and set a corrupt file aside on load (was whole-file non-atomic). List `?limit/?page` guard malformed input to capped defaults.
+
+- **Co-mount beta 分派。** `POST /v1/sessions` 按 `anthropic-beta` 经注册表分派(`managed-agents-*`→MA、`ccr-byoc-*`/`environments-*`→RC、缺省 RC);fall-through 克隆请求,使 RC 排干 body 后 MA 仍能读到。一 listener 上两条 create 可达。
+- **HTTP 远程客户端。** `managed-agents-api/remote-client/`——纯 HTTP create+events-stream SSE+send(claude.ai/code 侧);cloud 不计费测试、bridge opt-in 真 worker 场景。
+- **服务端推送决策。** `rc-bridge/api/notifications.mjs` 建模 `decidePush` + prefs 端点(缺省绝不主动推);投递负载域外。
+- **耐久 store。** 两 store 改原子写(temp+rename)+ 损坏搁置;list 分页畸形回落封顶。
+
 ## [Unreleased] — 2026-06-27
 
 Restructure + maturation: the three reverse-engineering members were renamed to match the wire surface each impersonates, and the stack was matured from a POC into a **preliminary-mature, durable** third-party remote stack. Full rationale in the decision record [`docs/decisions/2026-06-27-restructure-and-maturation.md`](docs/decisions/2026-06-27-restructure-and-maturation.md); the implementation contract in the spec [`docs/specs/2026-06-27-restructure-and-maturation.md`](docs/specs/2026-06-27-restructure-and-maturation.md).
