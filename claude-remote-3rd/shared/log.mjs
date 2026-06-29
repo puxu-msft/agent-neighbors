@@ -6,8 +6,9 @@
 //   log.info("session.create", { sessionId, reqId });
 //   const reqLog = log.child({ reqId });   // bind fields for a request's lifetime
 //
-// Level via LOG_LEVEL (debug|info|warn|error, default info). Output is intentionally stderr-only
-// and append-per-call (no buffering) so a crash never loses the last line.
+// Level via LOG_LEVEL (debug|info|warn|error, default info), read ONCE at module load — set it in
+// the environment before importing (it is not re-read per call, so a test can't toggle it mid-run).
+// Output is intentionally stderr-only and append-per-call (no buffering) so a crash never loses the last line.
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
 
