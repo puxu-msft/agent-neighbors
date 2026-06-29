@@ -24,6 +24,7 @@ rc-bridge/
 ├── scenarios/  spawn-contract.mjs   # stub-worker contract demo (no billing)
 │               e2e-joint.mjs        # in-process real-worker E2E (rc-bridge ⨝ ccr-ingress; billing-gated)
 │               push-decision.mjs    # server-driven push decision: requires_action + prefs (no billing)
+│               cli-validate.mjs     # real claude CLI connects + speaks data-plane bytes, inference stubbed ($0)
 ├── test-selfcheck.mjs               # byte-contract guard (no billing)
 └── reports/    01-06*.md            # the full static reverse-engineering of the bridge protocol
 ```

@@ -62,9 +62,9 @@ These are non-blocking minors flagged during stage reviews — none block use; h
 
 **为 `rc-bridge` 做一个真「远程客户端」。** 已完成——`managed-agents-api/remote-client/` 是纯 HTTP 客户端(createSession + events-stream SSE + send),经公开面驱动会话、无进程内耦合。cloud 路径不计费验证(`remote-client/client.test.mjs`);bridge 路径有 opt-in 真 worker 场景(`scenarios/remote-bridge-e2e.mjs`,`RC_E2E_BILL=1`)经 HTTP 建+收。(向 bridge worker 经 `POST …/events` 发送仍属 Stage 4.4;cloud 发送已全跑通。)
 
-**SDK / CLI-validated `rc-bridge`.** `managed-agents-api` uses the official `@anthropic-ai/sdk` as a fidelity oracle. `rc-bridge`'s data plane is only mock-tested (the real worker is the oracle via the E2E). A tighter check would drive `rc-bridge` with a real SDK/CLI client and assert the bytes, the way `managed-agents-api` does.
+**SDK / CLI-validated `rc-bridge`.** Done (connect-handshake tier) — `rc-bridge/scenarios/cli-validate.mjs` spawns a real `claude` worker against rc-bridge⨝ccr-ingress and injects no turn, so the real CLI connects + speaks the data-plane bytes (SSE-open + GET/PUT `/worker`, observed against `claude-code/2.1.191`) at $0 (no turn → no `/v1/messages`); gated `RC_CLI_VALIDATE=1`. Full-turn fidelity stays the billed joint E2E; deeper byte-by-byte assertion of every frame is future work.
 
-**用 SDK / CLI 验证 `rc-bridge`。** `managed-agents-api` 用官方 `@anthropic-ai/sdk` 当保真 oracle。`rc-bridge` 的数据面目前只 mock 测试 (真 worker 是经 E2E 的 oracle)。更紧的核验是用真 SDK/CLI 客户端驱动 `rc-bridge` 并断言字节,像 `managed-agents-api` 那样。
+**用 SDK / CLI 验证 `rc-bridge`。** 已完成(连入握手档)——`rc-bridge/scenarios/cli-validate.mjs` spawn 真 `claude` worker 打 rc-bridge⨝ccr-ingress、不注入回合,真 CLI 连入并发出数据面字节(SSE-open + GET/PUT `/worker`,对 `claude-code/2.1.191` 实测)、零计费(无回合→无 `/v1/messages`);gate `RC_CLI_VALIDATE=1`。完整回合保真仍归 billed E2E;逐帧字节断言留作后续。
 
 **Exercise the server-driven push path.** Done — `rc-bridge/api/notifications.mjs` models the push decision (`decidePush(worker_status, prefs)`); the prefs endpoint `GET/PUT /api/claude_code/notification/preferences` + a `PUT /v1/sessions/{id}/worker_status` seam record the decision into `_state`. Scenario `scenarios/push-decision.mjs` (unbilled) sets prefs → raises `requires_action` → asserts the decision (default never pushes). Delivery payload (APNs/FCM) + token registration stay out of scope (mobile/server-side, report 04).
 
