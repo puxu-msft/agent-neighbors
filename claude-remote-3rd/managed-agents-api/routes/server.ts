@@ -49,6 +49,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // Zero-dependency counters for /healthz + introspection (live = live.size; the rest are totals).
   const metrics = { events_emitted: 0, sse_subscribers: 0, sessions_created: 0 };
   const startedAt = Date.now();
+  // DoS/footgun guards (not auth — Role-4 perimeter is bind + limits). All overridable by env;
+  // a malformed value falls back to the default (NaN would silently disable the guard otherwise).
+  const lim = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
+  const LIMITS = {
+    bodyBytes: lim(process.env.MA_MAX_BODY_BYTES, 1_048_576),
+    eventBatch: lim(process.env.MA_MAX_EVENT_BATCH, 256),
+    maxSessions: lim(process.env.MA_MAX_SESSIONS, 1000),
+    maxSse: lim(process.env.MA_MAX_SSE, 1000),
+  };
 
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
@@ -84,6 +93,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Liveness/readiness for probes (no auth, no side effects). live = process is up; ready = can serve.
     if (m === "GET" && (p === "/healthz" || p === "/readyz")) {
       return Response.json({ status: "ok", uptime_ms: Date.now() - startedAt, live_sessions: live.size, ...metrics });
+    }
+
+    // Body-size guard: reject oversized payloads up front (cheap, by content-length) so a hostile
+    // body never gets buffered into memory. A guard, not a guarantee — an absent or chunked
+    // content-length intentionally falls through to normal buffering. Bodyless methods are exempt.
+    if (m !== "GET" && m !== "HEAD") {
+      const cl = Number(req.headers.get("content-length"));
+      if (Number.isFinite(cl) && cl > LIMITS.bodyBytes) return ERR(413, "invalid_request_error", `request body exceeds ${LIMITS.bodyBytes} bytes`);
     }
 
     if (m === "POST" && p === "/v1/agents") {
@@ -151,6 +168,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "POST" && p === "/v1/sessions") {
       const b = await readJson(req);
       if (!b?.agent || !b?.environment_id) return ERR(400, "invalid_request_error", "agent and environment_id are required");
+      // Cap concurrent live sessions (each cloud session spawns a real claude child) to bound fork/DoS.
+      if (live.size >= LIMITS.maxSessions) return ERR(503, "overloaded_error", `live session limit (${LIMITS.maxSessions}) reached`);
       // Referential integrity (ADR-013): a session must reference resources that actually exist.
       // Reject a dangling `environment_id` or `agent` with 404 not_found_error rather than creating
       // a session that points at nothing (the old silent-stub behavior).
@@ -250,6 +269,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "GET" && mm) {
       const l = live.get(mm[1]);
       if (!l) return ERR(404, "not_found_error", "session not found");
+      // Cap concurrent SSE subscribers to bound timer/connection pressure.
+      if (metrics.sse_subscribers >= LIMITS.maxSse) return ERR(503, "overloaded_error", `SSE connection limit (${LIMITS.maxSse}) reached`);
       const stream = new ReadableStream({
         start(ctrl) {
           const enc = new TextEncoder();
@@ -288,6 +309,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
       const b = await readJson(req);
       const events = b?.events ?? [];
+      if (events.length > LIMITS.eventBatch) return ERR(400, "invalid_request_error", `event batch exceeds ${LIMITS.eventBatch} events`);
       // Validate the whole batch before mutating/echoing/sending anything, so an invalid event late in the batch cannot partially apply earlier ones.
       for (const ev of events) {
         if (!["user.message", "user.interrupt", "interrupt"].includes(ev?.type))
@@ -322,5 +344,16 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (l?.kind === "bridge") l.driver.handleWorkerEvent(parsed);
   };
 
-  return { fetch: handle, store, ingestWorkerEvent };
+  // Graceful-shutdown hook: stop in-proc cloud Sessions (kills their claude child) and close SSE
+  // streams. Bridge sessions are NOT torn down here — the orchestrator-spawned worker self-exits on
+  // transport close and the lease-reclaim queue handles its work item (ADR-013); reaching across to
+  // kill it would defeat reclaim. Catalog is persisted synchronously, so no flush is needed.
+  const shutdown = () => {
+    for (const l of live.values()) {
+      if (l.kind === "cloud") { try { l.session.stop(); } catch { /* best-effort */ } }
+      // SSE subscribers are not closed here: each stream's own abort/terminate listener runs cleanup.
+    }
+  };
+
+  return { fetch: handle, store, ingestWorkerEvent, shutdown };
 }

@@ -22,7 +22,7 @@ import { createPush } from "./protocol.mjs";
 //     onSseOpen()           —— SSE-open 时回调(driver 的 waitReady 信号;被动 ingress 不传)。
 //     onWorkerEvent(parsed) —— 每个 worker POST(读 body 后)的解析体回调(driver 的 awaitResult 信号;被动 ingress 不传)。
 // 返回 { server, sseClients, push, state, stop() }。
-export function startIngress({ port, useTls = false, certDir, capabilities, appendWire, onSseOpen, onWorkerEvent }) {
+export function startIngress({ port, host = "127.0.0.1", useTls = false, certDir, capabilities, appendWire, onSseOpen, onWorkerEvent }) {
   const sseClients = new Set(); // 打开着的 events/stream 控制器(下推目标)
   const push = createPush({ sseClients, appendWire }); // C3:单一闭包,私有 eventSeq,全能力共享
   const state = {}; // C2:per-ingress 进程级可变状态容器(如 stopHook 计数)
@@ -34,7 +34,10 @@ export function startIngress({ port, useTls = false, certDir, capabilities, appe
 
   const server = Bun.serve({
     port,
-    hostname: "0.0.0.0", // approved host 经 /etc/hosts → 127.0.0.1;放宽绑定以容纳该名连入
+    hostname: host, // default 127.0.0.1: the approved host resolves to loopback via /etc/hosts, so
+                    // loopback binding suffices. Set host explicitly (CCR_BIND) only to accept a
+                    // worker on another machine — the unauthenticated /__inject channel must not be
+                    // network-exposed by default (Role-4 perimeter = bind + limits, not auth).
     idleTimeout: 0,      // 别让 Bun 掐断长连 SSE
     ...(tls ? { tls } : {}),
 

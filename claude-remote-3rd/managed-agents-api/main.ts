@@ -1,4 +1,8 @@
 import { buildServer } from "./routes/server";
+import { createLogger } from "../shared/log.mjs";
+import { installLifecycle } from "../shared/lifecycle.mjs";
+
+const log = createLogger("managed-agents-api");
 
 const DEFAULT_ARGV = ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"];
 
@@ -22,5 +26,8 @@ const claudeArgv = parseClaudeArgv(process.env.CCM_CLAUDE_ARGV);
 
 const app = buildServer({ claudeArgv });
 const port = Number(process.env.PORT ?? "8787");
-Bun.serve({ port, fetch: app.fetch });
-console.log(`managed-agents local backend on http://localhost:${port}  (claude: ${claudeArgv[0]})`);
+// Bind loopback by default (Bun.serve defaults to all interfaces); set MA_BIND=0.0.0.0 to expose.
+const hostname = process.env.MA_BIND ?? "127.0.0.1";
+const server = Bun.serve({ port, hostname, fetch: app.fetch });
+installLifecycle({ logger: log, shutdown: async () => { server.stop(true); app.shutdown(); } });
+console.log(`managed-agents local backend on http://${hostname}:${port}  (claude: ${claudeArgv[0]})`);

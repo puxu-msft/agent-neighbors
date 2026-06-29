@@ -9,8 +9,11 @@
 import { startIngress } from "../src/transport.mjs";
 import { createWireLog } from "../src/wire-log.mjs";
 import { capabilitiesFromEnv } from "../src/capabilities/index.mjs";
+import { createLogger } from "../../shared/log.mjs";
+import { installLifecycle } from "../../shared/lifecycle.mjs";
 
 const PORT = Number(process.env.CCR_PORT ?? 8787);
+const HOST = process.env.CCR_BIND ?? "127.0.0.1"; // loopback by default; set CCR_BIND=0.0.0.0 to expose
 const USE_TLS = process.env.CCR_TLS === "1";
 const FINDINGS = new URL("../findings/", import.meta.url).pathname;
 const CERT_DIR = new URL("../certs/", import.meta.url).pathname;
@@ -18,8 +21,9 @@ const CERT_DIR = new URL("../certs/", import.meta.url).pathname;
 const { appendWire, wireLogPath } = createWireLog(FINDINGS);
 const capabilities = capabilitiesFromEnv(process.env);
 
-startIngress({ port: PORT, useTls: USE_TLS, certDir: CERT_DIR, capabilities, appendWire });
+const ingress = startIngress({ port: PORT, host: HOST, useTls: USE_TLS, certDir: CERT_DIR, capabilities, appendWire });
+installLifecycle({ logger: createLogger("ccr-ingress"), shutdown: async () => { ingress.stop(); } });
 
-appendWire({ dir: "server-up", tls: USE_TLS, url: `${USE_TLS ? "https" : "http"}://127.0.0.1:${PORT}` });
-console.error(`[ccr] fake CCR ingress listening on ${USE_TLS ? "https" : "http"}://0.0.0.0:${PORT}  (TLS=${USE_TLS}, Ctrl-C to stop)`);
+appendWire({ dir: "server-up", tls: USE_TLS, url: `${USE_TLS ? "https" : "http"}://${HOST}:${PORT}` });
+console.error(`[ccr] fake CCR ingress listening on ${USE_TLS ? "https" : "http"}://${HOST}:${PORT}  (TLS=${USE_TLS}, Ctrl-C to stop)`);
 console.error(`[ccr] wire log → ${wireLogPath}`);
