@@ -58,9 +58,9 @@ These are non-blocking minors flagged during stage reviews — none block use; h
 
 ## Mid term / 中期
 
-**A real "remote client" for `rc-bridge`.** The E2E drives a session by pushing a user turn in-process. A faithful remote client would consume the public `/v1/sessions/{id}/events/stream` (SSE) and send via `POST …/events`, i.e. the claude.ai/code side — letting you steer a Remote Control session from a custom UI, not just a script.
+**A real "remote client" for `rc-bridge`.** Done — `managed-agents-api/remote-client/` is a pure-HTTP client (createSession + events-stream SSE + send) that drives a session over the public surface, no in-process coupling. Cloud path proven unbilled (`remote-client/client.test.mjs`); the bridge path has an opt-in real-worker scenario (`scenarios/remote-bridge-e2e.mjs`, `RC_E2E_BILL=1`) that creates + streams over HTTP. (Bridge **send** over `POST …/events` to the worker is still Stage 4.4; cloud send is fully exercised.)
 
-**为 `rc-bridge` 做一个真「远程客户端」。** E2E 通过进程内推一条 user turn 驱动会话。忠实的远程客户端应消费公开的 `/v1/sessions/{id}/events/stream`(SSE)、经 `POST …/events` 发送——也就是 claude.ai/code 那一侧——让你能从自定义 UI 而非脚本去操控一个 Remote Control 会话。
+**为 `rc-bridge` 做一个真「远程客户端」。** 已完成——`managed-agents-api/remote-client/` 是纯 HTTP 客户端(createSession + events-stream SSE + send),经公开面驱动会话、无进程内耦合。cloud 路径不计费验证(`remote-client/client.test.mjs`);bridge 路径有 opt-in 真 worker 场景(`scenarios/remote-bridge-e2e.mjs`,`RC_E2E_BILL=1`)经 HTTP 建+收。(向 bridge worker 经 `POST …/events` 发送仍属 Stage 4.4;cloud 发送已全跑通。)
 
 **SDK / CLI-validated `rc-bridge`.** `managed-agents-api` uses the official `@anthropic-ai/sdk` as a fidelity oracle. `rc-bridge`'s data plane is only mock-tested (the real worker is the oracle via the E2E). A tighter check would drive `rc-bridge` with a real SDK/CLI client and assert the bytes, the way `managed-agents-api` does.
 

@@ -13,6 +13,7 @@ The Managed Agents API (`/v1/agents`, `/v1/sessions`, `/v1/sessions/{id}/eventsâ
 | Path | What |
 |---|---|
 | `src/` | The local MA-compatible server (TypeScript, Bun) |
+| `remote-client/` | Pure-HTTP "remote client" lib (create + events-stream SSE + send) â€” the claude.ai/code side; drives a session over the public surface |
 | `test/` | Unit (translation, store, sse) + E2E (raw-HTTP + official-SDK full-turn) + skippable live tests |
 | `docs/` | Design spec + the original implementation plan |
 | `reverse-engineering/` | Protocol report + extraction script (raw data stays local-only in `refs/`) |
