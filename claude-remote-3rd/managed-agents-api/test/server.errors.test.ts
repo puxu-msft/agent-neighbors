@@ -53,3 +53,20 @@ test("POST /events with an unsupported event type returns 400 and appends nothin
 
   server.stop(true);
 });
+
+test("POST /events with user.tool_confirmation is accepted (not rejected by the allow-list)", async () => {
+  const app = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`], salt: "err3" });
+  const server = Bun.serve({ port: 0, fetch: app.fetch });
+  const base = `http://localhost:${server.port}`;
+
+  const session = await makeSession(base);
+  // No pending gate exists; the Session treats it as an idempotent no-op, but the route must accept it.
+  const res = await fetch(`${base}/v1/sessions/${session.id}/events`, {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ events: [{ type: "user.tool_confirmation", result: "allow", tool_use_id: "sevt_none" }] }),
+  });
+  expect(res.status).toBe(200);
+
+  server.stop(true);
+});

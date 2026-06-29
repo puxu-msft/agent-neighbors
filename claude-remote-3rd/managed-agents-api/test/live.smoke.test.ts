@@ -1,11 +1,14 @@
 import { test, expect } from "bun:test";
 import Anthropic from "@anthropic-ai/sdk";
 import { buildServer } from "../routes/server";
+import { DEFAULT_ARGV } from "../core/argv";
 
 const live = process.env.CCM_LIVE === "1" ? test : test.skip;
 
 live("official SDK drives REAL claude end-to-end through the local backend", async () => {
-  const app = buildServer({ claudeArgv: ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"], salt: "sdklive" });
+  // Uses the production DEFAULT_ARGV (incl. --permission-prompt-tool stdio) so this also guards that
+  // the permission flag does not perturb a plain (no-tool) turn.
+  const app = buildServer({ claudeArgv: DEFAULT_ARGV, salt: "sdklive" });
   const server = Bun.serve({ port: 0, fetch: app.fetch });
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY ?? "x", baseURL: `http://localhost:${server.port}` });
 
@@ -38,7 +41,7 @@ live("official SDK drives REAL claude end-to-end through the local backend", asy
 }, 90000);
 
 live("real claude completes a trivial turn end-to-end", async () => {
-  const app = buildServer({ claudeArgv: ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"], salt: "live" });
+  const app = buildServer({ claudeArgv: DEFAULT_ARGV, salt: "live" });
   const server = Bun.serve({ port: 0, fetch: app.fetch });
   const base = `http://localhost:${server.port}`;
   const H = { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY ?? "x", "anthropic-beta": "managed-agents-2026-04-01" };

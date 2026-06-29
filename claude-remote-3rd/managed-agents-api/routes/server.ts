@@ -223,6 +223,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         store.appendEvent(id, e);
         metrics.events_emitted++;
         if (e.type === "session.status_running") obj.status = "running";
+        // A requires_action is a status_idle sub-state (the session is blocked, not running); the
+        // catalog status stays "idle" — the distinction lives in the event's stop_reason.
         if (e.type === "session.status_idle") obj.status = "idle";
         if (e.type === "session.status_terminated") obj.status = "terminated";
         for (const s of subscribers) s(e);
@@ -312,7 +314,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (events.length > LIMITS.eventBatch) return ERR(400, "invalid_request_error", `event batch exceeds ${LIMITS.eventBatch} events`);
       // Validate the whole batch before mutating/echoing/sending anything, so an invalid event late in the batch cannot partially apply earlier ones.
       for (const ev of events) {
-        if (!["user.message", "user.interrupt", "interrupt"].includes(ev?.type))
+        if (!["user.message", "user.interrupt", "interrupt", "user.tool_confirmation"].includes(ev?.type))
           return ERR(400, "invalid_request_error", `unsupported event type: ${ev?.type}`);
       }
       const echoedEvents: MaEvent[] = [];

@@ -1,10 +1,9 @@
 import { buildServer } from "./routes/server";
+import { DEFAULT_ARGV } from "./core/argv";
 import { createLogger } from "../shared/log.mjs";
 import { installLifecycle } from "../shared/lifecycle.mjs";
 
 const log = createLogger("managed-agents-api");
-
-const DEFAULT_ARGV = ["claude", "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json"];
 
 function parseClaudeArgv(raw: string | undefined): string[] {
   if (!raw) return DEFAULT_ARGV;

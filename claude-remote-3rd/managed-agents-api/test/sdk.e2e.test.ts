@@ -65,3 +65,44 @@ test("official SDK drives a full turn against the local backend", async () => {
     server.stop(true);
   }
 }, 15000);
+
+// Type/shape oracle for the permission gate: the official SDK's SSE decoder must accept our
+// requires_action stop_reason and agent.tool_use shape, and accept a user.tool_confirmation send.
+test("official SDK drives a requires_action permission turn end-to-end", async () => {
+  const app = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude-tool.mjs`], salt: "sdkra" });
+  const server = Bun.serve({ port: 0, fetch: app.fetch });
+  const client = new Anthropic({ apiKey: "sk-test", baseURL: `http://localhost:${server.port}` });
+
+  try {
+    const agent = await client.beta.agents.create({ name: "t", model: "claude-opus-4-8" } as any);
+    const env = await client.beta.environments.create({ name: "e", config: { type: "cloud", networking: { type: "unrestricted" }, packages: {} } } as any);
+    const session = await client.beta.sessions.create({ agent: agent.id, environment_id: env.id } as any);
+
+    const stream = await client.beta.sessions.events.stream(session.id);
+    const seen: string[] = [];
+    let toolUseId: string | undefined;
+    let confirmed = false;
+    let endTurn = false;
+    const run = (async () => {
+      for await (const ev of stream) {
+        const e = ev as any;
+        seen.push(e.type);
+        if (e.type === "agent.tool_use") toolUseId = e.id;
+        if (e.type === "session.status_idle" && e.stop_reason?.type === "requires_action" && !confirmed) {
+          confirmed = true;
+          await client.beta.sessions.events.send(session.id, { events: [{ type: "user.tool_confirmation", result: "allow", tool_use_id: toolUseId }] } as any);
+        }
+        if (e.type === "session.status_idle" && e.stop_reason?.type === "end_turn") { endTurn = true; break; }
+      }
+    })();
+
+    await client.beta.sessions.events.send(session.id, { events: [{ type: "user.message", content: [{ type: "text", text: "USE_TOOL" }] }] } as any);
+    await Promise.race([run, new Promise((_, rej) => setTimeout(() => rej(new Error("SDK requires_action timeout")), 10000))]);
+
+    expect(seen).toContain("agent.tool_use");
+    expect(confirmed).toBe(true);
+    expect(endTurn).toBe(true);
+  } finally {
+    server.stop(true);
+  }
+}, 15000);
