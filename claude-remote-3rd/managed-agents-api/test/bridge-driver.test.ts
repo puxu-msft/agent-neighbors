@@ -37,3 +37,16 @@ test("an error result surfaces session.error + one terminated, deduped across a 
   expect(seen).toContain("session.error"); // error always passes through
   expect(seen.filter((t) => t === "session.status_terminated").length).toBe(1);
 });
+
+test("send() forwards an inbound event to the injected data-plane sink (and is a no-op without one)", async () => {
+  const engine = createEngine(mkdtempSync(join(tmpdir(), "bd-")));
+  const calls: Array<{ sid: string; ev: any }> = [];
+  const driver = createBridgeDriver({ engine, sendToWorker: (sid, ev) => { calls.push({ sid, ev }); } });
+  const ev = { type: "user.message", content: [{ type: "text", text: "hi" }] };
+  await driver.send("sess_9", ev as any);
+  expect(calls).toEqual([{ sid: "sess_9", ev }]);
+
+  // No sink injected → send is a harmless no-op (pure MA unit path stays runnable).
+  const noSink = createBridgeDriver({ engine });
+  await expect(noSink.send("sess_9", ev as any)).resolves.toBeUndefined();
+});

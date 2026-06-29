@@ -69,7 +69,10 @@ async function main() {
   const engine = createEngine(mkdtempSync(join(tmpdir(), 'ma-bridge-engine-')))
 
   // 1. the MA public-API server with the shared engine injected (so bridge sessions enqueue here).
-  const app = buildServer({ claudeArgv: [], engine })
+  //    sendToWorker wires the bridge send sink to the ccr-ingress data plane (composition's job).
+  //    Only user.message is framed; interrupt has no faithful data-plane frame yet, so it's skipped.
+  const textOf = (ev) => (ev?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('')
+  const app = buildServer({ claudeArgv: [], engine, sendToWorker: (_sid, ev) => { if (ev.type === 'user.message') ingress.push(userTurn(textOf(ev))) } })
 
   // 2. ccr-ingress (TLS data plane); the worker's outbound batch is fed straight into the MA session
   //    via app.ingestWorkerEvent — that is the bridge-driver's receive side surfacing MA events.
@@ -111,10 +114,10 @@ async function main() {
     worker.on('error', (e) => console.error('[ma-e2e] worker spawn error:', e.message))
     console.log('[ma-e2e] spawned real claude worker; waiting for it to connect…')
 
-    // 5. await SSE connect → push the user turn → await the worker's result.
+    // 5. await SSE connect → drive the turn over the PUBLIC events API (→ sendToWorker → ingress) → await result.
     await Promise.race([ready.promise, sleep(45000).then(() => Promise.reject(new Error('worker did not connect (sse-open) in 45s')))])
-    console.log('[ma-e2e] ✓ worker connected; injecting the turn')
-    ingress.push(userTurn(PROMPT))
+    console.log('[ma-e2e] ✓ worker connected; sending the turn via POST /v1/sessions/{id}/events')
+    await app.fetch(new Request(`http://x/v1/sessions/${SID}/events`, { method: 'POST', headers: H, body: JSON.stringify({ events: [{ type: 'user.message', content: [{ type: 'text', text: PROMPT }] }] }) }))
     const res = await Promise.race([result.promise, sleep(120000).then(() => Promise.reject(new Error('no result in 120s')))])
     await sleep(150) // let the result batch flush through ingestWorkerEvent
 

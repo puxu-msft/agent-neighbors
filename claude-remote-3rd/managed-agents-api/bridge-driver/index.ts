@@ -9,7 +9,7 @@
 //     mapped to MA events via the shared cloud-driver oracle (assistant/tool/thinking/tool_result/
 //     result/error), so bridge surfaces the same events cloud does; a terminal status (idle/
 //     terminated) fires at most once per batch.
-import type { MaEvent, PartialMaEvent, ClaudeLine } from "../core/types";
+import type { MaEvent, PartialMaEvent, ClaudeLine, InboundEvent } from "../core/types";
 import { claudeToMa } from "../cloud-driver/translate";
 
 type Engine = { enqueueWork: (w: { id: string; sessionId: string }) => void };
@@ -20,6 +20,9 @@ export function createBridgeDriver(opts: {
   onEvent?: (e: MaEvent) => void;
   idGen?: (p: "sevt") => string;
   now?: () => string | null;
+  // The composition (which owns the ccr-ingress connection) injects this to push an inbound
+  // user turn down to the worker's data plane. Omitted in pure unit tests → send() is a no-op.
+  sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>;
 }) {
   const emit = (partial: PartialMaEvent): void => {
     if (!opts.onEvent) return;
@@ -29,6 +32,12 @@ export function createBridgeDriver(opts: {
     start({ sessionId }: { sessionId: string }): void {
       opts.engine.enqueueWork({ id: `work_${sessionId}`, sessionId });
       emit({ type: "session.status_running" });
+    },
+    // The "send" side, symmetric to handleWorkerEvent's receive: forward an inbound MA event to the
+    // worker via the injected data-plane sink. MA stays decoupled from the ccr-ingress wire — the
+    // composition's sink does the turn framing.
+    async send(sessionId: string, event: InboundEvent): Promise<void> {
+      await opts.sendToWorker?.(sessionId, event);
     },
     handleWorkerEvent(parsed: WorkerBatch): void {
       let terminated = false;

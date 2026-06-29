@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // scenarios/remote-bridge-e2e.mjs — the mid-term "real remote client" against the bridge path.
-// Unlike bridge-turn-e2e.mjs (in-process app.fetch + ingress.push), this stands the MA public
-// server on a real port and drives it as a faithful HTTP client via remote-client/: createSession
-// + the events SSE stream. The worker turn is still injected broker-side (ingress.push); send-to-
-// bridge over POST /events is Stage 4.4 (cloud send is fully exercised unbilled in remote-client/).
+// Stands the MA public server on a real port and drives it as a faithful HTTP client via
+// remote-client/: createSession + events SSE stream + send. The turn is driven over the PUBLIC
+// events API (POST /v1/sessions/{id}/events), which the composition's injected sendToWorker sink
+// pushes down the worker data plane — the full remote-client → bridge loop, no broker-side push.
 //
 //   ⚠️  REAL inference turn (~$0.34, your model channel) + ~/.claude transcript. GATED on RC_E2E_BILL=1.
 //
@@ -21,7 +21,7 @@ import { userTurn } from '../../ccr-ingress/src/protocol.mjs'
 import { spawnWorker } from '../../ccr-ingress/src/spawn.mjs'
 import { createEngine } from '../../rc-bridge/engine/index.mjs'
 import { buildServer } from '../routes/server.ts'
-import { createSession, openEventStream } from '../remote-client/client.mjs'
+import { createSession, openEventStream, sendEvents } from '../remote-client/client.mjs'
 
 const HOST = 'claude-staging.fedstart.com'
 const DATA_PORT = 8788
@@ -47,7 +47,11 @@ async function main() {
   const { appendWire } = createWireLog(findings)
   const ready = deferred(); const result = deferred()
   const engine = createEngine(mkdtempSync(join(tmpdir(), 'remote-bridge-engine-')))
-  const app = buildServer({ claudeArgv: [], engine })
+  const textOf = (ev) => (ev?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('')
+  // The composition owns the ccr-ingress connection, so it wires the bridge send sink. Only a
+  // user.message is framed (userTurn); interrupt/user.interrupt have no faithful data-plane frame
+  // yet, so they are skipped rather than mis-sent as an empty turn.
+  const app = buildServer({ claudeArgv: [], engine, sendToWorker: (_sid, ev) => { if (ev.type === 'user.message') ingress.push(userTurn(textOf(ev))) } })
   const server = Bun.serve({ port: 0, fetch: app.fetch })
   const base = `http://localhost:${server.port}`
 
@@ -69,7 +73,8 @@ async function main() {
     const work = engine.claimWork(60000, Date.now())
     worker = spawnWorker({ claudeBin: CLAUDE, sessionId: SID, sdkUrl: `${DATAPLANE_WSS}/v2/session_ingress/ws/${SID}`, caPath: CERT, token: `sk-ant-si-fake-${randomUUID()}`, epoch: 1, ingressBaseUrl: `https://${HOST}:${DATA_PORT}` })
     await Promise.race([ready.promise, sleep(45000).then(() => Promise.reject(new Error('no sse-open in 45s')))])
-    ingress.push(userTurn(PROMPT))
+    // drive the turn over the PUBLIC events API (remote-client send) — not broker-side ingress.push.
+    await sendEvents(base, SID, [{ type: 'user.message', content: [{ type: 'text', text: PROMPT }] }])
     await Promise.race([result.promise, sleep(120000).then(() => Promise.reject(new Error('no result in 120s')))])
     await Promise.race([stream, sleep(2000)])
     const ok = seen.includes('session.status_idle') && app.store.getSession(SID)?.status === 'idle'
