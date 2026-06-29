@@ -25,10 +25,12 @@ test("system lines are structural -> no MA events", () => {
   expect(claudeToMa({ type: "system", subtype: "init" } as any)).toEqual([]);
 });
 
-test("assistant tool_use block -> agent.tool_use (unverified shape, best-effort)", () => {
+test("assistant tool_use block -> agent.tool_use with oracle field names {id,name,input}", () => {
+  // Oracle (events.d.ts BetaManagedAgentsAgentToolUseEvent) pins {id, name, input}, NOT {tool_use_id, tool_name}.
+  // Here `id` carries the claude block id (toolu_…); the cloud-driver Session remaps it to the stamped event id.
   const line = { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_1", name: "bash", input: { cmd: "ls" } }] } };
   expect(claudeToMa(line as any)).toEqual([
-    { type: "agent.tool_use", tool_use_id: "tu_1", tool_name: "bash", input: { cmd: "ls" } },
+    { type: "agent.tool_use", id: "tu_1", name: "bash", input: { cmd: "ls" } },
   ]);
 });
 

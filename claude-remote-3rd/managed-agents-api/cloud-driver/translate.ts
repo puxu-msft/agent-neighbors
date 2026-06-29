@@ -9,7 +9,9 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
       for (const b of blocks) {
         if (b.type === "text") out.push({ type: "agent.message", text: b.text });
         else if (b.type === "tool_use")
-          out.push({ type: "agent.tool_use", tool_use_id: b.id, tool_name: b.name, input: b.input });
+          // Oracle field names {id, name, input} (events.d.ts BetaManagedAgentsAgentToolUseEvent).
+          // `id` carries the claude block id (toolu_…); the Session remaps it to the stamped event id.
+          out.push({ type: "agent.tool_use", id: b.id, name: b.name, input: b.input });
         else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking });
       }
       return out;
@@ -50,5 +52,7 @@ export function maToClaudeStdin(event: InboundEvent): string | null {
     const content = textOf(event.content);
     return JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
   }
+  // Everything else (user.interrupt, user.tool_confirmation, user.custom_tool_result) is handled
+  // out-of-band by the Session (interrupt → SIGINT; confirmations → control_response), not stdin user lines.
   return null;
 }
