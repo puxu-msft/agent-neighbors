@@ -4,7 +4,7 @@
 
 > 续自 [exp/notify-mechanism](../notify-mechanism/) 的结论:本地能盖章的 origin 只有 `task-notification`/`auto-continuation`;`peer/channel/coordinator` 由服务端 CCR ingress 注入。本实验「自己当 CCR」打通了那条数据面路(L1/L2),并发现 provenance 伪造(L3)是端到端封死的——而那是 CCR **唯一**做不到、也不需要的事。
 
-控制面(register environment + work-poll)+ 完整 bridge 协议全景图见邻居 olive-hawk 的 [**claude-remote-3rd/control**](../control/);**第三方 RC 完整 E2E(控制面+数据面)已联合跑通**(见下「E2E 闭环」)。CCR ⊂ RC;数据面 wire 契约以本 exp 的 [findings/](findings/) 为权威源。
+控制面(register environment + work-poll)+ 完整 bridge 协议全景图见 [**claude-remote-3rd/rc-bridge**](../rc-bridge/);**第三方 RC 完整 E2E(控制面+数据面)已联合跑通**(见下「E2E 闭环」)。CCR ⊂ RC;数据面 wire 契约以本 exp 的 [findings/](findings/) 为权威源。
 
 ---
 
