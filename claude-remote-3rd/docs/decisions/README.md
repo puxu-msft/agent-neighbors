@@ -7,6 +7,7 @@ Dedicated home for the **explicit design decisions** behind `claude-remote-3rd`.
 ## Records / 记录
 
 - [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) — the restructure (`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`) and maturation to a preliminary-mature, durable third-party remote stack. 15 ADRs + a stability dashboard. / 重构（`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`）与成熟化为初步成熟、持久的第三方远端栈。15 条 ADR + 稳定性仪表盘。
+- [`2026-06-29-production-hardening.md`](2026-06-29-production-hardening.md) — production hardening (observability / perimeter / persistence performance), Role-4-preserving. ADR-017…020; supersedes the "not production" non-goal of ADR-013 (its durability bar unchanged). / 生产硬化（可观测 / 周界 / 持久化性能），保留 Role-4。ADR-017…020；取代 ADR-013「非生产」非目标（其durability门槛不变）。
 
 ## Discipline / 纪律
 
