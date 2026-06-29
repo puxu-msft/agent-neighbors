@@ -15,7 +15,7 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 - **Lease-reclaiming work-queue.** Dead work is reclaimed (`reclaim_older_than_ms`), replacing the claim-once `shift()`.
 - **Both execution drivers wired.** `POST /v1/sessions` dispatches by environment type — cloud → in-process `cloud-driver`, bridge → `bridge-driver` (delegates to `rc-bridge`).
 - **`api-compat` version seam.** Canonical internal model is `managed-agents-2026-04-01`; version differences are absorbed at the edge by `managed-agents-api/api-compat/`, dispatching on `anthropic-beta`.
-- **Bun unification + one-server co-mount.** The members run on a single runtime, and `rc-bridge/api` + `managed-agents-api` co-mount behind one listener. Non-overlapping routes go to their owner; the one overlap, `POST /v1/sessions`, currently falls through to `rc-bridge` first (handle-RC-then-MA). Dispatching that overlap on `anthropic-beta` via `api-compat` is the intended seam — **not yet wired** (see Near term).
+- **Bun unification + one-server co-mount.** The members run on a single runtime, and `rc-bridge/api` + `managed-agents-api` co-mount behind one listener. Non-overlapping routes go to their owner; the one overlap, `POST /v1/sessions`, is dispatched on `anthropic-beta` via a registry (`managed-agents-*` → MA, `ccr-byoc-*`/`environments-*` → RC, default RC), so both creates are reachable. Fall-through clones the request so the MA adapter still sees the body after RC drains it.
 
 2026-06-27 的重构 + 成熟化(决策记录:[`docs/decisions/2026-06-27-restructure-and-maturation.md`](docs/decisions/2026-06-27-restructure-and-maturation.md);spec:[`docs/specs/2026-06-27-restructure-and-maturation.md`](docs/specs/2026-06-27-restructure-and-maturation.md))收口了原先挂在本路线图上的后端广度缺口。现已完成:
 
@@ -26,7 +26,7 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 - **租约回收 work-queue。** 死任务被回收(`reclaim_older_than_ms`),取代 claim-once 的 `shift()`。
 - **两条执行 driver 接线。** `POST /v1/sessions` 按 environment 类型分流——cloud → 进程内 `cloud-driver`,bridge → `bridge-driver`(委派给 `rc-bridge`)。
 - **`api-compat` 版本缝。** 规范内部模型是 `managed-agents-2026-04-01`;版本差异在边界由 `managed-agents-api/api-compat/` 按 `anthropic-beta` 吸收。
-- **Bun 统一 + 一 server co-mount。** 成员跑在单一 runtime 上,`rc-bridge/api` + `managed-agents-api` co-mount 到一个 listener 之后。非重叠路由各归其主;唯一重叠的 `POST /v1/sessions` 目前先 fall-through 到 `rc-bridge`(先 RC 后 MA)。把该重叠按 `anthropic-beta` 经 `api-compat` 分派是预期的缝——**尚未接线**(见近期)。
+- **Bun 统一 + 一 server co-mount。** 成员跑在单一 runtime 上,`rc-bridge/api` + `managed-agents-api` co-mount 到一个 listener 之后。非重叠路由各归其主;唯一重叠的 `POST /v1/sessions` 按 `anthropic-beta` 经注册表分派(`managed-agents-*`→MA、`ccr-byoc-*`/`environments-*`→RC、缺省 RC),两条 create 都可达。fall-through 克隆请求,使 RC 排干 body 后 MA 仍能读到。
 
 ## Near term / 近期
 
@@ -42,9 +42,9 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 
 **在 `api-compat` 缝复核 `2025-11`(environments beta)wire。** 旧的 `environments-2025-11-01` 契约作薄边界 adapter 保留;它的复核现在落在 `managed-agents-api/api-compat/` 的版本协商缝上——只在真客户端实际 choke 处才往里加 `2025-11` `register()` 分支 + 逐版契约测试(别主动枚举 delta)。
 
-**Wire the co-mount's `POST /v1/sessions` dispatch on `anthropic-beta`.** Today `compose/` does a plain fall-through (handle-RC-then-MA), so the overlapping `POST /v1/sessions` is served by `rc-bridge` first and the MA public create on that path is shadowed. Route the overlap through `managed-agents-api/api-compat` by `anthropic-beta` (RC vs MA) so both creates are reachable on one listener — the seam already exists (`api-compat` identity branch); only the compose dispatch is unwired.
+**Wire the co-mount's `POST /v1/sessions` dispatch on `anthropic-beta`.** Done — the overlap routes through a beta registry in `compose/` (`managed-agents-*` → MA, `ccr-byoc-*`/`environments-*` → RC, default RC); both creates are reachable on one listener.
 
-**把 co-mount 的 `POST /v1/sessions` 按 `anthropic-beta` 分派接线。** 现在 `compose/` 是直通(先 RC 后 MA),重叠的 `POST /v1/sessions` 被 `rc-bridge` 先 serve、MA 那条公开 create 被 shadow。应让该重叠经 `managed-agents-api/api-compat` 按 `anthropic-beta`(RC vs MA)分派,使一个 listener 上两条 create 都可达——缝已存在(`api-compat` identity 分支),只差 compose 的分派未接。
+**把 co-mount 的 `POST /v1/sessions` 按 `anthropic-beta` 分派接线。** 已完成——重叠在 `compose/` 经 beta 注册表分派(`managed-agents-*`→MA、`ccr-byoc-*`/`environments-*`→RC、缺省 RC),一个 listener 上两条 create 都可达。
 
 **Per-module CI.** No aggregate runner by design — wire CI to run each member's self-check in its own job (`rc-bridge`/`ccr-ingress`/`managed-agents-api`: bun), respecting the `rc-bridge`→`ccr-ingress` layering.
 
