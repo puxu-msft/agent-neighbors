@@ -57,6 +57,12 @@ This record captures the decisions behind the production-hardening pass (observa
 
 ## Posture change / 定位变更
 
-ADR-013 framed the stack as "preliminary-mature, durable, **not production**." After this pass the target is **production-hardened, Role-4-preserving**: operable behind probes, observable on failure, bounded against footguns, network-closed by default, and clean on shutdown — while still a faithful impersonator (auth no-op, Anthropic-compat wire shapes, byte-exact ccr selfcheck all intact). What this is still **not**: a multi-tenant authenticated service, a horizontally-scaled backend, or a replacement for Anthropic's real infrastructure. The model/inference channel remains user-owned and out of scope (unchanged, [`roles.md`](../roles.md) § scope boundary).
+ADR-013 framed the stack as "preliminary-mature, durable, **not production**." After this pass the target is **production-hardened, Role-4-preserving**: operable behind probes, observable on failure, bounded against footguns, network-closed by default, and clean on shutdown — while still a faithful impersonator (auth no-op, Anthropic-compat wire shapes, byte-exact ccr selfcheck all intact).
+
+**North star.** The goal is a **correct *local* remote backend that a local `claude` connects into** — faithful single-machine integration, hardened enough to run reliably as a real service on that machine. It is explicitly **not** a multi-tenant authenticated service, a distributed/horizontally-scaled backend, or a replacement for Anthropic's real infrastructure; those are out of scope by choice, not by omission. "Production-hardened" here means *operationally solid for the local-remote use case*, not *cloud-scale*. The model/inference channel remains user-owned and out of scope (unchanged, [`roles.md`](../roles.md) § scope boundary).
+
+ADR-013 把本栈定位为「初步成熟、持久、**非生产**」。本轮之后目标是**生产硬化、保留 Role-4**:探针可运维、故障可观测、footgun 有界、默认网络封闭、关停干净——同时仍是忠实替代器(auth no-op、Anthropic-compat wire 形状、ccr 字节级 selfcheck 全保)。
+
+**北极星。** 目标是**一个正确的*本地*远端后端、供本地 `claude` 接入**——忠实的单机集成,硬化到足以在该机器上作为真服务可靠运行。它明确**不是**多租户鉴权服务、分布式/水平扩展后端、或 Anthropic 真基础设施的替代品;这些是**主动**划在域外、非遗漏。这里的「生产硬化」指*对本地-远端用例运维扎实*,而非*云规模*。模型/推理渠道仍用户自管、域外(不变,[`roles.md`](../roles.md) § 职责边界)。
 
 ADR-013 把本栈定位为「初步成熟、持久、**非生产**」。本轮之后目标是**生产硬化、保留 Role-4**:探针可运维、故障可观测、footgun 有界、默认网络封闭、关停干净——同时仍是忠实替代器(auth no-op、Anthropic-compat wire 形状、ccr 字节级 selfcheck 全保)。它仍**不是**:多租户鉴权服务、水平扩展后端、或 Anthropic 真基础设施的替代品。模型/推理渠道仍用户自管、域外(不变,[`roles.md`](../roles.md) § 职责边界)。
