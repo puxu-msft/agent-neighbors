@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handlers, buildServer } from '../mcp/intercom-server.impl.mjs'
-import { getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
+import { getMessageStore, __resetStores, getRoomStore, getAliasStore, getSessionStore } from '../lib/storage/index.mjs'
 import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive, joinProject, seedSelfWithBeat } from './helpers.mjs'
@@ -304,9 +304,39 @@ t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'send', 'status'])
+    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'send', 'status', 'takeover'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', message: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')
   await client.close()
+})
+
+// ── Phase 3（takeover）：handler 接线（身份解析 + 回执 + 重路由 + 报错） ──
+t('takeover handler：接管离线持有名 → 回执 + aliases 改指 + names + send 重路由到接管者', async () => {
+  await registerActive('amber-fox', 's1')          // 发起者，在线
+  await registerActive('boss', 's2')                // 接管目标（第三方），在线
+  await claimAlias('worker', 'sW')                  // worker 由 sW 持有
+  await seedSelfWithBeat('sW', { alias: 'worker', session_id: 'sW', ts: new Date().toISOString() }, 1000) // sW 离线
+  const out = await handlers.takeover({ alias: 'worker', to: 'boss', force: true })
+  assert.match(out, /worker/); assert.match(out, /接管|认领/)
+  assert.equal(await getAliasStore().sidForAlias('worker'), 's2', 'aliases 改指 s2(boss)')
+  assert.equal((await getSessionStore().getNames('s2'))['worker'].source, 'transferred') // 发起者 s1 ≠ to s2
+  assert.equal((await getSessionStore().getNames('s2'))['worker'].by, 's1')
+  // 重路由：s1 send(to=worker) 现进 s2 信箱（s1≠s2，非自发自收）
+  await handlers.send({ to: 'worker', message: '给被接管的名' })
+  assert.equal((await listInboxNew('s2')).at(-1)?.body, '给被接管的名', 'send(to=worker) 路由到接管者 s2')
+})
+t('takeover handler：目标离线 → 报错 takeoverToOffline', async () => {
+  await registerActive('amber-fox', 's1')
+  await claimAlias('worker', 'sW')
+  await seedSelfWithBeat('sW', { alias: 'worker', session_id: 'sW', ts: new Date().toISOString() }, 1000)
+  // to=一个离线会话
+  await claimAlias('ghost-boss', 'sG')
+  await seedSelfWithBeat('sG', { alias: 'ghost-boss', session_id: 'sG', ts: new Date().toISOString() }, 1000)
+  await assert.rejects(() => handlers.takeover({ alias: 'worker', to: 'ghost-boss', force: true }), /不在线|黑洞/)
+})
+t('takeover handler：持有者在线 → 报错 takeoverHolderActive', async () => {
+  await registerActive('amber-fox', 's1')
+  await registerActive('worker', 'sW')             // sW 在线持有 worker
+  await assert.rejects(() => handlers.takeover({ alias: 'worker', to: 'amber-fox', force: true }), /在线|宽限|force/)
 })

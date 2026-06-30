@@ -14,13 +14,14 @@ import { statusMaxChars } from '../lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff, lockHeldByMe, lockFree } from '../lib/locks.mjs'
 import { resolveAlias, aliasResolveBudget, aliasForSession, resolveIdentity } from '../lib/identity.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
+import { takeoverAlias } from '../lib/takeover.mjs'
 import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID, roomPresence, onlineSidSet } from '../lib/room.mjs'
 import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, noOnlineRoomMembers, roomNotFound, roomManaged, roomMemberOffline, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, noOnlineRoomMembers, roomNotFound, roomManaged, roomMemberOffline, descTakeover, sentTakeover, takeoverToOffline, takeoverHolderActive, takeoverRace, takeoverNotice, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -205,6 +206,27 @@ export const handlers = {
     // 公开入参 message → 内部记录字段 body 的边界映射（内部 sendMessage/m.body 一律按 body，不随 UI 关键词改名）。
     const { message, ...rest } = a
     return sendMessage({ ...rest, body: message, from, fromSid: sid })
+  },
+  // takeover：接管离线别名（§3.1）。alias=要接管的名（可 @）、to=接管后持有者（身份）、force=越启动宽限。
+  // `by`=发起者 sid（服务器注入，审计/族谱，绝不信模型）。成功后 best-effort 唤醒被指派者（认知通知）。
+  async takeover({ alias, to, force = false }) {
+    const sid = sessionId()
+    const fromAlias = await resolveAlias(sid, aliasResolveBudget()) // 确保发起者已注册 + 取展示名（wake from）
+    if (!fromAlias) throw new Error(channelAliasNotReady())
+    const toIdent = await resolveIdentity(to)
+    if (!toIdent) throw new Error(unknownIdentity(to))
+    const name = alias[0] === '@' ? alias.slice(1) : alias // 容 @ 前缀（与 identityField 一致）
+    const r = await takeoverAlias({ alias: name, toSid: toIdent.sid, by: sid, force: !!force })
+    if (!r.ok) {
+      if (r.reason === 'to_offline') throw new Error(takeoverToOffline(to))
+      if (r.reason === 'holder_active') throw new Error(takeoverHolderActive(name))
+      throw new Error(takeoverRace(name))
+    }
+    // 唤醒被指派者（认知通知；非 self、非 noop 才发）。复用已验证的 send(wake:true)，best-effort 吞错。
+    if (r.outcome !== 'noop' && toIdent.sid !== sid) {
+      try { await sendMessage({ from: fromAlias, fromSid: sid, to: toIdent.alias, body: takeoverNotice({ alias: name, byAlias: fromAlias }), wake: true }) } catch { /* best-effort */ }
+    }
+    return sentTakeover({ alias: name, to: toIdent.alias, outcome: r.outcome, version: r.version })
   },
   // list：一站式态势概览（同伴 + 活动锁 + 我的房间）。三区块装配，空区块（无锁/无房间）整块略。
   async list() {
@@ -484,6 +506,11 @@ export function buildServer() {
     { description: dMr.summary,
       inputSchema: { room: roomField.describe(dMr.params.room), description: z.string().optional().describe(dMr.params.description), closed: z.boolean().optional().describe(dMr.params.closed), add: z.array(identityField).optional().describe(dMr.params.add), remove: z.array(identityField).optional().describe(dMr.params.remove) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.manage_room(a) }] }))
+  const dTakeover = descTakeover()
+  server.registerTool('takeover',
+    { description: dTakeover.summary,
+      inputSchema: { alias: identityField.describe(dTakeover.params.alias), to: identityField.describe(dTakeover.params.to), force: z.boolean().optional().describe(dTakeover.params.force) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.takeover(a) }] }))
   return server
 }
 

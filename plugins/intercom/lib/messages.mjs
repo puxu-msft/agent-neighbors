@@ -96,6 +96,26 @@ export const targetOffline = (to) => L({ zh: `目标同伴 "${to}" 不在线或�
 // 身份输入（as/sender 等）解析失败：既非活别名也非已知会话 sid（与 targetOffline 谱系，按语境分用，别揉）。
 export const unknownIdentity = (input) => L({ zh: `未知身份 "${input}"：既不是在线同伴的别名，也不是已知会话 sid；先用 list 查看在线同伴（别名或 sid 均可，可加 @ 前缀）。`, en: null })
 
+// —— takeover：接管离线别名（spec §3.1）。工具描述 + 回执 + 报错 + 被接管者唤醒通知 ——
+export const descTakeover = () => ({
+  summary: L({ zh: '接管一个离线同伴持有的别名，使未来发给该别名的消息重路由到目标会话（仅重路由、不迁移历史消息——旧消息仍可经 query(as=老会话sid) 读）。常用于 worker 崩溃后让活会话顶上其名继续接活。', en: null }),
+  params: {
+    alias: L({ zh: '要接管的别名（须当前由一个**离线**会话持有；默认还须其认领已过 60s 启动宽限，可用 force 越过）。', en: null }),
+    to: L({ zh: '接管后由谁持有该别名（同伴别名或会话 sid，可加 @ 前缀）：填自己=自己接管；填他人=替某活会话接管。目标必须在线。', en: null }),
+    force: L({ zh: 'boolean. 越过 60s 启动宽限：默认只接管「离线且认领已逾 60s」的别名（防夺一个刚启动、beat 未写而暂显离线的健康会话）；force:true 则只要持有者离线即接管（操作者显式断言其确已死）。', en: null }),
+  },
+})
+// 接管成功回执（outcome：taken=自己接管 / transferred=替他人接管 / claimed=该名本无人持有直接认领 / noop=目标已持有）。
+export const sentTakeover = ({ alias, to, outcome, version }) => {
+  const verb = outcome === 'noop' ? '已持有' : outcome === 'claimed' ? '认领' : '接管'
+  return L({ zh: `${to} 已${verb}别名 "${alias}"（v${version}）；今后发给 "${alias}" 的消息将路由到 ${to}。`, en: null })
+}
+export const takeoverToOffline = (to) => L({ zh: `接管失败：目标 "${to}" 不在线——不能把别名指向离线会话（会变黑洞）。请指给一个在线会话。`, en: null })
+export const takeoverHolderActive = (alias) => L({ zh: `接管失败：别名 "${alias}" 的持有者仍在线、或认领未过 60s 启动宽限。只接管确已离线的别名；若确信其已死，可用 force:true 越过宽限。`, en: null })
+export const takeoverRace = (alias) => L({ zh: `接管失败：别名 "${alias}" 正被并发改动（认领/抢占竞态），未能落定。请重试。`, en: null })
+// 被接管者唤醒通知（接管成功后 best-effort 私信目标，wake:true，仅作认知——names HASH 已在接管调用内同步更新）。
+export const takeoverNotice = ({ alias, byAlias }) => L({ zh: `你现在还持有别名 "${alias}"（由 ${byAlias} 接管指派）。今后发给 "${alias}" 的消息会进你的信箱；如需查看该名易手历史可用 query 审计。`, en: null })
+
 // —— list：一站式态势概览（同伴 + 活动锁 + 我的房间）。空态 / 注册表失效降级 / 三区块装配 ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })
 export const registryStale = () => L({ zh: '（在线同伴探测机制可能已失效：注册表里有会话文件但均无法识别（Claude Code 升级更改了格式？）。同伴消息的收发不受影响；若持续，请更新 intercom 插件。）', en: null })
