@@ -119,6 +119,7 @@
 - **resume 对账（防脑裂）**：`registerSession` resume 时**先 beat 把本会话标 ONLINE**（使并发 takeover 见 ONLINE 被拒），再逐名 `AliasStore.reaffirm`（**version-CAS 不涨版**，expected 取自己 `names` 快照→TOCTOU-safe）：仍属己则留、被夺则从 `names` HDEL 并写本会话信箱「被夺通知」（只通知本人、不广播）；主名幸存则留 / 被夺则幸存名转正 / 全无则补新名（≥1 名不变量）。
 - **`release` + 讨回**：持有者 `release(alias)` 主动让出（version 守卫，仅自有；族谱不删）。讨回：持有者 DEAD → `takeover(to=自己)` 直接抢回；持有者 ONLINE → 请其 `release` 后再认领。
 - **安全（信任仓库模型 + 审计兜底）**：任意同伴可接管任意**离线**名、重路由其未来私信至任意在线 `to`（intercept-future）；**在线持有者绝不可夺**（即便 force）；`from`/`by` 恒服务器注入真实 sid、不可冒充。`send(from=)` 只能选自有名。
+- **已知 gap**（接受）：接管名/副名**不进 `list_room_members` 展示**（`aliasForSession` 只解析主名）——副名仍可寻址、`send` 在线判定正确，仅房间成员名册按主名显示。`onlineAliases`/`list` 的在线同伴亦按主名展示（副名不另列为 peer）。`NAME_CAP=4` 为硬常量（无 userConfig 旋钮）。
 
 ## 7. MCP 工具（server 名 `chat`；`mcp/intercom-server.mjs`）
 

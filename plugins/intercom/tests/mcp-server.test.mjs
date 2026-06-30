@@ -407,3 +407,12 @@ t('status.primary 不抹掉已设状态（RMW，审查 HIGH 修复）', async ()
   assert.equal(s?.text, '正在做重要任务 X', '设主名不抹掉状态文本')
   assert.equal((await getSessionStore().readSelf('s1')).alias, 'newname', '主名已改')
 })
+t('release 唯一名 → 分配新名（不重 grab 旧名，审查 NOTE 修复）', async () => {
+  await registerActive('solo', 's1')
+  await getSessionStore().setName('s1', 'solo', { acquired_ts: 't', source: 'system', by: 's1', version: (await getAliasStore().read('solo')).version })
+  await handlers.release({ alias: 'solo' }) // 释放唯一名
+  const newName = (await getSessionStore().readSelf('s1')).alias
+  assert.notEqual(newName, 'solo', '释放唯一名 → 换了新名（非把 solo grab 回来）')
+  assert.match(newName, /^[a-z]+-[a-z]+(-\d+)?$/, '新名是系统生成')
+  assert.equal(await getAliasStore().sidForAlias('solo'), null, 'solo 真被释放(空)')
+})

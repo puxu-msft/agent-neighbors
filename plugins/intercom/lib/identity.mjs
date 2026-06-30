@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 import { getSessionStore, getAliasStore, getMessageStore } from './storage/index.mjs'
 import { ADJECTIVES, ANIMALS } from './aliases.mjs'
-import { claimAlias, pickAndClaimAlias, sidForAlias } from './alias-claim.mjs'
+import { pickAndClaimAlias, sidForAlias } from './alias-claim.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { joinProjectRoom } from './room.mjs'
 import { ulid } from './ulid.mjs'
@@ -102,8 +102,13 @@ async function registerSession(sid) {
   if (keptOld) { primary = keptOld.name; version = keptOld.version }
   else if (survivors.length) { const s = survivors.slice().sort((a, b) => a.name.localeCompare(b.name))[0]; primary = s.name; version = s.version }
   else {
-    // 无幸存名：旧会话迁移（self.alias 在但 names 空、旧主名仍属己）→ claimAlias 重申认领；否则首登记/全被夺→挑新名。
-    if (oldPrimary) { const r = await claimAlias(oldPrimary, sid); if (r.ok) { primary = oldPrimary; version = r.version } }
+    // 无幸存名：旧会话迁移（self.alias 在但 names 空、旧主名**仍属己**）→ 保留；否则（首登记/全被夺/主名已 release）→ 挑新名。
+    // 审查 NOTE 修复：只在 oldPrimary 仍由本 sid 持有时保留——release 掉自己最后一个名后 oldPrimary 已释放，绝不
+    // 用 claimAlias 把它重新 grab 回来（否则 release 唯一名变 no-op、还误报「现可被他人认领」）；改读当前归属判定。
+    if (oldPrimary) {
+      const cur = await aliasStore.read(oldPrimary)
+      if (cur && cur.sid === sid) { primary = oldPrimary; version = cur.version }
+    }
     if (!primary) { const picked = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid); primary = picked.alias; version = picked.version }
     if (!(await store.hasName(sid, primary))) {
       await store.setName(sid, primary, { acquired_ts: claimed_ts, source: 'system', by: sid, version })

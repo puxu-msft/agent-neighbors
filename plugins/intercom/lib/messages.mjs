@@ -124,7 +124,7 @@ export const takeoverRace = (alias) => L({ zh: `接管失败：别名 "${alias}"
 // 被接管者唤醒通知（接管成功后 best-effort 私信目标，wake:true，仅作认知——names HASH 已在接管调用内同步更新）。
 export const takeoverNotice = ({ alias, byAlias }) => L({ zh: `你现在还持有别名 "${alias}"（由 ${byAlias} 接管指派）。今后发给 "${alias}" 的消息会进你的信箱；如需查看该名易手历史可用 query 审计。`, en: null })
 // 注：resume 对账「被夺名」通知文案在 identity.mjs 就地内联（identity 是钩子层可达，不引 messages.mjs 以保钩子裸层精简，见该处注）。
-export const takeoverCapExceeded = ({ to, cap }) => L({ zh: `接管失败：${to} 已持有 ${cap} 个别名（默认上限 ${cap}）。先释放一个（release），或用 force:true 越过上限。`, en: null })
+export const takeoverCapExceeded = ({ to, cap }) => L({ zh: `接管失败：${to} 已持有 ${cap} 个别名（上限 ${cap}）。先释放一个（release），或用 force:true 越过上限。`, en: null })
 // send.from / status.primary 校验失败：指定的名不在你的持有名册。
 export const sendFromNotOwned = (name) => L({ zh: `指定的发送名 "${name}" 不是你持有的别名——send 只能以自己持有的名（含接管来的）发送。用 list/query 看你持有哪些名。`, en: null })
 export const statusPrimaryNotOwned = (name) => L({ zh: `primary "${name}" 不是你持有的别名——只能把主名设为自己持有的名。`, en: null })
