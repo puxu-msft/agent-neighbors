@@ -109,19 +109,32 @@
 - **在线发现（枚举倒置）**：真值源 = `SessionStore.listFresh()`（`sessions.mjs::onlineAliases` 筛同作用域 + 有别名 + `!== 'DEAD'` 即在线）；`~/.claude/sessions/<pid>.json` 进程注册表退为**本机 DEAD 快路径**（`process.kill(pid,0)` 验活），破除"枚举依赖注册表"的循环。
 - **韧性降级**：注册表有 `.json` 却无一具期望结构（疑似平台升级改格式）→ `registryLooksStale()` 真，`list` 给"在线发现可能已失效、请更新插件"提示。收发不受影响。
 
+## 6a. 别名接管（takeover：1 sid:N alias）
+
+让一个活会话接管一个**离线**同伴的别名，使未来投递重路由到它（worker 崩溃后让活会话顶上其名继续接活）。设计全文见 [`docs/archive/specs/2026-06-25-alias-takeover-design.md`](archive/specs/2026-06-25-alias-takeover-design.md)。
+
+- **1 sid : N alias**：会话除主名（self 主记录 `alias` 字段）外可持有多个别名。`names` 子键 **`session:self:<sid>:names`**（独立 HASH，field=别名 → `{acquired_ts, source, by, version}`）= 该会话的全量名册 + 每名来源（`source`：`system` 系统分配 / `taken` 自己接管 / `transferred` 他人转给我）。claim（SessionStart/resume 补名）以 `source:system` 入册；`send(from=)`/`status(primary=)` 校验「∈ 自己 `names`」（`SessionStore.hasName`，O(1)）。
+- **仅重路由、零迁移**：`takeover(alias, to)` 只把 `aliases` 该名的认领改指 `to`（`AliasStore.preempt`，version++），过去消息**留在老 sid 信箱**、`query(as=old_sid)` 读（信箱恒按 sid 键控，不改）。谓词在 `lib/takeover.mjs`：持有者 `aliveStateBySid===DEAD`（默认须过 60s 启动宽限 `isClaimReclaimable`，`force` 越宽限）+ `to` 在线门 + self-takeover no-op + 单发不循环 + 非 force 持名上限 `NAME_CAP=4`。
+- **版本族谱（= 历史 + 审计，持久）**：每别名一条 append-only 历史键 **`aliases:hist:<name>`**（LIST），在 `claim`/`preempt` 的**同一 EVAL 内** RPUSH `{version, sid, ts, by}`（`by`=服务器注入的发起者 sid）+ LTRIM 200。**持久**——不随别名/会话 GC 删（与消息的死会话 30 天断崖解耦）；供 `query(as=old_sid)` 定位老 sid + 问责。
+- **resume 对账（防脑裂）**：`registerSession` resume 时**先 beat 把本会话标 ONLINE**（使并发 takeover 见 ONLINE 被拒），再逐名 `AliasStore.reaffirm`（**version-CAS 不涨版**，expected 取自己 `names` 快照→TOCTOU-safe）：仍属己则留、被夺则从 `names` HDEL 并写本会话信箱「被夺通知」（只通知本人、不广播）；主名幸存则留 / 被夺则幸存名转正 / 全无则补新名（≥1 名不变量）。
+- **`release` + 讨回**：持有者 `release(alias)` 主动让出（version 守卫，仅自有；族谱不删）。讨回：持有者 DEAD → `takeover(to=自己)` 直接抢回；持有者 ONLINE → 请其 `release` 后再认领。
+- **安全（信任仓库模型 + 审计兜底）**：任意同伴可接管任意**离线**名、重路由其未来私信至任意在线 `to`（intercept-future）；**在线持有者绝不可夺**（即便 force）；`from`/`by` 恒服务器注入真实 sid、不可冒充。`send(from=)` 只能选自有名。
+
 ## 7. MCP 工具（server 名 `chat`；`mcp/intercom-server.mjs`）
 
 解析后工具 id 形如 `mcp__plugin_intercom_chat__<工具>`。
 
 | 工具 | 作用 | 要点 |
 |---|---|---|
-| `send` | 发消息 | `to`=`"broadcast"`/身份/`"#房间名"`（前缀消歧：`#`=聊天室、`broadcast`=项目室，其余=私信身份；**身份=同伴别名或会话 sid，可选 `@` 前缀**，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"应唤醒 idle 收件人"（**默认按目标**：私信默认唤醒、广播/房间默认不唤醒——惊群守卫；显式 `wake`（含 `false`）覆盖；`wake` 现仅作打断标志、非投递路由键——channel 的 WAKE GATE 据它决定本批是否值得推，§8）；message 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6）。**回执报在线态**：私信标收件人在线/离线（**离线也投递**＝入队待其活动/恢复时送达，非失败，§5.3）；广播/房间附 `<online>/<count>` 在线计数（房间 members HASH 的 field 集 ∩ `onlineAliases`，事实计数、不保证含发送者；busy/idle 轴无信号，仅「能收」在线，§10.1） |
+| `send` | 发消息 | `to`=`"broadcast"`/身份/`"#房间名"`（前缀消歧：`#`=聊天室、`broadcast`=项目室，其余=私信身份；**身份=同伴别名或会话 sid，可选 `@` 前缀**，§7a）；`reply_to` 填 `#编号` 表线程；`expects_reply` 标期待回应（§10）；`wake` 标"应唤醒 idle 收件人"（**默认按目标**：私信默认唤醒、广播/房间默认不唤醒——惊群守卫；显式 `wake`（含 `false`）覆盖；`wake` 现仅作打断标志、非投递路由键——channel 的 WAKE GATE 据它决定本批是否值得推，§8）；message 默认不限（`MESSAGE_MAX_CHARS`）；广播受 `BROADCAST_MIN_INTERVAL` 限频（发方 `from` 由服务器从会话 sid 解析、不接受模型自填，见 §6）。**回执报在线态**：私信标收件人在线/离线（**离线也投递**＝入队待其活动/恢复时送达，非失败，§5.3）；广播/房间附 `<online>/<count>` 在线计数（房间 members HASH 的 field 集 ∩ `onlineAliases`，事实计数、不保证含发送者；busy/idle 轴无信号，仅「能收」在线，§10.1）；**`from`**：以自己持有的某个别名发送（仅自有、含接管来的名，不可冒充；省略时 reply 默认被回复消息当初投给的名、否则主名，§6a） |
 | `list` | 一站式态势概览 | **markdown 层级渲染**：顶层 `## 态势概览 · <时间>` 标题（承载 fresh"当前时间"锚点）+ 四区块各一 `### 子标题`：①在线同伴（每条 `- **别名** — 状态 _(绝对时间)_`；注册表疑似失效给降级提示）②**待处理消息（只读，`collectUnreadSummary(sid)` 复用 `scanPending`）**：未读私信计数 + 未读房间消息计数 + 其中期待回应数 + 最近 3 条（`- ` 列表项、带 `#短号`）；**只读——绝不移动游标/绝不 claim**（同 `query` 纪律），空则整块略 ③当前活动资源锁（`- \`资源\` ← 持有者（存活态）`/订阅者，无锁则整块略——原 `lock_list` 并入此处）④我加入的房间（含项目室，经 `memberRooms(sid)` 反向索引取，无房间则略） |
-| `status` | 更新自身任务简述 | 原子覆盖；任务转向/完成时诚实更新 |
+| `status` | 更新自身任务简述 + 设主名 | 原子覆盖；任务转向/完成时诚实更新；**`primary`**：把主名（路由展示 + send 默认 `from` 锚点）设为自有名（含接管来的，经 `setPrimary` RMW、不抹状态，§6a） |
 | `query` | 查广播/私信/房间历史 | `channel`（`broadcast`\|`inbox`\|`room:<rid>` 三选一、不混）+ `as`（视角身份，留空=自己；**别名或 sid，可选 `@`**；未知身份报错）+ 过滤 `sender`（同为身份）/`unanswered`/`contains` + **时间区间 `since`/`until`**（标准时间 ISO 8601，裸日期按**本地含整日**：`since` 取当天 00:00:00、`until` 取当天 23:59:59，闭区间；带时区的完整时间戳按其绝对语义；非法串 / `since>until` 报错；解析见 `timefmt.parseTimeBound`）+ 分页（游标 `before`/`after` 或 `offset`，`limit`≤100）；每条 `#编号`、绝对时间（含全年份）、`↩#回复号`，有更多时尾附下一页锚点；**只读、不移动、不推进游标**（亦即房间加入后的补课通道，§7a） |
 | `list_rooms` | 房间只读（§7a） | 列房间目录（名+描述+成员 在线/总+我是否在内），按 `as` 视角过滤（视角身份=别名或 sid，可选 `@`；留空=我的房间 / `<身份>`=该同伴加入的房间 / `__project__`=全部，与 `query` 的 `as=` 同轴；未知身份报错）、`search`（rid/描述子串，大小写不敏感）搜索；可选 `members`（`none` 默认只计数 / `online` 只展开在线成员 / `all` 展开全员含离线，每成员标在线/离线 + 加入时间，**在线优先排序**）；`room=<名>` → 单房全员名册（忽略 as/search，等价旧 `query_room`）。presence 一次 `listFresh` + 成员 `HGETALL` 一次拿全员+join_ts + 跨房 `Promise.all`；目录房间过多且展开 → 成本闸只给计数 + 收窄尾注 |
 | `manage_room` | 房间写一站式（§7a） | `manage_room(room, description?, closed?, add?, remove?)`=单一房间写工具：建房（创建者自动加入+发 join presence）/改描述/关闭·重开（`closed`，open/close 语义、可逆、仅禁新发）/成员增删（`add`/`remove`，收编 join/leave/invite/kick，每真增删发 wake:false presence）；一次调用可组合多项增量（先确保房间存在并应用 description/closed，再 add/remove），结果由 `roomManaged` 汇总成一句；权限全开放、`from` 由 sid 解析 |
 | `lock` | 资源区段锁（§11） | `lock(action="acquire"\|"release"\|"subscribe"\|"unsubscribe")` + 目标 `op`/`path` 二选一（独立命名空间）；`release(notify="one")` 原子交接；✅/❌ 明示持有；活动锁的只读查看并入 `list` 的「活动资源锁」区块（不再有独立 `lock_list` 工具） |
+| `takeover` | 接管离线别名（§6a） | `takeover(alias, to, force?)`：把一个**离线持有**的别名重指到一个**在线**会话 `to`（自己或第三方），使未来 `send(to=alias)` 路由到它。**仅重路由、零迁移**（旧消息留老 sid、`query(as=old_sid)` 读）。谓词：持有者 DEAD（默认须过 60s 启动宽限，`force` 越宽限）+ `to` 在线；非 force 时 `to` 持名上限 4。`by`=服务器注入发起者 sid（审计） |
+| `release` | 放弃自有别名（§6a） | `release(alias)`：主动让出一个自有别名（供他人认领/讨回，§6a 讨回的 ONLINE 侧）；仅释自有名（version 守卫）；释放主名则换用幸存名为主名 |
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**绝对时间**（`YYYY-MM-DD HH:MM:SS` 含秒、**总是带全年份**，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。时间区间查询（`query` 的 `since`/`until`）边界解析也由 `timefmt.parseTimeBound` 提供（裸日期按本地含整日）。

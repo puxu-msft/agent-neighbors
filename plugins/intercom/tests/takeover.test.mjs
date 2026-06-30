@@ -182,3 +182,25 @@ t('防脑裂：resume 后本会话在线，其名不可被并发接管（beat-fi
   const r = await takeoverAlias({ alias: 'mine', toSid: 'sB', by: 'sB', force: true })
   assert.deepEqual(r, { ok: false, reason: 'holder_active' }, 'resume 后 A 在线 → 其名不可被夺（对账窗口受保护）')
 })
+
+// ── Phase 7：端到端生命周期（接管→重路由→族谱/审计→原主 resume 改名+通知；过去消息留老 sid 可读） ──
+t('端到端：离线 worker 被接管 → 路由/族谱/原主 resume 对账 + 旧消息留老 sid', async () => {
+  await registerActive('boss', 'sB')          // 接管者 B 在线
+  await holdNames('sW', 'worker')              // worker 会话 sW 持 worker(主名)
+  await getMessageStore().post({ kind: 'inbox', sid: 'sW', box: 'new' }, // sW 离线前的一条未读
+    { id: '01OLDMSG0000000000000000XX', ts: new Date().toISOString(), from: 'jade-owl', from_sid: 's9', to: 'worker', body: '旧任务' })
+  await seedBeatKey('sW', 1000)                // sW 离线
+  // B 接管 worker（force 越宽限）
+  assert.equal((await takeoverAlias({ alias: 'worker', toSid: 'sB', by: 'sB', force: true })).ok, true)
+  assert.equal((await A().read('worker')).sid, 'sB', '未来 send(to=worker) 路由到 B')
+  // 族谱（审计 + 定位老 sid）：worker 先 sW 后 sB
+  const hist = await A().listHistory('worker')
+  assert.equal(hist[0].sid, 'sW'); assert.equal(hist.at(-1).sid, 'sB'); assert.equal(hist.at(-1).by, 'sB')
+  // 过去消息**零迁移**：仍在老 sid(sW) 信箱、可经 query(as=sW)/读 sW 信箱取得（spec §4）
+  assert.equal((await getMessageStore().list({ kind: 'inbox', sid: 'sW', box: 'new' })).some((m) => m.body === '旧任务'), true, '旧消息留 sW 信箱不迁移')
+  // 原主 sW resume → worker 被夺 → 改新名 + 自己信箱被夺通知
+  const newName = await ensureSessionRegistered('sW')
+  assert.notEqual(newName, 'worker', 'sW 被夺主名 → 换新名')
+  assert.ok(!(await S().getNames('sW'))['worker'], 'worker 从 sW names 清')
+  assert.ok((await getMessageStore().list({ kind: 'inbox', sid: 'sW', box: 'new' })).some((m) => /被接管/.test(m.body)), 'sW 收到被夺通知')
+})

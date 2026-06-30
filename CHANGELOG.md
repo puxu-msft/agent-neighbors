@@ -379,3 +379,23 @@
 
 ### Removed
 - **`query_room` 工具**（能力折入 `list_rooms({room, members})`；`allowed-tools`/工具注册/文档同步去除，工具数 8→7）。
+
+## 别名接管 `takeover`/`release` · 1 sid:N alias · 版本族谱审计（06-30）
+
+设计见 [`docs/archive/specs/2026-06-25-alias-takeover-design.md`](docs/archive/specs/2026-06-25-alias-takeover-design.md)；机制见 [ARCHITECTURE §6a](docs/ARCHITECTURE.md)。一次研讨 + 两轮三路对抗审查 + 一致性审计定稿，7 阶段 TDD 落地（工具数 7→9）。
+
+### Added
+- **`takeover(alias, to, force?)` 工具**：把一个**离线持有**的别名重指到一个**在线**会话（自己或第三方），使未来 `send(to=alias)` 路由到它。**仅重路由、零迁移**——旧消息留老 sid 信箱、`query(as=old_sid)` 读。谓词：持有者 DEAD（默认须过 60s 启动宽限，`force` 越宽限）+ `to` 在线门 + self no-op + 单发不循环 + 非 force 持名上限 4。在线持有者**绝不可夺**（即便 force）。
+- **`release(alias)` 工具**：主动让出一个自有别名（讨回的 ONLINE 侧）；version 守卫仅释自有名。
+- **1 sid:N alias**：会话除主名外可持多名；`names` 子键 `session:self:<sid>:names`（独立 HASH，field=名→`{acquired_ts, source, by, version}`，`source`∈system/taken/transferred）。
+- **`send` 加 `from`**：以自己持有的某个别名发送（仅自有、含接管来的，不可冒充；reply 默认被回复消息的 `.to`、否则主名）。
+- **`status` 加 `primary`**：把主名设为自有名（经 `setPrimary` RMW、不抹状态文本）。
+- **版本族谱（=历史+审计，持久）**：每别名一条 append-only `aliases:hist:<name>`（在 claim/preempt 同 EVAL 内 RPUSH `{version,sid,ts,by}` + LTRIM 200，`by`=服务器注入发起者 sid）；不随别名/会话 GC 删，与消息 30 天断崖解耦。
+- `AliasStore`：`preempt`/`claimIfAbsent` 含族谱、新增 `reaffirm`（不涨版 CAS）/`listHistory`；`SessionStore`：`names` HASH 端口 + `setPrimary`（RMW 保状态）。
+
+### Changed
+- **resume 1:N 对账（`registerSession` 重写）**：先 beat 标 ONLINE（防对账窗口被并发 takeover 夺名脑裂），再逐名 version-CAS `reaffirm`——被夺名 HDEL + 写本会话信箱「被夺通知」（只通知本人、不广播）；主名被夺则幸存名转正、全无则补新名（≥1 名不变量）。
+- **`send` 在线判定改按持有者 sid**（`aliveStateBySid(toSid)`，非 `onlineAliases` 主名集扫描）→ 被接管名的回执也正确报在线。
+
+### Security
+- takeover 授予发起者对该离线别名所有**未来** p2p 私信的重路由+截获（intercept-future，区别于 `query(as=)` 读旧信的 read-past）——信任仓库模型下接受，以版本族谱（`by` + version→sid）审计兜底；`from`/`by` 恒服务器注入真实 sid、不可冒充。
