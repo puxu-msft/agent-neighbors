@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# claude-remote-3rd/ingress/probe.sh — 黑盒自举的 oracle:按需从 claude 二进制抽协议上下文。
-# 薄封装 ../notify-mechanism/scripts/ctx.sh。
+# claude-remote-3rd/ccr-ingress/probe.sh — 黑盒自举的 oracle:按需从 claude 二进制抽协议上下文。
+# 薄封装 ../../exp/notify-mechanism/scripts/ctx.sh。
 #   用法: ./probe.sh '<字面串>' [窗口字节]
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-CTX="${HERE}/../notify-mechanism/scripts/ctx.sh"
+CTX="${HERE}/../../exp/notify-mechanism/scripts/ctx.sh"
 
 # 默认指向当前装着的最新 claude 原生二进制(可用 BINARY= 覆盖)
 if [[ -z "${BINARY:-}" ]]; then

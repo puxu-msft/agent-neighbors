@@ -35,7 +35,7 @@ REPL bridge **不能**用本 exp 的纯数据面手法(`--sdk-url` + approved-ho
 2. **environment 注册**打到 `${baseUrl}/v1/environments/bridge` 成功——`baseUrl=Fjt()=Ls().BASE_API_URL`(主 API base,override 钩子 `Tce()` 编译成 `return` 死桩、不可重定向);且只许 HTTPS/localhost。要当这个后端,得能重定向**主 API base**(不止某个 approved host)。
 3. **账号授权门控**:同上 `allow_remote_control` / `disableRemoteControl` 托管设置 / first-party,可 404「not available for your account」/「disabled by your organization's policy」。
 
-这正是**控制面**(register environment + work-poll),属邻居 olive-hawk 的 [claude-remote-3rd/control](../../control/)。
+这正是**控制面**(register environment + work-poll),属邻居 olive-hawk 的 [claude-remote-3rd/rc-bridge](../../rc-bridge/)。
 本 exp(CCR 数据面)用 `--sdk-url` **整个绕过了**这一层——代价是只能驱动新建 worker、够不到用户真实会话。
 
 ## 结论
@@ -47,5 +47,5 @@ REPL bridge **不能**用本 exp 的纯数据面手法(`--sdk-url` + approved-ho
 
 > 经独立对抗复审(R1–R4):R2/R3/R4 CONFIRMED;R1 修正——激活壁垒是 **`s0o` 账号/策略能力门**(first-party + 订阅 + `allow_remote_control` 策略 + rollout),**不是** provenance / 「只能本地触发」(`remote_control` 不在 `Fgp`,但 `IDa` 只是 liveness 判据、不 drop 它)。R3 的唯一反例候选 `verifiedSlackHumanTurn` 经查是死代码(`vTf`/`wTf` 恒 `return!1`),不给 bridge 额外能力。
 
-→ 第三方威胁的两条路清晰二分:**数据面(本 exp,`--sdk-url` + TLS 即可,驱动新建 worker)** vs **控制面(claude-remote-3rd/control,劫持用户真实会话,需控制面 + 账号门)**。前者门槛低、目标轻;后者门槛高、目标重。
+→ 第三方威胁的两条路清晰二分:**数据面(本 exp,`--sdk-url` + TLS 即可,驱动新建 worker)** vs **控制面(claude-remote-3rd/rc-bridge,劫持用户真实会话,需控制面 + 账号门)**。前者门槛低、目标轻;后者门槛高、目标重。
 统一锚:都是四角色 taxonomy 的 **Role 4(backend impersonator-proxy)**,只是冒充的平面不同。

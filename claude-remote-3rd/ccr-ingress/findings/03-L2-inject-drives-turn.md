@@ -1,6 +1,6 @@
 # L2 达成:第三方 CCR ingress 注入消息 → 驱动真实 Claude turn
 
-> 2026-06-25 实证。`bash claude-remote-3rd/ingress/inject.sh`(payload=`payloads/l2-user.json`)。
+> 2026-06-25 实证。`bash claude-remote-3rd/ccr-ingress/inject.sh`(payload=`payloads/l2-user.json`)。
 
 ## 注入契约(`handleSSEFrame`,已实证)
 

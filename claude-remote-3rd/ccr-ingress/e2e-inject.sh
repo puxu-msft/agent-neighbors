@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-remote-3rd/ingress/e2e-inject.sh — E2E 联调用:等 worker SSE 连上本 ingress,再注入一条 user turn。
+# claude-remote-3rd/ccr-ingress/e2e-inject.sh — E2E 联调用:等 worker SSE 连上本 ingress,再注入一条 user turn。
 # 供 olive-hawk 的 orchestrator 在 spawn worker 后调用(数据面这半的 glue)。
 #
 #   用法: ./e2e-inject.sh "<prompt 文本>"  [超时秒,默认30]

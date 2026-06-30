@@ -4,7 +4,7 @@
 
 ## L1 结果(绿)
 
-`bash claude-remote-3rd/ingress/l1.sh` → worker(真 `claude` 2.1.181)连上 `wss://claude-staging.fedstart.com:8788`, `Bearer poc-token` no-op 鉴权通过,持续 ~22s 与我们对话直到 timeout(非被拒即退)。证明:
+`bash claude-remote-3rd/ccr-ingress/l1.sh` → worker(真 `claude` 2.1.181)连上 `wss://claude-staging.fedstart.com:8788`, `Bearer poc-token` no-op 鉴权通过,持续 ~22s 与我们对话直到 timeout(非被拒即退)。证明:
 
 - `--sdk-url` 主机白名单 `jFl/gHf` 旁路成立:**approved host + 自签 TLS(`NODE_EXTRA_CA_CERTS`)** 即可。
 - 我们就是 ingress → 鉴权随便给。L1 connect + worker 注册/上报齐活。
