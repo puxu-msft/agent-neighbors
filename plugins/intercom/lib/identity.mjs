@@ -79,6 +79,15 @@ async function registerSession(sid) {
     version = picked.version
   }
   await writeSelf(sid, alias, version) // 原子登记身份(含 version)+ 即时 beat_ts（首登记建/resume 刷新 → 会话即刻可寻址/上线）。
+  // Phase 2（takeover）：确保主名进 names HASH（source:system）。1 sid:N alias 下 names HASH 是会话的全量名册;
+  // 系统分配的主名以 source:system 入册。**幂等**——已在则不覆盖（保留原 acquired_ts，resume 不漂移)。
+  // 注：resume-被占改新名时,旧名残留字段由 Phase 4 的 resume 重申(reaffirm 失败即 HDEL)清,此处不管。
+  try {
+    const store = getSessionStore()
+    if (!(await store.hasName(sid, alias))) {
+      await store.setName(sid, alias, { acquired_ts: new Date().toISOString(), source: 'system', by: sid, version })
+    }
+  } catch { /* names 写失败不阻塞注册（自愈语义；下次 register 补） */ }
   try { await joinProjectRoom({ sid, alias }) } catch {} // 自动加入项目室 __project__（幂等；真新增才发 presence/写基线）。
   return alias
 }

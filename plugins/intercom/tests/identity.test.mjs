@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateAlias, writeSelf, readSelf, aliasForSession, resolveAlias, ensureSessionRegistered, resolveIdentity } from '../lib/identity.mjs'
 import { ADJECTIVES, ANIMALS } from '../lib/aliases.mjs'
-import { getAliasStore, getRoomStore, __resetStores } from '../lib/storage/index.mjs'
+import { getAliasStore, getRoomStore, getSessionStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { PROJECT_RID } from '../lib/room.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
@@ -149,3 +149,25 @@ t('⑤ resolveAlias 短轮询命中在途 SessionStart 记录则不自愈（快�
   assert.equal((await claimsForSid(sid)).length, 1, '未触发额外认领')
 })
 
+
+// ── Phase 2（takeover）：registerSession 把主名写进 names HASH（source:system） ──
+t('ensureSessionRegistered 把主名写进 names HASH（source:system, version, by=自己）', async () => {
+  const sid = 's-names-1'
+  const alias = await ensureSessionRegistered(sid)
+  const names = await getSessionStore().getNames(sid)
+  assert.ok(names[alias], '主名在 names HASH')
+  assert.equal(names[alias].source, 'system')
+  assert.equal(names[alias].by, sid)
+  assert.equal(typeof names[alias].version, 'number')
+  assert.ok(names[alias].acquired_ts, '带 acquired_ts')
+})
+t('resume 不漂移 acquired_ts（幂等，已在则不覆盖）', async () => {
+  const sid = 's-names-2'
+  await ensureSessionRegistered(sid)
+  const alias = await aliasForSession(sid)
+  const ts1 = (await getSessionStore().getNames(sid))[alias].acquired_ts
+  await new Promise((r) => setTimeout(r, 5))
+  await ensureSessionRegistered(sid) // resume
+  const ts2 = (await getSessionStore().getNames(sid))[alias].acquired_ts
+  assert.equal(ts2, ts1, 'acquired_ts 不随 resume 漂移')
+})
