@@ -34,6 +34,11 @@ const selfKey = (sid) => `${redisPrefix()}session:self:${sid}`
 // beat 子键 session:self:<sid>:beat（裸服务端 epoch-ms 数值）。注意：它落在 `session:self:*` glob 下，
 // 故 listFresh/listSelf 的 SCAN 须把它从 self 键集排除（见 selfSidFromKey 的结构化分区）。
 const beatKey = (sid) => `${redisPrefix()}session:self:${sid}:beat`
+// names 子键 session:self:<sid>:names（takeover：1 sid:N alias 的「自己持有的名册 + 每名元数据」HASH，
+// field=别名 → JSON `{acquired_ts, source, by, version}`，spec §2）。**与 beat 子键同待遇**：落在
+// `session:self:*` glob 下、由 selfSidFromKey 的「余串含 ':' ⟺ 非 self 主键」规则自动排除出 self 主键 SCAN。
+// 独立 HASH 键（非嵌 self 主记录）→ 可被第三方 takeover 原子 HSET 单字段写、不与持有者的 status/beat RMW 抢。
+const namesKey = (sid) => `${redisPrefix()}session:self:${sid}:names`
 const selfScanPrefix = () => `${redisPrefix()}session:self:`
 // SCAN `session:self:*` 同时命中 self 主键(`…self:<sid>`)与 beat 子键(`…self:<sid>:beat`)。
 // 结构化分区：剥掉 selfScanPrefix 后，self 主键的余串 = sid（sid 形态禁含冒号，见 SID_RE），
@@ -234,10 +239,39 @@ export function createRedisSessionStore() {
       }
       return out
     },
-    // purgeSelf：删 self 主记录 + beat 子键（两键；gcDeadSessions 的清理哨兵——最后删）。幂等。
+    // purgeSelf：删 self 主记录 + beat 子键 + names 子键（gcDeadSessions 的清理哨兵——最后删）。幂等。
     async purgeSelf(sid) {
       const c = await getRedisClient()
-      await c.del([selfKey(sid), beatKey(sid)])
+      await c.del([selfKey(sid), beatKey(sid), namesKey(sid)])
+    },
+
+    // ── names 子键 session:self:<sid>:names（takeover 1:N alias 名册，独立 HASH，field=别名 → 元数据）。──
+    // setName：原子 HSET 单字段（takeover 可由第三方写 to 的 names，不与 to 的 self 主记录 RMW 抢）。
+    // meta = { acquired_ts, source, by, version }。
+    async setName(sid, name, meta) {
+      const c = await getRedisClient()
+      await c.hSet(namesKey(sid), name, JSON.stringify(meta))
+    },
+    // delName：HDEL 单字段（resume 剔除被夺名 / release 主动送出）。幂等。
+    async delName(sid, name) {
+      const c = await getRedisClient()
+      await c.hDel(namesKey(sid), name)
+    },
+    // getNames：HGETALL → { 别名: {acquired_ts, source, by, version} }（presence 展示、resume 重申、自见来源）。
+    async getNames(sid) {
+      const c = await getRedisClient()
+      const map = await c.hGetAll(namesKey(sid))
+      const out = {}
+      for (const [name, s] of Object.entries(map ?? {})) {
+        try { out[name] = JSON.parse(s) } catch { continue }
+      }
+      return out
+    },
+    // hasName：HEXISTS（send(from=) 校验「该名是否自有」，O(1)）。
+    async hasName(sid, name) {
+      const c = await getRedisClient()
+      const r = await c.hExists(namesKey(sid), name)
+      return r === true || r === 1
     },
 
     // ── status（阶段3：并入 self 主记录的 status_text/status_ts 字段，无独立键）。──
