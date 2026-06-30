@@ -1,11 +1,20 @@
 # Managed Agents and ACP — the hosted/remote backend path
 
+> **STATUS (2026-06-30): Form C is IMPLEMENTED and proven end-to-end.** The MA-backed ACP driver
+> ships in [`../src/driver/managed-agents.ts`](../src/driver/managed-agents.ts) (selected via
+> `CLAUDE_ACP_BACKEND=managed-agents`); the permission control plane it depends on is the
+> `requires_action` machine in [`../../managed-agents-api/cloud-driver/session.ts`](../../managed-agents-api/cloud-driver/session.ts).
+> The full 3-deep stack (editor → ACP → adapter → managed-agents-api → real claude) is verified by
+> [`../scenarios/ma-e2e.mjs`](../scenarios/ma-e2e.mjs), including the tool-permission round-trip and
+> (backend + adapter halves) client-implemented custom tools. The analysis below is preserved as the
+> design rationale.
+
 > Architecture/protocol analysis (not reverse-engineering). Where **Cloud Managed Agents** (Anthropic's
 > hosted `/v1/sessions` wire) sits relative to **ACP** and to this project, and how the two relate.
 > Companion to [`../../../exp/cc-internals/reports/acp-relationship.md`](../../../exp/cc-internals/reports/acp-relationship.md)
 > (ACP ↔ local stream-json) — this doc adds the **third edge: ACP ↔ Managed Agents**. MA facts are from
 > the extracted `/claude-api` docs (`refs/claude-code-2.1.175/managed-agents-docs/`, local-only) and a
-> working local MA backend in [`../../sessions/`](../../sessions/) that the official
+> working local MA backend in [`../../managed-agents-api/`](../../managed-agents-api/) that the official
 > SDK drives end-to-end.
 
 ## TL;DR
@@ -21,7 +30,7 @@
   API** with cloud-infra primitives ACP has no concept of.
 - For this project that means a **third backend path**: a `claude-acp` agent that, instead of (or
   besides) spawning a local binary, drives a Managed Agents session (`client.beta.sessions.*`). And
-  because [`../../sessions/`](../../sessions/) is a local server that *speaks the MA
+  because [`../../managed-agents-api/`](../../managed-agents-api/) is a local server that *speaks the MA
   wire but executes via local stream-json*, the whole stack can be stood up on one machine, three
   protocols deep.
 
@@ -75,7 +84,7 @@ issues `session/request_permission` (or the custom-tool round-trip) and the ACP 
 row, and only `end_turn`/`retries_exhausted` are genuine ACP turn-terminators.
 
 (Pinning MA's `stop_reason` to the object `{type:"end_turn"}` — *not*
-the bare string the binary emits — was a real fidelity point in the `claude-remote-3rd/sessions` backend; it
+the bare string the binary emits — was a real fidelity point in the `claude-remote-3rd/managed-agents-api` backend; it
 lands exactly on ACP's `end_turn`.)
 
 ## What's genuinely different (not just transport)
@@ -112,9 +121,9 @@ A `claude-acp` agent whose backend is a **Managed Agents session** instead of a 
   rich data into ACP + `_meta`.
 - **Cost:** remote, proprietary, beta, version-fragile; per-turn billing draws your org limits.
 
-### The three-layer local stack (via `claude-remote-3rd/sessions`)
+### The three-layer local stack (via `claude-remote-3rd/managed-agents-api`)
 
-[`../../sessions/`](../../sessions/) is a local server that speaks the **MA wire**
+[`../../managed-agents-api/`](../../managed-agents-api/) is a local server that speaks the **MA wire**
 (`/v1/sessions` + SSE, validated against the official SDK) but **executes via local `claude`
 stream-json**. So Form C can run entirely offline-of-Anthropic-cloud:
 
@@ -123,14 +132,14 @@ Editor (ACP client)
    ⇅  ACP / JSON-RPC stdio                 ← portable, stable
 claude-acp agent  (Form C: MA-backed)
    ⇅  /v1/sessions + SSE  (baseURL→local)  ← Managed Agents wire (this doc)
-claude-remote-3rd/sessions backend
+claude-remote-3rd/managed-agents-api backend
    ⇅  stream-json + control                ← proprietary, richest  (exp/cc-internals)
 claude binary
 ```
 
 This is the literal "three protocols stacked." It's useful as: a **test/mocking substrate** (drive an
 ACP agent against a deterministic local MA backend, no cloud cost), a **governance seam** at the MA
-altitude (sit between an MA client and execution — exactly what the `claude-remote-3rd/sessions` server is), or
+altitude (sit between an MA client and execution — exactly what the `claude-remote-3rd/managed-agents-api` server is), or
 a path to **swap local↔cloud execution** behind one ACP face by repointing `baseURL`.
 
 ## Three interception altitudes (extends `acp-relationship.md`'s two)
@@ -141,7 +150,7 @@ a path to **swap local↔cloud execution** behind one ACP face by repointing `ba
 - **ACP** — cross-vendor governance/portability (same seam for any ACP agent).
 - **Managed Agents `/v1/sessions`** — Claude-hosted-fleet governance: session lifecycle, per-model
   usage/cost, custom-tool and permission (`requires_action`) gating, **without** the binary's
-  version-fragility. The `claude-remote-3rd/sessions` server *is* an example of sitting on this seam.
+  version-fragility. The `claude-remote-3rd/managed-agents-api` server *is* an example of sitting on this seam.
 - **stream-json** — deepest Claude-internal telemetry (38 `system` subtypes, `hook_callback`, tengu,
   `total_cost_usd`); most fragile.
 
@@ -152,8 +161,8 @@ Agents; last-mile Claude-internal depth → stream-json.** Permission-gating is 
 
 - [`../../../exp/cc-internals/reports/acp-relationship.md`](../../../exp/cc-internals/reports/acp-relationship.md)
   — ACP ↔ stream-json (the local-binary edge; concept map + stacking).
-- [`../../sessions/`](../../sessions/) — working local MA backend (official-SDK
-  validated) + [`reverse-engineering/managed-agents-third-party-server.md`](../../sessions/reverse-engineering/managed-agents-third-party-server.md)
+- [`../../managed-agents-api/`](../../managed-agents-api/) — working local MA backend (official-SDK
+  validated) + [`reverse-engineering/managed-agents-third-party-server.md`](../../managed-agents-api/reverse-engineering/managed-agents-third-party-server.md)
   (the four third-party-server roles; MA endpoints/events/auth).
 - [`design.md`](design.md) — the Form A / Form B / hybrid framing this extends with Form C.
 - MA wire source of truth: `refs/claude-code-2.1.175/managed-agents-docs/MA-*.md` (local-only).

@@ -34,7 +34,9 @@ Three vertical pillars, each with horizontal layers (spec §2). Dependencies poi
 |---|---|---|---|
 | [`ccr-ingress/`](ccr-ingress/) | **PILLAR 1 — CCR data plane** — the worker session-ingress (SSE in + POST out) | `src/` (transport · protocol · driver · spawn) · `src/capabilities/` (tool-MITM · mcp-inject · hooks) · `bin/` | Bun |
 | [`rc-bridge/`](rc-bridge/) | **PILLAR 2 — RC bridge** — environment register + work-poll; run whole = standalone RC server | `engine/` (work-queue · lifecycle · state · persistence) · `api/` (RC-native HTTP + operator surface) · `broker/` (poll→spawn glue) | Bun |
-| [`managed-agents-api/`](managed-agents-api/) | **PILLAR 3 — public Managed Agents `/v1/sessions` API** | `core/` (persisted catalog) · `routes/` (2026-04 handlers) · `api-compat/` (version-negotiation seam) · `cloud-driver/` (in-proc claude) · `bridge-driver/` (delegate to `rc-bridge`) | Bun |
+| [`managed-agents-api/`](managed-agents-api/) | **PILLAR 3 — public Managed Agents `/v1/sessions` API** | `core/` (persisted catalog) · `routes/` (2026-04 handlers) · `api-compat/` (version-negotiation seam) · `cloud-driver/` (in-proc claude — now carries the **permission/custom-tool control plane**: `requires_action`/`user.tool_confirmation` + custom-tool MCP) · `bridge-driver/` (delegate to `rc-bridge`) | Bun |
+
+> **Form C (2026-06-30):** [`acp-adapter/`](acp-adapter/) (the ACP↔Claude adapter) can now use `managed-agents-api/` as its execution backend (`CLAUDE_ACP_BACKEND=managed-agents`) — see [ROADMAP](ROADMAP.md) "Shipped" and [`acp-adapter/docs/managed-agents-and-acp.md`](acp-adapter/docs/managed-agents-and-acp.md). This is why `cloud-driver/` gained the permission/custom-tool control plane above.
 
 ## Execution-location spectrum / 执行位置谱系
 

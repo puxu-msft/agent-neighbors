@@ -122,10 +122,26 @@ Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk
   **orphan-subprocess reaping on WS disconnect** (a known WSL failure mode — see neighbors
   exit-on-disconnect), backpressure (per-tenant WS buffers), resource caps, token validation/rotation.
 
-## Drivers (Managed-Agents / Local-MA) — deferred abstraction
-The pluggable `Driver` interface is **derived from a 2nd working backend, not designed up front**
-(Local-SDK callback-permission vs MA async `requires_action` don't share a clean signature; MA is
-beta). Form C analysis: [`managed-agents-and-acp.md`](managed-agents-and-acp.md).
+## Drivers (Managed-Agents / Local-MA) — SHIPPED (2026-06-30)
+The pluggable `Driver` interface was derived from a 2nd working backend (not designed up front) and
+now ships: `LocalSdkDriver` ([`../src/driver/local-sdk.ts`](../src/driver/local-sdk.ts)) +
+`ManagedAgentsDriver` ([`../src/driver/managed-agents.ts`](../src/driver/managed-agents.ts)), selected
+by `CLAUDE_ACP_BACKEND` ([`../src/driver/config.ts`](../src/driver/config.ts)). The Local-SDK
+callback-permission vs MA async `requires_action` signature mismatch was reconciled by a shared
+`ResolvePermission` (the existing `createCanUseTool`, reused — no duplicated permission mapping): the
+local driver passes it to the SDK `canUseTool`; the MA driver invokes it out-of-band on
+`requires_action` and replies with `user.tool_confirmation` (fail-closed when an input rewrite can't
+ride MA's `user.tool_confirmation`). Custom (client-implemented) tools ride the same gate via
+`agent.custom_tool_use` → a client-tool registry/executor ([`../src/driver/client-tools.ts`](../src/driver/client-tools.ts))
+→ `user.custom_tool_result`. The required permission/custom-tool control plane was the part
+`managed-agents-api` had descoped in its PoC and is now built there too. Form C analysis +
+realized-status: [`managed-agents-and-acp.md`](managed-agents-and-acp.md). 3-deep E2E:
+[`../scenarios/ma-e2e.mjs`](../scenarios/ma-e2e.mjs).
+
+Remaining seams (documented, not blocking): wiring a concrete editor's ACP-provided MCP tools into
+the client-tool registry; full `loadSession` history replay over MA (`getSessionMessages` returns raw
+MA events); `agent.thinking` text has no MA-spec carrier; the deny-resume path is fake-verified (allow
+is live-proven).
 
 ---
 

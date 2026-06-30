@@ -30,7 +30,9 @@ One session, multi-turn capable, happy path. Endpoints:
 
 The two GET-agent/GET-environment routes are cheap stubs that return the stored object; they hedge against the SDK resolving an agent version or retrieving a resource before the first turn (the review flagged these as a feasibility risk if missing).
 
-**Explicitly out of scope:** multiagent threads, outcomes/rubrics, custom tools, webhooks, vaults, memory stores, session resources (file/github mounts), deployments, the self-hosted *worker* model, `tool_confirmation` approval policies, `system.message` mid-session prompt updates, `DELETE` of sessions, agent versioning beyond a single implicit `version`. Unrecognized inbound event types →400 `invalid_request_error` (don't silently drop).
+**Explicitly out of scope:** multiagent threads, outcomes/rubrics, webhooks, vaults, memory stores, session resources (file/github mounts), deployments, the self-hosted *worker* model, `system.message` mid-session prompt updates, `DELETE` of sessions, agent versioning beyond a single implicit `version`. Unrecognized inbound event types →400 `invalid_request_error` (don't silently drop).
+
+> **Update (2026-06-30, Form C):** `tool_confirmation` approval policies and custom (client-implemented) tools are **no longer out of scope — both are now implemented** to support the MA-backed ACP adapter (Form C). The `can_use_tool` control wire is surfaced as `requires_action`/`user.tool_confirmation`, and client custom tools ride a control-channel sdk MCP server (`mcp_set_servers` → `agent.custom_tool_use`/`user.custom_tool_result`). Enabling argv: `--permission-prompt-tool stdio` (in `core/argv.ts`, proven by `scenarios/control-wire-gate.mjs`). See the requires_action state machine in `cloud-driver/session.ts`.
 
 ## 3. Architecture
 
@@ -110,7 +112,7 @@ Real `result` line (captured): `{"type":"result","subtype":"success","is_error":
 | `system` (init/hook) | — | structural; ignored (debug-logged) |
 
 **Synthesized `stop_reason` (CRITICAL — do not pass claude's string through).** MA `status_idle` carries a `stop_reason` **object** `{type, event_ids}` (MA-events-steering.md L168-180), not a string.
-The only semantically load-bearing value is `requires_action` (= blocked on a tool/confirmation; the documented idle-break gate is `status_idle && stop_reason?.type !== 'requires_action'`). For a normal text turn the session is *not* blocked, so translate emits `stop_reason: {type:"end_turn", event_ids:[]}` — any non-`requires_action` type satisfies the gate. The exact non-blocked `type` enum isn't named in the extracted docs; `end_turn` is provisional and **pinned against the SDK during implementation**. (Custom-tool `requires_action` flows are out of scope.)
+The only semantically load-bearing value is `requires_action` (= blocked on a tool/confirmation; the documented idle-break gate is `status_idle && stop_reason?.type !== 'requires_action'`). For a normal text turn the session is *not* blocked, so translate emits `stop_reason: {type:"end_turn", event_ids:[]}` — any non-`requires_action` type satisfies the gate. The exact non-blocked `type` enum isn't named in the extracted docs; `end_turn` is provisional and **pinned against the SDK during implementation**. (~~Custom-tool `requires_action` flows are out of scope.~~ **Update 2026-06-30:** permission *and* custom-tool `requires_action` flows are now implemented — see `cloud-driver/session.ts` and the §2 Form C update above.)
 
 **MA inbound event → claude stdin** (`translate.maToClaudeStdin`):
 
