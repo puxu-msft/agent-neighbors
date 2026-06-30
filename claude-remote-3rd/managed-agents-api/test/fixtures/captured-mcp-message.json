@@ -1,0 +1,93 @@
+[
+  {
+    "server_name": "acp-mcp",
+    "method": "initialize",
+    "message": {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {
+          "name": "claude-code",
+          "title": "Claude Code",
+          "version": "2.1.191",
+          "description": "Anthropic's agentic coding tool",
+          "websiteUrl": "https://claude.com/claude-code"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    }
+  },
+  {
+    "server_name": "acp-mcp",
+    "method": "initialize",
+    "message": {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {
+          "name": "claude-code",
+          "title": "Claude Code",
+          "version": "2.1.191",
+          "description": "Anthropic's agentic coding tool",
+          "websiteUrl": "https://claude.com/claude-code"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    }
+  },
+  {
+    "server_name": "acp-mcp",
+    "method": "notifications/initialized",
+    "message": {
+      "method": "notifications/initialized",
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "server_name": "acp-mcp",
+    "method": "notifications/initialized",
+    "message": {
+      "method": "notifications/initialized",
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "server_name": "acp-mcp",
+    "method": "tools/list",
+    "message": {
+      "method": "tools/list",
+      "jsonrpc": "2.0",
+      "id": 1
+    }
+  },
+  {
+    "server_name": "acp-mcp",
+    "method": "tools/list",
+    "message": {
+      "method": "tools/list",
+      "jsonrpc": "2.0",
+      "id": 1
+    }
+  },
+  {
+    "server_name": "acp-mcp",
+    "method": "tools/call",
+    "message": {
+      "method": "tools/call",
+      "params": {
+        "name": "acp_codeword",
+        "arguments": {},
+        "_meta": {
+          "claudecode/toolUseId": "toolu_01AAiofthU9ttnTNXkusRhYM",
+          "progressToken": 2
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 2
+    }
+  }
+]
