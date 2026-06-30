@@ -23,10 +23,15 @@ export {
 } from "./reducer/rewind.ts";
 export {
   createSessionManager,
+  createSessionManagerWithDriver,
   defaultAgentSdk,
   type AgentSdk,
   type SessionManager,
 } from "./session.ts";
+export { backendFromEnv, type BackendConfig, type BackendKind } from "./driver/config.ts";
+export { createLocalSdkDriver } from "./driver/local-sdk.ts";
+export { createManagedAgentsDriver } from "./driver/managed-agents.ts";
+export type { Driver, RunTurnParams, ResolvePermission } from "./driver/types.ts";
 export {
   buildPermissionRequest,
   mapPermissionOutcome,

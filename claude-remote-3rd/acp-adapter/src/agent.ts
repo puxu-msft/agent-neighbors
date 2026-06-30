@@ -2,20 +2,23 @@ import { PROTOCOL_VERSION, type Agent } from "@agentclientprotocol/sdk";
 import type { AuthenticateRequest, InitializeRequest, InitializeResponse } from "@agentclientprotocol/sdk";
 import { AGENT_NAME, AGENT_VERSION } from "./meta.ts";
 import { buildAgentCapabilities } from "./capabilities.ts";
-import { createSessionManager, defaultAgentSdk, type AgentSdk } from "./session.ts";
+import { createSessionManager, createSessionManagerWithDriver, defaultAgentSdk, type AgentSdk } from "./session.ts";
+import { backendFromEnv } from "./driver/config.ts";
+import { createManagedAgentsDriver } from "./driver/managed-agents.ts";
 import type { TurnConnection } from "./turn.ts";
 
 /**
- * The forked ACP agent: drives @anthropic-ai/claude-agent-sdk and maps its stream
- * to ACP through the deterministic reducer (see src/reducer/). This is the thin
- * I/O shell — the session lifecycle (newSession/prompt/cancel + gap-8
- * fork/resume) lives in {@link createSessionManager}, the mapping in the reducer.
- * It is validated end-to-end by the stdio smoke test (the live `query()` path
- * can't be covered in-process), so it is excluded from in-process coverage. `sdk`
- * is injectable so tests can stub the SDK fns.
+ * The forked ACP agent: maps an execution backend's stream to ACP through the deterministic reducer
+ * (see src/reducer/). This is the thin I/O shell — the session lifecycle (newSession/prompt/cancel +
+ * gap-8 fork/resume) lives in {@link createSessionManager}, the mapping in the reducer. The backend is
+ * chosen by {@link backendFromEnv}: the local Agent SDK by default, or a Managed-Agents `/v1/sessions`
+ * backend when CLAUDE_ACP_BACKEND=managed-agents. `sdk` is injectable so tests can stub the local SDK.
  */
 export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultAgentSdk): Agent {
-  const sessions = createSessionManager(connection, sdk);
+  const cfg = backendFromEnv();
+  const sessions = cfg.kind === "managed-agents"
+    ? createSessionManagerWithDriver(connection, createManagedAgentsDriver(cfg))
+    : createSessionManager(connection, sdk);
   return {
     initialize(_params: InitializeRequest): InitializeResponse {
       return {
@@ -26,7 +29,8 @@ export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultA
     },
 
     authenticate(_params: AuthenticateRequest): void {
-      // The local Claude CLI handles its own login; no ACP auth scheme in v1.
+      // No ACP auth scheme: the local Claude CLI handles its own login; the Managed-Agents backend's
+      // credentials (x-api-key / anthropic-beta) come from env (CLAUDE_ACP_API_KEY), not this call.
     },
 
     newSession: sessions.newSession,

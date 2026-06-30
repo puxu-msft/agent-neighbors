@@ -98,9 +98,15 @@ export function createSessionManager(
   connection: TurnConnection,
   sdk: AgentSdk = defaultAgentSdk,
 ): SessionManager {
-  // The injected AgentSdk is wrapped in the local driver; everything below talks to the Driver seam,
-  // so a Managed-Agents driver (B1) can replace it without touching the prompt/fork/load logic.
-  const driver: Driver = createLocalSdkDriver(sdk);
+  // Back-compat entry: wrap the injected local Agent SDK in a driver.
+  return createSessionManagerWithDriver(connection, createLocalSdkDriver(sdk));
+}
+
+/** The session lifecycle over any execution {@link Driver} (local SDK or Managed Agents). */
+export function createSessionManagerWithDriver(
+  connection: TurnConnection,
+  driver: Driver,
+): SessionManager {
   const sessions = new Map<string, Session>();
 
   function requireSession(sessionId: string): Session {
