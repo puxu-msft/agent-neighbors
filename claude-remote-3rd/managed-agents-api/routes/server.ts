@@ -1,5 +1,5 @@
 import { Store } from "../core/store";
-import { Session } from "../cloud-driver/session";
+import { Session, type CustomToolDecl } from "../cloud-driver/session";
 import { createBridgeDriver } from "../bridge-driver";
 import { makeIdGen } from "../core/ids";
 import { formatSse, heartbeat } from "../core/sse";
@@ -38,7 +38,7 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   };
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => void }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void> }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => void }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void> }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -241,7 +241,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         live.set(id, { kind: "bridge", subscribers, driver });
         return Response.json(obj);
       }
-      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink() });
+      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools: opts.customTools });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
       return Response.json(obj);
@@ -314,7 +314,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (events.length > LIMITS.eventBatch) return ERR(400, "invalid_request_error", `event batch exceeds ${LIMITS.eventBatch} events`);
       // Validate the whole batch before mutating/echoing/sending anything, so an invalid event late in the batch cannot partially apply earlier ones.
       for (const ev of events) {
-        if (!["user.message", "user.interrupt", "interrupt", "user.tool_confirmation"].includes(ev?.type))
+        if (!["user.message", "user.interrupt", "interrupt", "user.tool_confirmation", "user.custom_tool_result"].includes(ev?.type))
           return ERR(400, "invalid_request_error", `unsupported event type: ${ev?.type}`);
       }
       const echoedEvents: MaEvent[] = [];

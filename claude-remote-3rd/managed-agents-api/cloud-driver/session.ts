@@ -1,20 +1,39 @@
 import { claudeToMa, maToClaudeStdin } from "./translate";
 import type { MaEvent, PartialMaEvent, InboundEvent } from "../core/types";
 
+/** A client-implemented (custom) tool declaration, registered with claude as an sdk-type MCP server. */
+export type CustomToolDecl = { name: string; description?: string; inputSchema?: unknown };
+
 export type SessionOpts = {
   id: string;
   argv: string[];
   idGen: (p: "sevt") => string;
   now: () => string;
   onEvent: (e: MaEvent) => void;
+  /** Client-implemented tools to expose to the agent via a control-channel sdk MCP server (custom_tool). */
+  customTools?: CustomToolDecl[];
 };
+
+/** The sdk-type MCP server name under which client custom tools are registered (D0-proven). */
+const CUSTOM_SERVER = "acp-custom";
+
+/** Flatten content blocks (or a bare string) to text — for a custom-tool error message. */
+function textOfBlocks(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.filter((b: any) => b?.type === "text").map((b: any) => b.text ?? "").join("");
+  return "";
+}
+
+type Pending =
+  | { kind: "permission"; requestId: string; input: Record<string, unknown> }
+  | { kind: "custom"; requestId: string; jsonRpcId: unknown };
 
 export class Session {
   private child?: ReturnType<typeof Bun.spawn>;
   private stopped = false;
   private terminated = false;
-  /** MA event-id (of the agent.tool_use) -> the pending permission gate (claude request_id to answer + the tool input). */
-  private pending = new Map<string, { requestId: string; input: Record<string, unknown> }>();
+  /** MA event-id (of the agent.tool_use / agent.custom_tool_use) -> the pending gate to answer. */
+  private pending = new Map<string, Pending>();
   /** claude tool_use id (toolu_…) -> MA agent.tool_use event id (sevt_…), for tool_result + requires_action correlation. */
   private toolMap = new Map<string, string>();
   constructor(private opts: SessionOpts) {}
@@ -23,6 +42,21 @@ export class Session {
     this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env } });
     this.pump().catch((err) => this.fail(String(err)));
     this.watchExit();
+    if (this.opts.customTools?.length) this.registerCustomTools();
+  }
+
+  /** Register the client custom tools as an sdk-type MCP server over a stdin control_request (D0-proven). */
+  private registerCustomTools(): void {
+    this.writeStdin({
+      type: "control_request",
+      request_id: "acp-custom-register",
+      request: { subtype: "mcp_set_servers", servers: { [CUSTOM_SERVER]: { type: "sdk", name: CUSTOM_SERVER } } },
+    });
+  }
+
+  private writeStdin(obj: unknown): void {
+    this.child?.stdin.write(new TextEncoder().encode(JSON.stringify(obj) + "\n"));
+    void this.child?.stdin.flush();
   }
 
   private async watchExit() {
@@ -71,6 +105,10 @@ export class Session {
       await this.resolveConfirmation(event);
       return;
     }
+    if (event.type === "user.custom_tool_result") {
+      this.resolveCustomTool(event);
+      return;
+    }
     const line = maToClaudeStdin(event);
     if (line == null) return;
     if (!this.child) throw new Error("session not started");
@@ -85,11 +123,14 @@ export class Session {
     return ev.id;
   }
 
-  /** Process one parsed claude stdout line: gate permission control_requests; else translate + correlate ids. */
+  /** Process one parsed claude stdout line: gate permission control_requests; bridge custom-tool MCP
+   *  messages; else translate + correlate ids. */
   private handleLine(parsed: any): void {
-    if (parsed?.type === "control_request" && parsed.request?.subtype === "can_use_tool") {
-      this.handleCanUseTool(parsed);
-      return;
+    if (parsed?.type === "control_request") {
+      const sub = parsed.request?.subtype;
+      if (sub === "can_use_tool") { this.handleCanUseTool(parsed); return; }
+      if (sub === "mcp_message") { this.handleMcpMessage(parsed); return; }
+      return; // other control_requests (initialize, etc.) need no MA projection
     }
     for (const ev of claudeToMa(parsed)) this.emitCorrelated(ev);
   }
@@ -123,8 +164,39 @@ export class Session {
       eventId = this.emit({ type: "agent.tool_use", name: req.tool_name, input: req.input });
       this.toolMap.set(claudeToolId, eventId);
     }
-    this.pending.set(eventId, { requestId: line.request_id, input: req.input });
+    this.pending.set(eventId, { kind: "permission", requestId: line.request_id, input: req.input });
     this.emitRequiresAction();
+  }
+
+  /** A custom-tool MCP message from claude. The handshake (initialize/tools/list/notifications) is
+   *  answered locally; a `tools/call` is the client-fulfillment point — surfaced as agent.custom_tool_use
+   *  + requires_action, resolved by a later user.custom_tool_result. */
+  private handleMcpMessage(line: any): void {
+    const req = line.request ?? {};
+    const msg = req.message ?? {};
+    const id = msg.id;
+    if (msg.method === "initialize") {
+      this.respondMcp(line.request_id, { jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: req.server_name ?? CUSTOM_SERVER, version: "0.0.1" } } });
+      return;
+    }
+    if (msg.method === "tools/list") {
+      const tools = (this.opts.customTools ?? []).map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema ?? { type: "object", properties: {} } }));
+      this.respondMcp(line.request_id, { jsonrpc: "2.0", id, result: { tools } });
+      return;
+    }
+    if (msg.method === "tools/call") {
+      const eventId = this.emit({ type: "agent.custom_tool_use", name: msg.params?.name, input: msg.params?.arguments ?? {} });
+      this.pending.set(eventId, { kind: "custom", requestId: line.request_id, jsonRpcId: id });
+      this.emitRequiresAction();
+      return;
+    }
+    // notifications/* (no id) and anything else: ack with an empty/no response.
+    this.respondMcp(line.request_id, id !== undefined ? { jsonrpc: "2.0", id, result: {} } : null);
+  }
+
+  /** Write the control_response carrying an MCP JSON-RPC reply (or null for a notification ack). */
+  private respondMcp(requestId: string, mcpResponse: unknown): void {
+    this.writeStdin({ type: "control_response", response: { request_id: requestId, subtype: "success", response: { mcp_response: mcpResponse } } });
   }
 
   private emitRequiresAction(): void {
@@ -136,17 +208,31 @@ export class Session {
     if (this.terminated || this.stopped || !this.child) return; // child gone — nothing to answer
     const eventId = (event as any).tool_use_id as string;
     const p = this.pending.get(eventId);
-    if (!p) return;
+    if (!p || p.kind !== "permission") return;
     const allowed = (event as any).result === "allow";
     const inner = allowed
       ? { behavior: "allow", updatedInput: p.input }
       : { behavior: "deny", message: (event as any).deny_message ?? "denied" };
     // control_response envelope (mirrors ccr-ingress/src/protocol.mjs controlResponse, proven by the A0 gate; inner toolUseID is unnecessary — A0 confirmed allow resumes without it).
-    const responseLine = JSON.stringify({ type: "control_response", response: { request_id: p.requestId, subtype: "success", response: inner } }) + "\n";
-    if (this.child) {
-      this.child.stdin.write(new TextEncoder().encode(responseLine));
-      await this.child.stdin.flush();
-    }
+    this.writeStdin({ type: "control_response", response: { request_id: p.requestId, subtype: "success", response: inner } });
+    this.pending.delete(eventId);
+    if (this.pending.size > 0) this.emitRequiresAction();
+    else this.emit({ type: "session.status_running" });
+  }
+
+  /** Resolve a custom-tool gate: reply to the agent's MCP tools/call with the client's result (or error),
+   *  then re-emit remaining gates or resume. Idempotent on an unknown/already-resolved id. */
+  private resolveCustomTool(event: InboundEvent): void {
+    if (this.terminated || this.stopped || !this.child) return;
+    const eventId = (event as any).custom_tool_use_id as string;
+    const p = this.pending.get(eventId);
+    if (!p || p.kind !== "custom") return;
+    const content = (event as any).content ?? [];
+    const isError = !!(event as any).is_error;
+    const mcpResponse = isError
+      ? { jsonrpc: "2.0", id: p.jsonRpcId, error: { code: -32000, message: textOfBlocks(content) || "custom tool error" } }
+      : { jsonrpc: "2.0", id: p.jsonRpcId, result: { content } };
+    this.respondMcp(p.requestId, mcpResponse);
     this.pending.delete(eventId);
     if (this.pending.size > 0) this.emitRequiresAction();
     else this.emit({ type: "session.status_running" });

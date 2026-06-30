@@ -25,7 +25,19 @@ rl.on("line", (raw) => {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
 
+  // Ignore inbound control_requests (e.g. the host registering custom tools via mcp_set_servers) —
+  // real claude handles these silently, not as a prompt.
+  if (msg.type === "control_request") return;
+
   if (msg.type === "control_response") {
+    // An mcp_response (custom-tool fulfillment) carries the tools/call result; a permission response carries behavior.
+    const mcpResponse = msg?.response?.response?.mcp_response;
+    if (mcpResponse !== undefined) {
+      const text = mcpResponse?.result?.content?.map?.((b) => b.text ?? "").join("") ?? mcpResponse?.error?.message ?? "";
+      W({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `custom:${text}` }], stop_reason: null, type: "message" } });
+      W({ type: "result", subtype: "success", is_error: false, result: `custom:${text}`, stop_reason: "end_turn" });
+      return;
+    }
     const requestId = msg?.response?.request_id;
     const behavior = msg?.response?.response?.behavior ?? "allow";
     const a = awaiting.get(requestId);
@@ -39,7 +51,10 @@ rl.on("line", (raw) => {
 
   const c = msg?.message?.content;
   const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => b.text ?? "").join("") : "";
-  if (text.includes("USE_TWO")) {
+  if (text.includes("USE_CUSTOM")) {
+    // Simulate claude calling a client-registered custom tool over the MCP control channel.
+    W({ type: "control_request", request_id: "mcpc_1", request: { subtype: "mcp_message", server_name: "acp-custom", message: { jsonrpc: "2.0", id: "m1", method: "tools/call", params: { name: "get_thing", arguments: { q: "x" } } } } });
+  } else if (text.includes("USE_TWO")) {
     declareTool("toolu_t1", "req_t1", { file_path: "/tmp/a", content: "1" });
     declareTool("toolu_t2", "req_t2", { file_path: "/tmp/b", content: "2" });
   } else if (text.includes("USE_TOOL")) {
