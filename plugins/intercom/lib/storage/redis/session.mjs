@@ -113,6 +113,19 @@ redis.call('SET', KEYS[1], cjson.encode(r))
 return 1
 `
 
+// setPrimary（takeover §3.4：status.primary 设主名）：RMW patch self 的 alias + version（self 不存在则 no-op）。
+// **关键**：RMW 只改 alias/version，绝不碰 status_text/status_ts（与 SET_STATUS_LUA 对称）——故同会话设主名不抹掉
+// 用户状态（writeSelf/register 是整记录 SET、会抹 status，故主名更新走本 RMW 而非 register）。ARGV = [alias, versionJson]。
+const SET_PRIMARY_LUA = `
+local v = redis.call('GET', KEYS[1])
+if not v then return 0 end
+local r = cjson.decode(v)
+r.alias = ARGV[1]
+r.version = cjson.decode(ARGV[2])
+redis.call('SET', KEYS[1], cjson.encode(r))
+return 1
+`
+
 // listFresh：单 Lua 跑遍传入的全部 self 主键（KEYS[1..n]）+ 对应 beat 子键（KEYS[n+1..2n]），
 // TIME 只读一次（单服务端时间快照，跨机/跨键单时钟可比），对每个 self 键返回
 // {sid, alias, ts, beat_ts, ageMs} 的扁平五元组序列（含 seed ts，供 gc 对无-beat 记录兜底回收）：
@@ -275,6 +288,11 @@ export function createRedisSessionStore() {
     },
 
     // ── status（阶段3：并入 self 主记录的 status_text/status_ts 字段，无独立键）。──
+    // setPrimary：RMW 只改 self 的 alias + version（保留 status，见 SET_PRIMARY_LUA）。status.primary 设主名用。
+    async setPrimary(sid, alias, version = null) {
+      const c = await getRedisClient()
+      await c.eval(SET_PRIMARY_LUA, { keys: [selfKey(sid)], arguments: [String(alias), JSON.stringify(version ?? null)] })
+    },
     // setStatus：RMW patch self 的 status_text/status_ts（self 不存在则 no-op，见 SET_STATUS_LUA）。
     // 入参 rec = { text, ts }（alias 冗余——self 已有 alias，故不再存）。
     async setStatus(sid, rec) {

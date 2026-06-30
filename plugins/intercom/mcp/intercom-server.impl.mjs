@@ -4,7 +4,7 @@ import { McpServer, StdioServerTransport, z } from './_deps.mjs'
 import { exitOnDisconnect } from './_exit-on-disconnect.mjs'
 import { assertAlias, canonicalizeTarget } from '../lib/paths.mjs'
 import { shortRef } from '../lib/store.mjs'
-import { getMessageStore, getRoomStore, assertBackendReady } from '../lib/storage/index.mjs'
+import { getMessageStore, getRoomStore, assertBackendReady, getSessionStore } from '../lib/storage/index.mjs'
 import { repliedRefsBy, collectUnreadSummary } from '../lib/deliver.mjs'
 import { selectMessages } from '../lib/querycore.mjs'
 import { registryLooksStale } from '../lib/sessions.mjs'
@@ -12,16 +12,17 @@ import { setStatus, listWithStatus } from '../lib/status.mjs'
 import { timeLabel, parseTimeBound } from '../lib/timefmt.mjs'
 import { statusMaxChars } from '../lib/config.mjs'
 import { lockAcquire, lockRelease, lockList, lockId, lockSubscribe, lockUnsubscribe, listLockSubscribers, lockHandoff, lockHeldByMe, lockFree } from '../lib/locks.mjs'
-import { resolveAlias, aliasResolveBudget, aliasForSession, resolveIdentity } from '../lib/identity.mjs'
+import { resolveAlias, aliasResolveBudget, aliasForSession, resolveIdentity, ensureSessionRegistered } from '../lib/identity.mjs'
 import { sendMessage } from '../lib/send-core.mjs'
-import { takeoverAlias } from '../lib/takeover.mjs'
+import { takeoverAlias, NAME_CAP } from '../lib/takeover.mjs'
+import { releaseAlias } from '../lib/alias-claim.mjs'
 import { manageRoom, addMember, removeMember, assertRid, PROJECT_RID, roomPresence, onlineSidSet } from '../lib/room.mjs'
 import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
-import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, noOnlineRoomMembers, roomNotFound, roomManaged, roomMemberOffline, descTakeover, sentTakeover, takeoverToOffline, takeoverHolderActive, takeoverRace, takeoverNotice, channelInstructions } from '../lib/messages.mjs'
+import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, noOnlineRoomMembers, roomNotFound, roomManaged, roomMemberOffline, descTakeover, sentTakeover, takeoverToOffline, takeoverHolderActive, takeoverRace, takeoverNotice, takeoverCapExceeded, sendFromNotOwned, statusPrimaryNotOwned, descRelease, sentReleased, releaseNotOwned, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
 
 // MCP server 进程注入的本会话 sid（spawn-time 注入、一进程一身份）。缺失/空 → null。
@@ -194,17 +195,42 @@ async function roomMemberList(rs, rid, onlineSids) {
   return members
 }
 
+// send.from 的 reply 默认（§3.2）：被回复消息（reply_to=#短号）当初投给的那个名（.to）；该名仍属本会话则用之、
+// 否则回退主名。在本会话自己信箱(new+cur)里按 shortRef 定位被回复消息（O(信箱)、有界）；定位/校验失败 → 主名。
+async function defaultFromForReply(sid, replyTo, primary) {
+  try {
+    const ref = String(replyTo).replace(/^#/, '')
+    const store = getMessageStore()
+    for (const box of ['new', 'cur']) {
+      const msgs = await store.list({ kind: 'inbox', sid, box })
+      const hit = msgs.find((m) => shortRef(m.id) === ref)
+      if (hit?.to && (await getSessionStore().hasName(sid, hit.to))) return hit.to
+    }
+  } catch { /* 定位失败 → 回退主名 */ }
+  return primary
+}
+
 export const handlers = {
   // 薄委托：发送逻辑唯一实现在 lib/send-core.mjs。
   // send 必须保留为 handlers 的键（plugin-assets 测试以 handlers 键为注册工具真值来源）。
   // 别名由服务器从注入的 sid 解析后注入（绝不信任模型给的 from）。
   async send(a) {
     const sid = sessionId()
-    const from = await resolveAlias(sid, aliasResolveBudget())
-    if (!from) throw new Error(channelAliasNotReady())
+    const primary = await resolveAlias(sid, aliasResolveBudget())
+    if (!primary) throw new Error(channelAliasNotReady())
     // H2（§17）：携带发送者 sid 作 self-skip 稳定身份（别名可回收复用、from 仅展示）。
     // 公开入参 message → 内部记录字段 body 的边界映射（内部 sendMessage/m.body 一律按 body，不随 UI 关键词改名）。
-    const { message, ...rest } = a
+    // send.from（§3.2）：以自己持有的哪个名发。显式 from 须 ∈ 自己 names（无法冒充他人）；省略时 reply 默认被回复
+    // 消息当初投给的那个名（让对方无缝），否则主名。from 仅展示，fromSid 恒真实 sid → self-skip 完整。
+    const { message, from: reqFrom, ...rest } = a
+    let from = primary
+    if (reqFrom != null) {
+      const name = reqFrom[0] === '@' ? reqFrom.slice(1) : reqFrom
+      if (!(await getSessionStore().hasName(sid, name))) throw new Error(sendFromNotOwned(name))
+      from = name
+    } else if (rest.reply_to) {
+      from = await defaultFromForReply(sid, rest.reply_to, primary)
+    }
     return sendMessage({ ...rest, body: message, from, fromSid: sid })
   },
   // takeover：接管离线别名（§3.1）。alias=要接管的名（可 @）、to=接管后持有者（身份）、force=越启动宽限。
@@ -220,6 +246,7 @@ export const handlers = {
     if (!r.ok) {
       if (r.reason === 'to_offline') throw new Error(takeoverToOffline(to))
       if (r.reason === 'holder_active') throw new Error(takeoverHolderActive(name))
+      if (r.reason === 'cap_exceeded') throw new Error(takeoverCapExceeded({ to, cap: NAME_CAP }))
       throw new Error(takeoverRace(name))
     }
     // 唤醒被指派者（认知通知；非 self、非 noop 才发）。复用已验证的 send(wake:true)，best-effort 吞错。
@@ -269,15 +296,41 @@ export const handlers = {
     }
     return listBlock({ now, peers, peersEmpty, lockRows, roomRows, pending })
   },
-  async status({ text }) {
-    const from = await resolveAlias(sessionId(), aliasResolveBudget())
+  async status({ text, primary }) {
+    const sid = sessionId()
+    let from = await resolveAlias(sid, aliasResolveBudget())
     if (!from) throw new Error(channelAliasNotReady())
     assertAlias(from)
-    const t = text ?? ''
-    const max = statusMaxChars() // 0=不限（默认信任）
-    if (max > 0 && t.length > max) throw new Error(statusTooLong({ len: t.length, max }))
-    await setStatus(sessionId(), t) // status 按 sid keyed（§2.1）；并入 self 主记录（self 已有 alias，不再单存）
+    // status.primary（§3.4）：把主名设为自己持有的某个名。**用 setPrimary（RMW 只改 alias/version）而非 writeSelf**
+    // ——writeSelf/register 是整记录 SET、会抹掉 status_text（同会话设主名不该清状态）。source 与主名正交、不动。
+    if (primary != null) {
+      const name = primary[0] === '@' ? primary.slice(1) : primary
+      const meta = (await getSessionStore().getNames(sid))[name]
+      if (!meta) throw new Error(statusPrimaryNotOwned(name))
+      await getSessionStore().setPrimary(sid, name, meta.version)
+      from = name
+    }
+    if (text != null) {
+      const t = text ?? ''
+      const max = statusMaxChars() // 0=不限（默认信任）
+      if (max > 0 && t.length > max) throw new Error(statusTooLong({ len: t.length, max }))
+      await setStatus(sid, t) // status 按 sid keyed（§2.1）；并入 self 主记录（self 已有 alias，不再单存）
+    }
     return statusUpdated(from)
+  },
+  // release：主动放弃一个自有别名（让出去供他人认领/讨回，§5 讨回的 ONLINE 侧——持有者主动送出）。
+  async release({ alias }) {
+    const sid = sessionId()
+    const fromAlias = await resolveAlias(sid, aliasResolveBudget())
+    if (!fromAlias) throw new Error(channelAliasNotReady())
+    const name = alias[0] === '@' ? alias.slice(1) : alias
+    const store = getSessionStore()
+    if (!(await store.hasName(sid, name))) throw new Error(releaseNotOwned(name))
+    await releaseAlias(name, sid)  // version 守卫释放 aliases 认领（仅当前持有者；族谱持久不删）
+    await store.delName(sid, name) // 从自己 names HDEL
+    // 释放的是主名 → 经 registerSession 重新对账挑主名（reaffirm 幸存名 / 归零补新名）。
+    const newPrimary = name === fromAlias ? await ensureSessionRegistered(sid) : null
+    return sentReleased({ alias: name, newPrimary })
   },
   async query({ channel, as = null, sender = null, unanswered = false, contains = null, since = null, until = null, before = null, after = null, offset = 0, limit = 20 }) {
     if (before && after) throw new Error(queryCursorConflict())
@@ -475,7 +528,7 @@ export function buildServer() {
   const dSend = descSend()
   server.registerTool('send',
     { description: dSend.summary,
-      inputSchema: { to: sendToField.describe(dSend.params.to), message: z.string().describe(dSend.params.message), reply_to: z.string().nullable().optional().describe(dSend.params.reply_to), expects_reply: z.boolean().optional().describe(dSend.params.expects_reply), wake: z.boolean().optional().describe(dSend.params.wake) } },
+      inputSchema: { to: sendToField.describe(dSend.params.to), message: z.string().describe(dSend.params.message), reply_to: z.string().nullable().optional().describe(dSend.params.reply_to), expects_reply: z.boolean().optional().describe(dSend.params.expects_reply), wake: z.boolean().optional().describe(dSend.params.wake), from: identityField.optional().describe(dSend.params.from) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.send(a) }] }))
   server.registerTool('list',
     { description: descList(), inputSchema: {} },
@@ -483,7 +536,7 @@ export function buildServer() {
   const dStatus = descStatus()
   server.registerTool('status',
     { description: dStatus.summary,
-      inputSchema: { text: z.string().describe(dStatus.params.text) } },
+      inputSchema: { text: z.string().optional().describe(dStatus.params.text), primary: identityField.optional().describe(dStatus.params.primary) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.status(a) }] }))
   const dQuery = descQuery()
   server.registerTool('query',
@@ -511,6 +564,11 @@ export function buildServer() {
     { description: dTakeover.summary,
       inputSchema: { alias: identityField.describe(dTakeover.params.alias), to: identityField.describe(dTakeover.params.to), force: z.boolean().optional().describe(dTakeover.params.force) } },
     async (a) => ({ content: [{ type: 'text', text: await handlers.takeover(a) }] }))
+  const dRelease = descRelease()
+  server.registerTool('release',
+    { description: dRelease.summary,
+      inputSchema: { alias: identityField.describe(dRelease.params.alias) } },
+    async (a) => ({ content: [{ type: 'text', text: await handlers.release(a) }] }))
   return server
 }
 

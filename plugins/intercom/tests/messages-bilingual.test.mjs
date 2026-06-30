@@ -44,7 +44,7 @@ test('compilePair(): en absent reuses zh compiled fn, never compile(undefined)',
 // ════════ Task 4/5: accessors + simple functions ════════
 import {
   noPeers, descList, broadcastLabel, deliveryReminder,
-  descSend, descStatus, descQuery, descLock,
+  descSend, descStatus, descQuery, descLock, descRelease,
   sentBroadcast, sentP2p, lockHeld, lockNotYours, lockWaitTimedOut, messageTooLong,
 } from '../lib/messages.mjs'
 
@@ -58,10 +58,11 @@ test('static string accessors: zh default, return non-empty strings', () => {
 
 test('structured tool descriptions: summary + per-param describes (all non-empty), keys match schema fields', () => {
   const cases = [
-    [descSend, ['to', 'message', 'reply_to', 'expects_reply', 'wake']],
-    [descStatus, ['text']],
+    [descSend, ['to', 'message', 'reply_to', 'expects_reply', 'wake', 'from']],
+    [descStatus, ['text', 'primary']],
     [descQuery, ['channel', 'as', 'sender', 'unanswered', 'contains', 'since', 'until', 'before', 'after', 'offset', 'limit']],
     [descLock, ['action', 'op', 'path', 'wait', 'ttl_s', 'note', 'notify', 'to']],
+    [descRelease, ['alias']],
   ]
   for (const [f, params] of cases) {
     const d = f()

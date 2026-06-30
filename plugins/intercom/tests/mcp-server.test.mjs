@@ -9,6 +9,7 @@ import { PROJECT_RID } from '../lib/room.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
 import { registerActive, joinProject, seedSelfWithBeat } from './helpers.mjs'
 import { releaseAlias, claimAlias } from '../lib/alias-claim.mjs'
+import { shortRef } from '../lib/store.mjs'
 import { collectPending } from '../lib/deliver.mjs'
 import { noPeers, noMessages } from '../lib/messages.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -304,7 +305,7 @@ t('buildServer 注册全部工具并经 MCP 协议可调用', async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'send', 'status', 'takeover'])
+    ['list', 'list_rooms', 'lock', 'manage_room', 'query', 'release', 'send', 'status', 'takeover'])
   const res = await client.callTool({ name: 'send', arguments: { to: 'broadcast', message: 'hi-mcp' } })
   assert.match(res.content[0].text, /已发送/)
   assert.equal((await listBroadcast())[0].body, 'hi-mcp')
@@ -340,4 +341,69 @@ t('takeover handler：持有者在线 → 报错 takeoverHolderActive', async ()
   await registerActive('amber-fox', 's1')
   await registerActive('worker', 'sW')             // sW 在线持有 worker
   await assert.rejects(() => handlers.takeover({ alias: 'worker', to: 'amber-fox', force: true }), /在线|宽限|force/)
+})
+
+// ── Phase 6：send.from / status.primary / 持名上限 / release ──
+async function giveName(sid, name) { // 给 sid 追加一个自有名(claim + names HASH)
+  await claimAlias(name, sid)
+  await getSessionStore().setName(sid, name, { acquired_ts: 't', source: 'taken', by: sid, version: (await getAliasStore().read(name)).version })
+}
+t('send.from：以自有名发送（广播 from 改为该名）；非自有 → 报错', async () => {
+  await registerActive('amber-fox', 's1')
+  await giveName('s1', 'second-name')
+  await handlers.send({ to: 'broadcast', message: 'hi', from: 'second-name' })
+  assert.equal((await listBroadcast()).at(-1).from, 'second-name', '广播 from 用指定自有名')
+  await assert.rejects(() => handlers.send({ to: 'broadcast', message: 'x', from: 'not-mine' }), /不是你持有/)
+})
+t('send reply 未给 from → 默认被回复消息当初投给的那个自有名', async () => {
+  await registerActive('amber-fox', 's1')
+  await giveName('s1', 'role-x')
+  await registerActive('jade-owl', 's2')
+  // s1 收到一条投给 role-x 的消息（模拟别人发给 role-x → 进 s1 信箱）
+  const m = { id: '01ABCDEF0123456789ABCDEFGH', ts: new Date().toISOString(), from: 'jade-owl', from_sid: 's2', to: 'role-x', body: '任务' }
+  await seedInboxNew('s1', m)
+  // s1 回复它（不给 from）→ 默认以 role-x 发
+  await handlers.send({ to: 'jade-owl', message: '回复', reply_to: shortRef(m.id) })
+  assert.equal((await listInboxNew('s2')).at(-1).from, 'role-x', 'reply 默认以被回复消息的 .to(role-x) 发')
+})
+t('status.primary：把主名设为自有名；非自有 → 报错', async () => {
+  await registerActive('amber-fox', 's1')
+  await giveName('s1', 'promoted')
+  await handlers.status({ primary: 'promoted' })
+  assert.equal((await getSessionStore().readSelf('s1')).alias, 'promoted', 'self.alias 改为 promoted')
+  await assert.rejects(() => handlers.status({ primary: 'not-mine' }), /不是你持有/)
+})
+t('持名上限：无 force 接管第 5 名 → 拒；force → 成功', async () => {
+  await registerActive('boss', 'sB')
+  for (const n of ['n1', 'n2', 'n3']) await giveName('sB', n) // boss 已持 4 名(主名 boss + 3)
+  await claimAlias('worker', 'sW')
+  await seedSelfWithBeat('sW', { alias: 'worker', session_id: 'sW', ts: new Date().toISOString() }, 1000)
+  await registerActive('amber-fox', 's1')
+  await assert.rejects(() => handlers.takeover({ alias: 'worker', to: 'boss', force: false }), /上限|release|force/)
+  assert.match(await handlers.takeover({ alias: 'worker', to: 'boss', force: true }), /接管|认领/, 'force 越上限')
+})
+t('release：放弃自有名 → aliases 释放 + names HDEL；非自有 → 报错', async () => {
+  await registerActive('amber-fox', 's1')
+  await giveName('s1', 'giveaway')
+  assert.match(await handlers.release({ alias: 'giveaway' }), /已释放/)
+  assert.equal(await getAliasStore().sidForAlias('giveaway'), null, 'aliases 认领已释放')
+  assert.ok(!(await getSessionStore().getNames('s1'))['giveaway'], 'names HDEL')
+  await assert.rejects(() => handlers.release({ alias: 'not-mine' }), /并不持有/)
+})
+t('release 主名 → 换用幸存名为主名', async () => {
+  await registerActive('amber-fox', 's1')
+  // registerActive 不填 names HASH（registerSession 才填）→ 测试里手动把主名入册，模拟正常注册态。
+  await getSessionStore().setName('s1', 'amber-fox', { acquired_ts: 't', source: 'system', by: 's1', version: (await getAliasStore().read('amber-fox')).version })
+  await giveName('s1', 'backup')
+  await handlers.release({ alias: 'amber-fox' }) // 释放主名
+  assert.equal((await getSessionStore().readSelf('s1')).alias, 'backup', '主名换为幸存名 backup')
+})
+t('status.primary 不抹掉已设状态（RMW，审查 HIGH 修复）', async () => {
+  await registerActive('amber-fox', 's1')
+  await giveName('s1', 'newname')
+  await handlers.status({ text: '正在做重要任务 X' })
+  await handlers.status({ primary: 'newname' }) // 只设主名、不带 text
+  const s = await getSessionStore().getStatus('s1')
+  assert.equal(s?.text, '正在做重要任务 X', '设主名不抹掉状态文本')
+  assert.equal((await getSessionStore().readSelf('s1')).alias, 'newname', '主名已改')
 })

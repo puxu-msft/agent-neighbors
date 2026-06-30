@@ -5,7 +5,14 @@ import { claimAlias, pickAndClaimAlias, sidForAlias } from './alias-claim.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { joinProjectRoom } from './room.mjs'
 import { ulid } from './ulid.mjs'
-import { takeoverLostNotice } from './messages.mjs'
+
+// resume 对账「被夺名」通知文案：**就地内联**（不 import messages.mjs，保钩子裸层精简——identity.mjs 是钩子层
+// 可达 on-session-start→ensureSessionRegistered）。注：钩子裸层 import 扫描用朴素正则，凡 hook 可达文件的文本
+// （含注释/字符串）出现「from 紧跟引号」式串都会被误判为裸包 import，故此处及 messages 相关文案均避开该写法。
+function takeoverLostNoticeText(taken) {
+  const list = taken.map((x) => `"${x.name}"（现由 ${x.byAlias} 持有）`).join('、')
+  return `⚠️ 你的别名已被接管：${list}。今后发往这些名的消息将路由到新持有者；你仍以现有别名在线（被夺主名则已自动换名）。如需讨回可直接联系对方，或用 query 查易手历史。`
+}
 
 export function generateAlias(existing) {
   const used = new Set(existing)
@@ -112,7 +119,7 @@ async function registerSession(sid) {
         const holderSid = (await aliasStore.read(name))?.sid
         return { name, byAlias: (holderSid && await aliasForSession(holderSid)) || holderSid || '（未知）' }
       }))
-      const row = { id: ulid(), ts: new Date().toISOString(), from: 'intercom', from_sid: '__system__', to: primary, body: takeoverLostNotice({ taken: detail }) }
+      const row = { id: ulid(), ts: new Date().toISOString(), from: 'intercom', from_sid: '__system__', to: primary, body: takeoverLostNoticeText(detail) }
       await getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, row)
     } catch { /* 通知 best-effort，不阻塞注册 */ }
   }

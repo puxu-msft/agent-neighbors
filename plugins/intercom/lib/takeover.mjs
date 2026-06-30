@@ -10,6 +10,8 @@ import { getAliasStore, getSessionStore } from './storage/index.mjs'
 import { aliveStateBySid } from './heartbeat.mjs'
 import { isClaimReclaimable } from './alias-claim.mjs'
 
+export const NAME_CAP = 4 // 持名上限（spec §7）：非 force 时一个 sid 最多持 4 名（force 无上限）。约束来自 resume 的 O(names) CAS 扇出。
+
 // 持有者是否可被接管：force → 仅 DEAD（越宽限）；否则 DEAD + 过启动宽限（isClaimReclaimable）。
 async function holderTakeable(holderRec, force, now) {
   if (force) return (await aliveStateBySid(holderRec.sid)) === 'DEAD'
@@ -26,6 +28,12 @@ export async function takeoverAlias({ alias, toSid, by, force = false }, now = D
   const sessions = getSessionStore()
   // ② to 在线门（硬前置）：把名指向死 sid = 又造黑洞。
   if ((await aliveStateBySid(toSid)) !== 'ONLINE') return { ok: false, reason: 'to_offline' }
+  // 持名上限（spec §7）：非 force 时 toSid 已持 >= NAME_CAP 名且本次是「新增名」则拒（force 无上限）。
+  // 已持有该名（noop/补登）不算新增、不受限。
+  if (!force) {
+    const held = await sessions.getNames(toSid)
+    if (Object.keys(held).length >= NAME_CAP && !held[alias]) return { ok: false, reason: 'cap_exceeded' }
+  }
   const claimed_ts = new Date(now).toISOString()
   const source = by === toSid ? 'taken' : 'transferred'
   const writeName = async (version) =>

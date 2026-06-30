@@ -51,12 +51,20 @@ export const descSend = () => ({
     reply_to: L({ zh: '用于回复某条具体消息时，填被回复消息的 #编号，便于对方看清回的是哪条。', en: null }),
     expects_reply: L({ zh: 'boolean. true 表示期待对方回应（仅线程化标记，便于对方看清你在等回复）；发完即结束本回合、不阻塞等待。仅用于点对点消息——私信默认就会唤醒对方（见 wake），故期待回应的私信对方会被唤醒看到并回应；若特意不想打断可显式 wake:false。对方的回复也按其自身 wake 到达。', en: null }),
     wake: L({ zh: 'boolean. 是否唤醒 idle 接收方。**默认按目标分**：私信默认唤醒（true——定向单收件人，立刻送达、无惊群之虞）；广播/房间默认不唤醒（false——多收件人，避免惊群）。绝大多数情况用默认即可。**何时显式覆盖**：私信里设 wake:false 发不打断对方的背景 FYI（对方下次活动时由钩子投递、不丢）；广播/房间里设 wake:true 立刻唤醒全体在线收件人（慎用——会惊群）。', en: null }),
+    from: L({ zh: '以你持有的哪个别名发送（仅限自有别名，含接管来的名）。省略时：回复消息默认用被回复消息当初投给的那个名（让对方无缝），否则用你的主名。只改展示发送名、不改内部身份（self-skip 仍按你真实会话）。', en: null }),
   },
+})
+export const descRelease = () => ({
+  summary: L({ zh: '主动放弃你持有的一个别名（把它让出去，供他人认领/讨回）。仅能释放你自己持有的名；释放主名则你换用其余名（若无则下次活动重新分配）。', en: null }),
+  params: { alias: L({ zh: '要释放的别名（须你当前持有，可加 @ 前缀）。', en: null }) },
 })
 export const descList = () => L({ zh: '一站式态势概览：在线同伴及其状态自述 + 待处理消息（未读私信/房间消息计数、其中期待回应数、最近 3 条及其 #短号，只读不动游标，无未读则略） + 当前活动资源锁（持有者/存活态/订阅者，无锁则略） + 我加入的房间（含项目室）。', en: null }) // 呈现给用户 UI 时排除自己
 export const descStatus = () => ({
-  summary: L({ zh: '更新你的状态自述，供其他同伴查看。', en: null }),
-  params: { text: L({ zh: '自述内容。', en: null }) },
+  summary: L({ zh: '更新你的状态自述，供其他同伴查看；并可设主名。', en: null }),
+  params: {
+    text: L({ zh: '自述内容（可选——只设主名时可省略）。', en: null }),
+    primary: L({ zh: '把主名（路由展示 + send 默认发送名的锚点）设为你持有的某个别名（仅限自有，含接管来的名）。用于把接管来的名转正为主身份。', en: null }),
+  },
 })
 export const descLock = () => ({
   summary: L({ zh: '认领/释放资源区段（advisory 协作锁）。目标二选一：op（扁平精确名，仅同名冲突）/ path（路径前缀，级联冲突）；两命名空间互不冲突。返回以 ✅/❌ 明示是否持有——仅 ✅ 才可进入。查看活动锁用只读 list。', en: null }),
@@ -115,11 +123,14 @@ export const takeoverHolderActive = (alias) => L({ zh: `接管失败：别名 "$
 export const takeoverRace = (alias) => L({ zh: `接管失败：别名 "${alias}" 正被并发改动（认领/抢占竞态），未能落定。请重试。`, en: null })
 // 被接管者唤醒通知（接管成功后 best-effort 私信目标，wake:true，仅作认知——names HASH 已在接管调用内同步更新）。
 export const takeoverNotice = ({ alias, byAlias }) => L({ zh: `你现在还持有别名 "${alias}"（由 ${byAlias} 接管指派）。今后发给 "${alias}" 的消息会进你的信箱；如需查看该名易手历史可用 query 审计。`, en: null })
-// resume 对账发现自己的名被接管 → 写本会话自己信箱的系统通知（spec §5/§7：只通知 A 本人、不广播）。taken=[{name, byAlias}]。
-export const takeoverLostNotice = ({ taken }) => {
-  const list = taken.map((x) => `"${x.name}"（现由 ${x.byAlias} 持有）`).join('、')
-  return L({ zh: `⚠️ 你的别名已被接管：${list}。今后发往这些名的消息将路由到新持有者；你仍以现有别名在线（被夺主名则已自动换名）。如需讨回可直接联系对方，或用 query 查易手历史。`, en: null })
-}
+// 注：resume 对账「被夺名」通知文案在 identity.mjs 就地内联（identity 是钩子层可达，不引 messages.mjs 以保钩子裸层精简，见该处注）。
+export const takeoverCapExceeded = ({ to, cap }) => L({ zh: `接管失败：${to} 已持有 ${cap} 个别名（默认上限 ${cap}）。先释放一个（release），或用 force:true 越过上限。`, en: null })
+// send.from / status.primary 校验失败：指定的名不在你的持有名册。
+export const sendFromNotOwned = (name) => L({ zh: `指定的发送名 "${name}" 不是你持有的别名——send 只能以自己持有的名（含接管来的）发送。用 list/query 看你持有哪些名。`, en: null })
+export const statusPrimaryNotOwned = (name) => L({ zh: `primary "${name}" 不是你持有的别名——只能把主名设为自己持有的名。`, en: null })
+// release：放弃自有别名。
+export const sentReleased = ({ alias, newPrimary }) => L({ zh: `已释放别名 "${alias}"${newPrimary ? `；你的主名现为 "${newPrimary}"` : ''}。它现可被他人认领/讨回。`, en: null })
+export const releaseNotOwned = (alias) => L({ zh: `无法释放 "${alias}"：你当前并不持有该别名。`, en: null })
 
 // —— list：一站式态势概览（同伴 + 活动锁 + 我的房间）。空态 / 注册表失效降级 / 三区块装配 ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })
