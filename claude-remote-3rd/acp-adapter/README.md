@@ -11,8 +11,10 @@ neutral clients via `_meta`.
 > close: neutral-client compat, drift guard, LICENSE/NOTICE, `bunx` packaging). v1 = "the faithful
 > adapter": a **forked**, more-faithful stdio agent with a **reference client helper** that consumes
 > the `_meta`. Stages 3.1 (structured content via `_meta`) and 3.2 (native ACP
-> ContentBlocks) have also landed. Remaining: v2 (governance / telemetry-audit /
-> shim / server / Managed-Agents driver). Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
+> ContentBlocks) have also landed. **Form C (the Managed-Agents execution backend) has shipped** — the
+> agent can drive a self-hosted `/v1/sessions` backend via `CLAUDE_ACP_BACKEND=managed-agents` (see Usage
+> + ADR-021/022). Remaining: the rest of v2 (governance / telemetry-audit /
+> shim / server). Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
 
 ## Why
 
@@ -90,6 +92,44 @@ ACP works; the `_meta.claudeCode` enrichment is ignored harmlessly. Example Zed
 ```jsonc
 { "agent_servers": { "claude-acp": { "command": "bunx", "args": ["claude-acp"] } } }
 ```
+
+By default the agent drives a **local** `claude` (the Agent SDK in-process). No backend config is needed for normal use.
+
+### Running against a Managed-Agents backend (Form C)
+
+The same agent can execute through a self-hosted **Managed Agents `/v1/sessions`** backend (e.g.
+[`../managed-agents-api/`](../managed-agents-api/)) instead of the local Agent SDK — see
+[`docs/managed-agents-and-acp.md`](docs/managed-agents-and-acp.md) and ADR-021
+([`../docs/decisions/2026-06-30-form-c-mcp-scope.md`](../docs/decisions/2026-06-30-form-c-mcp-scope.md)).
+
+1. Start the backend (it serves `:8787`, backed by a real local `claude`):
+   ```sh
+   cd ../managed-agents-api && bun install && bun run start
+   ```
+2. Point the agent at it via env, then launch as usual:
+
+   | env | default | meaning |
+   |---|---|---|
+   | `CLAUDE_ACP_BACKEND` | `local` | set to `managed-agents` to use the MA backend |
+   | `CLAUDE_ACP_MA_BASE_URL` | — | the MA backend base URL, e.g. `http://localhost:8787` (required for `managed-agents`) |
+   | `CLAUDE_ACP_API_KEY` | `sk-acp` | `x-api-key` sent to the backend (no-op'd by the local impersonator) |
+   | `CLAUDE_ACP_BETA` | `managed-agents-2026-04-01` | `anthropic-beta` header |
+
+   ```sh
+   CLAUDE_ACP_BACKEND=managed-agents CLAUDE_ACP_MA_BASE_URL=http://localhost:8787 bunx claude-acp
+   ```
+   Or in the editor config (Zed):
+   ```jsonc
+   { "agent_servers": { "claude-acp": { "command": "bunx", "args": ["claude-acp"],
+       "env": { "CLAUDE_ACP_BACKEND": "managed-agents", "CLAUDE_ACP_MA_BASE_URL": "http://localhost:8787" } } } }
+   ```
+
+Tool permissions (`session/request_permission`) and the editor's **fs** capability (surfaced to the
+agent as curated `editor_read_file`/`editor_write_file` custom tools) work over the MA backend; the
+full stack (editor → ACP → adapter → managed-agents-api → real claude) is exercised by
+[`scenarios/ma-e2e.mjs`](scenarios/ma-e2e.mjs) (`--live` for a real-claude run). `fork` and full
+`loadSession` history replay are not supported on the MA backend; raw `mcpServers` are intentionally
+not consumed (ADR-022).
 
 **Enhanced clients** opt into the enrichment by reading `agentCapabilities._meta.claudeCode.enhanced`
 and using the shipped reference helper:
