@@ -63,7 +63,7 @@ async call(e, t, n, r) {                               // e=工具入参(含 e.t
 
 > 上节「跨进程只能靠 neighbors」**说错了**。改用 `app.pretty.js` 重核后发现 Claude Code **自带**一套跨会话 peer 消息机制,与进程内 teammate、与 CCR 数据面都不同。
 
-字节证据(行号对 `refs/claude-code-claude/app.pretty.js`):
+字节证据(行号对 `~/refs/claude-code-2.1.181/app.pretty.js`):
 - **工具**:`vtt="ListAgents"`(L135180,发现 peer)/ `Yh="SendMessage"`(L135088,投递)——**同一个 SendMessage**,按收件地址路由。
 - **地址 scheme**(L211019):`uds:…`(同机 Unix domain socket)/ `bridge:…`(跨机 Remote Control)/ 进程内具名 / `main`。
 - **三种跨会话传输 + 能力矩阵**(L32265 `iZo`):`ccr`(=bridge,全能:controlChannel/presence/catchupReplay/bashExec/fileRead/fanout)、`ssh`(controlChannel/setPermissionMode/fileRead)、`direct`(全 false,仅基础消息;`uds:` 同机大概率走它)。

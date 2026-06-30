@@ -1,6 +1,6 @@
 # SRT 沙箱 与 威胁模型 nuance —— 沙箱挡 agent、挡不住 CCR
 
-> 防御向分析(非 CCR 控制面本身,但直接 qualify B/agent-exec 的威胁面)。基于 `refs/claude-code-claude/app.pretty.js`。
+> 防御向分析(非 CCR 控制面本身,但直接 qualify B/agent-exec 的威胁面)。基于 `~/refs/claude-code-2.1.181/app.pretty.js`。
 
 ## SRT 是什么、何时开
 

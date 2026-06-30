@@ -1,7 +1,7 @@
 # 第三方 CCR 的完整控制面 —— 基于正确抽取重核(纠正字节窗口法误判)
 
 > **方法纠正(本档的元教训)**:此前用 `ctx.sh` 字节窗口(`dd`)碎片抽取,易把不同 dispatcher 张冠李戴。
-> 改用 olive-hawk 的 `extract-bundle.mjs` 把整段 CJS 抽成带行号的 `refs/claude-code-claude/app.pretty.js` (409k 行、可 `grep -n`/Read)后,一处承重误判立刻暴露并修正。**本档以 pretty 文件为准、行号可复核。**
+> 改用 olive-hawk 的 `extract-bundle.mjs` 把整段 CJS 抽成带行号的 `~/refs/claude-code-2.1.181/app.pretty.js` (409k 行、可 `grep -n`/Read)后,一处承重误判立刻暴露并修正。**本档以 pretty 文件为准、行号可复核。**
 
 ## 纠正:`--print` SDK worker 用的是**完整**控制集,不是窄 `JCl`
 

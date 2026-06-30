@@ -1,7 +1,7 @@
 # claude-remote-3rd/ccr-ingress findings — 索引 + 总判
 
 > 第三方 CCR ingress(= managed-agents 四角色 taxonomy 的 **Role 4「backend impersonator-proxy」数据面**)的逆向 + 实证。
-> 全部基于 properly-extracted `refs/claude-code-claude/app.pretty.js`(2.1.181,行号可复核)+ 多轮独立对抗复核。
+> 全部基于 properly-extracted `~/refs/claude-code-2.1.181/app.pretty.js`(2.1.181,行号可复核)+ 多轮独立对抗复核。
 > 控制面/全协议图见邻居 olive-hawk 的 [claude-remote-3rd/rc-bridge](../../rc-bridge/)(CCR ⊂ RC)。
 
 ## 一句话总判
@@ -41,6 +41,6 @@
 
 ## 方法论备注
 
-- **抽取法**:用 `extract-bundle.mjs`([`../../../exp/patch-the-claude-binary/extract-bundle.mjs`](../../../exp/patch-the-claude-binary/extract-bundle.mjs))把整段 CJS 抽成带行号 `refs/claude-code-claude/app.pretty.js`(2.1.181,~409k 行);**该文件是本地派生产物、系闭源二进制抽取且体量大,故 gitignore 不入仓**——克隆后须自行重新生成,本目录各档的 `app.pretty.js` 行号方可复核。**勿用字节窗口 `ctx.sh`**(后者曾致一处 dispatcher 误判,见 findings/10)。
+- **抽取法**:用 `extract-bundle.mjs`([`../../../exp/patch-the-claude-binary/extract-bundle.mjs`](../../../exp/patch-the-claude-binary/extract-bundle.mjs))把整段 CJS 抽成带行号 `app.pretty.js`,存于**机器级共享引用库** `~/refs/claude-code-<version>/app.pretty.js`(本目录各档系 `2.1.181`,~409k 行;该库在任何仓库之外、按约定不入版本控制,系闭源二进制派生物——某版本缺失时对该版二进制重跑 `extract-bundle.mjs` 即生成)。**勿用字节窗口 `ctx.sh`**(后者曾致一处 dispatcher 误判,见 findings/10)。
 - **复核**:关键结论均派独立对抗 subagent(以「试图反驳」为默认)复核;承重结论附 `app.pretty.js` 行号。
 - **隔离**:实验用临时 `CLAUDE_CONFIG_DIR` + scratch cwd + 测试 namespace + dummy token + localhost,不污染真实环境。`/etc/hosts` 的 approved-host(`claude-staging.fedstart.com → 127.0.0.1`)已由用户**永久加入**。

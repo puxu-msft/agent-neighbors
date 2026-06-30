@@ -1,6 +1,6 @@
 // src/spawn.mjs — spawn 层:按逆向出的 worker spawn 契约拉一个真 `claude` worker,接到本 ingress。
 //
-// 契约逆自 refs/claude-code-claude/app.pretty.js L319539/L319988(见 E2E-spawn-contract.md,**契约权威在那页**)。
+// 契约逆自 ~/refs/claude-code-2.1.181/app.pretty.js L319539/L319988(见 E2E-spawn-contract.md,**契约权威在那页**)。
 // 与邻居 olive-hawk orchestrator 的 spawnArgsFor 保持签名对称(两 workspace 各一份实现、需同步)。
 //
 // 唯一硬前置(findings/01):--sdk-url 的 host 必须 ∈ gHf 白名单(5 个 approved host), scheme wss/https + 自签 CA 受信(NODE_EXTRA_CA_CERTS)。旁路 = approved-host 经 /etc/hosts → 127.0.0.1。
