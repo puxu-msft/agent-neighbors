@@ -18,6 +18,11 @@ export interface AcpClientCapabilities {
  * the editor's files gains read/write through the custom_tool channel. Distinctive tool names
  * (`editor_*`) avoid colliding with the agent's built-in Read/Write. Safe to call on any backend; the
  * local backend simply never consults the registry.
+ *
+ * SECURITY: the adapter is a router, not a sandbox — it applies NO path validation. A (possibly
+ * remote/hosted) agent can request arbitrary absolute paths; the sole boundary is the editor's own
+ * `fs/read_text_file` / `fs/write_text_file` implementation, which MUST constrain paths to what the
+ * user intends to expose. Only register these tools for clients whose fs implementation you trust.
  */
 export function registerAcpClientTools(
   registry: ClientToolRegistry,
