@@ -8,6 +8,7 @@ Dedicated home for the **explicit design decisions** behind `claude-remote-3rd`.
 
 - [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) — the restructure (`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`) and maturation to a preliminary-mature, durable third-party remote stack. 15 ADRs + a stability dashboard. / 重构（`ingress`/`control`/`sessions` → `ccr-ingress`/`rc-bridge`/`managed-agents-api`）与成熟化为初步成熟、持久的第三方远端栈。15 条 ADR + 稳定性仪表盘。
 - [`2026-06-29-production-hardening.md`](2026-06-29-production-hardening.md) — production hardening (observability / perimeter / persistence performance), Role-4-preserving. ADR-017…020; supersedes the "not production" non-goal of ADR-013 (its durability bar unchanged). / 生产硬化（可观测 / 周界 / 持久化性能），保留 Role-4。ADR-017…020；取代 ADR-013「非生产」非目标（其durability门槛不变）。
+- [`2026-06-30-form-c-mcp-scope.md`](2026-06-30-form-c-mcp-scope.md) — Form C (the ACP adapter drives `managed-agents-api` as a backend; the permission/custom-tool control plane is built into the local MA backend) + the MCP scope ceiling. ADR-021…022; ADR-022 declines raw `mcpServers` passthrough in favour of curated capability wrappers. / Form C（ACP adapter 以 `managed-agents-api` 为后端;权限/自定义工具控制平面补建进本地 MA 后端）+ MCP 范围上限。ADR-021…022；ADR-022 拒绝裸 `mcpServers` 透传、改用精选能力包装。
 
 ## Discipline / 纪律
 

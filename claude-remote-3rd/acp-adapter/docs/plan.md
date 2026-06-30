@@ -138,10 +138,15 @@ ride MA's `user.tool_confirmation`). Custom (client-implemented) tools ride the 
 realized-status: [`managed-agents-and-acp.md`](managed-agents-and-acp.md). 3-deep E2E:
 [`../scenarios/ma-e2e.mjs`](../scenarios/ma-e2e.mjs).
 
-Remaining seams (documented, not blocking): wiring a concrete editor's ACP-provided MCP tools into
-the client-tool registry; full `loadSession` history replay over MA (`getSessionMessages` returns raw
-MA events); `agent.thinking` text has no MA-spec carrier; the deny-resume path is fake-verified (allow
-is live-proven).
+The ACP client's fs capability is wired end-to-end as curated `editor_read_file`/`editor_write_file`
+tools ([`../src/driver/acp-client-tools.ts`](../src/driver/acp-client-tools.ts), live-proven). Consuming
+the ACP client's raw `mcpServers` declaration is **deliberately not done** — see
+[`../../docs/decisions/2026-06-30-form-c-mcp-scope.md`](../../docs/decisions/2026-06-30-form-c-mcp-scope.md)
+ADR-022 (curated capability wrappers, not raw MCP-server passthrough).
+
+Remaining seams (documented, not blocking): full `loadSession` history replay over MA
+(`getSessionMessages` returns raw MA events); `agent.thinking` text has no MA-spec carrier; the
+deny-resume path is fake-verified (allow is live-proven).
 
 ---
 
