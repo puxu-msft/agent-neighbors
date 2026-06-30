@@ -2,6 +2,7 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import type { SdkMessage } from "../reducer/types.ts";
 import type { BackendConfig } from "./config.ts";
 import type { Driver, RunTurnParams } from "./types.ts";
+import { createClientToolRegistry, type ClientToolRegistry } from "./client-tools.ts";
 import { maEventToSdk, synthCancelledResult, synthErrorResult, synthResult } from "./ma-translate.ts";
 
 const DEFAULT_BETA = "managed-agents-2026-04-01";
@@ -10,12 +11,14 @@ const DEFAULT_BETA = "managed-agents-2026-04-01";
  * The Managed-Agents execution backend (Form C): drives a `/v1/sessions` session over HTTP+SSE
  * instead of a local Agent SDK. ACP `session/prompt` → `user.message`; MA SSE → SdkMessage (via
  * {@link maEventToSdk}, synthesizing system/init + the turn-final result); `requires_action` →
- * `session/request_permission` (reusing `resolvePermission`) → `user.tool_confirmation`. HTTP is
- * inlined so the adapter stays self-contained (no cross-package import).
+ * `session/request_permission` (reusing `resolvePermission`) → `user.tool_confirmation`; and
+ * client-implemented `agent.custom_tool_use` → `clientTools.execute()` → `user.custom_tool_result`.
+ * HTTP is inlined so the adapter stays self-contained (no cross-package import).
  */
-export function createManagedAgentsDriver(cfg: BackendConfig): Driver {
+export function createManagedAgentsDriver(cfg: BackendConfig, opts: { clientTools?: ClientToolRegistry } = {}): Driver {
   const base = requireBaseUrl(cfg);
   const beta = cfg.beta ?? DEFAULT_BETA;
+  const clientTools = opts.clientTools ?? createClientToolRegistry();
   const headers = () => ({ "content-type": "application/json", "x-api-key": cfg.apiKey ?? "sk-acp", "anthropic-beta": beta });
 
   let agentId: string | undefined;
@@ -27,13 +30,21 @@ export function createManagedAgentsDriver(cfg: BackendConfig): Driver {
     return r.json();
   }
 
-  /** Create (or reuse) the MA session for this turn. Agent + environment are created once per driver. */
+  /** Create (or reuse) the MA session for this turn. Agent + environment are created once per driver;
+   *  the client custom tools are declared at session create so the agent can call them. */
   async function ensureSession(params: RunTurnParams): Promise<string> {
     if (!params.firstPrompt && params.sdkSessionId) return params.sdkSessionId;
     agentId ??= (await post("/v1/agents", { name: "acp", model: "claude-opus-4-8" })).id;
     envId ??= (await post("/v1/environments", { config: { type: "cloud" } })).id;
-    const session = await post("/v1/sessions", { agent: agentId, environment_id: envId });
+    const customTools = clientTools.list();
+    const session = await post("/v1/sessions", { agent: agentId, environment_id: envId, ...(customTools.length ? { custom_tools: customTools } : {}) });
     return session.id;
+  }
+
+  /** Fulfill an agent.custom_tool_use by running the client tool and posting user.custom_tool_result. */
+  async function fulfillCustomTool(sid: string, id: string, tool: { name: string; input: Record<string, unknown> }): Promise<void> {
+    const result = await clientTools.execute(tool.name, tool.input);
+    await post(`/v1/sessions/${sid}/events`, { events: [{ type: "user.custom_tool_result", custom_tool_use_id: id, content: result.content, is_error: !!result.isError }] });
   }
 
   /** Resolve each pending permission gate via `resolvePermission` (which runs the ACP
@@ -98,6 +109,7 @@ export function createManagedAgentsDriver(cfg: BackendConfig): Driver {
       const dec = new TextDecoder();
       let buf = "";
       const toolUses = new Map<string, { name: string; input: Record<string, unknown> }>();
+      const customToolUses = new Map<string, { name: string; input: Record<string, unknown> }>();
       try {
         for (;;) {
           const { done, value } = await reader.read();
@@ -111,12 +123,23 @@ export function createManagedAgentsDriver(cfg: BackendConfig): Driver {
             if (!ev) continue;
 
             if (ev.type === "agent.tool_use") toolUses.set(ev.data.id, { name: ev.data.name, input: ev.data.input ?? {} });
+            if (ev.type === "agent.custom_tool_use") customToolUses.set(ev.data.id, { name: ev.data.name, input: ev.data.input ?? {} });
 
             if (ev.type === "session.status_idle" && ev.data?.stop_reason?.type === "requires_action") {
-              const outcome = await resolveGates(sid, ev.data.stop_reason.event_ids ?? [], toolUses, params);
-              if (outcome === "cancelled") {
-                yield synthCancelledResult();
-                return;
+              const ids: string[] = ev.data.stop_reason.event_ids ?? [];
+              // Custom-tool gates: execute the client tool and return its result.
+              for (const id of ids) {
+                const ct = customToolUses.get(id);
+                if (ct) await fulfillCustomTool(sid, id, ct);
+              }
+              // Permission gates: run the ACP request_permission round-trip.
+              const permIds = ids.filter((id) => toolUses.has(id));
+              if (permIds.length) {
+                const outcome = await resolveGates(sid, permIds, toolUses, params);
+                if (outcome === "cancelled") {
+                  yield synthCancelledResult();
+                  return;
+                }
               }
               continue; // a requires_action idle is NOT a turn-end (R4)
             }

@@ -241,7 +241,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         live.set(id, { kind: "bridge", subscribers, driver });
         return Response.json(obj);
       }
-      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools: opts.customTools });
+      // custom_tools may be declared per session (the Form C client's tools) or server-wide.
+      const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
+      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
       return Response.json(obj);

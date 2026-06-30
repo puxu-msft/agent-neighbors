@@ -31,6 +31,7 @@ export {
 export { backendFromEnv, type BackendConfig, type BackendKind } from "./driver/config.ts";
 export { createLocalSdkDriver } from "./driver/local-sdk.ts";
 export { createManagedAgentsDriver } from "./driver/managed-agents.ts";
+export { createClientToolRegistry, type ClientToolRegistry, type ClientToolDecl, type ClientToolResult } from "./driver/client-tools.ts";
 export type { Driver, RunTurnParams, ResolvePermission } from "./driver/types.ts";
 export {
   buildPermissionRequest,
