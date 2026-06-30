@@ -42,8 +42,8 @@ export function createManagedAgentsDriver(cfg: BackendConfig, opts: { clientTool
   }
 
   /** Fulfill an agent.custom_tool_use by running the client tool and posting user.custom_tool_result. */
-  async function fulfillCustomTool(sid: string, id: string, tool: { name: string; input: Record<string, unknown> }): Promise<void> {
-    const result = await clientTools.execute(tool.name, tool.input);
+  async function fulfillCustomTool(sid: string, acpSessionId: string, id: string, tool: { name: string; input: Record<string, unknown> }): Promise<void> {
+    const result = await clientTools.execute(tool.name, tool.input, { sessionId: acpSessionId });
     await post(`/v1/sessions/${sid}/events`, { events: [{ type: "user.custom_tool_result", custom_tool_use_id: id, content: result.content, is_error: !!result.isError }] });
   }
 
@@ -142,7 +142,7 @@ export function createManagedAgentsDriver(cfg: BackendConfig, opts: { clientTool
               // Custom-tool gates: execute the client tool and return its result.
               for (const id of ids) {
                 const ct = customToolUses.get(id);
-                if (ct) await fulfillCustomTool(sid, id, ct);
+                if (ct) await fulfillCustomTool(sid, params.sessionId, id, ct);
               }
               // Permission gates: run the ACP request_permission round-trip.
               const permIds = ids.filter((id) => toolUses.has(id));

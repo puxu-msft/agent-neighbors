@@ -12,6 +12,7 @@
 // _claude/sdkMessage notifications and to answer session/request_permission.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 
 /** A captured `session/update` notification (the `update` payload + its discriminant). */
 export interface SessionUpdateRecord {
@@ -170,6 +171,13 @@ export class TestAcpClient {
     let result: unknown = {};
     if (msg.method === "session/request_permission") {
       result = { outcome: this.onPermission(msg.params ?? {}) };
+    } else if (msg.method === "fs/read_text_file") {
+      // A genuinely fs-capable client: serve the file from disk (the editor's filesystem).
+      try { result = { content: readFileSync(String((msg.params ?? {}).path), "utf8") }; }
+      catch (e) { this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: e instanceof Error ? e.message : String(e) } }); return; }
+    } else if (msg.method === "fs/write_text_file") {
+      try { const p = msg.params ?? {}; writeFileSync(String(p.path), String(p.content)); result = {}; }
+      catch (e) { this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: e instanceof Error ? e.message : String(e) } }); return; }
     }
     this.agentRequests.push({
       method: msg.method ?? "?",

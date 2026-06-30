@@ -5,6 +5,8 @@ import { buildAgentCapabilities } from "./capabilities.ts";
 import { createSessionManager, createSessionManagerWithDriver, defaultAgentSdk, type AgentSdk } from "./session.ts";
 import { backendFromEnv } from "./driver/config.ts";
 import { createManagedAgentsDriver } from "./driver/managed-agents.ts";
+import { createClientToolRegistry } from "./driver/client-tools.ts";
+import { registerAcpClientTools, type AcpClientCapabilities, type FsCapableConnection } from "./driver/acp-client-tools.ts";
 import type { TurnConnection } from "./turn.ts";
 
 /**
@@ -16,11 +18,17 @@ import type { TurnConnection } from "./turn.ts";
  */
 export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultAgentSdk): Agent {
   const cfg = backendFromEnv();
+  // The ACP client's capabilities (e.g. fs) become custom tools the MA-hosted agent can call back
+  // through this connection (registered at initialize, below). Lazily read by the driver at session
+  // create, so populating it after construction is fine. Unused by the local backend.
+  const clientTools = createClientToolRegistry();
   const sessions = cfg.kind === "managed-agents"
-    ? createSessionManagerWithDriver(connection, createManagedAgentsDriver(cfg))
+    ? createSessionManagerWithDriver(connection, createManagedAgentsDriver(cfg, { clientTools }))
     : createSessionManager(connection, sdk);
   return {
-    initialize(_params: InitializeRequest): InitializeResponse {
+    initialize(params: InitializeRequest): InitializeResponse {
+      // Surface the client's advertised fs capability as client tools (editor_read_file/_write_file).
+      registerAcpClientTools(clientTools, connection as unknown as Partial<FsCapableConnection>, params.clientCapabilities as AcpClientCapabilities | undefined);
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: AGENT_NAME, version: AGENT_VERSION },

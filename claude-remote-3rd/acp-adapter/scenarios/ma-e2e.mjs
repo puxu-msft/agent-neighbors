@@ -12,6 +12,7 @@
 //       RC_E2E_BILL=1 bun scenarios/ma-e2e.mjs --live   (real claude, ~cents)
 
 import { fileURLToPath } from "node:url";
+import { writeFileSync, rmSync } from "node:fs";
 import { buildServer } from "../../managed-agents-api/routes/server.ts";
 import { DEFAULT_ARGV } from "../../managed-agents-api/core/argv.ts";
 import { TestAcpClient } from "../test/acp-client.ts";
@@ -47,15 +48,29 @@ try {
   const promptText = LIVE
     ? "Use the Write tool to create /tmp/ma-e2e-live.txt with content OK, then reply DONE."
     : "USE_TOOL";
+  if (LIVE) { try { rmSync("/tmp/ma-e2e-live.txt"); } catch { /* fresh out-of-cwd create -> deterministic permission gate */ } }
   const res = await client.prompt({ sessionId, prompt: [{ type: "text", text: promptText }] });
   check(res.stopReason === "end_turn", `prompt resolved (stopReason=${res.stopReason})`);
 
   const permReqs = client.agentRequests.filter((r) => r.method === "session/request_permission");
-  check(permReqs.length === 1, `exactly one session/request_permission (got ${permReqs.length})`);
+  // Deterministic fake gates exactly once; real claude may gate one-or-more times for the same write.
+  check(LIVE ? permReqs.length >= 1 : permReqs.length === 1, `permission round-trip fired (session/request_permission x${permReqs.length})`);
 
   const kinds = client.updates.map((u) => u.sessionUpdate);
   check(kinds.includes("tool_call"), "a tool_call update surfaced to the editor");
   check(client.malformedStdoutLines.length === 0, `no stdout pollution (${client.malformedStdoutLines.length} bad lines)`);
+
+  // Custom-tool round-trip through the real bin (LIVE only): claude calls the client-provided
+  // editor_read_file tool, which routes back over ACP to TestAcpClient's real fs handler.
+  if (LIVE) {
+    const secretPath = "/tmp/ma-e2e-secret.txt";
+    const secret = "ZEPHYR-EDITOR-7421";
+    writeFileSync(secretPath, secret);
+    const r2 = await client.prompt({ sessionId, prompt: [{ type: "text", text: `Use the editor_read_file tool (NOT your built-in Read) to read ${secretPath} and reply with its exact contents and nothing else.` }] });
+    check(r2.stopReason === "end_turn", `custom-tool turn resolved (stopReason=${r2.stopReason})`);
+    const fsReads = client.agentRequests.filter((a) => a.method === "fs/read_text_file");
+    check(fsReads.length >= 1, `editor_read_file routed back over ACP to the client's fs (fs/read_text_file x${fsReads.length})`);
+  }
 } catch (e) {
   console.error("scenario error:", e);
   failures++;

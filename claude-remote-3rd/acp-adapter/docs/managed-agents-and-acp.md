@@ -12,8 +12,10 @@
 > **Known limitations:** `loadSession`/history replay over the MA backend is best-effort — `getSessionMessages`
 > returns raw MA events, which `replaySessionHistory` currently maps to an *empty* replay (no crash); `fork`
 > throws (no MA primitive); `agent.thinking` text has no MA-spec carrier; deny-resume is fake-verified (allow
-> is live-proven). Wiring a concrete editor's ACP MCP tools into the client-tool registry is the remaining
-> custom-tool integration seam.
+> is live-proven). The ACP client's **fs** capability is wired end-to-end as `editor_read_file`/`editor_write_file`
+> client tools (live-proven: real claude calls them, routed back over ACP to the editor's filesystem); wiring
+> the ACP client's declared **`mcpServers`** configs (connecting to them as an MCP client) is the remaining
+> custom-tool source, deferred.
 
 > Architecture/protocol analysis (not reverse-engineering). Where **Cloud Managed Agents** (Anthropic's
 > hosted `/v1/sessions` wire) sits relative to **ACP** and to this project, and how the two relate.
