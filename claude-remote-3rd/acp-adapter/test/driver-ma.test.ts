@@ -34,6 +34,37 @@ test("ManagedAgentsDriver drives a plain turn: system/init -> assistant -> resul
   }
 });
 
+test("session/cancel mid-turn posts user.interrupt and ends as cancelled", async () => {
+  const inbound: any[] = [];
+  const ma = makeStubMa((ev, emit) => {
+    inbound.push(ev);
+    if (ev.type === "user.message") {
+      emit({ type: "session.status_running" });
+      emit({ type: "agent.message", content: [{ type: "text", text: "thinking" }] });
+      // deliberately do NOT end — the turn hangs until interrupted
+    } else if (ev.type === "user.interrupt") {
+      emit({ type: "session.status_idle", stop_reason: { type: "end_turn" } });
+    }
+  });
+  const abort = new AbortController();
+  const driver = createManagedAgentsDriver({ kind: "managed-agents", maBaseUrl: ma.base, apiKey: "sk" });
+  try {
+    const out: any[] = [];
+    for await (const m of driver.runTurn({
+      prompt: "hi", cwd: "/tmp", sessionId: "acp-1", firstPrompt: true,
+      sdkSessionId: undefined, resumeSessionAt: undefined, abort,
+      resolvePermission: noopResolve, onSessionId: () => {},
+    })) {
+      out.push(m);
+      if (m.type === "assistant") abort.abort(); // user hit cancel mid-stream
+    }
+    expect(inbound.some((e) => e.type === "user.interrupt")).toBe(true);
+    expect(out.find((m) => m.type === "result")?.stop_reason).toBe("cancelled");
+  } finally {
+    ma.stop();
+  }
+});
+
 test("retries_exhausted idle -> result with stop_reason max_turn_requests", async () => {
   const ma = makeStubMa((ev, emit) => {
     if (ev.type === "user.message") emit({ type: "session.status_idle", stop_reason: { type: "retries_exhausted" } });

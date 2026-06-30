@@ -8,6 +8,12 @@
 > [`../scenarios/ma-e2e.mjs`](../scenarios/ma-e2e.mjs), including the tool-permission round-trip and
 > (backend + adapter halves) client-implemented custom tools. The analysis below is preserved as the
 > design rationale.
+>
+> **Known limitations:** `loadSession`/history replay over the MA backend is best-effort — `getSessionMessages`
+> returns raw MA events, which `replaySessionHistory` currently maps to an *empty* replay (no crash); `fork`
+> throws (no MA primitive); `agent.thinking` text has no MA-spec carrier; deny-resume is fake-verified (allow
+> is live-proven). Wiring a concrete editor's ACP MCP tools into the client-tool registry is the remaining
+> custom-tool integration seam.
 
 > Architecture/protocol analysis (not reverse-engineering). Where **Cloud Managed Agents** (Anthropic's
 > hosted `/v1/sessions` wire) sits relative to **ACP** and to this project, and how the two relate.

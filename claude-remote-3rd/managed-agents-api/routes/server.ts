@@ -226,7 +226,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // A requires_action is a status_idle sub-state (the session is blocked, not running); the
         // catalog status stays "idle" — the distinction lives in the event's stop_reason.
         if (e.type === "session.status_idle") obj.status = "idle";
-        if (e.type === "session.status_terminated") obj.status = "terminated";
+        if (e.type === "session.status_terminated") { obj.status = "terminated"; live.delete(id); }
         for (const s of subscribers) s(e);
       };
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
@@ -265,6 +265,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (!s) return ERR(404, "not_found_error", "session not found");
       const l = live.get(mm[1]);
       if (l?.kind === "cloud") l.session.stop();
+      live.delete(mm[1]); // release the live entry so it doesn't count against the session cap
       s.status = "terminated"; s.archived_at = now(); store.putSession(s); // persist the archive transition (ADR-013 durable catalog)
       return Response.json(s);
     }
@@ -307,10 +308,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "POST" && mm) {
+      const s = store.getSession(mm[1]);
+      // Terminated/archived sessions answer 409 from the durable catalog even after their live entry
+      // was reclaimed (live is freed on termination/archive to bound the session cap).
+      if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
       const l = live.get(mm[1]);
       if (!l) return ERR(404, "not_found_error", "session not found");
-      const s = store.getSession(mm[1]);
-      if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
       const b = await readJson(req);
       const events = b?.events ?? [];
       if (events.length > LIMITS.eventBatch) return ERR(400, "invalid_request_error", `event batch exceeds ${LIMITS.eventBatch} events`);

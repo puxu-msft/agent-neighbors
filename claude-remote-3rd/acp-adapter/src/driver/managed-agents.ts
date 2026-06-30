@@ -108,12 +108,24 @@ export function createManagedAgentsDriver(cfg: BackendConfig, opts: { clientTool
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
+      // ACP session/cancel: interrupt the backend turn and end as cancelled. (A cancel that lands
+      // while a permission gate is mid-flight is handled by resolveGates' throw path instead.)
+      let aborted = false;
+      let abortPost: Promise<unknown> | undefined;
+      const onAbort = () => {
+        aborted = true;
+        abortPost = post(`/v1/sessions/${sid}/events`, { events: [{ type: "user.interrupt" }] }).catch(() => {});
+        void reader.cancel().catch(() => {});
+      };
+      if (params.abort.signal.aborted) onAbort();
+      else params.abort.signal.addEventListener("abort", onAbort);
       const toolUses = new Map<string, { name: string; input: Record<string, unknown> }>();
       const customToolUses = new Map<string, { name: string; input: Record<string, unknown> }>();
       try {
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) return;
+          if (aborted) break; // cancel wins over any late frame (e.g. the backend's interrupt-idle)
+          if (done) break;
           buf += dec.decode(value, { stream: true });
           let sep: number;
           while ((sep = buf.indexOf("\n\n")) >= 0) {
@@ -158,8 +170,10 @@ export function createManagedAgentsDriver(cfg: BackendConfig, opts: { clientTool
           }
         }
       } finally {
-        reader.releaseLock();
+        params.abort.signal.removeEventListener("abort", onAbort);
+        try { reader.releaseLock(); } catch { /* cancel() already released it */ }
       }
+      if (aborted) { await abortPost; yield synthCancelledResult(); }
     },
 
     forkSession(): Promise<{ sessionId: string }> {

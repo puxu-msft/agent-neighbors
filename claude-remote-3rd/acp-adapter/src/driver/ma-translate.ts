@@ -33,7 +33,9 @@ export function synthResult(stopReason: { type?: string } | undefined): SdkMessa
 
 /** Synthesize an error result (session.error) — a turn-ending failure surfaced as an ACP error stop. */
 export function synthErrorResult(message: string): SdkMessage {
-  return { type: "result", subtype: "error_during_execution", is_error: true, stop_reason: "refusal", usage: {} };
+  // Preserve the backend's error cause on the result (the reducer keys off stop_reason, but the
+  // message is no longer silently dropped and a _meta consumer can surface it).
+  return { type: "result", subtype: "error_during_execution", is_error: true, stop_reason: "refusal", usage: {}, result: message } as SdkMessage;
 }
 
 /** Synthesize a cancelled result (B2 permission-cancel) — ACP `cancelled` stop. */
