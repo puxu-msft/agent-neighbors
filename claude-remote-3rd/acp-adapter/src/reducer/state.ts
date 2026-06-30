@@ -67,3 +67,32 @@ export function createInitialState(): SessionState {
     messageIdToUuid: new Map(),
   };
 }
+
+/**
+ * Reset ONLY the per-turn scratch on turn activation (C3 allowlist). The long-lived
+ * consumer reuses ONE {@link SessionState} across a session's turns, so two OPPOSITE
+ * footguns share it — hence an EXPLICIT field allowlist, not "everything per-turn":
+ *
+ * - **MUST reset** (else turn N accretes turn N-1): the usage accumulators
+ *   (`accumulated`, `lastAssistant`, `lastAssistantTotal`, `lastAssistantModel`) +
+ *   `stopReason`. In particular `accumulated` — `reduce` sums into it at each `result`
+ *   (reduce.ts:573); not zeroing double-counts usage into every later
+ *   `PromptResponse.usage`. (`lastAssistant` is re-seeded each turn's `message_start`,
+ *   but `mergeUsage` keeps a prior field when the new usage omits it — so resetting it
+ *   prevents a stale cache-token value bleeding into turn N.)
+ * - **MUST NOT reset** (else a mid-message echo straddling the turn boundary drops
+ *   blocks → duplicate consolidated text): `streamedBlocks`, `currentStreamMessageId`
+ *   — already bounded by `handleAssistant` (reduce.ts:455) + the top-level
+ *   `message_start` clear (reduce.ts:131).
+ * - **NEVER reset** (cross-turn): `messageIdToUuid`, `toolUseCache`, `subagentParents`,
+ *   `contextWindowSize`, `cwd`.
+ *
+ * The reset values are kept identical to {@link createInitialState}'s per-turn subset.
+ */
+export function resetTurnScratch(state: SessionState): void {
+  state.accumulated = emptySnapshot();
+  state.lastAssistant = emptySnapshot();
+  state.lastAssistantTotal = null;
+  state.lastAssistantModel = undefined;
+  state.stopReason = "end_turn";
+}
