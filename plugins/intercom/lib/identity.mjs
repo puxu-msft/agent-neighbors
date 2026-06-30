@@ -1,9 +1,11 @@
 import { randomInt } from 'node:crypto'
-import { getSessionStore } from './storage/index.mjs'
+import { getSessionStore, getAliasStore, getMessageStore } from './storage/index.mjs'
 import { ADJECTIVES, ANIMALS } from './aliases.mjs'
 import { claimAlias, pickAndClaimAlias, sidForAlias } from './alias-claim.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { joinProjectRoom } from './room.mjs'
+import { ulid } from './ulid.mjs'
+import { takeoverLostNotice } from './messages.mjs'
 
 export function generateAlias(existing) {
   const used = new Set(existing)
@@ -63,33 +65,60 @@ export async function resolveIdentity(input) {
 // 幂等：已注册(readSelf 有有效记录且 claim 仍属本 sid)→ 复用现别名,不重认领(只刷 beat_ts,与原 SessionStart 行为一致)。
 // redis 真不可达 → 内部 store 操作抛 → 让它抛(真失败被工具调用如实报),不吞成静默。
 async function registerSession(sid) {
-  let alias = (await readSelf(sid))?.alias
-  let version = null
-  // resume：重申自己的别名认领（幂等,claimAlias 对同 sid 返回 ok:true + 现有 version）；
-  // 若旧别名已被他人活会话占（极少）→ 置空改挑新名。
-  if (alias) {
-    const r = await claimAlias(alias, sid)
-    if (r.ok) version = r.version
-    else alias = null
+  const store = getSessionStore()
+  const aliasStore = getAliasStore()
+  const claimed_ts = new Date().toISOString()
+  const oldPrimary = (await readSelf(sid))?.alias
+
+  // 防脑裂（审查 Finding 1，spec §5 核心）：**对账前先 beat 把本会话标 ONLINE**——任何并发 takeover 见
+  // aliveStateBySid(self)===ONLINE 即被 holderTakeable 拒（holder_active），故整个对账窗口内本会话的名不可被夺，
+  // 杜绝「reaffirm 成功后名又被 preempt」的 stale-survivor（否则 A 会留着一个 aliases 已判给别人的名、可拿它冒充
+  // from、主名指向非自有名）。self 未播种的首登记会话 beat no-op，但其 names 为空、无对账、无此竞态。
+  // 残余：恰在本 beat 之前已通过谓词的 in-flight takeover 仍可能落定（§3.1 同类 TOCTOU，容忍——下次 resume 的
+  // reaffirm 因 version 失配自愈：A 的 names 快照 version 旧、aliases 已被 bump，reaffirm 必失败 → HDEL）。
+  await getSessionStore().beat(sid)
+
+  // Phase 4（1:N resume 对账）：逐名 version-CAS「重申不涨版」(reaffirm)——仍属自己且 version 未变则保留；
+  // 否则（被接管/version 变）从自己 names HASH HDEL，记入「被夺」。**绝不用 claimAlias 同-sid 读路径**
+  // （那是「读」非 CAS，与并发 takeover 交错会脑裂）；expected 取自己 names 快照的 version（防 TOCTOU 偷回，spec §5）。
+  const survivors = [] // [{ name, version }]
+  const taken = []     // [name]
+  for (const [name, meta] of Object.entries(await store.getNames(sid))) {
+    const v = await aliasStore.reaffirm(name, meta.version, { sid, claimed_ts })
+    if (v != null) survivors.push({ name, version: v })
+    else { await store.delName(sid, name); taken.push(name) }
   }
-  // 首登记 OR resume-被占 → 原子认领一个新别名（pickAndClaimAlias 返回 { alias, version }）。
-  if (!alias) {
-    const picked = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid)
-    alias = picked.alias
-    version = picked.version
-  }
-  await writeSelf(sid, alias, version) // 原子登记身份(含 version)+ 即时 beat_ts（首登记建/resume 刷新 → 会话即刻可寻址/上线）。
-  // Phase 2（takeover）：确保主名进 names HASH（source:system）。1 sid:N alias 下 names HASH 是会话的全量名册;
-  // 系统分配的主名以 source:system 入册。**幂等**——已在则不覆盖（保留原 acquired_ts，resume 不漂移)。
-  // 注：resume-被占改新名时,旧名残留字段由 Phase 4 的 resume 重申(reaffirm 失败即 HDEL)清,此处不管。
-  try {
-    const store = getSessionStore()
-    if (!(await store.hasName(sid, alias))) {
-      await store.setName(sid, alias, { acquired_ts: new Date().toISOString(), source: 'system', by: sid, version })
+
+  // 选主名：旧主名幸存→留；否则有其它幸存名→择一转正（确定性 localeCompare）；全无幸存→(重)认领一个主名。
+  let primary = null, version = null
+  const keptOld = oldPrimary && survivors.find((s) => s.name === oldPrimary)
+  if (keptOld) { primary = keptOld.name; version = keptOld.version }
+  else if (survivors.length) { const s = survivors.slice().sort((a, b) => a.name.localeCompare(b.name))[0]; primary = s.name; version = s.version }
+  else {
+    // 无幸存名：旧会话迁移（self.alias 在但 names 空、旧主名仍属己）→ claimAlias 重申认领；否则首登记/全被夺→挑新名。
+    if (oldPrimary) { const r = await claimAlias(oldPrimary, sid); if (r.ok) { primary = oldPrimary; version = r.version } }
+    if (!primary) { const picked = await pickAndClaimAlias(generateAlias, (await onlineAliases()).map((o) => o.alias), sid); primary = picked.alias; version = picked.version }
+    if (!(await store.hasName(sid, primary))) {
+      await store.setName(sid, primary, { acquired_ts: claimed_ts, source: 'system', by: sid, version })
     }
-  } catch { /* names 写失败不阻塞注册（自愈语义；下次 register 补） */ }
-  try { await joinProjectRoom({ sid, alias }) } catch {} // 自动加入项目室 __project__（幂等；真新增才发 presence/写基线）。
-  return alias
+  }
+  await writeSelf(sid, primary, version) // 原子登记身份(含 version)+ 即时 beat_ts（首登记建/resume 刷新 → 会话即刻可寻址/上线）。
+
+  // 通知本会话哪些名被夺、现由谁持有（spec §5/§7：只通知 A 本人、不广播）。直接写 A 自己信箱（系统消息，from_sid=__system__
+  // 不等于本 sid 故 self-skip 不跳过；非 sendMessage 故不触自发自收门）。best-effort，不阻塞注册。
+  if (taken.length) {
+    try {
+      const detail = await Promise.all(taken.map(async (name) => {
+        const holderSid = (await aliasStore.read(name))?.sid
+        return { name, byAlias: (holderSid && await aliasForSession(holderSid)) || holderSid || '（未知）' }
+      }))
+      const row = { id: ulid(), ts: new Date().toISOString(), from: 'intercom', from_sid: '__system__', to: primary, body: takeoverLostNotice({ taken: detail }) }
+      await getMessageStore().post({ kind: 'inbox', sid, box: 'new' }, row)
+    } catch { /* 通知 best-effort，不阻塞注册 */ }
+  }
+
+  try { await joinProjectRoom({ sid, alias: primary }) } catch {} // 自动加入项目室 __project__（幂等；真新增才发 presence/写基线）。
+  return primary
 }
 
 // 进程内 single-flight：同一 MCP server 进程（stdio per-session、一进程一 sid）多个工具 handler 可能并发触发

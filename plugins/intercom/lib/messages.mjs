@@ -115,6 +115,11 @@ export const takeoverHolderActive = (alias) => L({ zh: `接管失败：别名 "$
 export const takeoverRace = (alias) => L({ zh: `接管失败：别名 "${alias}" 正被并发改动（认领/抢占竞态），未能落定。请重试。`, en: null })
 // 被接管者唤醒通知（接管成功后 best-effort 私信目标，wake:true，仅作认知——names HASH 已在接管调用内同步更新）。
 export const takeoverNotice = ({ alias, byAlias }) => L({ zh: `你现在还持有别名 "${alias}"（由 ${byAlias} 接管指派）。今后发给 "${alias}" 的消息会进你的信箱；如需查看该名易手历史可用 query 审计。`, en: null })
+// resume 对账发现自己的名被接管 → 写本会话自己信箱的系统通知（spec §5/§7：只通知 A 本人、不广播）。taken=[{name, byAlias}]。
+export const takeoverLostNotice = ({ taken }) => {
+  const list = taken.map((x) => `"${x.name}"（现由 ${x.byAlias} 持有）`).join('、')
+  return L({ zh: `⚠️ 你的别名已被接管：${list}。今后发往这些名的消息将路由到新持有者；你仍以现有别名在线（被夺主名则已自动换名）。如需讨回可直接联系对方，或用 query 查易手历史。`, en: null })
+}
 
 // —— list：一站式态势概览（同伴 + 活动锁 + 我的房间）。空态 / 注册表失效降级 / 三区块装配 ——
 export const noPeers = () => L({ zh: '当前没有同伴在线。', en: null })

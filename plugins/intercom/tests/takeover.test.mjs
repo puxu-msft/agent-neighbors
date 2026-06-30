@@ -7,9 +7,10 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { takeoverAlias } from '../lib/takeover.mjs'
-import { getAliasStore, getSessionStore, __resetStores } from '../lib/storage/index.mjs'
+import { ensureSessionRegistered } from '../lib/identity.mjs'
+import { getAliasStore, getSessionStore, getMessageStore, __resetStores } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
-import { registerActive, seedSelfWithBeat } from './helpers.mjs'
+import { registerActive, seedSelfWithBeat, seedBeatKey } from './helpers.mjs'
 import { claimAlias } from '../lib/alias-claim.mjs'
 
 const NS = 'test-takeover'
@@ -116,4 +117,68 @@ t('并发两接管 → 恰一成功（version CAS）', async () => {
   const holder = (await A().read('worker')).sid
   assert.ok(holder === 'sB1' || holder === 'sB2')
   assert.equal((await A().listHistory('worker')).length, 2, '族谱恰 根+1')
+})
+
+// ── Phase 4：resume 对账（CAS 重申不涨版 / 被夺名 HDEL / 主名转正 / 全被夺挑新名 + 通知） ──
+const TSx = new Date(T0).toISOString()
+async function holdNames(sid, primary, secondaries = []) {
+  await registerActive(primary, sid) // claim primary + writeSelf(self.alias=primary) + 在线 PID
+  await S().setName(sid, primary, { acquired_ts: TSx, source: 'system', by: sid, version: 1 })
+  for (const x of secondaries) {
+    await claimAlias(x, sid)
+    await S().setName(sid, x, { acquired_ts: TSx, source: 'taken', by: sid, version: (await A().read(x)).version })
+  }
+}
+
+t('resume 对账：被夺的副名从 names HDEL，幸存主名保留', async () => {
+  await registerActive('boss', 'sB')            // 接管目标，在线
+  await holdNames('sA', 'pname', ['xname'])      // A 持 pname(主) + xname(副)
+  await seedBeatKey('sA', 1000)                  // A 离线
+  await takeoverAlias({ alias: 'xname', toSid: 'sB', by: 'sB', force: true }) // B 夺 xname
+  const primary = await ensureSessionRegistered('sA') // A resume 对账
+  assert.equal(primary, 'pname', '幸存主名仍为主名')
+  const names = await S().getNames('sA')
+  assert.ok(names['pname'], 'pname 幸存（reaffirm 成功）')
+  assert.ok(!names['xname'], 'xname 被夺 → reaffirm 失败 → 从 A 的 names HDEL')
+})
+t('resume 对账：主名被夺 → 幸存副名转正为主名', async () => {
+  await registerActive('boss', 'sB')
+  await holdNames('sA', 'alpha', ['zeta'])
+  await seedBeatKey('sA', 1000)
+  await takeoverAlias({ alias: 'alpha', toSid: 'sB', by: 'sB', force: true }) // 夺 A 的主名 alpha
+  const primary = await ensureSessionRegistered('sA')
+  assert.equal(primary, 'zeta', '主名 alpha 被夺 → 幸存副名 zeta 转正')
+  assert.ok(!(await S().getNames('sA'))['alpha'], 'alpha 被夺 HDEL')
+  assert.ok((await S().getNames('sA'))['zeta'], 'zeta 保留')
+})
+t('resume 对账：全部名被夺 → 挑新主名 + 写本会话信箱通知（含新持有者）', async () => {
+  await registerActive('boss', 'sB')
+  await holdNames('sA', 'solo')                  // A 仅持 solo
+  await seedBeatKey('sA', 1000)
+  await takeoverAlias({ alias: 'solo', toSid: 'sB', by: 'sB', force: true })
+  const primary = await ensureSessionRegistered('sA')
+  assert.notEqual(primary, 'solo', '原名被夺 → 换新主名')
+  assert.match(primary, /^[a-z]+-[a-z]+(-\d+)?$/, '新主名是系统生成名')
+  assert.ok(!(await S().getNames('sA'))['solo'], 'solo 不在 names')
+  assert.equal((await S().getNames('sA'))[primary]?.source, 'system', '新主名 source:system')
+  const inbox = await getMessageStore().list({ kind: 'inbox', sid: 'sA', box: 'new' })
+  assert.ok(inbox.some((m) => /被接管/.test(m.body) && /solo/.test(m.body)), 'A 信箱有被夺通知（含 solo）')
+  assert.ok(inbox.some((m) => /boss/.test(m.body)), '通知含新持有者 boss')
+})
+t('resume 对账：正常 resume（无人夺名）幂等保留，不误删、不通知', async () => {
+  await holdNames('sA', 'steady', ['extra'])
+  await seedBeatKey('sA', 1000)
+  const primary = await ensureSessionRegistered('sA')
+  assert.equal(primary, 'steady', '主名不变')
+  assert.deepEqual(Object.keys(await S().getNames('sA')).sort(), ['extra', 'steady'], '两名都保留（reaffirm 成功）')
+  const inbox = await getMessageStore().list({ kind: 'inbox', sid: 'sA', box: 'new' })
+  assert.equal(inbox.length, 0, '无被夺 → 不写通知')
+})
+t('防脑裂：resume 后本会话在线，其名不可被并发接管（beat-first 保护）', async () => {
+  await registerActive('boss', 'sB')
+  await holdNames('sA', 'mine')
+  await seedBeatKey('sA', 1000)               // A 先离线
+  await ensureSessionRegistered('sA')          // A resume → beat-first 标 ONLINE
+  const r = await takeoverAlias({ alias: 'mine', toSid: 'sB', by: 'sB', force: true })
+  assert.deepEqual(r, { ok: false, reason: 'holder_active' }, 'resume 后 A 在线 → 其名不可被夺（对账窗口受保护）')
 })
