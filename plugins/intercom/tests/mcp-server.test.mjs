@@ -323,7 +323,8 @@ t('takeover handler：接管离线持有名 → 回执 + aliases 改指 + names 
   assert.equal((await getSessionStore().getNames('s2'))['worker'].source, 'transferred') // 发起者 s1 ≠ to s2
   assert.equal((await getSessionStore().getNames('s2'))['worker'].by, 's1')
   // 重路由：s1 send(to=worker) 现进 s2 信箱（s1≠s2，非自发自收）
-  await handlers.send({ to: 'worker', message: '给被接管的名' })
+  const sOut = await handlers.send({ to: 'worker', message: '给被接管的名' })
+  assert.match(sOut, /在线/, 'send 到被接管名 → 按持有者 sid 判在线（接管者 s2 在线）')
   assert.equal((await listInboxNew('s2')).at(-1)?.body, '给被接管的名', 'send(to=worker) 路由到接管者 s2')
 })
 t('takeover handler：目标离线 → 报错 takeoverToOffline', async () => {

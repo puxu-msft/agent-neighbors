@@ -2,7 +2,7 @@
 // 仅依赖本目录 lib 模块（node:-only），install-by-copy 安全。
 import { assertAlias } from './paths.mjs'
 import { getMessageStore, getRoomStore } from './storage/index.mjs'
-import { onlineAliases } from './sessions.mjs'
+import { aliveStateBySid } from './heartbeat.mjs'
 import { resolveIdentity } from './identity.mjs'
 import { isRoomClosed, assertRid, PROJECT_RID, roomPresence } from './room.mjs'
 import { messageMaxChars } from './config.mjs'
@@ -64,7 +64,8 @@ export async function sendMessage({ from, fromSid = null, to, body, reply_to = n
     if ((fromSid && toSid === fromSid) || toAlias === from) throw new Error(sendSelfForbidden())
     // 在线态仅作回执标注、不再是投递门（用户裁定）：解析到同伴即投递成功——信箱按 sid 存，在线时由 channel 推送/
     // 钩子即时送达，离线时入队、待其下次活动或会话恢复（resume 同 sid）时由钩子送达（真死会话的残留由 death-GC 清）。
-    const online = (await onlineAliases()).some((o) => o.alias === toAlias)
+    // takeover 1:N：按**持有者 sid** 判在线（aliveStateBySid），故被接管名（其当前持有者在线但非该会话主 alias）也正确报在线。
+    const online = (await aliveStateBySid(toSid)) === 'ONLINE'
     // 信箱按 sid keyed（§2.1）：投递到 inbox:<toSid>。row.to 存解析出的别名（展示一致：query/投递渲染 from→to 用别名而非原始 sid/@输入）。
     row.to = toAlias
     await getMessageStore().post({ kind: 'inbox', sid: toSid, box: 'new' }, row); base = sentP2p({ from, to: toAlias, id: shortRef(row.id), expects_reply, online })

@@ -11,6 +11,8 @@ export async function beat(sid) {
 
 // 某别名最新一次心跳的 epoch ms（取所有持此别名记录中最新者）；null = 无记录（DEAD）。
 // 直接读 listFresh（不经 onlineAliases），破除 lastBeatMs↔onlineAliases↔aliveState 循环依赖。
+// 注：takeover 1:N 下生产路径一律用 aliveStateBySid/lastBeatBySid（按 sid，接管名正确）；本别名聚合版仅测试在用，
+// 反映 self 记录的主 alias 存活（非 aliases 当前归属），故不改它——改 sid-route 会与「writeSelf 不经 claim」的隔离测试冲突。
 export async function lastBeatMs(alias) {
   const fresh = await getSessionStore().listFresh()
   let minAge = null
@@ -21,8 +23,7 @@ export async function lastBeatMs(alias) {
   return minAge === null ? null : Date.now() - minAge
 }
 
-// 二态存活（按别名聚合）：ONLINE(在线:任一持此别名记录 beat 新鲜) | DEAD(离线)。
-// 同别名多记录取「最活」态（任一 ONLINE 即 ONLINE，否则 DEAD）。
+// 二态存活（按别名聚合）：ONLINE(在线:任一持此别名记录 beat 新鲜) | DEAD(离线)。仅测试在用（见 lastBeatMs 注）。
 export async function aliveState(alias) {
   const fresh = await getSessionStore().listFresh()
   const recs = fresh.filter((r) => r.alias === alias)
