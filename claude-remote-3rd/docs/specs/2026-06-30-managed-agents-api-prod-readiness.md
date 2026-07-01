@@ -1,7 +1,7 @@
 # Spec — `managed-agents-api` production-readiness residue (single-node, Role-4-preserving)
 # 规格 —— `managed-agents-api` 生产就绪残差（单节点、保留 Role-4）
 
-**Status:** Phase 1 **shipped** 2026-07-01 ([ADR-023](../decisions/2026-06-30-ma-sqlite-persistence.md); commits `57ae4dd`→`9757dbd`); Phases 2-3 pending · **Extends:** [`docs/decisions/2026-06-29-production-hardening.md`](../decisions/2026-06-29-production-hardening.md) (ADR-017…020) and its North Star · **Durability bar:** [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) ADR-013 (unchanged) · **Convention:** bilingual, English paragraph first then Chinese; code/trees/tables stay technical.
+**Status:** Phases 1-2 **shipped** 2026-07-01 ([ADR-023](../decisions/2026-06-30-ma-sqlite-persistence.md); P0-1/2/3 + P1-4/6/7/8; commits `57ae4dd`→`ca3ed72`; P1-5 deferred by user); Phase 3 pending · **Extends:** [`docs/decisions/2026-06-29-production-hardening.md`](../decisions/2026-06-29-production-hardening.md) (ADR-017…020) and its North Star · **Durability bar:** [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) ADR-013 (unchanged) · **Convention:** bilingual, English paragraph first then Chinese; code/trees/tables stay technical.
 
 > This spec builds on ADR-017…020. It measures `managed-agents-api` against the posture those ADRs already declared — *a correct local single-machine backend, hardened to run reliably as a real service, not multi-tenant / not horizontally scaled* — and specifies the **residue** that crosses that bar yet is unmet. **One deliberate supersession:** Phase 1 replaces ADR-020's jsonl+catalog persistence *mechanism* with embedded SQLite (the durability bar is kept; only the storage substrate changes), recorded as **ADR-023** at plan time (see §7); ADR-017/018/019 and ADR-013's bar are untouched. Other new decisions are recorded inline (§6, §7).
 >
@@ -64,7 +64,7 @@ A cloud `Session` holds its `Bun.spawn`ed child until `archive` or crash ([`clou
 
 cloud `Session` 持其 `Bun.spawn` child 至 `archive` 或 crash;无 idle 超时。被弃 session(客户端断连、从不 archive)无限期占着 child 与 `live` 条目、计入 `MA_MAX_SESSIONS`。*验收:*(a)cloud session 空闲(无 inbound 事件、无 agent 输出)超过运维可配超时即按 archive 终止(停 child、释放 `live`、发 `session.status_terminated`、持久化状态);(b)超时可关闭;(c)测试:驱动一个空闲 session 越过短配置超时,断言终止 + 停 child + 释放会话额度。
 
-**P1-5. The tool-executing child inherits the full parent environment.** / **执行工具的子进程继承全量父环境。**
+**P1-5. The tool-executing child inherits the full parent environment.** / **执行工具的子进程继承全量父环境。** — **DEFERRED (user decision, 2026-07-01):** functionality takes precedence; this external-attack hardening waits for an explicit future need (per the `objective-over-security` principle). Not in Phase 2. / **已推迟(用户决定,2026-07-01):** 功能优先;这项针对外部主动侵害的硬化留待未来用户明确需要时再加(依 `objective-over-security` 原则)。不进 Phase 2。
 `Session.start` spawns with `env: { ...process.env }` ([`cloud-driver/session.ts:42`](../../managed-agents-api/cloud-driver/session.ts#L42)). The child runs real `claude` with tool execution; any secret in the server's environment is reachable by agent tool calls. ADR-018 hardened the *network* perimeter, not subprocess env hygiene; the RE report itself warns org keys must stay off a worker host ([`reverse-engineering/managed-agents-third-party-server.md`](../../managed-agents-api/reverse-engineering/managed-agents-third-party-server.md)). *Acceptance criteria:* (a) the child receives an explicitly composed environment (PATH + what `claude` needs + an operator allowlist), not a blanket `process.env` copy; (b) the allowlist is documented and configurable; (c) a test asserts a sentinel non-allowlisted env var set on the server is absent from the child's environment.
 
 `Session.start` 以 `env:{...process.env}` spawn。child 跑真 `claude`、执行工具;server 环境里任何密钥都可被 agent 工具触达。ADR-018 硬化的是*网络*周界、非子进程 env 卫生;RE 报告自身警告 org key 不能落 worker 主机。*验收:*(a)child 收到显式组装的环境(PATH + `claude` 所需 + 运维白名单),而非整份 `process.env` 拷贝;(b)白名单有文档、可配;(c)测试:在 server 上设一个非白名单哨兵 env,断言它不在 child 环境里。
@@ -117,7 +117,7 @@ The three P0 items are one coherent durability slice and should land together (p
 | Phase | Items | Deliverable boundary |
 |---|---|---|
 | **Phase 1 — durable & restart-correct (on SQLite)** ✅ **shipped 2026-07-01** | P0-1, P0-2, P0-3 | Real entrypoints persist on embedded SQLite (supersedes ADR-020's jsonl, §7), on by default + ephemeral mode; restart preserves resources + event history with **ULID** ids (no collision); reloaded live sessions are honestly terminal. One green slice, **ADR-023** (SQLite substrate + ULID + persistence-on-by-default + boot reconciliation). |
-| **Phase 2 — service hardening** | P1-4, P1-5, P1-7, P1-8, P1-6 | Idle reclaim; child env allowlist; dependency-aware readiness; deterministic SSE closure on archive; a documented run-as-service target wiring all of the above. |
+| **Phase 2 — service hardening** ✅ **shipped 2026-07-01** | P1-4, P1-7, P1-8, P1-6 | Idle reclaim; dependency-aware readiness; deterministic SSE closure on archive; a documented run-as-service target wiring all of the above. *(P1-5 child env allowlist deferred by user decision — external-attack hardening, not functionality.)* |
 | **Phase 3 — polish** | P2-8, P2-9, P2-10, P2-11 | Boundary schema validation; chunked-body bound; bounded in-RAM events; verified tool/thinking translation. |
 
 ---
@@ -150,6 +150,7 @@ The three P0 items are one coherent durability slice and should land together (p
 
 - **child env allowlist contents** — the minimal allowlist `claude` needs (PATH, HOME, ANTHROPIC_* ?), pinned against a real run. (Affects P1-5.) / **child env 白名单内容**——`claude` 所需最小白名单(PATH、HOME、ANTHROPIC_* ?),钉真运行。(影响 P1-5。)
 - **SQLite schema specifics** — table layout, event indexing, and the exact WAL/`synchronous` setting, designed at Phase-1 plan time against the acceptance tests. (Affects P0-1.) / **SQLite 表结构细节**——表布局、事件索引、确切的 WAL/`synchronous` 设定,Phase-1 plan 阶段对着验收测试设计。(影响 P0-1。)
+- **compose `/readyz` does not surface MA readiness** — the composed facade's `/readyz` probes MA `/healthz` (liveness), not the new `/readyz`, so P1-7's readiness signal is invisible through compose. Latent only: compose has no production serve-bin. Follow-up: probe MA `/readyz` in `compose/server.mjs`. (Relates to P1-7.) / **compose `/readyz` 未透出 MA readiness**——合成 facade 的 `/readyz` 探的是 MA `/healthz`(liveness)、非新的 `/readyz`,故 P1-7 的 readiness 信号在 compose 下不可见。仅潜在:compose 无生产 serve-bin。后续:在 `compose/server.mjs` 探 MA `/readyz`。(关联 P1-7。)
 
 ---
 
