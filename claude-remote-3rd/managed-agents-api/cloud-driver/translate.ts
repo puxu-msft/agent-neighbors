@@ -15,7 +15,7 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
           // name, input}. (This reads the CLI stream-json message.content[]; the CLI wraps a verbatim
           // Anthropic message — envelope confirmed for text, tool envelope inferred; see design §9.)
           out.push({ type: "agent.tool_use", id: b.id, name: b.name, input: b.input });
-        else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking }); // real block: {type,thinking,signature}; signature ignored (P2-11 verified)
+        else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking }); // real block {type,thinking,signature}; signature ignored (P2-11 shape-verified; §9)
       }
       return out;
     }
@@ -24,9 +24,10 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
       const out: PartialMaEvent[] = [];
       for (const b of blocks) {
         if (b.type === "tool_result")
-          // Oracle requires content as a block array (events.d.ts). Verified against a real capture
-          // (P2-11): claude emits `content` as a bare string OR an already-a-block array, and
-          // `is_error` as true/false/null — normalize the string, pass the array, coerce is_error.
+          // Oracle requires content as a block array (events.d.ts). Shape-verified against real
+          // Anthropic-Messages traffic (P2-11; CLI-wire envelope inferred, see design §9): `content`
+          // is a bare string OR an already-a-block array, and `is_error` is true/false/null/absent —
+          // normalize the string, pass the array, coerce is_error.
           out.push({ type: "agent.tool_result", tool_use_id: b.tool_use_id, content: toContentBlocks(b.content), is_error: !!b.is_error });
       }
       return out;
