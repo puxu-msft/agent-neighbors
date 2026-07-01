@@ -46,8 +46,11 @@ test("user tool_result with bare-string content -> agent.tool_result content nor
 
 // P2-11 verification: pin the tool_use / tool_result / thinking rows against REAL content-block
 // shapes captured from claude<->model Anthropic Messages traffic via the local proxy (not the
-// self-referential fake-claude-tool stub). See fixtures' _provenance.
-test("REAL capture: assistant tool_use -> agent.tool_use {id,name,input} (ignores the real `caller` field)", () => {
+// self-referential fake-claude-tool stub). NOTE: that is the Messages-API wire; translate consumes
+// the claude CLI stream-json wire, which wraps a verbatim Anthropic message — envelope confirmed for
+// text by captured-assistant.json, the tool/thinking envelope is a strong (uncaptured) inference.
+// See fixtures' _provenance + design §9 item 3.
+test("REAL capture: assistant tool_use -> agent.tool_use {id,name,input}", () => {
   expect(claudeToMa(toolUseCap as any)).toEqual([
     { type: "agent.tool_use", id: "toolu_016gVxmqzi2LPKHehtwK6PKq", name: "Bash", input: { command: "ls -la" } },
   ]);

@@ -11,8 +11,9 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
         else if (b.type === "tool_use")
           // Oracle field names {id, name, input} (events.d.ts BetaManagedAgentsAgentToolUseEvent).
           // `id` carries the claude block id (toolu_…); the Session remaps it to the stamped event id.
-          // Verified against a real capture (P2-11): claude emits {type,id:"toolu_…",name,input,caller};
-          // the extra `caller` field is ignored here.
+          // Content-block shape verified against real Anthropic-Messages traffic (P2-11): {id:"toolu_…",
+          // name, input}. (This reads the CLI stream-json message.content[]; the CLI wraps a verbatim
+          // Anthropic message — envelope confirmed for text, tool envelope inferred; see design §9.)
           out.push({ type: "agent.tool_use", id: b.id, name: b.name, input: b.input });
         else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking }); // real block: {type,thinking,signature}; signature ignored (P2-11 verified)
       }
