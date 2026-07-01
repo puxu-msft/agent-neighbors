@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentObj, EnvObj, SessionObj, MaEvent } from "./types";
 import { createLogger } from "../../shared/log.mjs";
@@ -27,34 +27,50 @@ export class Store {
 
   constructor(dataDir?: string) {
     this.db = this.open(dataDir);
-    this.migrate();
-    this.load();
   }
 
   private open(dataDir?: string): Database {
-    if (!dataDir) return new Database(":memory:"); // ephemeral, touches no fs
+    if (!dataDir) {
+      const db = new Database(":memory:"); // ephemeral, touches no fs
+      this.setup(db);
+      return db;
+    }
     mkdirSync(dataDir, { recursive: true });
     const path = join(dataDir, DB_FILE);
     try {
-      return this.openAt(path);
+      return this.openReady(path);
     } catch (err) {
-      // Corrupt/torn db file (e.g. a non-database file, or a crash that left it unreadable):
-      // set it aside and start fresh rather than crash-loop on boot. Durability is best-effort.
-      renameSync(path, `${path}.corrupt`);
+      // A corrupt/torn db is set aside and reopened fresh rather than crash-looping on boot. This
+      // covers not just a bad header (thrown at PRAGMA) but data-page corruption that only surfaces
+      // when load() scans a table (an intact header passes the open probe). Best-effort, not lossless.
+      this.reset(); // discard any partial state a failed load() left behind
+      if (existsSync(path)) renameSync(path, `${path}.corrupt`);
       log.warn("store.corrupt_reset", { file: path, corrupt: `${path}.corrupt`, err: String(err) });
-      return this.openAt(path);
+      return this.openReady(path);
     }
   }
 
-  private openAt(path: string): Database {
+  private openReady(path: string): Database {
     const db = new Database(path);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    db.query("SELECT 1").get(); // forces the header check — throws on a non-database file
+    this.setup(db); // migrate + load; a malformed data page throws here → caught by open()'s recovery
     return db;
   }
 
-  private migrate(): void {
-    this.db.exec(`
+  private setup(db: Database): void {
+    this.migrate(db);
+    this.load(db);
+  }
+
+  private reset(): void {
+    this.agents.clear();
+    this.envs.clear();
+    this.sessions.clear();
+    this.events.clear();
+  }
+
+  private migrate(db: Database): void {
+    db.exec(`
       CREATE TABLE IF NOT EXISTS agents   (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS envs     (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -64,20 +80,20 @@ export class Store {
 
   // Prime the write-through cache from durable storage. ORDER BY rowid preserves insertion
   // order across a restart (so list* pagination is stable); events order by (sid, seq).
-  private load(): void {
-    for (const r of this.db.query("SELECT json FROM agents ORDER BY rowid").all() as { json: string }[]) {
+  private load(db: Database): void {
+    for (const r of db.query("SELECT json FROM agents ORDER BY rowid").all() as { json: string }[]) {
       const a = JSON.parse(r.json) as AgentObj;
       this.agents.set(a.id, a);
     }
-    for (const r of this.db.query("SELECT json FROM envs ORDER BY rowid").all() as { json: string }[]) {
+    for (const r of db.query("SELECT json FROM envs ORDER BY rowid").all() as { json: string }[]) {
       const e = JSON.parse(r.json) as EnvObj;
       this.envs.set(e.id, e);
     }
-    for (const r of this.db.query("SELECT json FROM sessions ORDER BY rowid").all() as { json: string }[]) {
+    for (const r of db.query("SELECT json FROM sessions ORDER BY rowid").all() as { json: string }[]) {
       const s = JSON.parse(r.json) as SessionObj;
       this.sessions.set(s.id, s);
     }
-    for (const r of this.db.query("SELECT sid, json FROM events ORDER BY sid, seq").all() as { sid: string; json: string }[]) {
+    for (const r of db.query("SELECT sid, json FROM events ORDER BY sid, seq").all() as { sid: string; json: string }[]) {
       const arr = this.events.get(r.sid) ?? [];
       arr.push(JSON.parse(r.json) as MaEvent);
       this.events.set(r.sid, arr);

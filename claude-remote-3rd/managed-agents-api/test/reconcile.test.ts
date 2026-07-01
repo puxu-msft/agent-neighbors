@@ -56,6 +56,39 @@ test("reconcile skips already-terminated sessions (no duplicate terminal event)"
   expect(s.listEvents("session_t", { limit: 10, page: 0 }).length).toBe(0);
 });
 
+const jsonOf = (r: Response) => r.json() as Promise<any>;
+
+// P0-3 + fix: a cleanly-terminated session must PERSIST as terminated (makeSink writes the catalog,
+// not just the event log), so a restart's reconcile SKIPS it — otherwise reconcile would re-terminate
+// a session whose durable status was still the stale create-time "idle", appending a duplicate event.
+test("a cleanly-terminated session persists as terminated: restart does not re-terminate it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rec-term-"));
+  process.env.CCM_FAKE_CRASH = "1"; // fake-claude exits on the first turn → child dies → terminate()
+  try {
+    const app1 = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`], salt: "term", dataDir: dir });
+    const agent = await jsonOf(await app1.fetch(new Request("http://x/v1/agents", { method: "POST", headers: H, body: JSON.stringify({ name: "t", model: "claude-opus-4-8" }) })));
+    const env = await jsonOf(await app1.fetch(new Request("http://x/v1/environments", { method: "POST", headers: H, body: JSON.stringify({ config: { type: "cloud" } }) })));
+    const session = await jsonOf(await app1.fetch(new Request("http://x/v1/sessions", { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id }) })));
+    await app1.fetch(new Request(`http://x/v1/sessions/${session.id}/events`, { method: "POST", headers: H, body: JSON.stringify({ events: [{ type: "user.message", content: [{ type: "text", text: "hi" }] }] }) }));
+    // Wait for the async child-exit → terminate to land.
+    for (let i = 0; i < 100; i++) {
+      const st = (await jsonOf(await app1.fetch(new Request(`http://x/v1/sessions/${session.id}`, { headers: H })))).status;
+      if (st === "terminated") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const ev1 = await jsonOf(await app1.fetch(new Request(`http://x/v1/sessions/${session.id}/events`, { headers: H })));
+    expect(ev1.data.filter((e: { type: string }) => e.type === "session.status_terminated").length).toBe(1);
+
+    // Restart: reconcile must see the persisted "terminated" and SKIP — not append a 2nd terminal event.
+    const app2 = buildServer({ claudeArgv: [], salt: "term2", dataDir: dir });
+    expect((await jsonOf(await app2.fetch(new Request(`http://x/v1/sessions/${session.id}`, { headers: H })))).status).toBe("terminated");
+    const ev2 = await jsonOf(await app2.fetch(new Request(`http://x/v1/sessions/${session.id}/events`, { headers: H })));
+    expect(ev2.data.filter((e: { type: string }) => e.type === "session.status_terminated").length).toBe(1); // still 1, not 2
+  } finally {
+    delete process.env.CCM_FAKE_CRASH;
+  }
+});
+
 // P0-3 through the running API: a reloaded cloud session answers 409 (terminated), not a bare 404.
 test("a reloaded cloud session is honest-terminal through the API (409, not 404)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rec-srv-"));

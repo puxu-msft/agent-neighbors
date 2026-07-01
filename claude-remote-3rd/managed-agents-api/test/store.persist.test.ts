@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import { Store } from "../core/store";
 import { buildServer } from "../routes/server";
 
@@ -36,6 +37,28 @@ test("a corrupt store file is set aside and the Store starts fresh, not crash-lo
   const s = new Store(dir); // must not throw
   expect(s.getAgent("agent_1")).toBeUndefined();
   expect(existsSync(join(dir, "ma.sqlite.corrupt"))).toBe(true); // preserved for forensics
+});
+
+test("data-page corruption behind an intact header is quarantined at load, not crash-looped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ma-pagecorrupt-"));
+  const s = new Store(dir);
+  for (let i = 0; i < 5; i++) s.putAgent({ type: "agent", id: `agent_${i}`, name: "x", model: { id: "m", speed: "standard" }, version: 1,
+    description: null, system: null, tools: [], skills: [], mcp_servers: [], metadata: {}, multiagent: null,
+    created_at: "t", updated_at: "t", archived_at: null });
+  // Checkpoint the WAL into the main db file so corrupting the main file corrupts real data pages.
+  const raw = new Database(join(dir, "ma.sqlite"));
+  raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  raw.close();
+  // Keep page 1 (header + schema) intact; garble page 2+ (the agents table b-tree). The header probe
+  // passes, but load()'s table scan throws "database disk image is malformed" — which must be caught
+  // by the same recovery, not crash boot (the defect: migrate/load ran outside the try/catch).
+  const buf = readFileSync(join(dir, "ma.sqlite"));
+  expect(buf.length).toBeGreaterThan(4096); // multi-page: corruption below lands on real data pages
+  for (let i = 4096; i < buf.length; i++) buf[i] = 0xff;
+  writeFileSync(join(dir, "ma.sqlite"), buf);
+  const s2 = new Store(dir); // must not throw / crash-loop
+  expect(s2.getAgent("agent_0")).toBeUndefined();
+  expect(existsSync(join(dir, "ma.sqlite.corrupt"))).toBe(true);
 });
 
 test("Store persists envs, sessions, and events across a fresh instance", () => {

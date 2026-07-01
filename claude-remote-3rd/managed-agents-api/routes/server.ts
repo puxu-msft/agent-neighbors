@@ -228,11 +228,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const makeSink = () => (e: MaEvent) => {
         store.appendEvent(id, e);
         metrics.events_emitted++;
-        if (e.type === "session.status_running") obj.status = "running";
+        // Persist status transitions to the durable catalog too (not just the event log), so a
+        // restart's reconciliation sees the real last-known status — a cleanly-terminated session
+        // reloads as terminated (reconcile skips it, no duplicate terminal event) rather than as its
+        // stale create-time "idle". `obj` is the cached reference, so putSession is a cheap upsert.
+        if (e.type === "session.status_running") { obj.status = "running"; store.putSession(obj); }
         // A requires_action is a status_idle sub-state (the session is blocked, not running); the
         // catalog status stays "idle" — the distinction lives in the event's stop_reason.
-        if (e.type === "session.status_idle") obj.status = "idle";
-        if (e.type === "session.status_terminated") { obj.status = "terminated"; live.delete(id); }
+        if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
+        if (e.type === "session.status_terminated") { obj.status = "terminated"; store.putSession(obj); live.delete(id); }
         for (const s of subscribers) s(e);
       };
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
