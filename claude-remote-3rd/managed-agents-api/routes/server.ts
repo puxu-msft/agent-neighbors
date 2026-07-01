@@ -2,6 +2,7 @@ import { Store } from "../core/store";
 import { Session, type CustomToolDecl } from "../cloud-driver/session";
 import { createBridgeDriver } from "../bridge-driver";
 import { makeIdGen } from "../core/ids";
+import { reconcileOnBoot } from "../core/reconcile";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -43,8 +44,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
   const store = new Store(opts.dataDir);
-  const ids = makeIdGen(opts.salt ?? "loc");
+  // No salt in production → ULID ids (collision-free across restart, P0-2). A salt (tests only)
+  // keeps the deterministic counter.
+  const ids = makeIdGen(opts.salt);
   const now = () => new Date().toISOString();
+  // Boot reconciliation (P0-3): orphaned cloud sessions reloaded from disk have no live child;
+  // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
+  reconcileOnBoot(store, { now, idGen: ids });
   const live = new Map<string, Live>();
   // Zero-dependency counters for /healthz + introspection (live = live.size; the rest are totals).
   const metrics = { events_emitted: 0, sse_subscribers: 0, sessions_created: 0 };
