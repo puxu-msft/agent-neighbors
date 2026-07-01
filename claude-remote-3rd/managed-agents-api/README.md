@@ -39,6 +39,53 @@ bun run start                  # serve on :8787, backed by real `claude`
 
 Point an official-SDK / raw-HTTP managed-agents client at `http://localhost:8787` (`baseURL` / `ANTHROPIC_BASE_URL`). Implemented surface: `POST /v1/agents`, `GET /v1/agents/{id}`, `POST /v1/environments`, `GET /v1/environments/{id}`, `POST|GET /v1/sessions[/{id}]`, `POST|GET /v1/sessions/{id}/events`, `GET /v1/sessions/{id}/events/stream`, `POST /v1/sessions/{id}/archive`. Scope + caveats: [`docs/2026-06-24-ma-local-backend-design.md`](docs/2026-06-24-ma-local-backend-design.md).
 
+## Run as a long-lived service
+
+Persistence is **on by default** (embedded SQLite, [`ADR-023`](../docs/decisions/2026-06-30-ma-sqlite-persistence.md)): the catalog + event log survive restarts, so the backend runs as a real service. Configuration is by environment variable:
+
+| Env | Default | Meaning |
+|---|---|---|
+| `PORT` | `8787` | Listen port |
+| `MA_BIND` | `127.0.0.1` | Bind address. Loopback is the perimeter ([`ADR-018`](../docs/decisions/2026-06-29-production-hardening.md)); set `0.0.0.0` only behind a trusted boundary |
+| `MA_DATA_DIR` | `$HOME/.managed-agents` | Persistence dir (SQLite `ma.sqlite`). Created if absent |
+| `MA_EPHEMERAL` | — | `=1` → in-memory store (no persistence; tests/throwaway runs) |
+| `MA_IDLE_MS` | `1800000` (30m) | Idle cloud sessions are reclaimed after this; `=0` disables |
+| `CCM_CLAUDE_ARGV` | `claude …` | JSON array launcher for the local model channel (operator-supplied) |
+| `MA_MAX_BODY_BYTES` / `MA_MAX_EVENT_BATCH` / `MA_MAX_SESSIONS` / `MA_MAX_SSE` | `1048576` / `256` / `1000` / `1000` | DoS/footgun guards |
+| `SHUTDOWN_GRACE_MS` | `5000` | Graceful-shutdown force-exit deadline |
+
+**Probes:** `GET /healthz` = liveness (process up); `GET /readyz` = readiness (returns `503` unless `claude` is resolvable on `PATH` and the data dir is writable). Gate traffic on `/readyz`, restart on `/healthz`.
+
+### Docker
+
+The standalone entrypoint imports `../shared`, so build from the **repo root** with the module Dockerfile:
+
+```bash
+docker build -f managed-agents-api/Dockerfile -t ma-backend .          # from the repo root
+docker run --rm -p 8787:8787 -v ma-data:/data \
+  -v "$(command -v claude)":/usr/local/bin/claude:ro \                 # operator-supplied model channel
+  ma-backend
+```
+
+The image ships only the MA backend (Role-4 scope). The `claude` binary is user-owned — mount or install it on `PATH` inside the container, or set `CCM_CLAUDE_ARGV`. The container `HEALTHCHECK` uses `/healthz`; `/readyz` needs `claude` present.
+
+### Kubernetes probes
+
+```yaml
+livenessProbe:  { httpGet: { path: /healthz, port: 8787 }, periodSeconds: 30 }
+readinessProbe: { httpGet: { path: /readyz,  port: 8787 }, periodSeconds: 10 }
+```
+
+### systemd (bare-metal)
+
+```ini
+[Service]
+Environment=MA_DATA_DIR=/var/lib/managed-agents MA_BIND=127.0.0.1 PORT=8787
+ExecStart=/usr/bin/bun run /opt/managed-agents-api/main.ts
+Restart=on-failure
+# Reverse-proxy in front for TLS; probe /readyz for readiness.
+```
+
 ## Source-of-truth data (local-only)
 
 The authoritative managed-agents docs and the captured real `claude` stream-json live under the git-ignored `refs/claude-code-2.1.175/` tree (proprietary Anthropic material — do not commit). The extracted content is Claude Code **2.1.175** (verified). Small representative captures are copied into `test/fixtures/` as committed test fixtures. See [`reverse-engineering/README.md`](reverse-engineering/README.md) to regenerate.
