@@ -79,6 +79,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
       const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
       store.appendEvent(id, term);
+      metrics.events_emitted++; // count it like makeSink does (archive/reclaim bypass makeSink)
       for (const sub of l.subscribers) sub(term); // drain SSE subscribers so streams close deterministically
       live.delete(id);
     }
