@@ -1,34 +1,29 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, statSync, appendFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../core/store";
 
 const ev = (i: number) => ({ id: `sevt_${i}`, type: "agent.message", processed_at: "t" });
 
-test("appendEvent appends to a per-session jsonl and does NOT rewrite the catalog", () => {
+test("appending events is durable, ordered, and does not disturb catalog entities", () => {
   const dir = mkdtempSync(join(tmpdir(), "ev-"));
-  const s = new Store(dir);
-  s.putAgent({ type: "agent", id: "agent_1", name: "x", model: { id: "m", speed: "standard" }, version: 1,
+  const a = new Store(dir);
+  a.putAgent({ type: "agent", id: "agent_1", name: "x", model: { id: "m", speed: "standard" }, version: 1,
     description: null, system: null, tools: [], skills: [], mcp_servers: [], metadata: {}, multiagent: null,
     created_at: "t", updated_at: "t", archived_at: null });
-  const catalog = join(dir, "ma-catalog.json");
-  const before = statSync(catalog).mtimeMs;
-  const catalogText = readFileSync(catalog, "utf8");
+  for (let i = 0; i < 50; i++) a.appendEvent("session_1", ev(i));
 
-  for (let i = 0; i < 50; i++) s.appendEvent("session_1", ev(i));
-
-  // The catalog file is untouched by event appends (no whole-catalog rewrite — the O(n^2) fix).
-  expect(readFileSync(catalog, "utf8")).toBe(catalogText);
-  expect(statSync(catalog).mtimeMs).toBe(before);
-  // Events landed in the per-session append-only log, one line each.
-  const jsonl = readFileSync(join(dir, "events", "session_1.jsonl"), "utf8").trim().split("\n");
-  expect(jsonl.length).toBe(50);
-  // And the catalog JSON carries no events key.
-  expect(JSON.parse(catalogText)).not.toHaveProperty("events");
+  const b = new Store(dir); // restart
+  // The catalog entity is untouched by the event stream (event appends do not rewrite/relock it)...
+  expect(b.getAgent("agent_1")?.name).toBe("x");
+  // ...and all 50 events replay in order.
+  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual(
+    Array.from({ length: 50 }, (_, i) => `sevt_${i}`),
+  );
 });
 
-test("events replay from the jsonl log across a restart, in order", () => {
+test("events replay across a restart, in order", () => {
   const dir = mkdtempSync(join(tmpdir(), "ev-"));
   const a = new Store(dir);
   for (let i = 0; i < 5; i++) a.appendEvent("session_1", ev(i));
@@ -39,15 +34,15 @@ test("events replay from the jsonl log across a restart, in order", () => {
   );
 });
 
-test("a torn last line (crash mid-append) is skipped, not quarantining the whole session log", () => {
+test("events are durable on write without a clean close (crash-safe)", () => {
+  // The jsonl torn-tail case is gone; the SQLite analog is that each append is its own
+  // committed insert, so an abrupt exit (no checkpoint/close) never loses committed events.
   const dir = mkdtempSync(join(tmpdir(), "ev-"));
   const a = new Store(dir);
   a.appendEvent("session_1", ev(0));
   a.appendEvent("session_1", ev(1));
-  // Simulate a crash mid-append: a trailing partial JSON line with no newline.
-  appendFileSync(join(dir, "events", "session_1.jsonl"), '{"id":"sevt_2","type":"agent.mess');
-
-  const b = new Store(dir); // restart must not throw and must keep the two good events
+  // No explicit close of `a` — simulate an abrupt process exit (WAL not checkpointed).
+  const b = new Store(dir); // must not throw; committed events survive
   expect(b.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual(["sevt_0", "sevt_1"]);
 });
 

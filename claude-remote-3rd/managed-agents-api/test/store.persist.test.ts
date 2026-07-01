@@ -30,12 +30,12 @@ test("Store persists agents to disk and a fresh instance reloads them", () => {
   expect(b.getAgent("agent_1")?.name).toBe("x");
 });
 
-test("a corrupt catalog is set aside and the Store starts fresh, not crash-looping", () => {
+test("a corrupt store file is set aside and the Store starts fresh, not crash-looping", () => {
   const dir = mkdtempSync(join(tmpdir(), "ma-corrupt-"));
-  writeFileSync(join(dir, "ma-catalog.json"), "{ not valid json"); // truncated/corrupt mid-write
+  writeFileSync(join(dir, "ma.sqlite"), "this is not a sqlite database"); // garbage / torn file
   const s = new Store(dir); // must not throw
   expect(s.getAgent("agent_1")).toBeUndefined();
-  expect(existsSync(join(dir, "ma-catalog.json.corrupt"))).toBe(true); // preserved for forensics
+  expect(existsSync(join(dir, "ma.sqlite.corrupt"))).toBe(true); // preserved for forensics
 });
 
 test("Store persists envs, sessions, and events across a fresh instance", () => {

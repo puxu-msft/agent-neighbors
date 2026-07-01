@@ -1,117 +1,111 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { Database } from "bun:sqlite";
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentObj, EnvObj, SessionObj, MaEvent } from "./types";
 import { createLogger } from "../../shared/log.mjs";
 
 const log = createLogger("managed-agents-api.store");
+const DB_FILE = "ma.sqlite";
 
 /**
- * On-disk catalog shape: agents/envs/sessions only. Events are NOT here — they live in a
- * per-session append-only log (see below). `events` is kept optional for read-back-compat with
- * an older monolithic catalog, but is never written.
+ * Durable resource catalog + per-session event log, backed by embedded SQLite (ADR-023,
+ * superseding ADR-020's jsonl+catalog mechanism; ADR-013's synchronous-durability bar kept).
+ *
+ * The in-memory `Map`s are a **write-through cache**, not a second source of truth: reads
+ * return the cached object *reference* so an in-place mutation by the server (e.g. makeSink
+ * advancing session.status) is observed by a later GET, exactly as the old in-memory store
+ * behaved. Every `put*`/`appendEvent` writes SQLite synchronously (WAL + synchronous=NORMAL:
+ * durable on write, matching the old `appendFileSync` OS-crash semantics — see ADR-023).
+ * `dataDir` omitted → `:memory:` (pure in-memory, ephemeral: for tests/CI).
  */
-type CatalogSnapshot = {
-  agents: [string, AgentObj][];
-  envs: [string, EnvObj][];
-  sessions: [string, SessionObj][];
-  events?: [string, MaEvent[]][];
-};
-
-const CATALOG_FILE = "ma-catalog.json";
-const EVENTS_DIR = "events";
-// A session id is filesystem-safe by construction (ids() output); guard anyway so a hostile id
-// can never escape the events dir. Non-matching ids stay in memory but are not written to disk.
-const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
-
 export class Store {
   private agents = new Map<string, AgentObj>();
   private envs = new Map<string, EnvObj>();
   private sessions = new Map<string, SessionObj>();
   private events = new Map<string, MaEvent[]>();
-  private readonly file: string | null;
-  private readonly eventsDir: string | null;
+  private readonly db: Database;
 
-  /**
-   * When `dataDir` is given, the catalog loads from `<dataDir>/ma-catalog.json` and rewrites
-   * atomically on every agent/env/session mutation; events append (one JSON line) to
-   * `<dataDir>/events/<sid>.jsonl` — O(1) per event, durable on write, no whole-catalog rewrite.
-   * When omitted, the Store is pure in-memory and never touches the fs.
-   */
   constructor(dataDir?: string) {
-    this.file = dataDir ? join(dataDir, CATALOG_FILE) : null;
-    this.eventsDir = dataDir ? join(dataDir, EVENTS_DIR) : null;
-    if (this.file) this.load();
+    this.db = this.open(dataDir);
+    this.migrate();
+    this.load();
   }
 
+  private open(dataDir?: string): Database {
+    if (!dataDir) return new Database(":memory:"); // ephemeral, touches no fs
+    mkdirSync(dataDir, { recursive: true });
+    const path = join(dataDir, DB_FILE);
+    try {
+      return this.openAt(path);
+    } catch (err) {
+      // Corrupt/torn db file (e.g. a non-database file, or a crash that left it unreadable):
+      // set it aside and start fresh rather than crash-loop on boot. Durability is best-effort.
+      renameSync(path, `${path}.corrupt`);
+      log.warn("store.corrupt_reset", { file: path, corrupt: `${path}.corrupt`, err: String(err) });
+      return this.openAt(path);
+    }
+  }
+
+  private openAt(path: string): Database {
+    const db = new Database(path);
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    db.query("SELECT 1").get(); // forces the header check — throws on a non-database file
+    return db;
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS agents   (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS envs     (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events   (sid TEXT NOT NULL, seq INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (sid, seq));
+    `);
+  }
+
+  // Prime the write-through cache from durable storage. ORDER BY rowid preserves insertion
+  // order across a restart (so list* pagination is stable); events order by (sid, seq).
   private load(): void {
-    if (!this.file) return;
-    if (existsSync(this.file)) {
-      let snap: CatalogSnapshot;
-      try {
-        snap = JSON.parse(readFileSync(this.file, "utf8")) as CatalogSnapshot;
-      } catch {
-        // Corrupt catalog (e.g. a crash mid-write before atomic rename landed): set it aside
-        // and start fresh rather than crash-looping on load. Durability is best-effort, not lossless.
-        renameSync(this.file, `${this.file}.corrupt`);
-        log.warn("catalog.corrupt_reset", { file: this.file, corrupt: `${this.file}.corrupt` });
-        snap = { agents: [], envs: [], sessions: [] };
-      }
-      this.agents = new Map(snap.agents ?? []);
-      this.envs = new Map(snap.envs ?? []);
-      this.sessions = new Map(snap.sessions ?? []);
-      if (snap.events) this.events = new Map(snap.events); // legacy monolithic catalog
+    for (const r of this.db.query("SELECT json FROM agents ORDER BY rowid").all() as { json: string }[]) {
+      const a = JSON.parse(r.json) as AgentObj;
+      this.agents.set(a.id, a);
     }
-    this.loadEvents();
-  }
-
-  // Replay each per-session append-only log into memory. Torn last line (a crash mid-append) is
-  // tolerated by skipping any line that doesn't parse — the whole session log is NOT quarantined.
-  private loadEvents(): void {
-    if (!this.eventsDir || !existsSync(this.eventsDir)) return;
-    for (const name of readdirSync(this.eventsDir)) {
-      if (!name.endsWith(".jsonl")) continue;
-      const sid = name.slice(0, -".jsonl".length);
-      const arr: MaEvent[] = [];
-      let dropped = 0;
-      for (const line of readFileSync(join(this.eventsDir, name), "utf8").split("\n")) {
-        if (!line) continue;
-        try { arr.push(JSON.parse(line) as MaEvent); } catch { dropped++; }
-      }
-      if (dropped) log.warn("events.torn_lines_skipped", { sid, dropped });
-      this.events.set(sid, arr);
+    for (const r of this.db.query("SELECT json FROM envs ORDER BY rowid").all() as { json: string }[]) {
+      const e = JSON.parse(r.json) as EnvObj;
+      this.envs.set(e.id, e);
+    }
+    for (const r of this.db.query("SELECT json FROM sessions ORDER BY rowid").all() as { json: string }[]) {
+      const s = JSON.parse(r.json) as SessionObj;
+      this.sessions.set(s.id, s);
+    }
+    for (const r of this.db.query("SELECT sid, json FROM events ORDER BY sid, seq").all() as { sid: string; json: string }[]) {
+      const arr = this.events.get(r.sid) ?? [];
+      arr.push(JSON.parse(r.json) as MaEvent);
+      this.events.set(r.sid, arr);
     }
   }
 
-  private persist(): void {
-    if (!this.file) return;
-    const snap: CatalogSnapshot = {
-      agents: [...this.agents],
-      envs: [...this.envs],
-      sessions: [...this.sessions],
-    };
-    mkdirSync(dirname(this.file), { recursive: true });
-    // Atomic write: a crash mid-write leaves the old file intact (temp is partial, never the target).
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(snap));
-    renameSync(tmp, this.file);
+  // Single-row upsert — no whole-catalog rewrite (the ADR-020 O(1)-write property, kept).
+  // `table` is an internal literal, never user input.
+  private upsert(table: "agents" | "envs" | "sessions", id: string, obj: unknown): void {
+    this.db
+      .query(`INSERT INTO ${table} (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json`)
+      .run(id, JSON.stringify(obj));
   }
 
-  putAgent(a: AgentObj) { this.agents.set(a.id, a); this.persist(); }
+  putAgent(a: AgentObj) { this.agents.set(a.id, a); this.upsert("agents", a.id, a); }
   getAgent(id: string) { return this.agents.get(id); }
-  putEnv(e: EnvObj) { this.envs.set(e.id, e); this.persist(); }
+  putEnv(e: EnvObj) { this.envs.set(e.id, e); this.upsert("envs", e.id, e); }
   getEnv(id: string) { return this.envs.get(id); }
-  putSession(s: SessionObj) { this.sessions.set(s.id, s); this.persist(); }
+  putSession(s: SessionObj) { this.sessions.set(s.id, s); this.upsert("sessions", s.id, s); }
   getSession(id: string) { return this.sessions.get(id); }
 
   appendEvent(sid: string, ev: MaEvent) {
     const arr = this.events.get(sid) ?? [];
+    const seq = arr.length; // per-sid monotonic; matches the cache's insertion order
     arr.push(ev);
     this.events.set(sid, arr);
-    // Durable O(1) append — one line, no whole-catalog rewrite. Gated on a configured + safe path.
-    if (this.eventsDir && SAFE_ID.test(sid)) {
-      mkdirSync(this.eventsDir, { recursive: true });
-      appendFileSync(join(this.eventsDir, `${sid}.jsonl`), JSON.stringify(ev) + "\n");
-    }
+    // One INSERT, synchronously durable — no whole-catalog rewrite.
+    this.db.query("INSERT INTO events (sid, seq, json) VALUES (?, ?, ?)").run(sid, seq, JSON.stringify(ev));
   }
 
   listEvents(sid: string, opts: { limit: number; page: number }): MaEvent[] {
