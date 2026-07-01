@@ -128,9 +128,13 @@ export class Store {
   listEvents(sid: string, opts: { limit: number; page: number }): MaEvent[] {
     // Paged straight from SQLite (events are append-only, never mutated), so the full history is
     // never held in RAM. Same slice semantics as before: LIMIT/OFFSET == arr.slice(page*limit, …).
+    // Clamp non-positive limit/offset: SQLite treats a negative LIMIT as *unlimited* (a footgun for a
+    // direct caller that bypasses paging()), whereas arr.slice(…) returns empty — match slice.
+    const limit = Math.max(0, opts.limit | 0);
+    const offset = Math.max(0, opts.page | 0) * limit;
     const rows = this.db
       .query("SELECT json FROM events WHERE sid = ? ORDER BY seq LIMIT ? OFFSET ?")
-      .all(sid, opts.limit, opts.page * opts.limit) as { json: string }[];
+      .all(sid, limit, offset) as { json: string }[];
     return rows.map((r) => JSON.parse(r.json) as MaEvent);
   }
 
