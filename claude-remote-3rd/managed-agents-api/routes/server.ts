@@ -274,8 +274,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const s = store.getSession(mm[1]);
       if (!s) return ERR(404, "not_found_error", "session not found");
       const l = live.get(mm[1]);
-      if (l?.kind === "cloud") l.session.stop();
-      live.delete(mm[1]); // release the live entry so it doesn't count against the session cap
+      if (l) {
+        // stop() kills the child WITHOUT emitting a terminal event, so drain SSE subscribers
+        // ourselves — every stream closes deterministically instead of lingering until client abort (P1-8).
+        if (l.kind === "cloud") l.session.stop();
+        const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
+        store.appendEvent(mm[1], term);
+        for (const sub of l.subscribers) sub(term);
+        live.delete(mm[1]); // release the live entry so it doesn't count against the session cap
+      }
       s.status = "terminated"; s.archived_at = now(); store.putSession(s); // persist the archive transition (ADR-013 durable catalog)
       return Response.json(s);
     }
