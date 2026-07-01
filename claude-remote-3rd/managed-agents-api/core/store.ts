@@ -11,18 +11,19 @@ const DB_FILE = "ma.sqlite";
  * Durable resource catalog + per-session event log, backed by embedded SQLite (ADR-023,
  * superseding ADR-020's jsonl+catalog mechanism; ADR-013's synchronous-durability bar kept).
  *
- * The in-memory `Map`s are a **write-through cache**, not a second source of truth: reads
- * return the cached object *reference* so an in-place mutation by the server (e.g. makeSink
- * advancing session.status) is observed by a later GET, exactly as the old in-memory store
- * behaved. Every `put*`/`appendEvent` writes SQLite synchronously (WAL + synchronous=NORMAL:
- * durable on write, matching the old `appendFileSync` OS-crash semantics — see ADR-023).
+ * The catalog `Map`s (agents/envs/sessions) are a **write-through cache**, not a second source of
+ * truth: reads return the cached object *reference* so an in-place mutation by the server (e.g.
+ * makeSink advancing session.status) is observed by a later GET, exactly as the old in-memory store
+ * behaved. Those sets are bounded by resource count. **Events are NOT cached** — they are append-only
+ * and paged straight from SQLite (P2-10), so a long session never grows the process unboundedly.
+ * Every `put*`/`appendEvent` writes SQLite synchronously (WAL + synchronous=NORMAL: durable on write,
+ * matching the old `appendFileSync` OS-crash semantics — see ADR-023).
  * `dataDir` omitted → `:memory:` (pure in-memory, ephemeral: for tests/CI).
  */
 export class Store {
   private agents = new Map<string, AgentObj>();
   private envs = new Map<string, EnvObj>();
   private sessions = new Map<string, SessionObj>();
-  private events = new Map<string, MaEvent[]>();
   private readonly db: Database;
 
   constructor(dataDir?: string) {
@@ -73,7 +74,6 @@ export class Store {
     this.agents.clear();
     this.envs.clear();
     this.sessions.clear();
-    this.events.clear();
   }
 
   private migrate(db: Database): void {
@@ -85,8 +85,9 @@ export class Store {
     `);
   }
 
-  // Prime the write-through cache from durable storage. ORDER BY rowid preserves insertion
-  // order across a restart (so list* pagination is stable); events order by (sid, seq).
+  // Prime the catalog cache from durable storage. ORDER BY rowid preserves insertion order across a
+  // restart (so list* pagination is stable). Events are deliberately NOT loaded into RAM — they are
+  // paged from SQLite on demand (P2-10); only the bounded agent/env/session catalog is cached.
   private load(db: Database): void {
     for (const r of db.query("SELECT json FROM agents ORDER BY rowid").all() as { json: string }[]) {
       const a = JSON.parse(r.json) as AgentObj;
@@ -99,11 +100,6 @@ export class Store {
     for (const r of db.query("SELECT json FROM sessions ORDER BY rowid").all() as { json: string }[]) {
       const s = JSON.parse(r.json) as SessionObj;
       this.sessions.set(s.id, s);
-    }
-    for (const r of db.query("SELECT sid, json FROM events ORDER BY sid, seq").all() as { sid: string; json: string }[]) {
-      const arr = this.events.get(r.sid) ?? [];
-      arr.push(JSON.parse(r.json) as MaEvent);
-      this.events.set(r.sid, arr);
     }
   }
 
@@ -123,18 +119,19 @@ export class Store {
   getSession(id: string) { return this.sessions.get(id); }
 
   appendEvent(sid: string, ev: MaEvent) {
-    const arr = this.events.get(sid) ?? [];
-    const seq = arr.length; // per-sid monotonic; matches the cache's insertion order
-    arr.push(ev);
-    this.events.set(sid, arr);
-    // One INSERT, synchronously durable — no whole-catalog rewrite.
-    this.db.query("INSERT INTO events (sid, seq, json) VALUES (?, ?, ?)").run(sid, seq, JSON.stringify(ev));
+    // seq = next per-sid index, read from the durable table (indexed by PK(sid,seq)) so no in-RAM
+    // event array is kept (P2-10). One synchronously-durable INSERT — no whole-catalog rewrite.
+    const { next } = this.db.query("SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM events WHERE sid = ?").get(sid) as { next: number };
+    this.db.query("INSERT INTO events (sid, seq, json) VALUES (?, ?, ?)").run(sid, next, JSON.stringify(ev));
   }
 
   listEvents(sid: string, opts: { limit: number; page: number }): MaEvent[] {
-    const arr = this.events.get(sid) ?? [];
-    const start = opts.page * opts.limit;
-    return arr.slice(start, start + opts.limit);
+    // Paged straight from SQLite (events are append-only, never mutated), so the full history is
+    // never held in RAM. Same slice semantics as before: LIMIT/OFFSET == arr.slice(page*limit, …).
+    const rows = this.db
+      .query("SELECT json FROM events WHERE sid = ? ORDER BY seq LIMIT ? OFFSET ?")
+      .all(sid, opts.limit, opts.page * opts.limit) as { json: string }[];
+    return rows.map((r) => JSON.parse(r.json) as MaEvent);
   }
 
   listAgents({ limit, page }: { limit: number; page: number }): AgentObj[] {

@@ -51,3 +51,22 @@ test("no dataDir: events stay in memory, nothing written to disk", () => {
   s.appendEvent("session_1", ev(0));
   expect(s.listEvents("session_1", { limit: 10, page: 0 }).length).toBe(1);
 });
+
+test("events page correctly from SQLite across many entries (P2-10: no full in-RAM array)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ev-"));
+  const a = new Store(dir);
+  for (let i = 0; i < 250; i++) a.appendEvent("session_1", ev(i));
+  // Pages served by LIMIT/OFFSET must match the old arr.slice(page*limit, …) semantics exactly.
+  expect(a.listEvents("session_1", { limit: 100, page: 0 }).map((e) => e.id)[0]).toBe("sevt_0");
+  expect(a.listEvents("session_1", { limit: 100, page: 1 }).map((e) => e.id)).toEqual(
+    Array.from({ length: 100 }, (_, i) => `sevt_${100 + i}`),
+  );
+  expect(a.listEvents("session_1", { limit: 100, page: 2 }).map((e) => e.id)).toEqual(
+    Array.from({ length: 50 }, (_, i) => `sevt_${200 + i}`),
+  ); // last partial page
+  expect(a.listEvents("session_1", { limit: 100, page: 3 })).toEqual([]); // past the end
+  expect(a.listEvents("unknown", { limit: 10, page: 0 })).toEqual([]); // unknown sid
+  // Survives a restart, still paged from SQLite.
+  const b = new Store(dir);
+  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).length).toBe(250);
+});
