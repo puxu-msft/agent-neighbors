@@ -52,9 +52,16 @@ export class Store {
 
   private openReady(path: string): Database {
     const db = new Database(path);
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    this.setup(db); // migrate + load; a malformed data page throws here → caught by open()'s recovery
-    return db;
+    try {
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+      this.setup(db); // migrate + load; a malformed data page throws here → caught by open()'s recovery
+      return db;
+    } catch (err) {
+      // Close the failed handle before propagating, so open()'s recovery can rename the file with no
+      // open handle (tidy on Linux; avoids a Windows EBUSY on rename-while-open).
+      try { db.close(); } catch { /* best-effort */ }
+      throw err;
+    }
   }
 
   private setup(db: Database): void {
