@@ -11,8 +11,10 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
         else if (b.type === "tool_use")
           // Oracle field names {id, name, input} (events.d.ts BetaManagedAgentsAgentToolUseEvent).
           // `id` carries the claude block id (toolu_…); the Session remaps it to the stamped event id.
+          // Verified against a real capture (P2-11): claude emits {type,id:"toolu_…",name,input,caller};
+          // the extra `caller` field is ignored here.
           out.push({ type: "agent.tool_use", id: b.id, name: b.name, input: b.input });
-        else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking });
+        else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking }); // real block: {type,thinking,signature}; signature ignored (P2-11 verified)
       }
       return out;
     }
@@ -21,7 +23,9 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
       const out: PartialMaEvent[] = [];
       for (const b of blocks) {
         if (b.type === "tool_result")
-          // Oracle requires content as a block array (events.d.ts); real claude often emits a bare string -> normalize.
+          // Oracle requires content as a block array (events.d.ts). Verified against a real capture
+          // (P2-11): claude emits `content` as a bare string OR an already-a-block array, and
+          // `is_error` as true/false/null — normalize the string, pass the array, coerce is_error.
           out.push({ type: "agent.tool_result", tool_use_id: b.tool_use_id, content: toContentBlocks(b.content), is_error: !!b.is_error });
       }
       return out;

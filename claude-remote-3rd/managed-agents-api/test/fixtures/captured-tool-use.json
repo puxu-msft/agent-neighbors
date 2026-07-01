@@ -1,0 +1,15 @@
+{
+  "_provenance": "Content-block shapes captured from real claude<->model Anthropic Messages traffic via the local copilot-api proxy (2026-07). Real toolu_ id, real `caller` field (which translate ignores); the claude stream-json envelope {type:assistant,message:{...}} is the same one verified by captured-assistant.json. Command value trimmed.",
+  "type": "assistant",
+  "message": {
+    "id": "msg_cap_tooluse",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-4-8",
+    "content": [
+      { "type": "tool_use", "id": "toolu_016gVxmqzi2LPKHehtwK6PKq", "name": "Bash", "input": { "command": "ls -la" }, "caller": { "type": "direct" } }
+    ],
+    "stop_reason": "tool_use"
+  },
+  "session_id": "cap"
+}

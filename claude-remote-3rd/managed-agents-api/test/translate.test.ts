@@ -2,6 +2,9 @@ import { test, expect } from "bun:test";
 import { claudeToMa, maToClaudeStdin } from "../cloud-driver/translate";
 import assistantLine from "./fixtures/captured-assistant.json";
 import resultLine from "./fixtures/captured-result.json";
+import toolUseCap from "./fixtures/captured-tool-use.json";
+import thinkingCap from "./fixtures/captured-thinking.json";
+import toolResultCap from "./fixtures/captured-tool-result.json";
 
 test("assistant text block -> agent.message with oracle content block array", () => {
   const out = claudeToMa(assistantLine as any);
@@ -38,6 +41,30 @@ test("user tool_result with bare-string content -> agent.tool_result content nor
   const line = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_1", content: "File created", is_error: false }] } };
   expect(claudeToMa(line as any)).toEqual([
     { type: "agent.tool_result", tool_use_id: "tu_1", content: [{ type: "text", text: "File created" }], is_error: false },
+  ]);
+});
+
+// P2-11 verification: pin the tool_use / tool_result / thinking rows against REAL content-block
+// shapes captured from claude<->model Anthropic Messages traffic via the local proxy (not the
+// self-referential fake-claude-tool stub). See fixtures' _provenance.
+test("REAL capture: assistant tool_use -> agent.tool_use {id,name,input} (ignores the real `caller` field)", () => {
+  expect(claudeToMa(toolUseCap as any)).toEqual([
+    { type: "agent.tool_use", id: "toolu_016gVxmqzi2LPKHehtwK6PKq", name: "Bash", input: { command: "ls -la" } },
+  ]);
+});
+
+test("REAL capture: assistant thinking -> agent.thinking (ignores the real `signature` field)", () => {
+  expect(claudeToMa(thinkingCap as any)).toEqual([
+    { type: "agent.thinking", thinking: "Let me check the entrypoints for dataDir wiring." },
+  ]);
+});
+
+test("REAL capture: user tool_result variants (bare-string / block-array / is_error) all normalize", () => {
+  // Real claude emits all three: string content, already-a-block-array content, and is_error (true/null/false).
+  expect(claudeToMa(toolResultCap as any)).toEqual([
+    { type: "agent.tool_result", tool_use_id: "toolu_016gVxmqzi2LPKHehtwK6PKq", content: [{ type: "text", text: "total 0\ndrwxr-xr-x  2 xp xp" }], is_error: false },
+    { type: "agent.tool_result", tool_use_id: "toolu_01Vx7StkMcMkqLbz3BWxNnAG", content: [{ type: "text", text: "block-array content" }], is_error: false },
+    { type: "agent.tool_result", tool_use_id: "toolu_01TZLwHprUEWafkpFpWPnkgW", content: [{ type: "text", text: "command failed" }], is_error: true },
   ]);
 });
 

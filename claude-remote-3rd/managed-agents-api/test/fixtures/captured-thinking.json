@@ -1,0 +1,15 @@
+{
+  "_provenance": "thinking content-block shape captured from real Anthropic Messages traffic via the local copilot-api proxy (2026-07). Real block shape {type:thinking, thinking, signature}; signature truncated, thinking text representative. translate reads only .thinking (ignores signature).",
+  "type": "assistant",
+  "message": {
+    "id": "msg_cap_thinking",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-4-8",
+    "content": [
+      { "type": "thinking", "thinking": "Let me check the entrypoints for dataDir wiring.", "signature": "Er1bCmMIDxgCKkBlkOQeCzT0" }
+    ],
+    "stop_reason": null
+  },
+  "session_id": "cap"
+}
