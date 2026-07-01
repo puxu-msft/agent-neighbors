@@ -29,7 +29,7 @@ function sessionsAdapter(beta) {
 
 export function buildComposed({ dataDir, claudeArgv = [] }) {
   const engine = createEngine(dataDir);
-  const ma = buildMa({ claudeArgv, engine });
+  const ma = buildMa({ claudeArgv, engine, dataDir });    // dataDir persists the MA catalog too (parity with the engine)
   return {
     fetch: async (req) => {
       const url = new URL(req.url);
