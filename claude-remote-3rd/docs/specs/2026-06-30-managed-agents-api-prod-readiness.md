@@ -1,11 +1,11 @@
 # Spec — `managed-agents-api` production-readiness residue (single-node, Role-4-preserving)
 # 规格 —— `managed-agents-api` 生产就绪残差（单节点、保留 Role-4）
 
-**Status:** Draft for review · **Extends:** [`docs/decisions/2026-06-29-production-hardening.md`](../decisions/2026-06-29-production-hardening.md) (ADR-017…020) and its North Star · **Durability bar:** [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) ADR-013 (unchanged) · **Convention:** bilingual, English paragraph first then Chinese; code/trees/tables stay technical.
+**Status:** Phase 1 **shipped** 2026-07-01 ([ADR-023](../decisions/2026-06-30-ma-sqlite-persistence.md); commits `57ae4dd`→`9757dbd`); Phases 2-3 pending · **Extends:** [`docs/decisions/2026-06-29-production-hardening.md`](../decisions/2026-06-29-production-hardening.md) (ADR-017…020) and its North Star · **Durability bar:** [`2026-06-27-restructure-and-maturation.md`](2026-06-27-restructure-and-maturation.md) ADR-013 (unchanged) · **Convention:** bilingual, English paragraph first then Chinese; code/trees/tables stay technical.
 
-> This spec builds on ADR-017…020. It measures `managed-agents-api` against the posture those ADRs already declared — *a correct local single-machine backend, hardened to run reliably as a real service, not multi-tenant / not horizontally scaled* — and specifies the **residue** that crosses that bar yet is unmet. **One deliberate supersession:** Phase 1 replaces ADR-020's jsonl+catalog persistence *mechanism* with embedded SQLite (the durability bar is kept; only the storage substrate changes), recorded as **ADR-021** at plan time (see §7); ADR-017/018/019 and ADR-013's bar are untouched. Other new decisions are recorded inline (§6, §7).
+> This spec builds on ADR-017…020. It measures `managed-agents-api` against the posture those ADRs already declared — *a correct local single-machine backend, hardened to run reliably as a real service, not multi-tenant / not horizontally scaled* — and specifies the **residue** that crosses that bar yet is unmet. **One deliberate supersession:** Phase 1 replaces ADR-020's jsonl+catalog persistence *mechanism* with embedded SQLite (the durability bar is kept; only the storage substrate changes), recorded as **ADR-023** at plan time (see §7); ADR-017/018/019 and ADR-013's bar are untouched. Other new decisions are recorded inline (§6, §7).
 >
-> 本规格构建于 ADR-017…020。它以那几条 ADR 已声明的定位——*正确的本地单机后端、硬化到能作为真服务可靠运行、非多租户、非水平扩展*——为基线，衡量 `managed-agents-api`，只规定越过门槛却未达成的**残差**。**一处有意取代:** Phase 1 用嵌入式 SQLite 取代 ADR-020 的 jsonl+catalog 持久化*机制*(durability 门槛不变、只换底座),plan 阶段记为 **ADR-021**(见 §7);ADR-017/018/019 与 ADR-013 门槛不动。其余新决策就地记录(§6、§7)。
+> 本规格构建于 ADR-017…020。它以那几条 ADR 已声明的定位——*正确的本地单机后端、硬化到能作为真服务可靠运行、非多租户、非水平扩展*——为基线，衡量 `managed-agents-api`，只规定越过门槛却未达成的**残差**。**一处有意取代:** Phase 1 用嵌入式 SQLite 取代 ADR-020 的 jsonl+catalog 持久化*机制*(durability 门槛不变、只换底座),plan 阶段记为 **ADR-023**(见 §7);ADR-017/018/019 与 ADR-013 门槛不动。其余新决策就地记录(§6、§7)。
 
 ---
 
@@ -28,9 +28,9 @@
 
 ## 2. Baseline already shipped (do not re-do) / 已交付基线(勿重做)
 
-ADR-017 (structured JSONL logger + `x-request-id` correlation + `/healthz`·`/readyz` + counters), ADR-018 (default `127.0.0.1` bind + body/event-batch/session/SSE limits + crash guards), ADR-019 (`installLifecycle` graceful shutdown), ADR-020 (MA events as per-session append-only `events/<sid>.jsonl`, O(1) synchronously durable; catalog atomic temp+rename + corrupt-recovery). The residue below sits **on top of** ADR-017/018/019 and does not touch them. **ADR-020 is the one exception:** Phase 1 supersedes its jsonl+catalog *mechanism* with embedded SQLite (§7 / ADR-021) while preserving its synchronous-durability *bar* (ADR-013).
+ADR-017 (structured JSONL logger + `x-request-id` correlation + `/healthz`·`/readyz` + counters), ADR-018 (default `127.0.0.1` bind + body/event-batch/session/SSE limits + crash guards), ADR-019 (`installLifecycle` graceful shutdown), ADR-020 (MA events as per-session append-only `events/<sid>.jsonl`, O(1) synchronously durable; catalog atomic temp+rename + corrupt-recovery). The residue below sits **on top of** ADR-017/018/019 and does not touch them. **ADR-020 is the one exception:** Phase 1 supersedes its jsonl+catalog *mechanism* with embedded SQLite (§7 / ADR-023) while preserving its synchronous-durability *bar* (ADR-013).
 
-ADR-017(结构化 JSONL 日志 + `x-request-id` 关联 + `/healthz`·`/readyz` + 计数器)、ADR-018(默认绑 `127.0.0.1` + body/event-batch/会话/SSE 上限 + crash guard)、ADR-019(`installLifecycle` 优雅关停)、ADR-020(MA 事件改 per-session append-only `events/<sid>.jsonl`、O(1) 同步durable;catalog 原子 temp+rename + 损坏恢复)。下列残差**叠加**在 ADR-017/018/019 之上、不动它们。**ADR-020 是唯一例外:** Phase 1 用嵌入式 SQLite 取代其 jsonl+catalog *机制*(§7 / ADR-021),同时保留其同步 durability *门槛*(ADR-013)。
+ADR-017(结构化 JSONL 日志 + `x-request-id` 关联 + `/healthz`·`/readyz` + 计数器)、ADR-018(默认绑 `127.0.0.1` + body/event-batch/会话/SSE 上限 + crash guard)、ADR-019(`installLifecycle` 优雅关停)、ADR-020(MA 事件改 per-session append-only `events/<sid>.jsonl`、O(1) 同步durable;catalog 原子 temp+rename + 损坏恢复)。下列残差**叠加**在 ADR-017/018/019 之上、不动它们。**ADR-020 是唯一例外:** Phase 1 用嵌入式 SQLite 取代其 jsonl+catalog *机制*(§7 / ADR-023),同时保留其同步 durability *门槛*(ADR-013)。
 
 ---
 
@@ -116,7 +116,7 @@ The three P0 items are one coherent durability slice and should land together (p
 
 | Phase | Items | Deliverable boundary |
 |---|---|---|
-| **Phase 1 — durable & restart-correct (on SQLite)** | P0-1, P0-2, P0-3 | Real entrypoints persist on embedded SQLite (supersedes ADR-020's jsonl, §7), on by default + ephemeral mode; restart preserves resources + event history with **ULID** ids (no collision); reloaded live sessions are honestly terminal. One green slice, **ADR-021** (SQLite substrate + ULID + persistence-on-by-default + boot reconciliation). |
+| **Phase 1 — durable & restart-correct (on SQLite)** ✅ **shipped 2026-07-01** | P0-1, P0-2, P0-3 | Real entrypoints persist on embedded SQLite (supersedes ADR-020's jsonl, §7), on by default + ephemeral mode; restart preserves resources + event history with **ULID** ids (no collision); reloaded live sessions are honestly terminal. One green slice, **ADR-023** (SQLite substrate + ULID + persistence-on-by-default + boot reconciliation). |
 | **Phase 2 — service hardening** | P1-4, P1-5, P1-7, P1-8, P1-6 | Idle reclaim; child env allowlist; dependency-aware readiness; deterministic SSE closure on archive; a documented run-as-service target wiring all of the above. |
 | **Phase 3 — polish** | P2-8, P2-9, P2-10, P2-11 | Boundary schema validation; chunked-body bound; bounded in-RAM events; verified tool/thinking translation. |
 
@@ -155,9 +155,9 @@ The three P0 items are one coherent durability slice and should land together (p
 
 ## 7. Storage engine direction / 存储引擎方向 (recorded decision)
 
-**Decision (user, 2026-06-30):** the MA persistence engine is **embedded SQLite (`bun:sqlite`)**, adopted **now in Phase 1** — not Redis, not a networked datastore. It supersedes ADR-020's jsonl+catalog *mechanism* (ADR-013's synchronous-durability *bar* is preserved) and is recorded as **ADR-021** at plan time, which gets its own adversarial review.
+**Decision (user, 2026-06-30):** the MA persistence engine is **embedded SQLite (`bun:sqlite`)**, adopted **now in Phase 1** — not Redis, not a networked datastore. It supersedes ADR-020's jsonl+catalog *mechanism* (ADR-013's synchronous-durability *bar* is preserved) and is recorded as **ADR-023** at plan time, which gets its own adversarial review.
 
-**决策(用户,2026-06-30):** MA 持久化引擎是**嵌入式 SQLite(`bun:sqlite`)**,**Phase 1 即采用**——非 Redis、非联网数据存储。它取代 ADR-020 的 jsonl+catalog *机制*(保留 ADR-013 同步 durability *门槛*),plan 阶段记为 **ADR-021**、配自己的对抗复审。
+**决策(用户,2026-06-30):** MA 持久化引擎是**嵌入式 SQLite(`bun:sqlite`)**,**Phase 1 即采用**——非 Redis、非联网数据存储。它取代 ADR-020 的 jsonl+catalog *机制*(保留 ADR-013 同步 durability *门槛*),plan 阶段记为 **ADR-023**、配自己的对抗复审。
 
 - **SQLite is the Phase-1 substrate (chosen over file-now-then-migrate).** Rather than wire `dataDir` into the jsonl store and migrate later, Phase 1 builds the persisted `Store` directly on `bun:sqlite`, so the durability slice (P0-1/2/3) is implemented **once** on the final substrate. WAL + `synchronous=FULL`/`NORMAL` holds ADR-013's synchronous-durability bar; `bun:sqlite`'s synchronous writes are apples-to-apples with today's `appendFileSync` (no event-loop regression). On the single-node posture it buys: transactions (atomic multi-row catalog updates), foreign-key referential integrity (replacing the hand-checked session→agent/env check at [`routes/server.ts:176`](../../managed-agents-api/routes/server.ts#L176)), indexed event-history reads, and one file instead of `ma-catalog.json` + N `events/<sid>.jsonl`. / **SQLite 是 Phase-1 底座(取「先文件再迁」而代之)。** 不再先把 `dataDir` 接进 jsonl 存储、以后再迁,而是 Phase 1 直接把持久化 `Store` 建在 `bun:sqlite` 上,使 durability 切片(P0-1/2/3)在最终底座上**只实现一次**。WAL + `synchronous=FULL`/`NORMAL` 守住 ADR-013 同步 durability 门槛;`bun:sqlite` 同步写与今天的 `appendFileSync` apples-to-apples(无事件循环回归)。单机姿态下白送:事务(catalog 多行原子更新)、外键引用完整性(替 `routes/server.ts:176` 手查的 session→agent/env)、索引化事件历史读、单文件取代 `ma-catalog.json` + N 个 `events/<sid>.jsonl`。
 
