@@ -6,6 +6,7 @@ import { reconcileOnBoot } from "../core/reconcile";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync, accessSync, constants } from "node:fs";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
@@ -126,9 +127,22 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const p = url.pathname;
     const m = req.method;
 
-    // Liveness/readiness for probes (no auth, no side effects). live = process is up; ready = can serve.
-    if (m === "GET" && (p === "/healthz" || p === "/readyz")) {
+    // Liveness (process up) — decoupled from readiness on purpose (ADR-017). Always ok if serving.
+    if (m === "GET" && p === "/healthz") {
       return Response.json({ status: "ok", uptime_ms: Date.now() - startedAt, live_sessions: live.size, ...metrics });
+    }
+    // Readiness: can the backend actually serve a turn? claude resolvable on PATH + (when persisting)
+    // the data dir writable. Non-2xx when not ready so an orchestrator probe can act (P1-7).
+    if (m === "GET" && p === "/readyz") {
+      const bin = opts.claudeArgv[0];
+      const claude = !!bin && (bin.includes("/") ? existsSync(bin) : Bun.which(bin) !== null);
+      let data_dir = true;
+      if (opts.dataDir) { try { accessSync(opts.dataDir, constants.W_OK); } catch { data_dir = false; } }
+      const ready = claude && data_dir;
+      return Response.json(
+        { status: ready ? "ok" : "not_ready", checks: { claude, data_dir }, uptime_ms: Date.now() - startedAt, live_sessions: live.size, ...metrics },
+        { status: ready ? 200 : 503 },
+      );
     }
 
     // Body-size guard: reject oversized payloads up front (cheap, by content-length) so a hostile
