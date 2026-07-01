@@ -1,5 +1,5 @@
 {
-  "_provenance": "REAL claude CLI stream-json captured live (2026-07) by driving `claude --print --output-format stream-json --input-format stream-json --permission-prompt-tool stdio` through a Bash tool turn — the exact subprocess wire translate.ts consumes. Verbatim assistant tool_use line (session_id trimmed). Note: NO `caller` field in the assembled block; input carries the tool's args verbatim.",
+  "_provenance": "REAL claude CLI stream-json captured live (2026-07) by driving `claude --print --output-format stream-json --input-format stream-json --permission-prompt-tool stdio` through a Bash tool turn — the exact subprocess wire translate.ts consumes. Verbatim assistant tool_use line (session_id trimmed). Note: NO `caller` field in the assembled block; input carries the tool's args verbatim. The harness requested --model claude-haiku-4-5-20251001; the captured line reported model claude-sonnet-4-6 (backend remap) — recorded as-captured. translate.ts never reads `model`.",
   "type": "assistant",
   "message": {
     "id": "msg_bdrk_01GkZAmmZRbP4YoQboUpsLs7",

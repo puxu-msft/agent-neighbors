@@ -1,5 +1,5 @@
 {
-  "_provenance": "REAL claude CLI stream-json thinking block captured live (2026-07) via the same tool turn — the exact subprocess wire translate.ts consumes. Verbatim thinking block; signature truncated for size. translate reads only .thinking (ignores signature).",
+  "_provenance": "REAL claude CLI stream-json thinking block captured live (2026-07) via the same tool turn — the exact subprocess wire translate.ts consumes. Verbatim thinking block; signature truncated for size. translate reads only .thinking (ignores signature). Model recorded as-captured (claude-sonnet-4-6; harness requested haiku — backend remap); translate never reads `model`.",
   "type": "assistant",
   "message": {
     "role": "assistant",
