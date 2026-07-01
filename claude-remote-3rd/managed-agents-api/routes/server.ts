@@ -65,6 +65,36 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     maxSse: lim(process.env.MA_MAX_SSE, 1000),
   };
 
+  // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,
+  // live slot freed). Any activity — inbound event or agent output — resets it. 0 disables; default 30m.
+  const idleMs = (() => { const n = Number(process.env.MA_IDLE_MS); return Number.isFinite(n) && n >= 0 ? n : 30 * 60 * 1000; })();
+  const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearIdle = (id: string) => { const t = idleTimers.get(id); if (t) { clearTimeout(t); idleTimers.delete(id); } };
+  // Terminate a live session cleanly: stop its child, drain SSE subscribers with a terminal event,
+  // persist the terminal status, free the live slot + idle timer. Shared by archive (P1-8) + idle reclaim.
+  const terminateLive = (id: string): SessionObj | undefined => {
+    const l = live.get(id);
+    if (l) {
+      if (l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
+      const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
+      store.appendEvent(id, term);
+      for (const sub of l.subscribers) sub(term); // drain SSE subscribers so streams close deterministically
+      live.delete(id);
+    }
+    clearIdle(id);
+    const s = store.getSession(id);
+    if (s && s.status !== "terminated") { s.status = "terminated"; s.archived_at = s.archived_at ?? now(); store.putSession(s); }
+    return s;
+  };
+  const reclaimIdle = (id: string) => { log.info("session.idle_reclaim", { sessionId: id, idle_ms: idleMs }); terminateLive(id); };
+  const armIdle = (id: string) => {
+    if (idleMs <= 0 || live.get(id)?.kind !== "cloud") return; // only live cloud sessions hold a child
+    clearIdle(id);
+    const t = setTimeout(() => reclaimIdle(id), idleMs);
+    (t as { unref?: () => void }).unref?.(); // an idle session must not keep the process alive
+    idleTimers.set(id, t);
+  };
+
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
   }
@@ -238,6 +268,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
         if (e.type === "session.status_terminated") { obj.status = "terminated"; store.putSession(obj); live.delete(id); }
         for (const s of subscribers) s(e);
+        if (e.type === "session.status_terminated") clearIdle(id); else armIdle(id); // idle-reclaim: any event resets, terminal clears
       };
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
       // is identical for both paths; only where the turn actually runs differs.
@@ -256,6 +287,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
+      armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
       return Response.json(obj);
     }
 
@@ -271,20 +303,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/archive$/);
     if (m === "POST" && mm) {
-      const s = store.getSession(mm[1]);
-      if (!s) return ERR(404, "not_found_error", "session not found");
-      const l = live.get(mm[1]);
-      if (l) {
-        // stop() kills the child WITHOUT emitting a terminal event, so drain SSE subscribers
-        // ourselves — every stream closes deterministically instead of lingering until client abort (P1-8).
-        if (l.kind === "cloud") l.session.stop();
-        const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
-        store.appendEvent(mm[1], term);
-        for (const sub of l.subscribers) sub(term);
-        live.delete(mm[1]); // release the live entry so it doesn't count against the session cap
-      }
-      s.status = "terminated"; s.archived_at = now(); store.putSession(s); // persist the archive transition (ADR-013 durable catalog)
-      return Response.json(s);
+      if (!store.getSession(mm[1])) return ERR(404, "not_found_error", "session not found");
+      // Terminate cleanly: drain SSE subscribers (P1-8), stop the child, free the live slot + idle timer, persist.
+      return Response.json(terminateLive(mm[1]));
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events\/stream$/);
@@ -350,6 +371,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         if (l.kind === "cloud") await l.session.send(ev);
         else await l.driver.send(mm[1], ev);
       }
+      armIdle(mm[1]); // inbound activity resets the idle-reclaim clock (P1-4)
       return Response.json({ data: echoedEvents });
     }
 
