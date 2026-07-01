@@ -1,10 +1,10 @@
 {
-  "_provenance": "tool_result content-block shapes captured from real Anthropic Messages traffic via the local copilot-api proxy (2026-07). Covers the three real variants observed: bare-string content (is_error:false), block-array content (is_error:null), and error (is_error:true). Real toolu_ ids; content text trimmed. This is what claude wraps in a stream-json {type:user,message:{...}} line when feeding a tool result back.",
+  "_provenance": "tool_result content blocks. The FIRST is REAL claude CLI stream-json captured live (2026-07): bare-string content, is_error:false — the exact subprocess wire translate.ts consumes. The block-array and is_error:true variants are real Anthropic-Messages content blocks captured via the local proxy (same block family), included to exercise translate's array-passthrough + is_error coercion. Content trimmed.",
   "type": "user",
   "message": {
     "role": "user",
     "content": [
-      { "type": "tool_result", "tool_use_id": "toolu_016gVxmqzi2LPKHehtwK6PKq", "content": "total 0\ndrwxr-xr-x  2 xp xp", "is_error": false },
+      { "tool_use_id": "toolu_bdrk_01VPWFrGMiAjUFRVexSJakna", "type": "tool_result", "content": "hello-from-capture", "is_error": false },
       { "type": "tool_result", "tool_use_id": "toolu_01Vx7StkMcMkqLbz3BWxNnAG", "content": [{ "type": "text", "text": "block-array content" }], "is_error": null },
       { "type": "tool_result", "tool_use_id": "toolu_01TZLwHprUEWafkpFpWPnkgW", "content": "command failed", "is_error": true }
     ]

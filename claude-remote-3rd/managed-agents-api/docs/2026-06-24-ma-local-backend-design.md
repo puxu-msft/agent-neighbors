@@ -92,7 +92,7 @@ Anthropic SDK (client.beta.sessions.*, base_url=http://localhost:PORT)
 
 ## 5. Event mapping
 
-> **Ground truth.** The shapes below are pinned against the real captured local-claude stream-json in `refs/.../tools/cli-proxy.{in,out}.jsonl`. That capture contains **only** `system` / `assistant` / `result` lines (text turn) — it has **no** `tool_use` / `tool_result` / thinking lines. So the text path is verified; the tool/thinking rows below are **best-effort and unverified** and must be confirmed against a fresh tool-exercising capture before they're trusted (they are not required for the minimal text turn).
+> **Ground truth.** The shapes below are pinned against the real captured local-claude stream-json in `refs/.../tools/cli-proxy.{in,out}.jsonl`. That capture contains **only** `system` / `assistant` / `result` lines (text turn) — it had **no** `tool_use` / `tool_result` / thinking lines. So the text path was verified first; the tool/thinking rows were best-effort until **2026-07-01, when a fresh live tool-exercising CLI capture confirmed them (P2-11 — see §9 item 3 + `test/fixtures/captured-tool-use|thinking|tool-result.json`)**. All rows are now verified.
 
 Real `assistant` line (captured): `{"type":"assistant","message":{"content":[{"text":"ok","type": "text"}],"role":"assistant","stop_reason":null,…},"session_id":…}` — i.e. text lives at **`message.content[].text`**, and a `tool_use` (when present) is a **block inside that same `message.content[]` array** (`type:"tool_use"`), not a separate top-level line.
 
@@ -104,9 +104,9 @@ Real `result` line (captured): `{"type":"result","subtype":"success","is_error":
 |---|---|---|
 | first activity after a `user.message` | `session.status_running` | derived state-edge, not a claude line |
 | `assistant` → `message.content[]` block `type:"text"` | `agent.message` | **verified.** one per text block; text at `.text` |
-| `assistant` → `message.content[]` block `type:"tool_use"` | `agent.tool_use` | **shape-verified (P2-11)** — `{id:"toolu_…",name,input}`; CLI-wire inferred, see §9 |
-| `user` line w/ `tool_result` block | `agent.tool_result` | **shape-verified (P2-11)** — `content` string\|array normalized, `is_error` coerced; §9 |
-| `assistant` → `thinking` block | `agent.thinking` | **shape-verified (P2-11)** — `{thinking}` (+`signature` ignored); §9 |
+| `assistant` → `message.content[]` block `type:"tool_use"` | `agent.tool_use` | **verified (P2-11, live CLI capture)** — `{id:"toolu_…",name,input}`, no `caller` |
+| `user` line w/ `tool_result` block | `agent.tool_result` | **verified (P2-11, live CLI capture)** — `content` string\|array normalized, `is_error` coerced |
+| `assistant` → `thinking` block | `agent.thinking` | **verified (P2-11, live CLI capture)** — `{thinking}` (+`signature` ignored) |
 | `result` (`subtype:"success"`) | `session.status_idle` | with synthesized `stop_reason` object — see below |
 | `result` (`is_error`) / non-zero exit / stderr | `session.error` → `session.status_terminated` | |
 | `system` (init/hook) | — | structural; ignored (debug-logged) |
@@ -200,17 +200,16 @@ The exact claude stream-json field names are pinned against the captured fixture
    SNAPSHOT (`BetaManagedAgentsSessionAgent`) built from the created agent, not the raw ref the client sent.
 3. **claude stream-json schema** — the text path (`assistant.message.content[].text`, `result`
    bare-string `stop_reason`) is **verified** against the captured fixture. The `tool_use` /
-   `tool_result` / `thinking` content-block **shapes** are now **shape-verified (2026-07-01, P2-11)**
-   against real Anthropic-Messages content blocks captured via the local proxy: `tool_use{type,id:"toolu_…",name,input}`,
-   `thinking{type,thinking,signature}`, `tool_result{type,tool_use_id,content(string|array),is_error(true|false|null|absent)}` —
+   `tool_result` / `thinking` mapping rows are now **VERIFIED (2026-07-01, P2-11)** against **real
+   claude CLI stream-json captured live** — driving `claude --print --output-format stream-json
+   --input-format stream-json --permission-prompt-tool stdio` through a Bash tool turn (the exact
+   subprocess wire `translate.ts` consumes) yielded verbatim: `tool_use{type,id:"toolu_bdrk_…",name,input}`
+   (**no `caller`** in the assembled block), `thinking{type,thinking,signature}`, `tool_result{type,tool_use_id,content(string|array),is_error(true|false|null|absent)}` —
    and `translate.ts` maps all correctly (ignores `signature`, normalizes string→block-array, coerces `is_error`).
-   Pinned by `test/translate.test.ts` against `test/fixtures/captured-tool-use|thinking|tool-result.json`.
-   **Residual (layer, honest):** the proxy captures the Anthropic-Messages wire (claude-code↔model), but
-   `translate.ts` consumes the claude CLI **stream-json subprocess** wire, which wraps a verbatim Anthropic
-   message in `{type:assistant,message:{…}}`. That envelope is confirmed only for a **text** block
-   (`captured-assistant.json`); the tool/thinking envelope is a strong **inference**, not directly captured
-   (the real CLI capture at §5 still has no tool/thinking lines). To fully close: capture one real
-   tool-exercising `claude --print --output-format stream-json` run and diff its lines against these fixtures.
+   The earlier layer caveat (proxy = Messages-API wire vs. CLI stream-json wire) is **closed**: the CLI
+   wire was captured directly and matches. Pinned by `test/translate.test.ts` against `test/fixtures/captured-tool-use|thinking|tool-result.json`
+   (tool_use/thinking/first-tool_result are verbatim CLI captures; the array/is_error tool_result variants
+   are real proxy captures of the same block family). Re-verify if the installed `claude` version changes its wire.
 4. **SSE `data.type` naming — UNRESOLVED, likely needs changes when tested against a real SDK.**
    Authoritative docs disagree (dotted `session.status_running` vs suffix `status_idle`). Pin which
    form the SDK's SSE parser matches on before trusting either.

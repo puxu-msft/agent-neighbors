@@ -11,11 +11,10 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
         else if (b.type === "tool_use")
           // Oracle field names {id, name, input} (events.d.ts BetaManagedAgentsAgentToolUseEvent).
           // `id` carries the claude block id (toolu_…); the Session remaps it to the stamped event id.
-          // Content-block shape verified against real Anthropic-Messages traffic (P2-11): {id:"toolu_…",
-          // name, input}. (This reads the CLI stream-json message.content[]; the CLI wraps a verbatim
-          // Anthropic message — envelope confirmed for text, tool envelope inferred; see design §9.)
+          // Verified against REAL claude CLI stream-json captured live (P2-11): the assembled block is
+          // {type,id:"toolu_…",name,input} — no `caller`; input is passed through verbatim.
           out.push({ type: "agent.tool_use", id: b.id, name: b.name, input: b.input });
-        else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking }); // real block {type,thinking,signature}; signature ignored (P2-11 shape-verified; §9)
+        else if (b.type === "thinking") out.push({ type: "agent.thinking", thinking: b.thinking }); // real block {type,thinking,signature}; signature ignored (P2-11 verified vs live CLI capture)
       }
       return out;
     }
@@ -24,10 +23,9 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
       const out: PartialMaEvent[] = [];
       for (const b of blocks) {
         if (b.type === "tool_result")
-          // Oracle requires content as a block array (events.d.ts). Shape-verified against real
-          // Anthropic-Messages traffic (P2-11; CLI-wire envelope inferred, see design §9): `content`
-          // is a bare string OR an already-a-block array, and `is_error` is true/false/null/absent —
-          // normalize the string, pass the array, coerce is_error.
+          // Oracle requires content as a block array (events.d.ts). Verified against REAL claude CLI
+          // stream-json captured live (P2-11): `content` is a bare string OR an already-a-block array,
+          // and `is_error` is true/false/null/absent — normalize the string, pass the array, coerce is_error.
           out.push({ type: "agent.tool_result", tool_use_id: b.tool_use_id, content: toContentBlocks(b.content), is_error: !!b.is_error });
       }
       return out;

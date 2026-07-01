@@ -1,15 +1,15 @@
 {
-  "_provenance": "tool_use content-block shape captured from real claude<->model Anthropic Messages traffic via the local copilot-api proxy (2026-07): the ASSEMBLED assistant message block is exactly {type,id:\"toolu_…\",name,input} (real toolu_ id kept; command value trimmed). NOTE: this is the Anthropic-Messages wire; translate.ts consumes the claude CLI stream-json wire, which wraps a verbatim Anthropic message in {type:assistant,message:{…}} — that envelope is confirmed for a text block by captured-assistant.json, so this block is a faithful reconstruction modulo that (uncaptured-for-tools) equivalence. See design §9 item 3.",
+  "_provenance": "REAL claude CLI stream-json captured live (2026-07) by driving `claude --print --output-format stream-json --input-format stream-json --permission-prompt-tool stdio` through a Bash tool turn — the exact subprocess wire translate.ts consumes. Verbatim assistant tool_use line (session_id trimmed). Note: NO `caller` field in the assembled block; input carries the tool's args verbatim.",
   "type": "assistant",
   "message": {
-    "id": "msg_cap_tooluse",
+    "id": "msg_bdrk_01GkZAmmZRbP4YoQboUpsLs7",
     "type": "message",
     "role": "assistant",
-    "model": "claude-opus-4-8",
+    "model": "claude-sonnet-4-6",
     "content": [
-      { "type": "tool_use", "id": "toolu_016gVxmqzi2LPKHehtwK6PKq", "name": "Bash", "input": { "command": "ls -la" } }
+      { "id": "toolu_bdrk_01VPWFrGMiAjUFRVexSJakna", "input": { "command": "echo hello-from-capture", "description": "Echo hello-from-capture" }, "name": "Bash", "type": "tool_use" }
     ],
-    "stop_reason": "tool_use"
+    "stop_reason": null
   },
   "session_id": "cap"
 }

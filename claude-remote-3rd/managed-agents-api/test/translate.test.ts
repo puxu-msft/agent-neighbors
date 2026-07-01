@@ -44,28 +44,26 @@ test("user tool_result with bare-string content -> agent.tool_result content nor
   ]);
 });
 
-// P2-11 verification: pin the tool_use / tool_result / thinking rows against REAL content-block
-// shapes captured from claude<->model Anthropic Messages traffic via the local proxy (not the
-// self-referential fake-claude-tool stub). NOTE: that is the Messages-API wire; translate consumes
-// the claude CLI stream-json wire, which wraps a verbatim Anthropic message — envelope confirmed for
-// text by captured-assistant.json, the tool/thinking envelope is a strong (uncaptured) inference.
-// See fixtures' _provenance + design §9 item 3.
+// P2-11 verification: pin the tool_use / tool_result / thinking rows against REAL claude CLI
+// stream-json captured LIVE (driving `claude --output-format stream-json --permission-prompt-tool
+// stdio` through a Bash tool turn — the exact subprocess wire translate.ts consumes; see fixtures'
+// _provenance). This is the actual wire, not the self-referential fake-claude-tool stub.
 test("REAL capture: assistant tool_use -> agent.tool_use {id,name,input}", () => {
   expect(claudeToMa(toolUseCap as any)).toEqual([
-    { type: "agent.tool_use", id: "toolu_016gVxmqzi2LPKHehtwK6PKq", name: "Bash", input: { command: "ls -la" } },
+    { type: "agent.tool_use", id: "toolu_bdrk_01VPWFrGMiAjUFRVexSJakna", name: "Bash", input: { command: "echo hello-from-capture", description: "Echo hello-from-capture" } },
   ]);
 });
 
 test("REAL capture: assistant thinking -> agent.thinking (ignores the real `signature` field)", () => {
   expect(claudeToMa(thinkingCap as any)).toEqual([
-    { type: "agent.thinking", thinking: "Let me check the entrypoints for dataDir wiring." },
+    { type: "agent.thinking", thinking: "The user wants me to run a specific bash command and then reply with \"done\". Let me do that." },
   ]);
 });
 
 test("REAL capture: user tool_result variants (bare-string / block-array / is_error) all normalize", () => {
   // Real claude emits all three: string content, already-a-block-array content, and is_error (true/null/false).
   expect(claudeToMa(toolResultCap as any)).toEqual([
-    { type: "agent.tool_result", tool_use_id: "toolu_016gVxmqzi2LPKHehtwK6PKq", content: [{ type: "text", text: "total 0\ndrwxr-xr-x  2 xp xp" }], is_error: false },
+    { type: "agent.tool_result", tool_use_id: "toolu_bdrk_01VPWFrGMiAjUFRVexSJakna", content: [{ type: "text", text: "hello-from-capture" }], is_error: false },
     { type: "agent.tool_result", tool_use_id: "toolu_01Vx7StkMcMkqLbz3BWxNnAG", content: [{ type: "text", text: "block-array content" }], is_error: false },
     { type: "agent.tool_result", tool_use_id: "toolu_01TZLwHprUEWafkpFpWPnkgW", content: [{ type: "text", text: "command failed" }], is_error: true },
   ]);

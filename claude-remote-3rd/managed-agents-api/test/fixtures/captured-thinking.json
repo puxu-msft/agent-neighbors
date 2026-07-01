@@ -1,13 +1,11 @@
 {
-  "_provenance": "thinking content-block shape captured from real Anthropic Messages traffic via the local copilot-api proxy (2026-07). Real block shape {type:thinking, thinking, signature}; signature truncated, thinking text representative. translate reads only .thinking (ignores signature).",
+  "_provenance": "REAL claude CLI stream-json thinking block captured live (2026-07) via the same tool turn — the exact subprocess wire translate.ts consumes. Verbatim thinking block; signature truncated for size. translate reads only .thinking (ignores signature).",
   "type": "assistant",
   "message": {
-    "id": "msg_cap_thinking",
-    "type": "message",
     "role": "assistant",
-    "model": "claude-opus-4-8",
+    "model": "claude-sonnet-4-6",
     "content": [
-      { "type": "thinking", "thinking": "Let me check the entrypoints for dataDir wiring.", "signature": "Er1bCmMIDxgCKkBlkOQeCzT0" }
+      { "type": "thinking", "thinking": "The user wants me to run a specific bash command and then reply with \"done\". Let me do that.", "signature": "EpsCCl0IDxABGAIqQPic" }
     ],
     "stop_reason": null
   },
