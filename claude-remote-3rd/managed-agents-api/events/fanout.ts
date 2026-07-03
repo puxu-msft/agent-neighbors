@@ -126,6 +126,7 @@ export function startLiveMarkerBeat(replicaId: string, startedAt: string, ownedS
   };
   const iv = setInterval(tick, MARKER_BEAT_MS);
   (iv as { unref?: () => void }).unref?.(); // don't pin the event loop
+  void tick(); // fire immediately so ma:node marks the process online at startup (not only after the first interval)
   return () => clearInterval(iv);
 }
 

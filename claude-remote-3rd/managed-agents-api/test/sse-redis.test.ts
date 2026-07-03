@@ -11,7 +11,7 @@ const t = redisUp ? test : test.skip;
 
 // Unique salt so this run's session ids (and thus ma:events:/ma:live: keys) never collide.
 const SALT = `r4${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-afterAll(async () => { if (redisUp) { await flushPrefix(`ma:events:session_${SALT}`); await flushPrefix(`ma:live:session_${SALT}`); await closeRedis(); __resetClient(); } });
+afterAll(async () => { if (redisUp) { await flushPrefix(`ma:events:session_${SALT}`); await flushPrefix(`ma:live:session_${SALT}`); await flushPrefix(`ma:sess:session_${SALT}`); await flushPrefix(`ma:node:replica_${SALT}`); await closeRedis(); __resetClient(); } });
 
 async function collectSse(url: string, headers: Record<string, string>, stopType: string, ms = 5000) {
   const sse = await fetch(url, { headers });
