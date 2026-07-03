@@ -2,12 +2,11 @@ import { test, expect, afterEach, afterAll } from "bun:test";
 import { createRedisWorkQueue } from "./redis.mjs";
 import { getRedisClient, closeRedis, flushPrefix, __resetClient } from "../../redis/conn.mjs";
 
-// Skip the whole file if Redis is unreachable (CI without a Redis service stays green). The { skip }
-// flag is evaluated at test() registration, so probe reachability with a top-level await here.
+// Skip the whole file if Redis is unreachable (CI without a Redis service stays green). Probe with a
+// top-level await, then use bun:test's test.skip (NOT node:test's { skip } options object).
 let redisUp = false;
 try { await getRedisClient(); redisUp = true; } catch { redisUp = false; }
-const skip = redisUp ? false : "Redis unreachable";
-const t = (name, fn) => test(name, { skip }, fn);
+const t = redisUp ? test : test.skip;
 
 // Unique per-run prefix so parallel files / repeated runs never collide; cleaned by prefix (never flushDb).
 const PREFIX = `test:workq:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;

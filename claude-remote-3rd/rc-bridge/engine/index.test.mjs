@@ -43,7 +43,7 @@ test("a CLAIMED item survives a restart and is reclaimable cross-instance (worke
 // ── Redis backend variant (skip when Redis unreachable, so CI without Redis stays green) ──
 let redisUp = false;
 try { await getRedisClient(); redisUp = true; } catch { redisUp = false; }
-const rt = (name, fn) => test(name, { skip: redisUp ? false : "Redis unreachable" }, fn);
+const rt = redisUp ? test : test.skip; // bun:test skip idiom (not node:test's { skip } option)
 
 rt("engine drives the redis backend: enqueue -> claim -> reclaim (await wiring)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rcb-engine-redis-"));
