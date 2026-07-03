@@ -1,0 +1,197 @@
+/**
+ * Codex Session — the bidirectional driver state machine.
+ *
+ * Mirrors the requires_action pattern from
+ * managed-agents-api/cloud-driver/session.ts (pending map keyed by gate id,
+ * async resolve, clear-on-interrupt) but speaks the Codex app-server protocol.
+ *
+ * Knows NOTHING about intercom or "subagent". It exposes:
+ *   - start()                     open a thread
+ *   - inject(text)                idle -> turn/start, running -> turn/steer
+ *   - interrupt()                 abort the active turn
+ *   - resolveGate(gateId, result) answer a held server-request
+ *   - onEvent(fn)                 subscribe to neutral events
+ *   - close()
+ *
+ * The relationship layer drives it via those; the transport is injected so the
+ * session is unit-testable against a fake client.
+ */
+import {
+  METHOD,
+  turnStartParams,
+  turnSteerParams,
+  turnInterruptParams,
+  safeDefaultResponse
+} from "./protocol.mjs";
+import {
+  EVENT,
+  normalizeNotification,
+  classifyServerRequest
+} from "./events.mjs";
+
+const DEFAULT_GATE_TIMEOUT_MS = 120_000;
+
+export class CodexSession {
+  /**
+   * @param {object} client  a transport with request/setNotificationHandler/
+   *                          setServerRequestHandler/close (see transport.mjs)
+   * @param {object} [opts]   { threadOptions, gateTimeoutMs, logger }
+   */
+  constructor(client, opts = {}) {
+    this.client = client;
+    this.opts = opts;
+    this.logger = opts.logger ?? null;
+    this.gateTimeoutMs = opts.gateTimeoutMs ?? DEFAULT_GATE_TIMEOUT_MS;
+
+    this.threadId = null;
+    this.activeTurnId = null; // non-null iff a turn is running
+    this.closed = false;
+
+    /** gateId -> { method, resolve, timer } */
+    this.gates = new Map();
+    /** subscribers of neutral events */
+    this.listeners = new Set();
+
+    this.client.setNotificationHandler((msg) => this._onNotification(msg));
+    this.client.setServerRequestHandler((msg) => this._onServerRequest(msg));
+  }
+
+  onEvent(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  _emit(event) {
+    for (const fn of this.listeners) {
+      try {
+        fn(event);
+      } catch (error) {
+        this.logger?.warn?.("event listener threw", { error: String(error) });
+      }
+    }
+  }
+
+  async start() {
+    const res = await this.client.request(METHOD.THREAD_START, this.opts.threadOptions ?? {});
+    this.threadId = res.threadId ?? res.thread?.id ?? null;
+    return this.threadId;
+  }
+
+  get isRunning() {
+    return this.activeTurnId != null;
+  }
+
+  /**
+   * Inject a message. Idle -> starts a new turn; running -> steers the active
+   * turn. Returns the turnId. Callers should treat delivery as at-least-once
+   * (the bus claim happens after this resolves) and tolerate duplicate injects.
+   */
+  async inject(text, turnOverrides = {}) {
+    if (!this.threadId) {
+      throw new Error("CodexSession.inject called before start().");
+    }
+    if (this.isRunning) {
+      const res = await this.client.request(
+        METHOD.TURN_STEER,
+        turnSteerParams({ threadId: this.threadId, expectedTurnId: this.activeTurnId, input: text })
+      );
+      // steer keeps the same running turn; app-server echoes turnId
+      this.activeTurnId = res.turnId ?? this.activeTurnId;
+      return this.activeTurnId;
+    }
+    const res = await this.client.request(
+      METHOD.TURN_START,
+      turnStartParams({ threadId: this.threadId, input: text, ...turnOverrides })
+    );
+    // turn/started notification also sets activeTurnId; set eagerly too.
+    this.activeTurnId = res.turnId ?? this.activeTurnId;
+    return this.activeTurnId;
+  }
+
+  async interrupt() {
+    if (!this.threadId || !this.activeTurnId) return;
+    const turnId = this.activeTurnId;
+    try {
+      await this.client.request(METHOD.TURN_INTERRUPT, turnInterruptParams({ threadId: this.threadId, turnId }));
+    } finally {
+      this._rejectAllGates("turn interrupted");
+    }
+  }
+
+  /**
+   * Answer a held server-request gate. `result` must be a valid response
+   * payload for the gate's method (build via protocol.mjs builders). Passing
+   * null/undefined applies the safe default for that method.
+   */
+  resolveGate(gateId, result) {
+    const gate = this.gates.get(gateId);
+    if (!gate) return false;
+    this._clearGate(gateId);
+    const payload = result ?? safeDefaultResponse(gate.method);
+    gate.resolve(payload);
+    return true;
+  }
+
+  // ---- transport callbacks --------------------------------------------------
+
+  _onNotification(message) {
+    const event = normalizeNotification(message);
+    if (!event) return;
+    if (event.kind === EVENT.TURN_STARTED && event.turnId) {
+      this.activeTurnId = event.turnId;
+    } else if (event.kind === EVENT.TURN_COMPLETED) {
+      if (!event.turnId || event.turnId === this.activeTurnId) {
+        this.activeTurnId = null;
+      }
+    } else if (event.kind === EVENT.THREAD_READY && event.threadId) {
+      this.threadId = this.threadId ?? event.threadId;
+    }
+    this._emit(event);
+  }
+
+  /**
+   * A server-request arrives with a JSON-RPC id. We surface it as a neutral
+   * requires-action event and return a Promise that stays pending until the
+   * relationship calls resolveGate() — or a timeout fires the safe default.
+   */
+  _onServerRequest(message) {
+    const descriptor = classifyServerRequest(message);
+    const gateId = descriptor.gateId;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.gates.has(gateId)) return;
+        this._clearGate(gateId);
+        this.logger?.warn?.("gate timed out; applying safe default", { gateId, method: descriptor.method });
+        resolve(safeDefaultResponse(descriptor.method));
+      }, this.gateTimeoutMs);
+      timer.unref?.();
+      this.gates.set(gateId, { method: descriptor.method, resolve, timer });
+      // strip the internal method before handing upward — relationship sees
+      // only the neutral descriptor.
+      const { method, ...neutral } = descriptor;
+      this._emit(neutral);
+    });
+  }
+
+  _clearGate(gateId) {
+    const gate = this.gates.get(gateId);
+    if (gate?.timer) clearTimeout(gate.timer);
+    this.gates.delete(gateId);
+  }
+
+  _rejectAllGates(reason) {
+    for (const [gateId, gate] of this.gates) {
+      if (gate.timer) clearTimeout(gate.timer);
+      this.logger?.warn?.("rejecting held gate", { gateId, reason });
+      gate.resolve(safeDefaultResponse(gate.method));
+    }
+    this.gates.clear();
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this._rejectAllGates("session closing");
+    await this.client.close();
+  }
+}
