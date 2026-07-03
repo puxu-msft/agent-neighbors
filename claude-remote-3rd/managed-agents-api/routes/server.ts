@@ -8,6 +8,9 @@ import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, Inbou
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, accessSync, constants } from "node:fs";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
+import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
+import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange } from "../events/fanout";
+import { streamKey } from "../events/config";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the
@@ -54,11 +57,13 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   };
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void> }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; redisEnabled?: boolean }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
   const store = new Store(opts.dataDir);
+  // Redis real-time SSE fanout gate: explicit opt (tests) overrides the MA_REDIS_URL presence gate.
+  const redisOn = () => opts.redisEnabled ?? maRedisEnabled();
   // No salt in production → ULID ids (collision-free across restart, P0-2). A salt (tests only)
   // keeps the deterministic counter.
   const ids = makeIdGen(opts.salt);
@@ -67,6 +72,22 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
   reconcileOnBoot(store, { now, idGen: ids });
   const live = new Map<string, Live>();
+  // Real-time event fanout. Default (no MA_REDIS_URL): events fan out to local SSE subscribers in
+  // process (the `emit` below just archives + returns seq; makeSink does the local fanout). Redis
+  // mode: emit also XADDs to a per-session Stream + PUBLISHes a wake; a per-replica pump reads the
+  // Stream back and fans into local subscribers (so delivery is uniform + cross-replica), an
+  // event-independent beat keeps each owned session's ma:live marker fresh, and cross-replica
+  // subscribers attach via the pump (Phase 5). See events/fanout.ts + events/contract.md.
+  const emit = makeEmit(store, redisOn);
+  const pump = redisOn() ? makeReplicaPump((sid) => live.get(sid)?.subscribers) : undefined;
+  const stopBeat = redisOn()
+    ? startLiveMarkerBeat(() => [...live.keys()]) // Phase 4: all live sessions are owned; Phase 5 filters out relay entries
+    : undefined;
+  if (pump) void pump.start();
+  // Terminal idempotency: makeSink (session-emitted terminal) and terminateLive (archive/idle-emitted
+  // terminal) can race; a session appends/XADDs at most one session.status_terminated (a duplicate would
+  // otherwise double-close streams and, in redis mode, collide the seq-derived stream id).
+  const terminatedSids = new Set<string>();
   // Zero-dependency counters for /healthz + introspection (live = live.size; the rest are totals).
   const metrics = { events_emitted: 0, sse_subscribers: 0, sessions_created: 0 };
   const startedAt = Date.now();
@@ -91,11 +112,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const l = live.get(id);
     if (l) {
       if (l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
-      const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
-      const termSeq = store.appendEvent(id, term);
-      metrics.events_emitted++; // count it like makeSink does (archive/reclaim bypass makeSink)
-      for (const sub of l.subscribers) sub(term, termSeq); // drain SSE subscribers so streams close deterministically
+      if (!terminatedSids.has(id)) { // unless makeSink already emitted the terminal (guard against double)
+        terminatedSids.add(id);
+        const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
+        const termSeq = emit(id, term); // archive + (redis) XADD + PUBLISH so cross-replica subscribers get it
+        metrics.events_emitted++; // count it like makeSink does (archive/reclaim bypass makeSink)
+        for (const sub of l.subscribers) sub(term, termSeq); // drain local subscribers so streams close deterministically
+      }
       live.delete(id);
+      if (redisOn()) void unmarkLive(id);
     }
     clearIdle(id);
     const s = store.getSession(id);
@@ -285,7 +310,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const subscribers = new Set<(e: MaEvent, seq: number) => void>();
       // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
       const makeSink = () => (e: MaEvent) => {
-        const seq = store.appendEvent(id, e);
+        const terminal = e.type === "session.status_terminated";
+        if (terminal && terminatedSids.has(id)) return; // duplicate terminal (raced terminateLive) — drop
+        if (terminal) terminatedSids.add(id);
+        const seq = emit(id, e); // archive (assigns seq) + (redis) XADD Stream + PUBLISH wake
         metrics.events_emitted++;
         // Persist status transitions to the durable catalog too (not just the event log), so a
         // restart's reconciliation sees the real last-known status — a cleanly-terminated session
@@ -295,9 +323,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // A requires_action is a status_idle sub-state (the session is blocked, not running); the
         // catalog status stays "idle" — the distinction lives in the event's stop_reason.
         if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
-        if (e.type === "session.status_terminated") { obj.status = "terminated"; store.putSession(obj); live.delete(id); }
-        for (const s of subscribers) s(e, seq);
-        if (e.type === "session.status_terminated") clearIdle(id); else armIdle(id); // idle-reclaim: any event resets, terminal clears
+        if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); if (redisOn()) void unmarkLive(id); }
+        // Deliver locally when: no-redis (in-proc fanout is the delivery), OR terminal (the captured
+        // `subscribers` Set survives live.delete, so this closes local streams immediately without
+        // waiting on the pump — which can't reach a just-deleted live entry). Redis non-terminal events
+        // are delivered by the pump (produce→XADD→wake→pump→local Set), incl. same-replica.
+        if (terminal || !redisOn()) for (const s of subscribers) s(e, seq);
+        if (terminal) clearIdle(id); else armIdle(id); // idle-reclaim: any event resets, terminal clears
       };
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
       // is identical for both paths; only where the turn actually runs differs.
@@ -309,6 +341,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
         await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
         live.set(id, { kind: "bridge", subscribers, driver });
+        if (redisOn()) void markLive(id); // owner marks it live so other replicas may relay-subscribe
         return Response.json(obj);
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
@@ -316,6 +349,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
+      if (redisOn()) void markLive(id); // owner marks it live so other replicas may relay-subscribe
       armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
       return Response.json(obj);
     }
@@ -364,6 +398,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             if (hb) clearInterval(hb);
             l.subscribers.delete(push);
             metrics.sse_subscribers--;
+            if (pump && l.subscribers.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
             try { ctrl.close(); } catch {}
           };
           const send = (e: MaEvent, seq?: number) => {
@@ -384,11 +419,18 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
           // Reconnect: EventSource echoes the last `id:` line as the Last-Event-ID header (also accept a
           // query param for non-EventSource clients). Backfill the gap from the durable log, then flush.
           const lastEventId = parseLastEventId(req, url);
-          if (lastEventId !== undefined) {
-            deliveredUpTo = lastEventId; // resume strictly after the client's last-seen seq
+          if (redisOn() && pump) {
+            // Redis mode: the pump delivers live events; coordinate the cursor so backfill meets the
+            // pump's tail with no gap. watch() seeds at the stream end (new watch) and returns its seq.
+            const cursorSeq = await pump.watch(sid);
+            const from = lastEventId ?? cursorSeq; // reconnect: from client's last-seen; fresh: from pump cursor (future only)
+            deliveredUpTo = from;
+            if (lastEventId !== undefined) for (const { seq, event } of await readStreamRange(sid, from, cursorSeq)) send(event, seq);
+          } else if (lastEventId !== undefined) {
+            deliveredUpTo = lastEventId; // no-redis reconnect: backfill the gap from the durable log
             for (const { seq, event } of store.listEventsSince(sid, lastEventId, SSE_BACKFILL_CAP)) send(event, seq);
           } else {
-            deliveredUpTo = store.maxSeq(sid); // fresh connect: only strictly-later events (old "future only")
+            deliveredUpTo = store.maxSeq(sid); // no-redis fresh connect: only strictly-later events
           }
           ready = true;
           for (const [e, seq] of buf.splice(0)) send(e, seq); // flush live events buffered during backfill (seq-guard dedups)
@@ -418,9 +460,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const echoedEvents: MaEvent[] = [];
       for (const ev of events) {
         const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev };
-        const echoSeq = store.appendEvent(mm[1], echoed);
+        const echoSeq = emit(mm[1], echoed);
         echoedEvents.push(echoed);
-        for (const sub of l.subscribers) sub(echoed, echoSeq);
+        if (!redisOn()) for (const sub of l.subscribers) sub(echoed, echoSeq); // redis: the pump delivers (incl. cross-replica)
         // Deliver the inbound turn to the executor: cloud → its in-proc Session; bridge → the
         // worker data plane via the driver's injected sink (no-op until the composition wires it).
         if (l.kind === "cloud") await l.session.send(ev);
@@ -449,11 +491,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // streams. Bridge sessions are NOT torn down here — the orchestrator-spawned worker self-exits on
   // transport close and the lease-reclaim queue handles its work item (ADR-013); reaching across to
   // kill it would defeat reclaim. Catalog is persisted synchronously, so no flush is needed.
-  const shutdown = () => {
+  const shutdown = async () => {
     for (const l of live.values()) {
       if (l.kind === "cloud") { try { l.session.stop(); } catch { /* best-effort */ } }
       // SSE subscribers are not closed here: each stream's own abort/terminate listener runs cleanup.
     }
+    stopBeat?.();
+    if (pump) await pump.stop();
+    if (redisOn()) await closeRedis();
   };
 
   return { fetch: handle, store, ingestWorkerEvent, shutdown };
