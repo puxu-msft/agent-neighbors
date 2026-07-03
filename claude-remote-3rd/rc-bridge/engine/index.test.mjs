@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEngine } from "./index.mjs";
+import { getRedisClient, flushPrefix } from "../redis/conn.mjs";
 
 test("engine persists environments + queue and resumes after restart", () => {
   const dir = mkdtempSync(join(tmpdir(), "rcb-engine-"));
@@ -37,4 +38,40 @@ test("a CLAIMED item survives a restart and is reclaimable cross-instance (worke
   expect(b.claimWork(1000, 0)).toBeNull();           // claimed state survived the restart -> not re-dispatched while the lease holds
   expect(b.reclaimWork(2000)).toEqual(["w5"]);       // lease expired across the restart -> reclaimed, never lost
   expect(b.claimWork(1000, 2000)?.id).toBe("w5");    // re-claimable from the restarted server
+});
+
+// ── Redis backend variant (skip when Redis unreachable, so CI without Redis stays green) ──
+let redisUp = false;
+try { await getRedisClient(); redisUp = true; } catch { redisUp = false; }
+const rt = (name, fn) => test(name, { skip: redisUp ? false : "Redis unreachable" }, fn);
+
+rt("engine drives the redis backend: enqueue -> claim -> reclaim (await wiring)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rcb-engine-redis-"));
+  const prefix = `test:engine:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+  const e = createEngine(dir, { backend: "redis", keyPrefix: prefix });
+  try {
+    await e.enqueueWork({ id: "rw1", sessionId: "s" });
+    const claimed = await e.claimWork(1000, 0);
+    expect(claimed?.id).toBe("rw1");                             // engine awaits the async backend
+    expect(await e.reclaimWork(2000)).toEqual(["rw1"]);         // expired -> reclaimed
+    expect((await e.claimWork(1000, 2000))?.id).toBe("rw1");    // re-claimable
+    expect(e._state.queue.claimed.map((c) => c.id)).toEqual(["rw1"]); // mirror reflects redis for health reads
+  } finally {
+    await flushPrefix(prefix);
+  }
+});
+
+rt("redis engine ignores a stale file queue at construction (no phantom items)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rcb-engine-redis-"));
+  // A memory engine first writes a queued item into the file store.
+  createEngine(dir).enqueueWork({ id: "ghost", sessionId: "s" });
+  // A redis engine over the same dir must NOT surface the file's queued item (Redis is the truth).
+  const prefix = `test:engine:${Date.now()}:${Math.random().toString(36).slice(2, 8)}:b`;
+  const red = createEngine(dir, { backend: "redis", keyPrefix: prefix });
+  try {
+    expect(red._state.queue.queued).toEqual([]);       // no phantom from the stale file
+    expect(await red.claimWork(1000, 0)).toBeNull();   // redis queue is genuinely empty
+  } finally {
+    await flushPrefix(prefix);
+  }
 });
