@@ -77,10 +77,11 @@ A separate, **additive** publish of each session's real-time state to Redis (ADR
 for external observers reading Redis directly. Distinct from the `ma:live` relay gate.
 
 - **`ma:sess:<sid>`** = `{ status, kind, agent_id, environment_id, created_at, updated_at }`.
-  `SET ... EX MA_LIVE_TTL_S`, written at the same status write-points as `SessionObj.status`
-  (create=idle · makeSink running/idle/terminal · terminateLive). Beat bumps TTL via `EXPIRE`
-  (no per-tick record rewrite). Terminal writes a fresh-TTL `terminated` record (grace window for
-  observers), then the beat stops refreshing it (session left `live`) → expires ≤ TTL.
+  `SET ... EX MA_LIVE_TTL_S`, written on **create** (=idle) + **every makeSink event** (full-record
+  overwrite — `status` advances on running/idle/terminal, `updated_at` bumps on any activity) +
+  **terminateLive**. Beat bumps TTL via `EXPIRE` (no per-tick record rewrite). Terminal writes a
+  fresh-TTL `terminated` record (grace window for observers), then the beat stops refreshing it
+  (session left `live`) → expires ≤ TTL.
 - **`ma:node:<replicaId>`** = `{ started_at, beat_at }`, `SET ... EX`, fired immediately at startup +
   each beat → "MA is online" even with zero sessions. `replicaId` is a salted id (deterministic in
   tests). DEL on shutdown.
