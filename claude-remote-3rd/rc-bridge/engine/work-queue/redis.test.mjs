@@ -86,3 +86,13 @@ t("reclaim returns the full set of expired ids and each is re-claimable (batch o
   expect(got).toEqual(new Set(["m1", "m2", "m3"]));
   expect(await q.claim(1000, 2000)).toBeNull();
 });
+
+t("claim never loses a malformed queued item (at-least-once on corrupt input)", async () => {
+  const q = makeQ();
+  const client = await getRedisClient();
+  const qKey = `${PREFIX}:queued`;
+  await client.sendCommand(["RPUSH", qKey, "not-json"]); // corrupt item, bypassing enqueue
+  expect(await q.claim(1000, 0)).toBeNull();             // not claimable (guarded decode)...
+  const still = await client.sendCommand(["LRANGE", qKey, "0", "-1"]);
+  expect(still).toEqual(["not-json"]);                  // ...but preserved on the queue, never dropped
+});

@@ -5,6 +5,12 @@
 import { listen } from './server.mjs'
 import { logger } from './log.mjs'
 import { installLifecycle } from '../../shared/lifecycle.mjs'
+import { redisEnabled, assertRedisReady, closeRedis } from '../redis/conn.mjs'
+
+// When the Redis work-queue backend is selected (RC_REDIS_URL set), probe it at boot so an
+// unreachable Redis fails fast here rather than as a 500 on the first work operation.
+if (redisEnabled()) await assertRedisReady()
 
 const server = listen()
-installLifecycle({ logger, shutdown: async () => { await new Promise((r) => server.close(r)) } })
+// Close the server, then the shared Redis client (no-op when the memory backend is in use).
+installLifecycle({ logger, shutdown: async () => { await new Promise((r) => server.close(r)); await closeRedis() } })

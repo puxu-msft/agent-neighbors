@@ -22,12 +22,20 @@ import { createLogger } from "../../../shared/log.mjs";
 const log = createLogger("rc-bridge.workq.redis");
 
 // LPOP one queued item; if present, record it claimed under lease score. Returns the item JSON
-// (bulk string) or nil. cjson.decode only READS the id field in Lua (never returns a table), so the
-// RESP→JS table-collapse footgun does not apply.
+// (bulk string) or false. The decode is pcall-guarded: a malformed item (no valid JSON, or no `id`)
+// is LPUSHed back to the front and the call returns "no claim" rather than aborting mid-script after
+// the LPOP — which would drop the item into neither queue nor claimed set (a silent at-least-once
+// violation, asymmetric with the memory backend that never parses). Unreachable for in-tree
+// producers (all emit {id,sessionId}); this only bounds the blast radius of an unexpected producer.
 const CLAIM_LUA = `
 local item = redis.call('LPOP', KEYS[1])
 if not item then return false end
-local id = cjson.decode(item)['id']
+local ok, decoded = pcall(cjson.decode, item)
+if not ok or type(decoded) ~= 'table' or decoded['id'] == nil then
+  redis.call('LPUSH', KEYS[1], item)
+  return false
+end
+local id = decoded['id']
 redis.call('HSET', KEYS[3], id, item)
 redis.call('ZADD', KEYS[2], ARGV[1], id)
 return item`;
@@ -48,7 +56,9 @@ return existed`;
 
 // Move every claim whose lease expired (score <= now) back to the front of the queue. Returns the
 // reclaimed ids. Ascending score-then-lexical order (differs from memory's claim-order reversal for
-// a multi-item batch — documented in contract.md; no consumer depends on batch order).
+// a multi-item batch — documented in contract.md; no consumer depends on batch order). A z-entry with
+// no matching h-entry (an orphan; only reachable via a malformed CLAIM, itself unreachable in-tree)
+// is swept with a bare ZREM so it can't accumulate across reclaims.
 const RECLAIM_LUA = `
 local ids = redis.call('ZRANGEBYSCORE', KEYS[2], '0', ARGV[1])
 local out = {}
@@ -60,6 +70,8 @@ for i = 1, #ids do
     redis.call('HDEL', KEYS[3], id)
     redis.call('ZREM', KEYS[2], id)
     out[#out + 1] = id
+  else
+    redis.call('ZREM', KEYS[2], id)
   end
 end
 return out`;
