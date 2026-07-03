@@ -14,7 +14,7 @@
 import { CodexSession } from "../src/codex/session.mjs";
 import { EVENT, ACTION } from "../src/codex/events.mjs";
 import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
-import { FakeCodexClient, lastSent } from "./_lib.mjs";
+import { FakeCodexClient, lastSent, attachSession } from "./_lib.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -35,6 +35,7 @@ async function run() {
   });
   const events = [];
   const session = new CodexSession(client);
+  attachSession(client, session); // wire fake client -> session (pool does this in prod)
   session.onEvent((e) => events.push(e));
 
   await session.start();
@@ -82,7 +83,7 @@ async function run() {
   // pending gate never blocks process exit), so hold the event loop open with a
   // ref'd keep-alive while we await, else the runtime exits before it fires.
   const fast = new CodexSession(new FakeCodexClient(), { gateTimeoutMs: 20 });
-  const timeoutAnswer = fast._onServerRequest({ id: 7, method: SERVER_REQUEST.FILE_CHANGE_APPROVAL, params: {} });
+  const timeoutAnswer = fast.onServerRequest({ id: 7, method: SERVER_REQUEST.FILE_CHANGE_APPROVAL, params: {} });
   const keepAlive = setInterval(() => {}, 5);
   const settled = await timeoutAnswer;
   clearInterval(keepAlive);

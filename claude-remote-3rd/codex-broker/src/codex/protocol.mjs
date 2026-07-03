@@ -108,6 +108,21 @@ export function turnInterruptParams({ threadId, turnId }) {
   return { threadId, turnId };
 }
 
+/**
+ * thread/resume params. `threadId` is the primary re-attach key (verified to
+ * re-attach a prior-process rollout with context intact). `path`/`cwd` are
+ * optional fallbacks, only forwarded when provided — a stale path could make an
+ * explicit-path resume fail where threadId-only succeeds, so callers should not
+ * send them unless Codex is known to need path-based location.
+ */
+export function threadResumeParams({ threadId, path, cwd } = {}) {
+  if (!threadId) throw new Error("thread/resume requires a threadId.");
+  const params = { threadId };
+  if (path != null) params.path = path;
+  if (cwd != null) params.cwd = cwd;
+  return params;
+}
+
 function normalizeInput(input) {
   if (typeof input === "string") return textInput(input);
   if (Array.isArray(input)) return input;

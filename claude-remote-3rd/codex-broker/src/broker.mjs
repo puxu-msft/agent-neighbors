@@ -1,21 +1,27 @@
 /**
  * broker — daemon that composes the three axes and runs the drive loops.
  *
- *   transport (CodexSession) ⨝ bus (MessageBusPort) ⨝ relationship (subagent)
+ *   transport (CodexConnection ⨝ CodexSession) ⨝ bus (MessageBusPort) ⨝ relationship
  *
  * Responsibilities:
  *   - register the Codex peer on the bus + beat for liveness (< TTL)
  *   - poll the bus for inbound messages, hand to the relationship, ack accepted
  *   - write a pidfile for the spawned codex app-server so a crashed prior broker
  *     can be reaped on next start (SIGKILL/OOM leaves no graceful cleanup)
- *   - graceful shutdown via installLifecycle (release beat, close session)
+ *   - graceful shutdown via installLifecycle (release beat, close connection)
+ *
+ * Pooling: the broker holds a CodexConnection (one shared client, many threads
+ * routed by threadId) instead of a bare session. This stage opens a SINGLE
+ * thread + relationship (pool size 1), behaviourally equivalent to the prior
+ * single-session broker; later stages add persistence, boot-resume, and a peer
+ * mode that opens a thread per parent.
  */
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
 import { connectCodex } from "./codex/transport.mjs";
-import { CodexSession } from "./codex/session.mjs";
+import { CodexConnection } from "./codex/connection.mjs";
 import { SubagentRelationship } from "./relationship/subagent.mjs";
 
 const BEAT_INTERVAL_MS = 15_000; // intercom TTL is 45s -> 3 beats per TTL
@@ -40,8 +46,8 @@ export class CodexBroker {
     this.beatIntervalMs = deps.beatIntervalMs ?? BEAT_INTERVAL_MS;
     this.pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
 
-    this.client = null;
-    this.session = null;
+    this.connection = null;
+    /** the single relationship this stage drives (pool size 1) */
     this.relationship = null;
     this.beatTimer = null;
     this.pollTimer = null;
@@ -51,19 +57,19 @@ export class CodexBroker {
   async start() {
     this.reapStaleCodex();
 
-    // 1. spawn + connect the codex app-server
-    this.client = await connectCodex(this.cwd, {});
-    this.writePidfile(this.client.pid);
+    // 1. spawn + connect the codex app-server, wrap in the pool connection
+    const client = await connectCodex(this.cwd, {});
+    this.connection = new CodexConnection(client, { logger: this.logger });
+    this.writePidfile(this.connection.pid);
 
-    // 2. open a thread + build the session
-    this.session = new CodexSession(this.client, { logger: this.logger });
-    await this.session.start();
-    this.logger.info("codex thread ready", { threadId: this.session.threadId });
+    // 2. open one thread (pool size 1 this stage)
+    const session = await this.connection.openThread();
+    this.logger.info("codex thread ready", { threadId: session.threadId });
 
-    // 3. register the peer on the bus + build the relationship
+    // 3. register the peer on the bus + build the relationship over that session
     const reg = await this.bus.register();
     this.logger.info("bus peer registered", reg);
-    this.relationship = this.makeRelationship({ session: this.session, bus: this.bus, logger: this.logger });
+    this.relationship = this.makeRelationship({ session, bus: this.bus, logger: this.logger });
 
     // 4. drive loops
     this.beatTimer = setInterval(() => this.bus.beat().catch((e) => this.logger.warn("beat failed", { error: String(e) })), this.beatIntervalMs);
@@ -120,7 +126,7 @@ export class CodexBroker {
     if (this.pollTimer) clearInterval(this.pollTimer);
     try {
       this.relationship?.close?.();
-      await this.session?.close?.();
+      await this.connection?.close?.();
       this.bus?.close?.();
     } finally {
       try {

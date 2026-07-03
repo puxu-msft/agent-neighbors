@@ -13,7 +13,7 @@
  */
 import process from "node:process";
 import { connectCodex } from "../src/codex/transport.mjs";
-import { CodexSession } from "../src/codex/session.mjs";
+import { CodexConnection } from "../src/codex/connection.mjs";
 import { SubagentRelationship } from "../src/relationship/subagent.mjs";
 import { InMemoryBus } from "../src/bus/port.mjs";
 import { EVENT } from "../src/codex/events.mjs";
@@ -32,8 +32,8 @@ function check(label, cond) {
 async function run() {
   const cwd = process.cwd();
   const client = await connectCodex(cwd, {});
-  const session = new CodexSession(client, {});
-  await session.start();
+  const connection = new CodexConnection(client, {});
+  const session = await connection.openThread();
   check("real thread opened", !!session.threadId);
 
   const seen = [];
@@ -81,7 +81,7 @@ async function run() {
   check("real assistant output flowed to parent", assistantMsgs.length > 0);
   console.log("parent received:", parentBox.messages.map((m) => JSON.stringify(m.body)).join(" | "));
 
-  await session.close();
+  await connection.close();
   console.log(failures === 0 ? "\nE2E: PASS" : `\nE2E FAIL: ${failures}`);
   process.exit(failures === 0 ? 0 : 1);
 }

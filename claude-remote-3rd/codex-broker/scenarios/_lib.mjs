@@ -52,3 +52,16 @@ export function lastSent(client, method) {
   }
   return null;
 }
+
+/**
+ * Wire a fake client's handlers directly to a session's public callbacks —
+ * the standalone equivalent of what CodexConnection does in production. Use
+ * this in scenarios that drive a single CodexSession over a FakeCodexClient
+ * (the session no longer self-registers transport handlers).
+ */
+export function attachSession(client, session) {
+  client.setNotificationHandler((m) => session.onNotification(m));
+  client.setServerRequestHandler((m) => session.onServerRequest(m));
+  return session;
+}
+

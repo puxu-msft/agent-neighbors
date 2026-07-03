@@ -26,7 +26,7 @@ const { IntercomBus } = await import("../src/bus/intercom.mjs");
 const { SubagentRelationship } = await import("../src/relationship/subagent.mjs");
 const { CodexSession } = await import("../src/codex/session.mjs");
 const { SERVER_REQUEST } = await import("../src/codex/protocol.mjs");
-const { FakeCodexClient } = await import("./_lib.mjs");
+const { FakeCodexClient, attachSession } = await import("./_lib.mjs");
 const { sendMessage } = await import("../../../plugins/intercom/lib/send-core.mjs");
 const { ensureSessionRegistered } = await import("../../../plugins/intercom/lib/identity.mjs");
 const { collectPending } = await import("../../../plugins/intercom/lib/deliver.mjs");
@@ -56,6 +56,7 @@ async function run() {
     }
   });
   const session = new CodexSession(client, {});
+  attachSession(client, session);
   await session.start();
   const rel = new SubagentRelationship({ session, bus, logger: null });
 

@@ -1,0 +1,157 @@
+/**
+ * CodexConnection — pool layer over ONE codex app-server client.
+ *
+ * Owns the single transport client, registers the SOLE notification /
+ * server-request handlers, and fans each inbound message to the right
+ * CodexSession by threadId. This is the transport-axis object that turns a
+ * one-thread broker into a many-thread pool without a second connection.
+ *
+ * Routing key: notifications and all 5 server-request types carry a top-level
+ * `threadId` in params EXCEPT `thread/started`, which carries `params.thread.id`
+ * — so we key on `params.threadId ?? params.thread?.id` and tolerate a Map miss
+ * silently (a stray/redundant notification for an unknown thread is dropped, not
+ * thrown). Server-requests MUST return the session's onServerRequest() promise
+ * so the transport sends the reply when the gate resolves.
+ *
+ * The connection is "one connection" — a future multi-connection pool can hold
+ * several of these; the interface (openThread/resumeThread/closeThread) is the
+ * seam.
+ */
+import {
+  METHOD,
+  threadResumeParams
+} from "./protocol.mjs";
+import { CodexSession } from "./session.mjs";
+
+const DEFAULT_RESUME_TIMEOUT_MS = 30_000;
+
+function routingKey(message) {
+  const p = message?.params ?? {};
+  return p.threadId ?? p.thread?.id ?? null;
+}
+
+export class CodexConnection {
+  /**
+   * @param {object} client  a connected transport (see transport.mjs connectCodex)
+   * @param {object} [opts]   { logger, gateTimeoutMs, resumeTimeoutMs }
+   */
+  constructor(client, opts = {}) {
+    this.client = client;
+    this.opts = opts;
+    this.logger = opts.logger ?? null;
+    this.resumeTimeoutMs = opts.resumeTimeoutMs ?? DEFAULT_RESUME_TIMEOUT_MS;
+
+    /** threadId -> CodexSession */
+    this.sessions = new Map();
+    this.closed = false;
+
+    // the SOLE handlers on the shared client; fan out by threadId.
+    this.client.setNotificationHandler((msg) => this._route(msg));
+    this.client.setServerRequestHandler((msg) => this._routeServerRequest(msg));
+  }
+
+  _route(message) {
+    const key = routingKey(message);
+    const session = key != null ? this.sessions.get(key) : null;
+    if (!session) {
+      // redundant/unknown-thread notification (e.g. a thread/started for a
+      // thread we haven't registered yet, or a late one after close) — drop it.
+      return;
+    }
+    session.onNotification(message);
+  }
+
+  _routeServerRequest(message) {
+    const key = routingKey(message);
+    const session = key != null ? this.sessions.get(key) : null;
+    if (!session) {
+      // no owner — let the transport reject it (returning undefined -> -32601).
+      this.logger?.warn?.("server-request for unknown thread", { key, method: message?.method });
+      return undefined;
+    }
+    // MUST return the promise so the transport replies when the gate resolves.
+    return session.onServerRequest(message);
+  }
+
+  /**
+   * Open a new thread + session. threadId is unknown until thread/start
+   * returns; register the session in the Map keyed by that id afterward. This
+   * is safe because thread/start does not auto-start a turn — the only
+   * notification that can precede registration is the redundant thread/started.
+   */
+  async openThread(sessionOpts = {}) {
+    if (this.closed) throw new Error("CodexConnection is closed.");
+    const session = new CodexSession(this.client, { logger: this.logger, ...sessionOpts });
+    const threadId = await session.start();
+    if (!threadId) throw new Error("thread/start returned no threadId.");
+    this.sessions.set(threadId, session);
+    return session;
+  }
+
+  /**
+   * Resume a persisted thread on this (fresh) connection. CRITICAL: register
+   * the session in the Map BEFORE issuing thread/resume, because resume replays
+   * item/completed notifications that would otherwise be dropped (arriving
+   * before registration). `path`/`cwd` are optional fallbacks — the primary
+   * path is threadId-only (verified to re-attach a prior-process rollout with
+   * context intact); a stale path could make an explicit-path resume fail where
+   * threadId-only succeeds, so it is not sent by default.
+   *
+   * A resume that hangs (accepted-but-never-answered) would block boot forever
+   * since transport.request has no timeout, so we bound it and treat a
+   * timeout/rejection as a resume failure the caller can drop honestly.
+   */
+  async resumeThread(threadId, { path, cwd } = {}) {
+    if (this.closed) throw new Error("CodexConnection is closed.");
+    if (!threadId) throw new Error("resumeThread requires a threadId.");
+    const session = new CodexSession(this.client, { logger: this.logger });
+    session.threadId = threadId;
+    this.sessions.set(threadId, session); // pre-register before replay
+
+    try {
+      await this._withTimeout(
+        this.client.request(METHOD.THREAD_RESUME, threadResumeParams({ threadId, path, cwd })),
+        this.resumeTimeoutMs,
+        `thread/resume ${threadId}`
+      );
+      return session;
+    } catch (error) {
+      // roll back the registration so a failed resume leaves no phantom entry
+      this.sessions.delete(threadId);
+      throw error;
+    }
+  }
+
+  _withTimeout(promise, ms, label) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      timer.unref?.();
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  getSession(threadId) {
+    return this.sessions.get(threadId);
+  }
+
+  closeThread(threadId) {
+    const session = this.sessions.get(threadId);
+    if (!session) return;
+    session.close();
+    this.sessions.delete(threadId);
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const session of this.sessions.values()) session.close();
+    this.sessions.clear();
+    await this.client.close();
+  }
+
+  /** The spawned codex app-server pid (for pidfile / reaping). */
+  get pid() {
+    return this.client?.pid ?? null;
+  }
+}

@@ -15,6 +15,13 @@
  *
  * The relationship layer drives it via those; the transport is injected so the
  * session is unit-testable against a fake client.
+ *
+ * Pooling: the session does NOT register transport handlers itself — a
+ * CodexConnection owns the single shared client, registers the sole
+ * notification/server-request handlers, and fans each message to the right
+ * session by threadId, calling the public onNotification()/onServerRequest()
+ * below. The session also does NOT close the shared client; the connection owns
+ * the client lifecycle.
  */
 import {
   METHOD,
@@ -52,8 +59,10 @@ export class CodexSession {
     /** subscribers of neutral events */
     this.listeners = new Set();
 
-    this.client.setNotificationHandler((msg) => this._onNotification(msg));
-    this.client.setServerRequestHandler((msg) => this._onServerRequest(msg));
+    // NOTE: no transport handler self-registration. A CodexConnection owns the
+    // single client's handlers and feeds this session via onNotification /
+    // onServerRequest. (For standalone/unit use without a pool, a caller may
+    // wire client.setNotificationHandler(m => session.onNotification(m)).)
   }
 
   onEvent(fn) {
@@ -133,9 +142,9 @@ export class CodexSession {
     return true;
   }
 
-  // ---- transport callbacks --------------------------------------------------
+  // ---- fed by the CodexConnection (public: the pool routes here) ------------
 
-  _onNotification(message) {
+  onNotification(message) {
     const event = normalizeNotification(message);
     if (!event) return;
     if (event.kind === EVENT.TURN_STARTED && event.turnId) {
@@ -154,8 +163,10 @@ export class CodexSession {
    * A server-request arrives with a JSON-RPC id. We surface it as a neutral
    * requires-action event and return a Promise that stays pending until the
    * relationship calls resolveGate() — or a timeout fires the safe default.
+   * The CodexConnection MUST return this promise to the transport so the reply
+   * is sent when the gate resolves.
    */
-  _onServerRequest(message) {
+  onServerRequest(message) {
     const descriptor = classifyServerRequest(message);
     const gateId = descriptor.gateId;
     return new Promise((resolve) => {
@@ -189,10 +200,15 @@ export class CodexSession {
     this.gates.clear();
   }
 
-  async close() {
+  /**
+   * Tear down this session's own state (reject held gates). Does NOT close the
+   * shared transport client — the CodexConnection owns the client lifecycle.
+   * A caller wanting to end the underlying thread should also ask the
+   * connection to closeThread(threadId).
+   */
+  close() {
     if (this.closed) return;
     this.closed = true;
     this._rejectAllGates("session closing");
-    await this.client.close();
   }
 }

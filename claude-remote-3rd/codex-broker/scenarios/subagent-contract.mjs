@@ -16,7 +16,7 @@ import { CodexSession } from "../src/codex/session.mjs";
 import { SubagentRelationship } from "../src/relationship/subagent.mjs";
 import { InMemoryBus } from "../src/bus/port.mjs";
 import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
-import { FakeCodexClient, lastSent } from "./_lib.mjs";
+import { FakeCodexClient, lastSent, attachSession } from "./_lib.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -35,6 +35,7 @@ async function run() {
     }
   });
   const session = new CodexSession(client, {});
+  attachSession(client, session);
   await session.start();
 
   const bus = new InMemoryBus();

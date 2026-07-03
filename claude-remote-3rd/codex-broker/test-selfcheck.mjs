@@ -146,6 +146,14 @@ process.stdout.write(indent(rtScen.stdout ?? ""));
 if (rtScen.stderr) process.stderr.write(rtScen.stderr);
 check("intercom-roundtrip passes or skips", rtScen.status === 0);
 
+// ---- Tier 6: CodexConnection multi-session pool ----------------------------
+
+console.log("\nTier 6 — connection pool (multi-session fan-out)");
+const poolScen = spawnSync("bun", ["scenarios/pool-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(poolScen.stdout ?? ""));
+if (poolScen.stderr) process.stderr.write(poolScen.stderr);
+check("pool-contract scenario passes", poolScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
