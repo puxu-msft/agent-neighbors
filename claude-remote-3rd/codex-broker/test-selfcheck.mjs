@@ -103,6 +103,14 @@ process.stdout.write(indent(scen.stdout ?? ""));
 if (scen.stderr) process.stderr.write(scen.stderr);
 check("steer-contract scenario passes", scen.status === 0);
 
+// ---- Tier 3: bus port + adapters ------------------------------------------
+
+console.log("\nTier 3 — bus port + adapters");
+const busScen = spawnSync("bun", ["scenarios/bus-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(busScen.stdout ?? ""));
+if (busScen.stderr) process.stderr.write(busScen.stderr);
+check("bus-contract scenario passes", busScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
