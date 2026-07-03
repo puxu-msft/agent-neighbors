@@ -4,6 +4,35 @@ All notable changes to **claude-remote-3rd** are recorded here. Format follows [
 
 **claude-remote-3rd** 的重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/),版本遵循 [SemVer](https://semver.org/)。按本项目文档约定,每条目英文在先、附中文镜像。
 
+## [Unreleased] — 2026-07-01
+
+`managed-agents-api` production-readiness pass, executed against the spec [`docs/specs/2026-06-30-managed-agents-api-prod-readiness.md`](docs/specs/2026-06-30-managed-agents-api-prod-readiness.md) (measured against the ADR-017…020 North Star): the durability residue closed, plus service hardening + polish.
+
+### Durability — MA store on SQLite (Role-4-preserving) / durability —— MA store 改 SQLite（保留 Role-4）
+Decision record: [`docs/decisions/2026-06-30-ma-sqlite-persistence.md`](docs/decisions/2026-06-30-ma-sqlite-persistence.md) (ADR-023). **Supersedes ADR-020's jsonl+catalog *mechanism* for the MA store only** (rc-bridge's `engine/store.mjs` unchanged — the 2026-06-29 temp-rename entry still stands for it); ADR-013 synchronous-durability bar preserved.
+- **Persistence actually wired + on by default.** `managed-agents-api/core/store.ts` reimplemented on embedded SQLite (`bun:sqlite`, WAL) with a write-through cache; `main.ts`/compose now pass a data dir (`MA_DATA_DIR ?? $HOME/.managed-agents`, `MA_EPHEMERAL=1` opts out). Closes the gap where the durable store was never reachable from a real entrypoint (in-memory in production).
+- **ULID ids** (collision-free across restart) — replaces the per-process counter that reset to 0 each boot.
+- **Boot reconciliation** — orphaned cloud sessions reloaded from disk are closed honestly (409, not a bare 404); bridge sessions left to lease-reclaim.
+- **持久化真正接线 + 默认开。** `core/store.ts` 改嵌入式 SQLite（`bun:sqlite`、WAL）+ 写穿缓存;`main.ts`/compose 现传数据目录（`MA_DATA_DIR ?? $HOME/.managed-agents`,`MA_EPHEMERAL=1` 退出）。修掉 durable store 从没接进真入口（生产纯内存）的缺口。
+- **ULID id**（跨重启无碰撞）—— 替换每进程归零的计数器。
+- **Boot 对账** —— 从盘重载的孤儿 cloud session 诚实闭合（409、非裸 404）;bridge 留给租约回收。
+
+### Service hardening & polish / 服务硬化与打磨
+- **Idle-session reclaim.** A cloud session idle beyond `MA_IDLE_MS` (default 30m; `0` disables; any activity resets) is terminated and its session-cap slot freed.
+- **Dependency-aware `/readyz`.** Returns 503 unless `claude` is resolvable on PATH + the data dir writable; `/healthz` stays liveness-only.
+- **Deterministic SSE closure on archive.** Archiving a live session emits `session.status_terminated` to subscribers so streams close (shared `terminateLive` helper).
+- **Deploy artifact.** `managed-agents-api/Dockerfile` (build from repo root) + a README "run as a long-lived service" recipe (env table, Docker/Kubernetes/systemd).
+- **Bounded in-RAM events.** MA events paged straight from SQLite — dropped the unbounded per-session in-RAM arrays (a long session no longer grows the process).
+- **Translation verified.** The `tool_use` / `tool_result` / `thinking` claude→MA translation rows (long unverified) are verified against a live `claude` CLI stream-json capture; pinned in `test/translate.test.ts`.
+- **Deferred by scope:** P1-5 (child-env allowlist) + P2-9 (chunked-body bound) — external-attack hardening, per user's functionality-first steer; P2-8 (input schema) — tightening risks Role-4 SDK compat.
+- **idle session 回收** —— cloud session 空闲超 `MA_IDLE_MS`（默认 30m;`0` 关;任何活动重置）即终止并释放会话额度。
+- **依赖感知 `/readyz`** —— 除非 `claude` 在 PATH 可解析 + 数据目录可写否则 503;`/healthz` 保持 liveness-only。
+- **archive 确定性关闭 SSE** —— archive 活动 session 时向订阅者发 `session.status_terminated`,使流关闭（共享 `terminateLive`）。
+- **部署物** —— `Dockerfile`（仓库根构建）+ README「作为长驻服务运行」配方（env 表、Docker/K8s/systemd）。
+- **内存事件有界** —— MA 事件直接从 SQLite 分页,去掉每 session 常驻数组。
+- **翻译已验证** —— `tool_use`/`tool_result`/`thinking` 映射行经现场 `claude` CLI stream-json 捕获验证,`test/translate.test.ts` 钉死。
+- **按范围推迟:** P1-5（child-env 白名单）+ P2-9（chunked body 上限）—— 外部侵害硬化,按用户功能优先;P2-8（输入 schema）—— 收紧有损 Role-4 SDK 兼容。
+
 ## [Unreleased] — 2026-06-29
 
 Post-restructure functional work off the ROADMAP — the mid/near-term items that needed code, not re-verification (review-only items deferred).
