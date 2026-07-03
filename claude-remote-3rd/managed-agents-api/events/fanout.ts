@@ -89,8 +89,14 @@ export function startLiveMarkerBeat(ownedSids: () => string[]): () => void {
 // Per-replica pump: reads each watched session's Stream and fans new entries into that session's local
 // subscribers. Coordinated cursor: watch(sid) seeds at the stream end (for a new watch) and returns the
 // cursor seq so the SSE endpoint backfills up to exactly there — the subscriber's attach-buffer + seq
-// dedup then closes any gap with the pump's live tail. Wake (pub/sub) is low-latency; poll is the backstop.
-export function makeReplicaPump(getSubscribers: (sid: string) => Set<Subscriber> | undefined) {
+// dedup then closes any gap with the pump's live tail. Wake (pub/sub) is low-latency; poll is the backstop
+// and also runs the relay marker-check (an owner-crashed relay session whose ma:live vanished is closed
+// with a synthetic terminal so its subscribers don't hang).
+export function makeReplicaPump(deps: {
+  subscribersFor: (sid: string) => Set<Subscriber> | undefined;
+  isRelay: (sid: string) => boolean;
+}) {
+  const { subscribersFor, isRelay } = deps;
   const cursors = new Map<string, string>(); // sid -> last stream id delivered
   let sub: Awaited<ReturnType<typeof getSubscriberClient>> | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
@@ -98,7 +104,7 @@ export function makeReplicaPump(getSubscribers: (sid: string) => Set<Subscriber>
 
   // Read new entries for one session and fan them to its local subscribers, advancing the cursor.
   const drain = async (sid: string): Promise<void> => {
-    const subs = getSubscribers(sid);
+    const subs = subscribersFor(sid);
     if (!subs || subs.size === 0) return;
     const from = cursors.get(sid) ?? "0-0";
     let c;
@@ -117,6 +123,29 @@ export function makeReplicaPump(getSubscribers: (sid: string) => Set<Subscriber>
       const seq = seqOfStreamId(id);
       for (const push of subs) push(event, seq);
       cursors.set(sid, id);
+    }
+  };
+
+  // A relay session whose owner crashed loses its ma:live marker (TTL expiry, no beat). Close its local
+  // relay subscribers with a synthetic terminal so they don't hang forever. seq is a sentinel above any
+  // real seq so the subscriber's dedup can't drop it. Owned sessions and live-marked relays are skipped.
+  const checkRelayMarker = async (sid: string): Promise<boolean> => {
+    if (!isRelay(sid)) return false;
+    if (await isMarkedLive(sid)) return false;
+    const subs = subscribersFor(sid);
+    if (subs) {
+      const term: MaEvent = { id: "sevt_relay_closed", type: "session.status_terminated", processed_at: null };
+      for (const push of subs) push(term, Number.MAX_SAFE_INTEGER);
+    }
+    cursors.delete(sid);
+    return true;
+  };
+
+  const tick = async () => {
+    for (const sid of [...cursors.keys()]) {
+      if (stopped) break;
+      if (await checkRelayMarker(sid)) continue; // relay whose owner vanished — closed, drop
+      await drain(sid);
     }
   };
 
@@ -141,7 +170,7 @@ export function makeReplicaPump(getSubscribers: (sid: string) => Set<Subscriber>
         sub = await getSubscriberClient();
         await sub.subscribe(WAKE_CHANNEL, (sid: string) => { if (!stopped) void drain(sid); });
       } catch (e) { log.warn("pump.subscribe_failed", { err: String(e) }); }
-      poll = setInterval(() => { if (!stopped) for (const sid of cursors.keys()) void drain(sid); }, PUMP_POLL_MS);
+      poll = setInterval(() => { if (!stopped) void tick(); }, PUMP_POLL_MS);
       (poll as { unref?: () => void }).unref?.();
     },
     async stop(): Promise<void> {
@@ -149,8 +178,9 @@ export function makeReplicaPump(getSubscribers: (sid: string) => Set<Subscriber>
       if (poll) clearInterval(poll);
       if (sub) { try { await sub.quit(); } catch { /* ignore */ } }
     },
-    // exposed for Phase 5 (relay marker-check) + tests
+    // exposed for tests
     _drain: drain,
+    _tick: tick,
     _cursors: cursors,
   };
 }

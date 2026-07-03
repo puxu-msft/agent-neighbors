@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, accessSync, constants } from "node:fs";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
-import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange } from "../events/fanout";
+import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive } from "../events/fanout";
 import { streamKey } from "../events/config";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
@@ -20,7 +20,11 @@ import { streamKey } from "../events/config";
 // non-optional rather than two parallel maybe-fields.
 type Live =
   | { kind: "cloud"; session: Session; subscribers: Set<(e: MaEvent, seq: number) => void> }
-  | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent, seq: number) => void> };
+  | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent, seq: number) => void> }
+  // relay (redis mode): a non-owner replica serving SSE for a session it doesn't own locally. No
+  // session/driver — it only relays Stream events (via the pump) to its subscribers. Created on
+  // subscribe when ma:live says the session is live; GC'd when its last subscriber leaves.
+  | { kind: "relay"; subscribers: Set<(e: MaEvent, seq: number) => void> };
 
 // Per-request correlation id, carried implicitly so the error envelope and logs can cite it
 // without threading it through every handler. Set once at the request boundary (see handle()).
@@ -70,7 +74,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   const now = () => new Date().toISOString();
   // Boot reconciliation (P0-3): orphaned cloud sessions reloaded from disk have no live child;
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
-  reconcileOnBoot(store, { now, idGen: ids });
+  const reconciledOrphans = reconcileOnBoot(store, { now, idGen: ids });
   const live = new Map<string, Live>();
   // Real-time event fanout. Default (no MA_REDIS_URL): events fan out to local SSE subscribers in
   // process (the `emit` below just archives + returns seq; makeSink does the local fanout). Redis
@@ -79,11 +83,16 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // event-independent beat keeps each owned session's ma:live marker fresh, and cross-replica
   // subscribers attach via the pump (Phase 5). See events/fanout.ts + events/contract.md.
   const emit = makeEmit(store, redisOn);
-  const pump = redisOn() ? makeReplicaPump((sid) => live.get(sid)?.subscribers) : undefined;
+  const pump = redisOn()
+    ? makeReplicaPump({ subscribersFor: (sid) => live.get(sid)?.subscribers, isRelay: (sid) => live.get(sid)?.kind === "relay" })
+    : undefined;
   const stopBeat = redisOn()
-    ? startLiveMarkerBeat(() => [...live.keys()]) // Phase 4: all live sessions are owned; Phase 5 filters out relay entries
+    ? startLiveMarkerBeat(() => [...live.keys()].filter((sid) => live.get(sid)?.kind !== "relay")) // owned only, never relay
     : undefined;
   if (pump) void pump.start();
+  // Redis-mode boot cleanup: drop stale ma:live markers for orphaned sessions reconcile just terminated,
+  // so a sibling replica relaying one sees the marker vanish and closes its relay stream (pump marker-check).
+  if (redisOn() && reconciledOrphans.length) void Promise.all(reconciledOrphans.map((sid) => unmarkLive(sid)));
   // Terminal idempotency: makeSink (session-emitted terminal) and terminateLive (archive/idle-emitted
   // terminal) can race; a session appends/XADDs at most one session.status_terminated (a duplicate would
   // otherwise double-close streams and, in redis mode, collide the seq-derived stream id).
@@ -374,8 +383,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events\/stream$/);
     if (m === "GET" && mm) {
       const sid = mm[1]; // capture: `mm` is a reassigned `let`, so narrowing is lost inside the async stream closure
-      const l = live.get(sid);
-      if (!l) return ERR(404, "not_found_error", "session not found");
+      let l = live.get(sid);
+      if (!l) {
+        // Cross-replica subscribe: this replica doesn't own the session, but if it's marked live in
+        // Redis, serve as a relay — the pump will feed its Stream events into these subscribers.
+        if (redisOn() && pump && (await isMarkedLive(sid))) { l = { kind: "relay", subscribers: new Set() }; live.set(sid, l); }
+        else return ERR(404, "not_found_error", "session not found");
+      }
       // Cap concurrent SSE subscribers to bound timer/connection pressure.
       if (metrics.sse_subscribers >= LIMITS.maxSse) return ERR(503, "overloaded_error", `SSE connection limit (${LIMITS.maxSse}) reached`);
       const stream = new ReadableStream({
@@ -399,6 +413,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             l.subscribers.delete(push);
             metrics.sse_subscribers--;
             if (pump && l.subscribers.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
+            if (l.kind === "relay" && l.subscribers.size === 0) live.delete(sid); // GC the relay entry (non-owner has no other reason to keep it)
             try { ctrl.close(); } catch {}
           };
           const send = (e: MaEvent, seq?: number) => {
@@ -449,6 +464,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
       const l = live.get(mm[1]);
       if (!l) return ERR(404, "not_found_error", "session not found");
+      // A relay entry means this replica only mirrors the session's events (it's owned elsewhere) — it
+      // can't drive it. Driving cross-replica is session-lifecycle (#3); the client must reach the owner.
+      if (l.kind === "relay") return ERR(404, "not_found_error", "session not owned by this replica");
       const b = await readJson(req);
       const events = b?.events ?? [];
       if (events.length > LIMITS.eventBatch) return ERR(400, "invalid_request_error", `event batch exceeds ${LIMITS.eventBatch} events`);
