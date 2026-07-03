@@ -162,6 +162,14 @@ process.stdout.write(indent(storeScen.stdout ?? ""));
 if (storeScen.stderr) process.stderr.write(storeScen.stderr);
 check("store-contract scenario passes", storeScen.status === 0);
 
+// ---- Tier 8: boot-resume reconciliation ------------------------------------
+
+console.log("\nTier 8 — boot-resume reconcile (sequential + drop-on-fail)");
+const resumeScen = spawnSync("bun", ["scenarios/resume-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(resumeScen.stdout ?? ""));
+if (resumeScen.stderr) process.stderr.write(resumeScen.stderr);
+check("resume-contract scenario passes", resumeScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

@@ -24,6 +24,7 @@ import process from "node:process";
 import { connectCodex } from "./codex/transport.mjs";
 import { CodexConnection } from "./codex/connection.mjs";
 import { createStore } from "./state/store.mjs";
+import { reconcileOnBoot } from "./state/reconcile.mjs";
 import { SubagentRelationship } from "./relationship/subagent.mjs";
 
 const BEAT_INTERVAL_MS = 15_000; // intercom TTL is 45s -> 3 beats per TTL
@@ -67,27 +68,42 @@ export class CodexBroker {
     this.connection = new CodexConnection(client, { logger: this.logger });
     this.writePidfile(this.connection.pid);
 
-    // 2. open one thread (pool size 1 this stage)
-    const session = await this.connection.openThread();
-    this.logger.info("codex thread ready", { threadId: session.threadId });
-
-    // 3. register the peer on the bus + build the relationship over that session
+    // 2. register the peer on the bus first (we key thread rows by peerId)
     const reg = await this.bus.register();
-    this.logger.info("bus peer registered", reg);
-    this.relationship = this.makeRelationship({ session, bus: this.bus, logger: this.logger });
-
-    // 3b. persist the thread row keyed by the bus peerId (start -> persist; a
-    // crash in this window leaks a rollout with no registry row — documented,
-    // not corruption). sessionId/path read defensively from the session.
     this.peerId = reg.peerId;
-    this.store.putThread({
-      peerId: reg.peerId,
-      threadId: session.threadId,
-      sessionId: session.sessionId ?? null,
-      path: session.rolloutPath ?? null,
-      alias: reg.alias ?? null,
-      status: "active"
-    });
+    this.logger.info("bus peer registered", reg);
+
+    // 2b. boot-resume: re-attach any persisted thread for this peer; else open
+    // a fresh one. (This stage is single-parent, so at most one row.)
+    let session;
+    const existing = this.store.getThread(reg.peerId);
+    if (existing) {
+      const { resumed, dropped } = await reconcileOnBoot({
+        store: this.store,
+        connection: this.connection,
+        bus: this.bus,
+        logger: this.logger
+      });
+      session = resumed.find((r) => r.peerId === reg.peerId)?.session ?? null;
+      if (!session) {
+        this.logger.warn("prior thread not resumable; opening fresh", { peerId: reg.peerId, dropped });
+      }
+    }
+    if (!session) {
+      session = await this.connection.openThread();
+      this.store.putThread({
+        peerId: reg.peerId,
+        threadId: session.threadId,
+        sessionId: session.sessionId ?? null,
+        path: session.rolloutPath ?? null,
+        alias: reg.alias ?? null,
+        status: "active"
+      });
+    }
+    this.logger.info("codex thread ready", { threadId: session.threadId, resumed: !!existing && !!session });
+
+    // 3. build the relationship over that session
+    this.relationship = this.makeRelationship({ session, bus: this.bus, logger: this.logger });
 
     // 4. drive loops
     this.beatTimer = setInterval(() => this.bus.beat().catch((e) => this.logger.warn("beat failed", { error: String(e) })), this.beatIntervalMs);
