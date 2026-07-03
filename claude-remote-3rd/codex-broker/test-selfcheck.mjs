@@ -170,6 +170,14 @@ process.stdout.write(indent(resumeScen.stdout ?? ""));
 if (resumeScen.stderr) process.stderr.write(resumeScen.stderr);
 check("resume-contract scenario passes", resumeScen.status === 0);
 
+// ---- Tier 9: peer relationship (multi-parent, per-thread isolation) --------
+
+console.log("\nTier 9 — peer relationship (multi-parent isolation + cap)");
+const peerScen = spawnSync("bun", ["scenarios/peer-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(peerScen.stdout ?? ""));
+if (peerScen.stderr) process.stderr.write(peerScen.stderr);
+check("peer-contract scenario passes", peerScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

@@ -19,11 +19,13 @@ import { IntercomBus } from "./bus/intercom.mjs";
 import { CodexBroker } from "./broker.mjs";
 
 function parseArgs(argv) {
-  const opts = { alias: "codex", cwd: process.cwd() };
+  const opts = { alias: "codex", cwd: process.cwd(), mode: "subagent", maxThreads: 8 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--alias") opts.alias = argv[++i];
     else if (a === "--cwd") opts.cwd = argv[++i];
+    else if (a === "--mode") opts.mode = argv[++i];
+    else if (a === "--max-threads") opts.maxThreads = parseInt(argv[++i], 10) || 8;
     else if (a === "--help" || a === "-h") opts.help = true;
   }
   return opts;
@@ -69,7 +71,7 @@ async function main() {
   const logger = createLogger("codex-broker");
 
   if (opts.help) {
-    console.log("Usage: bun src/bin.mjs [--alias <name>] [--cwd <path>]");
+    console.log("Usage: bun src/bin.mjs [--alias <name>] [--cwd <path>] [--mode subagent|peer] [--max-threads <n>]");
     process.exit(0);
   }
 
@@ -77,12 +79,12 @@ async function main() {
   precheckNamespace(opts.cwd, logger);
 
   const bus = new IntercomBus({ alias: opts.alias, logger });
-  const broker = new CodexBroker({ bus, cwd: opts.cwd, logger });
+  const broker = new CodexBroker({ bus, cwd: opts.cwd, logger, mode: opts.mode, maxThreads: opts.maxThreads });
 
   installLifecycle({ logger, shutdown: () => broker.shutdown() });
 
   await broker.start();
-  logger.info("codex-broker running", { alias: opts.alias, cwd: opts.cwd });
+  logger.info("codex-broker running", { alias: opts.alias, cwd: opts.cwd, mode: opts.mode });
 }
 
 main().catch((error) => {

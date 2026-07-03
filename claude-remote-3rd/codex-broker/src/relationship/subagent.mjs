@@ -17,20 +17,8 @@
  * Knows nothing about app-server internals (only neutral events) and nothing
  * about intercom (only the bus port) — it is the composition seam.
  */
-import { EVENT, ACTION } from "../codex/events.mjs";
-import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
-
-/**
- * Normalize a message ref to intercom's canonical form: strip a leading `#`
- * (the parent is shown `[#A1B2C3 …]` and may reply with the `#`) and reduce to
- * the last-6 shortRef (a client may thread against the full ulid). Mirrors
- * intercom's own `String(replyTo).replace(/^#/,'')` + `shortRef` matching.
- */
-function normalizeRef(ref) {
-  if (ref == null) return null;
-  const bare = String(ref).replace(/^#/, "");
-  return bare.length > 6 ? bare.slice(-6) : bare;
-}
+import { EVENT } from "../codex/events.mjs";
+import { registerGate, gateIdForReply, answerGateFromReply, gateAskBody } from "./_gate.mjs";
 
 export class SubagentRelationship {
   /**
@@ -72,12 +60,17 @@ export class SubagentRelationship {
         this.logger?.info?.("bound parent", { parent: this.parentAlias });
       }
 
-      // a reply to an open gate? Normalize the ref the way intercom does: the
-      // parent is shown a `#<shortRef>` and may reply with the bare shortRef,
-      // a leading `#`, or (some clients) the full id — key on the last-6 sans #.
-      const replyRef = normalizeRef(msg.replyTo);
-      if (replyRef && this.gateByReplyRef.has(replyRef)) {
-        this._answerGateFromParent(msg, replyRef);
+      // a reply to an open gate? (normalized ref match)
+      const gateId = gateIdForReply(this.gateByReplyRef, msg.replyTo);
+      if (gateId != null) {
+        answerGateFromReply({
+          gates: this.openGates,
+          byRef: this.gateByReplyRef,
+          session: this.session,
+          gateId,
+          replyTo: msg.replyTo,
+          body: msg.body
+        });
         accepted.push(msg.id);
         continue;
       }
@@ -140,59 +133,23 @@ export class SubagentRelationship {
       return;
     }
     // Correlate on the REAL message ref the bus returns: the parent threads its
-    // reply against the ref it sees (shortRef of the gate message id), NOT a
-    // synthetic string. Store the gate params too, for building the response.
-    const receipt = await this._toParent(`[codex needs ${event.actionType}] ${event.prompt}\n(reply to this message to answer)`, {
+    // reply against the ref it sees (shortRef of the gate message id).
+    const receipt = await this._toParent(gateAskBody(event.actionType, event.prompt), {
       wake: true,
       expects_reply: true
     });
-    const ref = normalizeRef(receipt?.ref);
-    if (!ref) {
+    const registered = registerGate({
+      gates: this.openGates,
+      byRef: this.gateByReplyRef,
+      gateId: event.gateId,
+      actionType: event.actionType,
+      raw: event.raw,
+      ref: receipt?.ref
+    });
+    if (!registered) {
       // could not obtain a correlatable ref — fail safe rather than dangle.
       this.session.resolveGate(event.gateId, null);
-      return;
     }
-    this.openGates.set(event.gateId, { actionType: event.actionType, raw: event.raw });
-    this.gateByReplyRef.set(ref, event.gateId);
-  }
-
-  /** Translate the parent's free-text reply into a gate response. */
-  _answerGateFromParent(msg, replyRef) {
-    const gateId = this.gateByReplyRef.get(replyRef);
-    const gate = this.openGates.get(gateId);
-    this.gateByReplyRef.delete(replyRef);
-    this.openGates.delete(gateId);
-    if (!gate) return;
-
-    const text = (msg.body ?? "").trim().toLowerCase();
-    const affirmative = /^(y|yes|approve|accept|allow|ok|go)\b/.test(text);
-
-    let result;
-    switch (gate.actionType) {
-      case ACTION.APPROVAL:
-        // command / file-change approvals answer with { decision }
-        result = approvalResult(affirmative ? "accept" : "decline");
-        break;
-      case ACTION.PERMISSIONS:
-        // permission escalation answers with a { permissions, scope } profile;
-        // grant only when affirmative, and only the requested profile (no
-        // broadening here — least privilege), else an empty (deny) profile.
-        result = affirmative ? permissionsResult(gate.raw?.permissions ?? gate.raw?.profile ?? {}, "turn") : permissionsResult({}, "turn");
-        break;
-      case ACTION.USER_INPUT: {
-        // key answers by the real question id(s) from the request params.
-        const questions = gate.raw?.questions ?? [];
-        const qid = questions[0]?.id ?? "answer";
-        result = userInputResult({ [qid]: [msg.body ?? ""] });
-        break;
-      }
-      case ACTION.ELICITATION:
-        result = elicitationResult(affirmative ? "accept" : "decline");
-        break;
-      default:
-        result = null; // safe default
-    }
-    this.session.resolveGate(gateId, result);
   }
 
   async _rejectOtherSender(msg) {
