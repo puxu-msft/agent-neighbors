@@ -70,3 +70,29 @@ returns its cursor seq, so backfill meets the pump's tail with **no gap, no dup*
 `MA_REDIS_URL` (enable gate, presence) · `REDIS_URL`/`MA_REDIS_URL` (connection target) ·
 `MA_STREAM_MAXLEN` (10000) · `MA_LIVE_TTL_S` (45) · `MA_MARKER_BEAT_MS` (15000) · `MA_PUMP_POLL_MS`
 (2000). rc-bridge's `RC_REDIS_URL` work-queue gate is **independent** — neither arms the other.
+
+## Real-time session registry (`ma:sess` + `ma:node`) — additive observability
+
+A separate, **additive** publish of each session's real-time state to Redis (ADR-025 amendment),
+for external observers reading Redis directly. Distinct from the `ma:live` relay gate.
+
+- **`ma:sess:<sid>`** = `{ status, kind, agent_id, environment_id, created_at, updated_at }`.
+  `SET ... EX MA_LIVE_TTL_S`, written at the same status write-points as `SessionObj.status`
+  (create=idle · makeSink running/idle/terminal · terminateLive). Beat bumps TTL via `EXPIRE`
+  (no per-tick record rewrite). Terminal writes a fresh-TTL `terminated` record (grace window for
+  observers), then the beat stops refreshing it (session left `live`) → expires ≤ TTL.
+- **`ma:node:<replicaId>`** = `{ started_at, beat_at }`, `SET ... EX`, fired immediately at startup +
+  each beat → "MA is online" even with zero sessions. `replicaId` is a salted id (deterministic in
+  tests). DEL on shutdown.
+
+**Two keys, two jobs (do not conflate).** `ma:live:<sid>` (bool) is the SSE **relay liveness gate**
+— unchanged, DEL'd on terminal so the pump's marker-check only synthesizes a close on true crash.
+`ma:sess:<sid>` (record) is the **observability mirror** — it carries a `terminated` status briefly
+for observers. They are written at the same points but never coupled; unifying them (and solving the
+stream-terminal↔record-terminal happens-before) is a future multi-replica concern.
+
+**Best-effort, not truth.** `ma:sess.status` and `SessionObj.status` are written independently
+(both best-effort inside `redisOn()`); crash / redis blip can leave a transient mismatch. Truth is
+always SQLite; the TTL guarantees the mirror self-cleans. **Single-instance the registry has no
+MA-internal consumer** (the relay is dead code with one process) — its consumer is external tooling.
+Extra tunables: `MA_LIVE_TTL_S` / `MA_MARKER_BEAT_MS` (shared with the marker beat).

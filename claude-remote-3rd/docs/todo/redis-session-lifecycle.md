@@ -1,6 +1,7 @@
 # TODO — 会话生命周期共享状态换 Redis（分布式租约）
 
-> 状态：待评估 · 类别：并发 · 优先级：⭐⭐
+> **状态（2026-07-03 更新）**：**多副本归属/路由部分——当前单实例（一个 redis + 一个 sqlite）不做**（单进程下 idle/reconcile/live 本就正确，无跨副本误杀/路由需求）。其中「实时状态→Redis」的一半已落地为**实时会话注册表** `ma:sess` + `ma:node`（见 [ADR-025 追补](../decisions/2026-07-03-managed-agents-api-redis-sse.md) + [events/contract.md](../../managed-agents-api/events/contract.md)）。剩余的**多副本归属/路由/owner-death 接管**仅在真要多副本时做，下文为当初评估、保留溯源。
+> 类别：并发 · 优先级：⭐⭐
 > 涉及文件：[managed-agents-api/routes/server.ts](../../managed-agents-api/routes/server.ts)（`live` / `idleTimers`）· [managed-agents-api/core/reconcile.ts](../../managed-agents-api/core/reconcile.ts)
 
 ## 现状

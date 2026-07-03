@@ -17,7 +17,7 @@
 
 | 优先级 | 候选 | 类别 | 一句话 |
 |---|---|---|---|
-| ⭐⭐ | [redis-session-lifecycle.md](redis-session-lifecycle.md) | 并发 | `live`/`idleTimers`/reconcile 的会话归属与 idle 判定改成分布式租约（SSE 扇出 ADR-025 的配套后半，已埋 `ma:live` 最小存活标记） |
+| ⭐⭐ (部分) | [redis-session-lifecycle.md](redis-session-lifecycle.md) | 并发 | 多副本会话归属/路由——**单实例不做**；「实时状态→Redis」的一半已落地为**实时会话注册表** `ma:sess`+`ma:node`（[ADR-025 追补](../decisions/2026-07-03-managed-agents-api-redis-sse.md)）。剩余多副本归属仅在真要多副本时做 |
 | ⭐ | [redis-engine-store-kv.md](redis-engine-store-kv.md) | 持久化 | rc-bridge engine store 的整树全量落盘换 Redis HASH 单键写（现可复用工作队列的 redis 基础设施） |
 
 ## 明确不建议动（已评估否决）
