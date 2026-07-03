@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, accessSync, constants } from "node:fs";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
-import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive } from "../events/fanout";
+import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive, writeSessRecord, delNode, type SessRecord } from "../events/fanout";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the
@@ -71,6 +71,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // keeps the deterministic counter.
   const ids = makeIdGen(opts.salt);
   const now = () => new Date().toISOString();
+  // Per-process identity + start time for the ma:node heartbeat (opt-in observability). Salted → the
+  // id is deterministic in tests (flushable); production → ULID.
+  const replicaId = ids("replica");
+  const nodeStartedAt = now();
+  // Build a ma:sess registry record from the cached SessionObj + its env kind (a best-effort real-time
+  // mirror for external observers; SQLite stays the source of truth). Additive to ma:live.
+  const sessRecord = (s: SessionObj, kind: string): SessRecord => ({
+    status: s.status, kind, agent_id: s.agent?.id, environment_id: s.environment_id, created_at: s.created_at, updated_at: now(),
+  });
   // Boot reconciliation (P0-3): orphaned cloud sessions reloaded from disk have no live child;
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
   const reconciledOrphans = reconcileOnBoot(store, { now, idGen: ids });
@@ -86,7 +95,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     ? makeReplicaPump({ subscribersFor: (sid) => live.get(sid)?.subscribers, isRelay: (sid) => live.get(sid)?.kind === "relay" })
     : undefined;
   const stopBeat = redisOn()
-    ? startLiveMarkerBeat(() => [...live.keys()].filter((sid) => live.get(sid)?.kind !== "relay")) // owned only, never relay
+    ? startLiveMarkerBeat(replicaId, nodeStartedAt, () => [...live.keys()].filter((sid) => live.get(sid)?.kind !== "relay")) // owned only, never relay
     : undefined;
   if (pump) void pump.start();
   // Redis-mode boot cleanup: drop stale ma:live markers for orphaned sessions reconcile just terminated,
@@ -133,6 +142,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     clearIdle(id);
     const s = store.getSession(id);
     if (s && s.status !== "terminated") { s.status = "terminated"; s.archived_at = s.archived_at ?? now(); store.putSession(s); }
+    if (redisOn() && s) { // ma:sess mirror: reflect terminated (makeSink may already have; harmless overwrite)
+      const kind = (store.getEnv(s.environment_id)?.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud";
+      void writeSessRecord(id, sessRecord(s, kind));
+    }
     return s;
   };
   const reclaimIdle = (id: string) => { log.info("session.idle_reclaim", { sessionId: id, idle_ms: idleMs }); terminateLive(id); };
@@ -316,6 +329,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       metrics.sessions_created++;
       log.info("session.create", { sessionId: id, kind: (env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud", environment_id: b.environment_id });
       const subscribers = new Set<(e: MaEvent, seq: number) => void>();
+      const kind = (env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud"; // for ma:sess + dispatch
       // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
       const makeSink = () => (e: MaEvent) => {
         const terminal = e.type === "session.status_terminated";
@@ -332,6 +346,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // catalog status stays "idle" — the distinction lives in the event's stop_reason.
         if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
         if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); if (redisOn()) void unmarkLive(id); }
+        if (redisOn()) void writeSessRecord(id, sessRecord(obj, kind)); // ma:sess mirror (additive, observability)
         // Deliver locally when: no-redis (in-proc fanout is the delivery), OR terminal (the captured
         // `subscribers` Set survives live.delete, so this closes local streams immediately without
         // waiting on the pump — which can't reach a just-deleted live entry). Redis non-terminal events
@@ -349,7 +364,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
         await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
         live.set(id, { kind: "bridge", subscribers, driver });
-        if (redisOn()) void markLive(id); // owner marks it live so other replicas may relay-subscribe
+        if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
         return Response.json(obj);
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
@@ -357,7 +372,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
-      if (redisOn()) void markLive(id); // owner marks it live so other replicas may relay-subscribe
+      if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
       armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
       return Response.json(obj);
     }
@@ -515,7 +530,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     stopBeat?.();
     if (pump) await pump.stop();
-    if (redisOn()) await closeRedis();
+    if (redisOn()) { await delNode(replicaId); await closeRedis(); }
   };
 
   return { fetch: handle, store, ingestWorkerEvent, shutdown };

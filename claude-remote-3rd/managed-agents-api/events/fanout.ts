@@ -7,8 +7,8 @@
 import type { Store } from "../core/store";
 import type { MaEvent } from "../core/types";
 import { createLogger } from "../../shared/log.mjs";
-import { getRedisClient, getSubscriberClient } from "../../shared/redis/conn.mjs";
-import { streamKey, liveKey, WAKE_CHANNEL, STREAM_MAXLEN, LIVE_TTL_S, MARKER_BEAT_MS, PUMP_POLL_MS } from "./config";
+import { getRedisClient, getSubscriberClient, type RedisLike } from "../../shared/redis/conn.mjs";
+import { streamKey, liveKey, sessKey, nodeKey, WAKE_CHANNEL, STREAM_MAXLEN, LIVE_TTL_S, MARKER_BEAT_MS, PUMP_POLL_MS } from "./config";
 
 const log = createLogger("managed-agents-api.fanout");
 
@@ -73,14 +73,55 @@ export async function isMarkedLive(sid: string): Promise<boolean> {
   catch { return false; }
 }
 
+// ── Real-time session registry (opt-in observability; additive, independent of ma:live) ─────────────
+// ma:sess:<sid> is a rich, external-readable mirror of the session's live state. SQLite stays the
+// source of truth; this is a best-effort mirror that self-cleans via TTL. It has no MA-internal
+// consumer single-instance (the relay gate still reads ma:live) — its consumer is external tooling.
+export type SessRecord = {
+  status: string;
+  kind: string;
+  agent_id?: string;
+  environment_id?: string;
+  created_at?: string;
+  updated_at: string;
+};
+
+// Full overwrite SET with a fresh TTL (every write point supplies the complete record). Best-effort.
+export async function writeSessRecord(sid: string, record: SessRecord): Promise<void> {
+  try { const c = await getRedisClient(); await c.set(sessKey(sid), JSON.stringify(record), { EX: LIVE_TTL_S }); }
+  catch (e) { log.warn("sess.write_failed", { sid, err: String(e) }); }
+}
+export async function readSessRecord(sid: string): Promise<SessRecord | null> {
+  try { const c = await getRedisClient(); const raw = await c.get(sessKey(sid)); return raw ? JSON.parse(raw) as SessRecord : null; }
+  catch { return null; }
+}
+// Beat-time TTL bump (no record rewrite → no per-tick record assembly). EXPIRE on a missing key is a
+// harmless 0-return no-op.
+export async function refreshSessTtl(c: RedisLike, sid: string): Promise<void> {
+  await c.sendCommand(["EXPIRE", sessKey(sid), String(LIVE_TTL_S)]);
+}
+export async function writeNodeBeat(c: RedisLike, replicaId: string, startedAt: string): Promise<void> {
+  await c.set(nodeKey(replicaId), JSON.stringify({ started_at: startedAt, beat_at: new Date().toISOString() }), { EX: LIVE_TTL_S });
+}
+export async function delNode(replicaId: string): Promise<void> {
+  try { const c = await getRedisClient(); await c.del(nodeKey(replicaId)); }
+  catch { /* best-effort */ }
+}
+
 // Event-independent owner beat: refresh ma:live for every OWNED (cloud|bridge) session so a live-but-idle
 // session's marker never expires between events. Skips relay entries (a non-owner must not refresh a
-// marker for a session it doesn't own — that would defeat crash detection). Returns a stop fn.
-export function startLiveMarkerBeat(ownedSids: () => string[]): () => void {
+// marker for a session it doesn't own — that would defeat crash detection). ADDITIVELY also bumps each
+// session's ma:sess registry TTL and writes the ma:node process heartbeat (once per tick, outside the
+// per-session loop). Returns a stop fn.
+export function startLiveMarkerBeat(replicaId: string, startedAt: string, ownedSids: () => string[]): () => void {
   const tick = async () => {
     try {
       const c = await getRedisClient();
-      for (const sid of ownedSids()) await c.set(liveKey(sid), "1", { EX: LIVE_TTL_S });
+      await writeNodeBeat(c, replicaId, startedAt); // process heartbeat, independent of session count
+      for (const sid of ownedSids()) {
+        await c.set(liveKey(sid), "1", { EX: LIVE_TTL_S }); // ma:live relay gate — unchanged
+        await refreshSessTtl(c, sid);                        // ma:sess registry TTL — additive
+      }
     } catch (e) { log.warn("marker_beat.failed", { err: String(e) }); }
   };
   const iv = setInterval(tick, MARKER_BEAT_MS);

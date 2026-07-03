@@ -14,6 +14,15 @@ export const streamKey = (sid: string): string => `ma:events:${sid}`;
 // Owner-set liveness marker (TTL, refreshed by the owner beat) — gates cross-replica subscribe.
 export const liveKey = (sid: string): string => `ma:live:${sid}`;
 
+// Real-time session registry record (opt-in observability): ma:sess:<sid> = {status, kind, ...}. A
+// richer, external-readable mirror of the session's live state — distinct from the bool `ma:live`
+// relay gate; SQLite stays the source of truth (see events/contract.md). TTL-refreshed by the beat.
+export const sessKey = (sid: string): string => `ma:sess:${sid}`;
+
+// Per-process heartbeat: ma:node:<replicaId> = {started_at, beat_at}, SET EX + refreshed every beat,
+// so an external observer sees "MA is alive" even with zero sessions.
+export const nodeKey = (replicaId: string): string => `ma:node:${replicaId}`;
+
 // Single pub/sub channel carrying the sid of a session that just got a new event (a low-latency wake).
 export const WAKE_CHANNEL = "ma:events";
 

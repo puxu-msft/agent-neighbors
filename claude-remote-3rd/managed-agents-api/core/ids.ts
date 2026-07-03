@@ -1,6 +1,6 @@
 import { monotonicFactory } from "./ulid";
 
-export type IdPrefix = "agent" | "env" | "session" | "sevt";
+export type IdPrefix = "agent" | "env" | "session" | "sevt" | "replica";
 
 /**
  * Id generator. Production (no `salt`) mints ULID-backed ids — globally unique
