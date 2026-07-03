@@ -84,6 +84,16 @@ export class InMemoryBus {
     return [...this.peers.values()].map((p) => ({ peerId: p.peerId, alias: p.alias }));
   }
 
+  /** test hook: mark a peer dead so the broker's eviction sweep removes it. */
+  setDead(peerId) {
+    this._dead ??= new Set();
+    this._dead.add(peerId);
+  }
+
+  async isPeerAlive(peerId) {
+    return !(this._dead && this._dead.has(peerId));
+  }
+
   close() {}
 
   #resolve(aliasOrId) {

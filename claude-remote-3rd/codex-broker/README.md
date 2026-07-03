@@ -31,13 +31,13 @@ A `CodexConnection` owns ONE `codex app-server` client and multiplexes many thre
 
 **peer mode** (`--mode peer`) opens a thread per distinct parent (bounded by `--max-threads`, default 8; over-cap gets a capacity receipt), so several Claude peers drive Codex concurrently with isolated conversations and non-cross-wiring gates. **subagent mode** (default) keeps one thread bound to a single parent.
 
-**crash-resume**: the thread registry (`peerId -> {threadId, sessionId, path, alias}`) is persisted to embedded SQLite (`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`). On boot the broker `thread/resume`s each persisted thread on a fresh connection — verified: a new app-server process re-attaches a prior dead process's rollout with context intact. A resume that fails (rollout GC'd) or hangs (timeout-bounded) is dropped honestly, never crash-looping.
+**crash-resume**: the thread registry (`peerId -> {threadId, sessionId, path, alias}`) is persisted to embedded SQLite (`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`). On boot the broker `thread/resume`s each persisted thread on a fresh connection — verified: a new app-server process re-attaches a prior dead process's rollout with context intact. A resume that fails (rollout GC'd) or hangs (timeout-bounded) is dropped honestly, never crash-looping. Resume needs a **stable identity across restarts** — the broker persists its bus sid in a `meta` singleton and re-applies it before registering (else a fresh `codex-<ulid>` each boot would change the registry key and silently disable subagent-mode resume). In **peer mode**, a periodic liveness sweep evicts offline parents (`closeThread` + `deleteThread` + free the slot) so rows/threads/`maxThreads` slots don't accumulate forever.
 
 一个 `CodexConnection` 拥有单个 `codex app-server` 客户端、多路复用多 thread，按 `threadId` 把每条通知 / server-request 路由到拥有它的 `CodexSession`（`thread/started` 带 `thread.id`、用 fallback 键）。单连接够用——连接死则全 thread 一起死（接受的健壮性取舍，由下面的 resume 兜底）；接口保留多连接接缝。
 
 **peer 模式**（`--mode peer`）为每个不同的父开一个 thread（受 `--max-threads` 限、默认 8；超限回执告知）——多个 Claude 同伴并发驱动 Codex、会话隔离、闸门不串线。**subagent 模式**（默认）保持单 thread 绑定单父。
 
-**崩溃续跑**：thread 注册表（`peerId -> {threadId, sessionId, path, alias}`）持久化到嵌入式 SQLite（`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`）。boot 时 broker 在新连接上 `thread/resume` 每个持久化 thread——已验证：全新 app-server 进程能 re-attach 前一个已死进程的 rollout、上下文完整。resume 失败（rollout 被 GC）或挂起（超时兜底）诚实丢弃、绝不 crash-loop。
+**崩溃续跑**：thread 注册表（`peerId -> {threadId, sessionId, path, alias}`）持久化到嵌入式 SQLite（`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`）。boot 时 broker 在新连接上 `thread/resume` 每个持久化 thread——已验证：全新 app-server 进程能 re-attach 前一个已死进程的 rollout、上下文完整。resume 失败（rollout 被 GC）或挂起（超时兜底）诚实丢弃、绝不 crash-loop。resume 需要**跨重启的稳定身份**——broker 把 bus sid 存进 `meta` 单例、注册前重新应用（否则每次启动全新 `codex-<ulid>` 会改注册表键、静默禁用 subagent 模式 resume）。**peer 模式**下周期性 liveness sweep 驱逐 offline 父（`closeThread` + `deleteThread` + 释放槽），使 行/thread/`maxThreads` 槽不永久累积。
 
 ## Layout / 结构
 

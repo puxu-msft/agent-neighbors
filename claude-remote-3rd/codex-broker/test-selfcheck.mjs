@@ -178,6 +178,14 @@ process.stdout.write(indent(peerScen.stdout ?? ""));
 if (peerScen.stderr) process.stderr.write(peerScen.stderr);
 check("peer-contract scenario passes", peerScen.status === 0);
 
+// ---- Tier 10: broker orchestration (restart-resume + peer eviction) --------
+
+console.log("\nTier 10 — broker orchestration (stable-sid restart-resume + eviction)");
+const restartScen = spawnSync("bun", ["scenarios/broker-restart.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(restartScen.stdout ?? ""));
+if (restartScen.stderr) process.stderr.write(restartScen.stderr);
+check("broker-restart scenario passes", restartScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

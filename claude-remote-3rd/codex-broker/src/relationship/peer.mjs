@@ -192,6 +192,27 @@ export class PeerRelationship {
     });
   }
 
+  /**
+   * Evict a peer: unsubscribe, close its thread on the connection, drop its
+   * registry row, and free its maxThreads slot. Used by the broker's liveness
+   * sweep when a parent goes offline (H1 — else rows/threads/slots leak forever).
+   */
+  closePeer(peerId) {
+    const peer = this.peers.get(peerId);
+    if (!peer) return false;
+    peer.unsubscribe?.();
+    this.connection?.closeThread?.(peer.session.threadId);
+    this.store?.deleteThread?.(peerId);
+    this.peers.delete(peerId);
+    this.logger?.info?.("evicted offline peer", { peerId, threadId: peer.session.threadId });
+    return true;
+  }
+
+  /** The peerIds currently holding a thread (for the broker's liveness sweep). */
+  peerIds() {
+    return [...this.peers.keys()];
+  }
+
   close() {
     for (const peer of this.peers.values()) peer.unsubscribe?.();
     this.peers.clear();

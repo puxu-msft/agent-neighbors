@@ -20,7 +20,7 @@
  */
 import { ensureSessionRegistered, writeSelf, resolveIdentity } from "../../../../plugins/intercom/lib/identity.mjs";
 import { claimAlias } from "../../../../plugins/intercom/lib/alias-claim.mjs";
-import { beat } from "../../../../plugins/intercom/lib/heartbeat.mjs";
+import { beat, aliveStateBySid } from "../../../../plugins/intercom/lib/heartbeat.mjs";
 import { onlineAliases } from "../../../../plugins/intercom/lib/sessions.mjs";
 import { getMessageStore, assertBackendReady } from "../../../../plugins/intercom/lib/storage/index.mjs";
 import { ulid } from "../../../../plugins/intercom/lib/ulid.mjs";
@@ -41,6 +41,17 @@ export class IntercomBus {
     this.sid = opts.sid ?? `codex-${ulid()}`;
     this.alias = opts.alias ?? null;
     this.registered = false;
+  }
+
+  /**
+   * Override the synthetic sid before registering. The broker uses this to
+   * apply a STABLE sid persisted across restarts (so the peerId — and thus the
+   * thread-registry key — is the same after a restart, enabling resume). No-op
+   * once registered.
+   */
+  setSid(sid) {
+    if (this.registered || !sid) return;
+    this.sid = sid;
   }
 
   async register() {
@@ -129,6 +140,15 @@ export class IntercomBus {
   async listPeers() {
     const aliases = await onlineAliases();
     return aliases.filter((a) => a !== this.alias).map((alias) => ({ alias }));
+  }
+
+  /** Liveness of a peer by its sid (for the broker's peer-mode eviction sweep). */
+  async isPeerAlive(peerId) {
+    try {
+      return (await aliveStateBySid(peerId)) === "ONLINE";
+    } catch {
+      return true; // fail-open: don't evict on a transient liveness error
+    }
   }
 
   close() {}

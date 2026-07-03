@@ -51,7 +51,10 @@ export class CodexBroker {
     this.maxThreads = deps.maxThreads ?? 8;
     this.beatIntervalMs = deps.beatIntervalMs ?? BEAT_INTERVAL_MS;
     this.pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
+    this.sweepIntervalMs = deps.sweepIntervalMs ?? 30_000; // peer-mode offline eviction
     this.dataDir = deps.dataDir ?? process.env.CODEX_BROKER_DATA_DIR ?? path.join(os.homedir(), ".codex-broker");
+    // injectable transport connect for $0 tests (default: real codex spawn).
+    this._connect = deps.connect ?? ((cwd) => connectCodex(cwd, {}));
 
     this.connection = null;
     this.store = null;
@@ -66,9 +69,22 @@ export class CodexBroker {
     this.store = createStore(this.dataDir);
 
     // spawn + connect the codex app-server, wrap in the pool connection
-    const client = await connectCodex(this.cwd, {});
+    const client = await this._connect(this.cwd);
     this.connection = new CodexConnection(client, { logger: this.logger });
     this.writePidfile(this.connection.pid);
+
+    // Reuse a STABLE bus sid across restarts (else IntercomBus mints a fresh
+    // codex-<ulid> each boot, the peerId changes, and getThread never matches —
+    // silently breaking subagent-mode resume). Persist one in the store and
+    // apply it to the bus before registering.
+    if (this.bus?.setSid && typeof this.bus.setSid === "function") {
+      let sid = this.store.getMeta("broker_sid");
+      if (!sid) {
+        sid = this.bus.sid ?? `codex-${Date.now()}`;
+        this.store.setMeta("broker_sid", sid);
+      }
+      this.bus.setSid(sid);
+    }
 
     // register the Codex peer on the bus (rows are keyed by peerId)
     const reg = await this.bus.register();
@@ -87,7 +103,26 @@ export class CodexBroker {
     this.pollTimer = setInterval(() => this.pollOnce(), this.pollIntervalMs);
     this.pollTimer.unref?.();
 
+    // peer mode: periodically evict offline parents so rows/threads/maxThreads
+    // slots don't leak forever (H1). Only if the bus reports liveness.
+    if (this.mode === "peer" && typeof this.bus.isPeerAlive === "function") {
+      this.sweepTimer = setInterval(() => this.sweepOnce(), this.sweepIntervalMs);
+      this.sweepTimer.unref?.();
+    }
+
     return this;
+  }
+
+  async sweepOnce() {
+    if (this.stopped || !this.relationship?.peerIds) return;
+    try {
+      for (const peerId of this.relationship.peerIds()) {
+        const alive = await this.bus.isPeerAlive(peerId);
+        if (!alive) this.relationship.closePeer(peerId);
+      }
+    } catch (error) {
+      this.logger.warn("peer sweep failed", { error: String(error) });
+    }
   }
 
   /** subagent mode: one thread bound to the first parent, resume it if persisted. */
@@ -187,6 +222,7 @@ export class CodexBroker {
     this.stopped = true;
     if (this.beatTimer) clearInterval(this.beatTimer);
     if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
     try {
       this.relationship?.close?.();
       await this.connection?.close?.();

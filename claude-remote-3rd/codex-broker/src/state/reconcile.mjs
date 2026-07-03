@@ -21,7 +21,7 @@
  *
  * Returns { resumed: [{peerId, threadId, session}], dropped: [peerId] }.
  */
-export async function reconcileOnBoot({ store, connection, makeRelationship, bus, logger }) {
+export async function reconcileOnBoot({ store, connection, logger }) {
   const resumed = [];
   const dropped = [];
 
@@ -31,10 +31,7 @@ export async function reconcileOnBoot({ store, connection, makeRelationship, bus
       // more-robust re-attach path; a stale path could fail where threadId
       // succeeds). Pass them only if a future need is established.
       const session = await connection.resumeThread(row.threadId);
-      const relationship = makeRelationship
-        ? makeRelationship({ session, bus, logger, peerId: row.peerId, alias: row.alias })
-        : null;
-      resumed.push({ peerId: row.peerId, threadId: row.threadId, session, relationship });
+      resumed.push({ peerId: row.peerId, threadId: row.threadId, session });
       logger?.info?.("resumed thread", { peerId: row.peerId, threadId: row.threadId });
     } catch (error) {
       // rollout gone / hung / rejected — drop the row so it can't wedge future

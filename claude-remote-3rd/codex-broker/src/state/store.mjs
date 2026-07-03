@@ -22,19 +22,26 @@ const DB_FILE = "codex-broker.sqlite";
 
 const upsertRow = (db, id, obj) =>
   db.query("INSERT INTO threads (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json").run(id, JSON.stringify(obj));
+const upsertMeta = (db, key, value) =>
+  db.query("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 
 export function createStore(dataDir) {
   mkdirSync(dataDir, { recursive: true });
   const dbPath = join(dataDir, DB_FILE);
   const threads = {}; // write-through cache: peerId -> row (reference-stable)
+  const meta = {}; // small singletons (e.g. the stable broker sid)
 
   // Re-prime the caller-visible cache IN PLACE — never swap the reference.
   const reset = () => {
     for (const k of Object.keys(threads)) delete threads[k];
+    for (const k of Object.keys(meta)) delete meta[k];
   };
 
   const migrate = (db) => {
-    db.exec("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, json TEXT NOT NULL);");
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
   };
 
   // Prime the cache from durable rows. ORDER BY rowid keeps insertion order
@@ -43,6 +50,9 @@ export function createStore(dataDir) {
     for (const r of db.query("SELECT json FROM threads ORDER BY rowid").all()) {
       const t = JSON.parse(r.json);
       if (t?.peerId != null) threads[t.peerId] = t;
+    }
+    for (const r of db.query("SELECT key, value FROM meta").all()) {
+      meta[r.key] = r.value;
     }
   };
 
@@ -84,6 +94,9 @@ export function createStore(dataDir) {
     getThread: (peerId) => threads[peerId],
     listThreads: () => Object.values(threads),
     deleteThread: (peerId) => { delete threads[peerId]; db.query("DELETE FROM threads WHERE id = ?").run(peerId); },
+    /** Small singleton meta (e.g. the stable broker sid across restarts). */
+    getMeta: (key) => meta[key],
+    setMeta: (key, value) => { meta[key] = value; upsertMeta(db, key, value); return value; },
     close: () => { try { db.close(); } catch { /* best-effort */ } },
   };
 }
