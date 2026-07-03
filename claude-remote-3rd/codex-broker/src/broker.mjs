@@ -18,10 +18,12 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import process from "node:process";
 
 import { connectCodex } from "./codex/transport.mjs";
 import { CodexConnection } from "./codex/connection.mjs";
+import { createStore } from "./state/store.mjs";
 import { SubagentRelationship } from "./relationship/subagent.mjs";
 
 const BEAT_INTERVAL_MS = 15_000; // intercom TTL is 45s -> 3 beats per TTL
@@ -45,8 +47,10 @@ export class CodexBroker {
     this.makeRelationship = deps.relationship ?? ((d) => new SubagentRelationship(d));
     this.beatIntervalMs = deps.beatIntervalMs ?? BEAT_INTERVAL_MS;
     this.pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
+    this.dataDir = deps.dataDir ?? process.env.CODEX_BROKER_DATA_DIR ?? path.join(os.homedir(), ".codex-broker");
 
     this.connection = null;
+    this.store = null;
     /** the single relationship this stage drives (pool size 1) */
     this.relationship = null;
     this.beatTimer = null;
@@ -56,6 +60,7 @@ export class CodexBroker {
 
   async start() {
     this.reapStaleCodex();
+    this.store = createStore(this.dataDir);
 
     // 1. spawn + connect the codex app-server, wrap in the pool connection
     const client = await connectCodex(this.cwd, {});
@@ -70,6 +75,19 @@ export class CodexBroker {
     const reg = await this.bus.register();
     this.logger.info("bus peer registered", reg);
     this.relationship = this.makeRelationship({ session, bus: this.bus, logger: this.logger });
+
+    // 3b. persist the thread row keyed by the bus peerId (start -> persist; a
+    // crash in this window leaks a rollout with no registry row — documented,
+    // not corruption). sessionId/path read defensively from the session.
+    this.peerId = reg.peerId;
+    this.store.putThread({
+      peerId: reg.peerId,
+      threadId: session.threadId,
+      sessionId: session.sessionId ?? null,
+      path: session.rolloutPath ?? null,
+      alias: reg.alias ?? null,
+      status: "active"
+    });
 
     // 4. drive loops
     this.beatTimer = setInterval(() => this.bus.beat().catch((e) => this.logger.warn("beat failed", { error: String(e) })), this.beatIntervalMs);
@@ -128,6 +146,8 @@ export class CodexBroker {
       this.relationship?.close?.();
       await this.connection?.close?.();
       this.bus?.close?.();
+      // keep the thread rows (boot-resume picks them up); just close the handle.
+      this.store?.close?.();
     } finally {
       try {
         fs.rmSync(this.pidfile, { force: true });

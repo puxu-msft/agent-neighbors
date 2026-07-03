@@ -154,6 +154,14 @@ process.stdout.write(indent(poolScen.stdout ?? ""));
 if (poolScen.stderr) process.stderr.write(poolScen.stderr);
 check("pool-contract scenario passes", poolScen.status === 0);
 
+// ---- Tier 7: thread-registry SQLite store ----------------------------------
+
+console.log("\nTier 7 — thread-registry store (persistence + corrupt-quarantine)");
+const storeScen = spawnSync("bun", ["scenarios/store-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(storeScen.stdout ?? ""));
+if (storeScen.stderr) process.stderr.write(storeScen.stderr);
+check("store-contract scenario passes", storeScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

@@ -83,6 +83,10 @@ export class CodexSession {
   async start() {
     const res = await this.client.request(METHOD.THREAD_START, this.opts.threadOptions ?? {});
     this.threadId = res.threadId ?? res.thread?.id ?? null;
+    // sessionId/path live inside the thread object on the real wire; keep them
+    // for the durable registry (defensive: also accept a top-level shape).
+    this.sessionId = res.thread?.sessionId ?? res.sessionId ?? null;
+    this.rolloutPath = res.thread?.path ?? res.path ?? null;
     return this.threadId;
   }
 
