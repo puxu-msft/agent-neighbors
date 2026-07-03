@@ -11,13 +11,16 @@ Analyzed build: **Claude Code 2.1.191** (Linux x64, Bun single-file executable).
 
 ## Layout / 结构
 
-`rc-bridge` is three layers over the data plane. **`engine/`** owns the lease-reclaim work-queue, the file-backed persisted state, and the work-secret / spawn-fields builders — no HTTP, pure mechanism. **`api/`** is the RC-native control plane + operator API + HTTP server over the engine; run it standalone via `api/bin.mjs`, or co-mount its `handleRcBridge(request, ctx)` export into another server (Stage-5). **`broker/`** is the orchestrator: register the environment, poll the engine queue with a lease heartbeat, and spawn a real `claude` worker per work item via the ccr-ingress spawn contract. The orchestrator imports the spawn contract from [`../ccr-ingress/src/spawn.mjs`](../ccr-ingress/src/spawn.mjs) — a single source of truth, no duplication.
+`rc-bridge` is three layers over the data plane. **`engine/`** owns the lease-reclaim work-queue (a pluggable backend: in-memory by default, opt-in Redis via `RC_REDIS_URL` for cross-process queue sharing — [ADR-024](../docs/decisions/2026-07-03-rc-bridge-redis-work-queue.md)), the file-backed persisted state, and the work-secret / spawn-fields builders — no HTTP, pure mechanism. **`api/`** is the RC-native control plane + operator API + HTTP server over the engine; run it standalone via `api/bin.mjs`, or co-mount its `handleRcBridge(request, ctx)` export into another server (Stage-5). **`broker/`** is the orchestrator: register the environment, poll the engine queue with a lease heartbeat, and spawn a real `claude` worker per work item via the ccr-ingress spawn contract. The orchestrator imports the spawn contract from [`../ccr-ingress/src/spawn.mjs`](../ccr-ingress/src/spawn.mjs) — a single source of truth, no duplication.
 
-`rc-bridge` 是数据面之上的三层。**`engine/`** 拥有 lease-reclaim 工作队列、文件落盘的持久化 state、以及 work-secret / spawn-fields 构造器——无 HTTP、纯机制。**`api/`** 是引擎之上的 RC 原生控制面 + operator API + HTTP server;用 `api/bin.mjs` 独立跑,或把它导出的 `handleRcBridge(request, ctx)` co-mount 进另一个 server(Stage-5)。**`broker/`** 是 orchestrator:注册 environment、带 lease 心跳轮询引擎队列、按 work item 经 ccr-ingress spawn 契约 spawn 一个真 `claude` worker。orchestrator 从 [`../ccr-ingress/src/spawn.mjs`](../ccr-ingress/src/spawn.mjs) 引入 spawn 契约——唯一权威源、零重复。
+`rc-bridge` 是数据面之上的三层。**`engine/`** 拥有 lease-reclaim 工作队列（可插拔后端：内存默认、经 `RC_REDIS_URL` opt-in Redis 供跨进程共享队列——[ADR-024](../docs/decisions/2026-07-03-rc-bridge-redis-work-queue.md)）、文件落盘的持久化 state、以及 work-secret / spawn-fields 构造器——无 HTTP、纯机制。**`api/`** 是引擎之上的 RC 原生控制面 + operator API + HTTP server;用 `api/bin.mjs` 独立跑,或把它导出的 `handleRcBridge(request, ctx)` co-mount 进另一个 server(Stage-5)。**`broker/`** 是 orchestrator:注册 environment、带 lease 心跳轮询引擎队列、按 work item 经 ccr-ingress spawn 契约 spawn 一个真 `claude` worker。orchestrator 从 [`../ccr-ingress/src/spawn.mjs`](../ccr-ingress/src/spawn.mjs) 引入 spawn 契约——唯一权威源、零重复。
 
 ```
 rc-bridge/
-├── engine/     index · store · work-queue · work          # lease-reclaim queue + persisted state + builders (pure, no HTTP)
+├── engine/     index · store · work-queue/ · work        # lease-reclaim queue (pluggable backend) + persisted state + builders (pure, no HTTP)
+│               work-queue/ = { index (factory) · memory · redis · contract.md }  # memory default, opt-in redis (ADR-024)
+├── redis/      conn.mjs                                  # lazy-singleton redis client (RC_REDIS_URL / RC_REDIS_PREFIX), bun/node select
+├── vendor/     bun-redis-compat/                         # node-redis API over Bun.RedisClient (vendored from sibling intercom)
 ├── api/        bin · server · control-plane · operator ·   # RC-native control plane + operator API over the engine
 │               notifications · http-util · log             #   server.mjs exports handleRcBridge; notifications = push decision
 ├── broker/     bin · orchestrator · drive                  # register → poll → spawn a real worker; drive.mjs = operator CLI
