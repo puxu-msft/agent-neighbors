@@ -2,20 +2,23 @@
 
 本目录收集 `claude-remote-3rd` 中**可能**引入 Redis（做并发 / 数据结构 / 持久化优化）的独立候选项。每个候选是一份 `<item>.md`，用户逐项评估**是否值得做**后再决定落地。
 
-> 状态：全部为**待评估**（未决策、未实现）。这里只描述「现状 + Redis 能带来什么 + 代价 + 何时才值得」，不构成实施承诺。
+> 状态：以下为**待评估**候选（未决策、未实现）。已实现的候选**移出本清单**、其权威记录转入 `docs/decisions/`（见下「已实现（已移出）」）。这里只描述「现状 + Redis 能带来什么 + 代价 + 何时才值得」，不构成实施承诺。
 
 ## 背景定性
 
-三根支柱的状态层当前**全是单进程 in-memory 结构 + 文件/SQLite 持久化，无任何跨进程共享**。源码里自陈 "not built for scale" / "preliminary-mature"。因此：**引入 Redis 的价值只在「要做多进程 / 多节点 / 水平扩展」时才兑现**；纯单机学习态，现有实现已够用。评估每一项时，第一问都应是：「我到底要不要多进程/多节点？」
+三根支柱的状态层当前**基本是单进程 in-memory 结构 + 文件/SQLite 持久化，跨进程共享仅工作队列（已 opt-in Redis）**。源码里自陈 "not built for scale" / "preliminary-mature"。因此：**引入 Redis 的价值只在「要做多进程 / 多节点 / 水平扩展」时才兑现**；纯单机学习态，现有实现已够用。评估每一项时，第一问都应是：「我到底要不要多进程/多节点？」
 
-## 候选清单（按价值/风险比排序）
+## 已实现（已移出本清单）
+
+- **工作队列 → Redis**（原 `redis-work-queue.md`，已删）：rc-bridge 的 lease-reclaim 工作队列做成可插拔端口，opt-in Redis（List + ZSET + Lua），内存仍默认。权威记录 [ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md) + 端口契约 [work-queue/contract.md](../../rc-bridge/engine/work-queue/contract.md)。**产出可复用的 in-repo Redis 基础设施** [rc-bridge/redis/conn.mjs](../../rc-bridge/redis/conn.mjs) + [vendor/bun-redis-compat](../../rc-bridge/vendor/bun-redis-compat/)，下面几项若落地可直接复用。
+
+## 候选清单（待评估，按价值/风险比排序）
 
 | 优先级 | 候选 | 类别 | 一句话 |
 |---|---|---|---|
-| ✅ 已实现 | [redis-work-queue.md](redis-work-queue.md) | 并发 + 数据结构 | rc-bridge 的 lease-reclaim 工作队列换 Redis List + ZSET + Lua（opt-in，内存仍默认）。见 [ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md) |
 | ⭐⭐⭐ | [redis-sse-event-fanout.md](redis-sse-event-fanout.md) | 并发 | managed-agents 的 SSE 事件扇出从进程内 `Set<fn>` 换 Redis Stream/pubsub，跨进程推送 + 重连回放统一 |
 | ⭐⭐ | [redis-session-lifecycle.md](redis-session-lifecycle.md) | 并发 | `live`/`idleTimers`/reconcile 的会话归属与 idle 判定改成分布式租约 |
-| ⭐ | [redis-engine-store-kv.md](redis-engine-store-kv.md) | 持久化 | rc-bridge engine store 的整树全量落盘换 Redis HASH 单键写 |
+| ⭐ | [redis-engine-store-kv.md](redis-engine-store-kv.md) | 持久化 | rc-bridge engine store 的整树全量落盘换 Redis HASH 单键写（现可复用工作队列的 redis 基础设施） |
 
 ## 明确不建议动（已评估否决）
 

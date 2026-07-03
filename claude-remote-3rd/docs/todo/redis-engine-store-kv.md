@@ -22,7 +22,7 @@
 ## 何时才值得做（触发条件）
 
 - state 长大到「每次变更整树 stringify」成为 CPU/IO 瓶颈；
-- **或**想让 rc-bridge 多进程共享 engine 状态（但这通常应连同 [redis-work-queue.md](redis-work-queue.md) 一起做——queue 是 state 里最热的部分，单独把 store 换 Redis 而 queue 仍进程内，价值有限）。
+- **或**想让 rc-bridge 多进程共享 engine 状态（但这通常应连同工作队列一起做——queue 是 state 里最热的部分，单独把 store 换 Redis 而 queue 仍进程内，价值有限。**注：工作队列已实现**，见 [ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md)，其 [rc-bridge/redis/conn.mjs](../../rc-bridge/redis/conn.mjs) + [vendor/bun-redis-compat](../../rc-bridge/vendor/bun-redis-compat/) 基础设施本项可直接复用）。
 
 若 rc-bridge 保持单实例且 state 不大，**优先级最低、可长期不做**。
 
@@ -34,7 +34,7 @@
 |---|---|---|
 | `state.environments{}` | `HASH env`，field=id → JSON | `HSET`/`HDEL` 单字段 O(1)，取代整树重写 |
 | `state.sessions{}` | `HASH session`，field=id → JSON | 同上 |
-| `state.queue` | 见 [redis-work-queue.md](redis-work-queue.md) | queue 有独立候选，本项不重复覆盖 |
+| `state.queue` | 已实现，见 [ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md) | queue 有独立候选、已落地为 `rc-bridge/engine/work-queue/`，本项不重复覆盖 |
 | `save()` 整树落盘 | 去掉 | Redis 本身持久（AOF/RDB），单命令即落 |
 
 ## 收益
@@ -55,7 +55,7 @@
 
 ## 决策待定项（用户拍板）
 
-1. 是否与 [redis-work-queue.md](redis-work-queue.md) **合并为一次 rc-bridge → Redis 迁移**？（推荐——两者共享「engine 异步化」这块最大成本）
+1. 是否与工作队列的 Redis 化**合并为一次 rc-bridge → Redis 迁移**？——工作队列**已实现**（[ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md)），故本项现在是「**在已就绪的 redis 基础设施上增量做**」：直接复用 [rc-bridge/redis/conn.mjs](../../rc-bridge/redis/conn.mjs)（懒单例 + presence gate）与 vendored shim，无需再引客户端，只新增 env/session 的 HASH 适配。
 2. 若单独做，能接受「为低频 env/session 写异步化整个 engine」的成本吗？
 
 ## 参考

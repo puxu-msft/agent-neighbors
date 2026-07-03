@@ -1,7 +1,7 @@
 # Decision record — `rc-bridge` work-queue Redis backend
 # 决策记录 —— `rc-bridge` 工作队列 Redis 后端
 
-**Date:** 2026-07-03 · **Status:** Accepted · **Relates to:** [`2026-06-30-ma-sqlite-persistence.md`](2026-06-30-ma-sqlite-persistence.md) ADR-023 (which rejected Redis as MA's *default* durability substrate on the single-node North Star — see "Why: not a contradiction" below). · **Origin:** [`docs/todo/redis-work-queue.md`](../todo/redis-work-queue.md). · **Convention:** bilingual, English paragraph first.
+**Date:** 2026-07-03 · **Status:** Accepted · **Relates to:** [`2026-06-30-ma-sqlite-persistence.md`](2026-06-30-ma-sqlite-persistence.md) ADR-023 (which rejected Redis as MA's *default* durability substrate on the single-node North Star — see "Why: not a contradiction" below). · **Origin:** the Redis-introduction evaluation under `docs/todo/` (the work-queue candidate, now shipped and removed from `todo/`; its reasoning is folded into this ADR). · **Convention:** bilingual, English paragraph first.
 
 This record captures the decision behind making `rc-bridge`'s lease-reclaim work queue **pluggable**, with an opt-in Redis backend alongside the in-memory default. The motivation: the in-memory queue is process-local, so it cannot be shared by multiple broker/API processes, and a worker crash in another process is invisible to reclaim. Redis makes the queue cross-process and turns O(n) reclaim into a scored-set scan — but only when you actually want multi-process. The in-memory backend stays the default with zero behavioural change.
 
