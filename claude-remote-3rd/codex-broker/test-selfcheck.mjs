@@ -111,6 +111,14 @@ process.stdout.write(indent(busScen.stdout ?? ""));
 if (busScen.stderr) process.stderr.write(busScen.stderr);
 check("bus-contract scenario passes", busScen.status === 0);
 
+// ---- Tier 4: subagent relationship (bidirectional loop) --------------------
+
+console.log("\nTier 4 — subagent relationship");
+const subScen = spawnSync("bun", ["scenarios/subagent-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(subScen.stdout ?? ""));
+if (subScen.stderr) process.stderr.write(subScen.stderr);
+check("subagent-contract scenario passes", subScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
