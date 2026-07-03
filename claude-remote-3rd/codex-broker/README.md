@@ -17,13 +17,27 @@ The design is three axes composed in `broker.mjs`. Adding an implementation to a
 
 | Axis / 轴 | Now / 本期 | Later (no core change) / 未来（不改核心） |
 |---|---|---|
-| **transport driver** `src/codex/` | direct `codex app-server` | ACP driver, another runtime |
+| **transport driver** `src/codex/` | direct `codex app-server`, pooled (one connection, many threads by threadId) | ACP driver, another runtime, multi-connection pool |
 | **bus adapter** `src/bus/` | intercom-Redis | managed-agents events, direct-parent channel |
-| **relationship mode** `src/relationship/` | subagent SendMessage | peer collaboration, group, managed-agents driver |
+| **relationship mode** `src/relationship/` | **subagent** (single parent) + **peer** (many parents, one thread each) | group, managed-agents driver |
 
 The seam rule: `src/codex/` knows neither intercom nor "subagent"; the relationship layer knows no app-server details; the bus layer knows neither Codex nor relationship semantics.
 
 接缝规则：`src/codex/` 不认识 intercom 也不认识「subagent」；relationship 层不认识 app-server 细节；bus 层不认识 Codex 也不认识关系语义。
+
+## Pooling, peer mode & crash-resume / 池化、peer 模式与崩溃续跑
+
+A `CodexConnection` owns ONE `codex app-server` client and multiplexes many threads, routing each notification / server-request to the owning `CodexSession` by `threadId` (`thread/started` carries `thread.id`, keyed with a fallback). One connection is enough — a connection death takes all threads down (an accepted robustness tradeoff, mitigated by resume below); the interface keeps a multi-connection seam.
+
+**peer mode** (`--mode peer`) opens a thread per distinct parent (bounded by `--max-threads`, default 8; over-cap gets a capacity receipt), so several Claude peers drive Codex concurrently with isolated conversations and non-cross-wiring gates. **subagent mode** (default) keeps one thread bound to a single parent.
+
+**crash-resume**: the thread registry (`peerId -> {threadId, sessionId, path, alias}`) is persisted to embedded SQLite (`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`). On boot the broker `thread/resume`s each persisted thread on a fresh connection — verified: a new app-server process re-attaches a prior dead process's rollout with context intact. A resume that fails (rollout GC'd) or hangs (timeout-bounded) is dropped honestly, never crash-looping.
+
+一个 `CodexConnection` 拥有单个 `codex app-server` 客户端、多路复用多 thread，按 `threadId` 把每条通知 / server-request 路由到拥有它的 `CodexSession`（`thread/started` 带 `thread.id`、用 fallback 键）。单连接够用——连接死则全 thread 一起死（接受的健壮性取舍，由下面的 resume 兜底）；接口保留多连接接缝。
+
+**peer 模式**（`--mode peer`）为每个不同的父开一个 thread（受 `--max-threads` 限、默认 8；超限回执告知）——多个 Claude 同伴并发驱动 Codex、会话隔离、闸门不串线。**subagent 模式**（默认）保持单 thread 绑定单父。
+
+**崩溃续跑**：thread 注册表（`peerId -> {threadId, sessionId, path, alias}`）持久化到嵌入式 SQLite（`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`）。boot 时 broker 在新连接上 `thread/resume` 每个持久化 thread——已验证：全新 app-server 进程能 re-attach 前一个已死进程的 rollout、上下文完整。resume 失败（rollout 被 GC）或挂起（超时兜底）诚实丢弃、绝不 crash-loop。
 
 ## Layout / 结构
 
@@ -33,23 +47,31 @@ codex-broker/
 │   ├── codex/            CORE — Codex app-server driver (ignorant of intercom/subagent)
 │   │   ├── transport.mjs   JSONL app-server client (vendored + 3 changes: experimentalApi,
 │   │   │                     server-request answering, turn/steer; direct-spawn only)
+│   │   ├── connection.mjs   pool: one client, many CodexSessions routed by threadId;
+│   │   │                     open/resume/close thread; server-request reply fan-out
 │   │   ├── protocol.mjs     pure method/param/response builders; turn/steer needs expectedTurnId;
-│   │   │                     safe-default server-request responses
+│   │   │                     threadResumeParams; safe-default server-request responses
 │   │   ├── events.mjs       agent-neutral event model; server-request gates -> neutral
 │   │   │                     requires-action events (no app-server method names leak upward)
 │   │   ├── session.mjs      bidirectional state machine: idle inject -> turn/start,
 │   │   │                     running inject -> turn/steer; held-gate map + timeout + reject-all
 │   │   └── .generated/      exact protocol types from `codex app-server generate-ts` (regenerable)
+│   ├── state/
+│   │   ├── store.mjs        SQLite thread registry (peerId -> {threadId,sessionId,path,alias})
+│   │   └── reconcile.mjs    boot-resume: thread/resume each persisted row, drop-on-fail
 │   ├── bus/
 │   │   ├── port.mjs         MessageBusPort contract + InMemoryBus (register/beat/send/poll+ack)
 │   │   └── intercom.mjs     intercom-Redis adapter: synthetic codex-<ulid> sid, beat, per-message claim
 │   ├── relationship/
-│   │   └── subagent.mjs     single-parent binding; output + gate round-trips to the bound parent
-│   ├── broker.mjs          daemon: session ⨝ bus ⨝ relationship + poll/beat loops + pidfile reap
-│   └── bin.mjs             CLI: auth + namespace fail-fast prechecks; graceful shutdown
-├── scenarios/             standalone runners (steer/bus/subagent contracts + billed e2e)
-└── test-selfcheck.mjs     tiered no-billing guard (protocol/session/bus/relationship)
-# ADR -> repo-root docs/decisions/2026-07-04-codex-broker-transport.md
+│   │   ├── _gate.mjs        shared gate-correlation logic (per-instance maps, no cross-wire)
+│   │   ├── subagent.mjs     single-parent binding; output + gate round-trips to the bound parent
+│   │   └── peer.mjs         many parents, one thread each (maxThreads cap); per-peer gate isolation
+│   ├── broker.mjs          daemon: connection ⨝ bus ⨝ relationship; --mode subagent|peer;
+│   │                        boot-resume; poll/beat loops + pidfile reap
+│   └── bin.mjs             CLI: auth + namespace fail-fast; --mode/--max-threads; graceful shutdown
+├── scenarios/             standalone runners (steer/bus/subagent/pool/store/resume/peer + billed e2e)
+└── test-selfcheck.mjs     tiered no-billing guard (9 tiers)
+# ADR -> repo-root docs/decisions/2026-07-04-codex-broker-transport.md + 2026-07-04-codex-broker-pooling.md
 # shared infra via ../shared/{log,lifecycle,redis/conn}.mjs
 ```
 
@@ -64,22 +86,26 @@ The tiered self-check needs no real binary and **no billing**. The E2E spawns a 
 分层自检无需真二进制、**零计费**。E2E 会跑一次真 Codex 回合（~$0.3、走你自管模型渠道），故需显式开启。
 
 ```bash
-bun test-selfcheck.mjs                                   # $0 — protocol/session/bus/relationship
-bun scenarios/subagent-contract.mjs                      # $0 — full bidirectional loop (fakes)
-CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real codex turn + turn/steer
-bun src/bin.mjs --alias codex --cwd /path/to/repo        # run the daemon
+bun test-selfcheck.mjs                                   # $0 — 9 tiers (protocol/session/bus/relationship/pool/store/resume/peer)
+bun scenarios/subagent-contract.mjs                      # $0 — subagent bidirectional loop (fakes)
+bun scenarios/peer-contract.mjs                          # $0 — multi-parent isolation + cap
+CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real turn + turn/steer
+CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-multi.mjs      # ~$1   — real multi-thread + cross-process resume
+bun src/bin.mjs --alias codex --cwd /path/to/repo [--mode peer] [--max-threads 8]
 ```
 
-The billed E2E was verified end to end: parent SendMessage → `turn/start`, mid-turn `turn/steer` accepted while running, assistant `"READY"` flowed back to the parent over an **in-memory** bus loopback. The **intercom** adapter's wire (send-ref threading — on which the parent-answered-gate correlation depends — and per-message claim) is verified by the Redis-gated `scenarios/intercom-roundtrip.mjs`.
+The billed E2Es were verified end to end. `e2e-subagent`: parent SendMessage → `turn/start`, mid-turn `turn/steer` while running, assistant `"READY"` back over an **in-memory** loopback. `e2e-multi`: two threads on one connection each recalled their own secret with no cross-wire, and a **fresh connection resumed a dropped thread with context intact** (cross-process resume). The **intercom** adapter's wire (send-ref threading + per-message claim) is verified by the Redis-gated `scenarios/intercom-roundtrip.mjs`.
 
-billed E2E 已端到端验证：父 SendMessage → `turn/start`、运行中 mid-turn `turn/steer` 被接受、助手 `"READY"` 经**内存** bus loopback 回流到父。**intercom** adapter 的 wire（send-ref threading——父应答闸门关联所依赖——与逐条 claim）由 Redis-gated 的 `scenarios/intercom-roundtrip.mjs` 验证。
+billed E2E 均端到端验证。`e2e-subagent`：父 SendMessage → `turn/start`、运行中 mid-turn `turn/steer`、助手 `"READY"` 经**内存** loopback 回流。`e2e-multi`：一连接两 thread 各自召回自己的 secret、不串线，**全新连接 resume 掉线 thread、上下文完整**（跨进程 resume）。**intercom** adapter 的 wire（send-ref threading + 逐条 claim）由 Redis-gated 的 `scenarios/intercom-roundtrip.mjs` 验证。
 
 ## Not done (seams kept) / 未做（留接缝）
 
 - ACP driver — disqualified by the source-verified info-loss probe (ADR-027); the `CodexDriver` seam is kept.
+- Multi-connection pool — the interface reserves it; one connection suffices for now.
 - managed-agents-api as a third relationship driver — future.
 - Human co-drive (remote-control `--remote` shared session) — future bus/relationship addition.
 
 - ACP driver——被 source 实测的信息丢失探针淘汰（ADR-027）；`CodexDriver` 接缝保留。
+- 多连接池化——接口已预留，单连接目前够用。
 - managed-agents-api 作第三种 relationship driver——未来。
 - 人类共驾（remote-control `--remote` 共享会话）——未来 bus/relationship 新增。

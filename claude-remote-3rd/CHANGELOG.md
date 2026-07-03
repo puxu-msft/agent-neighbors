@@ -11,13 +11,18 @@ New **external** member `codex-broker/`: drive Codex as a subagent with bidirect
 新增**外部**成员 `codex-broker/`：以 subagent 方式双向 SendMessage 驱动 Codex。与逆向 Claude-面三件套正交——它桥接 Codex 官方 `app-server`、非 Claude 面。
 
 ### Added — codex-broker / 新增 —— codex-broker
-Decision record: [`docs/decisions/2026-07-04-codex-broker-transport.md`](docs/decisions/2026-07-04-codex-broker-transport.md) (ADR-027).
-- **Transport = direct `codex app-server` JSON-RPC.** ACP (`codex-acp`) disqualified by a source-verified probe: it drops 15 notification classes, degrades 7, and has no `turn/steer` (mid-turn injection unrepresentable). Transport is a pluggable `CodexDriver` seam; ACP kept as a future driver.
+Decision record: [`docs/decisions/2026-07-04-codex-broker-transport.md`](docs/decisions/2026-07-04-codex-broker-transport.md) (ADR-027). ACP (`codex-acp`) disqualified by a source-verified probe: it drops 15 notification classes, degrades 7, and has no `turn/steer` (mid-turn injection unrepresentable). Transport is a pluggable `CodexDriver` seam; ACP kept as a future driver.
 - **Three orthogonal axes.** transport driver (`src/codex/`) · pluggable message bus (`src/bus/`, intercom-Redis first adapter) · relationship mode (`src/relationship/`, subagent first). Any axis extends without touching the others; the core is ignorant of both intercom and "subagent".
 - **Bidirectional subagent loop.** parent SendMessage → `turn/start` (idle) / `turn/steer` (running); Codex output + approval/`requestUserInput` gates flow back as messages (single-parent binding, held-gate timeout + safe defaults). Verified end to end by a billed real-codex E2E.
 - **传输 = 直连 `codex app-server` JSON-RPC。** ACP（`codex-acp`）被 source 实测淘汰：丢 15 类通知、降级 7 类、无 `turn/steer`（mid-turn 注入不可表达）。传输是可插拔 `CodexDriver` 接缝；ACP 留作未来 driver。
 - **三条正交轴。** transport driver（`src/codex/`）· 可插拔消息总线（`src/bus/`、intercom-Redis 首个 adapter）· relationship mode（`src/relationship/`、subagent 首个）。任一轴扩展不碰其余；核心不认识 intercom 也不认识「subagent」。
 - **双向 subagent 闭环。** 父 SendMessage → `turn/start`（idle）/ `turn/steer`（running）；Codex 输出 + approval/`requestUserInput` 闸门作为消息回流（单父绑定、held-gate 超时 + 安全默认）。经 billed real-codex E2E 端到端验证。
+
+**Enhancement — pooling, crash-resume & peer mode** (ADR-028, [`docs/decisions/2026-07-04-codex-broker-pooling.md`](docs/decisions/2026-07-04-codex-broker-pooling.md)):
+- **Multi-session pool over one connection.** `CodexConnection` multiplexes many threads on a single app-server client, routing by threadId (`thread/started` keyed by `thread.id` fallback). Single-connection tradeoff (death → all threads) mitigated by resume; multi-connection seam reserved.
+- **Crash-resume.** SQLite thread registry (`peerId -> {threadId, sessionId, path, alias}`) + boot `thread/resume` per row. Cross-process resume verified at runtime (fresh app-server re-attaches a dead process's rollout, context intact — billed `e2e-multi`); threadId-only, path/cwd not sent by default; resume pre-registers before replay; timeout-bounded, drop-on-fail.
+- **peer relationship mode** (`--mode peer --max-threads N`). Many parents, one thread each, per-peer gate isolation (concurrent gates don't cross-wire); over-cap gets a capacity receipt. Shared gate LOGIC (`_gate.mjs`), per-instance gate STATE.
+- **增强 —— 池化、崩溃续跑与 peer 模式**（ADR-028）：单连接多 thread 池（按 threadId 路由）；SQLite thread 注册表 + boot `thread/resume`（跨进程 resume 真机坐实、仅 threadId、超时兜底丢弃）；`peer` 模式（多父各一 thread、闸门隔离、超 maxThreads 回执）。9 层 $0 selfcheck + billed `e2e-multi` 验证。
 
 ## [Unreleased] — 2026-07-01
 
