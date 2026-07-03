@@ -38,6 +38,10 @@ Three vertical pillars, each with horizontal layers (spec §2). Dependencies poi
 
 > **Form C (2026-06-30):** [`acp-adapter/`](acp-adapter/) (the ACP↔Claude adapter) can now use `managed-agents-api/` as its execution backend (`CLAUDE_ACP_BACKEND=managed-agents`) — see [ROADMAP](ROADMAP.md) "Shipped" and [`acp-adapter/docs/managed-agents-and-acp.md`](acp-adapter/docs/managed-agents-and-acp.md). This is why `cloud-driver/` gained the permission/custom-tool control plane above.
 
+> **codex-broker (2026-07-04):** [`codex-broker/`](codex-broker/) is an **external** member — it bridges to **Codex's official `app-server`** (not a reverse-engineered Claude surface), driving Codex as a subagent with **bidirectional SendMessage** (parent injects into a running turn via `turn/steer`; Codex output + approval gates flow back over a pluggable message bus, intercom-Redis being the first adapter). Three orthogonal axes (transport driver · bus adapter · relationship mode) keep it self-contained and extensible. Transport rationale: [ADR-027](docs/decisions/2026-07-04-codex-broker-transport.md) (ACP disqualified by a source-verified info-loss probe).
+
+> **codex-broker（2026-07-04）：** [`codex-broker/`](codex-broker/) 是**外部**成员——它桥接 **Codex 官方 `app-server`**（非逆向 Claude 面），以 subagent 方式**双向 SendMessage** 驱动 Codex（父经 `turn/steer` 注入运行中 turn；Codex 输出 + 审批闸门经可插拔消息总线回流，intercom-Redis 为首个 adapter）。三条正交轴（transport driver · bus adapter · relationship mode）令其自成一体且可扩展。传输理由：[ADR-027](docs/decisions/2026-07-04-codex-broker-transport.md)（ACP 被 source 实测的信息丢失探针淘汰）。
+
 ## Execution-location spectrum / 执行位置谱系
 
 The product surfaces differ only in *where the agent loop and tools run* — all ride the same plumbing. `rc-bridge` (the bridge) is literally Managed Agents' "self-hosted environment worker" productized (same `/v1/environments/{id}/work/...` queue, same `reclaim_older_than_ms`).
@@ -97,6 +101,13 @@ claude-remote-3rd/
     ├── cloud-driver/        #   execution backend A: in-process claude via stdio
     ├── bridge-driver/       #   execution backend B: delegate to ../rc-bridge
     └── (reverse-engineering/ · test/)
+
+# external members (bridge to non-Claude / non-cloud surfaces; not pillars):
+# ├── acp-adapter/          # ACP↔Claude adapter (Form C: can use managed-agents-api as backend)
+# └── codex-broker/         # drive Codex (official app-server) as a subagent, bidirectional SendMessage
+#     ├── src/codex/        #   CORE transport driver (app-server JSON-RPC + steer + gate answering)
+#     ├── src/bus/          #   pluggable message bus (intercom-Redis first adapter)
+#     └── src/relationship/ #   subagent mode (single-parent bind + gate round-trips)
 ```
 
 Dependency DAG (spec §2): `ccr-ingress` (0 deps) ← `rc-bridge` (broker→ccr-ingress, api→engine) ; `managed-agents-api` (bridge-driver→`rc-bridge`+`ccr-ingress`). No cycles — `ccr-ingress` is the shared data plane both bridge paths use.

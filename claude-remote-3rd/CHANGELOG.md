@@ -4,6 +4,21 @@ All notable changes to **claude-remote-3rd** are recorded here. Format follows [
 
 **claude-remote-3rd** 的重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/),版本遵循 [SemVer](https://semver.org/)。按本项目文档约定,每条目英文在先、附中文镜像。
 
+## [Unreleased] — 2026-07-04
+
+New **external** member `codex-broker/`: drive Codex as a subagent with bidirectional SendMessage. Orthogonal to the reverse-engineered Claude-surface trio — it bridges to Codex's official `app-server`, not a Claude surface.
+
+新增**外部**成员 `codex-broker/`：以 subagent 方式双向 SendMessage 驱动 Codex。与逆向 Claude-面三件套正交——它桥接 Codex 官方 `app-server`、非 Claude 面。
+
+### Added — codex-broker / 新增 —— codex-broker
+Decision record: [`docs/decisions/2026-07-04-codex-broker-transport.md`](docs/decisions/2026-07-04-codex-broker-transport.md) (ADR-027).
+- **Transport = direct `codex app-server` JSON-RPC.** ACP (`codex-acp`) disqualified by a source-verified probe: it drops 15 notification classes, degrades 7, and has no `turn/steer` (mid-turn injection unrepresentable). Transport is a pluggable `CodexDriver` seam; ACP kept as a future driver.
+- **Three orthogonal axes.** transport driver (`src/codex/`) · pluggable message bus (`src/bus/`, intercom-Redis first adapter) · relationship mode (`src/relationship/`, subagent first). Any axis extends without touching the others; the core is ignorant of both intercom and "subagent".
+- **Bidirectional subagent loop.** parent SendMessage → `turn/start` (idle) / `turn/steer` (running); Codex output + approval/`requestUserInput` gates flow back as messages (single-parent binding, held-gate timeout + safe defaults). Verified end to end by a billed real-codex E2E.
+- **传输 = 直连 `codex app-server` JSON-RPC。** ACP（`codex-acp`）被 source 实测淘汰：丢 15 类通知、降级 7 类、无 `turn/steer`（mid-turn 注入不可表达）。传输是可插拔 `CodexDriver` 接缝；ACP 留作未来 driver。
+- **三条正交轴。** transport driver（`src/codex/`）· 可插拔消息总线（`src/bus/`、intercom-Redis 首个 adapter）· relationship mode（`src/relationship/`、subagent 首个）。任一轴扩展不碰其余；核心不认识 intercom 也不认识「subagent」。
+- **双向 subagent 闭环。** 父 SendMessage → `turn/start`（idle）/ `turn/steer`（running）；Codex 输出 + approval/`requestUserInput` 闸门作为消息回流（单父绑定、held-gate 超时 + 安全默认）。经 billed real-codex E2E 端到端验证。
+
 ## [Unreleased] — 2026-07-01
 
 `managed-agents-api` production-readiness pass, executed against the spec [`docs/specs/2026-06-30-managed-agents-api-prod-readiness.md`](docs/specs/2026-06-30-managed-agents-api-prod-readiness.md) (measured against the ADR-017…020 North Star): the durability residue closed, plus service hardening + polish.
