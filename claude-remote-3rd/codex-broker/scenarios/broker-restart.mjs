@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexBroker } from "../src/broker.mjs";
+import { createStore } from "../src/state/store.mjs";
 import { METHOD } from "../src/codex/protocol.mjs";
 
 let failures = 0;
@@ -93,6 +94,21 @@ async function run() {
     check("restart RESUMED the prior thread (not a fresh thread/start)", issuedResume);
     check("resumed session carries the prior threadId", broker2.relationship.session.threadId === firstThread);
     await broker2.shutdown();
+
+    // --- L2: subagent must NOT resume foreign (peer-keyed) rows on a shared dir ---
+    // seed a foreign row, then boot a subagent broker: it must resume ONLY its own
+    // row (thread/resume for the subagent thread), never the foreign one.
+    const foreignStore = createStore(dir);
+    foreignStore.putThread({ peerId: "foreign-parent", threadId: "thr_foreign", sessionId: "sf", path: null, alias: "ghost", status: "active" });
+    foreignStore.close();
+    const client4 = makeFakeClient(20);
+    const bus4 = makeFakeBus();
+    const broker4 = new CodexBroker({ bus: bus4, cwd: dir, logger: silent, dataDir: dir, connect: async () => client4, pollIntervalMs: 999999, beatIntervalMs: 999999 });
+    await broker4.start();
+    const resumedForeign = client4.sent.some((s) => s.method === METHOD.THREAD_RESUME && s.params.threadId === "thr_foreign");
+    check("subagent did NOT resume the foreign peer-keyed row", !resumedForeign);
+    check("foreign row left intact (not adopted/orphaned)", !!broker4.store.getThread("foreign-parent"));
+    await broker4.shutdown();
 
     // --- peer mode: evict an offline parent ---
     const client3 = makeFakeClient();

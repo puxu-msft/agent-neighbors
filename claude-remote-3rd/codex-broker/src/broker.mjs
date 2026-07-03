@@ -127,17 +127,19 @@ export class CodexBroker {
 
   /** subagent mode: one thread bound to the first parent, resume it if persisted. */
   async _startSubagent(reg) {
-    let session;
+    let session = null;
     const existing = this.store.getThread(reg.peerId);
     if (existing) {
-      const { resumed, dropped } = await reconcileOnBoot({
-        store: this.store,
-        connection: this.connection,
-        bus: this.bus,
-        logger: this.logger
-      });
-      session = resumed.find((r) => r.peerId === reg.peerId)?.session ?? null;
-      if (!session) this.logger.warn("prior thread not resumable; opening fresh", { peerId: reg.peerId, dropped });
+      // Resume ONLY our own row — never the resume-all reconcile, which would
+      // also re-attach foreign (e.g. peer-mode) rows on a shared data dir and
+      // orphan those sessions. On failure, drop the row honestly + open fresh.
+      try {
+        session = await this.connection.resumeThread(existing.threadId);
+        this.logger.info("resumed prior thread", { peerId: reg.peerId, threadId: existing.threadId });
+      } catch (error) {
+        this.store.deleteThread(reg.peerId);
+        this.logger.warn("prior thread not resumable; opening fresh", { peerId: reg.peerId, error: String(error) });
+      }
     }
     if (!session) {
       session = await this.connection.openThread();
