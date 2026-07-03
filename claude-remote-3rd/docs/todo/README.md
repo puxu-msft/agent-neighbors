@@ -1,0 +1,27 @@
+# TODO — Redis 引入候选点索引
+
+本目录收集 `claude-remote-3rd` 中**可能**引入 Redis（做并发 / 数据结构 / 持久化优化）的独立候选项。每个候选是一份 `<item>.md`，用户逐项评估**是否值得做**后再决定落地。
+
+> 状态：全部为**待评估**（未决策、未实现）。这里只描述「现状 + Redis 能带来什么 + 代价 + 何时才值得」，不构成实施承诺。
+
+## 背景定性
+
+三根支柱的状态层当前**全是单进程 in-memory 结构 + 文件/SQLite 持久化，无任何跨进程共享**。源码里自陈 "not built for scale" / "preliminary-mature"。因此：**引入 Redis 的价值只在「要做多进程 / 多节点 / 水平扩展」时才兑现**；纯单机学习态，现有实现已够用。评估每一项时，第一问都应是：「我到底要不要多进程/多节点？」
+
+## 候选清单（按价值/风险比排序）
+
+| 优先级 | 候选 | 类别 | 一句话 |
+|---|---|---|---|
+| ✅ 已实现 | [redis-work-queue.md](redis-work-queue.md) | 并发 + 数据结构 | rc-bridge 的 lease-reclaim 工作队列换 Redis List + ZSET + Lua（opt-in，内存仍默认）。见 [ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md) |
+| ⭐⭐⭐ | [redis-sse-event-fanout.md](redis-sse-event-fanout.md) | 并发 | managed-agents 的 SSE 事件扇出从进程内 `Set<fn>` 换 Redis Stream/pubsub，跨进程推送 + 重连回放统一 |
+| ⭐⭐ | [redis-session-lifecycle.md](redis-session-lifecycle.md) | 并发 | `live`/`idleTimers`/reconcile 的会话归属与 idle 判定改成分布式租约 |
+| ⭐ | [redis-engine-store-kv.md](redis-engine-store-kv.md) | 持久化 | rc-bridge engine store 的整树全量落盘换 Redis HASH 单键写 |
+
+## 明确不建议动（已评估否决）
+
+- **ccr-ingress**（transport / driver / spawn）：per-worker 数据面，状态随连接生命周期，无共享队列/目录，引入 Redis 无收益。
+- **managed-agents-api 的 catalog 缓存 + SQLite**（[core/store.ts](../../managed-agents-api/core/store.ts)）：SQLite(WAL) 已是成熟单节点方案；只有确实要跨节点共享 catalog 才需换 Redis，否则纯属复杂度上升。
+
+## 可复用经验
+
+姊妹项目 **intercom（仓库根）** 刚完整做过一次「FS 后端整体换 Redis」，其 [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md) §5 沉淀了直接可搬的模式：bun 原生 `Bun.RedisClient` + node `@redis/client` 双 runtime shim、`_order = 全局 INCR seq` 单调全序、单 Lua 多键原子、keyspace 通知触发实时 pump + 短轮询兜底、hash-tag 单 slot 约束。每份候选文档的「参考」里会指回对应经验点。
