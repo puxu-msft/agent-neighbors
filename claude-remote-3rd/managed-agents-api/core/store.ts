@@ -128,6 +128,13 @@ export class Store {
     return next;
   }
 
+  // Highest per-session seq, or -1 if the session has no events. Used by a fresh SSE connect to snapshot
+  // the cursor so only strictly-later events are delivered (matches the old "future events only").
+  maxSeq(sid: string): number {
+    const { m } = this.db.query("SELECT COALESCE(MAX(seq), -1) AS m FROM events WHERE sid = ?").get(sid) as { m: number };
+    return m;
+  }
+
   listEvents(sid: string, opts: { limit: number; page: number }): MaEvent[] {
     // Paged straight from SQLite (events are append-only, never mutated), so the full history is
     // never held in RAM. Same slice semantics as before: LIMIT/OFFSET == arr.slice(page*limit, …).

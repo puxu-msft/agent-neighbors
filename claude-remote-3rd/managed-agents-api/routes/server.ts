@@ -27,6 +27,20 @@ const log = createLogger("managed-agents-api");
 const ERR = (status: number, type: string, message: string) =>
   Response.json({ type: "error", error: { type, message }, request_id: reqCtx.getStore()?.reqId ?? "req_local" }, { status });
 
+// Max events an SSE reconnect backfills from the durable log in one shot; a client further behind than
+// this catches up via the paged GET /events endpoint. Bounds a reconnect's replay cost.
+const SSE_BACKFILL_CAP = 10000;
+
+// Resolve the reconnect cursor: EventSource sends the last `id:` line back as the Last-Event-ID header;
+// also accept a ?last-event-id / ?lastEventId query param for non-EventSource clients and tests. Returns
+// a non-negative integer seq, or undefined (a fresh connect) for absent/malformed values.
+function parseLastEventId(req: Request, url: URL): number | undefined {
+  const raw = req.headers.get("last-event-id") ?? url.searchParams.get("last-event-id") ?? url.searchParams.get("lastEventId");
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
+}
+
 
 // Parse ?limit/?page defensively: a malformed/negative value falls back to a sane default
 // instead of NaN (which would slice to an empty page). limit is also capped.
@@ -325,17 +339,25 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events\/stream$/);
     if (m === "GET" && mm) {
-      const l = live.get(mm[1]);
+      const sid = mm[1]; // capture: `mm` is a reassigned `let`, so narrowing is lost inside the async stream closure
+      const l = live.get(sid);
       if (!l) return ERR(404, "not_found_error", "session not found");
       // Cap concurrent SSE subscribers to bound timer/connection pressure.
       if (metrics.sse_subscribers >= LIMITS.maxSse) return ERR(503, "overloaded_error", `SSE connection limit (${LIMITS.maxSse}) reached`);
       const stream = new ReadableStream({
-        start(ctrl) {
+        async start(ctrl) {
           const enc = new TextEncoder();
           let closed = false;
           let hb: ReturnType<typeof setInterval> | undefined;
           // Prime the stream so the client's fetch() resolves and this subscriber is registered before any subsequent POST drives session events. Without an immediate first byte, Bun's loopback fetch() never resolves the response promise, so the caller would block before it can register.
           ctrl.enqueue(enc.encode(heartbeat()));
+
+          // Per-subscriber delivery state (attach → buffer → backfill → flush → live). Live events fan
+          // in via `push` and are buffered until backfill completes; `send` is the monotonic, dedup'd
+          // wire writer (skips any seq already delivered), so buffered/backfilled/live can't gap or dup.
+          let ready = false;
+          const buf: Array<[MaEvent, number | undefined]> = [];
+          let deliveredUpTo = -Infinity;
           const cleanup = () => {
             if (closed) return;
             closed = true;
@@ -344,16 +366,34 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             metrics.sse_subscribers--;
             try { ctrl.close(); } catch {}
           };
-          const push = (e: MaEvent, seq?: number) => {
+          const send = (e: MaEvent, seq?: number) => {
             if (closed) return;
+            if (seq !== undefined && seq <= deliveredUpTo) return; // dedup: never re-send a seq already delivered
             try { ctrl.enqueue(enc.encode(formatSse(e.type, e, seq))); } catch {}
-            // When the session terminates, drain this subscriber: stop the heartbeat, deregister, and close the stream so the interval and closure are not retained forever.
+            if (seq !== undefined) deliveredUpTo = seq;
             if (e.type === "session.status_terminated") cleanup();
           };
-          l.subscribers.add(push);
-          metrics.sse_subscribers++;
-          hb = setInterval(() => { if (!closed) ctrl.enqueue(enc.encode(heartbeat())); }, 15000);
+          const push = (e: MaEvent, seq?: number) => {
+            if (closed) return;
+            if (!ready) buf.push([e, seq]); else send(e, seq);
+          };
           req.signal.addEventListener("abort", cleanup);
+          l.subscribers.add(push); // attach FIRST so live events buffer during the (possibly async) backfill
+          metrics.sse_subscribers++;
+
+          // Reconnect: EventSource echoes the last `id:` line as the Last-Event-ID header (also accept a
+          // query param for non-EventSource clients). Backfill the gap from the durable log, then flush.
+          const lastEventId = parseLastEventId(req, url);
+          if (lastEventId !== undefined) {
+            deliveredUpTo = lastEventId; // resume strictly after the client's last-seen seq
+            for (const { seq, event } of store.listEventsSince(sid, lastEventId, SSE_BACKFILL_CAP)) send(event, seq);
+          } else {
+            deliveredUpTo = store.maxSeq(sid); // fresh connect: only strictly-later events (old "future only")
+          }
+          ready = true;
+          for (const [e, seq] of buf.splice(0)) send(e, seq); // flush live events buffered during backfill (seq-guard dedups)
+
+          if (!closed) { hb = setInterval(() => { if (!closed) ctrl.enqueue(enc.encode(heartbeat())); }, 15000); }
         },
       });
       return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" } });
