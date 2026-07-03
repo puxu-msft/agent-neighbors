@@ -25,8 +25,12 @@ function check(label, cond) {
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
 
 /** Fake app-server client: thread/start + thread/resume hand out ids. */
-function makeFakeClient() {
-  let n = 0;
+/** Fake app-server client: thread/start + thread/resume hand out ids. The
+ * `startAt` offset makes a restart's fresh client mint DIFFERENT threadIds than
+ * the first boot, so the "resumed session carries the prior threadId" assertion
+ * is discriminating (a fresh thread/start would yield a new id, not thr_1). */
+function makeFakeClient(startAt = 0) {
+  let n = startAt;
   const client = {
     sent: [],
     notificationHandler: null,
@@ -76,8 +80,11 @@ async function run() {
     check("subagent boot opened a thread + persisted a stable sid", !!firstThread && !!broker1.store.getMeta("broker_sid"));
     await broker1.shutdown();
 
-    // restart: fresh broker, fresh client, fresh bus (new random sid) on SAME dir
-    const client2 = makeFakeClient();
+    // restart: fresh broker, fresh client, fresh bus (new random sid) on SAME dir.
+    // client2 starts its id counter at 10 so a (buggy) fresh thread/start would
+    // yield thr_11, NOT the persisted thr_1 — making the resume assertion below
+    // discriminating.
+    const client2 = makeFakeClient(10);
     const bus2 = makeFakeBus(); // its sid is a NEW random value — the broker must override it from the store
     const broker2 = new CodexBroker({ bus: bus2, cwd: dir, logger: silent, dataDir: dir, connect: async () => client2, pollIntervalMs: 999999, beatIntervalMs: 999999 });
     await broker2.start();
