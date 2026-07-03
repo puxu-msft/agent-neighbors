@@ -1,0 +1,23 @@
+{
+  "name": "bun-redis-compat",
+  "version": "0.1.0",
+  "description": "A node-redis-compatible createClient over Bun's built-in Bun.RedisClient — zero package load cost on Bun.",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "main": "./index.mjs",
+  "engines": {
+    "bun": ">=1.2.23"
+  },
+  "keywords": [
+    "bun",
+    "redis",
+    "node-redis",
+    "compat",
+    "shim",
+    "RedisClient"
+  ],
+  "license": "MIT",
+  "private": true
+}
