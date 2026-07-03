@@ -103,7 +103,7 @@ async function main() {
     console.log(`[ma-e2e] ✓ created bridge session ${SID} via the public API (enqueued on the rc-bridge engine)`)
 
     // 4. play the broker: claim the MA-enqueued work off the shared engine, spawn a REAL worker.
-    const work = engine.claimWork(60000, Date.now())
+    const work = await engine.claimWork(60000, Date.now())
     if (work?.sessionId !== SID) throw new Error(`expected to claim work for ${SID}, got ${JSON.stringify(work)}`)
     const sdkUrl = `${DATAPLANE_WSS}/v2/session_ingress/ws/${SID}`
     worker = spawnWorker({

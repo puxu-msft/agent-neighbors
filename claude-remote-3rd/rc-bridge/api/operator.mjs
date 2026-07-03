@@ -45,7 +45,7 @@ export async function handleOperator(req, res, ctx) {
   if (pathname === '/_queue-work' && m === 'POST') {
     const { session: sid = `sess_${randomUUID().slice(0, 8)}` } = await readBody(req)
     const work = { id: `work_${randomUUID().slice(0, 8)}`, sessionId: sid }
-    engine.enqueueWork(work)
+    await engine.enqueueWork(work)
     log('·', `queued work ${work.id} → session ${sid}`)
     json(res, 200, { ok: true, work })
     return true

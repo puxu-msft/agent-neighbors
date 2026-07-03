@@ -12,7 +12,9 @@
 import type { MaEvent, PartialMaEvent, ClaudeLine, InboundEvent } from "../core/types";
 import { claudeToMa } from "../cloud-driver/translate";
 
-type Engine = { enqueueWork: (w: { id: string; sessionId: string }) => void };
+// enqueueWork may be sync (memory backend) or async (redis backend); the return value (item id) is
+// unused here. start() awaits it so a redis enqueue completes before status_running is emitted.
+type Engine = { enqueueWork: (w: { id: string; sessionId: string }) => unknown };
 type WorkerBatch = { events?: Array<{ payload?: ClaudeLine }> };
 
 export function createBridgeDriver(opts: {
@@ -29,8 +31,8 @@ export function createBridgeDriver(opts: {
     opts.onEvent({ id: opts.idGen ? opts.idGen("sevt") : "sevt_0", processed_at: opts.now ? opts.now() : null, ...partial });
   };
   return {
-    start({ sessionId }: { sessionId: string }): void {
-      opts.engine.enqueueWork({ id: `work_${sessionId}`, sessionId });
+    async start({ sessionId }: { sessionId: string }): Promise<void> {
+      await opts.engine.enqueueWork({ id: `work_${sessionId}`, sessionId });
       emit({ type: "session.status_running" });
     },
     // The "send" side, symmetric to handleWorkerEvent's receive: forward an inbound MA event to the

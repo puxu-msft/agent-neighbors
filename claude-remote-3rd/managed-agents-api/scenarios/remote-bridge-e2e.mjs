@@ -70,7 +70,7 @@ async function main() {
     const agent = await (await fetch(`${base}/v1/agents`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'a', model: 'claude-opus-4-8' }) })).json()
     const session = await createSession(base, { agent: agent.id, environmentId: env.id }); SID = session.id
     const stream = openEventStream(base, SID, ({ type }) => { seen.push(type); return type === 'session.status_idle' })
-    const work = engine.claimWork(60000, Date.now())
+    const work = await engine.claimWork(60000, Date.now())
     worker = spawnWorker({ claudeBin: CLAUDE, sessionId: SID, sdkUrl: `${DATAPLANE_WSS}/v2/session_ingress/ws/${SID}`, caPath: CERT, token: `sk-ant-si-fake-${randomUUID()}`, epoch: 1, ingressBaseUrl: `https://${HOST}:${DATA_PORT}` })
     await Promise.race([ready.promise, sleep(45000).then(() => Promise.reject(new Error('no sse-open in 45s')))])
     // drive the turn over the PUBLIC events API (remote-client send) — not broker-side ingress.push.

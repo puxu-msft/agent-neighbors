@@ -39,8 +39,8 @@ export async function handleControlPlane(req, res, ctx) {
   // work poll — hand out a queued work item (with a work secret pointing the data plane at us)
   if ((mm = P(/^\/v1\/environments\/([^/]+)\/work\/poll$/)) && m === 'GET') {
     const now = Date.now()
-    engine.reclaimWork(now)              // recover items whose worker died (lease expired) before dispatching
-    const work = engine.claimWork(LEASE_MS, now)
+    await engine.reclaimWork(now)              // recover items whose worker died (lease expired) before dispatching
+    const work = await engine.claimWork(LEASE_MS, now)
     if (!work) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end('') // empty body ⇒ CLI treats as "no work" (report 03 §poll)
@@ -62,8 +62,8 @@ export async function handleControlPlane(req, res, ctx) {
   }
   if ((mm = P(/^\/v1\/environments\/([^/]+)\/work\/([^/]+)\/(ack|stop|heartbeat)$/)) && m === 'POST') {
     await readBody(req)
-    if (mm[3] === 'heartbeat') engine.heartbeatWork(mm[2], LEASE_MS, Date.now())
-    else engine.ackWork(mm[2]) // ack | stop
+    if (mm[3] === 'heartbeat') await engine.heartbeatWork(mm[2], LEASE_MS, Date.now())
+    else await engine.ackWork(mm[2]) // ack | stop
     log('in', `WORK ${mm[3].toUpperCase()} env=${mm[1]} work=${mm[2]}`)
     json(res, 200, mm[3] === 'heartbeat' ? { lease_extended: true, state: 'active' } : { ok: true })
     return true

@@ -40,7 +40,7 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   };
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => void }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void> }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void> }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -293,7 +293,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // is an unsupported config (e.g. a standalone MA server with no broker behind it).
         if (!opts.engine) return ERR(400, "invalid_request_error", "bridge environment requires an injected rc-bridge engine");
         const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
-        driver.start({ sessionId: id });
+        await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
         live.set(id, { kind: "bridge", subscribers, driver });
         return Response.json(obj);
       }
