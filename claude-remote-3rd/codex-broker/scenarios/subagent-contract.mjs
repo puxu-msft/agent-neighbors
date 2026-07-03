@@ -99,6 +99,22 @@ async function run() {
   clearInterval(keepAlive);
   check("parent 'yes' resolves gate to accept", decision?.decision === "accept");
 
+  // a `#`-prefixed reply ref (the form the parent is shown, `[#<ref> …]`) must
+  // also correlate — the relationship normalizes leading `#` + long ids.
+  const gate2 = client.emitServerRequest(100, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/y.ts" });
+  await new Promise((r) => setTimeout(r, 0));
+  parentBox = bus.poll("claude-1");
+  const ask2 = parentBox.messages.find((m) => m.expectsReply && /needs approval/i.test(m.body));
+  parentBox.ack(parentBox.messages.map((m) => m.id));
+  bus.send({ fromId: "claude-1", from: "amber-fox", to: "codex", body: "no", reply_to: `#${ask2.id}` });
+  inbound = bus.poll(CODEX);
+  accepted = await rel.handleInbound(inbound.messages);
+  inbound.ack(accepted);
+  const keepAlive2 = setInterval(() => {}, 5);
+  const decision2 = await gate2;
+  clearInterval(keepAlive2);
+  check("#-prefixed reply ref correlates (normalization)", decision2?.decision === "decline");
+
   // a non-parent sender is rejected
   bus.send({ fromId: "claude-2", from: "blue-jay", to: "codex", body: "hijack attempt" });
   inbound = bus.poll(CODEX);

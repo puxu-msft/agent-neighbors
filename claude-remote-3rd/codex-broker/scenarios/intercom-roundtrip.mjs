@@ -1,15 +1,17 @@
 /**
  * intercom-roundtrip — REAL IntercomBus wire test (Redis-gated).
  *
- * Exercises the actual production path the $0 facade tests skip: a real
- * IntercomBus over a real Redis store, verifying that a gate ask's ref (what
- * IntercomBus.send returns) is the SAME ref the recipient threads a reply
- * against — i.e. that the C1 gate-reply correlation holds on the real wire, not
- * just the in-memory facade.
+ * Exercises the actual production correlation predicate the $0 facade tests
+ * skip: a real IntercomBus over a real Redis store, driving a real
+ * SubagentRelationship, verifying that when the parent replies the way a real
+ * intercom peer does — threading against the **bare shortRef** it is shown —
+ * `handleInbound`'s `gateByReplyRef.has(...)` actually matches and the gate
+ * resolves. (This is the C1 break: a shortRef store key ⨯ the real reply ref.)
  *
- * Gated: needs a reachable Redis. Set the connection via the intercom env
- * (CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND=redis://...) and a namespace
- * (CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=<test-ns>), then run:
+ * Gated: needs a reachable Redis. Set the intercom env then run:
+ *   CODEX_BROKER_REDIS_TEST=1 \
+ *   CLAUDE_PLUGIN_OPTION_STORAGE_BACKEND=redis://127.0.0.1:PORT \
+ *   CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=<test-ns> \
  *   bun scenarios/intercom-roundtrip.mjs
  * Skips at $0 (exit 0) when CODEX_BROKER_REDIS_TEST!=1.
  */
@@ -21,9 +23,14 @@ if (process.env.CODEX_BROKER_REDIS_TEST !== "1") {
 }
 
 const { IntercomBus } = await import("../src/bus/intercom.mjs");
+const { SubagentRelationship } = await import("../src/relationship/subagent.mjs");
+const { CodexSession } = await import("../src/codex/session.mjs");
+const { SERVER_REQUEST } = await import("../src/codex/protocol.mjs");
+const { FakeCodexClient } = await import("./_lib.mjs");
 const { sendMessage } = await import("../../../plugins/intercom/lib/send-core.mjs");
 const { ensureSessionRegistered } = await import("../../../plugins/intercom/lib/identity.mjs");
 const { collectPending } = await import("../../../plugins/intercom/lib/deliver.mjs");
+const { shortRef } = await import("../../../plugins/intercom/lib/store.mjs");
 
 let failures = 0;
 function check(label, cond) {
@@ -37,30 +44,67 @@ async function run() {
   const parentRec = await ensureSessionRegistered(parentSid);
   const parentAlias = parentRec?.alias ?? parentSid;
 
-  const codex = new IntercomBus({ alias: "codex-test" });
-  await codex.register();
+  const bus = new IntercomBus({ alias: "codex-test" });
+  await bus.register();
 
-  // codex sends a gate ask to the parent; capture the ref
-  const receipt = await codex.send({ to: parentSid, body: "[codex needs approval] approve X", expects_reply: true });
-  check("IntercomBus.send returns a structured ref", typeof receipt.ref === "string" && receipt.ref.length > 0);
+  // wire a real relationship over the real bus with a fake codex session
+  const client = new FakeCodexClient({
+    responses: {
+      "thread/start": () => ({ thread: { id: "thr" } }),
+      "turn/start": () => ({ turn: { id: "t1", status: "inProgress" } }),
+      "turn/steer": (p) => ({ turn: { id: p.expectedTurnId } })
+    }
+  });
+  const session = new CodexSession(client, {});
+  await session.start();
+  const rel = new SubagentRelationship({ session, bus, logger: null });
 
-  // the parent polls its inbox and sees the ask with the SAME ref
-  const { messages } = await collectPending(parentSid);
-  const ask = messages.find((m) => /needs approval/.test(m.body ?? ""));
-  check("parent receives the gate ask", !!ask);
-  const seenRef = ask ? ask.id.slice(-6) : null; // shortRef = last 6 of ULID
-  check("ref codex sent == ref parent threads against", seenRef === receipt.ref);
+  // parent sends the first instruction (binds parent), codex-broker ingests it
+  await sendMessage({ from: parentAlias, fromSid: parentSid, to: "codex-test", body: "start work" });
+  let { messages, ack } = await bus.poll();
+  let accepted = await rel.handleInbound(messages);
+  await ack(accepted);
+  check("parent bound over real bus", rel.boundParent != null);
 
-  // parent replies threading against that ref; codex polls and correlates
-  await sendMessage({ from: parentAlias, fromSid: parentSid, to: "codex-test", body: "yes", reply_to: ask.id });
-  const { messages: codexInbox, ack } = await codex.poll();
-  const reply = codexInbox.find((m) => m.replyTo);
-  check("codex sees the reply with a replyTo", !!reply);
-  check("reply threads against the gate ask id", reply?.replyTo === ask.id);
-  check("codex-side shortRef(reply.replyTo) matches the sent ref", reply && reply.replyTo.slice(-6) === receipt.ref);
-  if (reply) await ack([reply.id]);
+  // Codex raises a real approval gate -> relationship sends the parent an ask
+  client.emitServerRequest(50, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/x.ts" });
+  await new Promise((r) => setTimeout(r, 50)); // let the async _askParent send
 
-  console.log(failures === 0 ? "\nINTERCOM-ROUNDTRIP: PASS (real IntercomBus + real Redis)" : `\nFAIL: ${failures}`);
+  // parent polls its inbox and sees the ask; capture the ref the way a real
+  // parent does — the bare shortRef it is shown (deliver renders `#<shortRef>`)
+  const pending = await collectPending(parentSid);
+  const ask = pending.messages.find((m) => /needs approval/.test(m.body ?? ""));
+  check("parent received the gate ask over real bus", !!ask);
+  await pending.commit();
+  const seenRef = ask ? shortRef(ask.id) : null;
+
+  // parent replies threading against that BARE shortRef (real intercom form),
+  // NOT the full ulid — this is exactly what broke C1.
+  await sendMessage({ from: parentAlias, fromSid: parentSid, to: "codex-test", body: "yes go ahead", reply_to: seenRef });
+
+  // codex-broker ingests the reply through the REAL predicate; gate must resolve
+  ({ messages, ack } = await bus.poll());
+  accepted = await rel.handleInbound(messages);
+  await ack(accepted);
+
+  // if the gate resolved to accept, the fake client saw NO steer for the reply
+  // body (it was consumed as a gate answer, not injected as a new instruction)
+  const steerWithYes = client.sent.some((s) => s.method === "turn/steer" && JSON.stringify(s.params).includes("yes go ahead"));
+  check("bare-shortRef reply matched the gate predicate (not injected as steer)", !steerWithYes);
+  check("gate is no longer open after the reply", rel.openGates.size === 0);
+
+  // also test the `#`-prefixed form a parent might copy from the display
+  client.emitServerRequest(51, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/y.ts" });
+  await new Promise((r) => setTimeout(r, 50));
+  const pending2 = await collectPending(parentSid);
+  const ask2 = pending2.messages.find((m) => /needs approval/.test(m.body ?? ""));
+  await pending2.commit();
+  await sendMessage({ from: parentAlias, fromSid: parentSid, to: "codex-test", body: "no", reply_to: `#${shortRef(ask2.id)}` });
+  ({ messages, ack } = await bus.poll());
+  await rel.handleInbound(messages).then(ack);
+  check("#-prefixed reply ref also matched (normalization)", rel.openGates.size === 0);
+
+  console.log(failures === 0 ? "\nINTERCOM-ROUNDTRIP: PASS (real IntercomBus + real Redis + real predicate)" : `\nFAIL: ${failures}`);
   process.exit(failures === 0 ? 0 : 1);
 }
 

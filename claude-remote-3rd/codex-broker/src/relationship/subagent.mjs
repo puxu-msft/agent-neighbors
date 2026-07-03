@@ -20,6 +20,18 @@
 import { EVENT, ACTION } from "../codex/events.mjs";
 import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
 
+/**
+ * Normalize a message ref to intercom's canonical form: strip a leading `#`
+ * (the parent is shown `[#A1B2C3 …]` and may reply with the `#`) and reduce to
+ * the last-6 shortRef (a client may thread against the full ulid). Mirrors
+ * intercom's own `String(replyTo).replace(/^#/,'')` + `shortRef` matching.
+ */
+function normalizeRef(ref) {
+  if (ref == null) return null;
+  const bare = String(ref).replace(/^#/, "");
+  return bare.length > 6 ? bare.slice(-6) : bare;
+}
+
 export class SubagentRelationship {
   /**
    * @param {object} deps  { session, bus, logger }
@@ -60,9 +72,12 @@ export class SubagentRelationship {
         this.logger?.info?.("bound parent", { parent: this.parentAlias });
       }
 
-      // a reply to an open gate?
-      if (msg.replyTo && this.gateByReplyRef.has(msg.replyTo)) {
-        this._answerGateFromParent(msg);
+      // a reply to an open gate? Normalize the ref the way intercom does: the
+      // parent is shown a `#<shortRef>` and may reply with the bare shortRef,
+      // a leading `#`, or (some clients) the full id — key on the last-6 sans #.
+      const replyRef = normalizeRef(msg.replyTo);
+      if (replyRef && this.gateByReplyRef.has(replyRef)) {
+        this._answerGateFromParent(msg, replyRef);
         accepted.push(msg.id);
         continue;
       }
@@ -131,7 +146,7 @@ export class SubagentRelationship {
       wake: true,
       expects_reply: true
     });
-    const ref = receipt?.ref;
+    const ref = normalizeRef(receipt?.ref);
     if (!ref) {
       // could not obtain a correlatable ref — fail safe rather than dangle.
       this.session.resolveGate(event.gateId, null);
@@ -142,10 +157,10 @@ export class SubagentRelationship {
   }
 
   /** Translate the parent's free-text reply into a gate response. */
-  _answerGateFromParent(msg) {
-    const gateId = this.gateByReplyRef.get(msg.replyTo);
+  _answerGateFromParent(msg, replyRef) {
+    const gateId = this.gateByReplyRef.get(replyRef);
     const gate = this.openGates.get(gateId);
-    this.gateByReplyRef.delete(msg.replyTo);
+    this.gateByReplyRef.delete(replyRef);
     this.openGates.delete(gateId);
     if (!gate) return;
 

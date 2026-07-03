@@ -75,6 +75,10 @@ export class IntercomBus {
   async send({ to, body, wake, expects_reply = false, reply_to = null }) {
     const ident = await resolveIdentity(to);
     if (!ident) throw new Error(`codex-broker: unknown recipient ${to}`);
+    // NOTE: this direct post intentionally skips send-core's broadcast/room
+    // branches (never used here) and its messageMaxChars() length guard —
+    // default cap is 0 (unlimited), so no impact unless an operator sets an
+    // intercom message cap, in which case codex->parent messages bypass it.
     const row = {
       id: ulid(),
       ts: new Date().toISOString(),
