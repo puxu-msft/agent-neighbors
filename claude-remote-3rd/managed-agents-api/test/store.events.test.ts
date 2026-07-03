@@ -70,3 +70,26 @@ test("events page correctly from SQLite across many entries (P2-10: no full in-R
   const b = new Store(dir);
   expect(b.listEvents("session_1", { limit: 1000, page: 0 }).length).toBe(250);
 });
+
+test("appendEvent returns the assigned per-session seq (0-based, monotonic)", () => {
+  const s = new Store();
+  expect(s.appendEvent("session_1", ev(0))).toBe(0);
+  expect(s.appendEvent("session_1", ev(1))).toBe(1);
+  expect(s.appendEvent("session_2", ev(0))).toBe(0); // per-session, not global
+  expect(s.appendEvent("session_1", ev(2))).toBe(2);
+});
+
+test("listEventsSince returns events with seq > afterSeq, in order, each carrying its seq", () => {
+  const s = new Store();
+  for (let i = 0; i < 5; i++) s.appendEvent("session_1", ev(i)); // seq 0..4
+  // resume after seq 1 → seq 2,3,4
+  const rows = s.listEventsSince("session_1", 1, 100);
+  expect(rows.map((r) => r.seq)).toEqual([2, 3, 4]);
+  expect(rows.map((r) => r.event.id)).toEqual(["sevt_2", "sevt_3", "sevt_4"]);
+  // limit clamps; negative limit → empty (match listEvents clamp, not SQLite's "unlimited")
+  expect(s.listEventsSince("session_1", 1, 2).map((r) => r.seq)).toEqual([2, 3]);
+  expect(s.listEventsSince("session_1", 1, -1)).toEqual([]);
+  // afterSeq past the end → empty; unknown sid → empty
+  expect(s.listEventsSince("session_1", 99, 100)).toEqual([]);
+  expect(s.listEventsSince("nope", 0, 100)).toEqual([]);
+});

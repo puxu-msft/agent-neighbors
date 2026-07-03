@@ -16,8 +16,8 @@ import { createLogger, newRequestId } from "../../shared/log.mjs";
 // worker events back via ingestWorkerEvent). Discriminated on `kind` so each path's handle is
 // non-optional rather than two parallel maybe-fields.
 type Live =
-  | { kind: "cloud"; session: Session; subscribers: Set<(e: MaEvent) => void> }
-  | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent) => void> };
+  | { kind: "cloud"; session: Session; subscribers: Set<(e: MaEvent, seq: number) => void> }
+  | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent, seq: number) => void> };
 
 // Per-request correlation id, carried implicitly so the error envelope and logs can cite it
 // without threading it through every handler. Set once at the request boundary (see handle()).
@@ -78,9 +78,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (l) {
       if (l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
       const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
-      store.appendEvent(id, term);
+      const termSeq = store.appendEvent(id, term);
       metrics.events_emitted++; // count it like makeSink does (archive/reclaim bypass makeSink)
-      for (const sub of l.subscribers) sub(term); // drain SSE subscribers so streams close deterministically
+      for (const sub of l.subscribers) sub(term, termSeq); // drain SSE subscribers so streams close deterministically
       live.delete(id);
     }
     clearIdle(id);
@@ -268,10 +268,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       store.putSession(obj);
       metrics.sessions_created++;
       log.info("session.create", { sessionId: id, kind: (env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud", environment_id: b.environment_id });
-      const subscribers = new Set<(e: MaEvent) => void>();
+      const subscribers = new Set<(e: MaEvent, seq: number) => void>();
       // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
       const makeSink = () => (e: MaEvent) => {
-        store.appendEvent(id, e);
+        const seq = store.appendEvent(id, e);
         metrics.events_emitted++;
         // Persist status transitions to the durable catalog too (not just the event log), so a
         // restart's reconciliation sees the real last-known status — a cleanly-terminated session
@@ -282,7 +282,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // catalog status stays "idle" — the distinction lives in the event's stop_reason.
         if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
         if (e.type === "session.status_terminated") { obj.status = "terminated"; store.putSession(obj); live.delete(id); }
-        for (const s of subscribers) s(e);
+        for (const s of subscribers) s(e, seq);
         if (e.type === "session.status_terminated") clearIdle(id); else armIdle(id); // idle-reclaim: any event resets, terminal clears
       };
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
@@ -344,9 +344,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             metrics.sse_subscribers--;
             try { ctrl.close(); } catch {}
           };
-          const push = (e: MaEvent) => {
+          const push = (e: MaEvent, seq?: number) => {
             if (closed) return;
-            try { ctrl.enqueue(enc.encode(formatSse(e.type, e))); } catch {}
+            try { ctrl.enqueue(enc.encode(formatSse(e.type, e, seq))); } catch {}
             // When the session terminates, drain this subscriber: stop the heartbeat, deregister, and close the stream so the interval and closure are not retained forever.
             if (e.type === "session.status_terminated") cleanup();
           };
@@ -378,9 +378,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const echoedEvents: MaEvent[] = [];
       for (const ev of events) {
         const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev };
-        store.appendEvent(mm[1], echoed);
+        const echoSeq = store.appendEvent(mm[1], echoed);
         echoedEvents.push(echoed);
-        for (const sub of l.subscribers) sub(echoed);
+        for (const sub of l.subscribers) sub(echoed, echoSeq);
         // Deliver the inbound turn to the executor: cloud → its in-proc Session; bridge → the
         // worker data plane via the driver's injected sink (no-op until the composition wires it).
         if (l.kind === "cloud") await l.session.send(ev);

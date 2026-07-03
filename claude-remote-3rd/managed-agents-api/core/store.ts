@@ -118,11 +118,14 @@ export class Store {
   putSession(s: SessionObj) { this.sessions.set(s.id, s); this.upsert("sessions", s.id, s); }
   getSession(id: string) { return this.sessions.get(id); }
 
-  appendEvent(sid: string, ev: MaEvent) {
+  appendEvent(sid: string, ev: MaEvent): number {
     // seq = next per-sid index, read from the durable table (indexed by PK(sid,seq)) so no in-RAM
     // event array is kept (P2-10). One synchronously-durable INSERT — no whole-catalog rewrite.
+    // Returns the assigned seq: the SSE layer uses it as the wire cursor (id: line) and, in redis
+    // mode, as the Redis Stream entry id (<seq+1>-0). One writer per session, so seq is uncontended.
     const { next } = this.db.query("SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM events WHERE sid = ?").get(sid) as { next: number };
     this.db.query("INSERT INTO events (sid, seq, json) VALUES (?, ?, ?)").run(sid, next, JSON.stringify(ev));
+    return next;
   }
 
   listEvents(sid: string, opts: { limit: number; page: number }): MaEvent[] {
@@ -136,6 +139,17 @@ export class Store {
       .query("SELECT json FROM events WHERE sid = ? ORDER BY seq LIMIT ? OFFSET ?")
       .all(sid, limit, offset) as { json: string }[];
     return rows.map((r) => JSON.parse(r.json) as MaEvent);
+  }
+
+  // Seq-cursored read for SSE reconnect backfill: events with seq > afterSeq, in order, each with its
+  // seq (so the caller can set the wire `id:` line and advance its cursor). Same negative clamp as
+  // listEvents. This is the no-redis reconnect path (redis mode backfills from the Stream via XRANGE).
+  listEventsSince(sid: string, afterSeq: number, limit: number): { seq: number; event: MaEvent }[] {
+    const lim = Math.max(0, limit | 0);
+    const rows = this.db
+      .query("SELECT seq, json FROM events WHERE sid = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(sid, afterSeq, lim) as { seq: number; json: string }[];
+    return rows.map((r) => ({ seq: r.seq, event: JSON.parse(r.json) as MaEvent }));
   }
 
   listAgents({ limit, page }: { limit: number; page: number }): AgentObj[] {
