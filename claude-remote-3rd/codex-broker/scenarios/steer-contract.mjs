@@ -26,9 +26,11 @@ function check(label, cond) {
 async function run() {
   const client = new FakeCodexClient({
     responses: {
-      [METHOD.THREAD_START]: () => ({ threadId: "thr_1" }),
-      [METHOD.TURN_START]: () => ({ turnId: "turn_1" }),
-      [METHOD.TURN_STEER]: (p) => ({ turnId: p.expectedTurnId })
+      // real app-server wire shapes (verified via billed probe): thread/start
+      // -> { thread:{ id } }, turn/start -> { turn:{ id } }, turn/steer -> { turn:{ id } }
+      [METHOD.THREAD_START]: () => ({ thread: { id: "thr_1" } }),
+      [METHOD.TURN_START]: () => ({ turn: { id: "turn_1", status: "inProgress" } }),
+      [METHOD.TURN_STEER]: (p) => ({ turn: { id: p.expectedTurnId } })
     }
   });
   const events = [];
@@ -52,8 +54,8 @@ async function run() {
   check("steer carries expectedTurnId = active turn", steerSent?.params?.expectedTurnId === "turn_1");
   check("steer carries the new text", steerSent?.params?.input?.[0]?.text === "mid-turn steer");
 
-  // turn/completed clears active turn
-  client.emitNotification("turn/completed", { turnId: "turn_1", turn: { status: "completed" } });
+  // turn/completed clears active turn (real shape: { threadId, turn:{ id, status } })
+  client.emitNotification("turn/completed", { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } });
   check("turn/completed clears active turn", session.activeTurnId === null);
 
   // next inject starts a fresh turn (not steer)

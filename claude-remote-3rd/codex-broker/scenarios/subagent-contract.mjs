@@ -28,9 +28,10 @@ function check(label, cond) {
 async function run() {
   const client = new FakeCodexClient({
     responses: {
-      [METHOD.THREAD_START]: () => ({ threadId: "thr_1" }),
-      [METHOD.TURN_START]: () => ({ turnId: "turn_1" }),
-      [METHOD.TURN_STEER]: (p) => ({ turnId: p.expectedTurnId })
+      // real app-server wire shapes (see steer-contract)
+      [METHOD.THREAD_START]: () => ({ thread: { id: "thr_1" } }),
+      [METHOD.TURN_START]: () => ({ turn: { id: "turn_1", status: "inProgress" } }),
+      [METHOD.TURN_STEER]: (p) => ({ turn: { id: p.expectedTurnId } })
     }
   });
   const session = new CodexSession(client, {});

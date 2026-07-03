@@ -95,16 +95,17 @@ export class CodexSession {
         METHOD.TURN_STEER,
         turnSteerParams({ threadId: this.threadId, expectedTurnId: this.activeTurnId, input: text })
       );
-      // steer keeps the same running turn; app-server echoes turnId
-      this.activeTurnId = res.turnId ?? this.activeTurnId;
+      // steer keeps the same running turn; app-server echoes { turnId } or { turn:{id} }
+      this.activeTurnId = res.turnId ?? res.turn?.id ?? this.activeTurnId;
       return this.activeTurnId;
     }
     const res = await this.client.request(
       METHOD.TURN_START,
       turnStartParams({ threadId: this.threadId, input: text, ...turnOverrides })
     );
-    // turn/started notification also sets activeTurnId; set eagerly too.
-    this.activeTurnId = res.turnId ?? this.activeTurnId;
+    // turn/started notification also sets activeTurnId; set eagerly from the
+    // response too. Real app-server returns { turn:{ id } }, not { turnId }.
+    this.activeTurnId = res.turnId ?? res.turn?.id ?? this.activeTurnId;
     return this.activeTurnId;
   }
 
