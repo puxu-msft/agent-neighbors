@@ -11,10 +11,15 @@ export async function handleControlPlane(req, res, ctx) {
   const { pathname, method: m, BASE, DATAPLANE_WSS, engine } = ctx
   const P = (re) => re.exec(pathname)
   let mm
-  // best-effort session-status map on the engine (environments + work-queue are the persisted bar, ADR-013)
-  const sess = (id) => (engine._state.sessions[id] ??= { id, status: 'unknown' })
-  // notifications: account-level preferences + the last push decision (report 04 §push). Default = all off.
-  const notif = (engine._state.notifications ??= { prefs: { feature_preference: { [FEATURE]: { enable_email: false, enable_push: false } } }, lastDecision: null })
+  // best-effort session-status map, now persisted per-write via the engine store (ADR-025). Reads do
+  // NOT persist (no durable placeholder rows); writes ensure-mutate-putSession. ensureSession returns
+  // the live cached session (so an in-place mutation stays observable via _state) or a fresh transient
+  // that putSession will cache + persist.
+  const ensureSession = (id) => engine.getSession(id) ?? { id, status: 'unknown' }
+  // notifications: account-level preferences + the last push decision (report 04 §push). Default = all
+  // off. DEFAULT_NOTIF is a FACTORY (never a shared constant) so a write can't alias/pollute the all-off
+  // default; a read falls back to a fresh default without persisting it.
+  const DEFAULT_NOTIF = () => ({ prefs: { feature_preference: { [FEATURE]: { enable_email: false, enable_push: false } } }, lastDecision: null })
 
   // register environment
   if (pathname === '/v1/environments/bridge' && m === 'POST') {
@@ -78,17 +83,17 @@ export async function handleControlPlane(req, res, ctx) {
   if (pathname === '/v1/sessions' && m === 'POST') {
     const body = await readBody(req)
     const id = body.id || `sess_${randomUUID().slice(0, 8)}`
-    sess(id).status = 'created'
+    const s = ensureSession(id); s.status = 'created'; engine.putSession(s)
     log('in', `CREATE session → ${id}  source=${body.source} title=${body.title ?? '∅'}`, body)
     json(res, 200, { id })
     return true
   }
   if ((mm = P(/^\/v1\/sessions\/([^/]+)$/)) && m === 'GET') {
-    json(res, 200, { id: mm[1], status: sess(mm[1]).status })
+    json(res, 200, { id: mm[1], status: engine.getSession(mm[1])?.status ?? 'unknown' })
     return true
   }
   if ((mm = P(/^\/v1\/sessions\/([^/]+)\/archive$/)) && m === 'POST') {
-    sess(mm[1]).status = 'archived'
+    const s = ensureSession(mm[1]); s.status = 'archived'; engine.putSession(s)
     log('in', `ARCHIVE session ${mm[1]}`)
     json(res, 200, { ok: true })
     return true
@@ -96,17 +101,19 @@ export async function handleControlPlane(req, res, ctx) {
 
   // notification preferences — the account's push/email toggles the server consults (report 04 §push)
   if (pathname === '/api/claude_code/notification/preferences' && m === 'GET') {
-    json(res, 200, { preferences: notif.prefs, push_reachability: { has_active_channel: false, platforms: [] } })
+    json(res, 200, { preferences: (engine.getNotifications() ?? DEFAULT_NOTIF()).prefs, push_reachability: { has_active_channel: false, platforms: [] } })
     return true
   }
   if (pathname === '/api/claude_code/notification/preferences' && m === 'PUT') {
     const body = await readBody(req)
     // Accept only a well-formed bundle (must carry feature_preference); else keep the old prefs, so
-    // a malformed PUT can't poison the chain decidePush reads. (report 04 also lists `bogosort`; only
+    // a malformed PUT can't poison the chain decidePush reads. A rejected PUT is a true no-op — it does
+    // NOT persist (no default row materialized on bad input). (report 04 also lists `bogosort`; only
     // code_requires_action is modeled here — the §push scope.)
-    if (body?.preferences?.feature_preference) notif.prefs = body.preferences
+    const n = engine.getNotifications() ?? DEFAULT_NOTIF()
+    if (body?.preferences?.feature_preference) { n.prefs = body.preferences; engine.putNotifications(n) }
     else logger.warn('notif_prefs.rejected_malformed', { reason: 'no feature_preference; kept prior prefs' })
-    json(res, 200, { preferences: notif.prefs })
+    json(res, 200, { preferences: n.prefs })
     return true
   }
 
@@ -115,9 +122,13 @@ export async function handleControlPlane(req, res, ctx) {
   // (it never pushes directly) is observable via _state. Mirror idle/running/requires_action.
   if ((mm = P(/^\/v1\/sessions\/([^/]+)\/worker_status$/)) && m === 'PUT') {
     const body = await readBody(req)
-    const decision = decidePush(body.worker_status, notif.prefs)
-    if (['idle', 'running', 'requires_action', 'archived'].includes(body.worker_status)) sess(mm[1]).status = body.worker_status
-    notif.lastDecision = { sessionId: mm[1], pending_action: body.pending_action ?? null, ...decision }
+    const n = engine.getNotifications() ?? DEFAULT_NOTIF()
+    const decision = decidePush(body.worker_status, n.prefs)
+    if (['idle', 'running', 'requires_action', 'archived'].includes(body.worker_status)) {
+      const s = ensureSession(mm[1]); s.status = body.worker_status; engine.putSession(s)
+    }
+    n.lastDecision = { sessionId: mm[1], pending_action: body.pending_action ?? null, ...decision }
+    engine.putNotifications(n)
     log('in', `WORKER STATUS ${mm[1]} → ${body.worker_status}  push=${decision.push} email=${decision.email}`)
     json(res, 200, { ...decision, pending_action: body.pending_action ?? null })
     return true

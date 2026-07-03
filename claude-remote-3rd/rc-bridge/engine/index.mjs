@@ -10,7 +10,8 @@ import { createLogger } from "../../shared/log.mjs";
 const log = createLogger("rc-bridge.engine");
 
 export function createEngine(dataDir, opts = {}) {
-  const { state, save } = createStore(dataDir);
+  const store = createStore(dataDir);
+  const { state, save } = store;
   const queue = createWorkQueue(opts);
 
   // Queue durability differs by backend. memory: the file store owns it — resume from disk and
@@ -54,9 +55,17 @@ export function createEngine(dataDir, opts = {}) {
   };
 
   return {
-    registerEnvironment(env) { state.environments[env.id] = env; save(); },
-    getEnvironment(id) { return state.environments[id]; },
-    deleteEnvironment(id) { delete state.environments[id]; save(); },
+    // env/session/notification persistence is now per-write (store single-row upsert), no longer riding
+    // on save() — save() only persists the queue mirror (ADR-025). getEnvironment/getSession return the
+    // live write-through-cache reference, so an in-place mutation stays observable via _state.
+    registerEnvironment(env) { return store.putEnvironment(env); },
+    getEnvironment(id) { return store.getEnvironment(id); },
+    deleteEnvironment(id) { return store.deleteEnvironment(id); },
+
+    putSession(s) { return store.putSession(s); },
+    getSession(id) { return store.getSession(id); },
+    putNotifications(n) { return store.putNotifications(n); },
+    getNotifications() { return store.getNotifications(); },
 
     enqueueWork(item) { return mutate(() => queue.enqueue(item)); },
     claimWork(leaseMs, now) { return mutate(() => queue.claim(leaseMs, now)); },

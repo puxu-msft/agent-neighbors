@@ -40,6 +40,28 @@ test("a CLAIMED item survives a restart and is reclaimable cross-instance (worke
   expect(b.claimWork(1000, 2000)?.id).toBe("w5");    // re-claimable from the restarted server
 });
 
+test("engine persists a session across restart (deterministic, per-write)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rcb-engine-"));
+
+  const a = createEngine(dir);
+  a.putSession({ id: "sess_1", status: "created" });
+
+  const b = createEngine(dir); // restart
+  expect(b.getSession("sess_1")?.status).toBe("created");
+  expect(b._state.sessions.sess_1.status).toBe("created"); // observable on the operator surface
+});
+
+test("engine persists notifications across restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rcb-engine-"));
+
+  const a = createEngine(dir);
+  a.putNotifications({ prefs: { p: 1 }, lastDecision: { sessionId: "sess_1", push: true } });
+
+  const b = createEngine(dir); // restart
+  expect(b.getNotifications()?.lastDecision?.sessionId).toBe("sess_1");
+  expect(b._state.notifications.prefs.p).toBe(1);
+});
+
 // ── Redis backend variant (skip when Redis unreachable, so CI without Redis stays green) ──
 let redisUp = false;
 try { await getRedisClient(); redisUp = true; } catch { redisUp = false; }
