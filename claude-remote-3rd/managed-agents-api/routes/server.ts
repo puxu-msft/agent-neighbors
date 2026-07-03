@@ -10,7 +10,6 @@ import { existsSync, accessSync, constants } from "node:fs";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
 import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive } from "../events/fanout";
-import { streamKey } from "../events/config";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the

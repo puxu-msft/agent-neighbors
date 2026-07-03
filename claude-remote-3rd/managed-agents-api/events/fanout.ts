@@ -45,12 +45,14 @@ export function makeEmit(store: Store, redisEnabled: () => boolean) {
   return function emit(sid: string, event: MaEvent): number {
     const seq = store.appendEvent(sid, event);
     if (redisEnabled()) {
+      const terminal = event.type === "session.status_terminated";
       const prev = tails.get(sid) ?? Promise.resolve();
       const next = prev.then(async () => {
         const c = await getRedisClient();
         await c.sendCommand(["XADD", streamKey(sid), "MAXLEN", "~", String(STREAM_MAXLEN), `${seq + 1}-0`, "d", JSON.stringify(event)]);
         await c.sendCommand(["PUBLISH", WAKE_CHANNEL, sid]);
-      }).catch((e) => log.warn("emit.publish_failed", { sid, seq, err: String(e) }));
+      }).catch((e) => log.warn("emit.publish_failed", { sid, seq, err: String(e) }))
+        .finally(() => { if (terminal && tails.get(sid) === next) tails.delete(sid); }); // session is done → free its chain entry
       tails.set(sid, next);
     }
     return seq;
