@@ -22,7 +22,7 @@ managed-agents-api 的会话运行态假设「**本进程拥有全部会话**」
 ## 何时才值得做（触发条件）
 
 - managed-agents-api **多副本**部署时**必须**做，否则会话归属 + reconcile 误杀直接破坏正确性；
-- 这是 [redis-sse-event-fanout.md](redis-sse-event-fanout.md) 的配套项——事件扇出解决「消息送达」，本项解决「会话归属与生命周期」，多副本要两个都做才闭环。
+- 这是 **SSE 事件扇出（已实现，见 [ADR-025](../decisions/2026-07-03-managed-agents-api-redis-sse.md)）的配套项**——事件扇出解决「消息送达 + 跨副本订阅 + 重连回放」，本项解决「会话归属与生命周期」（POST 驱动、terminate、idle、catalog GET 的 owner 归属），是多副本闭环剩下的一半。ADR-025 已埋下最小存活标记（`ma:live` + owner beat），本项把它扩成完整归属/reclaim/转移。
 
 单副本下**完全不必做**（现逻辑正确且简单）。
 

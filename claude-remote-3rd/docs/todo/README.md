@@ -11,13 +11,13 @@
 ## 已实现（已移出本清单）
 
 - **工作队列 → Redis**（原 `redis-work-queue.md`，已删）：rc-bridge 的 lease-reclaim 工作队列做成可插拔端口，opt-in Redis（List + ZSET + Lua），内存仍默认。权威记录 [ADR-024](../decisions/2026-07-03-rc-bridge-redis-work-queue.md) + 端口契约 [work-queue/contract.md](../../rc-bridge/engine/work-queue/contract.md)。**产出可复用的 in-repo Redis 基础设施** [rc-bridge/redis/conn.mjs](../../rc-bridge/redis/conn.mjs) + [vendor/bun-redis-compat](../../rc-bridge/vendor/bun-redis-compat/)，下面几项若落地可直接复用。
+- **SSE 实时事件 → Redis**（原 `redis-sse-event-fanout.md`，已删）：managed-agents 的 SSE 实时事件迁到 per-session Redis Stream（跨副本扇出 + 经 relay 跨副本订阅 + `Last-Event-ID` 重连），SQLite 仍是耐久归档。opt-in `MA_REDIS_URL`。权威记录 [ADR-025](../decisions/2026-07-03-managed-agents-api-redis-sse.md) + 契约 [events/contract.md](../../managed-agents-api/events/contract.md)。产出 [shared/redis/conn.mjs](../../shared/redis/conn.mjs) + [shared/vendor/bun-redis-compat](../../shared/vendor/bun-redis-compat/)。**剩下的一半（会话归属）见下 session-lifecycle**。
 
 ## 候选清单（待评估，按价值/风险比排序）
 
 | 优先级 | 候选 | 类别 | 一句话 |
 |---|---|---|---|
-| ⭐⭐⭐ | [redis-sse-event-fanout.md](redis-sse-event-fanout.md) | 并发 | managed-agents 的 SSE 事件扇出从进程内 `Set<fn>` 换 Redis Stream/pubsub，跨进程推送 + 重连回放统一 |
-| ⭐⭐ | [redis-session-lifecycle.md](redis-session-lifecycle.md) | 并发 | `live`/`idleTimers`/reconcile 的会话归属与 idle 判定改成分布式租约 |
+| ⭐⭐ | [redis-session-lifecycle.md](redis-session-lifecycle.md) | 并发 | `live`/`idleTimers`/reconcile 的会话归属与 idle 判定改成分布式租约（SSE 扇出 ADR-025 的配套后半，已埋 `ma:live` 最小存活标记） |
 | ⭐ | [redis-engine-store-kv.md](redis-engine-store-kv.md) | 持久化 | rc-bridge engine store 的整树全量落盘换 Redis HASH 单键写（现可复用工作队列的 redis 基础设施） |
 
 ## 明确不建议动（已评估否决）

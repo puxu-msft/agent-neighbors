@@ -37,5 +37,5 @@ const port = Number(process.env.PORT ?? "8787");
 // Bind loopback by default (Bun.serve defaults to all interfaces); set MA_BIND=0.0.0.0 to expose.
 const hostname = process.env.MA_BIND ?? "127.0.0.1";
 const server = Bun.serve({ port, hostname, fetch: app.fetch });
-installLifecycle({ logger: log, shutdown: async () => { server.stop(true); app.shutdown(); } });
+installLifecycle({ logger: log, shutdown: async () => { server.stop(true); await app.shutdown(); } });
 console.log(`managed-agents local backend on http://${hostname}:${port}  (claude: ${claudeArgv[0]})`);

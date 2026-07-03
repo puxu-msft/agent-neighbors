@@ -14,6 +14,7 @@ The Managed Agents API (`/v1/agents`, `/v1/sessions`, `/v1/sessions/{id}/events�
 |---|---|
 | `src/` | The local MA-compatible server (TypeScript, Bun) |
 | `remote-client/` | Pure-HTTP "remote client" lib (create + events-stream SSE + send) — the claude.ai/code side; drives a session over the public surface |
+| `events/` | Opt-in real-time SSE on Redis Streams (`fanout.ts` emit + per-replica pump + relay; `config.ts`; `contract.md`) — cross-replica fanout/subscribe/reconnect; SQLite stays the archive (ADR-025) |
 | `test/` | Unit (translation, store, sse) + E2E (raw-HTTP + official-SDK full-turn) + skippable live tests |
 | `docs/` | Design spec + the original implementation plan |
 | `reverse-engineering/` | Protocol report + extraction script (raw data stays local-only in `refs/`) |
@@ -52,6 +53,8 @@ Persistence is **on by default** (embedded SQLite, [`ADR-023`](../docs/decisions
 | `MA_IDLE_MS` | `1800000` (30m) | Idle cloud sessions are reclaimed after this; `=0` disables |
 | `CCM_CLAUDE_ARGV` | `claude …` | JSON array launcher for the local model channel (operator-supplied) |
 | `MA_MAX_BODY_BYTES` / `MA_MAX_EVENT_BATCH` / `MA_MAX_SESSIONS` / `MA_MAX_SSE` | `1048576` / `256` / `1000` / `1000` | DoS/footgun guards |
+| `MA_REDIS_URL` | — | **Opt-in real-time SSE on Redis** ([`ADR-025`](../docs/decisions/2026-07-03-managed-agents-api-redis-sse.md)). Set → SSE events flow through per-session Redis Streams (cross-replica fanout + cross-replica subscribe + `Last-Event-ID` reconnect); SQLite stays the durable archive. Unset → in-process fanout, single-replica (default, zero redis). Independent of rc-bridge's `RC_REDIS_URL` |
+| `MA_STREAM_MAXLEN` / `MA_LIVE_TTL_S` / `MA_MARKER_BEAT_MS` / `MA_PUMP_POLL_MS` | `10000` / `45` / `15000` / `2000` | Redis-mode tunables (Stream retention, liveness marker TTL + beat, pump poll). See [`events/contract.md`](events/contract.md) |
 | `SHUTDOWN_GRACE_MS` | `5000` | Graceful-shutdown force-exit deadline |
 
 **Probes:** `GET /healthz` = liveness (process up); `GET /readyz` = readiness (returns `503` unless `claude` is resolvable on `PATH` and the data dir is writable). Gate traffic on `/readyz`, restart on `/healthz`.
