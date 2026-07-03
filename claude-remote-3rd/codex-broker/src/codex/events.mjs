@@ -23,9 +23,10 @@ export const EVENT = Object.freeze({
 
 /** Neutral action types for a requires-action gate (no method names leak). */
 export const ACTION = Object.freeze({
-  APPROVAL: "approval", // command / file-change / permissions approval
-  USER_INPUT: "user-input", // request_user_input
-  ELICITATION: "elicitation" // mcp elicitation
+  APPROVAL: "approval", // command / file-change approval -> { decision }
+  PERMISSIONS: "permissions", // permission escalation -> { permissions, scope }
+  USER_INPUT: "user-input", // request_user_input -> { answers:{ [qid]: {...} } }
+  ELICITATION: "elicitation" // mcp elicitation -> { action }
 });
 
 import { NOTIFY, SERVER_REQUEST } from "./protocol.mjs";
@@ -90,8 +91,9 @@ function actionTypeFor(method) {
   switch (method) {
     case SERVER_REQUEST.COMMAND_EXECUTION_APPROVAL:
     case SERVER_REQUEST.FILE_CHANGE_APPROVAL:
-    case SERVER_REQUEST.PERMISSIONS_APPROVAL:
       return ACTION.APPROVAL;
+    case SERVER_REQUEST.PERMISSIONS_APPROVAL:
+      return ACTION.PERMISSIONS;
     case SERVER_REQUEST.TOOL_REQUEST_USER_INPUT:
       return ACTION.USER_INPUT;
     case SERVER_REQUEST.MCP_ELICITATION:

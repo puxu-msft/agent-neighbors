@@ -19,6 +19,7 @@ import {
   SERVER_REQUEST,
   isServerRequestMethod
 } from "./src/codex/protocol.mjs";
+import { classifyServerRequest, ACTION } from "./src/codex/events.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -95,6 +96,24 @@ check(
   userInputResult({ q1: ["a", "b"] }).answers.q1.answers.length === 2
 );
 
+// permissions is a distinct neutral action (not folded into APPROVAL) so the
+// relationship answers it with a { permissions } envelope, not { decision } (M1);
+// user-input keys by the real question id, not a literal "answer" (M2).
+check(
+  "permissions gate classifies to its own neutral action (M1)",
+  classifyServerRequest({ id: 1, method: SERVER_REQUEST.PERMISSIONS_APPROVAL, params: {} }).actionType === ACTION.PERMISSIONS
+);
+check(
+  "command/file approval classifies to approval action",
+  classifyServerRequest({ id: 2, method: SERVER_REQUEST.FILE_CHANGE_APPROVAL, params: {} }).actionType === ACTION.APPROVAL
+);
+check(
+  "requires-action descriptor carries raw params (for question ids — M2)",
+  Array.isArray(
+    classifyServerRequest({ id: 3, method: SERVER_REQUEST.TOOL_REQUEST_USER_INPUT, params: { questions: [{ id: "q7" }] } }).raw.questions
+  )
+);
+
 // ---- Tier 2: session state machine (delegate to scenario) ------------------
 
 console.log("\nTier 2 — session state machine + gate lifecycle");
@@ -118,6 +137,14 @@ const subScen = spawnSync("bun", ["scenarios/subagent-contract.mjs"], { cwd: imp
 process.stdout.write(indent(subScen.stdout ?? ""));
 if (subScen.stderr) process.stderr.write(subScen.stderr);
 check("subagent-contract scenario passes", subScen.status === 0);
+
+// ---- Tier 5: real IntercomBus wire (Redis-gated; skips at $0) --------------
+
+console.log("\nTier 5 — real IntercomBus wire (Redis-gated)");
+const rtScen = spawnSync("bun", ["scenarios/intercom-roundtrip.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(rtScen.stdout ?? ""));
+if (rtScen.stderr) process.stderr.write(rtScen.stderr);
+check("intercom-roundtrip passes or skips", rtScen.status === 0);
 
 function indent(text) {
   return text

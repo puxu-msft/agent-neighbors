@@ -18,13 +18,13 @@
  *     a successful handoff — giving at-least-once (dup-possible) semantics that
  *     never drop a peer message.
  */
-import { sendMessage } from "../../../../plugins/intercom/lib/send-core.mjs";
-import { ensureSessionRegistered, writeSelf } from "../../../../plugins/intercom/lib/identity.mjs";
+import { ensureSessionRegistered, writeSelf, resolveIdentity } from "../../../../plugins/intercom/lib/identity.mjs";
 import { claimAlias } from "../../../../plugins/intercom/lib/alias-claim.mjs";
 import { beat } from "../../../../plugins/intercom/lib/heartbeat.mjs";
 import { onlineAliases } from "../../../../plugins/intercom/lib/sessions.mjs";
 import { getMessageStore, assertBackendReady } from "../../../../plugins/intercom/lib/storage/index.mjs";
 import { ulid } from "../../../../plugins/intercom/lib/ulid.mjs";
+import { shortRef } from "../../../../plugins/intercom/lib/store.mjs";
 
 const INBOX_NEW = (sid) => ({ kind: "inbox", sid, box: "new" });
 
@@ -64,19 +64,31 @@ export class IntercomBus {
   }
 
   /**
-   * Send from the Codex peer to another peer (alias or sid). Returns intercom's
-   * text receipt. wake defaults are intercom's (directed p2p -> wake:true).
+   * Send a directed message from the Codex peer to another peer (alias or sid).
+   * Returns { ref } where ref = shortRef(messageId) — the same ref the recipient
+   * sees and threads a reply against (deliver.mjs uses shortRef(m.id)). We post
+   * directly (minting our own ulid) rather than via sendMessage so the ref is
+   * machine-available; codex-broker only ever sends directed p2p, so the
+   * broadcast/room branches of sendMessage are not needed, and self-skip (a
+   * send-time guard we never trip) / online (a cosmetic receipt) are not lost.
    */
   async send({ to, body, wake, expects_reply = false, reply_to = null }) {
-    return sendMessage({
+    const ident = await resolveIdentity(to);
+    if (!ident) throw new Error(`codex-broker: unknown recipient ${to}`);
+    const row = {
+      id: ulid(),
+      ts: new Date().toISOString(),
       from: this.alias,
-      fromSid: this.sid,
-      to,
-      body,
-      reply_to,
-      expects_reply,
-      wake
-    });
+      from_sid: this.sid,
+      to: ident.alias,
+      body: body ?? "",
+      reply_to
+    };
+    if (expects_reply) row.expects_reply = true;
+    // directed p2p defaults to wake:true; an explicit wake (incl. false) wins.
+    if (wake == null ? true : !!wake) row.wake = true;
+    await getMessageStore().post({ kind: "inbox", sid: ident.sid, box: "new" }, row);
+    return { ref: shortRef(row.id), id: row.id, to: ident.alias };
   }
 
   /**

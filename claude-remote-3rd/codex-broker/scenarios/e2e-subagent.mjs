@@ -74,9 +74,11 @@ async function run() {
   await waitFor(() => seen.some((e) => e.kind === EVENT.TURN_COMPLETED), 60_000);
   check("turn completed", seen.some((e) => e.kind === EVENT.TURN_COMPLETED));
 
-  // (c) assistant output reached the parent
+  // (c) assistant output reached the parent — a real assistant message, not
+  // just the "[codex turn completed]" status marker.
   const parentBox = bus.poll("parent");
-  check("assistant output flowed to parent", parentBox.messages.some((m) => m.body && m.body.length > 0));
+  const assistantMsgs = parentBox.messages.filter((m) => m.body && !/^\[codex turn /.test(m.body));
+  check("real assistant output flowed to parent", assistantMsgs.length > 0);
   console.log("parent received:", parentBox.messages.map((m) => JSON.stringify(m.body)).join(" | "));
 
   await session.close();

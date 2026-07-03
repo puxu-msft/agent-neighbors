@@ -63,7 +63,7 @@ export class InMemoryBus {
       expectsReply: expects_reply
     };
     this.inboxes.get(dest).push(msg);
-    return { id: msg.id, to: dest };
+    return { ref: msg.id, id: msg.id, to: dest };
   }
 
   /** Pull unread for `peerId`. ack(ids) removes claimed messages. */

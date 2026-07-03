@@ -70,9 +70,9 @@ CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real codex 
 bun src/bin.mjs --alias codex --cwd /path/to/repo        # run the daemon
 ```
 
-The billed E2E was verified end to end: parent SendMessage → `turn/start`, mid-turn `turn/steer` accepted while running, assistant `"READY"` flowed back to the parent over the bus.
+The billed E2E was verified end to end: parent SendMessage → `turn/start`, mid-turn `turn/steer` accepted while running, assistant `"READY"` flowed back to the parent over an **in-memory** bus loopback. The **intercom** adapter's wire (send-ref threading — on which the parent-answered-gate correlation depends — and per-message claim) is verified by the Redis-gated `scenarios/intercom-roundtrip.mjs`.
 
-billed E2E 已端到端验证：父 SendMessage → `turn/start`、运行中 mid-turn `turn/steer` 被接受、助手 `"READY"` 经 bus 回流到父。
+billed E2E 已端到端验证：父 SendMessage → `turn/start`、运行中 mid-turn `turn/steer` 被接受、助手 `"READY"` 经**内存** bus loopback 回流到父。**intercom** adapter 的 wire（send-ref threading——父应答闸门关联所依赖——与逐条 claim）由 Redis-gated 的 `scenarios/intercom-roundtrip.mjs` 验证。
 
 ## Not done (seams kept) / 未做（留接缝）
 

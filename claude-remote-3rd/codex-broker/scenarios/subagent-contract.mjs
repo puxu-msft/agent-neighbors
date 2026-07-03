@@ -77,20 +77,26 @@ async function run() {
   check("assistant output forwarded to parent", parentBox.messages.some((m) => m.body === "done thinking"));
   parentBox.ack(parentBox.messages.map((m) => m.id));
 
-  // Codex raises a file-change approval gate -> parent gets an expects_reply ask
+  // Codex raises a file-change approval gate -> parent gets an expects_reply ask.
+  // _askParent is async (it awaits bus.send to learn the real reply ref), so let
+  // the microtasks drain before polling the parent's box.
   const gatePromise = client.emitServerRequest(99, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/x.ts" });
+  await new Promise((r) => setTimeout(r, 0));
   parentBox = bus.poll("claude-1");
   const ask = parentBox.messages.find((m) => m.expectsReply && /needs approval/i.test(m.body));
   check("gate surfaced to parent as expects_reply", !!ask);
-  check("gate ask carries a reply ref", !!ask?.replyTo);
   parentBox.ack(parentBox.messages.map((m) => m.id));
 
-  // parent replies "yes" referencing the gate -> gate resolves to accept
-  bus.send({ fromId: "claude-1", from: "amber-fox", to: "codex", body: "yes go ahead", reply_to: ask.replyTo });
+  // parent replies "yes", threading against the ask's own id (intercom
+  // convention: reply_to = the ref of the message being replied to). The
+  // relationship correlates on the ref bus.send returned for that ask.
+  bus.send({ fromId: "claude-1", from: "amber-fox", to: "codex", body: "yes go ahead", reply_to: ask.id });
   inbound = bus.poll(CODEX);
   accepted = await rel.handleInbound(inbound.messages);
   inbound.ack(accepted);
+  const keepAlive = setInterval(() => {}, 5);
   const decision = await gatePromise;
+  clearInterval(keepAlive);
   check("parent 'yes' resolves gate to accept", decision?.decision === "accept");
 
   // a non-parent sender is rejected

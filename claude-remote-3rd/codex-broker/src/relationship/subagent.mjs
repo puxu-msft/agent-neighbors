@@ -18,7 +18,7 @@
  * about intercom (only the bus port) — it is the composition seam.
  */
 import { EVENT, ACTION } from "../codex/events.mjs";
-import { approvalResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
+import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
 
 export class SubagentRelationship {
   /**
@@ -124,14 +124,21 @@ export class SubagentRelationship {
       this.session.resolveGate(event.gateId, null);
       return;
     }
-    const ref = `gate:${event.gateId}`;
-    this.openGates.set(event.gateId, { actionType: event.actionType });
-    this.gateByReplyRef.set(ref, event.gateId);
-    await this._toParent(`[codex needs ${event.actionType}] ${event.prompt}\n(reply to this message to answer; ref ${ref})`, {
+    // Correlate on the REAL message ref the bus returns: the parent threads its
+    // reply against the ref it sees (shortRef of the gate message id), NOT a
+    // synthetic string. Store the gate params too, for building the response.
+    const receipt = await this._toParent(`[codex needs ${event.actionType}] ${event.prompt}\n(reply to this message to answer)`, {
       wake: true,
-      expects_reply: true,
-      reply_to: ref
+      expects_reply: true
     });
+    const ref = receipt?.ref;
+    if (!ref) {
+      // could not obtain a correlatable ref — fail safe rather than dangle.
+      this.session.resolveGate(event.gateId, null);
+      return;
+    }
+    this.openGates.set(event.gateId, { actionType: event.actionType, raw: event.raw });
+    this.gateByReplyRef.set(ref, event.gateId);
   }
 
   /** Translate the parent's free-text reply into a gate response. */
@@ -148,12 +155,22 @@ export class SubagentRelationship {
     let result;
     switch (gate.actionType) {
       case ACTION.APPROVAL:
+        // command / file-change approvals answer with { decision }
         result = approvalResult(affirmative ? "accept" : "decline");
         break;
-      case ACTION.USER_INPUT:
-        // pass the parent's whole reply back as the single answer set
-        result = userInputResult({ answer: [msg.body ?? ""] });
+      case ACTION.PERMISSIONS:
+        // permission escalation answers with a { permissions, scope } profile;
+        // grant only when affirmative, and only the requested profile (no
+        // broadening here — least privilege), else an empty (deny) profile.
+        result = affirmative ? permissionsResult(gate.raw?.permissions ?? gate.raw?.profile ?? {}, "turn") : permissionsResult({}, "turn");
         break;
+      case ACTION.USER_INPUT: {
+        // key answers by the real question id(s) from the request params.
+        const questions = gate.raw?.questions ?? [];
+        const qid = questions[0]?.id ?? "answer";
+        result = userInputResult({ [qid]: [msg.body ?? ""] });
+        break;
+      }
       case ACTION.ELICITATION:
         result = elicitationResult(affirmative ? "accept" : "decline");
         break;
