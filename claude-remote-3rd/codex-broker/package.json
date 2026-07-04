@@ -5,6 +5,11 @@
   "description": "Drive Codex as a subagent from Claude with bidirectional SendMessage. Three orthogonal axes: transport driver (codex app-server), pluggable message bus (intercom-Redis first adapter), relationship mode (subagent first). Self-contained, not bound to intercom.",
   "scripts": {
     "test": "bun test",
-    "selfcheck": "bun test-selfcheck.mjs"
+    "selfcheck": "bun test-selfcheck.mjs",
+    "mcp": "bun src/mcp/server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.4.3"
   }
 }

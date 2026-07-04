@@ -234,6 +234,14 @@ process.stdout.write(indent(mcpToolsScen.stdout ?? ""));
 if (mcpToolsScen.stderr) process.stderr.write(mcpToolsScen.stderr);
 check("mcp-tools-contract scenario passes", mcpToolsScen.status === 0);
 
+// ---- Tier 17: MCP server wiring (tool registration + async reaper) ---------
+
+console.log("\nTier 17 — MCP server wiring (6-tool registration, zod schema, teardown-before-exit)");
+const mcpServerScen = spawnSync("bun", ["scenarios/mcp-server-smoke.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(mcpServerScen.stdout ?? ""));
+if (mcpServerScen.stderr) process.stderr.write(mcpServerScen.stderr);
+check("mcp-server-smoke scenario passes", mcpServerScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "codex": {
+      "command": "bun",
+      "args": ["claude-remote-3rd/codex-broker/src/mcp/server.mjs"],
+      "env": {
+        "CODEX_MCP_CWD": "${CLAUDE_PROJECT_DIR}"
+      }
+    }
+  }
+}
