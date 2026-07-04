@@ -28,6 +28,7 @@ import {
   turnStartParams,
   turnSteerParams,
   turnInterruptParams,
+  threadNameSetParams,
   safeDefaultResponse
 } from "./protocol.mjs";
 import {
@@ -129,6 +130,22 @@ export class CodexSession {
       await this.client.request(METHOD.TURN_INTERRUPT, turnInterruptParams({ threadId: this.threadId, turnId }));
     } finally {
       this._rejectAllGates("turn interrupted");
+    }
+  }
+
+  /**
+   * Name the thread on the app-server (best-effort). The broker uses the bound
+   * parent's alias so `codex resume` / other clients see who owns the thread. A
+   * failure is logged and swallowed — naming must never break the thread.
+   */
+  async setName(name) {
+    if (!this.threadId || !name) return false;
+    try {
+      await this.client.request(METHOD.THREAD_NAME_SET, threadNameSetParams({ threadId: this.threadId, name }));
+      return true;
+    } catch (error) {
+      this.logger?.warn?.("thread/name/set failed (ignored)", { threadId: this.threadId, error: String(error) });
+      return false;
     }
   }
 

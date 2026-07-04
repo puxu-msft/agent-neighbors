@@ -194,6 +194,14 @@ process.stdout.write(indent(closeScen.stdout ?? ""));
 if (closeScen.stderr) process.stderr.write(closeScen.stderr);
 check("close-lifecycle scenario passes", closeScen.status === 0);
 
+// ---- Tier 12: thread naming (alias round-trip to app-server) ----------------
+
+console.log("\nTier 12 — thread naming (thread/name/set alias round-trip)");
+const nameScen = spawnSync("bun", ["scenarios/name-set-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(nameScen.stdout ?? ""));
+if (nameScen.stderr) process.stderr.write(nameScen.stderr);
+check("name-set-contract scenario passes", nameScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

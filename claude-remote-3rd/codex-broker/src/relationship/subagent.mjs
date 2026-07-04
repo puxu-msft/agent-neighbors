@@ -33,6 +33,7 @@ export class SubagentRelationship {
 
     this.parentAlias = null; // the single bound parent (alias/id we reply to)
     this.parentId = null;
+    this._namedThread = false; // one-shot: name the thread once, after first bind
 
     /** gateId -> { actionType } awaiting a parent reply (correlation). */
     this.openGates = new Map();
@@ -58,6 +59,14 @@ export class SubagentRelationship {
         this.parentAlias = msg.from;
         this.parentId = msg.fromId;
         this.logger?.info?.("bound parent", { parent: this.parentAlias });
+      }
+
+      // name the thread after the parent is known (one-shot, best-effort) so
+      // `codex resume` / other clients see who owns it. The stored broker alias
+      // is "codex" (its own bus id), so naming belongs here, not in the broker.
+      if (!this._namedThread && this.parentAlias) {
+        this._namedThread = true;
+        void this.session.setName(this.parentAlias);
       }
 
       // a reply to an open gate? (normalized ref match)

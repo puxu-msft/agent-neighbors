@@ -88,6 +88,9 @@ export class PeerRelationship {
           const session = await this.connection.openThread();
           peer = this._adopt(peerId, msg.from, session);
           this._persist(peer);
+          // name the thread with the parent's alias (best-effort) so
+          // `codex resume` / other clients see who owns it.
+          void session.setName(msg.from);
           this.logger?.info?.("opened thread for peer", { peerId, alias: msg.from, threadId: session.threadId });
         } catch (error) {
           this.logger?.error?.("openThread failed", { peerId, error: String(error) });

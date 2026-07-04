@@ -14,6 +14,7 @@ export const METHOD = Object.freeze({
   INITIALIZE: "initialize",
   THREAD_START: "thread/start",
   THREAD_RESUME: "thread/resume",
+  THREAD_NAME_SET: "thread/name/set",
   TURN_START: "turn/start",
   TURN_STEER: "turn/steer",
   TURN_INTERRUPT: "turn/interrupt"
@@ -42,6 +43,7 @@ export function isServerRequestMethod(method) {
 
 export const NOTIFY = Object.freeze({
   THREAD_STARTED: "thread/started",
+  THREAD_NAME_UPDATED: "thread/name/updated",
   TURN_STARTED: "turn/started",
   TURN_COMPLETED: "turn/completed",
   ITEM_STARTED: "item/started",
@@ -121,6 +123,17 @@ export function threadResumeParams({ threadId, path, cwd } = {}) {
   if (path != null) params.path = path;
   if (cwd != null) params.cwd = cwd;
   return params;
+}
+
+/**
+ * thread/name/set params. Names the thread on the app-server so `codex resume`
+ * and other clients see a meaningful label (the broker uses the bound parent's
+ * alias). Best-effort at the call site — a naming failure must never break the
+ * thread.
+ */
+export function threadNameSetParams({ threadId, name }) {
+  if (!threadId) throw new Error("thread/name/set requires a threadId.");
+  return { threadId, name: String(name ?? "") };
 }
 
 function normalizeInput(input) {

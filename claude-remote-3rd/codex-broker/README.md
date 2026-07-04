@@ -70,7 +70,7 @@ codex-broker/
 │   │                        boot-resume; poll/beat loops + pidfile reap
 │   └── bin.mjs             CLI: auth + namespace fail-fast; --mode/--max-threads; graceful shutdown
 ├── scenarios/             standalone runners (steer/bus/subagent/pool/store/resume/peer + billed e2e)
-└── test-selfcheck.mjs     tiered no-billing guard (10 tiers)
+└── test-selfcheck.mjs     tiered no-billing guard (12 tiers)
 # ADR -> repo-root docs/decisions/2026-07-04-codex-broker-transport.md + 2026-07-04-codex-broker-pooling.md
 # shared infra via ../shared/{log,lifecycle,redis/conn}.mjs
 ```
@@ -86,7 +86,7 @@ The tiered self-check needs no real binary and **no billing**. The E2E spawns a 
 分层自检无需真二进制、**零计费**。E2E 会跑一次真 Codex 回合（~$0.3、走你自管模型渠道），故需显式开启。
 
 ```bash
-bun test-selfcheck.mjs                                   # $0 — 10 tiers (protocol/session/bus/relationship/pool/store/resume/peer/broker)
+bun test-selfcheck.mjs                                   # $0 — 12 tiers (protocol/session/bus/relationship/pool/store/resume/peer/broker/close/naming)
 bun scenarios/subagent-contract.mjs                      # $0 — subagent bidirectional loop (fakes)
 bun scenarios/peer-contract.mjs                          # $0 — multi-parent isolation + cap
 CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real turn + turn/steer
