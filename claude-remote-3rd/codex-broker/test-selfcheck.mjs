@@ -186,6 +186,14 @@ process.stdout.write(indent(restartScen.stdout ?? ""));
 if (restartScen.stderr) process.stderr.write(restartScen.stderr);
 check("broker-restart scenario passes", restartScen.status === 0);
 
+// ---- Tier 11: transport close lifecycle (SIGKILL escalation, no orphan) -----
+
+console.log("\nTier 11 — transport close lifecycle (graceful teardown, no orphan)");
+const closeScen = spawnSync("bun", ["scenarios/close-lifecycle.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(closeScen.stdout ?? ""));
+if (closeScen.stderr) process.stderr.write(closeScen.stderr);
+check("close-lifecycle scenario passes", closeScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

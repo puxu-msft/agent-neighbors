@@ -25,6 +25,10 @@ import {
 } from "./protocol.mjs";
 
 const JSONRPC_METHOD_NOT_FOUND = -32601;
+// close(): SIGTERM at 50ms; if still alive at this point, SIGKILL. The wait for
+// process exit is capped so a wedged app-server can't hang shutdown forever.
+const CLOSE_KILL_ESCALATE_MS = 2_000;
+const CLOSE_MAX_WAIT_MS = 5_000;
 
 function protocolError(message, data) {
   const error = new Error(message);
@@ -214,13 +218,30 @@ export class CodexAppServerClient {
     if (this.readline) this.readline.close();
     if (this.proc && !this.proc.killed) {
       this.proc.stdin.end();
-      setTimeout(() => {
-        if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
-          this.proc.kill("SIGTERM");
-        }
-      }, 50).unref?.();
+      // SIGTERM immediately (graceful), then wait a bounded grace for a clean
+      // exit; if the process ignores SIGTERM and is still alive, SIGKILL it
+      // synchronously on the close path — a wedged app-server must not become an
+      // orphan or hang shutdown forever.
+      try { this.proc.kill("SIGTERM"); } catch { /* best-effort */ }
+      await Promise.race([
+        this.exitPromise,
+        new Promise((resolve) => setTimeout(resolve, CLOSE_KILL_ESCALATE_MS)),
+      ]);
+      // Still running? (exitCode===null is the real liveness test — `killed` is
+      // set to true merely by SENDING SIGTERM above, so it can't gate this.)
+      if (this.proc && this.proc.exitCode === null) {
+        try { this.proc.kill("SIGKILL"); } catch { /* best-effort */ }
+        await Promise.race([
+          this.exitPromise,
+          new Promise((resolve) => setTimeout(resolve, CLOSE_MAX_WAIT_MS)),
+        ]);
+      }
+    } else {
+      await Promise.race([
+        this.exitPromise,
+        new Promise((resolve) => setTimeout(resolve, CLOSE_MAX_WAIT_MS)),
+      ]);
     }
-    await this.exitPromise;
   }
 }
 
