@@ -99,7 +99,13 @@ export class CodexAppServerClient {
   }
 
   async initialize() {
-    this.proc = spawn("codex", ["app-server"], {
+    // The spawn command is injectable (default: `codex app-server`) so tests
+    // can drive the REAL initialize() timeout/close path against a stub that
+    // never answers — without a stub, a test would have to re-implement the
+    // logic under test (an anti-pattern).
+    const cmd = this.options.spawnCommand ?? "codex";
+    const args = this.options.spawnArgs ?? ["app-server"];
+    this.proc = spawn(cmd, args, {
       cwd: this.cwd,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],

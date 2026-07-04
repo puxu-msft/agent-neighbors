@@ -65,31 +65,30 @@ async function run() {
   check("transport.close() SIGKILLed the wedged app-server (no orphan)", !isAlive(wedgedPid));
 
   // Bounded initialize: a spawned app-server that never answers `initialize`
-  // must not hang connect forever with a live child. Point connectCodex at a
-  // stub that reads stdin but never replies; a short initTimeoutMs must reject
-  // AND kill the child (no orphan). We spawn the stub via the codex arg by
-  // overriding the command is not exposed, so drive the client directly with a
-  // wedged proc + a tiny init timeout through the public connect path shim.
+  // must not hang connect forever with a live child. Drive the REAL
+  // initialize() (via an injectable spawn command) against a stub that reads
+  // stdin but never replies — so this test genuinely guards the fix: remove the
+  // timeout from initialize() and this hangs/fails, rather than re-proving
+  // Promise.race in the test itself.
   const { CodexAppServerClient: Klass } = await import("../src/codex/transport.mjs");
-  const c2 = new Klass(process.cwd(), { initTimeoutMs: 300 });
-  // stub "app-server": consumes stdin, emits nothing (never answers initialize)
-  c2.proc = spawn("node", ["-e", "process.stdin.resume(); setInterval(()=>{},1e9);"], { stdio: ["pipe", "pipe", "pipe"] });
-  c2.proc.stdout.setEncoding("utf8");
-  c2.proc.on("exit", () => c2.handleExit(null));
-  c2.readline = (await import("node:readline")).createInterface({ input: c2.proc.stdout });
-  const initPid = c2.proc.pid;
+  const c2 = new Klass(process.cwd(), {
+    initTimeoutMs: 400,
+    spawnCommand: "node",
+    spawnArgs: ["-e", "process.stdin.resume(); setInterval(()=>{},1e9);"], // never answers initialize
+  });
+  let initPid = null;
   let initRejected = false;
   const t1 = Date.now();
-  // replicate initialize's bounded-request path: send INITIALIZE, race the timeout
   try {
-    await Promise.race([
-      c2.request("initialize", {}),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("init timeout")), 300)),
-    ]);
-  } catch { initRejected = true; await c2.close(); }
-  check("bounded initialize rejects a never-answering app-server (<2s)", initRejected && Date.now() - t1 < 2000);
+    await c2.initialize();
+  } catch {
+    initRejected = true;
+  }
+  initPid = c2.pid;
+  const dt2 = Date.now() - t1;
+  check("real initialize() rejects a never-answering app-server (bounded)", initRejected && dt2 < 2000);
   await new Promise((r) => setTimeout(r, 300));
-  check("bounded initialize killed the wedged child (no orphan)", !isAlive(initPid));
+  check("real initialize() killed the wedged child on timeout (no orphan)", initPid != null && !isAlive(initPid));
 
   console.log(failures === 0 ? "\nCLOSE-LIFECYCLE: PASS" : `\nFAIL: ${failures}`);
   process.exit(failures === 0 ? 0 : 1);
