@@ -74,11 +74,14 @@ async function run() {
     // --- subagent mode: boot, persist, restart, RESUME ---
     const client1 = makeFakeClient();
     const bus1 = makeFakeBus();
-    const broker1 = new CodexBroker({ bus: bus1, cwd: dir, logger: silent, dataDir: dir, connect: async () => client1, pollIntervalMs: 999999, beatIntervalMs: 999999 });
+    const broker1 = new CodexBroker({ bus: bus1, cwd: dir, logger: silent, dataDir: dir, connect: async () => client1, pollIntervalMs: 999999, beatIntervalMs: 999999, autoCompact: true, compactRatio: 0.7 });
     await broker1.start();
     const firstThread = broker1.relationship.session.threadId;
     const stableSid = bus1.sid;
     check("subagent boot opened a thread + persisted a stable sid", !!firstThread && !!broker1.store.getMeta("broker_sid"));
+    // M1: the opt-in autoCompact/compactRatio deps reach the session (via the
+    // connection's sessionDefaults) — else the threshold knob is inert.
+    check("autoCompact/compactRatio deps reach the session (opt-in wired)", broker1.relationship.session.autoCompact === true && broker1.relationship.session.compactRatio === 0.7);
     await broker1.shutdown();
 
     // restart: fresh broker, fresh client, fresh bus (new random sid) on SAME dir.

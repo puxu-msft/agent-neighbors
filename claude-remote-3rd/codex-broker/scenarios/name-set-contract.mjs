@@ -110,9 +110,32 @@ async function bestEffortCase() {
   check("best-effort: turn/start still fired", lastSent(client, METHOD.TURN_START) != null);
 }
 
+async function peerResumeCase() {
+  // A boot-resumed / reconnect-resumed peer (adopted via the `resumed` ctor arg)
+  // must ALSO be named — else resumed peers are anonymous on the app-server (M2).
+  const client = new FakeCodexClient({
+    responses: {
+      [METHOD.THREAD_START]: () => ({ thread: { id: "thr_peer2", sessionId: "s", path: "/r.jsonl" } }),
+      [METHOD.THREAD_NAME_SET]: () => ({}),
+    },
+  });
+  const conn = new CodexConnection(client, { logger: silent });
+  // simulate a resumed session (as reconcileOnBoot would hand to PeerRelationship)
+  const session = new CodexSession(client, { logger: silent });
+  session.threadId = "thr_resumed";
+  new PeerRelationship({
+    connection: conn, bus: recordingBus(), logger: silent, maxThreads: 4,
+    resumed: [{ peerId: "sid-dave", alias: "dave", session }],
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  const sets = nameSets(client);
+  check("peer-resume: resumed peer thread re-named", sets.length === 1 && sets[0]?.params?.name === "dave");
+}
+
 async function run() {
   await subagentCase();
   await peerCase();
+  await peerResumeCase();
   await bestEffortCase();
   console.log(failures === 0 ? "\nNAME-SET-CONTRACT: PASS" : `\nFAIL: ${failures}`);
   process.exit(failures === 0 ? 0 : 1);

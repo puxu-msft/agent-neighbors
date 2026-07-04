@@ -19,13 +19,15 @@ import { IntercomBus } from "./bus/intercom.mjs";
 import { CodexBroker } from "./broker.mjs";
 
 function parseArgs(argv) {
-  const opts = { alias: "codex", cwd: process.cwd(), mode: "subagent", maxThreads: 8 };
+  const opts = { alias: "codex", cwd: process.cwd(), mode: "subagent", maxThreads: 8, reconnect: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--alias") opts.alias = argv[++i];
     else if (a === "--cwd") opts.cwd = argv[++i];
     else if (a === "--mode") opts.mode = argv[++i];
     else if (a === "--max-threads") opts.maxThreads = parseInt(argv[++i], 10) || 8;
+    else if (a === "--reconnect") opts.reconnect = true;
+    else if (a === "--max-reconnect-attempts") opts.maxReconnectAttempts = parseInt(argv[++i], 10) || 3;
     else if (a === "--help" || a === "-h") opts.help = true;
   }
   return opts;
@@ -71,7 +73,7 @@ async function main() {
   const logger = createLogger("codex-broker");
 
   if (opts.help) {
-    console.log("Usage: bun src/bin.mjs [--alias <name>] [--cwd <path>] [--mode subagent|peer] [--max-threads <n>]");
+    console.log("Usage: bun src/bin.mjs [--alias <name>] [--cwd <path>] [--mode subagent|peer] [--max-threads <n>] [--reconnect] [--max-reconnect-attempts <n>]");
     process.exit(0);
   }
 
@@ -79,12 +81,20 @@ async function main() {
   precheckNamespace(opts.cwd, logger);
 
   const bus = new IntercomBus({ alias: opts.alias, logger });
-  const broker = new CodexBroker({ bus, cwd: opts.cwd, logger, mode: opts.mode, maxThreads: opts.maxThreads });
+  const broker = new CodexBroker({
+    bus,
+    cwd: opts.cwd,
+    logger,
+    mode: opts.mode,
+    maxThreads: opts.maxThreads,
+    reconnect: opts.reconnect,
+    maxReconnectAttempts: opts.maxReconnectAttempts
+  });
 
   installLifecycle({ logger, shutdown: () => broker.shutdown() });
 
   await broker.start();
-  logger.info("codex-broker running", { alias: opts.alias, cwd: opts.cwd, mode: opts.mode });
+  logger.info("codex-broker running", { alias: opts.alias, cwd: opts.cwd, mode: opts.mode, reconnect: opts.reconnect });
 }
 
 main().catch((error) => {

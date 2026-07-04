@@ -40,6 +40,9 @@ export class CodexConnection {
     this.opts = opts;
     this.logger = opts.logger ?? null;
     this.resumeTimeoutMs = opts.resumeTimeoutMs ?? DEFAULT_RESUME_TIMEOUT_MS;
+    // Per-session defaults applied to EVERY session this connection creates
+    // (openThread + resumeThread) — e.g. { autoCompact, compactRatio, gateTimeoutMs }.
+    this.sessionDefaults = opts.sessionDefaults ?? {};
 
     /** threadId -> CodexSession */
     this.sessions = new Map();
@@ -81,7 +84,7 @@ export class CodexConnection {
    */
   async openThread(sessionOpts = {}) {
     if (this.closed) throw new Error("CodexConnection is closed.");
-    const session = new CodexSession(this.client, { logger: this.logger, ...sessionOpts });
+    const session = new CodexSession(this.client, { logger: this.logger, ...this.sessionDefaults, ...sessionOpts });
     const threadId = await session.start();
     if (!threadId) throw new Error("thread/start returned no threadId.");
     this.sessions.set(threadId, session);
@@ -104,7 +107,7 @@ export class CodexConnection {
   async resumeThread(threadId, { path, cwd } = {}) {
     if (this.closed) throw new Error("CodexConnection is closed.");
     if (!threadId) throw new Error("resumeThread requires a threadId.");
-    const session = new CodexSession(this.client, { logger: this.logger });
+    const session = new CodexSession(this.client, { logger: this.logger, ...this.sessionDefaults });
     session.threadId = threadId;
     this.sessions.set(threadId, session); // pre-register before replay
 

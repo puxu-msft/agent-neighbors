@@ -132,7 +132,15 @@ async function reconnectCase(dir) {
   const resumed = client2.sent.some((s) => s.method === METHOD.THREAD_RESUME && s.params.threadId === firstThread);
   check("reconnect: resumed the persisted thread on the fresh client", resumed);
   check("reconnect: subagent parent binding preserved", broker.relationship.boundParent === "alice");
+  check("reconnect: re-named the resumed thread with the parent alias", client2.sent.some((s) => s.method === METHOD.THREAD_NAME_SET && s.params.name === "alice"));
   check("reconnect: not fatal (stayed up)", fatalErr === "unset");
+
+  // M3: a post-reconnect inbound must NOT re-fire setName (one-shot preserved).
+  const namesBefore = client2.sent.filter((s) => s.method === METHOD.THREAD_NAME_SET).length;
+  await broker.relationship.handleInbound([{ id: "m2", from: "alice", fromId: "sid-alice", body: "more", replyTo: null, wake: true, expectsReply: false }]);
+  await new Promise((r) => setTimeout(r, 5));
+  const namesAfter = client2.sent.filter((s) => s.method === METHOD.THREAD_NAME_SET).length;
+  check("reconnect: no redundant setName on the next inbound (one-shot held)", namesAfter === namesBefore);
 
   const beatsA = bus.calls.beat;
   await new Promise((r) => setTimeout(r, 40));

@@ -40,9 +40,16 @@ export class PeerRelationship {
     /** peerId -> { peerId, alias, session, openGates, gateByReplyRef, unsubscribe } */
     this.peers = new Map();
 
-    // adopt any boot-resumed sessions as existing peers
+    // adopt any boot-resumed sessions as existing peers. Re-name them on the
+    // app-server (best-effort) — a name may not survive thread/resume, and a
+    // resumed peer would otherwise be anonymous (the openThread path names new
+    // parents; this covers the resume path). Mirrors the subagent reconnect.
     for (const r of resumed ?? []) {
-      if (r?.peerId && r.session) this._adopt(r.peerId, r.alias ?? r.peerId, r.session);
+      if (r?.peerId && r.session) {
+        const alias = r.alias ?? r.peerId;
+        this._adopt(r.peerId, alias, r.session);
+        void r.session.setName(alias);
+      }
     }
   }
 

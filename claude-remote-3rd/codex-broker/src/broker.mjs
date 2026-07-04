@@ -49,6 +49,11 @@ export class CodexBroker {
     this.mode = deps.mode ?? "subagent"; // "subagent" (single parent) | "peer" (many)
     this.makeRelationship = deps.relationship ?? ((d) => new SubagentRelationship(d));
     this.maxThreads = deps.maxThreads ?? 8;
+    // #1 opt-in threshold compaction, forwarded to every session this broker's
+    // connection creates (default OFF — the app-server auto-compacts on its own).
+    this.sessionDefaults = {};
+    if (deps.autoCompact === true) this.sessionDefaults.autoCompact = true;
+    if (deps.compactRatio != null) this.sessionDefaults.compactRatio = deps.compactRatio;
     this.beatIntervalMs = deps.beatIntervalMs ?? BEAT_INTERVAL_MS;
     this.pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
     this.sweepIntervalMs = deps.sweepIntervalMs ?? 30_000; // peer-mode offline eviction
@@ -81,7 +86,7 @@ export class CodexBroker {
 
     // spawn + connect the codex app-server, wrap in the pool connection
     const client = await this._connect(this.cwd);
-    this.connection = new CodexConnection(client, { logger: this.logger });
+    this.connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: this.sessionDefaults });
     this.writePidfile(this.connection.pid);
     this._watchConnectionDeath(); // #2: react if the shared app-server dies mid-run
 
@@ -190,7 +195,7 @@ export class CodexBroker {
       await this.connection?.close?.().catch(() => {});
 
       const client = await this._connect(this.cwd); // injectable factory (NOT connectCodex directly — review MEDIUM-2)
-      this.connection = new CodexConnection(client, { logger: this.logger });
+      this.connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: this.sessionDefaults });
       this.writePidfile(this.connection.pid);
 
       if (this.mode === "peer") {
@@ -248,6 +253,7 @@ export class CodexBroker {
     if (prevParent?.alias) {
       rel.parentAlias = prevParent.alias;
       rel.parentId = prevParent.id;
+      rel._namedThread = true; // we name it here — don't re-name on the next inbound
       void session.setName(prevParent.alias);
     }
     this.relationship = rel;
