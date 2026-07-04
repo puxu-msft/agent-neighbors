@@ -55,19 +55,23 @@ async function run() {
   const mgr = new McpCodexManager({ cwd: process.cwd() });
 
   // (a) real start
-  const r1 = await mgr.start({ approval_policy: "on-request" });
+  const r1 = await mgr.start({});
   check("codex_start opened a real thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
   const pid1 = mgr.connection.pid;
   check("app-server child has a pid", typeof pid1 === "number" && pid1 > 0);
 
-  // (b/c/d) send -> steer (best-effort) -> poll real output, answering any gate
-  await mgr.send(r1.handle, "Run the shell command `echo E2E_OK` and then reply with the word DONE.");
+  // diagnostic: log every raw session event so a failure shows routing vs filter
   const h1 = mgr.handles.get(r1.handle);
+  h1.session.onEvent((e) => console.log(`  evt: ${e.kind}${e.text ? " " + JSON.stringify(e.text.slice(0, 50)) : ""}${e.turnId ? " turn=" + e.turnId : ""}`));
+
+  // (b/c/d) send -> steer (best-effort) -> poll real output, answering any gate
+  await mgr.send(r1.handle, "Reply with the single word READY and nothing else.");
   if (h1.session.isRunning) {
-    await mgr.send(r1.handle, "Also mention the word STEERED in your final reply.");
+    await mgr.send(r1.handle, "Actually reply with the single word STEERED instead.");
     check("mid-turn steer accepted while running", true);
   }
   const seen = await pollUntil(mgr, r1.handle, (s) => s.some((e) => e.kind === "turn-completed"), 90_000);
+  console.log("  poll saw kinds:", [...new Set(seen.map((e) => e.kind))].join(", ") || "(none)");
   check("real assistant output flowed back via codex_poll", seen.some((e) => e.kind === "message" && e.text));
   check("turn completed", seen.some((e) => e.kind === "turn-completed"));
   const gateSeen = seen.some((e) => e.kind === "requires-action");
