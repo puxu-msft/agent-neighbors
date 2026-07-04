@@ -218,6 +218,14 @@ process.stdout.write(indent(deathScen.stdout ?? ""));
 if (deathScen.stderr) process.stderr.write(deathScen.stderr);
 check("connection-death scenario passes", deathScen.status === 0);
 
+// ---- Tier 15: MCP face — per-handle direct-drive translator ----------------
+
+console.log("\nTier 15 — MCP handle (direct-drive buffer/cursor + structured gates)");
+const mcpHandleScen = spawnSync("bun", ["scenarios/mcp-handle-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(mcpHandleScen.stdout ?? ""));
+if (mcpHandleScen.stderr) process.stderr.write(mcpHandleScen.stderr);
+check("mcp-handle-contract scenario passes", mcpHandleScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
