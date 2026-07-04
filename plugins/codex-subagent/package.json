@@ -1,0 +1,11 @@
+{
+  "name": "codex-subagent",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Proactively launch a private, task-scoped, mid-flight-steerable codex subagent from a Claude session (MCP server). Parallel to intercom; vendors codex-broker's MCP face + core.",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "zod": "4.4.3"
+  }
+}

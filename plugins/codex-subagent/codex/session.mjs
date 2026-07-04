@@ -1,0 +1,341 @@
+// ==VENDORED from claude-remote-3rd/codex-broker/src/codex/session.mjs; regenerate via plugins/codex-subagent/scripts/sync-core.mjs; edit the source, not this copy ==END==
+/**
+ * Codex Session — the bidirectional driver state machine.
+ *
+ * Mirrors the requires_action pattern from
+ * managed-agents-api/cloud-driver/session.ts (pending map keyed by gate id,
+ * async resolve, clear-on-interrupt) but speaks the Codex app-server protocol.
+ *
+ * Knows NOTHING about intercom or "subagent". It exposes:
+ *   - start()                     open a thread
+ *   - inject(text)                idle -> turn/start, running -> turn/steer
+ *   - interrupt()                 abort the active turn
+ *   - resolveGate(gateId, result) answer a held server-request
+ *   - onEvent(fn)                 subscribe to neutral events
+ *   - close()
+ *
+ * The relationship layer drives it via those; the transport is injected so the
+ * session is unit-testable against a fake client.
+ *
+ * Pooling: the session does NOT register transport handlers itself — a
+ * CodexConnection owns the single shared client, registers the sole
+ * notification/server-request handlers, and fans each message to the right
+ * session by threadId, calling the public onNotification()/onServerRequest()
+ * below. The session also does NOT close the shared client; the connection owns
+ * the client lifecycle.
+ */
+import {
+  METHOD,
+  turnStartParams,
+  turnSteerParams,
+  turnInterruptParams,
+  threadNameSetParams,
+  threadCompactParams,
+  safeDefaultResponse
+} from "./protocol.mjs";
+import {
+  EVENT,
+  normalizeNotification,
+  classifyServerRequest
+} from "./events.mjs";
+
+const DEFAULT_GATE_TIMEOUT_MS = 120_000;
+const DEFAULT_COMPACT_RATIO = 0.85;
+
+/**
+ * Sentinel returned by inject() when the active turn is non-steerable (a compact
+ * or review turn the broker did not start). The relationship MUST NOT ack a
+ * message whose inject returned this — leaving it on the bus so it redelivers
+ * once the thread is idle again (native at-least-once, no in-memory queue).
+ */
+export const INJECT_DEFERRED = Symbol("codex-inject-deferred");
+
+/**
+ * True when a turn/steer rejection means the active turn is non-steerable
+ * (compact/review). Reads the structured marker at error.data.data.codexErrorInfo
+ * (billed-probe verified path — the app-server double-wraps the JSON-RPC error,
+ * and transport.mjs sets error.data = message.error, so codexErrorInfo sits one
+ * level deeper). Falls back to the real message string "cannot steer a compact
+ * turn" — the schema-name regex does NOT match the wire message, so both are kept.
+ */
+export function isNonSteerableError(error) {
+  const info = error?.data?.data?.codexErrorInfo ?? error?.data?.codexErrorInfo ?? null;
+  if (info && typeof info === "object" && "activeTurnNotSteerable" in info) return true;
+  return /cannot steer a (compact|review) turn|activeTurnNotSteerable|not steerable|non-steerable/i.test(
+    String(error?.message ?? "")
+  );
+}
+
+export class CodexSession {
+  /**
+   * @param {object} client  a transport with request/setNotificationHandler/
+   *                          setServerRequestHandler/close (see transport.mjs)
+   * @param {object} [opts]   { threadOptions, gateTimeoutMs, logger }
+   */
+  constructor(client, opts = {}) {
+    this.client = client;
+    this.opts = opts;
+    this.logger = opts.logger ?? null;
+    this.gateTimeoutMs = opts.gateTimeoutMs ?? DEFAULT_GATE_TIMEOUT_MS;
+
+    this.threadId = null;
+    this.activeTurnId = null; // non-null iff a turn is running
+    this.closed = false;
+
+    // #1 compaction: observe token pressure; optionally auto-compact (default OFF).
+    this.tokenUsage = null; // { total, contextWindow } from the last tokenUsage event
+    this.compactPending = false; // a compact requested while a turn was running
+    this.autoCompact = opts.autoCompact === true; // opt-in threshold trigger
+    this.compactRatio = opts.compactRatio ?? DEFAULT_COMPACT_RATIO;
+
+    /** gateId -> { method, resolve, timer } */
+    this.gates = new Map();
+    /** subscribers of neutral events */
+    this.listeners = new Set();
+
+    // NOTE: no transport handler self-registration. A CodexConnection owns the
+    // single client's handlers and feeds this session via onNotification /
+    // onServerRequest. (For standalone/unit use without a pool, a caller may
+    // wire client.setNotificationHandler(m => session.onNotification(m)).)
+  }
+
+  onEvent(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  _emit(event) {
+    for (const fn of this.listeners) {
+      try {
+        fn(event);
+      } catch (error) {
+        this.logger?.warn?.("event listener threw", { error: String(error) });
+      }
+    }
+  }
+
+  async start() {
+    const res = await this.client.request(METHOD.THREAD_START, this.opts.threadOptions ?? {});
+    this.threadId = res.threadId ?? res.thread?.id ?? null;
+    // sessionId/path live inside the thread object on the real wire; keep them
+    // for the durable registry (defensive: also accept a top-level shape).
+    this.sessionId = res.thread?.sessionId ?? res.sessionId ?? null;
+    this.rolloutPath = res.thread?.path ?? res.path ?? null;
+    return this.threadId;
+  }
+
+  get isRunning() {
+    return this.activeTurnId != null;
+  }
+
+  /**
+   * Inject a message. Idle -> starts a new turn; running -> steers the active
+   * turn. Returns the turnId. Callers should treat delivery as at-least-once
+   * (the bus claim happens after this resolves) and tolerate duplicate injects.
+   */
+  async inject(text, turnOverrides = {}) {
+    if (!this.threadId) {
+      throw new Error("CodexSession.inject called before start().");
+    }
+    if (this.isRunning) {
+      try {
+        const res = await this.client.request(
+          METHOD.TURN_STEER,
+          turnSteerParams({ threadId: this.threadId, expectedTurnId: this.activeTurnId, input: text })
+        );
+        // steer keeps the same running turn; app-server echoes { turnId } or { turn:{id} }
+        this.activeTurnId = res.turnId ?? res.turn?.id ?? this.activeTurnId;
+        return this.activeTurnId;
+      } catch (error) {
+        if (isNonSteerableError(error)) {
+          // The active turn is a compact/review turn (the app-server started it,
+          // e.g. auto-compaction) — it cannot be steered. DEFER: signal the
+          // relationship NOT to ack, so the bus redelivers this message once the
+          // thread is idle again (native at-least-once, no in-memory queue that a
+          // crash could lose). Do NOT throw — a throw would look like a real
+          // failure and could no-ack hot-loop with a misleading error.
+          this.logger?.info?.("inject hit non-steerable turn; deferring to bus redelivery", {
+            threadId: this.threadId
+          });
+          return INJECT_DEFERRED;
+        }
+        throw error; // genuine steer failure (e.g. expectedTurnId mismatch) — unchanged behavior
+      }
+    }
+    const res = await this.client.request(
+      METHOD.TURN_START,
+      turnStartParams({ threadId: this.threadId, input: text, ...turnOverrides })
+    );
+    // turn/started notification also sets activeTurnId; set eagerly from the
+    // response too. Real app-server returns { turn:{ id } }, not { turnId }.
+    this.activeTurnId = res.turnId ?? res.turn?.id ?? this.activeTurnId;
+    return this.activeTurnId;
+  }
+
+  async interrupt() {
+    if (!this.threadId || !this.activeTurnId) return;
+    const turnId = this.activeTurnId;
+    try {
+      await this.client.request(METHOD.TURN_INTERRUPT, turnInterruptParams({ threadId: this.threadId, turnId }));
+    } finally {
+      this._rejectAllGates("turn interrupted");
+    }
+  }
+
+  /**
+   * Name the thread on the app-server (best-effort). The broker uses the bound
+   * parent's alias so `codex resume` / other clients see who owns the thread. A
+   * failure is logged and swallowed — naming must never break the thread.
+   */
+  async setName(name) {
+    if (!this.threadId || !name) return false;
+    try {
+      await this.client.request(METHOD.THREAD_NAME_SET, threadNameSetParams({ threadId: this.threadId, name }));
+      return true;
+    } catch (error) {
+      this.logger?.warn?.("thread/name/set failed (ignored)", { threadId: this.threadId, error: String(error) });
+      return false;
+    }
+  }
+
+  /**
+   * Trigger context compaction (best-effort). Compaction runs as its own turn,
+   * so it can only start when the thread is idle — if a turn is running, mark it
+   * pending and let onNotification fire it when the turn completes. The app-server
+   * also auto-compacts on its own; this is the manual / opt-in-threshold path.
+   * Returns true if a compact was issued now, false if deferred or failed.
+   */
+  async compact() {
+    if (!this.threadId) return false;
+    if (this.isRunning) {
+      this.compactPending = true; // fulfilled on the next TURN_COMPLETED (idle)
+      return false;
+    }
+    return this._doCompact();
+  }
+
+  async _doCompact() {
+    this.compactPending = false;
+    try {
+      await this.client.request(METHOD.THREAD_COMPACT, threadCompactParams({ threadId: this.threadId }));
+      return true;
+    } catch (error) {
+      this.logger?.warn?.("thread/compact/start failed (ignored)", { threadId: this.threadId, error: String(error) });
+      return false;
+    }
+  }
+
+  /**
+   * Answer a held server-request gate. `result` must be a valid response
+   * payload for the gate's method (build via protocol.mjs builders). Passing
+   * null/undefined applies the safe default for that method.
+   */
+  resolveGate(gateId, result) {
+    const gate = this.gates.get(gateId);
+    if (!gate) return false;
+    this._clearGate(gateId);
+    const payload = result ?? safeDefaultResponse(gate.method);
+    gate.resolve(payload);
+    return true;
+  }
+
+  // ---- fed by the CodexConnection (public: the pool routes here) ------------
+
+  onNotification(message) {
+    const event = normalizeNotification(message);
+    if (!event) return;
+    if (event.kind === EVENT.TURN_STARTED && event.turnId) {
+      this.activeTurnId = event.turnId;
+    } else if (event.kind === EVENT.TURN_COMPLETED) {
+      if (!event.turnId || event.turnId === this.activeTurnId) {
+        this.activeTurnId = null;
+        // A compact requested mid-turn can now run (thread is idle). Fire it
+        // fire-and-forget — it only issues thread/compact/start, it does NOT
+        // replay injects (deferred injects live on the bus, redelivered by poll).
+        if (this.compactPending && !this.closed) {
+          void this._doCompact();
+        }
+      }
+    } else if (event.kind === EVENT.THREAD_READY && event.threadId) {
+      this.threadId = this.threadId ?? event.threadId;
+    } else if (event.kind === EVENT.TOKEN_USAGE) {
+      this.tokenUsage = { total: event.total, contextWindow: event.contextWindow };
+      this._maybeAutoCompact(event);
+    }
+    this._emit(event);
+  }
+
+  /**
+   * Opt-in threshold compaction (default OFF). When enabled and the last token
+   * usage crosses compactRatio of the model context window, request a compact
+   * (which self-defers if a turn is running). The app-server auto-compacts on its
+   * own by default, so this is an operator override, not the primary mechanism.
+   */
+  _maybeAutoCompact(event) {
+    if (!this.autoCompact) return;
+    const { total, contextWindow } = event;
+    if (contextWindow == null || total == null || contextWindow <= 0) return;
+    if (total / contextWindow >= this.compactRatio) {
+      this.logger?.info?.("token pressure crossed compactRatio; requesting compaction", {
+        threadId: this.threadId,
+        total,
+        contextWindow,
+        ratio: this.compactRatio
+      });
+      void this.compact();
+    }
+  }
+
+  /**
+   * A server-request arrives with a JSON-RPC id. We surface it as a neutral
+   * requires-action event and return a Promise that stays pending until the
+   * relationship calls resolveGate() — or a timeout fires the safe default.
+   * The CodexConnection MUST return this promise to the transport so the reply
+   * is sent when the gate resolves.
+   */
+  onServerRequest(message) {
+    const descriptor = classifyServerRequest(message);
+    const gateId = descriptor.gateId;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.gates.has(gateId)) return;
+        this._clearGate(gateId);
+        this.logger?.warn?.("gate timed out; applying safe default", { gateId, method: descriptor.method });
+        resolve(safeDefaultResponse(descriptor.method));
+      }, this.gateTimeoutMs);
+      timer.unref?.();
+      this.gates.set(gateId, { method: descriptor.method, resolve, timer });
+      // strip the internal method before handing upward — relationship sees
+      // only the neutral descriptor.
+      const { method, ...neutral } = descriptor;
+      this._emit(neutral);
+    });
+  }
+
+  _clearGate(gateId) {
+    const gate = this.gates.get(gateId);
+    if (gate?.timer) clearTimeout(gate.timer);
+    this.gates.delete(gateId);
+  }
+
+  _rejectAllGates(reason) {
+    for (const [gateId, gate] of this.gates) {
+      if (gate.timer) clearTimeout(gate.timer);
+      this.logger?.warn?.("rejecting held gate", { gateId, reason });
+      gate.resolve(safeDefaultResponse(gate.method));
+    }
+    this.gates.clear();
+  }
+
+  /**
+   * Tear down this session's own state (reject held gates). Does NOT close the
+   * shared transport client — the CodexConnection owns the client lifecycle.
+   * A caller wanting to end the underlying thread should also ask the
+   * connection to closeThread(threadId).
+   */
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this._rejectAllGates("session closing");
+  }
+}

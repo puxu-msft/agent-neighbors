@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "codex": {
+      "command": "${user_config.RUNTIME}",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/mcp/codex-server.mjs"
+      ],
+      "env": {
+        "CODEX_MCP_CWD": "${CLAUDE_PROJECT_DIR}"
+      }
+    }
+  }
+}

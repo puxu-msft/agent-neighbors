@@ -1,0 +1,12 @@
+{
+  "name": "codex-subagent",
+  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server）：codex_start/send/poll/answer/interrupt/stop。与 intercom 平行的第四张面。",
+  "userConfig": {
+    "RUNTIME": {
+      "type": "string",
+      "title": "运行时 (Runtime)",
+      "description": "运行 MCP server 与钩子脚本的 JS 运行时可执行名：\"bun\"（默认，启动更快）或 \"node\"。代码两 runtime 通用；须在 PATH 中可用。",
+      "default": "bun"
+    }
+  }
+}

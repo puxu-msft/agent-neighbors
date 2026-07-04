@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [
+      { "type": "command", "command": "${user_config.RUNTIME} \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-deps.mjs\"" }
+    ] }]
+  }
+}
