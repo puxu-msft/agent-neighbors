@@ -73,12 +73,42 @@ The decisive fact: Claude Code **itself spawns the MCP servers** a session uses 
 codex-broker's three-axis design (transport `src/codex/` · bus `src/bus/` · relationship `src/relationship/`) already reserves this. The MCP face is **a new front/bus adapter** alongside `src/bus/intercom.mjs`; `src/codex/` (the `CodexConnection`/`CodexSession` pool) and the relationship state machines are reused unchanged. **The new adapter is thin:** it maps the port's `send`-to-parent onto an in-memory buffer that `codex_poll` drains, maps `poll` onto what `codex_send` enqueues, and degrades `register`/`beat`/`listPeers` to in-process no-ops (there is no Redis, no remote peer — the "parent" is the calling Claude session). This is exactly the `direct-parent` adapter the port already anticipates (`src/bus/port.mjs`). The three faces are **non-redundant** — they serve different collaboration topologies:
 
 - **MCP face (new) = "my private codex subagent(s)"** — 1 Claude session → 1 private codex *facility* (its own MCP host + app-server), on which the session opens **one or more concurrent task-scoped subagents** (§5): each a thread born at `codex_start`, steered mid-task, gone at `codex_stop`/task-completion — none of them reside. Proactive, isolated. ← *the user's ask.*
-- **intercom peer face (kept) = "the shared codex teammate in the project room"** — N sessions → 1 shared codex, out-of-band, broadcastable/room-joinable, and **residency-scoped** (a bound thread kept alive for a span, driven repeatedly).
+- **intercom peer face (kept) = "the shared codex teammate in the project room"** — N sessions drive one shared broker (each parent gets its **own** isolated thread), out-of-band, broadcastable/room-joinable, and **residency-scoped** (a bound thread kept alive for a span, driven repeatedly).
 - **MA face (kept) = "codex as a managed-agents backend"** — HTTP clients → a codex pool.
 
 The two axes that separate the faces: **driver-count** (1 vs N) and **lifetime** (task-scoped vs residency-scoped). The MCP subagent is 1-driver + task-scoped; the peer is N-driver + residency-scoped — genuinely different topologies over the same pool.
 
-codex-broker 的三轴设计（transport `src/codex/` · bus `src/bus/` · relationship `src/relationship/`）本就预留此扩展。MCP 面是 `src/bus/intercom.mjs` **旁边的一张新 front/bus adapter**;`src/codex/`（`CodexConnection`/`CodexSession` 池）与 relationship 状态机原样复用。**新 adapter 很薄:** 它把 port 的 `send`-给-父映射到一个内存缓冲、由 `codex_poll` 抽干,把 `poll` 映射到 `codex_send` 入队的东西,并把 `register`/`beat`/`listPeers` 退化为进程内 no-op（无 Redis、无远程 peer——「父」就是调用的 Claude 会话）。这正是 port 已预期的 `direct-parent` adapter（`src/bus/port.mjs`）。三面**不冗余**——各服务不同协作拓扑:- **MCP 面（新）=「我的私有 codex subagent（们）」**（1 会话 → 1 私有 codex *设施*:自己的 MCP host + app-server,会话在其上开**一个或多个并发的 task-scoped subagent**（§5）:各一个线程、`codex_start` 诞生、任务中被 steer、`codex_stop`/任务完成即消失——都不驻留。主动、隔离,← 用户诉求）;intercom peer 面（留）=「项目室里的共享 codex 队友」（N 会话 → 1 共享 codex,out-of-band、可广播/进房、且 **residency-scoped**:绑定线程存活一段、被反复驱动）;MA 面（留）=「codex 作 managed-agents 后端」（HTTP 客户端 → codex 池）。区分三面的两条轴:**驱动者数**（1 vs N）与**寿命**（task-scoped vs residency-scoped）——MCP subagent 是 1 驱动者 + task-scoped、peer 是 N 驱动者 + residency-scoped,同一个池上真正不同的拓扑。
+### 3.3 The key distinctions, consolidated / 关键区分一览
+
+All three faces multiplex the **same** `CodexConnection`/`CodexSession` pool via the same `openThread`/`closeThread` primitive; what differs is *who drives*, *how long a thread lives*, *how it's launched*, and *at what granularity it steers*. (Precise note: "shared codex" for the peer/MA faces means a shared app-server + broker identity — each parent/session still gets its **own** isolated thread; peer is not a shared *thread*.)
+
+| Distinction | MCP face (this spec) | intercom peer face | MA face |
+|---|---|---|---|
+| **Launch (L)** | proactive — Claude Code spawns the MCP host per session; `codex_start` opens a thread | out-of-band `bun bin.mjs`, same-namespace | out-of-band `MA_CODEX=1` + an HTTP client |
+| **Driver-count** | 1 (private to one Claude session) | N parents → one shared broker, a thread each | N HTTP clients → one shared pool |
+| **Thread lifetime** | **task-scoped** — `codex_start` → `codex_stop`/task-completion; does not reside | **residency-scoped** — bound to a parent, liveness-swept, driven repeatedly | session-scoped by the MA `/v1/sessions` lifecycle |
+| **Steer (S) granularity** | mid-turn `turn/steer` (tool-call = the channel, in-process) | mid-turn `turn/steer` over the bus (SendMessage) | mid-turn `turn/steer` over HTTP `POST /events` |
+| **Isolation** | in-process, per-session (no Redis, no alias) | shared keyspace, fixed alias `"codex"` | shared MA process, bind+limits |
+| **Transport to parent** | in-process buffer, `codex_poll` drains | intercom-Redis | MA SSE / event log |
+
+The load-bearing new point (the user's clarification): **a codex subagent is task-scoped** — it exists for one task and exits when done, yet is fully steerable *throughout* that task. That is categorically different from the peer's *residency*, and it is the shape the MCP face uniquely and naturally provides.
+
+### 3.3 关键区分一览
+
+三面都经同一个 `openThread`/`closeThread` 原语多路复用**同一个** `CodexConnection`/`CodexSession` 池;不同的是*谁驱动*、*一个线程活多久*、*怎么发起*、*以什么粒度 steer*。（精确说明:peer/MA 面的「共享 codex」指共享的 app-server + broker 身份——每个父/会话仍得**自己的**隔离线程;peer 不是共享*线程*。）
+
+| 区分 | MCP 面（本 spec） | intercom peer 面 | MA 面 |
+|---|---|---|---|
+| **发起 (L)** | 主动——Claude Code 按会话 spawn MCP host;`codex_start` 开线程 | out-of-band `bun bin.mjs`、同 namespace | out-of-band `MA_CODEX=1` + HTTP 客户端 |
+| **驱动者数** | 1（私属单个 Claude 会话） | N 父 → 一个共享 broker、各一线程 | N HTTP 客户端 → 一个共享池 |
+| **线程寿命** | **task-scoped**——`codex_start` → `codex_stop`/任务完成;不驻留 | **residency-scoped**——绑定某父、liveness-sweep、反复驱动 | 由 MA `/v1/sessions` 生命周期定的会话级 |
+| **steer (S) 粒度** | mid-turn `turn/steer`（工具调用=通道、进程内） | mid-turn `turn/steer` 走 bus（SendMessage） | mid-turn `turn/steer` 走 HTTP `POST /events` |
+| **隔离** | 进程内、per-session（无 Redis、无别名） | 共享 keyspace、固定别名 `"codex"` | 共享 MA 进程、bind+limits |
+| **回父传输** | 进程内缓冲、`codex_poll` 抽干 | intercom-Redis | MA SSE / 事件日志 |
+
+承重的新要点（用户的澄清）:**codex subagent 是 task-scoped**——它为一个任务而在、做完即退,却在整个任务*全程*可 steer。这与 peer 的*驻留*性质不同,正是 MCP 面独有且天然提供的形态。
+
+codex-broker 的三轴设计（transport `src/codex/` · bus `src/bus/` · relationship `src/relationship/`）本就预留此扩展。MCP 面是 `src/bus/intercom.mjs` **旁边的一张新 front/bus adapter**;`src/codex/`（`CodexConnection`/`CodexSession` 池）与 relationship 状态机原样复用。**新 adapter 很薄:** 它把 port 的 `send`-给-父映射到一个内存缓冲、由 `codex_poll` 抽干,把 `poll` 映射到 `codex_send` 入队的东西,并把 `register`/`beat`/`listPeers` 退化为进程内 no-op（无 Redis、无远程 peer——「父」就是调用的 Claude 会话）。这正是 port 已预期的 `direct-parent` adapter（`src/bus/port.mjs`）。三面**不冗余**——各服务不同协作拓扑:- **MCP 面（新）=「我的私有 codex subagent（们）」**（1 会话 → 1 私有 codex *设施*:自己的 MCP host + app-server,会话在其上开**一个或多个并发的 task-scoped subagent**（§5）:各一个线程、`codex_start` 诞生、任务中被 steer、`codex_stop`/任务完成即消失——都不驻留。主动、隔离,← 用户诉求）;intercom peer 面（留）=「项目室里的共享 codex 队友」（N 会话驱动一个共享 broker、每个父得**自己的**隔离线程,out-of-band、可广播/进房、且 **residency-scoped**:绑定线程存活一段、被反复驱动）;MA 面（留）=「codex 作 managed-agents 后端」（HTTP 客户端 → codex 池）。区分三面的两条轴:**驱动者数**（1 vs N）与**寿命**（task-scoped vs residency-scoped）——MCP subagent 是 1 驱动者 + task-scoped、peer 是 N 驱动者 + residency-scoped,同一个池上真正不同的拓扑。
 
 ## 4. Proposed tool surface (intent, not final signatures) / 拟定工具面（意图,非最终签名）
 

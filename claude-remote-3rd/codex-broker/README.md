@@ -114,12 +114,12 @@ billed E2E 均端到端验证。`e2e-subagent`：父 SendMessage → `turn/start
 
 ## Not done (seams kept) / 未做（留接缝）
 
-- MCP-server face — a fourth face (`src/bus/` adapter) letting a Claude session PROACTIVELY launch a private, steerable codex subagent (Claude Code spawns the MCP server per session; `codex_start/send/poll/answer/stop` tools). Spec: [`../docs/specs/2026-07-04-codex-mcp-subagent-face.md`](../docs/specs/2026-07-04-codex-mcp-subagent-face.md). Additive — reuses `src/codex/` core + the relationship state machines unchanged.
+- MCP-server face — a fourth face (`src/bus/` adapter) letting a Claude session PROACTIVELY launch a private, **task-scoped**, steerable codex subagent (Claude Code spawns the MCP server per session; `codex_start/send/poll/answer/stop` tools; a thread born at `codex_start`, steered mid-task, gone at `codex_stop`/task-completion — unlike the peer face's residency-scoped thread). Spec: [`../docs/specs/2026-07-04-codex-mcp-subagent-face.md`](../docs/specs/2026-07-04-codex-mcp-subagent-face.md). Additive — reuses `src/codex/` core + the relationship state machines unchanged.
 - ACP driver — disqualified by the source-verified info-loss probe (ADR-027); the `CodexDriver` seam is kept.
 - Multi-connection pool — the interface reserves it; one connection suffices for now.
 - Human co-drive (remote-control `--remote` shared session) — future bus/relationship addition.
 
-- MCP-server 面——第四张面（`src/bus/` adapter），让 Claude 会话**主动**发起一个私有、可 steer 的 codex subagent（Claude Code 按会话 spawn MCP server;`codex_start/send/poll/answer/stop` 工具）。规格:[`../docs/specs/2026-07-04-codex-mcp-subagent-face.md`](../docs/specs/2026-07-04-codex-mcp-subagent-face.md)。增量——原样复用 `src/codex/` core + relationship 状态机。
+- MCP-server 面——第四张面（`src/bus/` adapter），让 Claude 会话**主动**发起一个私有、**task-scoped**、可 steer 的 codex subagent（Claude Code 按会话 spawn MCP server;`codex_start/send/poll/answer/stop` 工具;线程 `codex_start` 诞生、任务中被 steer、`codex_stop`/任务完成即退——不同于 peer 面的 residency-scoped 线程）。规格:[`../docs/specs/2026-07-04-codex-mcp-subagent-face.md`](../docs/specs/2026-07-04-codex-mcp-subagent-face.md)。增量——原样复用 `src/codex/` core + relationship 状态机。
 - ACP driver——被 source 实测的信息丢失探针淘汰（ADR-027）；`CodexDriver` 接缝保留。
 - 多连接池化——接口已预留，单连接目前够用。
 - 人类共驾（remote-control `--remote` 共享会话）——未来 bus/relationship 新增。
