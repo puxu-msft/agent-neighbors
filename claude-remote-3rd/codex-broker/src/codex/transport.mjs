@@ -29,6 +29,8 @@ const JSONRPC_METHOD_NOT_FOUND = -32601;
 // process exit is capped so a wedged app-server can't hang shutdown forever.
 const CLOSE_KILL_ESCALATE_MS = 2_000;
 const CLOSE_MAX_WAIT_MS = 5_000;
+// Bound the initialize handshake so a spawned-but-wedged app-server can't hang boot.
+const DEFAULT_INIT_TIMEOUT_MS = 30_000;
 
 function protocolError(message, data) {
   const error = new Error(message);
@@ -126,7 +128,23 @@ export class CodexAppServerClient {
     this.readline = readline.createInterface({ input: this.proc.stdout });
     this.readline.on("line", (line) => this.handleLine(line));
 
-    await this.request(METHOD.INITIALIZE, initializeParams(this.options));
+    // Bound the initialize handshake: a spawned-but-wedged app-server (wrong
+    // version, auth prompt, hung) must not hang boot forever with a live child.
+    // On timeout/failure, close() the proc (SIGTERM→SIGKILL) before rethrowing
+    // so the caller never leaks the process.
+    const initTimeoutMs = this.options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
+    try {
+      await Promise.race([
+        this.request(METHOD.INITIALIZE, initializeParams(this.options)),
+        new Promise((_, reject) => {
+          const t = setTimeout(() => reject(new Error(`codex app-server initialize timed out after ${initTimeoutMs}ms`)), initTimeoutMs);
+          t.unref?.();
+        }),
+      ]);
+    } catch (error) {
+      try { await this.close(); } catch { /* best-effort — the child is being killed */ }
+      throw error;
+    }
     this.notify("initialized", {});
     return this;
   }

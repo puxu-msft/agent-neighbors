@@ -80,7 +80,7 @@ export function createCodexDriver(opts: {
           const gate = ps.gates.get(action.maEventId);
           if (!gate) return; // unknown/already-answered id — no-op
           ps.gates.delete(action.maEventId);
-          const result = buildGateResult(gate.actionType, action.allow, ps.gates);
+          const result = buildGateResult(gate.actionType, action.allow);
           const ok = ps.session.resolveGate(gate.codexGateId, result);
           // C1: the codex gate may have self-resolved (timeout) — resolveGate
           // returns false. Don't silently drop; tell the client the turn moved on.
@@ -114,7 +114,7 @@ export function createCodexDriver(opts: {
 }
 
 /** Build the codex resolveGate result for a neutral action type + allow/deny. */
-function buildGateResult(actionType: string, allow: boolean, raw: Map<string, GateEntry>): unknown {
+function buildGateResult(actionType: string, allow: boolean): unknown {
   switch (actionType) {
     case ACTION.APPROVAL:
       return approvalResult(allow ? "accept" : "decline");

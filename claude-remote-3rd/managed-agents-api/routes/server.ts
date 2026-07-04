@@ -564,6 +564,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     // Close the shared codex connection — this is what actually kills the
     // app-server child (closeThread was only a local detach). Idempotent.
+    // NOTE: closing resolves client.exitPromise, so the C2 death handler above
+    // fires once more and terminates any still-live codex sessions — beneficial
+    // (they get their terminal event), if asynchronous; reconcile-on-boot is the
+    // durable backstop. Don't "simplify" the apparent redundancy away.
     if (opts.codexConnection?.close) { try { await opts.codexConnection.close(); } catch { /* best-effort */ } }
     stopBeat?.();
     if (pump) await pump.stop();

@@ -41,9 +41,16 @@ const dataDir = process.env.MA_EPHEMERAL === "1"
 let codexConnection: CodexConnection | undefined;
 if (process.env.MA_CODEX === "1") {
   const cwd = process.env.MA_CODEX_CWD ?? process.cwd();
-  const client = await connectCodex(cwd, {});
-  codexConnection = new CodexConnection(client, { logger: log });
-  log.info("codex backend enabled", { cwd, pid: codexConnection.pid });
+  try {
+    // connectCodex bounds the initialize handshake (and kills the child on
+    // timeout), so a wedged app-server can't hang boot with a live orphan.
+    const client = await connectCodex(cwd, {});
+    codexConnection = new CodexConnection(client, { logger: log });
+    log.info("codex backend enabled", { cwd, pid: codexConnection.pid });
+  } catch (err) {
+    log.error("codex backend failed to start (MA_CODEX=1); exiting", { cwd, err: String(err) });
+    process.exit(1);
+  }
 }
 
 const app = buildServer({ claudeArgv, dataDir, codexConnection });
