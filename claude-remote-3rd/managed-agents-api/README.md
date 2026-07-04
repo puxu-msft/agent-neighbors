@@ -40,6 +40,18 @@ bun run start                  # serve on :8787, backed by real `claude`
 
 Point an official-SDK / raw-HTTP managed-agents client at `http://localhost:8787` (`baseURL` / `ANTHROPIC_BASE_URL`). Implemented surface: `POST /v1/agents`, `GET /v1/agents/{id}`, `POST /v1/environments`, `GET /v1/environments/{id}`, `POST|GET /v1/sessions[/{id}]`, `POST|GET /v1/sessions/{id}/events`, `GET /v1/sessions/{id}/events/stream`, `POST /v1/sessions/{id}/archive`. Scope + caveats: [`docs/2026-06-24-ma-local-backend-design.md`](docs/2026-06-24-ma-local-backend-design.md).
 
+### Execution backends / 执行后端
+
+A session's execution backend is chosen by its environment's `config.type` (dispatched in `routes/server.ts`):
+
+| `env.config.type` | Backend | Runs on | Driver |
+|---|---|---|---|
+| `cloud` (default) | in-proc `claude` subprocess | this process | `cloud-driver/` |
+| `bridge` | remote worker via rc-bridge/ccr-ingress | your container | `bridge-driver/` (needs an injected engine) |
+| `codex` | Codex via codex-broker's `CodexConnection` pool | this process (shared `codex app-server`) | `codex-driver/` ([ADR-029](../docs/decisions/2026-07-04-codex-broker-ma-backend.md); needs `MA_CODEX=1`) |
+
+会话的执行后端由其环境的 `config.type` 选择（在 `routes/server.ts` 分派）：`cloud`（默认，in-proc `claude` 子进程）/ `bridge`（经 rc-bridge/ccr-ingress 的远程 worker）/ `codex`（经 codex-broker 的 `CodexConnection` 池跑 Codex，同进程共享一个 `codex app-server`，需 `MA_CODEX=1`，见 [ADR-029](../docs/decisions/2026-07-04-codex-broker-ma-backend.md)）。
+
 ## Run as a long-lived service
 
 Persistence is **on by default** (embedded SQLite, [`ADR-023`](../docs/decisions/2026-06-30-ma-sqlite-persistence.md)): the catalog + event log survive restarts, so the backend runs as a real service. Configuration is by environment variable:
@@ -50,7 +62,9 @@ Persistence is **on by default** (embedded SQLite, [`ADR-023`](../docs/decisions
 | `MA_BIND` | `127.0.0.1` | Bind address. Loopback is the perimeter ([`ADR-018`](../docs/decisions/2026-06-29-production-hardening.md)); set `0.0.0.0` only behind a trusted boundary |
 | `MA_DATA_DIR` | `$HOME/.managed-agents` | Persistence dir (SQLite `ma.sqlite`). Created if absent |
 | `MA_EPHEMERAL` | — | `=1` → in-memory store (no persistence; tests/throwaway runs) |
-| `MA_IDLE_MS` | `1800000` (30m) | Idle cloud sessions are reclaimed after this; `=0` disables |
+| `MA_IDLE_MS` | `1800000` (30m) | Idle cloud/codex sessions are reclaimed after this; `=0` disables |
+| `MA_CODEX` | — | `=1` → enable the **codex execution backend** ([`ADR-029`](../docs/decisions/2026-07-04-codex-broker-ma-backend.md)): spawn one shared `codex app-server` connection so `POST /environments {config:{type:"codex"}}` sessions run on Codex. Off → codex-type sessions 400. Needs the `codex` CLI on `PATH` |
+| `MA_CODEX_CWD` | process cwd | Working directory for the shared codex app-server (when `MA_CODEX=1`) |
 | `CCM_CLAUDE_ARGV` | `claude …` | JSON array launcher for the local model channel (operator-supplied) |
 | `MA_MAX_BODY_BYTES` / `MA_MAX_EVENT_BATCH` / `MA_MAX_SESSIONS` / `MA_MAX_SSE` | `1048576` / `256` / `1000` / `1000` | DoS/footgun guards |
 | `MA_REDIS_URL` | — | **Opt-in real-time SSE on Redis** ([`ADR-025`](../docs/decisions/2026-07-03-managed-agents-api-redis-sse.md)). Set → SSE events flow through per-session Redis Streams (cross-replica fanout + cross-replica subscribe + `Last-Event-ID` reconnect); SQLite stays the durable archive. Unset → in-process fanout, single-replica (default, zero redis). Independent of rc-bridge's `RC_REDIS_URL` |

@@ -19,7 +19,7 @@ The design is three axes composed in `broker.mjs`. Adding an implementation to a
 |---|---|---|
 | **transport driver** `src/codex/` | direct `codex app-server`, pooled (one connection, many threads by threadId) | ACP driver, another runtime, multi-connection pool |
 | **bus adapter** `src/bus/` | intercom-Redis | managed-agents events, direct-parent channel |
-| **relationship mode** `src/relationship/` | **subagent** (single parent) + **peer** (many parents, one thread each) | group, managed-agents driver |
+| **relationship mode** `src/relationship/` | **subagent** (single parent) + **peer** (many parents, one thread each) | group collaboration |
 
 The seam rule: `src/codex/` knows neither intercom nor "subagent"; the relationship layer knows no app-server details; the bus layer knows neither Codex nor relationship semantics.
 
@@ -102,10 +102,14 @@ billed E2E 均端到端验证。`e2e-subagent`：父 SendMessage → `turn/start
 
 - ACP driver — disqualified by the source-verified info-loss probe (ADR-027); the `CodexDriver` seam is kept.
 - Multi-connection pool — the interface reserves it; one connection suffices for now.
-- managed-agents-api as a third relationship driver — future.
 - Human co-drive (remote-control `--remote` shared session) — future bus/relationship addition.
 
 - ACP driver——被 source 实测的信息丢失探针淘汰（ADR-027）；`CodexDriver` 接缝保留。
 - 多连接池化——接口已预留，单连接目前够用。
-- managed-agents-api 作第三种 relationship driver——未来。
 - 人类共驾（remote-control `--remote` 共享会话）——未来 bus/relationship 新增。
+
+## Also usable as a managed-agents-api backend / 亦可作 managed-agents-api 后端
+
+Beyond the intercom-driven subagent/peer relationships above, `codex-broker`'s Codex core (`src/codex/`) is reused by **`managed-agents-api/codex-driver/`** as a third MA execution backend (cloud, bridge, **codex**) — an MA `/v1/sessions` client runs a session on Codex via the shared `CodexConnection` pool. That integration lives in `managed-agents-api/` (importing this module's `src/codex/`), not here; it does not touch this module's bus/relationship axes. See [ADR-029](../docs/decisions/2026-07-04-codex-broker-ma-backend.md).
+
+除上面 intercom 驱动的 subagent/peer 关系外，`codex-broker` 的 Codex 核心（`src/codex/`）被 **`managed-agents-api/codex-driver/`** 复用为 MA 的第三个执行后端（cloud、bridge、**codex**）——MA `/v1/sessions` 客户端经共享 `CodexConnection` 池在 Codex 上跑一个 session。该集成住在 `managed-agents-api/`（import 本模块的 `src/codex/`）、不在此处，也不碰本模块的 bus/relationship 轴。见 [ADR-029](../docs/decisions/2026-07-04-codex-broker-ma-backend.md)。

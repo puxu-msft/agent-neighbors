@@ -24,6 +24,11 @@ Decision record: [`docs/decisions/2026-07-04-codex-broker-transport.md`](docs/de
 - **peer relationship mode** (`--mode peer --max-threads N`). Many parents, one thread each, per-peer gate isolation (concurrent gates don't cross-wire); over-cap gets a capacity receipt. Shared gate LOGIC (`_gate.mjs`), per-instance gate STATE.
 - **增强 —— 池化、崩溃续跑与 peer 模式**（ADR-028）：单连接多 thread 池（按 threadId 路由）；SQLite thread 注册表 + boot `thread/resume`（跨进程 resume 真机坐实、仅 threadId、超时兜底丢弃）；`peer` 模式（多父各一 thread、闸门隔离、超 maxThreads 回执）。9 层 $0 selfcheck + billed `e2e-multi` 验证。
 
+**Enhancement — codex as a third managed-agents-api backend** (ADR-029, [`docs/decisions/2026-07-04-codex-broker-ma-backend.md`](docs/decisions/2026-07-04-codex-broker-ma-backend.md)):
+- **codex execution backend.** `managed-agents-api/codex-driver/` makes codex-broker's Codex core a third MA backend (cloud, bridge, **codex**) — the cloud-driver analog wrapping the shared `CodexConnection` pool. `POST /environments{config:{type:"codex"}}` → sessions run on Codex; `MA_CODEX=1` spawns one shared app-server, off by default. Gate correlation mints its own `sevt_` id; gateTimeout widened to 30min (human confirmation wins codex's self-decline race); connection-death observed (`exitPromise`→terminateLive). 13 $0 tests + a billed real-codex E2E through MA HTTP ("READY" end to end).
+- **Lifecycle hardening.** `codex-broker` `transport.close()` gained a SIGKILL escalation (SIGTERM → bounded grace → SIGKILL guarded by `exitCode===null`, not `killed`; bounded waits) so a wedged app-server neither orphans on shutdown nor hangs close(). Tier-11 close-lifecycle guard.
+- **增强 —— codex 作 MA 第三后端**（ADR-029）：`managed-agents-api/codex-driver/` 使 codex-broker 的 Codex 核心成为 MA 第三后端（cloud、bridge、**codex**）；`type:"codex"` 环境的 session 在 Codex 上跑（`MA_CODEX=1`、默认关）；gate 关联自 mint id、gateTimeout 调 30min、连接死亡观测；13 个 $0 测试 + billed real-codex E2E。生命周期加固：`transport.close()` 加 SIGKILL 兜底（守卫 `exitCode===null`、有界等待），wedged app-server 不成孤儿/不 hang。
+
 ## [Unreleased] — 2026-07-01
 
 `managed-agents-api` production-readiness pass, executed against the spec [`docs/specs/2026-06-30-managed-agents-api-prod-readiness.md`](docs/specs/2026-06-30-managed-agents-api-prod-readiness.md) (measured against the ADR-017…020 North Star): the durability residue closed, plus service hardening + polish.

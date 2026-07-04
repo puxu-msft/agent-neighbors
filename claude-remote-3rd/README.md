@@ -34,13 +34,15 @@ Three vertical pillars, each with horizontal layers (spec §2). Dependencies poi
 |---|---|---|---|
 | [`ccr-ingress/`](ccr-ingress/) | **PILLAR 1 — CCR data plane** — the worker session-ingress (SSE in + POST out) | `src/` (transport · protocol · driver · spawn) · `src/capabilities/` (tool-MITM · mcp-inject · hooks) · `bin/` | Bun |
 | [`rc-bridge/`](rc-bridge/) | **PILLAR 2 — RC bridge** — environment register + work-poll; run whole = standalone RC server | `engine/` (work-queue · lifecycle · state · persistence) · `api/` (RC-native HTTP + operator surface) · `broker/` (poll→spawn glue) | Bun |
-| [`managed-agents-api/`](managed-agents-api/) | **PILLAR 3 — public Managed Agents `/v1/sessions` API** | `core/` (persisted catalog) · `routes/` (2026-04 handlers) · `api-compat/` (version-negotiation seam) · `cloud-driver/` (in-proc claude — now carries the **permission/custom-tool control plane**: `requires_action`/`user.tool_confirmation` + custom-tool MCP) · `bridge-driver/` (delegate to `rc-bridge`) | Bun |
+| [`managed-agents-api/`](managed-agents-api/) | **PILLAR 3 — public Managed Agents `/v1/sessions` API** | `core/` (persisted catalog) · `routes/` (2026-04 handlers) · `api-compat/` (version-negotiation seam) · `cloud-driver/` (in-proc claude — now carries the **permission/custom-tool control plane**: `requires_action`/`user.tool_confirmation` + custom-tool MCP) · `bridge-driver/` (delegate to `rc-bridge`) · `codex-driver/` (delegate to `codex-broker`'s Codex core — a third backend, ADR-029) | Bun |
 
 > **Form C (2026-06-30):** [`acp-adapter/`](acp-adapter/) (the ACP↔Claude adapter) can now use `managed-agents-api/` as its execution backend (`CLAUDE_ACP_BACKEND=managed-agents`) — see [ROADMAP](ROADMAP.md) "Shipped" and [`acp-adapter/docs/managed-agents-and-acp.md`](acp-adapter/docs/managed-agents-and-acp.md). This is why `cloud-driver/` gained the permission/custom-tool control plane above.
 
 > **codex-broker (2026-07-04):** [`codex-broker/`](codex-broker/) is an **external** member — it bridges to **Codex's official `app-server`** (not a reverse-engineered Claude surface), driving Codex as a subagent with **bidirectional SendMessage** (parent injects into a running turn via `turn/steer`; Codex output + approval gates flow back over a pluggable message bus, intercom-Redis being the first adapter). Three orthogonal axes (transport driver · bus adapter · relationship mode) keep it self-contained and extensible. It pools many Codex threads over one connection (routed by threadId), survives restarts via a SQLite thread registry + cross-process `thread/resume` (verified at runtime), and has a **peer mode** (`--mode peer`) letting several Claude peers drive Codex concurrently with isolated threads. Rationale: [ADR-027](docs/decisions/2026-07-04-codex-broker-transport.md) (transport; ACP disqualified by a source-verified info-loss probe) + [ADR-028](docs/decisions/2026-07-04-codex-broker-pooling.md) (pooling/resume/peer).
 
-> **codex-broker（2026-07-04）：** [`codex-broker/`](codex-broker/) 是**外部**成员——它桥接 **Codex 官方 `app-server`**（非逆向 Claude 面），以 subagent 方式**双向 SendMessage** 驱动 Codex（父经 `turn/steer` 注入运行中 turn；Codex 输出 + 审批闸门经可插拔消息总线回流，intercom-Redis 为首个 adapter）。三条正交轴（transport driver · bus adapter · relationship mode）令其自成一体且可扩展。它在单连接上池化多 Codex thread（按 threadId 路由）、经 SQLite thread 注册表 + 跨进程 `thread/resume`（真机坐实）扛住重启、并有 **peer 模式**（`--mode peer`）让多个 Claude 同伴并发驱动 Codex、thread 隔离。理由：[ADR-027](docs/decisions/2026-07-04-codex-broker-transport.md)（传输；ACP 被 source 实测的信息丢失探针淘汰）+ [ADR-028](docs/decisions/2026-07-04-codex-broker-pooling.md)（池化/resume/peer）。
+> **codex-broker as a third MA backend (2026-07-04):** `codex-broker`'s Codex core is now also a third `managed-agents-api` execution backend (cloud, bridge, **codex**) — `managed-agents-api/codex-driver/` wraps the shared `CodexConnection` pool so an MA `/v1/sessions` client with `config.type:"codex"` runs on Codex (the cloud-driver analog, in-proc; `MA_CODEX=1`). Rationale: [ADR-029](docs/decisions/2026-07-04-codex-broker-ma-backend.md).
+
+> **codex-broker 作 MA 第三后端（2026-07-04）：** `codex-broker` 的 Codex 核心现在也是 `managed-agents-api` 的第三个执行后端（cloud、bridge、**codex**）——`managed-agents-api/codex-driver/` 包共享 `CodexConnection` 池，使 `config.type:"codex"` 的 MA `/v1/sessions` 客户端在 Codex 上跑（cloud-driver 的类比、in-proc；`MA_CODEX=1`）。理由：[ADR-029](docs/decisions/2026-07-04-codex-broker-ma-backend.md)。
 
 ## Execution-location spectrum / 执行位置谱系
 
@@ -100,6 +102,7 @@ claude-remote-3rd/
     ├── api-compat/          #   version-negotiation seam (dispatch on anthropic-beta)
     ├── cloud-driver/        #   execution backend A: in-process claude via stdio
     ├── bridge-driver/       #   execution backend B: delegate to ../rc-bridge
+    ├── codex-driver/        #   execution backend C: delegate to ../codex-broker Codex core (ADR-029)
     └── (reverse-engineering/ · test/)
 
 # external members (bridge to non-Claude / non-cloud surfaces; not pillars):
