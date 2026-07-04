@@ -53,6 +53,14 @@ A `CodexConnection` owns ONE `codex app-server` client and multiplexes many thre
 
 **thread 命名**：broker 用绑定父的别名给每个 app-server thread 命名（`thread/name/set`），使 `codex resume` / 其他客户端看到 rollout 归属（subagent：父在首条 inbound 绑定后；peer：`openThread` 时）。best-effort——命名失败绝不破坏 thread。
 
+## MCP-server face — a Claude session's private, task-scoped codex subagent / MCP-server 面
+
+The **fourth face** (`src/mcp/`, [ADR-034](../docs/decisions/2026-07-04-codex-mcp-face.md)) lets a Claude session **proactively launch** a private, **task-scoped**, mid-flight-steerable codex subagent. Claude Code spawns the stdio MCP server per session (`.mcp.json`); the model calls `codex_start` → `codex_send` (idle: `turn/start`; running: mid-turn `turn/steer`) → `codex_poll` (drain assistant output, token pressure, and requires-action gates) → `codex_answer` (structured) → `codex_interrupt` / `codex_stop`. Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does NOT reside (unlike the peer face's residency-scoped thread). A session may hold several concurrent task-scoped handles, each isolated.
+
+**Direct-drive, not a bus adapter (ADR-034).** Unlike the intercom/peer faces (which drive a `CodexSession` over the `src/bus/` + `src/relationship/` axes), the MCP face **direct-drives** a `CodexSession` per handle — the same shape MA's `codex-driver` uses — reusing the `src/codex/` core unchanged but bypassing the bus/relationship axes. This gives structured gate answering natively (a `USER_INPUT` gate keeps its per-question schema, not flattened to one free-text answer) and drops the relationship's single-parent/alias machinery, which is dead weight for one in-process client. `codex app-server` is spawned lazily on the first `codex_start` and SURVIVES `codex_stop` (`closeThread` is a local detach); only session end / MCP disconnect reaps it (async teardown, so no orphan). App-server death fails the next call loudly (a synchronous `connectionDead` guard, since the transport does not reject post-death calls) and a fresh `codex_start` respawns — a task-scoped thread has nothing to resume. `codex login` is a prerequisite (prechecked). Verified $0 (Tiers 15–17) + a billed real-codex E2E (child survives `codex_stop`, second `codex_start` reuses the same pid).
+
+**第四张面**（`src/mcp/`，[ADR-034](../docs/decisions/2026-07-04-codex-mcp-face.md)）让 Claude 会话**主动发起**私有、**task-scoped**、运行中可 steer 的 codex subagent。Claude Code 按会话 spawn stdio MCP server（`.mcp.json`）；模型调 `codex_start` → `codex_send`（idle：`turn/start`；running：mid-turn `turn/steer`）→ `codex_poll`（抽干助手输出、token 压力、requires-action gate）→ `codex_answer`（结构化）→ `codex_interrupt` / `codex_stop`。每个 `codex_start` 开一个为任务而生、全程被 steer、`codex_stop`/任务完成即逝的线程——不驻留（异于 peer 面的 residency-scoped 线程）。一个会话可并发持有多个 task-scoped handle、各自隔离。**直驱、非 bus adapter（ADR-034）：** 异于 intercom/peer 面（经 `src/bus/` + `src/relationship/` 轴驱动 `CodexSession`），MCP 面每 handle **直驱** `CodexSession`——同 MA `codex-driver` 形态——原样复用 `src/codex/` core 但绕过 bus/relationship 轴。这天然支持结构化 gate 应答（`USER_INPUT` gate 保住逐问 schema、不压成一条自由文本）、并去掉对单进程内客户端是死重的 relationship 单父/别名机制。`codex app-server` 首次 `codex_start` lazy spawn、扛过 `codex_stop`（`closeThread` 是本地 detach）；仅会话结束 / MCP 断开才回收（异步 teardown、无孤儿）。app-server 死亡使下一次调用大声失败（同步 `connectionDead` 守卫，因 transport 不拒 post-death 调用），新 `codex_start` 重开——task-scoped 线程无可 resume。`codex login` 前置（已 precheck）。$0 验证（Tier 15–17）+ billed real-codex E2E（子进程扛过 `codex_stop`、第二次 `codex_start` 复用同 pid）。
+
 ## Layout / 结构
 
 ```
@@ -80,12 +88,21 @@ codex-broker/
 │   │   ├── _gate.mjs        shared gate-correlation logic (per-instance maps, no cross-wire)
 │   │   ├── subagent.mjs     single-parent binding; output + gate round-trips to the bound parent
 │   │   └── peer.mjs         many parents, one thread each (maxThreads cap); per-peer gate isolation
+│   ├── mcp/                 4th FACE — a Claude session's private, task-scoped, steerable codex subagent
+│   │   ├── handle.mjs         per-handle DIRECT-DRIVE of a CodexSession (MA codex-driver shape, ADR-034):
+│   │   │                       ring buffer + cursor + drop-notice; stable gate ids; structured answers
+│   │   ├── manager.mjs        one lazy CodexConnection/session + task-scoped handles; connectionDead
+│   │   │                       guard (fail-loud, no hang); codex_stop=closeThread (child survives)
+│   │   ├── tools.mjs          the 6 codex_* tool defs (transport-free; format manager output as MCP text)
+│   │   ├── server.mjs         stdio MCP entry Claude Code spawns per session (zod schemas + registration)
+│   │   └── _exit-on-disconnect.mjs  vendored reaper, made ASYNC so teardown reaps the app-server child
 │   ├── broker.mjs          daemon: connection ⨝ bus ⨝ relationship; --mode subagent|peer;
 │   │                        boot-resume; poll/beat loops + pidfile reap
 │   └── bin.mjs             CLI: auth + namespace fail-fast; --mode/--max-threads; graceful shutdown
-├── scenarios/             standalone runners (steer/bus/subagent/pool/store/resume/peer + billed e2e)
-└── test-selfcheck.mjs     tiered no-billing guard (14 tiers)
-# ADR -> repo-root docs/decisions/2026-07-04-codex-broker-transport.md + 2026-07-04-codex-broker-pooling.md
+├── .mcp.json              MCP registration snippet (the `codex` stdio server; merge into project .mcp.json)
+├── scenarios/             standalone runners (steer/bus/subagent/pool/store/resume/peer/mcp-* + billed e2e)
+└── test-selfcheck.mjs     tiered no-billing guard (17 tiers)
+# ADR -> repo-root docs/decisions/2026-07-04-codex-broker-transport.md … codex-mcp-face.md (ADR-027…034)
 # shared infra via ../shared/{log,lifecycle,redis/conn}.mjs
 ```
 
@@ -100,12 +117,16 @@ The tiered self-check needs no real binary and **no billing**. The E2E spawns a 
 分层自检无需真二进制、**零计费**。E2E 会跑一次真 Codex 回合（~$0.3、走你自管模型渠道），故需显式开启。
 
 ```bash
-bun test-selfcheck.mjs                                   # $0 — 14 tiers (protocol/session/bus/relationship/pool/store/resume/peer/broker/close/naming/compaction/death)
+bun test-selfcheck.mjs                                   # $0 — 17 tiers (protocol/session/bus/relationship/pool/store/resume/peer/broker/close/naming/compaction/death + MCP handle/manager/server)
 bun scenarios/subagent-contract.mjs                      # $0 — subagent bidirectional loop (fakes)
 bun scenarios/peer-contract.mjs                          # $0 — multi-parent isolation + cap
-CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real turn + turn/steer
+bun scenarios/mcp-handle-contract.mjs                    # $0 — MCP handle: buffer/cursor + structured gates
+bun scenarios/mcp-tools-contract.mjs                     # $0 — MCP manager: lazy spawn, isolation, task-scoped teardown, death
+CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real turn + turn/steer (subagent face)
+CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-mcp-subagent.mjs  # ~$0.3 — real MCP loop; child survives codex_stop + reuse (ADR-034 #6)
 CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-multi.mjs      # ~$1   — real multi-thread + cross-process resume
 bun src/bin.mjs --alias codex --cwd /path/to/repo [--mode peer] [--max-threads 8]
+bun src/mcp/server.mjs                                   # the 4th face: stdio MCP server (Claude Code spawns it per session; see .mcp.json)
 ```
 
 The billed E2Es were verified end to end. `e2e-subagent`: parent SendMessage → `turn/start`, mid-turn `turn/steer` while running, assistant `"READY"` back over an **in-memory** loopback. `e2e-multi`: two threads on one connection each recalled their own secret with no cross-wire, and a **fresh connection resumed a dropped thread with context intact** (cross-process resume). The **intercom** adapter's wire (send-ref threading + per-message claim) is verified by the Redis-gated `scenarios/intercom-roundtrip.mjs`.
@@ -114,15 +135,15 @@ billed E2E 均端到端验证。`e2e-subagent`：父 SendMessage → `turn/start
 
 ## Not done (seams kept) / 未做（留接缝）
 
-- MCP-server face — a fourth face (`src/bus/` adapter) letting a Claude session PROACTIVELY launch a private, **task-scoped**, steerable codex subagent (Claude Code spawns the MCP server per session; `codex_start/send/poll/answer/stop` tools; a thread born at `codex_start`, steered mid-task, gone at `codex_stop`/task-completion — unlike the peer face's residency-scoped thread). Spec: [`../docs/specs/2026-07-04-codex-mcp-subagent-face.md`](../docs/specs/2026-07-04-codex-mcp-subagent-face.md). Additive — reuses `src/codex/` core + the relationship state machines unchanged.
 - ACP driver — disqualified by the source-verified info-loss probe (ADR-027); the `CodexDriver` seam is kept.
 - Multi-connection pool — the interface reserves it; one connection suffices for now.
 - Human co-drive (remote-control `--remote` shared session) — future bus/relationship addition.
+- MCP face — marketplace-plugin packaging (with the intercom-style ensure-deps bootstrap) + a server-initiated hook-bridged push into the conversation are deferred, explicitly-scoped follow-ups (ADR-034); the face ships in-tree (poll-based) today.
 
-- MCP-server 面——第四张面（`src/bus/` adapter），让 Claude 会话**主动**发起一个私有、**task-scoped**、可 steer 的 codex subagent（Claude Code 按会话 spawn MCP server;`codex_start/send/poll/answer/stop` 工具;线程 `codex_start` 诞生、任务中被 steer、`codex_stop`/任务完成即退——不同于 peer 面的 residency-scoped 线程）。规格:[`../docs/specs/2026-07-04-codex-mcp-subagent-face.md`](../docs/specs/2026-07-04-codex-mcp-subagent-face.md)。增量——原样复用 `src/codex/` core + relationship 状态机。
 - ACP driver——被 source 实测的信息丢失探针淘汰（ADR-027）；`CodexDriver` 接缝保留。
 - 多连接池化——接口已预留，单连接目前够用。
 - 人类共驾（remote-control `--remote` 共享会话）——未来 bus/relationship 新增。
+- MCP 面——marketplace-plugin 打包（含 intercom 式 ensure-deps bootstrap）+ server 主动经 hook 桥接 push 进对话，是推迟的、明确圈定的后续（ADR-034）；该面今日以 in-tree（poll 式）交付。
 
 ## Also usable as a managed-agents-api backend / 亦可作 managed-agents-api 后端
 
