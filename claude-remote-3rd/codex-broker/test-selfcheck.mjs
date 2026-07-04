@@ -210,6 +210,14 @@ process.stdout.write(indent(compactScen.stdout ?? ""));
 if (compactScen.stderr) process.stderr.write(compactScen.stderr);
 check("compact-contract scenario passes", compactScen.status === 0);
 
+// ---- Tier 14: connection live-death (clean-exit + opt-in reconnect) ----------
+
+console.log("\nTier 14 — connection live-death (clean-exit stops beat/poll; reconnect rebuilds)");
+const deathScen = spawnSync("bun", ["scenarios/connection-death.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(deathScen.stdout ?? ""));
+if (deathScen.stderr) process.stderr.write(deathScen.stderr);
+check("connection-death scenario passes", deathScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

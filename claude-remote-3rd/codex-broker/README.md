@@ -27,7 +27,7 @@ The seam rule: `src/codex/` knows neither intercom nor "subagent"; the relations
 
 ## Pooling, peer mode & crash-resume / 池化、peer 模式与崩溃续跑
 
-A `CodexConnection` owns ONE `codex app-server` client and multiplexes many threads, routing each notification / server-request to the owning `CodexSession` by `threadId` (`thread/started` carries `thread.id`, keyed with a fallback). One connection is enough — a connection death takes all threads down (an accepted robustness tradeoff, mitigated by resume below); the interface keeps a multi-connection seam.
+A `CodexConnection` owns ONE `codex app-server` client and multiplexes many threads, routing each notification / server-request to the owning `CodexSession` by `threadId` (`thread/started` carries `thread.id`, keyed with a fallback). One connection is enough — a connection death takes all threads down, but the daemon now reacts to it (clean-exit or opt-in reconnect; see [Live-death, compaction & naming](#live-death-compaction--naming--活体死亡上下文压缩与命名) below) and boot-resume re-attaches on restart; the interface keeps a multi-connection seam.
 
 **peer mode** (`--mode peer`) opens a thread per distinct parent (bounded by `--max-threads`, default 8; over-cap gets a capacity receipt), so several Claude peers drive Codex concurrently with isolated conversations and non-cross-wiring gates. **subagent mode** (default) keeps one thread bound to a single parent.
 
@@ -38,6 +38,20 @@ A `CodexConnection` owns ONE `codex app-server` client and multiplexes many thre
 **peer 模式**（`--mode peer`）为每个不同的父开一个 thread（受 `--max-threads` 限、默认 8；超限回执告知）——多个 Claude 同伴并发驱动 Codex、会话隔离、闸门不串线。**subagent 模式**（默认）保持单 thread 绑定单父。
 
 **崩溃续跑**：thread 注册表（`peerId -> {threadId, sessionId, path, alias}`）持久化到嵌入式 SQLite（`CODEX_BROKER_DATA_DIR ?? ~/.codex-broker`）。boot 时 broker 在新连接上 `thread/resume` 每个持久化 thread——已验证：全新 app-server 进程能 re-attach 前一个已死进程的 rollout、上下文完整。resume 失败（rollout 被 GC）或挂起（超时兜底）诚实丢弃、绝不 crash-loop。resume 需要**跨重启的稳定身份**——broker 把 bus sid 存进 `meta` 单例、注册前重新应用（否则每次启动全新 `codex-<ulid>` 会改注册表键、静默禁用 subagent 模式 resume）。**peer 模式**下周期性 liveness sweep 驱逐 offline 父（`closeThread` + `deleteThread` + 释放槽），使 行/thread/`maxThreads` 槽不永久累积。
+
+## Live-death, compaction & naming / 活体死亡、上下文压缩与命名
+
+**live connection death**: when the shared app-server dies MID-RUN (not just on restart), every thread dies with it but nothing else notices — so by default the daemon would keep `beat()`-ing (false liveness to peers) and `poll()`-ing (accepting messages it can't serve). The broker subscribes to the client's `exitPromise`: on death it **stops beat/poll immediately**, then either (default **clean-exit**) closes the connection — keeping the thread rows so a supervisor restart boot-resumes them — and `process.exit(1)`; or (opt-in `reconnect:true`) rebuilds the connection + relationships in-process from the durable store (a strict superset of the boot path: sequential resume, drop-on-fail, bounded retry). `bin.mjs` runs no supervisor, so clean-exit stops the service until an operator restarts — hence reconnect is offered.
+
+**context compaction**: long-lived threads injected/steered many turns eventually hit the model context window. The app-server auto-compacts on its own; the broker's job is to **not break on the compact turn** and **surface pressure**. A compact (or review) turn is NON-STEERABLE, so `inject`'s running→`turn/steer` returns a neutral `INJECT_DEFERRED` sentinel (the relationship then does NOT ack, so the bus redelivers once the thread is idle — native at-least-once, no in-memory queue). `thread/tokenUsage/updated` surfaces as a neutral `TOKEN_USAGE` event (total + `modelContextWindow`); an opt-in `autoCompact`/`compactRatio` (default OFF) can trigger a manual `thread/compact/start` that self-defers to idle. Compaction completion is read from the `contextCompaction` item (the deprecated `thread/compacted` notification does not fire — billed-probe verified).
+
+**thread naming**: the broker names each app-server thread (`thread/name/set`) with the bound parent's alias so `codex resume` / other clients see who owns the rollout (subagent: after the parent binds on first inbound; peer: at `openThread`). Best-effort — a naming failure never breaks the thread.
+
+**活体连接死亡**：共享 app-server **运行中途死亡**（非仅重启）时，全 thread 随之死、但别处无感——故默认 daemon 会继续 `beat()`（向同伴谎报存活）与 `poll()`（收它服务不了的消息）。broker 订阅 client 的 `exitPromise`：死亡时**立即停 beat/poll**，然后要么（默认 **clean-exit**）关连接——保留 thread 行使 supervisor 重启时 boot-resume——并 `process.exit(1)`；要么（opt-in `reconnect:true`）进程内从持久 store 重建连接 + relationship（boot 路径的严格超集：顺序 resume、失败即弃、有限重试）。`bin.mjs` 无 supervisor，故 clean-exit 会停服务直到人工重启——因此提供 reconnect。
+
+**上下文压缩**：长命 thread 被 inject/steer 多轮后终会撞上下文窗口。app-server 自带 auto-compact；broker 的职责是**不在 compact turn 上崩** + **暴露压力**。compact（或 review）turn **不可 steer**，故 `inject` 的 running→`turn/steer` 返回中立哨兵 `INJECT_DEFERRED`（relationship 遂**不 ack**、bus 在 thread idle 后重投——原生 at-least-once、无内存队列）。`thread/tokenUsage/updated` 化为中立 `TOKEN_USAGE` 事件（total + `modelContextWindow`）；opt-in `autoCompact`/`compactRatio`（默认关）可触发自延后到 idle 的 `thread/compact/start`。压缩完成从 `contextCompaction` item 读取（deprecated 的 `thread/compacted` 通知不触发——billed 探针证实）。
+
+**thread 命名**：broker 用绑定父的别名给每个 app-server thread 命名（`thread/name/set`），使 `codex resume` / 其他客户端看到 rollout 归属（subagent：父在首条 inbound 绑定后；peer：`openThread` 时）。best-effort——命名失败绝不破坏 thread。
 
 ## Layout / 结构
 
@@ -70,7 +84,7 @@ codex-broker/
 │   │                        boot-resume; poll/beat loops + pidfile reap
 │   └── bin.mjs             CLI: auth + namespace fail-fast; --mode/--max-threads; graceful shutdown
 ├── scenarios/             standalone runners (steer/bus/subagent/pool/store/resume/peer + billed e2e)
-└── test-selfcheck.mjs     tiered no-billing guard (13 tiers)
+└── test-selfcheck.mjs     tiered no-billing guard (14 tiers)
 # ADR -> repo-root docs/decisions/2026-07-04-codex-broker-transport.md + 2026-07-04-codex-broker-pooling.md
 # shared infra via ../shared/{log,lifecycle,redis/conn}.mjs
 ```
@@ -86,7 +100,7 @@ The tiered self-check needs no real binary and **no billing**. The E2E spawns a 
 分层自检无需真二进制、**零计费**。E2E 会跑一次真 Codex 回合（~$0.3、走你自管模型渠道），故需显式开启。
 
 ```bash
-bun test-selfcheck.mjs                                   # $0 — 13 tiers (protocol/session/bus/relationship/pool/store/resume/peer/broker/close/naming/compaction)
+bun test-selfcheck.mjs                                   # $0 — 14 tiers (protocol/session/bus/relationship/pool/store/resume/peer/broker/close/naming/compaction/death)
 bun scenarios/subagent-contract.mjs                      # $0 — subagent bidirectional loop (fakes)
 bun scenarios/peer-contract.mjs                          # $0 — multi-parent isolation + cap
 CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-subagent.mjs   # ~$0.3 — real turn + turn/steer

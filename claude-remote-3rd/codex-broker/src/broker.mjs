@@ -56,12 +56,23 @@ export class CodexBroker {
     // injectable transport connect for $0 tests (default: real codex spawn).
     this._connect = deps.connect ?? ((cwd) => connectCodex(cwd, {}));
 
+    // #2 connection-death handling. Default: clean-exit — on the shared
+    // app-server's death, stop beating/polling (else we falsely advertise
+    // liveness + accept messages we can't serve) and let a supervisor restart us
+    // (boot-resume re-attaches every thread). Opt-in reconnect: rebuild the
+    // connection + relationships in-process from the durable store.
+    this.onFatal = deps.onFatal ?? ((err) => { this.logger?.error?.("codex-broker fatal; exiting", { error: String(err ?? "") }); process.exit(1); });
+    this.reconnect = deps.reconnect ?? false;
+    this.maxReconnectAttempts = deps.maxReconnectAttempts ?? 3;
+    this.reconnectBackoffMs = deps.reconnectBackoffMs ?? 1_000;
+
     this.connection = null;
     this.store = null;
     this.relationship = null;
     this.beatTimer = null;
     this.pollTimer = null;
     this.stopped = false;
+    this._reconnecting = false;
   }
 
   async start() {
@@ -72,6 +83,7 @@ export class CodexBroker {
     const client = await this._connect(this.cwd);
     this.connection = new CodexConnection(client, { logger: this.logger });
     this.writePidfile(this.connection.pid);
+    this._watchConnectionDeath(); // #2: react if the shared app-server dies mid-run
 
     // Reuse a STABLE bus sid across restarts (else IntercomBus mints a fresh
     // codex-<ulid> each boot, the peerId changes, and getThread never matches —
@@ -89,6 +101,7 @@ export class CodexBroker {
     // register the Codex peer on the bus (rows are keyed by peerId)
     const reg = await this.bus.register();
     this.peerId = reg.peerId;
+    this.reg = reg; // kept for reconnect (subagent re-resume by peerId)
     this.logger.info("bus peer registered", reg);
 
     if (this.mode === "peer") {
@@ -97,7 +110,13 @@ export class CodexBroker {
       await this._startSubagent(reg);
     }
 
-    // drive loops
+    this._startDriveLoops();
+
+    return this;
+  }
+
+  /** Start (or restart, after reconnect) the beat / poll / sweep timers. */
+  _startDriveLoops() {
     this.beatTimer = setInterval(() => this.bus.beat().catch((e) => this.logger.warn("beat failed", { error: String(e) })), this.beatIntervalMs);
     this.beatTimer.unref?.();
     this.pollTimer = setInterval(() => this.pollOnce(), this.pollIntervalMs);
@@ -109,8 +128,129 @@ export class CodexBroker {
       this.sweepTimer = setInterval(() => this.sweepOnce(), this.sweepIntervalMs);
       this.sweepTimer.unref?.();
     }
+  }
 
-    return this;
+  /** Stop the drive loops (idempotent — clearInterval on a cleared id is a no-op). */
+  _stopDriveLoops() {
+    if (this.beatTimer) clearInterval(this.beatTimer);
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.beatTimer = this.pollTimer = this.sweepTimer = null;
+  }
+
+  /**
+   * #2: arm a one-shot watcher on the shared app-server client's exitPromise.
+   * When the child dies, all threads die with it; nothing else notices (resume
+   * only helps on RESTART, not live death), so the daemon would keep beating
+   * (false liveness) and polling (accepting unserviceable messages). Re-armed on
+   * the fresh client after a reconnect.
+   */
+  _watchConnectionDeath() {
+    const client = this.connection?.client;
+    if (!client?.exitPromise) return;
+    void client.exitPromise.then(() => this._onConnectionDeath(client));
+  }
+
+  async _onConnectionDeath(deadClient) {
+    // stale: already shut down, mid-reconnect, or a newer client is live.
+    if (this.stopped || this._reconnecting || this.connection?.client !== deadClient) return;
+    const err = deadClient?.exitError;
+    this.logger.error("codex connection died mid-run; all threads down", { error: String(err ?? "exit") });
+
+    // stop false liveness + message acceptance IMMEDIATELY.
+    this._stopDriveLoops();
+
+    if (this.reconnect) {
+      await this._reconnect();
+      return;
+    }
+    // clean-exit: close everything (keeps thread rows for boot-resume) and let a
+    // supervisor restart us. bin.mjs has no supervisor, so this stops the service
+    // until an operator restarts — that is the honest tradeoff (reconnect opt-in).
+    await this.shutdown();
+    this.onFatal(err);
+  }
+
+  /**
+   * Opt-in in-process restart: rebuild the connection + relationships from the
+   * durable store (a strict superset of the boot path, so it inherits resume's
+   * sequential + drop-on-fail robustness). Bounded retry; on exhaustion, fall
+   * back to clean-exit.
+   */
+  async _reconnect(attempt = 1) {
+    if (this.stopped) return;
+    this._reconnecting = true;
+    // Capture the subagent parent binding from the OLD relationship BEFORE close
+    // (parentId lives on the relationship, never on the broker — review HIGH-1).
+    const prevParent = this.mode === "subagent"
+      ? { alias: this.relationship?.parentAlias ?? this.relationship?.boundParent ?? null, id: this.relationship?.parentId ?? null }
+      : null;
+    try {
+      this.relationship?.close?.();
+      await this.connection?.close?.().catch(() => {});
+
+      const client = await this._connect(this.cwd); // injectable factory (NOT connectCodex directly — review MEDIUM-2)
+      this.connection = new CodexConnection(client, { logger: this.logger });
+      this.writePidfile(this.connection.pid);
+
+      if (this.mode === "peer") {
+        await this._startPeer();
+      } else {
+        await this._reconnectSubagent(prevParent);
+      }
+
+      this._startDriveLoops();
+      this._reconnecting = false;
+      this._watchConnectionDeath(); // re-arm on the fresh client
+      this.logger.info("codex connection reconnected", { attempt, mode: this.mode });
+    } catch (error) {
+      this.logger.warn("reconnect attempt failed", { attempt, error: String(error) });
+      if (attempt >= this.maxReconnectAttempts) {
+        this._reconnecting = false;
+        this.logger.error("reconnect exhausted; clean-exit", { attempts: attempt });
+        await this.shutdown();
+        this.onFatal(error);
+        return;
+      }
+      await new Promise((r) => { const t = setTimeout(r, this.reconnectBackoffMs * attempt); t.unref?.(); });
+      this._reconnecting = false; // allow the next attempt's stale-guard to pass
+      await this._reconnect(attempt + 1);
+    }
+  }
+
+  /** subagent reconnect: resume our own row + rebuild the relationship, re-seeding
+   * the captured parent binding so mid-conversation continuity survives. */
+  async _reconnectSubagent(prevParent) {
+    let session = null;
+    const row = this.store.getThread(this.peerId);
+    if (row) {
+      try {
+        session = await this.connection.resumeThread(row.threadId);
+      } catch (error) {
+        this.store.deleteThread(this.peerId);
+        this.logger.warn("reconnect: prior thread not resumable; opening fresh", { peerId: this.peerId, error: String(error) });
+      }
+    }
+    if (!session) {
+      session = await this.connection.openThread();
+      this.store.putThread({
+        peerId: this.peerId,
+        threadId: session.threadId,
+        sessionId: session.sessionId ?? null,
+        path: session.rolloutPath ?? null,
+        alias: this.reg?.alias ?? null,
+        status: "active"
+      });
+    }
+    const rel = this.makeRelationship({ session, bus: this.bus, logger: this.logger });
+    // Re-seed the parent binding (do NOT skip re-naming — a name may not survive
+    // resume, and setName is idempotent best-effort; review MEDIUM-3).
+    if (prevParent?.alias) {
+      rel.parentAlias = prevParent.alias;
+      rel.parentId = prevParent.id;
+      void session.setName(prevParent.alias);
+    }
+    this.relationship = rel;
   }
 
   async sweepOnce() {
@@ -222,9 +362,7 @@ export class CodexBroker {
   async shutdown() {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.beatTimer) clearInterval(this.beatTimer);
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this._stopDriveLoops();
     try {
       this.relationship?.close?.();
       await this.connection?.close?.();
