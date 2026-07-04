@@ -27,3 +27,27 @@ This record captures the standalone `codex-broker` daemon's reaction when the sh
 **Consequences.** No `transport.mjs` edit — the handler only READS the already-public `connection.client.exitPromise`/`exitError`. `_startDriveLoops`/`_stopDriveLoops` were extracted (reused by start/reconnect/shutdown). Deferred injects (ADR-031) that were held on the bus (not acked) survive a death untouched — they redeliver against the reconnected/resumed thread, which is why the ADR-031 "defer via bus, not in-memory" decision matters here. Tier-14 `connection-death` ($0): clean-exit stops beat/poll + fires onFatal + preserves the row; reconnect resumes the persisted thread on a fresh client + preserves the subagent parent binding + resumes beat.
 
 **后果.** 无 `transport.mjs` 改动——处理器只**读**已公开的 `connection.client.exitPromise`/`exitError`。抽出 `_startDriveLoops`/`_stopDriveLoops`（start/reconnect/shutdown 复用）。留在 bus 上（未 ack）的延后 inject（ADR-031）无损扛过死亡——它们对 reconnect/resume 后的 thread 重投，这正是 ADR-031「经 bus 延后、非内存」决策在此的意义。Tier-14 `connection-death`（$0）：clean-exit 停 beat/poll + 触 onFatal + 保留行；reconnect 在新 client 上 resume 持久 thread + 保留 subagent 父绑定 + 恢复 beat。
+
+---
+
+### Ratified 2026-07-04 — keep daemon reconnect OPT-IN; do not flip it to default (contrast: MA auto-restart IS default, ADR-033)
+
+**Question raised.** When MA gained an always-on auto-restart of its shared connection (ADR-033), the symmetric question surfaced for the standalone daemon: should `--reconnect` become the default (auto-restart in-process) instead of clean-exit? User-ratified answer: **no — the daemon keeps reconnect opt-in, clean-exit default.** The two sites are deliberately asymmetric, and that asymmetry is the decision, not an oversight.
+
+**Why the daemon must NOT default to reconnect.**
+1. **Right default depends on the deployment, which a library can't assume.** Under a real supervisor (systemd/pm2/k8s), clean-exit + non-zero `process.exit(1)` is a *health signal* the supervisor consumes to restart with fresh boot-resume; defaulting to in-process reconnect would run a second recovery path *alongside* the supervisor's, making recovery two overlapping mechanisms that are harder to reason about. Under no supervisor (`bin.mjs` bare), reconnect is what you want — but that is the operator's knowledge to express via `--reconnect`, not the library's to guess.
+2. **Default reconnect masks a persistently-broken app-server.** A crash-looping child (bad version, expired auth, OOM) under a silent default reconnect becomes a quiet crash-loop-reconnect that swallows a signal that *should* be loud; clean-exit surfaces it. (Reconnect's own `maxReconnectAttempts` bounds the loop, but the point is it should be an explicit opt-in, not the silent default.)
+3. **Backend-consistency is a weak argument here, and cuts the other way.** One might argue "MA auto-restarts, so the daemon should too, for symmetry." But the two are legitimately different: **MA is a long-lived single-process service that is itself the supervisor boundary** — nothing external will restart its in-proc backend, so auto-restart is a net-positive with no signal-masking downside (it only re-enables NEW sessions; in-flight codex sessions can't resume anyway, ADR-033). **The daemon is a supervisable process** whose correct death posture depends on whether a supervisor exists. Same primitive (`exitPromise` subscription), opposite correct default, because the ownership context differs.
+
+**Consequences.** No code change — this ratifies the shipped posture (`this.reconnect = deps.reconnect ?? false`, CLI `--reconnect`). The asymmetry with ADR-033 (MA auto-restart on by default) is intentional and documented on both sides. If a future single-binary daemon deployment without any supervisor becomes the common case, revisit — but flip via an explicit default change with its own record, not silently.
+
+### 2026-07-04 拍板 —— daemon reconnect 保持 OPT-IN、不改默认（对照：MA auto-restart 默认开，ADR-033）
+
+**触发的问题。** MA 为其共享连接加了常开的 auto-restart（ADR-033）后，独立 daemon 冒出对称问题：`--reconnect` 是否该改为默认（进程内 auto-restart）而非 clean-exit？用户拍板答案：**不——daemon 保持 reconnect opt-in、clean-exit 默认。** 两处刻意不对称，这个不对称本身就是决策、不是疏漏。
+
+**为何 daemon 不该默认 reconnect。**
+1. **正确默认取决于部署，而库无法假设。** 有真 supervisor（systemd/pm2/k8s）时，clean-exit + 非零 `process.exit(1)` 是 supervisor 消费的*健康信号*、据此以全新 boot-resume 重启；默认进程内 reconnect 会在 supervisor 的恢复路径*之外*再跑一条，使恢复变成两条重叠机制、更难推理。无 supervisor（`bin.mjs` 裸跑）时 reconnect 才是你要的——但那是运维经 `--reconnect` 表达的知识、不是库该猜的。
+2. **默认 reconnect 会掩盖持续损坏的 app-server。** crash-loop 的子进程（坏版本、认证过期、OOM）在静默默认 reconnect 下变成安静的 crash-loop-reconnect、吞掉本该*大声*的信号；clean-exit 让它暴露。（reconnect 自带的 `maxReconnectAttempts` 会封住循环，但要点是它该是显式 opt-in、而非静默默认。）
+3. **「后端一致性」在此是弱论据、且反向成立。** 有人会说「MA auto-restart，故 daemon 也该、为对称」。但两者本就不同：**MA 是长驻单进程服务、自身即 supervisor 边界**——没有外部会重启它的 in-proc 后端，故 auto-restart 是无信号掩盖副作用的净收益（它只重新启用**新** session；在途 codex session 本就无法 resume，ADR-033）。**daemon 是可被监督的进程**、其正确死亡姿态取决于有无 supervisor。同一原语（`exitPromise` 订阅）、相反的正确默认，因为所有权语境不同。
+
+**后果。** 无代码改动——本条拍板已交付的姿态（`this.reconnect = deps.reconnect ?? false`、CLI `--reconnect`）。与 ADR-033（MA auto-restart 默认开）的不对称是刻意的、两侧都已文档化。若未来「无任何 supervisor 的单二进制 daemon 部署」成为常态，再议——但要经带独立记录的显式默认变更来翻转、不静默。
