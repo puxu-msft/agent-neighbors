@@ -8,6 +8,11 @@
       "name": "intercom",
       "source": "./plugins/intercom",
       "description": "Agent 会话间通信：钩子自主投递 + 可选 channel 实时推送"
+    },
+    {
+      "name": "codex-subagent",
+      "source": "./plugins/codex-subagent",
+      "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server）：codex_start/send/poll/answer/interrupt/stop"
     }
   ]
 }

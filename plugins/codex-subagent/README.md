@@ -1,0 +1,58 @@
+# codex-subagent — a Claude session's private, task-scoped, steerable codex subagent
+# codex-subagent —— Claude 会话的私有、task-scoped、可 steer 的 codex subagent
+
+An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proactively launch** a private, **task-scoped**, mid-flight-steerable codex subagent. Claude Code spawns the stdio MCP server per session; the model drives it with six tools:
+
+一个 MCP-server 插件（与 `intercom` 平行），让 Claude 会话**主动发起**私有、**task-scoped**、运行中可 steer 的 codex subagent。Claude Code 按会话 spawn stdio MCP server；模型用六个工具驱动它：
+
+| Tool | 意图 |
+|---|---|
+| `codex_start` | 为一个任务开一个 codex 线程（app-server 首次 lazy spawn），返回 handle。 |
+| `codex_send` | 注入文本：idle → `turn/start`，running → mid-turn `turn/steer`。 |
+| `codex_poll` | 抽干助手输出、token 压力、requires-action gate（结构化 schema）。 |
+| `codex_answer` | 结构化应答一个 held gate（approve/decline + user-input 结构化答案）。 |
+| `codex_interrupt` | `turn/interrupt` 取消活跃 turn，不拆线程。 |
+| `codex_stop` | 关闭该任务线程（`closeThread` 本地 detach；app-server 子进程存活给后续 handle）。 |
+
+Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md).
+
+## Vendored — edit in codex-broker, not here / 源在 codex-broker，勿在此改
+
+The runtime is a **vendored copy** of codex-broker's MCP face + Codex core. codex-broker (`claude-remote-3rd/codex-broker/`) is the **source of truth**; this plugin ships a committed copy because a marketplace install copies only the plugin dir (so cross-repo imports would break self-containment, and the deps bootstrap can only fetch third-party npm deps, not first-party source).
+
+**To change behavior:** edit `claude-remote-3rd/codex-broker/src/{codex,mcp}/…`, then regenerate the vendored copy:
+
+```bash
+bun plugins/codex-subagent/scripts/sync-core.mjs   # re-vendor the 9 files from codex-broker
+bun plugins/codex-subagent/test-selfcheck.mjs       # $0 — drift-guard (vendored ≡ source) + boot smoke
+```
+
+The 9 drift-guarded files carry a provenance banner (`// ==VENDORED … ==END==`); the drift-guard fails if they diverge from codex-broker. Plugin-native files (the deps bootstrap, the `codex-server` split, this selfcheck) are maintained here.
+
+## Run & verify / 运行与验证
+
+```bash
+bun plugins/codex-subagent/test-selfcheck.mjs        # $0 — drift-guard + boot smoke
+bun plugins/codex-subagent/mcp/codex-server.mjs      # the stdio MCP server (Claude Code spawns this per session)
+```
+
+**Registration:** the plugin is listed in the repo-root [`.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json) (parallel to intercom). Its `.mcp.json` registers a `codex` stdio server; deps (`@modelcontextprotocol/sdk` + `zod`, no Redis) are installed by the SessionStart `ensure-deps` hook into `${CLAUDE_PLUGIN_DATA}/node_modules` (marketplace) or resolved from the workspace `node_modules` (dev).
+
+## Layout / 结构
+
+```
+plugins/codex-subagent/
+├── .claude-plugin/plugin.json   manifest (userConfig.RUNTIME = bun|node)
+├── .mcp.json                    codex stdio server registration
+├── hooks/hooks.json             SessionStart → scripts/ensure-deps.mjs (dep prewarm)
+├── package.json + package-lock.json   sdk + zod (committed lock; npm ci in the cache)
+├── mcp/
+│   ├── codex-server.mjs           [plugin] bootstrap: ensureDepsReady → import impl
+│   ├── codex-server.impl.mjs      [plugin] buildServer/runStdio; sdk/zod via ./_deps.mjs
+│   ├── manager|handle|tools|_exit-on-disconnect.mjs   [VENDORED from codex-broker/src/mcp]
+│   └── _bootstrap|_deps|_ensure-deps-core.mjs         [plugin] deps bootstrap (from intercom)
+├── codex/  connection|transport|session|events|protocol.mjs   [VENDORED from codex-broker/src/codex]
+├── lib/depskey.mjs              [plugin] lockfile-hash sentinel key
+├── scripts/{ensure-deps,sync-core}.mjs
+└── test-selfcheck.mjs           $0: drift-guard + boot smoke
+```
