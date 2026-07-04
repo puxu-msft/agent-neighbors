@@ -1,0 +1,137 @@
+# Spec — codex-broker's MCP-server face: a Claude session's private, steerable codex subagent
+# 规格 —— codex-broker 的 MCP-server 面：Claude 会话的私有、可 steer 的 codex subagent
+
+**Date:** 2026-07-04 · **Status:** Draft (spec — what & why, not how) · **Scope owner:** codex-broker · **Convention:** bilingual, English paragraph first.
+
+> This is a **specification** (problem, intent, acceptance criteria), not an implementation plan. A separate TDD plan turns it into code. It records the *posture decision* (how codex-broker should fold into the Claude ecosystem so a Claude session can PROACTIVELY initiate a codex subagent) and the reasoning behind choosing an MCP-server face over the alternatives.
+
+> 这是一份**规格**（问题、意图、验收标准），非实现计划。另有 TDD plan 把它变成代码。它沉淀*姿态决策*（codex-broker 该如何融入 Claude 生态、使 Claude 会话能**主动发起** codex subagent）与「为何选 MCP-server 面而非其他」的论证。
+
+---
+
+## 1. Problem & intent / 问题与意图
+
+A Claude session cannot today **proactively bring a codex subagent into existence**. codex-broker's whole differentiated value is **mid-flight bidirectional steering** (`turn/steer` injection into a running codex turn + SendMessage round-trips), but its only ecosystem faces both fail the "proactive launch" half:
+
+- The **intercom peer** face (the `codex-broker` daemon addressed as peer `"codex"`) exchanges bidirectional messages, but the daemon is a **separate OS process launched out-of-band** (`bun src/bin.mjs`, same-namespace requirement, no supervisor). intercom has **no spawn primitive** — a Claude session is a passive addresser of pre-existing infrastructure; it cannot start the broker.
+- The **managed-agents-api (MA)** face (`codex-driver` behind `POST /v1/sessions`) is an active-create flow, but MA must be booted out-of-band (`MA_CODEX=1`), and a Claude session has **no built-in tool to POST** to it.
+
+Meanwhile the one native Claude-Code primitive for *proactive launch* — the Agent/Task **subagent** — cannot **steer mid-flight**: `SendMessage` re-enters only an idle/completed subagent turn, never a running one (per the codex reference plugin's `codex-rescue`, whose only in-flight lever is interrupt/cancel), so it can't inject `turn/steer`. Using it would throw away exactly the mid-turn steering that makes codex-broker worth having. And per [`docs/SUBAGENT.md`](../SUBAGENT.md) §1, an Agent/Task subagent **cannot be an intercom peer** at all (no SessionStart, no alias, no self record, no delivery — "subagent 不是一个可寻址的独立通信方"); its `SendMessage`-continue variant (SUBAGENT.md 方案 C) was considered and is exactly the idle-only re-entry that fails (S).
+
+**Intent:** give a Claude session a first-class, proactive, *steerable* codex subagent — launched by the session's own intent, isolated to that session, driven turn-after-turn with mid-flight injection and gate answering — without the out-of-band-daemon / namespace / HTTP-POST friction.
+
+一个 Claude 会话今天**无法主动把 codex subagent 带到存在**。codex-broker 的全部差异化价值是**运行中双向 steer**（`turn/steer` 注入正在跑的 codex turn + SendMessage 往返），但它现有的两张生态面都在「主动发起」这半上失败：**intercom peer 面**（daemon 作 peer `"codex"`）双向互发消息、但 daemon 是**须 out-of-band 起的独立进程**（`bun src/bin.mjs`、同 namespace 要求、无 supervisor），且 intercom **无 spawn 原语**——Claude 会话只是既有设施的被动寻址者、起不了 broker；**MA 面**（`codex-driver` 挂 `POST /v1/sessions`）是主动-create 流、但 MA 须 out-of-band boot（`MA_CODEX=1`）、且 Claude 会话**无内建 POST 工具**。与此同时,Claude Code 唯一的「主动发起」原生原语——Agent/Task **subagent**——**不能 mid-flight steer**（`SendMessage` 只重入 idle/完成的 subagent turn、绝不重入运行中的,见 codex 参考插件的 `codex-rescue`,其唯一在途手段是 interrupt/cancel）,注入不了 `turn/steer`、用它等于丢掉 codex-broker 赖以立命的 mid-turn steer;且据 [`docs/SUBAGENT.md`](../SUBAGENT.md) §1,Agent/Task subagent **根本当不了 intercom peer**（不触发 SessionStart、无别名、无 self 记录、收不到投递——「subagent 不是一个可寻址的独立通信方」）,其 `SendMessage`-续跑变体（方案 C）正是失败于 (S) 的「仅 idle 重入」。**意图:** 给 Claude 会话一个一等的、主动的、*可 steer 的* codex subagent——由会话自身意图发起、隔离到该会话、逐 turn 驱动含 mid-flight 注入与 gate 应答——且无 out-of-band-daemon / namespace / HTTP-POST 摩擦。
+
+## 2. The two capabilities the posture must satisfy / 姿态须满足的两个能力
+
+- **(L) Proactive launch** — the Claude session can, by its own tool call, bring a codex worker into existence (no operator pre-step).
+- **(S) Mid-flight bidirectional steer** — while the worker runs, the parent injects new instructions, answers its approval/input gates, and reads its output, across turn boundaries (not fire-and-collect).
+
+**(L) 主动发起** —— Claude 会话凭自己的工具调用把一个 codex worker 带到存在（无需操作员前置步骤）。**(S) 运行中双向 steer** —— worker 跑时,父注入新指令、应答其审批/输入 gate、读其输出,跨 turn 边界（非 fire-and-collect）。
+
+## 3. Why an MCP-server face (posture decision) / 为何选 MCP-server 面（姿态决策）
+
+**The differentiator is (L)-with-clean-lifecycle-and-isolation, not (L)+(S).** Capability **(S)** is *not* unique to any face — it is already provided by the shared `SubagentRelationship`, which "knows nothing about intercom (only the bus port)" and drives `turn/steer` over *any* `MessageBusPort` (`src/relationship/subagent.mjs`, `src/bus/port.mjs`). So an MCP face **inherits (S) unchanged** rather than inventing it. What MCP uniquely provides is **(L) done cleanly**: proactive launch scoped to the session, with an in-process lifecycle handle and per-session isolation that the out-of-band alternatives lack.
+
+The decisive fact: Claude Code **itself spawns the MCP servers** a session uses — a stdio MCP server registered in `.mcp.json` is **client-owned, session-lived** (ARCHITECTURE: the intercom `chat` server is "寿命≈会话… 单一存活源"). That gives (L) its clean form:
+
+- **(L) host is free, worker is one call away** — the MCP server *host* process is brought up by Claude Code per session (no out-of-band `bun bin.mjs`, no namespace flag); the codex *worker* itself is then one `codex_start` tool call away (the `codex app-server` is spawned lazily on first `codex_start`, §5). So there is no "bring the plumbing into existence" step for the model at all — only "start a worker."
+- **(S) is native to the reused core** — a sequence of tool calls **is** the bidirectional channel: `codex_start` → `codex_send(steer)` → `codex_poll(output)` → `codex_answer(gate)` → `codex_stop`. This is not a new steer mechanism; it is the existing pull-based relationship (`inject()` is a pure client→server RPC — `turn/steer` running, `turn/start` idle) fed by an in-process bus adapter. The server process holds a `CodexConnection` in memory (reusing the existing pool, thread-per-handle), per-session isolated — precisely "a private codex subagent per Claude session."
+
+**真正的差异点是「(L) + 干净生命周期 + 隔离」,而非 (L)+(S)。** 能力 **(S)** 对任何面都非独有——它已由共享的 `SubagentRelationship` 提供,该层「不认识 intercom（只认 bus port）」、在*任何* `MessageBusPort` 上驱动 `turn/steer`（`src/relationship/subagent.mjs`、`src/bus/port.mjs`）。故 MCP 面**原样继承 (S)**、非发明它。MCP 独有的是**把 (L) 做干净**:发起主动、限于会话、带进程内生命周期句柄与 per-session 隔离——这是 out-of-band 备选缺的。
+
+决定性事实:Claude Code **自己 spawn 会话用的 MCP server**——`.mcp.json` 注册的 stdio MCP server 是 **client-owned、寿命≈会话**（ARCHITECTURE:intercom `chat` server 即「寿命≈会话… 单一存活源」）。这给了 (L) 干净形态:**(L) host 免费、worker 一步之遥**——MCP server *host* 进程由 Claude Code 按会话拉起（无 out-of-band `bun bin.mjs`、无 namespace flag）;codex *worker* 本身则是一个 `codex_start` 工具调用之遥（`codex app-server` 首次 `codex_start` 时 lazy spawn,§5）。故模型完全没有「把管道带到存在」这一步、只有「起一个 worker」。**(S) 对复用的 core 是天然的**——一串工具调用**就是**双向通道:`codex_start` → `codex_send(steer)` → `codex_poll(output)` → `codex_answer(gate)` → `codex_stop`。这不是新 steer 机制,而是既有的 pull-based relationship（`inject()` 是纯 client→server RPC——running `turn/steer`、idle `turn/start`）喂一个进程内 bus adapter。server 进程在内存持有 `CodexConnection`（复用现成池、thread-per-handle）、per-session 隔离——正是「每个 Claude 会话一个私有 codex subagent」。
+
+### 3.1 Alternatives considered & rejected / 备选与否决
+
+| Surface | (L) launch | (S) steer | Verdict |
+|---|---|---|---|
+| **Agent/Task subagent** (codex-rescue style) | ✅ Claude auto-invokes | ❌ no **mid-flight** re-entry: `SendMessage` continues only an idle/completed subagent turn, never a running one — can't inject `turn/steer` | **Reject** — loses mid-turn steer (the codex-broker differentiator); and a subagent can't be an addressable comms party at all (SUBAGENT.md §1). |
+| **Launch-hook + peer daemon** (a codex plugin ships a `SessionStart` hook that `bun src/bin.mjs --mode subagent`) | ✅ hook spawns it | ✅ existing relationship over intercom bus | **Reject** — on **lifecycle-handle** + **namespace-isolation**, not on "can't launch" (it can): a hook-spawned background daemon has no stdin pipe tying it to the session → the exact orphan-reparenting failure `_exit-on-disconnect` exists to prevent; and the daemon claims a **fixed alias `"codex"`** in a shared keyspace, so two sessions' daemons collide. See below. |
+| **intercom peer daemon** (today, as-is) | ❌ out-of-band `bun bin.mjs`, same-namespace requirement | ✅ bidirectional SendMessage | **Keep as a different face** — shared-codex collaboration topology, not per-session launch. |
+| **MA HTTP** (today) | ❌ out-of-band boot + Claude lacks POST tool | ✅ poll-style bidirectional | **Keep as a different face** — codex-as-managed-agents-backend topology. |
+| **MCP server** (this spec) | ✅ Claude Code spawns it per session, in-process handle | ✅ inherited from the reused relationship | **Adopt as the primary face for proactive launch.** |
+
+**Why the launch-hook alternative loses (the real competitor).** A codex plugin *could* ship a `SessionStart` hook that spawns the peer daemon (`--mode subagent`) — intercom's own plugin already spawns processes at SessionStart, so "no spawn primitive" is a property of the intercom *tool surface*, not of a *plugin*. That alternative gives (L) [hook launches] + (S) [existing relationship] with zero new adapter. MCP still wins, but on two axes the naive framing misses:
+1. **Lifecycle handle.** The MCP stdio pipe *is* Claude Code's ownership handle over the server — disconnect reaps it (`_exit-on-disconnect`). A `SessionStart`-spawned background daemon has **no pipe to the session**; it is exactly the orphan case (reparented to init), which `_exit-on-disconnect` was written to avoid — harder to reap, leaks a `codex app-server` per session.
+2. **Namespace / alias isolation.** The daemon registers a **fixed alias `"codex"`** and must share the Claude peers' keyspace; two sessions each hook-spawning a subagent daemon → two peers claiming `"codex"` → collision. MCP's in-process bus needs no Redis, no namespace, no alias — perfect per-session isolation for free.
+
+### 3.1 备选与否决
+
+| 面 | (L) 发起 | (S) steer | 结论 |
+|---|---|---|---|
+| **Agent/Task subagent**（codex-rescue 式） | ✅ Claude 自动调 | ❌ 无 **mid-flight** 重入：`SendMessage` 只续 idle/完成的 subagent turn、绝不续运行中的——注入不了 `turn/steer` | **否决**——丢 mid-turn steer（codex-broker 差异点）;且 subagent 根本当不了可寻址通信方（SUBAGENT.md §1）。 |
+| **launch-hook + peer daemon**（codex 插件出个 `SessionStart` hook `bun src/bin.mjs --mode subagent`） | ✅ hook spawn | ✅ 既有 relationship 走 intercom bus | **否决**——败在**生命周期句柄** + **namespace 隔离**、非「起不了」（它能起）:hook 起的后台 daemon 无 stdin 管道系住会话 → 正是 `_exit-on-disconnect` 要防的孤儿重挂父;且 daemon 在共享 keyspace 认领**固定别名 `"codex"`**、两会话的 daemon 撞名。详见下。 |
+| **intercom peer daemon**（今天,原样） | ❌ out-of-band `bun bin.mjs`、同 namespace 要求 | ✅ 双向 SendMessage | **作另一张面保留**——共享-codex 协作拓扑、非 per-session 发起。 |
+| **MA HTTP**（今天） | ❌ out-of-band boot + Claude 缺 POST 工具 | ✅ poll 式双向 | **作另一张面保留**——codex 作 managed-agents 后端拓扑。 |
+| **MCP server**（本 spec） | ✅ Claude Code 按会话 spawn、进程内句柄 | ✅ 从复用的 relationship 继承 | **采纳为主动发起的主面。** |
+
+**launch-hook 备选为何败（真正的竞争者）。** codex 插件*可以*出个 `SessionStart` hook spawn peer daemon（`--mode subagent`）——intercom 自己的插件就在 SessionStart spawn 进程,故「无 spawn 原语」是 intercom *工具面*的属性、非*插件*的。该备选给 (L)[hook 起] + (S)[既有 relationship]、零新 adapter。MCP 仍胜,但胜在朴素框架漏掉的两轴:① **生命周期句柄**——MCP stdio 管道**就是** Claude Code 对 server 的所有权句柄,断开即回收（`_exit-on-disconnect`）;`SessionStart` 起的后台 daemon **无管道系住会话**、正是孤儿案例（重挂 init）、`_exit-on-disconnect` 正为防它——更难回收、每会话漏一个 `codex app-server`。② **namespace / 别名隔离**——daemon 认领**固定别名 `"codex"`**、须共享 Claude peers 的 keyspace;两会话各 hook-spawn 一个 subagent daemon → 两 peer 争 `"codex"` → 撞名。MCP 的进程内 bus 无需 Redis、无需 namespace、无需别名——per-session 隔离免费到手。
+
+### 3.2 This is a reserved seam, not a rewrite / 这是预留接缝、非重写
+
+codex-broker's three-axis design (transport `src/codex/` · bus `src/bus/` · relationship `src/relationship/`) already reserves this. The MCP face is **a new front/bus adapter** alongside `src/bus/intercom.mjs`; `src/codex/` (the `CodexConnection`/`CodexSession` pool) and the relationship state machines are reused unchanged. **The new adapter is thin:** it maps the port's `send`-to-parent onto an in-memory buffer that `codex_poll` drains, maps `poll` onto what `codex_send` enqueues, and degrades `register`/`beat`/`listPeers` to in-process no-ops (there is no Redis, no remote peer — the "parent" is the calling Claude session). This is exactly the `direct-parent` adapter the port already anticipates (`src/bus/port.mjs`). The three faces are **non-redundant** — they serve different collaboration topologies:
+
+- **MCP face (new) = "my private codex subagent"** — 1 Claude session → 1 private codex, proactive, isolated. ← *the user's ask.*
+- **intercom peer face (kept) = "the shared codex teammate in the project room"** — N sessions → 1 shared codex, out-of-band, broadcastable/room-joinable.
+- **MA face (kept) = "codex as a managed-agents backend"** — HTTP clients → a codex pool.
+
+codex-broker 的三轴设计（transport `src/codex/` · bus `src/bus/` · relationship `src/relationship/`）本就预留此扩展。MCP 面是 `src/bus/intercom.mjs` **旁边的一张新 front/bus adapter**;`src/codex/`（`CodexConnection`/`CodexSession` 池）与 relationship 状态机原样复用。**新 adapter 很薄:** 它把 port 的 `send`-给-父映射到一个内存缓冲、由 `codex_poll` 抽干,把 `poll` 映射到 `codex_send` 入队的东西,并把 `register`/`beat`/`listPeers` 退化为进程内 no-op（无 Redis、无远程 peer——「父」就是调用的 Claude 会话）。这正是 port 已预期的 `direct-parent` adapter（`src/bus/port.mjs`）。三面**不冗余**——各服务不同协作拓扑:MCP 面（新）=「我的私有 codex subagent」（1 会话 → 1 私有 codex,主动、隔离,← 用户诉求）;intercom peer 面（留）=「项目室里的共享 codex 队友」（N 会话 → 1 共享 codex,out-of-band、可广播/进房）;MA 面（留）=「codex 作 managed-agents 后端」（HTTP 客户端 → codex 池）。
+
+## 4. Proposed tool surface (intent, not final signatures) / 拟定工具面（意图,非最终签名）
+
+The MCP server exposes a small, stateful tool set over a per-session `CodexConnection`. Names/params are illustrative — the plan finalizes them.
+
+| Tool | Intent |
+|---|---|
+| `codex_start` | Open a codex thread for a task (cwd, optional model/sandbox/approval policy); returns a handle. This is capability **(L)**. |
+| `codex_send` | Inject text into the handle — idle → new turn, running → `turn/steer` (mid-flight). Capability **(S)**. |
+| `codex_poll` | Drain neutral events since last poll (assistant output, turn lifecycle, token pressure, requires-action gates). At-least-once, cursor-advancing. |
+| `codex_answer` | Answer a held approval / user-input / elicitation gate the worker raised. |
+| `codex_interrupt` | `turn/interrupt` the active turn (cancel without tearing down the thread). |
+| `codex_stop` | Close the handle (detach thread; free the slot). |
+
+MCP server 在 per-session `CodexConnection` 上暴露一组小的、有状态的工具。名字/参数是示意——plan 定稿。`codex_start`（为任务开 codex thread、返回句柄,= 能力 **(L)**）;`codex_send`（把文本注入句柄——idle→新 turn、running→`turn/steer` mid-flight,= 能力 **(S)**）;`codex_poll`（抽干上次以来的中立事件:助手输出、turn 生命周期、token 压力、requires-action gate;at-least-once、推进游标）;`codex_answer`（应答 worker 提的 approval/user-input/elicitation gate）;`codex_interrupt`（`turn/interrupt` 活跃 turn、取消但不拆 thread）;`codex_stop`（关句柄、detach thread、释放槽）。
+
+**Poll is native, not a degradation.** The `MessageBusPort` is **already a PULL contract** — "a PULL receive (poll + per-message ack), because intercom has no server-push primitive" (`src/bus/port.mjs`). So MCP's tool-call cadence **is** the port's existing poll/ack loop; `codex_poll` is not a compromise MCP imposes but the exact shape the relationship already runs in over intercom. What MCP does *not* do is server-initiated wake into the conversation — a future push variant could bridge worker output via a hook (mirroring intercom's channel), but that is an **additive future**, not a missing piece of (S).
+
+**poll 是天然的、非降级。** `MessageBusPort` **本就是 PULL 契约**——「PULL 收取（poll + 逐条 ack）,因 intercom 无 server-push 原语」（`src/bus/port.mjs`）。故 MCP 的工具调用节奏**就是**该 port 既有的 poll/ack 循环;`codex_poll` 不是 MCP 强加的妥协、而是 relationship 在 intercom 上本就跑的形态。MCP *不*做的是 server 主动唤醒进对话——未来可加 push 变体、经 hook 桥接 worker 输出（镜像 intercom channel）,但那是**增量的未来**、非 (S) 缺的一块。
+
+## 5. Lifecycle & isolation / 生命周期与隔离
+
+- **Per-session ownership.** Each opted-in Claude session's MCP server process owns its **own** `codex app-server` (spawned on first `codex_start`, lazy — a session that never calls a codex tool spawns nothing). Same order of magnitude as the codex reference plugin's per-session broker. `codex login` remains a prerequisite; the server fails a tool call loudly (not silently) if unauthenticated.
+- **Teardown.** On MCP disconnect / session end, the server closes its `CodexConnection` (which is what kills the `codex app-server` child — `closeThread` is a local detach; SIGKILL-escalation close, ADR-029). Reuse the intercom pattern of `_exit-on-disconnect`.
+- **Death handling.** Reuse the connection-death posture: a mid-run app-server death terminates the session's codex handles; whether the MCP face auto-restarts or fails-the-next-tool-call is a plan decision, but it should mirror one of the two ratified postures (daemon clean-exit-vs-reconnect ADR-032, MA auto-restart ADR-033) — **most likely fail-the-next-call + a fresh `codex_start` respawns**, since an MCP server has no in-flight sessions to resume across a restart and the model can just re-start.
+- **Isolation.** Per-session `CLAUDE_CONFIG_DIR`/cwd isolation as the codex plugin does, so two Claude sessions' codex workers don't collide.
+
+**per-session 所有权。** 每个 opt-in 的 Claude 会话的 MCP server 进程拥有**自己的** `codex app-server`（首次 `codex_start` 时 lazy spawn——从不调 codex 工具的会话不 spawn 任何东西）,与 codex 参考插件 per-session broker 同量级。`codex login` 仍前置;未认证时工具调用**大声**失败（非静默）。**拆除。** MCP 断开/会话结束时,server 关其 `CodexConnection`（= 杀 `codex app-server` 子进程;`closeThread` 仅本地 detach;SIGKILL 兜底 close,ADR-029）,复用 intercom 的 `_exit-on-disconnect` 模式。**死亡处理。** 复用连接死亡姿态:运行中途 app-server 死亡终止该会话的 codex 句柄;MCP 面 auto-restart 还是 fail-next-call 由 plan 定,但应镜像两个已拍板姿态之一（daemon clean-exit-vs-reconnect ADR-032、MA auto-restart ADR-033）——**很可能是 fail-next-call + 新 `codex_start` 重开**,因 MCP server 跨重启无在途 session 可 resume、模型直接重开即可。**隔离。** per-session `CLAUDE_CONFIG_DIR`/cwd 隔离（同 codex 插件）,使两会话的 codex worker 不撞。
+
+## 6. Acceptance criteria / 验收标准
+
+1. A Claude session, with only the MCP plugin installed and `codex login` done, can **proactively** open a codex worker via a single `codex_start` tool call — **no out-of-band daemon, no namespace flag, no HTTP boot**.
+2. The session can **steer mid-flight**: after `codex_start`, a `codex_send` while the worker's turn is running injects via `turn/steer`, and its output is retrievable via `codex_poll` (behavior; the billed proof lives in criterion 7).
+3. A worker-raised approval/input gate surfaces through `codex_poll` and is answerable via `codex_answer`, unblocking the turn.
+4. Two concurrent Claude sessions each get an **isolated** codex worker (no cross-wire).
+5. On MCP disconnect the `codex app-server` child is reaped (no orphan).
+6. The `src/codex/` core and relationship state machines are **reused unchanged**; the MCP face is additive (a new thin bus adapter mapping `send`→buffer / `codex_poll`→drain, per §3.2), and the intercom + MA faces still pass their existing test suites.
+7. `$0` self-check tier(s) for the tool contract over a fake `CodexConnection`; **one** billed E2E for the real start→steer→answer→stop loop (the single billed proof for criteria 2+3).
+
+1. 只装 MCP 插件 + `codex login` 的 Claude 会话,经单个 `codex_start` 工具调用**主动**开 codex worker——**无 out-of-band daemon、无 namespace flag、无 HTTP boot**。2. 会话能**运行中 steer**:`codex_start` 后,worker turn 跑时 `codex_send` 经 `turn/steer` 注入,输出经 `codex_poll` 可取（行为;billed 证明在准则 7）。3. worker 提的 approval/input gate 经 `codex_poll` 浮现、经 `codex_answer` 应答、解阻 turn。4. 两并发 Claude 会话各得**隔离**的 codex worker（不串线）。5. MCP 断开时 `codex app-server` 子进程被回收（无孤儿）。6. `src/codex/` core 与 relationship 状态机**原样复用**;MCP 面是增量（一张薄 bus adapter、`send`→缓冲 / `codex_poll`→抽干,见 §3.2）,intercom + MA 两面既有套件仍绿。7. 工具契约对 fake `CodexConnection` 的 `$0` self-check tier;真 start→steer→answer→stop 闭环**一个** billed E2E（准则 2+3 的唯一 billed 证明）。
+
+## 7. Non-goals / 非目标
+
+- **Not** replacing the intercom peer or MA faces — they serve different topologies (§3.2); this is additive.
+- **Not** multi-Claude-shared-codex — the MCP face is inherently 1:1 (that's the intercom peer face's job).
+- **Not** server-initiated push into the conversation — poll-based this iteration; a hook-bridged push is a deferred seam (§4).
+- **Not** an Agent/Task-subagent front (it would re-cripple steering, §3.1).
+- **Not** Windows support (per the module's existing ADR posture).
+
+**不**替代 intercom peer / MA 面（各守拓扑,§3.2,增量而非替代）;**不**做多-Claude-共享-codex（MCP 面天生 1:1,那是 peer 面的活）;**不**做 server 主动 push 进对话（本轮 poll 式;hook 桥接 push 是推迟接缝,§4）;**不**走 Agent/Task-subagent 前置（会自废 steer,§3.1）;**不**支持 Windows（按模块既有 ADR 姿态）。
+
+## 8. References / 参考
+
+- [`docs/SUBAGENT.md`](../SUBAGENT.md) — why an Agent/Task subagent can't be an intercom peer, and why its `SendMessage`-continue (方案 C) re-enters only an idle/completed turn — the mid-flight-steer gap this spec routes around.
+- [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) (the intercom `chat` server: client-owned, "寿命≈会话", the single liveness source — the fact that gives (L) its clean host lifecycle) — see the `chat`/MCP-lifecycle discussion (around lines 24, 108, 187).
+- [`codex-broker/README.md`](../../codex-broker/README.md) — the three-axis design + the two existing faces this one joins.
+- [ADR-027](decisions/2026-07-04-codex-broker-transport.md) transport · [ADR-028](decisions/2026-07-04-codex-broker-pooling.md) pool/peer · [ADR-029](decisions/2026-07-04-codex-broker-ma-backend.md) MA backend · [ADR-032](decisions/2026-07-04-codex-broker-connection-death.md) daemon death · [ADR-033](decisions/2026-07-04-ma-codex-connection-auto-restart.md) MA auto-restart — the reused core + death postures to mirror.
+- OpenAI `codex` reference plugin (`~/.claude/plugins/marketplaces/openai-codex/plugins/codex/`) — the per-session-broker + fire-and-collect subagent model this contrasts with.

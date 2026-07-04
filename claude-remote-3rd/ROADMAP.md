@@ -46,6 +46,10 @@ The 2026-06-27 restructure + maturation (decision record: [`docs/decisions/2026-
 
 ## Near term / 近期
 
+**codex-broker's MCP-server face — a Claude session's private steerable codex subagent.** Spec: [`docs/specs/2026-07-04-codex-mcp-subagent-face.md`](docs/specs/2026-07-04-codex-mcp-subagent-face.md) (Draft; adversarial-reviewed, two-sided closure). Today a Claude session can only *address* a pre-running codex (intercom peer daemon, out-of-band) or POST to a booted MA — it cannot **proactively launch** one. The posture decision: add a **fourth face** — an MCP server Claude Code spawns per session — so `codex_start/send/poll/answer/stop` tools give (L) proactive launch with a clean per-session lifecycle + in-process isolation, while inheriting (S) mid-flight steer unchanged from the existing `SubagentRelationship` over a thin new `direct-parent` bus adapter. Additive: `src/codex/` core + relationship state machines reused unchanged; intercom + MA faces kept (different collaboration topologies). Next step is a TDD plan off the spec.
+
+**codex-broker 的 MCP-server 面 —— Claude 会话的私有可 steer codex subagent。** 规格:[`docs/specs/2026-07-04-codex-mcp-subagent-face.md`](docs/specs/2026-07-04-codex-mcp-subagent-face.md)（Draft;经对抗复审、双边闭环）。今天 Claude 会话只能*寻址*一个预跑的 codex（intercom peer daemon、out-of-band）或 POST 到已 boot 的 MA——**主动发起**不了。姿态决策:加**第四张面**——一个 Claude Code 按会话 spawn 的 MCP server——使 `codex_start/send/poll/answer/stop` 工具给 (L) 主动发起 + 干净的 per-session 生命周期 + 进程内隔离,同时经一张薄的新 `direct-parent` bus adapter 从既有 `SubagentRelationship` 原样继承 (S) mid-flight steer。增量:`src/codex/` core + relationship 状态机原样复用;intercom + MA 两面保留（不同协作拓扑）。下一步是从 spec 出 TDD plan。
+
 **Re-verify `ccr-ingress` against 2.1.191.** Today `ccr-ingress` was reverse-engineered against 2.1.181 and `rc-bridge` against 2.1.191. The wire held across both (the joint E2E passes), but identifiers / line numbers / the `--sdk-url` allowlist should be re-confirmed against a single build so the two members cite the same source of truth.
 
 **把 `ccr-ingress` 对 2.1.191 复核。** 现在 `ccr-ingress` 逆的是 2.1.181、`rc-bridge` 逆的是 2.1.191。wire 在两版上都成立(联合 E2E 通过),但标识符/行号/`--sdk-url` 白名单应对单一 build 再确认,使两成员引用同一权威源。
