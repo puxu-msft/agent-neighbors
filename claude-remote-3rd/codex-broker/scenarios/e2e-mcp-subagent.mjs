@@ -1,0 +1,95 @@
+/**
+ * e2e-mcp-subagent — the billed end-to-end scenario for the MCP face. GATED:
+ * only runs a real Codex turn when CODEX_BROKER_E2E_BILL=1 (a turn costs money on
+ * your own channel). Without the flag it prints how to run and exits 0 (so
+ * selfcheck stays $0).
+ *
+ * Drives the REAL McpCodexManager (real connectCodex + real `codex login` auth)
+ * through the full tool loop and proves the load-bearing lifetime seam:
+ *   (a) codex_start opens a real task-scoped thread on a real app-server child
+ *   (b) codex_send starts a turn; a mid-turn codex_send steers it (best-effort)
+ *   (c) codex_poll drains real assistant output
+ *   (d) a real requires-action gate (best-effort) is answered via codex_answer
+ *   (e) [criterion #6] codex_stop closes ONLY that thread; the app-server child
+ *       SURVIVES (same pid, client not closed); a second codex_start REUSES the
+ *       same child (identical pid, no re-spawn)
+ *   (f) teardown reaps the child (criterion #5)
+ *
+ * Run (billed): CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-mcp-subagent.mjs
+ */
+import process from "node:process";
+import { McpCodexManager } from "../src/mcp/manager.mjs";
+
+if (process.env.CODEX_BROKER_E2E_BILL !== "1") {
+  console.log("e2e-mcp-subagent: SKIPPED (billed). Set CODEX_BROKER_E2E_BILL=1 to run a real Codex turn (~$0.3).");
+  process.exit(0);
+}
+
+let failures = 0;
+function check(label, cond) {
+  console.log(`${cond ? "✓" : "✗"} ${label}`);
+  if (!cond) failures++;
+}
+
+/** Drain a handle until `pred(events)` or timeout; returns all events seen. */
+async function pollUntil(mgr, handle, pred, timeoutMs = 60_000) {
+  const seen = [];
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const events = mgr.poll(handle);
+    for (const e of events) seen.push(e);
+    // opportunistically answer any real gate so the turn can progress
+    for (const e of events) {
+      if (e.kind === "requires-action") {
+        console.log(`  (answering gate ${e.gate_id}: ${e.action_type})`);
+        mgr.answer(handle, e.gate_id, "approve");
+      }
+    }
+    if (pred(seen)) return seen;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return seen;
+}
+
+async function run() {
+  const mgr = new McpCodexManager({ cwd: process.cwd() });
+
+  // (a) real start
+  const r1 = await mgr.start({ approval_policy: "on-request" });
+  check("codex_start opened a real thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
+  const pid1 = mgr.connection.pid;
+  check("app-server child has a pid", typeof pid1 === "number" && pid1 > 0);
+
+  // (b/c/d) send -> steer (best-effort) -> poll real output, answering any gate
+  await mgr.send(r1.handle, "Run the shell command `echo E2E_OK` and then reply with the word DONE.");
+  const h1 = mgr.handles.get(r1.handle);
+  if (h1.session.isRunning) {
+    await mgr.send(r1.handle, "Also mention the word STEERED in your final reply.");
+    check("mid-turn steer accepted while running", true);
+  }
+  const seen = await pollUntil(mgr, r1.handle, (s) => s.some((e) => e.kind === "turn-completed"), 90_000);
+  check("real assistant output flowed back via codex_poll", seen.some((e) => e.kind === "message" && e.text));
+  check("turn completed", seen.some((e) => e.kind === "turn-completed"));
+  const gateSeen = seen.some((e) => e.kind === "requires-action");
+  console.log(gateSeen ? "  (a real gate was surfaced + answered)" : "  (no gate surfaced this run — approval path not exercised)");
+
+  // (e) criterion #6: stop closes the thread; child survives; reuse same child
+  await mgr.stop(r1.handle);
+  check("after codex_stop the app-server client is NOT closed (child survives)", mgr.connection && mgr.connection.client.closed === false);
+  check("after codex_stop the app-server pid is unchanged", mgr.connection.pid === pid1);
+  const r2 = await mgr.start({});
+  check("a second codex_start REUSES the same app-server child (identical pid, no re-spawn)", mgr.connection.pid === pid1);
+  check("reused child opened a fresh distinct thread", r2.thread_id && r2.thread_id !== r1.thread_id);
+
+  // (f) teardown reaps the child
+  await mgr.teardown();
+  check("teardown closed the connection (child reaped)", mgr.connection === null);
+
+  console.log(failures === 0 ? "\nE2E: PASS" : `\nE2E FAIL: ${failures}`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+run().catch((err) => {
+  console.error("e2e crashed:", err);
+  process.exit(1);
+});
