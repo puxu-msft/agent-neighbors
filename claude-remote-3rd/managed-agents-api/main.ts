@@ -2,6 +2,8 @@ import { buildServer } from "./routes/server";
 import { DEFAULT_ARGV } from "./core/argv";
 import { createLogger } from "../shared/log.mjs";
 import { installLifecycle } from "../shared/lifecycle.mjs";
+import { connectCodex } from "../codex-broker/src/codex/transport.mjs";
+import { CodexConnection } from "../codex-broker/src/codex/connection.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -32,7 +34,19 @@ const dataDir = process.env.MA_EPHEMERAL === "1"
   ? undefined
   : (process.env.MA_DATA_DIR ?? join(homedir(), ".managed-agents"));
 
-const app = buildServer({ claudeArgv, dataDir });
+// Codex backend (#3): spawn ONE shared app-server connection when opted in
+// (MA_CODEX=1). All codex-type sessions multiplex it; buildServer owns its
+// death-observation + shutdown-close. Off by default so a plain MA run needs no
+// codex CLI. cwd for the app-server: MA_CODEX_CWD ?? process cwd.
+let codexConnection: CodexConnection | undefined;
+if (process.env.MA_CODEX === "1") {
+  const cwd = process.env.MA_CODEX_CWD ?? process.cwd();
+  const client = await connectCodex(cwd, {});
+  codexConnection = new CodexConnection(client, { logger: log });
+  log.info("codex backend enabled", { cwd, pid: codexConnection.pid });
+}
+
+const app = buildServer({ claudeArgv, dataDir, codexConnection });
 const port = Number(process.env.PORT ?? "8787");
 // Bind loopback by default (Bun.serve defaults to all interfaces); set MA_BIND=0.0.0.0 to expose.
 const hostname = process.env.MA_BIND ?? "127.0.0.1";

@@ -1,6 +1,7 @@
 import { Store } from "../core/store";
 import { Session, type CustomToolDecl } from "../cloud-driver/session";
 import { createBridgeDriver } from "../bridge-driver";
+import { createCodexDriver, type CodexConnectionLike } from "../codex-driver";
 import { makeIdGen } from "../core/ids";
 import { reconcileOnBoot } from "../core/reconcile";
 import { formatSse, heartbeat } from "../core/sse";
@@ -20,6 +21,9 @@ import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, r
 type Live =
   | { kind: "cloud"; session: Session; subscribers: Set<(e: MaEvent, seq: number) => void> }
   | { kind: "bridge"; driver: ReturnType<typeof createBridgeDriver>; subscribers: Set<(e: MaEvent, seq: number) => void> }
+  // codex: an in-proc codex-broker CodexSession (backend #3), driven through a
+  // shared CodexConnection. Like cloud, it holds a live executor handle.
+  | { kind: "codex"; driver: ReturnType<typeof createCodexDriver>; subscribers: Set<(e: MaEvent, seq: number) => void> }
   // relay (redis mode): a non-owner replica serving SSE for a session it doesn't own locally. No
   // session/driver — it only relays Stream events (via the pump) to its subscribers. Created on
   // subscribe when ma:live says the session is live; GC'd when its last subscriber leaves.
@@ -60,7 +64,7 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   };
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; redisEnabled?: boolean }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; redisEnabled?: boolean }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -129,6 +133,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const l = live.get(id);
     if (l) {
       if (l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
+      if (l.kind === "codex") l.driver.stop(id); // detach the codex thread (local; remote lingers)
       if (!terminatedSids.has(id)) { // unless makeSink already emitted the terminal (guard against double)
         terminatedSids.add(id);
         const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
@@ -150,12 +155,28 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   };
   const reclaimIdle = (id: string) => { log.info("session.idle_reclaim", { sessionId: id, idle_ms: idleMs }); terminateLive(id); };
   const armIdle = (id: string) => {
-    if (idleMs <= 0 || live.get(id)?.kind !== "cloud") return; // only live cloud sessions hold a child
+    const k = live.get(id)?.kind;
+    if (idleMs <= 0 || (k !== "cloud" && k !== "codex")) return; // only cloud/codex hold an executor resource
     clearIdle(id);
     const t = setTimeout(() => reclaimIdle(id), idleMs);
     (t as { unref?: () => void }).unref?.(); // an idle session must not keep the process alive
     idleTimers.set(id, t);
   };
+
+  // C2: observe shared codex-connection death. The app-server can die under all
+  // live codex sessions at once; nothing else notices (reconcile only helps on
+  // RESTART, not live death). On death, terminate every live codex session
+  // (closes SSE, persists terminal) and close the connection so a later
+  // openThread fails fast instead of hanging on a dead transport. Snapshot the
+  // sids first — terminateLive mutates `live` mid-iteration.
+  if (opts.codexConnection?.client?.exitPromise) {
+    void opts.codexConnection.client.exitPromise.then(() => {
+      log.warn("codex connection died; terminating live codex sessions");
+      const codexSids = [...live.entries()].filter(([, l]) => l.kind === "codex").map(([sid]) => sid);
+      for (const sid of codexSids) terminateLive(sid);
+      if (opts.codexConnection?.close) void opts.codexConnection.close().catch(() => {});
+    });
+  }
 
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
@@ -327,9 +348,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       };
       store.putSession(obj);
       metrics.sessions_created++;
-      log.info("session.create", { sessionId: id, kind: (env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud", environment_id: b.environment_id });
+      log.info("session.create", { sessionId: id, kind: ((env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : (env.config as { type?: string } | null)?.type === "codex" ? "codex" : "cloud"), environment_id: b.environment_id });
       const subscribers = new Set<(e: MaEvent, seq: number) => void>();
-      const kind = (env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud"; // for ma:sess + dispatch
+      const envTypeForKind = (env.config as { type?: string } | null)?.type;
+      const kind = envTypeForKind === "bridge" ? "bridge" : envTypeForKind === "codex" ? "codex" : "cloud"; // for ma:sess + dispatch
       // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
       const makeSink = () => (e: MaEvent) => {
         const terminal = e.type === "session.status_terminated";
@@ -365,6 +387,17 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
         live.set(id, { kind: "bridge", subscribers, driver });
         if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
+        return Response.json(obj);
+      }
+      if (envType === "codex") {
+        // codex env requires an injected shared CodexConnection (spawned by the
+        // entrypoint), mirroring bridge's engine requirement.
+        if (!opts.codexConnection) return ERR(400, "invalid_request_error", "codex environment requires an injected codex connection");
+        const driver = createCodexDriver({ connection: opts.codexConnection, onEvent: makeSink(), idGen: ids, now });
+        await driver.start({ sessionId: id }); // await: the thread must be open before create returns
+        live.set(id, { kind: "codex", subscribers, driver });
+        if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); }
+        armIdle(id); // idle-reclaim clock (a codex thread holds a remote resource)
         return Response.json(obj);
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
@@ -498,6 +531,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // Deliver the inbound turn to the executor: cloud → its in-proc Session; bridge → the
         // worker data plane via the driver's injected sink (no-op until the composition wires it).
         if (l.kind === "cloud") await l.session.send(ev);
+        else if (l.kind === "codex") await l.driver.send(mm[1], ev);
         else await l.driver.send(mm[1], ev);
       }
       armIdle(mm[1]); // inbound activity resets the idle-reclaim clock (P1-4)
@@ -528,6 +562,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (l.kind === "cloud") { try { l.session.stop(); } catch { /* best-effort */ } }
       // SSE subscribers are not closed here: each stream's own abort/terminate listener runs cleanup.
     }
+    // Close the shared codex connection — this is what actually kills the
+    // app-server child (closeThread was only a local detach). Idempotent.
+    if (opts.codexConnection?.close) { try { await opts.codexConnection.close(); } catch { /* best-effort */ } }
     stopBeat?.();
     if (pump) await pump.stop();
     if (redisOn()) { await delNode(replicaId); await closeRedis(); }
