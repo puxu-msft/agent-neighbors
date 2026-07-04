@@ -202,6 +202,14 @@ process.stdout.write(indent(nameScen.stdout ?? ""));
 if (nameScen.stderr) process.stderr.write(nameScen.stderr);
 check("name-set-contract scenario passes", nameScen.status === 0);
 
+// ---- Tier 13: context compaction (observe + steerability guard) -------------
+
+console.log("\nTier 13 — context compaction (tokenUsage/compacted + non-steerable guard)");
+const compactScen = spawnSync("bun", ["scenarios/compact-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(compactScen.stdout ?? ""));
+if (compactScen.stderr) process.stderr.write(compactScen.stderr);
+check("compact-contract scenario passes", compactScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

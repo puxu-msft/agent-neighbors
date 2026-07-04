@@ -15,6 +15,7 @@ export const METHOD = Object.freeze({
   THREAD_START: "thread/start",
   THREAD_RESUME: "thread/resume",
   THREAD_NAME_SET: "thread/name/set",
+  THREAD_COMPACT: "thread/compact/start",
   TURN_START: "turn/start",
   TURN_STEER: "turn/steer",
   TURN_INTERRUPT: "turn/interrupt"
@@ -44,6 +45,7 @@ export function isServerRequestMethod(method) {
 export const NOTIFY = Object.freeze({
   THREAD_STARTED: "thread/started",
   THREAD_NAME_UPDATED: "thread/name/updated",
+  TOKEN_USAGE_UPDATED: "thread/tokenUsage/updated",
   TURN_STARTED: "turn/started",
   TURN_COMPLETED: "turn/completed",
   ITEM_STARTED: "item/started",
@@ -134,6 +136,19 @@ export function threadResumeParams({ threadId, path, cwd } = {}) {
 export function threadNameSetParams({ threadId, name }) {
   if (!threadId) throw new Error("thread/name/set requires a threadId.");
   return { threadId, name: String(name ?? "") };
+}
+
+/**
+ * thread/compact/start params. Compaction runs as its OWN turn (non-steerable —
+ * NonSteerableTurnKind = "review" | "compact"). The app-server also auto-compacts
+ * on its own; the broker's manual trigger is opt-in / threshold-driven. Response
+ * is `{}` (ThreadCompactStartResponse = Record<string,never>). The completion
+ * signal is a `contextCompaction` ThreadItem, NOT the deprecated `thread/compacted`
+ * notification (billed-probe verified it does not fire).
+ */
+export function threadCompactParams({ threadId }) {
+  if (!threadId) throw new Error("thread/compact/start requires a threadId.");
+  return { threadId };
 }
 
 function normalizeInput(input) {

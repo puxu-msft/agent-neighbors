@@ -18,6 +18,7 @@
  * about intercom (only the bus port) — it is the composition seam.
  */
 import { EVENT } from "../codex/events.mjs";
+import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { registerGate, gateIdForReply, answerGateFromReply, gateAskBody } from "./_gate.mjs";
 
 export class SubagentRelationship {
@@ -93,7 +94,12 @@ export class SubagentRelationship {
 
       // ordinary instruction -> inject into Codex (idle: turn/start; running: steer)
       try {
-        await this.session.inject(msg.body);
+        const result = await this.session.inject(msg.body);
+        if (result === INJECT_DEFERRED) {
+          // active turn is a non-steerable compact/review turn — do NOT ack, so
+          // the bus redelivers this message once the thread is idle again.
+          continue;
+        }
         accepted.push(msg.id);
       } catch (error) {
         this.logger?.error?.("inject failed", { error: String(error) });

@@ -15,6 +15,7 @@
  * nothing about app-server internals (neutral events) nor intercom (bus port).
  */
 import { EVENT } from "../codex/events.mjs";
+import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { registerGate, gateIdForReply, answerGateFromReply, gateAskBody } from "./_gate.mjs";
 
 const DEFAULT_MAX_THREADS = 8;
@@ -100,7 +101,12 @@ export class PeerRelationship {
 
       // ordinary instruction -> inject into that parent's thread
       try {
-        await peer.session.inject(msg.body);
+        const result = await peer.session.inject(msg.body);
+        if (result === INJECT_DEFERRED) {
+          // non-steerable compact/review turn active — do NOT ack; the bus
+          // redelivers once this parent's thread is idle again.
+          continue;
+        }
         accepted.push(msg.id);
       } catch (error) {
         this.logger?.error?.("inject failed", { peerId, error: String(error) });

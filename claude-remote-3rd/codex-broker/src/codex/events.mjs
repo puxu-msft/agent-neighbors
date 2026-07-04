@@ -16,6 +16,8 @@ export const EVENT = Object.freeze({
   MESSAGE_DELTA: "message-delta", // { text }        — streaming assistant text
   MESSAGE: "message", // { text }                    — a completed assistant message
   ITEM: "item", // { itemType, item }                — any structured item
+  TOKEN_USAGE: "token-usage", // { threadId, turnId, total, contextWindow } — context pressure
+  COMPACTED: "compacted", // { threadId }            — context was compacted (from a contextCompaction item)
   REQUIRES_ACTION: "requires-action", // { gateId, actionType, prompt, raw }
   ERROR: "error", // { message, raw }
   RAW: "raw" // { method, params }                   — anything unclassified
@@ -56,11 +58,27 @@ export function normalizeNotification(message) {
       if (item.type === "agentMessage") {
         return { kind: EVENT.MESSAGE, text: extractText(item) };
       }
+      // A contextCompaction item is the real "context was compacted" signal —
+      // the deprecated thread/compacted notification does not fire (billed-probe
+      // verified). Surface it as a neutral COMPACTED event.
+      if (item.type === "contextCompaction") {
+        return { kind: EVENT.COMPACTED, threadId: params.threadId ?? null };
+      }
       return { kind: EVENT.ITEM, itemType: item.type ?? null, item };
     }
     case NOTIFY.ITEM_STARTED: {
       const item = params.item ?? {};
       return { kind: EVENT.ITEM, itemType: item.type ?? null, item };
+    }
+    case NOTIFY.TOKEN_USAGE_UPDATED: {
+      const u = params.tokenUsage ?? {};
+      return {
+        kind: EVENT.TOKEN_USAGE,
+        threadId: params.threadId ?? null,
+        turnId: params.turnId ?? null,
+        total: u.total?.totalTokens ?? null,
+        contextWindow: u.modelContextWindow ?? null
+      };
     }
     case NOTIFY.ERROR:
       return { kind: EVENT.ERROR, message: params.error?.message ?? params.message ?? "codex error", raw: params };
