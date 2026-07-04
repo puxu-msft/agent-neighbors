@@ -1,0 +1,166 @@
+/**
+ * mcp-tools-contract — no-billing scenario for the MCP face's handle manager
+ * (src/mcp/manager.mjs) + tool formatting (src/mcp/tools.mjs). Drives a REAL
+ * CodexConnection over injected fake clients (so openThread/closeThread/close
+ * are the real code paths) and asserts the load-bearing manager invariants at $0:
+ *
+ *   - codex_start lazily spawns the app-server ONCE (auth precheck first), opens
+ *     a task-scoped thread, returns a stable handle id
+ *   - two concurrent handles are ISOLATED (no cross-handle events/gates)  [#4]
+ *   - codex_stop closes ONLY that thread (closeThread) and does NOT touch the
+ *     client; the app-server child SURVIVES; a second codex_start reuses the
+ *     SAME child (no re-spawn)  [criterion #6]
+ *   - app-server death -> connectionDead flag; send/answer/interrupt fail LOUD
+ *     (never hang); poll still drains + notes death; next codex_start respawns
+ *   - teardown (disconnect) reaps the app-server child (connection.close)  [#5]
+ *   - auth precheck fails LOUD before any spawn
+ *
+ * Run: bun scenarios/mcp-tools-contract.mjs
+ */
+import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { codexTools } from "../src/mcp/tools.mjs";
+import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
+import { FakeCodexClient } from "./_lib.mjs";
+
+let failures = 0;
+function check(label, cond) {
+  const ok = !!cond;
+  console.log(`${ok ? "✓" : "✗"} ${label}`);
+  if (!ok) failures++;
+}
+
+// A connectFn that mints a fresh fake client per spawn (each = a distinct
+// app-server child), recording every client + spawn count.
+function fakeConnector() {
+  const clients = [];
+  let threadSeq = 0;
+  const connectFn = async () => {
+    const client = new FakeCodexClient({
+      pid: 1000 + clients.length,
+      responses: {
+        [METHOD.THREAD_START]: () => ({ thread: { id: `thr_${++threadSeq}` } }),
+        [METHOD.TURN_START]: () => ({ turn: { id: "turn_x", status: "inProgress" } }),
+        [METHOD.TURN_STEER]: (p) => ({ turn: { id: p.expectedTurnId } }),
+        [METHOD.TURN_INTERRUPT]: () => ({})
+      }
+    });
+    clients.push(client);
+    return client;
+  };
+  return { connectFn, clients };
+}
+
+async function run() {
+  // ---- start: lazy single spawn + auth precheck + stable handle ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    let authCalls = 0;
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => { authCalls++; } });
+    check("no app-server spawned before first codex_start", clients.length === 0);
+    const r1 = await mgr.start({});
+    check("codex_start spawns exactly one app-server", clients.length === 1);
+    check("auth precheck ran before spawn", authCalls === 1);
+    check("codex_start returns a stable handle id", typeof r1.handle === "string" && r1.handle.length > 0);
+    const r2 = await mgr.start({});
+    check("second codex_start reuses the SAME app-server child (lazy, no re-spawn)", clients.length === 1);
+    check("two starts yield distinct handles", r1.handle !== r2.handle);
+  }
+
+  // ---- isolation: two handles don't see each other's events/gates ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const a = await mgr.start({});
+    const b = await mgr.start({});
+    const client = clients[0];
+    // event routed to handle A's thread only
+    client.emitNotification("item/completed", { threadId: "thr_1", item: { type: "agentMessage", text: "for-A" } });
+    const aEvents = mgr.poll(a.handle);
+    const bEvents = mgr.poll(b.handle);
+    check("event reaches the owning handle", aEvents.some((e) => e.kind === "message" && e.text === "for-A"));
+    check("event does NOT cross to the other handle", !bEvents.some((e) => e.kind === "message"));
+    // gate routed to handle B's thread only
+    client.emitServerRequest(50, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: "thr_2", path: "b.ts" });
+    check("gate reaches only the owning handle", mgr.poll(b.handle).some((e) => e.kind === "requires-action") && !mgr.poll(a.handle).some((e) => e.kind === "requires-action"));
+  }
+
+  // ---- criterion #6: codex_stop detaches the thread; child survives; reuse ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const a = await mgr.start({});
+    const client = clients[0];
+    const connection = mgr.connection;
+    check("thread registered on the connection", connection.getSession("thr_1") != null);
+    await mgr.stop(a.handle);
+    check("codex_stop detaches the thread (closeThread)", connection.getSession("thr_1") == null);
+    check("codex_stop does NOT close the app-server client (child survives)", client.closed === false);
+    const b = await mgr.start({});
+    check("a later codex_start reuses the SAME child (no re-spawn)", clients.length === 1);
+    check("reused child opened a fresh thread", connection.getSession(mgr.handles.get(b.handle).threadId) != null);
+  }
+
+  // ---- death: fail LOUD (not hang) on send/answer/interrupt; poll notes it; respawn ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const a = await mgr.start({});
+    clients[0].simulateExit(); // app-server child dies
+    await Promise.resolve(); // let the exitPromise.then flip connectionDead
+    let threw = false;
+    const r = await mgr.send(a.handle, "hi").catch(() => { threw = true; return null; });
+    check("post-death codex_send fails loud (status error, not a hang/throw-swallow)", (r && r.status === "error") || threw);
+    let answerThrew = false;
+    try { mgr.answer(a.handle, "g1", "approve"); } catch { answerThrew = true; }
+    check("post-death codex_answer fails loud", answerThrew);
+    const pollEvents = mgr.poll(a.handle);
+    check("post-death codex_poll still returns + notes the death", pollEvents.some((e) => e.kind === "connection-dead"));
+    const b = await mgr.start({}); // respawn
+    check("codex_start after death respawns a fresh app-server child", clients.length === 2);
+    check("respawn clears the dead flag (new handle usable)", mgr.connectionDead === false && typeof b.handle === "string");
+  }
+
+  // ---- teardown reaps the child (criterion #5 mechanism) ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    await mgr.start({});
+    await mgr.teardown();
+    check("teardown closes the app-server client (child reaped)", clients[0].closed === true);
+    check("teardown clears handles", mgr.handles.size === 0);
+  }
+
+  // ---- auth fails LOUD before any spawn ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({
+      cwd: "/repo",
+      connectFn,
+      authCheck: () => { throw new Error("codex is not authenticated — run `codex login` first."); }
+    });
+    let msg = "";
+    try { await mgr.start({}); } catch (e) { msg = String(e.message); }
+    check("unauth codex_start fails loud with a clear message", /not authenticated|codex login/i.test(msg));
+    check("unauth codex_start spawns nothing", clients.length === 0);
+  }
+
+  // ---- tools.mjs: 6 tools registered; a handler formats manager output as text ----
+  {
+    const { connectFn } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const tools = codexTools(mgr);
+    const names = tools.map((t) => t.name).sort();
+    check("exactly the 6 codex_* tools are exposed", names.join(",") === "codex_answer,codex_interrupt,codex_poll,codex_send,codex_start,codex_stop");
+    const startTool = tools.find((t) => t.name === "codex_start");
+    const res = await startTool.handler({});
+    check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");
+  }
+
+  console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (fake connector, real CodexConnection)" : `\nFAIL: ${failures} check(s)`);
+  if (failures > 0) process.exit(1);
+}
+
+run().catch((err) => {
+  console.error("scenario crashed:", err);
+  process.exit(1);
+});

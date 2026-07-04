@@ -226,6 +226,14 @@ process.stdout.write(indent(mcpHandleScen.stdout ?? ""));
 if (mcpHandleScen.stderr) process.stderr.write(mcpHandleScen.stderr);
 check("mcp-handle-contract scenario passes", mcpHandleScen.status === 0);
 
+// ---- Tier 16: MCP face — handle manager + tool surface ---------------------
+
+console.log("\nTier 16 — MCP manager (lazy spawn, isolation, task-scoped teardown, death, tools)");
+const mcpToolsScen = spawnSync("bun", ["scenarios/mcp-tools-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(mcpToolsScen.stdout ?? ""));
+if (mcpToolsScen.stderr) process.stderr.write(mcpToolsScen.stderr);
+check("mcp-tools-contract scenario passes", mcpToolsScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

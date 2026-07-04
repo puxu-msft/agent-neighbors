@@ -165,14 +165,20 @@ export class McpCodexHandle {
    * orphan a billed generation on the shared app-server), then unsubscribe. The
    * manager calls connection.closeThread(threadId) next, which invokes
    * session.close() -> reject-all-gates.
+   *
+   * `interrupt` is set false by the manager when the connection is dead: the
+   * transport does NOT reject post-death requests, so an interrupt RPC on a dead
+   * client would hang forever (plan §1 #4). Skip it and do local cleanup only.
    */
-  async stop() {
+  async stop({ interrupt = true } = {}) {
     if (this.closed) return;
     this.closed = true;
-    try {
-      await this.session.interrupt();
-    } catch (error) {
-      this.logger?.warn?.("stop interrupt failed (ignored)", { error: String(error) });
+    if (interrupt) {
+      try {
+        await this.session.interrupt();
+      } catch (error) {
+        this.logger?.warn?.("stop interrupt failed (ignored)", { error: String(error) });
+      }
     }
     this.unsubscribe?.();
   }

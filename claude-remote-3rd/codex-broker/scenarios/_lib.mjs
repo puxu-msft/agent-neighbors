@@ -9,12 +9,18 @@
  * setServerRequestHandler / close, plus canned responses per method.
  */
 export class FakeCodexClient {
-  constructor({ responses = {} } = {}) {
+  constructor({ responses = {}, pid = 4242 } = {}) {
     this.sent = []; // { method, params }
     this.responses = responses; // method -> (params) => result
     this.notificationHandler = null;
     this.serverRequestHandler = null;
     this.closed = false;
+    // Mirror the real transport's exit surface so a manager can wire death
+    // detection off exitPromise (the real client resolves it on child exit).
+    this.pid = pid;
+    this.exitPromise = new Promise((resolve) => {
+      this._resolveExit = resolve;
+    });
   }
 
   setNotificationHandler(fn) {
@@ -41,8 +47,14 @@ export class FakeCodexClient {
     return this.serverRequestHandler?.({ id, method, params });
   }
 
+  /** test helper: simulate the app-server child dying (resolves exitPromise). */
+  simulateExit() {
+    this._resolveExit?.();
+  }
+
   async close() {
     this.closed = true;
+    this._resolveExit?.();
   }
 }
 
