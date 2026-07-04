@@ -64,7 +64,7 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   };
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; redisEnabled?: boolean }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -166,17 +166,67 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // C2: observe shared codex-connection death. The app-server can die under all
   // live codex sessions at once; nothing else notices (reconcile only helps on
   // RESTART, not live death). On death, terminate every live codex session
-  // (closes SSE, persists terminal) and close the connection so a later
-  // openThread fails fast instead of hanging on a dead transport. Snapshot the
-  // sids first — terminateLive mutates `live` mid-iteration.
-  if (opts.codexConnection?.client?.exitPromise) {
-    void opts.codexConnection.client.exitPromise.then(() => {
-      log.warn("codex connection died; terminating live codex sessions");
-      const codexSids = [...live.entries()].filter(([, l]) => l.kind === "codex").map(([sid]) => sid);
-      for (const sid of codexSids) terminateLive(sid);
-      if (opts.codexConnection?.close) void opts.codexConnection.close().catch(() => {});
-    });
-  }
+  // (closes SSE, persists terminal) and close the connection. Then, if an
+  // injected `codexConnect` factory is present, AUTO-RESTART: respawn a fresh
+  // app-server connection and swap it in so the codex backend is available again
+  // for NEW sessions (dead sessions can't resume — codex threadId isn't persisted
+  // in the MA SessionObj). Without a factory, stay terminate-only (v1 posture):
+  // null the holder so a later create fails fast with the injected-connection
+  // guard instead of hitting a closed connection. Re-armed on the fresh client.
+  let codexConn = opts.codexConnection ?? null;
+  const codexConfigured = !!opts.codexConnection; // was a codex backend ever wired? (distinguishes 400 vs 503)
+  let codexShutdown = false;
+  let codexRespawns = 0; // monotonic respawn counter (circuit breaker for a crash-looping app-server)
+  let codexRespawnEpoch = 0; // supersedes an in-flight respawn if a newer death/shutdown occurs mid-await
+  const CODEX_MAX_RESPAWNS = 5; // after this many deaths, stop respawning and require an MA restart
+  const CODEX_RESPAWN_BACKOFF_MS = 1_000; // grows linearly with attempt (1s, 2s, …)
+  const armCodexDeathWatch = (conn: typeof codexConn) => {
+    if (!conn?.client?.exitPromise) return;
+    void conn.client.exitPromise.then(() => onCodexDeath(conn));
+  };
+  const onCodexDeath = async (dead: typeof codexConn) => {
+    // stale: already shut down, or a newer connection is live (post-respawn).
+    if (codexShutdown || codexConn !== dead) return;
+    log.warn("codex connection died; terminating live codex sessions");
+    const codexSids = [...live.entries()].filter(([, l]) => l.kind === "codex").map(([sid]) => sid);
+    for (const sid of codexSids) terminateLive(sid);
+    if (dead?.close) void dead.close().catch(() => {});
+    // Null the holder SYNCHRONOUSLY, before any await — so a dispatch whose
+    // openThread was in flight when this death fired (and is thus missed by the
+    // sweep above, not yet in `live`) sees `codexConn !== conn` on its post-await
+    // re-check and 503s instead of registering a zombie session on the dead conn.
+    // A successful respawn sets it to the fresh conn below; until then it is null
+    // (new sessions 503 during the restart window). `respawnEpoch` supersedes an
+    // in-flight respawn if a newer death/shutdown occurs mid-await.
+    codexConn = null;
+    if (!opts.codexConnect || codexShutdown) return; // terminate-only posture
+    // Circuit breaker: a crash-looping app-server must not spin an unbounded
+    // respawn loop hammering `codex app-server` spawns. Cap total respawns; on
+    // exhaustion, leave the holder null (new sessions 503) and require an MA restart.
+    if (codexRespawns >= CODEX_MAX_RESPAWNS) {
+      log.error("codex connection respawn budget exhausted; backend unavailable until MA restart", { respawns: codexRespawns });
+      return;
+    }
+    const epoch = ++codexRespawnEpoch;
+    // Linear backoff before respawning (unref'd so it can't hold the process up).
+    if (codexRespawns > 0) {
+      await new Promise<void>((r) => { const t = setTimeout(r, CODEX_RESPAWN_BACKOFF_MS * codexRespawns); (t as { unref?: () => void }).unref?.(); });
+      if (codexShutdown || epoch !== codexRespawnEpoch) return; // shutdown/newer death raced the backoff
+    }
+    codexRespawns++;
+    try {
+      const fresh = await opts.codexConnect();
+      // shutdown or a newer respawn attempt superseded this one mid-await → discard.
+      if (codexShutdown || epoch !== codexRespawnEpoch) { void fresh.close?.().catch(() => {}); return; }
+      codexConn = fresh;
+      log.info("codex connection respawned after death", { respawns: codexRespawns });
+      armCodexDeathWatch(fresh);
+    } catch (err) {
+      // respawn failed → holder stays null (backend unavailable until MA restart / next death)
+      log.error("codex connection respawn failed; backend unavailable", { err: String(err), respawns: codexRespawns });
+    }
+  };
+  armCodexDeathWatch(codexConn);
 
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
@@ -390,11 +440,25 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         return Response.json(obj);
       }
       if (envType === "codex") {
-        // codex env requires an injected shared CodexConnection (spawned by the
-        // entrypoint), mirroring bridge's engine requirement.
-        if (!opts.codexConnection) return ERR(400, "invalid_request_error", "codex environment requires an injected codex connection");
-        const driver = createCodexDriver({ connection: opts.codexConnection, onEvent: makeSink(), idGen: ids, now });
+        // codex env requires a live shared CodexConnection (spawned by the
+        // entrypoint, auto-respawned on death). Read the current holder, not the
+        // original inject — a post-death respawn swaps it. Distinguish two nulls:
+        // never-configured (no codex backend at all) is a 400 misconfiguration;
+        // a configured-but-currently-down backend (died/respawn-exhausted) is a
+        // transient 503 (well-formed request, backend unavailable).
+        const conn = codexConn;
+        if (!conn) {
+          return codexConfigured
+            ? ERR(503, "overloaded_error", "codex backend is unavailable (restarting or down); retry shortly")
+            : ERR(400, "invalid_request_error", "codex environment requires an injected codex connection");
+        }
+        const driver = createCodexDriver({ connection: conn, onEvent: makeSink(), idGen: ids, now });
         await driver.start({ sessionId: id }); // await: the thread must be open before create returns
+        // A death may have swapped the connection while openThread was in flight
+        // (the death sweep snapshots `live` before this session is added, so it
+        // would miss us). If so, this thread is on the DEAD conn — detach it and
+        // 503 rather than register a zombie live session bound to a dead transport.
+        if (codexConn !== conn) { try { driver.stop(id); } catch { /* best-effort */ } return ERR(503, "overloaded_error", "codex backend restarted mid-open; retry"); }
         live.set(id, { kind: "codex", subscribers, driver });
         if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); }
         armIdle(id); // idle-reclaim clock (a codex thread holds a remote resource)
@@ -558,6 +622,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // transport close and the lease-reclaim queue handles its work item (ADR-013); reaching across to
   // kill it would defeat reclaim. Catalog is persisted synchronously, so no flush is needed.
   const shutdown = async () => {
+    codexShutdown = true; // stop any in-flight/future respawn (a death after this must not restart)
     for (const l of live.values()) {
       if (l.kind === "cloud") { try { l.session.stop(); } catch { /* best-effort */ } }
       // SSE subscribers are not closed here: each stream's own abort/terminate listener runs cleanup.
@@ -565,10 +630,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Close the shared codex connection — this is what actually kills the
     // app-server child (closeThread was only a local detach). Idempotent.
     // NOTE: closing resolves client.exitPromise, so the C2 death handler above
-    // fires once more and terminates any still-live codex sessions — beneficial
-    // (they get their terminal event), if asynchronous; reconcile-on-boot is the
-    // durable backstop. Don't "simplify" the apparent redundancy away.
-    if (opts.codexConnection?.close) { try { await opts.codexConnection.close(); } catch { /* best-effort */ } }
+    // fires once more; the codexShutdown flag makes it a no-op (no respawn), and
+    // reconcile-on-boot is the durable backstop. Close the CURRENT connection
+    // (a post-death respawn may have swapped it), falling back to the original.
+    const conn = codexConn ?? opts.codexConnection;
+    if (conn?.close) { try { await conn.close(); } catch { /* best-effort */ } }
     stopBeat?.();
     if (pump) await pump.stop();
     if (redisOn()) { await delNode(replicaId); await closeRedis(); }

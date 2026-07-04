@@ -36,24 +36,28 @@ const dataDir = process.env.MA_EPHEMERAL === "1"
 
 // Codex backend (#3): spawn ONE shared app-server connection when opted in
 // (MA_CODEX=1). All codex-type sessions multiplex it; buildServer owns its
-// death-observation + shutdown-close. Off by default so a plain MA run needs no
-// codex CLI. cwd for the app-server: MA_CODEX_CWD ?? process cwd.
+// death-observation, auto-restart, and shutdown-close. Off by default so a plain
+// MA run needs no codex CLI. cwd for the app-server: MA_CODEX_CWD ?? process cwd.
+const codexCwd = process.env.MA_CODEX_CWD ?? process.cwd();
+// The respawn factory buildServer calls to AUTO-RESTART the connection after a
+// live app-server death (bounds the initialize handshake + kills a wedged child).
+const codexConnect = async (): Promise<CodexConnection> => {
+  const client = await connectCodex(codexCwd, {});
+  return new CodexConnection(client, { logger: log });
+};
+
 let codexConnection: CodexConnection | undefined;
 if (process.env.MA_CODEX === "1") {
-  const cwd = process.env.MA_CODEX_CWD ?? process.cwd();
   try {
-    // connectCodex bounds the initialize handshake (and kills the child on
-    // timeout), so a wedged app-server can't hang boot with a live orphan.
-    const client = await connectCodex(cwd, {});
-    codexConnection = new CodexConnection(client, { logger: log });
-    log.info("codex backend enabled", { cwd, pid: codexConnection.pid });
+    codexConnection = await codexConnect();
+    log.info("codex backend enabled", { cwd: codexCwd, pid: codexConnection.pid });
   } catch (err) {
-    log.error("codex backend failed to start (MA_CODEX=1); exiting", { cwd, err: String(err) });
+    log.error("codex backend failed to start (MA_CODEX=1); exiting", { cwd: codexCwd, err: String(err) });
     process.exit(1);
   }
 }
 
-const app = buildServer({ claudeArgv, dataDir, codexConnection });
+const app = buildServer({ claudeArgv, dataDir, codexConnection, codexConnect: codexConnection ? codexConnect : undefined });
 const port = Number(process.env.PORT ?? "8787");
 // Bind loopback by default (Bun.serve defaults to all interfaces); set MA_BIND=0.0.0.0 to expose.
 const hostname = process.env.MA_BIND ?? "127.0.0.1";

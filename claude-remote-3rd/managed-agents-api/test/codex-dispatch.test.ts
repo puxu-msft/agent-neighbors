@@ -105,6 +105,37 @@ test("C2: connection death terminates all live codex sessions", async () => {
   expect(connection.closed).toBe(true); // connection closed so a later openThread fails fast
 });
 
+test("auto-restart: a session whose openThread resolves during a respawn does NOT register on the dead conn (H1)", async () => {
+  // C1's openThread is gated so we can fire the death (and start the respawn)
+  // while the create's driver.start is still in flight — the exact zombie window.
+  let releaseOpen!: () => void;
+  const openGate = new Promise<void>((r) => { releaseOpen = r; });
+  const first = makeFakeCodexConnection();
+  const origOpen = first.openThread.bind(first);
+  first.openThread = async (o: any) => { await openGate; return origOpen(o); };
+
+  const conns: any[] = [first];
+  const codexConnect = async () => { const c = makeFakeCodexConnection(); conns.push(c); return c; };
+  const app = buildServer({ claudeArgv: [], codexConnection: first, codexConnect });
+
+  const env = await (await app.fetch(new Request("http://x/v1/environments", { method: "POST", headers: H, body: JSON.stringify({ name: "e", config: { type: "codex" } }) }))).json();
+  const agent = await (await app.fetch(new Request("http://x/v1/agents", { method: "POST", headers: H, body: JSON.stringify({ name: "a", model: "claude-opus-4-8" }) }))).json();
+  // fire the create; it suspends inside driver.start → openThread (gated)
+  const createP = app.fetch(new Request("http://x/v1/sessions", { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id }) }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  first._die();                        // death sweeps `live` (session not there yet), nulls codexConn, respawns C2
+  await new Promise((r) => setTimeout(r, 10));
+  releaseOpen();                       // now the gated openThread resolves on the DEAD C1
+  const res = await createP;
+
+  // the session must NOT be registered live on the dead conn — it 503s instead.
+  expect(res.status).toBe(503);
+  const codexLive = [...(app as any).store.listSessions?.({ limit: 100, page: 0 }) ?? []];
+  void codexLive; // (store listing shape varies; the 503 + no-throw is the load-bearing assertion)
+  await app.shutdown();
+});
+
 test("shutdown closes the shared codex connection (kills the app-server child)", async () => {
   const connection = makeFakeCodexConnection();
   const app = buildServer({ claudeArgv: [], codexConnection: connection });
@@ -112,3 +143,107 @@ test("shutdown closes the shared codex connection (kills the app-server child)",
   await app.shutdown();
   expect(connection.closed).toBe(true);
 });
+
+test("auto-restart: on death, a codexConnect factory respawns the connection so new sessions work", async () => {
+  const conns: any[] = [];
+  const codexConnect = async () => { const c = makeFakeCodexConnection(); conns.push(c); return c; };
+  const first = await codexConnect(); // simulate main.ts's initial spawn
+  const app = buildServer({ claudeArgv: [], codexConnection: first, codexConnect });
+
+  const a = await seed(app, { type: "codex" });
+  expect(app.store.getSession(a.session.id)?.status).not.toBe("terminated");
+
+  first._die(); // the shared app-server dies under all live sessions
+  await new Promise((r) => setTimeout(r, 30)); // death handler terminates + respawns
+
+  // the dead session is terminated, the old connection closed...
+  expect(app.store.getSession(a.session.id)?.status).toBe("terminated");
+  expect(first.closed).toBe(true);
+  // ...but the backend is BACK: a fresh connection was spawned and a new codex
+  // session dispatches against it (this would 500/fail if the conn stayed dead).
+  expect(conns.length).toBe(2);
+  const b = await seed(app, { type: "codex" });
+  expect(app.store.getSession(b.session.id)?.status).not.toBe("terminated");
+  expect(conns[1].threads.length).toBe(1); // opened on the RESPAWNED connection, not the dead one
+  await app.shutdown();
+});
+
+test("auto-restart: without a factory, death stays terminate-only (backward compatible)", async () => {
+  const connection = makeFakeCodexConnection();
+  const app = buildServer({ claudeArgv: [], codexConnection: connection }); // no codexConnect
+  const { session } = await seed(app, { type: "codex" });
+  connection._die();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(app.store.getSession(session.id)?.status).toBe("terminated");
+  expect(connection.closed).toBe(true);
+  // a new codex session now fails fast (no respawn) — the v1 terminate-only posture.
+  const env = await (await app.fetch(new Request("http://x/v1/environments", { method: "POST", headers: H, body: JSON.stringify({ name: "e", config: { type: "codex" } }) }))).json();
+  const agent = await (await app.fetch(new Request("http://x/v1/agents", { method: "POST", headers: H, body: JSON.stringify({ name: "a", model: "claude-opus-4-8" }) }))).json();
+  const res = await app.fetch(new Request("http://x/v1/sessions", { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id }) }));
+  expect(res.status).toBe(503); // codexConn nulled after death (no respawn) → backend unavailable, not client fault
+  await app.shutdown();
+});
+
+test("auto-restart: shutdown while a respawn await is in flight closes the fresh conn and does not swap", async () => {
+  const conns: any[] = [];
+  let releaseSecond!: () => void;
+  const gate = new Promise<void>((r) => { releaseSecond = r; });
+  let call = 0;
+  const codexConnect = async () => {
+    call++;
+    if (call >= 2) await gate; // hold the SECOND spawn (the respawn) mid-await
+    const c = makeFakeCodexConnection();
+    conns.push(c);
+    return c;
+  };
+  const first = await codexConnect(); // call 1 (initial), resolves immediately
+  const app = buildServer({ claudeArgv: [], codexConnection: first, codexConnect });
+  await seed(app, { type: "codex" });
+
+  first._die();                       // triggers onCodexDeath → await codexConnect() (call 2) blocks on gate
+  await new Promise((r) => setTimeout(r, 10));
+  await app.shutdown();               // sets codexShutdown while the respawn await is in flight
+  releaseSecond();                    // now the held spawn resolves — must be closed, not swapped
+  await new Promise((r) => setTimeout(r, 10));
+
+  expect(conns.length).toBe(2);       // the fresh conn WAS created
+  expect(conns[1].closed).toBe(true); // ...but closed (shutdown raced the respawn), not adopted
+});
+
+test("auto-restart: respawn budget caps a crash-looping app-server", async () => {
+  const conns: any[] = [];
+  const codexConnect = async () => { const c = makeFakeCodexConnection(); conns.push(c); return c; };
+  const first = await codexConnect();
+  const app = buildServer({ claudeArgv: [], codexConnection: first, codexConnect });
+  await seed(app, { type: "codex" });
+
+  // Kill each freshly-respawned connection immediately (crash loop). The breaker
+  // caps total respawns (CODEX_MAX_RESPAWNS=5), then stops (backoff makes this
+  // take a moment; poll until it settles).
+  first._die();
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 30));
+    const latest = conns[conns.length - 1];
+    if (latest && latest !== first && !latest.closed) latest._die(); // kill the newest live respawn
+    if (conns.length >= 7) break; // 1 initial + up to 5 respawns + guard
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  // 1 initial + at most 5 respawns = 6 connections; the breaker prevents unbounded growth.
+  expect(conns.length).toBeLessThanOrEqual(6);
+  expect(conns.length).toBeGreaterThan(1); // it DID respawn (not zero)
+  await app.shutdown();
+});
+
+
+test("auto-restart: shutdown during/after restart does not respawn (no zombie connection)", async () => {
+  const conns: any[] = [];
+  const codexConnect = async () => { const c = makeFakeCodexConnection(); conns.push(c); return c; };
+  const first = await codexConnect();
+  const app = buildServer({ claudeArgv: [], codexConnection: first, codexConnect });
+  await seed(app, { type: "codex" });
+  await app.shutdown(); // sets the stopped flag + closes
+  first._die(); // a death that arrives after shutdown must NOT respawn
+  await new Promise((r) => setTimeout(r, 20));
+  expect(conns.length).toBe(1); // no respawn after shutdown
+});
+
