@@ -3,9 +3,9 @@
 
 **Date:** 2026-07-04 · **Status:** Draft (spec — what & why, not how) · **Scope owner:** codex-broker · **Convention:** bilingual, English paragraph first.
 
-> This is a **specification** (problem, intent, acceptance criteria), not an implementation plan. A separate TDD plan turns it into code. It records the *posture decision* (how codex-broker should fold into the Claude ecosystem so a Claude session can PROACTIVELY initiate a codex subagent) and the reasoning behind choosing an MCP-server face over the alternatives.
+> This is a **specification** (problem, intent, acceptance criteria), not an implementation plan. A separate TDD plan turns it into code. It records the *posture decision* (how codex-broker should fold into the Claude ecosystem so a Claude session can PROACTIVELY initiate a codex subagent) and the reasoning behind choosing an MCP-server face over the alternatives. **To implement:** start from the kick-off [`docs/plans/2026-07-04-codex-mcp-face-kickoff.md`](../plans/2026-07-04-codex-mcp-face-kickoff.md) (paste-ready prompt + locked/open decisions + invariants).
 
-> 这是一份**规格**（问题、意图、验收标准），非实现计划。另有 TDD plan 把它变成代码。它沉淀*姿态决策*（codex-broker 该如何融入 Claude 生态、使 Claude 会话能**主动发起** codex subagent）与「为何选 MCP-server 面而非其他」的论证。
+> 这是一份**规格**（问题、意图、验收标准），非实现计划。另有 TDD plan 把它变成代码。它沉淀*姿态决策*（codex-broker 该如何融入 Claude 生态、使 Claude 会话能**主动发起** codex subagent）与「为何选 MCP-server 面而非其他」的论证。**要实现:** 从 kick-off [`docs/plans/2026-07-04-codex-mcp-face-kickoff.md`](../plans/2026-07-04-codex-mcp-face-kickoff.md) 起步（可粘贴提示词 + 锁定/开放决策 + 不变量）。
 
 ---
 
