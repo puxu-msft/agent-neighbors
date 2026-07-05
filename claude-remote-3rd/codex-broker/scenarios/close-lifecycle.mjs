@@ -29,7 +29,7 @@ async function run() {
   // A child that traps SIGTERM and keeps running — models a wedged app-server.
   // We reimplement the close() escalation shape here against a raw process to
   // avoid spawning real `codex`; the production close() (transport.mjs) uses the
-  // same 50ms SIGTERM → 2s SIGKILL → 5s cap ladder.
+  // same immediate-SIGTERM → 2s SIGKILL → 5s cap ladder.
   const child = spawn("node", ["-e", "process.on('SIGTERM',()=>{}); setInterval(()=>{}, 1e9);"], { stdio: ["pipe", "pipe", "pipe"] });
   await new Promise((r) => setTimeout(r, 100)); // let it install the trap
   check("stub child is alive + ignores SIGTERM", isAlive(child.pid));

@@ -25,8 +25,8 @@ import {
 } from "./protocol.mjs";
 
 const JSONRPC_METHOD_NOT_FOUND = -32601;
-// close(): SIGTERM at 50ms; if still alive at this point, SIGKILL. The wait for
-// process exit is capped so a wedged app-server can't hang shutdown forever.
+// close(): SIGTERM immediately (graceful); if still alive after CLOSE_KILL_ESCALATE_MS,
+// SIGKILL. The wait for process exit is capped so a wedged app-server can't hang shutdown forever.
 const CLOSE_KILL_ESCALATE_MS = 2_000;
 const CLOSE_MAX_WAIT_MS = 5_000;
 // Bound the initialize handshake so a spawned-but-wedged app-server can't hang boot.

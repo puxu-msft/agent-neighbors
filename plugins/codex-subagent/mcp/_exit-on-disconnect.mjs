@@ -50,4 +50,13 @@ export function exitOnDisconnect(transport, manager) {
       void bye();
     };
   }
+  // Third backstop (P6): if the MCP host process itself is signalled (SIGTERM/SIGINT)
+  // rather than stdin-closed — e.g. a graceful `kill` of the server — still reap the
+  // app-server child before exiting, instead of overriding the signal's default
+  // terminate and orphaning the child. (SIGKILL can't be caught — the pidfile sweep
+  // handles that window.) `beforeExit` is a last-ditch when the loop drains. All are
+  // idempotent via the `exiting` guard, and use `once` to avoid re-entry.
+  process.once("SIGTERM", bye);
+  process.once("SIGINT", bye);
+  process.once("beforeExit", bye);
 }
