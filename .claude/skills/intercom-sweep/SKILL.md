@@ -29,6 +29,7 @@ grep -rnE "\b<symbol>\b" . \
 
 - **grep `.`(仓库根),不是 `plugins/ docs/ tests/` 枚举子目录。** 根级 `marketplace.json`/`CLAUDE.md`/`README.md` 与各插件根的 `README.md`/`CHANGELOG.md`/`plugin.json` 散落在不同层级——子目录限定的 grep 会漏掉它们(本仓库实证:同一会话漏网咬了 4 次,第 4 次正因 grep 写成枚举子目录)。monorepo 化后层级更多,从仓库根扫更是唯一可靠。
 - **不只扫你改过的文件——扫全仓。** 漏网恰恰在你没想到的文件。
+- **grep 的 `--exclude`/`grep -v` 排除面本身就是盲区。** 为「避让同伴 WIP」「跳过 archive」而在 sweep 里排除某目录(如 `exp/`、`refs/`)时,警惕把**该 triage 的**也一并滤掉了——「豁免编辑」≠「豁免检查」:一个路径可以是「不该我改的同伴域」却仍有**因我的改动而断的链**需要登记甚至代修(本仓库实证:一次文档迁移在 sweep 里排除了 `exp/`,漏掉 `exp/` 两个指向被迁 docs 的 live 断链,收尾复审才抓出)。**先无排除地全扫、再对每个 hit 判「改/登记/豁免」,而不是在 grep 阶段就用排除预判掉。**
 - 修比较类 bug 时,grep 的是**被比较的字段/值**,逐处一致地修,最好让它们走同一个归一化函数。
 
 ## 逐 hit triage(别一刀切替换)
