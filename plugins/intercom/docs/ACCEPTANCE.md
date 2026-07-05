@@ -11,7 +11,7 @@
 
 ```
 /plugin marketplace add /home/xp/src/neighbors
-/plugin install intercom@intercom-marketplace
+/plugin install intercom@xps-marketplace
 ```
 然后**新开会话**让 hooks 与 MCP 生效。
 

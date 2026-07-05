@@ -9,7 +9,7 @@
 ## 安装
 ```
 /plugin marketplace add <本仓库 URL 或本地路径>
-/plugin install intercom@intercom-marketplace
+/plugin install intercom@xps-marketplace
 ```
 **安装即用**：marketplace cache 整拷 `plugins/intercom/` 即自包含。运行时依赖（`@modelcontextprotocol/sdk`、`zod`、`@redis/client`）以 `npm ci --omit=dev` 装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（带 pid+TTL 自愈锁 + lockfile 哨兵，只装一次）。安装由两处共用同一核心：首位 SessionStart 钩子 `scripts/ensure-deps.mjs` 负责**预热**（常态会话秒启），MCP server 入口的 bootstrap 则**主动确保**——缺依赖时自己装，不赌钩子先赢「CC 与 SessionStart 并发起 MCP」的竞态，就绪后才加载真实现。故首装 / lockfile 变更也不会卡死：冷装超 CC 连接预算时本次让位、由钩子后台装完，下次连接确定性自愈。钩子脚本本身零第三方依赖，拷贝即跑：`ulid` 已 vendor；**Redis 客户端按 runtime 选——bun（默认）用内置 `Bun.RedisClient`（经自包含 shim `lib/bun-redis-compat/`，加载 0ms）故 bun 上钩子不加载任何 redis npm 包、每进程省 ~96ms；node 才懒加载 `@redis/client`**。keyspace 模式订阅（pump）恒用 `@redis/client`（Bun 原生 pub/sub 不支持 `pSubscribe`，仅 server 侧一次性加载）。
 
@@ -24,7 +24,7 @@
 
 使用方拉取最新：
 ```
-/plugin marketplace update intercom-marketplace
+/plugin marketplace update xps-marketplace
 /plugin update intercom            # 然后新开会话让新 hooks/MCP 生效
 ```
 > 注：`package.json` 仍带 version，仅为 npm/开发元数据，与插件版本解析无关。若哪天 `/plugin update` 显示版本为 `unknown`（而非 SHA），说明该 marketplace 未被当 git 源——届时改回在 `plugin.json` 写显式 semver 并每次 bump。
@@ -58,7 +58,7 @@
 
 - **wake 正交投递（无去重层）**：`channel` 投**一切 `wake:true`**、钩子投**一切 `wake:false`**——按 wake 轴**互斥分轨、零重叠、无去重**（旧 `DELIVERY_MODE`/`chancursor`/`channelmark` 去重子系统已删除）。channel 推送即提交其 `wake:true` 轨（房间推进 per-(会话,房间) 的 `chan` 水位、私信 `claim`），钩子提交 `wake:false` 轨（`hook` 水位 / `claim`）；两水位独立、各自单调推过一切（投自己那类、跳过另一类、跳过自己发的）→ 无双显、无 stranding。
 - **唤醒 idle**：钩子只在会话**活动时**触发，故纯等用户的空闲会话靠 `channel` 推送被唤醒（**唯一 ambient 唤醒通道**）。**wake 默认按目标**：私信默认唤醒（定向单收件人，经 `channel` 实时推送）、广播/房间默认不唤醒（惊群守卫，由钩子在对方活动时投递、不丢）；显式 `wake`（含 `false`）覆盖。投递按 wake 轴互斥分轨——私信默认就唤醒对方，故 `expects_reply` 的私信对方会被唤醒看到。
-- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:intercom@intercom-marketplace`（或 `server:chat`，或等效补丁）启动时推送才生效**（合并后能力由 `chat` server 声明，故 server 粒度白名单用 `server:chat`）。**不带该标志时服务器仍会连接、工具仍可用，但推送被静默丢弃**（best-effort；`wake:false` 始终由钩子兜底投递，不受影响）。
+- **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:intercom@xps-marketplace`（或 `server:chat`，或等效补丁）启动时推送才生效**（合并后能力由 `chat` server 声明，故 server 粒度白名单用 `server:chat`）。**不带该标志时服务器仍会连接、工具仍可用，但推送被静默丢弃**（best-effort；`wake:false` 始终由钩子兜底投递，不受影响）。
 
 ## 唤醒与存活
 - **唤醒（channel 中心）**：一切 `wake:true` 由 channel 推送泵 推送给在线收件人触发回合（§8）；本地无其它 ambient 唤醒通道。**整个旧 idle-rewake / asyncRewake / watcher-run / transient-wait 子系统已删除**。

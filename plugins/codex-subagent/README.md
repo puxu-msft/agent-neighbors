@@ -40,10 +40,10 @@ bun plugins/codex-subagent/mcp/codex-server.mjs      # the stdio MCP server (Cla
 
 ```text
 /plugin marketplace add <this repo URL or local path>
-/plugin install codex-subagent@intercom-marketplace
+/plugin install codex-subagent@xps-marketplace
 ```
 
-Prerequisite: `codex login` (the server prechecks auth before spawning the app-server). Like intercom, this plugin **pins no `version`** — Claude Code resolves it to the commit SHA, so every commit is a new version (`/plugin marketplace update intercom-marketplace` + `/plugin update codex-subagent`, then a fresh session picks up new hooks/MCP).
+Prerequisite: `codex login` (the server prechecks auth before spawning the app-server). Like intercom, this plugin **pins no `version`** — Claude Code resolves it to the commit SHA, so every commit is a new version (`/plugin marketplace update xps-marketplace` + `/plugin update codex-subagent`, then a fresh session picks up new hooks/MCP).
 
 **Wiring.** The `.mcp.json` registers a `codex` stdio server (`mcp/codex-server.mjs`); deps (`@modelcontextprotocol/sdk` + `zod`, no Redis) are installed by the SessionStart `ensure-deps` hook into `${CLAUDE_PLUGIN_DATA}/node_modules` (marketplace) or resolved from the workspace `node_modules` (dev).
 
