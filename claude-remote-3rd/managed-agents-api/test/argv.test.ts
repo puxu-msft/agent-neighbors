@@ -291,3 +291,12 @@ test("resume:true does not mutate the input base and returns a new array", () =>
   expect(base).toEqual(snapshot);
   expect(out).not.toBe(base);
 });
+
+test("falsy resume + a base carrying --resume: the stray --resume is dropped, never both flags (defense-in-depth)", () => {
+  // A nonsensical base (--resume baked in) on the non-resume path must NOT emit
+  // both --session-id and --resume (the §0-rejected combo) — the unconditional
+  // base --resume strip guarantees "never both" for ALL inputs.
+  const out = buildClaudeArgv(["claude", "--resume", "STALE", "--print"], { sessionId: "NEW" });
+  expect(valuesAfter(out, "--session-id")).toEqual(["NEW"]);
+  expect(out).not.toContain("--resume");
+});

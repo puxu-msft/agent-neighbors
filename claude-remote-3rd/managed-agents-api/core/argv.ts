@@ -73,12 +73,13 @@ function configFlags(config: ClaudeConfig): string[] {
 //   - Reawaken (`resume` true): injects `--resume <sessionId>` INSTEAD and emits
 //     NO `--session-id` at all. Any base `--resume` is also dropped so the id is
 //     never doubled (mirrors the --session-id dedup below).
-// Either way a base `--session-id` flag+value pair is dropped (the per-session id
-// overrides). By construction exactly one of the two flags is ever emitted —
-// never the §0-rejected pair. `extraArgs` (if any) append in order after the
-// id/resume flag, then the resolved `config` flags (if any). With `config`
-// omitted or all-undefined and `resume` falsy the result is byte-identical to the
-// pre-S3 argv (regression anchor).
+// Either way a base `--session-id` AND any base `--resume` flag+value pair are
+// dropped (the per-session id overrides both). By construction exactly one of the
+// two identity flags is ever emitted — never the §0-rejected pair, for ALL inputs.
+// `extraArgs` (if any) append in order after the id/resume flag, then the resolved
+// `config` flags (if any). With `config` omitted or all-undefined, `resume` falsy,
+// and a base carrying no `--resume` (e.g. DEFAULT_ARGV) the result is byte-identical
+// to the pre-S3 argv (regression anchor).
 export function buildClaudeArgv(
   base: string[],
   perSession: { sessionId: string; resume?: boolean; extraArgs?: string[]; config?: ClaudeConfig },
@@ -92,8 +93,12 @@ export function buildClaudeArgv(
       i++; // skip the flag and its value
       continue;
     }
-    // When resuming, also drop any base --resume so base + per-session never double it.
-    if (resuming && base[i] === "--resume") {
+    // Always drop a base --resume too: on the resume path the per-session id
+    // overrides it, and on the non-resume path a stray base --resume would
+    // otherwise coexist with the pushed --session-id (the §0-rejected combo) —
+    // so dropping it unconditionally makes "never both flags" hold by
+    // construction for ALL inputs, not just DEFAULT_ARGV.
+    if (base[i] === "--resume") {
       i++; // skip the flag and its value
       continue;
     }
