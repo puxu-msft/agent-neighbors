@@ -152,6 +152,16 @@ function formatEvent(e) {
       return `[dropped ${e.count} older event(s) — buffer overflow]`;
     case "near-cap":
       return `[near-cap] output backlog ${e.backlog}/${e.cap} — poll more often, or older events will start dropping`;
+    case "stale": {
+      const mins = (ms) => (ms == null ? "?" : Math.round(ms / 60000));
+      if (e.reason === "gate")
+        return `[stale] no poll for ~${mins(e.idle_ms)}m with a gate open — auto-declined it and interrupted the turn. An un-stopped handle keeps billing; codex_stop when done.`;
+      if (e.reason === "runaway")
+        return `[stale] no poll for ~${mins(e.idle_ms)}m on a turn running ~${mins(e.turn_ms)}m — interrupted it (unattended upper bound). codex_send to continue or codex_stop.`;
+      return `[stale] no poll for ~${mins(e.idle_ms)}m while a turn is running — poll to keep watching, or codex_stop to end it (an un-stopped handle keeps billing).`;
+    }
+    case "turn-stalled":
+      return `[turn-stalled] this turn has been running ~${e.turn_ms == null ? "?" : Math.round(e.turn_ms / 60000)}m and hasn't completed — codex_interrupt if it looks wedged, or keep polling.`;
     case "connection-dead":
       return `[connection dead] ${e.detail ?? ""}`;
     default:

@@ -34,36 +34,70 @@ function envPosInt(name, fallback) {
 }
 const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
 const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 8);
+// Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
+// which an unattended handle's turn/gate is reaped (kept <= gate timeout so it fires
+// before the gate self-defaults). TURN_STALLED_MS: turn runtime past which a still-
+// running turn is flagged (interrupt if also unattended, else notice-only).
+// WATCHDOG_INTERVAL_MS: scan cadence. Plugin exposes STALE/TURN via userConfig;
+// interval + auth TTL stay internal (no config bloat, review P4).
+const DEFAULT_STALE_HANDLE_MS = envPosInt("CODEX_STALE_HANDLE_MS", 15 * 60_000);
+const DEFAULT_TURN_STALLED_MS = envPosInt("CODEX_TURN_STALLED_MS", 10 * 60_000);
+const DEFAULT_WATCHDOG_INTERVAL_MS = envPosInt("CODEX_WATCHDOG_INTERVAL_MS", 60_000);
 
 /**
- * Default auth precheck — the ratified bin.mjs precedent. A CLI check independent
- * of the app-server initialize handshake; catches unauth loudly BEFORE spawning
- * (no billed turn). Runs against the ambient CODEX_HOME (project convention: not
- * reset per session — plan §1b), which is the same home the child will use.
+ * Build the default auth precheck — the ratified bin.mjs precedent, hardened with:
+ *   - a short SUCCESS-only TTL cache (review P6): skip the spawnSync on a reconnect
+ *     within the window (a dead-connection reset re-runs _ensureConnection). Only
+ *     success is cached; a failure is never cached, so `codex login` then retry works.
+ *   - an explicit codex-not-on-PATH error (review P6, corrected): spawnSync returns
+ *     res.error.code === "ENOENT" with res.status null(node)/undefined(bun) when the
+ *     codex binary is absent — the old `res.status !== 0` mis-reported that as "not
+ *     authenticated". Distinguish it so the operator fixes PATH, not login.
+ * `spawn`/`now`/`ttlMs` are injectable for $0 testing.
  */
-function defaultAuthCheck() {
-  const res = spawnSync("codex", ["login", "status"], { encoding: "utf8" });
-  const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
-  if (res.status !== 0 || /not logged in|no credentials/i.test(out)) {
-    throw new Error(`codex is not authenticated — run \`codex login\` first.${out.trim() ? `\n${out.trim()}` : ""}`);
-  }
+export function makeAuthCheck({ spawn = spawnSync, now = () => Date.now(), ttlMs = envPosInt("CODEX_AUTH_TTL_MS", 60_000) } = {}) {
+  let okUntil = 0;
+  return function authCheck() {
+    if (now() < okUntil) return; // cached success within TTL — skip the spawn
+    const res = spawn("codex", ["login", "status"], { encoding: "utf8" });
+    if (res.error?.code === "ENOENT") {
+      throw new Error("codex CLI not found on PATH — install codex (or fix PATH) first.");
+    }
+    const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+    if (res.status !== 0 || /not logged in|no credentials/i.test(out)) {
+      throw new Error(`codex is not authenticated — run \`codex login\` first.${out.trim() ? `\n${out.trim()}` : ""}`);
+    }
+    okUntil = now() + ttlMs; // cache success only
+  };
 }
+
+/**
+ * Default auth precheck — a CLI check independent of the app-server initialize
+ * handshake; catches unauth loudly BEFORE spawning (no billed turn). Runs against
+ * the ambient CODEX_HOME (project convention: not reset per session — plan §1b),
+ * the same home the child will use.
+ */
+const defaultAuthCheck = makeAuthCheck();
 
 export class McpCodexManager {
   /**
-   * @param {object} [opts]  { cwd, logger, connectFn, authCheck, gateTimeoutMs, maxHandles }
+   * @param {object} [opts]  { cwd, logger, connectFn, authCheck, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
    *   connectFn/authCheck are injectable for $0 testing.
    */
-  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
     this.authCheck = authCheck;
     this.gateTimeoutMs = gateTimeoutMs;
     this.maxHandles = maxHandles;
+    this.stalePollMs = stalePollMs;
+    this.turnStalledMs = turnStalledMs;
+    this.watchdogIntervalMs = watchdogIntervalMs;
 
     this.connection = null;
     this.connectionDead = false;
+    this.watchdog = null; // setInterval handle (review P3/P6); (re)started per connection
     /** handleId -> McpCodexHandle */
     this.handles = new Map();
     this.handleSeq = 0;
@@ -89,7 +123,35 @@ export class McpCodexManager {
     // host is SIGKILL'd (uncatchable — _exit-on-disconnect can't run then; review P2).
     // No-op unless CLAUDE_PLUGIN_DATA + a session id are set (i.e. the plugin runtime).
     this._writePidfile();
+    // Start the stale-handle watchdog for this connection (review P3/P6). Placed in
+    // the new-connection branch (past the `if (this.connection) return` early-out)
+    // and idempotent via `??=`, so reconnect after a death restarts a fresh interval.
+    this._startWatchdog();
     return this.connection;
+  }
+
+  // ---- watchdog (review P3/P6) ----------------------------------------------
+
+  /** Scan all handles once; delegate the per-handle stale/stalled policy to each. */
+  _watchdogTick(now = Date.now()) {
+    // A dead connection means every interrupt RPC would hang (post-death, plan §1 #4);
+    // skip the whole scan until the next codex_start resets the connection.
+    if (this.connectionDead) return;
+    for (const handle of this.handles.values()) {
+      handle.watchdogTick(now, { stalePollMs: this.stalePollMs, turnStalledMs: this.turnStalledMs });
+    }
+  }
+
+  _startWatchdog() {
+    this.watchdog ??= setInterval(() => this._watchdogTick(), this.watchdogIntervalMs);
+    this.watchdog.unref?.(); // never keep the process alive just for the watchdog
+  }
+
+  _stopWatchdog() {
+    if (this.watchdog) {
+      clearInterval(this.watchdog);
+      this.watchdog = null;
+    }
   }
 
   /** Per-session pidfile path under CLAUDE_PLUGIN_DATA, or null (dev/broker/MA). */
@@ -121,6 +183,7 @@ export class McpCodexManager {
   }
 
   async _resetDead() {
+    this._stopWatchdog(); // no handles to watch until the next codex_start respawns
     const conn = this.connection;
     this.connection = null;
     this.connectionDead = false;
@@ -202,6 +265,7 @@ export class McpCodexManager {
 
   /** Session end / MCP disconnect: reap the app-server child (criterion #5). */
   async teardown() {
+    this._stopWatchdog();
     this._removePidfile();
     for (const handle of this.handles.values()) handle.unsubscribe?.();
     this.handles.clear();

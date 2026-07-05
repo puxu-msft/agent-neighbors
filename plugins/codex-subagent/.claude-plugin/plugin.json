@@ -28,6 +28,20 @@
       "description": "每个 handle 的环形事件缓冲上限；默认 1000。溢出丢最旧并在 poll 前置 dropped 通知；接近上限时 poll 会先给 near-cap 提示。",
       "default": 1000,
       "min": 10
+    },
+    "STALE_HANDLE_MS": {
+      "type": "number",
+      "title": "无人照看阈值毫秒 (Stale handle ms)",
+      "description": "handle 距上次工具交互(poll/send/answer/interrupt)超过此毫秒即视为无人照看：有 gate 则自动 decline+中止该 turn，turn 跑得久则中止(停表)。应 ≤ gate 超时，先于 gate 自默认停表；默认 900000(15 分钟)。",
+      "default": 900000,
+      "min": 1000
+    },
+    "TURN_STALLED_MS": {
+      "type": "number",
+      "title": "turn 疑卡死阈值毫秒 (Turn stalled ms)",
+      "description": "单个 turn 运行超过此毫秒仍未完成：有人照看则只发 turn-stalled 提示(长 turn 合法、交你决定)，无人照看则计入中止上界。默认 600000(10 分钟)。",
+      "default": 600000,
+      "min": 1000
     }
   }
 }

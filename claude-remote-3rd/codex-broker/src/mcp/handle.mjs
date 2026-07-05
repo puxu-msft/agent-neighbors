@@ -40,6 +40,13 @@ function envPosInt(name, fallback) {
 const DEFAULT_MAX_BUFFERED = envPosInt("CODEX_MAX_BUFFERED", 1000);
 const NEAR_CAP_RATIO = 0.9;
 
+// Watchdog interrupt timeout (review P3/S2): the app-server transport does NOT
+// reject post-death requests (manager.mjs death-handling note), so a watchdog
+// interrupt issued in the微任务 window between child-exit and the connectionDead
+// flag could HANG forever. Race it against this bound and treat a timeout as a
+// failure (retry next tick) so a dead connection can never wedge a pending promise.
+const WATCHDOG_INTERRUPT_TIMEOUT_MS = 2000;
+
 // Neutral output events the model wants on poll. Streaming deltas / unclassified
 // items / raw are intentionally not buffered (poll delivers completed messages).
 const BUFFERED_KINDS = new Set([
@@ -54,13 +61,14 @@ const BUFFERED_KINDS = new Set([
 export class McpCodexHandle {
   /**
    * @param {import("../codex/session.mjs").CodexSession} session
-   * @param {object} [opts]  { handleId, maxBuffered, logger }
+   * @param {object} [opts]  { handleId, maxBuffered, logger, now }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now() } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
     this.logger = logger ?? null;
+    this._now = now; // injectable clock ($0 watchdog tests)
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -72,12 +80,41 @@ export class McpCodexHandle {
     this.gates = new Map();
     this.gateSeq = 0;
 
+    // ---- watchdog state (review P3/P6) --------------------------------------
+    // Liveness = ANY tool interaction with this handle (poll/send/answer/interrupt),
+    // NOT just poll — an active driver that only steers (send) or answers gates
+    // without interleaving polls must still count as "attended" (else the runaway
+    // tier would kill a genuinely-driven billed turn). See watchdogTick.
+    this.lastActivityAt = this._now();
+    // turnStartedAt is the SOLE truth source for "how long has this turn run" — set
+    // off the TURN_STARTED event, cleared on TURN_COMPLETED. NEVER derive turn age
+    // from session.isRunning: activeTurnId is set eagerly off the send() response
+    // (before the notification), so `now - turnStartedAt` with a null start would
+    // read as a huge age and mis-fire turn-stalled.
+    this.turnStartedAt = null;
+    this._staleNotifiedFlag = false; // debounce the unpolled `stale` notice
+    this._staleInterruptedFlag = false; // debounce the stale auto-interrupt
+    this._turnStalledFlag = false; // debounce the attended `turn-stalled` notice
+    this._interruptInFlight = false; // guard a watchdog interrupt in progress
+
     this.closed = false;
     this.unsubscribe = session.onEvent((e) => this._onEvent(e));
   }
 
   get threadId() {
     return this.session.threadId;
+  }
+
+  /**
+   * Mark this handle as attended (any tool touched it) — refresh the liveness
+   * clock and clear the stale debounce so a fresh un-attended period re-notifies.
+   * The turn-stalled debounce is NOT cleared here (it is a per-turn signal, reset
+   * only at a turn boundary), so an attended long turn does not re-notify each poll.
+   */
+  _touch() {
+    this.lastActivityAt = this._now();
+    this._staleNotifiedFlag = false;
+    this._staleInterruptedFlag = false;
   }
 
   // ---- session -> buffer/gate map -------------------------------------------
@@ -95,6 +132,15 @@ export class McpCodexHandle {
       });
       this._push({ kind: "requires-action", gate_id: stableId, action_type: event.actionType, prompt: event.prompt, schema });
       return;
+    }
+    // Track turn lifetime for the watchdog. TURN_STARTED/COMPLETED are also in
+    // BUFFERED_KINDS, so they still fall through to _push below.
+    if (event.kind === EVENT.TURN_STARTED) {
+      this.turnStartedAt = this._now();
+      this._turnStalledFlag = false; // new turn -> allow a fresh turn-stalled notice
+    } else if (event.kind === EVENT.TURN_COMPLETED) {
+      this.turnStartedAt = null;
+      this._turnStalledFlag = false;
     }
     if (!BUFFERED_KINDS.has(event.kind)) return;
     this._push(event);
@@ -117,6 +163,7 @@ export class McpCodexHandle {
 
   /** codex_send: inject. idle -> turn/start, running -> turn/steer. */
   async send(text) {
+    this._touch();
     const result = await this.session.inject(text);
     if (result === INJECT_DEFERRED) {
       return { status: "deferred", detail: "codex is on a non-steerable turn (compact/review); retry after it completes." };
@@ -131,6 +178,7 @@ export class McpCodexHandle {
    * this poll's fresh set to avoid duplication.
    */
   poll() {
+    this._touch();
     const out = [];
     if (this.droppedCount > 0) {
       out.push({ kind: "dropped", count: this.droppedCount });
@@ -160,6 +208,7 @@ export class McpCodexHandle {
 
   /** codex_answer: resolve a held gate by its stable id, structurally. */
   answer(gateId, decision, input) {
+    this._touch();
     const rec = this.gates.get(gateId);
     if (!rec) return { ok: false, reason: "unknown-gate" };
     this.gates.delete(gateId);
@@ -173,7 +222,115 @@ export class McpCodexHandle {
 
   /** codex_interrupt: cancel the active turn, keep the thread. */
   interrupt() {
+    this._touch();
     return this.session.interrupt();
+  }
+
+  /**
+   * Reject every held gate on THIS handle to its safe default (decline), without
+   * relying on session.interrupt() (which early-returns — leaving gates unresolved
+   * — when there is no active turn). Used by the watchdog to definitively close an
+   * unanswered gate that nobody is home to answer. Mirrors codex_answer's resolve
+   * path but applies the null->safeDefault reply for each open gate.
+   */
+  rejectOpenGates() {
+    for (const [stableId, rec] of this.gates) {
+      this.session.resolveGate(rec.jsonrpcGateId, null); // null -> safeDefaultResponse (decline)
+      this.gates.delete(stableId);
+    }
+  }
+
+  /**
+   * Watchdog tick (review P3/P6): called by the manager on a fixed interval with
+   * the shared thresholds. Priority chain (gate first — do NOT use independent ifs,
+   * or a gate+running+long+unpolled handle double-fires):
+   *   tier-1  open gate + unattended            -> reject gates + interrupt (+ stale:gate)
+   *   tier-2  running + unattended + turn LONG  -> interrupt (+ stale:runaway)  [runaway/wedged upper bound]
+   *   tier-3  running + unattended + turn short -> stale:unpolled notice only   [healthy turn self-completes]
+   *   tier-4  running + attended  + turn LONG   -> turn-stalled notice only     [long turn is legit; driver decides]
+   * "unattended" = idle past stalePollMs since the last tool interaction (_touch).
+   * Purely local reads; the actual interrupt is fire-and-forget with a timeout and
+   * only flips the interrupt debounce on success (so a failed interrupt retries).
+   */
+  watchdogTick(now, { stalePollMs, turnStalledMs } = {}) {
+    if (this.closed) return;
+    const idle = now - this.lastActivityAt;
+    const unattended = idle >= stalePollMs;
+    const hasGate = this.gates.size > 0;
+    const running = this.session.activeTurnId != null;
+    const turnAge = this.turnStartedAt != null ? now - this.turnStartedAt : null;
+    const turnLong = turnAge != null && turnAge >= turnStalledMs;
+
+    if (hasGate && unattended) {
+      if (!this._staleInterruptedFlag && !this._interruptInFlight) {
+        this.rejectOpenGates(); // definitive close, independent of activeTurnId (S3)
+        void this._watchdogInterrupt("gate", { idle_ms: idle, turn_ms: turnAge ?? undefined });
+      }
+      return;
+    }
+    if (running && unattended && turnLong) {
+      if (!this._staleInterruptedFlag && !this._interruptInFlight) {
+        void this._watchdogInterrupt("runaway", { idle_ms: idle, turn_ms: turnAge });
+      }
+      return;
+    }
+    if (running && unattended) {
+      // Healthy but unpolled: notice only — the turn will complete on its own and
+      // self-bound; auto-interrupting here would discard in-progress billed work.
+      if (!this._staleNotifiedFlag) {
+        this._staleNotifiedFlag = true;
+        this._push({ kind: "stale", reason: "unpolled", idle_ms: idle, turn_ms: turnAge ?? undefined });
+      }
+      return;
+    }
+    if (running && turnLong) {
+      // Attended (recently touched) but the turn is running very long — a heads-up,
+      // not an interrupt (a long turn can be legitimate; the driver decides).
+      if (!this._turnStalledFlag) {
+        this._turnStalledFlag = true;
+        this._push({ kind: "turn-stalled", turn_ms: turnAge });
+      }
+      return;
+    }
+  }
+
+  /**
+   * Fire-and-forget the watchdog's stale interrupt with a bounded timeout (S2), and
+   * ONLY flip the interrupt debounce + push the explanatory `stale` notice on
+   * success (C3/A). A failure (incl. timeout on a dead transport) is warned and
+   * leaves the flag unset so the next tick retries — a single failed interrupt must
+   * never permanently disarm the watchdog. The stale push is gated by the interrupt
+   * flag (not _staleNotifiedFlag) so an escalation from tier-3 still surfaces `reason`.
+   */
+  async _watchdogInterrupt(reason, meta) {
+    if (this._interruptInFlight) return;
+    this._interruptInFlight = true;
+    try {
+      await this._interruptWithTimeout();
+      this._staleInterruptedFlag = true;
+      this._push({ kind: "stale", reason, ...meta });
+    } catch (error) {
+      this.logger?.warn?.("watchdog interrupt failed; will retry next tick", {
+        handleId: this.handleId,
+        reason,
+        error: String(error?.message ?? error)
+      });
+      // leave _staleInterruptedFlag false -> retry next tick (C3)
+    } finally {
+      this._interruptInFlight = false;
+    }
+  }
+
+  /** session.interrupt() raced against a timeout so a dead transport can't hang it. */
+  _interruptWithTimeout(ms = WATCHDOG_INTERRUPT_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("interrupt timed out")), ms);
+      timer.unref?.();
+      Promise.resolve(this.session.interrupt()).then(
+        (v) => { clearTimeout(timer); resolve(v); },
+        (e) => { clearTimeout(timer); reject(e); }
+      );
+    });
   }
 
   /**
