@@ -63,25 +63,48 @@ function configFlags(config: ClaudeConfig): string[] {
 }
 
 // Compose a per-session claude argv from an operator `base` + per-session fields.
-// Pure: returns a NEW array, never mutates `base` or `perSession`. Injects
-// `--session-id <sessionId>` exactly once; if `base` already carries one, its
-// flag+value pair is dropped and the per-session id overrides (dedup rule).
-// `extraArgs` (if any) are appended in order after the base flags, then the
-// resolved `config` flags (if any). With `config` omitted or all-undefined the
-// result is byte-identical to the pre-S3 argv (regression anchor).
+// Pure: returns a NEW array, never mutates `base` or `perSession`.
+//
+// Session-identity flag — the two modes are MUTUALLY EXCLUSIVE (§0 gate, real
+// claude: `--session-id <id> --resume <id>` is REJECTED — "--session-id can only
+// be used with --continue or --resume if --fork-session is also specified"):
+//   - Default (`resume` falsy): injects `--session-id <sessionId>` exactly once —
+//     unchanged pre-S2 behavior (regression anchor).
+//   - Reawaken (`resume` true): injects `--resume <sessionId>` INSTEAD and emits
+//     NO `--session-id` at all. Any base `--resume` is also dropped so the id is
+//     never doubled (mirrors the --session-id dedup below).
+// Either way a base `--session-id` flag+value pair is dropped (the per-session id
+// overrides). By construction exactly one of the two flags is ever emitted —
+// never the §0-rejected pair. `extraArgs` (if any) append in order after the
+// id/resume flag, then the resolved `config` flags (if any). With `config`
+// omitted or all-undefined and `resume` falsy the result is byte-identical to the
+// pre-S3 argv (regression anchor).
 export function buildClaudeArgv(
   base: string[],
-  perSession: { sessionId: string; extraArgs?: string[]; config?: ClaudeConfig },
+  perSession: { sessionId: string; resume?: boolean; extraArgs?: string[]; config?: ClaudeConfig },
 ): string[] {
+  const resuming = perSession.resume === true;
   const out: string[] = [];
   for (let i = 0; i < base.length; i++) {
+    // Always drop a base --session-id: the per-session id overrides it, and a
+    // resumed spawn must carry no --session-id at all (§0 mutual exclusion).
     if (base[i] === "--session-id") {
-      i++; // skip the flag and its value; the per-session id overrides it
+      i++; // skip the flag and its value
+      continue;
+    }
+    // When resuming, also drop any base --resume so base + per-session never double it.
+    if (resuming && base[i] === "--resume") {
+      i++; // skip the flag and its value
       continue;
     }
     out.push(base[i]!);
   }
-  out.push("--session-id", perSession.sessionId);
+  // Exactly one identity flag — never both (the §0-rejected combo).
+  if (resuming) {
+    out.push("--resume", perSession.sessionId);
+  } else {
+    out.push("--session-id", perSession.sessionId);
+  }
   if (perSession.extraArgs) out.push(...perSession.extraArgs);
   if (perSession.config) out.push(...configFlags(perSession.config));
   return out;

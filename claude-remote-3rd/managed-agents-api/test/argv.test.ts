@@ -216,3 +216,78 @@ test("combined config emits every requested flag (presence, not a byte-pinned ar
   // base preserved
   expect(isSubsequence(BASE, out)).toBe(true);
 });
+
+// ---- S2 Phase 1: --resume mode (reawaken) -----------------------------------
+//
+// §0 gate PROVED (real claude): `--resume <id>` ALONE resumes a --print/stream-json
+// transcript, and `--session-id <id> --resume <id>` is REJECTED (mutually exclusive).
+// So resume:true must emit `--resume <id>` and NEVER `--session-id`. Uses the same
+// independent oracles (valuesAfter / sessionIdPairs) — property assertions, not a
+// byte-pinned template (intercom-test-discipline).
+
+test("resume:true emits --resume immediately followed by the id, once, and NO --session-id", () => {
+  const out = buildClaudeArgv(["claude", "--print"], { sessionId: "X", resume: true });
+  // adjacency + exactly once
+  expect(valuesAfter(out, "--resume")).toEqual(["X"]);
+  const idx = out.indexOf("--resume");
+  expect(out[idx + 1]).toBe("X");
+  // §0 mutual exclusion: --session-id must be absent entirely
+  expect(out).not.toContain("--session-id");
+  expect(sessionIdPairs(out)).toEqual([]);
+});
+
+test("no resume (default) emits --session-id and NO --resume (regression anchor)", () => {
+  const out = buildClaudeArgv(["claude", "--print"], { sessionId: "X" });
+  expect(sessionIdPairs(out)).toEqual(["X"]);
+  expect(out).not.toContain("--resume");
+});
+
+test("resume:false explicitly behaves exactly like the default (--session-id, no --resume)", () => {
+  const out = buildClaudeArgv(["claude", "--print"], { sessionId: "X", resume: false });
+  expect(sessionIdPairs(out)).toEqual(["X"]);
+  expect(out).not.toContain("--resume");
+});
+
+test("mutual exclusion: resume:true yields --resume XOR --session-id (exactly one), never both", () => {
+  const out = buildClaudeArgv(DEFAULT_ARGV, { sessionId: "X", resume: true });
+  const hasResume = out.includes("--resume");
+  const hasSessionId = out.includes("--session-id");
+  expect(hasResume).toBe(true);
+  expect(hasSessionId).toBe(false);
+  // XOR: exactly one flag family is present
+  expect(hasResume !== hasSessionId).toBe(true);
+});
+
+test("resume:true dedups any base --resume AND any base --session-id, keeping the new id once", () => {
+  const out = buildClaudeArgv(["claude", "--session-id", "OLD", "--resume", "STALE", "--print"], {
+    sessionId: "NEW",
+    resume: true,
+  });
+  // exactly one --resume, carrying the new id
+  expect(valuesAfter(out, "--resume")).toEqual(["NEW"]);
+  // no --session-id at all (a resumed spawn must not carry it)
+  expect(out).not.toContain("--session-id");
+  // stale values gone, unrelated base flag kept
+  expect(out).not.toContain("OLD");
+  expect(out).not.toContain("STALE");
+  expect(out).toContain("--print");
+});
+
+test("resume:true still composes config flags alongside --resume", () => {
+  const out = buildClaudeArgv(["claude", "--print"], {
+    sessionId: "X",
+    resume: true,
+    config: { model: "m" },
+  });
+  expect(valuesAfter(out, "--resume")).toEqual(["X"]);
+  expect(valuesAfter(out, "--model")).toEqual(["m"]);
+  expect(out).not.toContain("--session-id");
+});
+
+test("resume:true does not mutate the input base and returns a new array", () => {
+  const base = ["claude", "--session-id", "OLD", "--resume", "STALE", "--print"];
+  const snapshot = [...base];
+  const out = buildClaudeArgv(base, { sessionId: "NEW", resume: true });
+  expect(base).toEqual(snapshot);
+  expect(out).not.toBe(base);
+});
