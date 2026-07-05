@@ -8,8 +8,8 @@ metadata:
 ---
 
 `neighbors` storage 抽象重构（Plan 1B + Plan 2/Redis，含 Redis 生产收尾）**已完成并合入 main，全部代码 follow-up 已清空**。这是一条**指针**：完整里程碑 / STATUS / 已完成项 / 交付明细（含各 commit SHA）一律见权威 roadmap，不在记忆里复述（按四面路由 [[knowledge-routing-docs-vs-memory]]，项目状态归 docs）：
-- **Plan 2/Redis + 生产收尾（A/B/C/D）**：`docs/archive/plans/2026-06-16-storage-abstraction-phase2-redis-roadmap.md`。
-- **Plan 1B**：`docs/archive/plans/2026-06-16-storage-abstraction-phase1b-roadmap.md` 的 STATUS 段。
+- **Plan 2/Redis + 生产收尾（A/B/C/D）**：`plugins/intercom/docs/archive/plans/2026-06-16-storage-abstraction-phase2-redis-roadmap.md`。
+- **Plan 1B**：`plugins/intercom/docs/archive/plans/2026-06-16-storage-abstraction-phase1b-roadmap.md` 的 STATUS 段。
 
 唯一**未在 roadmap 文档里、仍需随手记得的操作性内核**——留在记忆是因为它是写测试时反复要用的隔离纪律：
 

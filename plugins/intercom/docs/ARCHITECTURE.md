@@ -27,7 +27,7 @@
 
 ## 3. 源码布局与依赖范式（C′）
 
-整个 Node 项目下沉进 **`plugins/intercom/`**（`package.json`+`package-lock.json`、`lib/`、`mcp/`、`scripts/`、`tests/` 全在其内）；仓库根主要保留 marketplace 壳（`.claude-plugin/marketplace.json`）、`docs/`、`.github/`、`CHANGELOG.md`、根 `scripts/`（`reload-plugins.sh` 等少量 dev 工具）。marketplace cache 整拷 `plugins/intercom/` 即自包含，无穿出 plugin root 的引用。
+整个 Node 项目下沉进 **`plugins/intercom/`**（`package.json`+`package-lock.json`、`lib/`、`mcp/`、`scripts/`、`tests/` 全在其内），且**插件自包含**——`README.md`、`CHANGELOG.md`、`CONTRIBUTING.md`、`docs/`（含本文件与 `archive/`）均在 `plugins/intercom/` 内。仓库根是 marketplace / monorepo 面：`.claude-plugin/marketplace.json`（登记 intercom 与兄弟插件）、跨插件的 `docs/memory/`、`.github/`、根 `scripts/`（`reload-plugins.sh` 等少量 dev 工具）。marketplace cache 整拷 `plugins/intercom/` 即自包含，无穿出 plugin root 的引用。
 
 - **`plugins/intercom/lib/`** = **单一真值**。所有领域逻辑（存储端口、消息流、锁、心跳、配置、文案）都在此，仅依赖 `node:` 内建 + 本目录（Redis 客户端按 runtime 选：bun → 内置 `Bun.RedisClient`（经 `lib/bun-redis-compat/`，加载 0ms）；node → `await import('@redis/client')`）。**不再有 `common/`、不再有 `scripts/lib/` 镜像、不再有 bundle**——钩子按 `../lib` 直接解析此唯一真源、拷贝即跑、无需 install。
 - **钩子真零第三方且 bun 上零 redis 包加载**：`scripts/*.mjs`（`on-session-start`、`on-post-tool-use`、`on-stop`、`ensure-deps`）只用 `node:` 内建 + `../lib`。`ulid` 已 vendor 进 `lib/vendor/ulid.mjs`（随 `eta` 先例）。**Redis 客户端 bun 上用内置 `Bun.RedisClient`（0ms 加载）、node 上才 `await import('@redis/client')`**——故 bun（默认 runtime）下钩子（纯命令、零 pub/sub）**不加载任何 redis npm 包**，每进程省 ~96ms（实测 on-post-tool-use 端到端 ~150–200ms → ~40ms）。钩子无需任何 `node_modules`。
@@ -139,7 +139,7 @@
 
 - **线程化**：每条前缀 `#xxxxxx`（ULID 末 6 位 `shortRef`）；有 `reply_to` 显示 `↩#xxxxxx`。
 - **时间**：对外统一 `timefmt.mjs` 渲染**绝对时间**（`YYYY-MM-DD HH:MM:SS` 含秒、**总是带全年份**，不用相对形式）+ fresh"当前时间"锚点；SessionStart 注入会话启动时间。时间区间查询（`query` 的 `since`/`until`）边界解析也由 `timefmt.parseTimeBound` 提供（裸日期按本地含整日）。
-- **入参命名对齐 VSCode header 摘要（`send` 的 `message`、非 `body`）**：VSCode 扩展对一切 `mcp__*` 工具用通用渲染器，**写死不渲染 IN（入参）行、只渲 OUT（结果）行**，仅在工具卡片 header 经一个白名单 `["query","message","channel","repo","url","path","title","search","text"]` 从入参里挑第一个命中的字符串做行内摘要。故 `send` 的消息正文入参**刻意命名为 `message`（命中白名单）而非 `body`（不命中）**，使工具卡片显示 `Chat [send] <消息前 40 字…>`、露出发送内容（零额外上下文成本——header 是从已在上下文的入参派生的 UI chrome）。**给后续工具设计者**：新增工具入参时优先用该白名单里的名字（`status` 的 `text`、`query` 的 `channel` 同理已命中）。机制全录与代码引用见 [exp/claude-vsc-ext/reports/tool-call-rendering.md](../exp/claude-vsc-ext/reports/tool-call-rendering.md)（内部记录字段仍按 `m.body`，仅公开入参改名，handler 边界映射 `message`→`body`）。
+- **入参命名对齐 VSCode header 摘要（`send` 的 `message`、非 `body`）**：VSCode 扩展对一切 `mcp__*` 工具用通用渲染器，**写死不渲染 IN（入参）行、只渲 OUT（结果）行**，仅在工具卡片 header 经一个白名单 `["query","message","channel","repo","url","path","title","search","text"]` 从入参里挑第一个命中的字符串做行内摘要。故 `send` 的消息正文入参**刻意命名为 `message`（命中白名单）而非 `body`（不命中）**，使工具卡片显示 `Chat [send] <消息前 40 字…>`、露出发送内容（零额外上下文成本——header 是从已在上下文的入参派生的 UI chrome）。**给后续工具设计者**：新增工具入参时优先用该白名单里的名字（`status` 的 `text`、`query` 的 `channel` 同理已命中）。机制全录与代码引用见 [exp/cc-internals/claude-vsc-ext/tool-call-rendering.md](../../../exp/cc-internals/claude-vsc-ext/tool-call-rendering.md)（内部记录字段仍按 `m.body`，仅公开入参改名，handler 边界映射 `message`→`body`）。
 
 ## 7a. 房间模型（命名聊天室 + 项目室；`lib/room.mjs` 域层 + `RoomStore`（`lib/storage/redis/room.mjs`）端口）
 

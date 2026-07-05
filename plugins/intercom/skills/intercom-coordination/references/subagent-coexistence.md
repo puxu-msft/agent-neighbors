@@ -1,6 +1,6 @@
 # 会话内派 subagent 时如何安全避让 intercom
 
-> **立场锚定**：本插件对 subagent 的立场是「**subagent 不作为通信参与方，本插件不为其加支持**——非同伴，不加支持」（决策见 [docs/SUBAGENT.md](../../../../../docs/SUBAGENT.md)）。本文**不是**「让 subagent 接入 intercom」的指南，而是讲在 intercom 活跃的会话里派生 subagent 时，如何让它**要么干净代发、要么干净绕开**，不留垃圾、不误导同伴。
+> **立场锚定**：本插件对 subagent 的立场是「**subagent 不作为通信参与方，本插件不为其加支持**——非同伴，不加支持」（决策见 [docs/SUBAGENT.md](../../../docs/SUBAGENT.md)）。本文**不是**「让 subagent 接入 intercom」的指南，而是讲在 intercom 活跃的会话里派生 subagent 时，如何让它**要么干净代发、要么干净绕开**，不留垃圾、不误导同伴。
 
 ## 为什么 subagent 不是同伴
 intercom 的「身份 / 收消息 / 在线发现 / idle 唤醒」四件套全架在**会话级**生命周期钩子与进程注册表上；subagent 走会话内纵向生命周期，四个依赖逐一不满足：它**不触发 SessionStart**（无独立别名、无 self 记录）、不跑 PostToolUse/Stop 钩子（收不到自动注入）、不单独注册 pid（`list` 看不到它）、无独立 channel 连接（收不到唤醒推送）。

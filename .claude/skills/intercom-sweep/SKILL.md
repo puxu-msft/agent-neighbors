@@ -27,7 +27,7 @@ grep -rnE "\b<symbol>\b" . \
   --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=worktrees
 ```
 
-- **grep `.`(仓库根),不是 `plugins/ docs/ tests/` 枚举子目录。** 根级 `README.md`/`CHANGELOG.md`/`marketplace.json`/`package.json` 不在任何子目录下——子目录限定的 grep 会漏掉它们(本仓库实证:同一会话漏网咬了 4 次,第 4 次正因 grep 写成枚举子目录)。
+- **grep `.`(仓库根),不是 `plugins/ docs/ tests/` 枚举子目录。** 根级 `marketplace.json`/`CLAUDE.md`/`README.md` 与各插件根的 `README.md`/`CHANGELOG.md`/`plugin.json` 散落在不同层级——子目录限定的 grep 会漏掉它们(本仓库实证:同一会话漏网咬了 4 次,第 4 次正因 grep 写成枚举子目录)。monorepo 化后层级更多,从仓库根扫更是唯一可靠。
 - **不只扫你改过的文件——扫全仓。** 漏网恰恰在你没想到的文件。
 - 修比较类 bug 时,grep 的是**被比较的字段/值**,逐处一致地修,最好让它们走同一个归一化函数。
 
@@ -46,7 +46,7 @@ grep -rnE "\b<symbol>\b" . \
 
 - **skill 的 `allowed-tools` 白名单**——这是**能力门**:工具改名后白名单没跟上 → 新名工具不在白名单 → agent 根本调不出来;且常有「allowed-tools 严格等于 handler 键」的漂移测试钉死它。
 - **persona / SessionStart 注入文案**——列工具清单的地方。
-- **文档表**——`docs/ARCHITECTURE.md` 的工具表、根 `README.md`、`docs/README`、索引。
+- **文档表**——`plugins/intercom/docs/ARCHITECTURE.md` 的工具表、插件 `README.md`、`docs/README`、索引。
 - **测试名字串**——`test('readBlock: ...')` body 已改调 queryBlock、名字还叫 readBlock;集成测试直接 `handlers.read(...)` 而非工具注册。
 - **注释 + manifest**——枚举工具的注释、`.mcp.json`/`plugin.json`/`marketplace.json`。
 - 删符号时:grep 确认**零消费者**再删;注释里对已删符号的悬空引用(「X 是 readLine 的变体」而 readLine 已不存在)一并清。
