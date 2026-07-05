@@ -96,8 +96,9 @@ if (!existsSync("/proc")) {
   console.log("  SKIPPED (no /proc — the sweep's verify step is Linux-only)");
 } else {
   const data = mkdtempSync(join(tmpdir(), "codex-sweep-"));
-  // orphan: a live process whose /proc cmdline looks like a codex app-server, owned by a DEAD host.
-  const orphan = spawn("sh", ["-c", "exec -a 'codex app-server' sleep 300"], { stdio: "ignore", detached: true });
+  // orphan: a live process whose /proc cmdline identifies as a codex app-server
+  // (argv[0] basename "codex" + an "app-server" arg), owned by a DEAD host.
+  const orphan = spawn("sh", ["-c", "exec -a codex node -e 'setInterval(()=>{},1e9)' app-server"], { stdio: "ignore", detached: true });
   const activeStub = spawn("sleep", ["300"], { stdio: "ignore" }); // an active session's app-server
   await new Promise((r) => setTimeout(r, 250));
   writeFileSync(join(data, "app-server-orphan.pid"), JSON.stringify({ hostPid: DEAD_PID, appServerPid: orphan.pid }));

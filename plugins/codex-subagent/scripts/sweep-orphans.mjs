@@ -11,7 +11,7 @@
 //
 // node: zero-dep (runs before deps may be installed). Review P2.
 import { readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const DATA = process.env.CLAUDE_PLUGIN_DATA;
 if (!DATA) process.exit(0); // dev / no plugin data — nothing to sweep
@@ -27,11 +27,15 @@ function alive(pid) {
 }
 
 // Verify a pid is actually a codex app-server (pid-reuse guard). Linux /proc; on a
-// platform without /proc we conservatively return false (never kill what we can't verify).
+// platform without /proc we conservatively return false (never kill what we can't
+// verify). Match on the EXECUTABLE identity (argv[0] basename === "codex") + an
+// "app-server" arg — NOT a loose substring anywhere in the cmdline, so a recycled
+// pid whose command merely mentions those words (e.g. `vim codex app-server.md`,
+// `node codex-app-server-mock.js`) is never group-killed.
 function isCodexAppServer(pid) {
   try {
-    const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
-    return /codex/.test(cmd) && /app-server/.test(cmd);
+    const parts = readFileSync(`/proc/${pid}/cmdline`).toString("utf8").split("\0").filter(Boolean);
+    return parts.length > 0 && basename(parts[0]) === "codex" && parts.slice(1).includes("app-server");
   } catch {
     return false;
   }

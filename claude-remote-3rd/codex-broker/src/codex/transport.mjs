@@ -279,7 +279,10 @@ export class CodexAppServerClient {
       // exit; if the process ignores SIGTERM and is still alive, SIGKILL it
       // synchronously on the close path — a wedged app-server must not become an
       // orphan or hang shutdown forever. _signal() group-kills when detached (P1).
-      this._signal("SIGTERM");
+      // Both signals gate on exitCode===null (the real liveness test — `killed` is
+      // set merely by SENDING a signal) so a group-kill never fires at a
+      // reaped/recycled pid (e.g. the dead-connection reset path).
+      if (this.proc.exitCode === null) this._signal("SIGTERM");
       await Promise.race([
         this.exitPromise,
         new Promise((resolve) => setTimeout(resolve, CLOSE_KILL_ESCALATE_MS)),
