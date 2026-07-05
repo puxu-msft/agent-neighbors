@@ -17,6 +17,8 @@
  * never relying on transport rejection.
  */
 import { spawnSync } from "node:child_process";
+import { writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import process from "node:process";
 import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
@@ -77,7 +79,39 @@ export class McpCodexManager {
       this.connectionDead = true;
       this.logger?.warn?.("codex app-server exited; marking connection dead");
     });
+    // Record a pidfile so a SessionStart sweep can reap this app-server if the MCP
+    // host is SIGKILL'd (uncatchable — _exit-on-disconnect can't run then; review P2).
+    // No-op unless CLAUDE_PLUGIN_DATA + a session id are set (i.e. the plugin runtime).
+    this._writePidfile();
     return this.connection;
+  }
+
+  /** Per-session pidfile path under CLAUDE_PLUGIN_DATA, or null (dev/broker/MA). */
+  _pidfilePath() {
+    const data = process.env.CLAUDE_PLUGIN_DATA;
+    const sid = process.env.CLAUDE_CODE_SESSION_ID;
+    if (!data || !sid) return null;
+    return join(data, `app-server-${sid}.pid`);
+  }
+
+  _writePidfile() {
+    const p = this._pidfilePath();
+    if (!p || !this.connection) return;
+    try {
+      writeFileSync(p, JSON.stringify({ hostPid: process.pid, appServerPid: this.connection.pid }));
+    } catch {
+      /* best-effort — the sweep is a backstop, not load-bearing */
+    }
+  }
+
+  _removePidfile() {
+    const p = this._pidfilePath();
+    if (!p) return;
+    try {
+      rmSync(p, { force: true });
+    } catch {
+      /* best-effort */
+    }
   }
 
   async _resetDead() {
@@ -162,6 +196,7 @@ export class McpCodexManager {
 
   /** Session end / MCP disconnect: reap the app-server child (criterion #5). */
   async teardown() {
+    this._removePidfile();
     for (const handle of this.handles.values()) handle.unsubscribe?.();
     this.handles.clear();
     const conn = this.connection;

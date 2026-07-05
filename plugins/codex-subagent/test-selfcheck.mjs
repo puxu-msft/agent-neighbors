@@ -14,8 +14,10 @@
  *
  * Run: bun test-selfcheck.mjs
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
 import { VENDORED, SRC, PLUGIN_ROOT, stripBanner } from "./scripts/sync-core.mjs";
 import { buildServer, paramsToZodShape } from "./mcp/codex-server.impl.mjs";
 import { z } from "./mcp/_deps.mjs";
@@ -83,6 +85,37 @@ try {
   check("teardown runs before exit (app-server child reaped before quit)", order.join(",") === "teardown,exit:0");
 } finally {
   process.exit = realExit;
+}
+
+// ---- Tier 3: orphan sweep (P2) --------------------------------------------
+
+console.log("\nTier 3 — orphan sweep (scripts/sweep-orphans.mjs)");
+const aliveP = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+const DEAD_PID = 2147483646; // above pid_max — reliably absent
+if (!existsSync("/proc")) {
+  console.log("  SKIPPED (no /proc — the sweep's verify step is Linux-only)");
+} else {
+  const data = mkdtempSync(join(tmpdir(), "codex-sweep-"));
+  // orphan: a live process whose /proc cmdline looks like a codex app-server, owned by a DEAD host.
+  const orphan = spawn("sh", ["-c", "exec -a 'codex app-server' sleep 300"], { stdio: "ignore", detached: true });
+  const activeStub = spawn("sleep", ["300"], { stdio: "ignore" }); // an active session's app-server
+  await new Promise((r) => setTimeout(r, 250));
+  writeFileSync(join(data, "app-server-orphan.pid"), JSON.stringify({ hostPid: DEAD_PID, appServerPid: orphan.pid }));
+  writeFileSync(join(data, "app-server-active.pid"), JSON.stringify({ hostPid: process.pid, appServerPid: activeStub.pid }));
+  writeFileSync(join(data, "app-server-stale.pid"), JSON.stringify({ hostPid: DEAD_PID, appServerPid: DEAD_PID - 1 }));
+
+  spawnSync(process.execPath, [join(PLUGIN_ROOT, "scripts", "sweep-orphans.mjs")], { env: { ...process.env, CLAUDE_PLUGIN_DATA: data }, encoding: "utf8" });
+  await new Promise((r) => setTimeout(r, 250));
+
+  check("orphan (dead host + live codex app-server) was reaped", !aliveP(orphan.pid));
+  check("orphan pidfile removed", !existsSync(join(data, "app-server-orphan.pid")));
+  check("active session (live host) NOT swept — pidfile survives", existsSync(join(data, "app-server-active.pid")));
+  check("active session's app-server left alive", aliveP(activeStub.pid));
+  check("stale pidfile (dead app-server) removed", !existsSync(join(data, "app-server-stale.pid")));
+
+  try { process.kill(activeStub.pid, "SIGKILL"); } catch { /* cleanup */ }
+  try { if (aliveP(orphan.pid)) process.kill(orphan.pid, "SIGKILL"); } catch { /* cleanup */ }
+  rmSync(data, { recursive: true, force: true });
 }
 
 console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (plugin drift-guard + boot smoke)" : `\nFAIL: ${failures} check(s)`);
