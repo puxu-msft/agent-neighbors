@@ -64,4 +64,4 @@ managed-agents-api 的会话运行态假设「**本进程拥有全部会话**」
 
 ## 参考
 
-- intercom 的二态存活模型（beat 新鲜度 + PID 快路径，[docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md) §6/§10.1）、锁租约回收（§11）——「用心跳新鲜度判存活 + 过期回收资源」的成熟范式，直接对应本项的 owner 心跳 + 会话回收。
+- intercom 的二态存活模型（beat 新鲜度 + PID 快路径，[docs/ARCHITECTURE.md](../../../plugins/intercom/docs/ARCHITECTURE.md) §6/§10.1）、锁租约回收（§11）——「用心跳新鲜度判存活 + 过期回收资源」的成熟范式，直接对应本项的 owner 心跳 + 会话回收。

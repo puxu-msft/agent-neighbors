@@ -27,4 +27,4 @@
 
 ## 可复用经验
 
-姊妹项目 **intercom（仓库根）** 刚完整做过一次「FS 后端整体换 Redis」，其 [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md) §5 沉淀了直接可搬的模式：bun 原生 `Bun.RedisClient` + node `@redis/client` 双 runtime shim、`_order = 全局 INCR seq` 单调全序、单 Lua 多键原子、keyspace 通知触发实时 pump + 短轮询兜底、hash-tag 单 slot 约束。每份候选文档的「参考」里会指回对应经验点。
+姊妹项目 **intercom（仓库根）** 刚完整做过一次「FS 后端整体换 Redis」，其 [docs/ARCHITECTURE.md](../../../plugins/intercom/docs/ARCHITECTURE.md) §5 沉淀了直接可搬的模式：bun 原生 `Bun.RedisClient` + node `@redis/client` 双 runtime shim、`_order = 全局 INCR seq` 单调全序、单 Lua 多键原子、keyspace 通知触发实时 pump + 短轮询兜底、hash-tag 单 slot 约束。每份候选文档的「参考」里会指回对应经验点。
