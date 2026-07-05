@@ -14,6 +14,9 @@ export type SessionOpts = {
   cwd?: string;
   /** Client-implemented tools to expose to the agent via a control-channel sdk MCP server (custom_tool). */
   customTools?: CustomToolDecl[];
+  /** The child's native worker identity (claude session-id + env config.type). Only injected into the
+   *  spawn env when `MA_INJECT_REMOTE_IDENTITY === "1"` (opt-in, default off); otherwise inert. */
+  identity?: { sessionId: string; environmentType: string };
 };
 
 /** The sdk-type MCP server name under which client custom tools are registered (D0-proven). */
@@ -41,7 +44,16 @@ export class Session {
   constructor(private opts: SessionOpts) {}
 
   start() {
-    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", cwd: this.opts.cwd, env: { ...process.env } });
+    // Default off (LOCKED DECISION #4): with MA_INJECT_REMOTE_IDENTITY unset, the spawn env stays
+    // byte-equivalent to `{ ...process.env }`. Only when the flag is "1" AND an identity was threaded
+    // do we add the three native worker-side signals the real cloud spawner sets (rc-bridge report 05).
+    const env = { ...process.env };
+    if (process.env.MA_INJECT_REMOTE_IDENTITY === "1" && this.opts.identity) {
+      env.CLAUDE_CODE_REMOTE_SESSION_ID = this.opts.identity.sessionId;
+      env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE = this.opts.identity.environmentType;
+      env.CLAUDE_CODE_REMOTE = "true";
+    }
+    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", cwd: this.opts.cwd, env });
     this.pump().catch((err) => this.fail(String(err)));
     this.watchExit();
     if (this.opts.customTools?.length) this.registerCustomTools();

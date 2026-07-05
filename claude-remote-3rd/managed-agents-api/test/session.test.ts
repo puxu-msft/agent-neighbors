@@ -105,6 +105,80 @@ test("no-cwd regression: the child inherits the test process cwd (byte-equivalen
   sess.stop();
 });
 
+// --- Opt-in native remote-identity env (Phase 4 A) -----------------------------------------------
+// An ENV-echoing fake reports the three CLAUDE_CODE_REMOTE* vars the child actually received, so we
+// observe the real spawn env at a real spawn point.
+function envSession(id: string, salt: string, events: any[], identity?: { sessionId: string; environmentType: string }) {
+  return new Session({
+    id,
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-env.mjs`],
+    idGen: makeIdGen(salt),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+    identity,
+  });
+}
+
+async function observedEnv(sess: Session, events: any[]): Promise<Record<string, string | undefined>> {
+  sess.start();
+  await sess.send({ type: "user.message", content: "who" });
+  await waitFor(() => events.some((e) => e.type === "agent.message"), 3000);
+  const msg = events.find((e) => e.type === "agent.message");
+  return JSON.parse(msg.content[0].text);
+}
+
+test("default-off regression: MA_INJECT_REMOTE_IDENTITY unset -> child env has NO CLAUDE_CODE_REMOTE* vars", async () => {
+  const prev = process.env.MA_INJECT_REMOTE_IDENTITY;
+  delete process.env.MA_INJECT_REMOTE_IDENTITY;
+  try {
+    const events: any[] = [];
+    const sess = envSession("session_env_off", "envoff", events, { sessionId: "claude-uuid-1", environmentType: "cloud" });
+    const env = await observedEnv(sess, events);
+    // Even though an identity is provided, the flag is off -> none of the three are injected.
+    expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBeUndefined();
+    expect(env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE).toBeUndefined();
+    expect(env.CLAUDE_CODE_REMOTE).toBeUndefined();
+    sess.stop();
+  } finally {
+    if (prev === undefined) delete process.env.MA_INJECT_REMOTE_IDENTITY;
+    else process.env.MA_INJECT_REMOTE_IDENTITY = prev;
+  }
+});
+
+test("opt-in: MA_INJECT_REMOTE_IDENTITY=1 + identity -> child env carries all three, values correct", async () => {
+  const prev = process.env.MA_INJECT_REMOTE_IDENTITY;
+  process.env.MA_INJECT_REMOTE_IDENTITY = "1";
+  try {
+    const events: any[] = [];
+    const sess = envSession("session_env_on", "envon", events, { sessionId: "claude-uuid-42", environmentType: "cloud" });
+    const env = await observedEnv(sess, events);
+    expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBe("claude-uuid-42");
+    expect(env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE).toBe("cloud");
+    expect(env.CLAUDE_CODE_REMOTE).toBe("true");
+    sess.stop();
+  } finally {
+    if (prev === undefined) delete process.env.MA_INJECT_REMOTE_IDENTITY;
+    else process.env.MA_INJECT_REMOTE_IDENTITY = prev;
+  }
+});
+
+test("opt-in but no identity provided: flag=1 without identity -> child env stays clean (no CLAUDE_CODE_REMOTE*)", async () => {
+  const prev = process.env.MA_INJECT_REMOTE_IDENTITY;
+  process.env.MA_INJECT_REMOTE_IDENTITY = "1";
+  try {
+    const events: any[] = [];
+    const sess = envSession("session_env_noident", "envnoident", events); // identity undefined
+    const env = await observedEnv(sess, events);
+    expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBeUndefined();
+    expect(env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE).toBeUndefined();
+    expect(env.CLAUDE_CODE_REMOTE).toBeUndefined();
+    sess.stop();
+  } finally {
+    if (prev === undefined) delete process.env.MA_INJECT_REMOTE_IDENTITY;
+    else process.env.MA_INJECT_REMOTE_IDENTITY = prev;
+  }
+});
+
 async function waitFor(pred: () => boolean, ms: number) {
   const t0 = Date.now();
   while (!pred()) {

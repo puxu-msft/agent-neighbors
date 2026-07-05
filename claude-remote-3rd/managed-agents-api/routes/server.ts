@@ -497,7 +497,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // in the env-configured cwd (Phase 2). spawn_mode is persisted (above) but NOT emitted as a CLI
       // flag here — the real `--spawn` flag for a plain `claude --print` worker is pinned in Phase 4.
       const argv = buildClaudeArgv(opts.claudeArgv, { sessionId: claudeSessionId! });
-      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools });
+      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId!, environmentType: cfg.type ?? "cloud" } });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
       claudeIdBySession.set(id, claudeSessionId!); // track the live claude id for the collision guard
