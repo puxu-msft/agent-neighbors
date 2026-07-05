@@ -138,6 +138,18 @@ async function run() {
     check("cursor advanced past all pushed events (second poll empty)", handle.poll().length === 0);
   }
 
+  // ---- P4: near-cap warning fires BEFORE overflow ----
+  {
+    const { client, handle } = await makeHandle(STEER_OK, { maxBuffered: 10 });
+    for (let i = 1; i <= 9; i++) {
+      client.emitNotification("item/completed", { item: { type: "agentMessage", text: `n${i}` } });
+    }
+    const events = handle.poll();
+    const nearCap = events.find((e) => e.kind === "near-cap");
+    check("near-cap notice fires when backlog nears the cap", !!nearCap && nearCap.backlog === 9 && nearCap.cap === 10);
+    check("no drop yet at near-cap (heads-up is pre-overflow)", !events.some((e) => e.kind === "dropped"));
+  }
+
   // ---- I: open gates re-surface on every poll until answered ----
   {
     const { client, handle } = await makeHandle(STEER_OK);

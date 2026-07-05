@@ -6,7 +6,10 @@
         "${CLAUDE_PLUGIN_ROOT}/mcp/codex-server.mjs"
       ],
       "env": {
-        "CODEX_MCP_CWD": "${CLAUDE_PROJECT_DIR}"
+        "CODEX_MCP_CWD": "${CLAUDE_PROJECT_DIR}",
+        "CODEX_MAX_HANDLES": "${user_config.MAX_HANDLES}",
+        "CODEX_GATE_TIMEOUT_MS": "${user_config.GATE_TIMEOUT_MS}",
+        "CODEX_MAX_BUFFERED": "${user_config.MAX_BUFFERED}"
       }
     }
   }

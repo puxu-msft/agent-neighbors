@@ -7,6 +7,27 @@
       "title": "运行时 (Runtime)",
       "description": "运行 MCP server 与钩子脚本的 JS 运行时可执行名：\"bun\"（默认，启动更快）或 \"node\"。代码两 runtime 通用；须在 PATH 中可用。",
       "default": "bun"
+    },
+    "MAX_HANDLES": {
+      "type": "number",
+      "title": "并发 handle 上限 (Max handles)",
+      "description": "单会话可同时打开的 task-scoped codex 线程数上限；默认 8。超上限的 codex_start 报错，需先 codex_stop 一个。",
+      "default": 8,
+      "min": 1
+    },
+    "GATE_TIMEOUT_MS": {
+      "type": "number",
+      "title": "gate 超时毫秒 (Gate timeout ms)",
+      "description": "codex 提出的 approval/input gate 无人应答时的自动安全默认(decline)超时；默认 1800000(30 分钟)，让模型的 poll→answer 节奏赢过 codex 自带的 self-decline。",
+      "default": 1800000,
+      "min": 1000
+    },
+    "MAX_BUFFERED": {
+      "type": "number",
+      "title": "每 handle 事件缓冲上限 (Max buffered events)",
+      "description": "每个 handle 的环形事件缓冲上限；默认 1000。溢出丢最旧并在 poll 前置 dropped 通知；接近上限时 poll 会先给 near-cap 提示。",
+      "default": 1000,
+      "min": 10
     }
   }
 }

@@ -30,7 +30,16 @@ import { EVENT, ACTION } from "../codex/events.mjs";
 import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
 
-const DEFAULT_MAX_BUFFERED = 1000;
+// Buffer cap, env-configurable so the plugin can expose it as userConfig (review
+// P4). NEAR_CAP_RATIO gates a pre-overflow warning: when the UNDELIVERED backlog
+// (seq - deliveredSeq) crosses this fraction of the cap, poll surfaces a `near-cap`
+// notice — a heads-up to poll more often BEFORE drop-oldest starts losing output.
+function envPosInt(name, fallback) {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+}
+const DEFAULT_MAX_BUFFERED = envPosInt("CODEX_MAX_BUFFERED", 1000);
+const NEAR_CAP_RATIO = 0.9;
 
 // Neutral output events the model wants on poll. Streaming deltas / unclassified
 // items / raw are intentionally not buffered (poll delivers completed messages).
@@ -127,6 +136,13 @@ export class McpCodexHandle {
     if (this.droppedCount > 0) {
       out.push({ kind: "dropped", count: this.droppedCount });
       this.droppedCount = 0;
+    }
+    // Pre-overflow heads-up: if the undelivered backlog is nearing the cap, warn
+    // BEFORE drop-oldest starts losing output (review P4). Fires whenever backlogged
+    // (poll is model-paced, so it's a signal, not spam).
+    const backlog = this.seq - this.deliveredSeq;
+    if (backlog >= this.maxBuffered * NEAR_CAP_RATIO) {
+      out.push({ kind: "near-cap", backlog, cap: this.maxBuffered });
     }
     const fresh = this.buffer.filter((e) => e.seq > this.deliveredSeq);
     const freshGateIds = new Set();

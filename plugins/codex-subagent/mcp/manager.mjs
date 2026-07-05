@@ -25,10 +25,15 @@ import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
 import { McpCodexHandle } from "./handle.mjs";
 
-// Mirror MA's generous gate window (codex-driver/index.ts) so the model's
-// poll->answer cadence wins the race against codex's built-in self-decline.
-const DEFAULT_GATE_TIMEOUT_MS = 30 * 60_000;
-const DEFAULT_MAX_HANDLES = 8;
+// Capacity knobs, env-configurable so the plugin can expose them as userConfig
+// (review P4). Defaults are unchanged. Mirror MA's generous gate window so the
+// model's poll->answer cadence wins the race against codex's built-in self-decline.
+function envPosInt(name, fallback) {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+}
+const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
+const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 8);
 
 /**
  * Default auth precheck — the ratified bin.mjs precedent. A CLI check independent

@@ -151,6 +151,8 @@ function formatEvent(e) {
     }
     case "dropped":
       return `[dropped ${e.count} older event(s) — buffer overflow]`;
+    case "near-cap":
+      return `[near-cap] output backlog ${e.backlog}/${e.cap} — poll more often, or older events will start dropping`;
     case "connection-dead":
       return `[connection dead] ${e.detail ?? ""}`;
     default:
