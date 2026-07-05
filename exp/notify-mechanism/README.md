@@ -1,6 +1,6 @@
 # exp/notify-mechanism — Claude Code 通知/唤醒机制逆向（研究存档）
 
-为 neighbors 的 **idle 唤醒**（见仓库 [CHANGELOG「idle 唤醒」](../../CHANGELOG.md)）而做的源码级调查：
+为 neighbors 的 **idle 唤醒**（见仓库 [CHANGELOG「idle 唤醒」](../../plugins/intercom/CHANGELOG.md)）而做的源码级调查：
 Claude Code 如何把后台任务完成、邻居/coordinator 消息等注入到（可能空闲的）会话。
 
 ## 入仓内容

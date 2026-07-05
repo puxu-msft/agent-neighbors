@@ -1,6 +1,6 @@
 # Bun-native Redis 迁移 — 可行性 spike 结论
 
-> **✅ 已落地（06-25）**：本 spike 的结论已实现并合入 main——命令路径 bun 上用内置 `Bun.RedisClient`（经独立 shim `plugins/intercom/lib/bun-redis-compat/`），keyspace pub/sub 走 `getKeyspaceSubscriber()`（恒 `@redis/client`，因 Bun 无 `pSubscribe`）。生产 commits：`1e4f694`（shim）/ `7b0cbc1`（conn.mjs runtime 选择 + pump seam）/ `473ec4b`（nit）。**当前权威说明见 [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) §5 + [CHANGELOG](../../CHANGELOG.md)「启动优化：Redis 客户端命令路径 Bun-native」**；本文是落地前的可行性 spike 记录（时点快照，scripts/ 仍可复跑作回归参照）。实测 `on-post-tool-use` 端到端 ~150–200ms → ~40ms。
+> **✅ 已落地（06-25）**：本 spike 的结论已实现并合入 main——命令路径 bun 上用内置 `Bun.RedisClient`（经独立 shim `plugins/intercom/lib/bun-redis-compat/`），keyspace pub/sub 走 `getKeyspaceSubscriber()`（恒 `@redis/client`，因 Bun 无 `pSubscribe`）。生产 commits：`1e4f694`（shim）/ `7b0cbc1`（conn.mjs runtime 选择 + pump seam）/ `473ec4b`（nit）。**当前权威说明见 [docs/ARCHITECTURE.md](../../plugins/intercom/docs/ARCHITECTURE.md) §5 + [CHANGELOG](../../plugins/intercom/CHANGELOG.md)「启动优化：Redis 客户端命令路径 Bun-native」**；本文是落地前的可行性 spike 记录（时点快照，scripts/ 仍可复跑作回归参照）。实测 `on-post-tool-use` 端到端 ~150–200ms → ~40ms。
 
 > 问题：本项目「bun native 为主、node 兼容为辅」。Bun 自带原生 Redis 客户端（`Bun.RedisClient`，内置、加载 0ms）。能否用它替掉 `@redis/client`（npm 包，加载 ~78ms）来削启动成本？
 > 对象：Bun `1.3.14`、`@redis/client` `1.6.1`、本地 Redis 7+。证据可复跑（见 §复跑）。

@@ -154,7 +154,7 @@ MCP_TOOL_TIMEOUT=20000 claude -p "Call mcp__wait__sleep with ms=5000. ..." ...
 
 **结论**:**两种取消路径(墙钟超时 / 用户中断)CC 都可靠地给 MCP server 发 `notifications/cancelled`**,MCP SDK 据此触发服务端该请求的 abort 信号(`RequestHandlerExtra.signal`)。二进制侧亦印证 SDK 有发取消的逻辑:`this._transport.send({method:"notifications/cancelled",params:{requestId,reason}})`(请求 abort 时)。
 
-**对设计的直接含义**:一个 server 端长阻塞 handler **可以安全地去掉自定超时**(`timeoutMs:0`),把上限交给 CC 的 MCP 超时(默认 ≈27.78h、可调至 ≈24.8 天),**前提是把 `extra.signal` 接进内部等待原语**——超时或中断时 abort 触发 → handler 在 `finally` 释放资源 → **零孤儿**。本仓库 `lock(wait)` 改造即据此(见 `docs/ARCHITECTURE.md` §10)。
+**对设计的直接含义**:一个 server 端长阻塞 handler **可以安全地去掉自定超时**(`timeoutMs:0`),把上限交给 CC 的 MCP 超时(默认 ≈27.78h、可调至 ≈24.8 天),**前提是把 `extra.signal` 接进内部等待原语**——超时或中断时 abort 触发 → handler 在 `finally` 释放资源 → **零孤儿**。本仓库 `lock(wait)` 改造即据此(见 `plugins/intercom/docs/ARCHITECTURE.md` §10)。
 
 复跑:`node scripts/cancel-probe-server.mjs` 作 MCP server 挂到 `claude -p`,短 `MCP_TOOL_TIMEOUT` 触发超时 / 调用在飞时 `kill -INT` 触发中断,读 `artifacts/cancel-*.txt`。
 
