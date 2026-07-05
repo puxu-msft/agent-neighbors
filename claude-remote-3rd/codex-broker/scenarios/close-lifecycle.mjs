@@ -64,6 +64,31 @@ async function run() {
   await new Promise((r) => setTimeout(r, 300));
   check("transport.close() SIGKILLed the wedged app-server (no orphan)", !isAlive(wedgedPid));
 
+  // P1: detached + group-kill reaps GRANDCHILDREN. Spawn a detached stub (its own
+  // process group) that forks a `sleep` grandchild and prints its pid; drive the
+  // real _signal group-kill via close() and assert BOTH die — a non-group kill of
+  // only the app-server would leave the grandchild orphaned.
+  const { CodexAppServerClient: K3 } = await import("../src/codex/transport.mjs");
+  const c3 = new K3(process.cwd(), {});
+  c3.detached = true; // simulate the detached spawn path (opt-in for the MCP face)
+  c3.proc = spawn(
+    "node",
+    ["-e", "const cp=require('child_process'); const g=cp.spawn('sleep',['300'],{stdio:'ignore'}); process.stdout.write(String(g.pid)+'\\n'); process.on('SIGTERM',()=>{}); setInterval(()=>{},1e9);"],
+    { stdio: ["pipe", "pipe", "pipe"], detached: true }
+  );
+  c3.proc.stdout.setEncoding("utf8");
+  let gchildPid = null;
+  c3.proc.stdout.on("data", (d) => { if (gchildPid == null) gchildPid = parseInt(String(d).trim(), 10); });
+  c3.proc.on("exit", () => c3.handleExit(null));
+  await new Promise((r) => setTimeout(r, 400)); // let it fork the grandchild + print its pid
+  const parentPid = c3.proc.pid;
+  check("detached stub forked a live grandchild", Number.isInteger(gchildPid) && isAlive(gchildPid));
+  await c3.close();
+  await new Promise((r) => setTimeout(r, 300));
+  check("group-kill reaped the app-server (group leader)", !isAlive(parentPid));
+  check("group-kill reaped the GRANDCHILD too (no orphan) — P1", gchildPid != null && !isAlive(gchildPid));
+  try { if (gchildPid && isAlive(gchildPid)) process.kill(gchildPid, "SIGKILL"); } catch { /* cleanup on failure */ }
+
   // Bounded initialize: a spawned app-server that never answers `initialize`
   // must not hang connect forever with a live child. Drive the REAL
   // initialize() (via an injectable spawn command) against a stub that reads

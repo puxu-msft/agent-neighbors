@@ -63,6 +63,7 @@ export class CodexAppServerClient {
     this.serverRequestHandler = null;
     this.proc = null;
     this.readline = null;
+    this.detached = false; // set in initialize() from options.detached (review P1)
 
     this.exitPromise = new Promise((resolve) => {
       this.resolveExit = resolve;
@@ -106,11 +107,18 @@ export class CodexAppServerClient {
     // logic under test (an anti-pattern).
     const cmd = this.options.spawnCommand ?? "codex";
     const args = this.options.spawnArgs ?? ["app-server"];
+    // detached (opt-in, review P1): put the app-server in its OWN process group so
+    // close() can signal the whole GROUP (kill(-pid)) — reaping any grandchildren it
+    // spawned (tool shell/exec) that would otherwise outlive a SIGKILL of just the
+    // app-server. Default OFF, so the broker daemon / MA keep their current in-group
+    // behavior; the MCP face opts in (it spawns one app-server per session).
+    this.detached = this.options.detached === true;
     this.proc = spawn(cmd, args, {
       cwd: this.cwd,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true
+      windowsHide: true,
+      detached: this.detached
     });
 
     this.proc.stdout.setEncoding("utf8");
@@ -234,6 +242,31 @@ export class CodexAppServerClient {
     stdin.write(`${JSON.stringify(message)}\n`);
   }
 
+  /**
+   * Signal the app-server (review P1). When spawned `detached` (its own process
+   * group), signal the whole GROUP via `process.kill(-pid, sig)` so grandchildren
+   * it spawned (tool shell/exec) are reaped too; fall back to a direct
+   * `proc.kill(sig)` if the group is already gone or the proc wasn't a group leader
+   * (e.g. non-detached). Best-effort.
+   */
+  _signal(sig) {
+    const proc = this.proc;
+    if (!proc) return;
+    if (this.detached && proc.pid != null) {
+      try {
+        process.kill(-proc.pid, sig);
+        return;
+      } catch {
+        /* group gone / not a leader — fall back to a direct signal */
+      }
+    }
+    try {
+      proc.kill(sig);
+    } catch {
+      /* best-effort */
+    }
+  }
+
   async close() {
     if (this.closed) {
       await this.exitPromise;
@@ -242,12 +275,12 @@ export class CodexAppServerClient {
     this.closed = true;
     if (this.readline) this.readline.close();
     if (this.proc && !this.proc.killed) {
-      this.proc.stdin.end();
+      try { this.proc.stdin.end(); } catch { /* best-effort — stdin may be gone */ }
       // SIGTERM immediately (graceful), then wait a bounded grace for a clean
       // exit; if the process ignores SIGTERM and is still alive, SIGKILL it
       // synchronously on the close path — a wedged app-server must not become an
-      // orphan or hang shutdown forever.
-      try { this.proc.kill("SIGTERM"); } catch { /* best-effort */ }
+      // orphan or hang shutdown forever. _signal() group-kills when detached (P1).
+      this._signal("SIGTERM");
       await Promise.race([
         this.exitPromise,
         new Promise((resolve) => setTimeout(resolve, CLOSE_KILL_ESCALATE_MS)),
@@ -255,7 +288,7 @@ export class CodexAppServerClient {
       // Still running? (exitCode===null is the real liveness test — `killed` is
       // set to true merely by SENDING SIGTERM above, so it can't gate this.)
       if (this.proc && this.proc.exitCode === null) {
-        try { this.proc.kill("SIGKILL"); } catch { /* best-effort */ }
+        this._signal("SIGKILL");
         await Promise.race([
           this.exitPromise,
           new Promise((resolve) => setTimeout(resolve, CLOSE_MAX_WAIT_MS)),

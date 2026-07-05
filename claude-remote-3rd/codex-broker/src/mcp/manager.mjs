@@ -66,7 +66,10 @@ export class McpCodexManager {
     if (this.connectionDead) await this._resetDead();
     if (this.connection) return this.connection;
     this.authCheck(); // fail loud BEFORE spawning
-    const client = await this.connectFn(cwd ?? this.cwd, {});
+    // detached: the MCP face spawns one app-server per session and owns its whole
+    // teardown, so put it in its own process group — connection.close() then reaps
+    // the group (incl. grandchildren) via kill(-pid) (review P1).
+    const client = await this.connectFn(cwd ?? this.cwd, { detached: true });
     this.connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: { gateTimeoutMs: this.gateTimeoutMs } });
     // Death detection: a synchronous flag off the client's exit. Do NOT rely on
     // transport rejection for post-death calls (it never comes — plan §1 #4).
