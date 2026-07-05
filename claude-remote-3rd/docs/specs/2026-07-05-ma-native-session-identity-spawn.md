@@ -56,7 +56,7 @@ Keep the pure, side-effect-free, testable style of `core/argv.ts` (its comment a
 - **A2.** `environment.config.cwd` set → `Bun.spawn` receives that `cwd`; unset → server cwd (non-breaking). `spawn_mode: worktree` → worker lands in its own git worktree; missing repo → honest `session.error`, not a hang. (maps S0 A2)
 - **A1e.** Session id omitted by caller → ma-api mints a UUID, spawns with it, persists it — never implicit/opaque.
 - **A1i.** `CLAUDE_CODE_REMOTE_SESSION_ID` (+ the two sibling env vars) present in the worker env. **Effect, not just presence:** [report 05](../../rc-bridge/reports/05-redirect-feasibility.md#L107) proves these are live worker-side signals but does NOT characterize their behavioral effect; report 05 (L28 region) shows related signals drive remote-session attribution (`WHt()==="remote"`). Plan must verify injecting `CLAUDE_CODE_REMOTE` does not adversely change worker self-attribution/gating — an effect-check against real claude, not a presence-check. If it has adverse side effects, injecting the id via `--append-system-prompt` (S5) may be preferable to the env var.
-- **Regression.** With no per-session fields set, spawn argv/env/cwd is byte-equivalent to today's behavior (permissive, non-breaking default).
+- **Regression.** With no per-session fields set, spawn **env and cwd** are byte-equivalent to today's behavior (permissive, non-breaking default). Note: the **argv** always gains a minted `--session-id <uuid>` even when the caller supplies nothing (A1e) — this is the intended core change, proven honored by real claude 2.1.191 (A1); byte-equivalence therefore scopes to env+cwd, not argv.
 
 ## 6. Test strategy / 测试策略
 
