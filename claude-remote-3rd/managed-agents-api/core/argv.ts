@@ -35,10 +35,12 @@ export type ClaudeConfig = {
 // order: model, system-prompt, permission-mode, add-dir(s), mcp-config, strict,
 // allowed, disallowed. Emits a flag ONLY when the config carries it — empty
 // arrays / undefined fields emit nothing (the builder never invents flags).
-// NOTE (gate-pending, Phase 4): claude's actual --allowedTools/--disallowedTools
-// value format is NOT verified in-repo; we emit the tools as a single
-// comma-joined argument (the standard Commander single-value convention). Phase 4
-// confirms against real claude and adjusts here if needed.
+// NOTE: claude's --allowedTools value format is emitted as a single comma-joined
+// argument (the standard Commander single-value convention). PINNED (billed A4c
+// probe, real claude 2.1.191): a comma-joined --allowedTools containing
+// `mcp__acp-custom__<name>` was honored — the custom tool survived a narrow
+// allowlist. The exact --disallowedTools value casing is still gate-pending
+// (see the BUILTIN_TOOL_CLI_NAME note in routes/server.ts).
 function configFlags(config: ClaudeConfig): string[] {
   const out: string[] = [];
   if (config.model !== undefined) out.push("--model", config.model);

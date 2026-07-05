@@ -565,8 +565,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // restriction mode (MA_WORKER_CONFIG_MODE). Faces:
       //  - mcp_servers -> a native --mcp-config file (LOW-LEVEL MCP face; separate from the acp-custom
       //    control-channel custom_tools face). Per-session temp file the Session unlinks on teardown.
-      //  - model (ALWAYS), system -> --append-system-prompt (gate-pending default; Phase 4 pins the
-      //    flag choice), env.config permission_mode/add_dirs, and --disallowedTools (any mode).
+      //  - model (ALWAYS), system -> --append-system-prompt (PINNED by the billed M1 probe:
+      //    real claude 2.1.191 obeyed an agent system via --append-system-prompt; --system-prompt/
+      //    replace is not needed), env.config permission_mode/add_dirs, and --disallowedTools (any mode).
       //  - allowlist mode ONLY: --strict-mcp-config + an explicit --allowedTools built from the enabled
       //    built-ins PLUS the custom-tool names (mcp__acp-custom__<name>) so custom tools survive the
       //    allowlist (A4c). inherit/isolated NEVER emit those two (the N1/A5 strip-nothing invariant).

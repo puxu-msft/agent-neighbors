@@ -31,11 +31,12 @@ export type BuiltMcpConfig = {
 // malformed elements are skipped rather than fatal (a response may now carry non-SDK
 // shapes — do not crash on them).
 //
-// PROVISIONAL / gate-pending: claude's --mcp-config TARGET schema (the exact per-server
-// field names — url as { type:"http", url } vs { type:"sse" }/{ url }; inline JSON vs a
-// file path) is NOT verified in-repo. The best-effort shapes below follow the common
-// `{ mcpServers: { <name>: { ... } } }` convention; the CCM_LIVE probe
-// (test/mcp-config.live.test.ts) pins the real contract and this module is corrected then.
+// PINNED (billed CCM_LIVE probe, real claude 2.1.191, 2026-07-06): the url MCP path
+// works as a FILE path whose JSON is `{ mcpServers: { <name>: { type:"http", url } } }`
+// — a worker connected to a throwaway http-MCP server and called its tool (A4h). The
+// STDIO target (`{ command, args? }`) is still UNVERIFIED (no billed stdio probe yet);
+// it follows the common MCP-stdio convention but a declared stdio server may need
+// correcting once pinned. inline-JSON-vs-file: FILE path is confirmed.
 export function buildMcpConfig(mcpServers: unknown[]): BuiltMcpConfig | null {
   if (!Array.isArray(mcpServers) || mcpServers.length === 0) return null;
   const servers: Record<string, Record<string, unknown>> = {};
@@ -44,10 +45,10 @@ export function buildMcpConfig(mcpServers: unknown[]): BuiltMcpConfig | null {
     const el = raw as AnyServer;
     if (typeof el.name !== "string" || !el.name) continue;
     if (el.type === "url" && typeof el.url === "string") {
-      // PROVISIONAL: a url MCP server as an http-transport entry.
+      // PINNED (A4h billed probe): a url MCP server as an http-transport entry.
       servers[el.name] = { type: "http", url: el.url };
     } else if (el.type === "stdio" && typeof el.command === "string") {
-      // PROVISIONAL: a stdio MCP server as { command, args? }.
+      // PROVISIONAL (no billed stdio probe yet): a stdio MCP server as { command, args? }.
       const entry: Record<string, unknown> = { command: el.command };
       if (Array.isArray(el.args)) entry.args = el.args;
       servers[el.name] = entry;
