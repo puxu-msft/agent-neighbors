@@ -19,7 +19,7 @@
  */
 import { CodexSession } from "../src/codex/session.mjs";
 import { McpCodexHandle } from "../src/mcp/handle.mjs";
-import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
+import { METHOD, NOTIFY, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent, attachSession } from "./_lib.mjs";
 
 let failures = 0;
@@ -28,6 +28,9 @@ function check(label, cond) {
   console.log(`${ok ? "✓" : "✗"} ${label}`);
   if (!ok) failures++;
 }
+
+/** let a fire-and-forget watchdog interrupt (Promise.race) settle before asserting. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
 
 async function makeHandle(responses, opts = {}) {
   const client = new FakeCodexClient({ responses });
@@ -180,6 +183,123 @@ async function run() {
     session.close();
     const decision = await gatePromise;
     check("held gate rejected to safe default (decline) on close", decision?.decision === "decline");
+  }
+
+  // ---- W: watchdog (review P3/P6) — inject a mutable clock, drive watchdogTick ----
+  const WD = { stalePollMs: 1000, turnStalledMs: 2000 }; // small thresholds for the test
+  const startRunning = async (clock) => {
+    const { client, session, handle } = await makeHandle(STEER_OK, { now: () => clock.t });
+    await handle.send("go"); // idle -> turn/start; activeTurnId set; _touch @ clock.t
+    return { client, session, handle };
+  };
+
+  // W1: open gate + unattended -> reject gates (decline) + interrupt + stale:gate
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await startRunning(clock);
+    const gateP = client.emitServerRequest(200, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/a.ts" });
+    clock.t += 5000; // idle 5s > stale
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W1 gate-stale rejects the held gate (decline)", (await gateP)?.decision === "decline");
+    check("W1 gate-stale interrupts the turn", !!lastSent(client, METHOD.TURN_INTERRUPT));
+    check("W1 gate-stale pushes stale(reason=gate)", handle.buffer.some((e) => e.kind === "stale" && e.reason === "gate"));
+  }
+
+  // W2: running, unattended, LONG turn -> interrupt + stale:runaway
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await startRunning(clock);
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } }); // turnStartedAt @ clock.t
+    clock.t += 5000; // idle 5s > stale; turnAge 5s > stalled
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W2 runaway interrupts the turn", !!lastSent(client, METHOD.TURN_INTERRUPT));
+    check("W2 runaway pushes stale(reason=runaway)", handle.buffer.some((e) => e.kind === "stale" && e.reason === "runaway"));
+  }
+
+  // W3: running, unattended, SHORT turn -> stale:unpolled notice only, NO interrupt
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await startRunning(clock);
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 1500; // idle 1.5s > stale; turnAge 1.5s < stalled
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W3 unpolled-short does NOT interrupt", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("W3 unpolled-short pushes stale(reason=unpolled)", handle.buffer.some((e) => e.kind === "stale" && e.reason === "unpolled"));
+  }
+
+  // W4 (NEW-ISSUE D regression): a send() refreshes liveness -> an active steer-only driver is NOT reaped
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await startRunning(clock);
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 3000; // would be unattended + long...
+    await handle.send("keep steering"); // ...but a send refreshes activity @ clock.t (liveness != poll)
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W4 send refreshes liveness -> no interrupt (steer-only active driver survives)", !lastSent(client, METHOD.TURN_INTERRUPT));
+  }
+
+  // W5 (C1 regression): send-only (isRunning true but turnStartedAt=null) -> no turn-stalled mis-fire
+  {
+    const clock = { t: 1_000_000 };
+    const { handle } = await startRunning(clock); // send only, NO turn/started notification
+    clock.t += 5000;
+    handle.watchdogTick(clock.t, { stalePollMs: 100_000, turnStalledMs: 2000 }); // attended (stale huge)
+    await settle();
+    check("W5 send-only (turnStartedAt=null) does NOT mis-fire turn-stalled", !handle.buffer.some((e) => e.kind === "turn-stalled"));
+  }
+
+  // W6: attended + LONG turn -> turn-stalled notice only, NO interrupt
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await startRunning(clock);
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 3000; // turnAge 3s > stalled; attended (stale huge below)
+    handle.watchdogTick(clock.t, { stalePollMs: 100_000, turnStalledMs: 2000 });
+    await settle();
+    check("W6 attended long turn pushes turn-stalled", handle.buffer.some((e) => e.kind === "turn-stalled"));
+    check("W6 attended long turn does NOT interrupt", !lastSent(client, METHOD.TURN_INTERRUPT));
+  }
+
+  // W7 (NEW-ISSUE A): escalation tier-3 -> tier-2 still surfaces reason=runaway despite the prior notice
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await startRunning(clock);
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 1500; // tier-3: unattended + short -> stale:unpolled, sets _staleNotifiedFlag
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W7 first tick pushed stale(unpolled)", handle.buffer.some((e) => e.kind === "stale" && e.reason === "unpolled"));
+    clock.t += 1000; // now turnAge 2500 > stalled AND still unattended -> tier-2 runaway
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W7 escalation still surfaces stale(reason=runaway) despite prior notice (A)", handle.buffer.some((e) => e.kind === "stale" && e.reason === "runaway"));
+    check("W7 escalation interrupts", !!lastSent(client, METHOD.TURN_INTERRUPT));
+  }
+
+  // W8 (C3): a FAILED interrupt must not set the debounce -> the next tick retries (never disarmed)
+  {
+    const clock = { t: 1_000_000 };
+    const responses = { ...STEER_OK, [METHOD.TURN_INTERRUPT]: () => { throw new Error("boom"); } };
+    const client = new FakeCodexClient({ responses });
+    const session = new CodexSession(client, {});
+    attachSession(client, session);
+    await session.start();
+    const handle = new McpCodexHandle(session, { handleId: "h8", now: () => clock.t });
+    await handle.send("go");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 5000;
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W8 failed interrupt leaves debounce unset (not disarmed)", handle._staleInterruptedFlag === false);
+    const before = client.sent.filter((s) => s.method === METHOD.TURN_INTERRUPT).length;
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    const after = client.sent.filter((s) => s.method === METHOD.TURN_INTERRUPT).length;
+    check("W8 next tick retries the interrupt (a single failure never disarms the watchdog)", after > before);
   }
 
   console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (fake transport, direct-drive handle)" : `\nFAIL: ${failures} check(s)`);

@@ -17,7 +17,7 @@
  *
  * Run: bun scenarios/mcp-tools-contract.mjs
  */
-import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { McpCodexManager, makeAuthCheck } from "../src/mcp/manager.mjs";
 import { codexTools } from "../src/mcp/tools.mjs";
 import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient } from "./_lib.mjs";
@@ -142,6 +142,51 @@ async function run() {
     try { await mgr.start({}); } catch (e) { msg = String(e.message); }
     check("unauth codex_start fails loud with a clear message", /not authenticated|codex login/i.test(msg));
     check("unauth codex_start spawns nothing", clients.length === 0);
+  }
+
+  // ---- makeAuthCheck: success-only TTL cache + codex-not-on-PATH (review P6) ----
+  {
+    // TTL: a success is cached; a reconnect within the window does NOT re-spawn.
+    let spawnCalls = 0;
+    const clock = { t: 0 };
+    const okSpawn = () => { spawnCalls++; return { status: 0, stdout: "Logged in" }; };
+    const authOk = makeAuthCheck({ spawn: okSpawn, now: () => clock.t, ttlMs: 1000 });
+    authOk();
+    authOk(); // within TTL
+    check("auth TTL: a cached success skips the re-spawn", spawnCalls === 1);
+    clock.t += 1500; // past TTL
+    authOk();
+    check("auth TTL: past the window it re-checks", spawnCalls === 2);
+
+    // ENOENT: codex not on PATH -> a clear PATH error, NOT the misleading "not authenticated".
+    const enoentSpawn = () => ({ error: { code: "ENOENT" }, status: null });
+    const authPath = makeAuthCheck({ spawn: enoentSpawn, now: () => 0 });
+    let pathMsg = "";
+    try { authPath(); } catch (e) { pathMsg = String(e.message); }
+    check("auth ENOENT: reports codex-not-on-PATH (not 'not authenticated')", /not found on PATH/i.test(pathMsg) && !/not authenticated/i.test(pathMsg));
+
+    // Failure is NEVER cached: a `codex login` between calls must take effect immediately.
+    let failSpawns = 0;
+    const failSpawn = () => { failSpawns++; return { status: 1, stdout: "not logged in" }; };
+    const authFail = makeAuthCheck({ spawn: failSpawn, now: () => 0, ttlMs: 10_000 });
+    try { authFail(); } catch { /* expected */ }
+    try { authFail(); } catch { /* expected */ }
+    check("auth failure is never cached (re-spawns every call until login succeeds)", failSpawns === 2);
+  }
+
+  // ---- watchdog: _watchdogTick is a NO-OP on a dead connection (would-hang RPC skipped) ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const a = await mgr.start({});
+    let ticks = 0;
+    mgr.handles.get(a.handle).watchdogTick = () => { ticks++; }; // spy
+    mgr.connectionDead = true;
+    mgr._watchdogTick(Date.now());
+    check("watchdog skips the scan while the connection is dead", ticks === 0);
+    mgr.connectionDead = false;
+    mgr._watchdogTick(Date.now());
+    check("watchdog scans handles when the connection is live", ticks === 1);
   }
 
   // ---- tools.mjs: 6 tools registered; a handler formats manager output as text ----
