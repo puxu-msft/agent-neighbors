@@ -10,6 +10,8 @@ export type SessionOpts = {
   idGen: (p: "sevt") => string;
   now: () => string;
   onEvent: (e: MaEvent) => void;
+  /** Working directory to spawn the claude child in. Undefined inherits the parent cwd (unchanged behaviour). */
+  cwd?: string;
   /** Client-implemented tools to expose to the agent via a control-channel sdk MCP server (custom_tool). */
   customTools?: CustomToolDecl[];
 };
@@ -39,7 +41,7 @@ export class Session {
   constructor(private opts: SessionOpts) {}
 
   start() {
-    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env } });
+    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", cwd: this.opts.cwd, env: { ...process.env } });
     this.pump().catch((err) => this.fail(String(err)));
     this.watchExit();
     if (this.opts.customTools?.length) this.registerCustomTools();

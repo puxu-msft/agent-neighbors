@@ -30,6 +30,9 @@ export type EnvObj = {
   archived_at: string | null;
 };
 
+/** Narrowed shape of an environment's `config` (EnvObj.config stays `unknown`; callers cast to this). */
+export type EnvConfig = { type?: string; cwd?: string; spawn_mode?: "same-dir" | "worktree" };
+
 export type SessionStatus = "running" | "idle" | "rescheduling" | "terminated";
 
 /** Resolved snapshot of an agent embedded in a session (SDK BetaManagedAgentsSessionAgent). */

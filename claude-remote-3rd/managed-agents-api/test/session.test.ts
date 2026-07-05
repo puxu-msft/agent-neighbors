@@ -1,4 +1,6 @@
 import { test, expect } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import { Session } from "../cloud-driver/session";
 import { makeIdGen } from "../core/ids";
 
@@ -64,6 +66,42 @@ test("interrupt forces status_idle with a union-valid stop_reason {type:'end_tur
   expect(idle).toBeDefined();
   // stop_reason must be a member of the SDK union (end_turn | requires_action | retries_exhausted); "interrupted" is not a member and event_ids belongs only to requires_action.
   expect(idle.stop_reason).toEqual({ type: "end_turn" });
+  sess.stop();
+});
+
+test("cwd honored: the child spawns in the caller-chosen working directory", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(`${os.tmpdir()}/ma-cwd-`));
+  const events: any[] = [];
+  const sess = new Session({
+    id: "session_cwd",
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-cwd.mjs`],
+    idGen: makeIdGen("cwd"),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+    cwd: dir,
+  });
+  sess.start();
+  await sess.send({ type: "user.message", content: "where" });
+  await waitFor(() => events.some((e) => e.type === "agent.message"), 3000);
+  const msg = events.find((e) => e.type === "agent.message");
+  expect(msg.content[0].text).toBe(`cwd:${dir}`);
+  sess.stop();
+});
+
+test("no-cwd regression: the child inherits the test process cwd (byte-equivalent to today)", async () => {
+  const events: any[] = [];
+  const sess = new Session({
+    id: "session_nocwd",
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-cwd.mjs`],
+    idGen: makeIdGen("nocwd"),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+  });
+  sess.start();
+  await sess.send({ type: "user.message", content: "where" });
+  await waitFor(() => events.some((e) => e.type === "agent.message"), 3000);
+  const msg = events.find((e) => e.type === "agent.message");
+  expect(msg.content[0].text).toBe(`cwd:${fs.realpathSync(process.cwd())}`);
   sess.stop();
 });
 
