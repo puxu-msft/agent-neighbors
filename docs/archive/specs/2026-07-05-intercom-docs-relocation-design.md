@@ -1,6 +1,8 @@
 # 设计：把 intercom 文档从仓库根迁到 `plugins/intercom/`（仓库复用为 plugins 主基地）
 
-- 状态：**设计（待实施）**
+> ⚠️ **已实现（2026-07-06）· 时点快照，仅供溯源。** 本设计已落地：intercom 文档簇（README/CHANGELOG/CONTRIBUTING/docs/）已 `git mv` 进 [`plugins/intercom/`](../../../plugins/intercom/)，仓库根改造为 monorepo/marketplace 面（新 [根 README](../../../README.md) / [根 CLAUDE](../../../CLAUDE.md) / [根 CONTRIBUTING](../../../CONTRIBUTING.md) + 新 [plugins/intercom/CLAUDE.md](../../../plugins/intercom/CLAUDE.md)）。**唯一差异：marketplace 改名的目标名不是本文写的 `xp-plugins`，而是 `xps-marketplace`**——落地时同伴已抢先把配置面（`marketplace.json`/`.claude/settings.json`）提交为 `xps-marketplace`（commit `dbd5c34`），本任务据用户裁决采用该名、只补同伴未连带改的文档/脚本面。当前现状以上述活文档为准；本文保留原始设计正文（含 `xp-plugins` 旧命名）不重写。
+
+- 状态：**设计（待实施）** ~~待实施~~（**已实现，见上方 banner**）
 - 日期：2026-07-05
 - 范围：纯文档 / 元数据重组，**不动任何运行代码**
 
