@@ -17,6 +17,9 @@ export type SessionOpts = {
   /** The child's native worker identity (claude session-id + env config.type). Only injected into the
    *  spawn env when `MA_INJECT_REMOTE_IDENTITY === "1"` (opt-in, default off); otherwise inert. */
   identity?: { sessionId: string; environmentType: string };
+  /** Run-once teardown callback fired when the session ends (terminate() or stop()). Used by cloud-create
+   *  to unlink the per-session --mcp-config temp file — no orphans, no double-unlink (the guard fires it once). */
+  onTeardown?: () => void;
 };
 
 /** The sdk-type MCP server name under which client custom tools are registered (D0-proven). */
@@ -37,6 +40,7 @@ export class Session {
   private child?: ReturnType<typeof Bun.spawn>;
   private stopped = false;
   private terminated = false;
+  private tornDown = false;
   /** MA event-id (of the agent.tool_use / agent.custom_tool_use) -> the pending gate to answer. */
   private pending = new Map<string, Pending>();
   /** claude tool_use id (toolu_…) -> MA agent.tool_use event id (sevt_…), for tool_result + requires_action correlation. */
@@ -263,8 +267,17 @@ export class Session {
     this.terminated = true;
     this.pending.clear();
     this.toolMap.clear();
+    this.runTeardown();
     this.emit({ type: "session.status_terminated" });
   }
 
-  stop() { this.stopped = true; this.pending.clear(); this.toolMap.clear(); this.child?.kill(); }
+  stop() { this.stopped = true; this.pending.clear(); this.toolMap.clear(); this.runTeardown(); this.child?.kill(); }
+
+  /** Fire the onTeardown callback exactly once across every teardown path (normal exit -> terminate(),
+   *  archive/idle-reclaim -> stop()). The guard makes a terminate()-then-stop() sequence a single call. */
+  private runTeardown(): void {
+    if (this.tornDown) return;
+    this.tornDown = true;
+    try { this.opts.onTeardown?.(); } catch { /* best-effort cleanup; never crash teardown */ }
+  }
 }

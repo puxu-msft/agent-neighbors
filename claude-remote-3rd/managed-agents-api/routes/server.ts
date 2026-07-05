@@ -3,12 +3,14 @@ import { Session, type CustomToolDecl } from "../cloud-driver/session";
 import { createBridgeDriver } from "../bridge-driver";
 import { createCodexDriver, type CodexConnectionLike } from "../codex-driver";
 import { makeIdGen } from "../core/ids";
-import { buildClaudeArgv } from "../core/argv";
+import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
+import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, accessSync, constants } from "node:fs";
+import { existsSync, accessSync, constants, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
 import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive, writeSessRecord, delNode, type SessRecord } from "../events/fanout";
@@ -63,6 +65,40 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
     limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, MAX_LIMIT) : defLimit,
     page: Number.isFinite(page) && page > 0 ? page : 0,
   };
+}
+
+// Map an agent's built-in tool identifier to claude's CLI tool name. PROVISIONAL /
+// gate-pending: the exact --disallowedTools value casing (bash -> Bash) is NOT verified
+// against real claude in-repo; Phase 4's probe pins the value format. Unknown names pass
+// through unchanged (best-effort).
+const BUILTIN_TOOL_CLI_NAME: Record<string, string> = {
+  bash: "Bash", edit: "Edit", read: "Read", write: "Write",
+  glob: "Glob", grep: "Grep", web_fetch: "WebFetch", web_search: "WebSearch",
+};
+
+// Phase-2 MINIMAL tools resolution: walk the agent tools snapshot and collect DISABLED
+// built-in tools (enabled:false) into --disallowedTools. Deliberately emits NO
+// --allowedTools — the inherit-mode A5-preservation invariant (N1) keeps every inherited
+// AND custom (mcp__acp-custom__*) tool callable; a stray allowlist would silently strip
+// them. Full inherit-vs-allowlist MODE resolution (MA_WORKER_CONFIG_MODE, the allowlist
+// path that DOES emit --allowedTools incl. the custom names) lands in Phase 3. Tolerant of
+// both the SDK toolset shape ({ configs:[{name,enabled}] }) and a flat { name, enabled }.
+function resolveToolFlags(tools: unknown): { disallowedTools?: string[] } {
+  if (!Array.isArray(tools)) return {};
+  const disallowed: string[] = [];
+  const consider = (name: unknown, enabled: unknown) => {
+    if (enabled === false && typeof name === "string") disallowed.push(BUILTIN_TOOL_CLI_NAME[name] ?? name);
+  };
+  for (const raw of tools) {
+    if (!raw || typeof raw !== "object") continue;
+    const el = raw as { configs?: unknown; name?: unknown; enabled?: unknown };
+    if (Array.isArray(el.configs)) {
+      for (const c of el.configs) { const cc = c as { name?: unknown; enabled?: unknown }; consider(cc?.name, cc?.enabled); }
+    } else {
+      consider(el.name, el.enabled);
+    }
+  }
+  return disallowed.length > 0 ? { disallowedTools: disallowed } : {};
 }
 
 export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean }) {
@@ -493,12 +529,29 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
       const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
+      // S3 Phase 2: resolve the native config the worker spawns with. Two independent faces:
+      //  - mcp_servers -> a native --mcp-config file (the LOW-LEVEL MCP face; separate from the
+      //    acp-custom control-channel custom_tools face). Written to a per-session temp file the
+      //    Session unlinks on teardown (onTeardown below) — no orphans.
+      //  - agent tools -> --disallowedTools for any enabled:false built-in (inherit mode emits NO
+      //    --allowedTools; N1/A4c). Full allowlist mode is Phase 3.
+      const mcpDir = opts.dataDir ?? tmpdir();
+      const built = buildMcpConfig(agentSnapshot.mcp_servers);
+      const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
+      const toolFlags = resolveToolFlags(agentSnapshot.tools);
+      const config: ClaudeConfig | undefined =
+        mcpConfigPath !== undefined || toolFlags.disallowedTools
+          ? { ...(mcpConfigPath !== undefined ? { mcpConfigPath } : {}), ...toolFlags }
+          : undefined;
       // Inject the resolved per-session claude session-id into the argv (Phase 1) and spawn the child
       // in the env-configured cwd (Phase 2). spawn_mode is persisted (above) but NOT emitted as a CLI
       // flag here — report 01's `--spawn` is a remote-control-server flag unverified for a plain
       // `claude --print` worker, so emitting it is deferred to S2/later (see ADR-035), not guessed.
-      const argv = buildClaudeArgv(opts.claudeArgv, { sessionId: claudeSessionId! });
-      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId!, environmentType: cfg.type ?? "cloud" } });
+      const argv = buildClaudeArgv(opts.claudeArgv, { sessionId: claudeSessionId!, config });
+      const onTeardown = mcpConfigPath !== undefined
+        ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
+        : undefined;
+      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId!, environmentType: cfg.type ?? "cloud" }, onTeardown });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
       claudeIdBySession.set(id, claudeSessionId!); // track the live claude id for the collision guard
