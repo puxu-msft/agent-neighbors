@@ -165,3 +165,39 @@ test("model always emitted even with an otherwise-empty agent", async () => {
     expect(facts.argv).not.toContain("--append-system-prompt"); // no system → no flag
   });
 });
+
+// 6. S2 Phase 2 — ma:runtime persists the RESOLVED config_dir + mode (reawaken reads them back rather
+//    than recomputing; mode is read from process.env at request time so a restart would drift). inherit
+//    → config_dir null + mode "inherit"; still a JSON STRING (SDK-faithful — no new top-level key).
+test("inherit: ma:runtime persists config_dir=null and mode='inherit'", async () => {
+  await withMode(undefined, async () => {
+    const app = makeApp("wcm-rt-inherit");
+    const agent = await createAgent(app);
+    const env = await createEnv(app);
+    const session = await createSession(app, { agent: agent.id, environment_id: env.id, claude_session_id: "rt-inherit" });
+    expect(typeof session.metadata["ma:runtime"]).toBe("string");
+    const rt = JSON.parse(session.metadata["ma:runtime"]);
+    expect(rt.config_dir).toBeNull();
+    expect(rt.mode).toBe("inherit");
+    expect(rt.claude_session_id).toBe("rt-inherit");
+  });
+});
+
+// 7. isolated: ma:runtime.config_dir equals the RESOLVED persistent dir the child actually spawned with
+//    (observed via the argv+env fake), and mode is "isolated". This is the reawaken contract — the
+//    persisted dir must match the spawned CLAUDE_CONFIG_DIR so a --resume finds the transcript.
+test("isolated: ma:runtime.config_dir equals the child's resolved CLAUDE_CONFIG_DIR and mode='isolated'", async () => {
+  const dataDir = fs.realpathSync(fs.mkdtempSync(`${os.tmpdir()}/ma-wcm-rt-iso-`));
+  await withMode("isolated", async () => {
+    const app = makeApp("wcm-rt-iso", dataDir);
+    const agent = await createAgent(app);
+    const env = await createEnv(app);
+    const session = await createSession(app, { agent: agent.id, environment_id: env.id, claude_session_id: "rt-iso" });
+    const facts = await drive(app, session.id);
+
+    const rt = JSON.parse(session.metadata["ma:runtime"]);
+    expect(rt.mode).toBe("isolated");
+    expect(rt.config_dir).toBe(facts.configDir); // persisted == what the child spawned with
+    expect(rt.config_dir).toContain("rt-iso"); // per-session, under dataDir (see test 2)
+  });
+});

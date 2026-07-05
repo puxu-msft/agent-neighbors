@@ -25,7 +25,17 @@ export type SessionOpts = {
   /** Run-once teardown callback fired when the session ends (terminate() or stop()). Used by cloud-create
    *  to unlink the per-session --mcp-config temp file — no orphans, no double-unlink (the guard fires it once). */
   onTeardown?: () => void;
+  /** Capture the child's stderr instead of inheriting it. When true, the child is spawned with
+   *  stderr:"pipe" and its stderr is accumulated into the readable `lastStderr` field, so a caller can
+   *  inspect it after a nonzero exit (S2 reawaken / A3f: match "No conversation found with session ID"
+   *  on a --resume of a missing transcript). Default/absent → stderr:"inherit" (byte-equivalent create
+   *  path — the child's stderr flows to the parent and `lastStderr` stays empty). */
+  captureStderr?: boolean;
 };
+
+/** Cap on retained captured stderr (bytes-ish). claude's resume-miss error is tiny, but the field is
+ *  bounded so a chatty child can't grow it unboundedly — we keep the TAIL (the most recent output). */
+const STDERR_CAP = 64 * 1024;
 
 /** The sdk-type MCP server name under which client custom tools are registered (D0-proven). */
 const CUSTOM_SERVER = "acp-custom";
@@ -46,6 +56,9 @@ export class Session {
   private stopped = false;
   private terminated = false;
   private tornDown = false;
+  /** The child's captured stderr TAIL (only populated when opts.captureStderr is set; empty otherwise).
+   *  A caller inspects it after a nonzero exit to classify the failure (S2 A3f resume-miss match). */
+  lastStderr = "";
   /** MA event-id (of the agent.tool_use / agent.custom_tool_use) -> the pending gate to answer. */
   private pending = new Map<string, Pending>();
   /** claude tool_use id (toolu_…) -> MA agent.tool_use event id (sevt_…), for tool_result + requires_action correlation. */
@@ -65,8 +78,12 @@ export class Session {
     // CLAUDE_CONFIG_DIR override (isolated/allowlist modes, resolved by the server): thread it in only
     // when present so inherit mode leaves the child on the server's ~/.claude (or an inherited value).
     if (this.opts.configDir) env.CLAUDE_CONFIG_DIR = this.opts.configDir;
-    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", cwd: this.opts.cwd, env });
+    // stderr: default "inherit" (byte-equivalent create path). captureStderr opts into "pipe" so the
+    // reawaken path (Task 4) can read the child's stderr and match a --resume miss after a nonzero exit.
+    const stderr: "pipe" | "inherit" = this.opts.captureStderr ? "pipe" : "inherit";
+    this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr, cwd: this.opts.cwd, env });
     this.pump().catch((err) => this.fail(String(err)));
+    if (this.opts.captureStderr) this.pumpStderr().catch(() => { /* best-effort capture; never crash the session */ });
     this.watchExit();
     if (this.opts.customTools?.length) this.registerCustomTools();
   }
@@ -111,6 +128,23 @@ export class Session {
           try { parsed = JSON.parse(line); } catch { continue; }
           this.handleLine(parsed);
         }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  /** Drain the child's piped stderr into `lastStderr` (only started when opts.captureStderr is set).
+   *  Accumulates the tail (bounded by STDERR_CAP) so a caller can match a resume-miss after exit. */
+  private async pumpStderr() {
+    const stream = this.child!.stderr as ReadableStream<Uint8Array>;
+    const reader = stream.getReader();
+    const dec = new TextDecoder();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        this.lastStderr = (this.lastStderr + dec.decode(value, { stream: true })).slice(-STDERR_CAP);
       }
     } finally {
       reader.releaseLock();

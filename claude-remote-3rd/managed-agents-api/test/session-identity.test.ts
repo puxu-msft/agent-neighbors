@@ -117,6 +117,11 @@ test("wire-fidelity: returned session keys are a subset of the SDK key set and m
 
   for (const k of Object.keys(session)) expect(SDK_SESSION_KEYS.has(k)).toBe(true);
   expect(typeof session.metadata["ma:runtime"]).toBe("string");
+  // S2 Phase 2: ma:runtime now additionally carries config_dir + mode (reawaken reads them back).
+  // Presence-only here (env-agnostic — the resolved values are pinned in worker-config-mode.test.ts);
+  // still a JSON STRING, still no new top-level SessionObj key (the subset check above).
+  const rt = JSON.parse(session.metadata["ma:runtime"]);
+  for (const k of ["claude_session_id", "cwd", "spawn_mode", "config_dir", "mode"]) expect(k in rt).toBe(true);
 });
 
 // (v) collision: two LIVE sessions cannot share a claude_session_id → the second POST is 409.

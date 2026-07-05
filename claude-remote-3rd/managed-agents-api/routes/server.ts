@@ -303,6 +303,81 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   };
   armCodexDeathWatch(codexConn);
 
+  // Resolve the persistent CLAUDE_CONFIG_DIR for a cloud worker (#4 — the persistent-dir rule that gates
+  // S2 reawaken). inherit → undefined (worker uses the server's ~/.claude, inherently persistent).
+  // isolated/allowlist → the operator-supplied cfg.config_dir if set, else a STABLE per-session dir keyed
+  // by the claude session id under the store dataDir (never os.tmpdir() for a resumable session; a
+  // :memory: store with no dataDir falls back to a cwd-anchored root, still stable — never the OS scratch
+  // dir the OS may sweep). Created if absent. Resolved at CREATE so ma:runtime persists the value for
+  // reawaken to read back (recomputing would drift when process.env changes across a restart).
+  const resolveWorkerConfigDir = (mode: WorkerConfigMode, cfg: EnvConfig, claudeSessionId: string): string | undefined => {
+    if (mode === "inherit") return undefined;
+    const dir = cfg.config_dir ?? join(opts.dataDir ?? join(process.cwd(), ".ma-worker-config"), "worker-config", claudeSessionId);
+    try { mkdirSync(dir, { recursive: true }); } catch { /* best-effort; spawn still proceeds */ }
+    return dir;
+  };
+
+  // Spawn a cloud worker: assemble the FULL native config (gated by the worker restriction `mode`), build
+  // the argv (buildClaudeArgv with resume:false=create/--session-id or true=reawaken/--resume ALONE),
+  // spawn the claude child, register it live (binding onEvent to a sink over the PASSED-IN subscribers Set
+  // → SSE continuity; NEVER a fresh Set), track the collision id, and arm idle-reclaim. Extracted from the
+  // create handler so S2 reawaken (Task 3) reuses the identical spawn; the create path (resume:false) is
+  // BYTE-EQUIVALENT to the pre-extraction inline block. Faces of the resolved config (see S3 Phase 3):
+  //  - mcp_servers → a native --mcp-config file (per-session temp file the Session unlinks on teardown).
+  //  - model (ALWAYS), system → --append-system-prompt (PINNED by the billed M1 probe), env.config
+  //    permission_mode/add_dirs, and --disallowedTools (any mode).
+  //  - allowlist mode ONLY: --strict-mcp-config + an explicit --allowedTools (enabled built-ins PLUS the
+  //    custom-tool names mcp__acp-custom__<name> so custom tools survive the allowlist, A4c). inherit/
+  //    isolated NEVER emit those two (the N1/A5 strip-nothing invariant).
+  const spawnCloudWorker = (args: {
+    id: string;                       // MA session id
+    claudeSessionId: string;          // resolved per-session claude session-id (create) / id to --resume (reawaken)
+    agentSnapshot: SessionAgentSnapshot;
+    cfg: EnvConfig;                   // narrowed env.config (cwd/permission_mode/add_dirs/config_dir/type)
+    mode: WorkerConfigMode;           // resolved by the caller (create: from env; reawaken: from ma:runtime)
+    configDir: string | undefined;    // resolved by the caller (persistent dir, or undefined for inherit)
+    customTools?: CustomToolDecl[];
+    obj: SessionObj;                  // for the ma:sess record
+    subscribers: Set<(e: MaEvent, seq: number) => void>; // REUSE this Set (SSE continuity) — never mint fresh
+    makeSink: () => (e: MaEvent) => void;                // the caller builds makeSink closing over `subscribers`
+    resume: boolean;                  // false = create (--session-id), true = reawaken (--resume)
+  }): void => {
+    const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
+    const mcpDir = opts.dataDir ?? tmpdir();
+    const built = buildMcpConfig(agentSnapshot.mcp_servers);
+    const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
+    const toolFlags = resolveToolFlags(agentSnapshot.tools);
+    // allowlist-only tool narrowing: enabled built-ins + custom-tool names survive; empty → omit.
+    const allowedTools = mode === "allowlist"
+      ? [...(toolFlags.allowedTools ?? []), ...((customTools ?? []).map((t: CustomToolDecl) => `mcp__acp-custom__${t.name}`))]
+      : undefined;
+    // --model is REQUIRED (always emitted). config is always defined (at minimum { model }).
+    const config: ClaudeConfig = {
+      model: agentSnapshot.model.id,
+      ...(agentSnapshot.system != null ? { systemPrompt: { flag: "--append-system-prompt" as const, text: agentSnapshot.system } } : {}),
+      ...(cfg.permission_mode ? { permissionMode: cfg.permission_mode } : {}),
+      ...(cfg.add_dirs ? { addDirs: cfg.add_dirs } : {}),
+      ...(mcpConfigPath !== undefined ? { mcpConfigPath } : {}),
+      ...(toolFlags.disallowedTools ? { disallowedTools: toolFlags.disallowedTools } : {}),
+      // allowlist mode ONLY (N1/A5): --strict-mcp-config + --allowedTools. Never in inherit/isolated.
+      ...(mode === "allowlist" ? { strictMcpConfig: true, ...(allowedTools && allowedTools.length > 0 ? { allowedTools } : {}) } : {}),
+    };
+    // Inject the resolved claude session-id into the argv and spawn the child in the env-configured cwd.
+    // resume:false → --session-id (create); resume:true → --resume ALONE (reawaken). spawn_mode is
+    // persisted (ma:runtime) but NOT emitted as a CLI flag — `--spawn` is unverified for a plain
+    // `claude --print` worker, so emitting it is deferred (ADR-035), not guessed.
+    const argv = buildClaudeArgv(opts.claudeArgv, { sessionId: claudeSessionId, resume, config });
+    const onTeardown = mcpConfigPath !== undefined
+      ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
+      : undefined;
+    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown });
+    session.start();
+    live.set(id, { kind: "cloud", session, subscribers });
+    claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
+    if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, "cloud")); } // owner marks live (relay gate) + ma:sess mirror
+    armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
+  };
+
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
   }
@@ -445,12 +520,20 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const cfg = (env.config ?? {}) as EnvConfig;
       const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
       let claudeSessionId: string | undefined;
+      let workerMode: WorkerConfigMode | undefined;
+      let workerConfigDir: string | undefined;
       if (isCloud) {
         claudeSessionId = (typeof b.claude_session_id === "string" && b.claude_session_id) || crypto.randomUUID();
         // Reject a claude_session_id already held by a LIVE session (a terminated session's id is reusable).
         for (const held of claudeIdBySession.values()) {
           if (held === claudeSessionId) return ERR(409, "invalid_request_error", "claude_session_id already in use");
         }
+        // S2 #3: resolve the worker restriction mode + persistent CLAUDE_CONFIG_DIR NOW (before the obj),
+        // so ma:runtime persists the RESOLVED values. reawaken (Task 3) reads them BACK rather than
+        // recomputing — `mode` is read from process.env at request time, so a restart/env-change would
+        // resolve a DIFFERENT dir and a --resume would miss the transcript. (mode/dir also feed the spawn.)
+        workerMode = resolveWorkerConfigMode();
+        workerConfigDir = resolveWorkerConfigDir(workerMode, cfg, claudeSessionId!);
       }
       // Both referential-integrity checks have passed; only now mint the session id (no id-counter
       // side effect on a rejected request).
@@ -487,8 +570,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // #2: the value is a JSON STRING (the SDK types metadata as { [key:string]: string }), so the
         // wire response stays SDK-faithful. Server value wins: caller metadata is spread first, then
         // ma:runtime overwrites any caller-forged key. Non-cloud sessions carry only caller metadata.
+        // S2 #3: config_dir (the RESOLVED persistent CLAUDE_CONFIG_DIR, or null in inherit mode) + mode
+        // are persisted too — reawaken reads them back to re-spawn with the SAME dir (never recompute).
         metadata: isCloud
-          ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null }) }
+          ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode }) }
           : (b.metadata ?? {}),
       };
       store.putSession(obj);
@@ -561,62 +646,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
       const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
-      // S3 Phase 3: resolve the FULL native config the worker spawns with, gated by the worker
-      // restriction mode (MA_WORKER_CONFIG_MODE). Faces:
-      //  - mcp_servers -> a native --mcp-config file (LOW-LEVEL MCP face; separate from the acp-custom
-      //    control-channel custom_tools face). Per-session temp file the Session unlinks on teardown.
-      //  - model (ALWAYS), system -> --append-system-prompt (PINNED by the billed M1 probe:
-      //    real claude 2.1.191 obeyed an agent system via --append-system-prompt; --system-prompt/
-      //    replace is not needed), env.config permission_mode/add_dirs, and --disallowedTools (any mode).
-      //  - allowlist mode ONLY: --strict-mcp-config + an explicit --allowedTools built from the enabled
-      //    built-ins PLUS the custom-tool names (mcp__acp-custom__<name>) so custom tools survive the
-      //    allowlist (A4c). inherit/isolated NEVER emit those two (the N1/A5 strip-nothing invariant).
-      const mode = resolveWorkerConfigMode();
-      const mcpDir = opts.dataDir ?? tmpdir();
-      const built = buildMcpConfig(agentSnapshot.mcp_servers);
-      const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
-      const toolFlags = resolveToolFlags(agentSnapshot.tools);
-      // CLAUDE_CONFIG_DIR (#4 — the persistent-dir rule, gates S2 reawaken). inherit -> no override
-      // (worker uses the server's ~/.claude, inherently persistent). isolated/allowlist -> the
-      // operator-supplied cfg.config_dir if set, else a STABLE per-session dir keyed by the claude
-      // session id under the store dataDir (never os.tmpdir() for a resumable session). Created if absent.
-      let configDir: string | undefined;
-      if (mode !== "inherit") {
-        // dataDir absent (an ephemeral :memory: store) has no persistent home; fall back to a stable
-        // cwd-anchored root rather than os.tmpdir() (which the OS may sweep, losing the transcript).
-        const cfgRoot = cfg.config_dir ?? join(opts.dataDir ?? join(process.cwd(), ".ma-worker-config"), "worker-config", claudeSessionId!);
-        configDir = cfgRoot;
-        try { mkdirSync(configDir, { recursive: true }); } catch { /* best-effort; spawn still proceeds */ }
-      }
-      // allowlist-only tool narrowing: enabled built-ins + custom-tool names survive; empty -> omit.
-      const allowedTools = mode === "allowlist"
-        ? [...(toolFlags.allowedTools ?? []), ...((customTools ?? []).map((t: CustomToolDecl) => `mcp__acp-custom__${t.name}`))]
-        : undefined;
-      // --model is REQUIRED (always emitted). config is now always defined (at minimum { model }).
-      const config: ClaudeConfig = {
-        model: agentSnapshot.model.id,
-        ...(agentSnapshot.system != null ? { systemPrompt: { flag: "--append-system-prompt" as const, text: agentSnapshot.system } } : {}),
-        ...(cfg.permission_mode ? { permissionMode: cfg.permission_mode } : {}),
-        ...(cfg.add_dirs ? { addDirs: cfg.add_dirs } : {}),
-        ...(mcpConfigPath !== undefined ? { mcpConfigPath } : {}),
-        ...(toolFlags.disallowedTools ? { disallowedTools: toolFlags.disallowedTools } : {}),
-        // allowlist mode ONLY (N1/A5): --strict-mcp-config + --allowedTools. Never in inherit/isolated.
-        ...(mode === "allowlist" ? { strictMcpConfig: true, ...(allowedTools && allowedTools.length > 0 ? { allowedTools } : {}) } : {}),
-      };
-      // Inject the resolved per-session claude session-id into the argv (Phase 1) and spawn the child
-      // in the env-configured cwd (Phase 2). spawn_mode is persisted (above) but NOT emitted as a CLI
-      // flag here — report 01's `--spawn` is a remote-control-server flag unverified for a plain
-      // `claude --print` worker, so emitting it is deferred to S2/later (see ADR-035), not guessed.
-      const argv = buildClaudeArgv(opts.claudeArgv, { sessionId: claudeSessionId!, config });
-      const onTeardown = mcpConfigPath !== undefined
-        ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
-        : undefined;
-      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId!, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown });
-      session.start();
-      live.set(id, { kind: "cloud", session, subscribers });
-      claudeIdBySession.set(id, claudeSessionId!); // track the live claude id for the collision guard
-      if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
-      armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
+      // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
+      // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity),
+      // arm idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above
+      // (persisted in ma:runtime). Output is BYTE-EQUIVALENT to the pre-extraction inline block.
+      spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false });
       return Response.json(obj);
     }
 

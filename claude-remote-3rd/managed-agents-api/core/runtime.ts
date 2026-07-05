@@ -1,0 +1,49 @@
+import type { SessionObj, WorkerConfigMode } from "./types";
+
+/** The parsed shape of a cloud session's metadata["ma:runtime"] JSON string. Every field is optional
+ *  and read best-effort: a non-cloud session (no ma:runtime), an absent key, or a malformed value
+ *  yields {}. `config_dir`/`mode` are persisted at create so S2 reawaken re-spawns with the SAME dir
+ *  (reading them back rather than recomputing — `mode` comes from process.env at request time, so a
+ *  restart/env-change would resolve a DIFFERENT dir and a --resume would miss the transcript). The
+ *  `hibernated`/`hibernated_at` flag is the internal S2 hibernate marker (wire status stays "idle"). */
+export type Runtime = {
+  claude_session_id?: string;
+  cwd?: string | null;
+  spawn_mode?: string | null;
+  config_dir?: string | null;
+  mode?: WorkerConfigMode | string;
+  hibernated?: boolean;
+  hibernated_at?: string | null;
+};
+
+/** Parse a SessionObj's metadata["ma:runtime"] string into a Runtime. Tolerant: an absent key, a
+ *  non-string value, or malformed JSON all yield {} (never throws — callers read best-effort). */
+export function readRuntime(obj: SessionObj): Runtime {
+  const raw = obj.metadata?.["ma:runtime"];
+  if (typeof raw !== "string") return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Runtime) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Return a NEW SessionObj whose metadata["ma:runtime"] carries hibernated:true + hibernated_at,
+ *  preserving every other runtime field and every other metadata key. Immutable: the input is
+ *  untouched. The value stays a JSON STRING (SDK-faithful wire — no top-level SessionObj field). */
+export function markHibernated(obj: SessionObj, now: string): SessionObj {
+  return writeRuntime(obj, { ...readRuntime(obj), hibernated: true, hibernated_at: now });
+}
+
+/** Return a NEW SessionObj with the hibernate flag cleared (hibernated + hibernated_at removed),
+ *  preserving every other runtime field and metadata key. Immutable; value stays a JSON string. */
+export function markAwake(obj: SessionObj): SessionObj {
+  const { hibernated: _h, hibernated_at: _ha, ...rest } = readRuntime(obj);
+  return writeRuntime(obj, rest);
+}
+
+/** Re-stringify a Runtime back under metadata["ma:runtime"], returning a NEW SessionObj (immutable). */
+function writeRuntime(obj: SessionObj, rt: Runtime): SessionObj {
+  return { ...obj, metadata: { ...obj.metadata, "ma:runtime": JSON.stringify(rt) } };
+}

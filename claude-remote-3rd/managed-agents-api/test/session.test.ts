@@ -105,6 +105,46 @@ test("no-cwd regression: the child inherits the test process cwd (byte-equivalen
   sess.stop();
 });
 
+// --- captureStderr (S2 Phase 2 / N4) -------------------------------------------------------------
+// S2 reawaken (Task 4) must read claude's stderr to match "No conversation found with session ID"
+// on a --resume of a missing transcript. captureStderr:true spawns the child with stderr:"pipe" and
+// exposes the child's stderr via `lastStderr`; default/off keeps stderr:"inherit" (byte-equivalent
+// create path — lastStderr stays empty). Observed at a REAL spawn point via a stderr-writing fake.
+
+test("captureStderr:true exposes the child's stderr via lastStderr (piped, not inherited)", async () => {
+  const events: any[] = [];
+  const sess = new Session({
+    id: "session_stderr_on",
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-stderr.mjs`],
+    idGen: makeIdGen("stderron"),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+    captureStderr: true,
+  });
+  sess.start();
+  await sess.send({ type: "user.message", content: "go" });
+  await waitFor(() => sess.lastStderr.includes("No conversation found"), 3000);
+  expect(sess.lastStderr).toContain("No conversation found with session ID");
+  sess.stop();
+});
+
+test("captureStderr off (default): stderr inherited, lastStderr stays empty; turn still runs", async () => {
+  const events: any[] = [];
+  const sess = new Session({
+    id: "session_stderr_off",
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-stderr.mjs`],
+    idGen: makeIdGen("stderroff"),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+    // no captureStderr → default (inherit); the fake's stderr line goes to the parent, not `lastStderr`
+  });
+  sess.start();
+  await sess.send({ type: "user.message", content: "go" });
+  await waitFor(() => events.some((e) => e.type === "agent.message"), 3000);
+  expect(sess.lastStderr).toBe(""); // never captured — the create-path spawn is unchanged
+  sess.stop();
+});
+
 // --- Opt-in native remote-identity env (Phase 4 A) -----------------------------------------------
 // An ENV-echoing fake reports the three CLAUDE_CODE_REMOTE* vars the child actually received, so we
 // observe the real spawn env at a real spawn point.
