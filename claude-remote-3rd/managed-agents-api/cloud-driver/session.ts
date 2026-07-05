@@ -17,6 +17,11 @@ export type SessionOpts = {
   /** The child's native worker identity (claude session-id + env config.type). Only injected into the
    *  spawn env when `MA_INJECT_REMOTE_IDENTITY === "1"` (opt-in, default off); otherwise inert. */
   identity?: { sessionId: string; environmentType: string };
+  /** Persistent CLAUDE_CONFIG_DIR for the worker (isolated/allowlist modes). When present it's threaded
+   *  into the spawn env so the worker reads/writes its config + transcript under this dir (S2 reawaken
+   *  depends on it being STABLE — never os.tmpdir()). Undefined (inherit mode) leaves the child on the
+   *  server's ~/.claude (no override). Guarded like the identity env: set only when present. */
+  configDir?: string;
   /** Run-once teardown callback fired when the session ends (terminate() or stop()). Used by cloud-create
    *  to unlink the per-session --mcp-config temp file — no orphans, no double-unlink (the guard fires it once). */
   onTeardown?: () => void;
@@ -57,6 +62,9 @@ export class Session {
       env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE = this.opts.identity.environmentType;
       env.CLAUDE_CODE_REMOTE = "true";
     }
+    // CLAUDE_CONFIG_DIR override (isolated/allowlist modes, resolved by the server): thread it in only
+    // when present so inherit mode leaves the child on the server's ~/.claude (or an inherited value).
+    if (this.opts.configDir) env.CLAUDE_CONFIG_DIR = this.opts.configDir;
     this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit", cwd: this.opts.cwd, env });
     this.pump().catch((err) => this.fail(String(err)));
     this.watchExit();

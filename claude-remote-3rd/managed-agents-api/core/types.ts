@@ -30,8 +30,23 @@ export type EnvObj = {
   archived_at: string | null;
 };
 
-/** Narrowed shape of an environment's `config` (EnvObj.config stays `unknown`; callers cast to this). */
-export type EnvConfig = { type?: string; cwd?: string; spawn_mode?: "same-dir" | "worktree" };
+/** Narrowed shape of an environment's `config` (EnvObj.config stays `unknown`; callers cast to this).
+ *  `permission_mode`/`add_dirs` feed the native --permission-mode/--add-dir flags; `config_dir` is the
+ *  operator-supplied persistent CLAUDE_CONFIG_DIR override (isolated/allowlist modes — see WorkerConfigMode). */
+export type EnvConfig = {
+  type?: string;
+  cwd?: string;
+  spawn_mode?: "same-dir" | "worktree";
+  permission_mode?: string;
+  add_dirs?: string[];
+  config_dir?: string;
+};
+
+/** The worker restriction mode (MA_WORKER_CONFIG_MODE). `inherit` (default): worker uses the server's
+ *  ~/.claude, emits NO --allowedTools/--strict-mcp-config (strips nothing — the N1/A5 invariant).
+ *  `isolated`: a persistent per-session CLAUDE_CONFIG_DIR, still no allowlist narrowing. `allowlist`:
+ *  isolated dir + --strict-mcp-config + an explicit --allowedTools (enabled tools + custom-tool names). */
+export type WorkerConfigMode = "inherit" | "isolated" | "allowlist";
 
 export type SessionStatus = "running" | "idle" | "rescheduling" | "terminated";
 

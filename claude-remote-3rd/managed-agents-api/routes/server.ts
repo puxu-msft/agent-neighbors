@@ -7,9 +7,10 @@ import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { formatSse, heartbeat } from "../core/sse";
-import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig } from "../core/types";
+import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, accessSync, constants, unlinkSync } from "node:fs";
+import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
@@ -76,18 +77,32 @@ const BUILTIN_TOOL_CLI_NAME: Record<string, string> = {
   glob: "Glob", grep: "Grep", web_fetch: "WebFetch", web_search: "WebSearch",
 };
 
-// Phase-2 MINIMAL tools resolution: walk the agent tools snapshot and collect DISABLED
-// built-in tools (enabled:false) into --disallowedTools. Deliberately emits NO
-// --allowedTools — the inherit-mode A5-preservation invariant (N1) keeps every inherited
-// AND custom (mcp__acp-custom__*) tool callable; a stray allowlist would silently strip
-// them. Full inherit-vs-allowlist MODE resolution (MA_WORKER_CONFIG_MODE, the allowlist
-// path that DOES emit --allowedTools incl. the custom names) lands in Phase 3. Tolerant of
-// both the SDK toolset shape ({ configs:[{name,enabled}] }) and a flat { name, enabled }.
-function resolveToolFlags(tools: unknown): { disallowedTools?: string[] } {
+// Resolve the worker restriction mode from MA_WORKER_CONFIG_MODE (default "inherit"). An unknown value
+// is coerced to "inherit" (the safe, strip-nothing default) with a warning — a typo must never silently
+// enable the allowlist narrowing (which would strip inherited + custom tools).
+function resolveWorkerConfigMode(): WorkerConfigMode {
+  const raw = process.env.MA_WORKER_CONFIG_MODE;
+  if (raw === "inherit" || raw === "isolated" || raw === "allowlist") return raw;
+  if (raw) log.warn("worker_config_mode.unknown", { value: raw, fallback: "inherit" });
+  return "inherit";
+}
+
+// Walk the agent tools snapshot and collect DISABLED built-ins (enabled:false) into --disallowedTools
+// (honored in EVERY mode) and ENABLED built-ins (enabled:true) into a candidate allowedTools list
+// (USED ONLY in allowlist mode — the caller must NOT emit it in inherit/isolated, or the N1/A5
+// invariant breaks: a stray allowlist silently strips inherited + custom mcp__acp-custom__* tools).
+// Built-in SDK names are mapped to claude's CLI casing (bash -> Bash) via BUILTIN_TOOL_CLI_NAME;
+// unknown names pass through. Tolerant of both the SDK toolset shape ({ configs:[{name,enabled}] })
+// and a flat { name, enabled }.
+function resolveToolFlags(tools: unknown): { disallowedTools?: string[]; allowedTools?: string[] } {
   if (!Array.isArray(tools)) return {};
   const disallowed: string[] = [];
+  const allowed: string[] = [];
   const consider = (name: unknown, enabled: unknown) => {
-    if (enabled === false && typeof name === "string") disallowed.push(BUILTIN_TOOL_CLI_NAME[name] ?? name);
+    if (typeof name !== "string") return;
+    const cli = BUILTIN_TOOL_CLI_NAME[name] ?? name;
+    if (enabled === false) disallowed.push(cli);
+    else if (enabled === true) allowed.push(cli);
   };
   for (const raw of tools) {
     if (!raw || typeof raw !== "object") continue;
@@ -98,7 +113,10 @@ function resolveToolFlags(tools: unknown): { disallowedTools?: string[] } {
       consider(el.name, el.enabled);
     }
   }
-  return disallowed.length > 0 ? { disallowedTools: disallowed } : {};
+  const out: { disallowedTools?: string[]; allowedTools?: string[] } = {};
+  if (disallowed.length > 0) out.disallowedTools = disallowed;
+  if (allowed.length > 0) out.allowedTools = allowed;
+  return out;
 }
 
 export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean }) {
@@ -124,6 +142,20 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // Boot reconciliation (P0-3): orphaned cloud sessions reloaded from disk have no live child;
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
   const reconciledOrphans = reconcileOnBoot(store, { now, idGen: ids });
+  // Boot orphan sweep (closes a Task-2 Minor): a crashed process can leave per-session --mcp-config
+  // temp files (ma-mcp-<uuid>.json, written by core/mcp-config.ts's toFile) behind. Remove any stale
+  // ones on boot — best-effort, only that glob, errors ignored. Scoped to an explicit dataDir: that dir
+  // is THIS instance's private mcp temp dir, so sweeping it can't race a sibling. We deliberately do NOT
+  // sweep a shared os.tmpdir() fallback, where a concurrent instance's LIVE file could be deleted.
+  if (opts.dataDir) {
+    try {
+      for (const f of readdirSync(opts.dataDir)) {
+        if (f.startsWith("ma-mcp-") && f.endsWith(".json")) {
+          try { unlinkSync(join(opts.dataDir, f)); } catch { /* already gone / racing a teardown — ignore */ }
+        }
+      }
+    } catch { /* dataDir missing / unreadable — nothing to sweep */ }
+  }
   const live = new Map<string, Live>();
   // Per-session claude session-id of every LIVE cloud session (maSessionId -> claudeSessionId). The
   // create path rejects a claude_session_id already held by a live session (collision guard, S1
@@ -529,20 +561,47 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
       const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
-      // S3 Phase 2: resolve the native config the worker spawns with. Two independent faces:
-      //  - mcp_servers -> a native --mcp-config file (the LOW-LEVEL MCP face; separate from the
-      //    acp-custom control-channel custom_tools face). Written to a per-session temp file the
-      //    Session unlinks on teardown (onTeardown below) — no orphans.
-      //  - agent tools -> --disallowedTools for any enabled:false built-in (inherit mode emits NO
-      //    --allowedTools; N1/A4c). Full allowlist mode is Phase 3.
+      // S3 Phase 3: resolve the FULL native config the worker spawns with, gated by the worker
+      // restriction mode (MA_WORKER_CONFIG_MODE). Faces:
+      //  - mcp_servers -> a native --mcp-config file (LOW-LEVEL MCP face; separate from the acp-custom
+      //    control-channel custom_tools face). Per-session temp file the Session unlinks on teardown.
+      //  - model (ALWAYS), system -> --append-system-prompt (gate-pending default; Phase 4 pins the
+      //    flag choice), env.config permission_mode/add_dirs, and --disallowedTools (any mode).
+      //  - allowlist mode ONLY: --strict-mcp-config + an explicit --allowedTools built from the enabled
+      //    built-ins PLUS the custom-tool names (mcp__acp-custom__<name>) so custom tools survive the
+      //    allowlist (A4c). inherit/isolated NEVER emit those two (the N1/A5 strip-nothing invariant).
+      const mode = resolveWorkerConfigMode();
       const mcpDir = opts.dataDir ?? tmpdir();
       const built = buildMcpConfig(agentSnapshot.mcp_servers);
       const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
       const toolFlags = resolveToolFlags(agentSnapshot.tools);
-      const config: ClaudeConfig | undefined =
-        mcpConfigPath !== undefined || toolFlags.disallowedTools
-          ? { ...(mcpConfigPath !== undefined ? { mcpConfigPath } : {}), ...toolFlags }
-          : undefined;
+      // CLAUDE_CONFIG_DIR (#4 — the persistent-dir rule, gates S2 reawaken). inherit -> no override
+      // (worker uses the server's ~/.claude, inherently persistent). isolated/allowlist -> the
+      // operator-supplied cfg.config_dir if set, else a STABLE per-session dir keyed by the claude
+      // session id under the store dataDir (never os.tmpdir() for a resumable session). Created if absent.
+      let configDir: string | undefined;
+      if (mode !== "inherit") {
+        // dataDir absent (an ephemeral :memory: store) has no persistent home; fall back to a stable
+        // cwd-anchored root rather than os.tmpdir() (which the OS may sweep, losing the transcript).
+        const cfgRoot = cfg.config_dir ?? join(opts.dataDir ?? join(process.cwd(), ".ma-worker-config"), "worker-config", claudeSessionId!);
+        configDir = cfgRoot;
+        try { mkdirSync(configDir, { recursive: true }); } catch { /* best-effort; spawn still proceeds */ }
+      }
+      // allowlist-only tool narrowing: enabled built-ins + custom-tool names survive; empty -> omit.
+      const allowedTools = mode === "allowlist"
+        ? [...(toolFlags.allowedTools ?? []), ...((customTools ?? []).map((t: CustomToolDecl) => `mcp__acp-custom__${t.name}`))]
+        : undefined;
+      // --model is REQUIRED (always emitted). config is now always defined (at minimum { model }).
+      const config: ClaudeConfig = {
+        model: agentSnapshot.model.id,
+        ...(agentSnapshot.system != null ? { systemPrompt: { flag: "--append-system-prompt" as const, text: agentSnapshot.system } } : {}),
+        ...(cfg.permission_mode ? { permissionMode: cfg.permission_mode } : {}),
+        ...(cfg.add_dirs ? { addDirs: cfg.add_dirs } : {}),
+        ...(mcpConfigPath !== undefined ? { mcpConfigPath } : {}),
+        ...(toolFlags.disallowedTools ? { disallowedTools: toolFlags.disallowedTools } : {}),
+        // allowlist mode ONLY (N1/A5): --strict-mcp-config + --allowedTools. Never in inherit/isolated.
+        ...(mode === "allowlist" ? { strictMcpConfig: true, ...(allowedTools && allowedTools.length > 0 ? { allowedTools } : {}) } : {}),
+      };
       // Inject the resolved per-session claude session-id into the argv (Phase 1) and spawn the child
       // in the env-configured cwd (Phase 2). spawn_mode is persisted (above) but NOT emitted as a CLI
       // flag here — report 01's `--spawn` is a remote-control-server flag unverified for a plain
@@ -551,7 +610,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const onTeardown = mcpConfigPath !== undefined
         ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
         : undefined;
-      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId!, environmentType: cfg.type ?? "cloud" }, onTeardown });
+      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId!, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
       claudeIdBySession.set(id, claudeSessionId!); // track the live claude id for the collision guard
