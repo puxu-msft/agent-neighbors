@@ -3,9 +3,10 @@ import { Session, type CustomToolDecl } from "../cloud-driver/session";
 import { createBridgeDriver } from "../bridge-driver";
 import { createCodexDriver, type CodexConnectionLike } from "../codex-driver";
 import { makeIdGen } from "../core/ids";
+import { buildClaudeArgv } from "../core/argv";
 import { reconcileOnBoot } from "../core/reconcile";
 import { formatSse, heartbeat } from "../core/sse";
-import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent } from "../core/types";
+import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, accessSync, constants } from "node:fs";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
@@ -88,6 +89,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
   const reconciledOrphans = reconcileOnBoot(store, { now, idGen: ids });
   const live = new Map<string, Live>();
+  // Per-session claude session-id of every LIVE cloud session (maSessionId -> claudeSessionId). The
+  // create path rejects a claude_session_id already held by a live session (collision guard, S1
+  // Phase 3); an entry is dropped when the session terminates (via terminateLive or the makeSink
+  // terminal branch), so a terminated session's id is freely reusable.
+  const claudeIdBySession = new Map<string, string>();
   // Real-time event fanout. Default (no MA_REDIS_URL): events fan out to local SSE subscribers in
   // process (the `emit` below just archives + returns seq; makeSink does the local fanout). Redis
   // mode: emit also XADDs to a per-session Stream + PUBLISHes a wake; a per-replica pump reads the
@@ -142,6 +148,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         for (const sub of l.subscribers) sub(term, termSeq); // drain local subscribers so streams close deterministically
       }
       live.delete(id);
+      claudeIdBySession.delete(id); // free this session's claude id for reuse (collision guard)
       if (redisOn()) void unmarkLive(id);
     }
     clearIdle(id);
@@ -363,6 +370,20 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const resolvedId: string = typeof b.agent === "string" ? b.agent : b.agent.id;
       const found = store.getAgent(resolvedId);
       if (!found) return ERR(404, "not_found_error", "agent not found");
+      // S1 Phase 3: per-session runtime identity is CLOUD-ONLY (the bridge/codex backends run the
+      // turn elsewhere and ignore cwd/spawn_mode/claude session-id). Read the env config once and
+      // resolve the claude session-id (caller-supplied or minted) up front, so a duplicate is
+      // rejected BEFORE any side effect (no id-counter bump, no persisted stub).
+      const cfg = (env.config ?? {}) as EnvConfig;
+      const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
+      let claudeSessionId: string | undefined;
+      if (isCloud) {
+        claudeSessionId = (typeof b.claude_session_id === "string" && b.claude_session_id) || crypto.randomUUID();
+        // Reject a claude_session_id already held by a LIVE session (a terminated session's id is reusable).
+        for (const held of claudeIdBySession.values()) {
+          if (held === claudeSessionId) return ERR(409, "invalid_request_error", "claude_session_id already in use");
+        }
+      }
       // Both referential-integrity checks have passed; only now mint the session id (no id-counter
       // side effect on a rejected request).
       const id = ids("session");
@@ -394,7 +415,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         stats: {},
         usage: {},
         vault_ids: b.vault_ids ?? [],
-        metadata: b.metadata ?? {},
+        // Cloud sessions persist per-session runtime facts under the reserved ma:runtime key. DECISION
+        // #2: the value is a JSON STRING (the SDK types metadata as { [key:string]: string }), so the
+        // wire response stays SDK-faithful. Server value wins: caller metadata is spread first, then
+        // ma:runtime overwrites any caller-forged key. Non-cloud sessions carry only caller metadata.
+        metadata: isCloud
+          ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null }) }
+          : (b.metadata ?? {}),
       };
       store.putSession(obj);
       metrics.sessions_created++;
@@ -417,7 +444,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         // A requires_action is a status_idle sub-state (the session is blocked, not running); the
         // catalog status stays "idle" — the distinction lives in the event's stop_reason.
         if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
-        if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); if (redisOn()) void unmarkLive(id); }
+        if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); claudeIdBySession.delete(id); if (redisOn()) void unmarkLive(id); }
         if (redisOn()) void writeSessRecord(id, sessRecord(obj, kind)); // ma:sess mirror (additive, observability)
         // Deliver locally when: no-redis (in-proc fanout is the delivery), OR terminal (the captured
         // `subscribers` Set survives live.delete, so this closes local streams immediately without
@@ -466,9 +493,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       }
       // custom_tools may be declared per session (the Form C client's tools) or server-wide.
       const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
-      const session = new Session({ id, argv: opts.claudeArgv, idGen: ids, now, onEvent: makeSink(), customTools });
+      // Inject the resolved per-session claude session-id into the argv (Phase 1) and spawn the child
+      // in the env-configured cwd (Phase 2). spawn_mode is persisted (above) but NOT emitted as a CLI
+      // flag here — the real `--spawn` flag for a plain `claude --print` worker is pinned in Phase 4.
+      const argv = buildClaudeArgv(opts.claudeArgv, { sessionId: claudeSessionId! });
+      const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools });
       session.start();
       live.set(id, { kind: "cloud", session, subscribers });
+      claudeIdBySession.set(id, claudeSessionId!); // track the live claude id for the collision guard
       if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
       armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
       return Response.json(obj);
