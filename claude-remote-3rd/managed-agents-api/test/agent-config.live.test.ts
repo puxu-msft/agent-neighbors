@@ -217,7 +217,7 @@ live("A4c: allowlist mode — a custom_tool STILL fires (mcp__acp-custom__* surv
       });
       const env = await makeEnv(base);
       const session = await makeSession(base, {
-        agent: agent.id, environment_id: env.id, claude_session_id: "ac-allow-sess",
+        agent: agent.id, environment_id: env.id, claude_session_id: crypto.randomUUID(), // real claude REQUIRES a UUID --session-id (a literal string is rejected "Invalid session ID")
         custom_tools: [{ name: "get_thing", description: "Returns the secret thing. Call this to get the thing." }],
       });
       const events = await driveTurn(base, session.id, "Call the `get_thing` tool now and tell me what it returns.", { customToolResult: "THE-THING-42" });
