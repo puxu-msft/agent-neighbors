@@ -1,7 +1,9 @@
 # Spec S1 — Session identity & native argv parameterization
 # 规格 S1 —— 会话身份与原生 argv 参数化
 
-**Status:** Draft for review · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** none (foundation) · **Blocks:** S2, S3, S4 · **Decision:** ADR TBD · **Convention:** bilingual, English first.
+**Status:** Accepted (implemented; ADR-035) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** none (foundation) · **Blocks:** S2, S3, S4 · **Decision:** [ADR-035](../decisions/2026-07-05-ma-native-s1-session-identity.md) · **Convention:** bilingual, English first.
+
+**Implemented** in commits `2e3d6dd..9c59722` ([ADR-035](../decisions/2026-07-05-ma-native-s1-session-identity.md)); billed smoke vs real claude 2.1.191: **A1 = echoes-minted** (`system/init.session_id === minted` — the reported id; the resumable transcript key is still S2's §0 gate), **A1i = benign** (identity env injected, turn completed).
 
 ## 1. Goal / 目标
 
