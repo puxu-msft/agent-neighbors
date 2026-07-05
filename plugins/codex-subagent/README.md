@@ -53,9 +53,9 @@ Prerequisite: `codex login` (the server prechecks auth before spawning the app-s
 
 ```
 plugins/codex-subagent/
-├── .claude-plugin/plugin.json   manifest (userConfig.RUNTIME = bun|node)
-├── .mcp.json                    codex stdio server registration
-├── hooks/hooks.json             SessionStart → scripts/ensure-deps.mjs (dep prewarm)
+├── .claude-plugin/plugin.json   manifest (userConfig: RUNTIME + MAX_HANDLES / GATE_TIMEOUT_MS / MAX_BUFFERED)
+├── .mcp.json                    codex stdio server registration (+ the userConfig knobs as env)
+├── hooks/hooks.json             SessionStart → ensure-deps (dep prewarm) + sweep-orphans (reap leaked app-servers)
 ├── package.json + package-lock.json   sdk + zod (committed lock; npm ci in the cache)
 ├── mcp/
 │   ├── codex-server.mjs           [plugin] bootstrap: ensureDepsReady → import impl
@@ -64,6 +64,17 @@ plugins/codex-subagent/
 │   └── _bootstrap|_deps|_ensure-deps-core.mjs         [plugin] deps bootstrap (from intercom)
 ├── codex/  connection|transport|session|events|protocol.mjs   [VENDORED from codex-broker/src/codex]
 ├── lib/depskey.mjs              [plugin] lockfile-hash sentinel key
-├── scripts/{ensure-deps,sync-core}.mjs
-└── test-selfcheck.mjs           $0: drift-guard + boot smoke
+├── scripts/{ensure-deps,sync-core,sweep-orphans}.mjs
+├── test-selfcheck.mjs           $0: drift-guard + boot smoke + orphan-sweep tier
+└── ROADMAP.md                   shipped + deferred (review §5 driver-agent, P3/P5, …)
 ```
+
+## Configuration & lifecycle / 配置与生命周期
+
+**userConfig knobs** (`.claude-plugin/plugin.json`, passed to the server as env): `RUNTIME` (bun|node), `MAX_HANDLES` (concurrent task threads, default 8), `GATE_TIMEOUT_MS` (gate self-decline timeout, default 30 min), `MAX_BUFFERED` (per-handle event ring, default 1000). `codex_poll` emits a `near-cap` heads-up before the ring starts dropping.
+
+**No-orphan teardown.** The one app-server per session is spawned `detached` (its own process group) and reaped whole — grandchildren (tool shell/exec) included — on `codex_stop`/disconnect via `kill(-pid)` + SIGTERM→SIGKILL escalation. If the MCP host is SIGKILL'd (uncatchable), a `{hostPid,appServerPid}` pidfile under `${CLAUDE_PLUGIN_DATA}` lets the next session's SessionStart `sweep-orphans` reap the leaked app-server (host-dead + `/proc`-verified codex → group-kill; a live host is skipped).
+
+**userConfig 旋钮**（`.claude-plugin/plugin.json`、作为 env 传给 server）：`RUNTIME`（bun|node）、`MAX_HANDLES`（并发任务线程、默认 8）、`GATE_TIMEOUT_MS`（gate 自动 decline 超时、默认 30 分钟）、`MAX_BUFFERED`（每 handle 事件环、默认 1000）。`codex_poll` 在环形缓冲开始丢弃前给 `near-cap` 提示。**无孤儿拆除：** 每会话一个 app-server 以 `detached`（自己的进程组）启动，`codex_stop`/断开时经 `kill(-pid)` + SIGTERM→SIGKILL 整组回收（含孙进程）；若 MCP host 被 SIGKILL（不可捕获），`${CLAUDE_PLUGIN_DATA}` 下的 `{hostPid,appServerPid}` pidfile 让下个会话的 SessionStart `sweep-orphans` 回收泄漏的 app-server（host 死 + `/proc` 验明是 codex → 组杀；活 host 跳过）。
+
+Future work + deferred items: [ROADMAP.md](ROADMAP.md). / 未来与推迟项见 [ROADMAP.md](ROADMAP.md)。
