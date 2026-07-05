@@ -1,6 +1,8 @@
 {
   "permissions": {
     "allow": [
+      "Bash",
+      "Bash(*)",
       "Read(//**)",
       "Edit(/.claude/**)",
       "Skill",
@@ -18,31 +20,26 @@
       "mcp__plugin_intercom_chat__update_room_members"
     ],
     "additionalDirectories": [
-      "/home/xp/.claude/my/git-commit-discipline",
       "/home/xp/.claude/projects/-home-xp-src-neighbors/**",
       "/home/xp/src/neighbors/.claude/**",
-      "/home/xp/src/neighbors/docs/memory/**",
-      "/mnt/c/Users/puxu/AppData/Local/Temp/"
+      "/mnt/c/Users/puxu/AppData/Local/Temp/**"
     ]
   },
   "enabledPlugins": {
     "claude-api@anthropic-agent-skills": true,
     "ecc@ecc": true,
-    "git-commit-discipline@my-marketplace": true,
     "hookify@claude-plugins-official": true,
-    "intercom@intercom-marketplace": true,
-    "serena@claude-plugins-official": true,
-    "superpowers@superpowers-marketplace": true
+    "intercom@xps-marketplace": true,
+    "serena@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
     "anthropic-agent-skills": { "source": { "source": "github", "repo": "anthropics/skills" } },
     "ecc": { "source": { "source": "github", "repo": "affaan-m/ECC" } },
-    "intercom-marketplace": { "source": { "source": "directory", "path": "." } },
     "my-marketplace": { "source": { "source": "directory", "path": "/home/xp/.claude/my" } },
-    "superpowers-marketplace": { "source": { "source": "github", "repo": "obra/superpowers-marketplace" } }
+    "xps-marketplace": { "source": { "source": "directory", "path": "." } }
   },
   "pluginConfigs": {
-    "intercom@intercom-marketplace": {
+    "intercom@xps-marketplace": {
       "options": {
         "STORAGE_BACKEND": "redis://127.0.0.1:6379"
       }
@@ -50,10 +47,12 @@
   },
   "enableAllProjectMcpServers": false,
   "enabledMcpjsonServers": [
-    "chat"
+    "chat",
+    "codex-subagent"
   ],
   "channelsEnabled": true,
   "allowedChannelPlugins": [
-    { "marketplace": "intercom-official", "plugin": "intercom" }
+    { "marketplace": "xps-marketplace", "plugin": "intercom" },
+    { "marketplace": "xps-marketplace", "plugin": "codex-subagent" }
   ]
 }

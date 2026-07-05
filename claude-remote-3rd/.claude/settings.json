@@ -1,0 +1,59 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Bash(*)",
+      "Read",
+      "Edit(/.claude/**)",
+      "Skill",
+      "mcp__plugin_intercom_chat__list_rooms",
+      "mcp__plugin_intercom_chat__list",
+      "mcp__plugin_intercom_chat__lock_list",
+      "mcp__plugin_intercom_chat__lock",
+      "mcp__plugin_intercom_chat__query",
+      "mcp__plugin_intercom_chat__send",
+      "mcp__plugin_intercom_chat__status",
+      "mcp__plugin_intercom_chat__list_rooms",
+      "mcp__plugin_intercom_chat__query_room",
+      "mcp__plugin_intercom_chat__manage_room",
+      "mcp__plugin_intercom_chat__update_room_members"
+    ],
+    "additionalDirectories": [
+      "//home/xp/.claude/projects/-home-xp-src-neighbors-claude-remote-3rd/**",
+      "//home/xp/src/neighbors/claude-remote-3rd/.claude/**",
+      "//home/xp/src/neighbors/claude-remote-3rd/docs/memory/**",
+      "/.claude/**",
+      "/docs/memory/**",
+      "/mnt/c/Users/puxu/AppData/Local/Temp/"
+    ]
+  },
+  "enabledPlugins": {
+    "claude-api@anthropic-agent-skills": true,
+    "ecc@ecc": true,
+    "hookify@claude-plugins-official": true,
+    "intercom@xps-marketplace": true,
+    "serena@claude-plugins-official": true
+  },
+  "extraKnownMarketplaces": {
+    "anthropic-agent-skills": { "source": { "source": "github", "repo": "anthropics/skills" } },
+    "ecc": { "source": { "source": "github", "repo": "affaan-m/ECC" } },
+    "xps-marketplace": { "source": { "source": "directory", "path": "/home/xp/src/neighbors" } }
+  },
+  "pluginConfigs": {
+    "intercom@xps-marketplace": {
+      "options": {
+        "STORAGE_BACKEND": "redis://127.0.0.1:6379"
+      }
+    }
+  },
+  "enableAllProjectMcpServers": false,
+  "enabledMcpjsonServers": [
+    "chat",
+    "codex-subagent"
+  ],
+  "channelsEnabled": true,
+  "allowedChannelPlugins": [
+    { "marketplace": "xps-marketplace", "plugin": "intercom" },
+    { "marketplace": "xps-marketplace", "plugin": "codex-subagent" }
+  ]
+}
