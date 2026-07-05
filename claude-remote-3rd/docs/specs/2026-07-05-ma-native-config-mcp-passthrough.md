@@ -1,7 +1,9 @@
 # Spec S3 — Native config & MCP passthrough
 # 规格 S3 —— 原生配置与 MCP 透传
 
-**Status:** Draft for review · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S1 (per-session argv builder) · **Blocks:** S4/S5 (peer loads project config incl. intercom) · **Decision:** ADR TBD · **Convention:** bilingual, English first.
+**Status:** Accepted (implemented; [ADR-036](../decisions/2026-07-06-ma-native-s3-config-mcp.md)) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S1 (per-session argv builder) · **Blocks:** S4/S5 (peer loads project config incl. intercom) · **Decision:** [ADR-036](../decisions/2026-07-06-ma-native-s3-config-mcp.md) · **Convention:** bilingual, English first.
+
+> **Implementation note (2026-07-06).** Implemented in commits `bb4070f..ab60334` and recorded as [ADR-036](../decisions/2026-07-06-ma-native-s3-config-mcp.md). Billed CCM_LIVE probes (real claude 2.1.191) PASS: **A4h** — `--mcp-config` file+url target pinned (an http-MCP tool declared on the agent fires end-to-end); **M1** — `--append-system-prompt` suffices; **A4c** — a custom tool survives a narrow allowlist; and a NEW finding — real claude requires `--session-id` to be a UUID. / **实现注记（2026-07-06）。** 实现于提交 `bb4070f..ab60334`、记录为 [ADR-036](../decisions/2026-07-06-ma-native-s3-config-mcp.md)。Billed CCM_LIVE 探针（真 claude 2.1.191）通过：**A4h**——`--mcp-config` file+url 目标钉定（声明在 agent 上的 http-MCP 工具端到端触发）；**M1**——`--append-system-prompt` 充分；**A4c**——custom tool 熬过窄 allowlist；新发现——真 claude 要求 `--session-id` 是 UUID。
 
 ## 1. Goal / 目标
 
