@@ -315,7 +315,19 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const hibAt = Date.parse(rt.hibernated_at);
       if (!Number.isFinite(hibAt) || nowMs - hibAt < ttl) continue; // still within TTL (or unparseable → leave)
       log.info("session.hibernate_ttl_sweep", { sessionId: s.id, hibernated_at: rt.hibernated_at, ttl_ms: ttl });
+      const hadInMemory = live.has(s.id) || hibernated.has(s.id);
       terminateLive(s.id); // terminate FOR REAL (hibernation-aware: drains a carried Set if in the map)
+      // Observability parity (Task-4 review 4b): terminateLive only emits session.status_terminated when the
+      // session had an in-memory live/hibernated entry (it drains that entry's subscribers). A CROSS-RESTART
+      // reconcile-hibernated session has NEITHER (fresh process), so the durable event log would never get a
+      // terminal — yet the store flips to terminated (POST → 409). A client polling GET /events would never
+      // see closure. Mirror reconcileOnBoot (which appends the terminal for observability): emit it here once
+      // for that no-in-memory case (guarded by terminatedSids; emit also covers the redis XADD for relays).
+      if (!hadInMemory && !terminatedSids.has(s.id)) {
+        terminatedSids.add(s.id);
+        emit(s.id, { id: ids("sevt"), type: "session.status_terminated", processed_at: now() });
+        metrics.events_emitted++;
+      }
       // Remove ONLY the ma-minted transcript dir. Guard: rm iff the persisted config_dir equals the
       // path resolveWorkerConfigDir would have minted — an operator dir differs, inherit is null → both skip.
       if (rt.config_dir && rt.claude_session_id && rt.config_dir === maDerivedConfigDir(rt.claude_session_id)) {

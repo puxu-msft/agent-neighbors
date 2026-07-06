@@ -465,3 +465,27 @@ test("N5 TTL sweep does NOT remove an operator-supplied config_dir", async () =>
     delete process.env.MA_HIBERNATE_SWEEP_MS;
   }
 });
+
+// (17) Review 4b: a CROSS-RESTART reconcile-hibernated session (no in-memory live/hibernated entry) swept by
+// TTL must still emit session.status_terminated to the durable event log — else a client polling GET /events
+// never sees closure while GET /session says terminated. Mirrors reconcileOnBoot's terminal-for-observability.
+test("N5 TTL sweep of a reconcile-hibernated (cross-restart, no in-memory entry) session emits the event-log terminal", async () => {
+  process.env.MA_HIBERNATE_TTL_MS = "1"; // already past TTL on the first sweep tick
+  process.env.MA_HIBERNATE_SWEEP_MS = "40";
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "rec-ttl-"));
+    const seed = new Store(dir);
+    seedCloudEnv(seed, "env_c");
+    // Seed a resumable cloud session ALREADY hibernated (as if it survived a restart) with an old hibernated_at.
+    seed.putSession({ type: "session", id: "sess_x", title: null, status: "idle", created_at: "t", updated_at: "t", archived_at: null, environment_id: "env_c", agent: baseAgent(), resources: [], outcome_evaluations: [], stats: {}, usage: {}, vault_ids: [], metadata: { "ma:runtime": JSON.stringify({ claude_session_id: "SID-X", cwd: null, spawn_mode: null, config_dir: null, mode: "inherit", hibernated: true, hibernated_at: "2020-01-01T00:00:00.000Z" }) } });
+    const app = buildServer({ claudeArgv: FAKE, salt: "recttl", dataDir: dir }); // reconcile preserves it; sweep runs
+    await pollTerminated(app, "sess_x"); // the sweep terminates it for real
+    // The durable event log MUST carry the terminal even though there was no in-memory entry (the 4b fix).
+    await pollEventType(app, "sess_x", "session.status_terminated");
+    expect((await getEvents(app, "sess_x")).map((e: any) => e.type)).toContain("session.status_terminated");
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_HIBERNATE_TTL_MS;
+    delete process.env.MA_HIBERNATE_SWEEP_MS;
+  }
+});
