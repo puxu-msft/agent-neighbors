@@ -6,6 +6,7 @@ import { makeIdGen } from "../core/ids";
 import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
+import { readRuntime, markHibernated, markAwake } from "../core/runtime";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -162,6 +163,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // Phase 3); an entry is dropped when the session terminates (via terminateLive or the makeSink
   // terminal branch), so a terminated session's id is freely reusable.
   const claudeIdBySession = new Map<string, string>();
+  // S2 hibernate (Phase 3): a resumable cloud session reclaimed for idleness is HIBERNATED, not
+  // terminated — its child is stopped but its SSE `subscribers` Set is carried here (OUT of `live`, so
+  // `live.get(id)` is undefined → the POST-events `!l` reawaken guard fires, `live.size` stays child-only
+  // for maxSessions/healthz, and the redis marker beat never re-marks it). A subsequent inbound reawakens
+  // it via `claude --resume`, reusing this SAME Set object (SSE continuity) and deleting the entry.
+  const hibernated = new Map<string, { subscribers: Set<(e: MaEvent, seq: number) => void>; claudeSessionId: string; hibernatedAt: string }>();
   // Real-time event fanout. Default (no MA_REDIS_URL): events fan out to local SSE subscribers in
   // process (the `emit` below just archives + returns seq; makeSink does the local fanout). Redis
   // mode: emit also XADDs to a per-session Stream + PUBLISHes a wake; a per-replica pump reads the
@@ -170,7 +177,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // subscribers attach via the pump (Phase 5). See events/fanout.ts + events/contract.md.
   const emit = makeEmit(store, redisOn);
   const pump = redisOn()
-    ? makeReplicaPump({ subscribersFor: (sid) => live.get(sid)?.subscribers, isRelay: (sid) => live.get(sid)?.kind === "relay" })
+    ? makeReplicaPump({ subscribersFor: (sid) => live.get(sid)?.subscribers ?? hibernated.get(sid)?.subscribers, isRelay: (sid) => live.get(sid)?.kind === "relay" })
     : undefined;
   const stopBeat = redisOn()
     ? startLiveMarkerBeat(replicaId, nodeStartedAt, () => [...live.keys()].filter((sid) => live.get(sid)?.kind !== "relay")) // owned only, never relay
@@ -203,19 +210,26 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   const clearIdle = (id: string) => { const t = idleTimers.get(id); if (t) { clearTimeout(t); idleTimers.delete(id); } };
   // Terminate a live session cleanly: stop its child, drain SSE subscribers with a terminal event,
   // persist the terminal status, free the live slot + idle timer. Shared by archive (P1-8) + idle reclaim.
+  // Hibernation-aware (S2 N5): a hibernated session is OUT of `live` — so archiving/TTL-sweeping one must
+  // ALSO drain the carried Set from the `hibernated` map + emit the terminal + delete that entry, or the
+  // teardown would be a partial no-op (store flips to terminated but the SSE stream hangs, the map leaks).
   const terminateLive = (id: string): SessionObj | undefined => {
     const l = live.get(id);
-    if (l) {
-      if (l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
-      if (l.kind === "codex") l.driver.stop(id); // detach the codex thread (local; remote lingers)
+    const hib = hibernated.get(id); // hibernated sessions are out of `live`; their Set lives here
+    const subscribers = l?.subscribers ?? hib?.subscribers; // whichever holds this session's SSE Set
+    if (l && l.kind === "cloud") l.session.stop(); // stop() bypasses terminate(), so emit the terminal event ourselves
+    if (l && l.kind === "codex") l.driver.stop(id); // detach the codex thread (local; remote lingers)
+    // (a hibernated session's child is already stopped by hibernateLive — nothing to stop here)
+    if (l || hib) {
       if (!terminatedSids.has(id)) { // unless makeSink already emitted the terminal (guard against double)
         terminatedSids.add(id);
         const term: MaEvent = { id: ids("sevt"), type: "session.status_terminated", processed_at: now() };
         const termSeq = emit(id, term); // archive + (redis) XADD + PUBLISH so cross-replica subscribers get it
         metrics.events_emitted++; // count it like makeSink does (archive/reclaim bypass makeSink)
-        for (const sub of l.subscribers) sub(term, termSeq); // drain local subscribers so streams close deterministically
+        if (subscribers) for (const sub of subscribers) sub(term, termSeq); // drain local subscribers so streams close deterministically
       }
       live.delete(id);
+      hibernated.delete(id); // clean the hibernated entry (N5) — no-op if it was a live session
       claudeIdBySession.delete(id); // free this session's claude id for reuse (collision guard)
       if (redisOn()) void unmarkLive(id);
     }
@@ -228,7 +242,43 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     return s;
   };
-  const reclaimIdle = (id: string) => { log.info("session.idle_reclaim", { sessionId: id, idle_ms: idleMs }); terminateLive(id); };
+  // S2 hibernate is default-ON; MA_HIBERNATE=0 (or "false") opts out (byte-equivalent pre-S2 terminate).
+  // Read at reclaim time (not build) so it can gate per-decision without a rebuild.
+  const hibernateEnabled = () => { const v = process.env.MA_HIBERNATE; return v !== "0" && v !== "false"; };
+  // Hibernate a LIVE cloud session: a DISTINCT, quiet teardown (NOT a terminateLive branch — that would
+  // emit session.status_terminated (closing every SSE stream), add to terminatedSids, and flip store
+  // status=terminated (→ POST-events 409), all of which defeat reawaken). Shares ONLY: stop the child,
+  // clearIdle, unmarkLive (redis), writeSessRecord(idle). Moves the subscribers Set into `hibernated`,
+  // deletes the `live` entry (so live.get(id) is undefined → reawaken guard fires, live.size stays
+  // child-only), and persists ma:runtime.hibernated=true + hibernated_at — wire status STAYS "idle".
+  const hibernateLive = (id: string): void => {
+    const l = live.get(id);
+    if (!l || l.kind !== "cloud") return; // only a live cloud session hibernates (kind-gate — M2)
+    const obj = store.getSession(id);
+    const claudeSessionId = obj ? readRuntime(obj).claude_session_id : undefined;
+    if (!obj || !claudeSessionId) { terminateLive(id); return; } // not resumable → terminate honestly (A3f)
+    l.session.stop(); // kills the child; stop() sets stopped=true first so watchExit suppresses the terminal
+    hibernated.set(id, { subscribers: l.subscribers, claudeSessionId, hibernatedAt: now() }); // carry the SSE Set
+    live.delete(id);
+    claudeIdBySession.delete(id); // unheld while hibernated (like terminate); reawaken re-registers via spawnCloudWorker
+    clearIdle(id);
+    if (redisOn()) void unmarkLive(id); // a hibernated session isn't live — sibling replicas stop relaying (M5)
+    const hibObj = markHibernated(obj, now()); // persist the resumability marker (status stays "idle")
+    store.putSession(hibObj);
+    if (redisOn()) void writeSessRecord(id, sessRecord(hibObj, "cloud")); // ma:sess mirror (still idle)
+  };
+  const reclaimIdle = (id: string) => {
+    const l = live.get(id);
+    const obj = store.getSession(id);
+    const resumable = l?.kind === "cloud" && !!(obj && readRuntime(obj).claude_session_id); // cloud + a claude id to --resume
+    if (hibernateEnabled() && resumable) {
+      log.info("session.idle_hibernate", { sessionId: id, idle_ms: idleMs });
+      hibernateLive(id);
+    } else {
+      log.info("session.idle_reclaim", { sessionId: id, idle_ms: idleMs });
+      terminateLive(id); // MA_HIBERNATE=0, or a non-resumable/codex/bridge session → terminate (kind-gate — M2)
+    }
+  };
   const armIdle = (id: string) => {
     const k = live.get(id)?.kind;
     if (idleMs <= 0 || (k !== "cloud" && k !== "codex")) return; // only cloud/codex hold an executor resource
@@ -376,6 +426,62 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
     if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, "cloud")); } // owner marks live (relay gate) + ma:sess mirror
     armIdle(id); // start the idle-reclaim clock for this cloud session (P1-4)
+  };
+
+  // One event sink for a session: persist, advance status, fan out to SSE subscribers. Factored out of
+  // the create handler so BOTH create and S2 reawaken bind their session's onEvent to the identical sink
+  // over the SAME captured `subscribers` Set (SSE continuity). Captures the per-session id/Set/obj/kind;
+  // everything else is buildServer scope. Behaviour is byte-equivalent to the pre-extraction inline closure.
+  const sinkFor = (id: string, subscribers: Set<(e: MaEvent, seq: number) => void>, obj: SessionObj, kind: string) => (e: MaEvent) => {
+    const terminal = e.type === "session.status_terminated";
+    if (terminal && terminatedSids.has(id)) return; // duplicate terminal (raced terminateLive) — drop
+    if (terminal) terminatedSids.add(id);
+    const seq = emit(id, e); // archive (assigns seq) + (redis) XADD Stream + PUBLISH wake
+    metrics.events_emitted++;
+    // Persist status transitions to the durable catalog too (not just the event log), so a
+    // restart's reconciliation sees the real last-known status — a cleanly-terminated session
+    // reloads as terminated (reconcile skips it, no duplicate terminal event) rather than as its
+    // stale create-time "idle". `obj` is the cached reference, so putSession is a cheap upsert.
+    if (e.type === "session.status_running") { obj.status = "running"; store.putSession(obj); }
+    // A requires_action is a status_idle sub-state (the session is blocked, not running); the
+    // catalog status stays "idle" — the distinction lives in the event's stop_reason.
+    if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
+    if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); claudeIdBySession.delete(id); if (redisOn()) void unmarkLive(id); }
+    if (redisOn()) void writeSessRecord(id, sessRecord(obj, kind)); // ma:sess mirror (additive, observability)
+    // Deliver locally when: no-redis (in-proc fanout is the delivery), OR terminal (the captured
+    // `subscribers` Set survives live.delete, so this closes local streams immediately without
+    // waiting on the pump — which can't reach a just-deleted live entry). Redis non-terminal events
+    // are delivered by the pump (produce→XADD→wake→pump→local Set), incl. same-replica.
+    if (terminal || !redisOn()) for (const s of subscribers) s(e, seq);
+    if (terminal) clearIdle(id); else armIdle(id); // idle-reclaim: any event resets, terminal clears
+  };
+
+  // Lazy reawaken (S2 #2): re-spawn a hibernated (or reconcile-resumable) cloud session via `claude
+  // --resume`, SYNCHRONOUSLY at the POST-events `!l` guard (before any await → two concurrent inbounds
+  // can't double-spawn). Uses the PERSISTED config_dir+mode (readRuntime — NOT resolveWorker* which
+  // re-read process.env and drift), reuses the carried subscribers Set (from the `hibernated` map, or a
+  // fresh Set for the cross-restart reconcile path — see the guard note below), clears the hibernate flag
+  // (markAwake), and re-checks the live cap (child-bearing count) → 503 honestly rather than over-fork.
+  // Returns the fresh Live entry, or a 503 Response at the cap. The caller falls through to deliver.
+  const reawaken = (id: string, obj: SessionObj, hib: { subscribers: Set<(e: MaEvent, seq: number) => void>; claudeSessionId: string } | undefined): Live | Response => {
+    if (live.size >= LIMITS.maxSessions) return ERR(503, "overloaded_error", `live session limit (${LIMITS.maxSessions}) reached`);
+    const rt = readRuntime(obj);
+    const claudeSessionId = (hib?.claudeSessionId ?? rt.claude_session_id)!; // guarded by the caller (hibernated or resumable)
+    const env = store.getEnv(obj.environment_id);
+    const cfg = (env?.config ?? {}) as EnvConfig;
+    const mode = (rt.mode as WorkerConfigMode) || "inherit"; // PERSISTED at create (never recompute from env)
+    const configDir = rt.config_dir ?? undefined; // PERSISTED resolved dir (null in inherit → undefined)
+    const subscribers = hib?.subscribers ?? new Set<(e: MaEvent, seq: number) => void>(); // reuse the carried Set (SSE continuity)
+    const awake = markAwake(obj); // clear the hibernate marker; the re-spawned sink persists from this obj
+    spawnCloudWorker({
+      id, claudeSessionId, agentSnapshot: awake.agent, cfg, mode, configDir,
+      customTools: opts.customTools, obj: awake, subscribers,
+      makeSink: () => sinkFor(id, subscribers, awake, "cloud"), resume: true, // --resume <claude_session_id>
+    });
+    store.putSession(awake);
+    hibernated.delete(id);
+    log.info("session.reawaken", { sessionId: id, resume: claudeSessionId });
+    return live.get(id)!; // spawnCloudWorker set it
   };
 
   async function readJson(req: Request): Promise<any> {
@@ -582,30 +688,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const subscribers = new Set<(e: MaEvent, seq: number) => void>();
       const envTypeForKind = (env.config as { type?: string } | null)?.type;
       const kind = envTypeForKind === "bridge" ? "bridge" : envTypeForKind === "codex" ? "codex" : "cloud"; // for ma:sess + dispatch
-      // One event sink for both drivers: persist, advance status, fan out to SSE subscribers.
-      const makeSink = () => (e: MaEvent) => {
-        const terminal = e.type === "session.status_terminated";
-        if (terminal && terminatedSids.has(id)) return; // duplicate terminal (raced terminateLive) — drop
-        if (terminal) terminatedSids.add(id);
-        const seq = emit(id, e); // archive (assigns seq) + (redis) XADD Stream + PUBLISH wake
-        metrics.events_emitted++;
-        // Persist status transitions to the durable catalog too (not just the event log), so a
-        // restart's reconciliation sees the real last-known status — a cleanly-terminated session
-        // reloads as terminated (reconcile skips it, no duplicate terminal event) rather than as its
-        // stale create-time "idle". `obj` is the cached reference, so putSession is a cheap upsert.
-        if (e.type === "session.status_running") { obj.status = "running"; store.putSession(obj); }
-        // A requires_action is a status_idle sub-state (the session is blocked, not running); the
-        // catalog status stays "idle" — the distinction lives in the event's stop_reason.
-        if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
-        if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); claudeIdBySession.delete(id); if (redisOn()) void unmarkLive(id); }
-        if (redisOn()) void writeSessRecord(id, sessRecord(obj, kind)); // ma:sess mirror (additive, observability)
-        // Deliver locally when: no-redis (in-proc fanout is the delivery), OR terminal (the captured
-        // `subscribers` Set survives live.delete, so this closes local streams immediately without
-        // waiting on the pump — which can't reach a just-deleted live entry). Redis non-terminal events
-        // are delivered by the pump (produce→XADD→wake→pump→local Set), incl. same-replica.
-        if (terminal || !redisOn()) for (const s of subscribers) s(e, seq);
-        if (terminal) clearIdle(id); else armIdle(id); // idle-reclaim: any event resets, terminal clears
-      };
+      // One event sink for both drivers (persist, advance status, fan out to SSE): the buildServer-scope
+      // `sinkFor` factory, bound to this session's id/subscribers/obj/kind. S2 reawaken binds the same.
+      const makeSink = () => sinkFor(id, subscribers, obj, kind);
       // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
       // is identical for both paths; only where the turn actually runs differs.
       const envType = (env.config as { type?: string } | null)?.type;
@@ -675,11 +760,23 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "GET" && mm) {
       const sid = mm[1]; // capture: `mm` is a reassigned `let`, so narrowing is lost inside the async stream closure
       let l = live.get(sid);
-      if (!l) {
+      // Bind this stream to a `subscribers` Set + an `isRelay` flag rather than the `Live` entry directly:
+      // a HIBERNATED session (S2) is OUT of `live`, so its Set lives in the `hibernated` map — attaching
+      // there (not 404) means a client connecting DURING hibernation isn't lost, and the reawaken reuses
+      // the SAME Set object so this stream keeps receiving post-reawaken events.
+      let subs: Set<(e: MaEvent, seq: number) => void>;
+      let isRelay = false;
+      if (l) {
+        subs = l.subscribers;
+        isRelay = l.kind === "relay";
+      } else if (hibernated.has(sid)) {
+        subs = hibernated.get(sid)!.subscribers; // attach to the carried Set (SSE continuity through hibernation)
+      } else if (redisOn() && pump && (await isMarkedLive(sid))) {
         // Cross-replica subscribe: this replica doesn't own the session, but if it's marked live in
         // Redis, serve as a relay — the pump will feed its Stream events into these subscribers.
-        if (redisOn() && pump && (await isMarkedLive(sid))) { l = { kind: "relay", subscribers: new Set() }; live.set(sid, l); }
-        else return ERR(404, "not_found_error", "session not found");
+        const relay: Live = { kind: "relay", subscribers: new Set() }; live.set(sid, relay); subs = relay.subscribers; isRelay = true;
+      } else {
+        return ERR(404, "not_found_error", "session not found");
       }
       // Cap concurrent SSE subscribers to bound timer/connection pressure.
       if (metrics.sse_subscribers >= LIMITS.maxSse) return ERR(503, "overloaded_error", `SSE connection limit (${LIMITS.maxSse}) reached`);
@@ -701,10 +798,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             if (closed) return;
             closed = true;
             if (hb) clearInterval(hb);
-            l.subscribers.delete(push);
+            subs.delete(push);
             metrics.sse_subscribers--;
-            if (pump && l.subscribers.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
-            if (l.kind === "relay" && l.subscribers.size === 0) live.delete(sid); // GC the relay entry (non-owner has no other reason to keep it)
+            if (pump && subs.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
+            if (isRelay && subs.size === 0) live.delete(sid); // GC the relay entry (non-owner has no other reason to keep it)
             try { ctrl.close(); } catch {}
           };
           const send = (e: MaEvent, seq?: number) => {
@@ -719,7 +816,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             if (!ready) buf.push([e, seq]); else send(e, seq);
           };
           req.signal.addEventListener("abort", cleanup);
-          l.subscribers.add(push); // attach FIRST so live events buffer during the (possibly async) backfill
+          subs.add(push); // attach FIRST so live events buffer during the (possibly async) backfill
           metrics.sse_subscribers++;
 
           // Reconnect: EventSource echoes the last `id:` line as the Last-Event-ID header (also accept a
@@ -753,7 +850,27 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // Terminated/archived sessions answer 409 from the durable catalog even after their live entry
       // was reclaimed (live is freed on termination/archive to bound the session cap).
       if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
-      const l = live.get(mm[1]);
+      let l = live.get(mm[1]);
+      // S2 reawaken (#2): no live entry, but the session is HIBERNATED (the in-memory `hibernated` map)
+      // → re-spawn via `claude --resume` RIGHT HERE, SYNCHRONOUSLY (before the await readJson) so two
+      // concurrent inbounds can't double-spawn. Then fall through: live.get now returns the fresh cloud
+      // entry → deliver normally (no 404/409).
+      //   The `reconcileResumable` branch (persisted hibernated flag + claude_session_id, no in-memory
+      // entry) is the CROSS-RESTART path — FORWARD-WIRED for Task 4. It is dormant today: reconcileOnBoot
+      // (core/reconcile.ts, run at boot) still flips every non-terminal cloud orphan to `terminated`, so a
+      // hibernated session that survived a restart is already terminated → the 409 guard above fires first.
+      // Task 4 makes reconcileOnBoot hibernation-aware (preserve the flag + wire status idle), which
+      // activates this branch. Kept here (brief deliverable C) so Task 4 only touches reconcile.
+      if (!l && s) {
+        const hib = hibernated.get(mm[1]);
+        const rt = readRuntime(s);
+        const reconcileResumable = !!rt.hibernated && !!rt.claude_session_id; // s.status !== "terminated" already checked above
+        if (hib || reconcileResumable) {
+          const awoken = reawaken(mm[1], s, hib);
+          if (awoken instanceof Response) return awoken; // 503 at the live cap — honest, no over-fork
+          l = awoken;
+        }
+      }
       if (!l) return ERR(404, "not_found_error", "session not found");
       // A relay entry means this replica only mirrors the session's events (it's owned elsewhere) — it
       // can't drive it. Driving cross-replica is session-lifecycle (#3); the client must reach the owner.
