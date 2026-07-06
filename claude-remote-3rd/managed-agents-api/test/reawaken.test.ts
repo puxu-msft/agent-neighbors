@@ -1,8 +1,9 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildServer } from "../routes/server";
+import { Store } from "../core/store";
 
 // S2 Phase 3 — idle-reclaim HIBERNATES a resumable cloud session (a separate `hibernateLive`, NOT
 // terminate) and a subsequent inbound REAWAKENS it via `claude --resume`. These are server-level
@@ -14,6 +15,7 @@ const H = { "content-type": "application/json", "x-api-key": "sk-test", "anthrop
 const jsonOf = (r: Response) => r.json() as Promise<any>;
 const FAKE = ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`];
 const FAKE_ARGV = ["node", `${import.meta.dir}/fixtures/fake-claude-argv.mjs`];
+const FAKE_RESUME_MISS = ["node", `${import.meta.dir}/fixtures/fake-claude-resume-miss.mjs`];
 
 async function mkAgentEnv(app: ReturnType<typeof buildServer>, envConfig: Record<string, unknown> = { type: "cloud" }) {
   const agent = await jsonOf(await app.fetch(new Request("http://x/v1/agents", { method: "POST", headers: H, body: JSON.stringify({ name: "t", model: "claude-opus-4-8" }) })));
@@ -291,5 +293,175 @@ test("reawaken re-checks maxSessions and 503s at the cap (honest, not over-forki
   } finally {
     delete process.env.MA_IDLE_MS;
     delete process.env.MA_MAX_SESSIONS;
+  }
+});
+
+// ── S2 Task 4 ─────────────────────────────────────────────────────────────────────────────────────
+// Reconcile-hibernate (A/#5), the reconcileResumable dormant branch activating, A3f fresh-fallback
+// (B/#4b), and the N5 TTL sweep (C/#4). Seed helpers for the reconcile path (a cloud session with a
+// persisted ma:runtime.claude_session_id, as if it survived a restart).
+
+function seedCloudEnv(store: Store, id: string) {
+  store.putEnv({ type: "environment", id, name: "e", config: { type: "cloud" }, description: "", metadata: {}, created_at: "t", updated_at: "t", archived_at: null });
+}
+const baseAgent = () => ({ type: "agent" as const, id: "agent_1", name: "x", model: { id: "claude-opus-4-8", speed: "standard" as const }, version: 1, description: null, system: null, tools: [], skills: [], mcp_servers: [], multiagent: null });
+function seedResumableSession(store: Store, id: string, environment_id: string, claudeSessionId: string) {
+  store.putSession({ type: "session", id, title: null, status: "running", created_at: "t", updated_at: "t", archived_at: null, environment_id, agent: baseAgent(), resources: [], outcome_evaluations: [], stats: {}, usage: {}, vault_ids: [], metadata: { "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: null, spawn_mode: null, config_dir: null, mode: "inherit" }) } });
+}
+function seedPlainSession(store: Store, id: string, environment_id: string, status: "running" | "idle") {
+  store.putSession({ type: "session", id, title: null, status, created_at: "t", updated_at: "t", archived_at: null, environment_id, agent: baseAgent(), resources: [], outcome_evaluations: [], stats: {}, usage: {}, vault_ids: [], metadata: {} });
+}
+async function pollTerminated(app: ReturnType<typeof buildServer>, id: string, budgetMs = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    if ((await getSession(app, id)).status === "terminated") return;
+    if (Date.now() - t0 > budgetMs) throw new Error(`timeout waiting for ${id} to terminate`);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+async function pollEventType(app: ReturnType<typeof buildServer>, id: string, type: string, budgetMs = 3000) {
+  const t0 = Date.now();
+  for (;;) {
+    if ((await getEvents(app, id)).some((e: any) => e.type === type)) return;
+    if (Date.now() - t0 > budgetMs) throw new Error(`timeout waiting for event ${type}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+// (10) reconcile PRESERVES a resumable cloud orphan as hibernated (idle, flag set, no terminal event).
+test("reconcile PRESERVES a resumable cloud orphan as hibernated (idle, hibernated flag, no terminal)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rec-hib-"));
+  const seed = new Store(dir);
+  seedCloudEnv(seed, "env_c");
+  seedResumableSession(seed, "sess_r", "env_c", "SID-RESUME");
+  const app = buildServer({ claudeArgv: FAKE, salt: "rechib1", dataDir: dir }); // reconcile runs at boot
+  const s = await getSession(app, "sess_r");
+  expect(s.status).toBe("idle"); // preserved, NOT terminated
+  const rt = rtOf(s);
+  expect(rt.hibernated).toBe(true);
+  expect(typeof rt.hibernated_at).toBe("string");
+  expect((await getEvents(app, "sess_r")).map((e: any) => e.type)).not.toContain("session.status_terminated");
+});
+
+// (11) the DORMANT branch activates: a reconcile-hibernated session (no in-memory map entry, fresh Set)
+// reawakens on the first post-restart inbound.
+test("a reconcile-hibernated session REAWAKENS on the first post-restart inbound (dormant branch active)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rec-hib2-"));
+  const seed = new Store(dir);
+  seedCloudEnv(seed, "env_c");
+  seedResumableSession(seed, "sess_r2", "env_c", "SID2");
+  const app = buildServer({ claudeArgv: FAKE, salt: "rechib2", dataDir: dir });
+  expect(rtOf(await getSession(app, "sess_r2")).hibernated).toBe(true); // preserved by reconcile
+
+  const post = await app.fetch(new Request("http://x/v1/sessions/sess_r2/events", { method: "POST", headers: H, body: JSON.stringify({ events: [{ type: "user.message", content: [{ type: "text", text: "hi" }] }] }) }));
+  expect(post.status).toBe(200); // reawakened — neither 404 (no live) nor 409 (terminated)
+  const msgs = await pollAgentMessage(app, "sess_r2");
+  expect(msgs.some((e: any) => (e.content?.[0]?.text ?? "").includes("echo"))).toBe(true); // fresh worker ran
+  expect(rtOf(await getSession(app, "sess_r2")).hibernated).toBeFalsy(); // markAwake cleared it
+});
+
+// (12) reconcile TERMINATES a cloud orphan with NO resumable id — honest, never fake continuity.
+test("reconcile TERMINATES a cloud orphan with NO resumable claude_session_id (honest)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rec-hib3-"));
+  const seed = new Store(dir);
+  seedCloudEnv(seed, "env_c");
+  seedPlainSession(seed, "sess_p", "env_c", "running"); // no ma:runtime → not resumable
+  const app = buildServer({ claudeArgv: [], salt: "rechib3", dataDir: dir });
+  expect((await getSession(app, "sess_p")).status).toBe("terminated");
+  expect((await getEvents(app, "sess_p")).map((e: any) => e.type)).toContain("session.status_terminated");
+});
+
+// (13) MA_HIBERNATE=0: reconcile terminates even a resumable orphan (opt-out honest).
+test("reconcile with MA_HIBERNATE=0 TERMINATES even a resumable cloud orphan (opt-out)", async () => {
+  process.env.MA_HIBERNATE = "0";
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "rec-hib4-"));
+    const seed = new Store(dir);
+    seedCloudEnv(seed, "env_c");
+    seedResumableSession(seed, "sess_off", "env_c", "SIDOFF");
+    const app = buildServer({ claudeArgv: [], salt: "rechib4", dataDir: dir });
+    expect((await getSession(app, "sess_off")).status).toBe("terminated");
+  } finally {
+    delete process.env.MA_HIBERNATE;
+  }
+});
+
+// (14) A3f fresh-fallback: a reawaken `--resume` whose transcript is purged (fake writes "No conversation
+// found with session ID" to stderr + exits nonzero) re-spawns FRESH under the same id + emits an
+// observable session.reawaken_fresh — NEVER silently pretends continuity.
+test("A3f: a reawaken --resume miss re-spawns FRESH + emits session.reawaken_fresh (never silent)", async () => {
+  process.env.MA_IDLE_MS = "150";
+  try {
+    const app = buildServer({ claudeArgv: FAKE_RESUME_MISS, salt: "a3f", dataDir: mkdtempSync(join(tmpdir(), "a3f-")) });
+    const session = await mkSession(app, { claude_session_id: "PURGED" });
+    await new Promise((r) => setTimeout(r, 400)); // idle → hibernate
+    expect(rtOf(await getSession(app, session.id)).hibernated).toBe(true);
+
+    // Inbound → reawaken --resume → the child exits nonzero with the resume-miss signature → onResumeMiss.
+    const post = await app.fetch(new Request(`http://x/v1/sessions/${session.id}/events`, { method: "POST", headers: H, body: JSON.stringify({ events: [{ type: "user.message", content: [{ type: "text", text: "u1" }] }] }) }));
+    expect(post.status).toBe(200); // no 404/409 — the reawaken path took over
+
+    await pollEventType(app, session.id, "session.reawaken_fresh"); // observable: continuity was lost
+    expect(rtOf(await getSession(app, session.id)).hibernated).toBeFalsy(); // markAwake cleared it
+
+    // The FRESH worker (spawned --session-id, echoes) handles a NEW inbound.
+    const post2 = await app.fetch(new Request(`http://x/v1/sessions/${session.id}/events`, { method: "POST", headers: H, body: JSON.stringify({ events: [{ type: "user.message", content: [{ type: "text", text: "u2" }] }] }) }));
+    expect(post2.status).toBe(200);
+    const msgs = await pollAgentMessage(app, session.id);
+    expect(msgs.some((e: any) => (e.content?.[0]?.text ?? "").includes("echo:u2"))).toBe(true);
+  } finally {
+    delete process.env.MA_IDLE_MS;
+  }
+});
+
+// (15) N5 TTL sweep: a hibernated session past MA_HIBERNATE_TTL_MS is terminated FOR REAL + its
+// ma-derived <dataDir>/worker-config/<claude_session_id> transcript dir is removed.
+test("N5 TTL sweep terminates a hibernated session past its TTL + removes only the ma-derived dir", async () => {
+  process.env.MA_IDLE_MS = "120";
+  process.env.MA_WORKER_CONFIG_MODE = "isolated"; // → a persistent ma-derived config_dir is minted
+  process.env.MA_HIBERNATE_TTL_MS = "100";
+  process.env.MA_HIBERNATE_SWEEP_MS = "40";
+  try {
+    const dataDir = mkdtempSync(join(tmpdir(), "ttl-"));
+    const app = buildServer({ claudeArgv: FAKE, salt: "ttl1", dataDir });
+    const session = await mkSession(app, { claude_session_id: "TTLSESS" });
+    const workerDir = rtOf(await getSession(app, session.id)).config_dir;
+    expect(typeof workerDir).toBe("string");
+    expect(existsSync(workerDir)).toBe(true); // isolated mode minted the ma-derived transcript dir
+
+    await pollTerminated(app, session.id); // idle → hibernate (~120ms) → TTL (100ms) → sweep terminates
+    expect(existsSync(workerDir)).toBe(false); // the ma-derived dir was removed by the sweep
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_IDLE_MS;
+    delete process.env.MA_WORKER_CONFIG_MODE;
+    delete process.env.MA_HIBERNATE_TTL_MS;
+    delete process.env.MA_HIBERNATE_SWEEP_MS;
+  }
+});
+
+// (16) N5 TTL sweep NEVER removes an operator-supplied config_dir (only the ma-derived one).
+test("N5 TTL sweep does NOT remove an operator-supplied config_dir", async () => {
+  process.env.MA_IDLE_MS = "120";
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  process.env.MA_HIBERNATE_TTL_MS = "100";
+  process.env.MA_HIBERNATE_SWEEP_MS = "40";
+  try {
+    const dataDir = mkdtempSync(join(tmpdir(), "ttl2-"));
+    const operatorDir = mkdtempSync(join(tmpdir(), "op-cfg-"));
+    const app = buildServer({ claudeArgv: FAKE, salt: "ttl2", dataDir });
+    const agent = await jsonOf(await app.fetch(new Request("http://x/v1/agents", { method: "POST", headers: H, body: JSON.stringify({ name: "t", model: "claude-opus-4-8" }) })));
+    const env = await jsonOf(await app.fetch(new Request("http://x/v1/environments", { method: "POST", headers: H, body: JSON.stringify({ config: { type: "cloud", config_dir: operatorDir } }) })));
+    const session = await jsonOf(await app.fetch(new Request("http://x/v1/sessions", { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id, claude_session_id: "OPSESS" }) })));
+    expect(rtOf(await getSession(app, session.id)).config_dir).toBe(operatorDir); // operator's dir persisted
+
+    await pollTerminated(app, session.id); // hibernate → TTL sweep terminates
+    expect(existsSync(operatorDir)).toBe(true); // operator dir is NEVER removed (only the ma-derived one)
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_IDLE_MS;
+    delete process.env.MA_WORKER_CONFIG_MODE;
+    delete process.env.MA_HIBERNATE_TTL_MS;
+    delete process.env.MA_HIBERNATE_SWEEP_MS;
   }
 });

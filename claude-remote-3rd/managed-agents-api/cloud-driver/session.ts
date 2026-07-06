@@ -31,7 +31,18 @@ export type SessionOpts = {
    *  on a --resume of a missing transcript). Default/absent → stderr:"inherit" (byte-equivalent create
    *  path — the child's stderr flows to the parent and `lastStderr` stays empty). */
   captureStderr?: boolean;
+  /** S2 A3f resume-miss hook. When captureStderr is on AND the child exits NONZERO with the
+   *  "No conversation found with session ID" signature (a `claude --resume` of a purged transcript),
+   *  watchExit calls THIS instead of the generic fail()/session.error — the reawaken path re-spawns
+   *  FRESH (`--session-id <same id>`) + emits an observable session.reawaken_fresh, NEVER silently
+   *  pretending continuity. Any OTHER nonzero exit → normal fail(). Absent → all nonzero exits fail(). */
+  onResumeMiss?: () => void;
 };
+
+/** The stderr signature real claude prints on a `--resume` of a missing/purged transcript (H5-measured:
+ *  exit=1, "No conversation found with session ID: <id>"). A3f matches this to distinguish a lost
+ *  transcript (→ fresh re-spawn) from a generic worker failure (→ session.error). */
+const RESUME_MISS_RE = /No conversation found with session ID/;
 
 /** Cap on retained captured stderr (bytes-ish). claude's resume-miss error is tiny, but the field is
  *  bounded so a chatty child can't grow it unboundedly — we keep the TAIL (the most recent output). */
@@ -56,6 +67,10 @@ export class Session {
   private stopped = false;
   private terminated = false;
   private tornDown = false;
+  /** The stderr pump promise (only set when captureStderr is on). watchExit awaits it before
+   *  classifying a nonzero exit, so the full stderr TAIL is drained into `lastStderr` first (the
+   *  child's exit and the stderr EOF are separate events — without this the A3f match could race). */
+  private stderrDone?: Promise<void>;
   /** The child's captured stderr TAIL (only populated when opts.captureStderr is set; empty otherwise).
    *  A caller inspects it after a nonzero exit to classify the failure (S2 A3f resume-miss match). */
   lastStderr = "";
@@ -83,7 +98,7 @@ export class Session {
     const stderr: "pipe" | "inherit" = this.opts.captureStderr ? "pipe" : "inherit";
     this.child = Bun.spawn(this.opts.argv, { stdin: "pipe", stdout: "pipe", stderr, cwd: this.opts.cwd, env });
     this.pump().catch((err) => this.fail(String(err)));
-    if (this.opts.captureStderr) this.pumpStderr().catch(() => { /* best-effort capture; never crash the session */ });
+    if (this.opts.captureStderr) this.stderrDone = this.pumpStderr().catch(() => { /* best-effort capture; never crash the session */ });
     this.watchExit();
     if (this.opts.customTools?.length) this.registerCustomTools();
   }
@@ -104,9 +119,21 @@ export class Session {
 
   private async watchExit() {
     const code = await this.child!.exited;
+    // Drain the full stderr TAIL before classifying: the child's exit and its stderr EOF are distinct
+    // events, so without this the A3f resume-miss match could miss a still-buffered final chunk.
+    if (this.opts.captureStderr && this.stderrDone) await this.stderrDone;
     if (this.stopped || this.terminated) return;
-    if (code !== 0) this.fail(`claude exited with code ${code}`);
-    else this.terminate();
+    if (code !== 0) {
+      // A3f (#4b): a captureStderr session that exited nonzero with the resume-miss signature (the
+      // `--resume` transcript was purged) is NOT a generic failure — hand it to onResumeMiss so the
+      // reawaken path re-spawns FRESH + emits session.reawaken_fresh (never silently pretend
+      // continuity). Any other nonzero exit → normal fail()/session.error.
+      if (this.opts.captureStderr && this.opts.onResumeMiss && RESUME_MISS_RE.test(this.lastStderr)) {
+        this.opts.onResumeMiss();
+        return;
+      }
+      this.fail(`claude exited with code ${code}`);
+    } else this.terminate();
   }
 
   private async pump() {

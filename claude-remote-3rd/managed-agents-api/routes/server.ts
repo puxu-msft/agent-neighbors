@@ -10,7 +10,7 @@ import { readRuntime, markHibernated, markAwake } from "../core/runtime";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
@@ -140,9 +140,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   const sessRecord = (s: SessionObj, kind: string): SessRecord => ({
     status: s.status, kind, agent_id: s.agent?.id, environment_id: s.environment_id, created_at: s.created_at, updated_at: now(),
   });
+  // S2 hibernate is default-ON; MA_HIBERNATE=0 (or "false") opts out (byte-equivalent pre-S2 terminate).
+  // Read at decision time (not build) so it can gate per-decision without a rebuild. Hoisted above
+  // reconcile so boot reconciliation is hibernation-aware (preserves resumable cloud orphans as idle).
+  const hibernateEnabled = () => { const v = process.env.MA_HIBERNATE; return v !== "0" && v !== "false"; };
   // Boot reconciliation (P0-3): orphaned cloud sessions reloaded from disk have no live child;
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
-  const reconciledOrphans = reconcileOnBoot(store, { now, idGen: ids });
+  // S2 #5: when hibernate is on, a resumable cloud orphan (persisted claude_session_id) is PRESERVED
+  // as hibernated (wire status idle) instead — the POST-events reconcileResumable branch reawakens it.
+  const reconciledOrphans = reconcileOnBoot(store, { now, idGen: ids, hibernateEnabled: hibernateEnabled() });
   // Boot orphan sweep (closes a Task-2 Minor): a crashed process can leave per-session --mcp-config
   // temp files (ma-mcp-<uuid>.json, written by core/mcp-config.ts's toFile) behind. Remove any stale
   // ones on boot — best-effort, only that glob, errors ignored. Scoped to an explicit dataDir: that dir
@@ -242,9 +248,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     return s;
   };
-  // S2 hibernate is default-ON; MA_HIBERNATE=0 (or "false") opts out (byte-equivalent pre-S2 terminate).
-  // Read at reclaim time (not build) so it can gate per-decision without a rebuild.
-  const hibernateEnabled = () => { const v = process.env.MA_HIBERNATE; return v !== "0" && v !== "false"; };
+  // S2 hibernate is default-ON; MA_HIBERNATE=0 (or "false") opts out. `hibernateEnabled` is hoisted
+  // above the reconcile call (so boot reconciliation is hibernation-aware); this is its consumer.
   // Hibernate a LIVE cloud session: a DISTINCT, quiet teardown (NOT a terminateLive branch — that would
   // emit session.status_terminated (closing every SSE stream), add to terminatedSids, and flip store
   // status=terminated (→ POST-events 409), all of which defeat reawaken). Shares ONLY: stop the child,
@@ -287,6 +292,43 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     (t as { unref?: () => void }).unref?.(); // an idle session must not keep the process alive
     idleTimers.set(id, t);
   };
+
+  // S2 #4 — hibernation TTL sweep. A hibernated session lingers cheaply (no child), but its persisted
+  // transcript is not free forever. A periodic sweep terminates-FOR-REAL (via the hibernation-aware
+  // terminateLive) any session hibernated longer than MA_HIBERNATE_TTL_MS, and removes ONLY the
+  // ma-derived `<root>/worker-config/<claude_session_id>` transcript dir — NEVER an operator-supplied
+  // cfg.config_dir (which never equals the ma-derived path) and NEVER ~/.claude (inherit mode persists
+  // config_dir=null → skipped). It scans the STORE (not just the in-memory `hibernated` map), so a
+  // reconcile-hibernated session that survived a restart (persisted hibernated_at, no map entry) is
+  // swept too. hibernated_at is the TTL clock (Task 3 sets it on hibernate; reconcile preserves it).
+  const maWorkerRoot = opts.dataDir ?? join(process.cwd(), ".ma-worker-config"); // mirror resolveWorkerConfigDir
+  const maDerivedConfigDir = (claudeSessionId: string) => join(maWorkerRoot, "worker-config", claudeSessionId);
+  const hibernateTtlMs = () => { const n = Number(process.env.MA_HIBERNATE_TTL_MS); return Number.isFinite(n) && n > 0 ? n : 24 * 60 * 60 * 1000; };
+  const hibernateSweepMs = () => { const n = Number(process.env.MA_HIBERNATE_SWEEP_MS); return Number.isFinite(n) && n > 0 ? n : 5 * 60 * 1000; };
+  const sweepHibernated = (): void => {
+    const ttl = hibernateTtlMs();
+    const nowMs = Date.now();
+    for (const s of store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 })) {
+      if (s.status === "terminated") continue;
+      const rt = readRuntime(s);
+      if (!rt.hibernated || !rt.hibernated_at) continue; // only hibernated sessions are TTL-swept
+      const hibAt = Date.parse(rt.hibernated_at);
+      if (!Number.isFinite(hibAt) || nowMs - hibAt < ttl) continue; // still within TTL (or unparseable → leave)
+      log.info("session.hibernate_ttl_sweep", { sessionId: s.id, hibernated_at: rt.hibernated_at, ttl_ms: ttl });
+      terminateLive(s.id); // terminate FOR REAL (hibernation-aware: drains a carried Set if in the map)
+      // Remove ONLY the ma-minted transcript dir. Guard: rm iff the persisted config_dir equals the
+      // path resolveWorkerConfigDir would have minted — an operator dir differs, inherit is null → both skip.
+      if (rt.config_dir && rt.claude_session_id && rt.config_dir === maDerivedConfigDir(rt.claude_session_id)) {
+        try { rmSync(rt.config_dir, { recursive: true, force: true }); } catch { /* already gone / racing — ignore */ }
+      }
+    }
+  };
+  // Start the periodic sweep only when hibernate is enabled (otherwise nothing ever hibernates). Unref'd
+  // so it never holds the process alive; cleared on shutdown. Cadence MA_HIBERNATE_SWEEP_MS (default 5m).
+  const sweepTimer = hibernateEnabled()
+    ? setInterval(() => { try { sweepHibernated(); } catch (err) { log.error("hibernate.sweep_error", { err: String(err) }); } }, hibernateSweepMs())
+    : undefined;
+  (sweepTimer as { unref?: () => void } | undefined)?.unref?.();
 
   // C2: observe shared codex-connection death. The app-server can die under all
   // live codex sessions at once; nothing else notices (reconcile only helps on
@@ -391,6 +433,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     subscribers: Set<(e: MaEvent, seq: number) => void>; // REUSE this Set (SSE continuity) — never mint fresh
     makeSink: () => (e: MaEvent) => void;                // the caller builds makeSink closing over `subscribers`
     resume: boolean;                  // false = create (--session-id), true = reawaken (--resume)
+    captureStderr?: boolean;          // S2 A3f: only the reawaken spawn pipes stderr (to match a --resume miss)
+    onResumeMiss?: () => void;        // S2 A3f: reawaken passes the fresh-fallback hook (see reawaken)
   }): void => {
     const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
     const mcpDir = opts.dataDir ?? tmpdir();
@@ -420,7 +464,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const onTeardown = mcpConfigPath !== undefined
       ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
       : undefined;
-    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown });
+    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss });
     session.start();
     live.set(id, { kind: "cloud", session, subscribers });
     claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
@@ -473,10 +517,33 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const configDir = rt.config_dir ?? undefined; // PERSISTED resolved dir (null in inherit → undefined)
     const subscribers = hib?.subscribers ?? new Set<(e: MaEvent, seq: number) => void>(); // reuse the carried Set (SSE continuity)
     const awake = markAwake(obj); // clear the hibernate marker; the re-spawned sink persists from this obj
+    // A3f (#4b) fresh-fallback: if the `--resume` child dies with the "No conversation found" signature
+    // (the transcript was purged/lost), we must NOT silently pretend continuity. Re-spawn FRESH under
+    // the SAME MA + claude session id (resume:false → `--session-id <same id>`, a NEW transcript) reusing
+    // the SAME subscribers Set, and emit an observable session.reawaken_fresh so a client sees continuity
+    // was lost. Fired from the resume child's watchExit (captureStderr path). Any OTHER nonzero exit →
+    // normal session.error. NOTE: the inbound that triggered this reawaken was delivered to the (now dead)
+    // resume child and is NOT replayed to the fresh worker — the reawaken_fresh signal tells the client to
+    // resend (a rare purged-transcript edge; honest over a silent partial continuity).
+    const onResumeMiss = () => {
+      const dead = live.get(id); // the dead --resume Session — stop() fires its teardown (unlink mcp temp)
+      if (dead?.kind === "cloud") { try { dead.session.stop(); } catch { /* best-effort */ } }
+      log.warn("session.reawaken_fresh", { sessionId: id, claude_session_id: claudeSessionId });
+      const ev: MaEvent = { id: ids("sevt"), type: "session.reawaken_fresh", processed_at: now() };
+      const seq = emit(id, ev); // archive + (redis) XADD + PUBLISH so subscribers observe the lost continuity
+      metrics.events_emitted++;
+      if (!redisOn()) for (const sub of subscribers) sub(ev, seq); // redis: the pump delivers (incl. cross-replica)
+      spawnCloudWorker({
+        id, claudeSessionId, agentSnapshot: awake.agent, cfg, mode, configDir,
+        customTools: opts.customTools, obj: awake, subscribers,
+        makeSink: () => sinkFor(id, subscribers, awake, "cloud"), resume: false, // FRESH: --session-id <same id>
+      });
+    };
     spawnCloudWorker({
       id, claudeSessionId, agentSnapshot: awake.agent, cfg, mode, configDir,
       customTools: opts.customTools, obj: awake, subscribers,
       makeSink: () => sinkFor(id, subscribers, awake, "cloud"), resume: true, // --resume <claude_session_id>
+      captureStderr: true, onResumeMiss, // A3f: pipe stderr so a resume-miss is caught + handled fresh
     });
     store.putSession(awake);
     hibernated.delete(id);
@@ -920,6 +987,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // kill it would defeat reclaim. Catalog is persisted synchronously, so no flush is needed.
   const shutdown = async () => {
     codexShutdown = true; // stop any in-flight/future respawn (a death after this must not restart)
+    if (sweepTimer) clearInterval(sweepTimer); // stop the hibernation TTL sweep
     for (const l of live.values()) {
       if (l.kind === "cloud") { try { l.session.stop(); } catch { /* best-effort */ } }
       // SSE subscribers are not closed here: each stream's own abort/terminate listener runs cleanup.
