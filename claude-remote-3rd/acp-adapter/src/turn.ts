@@ -6,7 +6,7 @@ import type {
 import type { SessionState } from "./reducer/state.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { toResponseUsage } from "./reducer/usage.ts";
-import type { SdkMessage, TurnSettle } from "./reducer/types.ts";
+import type { ReduceResult, SdkMessage, TurnSettle } from "./reducer/types.ts";
 import {
   buildPermissionRequest,
   mapPermissionOutcome,
@@ -24,6 +24,25 @@ export interface TurnConnection {
 }
 
 /**
+ * Send one reduced message's ACP output over the connection: the `session/update`
+ * frames plus any Tier-3 `_claude/event` notifications. Shared by the per-prompt
+ * `driveTurn` (below) and the long-lived consumer (src/consumer.ts) so both use one
+ * I/O mapping. The reducer holds all mapping logic; this is just the I/O.
+ */
+export async function applyReduceResult(
+  connection: TurnConnection,
+  sessionId: string,
+  result: ReduceResult,
+): Promise<void> {
+  for (const frame of result.frames) {
+    await connection.sessionUpdate({ sessionId, update: frame });
+  }
+  for (const event of result.events ?? []) {
+    await connection.notify("_claude/event", { sessionId, event });
+  }
+}
+
+/**
  * Drive one prompt turn: fold each SDK message through the reducer and send the
  * resulting ACP frames over the connection (plus Tier-3 `_claude/event`
  * notifications), returning the settle (stopReason + neutral usage). The reducer
@@ -38,12 +57,7 @@ export async function driveTurn(
   let settle: TurnSettle | undefined;
   for await (const msg of messages) {
     const result = reduce(state, msg);
-    for (const frame of result.frames) {
-      await connection.sessionUpdate({ sessionId, update: frame });
-    }
-    for (const event of result.events ?? []) {
-      await connection.notify("_claude/event", { sessionId, event });
-    }
+    await applyReduceResult(connection, sessionId, result);
     if (result.settle) {
       settle = result.settle;
     }
