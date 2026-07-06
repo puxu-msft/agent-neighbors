@@ -23,6 +23,17 @@ Both passed an independent adversarial review to consensus. The new session star
 
 **Phase B 预热件已落地(提交 `f96b6f4`)。** 两个零耦合、golden 安全的积木已在 `main`,测试可达但**未接进 `prompt()`**,新会话应**直接复用、不要重建**:`src/reducer/state.ts` 的 `resetTurnScratch`(C3 per-turn 白名单,逐字段对 `reduce.ts` 核实过,4 个单测)、`src/pushable.ts` 的 `Pushable<T>`(流式输入桥,从 stock 移植极简版,7 个单测)。二者均过独立对抗复审至共识。新会话从 **consumer**(`createSessionQuery` + `runConsumer` + 可编程 fake)起步,这两个拿来即用。
 
+**Phase B-main landed (commit `bbb5e92`) — the consumer + contract suite are DONE, test-reachable, NOT wired into prompt().** `src/consumer.ts` = `createSessionRuntime(deps)`: owns one query() lifecycle over an injectable `QueryFactory`; lazy query creation on first submit (D6), a `Pushable` input, turn correlation off the raw echo, settle-at-result gated on `!cancelled`, cancel via interrupt + 30s backstop, husk-guard, process-death reaping. Turns SERIALIZED (D3). `src/turn.ts` gained a shared `applyReduceResult` (driveTurn delegates to it). `test/consumer.test.ts` = 21 contract tests over a programmable adversarial fake. Reviewed by **three** independent adversarial rounds to consensus — key design decisions that came out of review (KEEP THEM in the cutover):
+- **Orphan bookkeeping lives at the RESULT SITE, not in `ensureActiveTurn`** (an empty-queue short-circuit there leaked the count → hang). `pendingOrphanResults` is decremented when the orphan result is seen.
+- **Every path that does NOT settle a turn with a result MUST `resetTurnScratch(state)`** — `reduce()` folds usage into the shared `state.accumulated`, so an unattributed (orphan / consumed-cancelled / stray) result would otherwise leak usage into a later echo-less turn.
+- Result→turn correlation is purely positional (results carry no promptUuid); it is correct **only** under the SDK's single ordered FIFO stream. Cross-turn handoff / an orphan arriving after the next turn's echo is provably-unreachable there and is explicitly **Phase E**.
+
+**Phase B-main 已落地(提交 `bbb5e92`)—— consumer + 契约套件完成、测试可达、未接进 `prompt()`。** `src/consumer.ts` 的 `createSessionRuntime`(见上英文);turn.ts 抽出共享 `applyReduceResult`;21 个契约测试跑可编程对抗 fake;过**三轮**独立对抗复审至共识。复审定的关键设计(cutover 时保留):orphan 计数在 **result 现场**递减(放 `ensureActiveTurn` 会因空队列短路泄漏→挂起);**任何不结算 turn 的 result 路径都必须 `resetTurnScratch`**(否则 orphan/consumed-cancelled/stray 的用量泄漏给下一 echo-less 轮);result→turn 相关是纯位置式(result 无 promptUuid),仅在 SDK 单条有序 FIFO 流下正确,跨轮/迟到 orphan 不可达、属 **Phase E**。
+
+**新会话从 Phase C(cutover)起步。** 待解设计点:`createSessionRuntime` 是写给 **local** Agent SDK 长命 query 的;而现有 `Driver` 接口(`runTurn` per-turn)同时服务 local 与 **Managed-Agents**(MA)后端。Cutover 时须决定二者如何共存 —— 长命 consumer 走 local 路径,MA 保留 per-turn `runTurn` 模型;`session.ts` 的 `prompt/cancel` 按后端分派。这是 Phase C 的头一个决策,plan-of-record 未显式覆盖(MA driver 是 plan 之后加的)。
+
+**A NEW SESSION STARTS AT PHASE C (the cutover).** Open design point: `createSessionRuntime` is written for the **local** Agent SDK's long-lived query, but the existing `Driver` seam (`runTurn`, per-turn) serves BOTH the local backend AND the **Managed-Agents** (MA) backend. The cutover must decide how they coexist — the long-lived consumer is a local-path concern; MA keeps its per-turn `runTurn` model; `session.ts`'s `prompt/cancel` dispatch by backend. This is Phase C's first decision; the plan-of-record does not cover it (the MA driver landed after the plan).
+
 ---
 
 ## Paste-ready kick-off prompt / 可粘贴的 kick-off 提示词
