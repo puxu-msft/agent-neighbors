@@ -16,6 +16,13 @@ long-lived consumer rewrite) remain** — that is what the new session does.
 
 **Phase A 已完成、在 `main`**(提交 `2810205`):富 per-session `MessageIndex`(记录**全部 id**——user + assistant uuid、role-tagged、有序,来自 `getSessionMessages`)已在**当前 per-prompt 模型**交付,行为零变化,118 测试绿,经 mutation 验证。剩 **B–E(长命 consumer 重写)** —— 新会话做这个。
 
+**Phase B prewarm landed (commit `f96b6f4`).** Two zero-coupling, golden-safe building blocks for Phase B are already on `main`, test-reachable but NOT wired into `prompt()` — the new session must **REUSE them, not rebuild them**:
+- `resetTurnScratch(state)` in `src/reducer/state.ts` — the C3 per-turn allowlist (resets the usage accumulators + stopReason; never touches the mid-message echo scratch or cross-turn maps). Allowlist verified field-by-field against `reduce.ts`; 4 unit tests in `test/state.test.ts`.
+- `Pushable<T>` in `src/pushable.ts` — the streaming-input bridge (a session's prompts push onto it, the long-lived `query()` drains it via `for await`). Ported minimal from stock `utils.ts`, kept deliberately tiny (post-`end()` push ignored); 7 unit tests in `test/pushable.test.ts`.
+Both passed an independent adversarial review to consensus. The new session starts at the **consumer** (`createSessionQuery` + `runConsumer` + the programmable fake), using these two as-is.
+
+**Phase B 预热件已落地(提交 `f96b6f4`)。** 两个零耦合、golden 安全的积木已在 `main`,测试可达但**未接进 `prompt()`**,新会话应**直接复用、不要重建**:`src/reducer/state.ts` 的 `resetTurnScratch`(C3 per-turn 白名单,逐字段对 `reduce.ts` 核实过,4 个单测)、`src/pushable.ts` 的 `Pushable<T>`(流式输入桥,从 stock 移植极简版,7 个单测)。二者均过独立对抗复审至共识。新会话从 **consumer**(`createSessionQuery` + `runConsumer` + 可编程 fake)起步,这两个拿来即用。
+
 ---
 
 ## Paste-ready kick-off prompt / 可粘贴的 kick-off 提示词
@@ -78,7 +85,9 @@ CONSUMER-CORRECTNESS INVARIANTS (the only safety net — the live path is NOT in
     contextWindowSize/cwd.
 
 TASK — do Phase B FIRST (per the plan), then C, then D:
-  - PHASE B: build the FULL consumer (createSessionQuery + a Pushable + runConsumer/ensureConsumer +
+  - PHASE B: **`Pushable` (src/pushable.ts) + `resetTurnScratch` (src/reducer/state.ts) already
+     landed in commit `f96b6f4` — REUSE them, do NOT rebuild.** Build the FULL consumer
+     (createSessionQuery + the existing `Pushable` + runConsumer/ensureConsumer +
     turn-correlation + cancel + closeQueryStream/teardownSession + the live message index) AND its
     COMPLETE programmable-fake contract suite — test-reachable but NOT yet wired into prompt(). The
     fake must be PROGRAMMABLE to emit ADVERSARIAL interleavings (echo-after-result, mid-message echo,
