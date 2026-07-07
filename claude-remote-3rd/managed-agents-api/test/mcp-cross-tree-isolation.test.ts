@@ -45,6 +45,9 @@ const MINIMAL_ARGS: Record<string, (sessionId: string) => Record<string, unknown
 
 // ─────────────────────────── 3. the DURABLE lint (the key long-term feature) ───────────────────────────
 
+/** The current drive tools, asserted as a FLOOR (subset), NOT a frozen exact list — see the sanity note below. */
+const CORE_DRIVE_TOOLS = ["archive", "interrupt", "respond", "send", "send_and_wait", "tail_events"] as const;
+
 /** Drive-tool names in `driveNames` that have no entry in `argKeys` (uncovered by the sweep). */
 function uncoveredDriveTools(driveNames: string[], argKeys: string[]): string[] {
   return driveNames.filter((n) => !argKeys.includes(n));
@@ -57,9 +60,16 @@ function staleArgKeys(driveNames: string[], argKeys: string[]): string[] {
 test("lint: the registry-derived drive-tool set EQUALS the minimal-args map keys — a NEW drive tool cannot ship un-isolation-tested", () => {
   const argKeys = Object.keys(MINIMAL_ARGS).sort();
 
-  // Sanity: we actually derived the expected 6 current drive tools from the registry (not an empty set from
-  // a mis-shaped introspection).
-  expect(DRIVE_TOOLS).toEqual(["archive", "interrupt", "respond", "send", "send_and_wait", "tail_events"]);
+  // Sanity tripwire (NOT a second maintenance point): assert the introspection produced a NON-EMPTY set that
+  // is a SUPERSET of the known CORE drive tools (a floor), rather than pinning an EXACT frozen list. This
+  // still catches a mis-shaped/empty introspection (e.g. the `session_id.required` filter silently matching
+  // nothing) — but a legit NEW drive tool needs only its MINIMAL_ARGS entry (below); it does NOT also have to
+  // be added here. The set-equality lint (derived == MINIMAL_ARGS keys) remains the SINGLE place that bites on
+  // an unlisted tool.
+  expect(DRIVE_TOOLS.length).toBeGreaterThan(0);
+  for (const core of CORE_DRIVE_TOOLS) {
+    expect(DRIVE_TOOLS, `CORE drive tool "${core}" vanished from the registry introspection — the derivation is mis-shaped`).toContain(core);
+  }
 
   // Forward: every derived drive tool has a table entry. If a NEW required-`session_id` tool is added to the
   // registry without an entry here, THIS assertion fails with the offending name — the architectural guard.
@@ -143,6 +153,19 @@ test("cross-tree sweep: a tree-T worker calling EVERY drive tool on a tree-U ses
     expect(T).not.toBe(U);
     const tokenA = app.mcp.workerTokens.mint("worker-A", 1, T);
     const a = await connect(base, "worker-A", tokenA);
+
+    // POSITIVE CONTROL (mirrors 4b's owner-drives-own-session control on the per-TREE axis): give worker A a
+    // REAL in-tree session and prove it CAN drive it. A spawn_peers D → D INHERITS tree T ("tree-T-iso"), so
+    // A's per-tree ALLOW path is positively exercised. Without this, tree-T-iso has NO session in it, the
+    // worker's ALLOW branch is never hit, and a regressed per-tree guard (worker misclassified as operator, or
+    // all worker drives denied) would still yield not_found on C below → 4a would FALSE-PASS. Asserting the
+    // in-tree drive SUCCEEDS proves the subsequent cross-tree not_found is a per-tree SCOPE rejection, not an
+    // unrelated/blanket denial.
+    const D = (await callJson(a.client, "spawn_peer")).session_id as string;
+    expect(treeIdOf(app, D)).toBe(T); // worker spawn INHERITS the caller's tree
+    const okIn = await callJson(a.client, "send_and_wait", { session_id: D, text: "worker-ok" });
+    expect(okIn.status).toBe("idle");
+    expect(okIn.text).toBe("echo:worker-ok"); // worker's own per-tree ALLOW path works
 
     // THE SWEEP: every registry-derived drive tool, called by the cross-tree worker on C → uniform not_found.
     for (const tool of DRIVE_TOOLS) {
