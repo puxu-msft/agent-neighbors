@@ -1,64 +1,48 @@
-# claude-acp — enhanced ACP agent/server for Claude
+# claude-acp — enhanced ACP agent/server for Claude / 面向 Claude 的增强型 ACP 智能体/服务器
 
-A fully-featured **Agent Client Protocol** agent that drives Claude Code, built to be *richer and
-more faithful* than the official lossy adapter — surfacing the Claude-specific information (cost,
-cache tokens, per-model usage, dropped `system` subtypes, hook lifecycle, subagent reasoning, …)
-that the stock `@agentclientprotocol/claude-agent-acp` discards, while staying ACP-compatible for
-neutral clients via `_meta`.
+A fully-featured **Agent Client Protocol** agent that drives Claude Code, built to be *richer and more faithful* than the official lossy adapter — surfacing the Claude-specific information (cost, cache tokens, per-model usage, dropped `system` subtypes, hook lifecycle, subagent reasoning, …) that the stock `@agentclientprotocol/claude-agent-acp` discards, while staying ACP-compatible for neutral clients via `_meta`.
 
-> **Status:** **v1 implemented** — Stages 0–3 + 8 have landed (forked reducer mapping core + baseline
-> parity, rich usage/cost `_meta` + reference helper, events/tool-kinds/data-loss, and the v1 release
-> close: neutral-client compat, drift guard, LICENSE/NOTICE, `bunx` packaging). v1 = "the faithful
-> adapter": a **forked**, more-faithful stdio agent with a **reference client helper** that consumes
-> the `_meta`. Stages 3.1 (structured content via `_meta`) and 3.2 (native ACP
-> ContentBlocks) have also landed. **Form C (the Managed-Agents execution backend) has shipped** — the
-> agent can drive a self-hosted `/v1/sessions` backend via `CLAUDE_ACP_BACKEND=managed-agents` (see Usage
-> + ADR-021/022). **Server mode (Stage 7) has shipped** — a long-lived multi-connection listener at
-> transport parity across stdio / ws / http (`CLAUDE_ACP_MODE=server`; bearer auth + per-session
-> isolation + a cross-connection session registry; see below + [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md)).
-> Remaining v2: governance / telemetry-audit / the Form-B shim. Implementation follows
-> [`docs/plan.md`](docs/plan.md#mvp-cut-decided). **Governance slice 1 (the middleware pipeline +
-> telemetry sink) has shipped** — an async capability-tiered pipeline with a content-free per-turn
-> telemetry stage over an OTEL/HTTP sink (operator-locked, fail-open, flush-on-shutdown;
-> `CLAUDE_ACP_TELEMETRY=server|all` + a sink endpoint; see
-> [`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md)).
+一个功能完备的 **Agent Client Protocol（ACP）** 智能体，驱动 Claude Code，力求比官方那个有损适配器**更丰富、更忠实**——把官方 `@agentclientprotocol/claude-agent-acp` 丢弃的 Claude 专有信息（成本、缓存 token、按模型用量、被丢弃的 `system` 子类型、钩子生命周期、子智能体推理……）重新呈现出来，同时通过 `_meta` 对中立客户端保持 ACP 兼容。
 
-## Why
+> **Status:** the faithful **v1 adapter** is feature-complete, and the **v2** surfaces — the multi-connection WS/HTTP server and governance telemetry — are in. Everything it does (the `_meta` enrichment, the transports, the execution backends, turn control, web search) is described section by section below. The remaining v2 work is the Form-B `CLAUDE_CODE_EXECUTABLE` shim and the deeper governance tiers (permission policy / budget / redaction). Stage roadmap: [`docs/plan.md`](docs/plan.md); dated delivery history: [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
 
-The official adapter is a *lowest-common-denominator* translator (see
-[`docs/official-adapter-analysis.md`](docs/official-adapter-analysis.md)): correct ACP, but it
-no-ops a set of Claude-specific richness classes (one `// Todo: process via status api` comment
-covers 5 of them; others are uncommented no-ops). Our reverse-engineering of the Agent-SDK↔binary
-protocol tells us *exactly* what is dropped, which parts are recoverable from the local wire, and how
-to encode them. The fix is a **fork of the stock mapping core** (wrapping can't fix native fields
-like the gated cost). Two seams the official code leaves open also enable the v2 directions:
+> **状态：** 忠实的 **v1 适配器**功能完备，**v2** 的两个面——多连接 WS/HTTP 服务器与治理遥测——也已具备。它所做的一切（`_meta` 增强信息、各种传输、执行后端、轮次控制、联网搜索）都由下文逐节描述。v2 尚余的是 Form-B 的 `CLAUDE_CODE_EXECUTABLE` shim 与更深的治理层（权限策略/预算/脱敏）。阶段路线图见 [`docs/plan.md`](docs/plan.md)；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
-- it spawns the binary via `pathToClaudeCodeExecutable: $CLAUDE_CODE_EXECUTABLE ?? claudeCliPath()`
-  → a **stream-json shim** can sit underneath it;
-- it exports its internals as a library (`runAcp`, `ClaudeAcpAgent`, `toAcpNotifications`) and has
-  an `emitRawSDKMessages` escape hatch + `_meta.claudeCode.options` passthrough → a **fork/extend**
-  path is clean.
+## Why / 为什么
 
-See [`docs/design.md`](docs/design.md) for the two delivery forms (A: drop-in enriched agent /
-B: invisible `CLAUDE_CODE_EXECUTABLE` shim) and the recommended hybrid.
+The official adapter is a *lowest-common-denominator* translator (see [`docs/official-adapter-analysis.md`](docs/official-adapter-analysis.md)): correct ACP, but it no-ops a set of Claude-specific richness classes (one `// Todo: process via status api` comment covers 5 of them; others are uncommented no-ops). Our reverse-engineering of the Agent-SDK↔binary protocol tells us *exactly* what is dropped, which parts are recoverable from the local wire, and how to encode them. The fix is a **fork of the stock mapping core** (wrapping can't fix native fields like the gated cost). Two seams the official code leaves open also enable the v2 directions:
 
-## Foundations (referenced, not duplicated)
+官方适配器是个**最小公约数**翻译器（见 [`docs/official-adapter-analysis.md`](docs/official-adapter-analysis.md)）：ACP 本身是对的，但它把一批 Claude 专有的富信息类当作 no-op 丢弃（一句 `// Todo: process via status api` 注释就盖过其中 5 类；另有几类是无注释的 no-op）。我们对 Agent-SDK↔二进制协议的逆向**精确地**告诉我们哪些被丢、哪些能从本地线上恢复、以及如何编码。修复之道是 **fork 官方映射内核**（包裹式封装修不了被门控的成本这类原生字段）。官方代码留下的两个接缝也让 v2 的方向成为可能：
 
-The reverse-engineering this builds on lives in [`../../exp/cc-internals/`](../../exp/cc-internals/) (the
-RE archive — kept there, per separation of "research" vs "product"):
+- it spawns the binary via `pathToClaudeCodeExecutable: $CLAUDE_CODE_EXECUTABLE ?? claudeCliPath()` → a **stream-json shim** can sit underneath it;
+- it exports its internals as a library (`runAcp`, `ClaudeAcpAgent`, `toAcpNotifications`) and has an `emitRawSDKMessages` escape hatch + `_meta.claudeCode.options` passthrough → a **fork/extend** path is clean.
 
-- [`../../exp/cc-internals/reports/agent-sdk-protocol.md`](../../exp/cc-internals/reports/agent-sdk-protocol.md)
-  — the complete Agent-SDK↔binary stream-json wire protocol (data + control plane).
-- [`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md)
-  — how ACP relates to that protocol (concept mapping, the stacking architecture).
-- [`../../exp/cc-internals/tools/proto-sniff.mjs`](../../exp/cc-internals/tools/proto-sniff.mjs),
-  [`cli-proxy.mjs`](../../exp/cc-internals/tools/cli-proxy.mjs) — the stdio-tee/sniffer tools the
-  shim form reuses.
+- 它经 `pathToClaudeCodeExecutable: $CLAUDE_CODE_EXECUTABLE ?? claudeCliPath()` 拉起二进制 → 一个 **stream-json shim** 可以垫在它下面；
+- 它把内部件当库导出（`runAcp`、`ClaudeAcpAgent`、`toAcpNotifications`），还有 `emitRawSDKMessages` 逃生口 + `_meta.claudeCode.options` 透传 → 一条 **fork/扩展** 路径很干净。
 
-Reference material (local-only, git-ignored): the official adapter source in
-`../../refs/claude-agent-acp/` and the binary extract in `../../refs/claude-code-2.1.175/`.
+See [`docs/design.md`](docs/design.md) for the two delivery forms (A: drop-in enriched agent / B: invisible `CLAUDE_CODE_EXECUTABLE` shim) and the recommended hybrid.
 
-## Layout
+两种交付形态（A：即插即用的增强智能体/B：隐形的 `CLAUDE_CODE_EXECUTABLE` shim）以及推荐的混合方案见 [`docs/design.md`](docs/design.md)。
+
+## Foundations (referenced, not duplicated) / 基础素材（引用，不重复）
+
+The reverse-engineering this builds on lives in [`../../exp/cc-internals/`](../../exp/cc-internals/) (the RE archive — kept there, per separation of "research" vs "product"):
+
+本项目所依赖的逆向工程成果存放在 [`../../exp/cc-internals/`](../../exp/cc-internals/)（RE 归档——按「研究」与「产品」分离原则留在那里）：
+
+- [`../../exp/cc-internals/reports/agent-sdk-protocol.md`](../../exp/cc-internals/reports/agent-sdk-protocol.md) — the complete Agent-SDK↔binary stream-json wire protocol (data + control plane).
+- [`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md) — how ACP relates to that protocol (concept mapping, the stacking architecture).
+- [`../../exp/cc-internals/tools/proto-sniff.mjs`](../../exp/cc-internals/tools/proto-sniff.mjs), [`cli-proxy.mjs`](../../exp/cc-internals/tools/cli-proxy.mjs) — the stdio-tee/sniffer tools the shim form reuses.
+
+- [`../../exp/cc-internals/reports/agent-sdk-protocol.md`](../../exp/cc-internals/reports/agent-sdk-protocol.md) — 完整的 Agent-SDK↔二进制 stream-json 线上协议（数据面 + 控制面）。
+- [`../../exp/cc-internals/reports/acp-relationship.md`](../../exp/cc-internals/reports/acp-relationship.md) — ACP 与该协议的关系（概念映射、分层堆叠架构）。
+- [`../../exp/cc-internals/tools/proto-sniff.mjs`](../../exp/cc-internals/tools/proto-sniff.mjs)、[`cli-proxy.mjs`](../../exp/cc-internals/tools/cli-proxy.mjs) — shim 形态复用的 stdio-tee/嗅探工具。
+
+Reference material (local-only, git-ignored): the official adapter source in `../../refs/claude-agent-acp/` and the binary extract in `../../refs/claude-code-2.1.175/`.
+
+参考素材（仅本地、被 git 忽略）：官方适配器源码在 `../../refs/claude-agent-acp/`，二进制抽取件在 `../../refs/claude-code-2.1.175/`。
+
+## Layout / 目录结构
 
 ```
 docs/
@@ -68,6 +52,7 @@ docs/
   enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
   spec.md                        detailed spec of the enhanced agent/server
   plan.md                        multi-stage implementation plan (v1 = faithful adapter; v2 deferred)
+  CHANGELOG.md                   dated delivery timeline (which milestone/phase landed when, + commits)
   implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
 poc/                             validating experiment (run stock adapter via ACP + shim)
 src/                             implementation: index.ts (stdio entry) · serve.ts (ACP wiring) ·
@@ -83,37 +68,37 @@ docs/adr/                        architecture decision records (0001 = fork the 
 exp/                             preserved PoCs (re-runnable; not shipped) — e.g. stage-3.2 native blocks
 ```
 
-## Usage
+## Usage / 用法
 
 Run the agent (a stdio ACP agent over Bun):
+
+运行智能体（一个跑在 Bun 上的 stdio ACP 智能体）：
 
 ```sh
 bunx claude-acp        # or, from a checkout: bun src/index.ts
 ```
 
-Point any ACP client at that command. **Neutral clients (e.g. Zed)** need zero
-configuration beyond the command — configure it as the Claude agent and standard
-ACP works; the `_meta.claudeCode` enrichment is ignored harmlessly. Example Zed
-`settings.json`:
+Point any ACP client at that command. **Neutral clients (e.g. Zed)** need zero configuration beyond the command — configure it as the Claude agent and standard ACP works; the `_meta.claudeCode` enrichment is ignored harmlessly. Example Zed `settings.json`:
+
+把任意 ACP 客户端指向该命令即可。**中立客户端（如 Zed）** 除了这条命令之外无需任何配置——把它配成 Claude 智能体，标准 ACP 就能工作；`_meta.claudeCode` 增强字段会被无害地忽略。Zed `settings.json` 示例：
 
 ```jsonc
 { "agent_servers": { "claude-acp": { "command": "bunx", "args": ["claude-acp"] } } }
 ```
 
-### Server mode (WS / HTTP) — a listening, multi-connection agent
+### Server mode (WS / HTTP) — a listening, multi-connection agent / 服务器模式（WS / HTTP）——监听式的多连接智能体
 
-By default the adapter is an **`agent`**: one stdio ACP connection per subprocess (the block
-above). Set `CLAUDE_ACP_MODE=server` to instead run a **long-lived listener** that serves the SAME
-engine over the SDK's WebSocket and streamable-HTTP/SSE transports, to many connections at once — for
-remote/hosted editors, or several clients against one running agent. The wire semantics are identical
-across all three transports (stdio · ws · http), asserted by the 3-transport parity suite.
+By default the adapter is an **`agent`**: one stdio ACP connection per subprocess (the block above). Set `CLAUDE_ACP_MODE=server` to instead run a **long-lived listener** that serves the SAME engine over the SDK's WebSocket and streamable-HTTP/SSE transports, to many connections at once — for remote/hosted editors, or several clients against one running agent. The wire semantics are identical across all three transports (stdio · ws · http), asserted by the 3-transport parity suite.
+
+默认情况下适配器是一个 **`agent`**：每个子进程一条 stdio ACP 连接（即上面那段）。设 `CLAUDE_ACP_MODE=server` 则改为运行一个**长驻监听器**，把**同一套**引擎经 SDK 的 WebSocket 与可流式 HTTP/SSE 传输同时对外服务给多条连接——用于远程/托管编辑器，或让多个客户端连向同一个运行中的智能体。三种传输（stdio · ws · http）的线上语义完全一致，由三传输一致性测试套件断言。
 
 ```sh
 CLAUDE_ACP_MODE=server CLAUDE_ACP_PORT=8788 CLAUDE_ACP_AUTH_TOKEN=$(openssl rand -hex 32) bunx claude-acp
 ```
 
-Clients connect with the SDK's own transports — `createWebSocketStream("ws://…")` or
-`createHttpStream("http://…")` — sending `Authorization: Bearer <token>` on every request.
+Clients connect with the SDK's own transports — `createWebSocketStream("ws://…")` or `createHttpStream("http://…")` — sending `Authorization: Bearer <token>` on every request.
+
+客户端用 SDK 自带的传输连接——`createWebSocketStream("ws://…")` 或 `createHttpStream("http://…")`——并在每个请求上带 `Authorization: Bearer <token>`。
 
 | env | default | meaning |
 |---|---|---|
@@ -134,25 +119,19 @@ Clients connect with the SDK's own transports — `createWebSocketStream("ws://�
 | `CLAUDE_ACP_TELEMETRY_ALLOW_INSECURE` | `0` | set `1` to permit a cleartext `http://` sink endpoint on a trusted network |
 | `CLAUDE_ACP_TELEMETRY_BUFFER_MAX` | `1000` | ring-buffer cap; on overflow the oldest record is dropped + counted (fail-open — a dead collector never blocks a turn) |
 
-**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin`/`Host`
-allowlist · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set
-`_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode.
-**Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess
-ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two
-connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection +
-`session/load` (state replays from the on-disk transcript). Design + rationale:
-[`docs/ws-http-server-design.md`](docs/ws-http-server-design.md); phased plan + as-built:
-[`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md).
+**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin`/`Host` allowlist · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server-design.md`](docs/ws-http-server-design.md); phased plan + as-built: [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars above): [`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md).
+
+**安全态势：** 默认绑定回环 · 强制 bearer（fail-closed） · `Origin`/`Host` 白名单 · TLS 交给反向代理（唯因默认回环才安全） · 客户端设置的 `_meta.claudeCode.options` 特权字段（`env`/`hooks`/`mcpServers`）在服务器模式下被忽略。**生命周期：** 每条连接拥有自己的会话（连接关闭即销毁）；全局子进程上限配合空闲驱逐限制进程数；按 `sessionId` 的单属主锁防止两条连接把同一份 transcript 恢复成两个子进程；**重连** = 一条新连接 + `session/load`（状态从磁盘上的 transcript 回放）。设计 + 原理：[`docs/ws-http-server-design.md`](docs/ws-http-server-design.md)；分阶段计划 + as-built：[`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md)。治理遥测（上表的 `CLAUDE_ACP_TELEMETRY*` 变量）：[`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md)。
 
 By default the agent drives a **local** `claude` (the Agent SDK in-process). No backend config is needed for normal use.
 
-### Web search (built-in `web_search` tool)
+默认情况下智能体驱动一个**本地** `claude`（进程内的 Agent SDK）。常规使用无需任何后端配置。
 
-Give the model a real web-search capability WITHOUT provisioning Anthropic's first-party
-(Anthropic-billed) `web_search` server tool. Opt-in via env (works in **both** `agent`/stdio
-and `server` modes; `off` by default → zero behavior change). Results are delivered as
-**markdown text** — a markdown-capable ACP client typically renders `[title](url)` as a
-clickable link. Design + rationale: [`docs/web-search-tool-design.md`](docs/web-search-tool-design.md).
+### Web search (built-in `web_search` tool) / 联网搜索（内置 `web_search` 工具）
+
+Give the model a real web-search capability WITHOUT provisioning Anthropic's first-party (Anthropic-billed) `web_search` server tool. Opt-in via env (works in **both** `agent`/stdio and `server` modes; `off` by default → zero behavior change). Results are delivered as **markdown text** — a markdown-capable ACP client typically renders `[title](url)` as a clickable link. Design + rationale: [`docs/web-search-tool-design.md`](docs/web-search-tool-design.md).
+
+在**不**开通 Anthropic 第一方（Anthropic 计费）`web_search` 服务器工具的前提下，给模型一个真正的联网搜索能力。经环境变量选择启用（在 `agent`/stdio 与 `server` 两种模式下**都**有效；默认 `off` → 零行为变化）。结果以 **markdown 文本**交付——支持 markdown 的 ACP 客户端通常会把 `[title](url)` 渲染成可点击链接。设计 + 原理：[`docs/web-search-tool-design.md`](docs/web-search-tool-design.md)。
 
 | env | default | meaning |
 |---|---|---|
@@ -163,18 +142,15 @@ clickable link. Design + rationale: [`docs/web-search-tool-design.md`](docs/web-
 | `CLAUDE_ACP_WEB_SEARCH_TIMEOUT_MS` | `10000` | per-search timeout (AbortController-bounded — a stalled fetch can't hang the turn) |
 | `CLAUDE_ACP_WEB_SEARCH_MCP` | — | `external` mode: a JSON MCP server spec (`{command,args,env}` or `{url}`) forwarded verbatim |
 
-**Provider reliability:** the keyless **DuckDuckGo** default is reliable from residential/local
-IPs (the adapter's primary stdio/Zed-on-a-dev-machine use) but is frequently rate-limited/blocked
-from **datacenter IPs** — a server/cloud deployment should set `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily`
-or `brave` with a key. A blocked/failed search surfaces a clear "unavailable" message (never a silent
-empty). The tool call still flows through the client's normal `canUseTool` approval like any other tool.
+**Provider reliability:** the keyless **DuckDuckGo** default is reliable from residential/local IPs (the adapter's primary stdio/Zed-on-a-dev-machine use) but is frequently rate-limited/blocked from **datacenter IPs** — a server/cloud deployment should set `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily` or `brave` with a key. A blocked/failed search surfaces a clear "unavailable" message (never a silent empty). The tool call still flows through the client's normal `canUseTool` approval like any other tool.
 
-### Running against a Managed-Agents backend (Form C)
+**服务商可靠性：** 无密钥的 **DuckDuckGo** 默认项从住宅/本地 IP（适配器的主用场景：stdio/开发机上的 Zed）访问是可靠的，但从**数据中心 IP** 常被限流/封锁——服务器/云端部署应设 `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily` 或 `brave` 并配密钥。被封锁/失败的搜索会给出清晰的「unavailable」提示（绝不是静默的空结果）。该工具调用仍像其它工具一样走客户端正常的 `canUseTool` 批准流程。
 
-The same agent can execute through a self-hosted **Managed Agents `/v1/sessions`** backend (e.g.
-[`../managed-agents-api/`](../managed-agents-api/)) instead of the local Agent SDK — see
-[`docs/managed-agents-and-acp.md`](docs/managed-agents-and-acp.md) and ADR-021
-([`../docs/decisions/2026-06-30-form-c-mcp-scope.md`](../docs/decisions/2026-06-30-form-c-mcp-scope.md)).
+### Running against a Managed-Agents backend (Form C) / 对接 Managed-Agents 后端运行（Form C）
+
+The same agent can execute through a self-hosted **Managed Agents `/v1/sessions`** backend (e.g. [`../managed-agents-api/`](../managed-agents-api/)) instead of the local Agent SDK — see [`docs/managed-agents-and-acp.md`](docs/managed-agents-and-acp.md) and ADR-021 ([`../docs/decisions/2026-06-30-form-c-mcp-scope.md`](../docs/decisions/2026-06-30-form-c-mcp-scope.md)).
+
+同一个智能体可以改为经一个自托管的 **Managed Agents `/v1/sessions`** 后端（如 [`../managed-agents-api/`](../managed-agents-api/)）执行，而非本地 Agent SDK——见 [`docs/managed-agents-and-acp.md`](docs/managed-agents-and-acp.md) 与 ADR-021（[`../docs/decisions/2026-06-30-form-c-mcp-scope.md`](../docs/decisions/2026-06-30-form-c-mcp-scope.md)）。
 
 1. Start the backend (it serves `:8787`, backed by a real local `claude`):
    ```sh
@@ -198,15 +174,15 @@ The same agent can execute through a self-hosted **Managed Agents `/v1/sessions`
        "env": { "CLAUDE_ACP_BACKEND": "managed-agents", "CLAUDE_ACP_MA_BASE_URL": "http://localhost:8787" } } } }
    ```
 
-Tool permissions (`session/request_permission`) and the editor's **fs** capability (surfaced to the
-agent as curated `editor_read_file`/`editor_write_file` custom tools) work over the MA backend; the
-full stack (editor → ACP → adapter → managed-agents-api → real claude) is exercised by
-[`scenarios/ma-e2e.mjs`](scenarios/ma-e2e.mjs) (`--live` for a real-claude run). `fork` and full
-`loadSession` history replay are not supported on the MA backend; raw `mcpServers` are intentionally
-not consumed (ADR-022).
+以上步骤：① 启动后端（它监听 `:8787`，背后是一个真实的本地 `claude`）；② 经环境变量把智能体指向它，再照常启动（后端 URL 用 `CLAUDE_ACP_MA_BASE_URL`，`CLAUDE_ACP_BACKEND=managed-agents` 切换到 MA 后端），命令行或编辑器（Zed）配置如上。
 
-**Enhanced clients** opt into the enrichment by reading `agentCapabilities._meta.claudeCode.enhanced`
-and using the shipped reference helper:
+Tool permissions (`session/request_permission`) and the editor's **fs** capability (surfaced to the agent as curated `editor_read_file`/`editor_write_file` custom tools) work over the MA backend; the full stack (editor → ACP → adapter → managed-agents-api → real claude) is exercised by [`scenarios/ma-e2e.mjs`](scenarios/ma-e2e.mjs) (`--live` for a real-claude run). `fork` and full `loadSession` history replay are not supported on the MA backend; raw `mcpServers` are intentionally not consumed (ADR-022).
+
+工具权限（`session/request_permission`）与编辑器的 **fs** 能力（以精挑过的 `editor_read_file`/`editor_write_file` 自定义工具形式暴露给智能体）在 MA 后端上都能工作；整条栈（编辑器 → ACP → 适配器 → managed-agents-api → 真实 claude）由 [`scenarios/ma-e2e.mjs`](scenarios/ma-e2e.mjs) 走通（`--live` 触发一次真 claude 运行）。MA 后端不支持 `fork` 和完整的 `loadSession` 历史回放；原始 `mcpServers` 被有意不消费（ADR-022）。
+
+**Enhanced clients** opt into the enrichment by reading `agentCapabilities._meta.claudeCode.enhanced` and using the bundled reference helper:
+
+**增强客户端**通过读取 `agentCapabilities._meta.claudeCode.enhanced` 并使用随附的参考辅助库来选用这些增强信息：
 
 ```ts
 import { decodeUsageMeta, summarizeTurn, decodeEventMeta, decodeEventNotification } from "claude-acp";
@@ -220,12 +196,15 @@ const ev = decodeEventMeta(frame);               // Tier-4 (on a chat chunk)
 const ev3 = decodeEventNotification(notifParams);// Tier-3 (on a `_claude/event` notification)
 ```
 
-The full enrichment contract is [`docs/meta-schema-reference.md`](docs/meta-schema-reference.md).
+`enhanced.usage` and `enhanced.events` are advertised on by default. The full enrichment contract is [`docs/meta-schema-reference.md`](docs/meta-schema-reference.md).
 
-### Steering, setModel & forced interrupt (Phase E)
+`enhanced.usage` 与 `enhanced.events` 默认通告开启。完整的增强契约见 [`docs/meta-schema-reference.md`](docs/meta-schema-reference.md)。
 
-A `session/prompt` sent **while a turn is in flight is not rejected** — it is pushed onto the live
-input and `claude` decides steer-vs-FIFO. Client guidance:
+### Steering, setModel & forced interrupt / 引导、切模型与强制中断
+
+A `session/prompt` sent **while a turn is in flight is not rejected** — it is pushed onto the live input and `claude` decides steer-vs-FIFO. Client guidance:
+
+一个在**某一轮进行中途**发出的 `session/prompt` **不会被拒绝**——它会被推入实时输入，由 `claude` 决定是「引导（steer）」还是「排队（FIFO）」。客户端指引：
 
 ```ts
 import { decodeSteered, isSteeredResponse } from "claude-acp";
@@ -234,43 +213,33 @@ import { decodeSteered, isSteeredResponse } from "claude-acp";
 const steered = decodeSteered(promptResponse); // { steered: true; byPromptUuid?; … } | undefined
 ```
 
-- **The early prompt's outcome is unpredictable (B1):** the SAME action (a 2nd prompt while busy)
-  settles the earlier prompt as `end_turn` (FIFO / atomic turn) OR `cancelled` + `_meta.claudeCode.steered`
-  (merge / tool turn), depending on whether `claude` was mid-tool. Handle both. `stopReason` stays the
-  standard `"cancelled"` (a neutral client sees a valid cancel); the steer nuance rides in `_meta`.
-- **Merged usage (B2):** the merged interaction's usage is attributed to the superseding turn; the
-  superseded turn reports no usage. A steered turn's `usage_update.used` dips-then-climbs (RC-7) — a
-  display artifact; the merged total is correct.
-- **setModel:** switch the model mid-session via the ACP `session/set_config_option` "model" config
-  option (advertised via a `config_option_update` after the first prompt, if the client advertised
-  `clientCapabilities.session.configOptions`). Takes effect on the NEXT turn.
-- **Forced interrupt-and-redirect:** attach `_meta.claudeCode.interrupt: true` to a prompt to stop the
-  current turn NOW (don't wait for a tool boundary) then run the new prompt — the interrupted turn
-  settles a plain `cancelled` (NOT steered).
+- **The early prompt's outcome is unpredictable (B1):** the SAME action (a 2nd prompt while busy) settles the earlier prompt as `end_turn` (FIFO / atomic turn) OR `cancelled` + `_meta.claudeCode.steered` (merge / tool turn), depending on whether `claude` was mid-tool. Handle both. `stopReason` stays the standard `"cancelled"` (a neutral client sees a valid cancel); the steer nuance rides in `_meta`.
+- **Merged usage (B2):** the merged interaction's usage is attributed to the superseding turn; the superseded turn reports no usage. A steered turn's `usage_update.used` dips-then-climbs (RC-7) — a display artifact; the merged total is correct.
+- **setModel:** switch the model mid-session via the ACP `session/set_config_option` "model" config option (advertised via a `config_option_update` after the first prompt, if the client advertised `clientCapabilities.session.configOptions`). Takes effect on the NEXT turn.
+- **Forced interrupt-and-redirect:** attach `_meta.claudeCode.interrupt: true` to a prompt to stop the current turn NOW (don't wait for a tool boundary) then run the new prompt — the interrupted turn settles a plain `cancelled` (NOT steered).
 
-As-built architecture (the turn-state machine, gate split, orphan bookkeeping, wire contract):
-[`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md).
+- **先发 prompt 的结局不可预测（B1）：** 同一个动作（忙时发第二个 prompt）会把先前那个 prompt 结算成 `end_turn`（FIFO/原子轮）**或** `cancelled` + `_meta.claudeCode.steered`（合并/工具轮），取决于 `claude` 当时是否正在工具中途。两种都要处理。`stopReason` 保持标准的 `"cancelled"`（中立客户端看到的是一次合法取消）；引导的细微差别藏在 `_meta` 里。
+- **合并用量（B2）：** 合并交互的用量归属到那个「取而代之」的轮次；被取代的轮次不报用量。一个被引导轮次的 `usage_update.used` 会先降后升（RC-7）——这是显示假象；合并后的总量是对的。
+- **setModel：** 经 ACP `session/set_config_option` 的「model」配置项在会话中途切换模型（若客户端声明了 `clientCapabilities.session.configOptions`，则在首个 prompt 之后经 `config_option_update` 通告）。在**下一轮**生效。
+- **强制中断并改向：** 给一个 prompt 附上 `_meta.claudeCode.interrupt: true`，可立即停止当前轮次（不等工具边界）再跑新 prompt——被中断的轮次结算为一个普通的 `cancelled`（**不是** steered）。
 
-## Neutral-client compatibility & drift
+As-built architecture (the turn-state machine, gate split, orphan bookkeeping, wire contract): [`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md).
 
-- **Neutral compatibility** is a hard invariant: every standard ACP field is correct on its own and
-  all extras live only under `_meta.claudeCode` / the `_claude/event` notification. A client that
-  strips all `_meta` still gets coherent, complete ACP — proven by `test/neutral-compat.test.ts`
-  (every fixture frame stays valid standard ACP with `_meta` removed).
-- **Upstream-tracking tax (forking).** The mapping is pinned to a `claude` build (the one the golden
-  fixtures were captured on — `FIXTURE_CLAUDE_BUILD`). The agent detects the live build from
-  `system:init` and logs a one-line **drift warning** to stderr when it differs. The **drift suite**
-  is the golden test set: re-capture the corpus against a new build
-  (`bun test/fixtures/capture.ts`) and run `bun test` — green means the mapping still holds; failures
-  localize the drift. Budget ongoing re-verification per build. (Re-capture is a maintainer task: it
-  drives the **stock** adapter in the git-ignored `refs/` RE checkout, so it isn't reproducible from a
-  published package.)
+as-built 架构（轮次状态机、gate 拆分、孤儿记账、线上契约）：[`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md)。
 
-## Development
+## Neutral-client compatibility & drift / 中立客户端兼容性与漂移
 
-Targets **Bun** — the product ships as a `bunx` package: `bunx claude-acp` executes the TypeScript
-`bin` (`src/index.ts`) directly under Bun, no build step. The stdio smoke test spawns the agent on
-Bun (the ship runtime); `tsc --noEmit` is type-check only.
+- **Neutral compatibility** is a hard invariant: every standard ACP field is correct on its own and all extras live only under `_meta.claudeCode` / the `_claude/event` notification. A client that strips all `_meta` still gets coherent, complete ACP — proven by `test/neutral-compat.test.ts` (every fixture frame stays valid standard ACP with `_meta` removed).
+- **Upstream-tracking tax (forking).** The mapping is pinned to a `claude` build (the one the golden fixtures were captured on — `FIXTURE_CLAUDE_BUILD`). The agent detects the live build from `system:init` and logs a one-line **drift warning** to stderr when it differs. The **drift suite** is the golden test set: re-capture the corpus against a new build (`bun test/fixtures/capture.ts`) and run `bun test` — green means the mapping still holds; failures localize the drift. Budget ongoing re-verification per build. (Re-capture is a maintainer task: it drives the **stock** adapter in the git-ignored `refs/` RE checkout, so it isn't reproducible from a published package.)
+
+- **中立兼容性**是一条硬不变量：每个标准 ACP 字段自身都是对的，所有额外信息只存放在 `_meta.claudeCode`/`_claude/event` 通知之下。一个把所有 `_meta` 剥光的客户端仍能得到自洽、完整的 ACP——由 `test/neutral-compat.test.ts` 证明（移除 `_meta` 后每一帧 fixture 仍是合法的标准 ACP）。
+- **跟踪上游的代价（fork）。** 该映射被钉在某个 `claude` 构建上（即 golden fixtures 采集时所用的那个——`FIXTURE_CLAUDE_BUILD`）。智能体从 `system:init` 探测运行时构建，若不同则向 stderr 打一行**漂移警告**。**漂移套件**就是那套 golden 测试：针对新构建重新采集语料（`bun test/fixtures/capture.ts`）并跑 `bun test`——全绿即映射仍成立；失败则定位到漂移点。每个构建都要预留持续再验证的成本。（重新采集是维护者任务：它在被 git 忽略的 `refs/` RE 检出中驱动**官方**适配器，因此无法从已发布的包里复现。）
+
+## Development / 开发
+
+Targets **Bun** — the product ships as a `bunx` package: `bunx claude-acp` executes the TypeScript `bin` (`src/index.ts`) directly under Bun, no build step. The stdio smoke test spawns the agent on Bun (the ship runtime); `tsc --noEmit` is type-check only.
+
+目标运行时是 **Bun**——产品以 `bunx` 包发布：`bunx claude-acp` 在 Bun 下直接执行 TypeScript `bin`（`src/index.ts`），无构建步骤。stdio 冒烟测试在 Bun（发布运行时）上拉起智能体；`tsc --noEmit` 仅做类型检查。
 
 ```sh
 bun install
@@ -280,77 +249,36 @@ bun run lint
 bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
 ```
 
-Implementation status follows [`docs/plan.md`](docs/plan.md): **Stage 0 (scaffold + harness)**,
-**Stage 1 (forked reducer mapping core + baseline parity)**, **Stage 2 (rich usage/cost via
-`_meta.claudeCode.usage` + a reference helper)**, and **Stage 3 (events / tool-kinds / data-loss)**
-are in — the deterministic reducer reproduces the stock adapter's ACP behavior on the golden
-fixtures, recovers the usage/cost the stock drops, surfaces dropped `system` subtypes
-(Tier-4 user-relevant ones as a gated chat line + `_meta.claudeCode.event`; Tier-3 as a
-neutral-invisible `_claude/event` notification), turns `mirror_error` into a data-loss warning, and
-maps `Bash rm/mv` → `delete`/`move` ToolKinds. `enhanced.usage` and `enhanced.events` are advertised
-on. **Stage 8 (v1 release)** — neutral-client compat proof, the published reference helper, the
-`claude` build-version drift guard, LICENSE/NOTICE (Apache-2.0 fork), and `bunx` packaging — is in.
-v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (governance / server) remains.
+What the adapter implements is described section by section above; the dated delivery history is in [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the stage roadmap in [`docs/plan.md`](docs/plan.md). The mapping core is a deterministic SDK-message→ACP reducer, pinned to a `claude` build and covered by the golden-fixture suite (see *Neutral-client compatibility & drift* above).
 
-> Stage-3 scope: **structured content** (gap 11) is in. **Stage 3.1** (design A) passes the per-tool
-> structured `tool_use_result` the stock flattens-and-drops through losslessly under
-> `_meta.claudeCode.content`, with the flattened text kept as the neutral `content[]`/`rawOutput`
-> floor. **Stage 3.2** then adds native ACP ContentBlocks so neutral clients render the
-> ACP-expressible kinds: Read **image** → native `image` (parity fix), WebFetch page → native
-> `resource` (enhancement; a documented field-level golden divergence), and Bash result ```console
-> fencing; `rawOutput` is now the raw `tool_result.content` passed through (stock-faithful). **Two
-> Stage-3.2 gaps are now closed:** **`is_error` fencing** (error tool-result text wrapped in plain ```
-> fences, stock parity, precedence over the Bash ```console rendering — **real-wire verified** via a
-> golden fixture captured from real claude 2.1.186) and **web-search → native `resource_link`** (each
-> `web_search_result` `{title,url}` → a native ACP `resource_link`, an enhancement over the stock's
-> flattened `${title} (${url})` text; unit-tested — shapes from the SDK types, a live capture didn't
-> invoke web_search). Still deferred (no oracle/shape/
-> fixture): document → `resource` — its structured data still rides under `_meta`. **v1.1 gap-5 subagent transparency** is in: a Task
-> subagent's inner tool calls are tagged `_meta.claudeCode.subagent = {parentToolUseId, agentType,
-> taskId}`, its completion surfaces as a `task_notification` event, and its prose rides in the Task
-> result's `_meta.claudeCode.content` (Stage 3.1). **v1.1 gap-8 rewind/fork-by-message** is in (core):
-> an ACP client can `session/fork` (whole-session) or **fork at a chosen message** via
-> `_meta.claudeCode.rewind.{messageId}` (→ `forkSession({upToMessageId})`), plus `session/load` (history
-> replay), `session/resume`, and **in-place rewind** (`session/resume` + `_meta.rewind` →
-> `resumeSessionAt` conversation truncation); the ACP session id is unified with the SDK session id for
-> cross-process reconnect. Deferred: file-state rewind only. See
-> [`docs/gap-8-rewind-fork.md`](docs/gap-8-rewind-fork.md). The reference helper decodes usage, both
-> event channels, structured content, and the subagent tag.
+适配器实现了什么由上文逐节描述；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)，阶段路线图见 [`docs/plan.md`](docs/plan.md)。映射内核是一个确定性的 SDK-message→ACP reducer，钉在某个 `claude` 构建上、由 golden-fixture 套件覆盖（见上文*中立客户端兼容性与漂移*）。
 
-> **Shipped — long-lived per-session query** (extend `query()` to session granularity + record all
-> message ids; the live `Query` handle + v2 server-mode foundation). The LOCAL backend now runs ONE
-> long-lived `query()` per session drained by a streaming consumer; prompts push onto a `Pushable` and
-> await their turn's settle; cancel via interrupt + a 30s backstop; in-place rewind via
-> quiesce+recreation; `dispose()`→teardown-all on connection close. Managed-Agents keeps its per-turn
-> model behind an `ExecutionBackend` seam. Phases A–D done (commits `2810205`, `f96b6f4`, `bbb5e92`,
-> `dcb2912`). **Phase E shipped — steering + setModel** (in-flight steer/queue: a 2nd `session/prompt`
-> while a turn is in flight is pushed onto the live input, not rejected — `claude` merges it mid-tool
-> (the earlier turn settles wire `cancelled` + `_meta.claudeCode.steered`) or sequences it (FIFO);
-> `setModel` via the ACP `session/set_config_option` "model" config option (late-advertised after the
-> first init); forced interrupt-and-redirect via `_meta.claudeCode.interrupt`. `rewindFiles` +
-> checkpointing remain deferred). Design + as-built:
-> [`docs/long-lived-query-plan.md`](docs/long-lived-query-plan.md) (plan-of-record) +
-> [`docs/long-lived-query-phase-c-cutover.md`](docs/long-lived-query-phase-c-cutover.md) (cutover
-> design + review log) +
-> [`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md) (Phase E as-built:
-> the multi-turn turn-state machine, the gate split, the setModel source-of-truth, the orphan
-> bookkeeping across steer/cancel/interrupt/recreation + the client-facing wire contract).
+### Known limitations & parity deltas / 已知限制与 parity 差异
 
-> Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
-> frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`
-> are not reproduced; SDK `stop_reason` values pass through un-mapped (fixtures settle `end_turn`).
-> Known stock-parity deltas for tools NOT in the golden fixtures (the fork's `toolInfoFromToolUse`
-> covers the common built-ins + a generic fallback): `Bash` empty-command title is `Bash` not
-> `Terminal`; `Grep`/`Task`/`Agent` route through the generic fallback rather than their bespoke
-> stock titles; `TodoWrite`/`Task*` emit a `think` tool_call instead of being folded into a `plan`.
-> The permission-request **interleave ordering** (request fires between the consolidated
-> `tool_call_update` and the `tool_result` update) is driven by the live SDK callback, not the pure
-> reducer, and is not asserted by a test. Subagent-nesting fidelity, richer `stop_reason` mapping, the
-> remaining tool titles, and `plan` surfacing are Stage 1.1 / Stage 3 follow-ups.
+What the adapter does **not** reproduce, or has deferred:
 
-## Legal / handling
+- The leading `available_commands_update` (a session-setup frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update` are not reproduced.
+- SDK `stop_reason` values pass through un-mapped (the golden fixtures settle `end_turn`).
+- Tool-title parity deltas for tools **not** in the golden fixtures (the fork's `toolInfoFromToolUse` covers the common built-ins + a generic fallback): `Bash` empty-command title is `Bash` not `Terminal`; `Grep`/`Task`/`Agent` route through the generic fallback rather than their bespoke stock titles; `TodoWrite`/`Task*` emit a `think` tool_call instead of being folded into a `plan`.
+- The permission-request interleave ordering (the request fires between the consolidated `tool_call_update` and the `tool_result` update) is driven by the live SDK callback, not the pure reducer, and is not asserted by a test.
+- Deep subagent-nesting fidelity is best-effort: gap-5 tags a Task subagent's inner tool calls and surfaces its completion, but nesting beyond that is not guaranteed.
+- **Deferred enrichment:** `document` structured data → native ACP `resource` (no oracle/shape/fixture yet — it still rides under `_meta`).
+- **Deferred turn control:** file-state rewind (`rewindFiles`) + checkpointing.
+- **Managed-Agents backend:** no `fork`, no full `loadSession` history replay, and raw `mcpServers` are intentionally not consumed (ADR-022).
 
-Build only on **public** surfaces: `@agentclientprotocol/sdk`, the public Claude Agent SDK, the
-public ACP spec, and our *documented understanding* of the stream-json protocol. **Do not** vendor
-or ship the extracted Anthropic binary source (that stays local in `../../refs/`). The official
-adapter is Apache-2.0, so forking/extending it is clean; respect its license/notices if used.
+适配器**不**复现、或已推迟的部分：
+
+- 开头的 `available_commands_update`（一个其描述不在 SDK 线上的会话建立帧）与 PostToolUse 钩子差异的 `tool_call_update` 不被复现。
+- SDK 的 `stop_reason` 值未经映射透传（golden fixtures 结算为 `end_turn`）。
+- 对**不在** golden fixtures 中的工具的标题对齐差异（fork 的 `toolInfoFromToolUse` 覆盖常见内置工具 + 一个通用回落）：`Bash` 空命令标题是 `Bash` 而非 `Terminal`；`Grep`/`Task`/`Agent` 走通用回落而非各自定制的官方标题；`TodoWrite`/`Task*` 发出一个 `think` tool_call，而不是被折进一个 `plan`。
+- 权限请求的交错顺序（请求在合并后的 `tool_call_update` 与 `tool_result` 更新之间触发）由实时 SDK 回调驱动、而非纯 reducer，且没有测试断言它。
+- 深层子智能体嵌套的保真度是尽力而为：gap-5 会给 Task 子智能体的内层工具调用打标记并呈现其完成，但更深的嵌套不做保证。
+- **推迟的增强：** `document` 结构化数据 → 原生 ACP `resource`（尚缺 oracle/形状/fixture——目前仍藏在 `_meta` 之下）。
+- **推迟的轮次控制：** 文件状态 rewind（`rewindFiles`）+ 检查点。
+- **Managed-Agents 后端：** 不支持 `fork`、不支持完整 `loadSession` 历史回放，且原始 `mcpServers` 被有意不消费（ADR-022）。
+
+## Legal / handling / 法务与素材处置
+
+Build only on **public** surfaces: `@agentclientprotocol/sdk`, the public Claude Agent SDK, the public ACP spec, and our *documented understanding* of the stream-json protocol. **Do not** vendor or ship the extracted Anthropic binary source (that stays local in `../../refs/`). The official adapter is Apache-2.0, so forking/extending it is clean; respect its license/notices if used.
+
+只构建在**公开**面上：`@agentclientprotocol/sdk`、公开的 Claude Agent SDK、公开的 ACP 规范，以及我们对 stream-json 协议的*有文档记录的理解*。**不要**把抽取出的 Anthropic 二进制源码 vendor 进来或随产品发布（那些留在本地 `../../refs/`）。官方适配器是 Apache-2.0，因此 fork/扩展它是干净的；若使用，请尊重其许可证/声明。
