@@ -52,6 +52,10 @@ export interface CreateQueryParams {
   resumeSessionAt: string | undefined;
   canUseTool: ResolvePermission;
   abort: AbortController;
+  /** Per-session env for the SDK's `options.env` — carries `CLAUDE_CONFIG_DIR` +
+   *  intercom namespace to isolate this session's `claude` (server mode). Undefined
+   *  in stdio → the SDK inherits the process env (behaviour-preserving). */
+  env?: Record<string, string | undefined>;
   /** Reconciliation: forward the SDK-reported `session_id` from the first
    *  `system:init` so the owner can update its record for later fork/backfill,
    *  and the runtime can resume by the reconciled id on recreation. */
@@ -93,6 +97,9 @@ export interface SessionRuntimeDeps {
   index: MessageIndex;
   createQuery: QueryFactory;
   canUseTool: ResolvePermission;
+  /** Per-session env injected into EVERY query creation (isolation: CLAUDE_CONFIG_DIR
+   *  + intercom namespace); undefined = inherit the process env (stdio). */
+  env?: Record<string, string | undefined>;
   /** The SDK session id to resume on the FIRST query (HIGH-1): set for an
    *  adopted/resumed/forked session (its `sdkSessionId` is already known), undefined
    *  for a brand-new session (which CREATEs with `options.sessionId`, R1). */
@@ -474,6 +481,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       resumeSessionAt,
       canUseTool,
       abort: abortController,
+      env: deps.env,
       onSessionId: (id) => {
         reconciledSessionId = id;
         deps.onSessionId?.(id);

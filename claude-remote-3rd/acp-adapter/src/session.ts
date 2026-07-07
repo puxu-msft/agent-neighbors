@@ -116,6 +116,19 @@ function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Sessio
 }
 
 /**
+ * Optional server-mode wiring a per-connection manager consults. All fields are
+ * optional and ABSENT in stdio (agent) mode → the manager runs single-connection
+ * with the process-inherited env (behaviour-preserving). Populated by the server
+ * front-end (plan §11 Amendments A/B). The cross-connection `registry` fields are
+ * added in Phase 2c.
+ */
+export interface ServerHooks {
+  /** Per-session env (CLAUDE_CONFIG_DIR + intercom namespace) for isolation; returns
+   *  undefined to inherit the process env. */
+  envForSession?: (sessionId: string) => Record<string, string | undefined> | undefined;
+}
+
+/**
  * The session lifecycle (newSession / prompt / cancel / resume / fork) over the LOCAL
  * long-lived query model (Phase C): a per-session `query()` whose input is a streaming
  * `Pushable`, drained by the persistent consumer (src/consumer.ts). `sdk` is injectable
@@ -124,13 +137,18 @@ function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Sessio
 export function createSessionManager(
   connection: TurnConnection,
   sdk: AgentSdk = defaultAgentSdk,
+  hooks?: ServerHooks,
 ): SessionManager {
-  return createSessionManagerFor(connection, {
-    mode: "long-lived",
-    createQuery: createLocalQueryFactory(sdk),
-    getSessionMessages: (id, opts) => sdk.getSessionMessages(id, opts) as unknown as Promise<unknown[]>,
-    forkSession: (id, opts) => sdk.forkSession(id, opts),
-  });
+  return createSessionManagerFor(
+    connection,
+    {
+      mode: "long-lived",
+      createQuery: createLocalQueryFactory(sdk),
+      getSessionMessages: (id, opts) => sdk.getSessionMessages(id, opts) as unknown as Promise<unknown[]>,
+      forkSession: (id, opts) => sdk.forkSession(id, opts),
+    },
+    hooks,
+  );
 }
 
 /** The session lifecycle over a per-turn {@link Driver} (Managed-Agents, or a legacy
@@ -139,19 +157,25 @@ export function createSessionManager(
 export function createSessionManagerWithDriver(
   connection: TurnConnection,
   driver: Driver,
+  hooks?: ServerHooks,
 ): SessionManager {
-  return createSessionManagerFor(connection, {
-    mode: "per-turn",
-    runTurn: (params) => driver.runTurn(params),
-    getSessionMessages: (id, opts) => driver.getSessionMessages(id, opts),
-    forkSession: (id, opts) => driver.forkSession(id, opts),
-  });
+  return createSessionManagerFor(
+    connection,
+    {
+      mode: "per-turn",
+      runTurn: (params) => driver.runTurn(params),
+      getSessionMessages: (id, opts) => driver.getSessionMessages(id, opts),
+      forkSession: (id, opts) => driver.forkSession(id, opts),
+    },
+    hooks,
+  );
 }
 
 /** The unified session manager over either turn strategy. */
 function createSessionManagerFor(
   connection: TurnConnection,
   backend: ExecutionBackend,
+  hooks?: ServerHooks,
 ): SessionManager {
   const sessions = new Map<string, Session>();
 
@@ -210,6 +234,7 @@ function createSessionManagerFor(
       index: session.index,
       createQuery: backend.createQuery,
       canUseTool: createCanUseTool(connection, sessionId, session.cwd),
+      env: hooks?.envForSession?.(sessionId),
       resume: session.sdkSessionId, // HIGH-1: adopted → resume on first prompt
       onSessionId: (id) => {
         session.sdkSessionId = id;

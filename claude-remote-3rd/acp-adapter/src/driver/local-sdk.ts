@@ -42,6 +42,7 @@ export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryF
         includePartialMessages: true,
         canUseTool: params.canUseTool as unknown as CanUseTool,
         abortController: params.abort,
+        ...(params.env !== undefined ? { env: params.env } : {}),
         extraArgs: { "replay-user-messages": "" },
       },
     });

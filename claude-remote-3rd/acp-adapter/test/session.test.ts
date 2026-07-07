@@ -130,6 +130,33 @@ describe("resolveRewindUuid", () => {
   });
 });
 
+describe("session manager — per-session env isolation (server mode, Amendment A)", () => {
+  it("threads hooks.envForSession into the local query's options.env", async () => {
+    const { sdk, queryCalls } = fakeSdk();
+    const seen: string[] = [];
+    const mgr = createSessionManager(noopConnection(), sdk, {
+      envForSession: (sessionId) => {
+        seen.push(sessionId);
+        return { CLAUDE_CONFIG_DIR: `/tmp/cfg/${sessionId}`, CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: `ns-${sessionId}` };
+      },
+    });
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    expect(seen).toEqual([sessionId]); // computed once per session (lazy, D6)
+    const env = queryCalls[0]!.env as Record<string, string>;
+    expect(env.CLAUDE_CONFIG_DIR).toBe(`/tmp/cfg/${sessionId}`);
+    expect(env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE).toBe(`ns-${sessionId}`);
+  });
+
+  it("omits options.env entirely when no hooks are supplied (stdio parity)", async () => {
+    const { sdk, queryCalls } = fakeSdk();
+    const mgr = createSessionManager(noopConnection(), sdk); // no hooks
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    expect("env" in queryCalls[0]!).toBe(false);
+  });
+});
+
 describe("session manager — gap-8 fork core (long-lived)", () => {
   it("whole-session fork: forkSession with NO upToMessageId; returns the new id", async () => {
     const { sdk, forkCalls } = fakeSdk();

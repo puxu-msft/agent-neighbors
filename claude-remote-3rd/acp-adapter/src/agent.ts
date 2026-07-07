@@ -2,7 +2,7 @@ import { PROTOCOL_VERSION, type Agent } from "@agentclientprotocol/sdk";
 import type { AuthenticateRequest, InitializeRequest, InitializeResponse } from "@agentclientprotocol/sdk";
 import { AGENT_NAME, AGENT_VERSION } from "./meta.ts";
 import { buildAgentCapabilities } from "./capabilities.ts";
-import { createSessionManager, createSessionManagerWithDriver, defaultAgentSdk, type AgentSdk } from "./session.ts";
+import { createSessionManager, createSessionManagerWithDriver, defaultAgentSdk, type AgentSdk, type ServerHooks } from "./session.ts";
 import { backendFromEnv } from "./driver/config.ts";
 import { createManagedAgentsDriver } from "./driver/managed-agents.ts";
 import { createClientToolRegistry } from "./driver/client-tools.ts";
@@ -21,15 +21,15 @@ export type DisposableAgent = Agent & { dispose(): Promise<void> };
  * tests can stub the local SDK. Exposes `dispose()` so a multi-connection server can release a closed
  * connection's sessions (the stdio entrypoint's process.exit also suffices for one-connection-per-process).
  */
-export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultAgentSdk): DisposableAgent {
+export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultAgentSdk, hooks?: ServerHooks): DisposableAgent {
   const cfg = backendFromEnv();
   // The ACP client's capabilities (e.g. fs) become custom tools the MA-hosted agent can call back
   // through this connection (registered at initialize, below). Lazily read by the driver at session
   // create, so populating it after construction is fine. Unused by the local backend.
   const clientTools = createClientToolRegistry();
   const sessions = cfg.kind === "managed-agents"
-    ? createSessionManagerWithDriver(connection, createManagedAgentsDriver(cfg, { clientTools }))
-    : createSessionManager(connection, sdk);
+    ? createSessionManagerWithDriver(connection, createManagedAgentsDriver(cfg, { clientTools }), hooks)
+    : createSessionManager(connection, sdk, hooks);
   return {
     initialize(params: InitializeRequest): InitializeResponse {
       // Surface the client's advertised fs capability as client tools (editor_read_file/_write_file).
