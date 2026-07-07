@@ -67,10 +67,13 @@
 
 ## 5. 未采纳 / 推迟(record-not-adopted)
 
-- **`codex_resume` 工具(跨 app-server 重启/跨 session 续线程)** — handle Map 是进程内 per-session,app-server 死=fail-loud-respawn(handle 全丢)。`ThreadResumeParams` + `connection.resumeThread` 已存在但无工具暴露。task-scoped 定位下非必需,**记路线不砍**(against-yagni),留后续。
+- **`codex_resume` 工具(跨 app-server 重启/跨 session 续线程)** — 连接层管道**已存在**(`connection.resumeThread(threadId,{path,cwd})` 按 threadId 重挂、重放 item/completed、带 30s 超时、失败回滚;有 `resume-contract` 测试),session 也存了 `sessionId`/`rolloutPath`;**缺的只是 MCP 工具 + 一份持久 registry**。
+  - **收益**:突破「handle Map 进程内 per-session、app-server 死=fail-loud、线程全丢」的边界——长/贵的 codex 线程(累积上下文)能跨 app-server 崩溃、甚至跨 Claude 会话续命(PoC 证明跨会话不共享 Map,resume 经磁盘 rollout 是唯一桥);把 keep-alive handle 从「随进程死」升级为「真持久」。
+  - **难点(为何暂缓)**:① 需一份**持久 registry**(现无:MCP 面不落 handleId↔threadId↔rolloutPath 到磁盘;要么 caller 自存 threadId、要么 broker 存)——`label`(已实现)是让 resume 后按已知 id 重挂的基础件;② resume 只恢复**上下文/会话**,不恢复**在途 turn**(app-server 死时正跑的 turn 丢);③ rollout/path 脆(threadId 主、path 陈旧会失败;须同一 CODEX_HOME);④ **双挂**语义(resume 一个仍 live 的线程=两客户端驱一线程)需 guard;⑤ gate 重放语义未验(connection 只说重放 item/completed,死于 gate 中途是否重挂 requires-action 需 billed probe);⑥ **架构定位张力**:ADR-034 明说本面是「task-scoped、无可 resume」,resume 把它推向**持久/residency 语义**(那本是 peer 面的地盘)——是否该由这张私有 task-scoped 面承担,是最深的一层决策,不只是代码。
+  - **结论**:task-scoped 定位下非必需,**记路线不砍**(against-yagni);待有明确的「跨重启/跨会话续长任务」诉求再立项,届时先定架构定位(本面 vs peer 面)+ 建持久 registry。
 - **容器化沙箱机制(future,用户明确要、现在不做)** — 用户当前不因 sandbox 苦恼;未来希望加**基于容器的沙箱**(把 codex/app-server 隔在容器里,独立于 codex 原生 sandbox 模式的更强隔离)。本 spec 只做 P0-1 的 native `sandbox` 枚举透传修复(顺手改对 no-op),**不建**容器机制;记为未来独立路线。
 - **turn 级 `sandboxPolicy` 富对象覆盖(per-turn)** — 直驱面日后可加;本 spec 只做 thread 级 `sandbox` 枚举。
-- **client-supplied handle label**(caller 预定 handle id 以便 abort 后按名 stop) — `codex_list` 已能发现孤儿,label 是额外便利;推迟,记路线。
+- **client-supplied handle label** — ✅ **已实现**(2026-07-07,commit `20a09cf`,从推迟提前):`codex_start` 增可选 `label` = caller 自选稳定 handle id,用于 abort 恢复(driver 死了没回传 id)+ 续用 handle 的确定性再派发,也是 `codex_resume`(未来项)按已知 id 重挂的基础件。
 - **纯 prose prompt 契约(不出 .md)** — 不可发现/易写错循环,不单独采用;driver 用正式 `.md`。
 
 ## 6. 分阶段理由
