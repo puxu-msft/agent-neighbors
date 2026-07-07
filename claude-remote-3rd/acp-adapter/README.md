@@ -189,6 +189,35 @@ const ev3 = decodeEventNotification(notifParams);// Tier-3 (on a `_claude/event`
 
 The full enrichment contract is [`docs/meta-schema-reference.md`](docs/meta-schema-reference.md).
 
+### Steering, setModel & forced interrupt (Phase E)
+
+A `session/prompt` sent **while a turn is in flight is not rejected** — it is pushed onto the live
+input and `claude` decides steer-vs-FIFO. Client guidance:
+
+```ts
+import { decodeSteered, isSteeredResponse } from "claude-acp";
+
+// A prompt's PromptResponse may settle `cancelled` + steered when a follow-up superseded it:
+const steered = decodeSteered(promptResponse); // { steered: true; byPromptUuid?; … } | undefined
+```
+
+- **The early prompt's outcome is unpredictable (B1):** the SAME action (a 2nd prompt while busy)
+  settles the earlier prompt as `end_turn` (FIFO / atomic turn) OR `cancelled` + `_meta.claudeCode.steered`
+  (merge / tool turn), depending on whether `claude` was mid-tool. Handle both. `stopReason` stays the
+  standard `"cancelled"` (a neutral client sees a valid cancel); the steer nuance rides in `_meta`.
+- **Merged usage (B2):** the merged interaction's usage is attributed to the superseding turn; the
+  superseded turn reports no usage. A steered turn's `usage_update.used` dips-then-climbs (RC-7) — a
+  display artifact; the merged total is correct.
+- **setModel:** switch the model mid-session via the ACP `session/set_config_option` "model" config
+  option (advertised via a `config_option_update` after the first prompt, if the client advertised
+  `clientCapabilities.session.configOptions`). Takes effect on the NEXT turn.
+- **Forced interrupt-and-redirect:** attach `_meta.claudeCode.interrupt: true` to a prompt to stop the
+  current turn NOW (don't wait for a tool boundary) then run the new prompt — the interrupted turn
+  settles a plain `cancelled` (NOT steered).
+
+As-built architecture (the turn-state machine, gate split, orphan bookkeeping, wire contract):
+[`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md).
+
 ## Neutral-client compatibility & drift
 
 - **Neutral compatibility** is a hard invariant: every standard ACP field is correct on its own and
@@ -256,11 +285,18 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 > await their turn's settle; cancel via interrupt + a 30s backstop; in-place rewind via
 > quiesce+recreation; `dispose()`→teardown-all on connection close. Managed-Agents keeps its per-turn
 > model behind an `ExecutionBackend` seam. Phases A–D done (commits `2810205`, `f96b6f4`, `bbb5e92`,
-> `dcb2912`); **Phase E deferred** (FIFO prompt-queueing + `setModel`/`interrupt`/`rewindFiles` surface
-> + checkpointing opt-in). Design + as-built:
+> `dcb2912`). **Phase E shipped — steering + setModel** (in-flight steer/queue: a 2nd `session/prompt`
+> while a turn is in flight is pushed onto the live input, not rejected — `claude` merges it mid-tool
+> (the earlier turn settles wire `cancelled` + `_meta.claudeCode.steered`) or sequences it (FIFO);
+> `setModel` via the ACP `session/set_config_option` "model" config option (late-advertised after the
+> first init); forced interrupt-and-redirect via `_meta.claudeCode.interrupt`. `rewindFiles` +
+> checkpointing remain deferred). Design + as-built:
 > [`docs/long-lived-query-plan.md`](docs/long-lived-query-plan.md) (plan-of-record) +
 > [`docs/long-lived-query-phase-c-cutover.md`](docs/long-lived-query-phase-c-cutover.md) (cutover
-> design + review log).
+> design + review log) +
+> [`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md) (Phase E as-built:
+> the multi-turn turn-state machine, the gate split, the setModel source-of-truth, the orphan
+> bookkeeping across steer/cancel/interrupt/recreation + the client-facing wire contract).
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

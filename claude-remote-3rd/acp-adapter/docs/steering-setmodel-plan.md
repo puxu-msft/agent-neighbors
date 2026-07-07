@@ -1,5 +1,7 @@
 # Phase E — steering + setModel 实施计划
 
+> **✅ SHIPPED（2026-07-07，commits `f8335eb`..`8c6c441`，T1-T8 全部落地）。** 本计划已完成实施;下方 checkbox 保留为历史实施记录(未逐一勾选,完成态以此 banner + git 历史为准)。**当前如何/为什么的权威活文档是 [`steering-setmodel-as-built.md`](steering-setmodel-as-built.md)** —— 读那份看最终架构(A1 状态机、gate 拆分、setModel 真相源、orphan 四路径、wire 契约)。D-E 真门结果见本文末「D-E 门结果」节(claude 2.1.186 PASSED)。5 个 must-fix(RC-1/2/4/5/6)+ 4 个待决项(RC-1 gate split / A2 / B3 / B4)均按计划落地,每任务独立对抗复审至双边闭环 + 合并态全面收尾审(无阻塞)。
+>
 > **For agentic workers:** REQUIRED SUB-SKILL: 用 superpowers:subagent-driven-development(推荐)或 superpowers:executing-plans 逐任务实施。步骤用 checkbox(`- [ ]`)跟踪。
 >
 > 文档约定：中文正文 + 英文术语/代码保持英文半角。所有命令、`bun`/`git`/`tsc` 均从 `claude-remote-3rd/acp-adapter/` 运行。
