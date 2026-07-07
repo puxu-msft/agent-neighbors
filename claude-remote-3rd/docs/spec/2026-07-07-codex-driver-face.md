@@ -43,7 +43,7 @@
 
 ### Phase 0 — codex_start 能力面(core、drift-guarded、惠及直驱、无 driver 依赖)
 
-- **P0-1 修 sandbox no-op(优先,安全)**:thread 级用 `sandbox`(`SandboxMode` 字符串枚举);工具类型声明从 `OBJ` 改字符串枚举;加**独立 oracle 测试**断言 wire 上确实发出 `sandbox=<enum>`(不是 `sandboxPolicy`)。
+- **P0-1 修 sandbox no-op(普通 correctness 项,非紧急)**:thread 级用 `sandbox`(`SandboxMode` 字符串枚举);工具类型声明从 `OBJ` 改字符串枚举;加**独立 oracle 测试**断言 wire 上发出 `sandbox=<enum>`(不是 `sandboxPolicy`)。一行修复即让 native 枚举生效、消除「宣称可用却 no-op」的说谎面。**注**:用户当前不因 sandbox 苦恼,故此项**不作安全紧急/独立首 commit**,只是顺手改对;真正的沙箱诉求(容器沙箱)见 §5 未来项。
 - **P0-2 identity 一等参数**:`codex_start` 暴露 `base_instructions`/`developer_instructions`/`personality`(枚举 none/friendly/pragmatic)/`permissions`/`model_provider`/`service_tier`/`config`,连同修好的 `sandbox` + 已有 `approval_policy`,透传进 `thread/start`。
 - **P0-3 thread_options 透传逃生舱**:一个可选 `thread_options` 对象兜长尾原生字段(`runtimeWorkspaceRoots`/`environments`/`dynamicTools`/`approvals_reviewer` 等),**denylist** 拦 `experimentalRawEvents`/`mockExperimentalField` 等 internal/test 字段;一等 param 与 thread_options 合并、一等优先。注意 denylist 是卫生、**不是安全边界**:thread_options 能塞任意 ThreadStartParams 字段(含 sandbox/permissions),故校验必须跑在合并后(P0-4)。
 - **P0-4 校验跑在合并后对象上(而非仅一等参数)**:permissions-vs-sandbox 互斥(二者只能其一,ThreadStartParams 注释)、`personality` 枚举、`runtimeWorkspaceRoots` 绝对路径——三校验都对**合并后的 thread options** 做,冲突/非法**大声报错**(never-swallow)。否则 caller 可用 `thread_options.permissions` + 一等 `sandbox` 绕过 broker 校验,把干净报错降级成 app-server 不透明错。
@@ -68,10 +68,11 @@
 ## 5. 未采纳 / 推迟(record-not-adopted)
 
 - **`codex_resume` 工具(跨 app-server 重启/跨 session 续线程)** — handle Map 是进程内 per-session,app-server 死=fail-loud-respawn(handle 全丢)。`ThreadResumeParams` + `connection.resumeThread` 已存在但无工具暴露。task-scoped 定位下非必需,**记路线不砍**(against-yagni),留后续。
+- **容器化沙箱机制(future,用户明确要、现在不做)** — 用户当前不因 sandbox 苦恼;未来希望加**基于容器的沙箱**(把 codex/app-server 隔在容器里,独立于 codex 原生 sandbox 模式的更强隔离)。本 spec 只做 P0-1 的 native `sandbox` 枚举透传修复(顺手改对 no-op),**不建**容器机制;记为未来独立路线。
 - **turn 级 `sandboxPolicy` 富对象覆盖(per-turn)** — 直驱面日后可加;本 spec 只做 thread 级 `sandbox` 枚举。
 - **client-supplied handle label**(caller 预定 handle id 以便 abort 后按名 stop) — `codex_list` 已能发现孤儿,label 是额外便利;推迟,记路线。
 - **纯 prose prompt 契约(不出 .md)** — 不可发现/易写错循环,不单独采用;driver 用正式 `.md`。
 
 ## 6. 分阶段理由
 
-Phase 0 是**能力使能项 + correctness 修复 + 阻塞/续用核心原语**,独立可交付、惠及直驱面、且是 Phase 1 的硬依赖(driver 靠它透传 worker 灵魂 + 靠 codex_list 做 abort 恢复 + 靠 idle-GC 防泄漏 + delegate 靠 P0-7 的 waitForIdle/豁免不自杀)。**correctness 重灾区(waitForIdle 竞态、看门狗自杀豁免)已下沉 Phase 0**,故 Phase 1 是真正的**薄面/契约**层(agent 定义 + delegate 薄封装 + 返回/收尾/审批契约 + 文档),复审判据是产品/交互——两段职责与判据不同,天然分。sandbox bug 虽并入 Phase 0(用户定),但因安全相关,应在 Phase 0 内**最先落、独立首 commit**;在其落地前工具描述先加一行"sandbox 当前 thread 级不生效"警示,消除主动误导。
+Phase 0 是**能力使能项 + correctness 修复 + 阻塞/续用核心原语**,独立可交付、惠及直驱面、且是 Phase 1 的硬依赖(driver 靠它透传 worker 灵魂 + 靠 codex_list 做 abort 恢复 + 靠 idle-GC 防泄漏 + delegate 靠 P0-7 的 waitForIdle/豁免不自杀)。**correctness 重灾区(waitForIdle 竞态、看门狗自杀豁免)已下沉 Phase 0**,故 Phase 1 是真正的**薄面/契约**层(agent 定义 + delegate 薄封装 + 返回/收尾/审批契约 + 文档),复审判据是产品/交互——两段职责与判据不同,天然分。P0-1 sandbox no-op 修复只是顺手改对(用户当前不因 sandbox 苦恼),**非安全紧急项**;真正的沙箱诉求是未来的容器化机制(§5,现在不做)。

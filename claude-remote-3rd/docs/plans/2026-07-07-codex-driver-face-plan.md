@@ -12,7 +12,7 @@
 
 ### 步骤
 
-**S0-1 修 sandbox no-op(最先、独立首 commit、安全)** — `src/mcp/manager.mjs` `buildThreadOptions`:`o.sandboxPolicy = sandbox` → `o.sandbox = sandbox`。`src/mcp/tools.mjs` codex_start 的 `sandbox` 参数从 `OBJ(...)` 改字符串枚举 `STR("thread sandbox mode", {enumValues:["read-only","workspace-write","danger-full-access"]})`。**作独立第一个 commit 单独落、单独过审**(把安全暴露窗口压到近零);若本 Phase 不立即续做,先只改工具描述加"sandbox 当前 thread 级不生效、请用 approval_policy"警示消除主动误导。
+**S0-1 修 sandbox no-op(普通 correctness 项,非紧急)** — `src/mcp/manager.mjs` `buildThreadOptions`:`o.sandboxPolicy = sandbox` → `o.sandbox = sandbox`。`src/mcp/tools.mjs` codex_start 的 `sandbox` 参数从 `OBJ(...)` 改字符串枚举 `STR("thread sandbox mode", {enumValues:["read-only","workspace-write","danger-full-access"]})`。同步改 `test-selfcheck.mjs` boot smoke 里 `startShape.safeParse({ sandbox: { type: "workspaceWrite" } })` 这条(object→枚举串)。**注**:用户当前不因 sandbox 苦恼,此项**不作安全紧急/独立首 commit**,只是顺手改对 no-op;真正沙箱诉求(容器化)见 spec §5 未来项、现在不做。
 - **测试(独立 oracle)**:`scenarios/mcp-tools-contract.mjs` 加——`mgr.start({sandbox:"read-only"})` 后断言 `lastSent(client, METHOD.THREAD_START).params.sandbox === "read-only"` 且**无** `sandboxPolicy` 键(现状会失败,证明 bug)。
 
 **S0-2 identity 一等参数** — `src/mcp/tools.mjs` codex_start 增参数:`base_instructions`/`developer_instructions`(STR)、`personality`(STR enum none/friendly/pragmatic)、`permissions`(STR)、`model_provider`(STR)、`service_tier`(STR)、`config`(OBJ)。`buildThreadOptions` 映射 snake_case→camelCase wire(`base_instructions→baseInstructions`/`developer_instructions→developerInstructions`/`model_provider→modelProvider`/`service_tier→serviceTier`/`personality`/`permissions`/`config` 原样,均经复审对 ThreadStartParams.ts 核对无误)。
@@ -73,7 +73,7 @@ drift-guard 绿;sandbox wire 字段=`sandbox` 枚举(独立 oracle);identity 透
 ## Kickoff prompts(新会话用)
 
 **Phase 0 kickoff:**
-> 实施 codex-subagent §5 Phase 0(codex_start 能力面)。规格 `claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md`、计划本文件 Phase 0 节。源在 `claude-remote-3rd/codex-broker/src`,改完 `cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs`(drift-guard)。按 S0-1..S0-8 顺序(sandbox 修复最先、独立首 commit);S0-4 校验跑在 merged 对象上;S0-5 改两处 6→7 断言 + 全仓 "6 tools" sweep;S0-6 idle-GC 默认仅提示;S0-7 waitForIdle+看门狗豁免。每步配独立-oracle 测试(wire 字段用 FakeCodexClient.sent 断言,不 byte-pin);落绿即 pathspec 提交。收尾回写 README/ROADMAP。多会话共享树,精确 pathspec、绝不 `git add -A`。
+> 实施 codex-subagent §5 Phase 0(codex_start 能力面)。规格 `claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md`、计划本文件 Phase 0 节。源在 `claude-remote-3rd/codex-broker/src`,改完 `cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs`(drift-guard)。按 S0-1..S0-8(sandbox 只是顺手 correctness、非紧急);S0-4 校验跑在 merged 对象上;S0-5 改两处 6→7 断言 + 全仓 "6 tools" sweep;S0-6 idle-GC 默认仅提示;S0-7 waitForIdle+看门狗豁免。每步配独立-oracle 测试(wire 字段用 FakeCodexClient.sent 断言,不 byte-pin);落绿即 pathspec 提交。收尾回写 README/ROADMAP。多会话共享树,精确 pathspec、绝不 `git add -A`。
 
 **Phase 1 kickoff:**
 > 实施 codex-subagent §5 Phase 1(委派面),前置 Phase 0 已合入(waitForIdle/看门狗豁免/codex_list 等原语就位)。规格同上、计划本文件 Phase 1 节。交付 `codex_delegate`(薄封装于 P0-7 原语,core,drift-guarded)+ `plugins/codex-subagent/agents/codex-driver.md`(薄操作员,插件产物)+ 返回/收尾/审批契约 + abort 恢复文档。$0 scenario 覆盖 delegate(gate 即时 decline、wall-clock 上界);driver.md frontmatter 工具 scope 核对 CC 装载约定。
