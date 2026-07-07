@@ -26,6 +26,18 @@ export type BuiltMcpConfig = {
   toFile: (dir: string) => string;
 };
 
+// S5 P2 (F3/#3) — the `ma-peers` callback server entry a CALLBACK-CAPABLE cloud peer gets MERGED into its
+// --mcp-config alongside the agent's own `mcp_servers`. The url + Bearer are LITERAL `${VAR}` strings:
+// claude interpolates them from the CHILD env (MA_MCP_URL / MA_MCP_WORKER_TOKEN injected in session.ts), so
+// buildMcpConfig needs no real URL/token — the atomic gate (session.ts injects the env ⟺ this entry is
+// present) means a non-callback peer gets NEITHER (no dangling `${VAR}` → its own servers still parse).
+export const MA_PEERS_SERVER_NAME = "ma-peers";
+const maPeersEntry = (): Record<string, unknown> => ({
+  type: "http",
+  url: "${MA_MCP_URL}/mcp",
+  headers: { Authorization: "Bearer ${MA_MCP_WORKER_TOKEN}" },
+});
+
 // Map agent `mcp_servers` to claude's native --mcp-config document. Returns null for
 // empty/absent/all-unrecognized input (=> NO file, NO --mcp-config flag). Unknown or
 // malformed elements are skipped rather than fatal (a response may now carry non-SDK
@@ -37,24 +49,32 @@ export type BuiltMcpConfig = {
 // STDIO target (`{ command, args? }`) is still UNVERIFIED (no billed stdio probe yet);
 // it follows the common MCP-stdio convention but a declared stdio server may need
 // correcting once pinned. inline-JSON-vs-file: FILE path is confirmed.
-export function buildMcpConfig(mcpServers: unknown[]): BuiltMcpConfig | null {
-  if (!Array.isArray(mcpServers) || mcpServers.length === 0) return null;
+//
+// S5 P2 (#3): `callbackCapable` MERGES the `ma-peers` callback entry (literal `${VAR}`) into the servers
+// map and makes the result NEVER null for a callback-capable peer (so `--mcp-config` is always emitted for
+// it, even when the agent declared no `mcp_servers`). A non-callback peer is UNCHANGED (null for empty).
+export function buildMcpConfig(mcpServers: unknown[], callbackCapable = false): BuiltMcpConfig | null {
   const servers: Record<string, Record<string, unknown>> = {};
-  for (const raw of mcpServers) {
-    if (!raw || typeof raw !== "object") continue;
-    const el = raw as AnyServer;
-    if (typeof el.name !== "string" || !el.name) continue;
-    if (el.type === "url" && typeof el.url === "string") {
-      // PINNED (A4h billed probe): a url MCP server as an http-transport entry.
-      servers[el.name] = { type: "http", url: el.url };
-    } else if (el.type === "stdio" && typeof el.command === "string") {
-      // PROVISIONAL (no billed stdio probe yet): a stdio MCP server as { command, args? }.
-      const entry: Record<string, unknown> = { command: el.command };
-      if (Array.isArray(el.args)) entry.args = el.args;
-      servers[el.name] = entry;
+  if (Array.isArray(mcpServers)) {
+    for (const raw of mcpServers) {
+      if (!raw || typeof raw !== "object") continue;
+      const el = raw as AnyServer;
+      if (typeof el.name !== "string" || !el.name) continue;
+      if (el.type === "url" && typeof el.url === "string") {
+        // PINNED (A4h billed probe): a url MCP server as an http-transport entry.
+        servers[el.name] = { type: "http", url: el.url };
+      } else if (el.type === "stdio" && typeof el.command === "string") {
+        // PROVISIONAL (no billed stdio probe yet): a stdio MCP server as { command, args? }.
+        const entry: Record<string, unknown> = { command: el.command };
+        if (Array.isArray(el.args)) entry.args = el.args;
+        servers[el.name] = entry;
+      }
+      // any other type (unknown ext) is ignored — bridge must not crash on it
     }
-    // any other type (unknown ext) is ignored — bridge must not crash on it
   }
+  // S5 P2 (F3): the ATOMIC gate — a callback-capable cloud peer ALWAYS gets the `ma-peers` entry (merged
+  // alongside its own servers), so the config is never null for it. session.ts injects the matching env.
+  if (callbackCapable) servers[MA_PEERS_SERVER_NAME] = maPeersEntry();
   if (Object.keys(servers).length === 0) return null;
   const json: McpConfigJson = { mcpServers: servers };
   return {

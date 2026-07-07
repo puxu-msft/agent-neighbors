@@ -73,3 +73,34 @@ test("toFile writes a per-session temp file containing the JSON, and paths are u
     rmSync(p2, { force: true });
   }
 });
+
+// --- S5 P2: callbackCapable merges the `ma-peers` entry (literal ${VAR}) + is never-null (F3) ----------
+
+test("callbackCapable merges the ma-peers http entry with the LITERAL ${VAR} strings", () => {
+  const built = buildMcpConfig([], true);
+  expect(built).not.toBeNull(); // never null for a callback peer, even with NO own servers
+  const entry = entryFor(built!.json, "ma-peers");
+  expect(entry).toBeDefined();
+  expect(entry!.type).toBe("http");
+  // Literal placeholders — claude interpolates them from the child env (NOT resolved here).
+  expect(entry!.url).toBe("${MA_MCP_URL}/mcp");
+  expect((entry!.headers as Record<string, string>).Authorization).toBe("Bearer ${MA_MCP_WORKER_TOKEN}");
+});
+
+test("callbackCapable MERGES ma-peers alongside the agent's own servers (both present)", () => {
+  const built = buildMcpConfig([{ name: "docs", type: "url", url: "https://mcp.example" }], true);
+  expect(entryFor(built!.json, "docs")).toBeDefined(); // the agent's own server survives
+  expect(entryFor(built!.json, "ma-peers")).toBeDefined(); // + the callback server
+});
+
+test("F3: a NON-callback peer gets NO ma-peers entry and NO dangling ${VAR} — own servers only", () => {
+  // With own servers → only those (no ma-peers).
+  const own = buildMcpConfig([{ name: "docs", type: "url", url: "https://mcp.example" }], false);
+  expect(entryFor(own!.json, "ma-peers")).toBeUndefined();
+  expect(entryFor(own!.json, "docs")).toBeDefined();
+  // With NO own servers → null (unchanged; no file, no flag, no ${VAR} anywhere).
+  expect(buildMcpConfig([], false)).toBeNull();
+  expect(buildMcpConfig([])).toBeNull(); // default param is non-callback
+  // The serialized config carries no unexpanded placeholder — a worker's own servers parse cleanly.
+  expect(JSON.stringify(own!.json)).not.toContain("${MA_MCP");
+});
