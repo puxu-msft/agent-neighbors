@@ -375,11 +375,20 @@ export class McpCodexManager {
     const session = handle.session;
     const threadId = session.threadId;
     const messages = [];
+    const errors = [];
     let tokens = null;
     let gatesDeclined = 0;
     const unsub = session.onEvent((e) => {
       if (e.kind === EVENT.MESSAGE) messages.push(e.text);
-      else if (e.kind === EVENT.REQUIRES_ACTION) { session.resolveGate(e.gateId, null); gatesDeclined++; } // pre-authorized: safe-default decline
+      else if (e.kind === EVENT.REQUIRES_ACTION) {
+        // pre-authorized: decline the gate to its safe default AND clear the handle's
+        // gate map (via rejectOpenGates), so no ghost gate lingers to trip the
+        // watchdog's tier-1 (gate is NOT keepAlive-exempt — a stale ghost gate could
+        // interrupt this delegate's own long turn).
+        gatesDeclined += handle.gates.size;
+        handle.rejectOpenGates();
+      }
+      else if (e.kind === EVENT.ERROR) errors.push(e.message); // never swallow — surface in the result
       else if (e.kind === EVENT.TOKEN_USAGE) tokens = { total: e.total ?? null, context_window: e.contextWindow ?? null };
     });
     let status = "completed";
@@ -397,7 +406,8 @@ export class McpCodexManager {
       unsub();
       await this.stop(handleId); // one-shot: always stop (interrupts a still-running turn on timeout)
     }
-    return { text: messages.join("\n").trim(), thread_id: threadId, status, tokens, gates_declined: gatesDeclined };
+    if (errors.length && status === "completed") status = "completed-with-errors";
+    return { text: messages.join("\n").trim(), thread_id: threadId, status, tokens, gates_declined: gatesDeclined, errors };
   }
 
   async interrupt(handleId) {

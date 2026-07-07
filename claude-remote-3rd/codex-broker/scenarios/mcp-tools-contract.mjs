@@ -53,7 +53,7 @@ function fakeConnector() {
 // A connector whose TURN_START auto-drives the turn to completion: it emits an
 // assistant message (+ optional gate) then turn/completed, so codex_delegate's
 // blocking waitForIdle resolves. `emitGate` exercises the auto-decline path.
-function delegatingConnector({ answer = "the answer", emitGate = false } = {}) {
+function delegatingConnector({ answer = "the answer", emitGate = false, emitError = false } = {}) {
   const clients = [];
   let threadSeq = 0;
   const connectFn = async () => {
@@ -67,6 +67,7 @@ function delegatingConnector({ answer = "the answer", emitGate = false } = {}) {
           // turn/completed always arrives AFTER the turn/start response.
           setTimeout(() => {
             if (emitGate) client.emitServerRequest(900, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: p.threadId, path: "z.ts" });
+            if (emitError) client.emitNotification("error", { threadId: p.threadId, error: { message: "codex hiccup" } });
             client.emitNotification("item/completed", { threadId: p.threadId, item: { type: "agentMessage", text: answer } });
             client.emitNotification("turn/completed", { threadId: p.threadId, turn: { id: turnId } });
           }, 0);
@@ -208,7 +209,15 @@ async function run() {
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     const r = await mgr.delegate({ prompt: "do it", approval_policy: "never" });
     check("codex_delegate auto-declines a gate (pre-authorized/non-interactive)", r.gates_declined >= 1);
-    check("codex_delegate still completes + stops after a gate", r.status === "completed" && mgr.handles.size === 0);
+    check("codex_delegate still completes + stops after a gate", (r.status === "completed" || r.status === "completed-with-errors") && mgr.handles.size === 0);
+  }
+  {
+    // codex emits an error mid-turn -> surfaced (not swallowed), turn still completes.
+    const { connectFn } = delegatingConnector({ answer: "ok", emitError: true });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const r = await mgr.delegate({ prompt: "risky" });
+    check("codex_delegate surfaces a codex error (never swallowed)", Array.isArray(r.errors) && r.errors.some((m) => /hiccup/.test(String(m))));
+    check("codex_delegate flags completed-with-errors", r.status === "completed-with-errors");
   }
   {
     // no completion emitted -> waitForIdle times out -> status timeout, still stops.

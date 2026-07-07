@@ -184,8 +184,9 @@ export function codexTools(manager) {
       handler: async (a = {}) => {
         try {
           const r = await manager.delegate(a);
+          const errs = r.errors && r.errors.length ? `\n[delegate errors] ${r.errors.join(" | ")}` : "";
           const foot = `\n\n[delegate] status=${r.status} thread=${r.thread_id ?? "?"}${r.gates_declined ? ` gates-auto-declined=${r.gates_declined}` : ""}${r.tokens ? ` tokens=${r.tokens.total ?? "?"}/${r.tokens.context_window ?? "?"}` : ""}`;
-          return text((r.text || "(codex produced no assistant message)") + foot);
+          return text((r.text || "(codex produced no assistant message)") + errs + foot);
         } catch (error) {
           return text(`[codex_delegate failed] ${errMsg(error)}`);
         }
