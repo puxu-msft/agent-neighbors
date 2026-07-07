@@ -1,6 +1,6 @@
 # Spec — codex-subagent §5:身份感知的直驱 + 委派面
 
-- 状态:草案(已过一轮独立对抗复审、4 项必修并入;待用户确认)。日期:2026-07-07。
+- 状态:**✅ 已实现 + 复审 + 交付(2026-07-07)。Phase 0 + Phase 1 全部落地,§5 完整。** 见 [plan](../plans/2026-07-07-codex-driver-face-plan.md) 与 [ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。日期:2026-07-07。
 - 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)、[REVIEW §5](../../../plugins/codex-subagent/REVIEW.md)、[平台前提 PoC](../../../exp/mcp-shared-instance-probe/README.md)、[B 档加固 plan](../plans/2026-07-06-codex-subagent-b-hardening.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝(改源→`sync-core`→drift-guard)。
 

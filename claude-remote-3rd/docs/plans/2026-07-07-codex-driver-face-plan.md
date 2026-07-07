@@ -1,6 +1,6 @@
 # Plan — codex-subagent §5:身份感知直驱 + 委派面(分阶段)
 
-- 状态:**Phase 0 已实现 + 过独立对抗代码复审(2026-07-07,无阻塞必修,已随手修 3 处陈旧注释)**;commit `c7399e4`(S0-1..4)/`49a4b05`(S0-5)/`cd5a16d`(S0-6/7/8)/`d8f083a`(注释)。Phase 1 待做。日期:2026-07-07。规格:[docs/spec/2026-07-07-codex-driver-face.md](../spec/2026-07-07-codex-driver-face.md)。
+- 状态:**Phase 0 + Phase 1 均已实现 + 各过独立对抗代码复审(2026-07-07)。§5 完整交付。** commit `c7399e4`/`49a4b05`/`cd5a16d`/`d8f083a`(Phase 0)、`7a0970d`(resume)/`de2315c`(delegate)/`34c7e47`(driver+docs)/`dd0f978`(delegate 复审修:清幽灵 gate + 不吞 ERROR)。剩余为低优先 follow-up(driver tool-scope 收窄、resume billed probe、durable label→thread registry),见 ROADMAP。日期:2026-07-07。规格:[docs/spec/2026-07-07-codex-driver-face.md](../spec/2026-07-07-codex-driver-face.md)。
 - 落点纪律:行为变更改 `claude-remote-3rd/codex-broker/src`,再 `cd plugins/codex-subagent && bun scripts/sync-core.mjs`,`bun test-selfcheck.mjs` 的 drift-guard 断言 vendored≡source。**绝不直接改 vendored 拷贝。** 多会话共享树:一律 `git add -- <paths>` 精确 pathspec、提交前 `git diff --cached --name-status` 验暂存集。
 - wire 正确性判据用**独立 oracle**(FakeCodexClient 录到的 `sent`),不 byte-pin 模板;见 skill `intercom-test-discipline`。
 
