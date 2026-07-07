@@ -4,7 +4,7 @@ import type { AgentSideConnection } from "@agentclientprotocol/sdk";
 import { serve } from "../serve.ts";
 import { createAgent } from "../agent.ts";
 import { defaultAgentSdk, type ServerHooks } from "../session.ts";
-import { readTelemetryConfig, telemetryConfigError } from "../pipeline/config.ts";
+import { readTelemetryConfig, telemetryConfigError, telemetryEnabledFor } from "../pipeline/config.ts";
 import { buildTelemetryPipeline } from "../pipeline/index.ts";
 
 /**
@@ -21,14 +21,16 @@ export function runStdio(): void {
   console.warn = console.error;
   console.debug = console.error;
 
-  // Telemetry is opt-in for stdio (mode `all`, §6). Fail-closed at startup if enabled but
-  // misconfigured (HIGH-2), then build the pipeline for the stdio transport (undefined in
-  // the default `server`/`off` modes → no telemetry, behaviour-preserving).
+  // Telemetry is opt-in for stdio (mode `all`, §6). Fail-closed at startup ONLY when it is
+  // actually ENABLED for this transport (HIGH-2) — the default `server`/`off` modes do not
+  // enable telemetry on stdio, so a bare install with no telemetry env starts normally.
   const telemetryCfg = readTelemetryConfig(process.env);
-  const telemetryErr = telemetryConfigError(telemetryCfg);
-  if (telemetryErr) {
-    console.error("[claude-acp] refusing to start: telemetry misconfigured:", telemetryErr);
-    process.exit(2);
+  if (telemetryEnabledFor(telemetryCfg, "stdio")) {
+    const telemetryErr = telemetryConfigError(telemetryCfg);
+    if (telemetryErr) {
+      console.error("[claude-acp] refusing to start: telemetry misconfigured:", telemetryErr);
+      process.exit(2);
+    }
   }
   const telemetry = buildTelemetryPipeline(telemetryCfg, "stdio");
 

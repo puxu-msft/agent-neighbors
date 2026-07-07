@@ -8,7 +8,7 @@ import { serve, type ServerHandle } from "../server/listen.ts";
 import { startIdleSweep } from "../server/idle-sweep.ts";
 import { serverConfigError, type Config } from "../config.ts";
 import { defaultAgentSdk, type AgentSdk, type ServerHooks } from "../session.ts";
-import { readTelemetryConfig, telemetryConfigError } from "../pipeline/config.ts";
+import { readTelemetryConfig, telemetryConfigError, telemetryEnabledFor } from "../pipeline/config.ts";
 import { buildTelemetryPipeline, type BuiltTelemetry } from "../pipeline/index.ts";
 
 /**
@@ -74,13 +74,17 @@ export function runServer(cfg: Config): void {
     console.error("[claude-acp] refusing to start server:", err);
     process.exit(2);
   }
-  // HIGH-2 (§6): fail-closed at startup if telemetry is enabled but misconfigured (no/
-  // invalid endpoint, or cleartext without opt-in) — a misconfigured operator learns now.
+  // HIGH-2 (§6): fail-closed at startup if telemetry is ENABLED for this (ws) transport but
+  // misconfigured (no/invalid endpoint, or cleartext without opt-in) — a misconfigured
+  // operator learns now. `off` (and `server`/`all` only matter here when they actually
+  // enable) → no check.
   const telemetryCfg = readTelemetryConfig(process.env);
-  const telemetryErr = telemetryConfigError(telemetryCfg);
-  if (telemetryErr) {
-    console.error("[claude-acp] refusing to start server: telemetry misconfigured:", telemetryErr);
-    process.exit(2);
+  if (telemetryEnabledFor(telemetryCfg, "ws")) {
+    const telemetryErr = telemetryConfigError(telemetryCfg);
+    if (telemetryErr) {
+      console.error("[claude-acp] refusing to start server: telemetry misconfigured:", telemetryErr);
+      process.exit(2);
+    }
   }
   const telemetry = buildTelemetryPipeline(telemetryCfg, "ws");
   const registry = new ServerRegistry({ maxSessions: cfg.maxSessions });
