@@ -6,17 +6,21 @@
 
 ## Status / 状态
 
-**Design — not yet implemented.** This document is the design-of-record for adding **WS and HTTP transports** plus **basic server operation** (bearer auth + per-session isolation) to claude-acp, so the three ACP transports (stdio / ws / http) reach parity. It was rewritten after an independent adversarial review overturned the original "one subprocess per session + ACP proxy" approach — see [§13 Review record](#13-review-record--复审记录).
+> **SHIPPED (2026-07-07) — server mode Phases 1–4 are on `main`.** This document is the **design-of-record** (kept for the rationale + review history); the authoritative **as-built** record is [`ws-http-server-plan.md`](ws-http-server-plan.md) §7. The "not yet implemented" framing below is preserved (struck through) as the original design-time status.
+>
+> **已交付（2026-07-07）—— server 模式 Phase 1–4 已在 `main`。** 本文是**设计依据**（保留以存决策理由 + 复审史）;权威的**竣工**记录是 [`ws-http-server-plan.md`](ws-http-server-plan.md) §7。下方「尚未实施」的措辞按归档惯例保留（加删除线）为设计期原始状态。
 
-> **Implementation status (2026-07-07):** the long-lived-query prerequisite (§0) has SHIPPED. The concrete implementation plan is [`ws-http-server-plan.md`](ws-http-server-plan.md); **server Phase 1 (front-end layer + config) is on `main`**. A plan-review round corrected two design points in this doc — **§5's env-isolation seam** (it is the long-lived `CreateQueryParams` path, NOT `RunTurnParams`) and **§8's maxSessions/adopt-lock** (they require a server-level cross-connection `ServerRegistry` injected into the per-connection managers — the "engine unchanged" framing needed this one optional, stdio-inert injection point). See [`ws-http-server-plan.md`](ws-http-server-plan.md) §11 Amendments A/B for the corrected approach; those supersede §5/§8 here where they differ.
+~~**Design — not yet implemented.**~~ This document is the design-of-record for adding **WS and HTTP transports** plus **basic server operation** (bearer auth + per-session isolation) to claude-acp, so the three ACP transports (stdio / ws / http) reach parity. It was rewritten after an independent adversarial review overturned the original "one subprocess per session + ACP proxy" approach — see [§13 Review record](#13-review-record--复审记录).
 
-**设计阶段,尚未实施。** 本文是为 claude-acp 增加 **WS 与 HTTP 传输** + **基础 server 运维**(bearer 鉴权 + per-session 隔离)的设计依据,使三种 ACP 传输(stdio / ws / http)对等。它在一次独立对抗复审推翻了原"每 session 一子进程 + ACP 代理"方案后重写——见 [§13 复审记录](#13-review-record--复审记录)。
+> **Implementation status (2026-07-07):** the long-lived-query prerequisite (§0) has SHIPPED. The concrete implementation plan is [`ws-http-server-plan.md`](ws-http-server-plan.md); **server Phases 1–4 (front-end layer + config through full server operation) have all SHIPPED to `main`** (as-built: that plan's §7). A plan-review round corrected two design points in this doc — **§5's env-isolation seam** (it is the long-lived `CreateQueryParams` path, NOT `RunTurnParams`) and **§8's maxSessions/adopt-lock** (they require a server-level cross-connection `ServerRegistry` injected into the per-connection managers — the "engine unchanged" framing needed this one optional, stdio-inert injection point). See [`ws-http-server-plan.md`](ws-http-server-plan.md) §11 Amendments A/B for the corrected approach; those supersede §5/§8 here where they differ.
+
+~~**设计阶段,尚未实施。**~~ 本文是为 claude-acp 增加 **WS 与 HTTP 传输** + **基础 server 运维**(bearer 鉴权 + per-session 隔离)的设计依据,使三种 ACP 传输(stdio / ws / http)对等。它在一次独立对抗复审推翻了原"每 session 一子进程 + ACP 代理"方案后重写——见 [§13 复审记录](#13-review-record--复审记录)。
 
 ## 0. Hard prerequisite — long-lived-query B–E / 硬前置
 
-Server mode is **built on** the long-lived per-session `query()` rewrite, not parallel to it. [`long-lived-query-plan.md`](long-lived-query-plan.md) is explicit that it is "the v2 server-mode foundation". Phase A (the rich `MessageIndex`) is on `main`; **Phases B–E are not yet done**. Server mode depends on what B–E deliver:
+Server mode is **built on** the long-lived per-session `query()` rewrite, not parallel to it. [`long-lived-query-plan.md`](long-lived-query-plan.md) is explicit that it is "the v2 server-mode foundation". Phase A (the rich `MessageIndex`) is on `main`; ~~**Phases B–E are not yet done**~~ **— B–E have since SHIPPED (2026-07-07) as the server prerequisite**. Server mode depends on what B–E deliver:
 
-Server 模式是**建在** long-lived per-session `query()` 重写**之上**,不是平行关系。它提供 server 必需的生命周期基础,Phase A 已在 `main`,**B–E 未做**:
+Server 模式是**建在** long-lived per-session `query()` 重写**之上**,不是平行关系。它提供 server 必需的生命周期基础,Phase A 已在 `main`,~~**B–E 未做**~~ **——B–E 已于 2026-07-07 作为 server 前置交付**:
 
 - `dispose()` → teardown-all on `connection.closed` — **the load-bearing fix**: today [`src/index.ts:35`](../src/index.ts) does `connection.closed → process.exit(0)`, which in a multi-connection server would kill the whole server (and every other session) when any one client disconnects. 多连接 server 里一个客户端断开不能 `process.exit`,必须 per-connection `dispose()`。
 - Husk-guard (`queryClosed`) on every entry, process-death classification (`processDied`) → `failAllTurns` + evict, orphan-reaping. server 的崩溃/孤儿清理依赖这些。

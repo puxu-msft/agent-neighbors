@@ -116,11 +116,16 @@ Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk
   `CLAUDE_ACP_SHIM=on`) for below-SDK depth + governing a *stock* adapter. Version-gated; fail-open
   passthrough on unknown frames (needs the Stage-8 build-version detector).
 
-## Stage 7 — server mode (ACP-over-WebSocket)  *(own design doc required)*
+## Stage 7 — server mode (ACP-over-WebSocket) — SHIPPED (2026-07-07)
 - **D/A/X/R**: `CLAUDE_ACP_MODE=server`; ACP over WS/HTTP, session pool, auth/tenancy, isolation.
   **Underspecified as one stage** — needs its own design: concurrency/subprocess-fan-out ceiling,
   **orphan-subprocess reaping on WS disconnect** (a known WSL failure mode — see neighbors
   exit-on-disconnect), backpressure (per-tenant WS buffers), resource caps, token validation/rotation.
+- **SHIPPED (2026-07-07)** — the "own design doc" was written and the feature landed in Phases 1–4 on
+  `main`: stdio/ws/http transport parity + bearer auth + per-session isolation + cross-connection
+  session registry (single-owner + spawn ceiling + idle eviction) + reconnect. Design-of-record:
+  [`ws-http-server-design.md`](ws-http-server-design.md); authoritative as-built:
+  [`ws-http-server-plan.md`](ws-http-server-plan.md) §7.
 
 ## Drivers (Managed-Agents / Local-MA) — SHIPPED (2026-06-30)
 The pluggable `Driver` interface was derived from a 2nd working backend (not designed up front) and

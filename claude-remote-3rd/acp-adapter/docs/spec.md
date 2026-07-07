@@ -204,7 +204,7 @@ optional and ignorable. Core shapes:
 - **Audit log** (append-only, optionally hash-chained): every prompt, tool_call+input, tool_result,
   permission decision, at the wire. Redaction applied first. Independent of the editor.
 
-## 8. Server mode (ACP-over-WebSocket)  **[v2 — needs its own design doc]**
+## 8. Server mode (ACP-over-WebSocket)  **[v2 — SHIPPED 2026-07-07; design doc [`ws-http-server-design.md`](ws-http-server-design.md)]**
 
 - Long-lived process exposing ACP over WS/HTTP (ACP's documented remote transport).
 - **Session pool**: many concurrent Claude sessions (each its own SDK `query`), keyed by ACP
