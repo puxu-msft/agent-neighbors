@@ -1,0 +1,23 @@
+{
+  "_provenance": "doc-derived from https://docs.tavily.com/documentation/api-reference/endpoint/search retrieved 2026-07-08; NOT a captured live response (no free-tier key at build time). The provider reads only `results[]`.",
+  "query": "Who is Lionel Messi?",
+  "answer": "Lionel Messi is an Argentine professional footballer.",
+  "images": [],
+  "results": [
+    {
+      "title": "Lionel Messi Facts | Britannica",
+      "url": "https://www.britannica.com/facts/Lionel-Messi",
+      "content": "Lionel Messi, in full Lionel Andres Messi, is an Argentine-born football (soccer) player.",
+      "score": 0.81025416,
+      "raw_content": null
+    },
+    {
+      "title": "Lionel Messi - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Lionel_Messi",
+      "content": "Lionel Andres Messi is an Argentine professional footballer who plays as a forward.",
+      "score": 0.74
+    }
+  ],
+  "response_time": 1.67,
+  "request_id": "abc-123"
+}

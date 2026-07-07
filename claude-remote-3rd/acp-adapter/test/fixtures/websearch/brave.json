@@ -1,0 +1,18 @@
+{
+  "_provenance": "doc-derived from https://api-dashboard.search.brave.com/app/documentation/web-search/responses retrieved 2026-07-08; NOT a captured live response (no free-tier key at build time). The provider reads only `web.results[]`.",
+  "web": {
+    "results": [
+      {
+        "title": "Python Web Frameworks",
+        "url": "https://example.com/python-frameworks",
+        "description": "A survey of Python web frameworks including Django and Flask.",
+        "extra_snippets": ["First additional excerpt about frameworks."]
+      },
+      {
+        "title": "Flask vs Django",
+        "url": "https://example.com/flask-vs-django",
+        "description": "Comparison of Flask and Django for web development."
+      }
+    ]
+  }
+}

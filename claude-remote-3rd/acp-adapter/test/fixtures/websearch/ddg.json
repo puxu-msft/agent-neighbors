@@ -1,0 +1,23 @@
+{
+  "_provenance": "doc-derived from duck-duck-scrape@2.2.7 lib/search/search.d.ts (SearchResults) + lib/search/search.js (row mapping), retrieved 2026-07-08. This is the library's POST-PARSE output shape (the injected `search` seam returns this), NOT a raw HTTP body. The library itself THROWS on a DDG block ('DDG detected an anomaly...'), so a block never reaches this shape.",
+  "noResults": false,
+  "vqd": "4-123456789",
+  "results": [
+    {
+      "title": "Agent Client Protocol",
+      "description": "The <b>ACP</b> protocol specification for editor-agent communication.",
+      "rawDescription": "The <b>ACP</b> protocol specification for editor-agent communication.",
+      "hostname": "agentclientprotocol.com",
+      "icon": "https://external-content.duckduckgo.com/ip3/agentclientprotocol.com.ico",
+      "url": "https://agentclientprotocol.com/"
+    },
+    {
+      "title": "ACP reference implementation",
+      "description": "Reference implementation on GitHub.",
+      "rawDescription": "Reference implementation on GitHub.",
+      "hostname": "github.com",
+      "icon": "https://external-content.duckduckgo.com/ip3/github.com.ico",
+      "url": "https://github.com/example/acp"
+    }
+  ]
+}
