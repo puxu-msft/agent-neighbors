@@ -14,8 +14,17 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 | `codex_interrupt` | `turn/interrupt` 取消活跃 turn，不拆线程。 |
 | `codex_stop` | 关闭该任务线程（`closeThread` 本地 detach；app-server 子进程存活给后续 handle）。 |
 | `codex_list` | 列出打开的 handle（id、thread_id、状态 idle/running/gated、turn 年龄、open gates、空闲时长）——找回丢失的 handle id（如 driver 子代理死掉后）以便 `codex_stop`。 |
+| `codex_resume` | 按 thread_id 重挂一个已持久化的 codex 线程为新 handle——跨 app-server 重启 / 跨会话续长任务（恢复上下文、非在途 turn；须同一 CODEX_HOME）。 |
+| `codex_delegate` | **一次性阻塞委派**：开 worker、跑 prompt 到完成、只回 codex 终帖（中间 reasoning/gate 不入你的上下文）。非交互，须预授权（`approval_policy:"never"`+紧 sandbox）否则 gate 自动 decline。 |
 
-Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md).
+## 三张委派面 / Three delegation faces
+
+同一套后端,按需选面(均 additive,直驱是默认):
+- **交互式直驱**(默认):主会话逐轮 `codex_send`/`codex_poll`,可 mid-flight steer、结构化答 gate。脏输出进主上下文。
+- **`codex-driver` 子代理**([agents/codex-driver.md](agents/codex-driver.md)):薄操作员,内部跑完整循环、**只回蒸馏结论**——买到**上下文隔离**;支持 one-shot(收尾 `codex_stop`)/ keep-alive(quiesce 后 detach-idle 留 handle 供续派发)。worker 灵魂由派发经 `base_instructions`/`personality`/`permissions` 透传。
+- **`codex_delegate` 工具**:最轻,server 侧阻塞、只回 codex 终帖、**无需 Claude 子代理**;预授权非交互委派。
+
+Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) + [§5 spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md).
 
 ## Vendored — edit in codex-broker, not here / 源在 codex-broker，勿在此改
 
