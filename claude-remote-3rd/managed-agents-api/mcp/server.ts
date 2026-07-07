@@ -24,7 +24,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z, type ZodTypeAny } from "zod";
-import { maTools, type MaToolCtx, type ToolParamSpec } from "./tools";
+import { maTools, type MaEngineCtx, type ToolParamSpec } from "./tools";
+import { createOwnership } from "./ownership";
+import { createQuota } from "./quota";
 
 // The idle window after which an untouched MCP session is evicted from the map.
 // Read at sweep time (not build) so it can be tuned per-decision without a rebuild;
@@ -45,6 +47,8 @@ export function paramsToZodShape(params: Record<string, ToolParamSpec>): Record<
       field = z.number();
     } else if (spec.type === "object") {
       field = z.record(z.string(), z.any());
+    } else if (spec.type === "array") {
+      field = z.array(z.any());
     } else {
       field = z.string();
     }
@@ -67,9 +71,15 @@ function sessionNotFound(): Response {
   );
 }
 
-export function buildMcpFace(ctx: MaToolCtx) {
+export function buildMcpFace(ctx: MaEngineCtx) {
   const sessions = new Map<string, McpSession>();
-  const tools = maTools(ctx);
+  // The spawn-accounting seams: OWNERSHIP (which mcp connection spawned which ma session) + QUOTA
+  // (the mcp-spawned set + reserve/commit/rollback/release). Built here (transport-scoped, not engine-
+  // scoped) and merged into the tool ctx so spawn_peer can populate them; the terminal-release hook
+  // (onSessionTerminal, called from routes/server.ts's terminal sites) drains them when a session ends.
+  const ownership = createOwnership();
+  const quota = createQuota();
+  const tools = maTools({ ...ctx, ownership, quota });
 
   // Lazy idle sweep: evict any session untouched longer than the TTL. Called on every
   // access (cheap — the map is per-process, small). P4 SEAM: the peer-reap will also
@@ -113,7 +123,9 @@ export function buildMcpFace(ctx: MaToolCtx) {
       server.registerTool(
         tool.name,
         { description: tool.description, inputSchema: paramsToZodShape(tool.params) },
-        async (args: Record<string, unknown>) => tool.handler(args ?? {}),
+        // Thread the calling connection's mcp-session-id (SDK RequestHandlerExtra.sessionId) into the
+        // handler so spawn_peer can record spawn ownership against it.
+        async (args: Record<string, unknown>, extra: { sessionId?: string }) => tool.handler(args ?? {}, { mcpSessionId: extra?.sessionId }),
       );
     }
     return { transport, server, lastSeen: Date.now() };
@@ -135,9 +147,19 @@ export function buildMcpFace(ctx: MaToolCtx) {
     return created.transport.handleRequest(req);
   }
 
-  // `sessions` is exposed for lifecycle tests (assert eviction/close removes entries)
-  // and for the P4 peer-reap to iterate. Not part of the request path.
-  return { handleMcpRequest, sessions };
+  // The terminal-release hook: when an ma session reaches terminal (routes/server.ts's terminateLive +
+  // the sinkFor terminal branch call this), drop its quota slot + ownership record. Both are no-ops for a
+  // non-mcp session (a session NOT spawned via spawn_peer was never in either), so the terminal sites can
+  // call it unconditionally — the "IF /mcp-origin" guard is naturally satisfied by set/map membership.
+  const onSessionTerminal = (maSessionId: string): void => {
+    quota.release(maSessionId);
+    ownership.delete(maSessionId);
+  };
+
+  // `sessions` is exposed for lifecycle tests (assert eviction/close removes entries) and for the P4
+  // peer-reap to iterate. `ownership`/`quota` are exposed for the accounting tests + P3/P4 enforcement.
+  // `onSessionTerminal` is the hook the engine's terminal sites call. None are part of the request path.
+  return { handleMcpRequest, sessions, ownership, quota, onSessionTerminal };
 }
 
 export type McpFace = ReturnType<typeof buildMcpFace>;

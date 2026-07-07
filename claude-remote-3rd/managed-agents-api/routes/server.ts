@@ -213,10 +213,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     maxSse: lim(process.env.MA_MAX_SSE, 1000),
   };
 
-  // S4 — the HTTP MCP face co-mounted at /mcp. It closes over the engine handles it
-  // needs (P1: the store's session list); later phases widen the ctx for the lifecycle
-  // tools. listSessions applies the status filter + paging engine-side (it owns the
-  // store), mirroring the /v1/sessions paging (default 100, capped at MAX_LIMIT).
+  // S4 — the HTTP MCP face co-mounted at /mcp. It closes over the engine handles the tools need:
+  // listSessions (P1) + the shared create paths (P2: createAgent/createEnvironment reuse mintAgent/
+  // mintEnvironment; createSession is the extracted createSessionInternal engine fn) + serverCwd (the
+  // spawn_peer default cwd). Those create fns are defined LATER in this scope (const); the ctx methods
+  // are arrows invoked at REQUEST time, so they resolve the initialized bindings (never a TDZ hit).
+  // listSessions applies the status filter + paging engine-side, mirroring /v1/sessions paging.
   const mcpFace = buildMcpFace({
     listSessions: ({ status, limit, page }) => {
       const all = store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 });
@@ -225,6 +227,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const pg = Number.isFinite(page) && (page as number) > 0 ? (page as number) : 0;
       return filtered.slice(pg * l, pg * l + l);
     },
+    createAgent: (b) => mintAgent(b),
+    createEnvironment: (b) => mintEnvironment(b),
+    createSession: (b) => createSessionInternal(b),
+    serverCwd: process.cwd(),
   });
 
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,
@@ -258,6 +264,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (redisOn()) void unmarkLive(id);
     }
     clearIdle(id);
+    // Terminal-release hook (S4 P2): free any mcp spawn-quota slot + ownership record for this session.
+    // No-op for a non-mcp session (never in either seam). Covers archive / idle-reclaim / hibernate-TTL
+    // sweep (all route through terminateLive); the sinkFor terminal branch covers session-emitted terminals.
+    mcpFace.onSessionTerminal(id);
     const s0 = store.getSession(id);
     // Clear any stale hibernate marker on terminate (final-review M1): a session terminated FROM hibernation
     // (TTL sweep / archive / MA_HIBERNATE=0 reclaim) must not show `terminated` alongside a lingering
@@ -527,7 +537,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // A requires_action is a status_idle sub-state (the session is blocked, not running); the
     // catalog status stays "idle" — the distinction lives in the event's stop_reason.
     if (e.type === "session.status_idle") { obj.status = "idle"; store.putSession(obj); }
-    if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); claudeIdBySession.delete(id); if (redisOn()) void unmarkLive(id); }
+    if (terminal) { obj.status = "terminated"; store.putSession(obj); live.delete(id); claudeIdBySession.delete(id); if (redisOn()) void unmarkLive(id); mcpFace.onSessionTerminal(id); }
     if (redisOn()) void writeSessRecord(id, sessRecord(obj, kind)); // ma:sess mirror (additive, observability)
     // Deliver locally when: no-redis (in-proc fanout is the delivery), OR terminal (the captured
     // `subscribers` Set survives live.delete, so this closes local streams immediately without
