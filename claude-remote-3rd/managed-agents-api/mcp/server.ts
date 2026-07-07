@@ -139,8 +139,12 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   const reapConnection = (mcpSessionId: string): void => {
     markClosed(mcpSessionId); // remember the close so an in-flight spawn (its ownership not yet recorded) reaps on commit
     // Snapshot: archiveSession → onSessionTerminal mutates ownership.map mid-iteration.
+    // S5 P3 (F7/D4 reap respec): reap ONLY the `operator-conn` peers of THIS connection. A `worker-tree`
+    // peer is EXEMPT from connection-close reap — a worker's transport drop+reconnect (new mcp-session-id,
+    // SAME token/tree) must not archive its tree; a worker-tree peer is reaped only on its own terminal or
+    // idle-TTL. Without the model tag, a worker's reconnect `onclose` would wrongly reap its whole tree.
     for (const [maSid, owner] of [...ownership.map]) {
-      if (owner === mcpSessionId) reapPeer(maSid);
+      if (owner.model === "operator-conn" && owner.mcpSessionId === mcpSessionId) reapPeer(maSid);
     }
   };
   // Reap ONE peer (the shared per-peer action used by reapConnection + the in-flight-spawn backstop).

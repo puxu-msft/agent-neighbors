@@ -3,25 +3,37 @@ import { createOwnership } from "../mcp/ownership";
 import { createQuota } from "../mcp/quota";
 
 // ─────────────────────────── ownership map ───────────────────────────
-// The ownership seam records which MCP connection (mcp-session-id) spawned which
-// ma session (maSessionId). P3 enforces drive-tool ownership against it; P2 only
-// builds + populates + cleans it. Behaviour: record → ownerOf/has, delete removes.
+// The ownership seam records, per spawned ma session, a discriminated OWNER MODEL (S5 P3): an
+// `operator-conn` keyed by the spawning mcp-session-id (S4 per-connection), or a `worker-tree` keyed by
+// the spawning worker's tree_id (a worker's tree peer, exempt from connection-close reap). The drive tools
+// enforce SCOPE against it; reapConnection reaps only operator-conn peers. Behaviour: record → ownerOf/has,
+// delete removes.
 
-test("ownership records maSessionId → mcpSessionId and reads it back", () => {
+test("ownership records the operator-conn model and reads it back", () => {
   const own = createOwnership();
-  own.record("sess_1", "mcp_a");
-  own.record("sess_2", "mcp_b");
+  own.record("sess_1", { model: "operator-conn", mcpSessionId: "mcp_a" });
+  own.record("sess_2", { model: "operator-conn", mcpSessionId: "mcp_b" });
   expect(own.has("sess_1")).toBe(true);
-  expect(own.ownerOf("sess_1")).toBe("mcp_a");
-  expect(own.ownerOf("sess_2")).toBe("mcp_b");
+  expect(own.ownerOf("sess_1")).toEqual({ model: "operator-conn", mcpSessionId: "mcp_a" });
+  expect(own.ownerOf("sess_2")).toEqual({ model: "operator-conn", mcpSessionId: "mcp_b" });
   expect(own.ownerOf("sess_missing")).toBeUndefined();
-  // the raw map is exposed for iteration (P4 reap) + test assertions
-  expect(own.map.get("sess_1")).toBe("mcp_a");
+  // the raw map is exposed for iteration (reap) + test assertions
+  expect(own.map.get("sess_1")).toEqual({ model: "operator-conn", mcpSessionId: "mcp_a" });
+});
+
+test("ownership records the worker-tree model (keyed by tree_id) — the reap-exempt kind", () => {
+  const own = createOwnership();
+  own.record("peer_1", { model: "worker-tree", treeId: "tree-T", workerSessionId: "worker-A" });
+  expect(own.ownerOf("peer_1")).toEqual({ model: "worker-tree", treeId: "tree-T", workerSessionId: "worker-A" });
+  // The two models are distinguishable by the `model` discriminant (reapConnection filters on it).
+  own.record("peer_2", { model: "operator-conn", mcpSessionId: "mcp_x" });
+  expect(own.ownerOf("peer_1")!.model).toBe("worker-tree");
+  expect(own.ownerOf("peer_2")!.model).toBe("operator-conn");
 });
 
 test("ownership delete removes an entry (terminal-release hook); missing delete is a no-op", () => {
   const own = createOwnership();
-  own.record("sess_1", "mcp_a");
+  own.record("sess_1", { model: "operator-conn", mcpSessionId: "mcp_a" });
   own.delete("sess_1");
   expect(own.has("sess_1")).toBe(false);
   expect(own.ownerOf("sess_1")).toBeUndefined();

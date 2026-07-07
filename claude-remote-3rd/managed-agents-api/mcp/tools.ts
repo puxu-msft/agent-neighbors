@@ -19,7 +19,6 @@ import type { SessionObj, AgentObj, EnvObj, MaEvent, InboundEvent, CreateSession
 import type { Ownership } from "./ownership";
 import type { Quota } from "./quota";
 import type { Caller } from "./auth";
-import { resolveMaxDepth, depthCheck } from "./depth";
 
 // A plain param spec — server.ts's paramsToZodShape maps it to a zod field. `type` covers
 // string/number/object/array; an `enum` narrows a string field to a fixed set.
@@ -56,10 +55,17 @@ export type MaEngineCtx = {
   createEnvironment: (body: Record<string, unknown>) => EnvObj;
   // S5 P2 — `opts` is the TRUSTED (never-wire) create-side switch the MCP tool supplies: `callbackCapable`
   // flags a /mcp-spawn_peer-origin cloud peer (→ mint token + `ma-peers` config + credential env), and
-  // `parent` is the honest spawning caller (a worker's own session id, or the `operator` marker). The /v1
-  // route OMITS `opts` → not callback-capable (F3). P3 replaces this with the richer `callerIdentity`.
-  createSession: (body: Record<string, unknown>, opts?: { callbackCapable?: boolean; parent?: string }) => Promise<CreateSessionResult>;
+  // `callerIdentity` is the P1-resolved caller (a worker's {sessionId,depth,treeId}, or the operator marker)
+  // — createSessionInternal derives the peer's tree_id (worker → inherit; operator → fresh root) + depth
+  // (worker → caller.depth+1; operator → 0) from it, and NEVER trusts a client `spawn_depth`. The /v1 route
+  // OMITS `opts` → operator + not callback-capable (F3).
+  createSession: (body: Record<string, unknown>, opts?: { callbackCapable?: boolean; callerIdentity?: Caller }) => Promise<CreateSessionResult>;
   serverCwd: string;
+  // S5 P3 — the per-tree drive-scope oracle: the tree_id a session belongs to (reads ma:runtime), or
+  // undefined for a session with no tree (a /v1 operator session) / an absent session. A worker caller may
+  // drive/observe a target session S ⟺ `treeIdOf(S) === caller.treeId`. Optional so $0 tool tests can omit
+  // it (a worker then owns nothing); buildMcpFace's real ctx (routes/server.ts) always wires it.
+  treeIdOf?: (maSessionId: string) => string | undefined;
   // P3 drive seams (buildServer-scope engine fns): sendTurn is the shared turn-drive (F5, preserves the
   // synchronous reawaken guard); awaitIdle blocks a turn on status_idle{end_turn} via the race-free
   // subscribeWithBackfill (F2); maxSeq snapshots the send cursor BEFORE a send; tail drains the event log
@@ -106,16 +112,25 @@ function errMsg(error: unknown): string {
 // Default block window for send_and_wait when the caller omits timeout_ms.
 const DEFAULT_WAIT_MS = 60_000;
 
-// F7 ownership ENFORCEMENT. A drive/poll tool may only touch a session THIS connection spawned. A
-// session owned by ANOTHER connection — or by no MCP connection (a /v1-created session) — is rejected
-// with the SAME not_found result an absent session gets, so the tool never LEAKS the existence of
-// another peer's session. Returns the rejection ToolResult, or undefined when the caller owns it.
+// S5 P3 drive/observe SCOPE enforcement. A drive/poll tool may only touch a session in the caller's
+// scope; anything else is rejected with the SAME not_found result an absent session gets, so the tool
+// never LEAKS the existence of another peer's session. Two scopes by resolved caller identity (D1):
+//   - a WORKER caller: PER-TREE — allow target session S ⟺ `treeIdOf(S) === caller.treeId` (ancestors,
+//     descendants, cousins in the same tree). Cross-tree / absent → not_found.
+//   - an OPERATOR caller (or an unidentified $0 call): PER-CONNECTION (S4) — allow ⟺ `ownerOf(S)` is an
+//     `operator-conn` owned by THIS connection's mcp-session-id.
+// Returns the rejection ToolResult, or undefined when the caller is in scope.
 function ownershipDenied(ctx: MaToolCtx, callCtx: ToolCallCtx | undefined, sessionId: string): ToolResult | undefined {
-  const mcpSid = callCtx?.mcpSessionId;
-  if (!mcpSid || ctx.ownership.ownerOf(sessionId) !== mcpSid) {
-    return text(`[not_found] session not found`); // uniform 404-equivalent — no existence leak
+  const notFound = text(`[not_found] session not found`); // uniform 404-equivalent — no existence leak
+  const caller = callCtx?.caller;
+  if (caller?.kind === "worker") {
+    const tid = ctx.treeIdOf?.(sessionId);
+    return tid !== undefined && tid === caller.treeId ? undefined : notFound; // per-tree
   }
-  return undefined;
+  // operator / unidentified → S4 per-connection ownership against the operator-conn model.
+  const mcpSid = callCtx?.mcpSessionId;
+  const owner = mcpSid ? ctx.ownership.ownerOf(sessionId) : undefined;
+  return owner && owner.model === "operator-conn" && owner.mcpSessionId === mcpSid ? undefined : notFound;
 }
 
 /** Extract the single required session_id arg as a string ("" when absent → ownership rejects it). */
@@ -142,12 +157,23 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           const status = typeof a.status === "string" ? a.status : undefined;
           const limit = typeof a.limit === "number" && a.limit > 0 ? Math.min(a.limit, 1000) : 100;
           const page = typeof a.page === "number" && a.page > 0 ? a.page : 0;
+          // S5 P3 drive-scope: a WORKER caller sees its WHOLE tree (every session with treeIdOf === its
+          // treeId); an OPERATOR caller (or an unidentified call) sees its per-connection operator-conn set
+          // (S4). Owner/tree-filter FIRST (over the full status-filtered set, capped at the engine's 1000 =
+          // maxSessions bound), THEN page — so a page reflects the caller's OWN slice, not the global set.
+          const caller = callCtx?.caller;
           const mcpSid = callCtx?.mcpSessionId;
-          // F7: scope to sessions THIS connection spawned. No connection id → nothing owned. Owner-filter
-          // FIRST (over the full status-filtered set, capped at the engine's 1000 = maxSessions bound),
-          // THEN page — so a page reflects the caller's OWNED slice, not a page of the global set.
           const all = ctx.listSessions({ status, limit: 1000, page: 0 });
-          const mine = mcpSid ? all.filter((s) => ctx.ownership.ownerOf(s.id) === mcpSid) : [];
+          const inScope = (s: SessionObj): boolean => {
+            if (caller?.kind === "worker") {
+              const tid = ctx.treeIdOf?.(s.id);
+              return tid !== undefined && tid === caller.treeId;
+            }
+            if (!mcpSid) return false; // no connection id → nothing owned
+            const owner = ctx.ownership.ownerOf(s.id);
+            return !!owner && owner.model === "operator-conn" && owner.mcpSessionId === mcpSid;
+          };
+          const mine = all.filter(inScope);
           const data = mine.slice(page * limit, page * limit + limit);
           // richest-context-flow: hand the client the FULL session objects, not a
           // trimmed projection — it decides what it needs downstream.
@@ -222,16 +248,13 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
             ? `[spawn_peer denied] per-connection spawn quota reached (MA_MCP_SPAWN_QUOTA_PER_CONN); this connection already holds its budget of concurrent peers — terminate one before spawning another`
             : `[spawn_peer denied] global spawn quota reached (MA_MCP_SPAWN_QUOTA); the backend is at its concurrent-peer ceiling — retry once some peers terminate`);
         }
-        // F15 depth enforcement (INERT in S4): an external client's incoming depth is ALWAYS 0 (no callback
-        // threads a parent depth yet — that's S5), so this never rejects here and childDepth is always 1.
-        // The check + the MA_MCP_SPAWN_DEPTH env seam land NOW; S5 makes it live by supplying a non-zero
-        // incoming depth from the in-worker spawn_peer callback. Reject BEFORE any mint (release the slot).
-        const incomingDepth = 0; // S4: no callback supplies a parent depth → external depth is 0
-        const depth = depthCheck(incomingDepth, resolveMaxDepth());
-        if (!depth.ok) {
-          ctx.quota.rollback(mcpSid); // no slot leak — the reservation never became a session
-          return text(`[spawn_peer denied] max spawn depth ${depth.max} exceeded (MA_MCP_MAX_DEPTH)`);
-        }
+        // S5 P3 (F1): the spawn-DEPTH ceiling is enforced at the createSessionInternal CHOKEPOINT now (for
+        // BOTH the /mcp spawn_peer path AND /v1), deriving the peer's depth from the TRUSTED caller identity
+        // — spawn_peer no longer pre-checks depth nor threads a client `spawn_depth` (an untrusted body can't
+        // forge its depth). A depth-ceiling rejection comes back as a createSession `{ok:false}` and is
+        // surfaced + rolled back by the generic failure path below (no slot leak). The resolved caller (P1)
+        // is passed through the TRUSTED sopts seam so the chokepoint derives tree_id + depth from it.
+        const caller = callCtx?.caller;
         try {
           // 1) Auto-mint a throwaway PERMISSIVE agent (given fields, else permissive defaults).
           const agentBody: Record<string, unknown> = { name: "mcp-peer" };
@@ -258,16 +281,16 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           };
           const env = ctx.createEnvironment({ name: "mcp-peer-env", config });
 
-          // 3) Spawn the cloud peer through the SHARED engine fn (same path as POST /v1/sessions). Thread
-          //    the child's spawn depth (F15) so the worker env carries MA_MCP_SPAWN_DEPTH (inert in S4). S5 P2:
-          //    a spawn_peer-origin cloud peer is CALLBACK-CAPABLE — pass the trusted callbackCapable flag +
-          //    the honest parent (the calling WORKER's own id, or the `operator` marker when directly created,
-          //    A7h — from the P1-resolved caller identity, never fabricated) so createSession mints its
-          //    callback token + merges the `ma-peers` config + injects the credential env, ATOMICALLY.
-          const parent = callCtx?.caller?.kind === "worker" ? callCtx.caller.sessionId : "operator";
+          // 3) Spawn the cloud peer through the SHARED engine fn (same path as POST /v1/sessions). S5 P2/P3:
+          //    a spawn_peer-origin cloud peer is CALLBACK-CAPABLE — pass the trusted `callbackCapable` flag +
+          //    the P1-resolved `callerIdentity` (a worker's {sessionId,depth,treeId}, or the operator marker,
+          //    never fabricated). The chokepoint derives the peer's tree_id (worker → inherit W.treeId;
+          //    operator → fresh tree root) + depth (worker → W.depth+1; operator → 0), mints its callback
+          //    token, merges the `ma-peers` config, and injects the credential env — ATOMICALLY. NO client
+          //    `spawn_depth` is threaded (the chokepoint strips it).
           const result = await ctx.createSession(
-            { agent: agent.id, environment_id: env.id, spawn_depth: depth.childDepth },
-            { callbackCapable: true, parent },
+            { agent: agent.id, environment_id: env.id },
+            { callbackCapable: true, callerIdentity: caller ?? { kind: "operator" } },
           );
           if (!result.ok) {
             ctx.quota.rollback(mcpSid); // F4: no slot leak — the reservation never became a session
@@ -279,13 +302,21 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           // server-built data, but precomputing removes the theoretical JSON.stringify throw window.
           const okText = JSON.stringify({ session_id: id, session: result.session }, null, 2);
           // Record ownership BEFORE commit so commit(id) is the LAST accounting mutation — nothing after it
-          // rolls back. commit + the in-flight-close backstop below cannot throw.
-          if (mcpSid) ctx.ownership.record(id, mcpSid); // record who spawned it
+          // rolls back. commit + the in-flight-close backstop below cannot throw. S5 P3 — tag the OWNER MODEL
+          // by the resolved caller (load-bearing for the reap respec, D4): an OPERATOR caller → operator-conn
+          // keyed by its mcp-session-id (S4 per-connection reap); a WORKER caller → worker-tree keyed by its
+          // tree_id, so its transport drop+reconnect does NOT trip the onclose reap (only operator-conn peers
+          // are reaped on connection close).
+          if (mcpSid) {
+            if (caller?.kind === "worker") ctx.ownership.record(id, { model: "worker-tree", treeId: caller.treeId, workerSessionId: caller.sessionId });
+            else ctx.ownership.record(id, { model: "operator-conn", mcpSessionId: mcpSid });
+          }
           ctx.quota.commit(id, mcpSid); // the reservation is now bound to a real session id (+ conn tally)
-          // Owner-disconnect race: if THIS connection closed while createSession was in flight (its onclose
-          // reap ran before the ownership.record above), reap the just-committed peer now — otherwise it
-          // would be an orphan the owner-disconnect guarantee already missed. No-op when the conn is alive.
-          if (mcpSid) ctx.reapIfConnClosed?.(id, mcpSid);
+          // Owner-disconnect race — ONLY for an operator-conn peer: if THIS connection closed while
+          // createSession was in flight (its onclose reap ran before the ownership.record above), reap the
+          // just-committed peer now. A WORKER-tree peer is EXEMPT from connection-close reap (the respec), so
+          // its owning connection dropping mid-spawn must NOT reap it. No-op when the conn is alive.
+          if (mcpSid && caller?.kind !== "worker") ctx.reapIfConnClosed?.(id, mcpSid);
           return text(okText);
         } catch (error) {
           ctx.quota.rollback(mcpSid); // F4: an unexpected throw must also release the reservation

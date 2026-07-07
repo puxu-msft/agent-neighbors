@@ -17,6 +17,8 @@ import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
 import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive, writeSessRecord, delNode, type SessRecord } from "../events/fanout";
 import { buildMcpFace } from "../mcp/server";
+import { resolveMaxDepth, depthCheck } from "../mcp/depth";
+import type { Caller } from "../mcp/auth";
 
 // A per-session SSE subscriber sink: receives each emitted event + its durable seq. The `live` /
 // `hibernated` Sets hold these; subscribeWithBackfill attaches/detaches one, and sinkFor fans out to them.
@@ -244,6 +246,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     createEnvironment: (b) => mintEnvironment(b),
     createSession: (b, sopts) => createSessionInternal(b, sopts),
     serverCwd: process.cwd(),
+    // S5 P3 — the per-tree drive-scope oracle: a session's tree_id from its persisted ma:runtime (undefined
+    // for a /v1 operator session with no tree, or an absent session). A worker caller may drive/observe a
+    // target S ⟺ treeIdOf(S) === caller.treeId. Resolved at REQUEST time (reads the store live).
+    treeIdOf: (sid) => { const s = store.getSession(sid); return s ? readRuntime(s).tree_id : undefined; },
     // P3 drive seams — invoked at REQUEST time so they resolve the buildServer-scope fns defined below
     // (sendTurnInternal/awaitIdleText are `const`s hoisted TDZ-safe by request timing, like createSession).
     sendTurn: (sessionId, events) => sendTurnInternal(sessionId, events),
@@ -723,7 +729,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // re-wraps them into the EXACT same HTTP envelopes it produced before. It reads the LIVE mutable
   // `codexConn` holder (a `let` reassigned on codex death/respawn) — NEVER a captured snapshot — because
   // it's defined in buildServer scope, so `const conn = codexConn` re-reads the current binding each call.
-  const createSessionInternal = async (b: any, sopts?: { callbackCapable?: boolean; parent?: string }): Promise<CreateSessionResult> => {
+  const createSessionInternal = async (b: any, sopts?: { callbackCapable?: boolean; callerIdentity?: Caller }): Promise<CreateSessionResult> => {
     if (!b?.agent || !b?.environment_id) return { ok: false, status: 400, type: "invalid_request_error", message: "agent and environment_id are required" };
     // Cap concurrent live sessions (each cloud session spawns a real claude child) to bound fork/DoS.
     if (live.size >= LIMITS.maxSessions) return { ok: false, status: 503, type: "overloaded_error", message: `live session limit (${LIMITS.maxSessions}) reached` };
@@ -740,9 +746,18 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // effect (no id-counter bump, no persisted stub).
     const cfg = (env.config ?? {}) as EnvConfig;
     const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
-    // S4 P4 (F15): spawn_peer threads the child's depth via b.spawn_depth (cloud only). A /v1 create omits
-    // it → undefined → no MA_MCP_SPAWN_DEPTH injected. Rides in the worker ENV only, never a SessionObj field.
-    const spawnDepth = isCloud && typeof b.spawn_depth === "number" ? b.spawn_depth : undefined;
+    // S5 P3 (F1) — DEPTH AT THE CHOKEPOINT. Derive the peer's own depth from the TRUSTED `callerIdentity`
+    // (supplied ONLY by the MCP tool handler via sopts; the /v1 route OMITS it → operator). A client-supplied
+    // `b.spawn_depth` is STRIPPED/IGNORED entirely — an untrusted /v1 body can NEVER forge its depth. An
+    // operator spawn roots a NEW tree at depth 0; a worker at depth D spawns a peer at depth D+1. The
+    // MA_MCP_MAX_DEPTH ceiling is enforced HERE for BOTH /mcp spawn_peer and /v1 (a worker whose child would
+    // exceed the max is rejected before any mint). Modeled via the pure depthCheck: incoming = the PARENT's
+    // depth (the worker's own; an operator = -1 → childDepth 0), childDepth = the peer's own derived depth.
+    const callerIdentity = sopts?.callerIdentity;
+    const incomingDepth = callerIdentity?.kind === "worker" ? callerIdentity.depth : -1;
+    const depthDecision = depthCheck(incomingDepth, resolveMaxDepth());
+    if (!depthDecision.ok) return { ok: false, status: 429, type: "rate_limit_error", message: `max spawn depth ${depthDecision.max} exceeded (MA_MCP_MAX_DEPTH)` };
+    const peerDepth = depthDecision.childDepth; // 0 for an operator-rooted peer; caller.depth+1 for a worker's
     let claudeSessionId: string | undefined;
     let workerMode: WorkerConfigMode | undefined;
     let workerConfigDir: string | undefined;
@@ -759,24 +774,27 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     // Both referential-integrity checks have passed; only now mint the session id.
     const id = ids("session");
-    // S5 P2 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer for
-    // which a worker token is minted = a /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
+    // S5 P2/P3 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer
+    // for which a worker token is minted = a /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
     // via the TRUSTED `sopts`, never the wire body — a /v1 create omits it → NOT callback-capable, F3). When
-    // callback-capable: mint a fresh per-worker token (F6/F10) bound to {id, depth, tree_id}, thread it +
+    // callback-capable: mint a fresh per-worker token (F6/F10) bound to {id, peerDepth, tree_id}, thread it +
     // MA_MCP_URL + parent into the spawn (env + `ma-peers` config), and persist the NON-SECRET {parent,
-    // depth, tree_id} tuple in ma:runtime (the token NEVER lands there — Role-4). depth = the peer's own
-    // depth (the spawn path's spawnDepth); tree_id = a fresh per-peer uuid in P2.
+    // tree_id} tuple in ma:runtime (the token NEVER lands there — Role-4). S5 P3 tree_id INHERITANCE: a worker
+    // caller INHERITS its tree_id (same tree); an operator caller mints a FRESH tree_id (a new tree root =
+    // this session). parent = the honest spawning worker's id, or the `operator` marker (A7h).
     const callbackCapable = isCloud && sopts?.callbackCapable === true;
     let workerToken: string | undefined;
     let treeId: string | undefined;
     let parent: string | undefined;
-    let workerDepth: number | undefined;
     if (callbackCapable) {
-      workerDepth = spawnDepth ?? 0; // the peer's own depth (spawn_peer threads childDepth via b.spawn_depth)
-      treeId = crypto.randomUUID(); // P3: inherit caller tree_id — a worker-spawned peer INHERITS W.treeId (P2 mints fresh)
-      parent = (typeof sopts?.parent === "string" && sopts.parent) || "operator"; // A7h: honest parent or the operator marker
-      workerToken = mcpFace.workerTokens.mint(id, workerDepth!, treeId); // token NEVER persisted/logged (Role-4)
+      treeId = callerIdentity?.kind === "worker" ? callerIdentity.treeId : crypto.randomUUID(); // inherit W's tree, or root a fresh one
+      parent = callerIdentity?.kind === "worker" ? callerIdentity.sessionId : "operator"; // A7h: honest parent or the operator marker
+      workerToken = mcpFace.workerTokens.mint(id, peerDepth, treeId); // token bound to the derived depth + tree; NEVER persisted/logged (Role-4)
     }
+    // The MA_MCP_SPAWN_DEPTH worker-env value: only a callback-capable peer can actually spawn (it carries the
+    // `ma-peers` MCP server), so only it needs its own depth injected for the next-hop chokepoint. A non-
+    // callback /v1 cloud worker never spawns → no env var (unchanged pre-S5 /v1 worker env).
+    const spawnDepth = callbackCapable ? peerDepth : undefined;
     const agentSnapshot: SessionAgentSnapshot = {
       type: "agent",
       id: found.id,
@@ -809,9 +827,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // so the wire stays SDK-faithful; server value wins over caller metadata). Non-cloud → caller metadata.
       metadata: isCloud
         ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode,
-            // S5 P2 — the non-secret callback-identity tuple (ONLY for a callback-capable peer; token NEVER here).
-            // Both reawaken sites re-read + re-mint from it. `tree_id` present ⟺ callback-capable.
-            ...(callbackCapable ? { parent, depth: workerDepth, tree_id: treeId } : {}) })
+            // S5 P3 (F1) — the peer's OWN derived depth, persisted for EVERY cloud session (client spawn_depth
+            // stripped). A /v1 operator create → depth 0. Load-bearing for the next-hop chokepoint on reawaken.
+            depth: peerDepth,
+            // S5 P2/P3 — the non-secret callback-identity tuple (ONLY for a callback-capable peer; token NEVER
+            // here). Both reawaken sites re-read + re-mint from it. `tree_id` present ⟺ callback-capable.
+            ...(callbackCapable ? { parent, tree_id: treeId } : {}) })
           }
         : (b.metadata ?? {}),
     };
@@ -1289,5 +1310,5 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (redisOn()) { await delNode(replicaId); await closeRedis(); }
   };
 
-  return { fetch: handle, store, ingestWorkerEvent, shutdown, mcp: mcpFace };
+  return { fetch: handle, store, ingestWorkerEvent, shutdown, mcp: mcpFace, createSession: createSessionInternal };
 }

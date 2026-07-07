@@ -112,9 +112,10 @@ test("spawn_peer records ownership (this connection) + reserves a quota slot; te
     const out = await callJson(client, "spawn_peer");
     const id = out.session_id as string;
     const mcpSid = transport.sessionId as string;
-    // Ownership: the map records id → THIS connection's mcp-session-id.
+    // Ownership: the map records id → THIS connection's operator-conn model (S4 per-connection). A
+    // tokenless (operator) spawner → operator-conn keyed by its mcp-session-id.
     expect(app.mcp.ownership.has(id)).toBe(true);
-    expect(app.mcp.ownership.ownerOf(id)).toBe(mcpSid);
+    expect(app.mcp.ownership.ownerOf(id)).toEqual({ model: "operator-conn", mcpSessionId: mcpSid });
     // Quota: the spawned session reserved (committed) a slot.
     expect(app.mcp.quota.mcpSpawned.has(id)).toBe(true);
     const before = app.mcp.quota.count();
@@ -165,8 +166,8 @@ test("two connections spawn distinct peers; ownership attributes each to its own
     const outA = await callJson(a.client, "spawn_peer");
     const outB = await callJson(b.client, "spawn_peer");
     expect(outA.session_id).not.toBe(outB.session_id);
-    expect(app.mcp.ownership.ownerOf(outA.session_id)).toBe(a.transport.sessionId);
-    expect(app.mcp.ownership.ownerOf(outB.session_id)).toBe(b.transport.sessionId);
+    expect(app.mcp.ownership.ownerOf(outA.session_id)).toEqual({ model: "operator-conn", mcpSessionId: a.transport.sessionId });
+    expect(app.mcp.ownership.ownerOf(outB.session_id)).toEqual({ model: "operator-conn", mcpSessionId: b.transport.sessionId });
     expect(a.transport.sessionId).not.toBe(b.transport.sessionId);
   } finally {
     await a.client.close();
