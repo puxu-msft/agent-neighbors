@@ -82,6 +82,31 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   const quota = createQuota();
   const tools = maTools({ ...ctx, ownership, quota });
 
+  // P4 owner-disconnect / idle reap (NEW-1, §3a). When an MCP connection goes away — a DELETE, an SSE
+  // abort, or an idle-TTL eviction (evictIdle calls transport.close(), which fires onclose) — ARCHIVE the
+  // non-terminal peers it owns: drive the engine's shared terminate path (ctx.archiveSession → terminateLive
+  // → frees the child + releases the quota slot + drops ownership via onSessionTerminal). The ownership map
+  // only ever holds NON-terminal owned peers (onSessionTerminal deletes an entry on terminal), so iterating
+  // it yields exactly the peers to reap — no status check needed. Opt-out MA_MCP_KEEP_ORPHANS=1 keeps the
+  // peer RESUMABLE but releases its accounting (uncounted + unowned) so it no longer pins a quota slot. This
+  // reaps ONLY on owner DISCONNECT — a between-turn hibernation with the connection still OPEN never reaps
+  // (A6s untouched): reapConnection is called from onclose/evict, never from the turn path. Idempotent (a
+  // second call finds the entries already gone), so the evict-then-onclose double-fire is harmless.
+  const reapConnection = (mcpSessionId: string): void => {
+    const keepOrphans = process.env.MA_MCP_KEEP_ORPHANS === "1";
+    // Snapshot: archiveSession → onSessionTerminal mutates ownership.map mid-iteration.
+    for (const [maSid, owner] of [...ownership.map]) {
+      if (owner !== mcpSessionId) continue;
+      if (keepOrphans) {
+        // Release the accounting but leave the peer running (resumable) — uncounted + unowned.
+        quota.release(maSid);
+        ownership.delete(maSid);
+      } else {
+        ctx.archiveSession?.(maSid); // archive: terminateLive frees child + releases quota + drops ownership
+      }
+    }
+  };
+
   // Lazy idle sweep: evict any session untouched longer than the TTL. Called on every
   // access (cheap — the map is per-process, small). P4 SEAM: the peer-reap will also
   // evict here (e.g. when the owning peer session goes away), reusing this same close+
@@ -91,6 +116,10 @@ export function buildMcpFace(ctx: MaEngineCtx) {
     for (const [sid, ent] of sessions) {
       if (ent.lastSeen < cutoff) {
         sessions.delete(sid); // delete BEFORE close so onclose's delete is a harmless no-op
+        // P4: an idle-abandoned POST-only client never sends DELETE, so streamable-HTTP's onclose won't
+        // fire naturally for it — run the SAME reap explicitly here so its owned peers are archived (the
+        // subsequent transport.close() fires onclose → reapConnection again, harmlessly idempotent).
+        reapConnection(sid);
         try {
           void ent.transport.close();
         } catch {
@@ -115,7 +144,10 @@ export function buildMcpFace(ctx: MaEngineCtx) {
       },
     });
     transport.onclose = () => {
-      if (transport.sessionId) sessions.delete(transport.sessionId);
+      const sid = transport.sessionId;
+      if (!sid) return;
+      sessions.delete(sid);
+      reapConnection(sid); // owner-disconnect reap: DELETE / SSE abort / evict-close all land here
     };
     const server = new McpServer(
       { name: "managed-agents-api", version: "0.1.0" },

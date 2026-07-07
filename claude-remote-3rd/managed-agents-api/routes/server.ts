@@ -245,6 +245,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const last_seq = events.length > 0 ? events[events.length - 1].seq : afterSeq;
       return { events, last_seq };
     },
+    // P4 reap seam: archive an owned peer when its MCP connection disconnects/idles out. Routes to the
+    // SAME terminateLive the /v1 archive + idle-reclaim use (frees the child + releases the quota slot +
+    // drops ownership via mcpFace.onSessionTerminal). Invoked at REQUEST/close time so it resolves the
+    // buildServer-scope terminateLive defined below (like createSession/sendTurn).
+    archiveSession: (id) => { terminateLive(id); },
   });
 
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,

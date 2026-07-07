@@ -60,6 +60,11 @@ export type MaEngineCtx = {
   awaitIdle: (sessionId: string, sinceSeq: number, timeoutMs: number) => Promise<IdleWaitResult>;
   maxSeq: (sessionId: string) => number;
   tail: (sessionId: string, afterSeq: number, limit: number) => { events: Array<{ seq: number; event: MaEvent }>; last_seq: number };
+  // P4 reap seam (NEW-1, §3a): archive (terminate) an owned peer when its owning MCP connection
+  // disconnects or idles out. Drives the engine's shared terminate path (terminateLive → frees the child
+  // + releases the quota slot + drops ownership via onSessionTerminal). Optional so $0 tool tests can omit
+  // it; buildMcpFace's real ctx (routes/server.ts) always wires it.
+  archiveSession?: (maSessionId: string) => void;
 };
 
 // The full ctx bound into the tools: the engine surface PLUS the spawn-accounting seams (built by
