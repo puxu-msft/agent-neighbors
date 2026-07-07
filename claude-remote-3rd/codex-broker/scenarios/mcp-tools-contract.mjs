@@ -144,6 +144,24 @@ async function run() {
     check("unauth codex_start spawns nothing", clients.length === 0);
   }
 
+  // ---- client-supplied handle label (predictable id for abort recovery / re-dispatch) ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const r = await mgr.start({ label: "my-task" });
+    check("labeled start returns the client label as the handle id", r.handle === "my-task");
+    check("labeled handle is drivable by its label", mgr.handles.has("my-task"));
+    let dup = false;
+    try { await mgr.start({ label: "my-task" }); } catch { dup = true; }
+    check("a duplicate label is rejected (fails loud)", dup);
+    check("the rejected duplicate did NOT spawn a second app-server", clients.length === 1);
+    let bad = false;
+    try { await mgr.start({ label: "  " }); } catch { bad = true; }
+    check("a blank label is rejected", bad);
+    const auto = await mgr.start({});
+    check("an unlabeled start still auto-mints codex_N", /^codex_\d+$/.test(auto.handle));
+  }
+
   // ---- makeAuthCheck: success-only TTL cache + codex-not-on-PATH (review P6) ----
   {
     // TTL: a success is cached; a reconnect within the window does NOT re-spawn.

@@ -203,15 +203,40 @@ export class McpCodexManager {
 
   // ---- the 6 tool operations -------------------------------------------------
 
-  async start({ cwd, model, sandbox, approval_policy } = {}) {
+  async start({ cwd, model, sandbox, approval_policy, label } = {}) {
+    // Client-supplied handle label: a caller may pre-choose the handle id so it is
+    // PREDICTABLE — needed for abort recovery (a driver subagent that dies without
+    // returning the id) and deterministic re-dispatch of a keep-alive handle. Fail
+    // fast on a bad/colliding label BEFORE spawning (no wasted app-server/thread).
+    if (label != null) {
+      if (typeof label !== "string" || !label.trim()) {
+        throw new Error("codex_start: label must be a non-empty string.");
+      }
+      if (this.handles.has(label)) {
+        throw new Error(`codex_start: handle label "${label}" already in use; codex_stop it first or pick another.`);
+      }
+    }
     const connection = await this._ensureConnection(cwd);
     if (this.handles.size >= this.maxHandles) {
       throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
     }
     const session = await connection.openThread({ threadOptions: buildThreadOptions({ cwd: cwd ?? this.cwd, model, sandbox, approval_policy }) });
-    const handleId = `codex_${++this.handleSeq}`;
+    const handleId = label ?? this._mintHandleId();
+    // Defensive re-check: two concurrent same-label starts could both pass the early
+    // check across the openThread await — don't clobber the first; drop this thread.
+    if (this.handles.has(handleId)) {
+      try { connection.closeThread(session.threadId); } catch { /* best-effort */ }
+      throw new Error(`codex_start: handle label "${handleId}" already in use; codex_stop it first or pick another.`);
+    }
     this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger }));
     return { handle: handleId, thread_id: session.threadId };
+  }
+
+  /** Auto-mint a unique server handle id, skipping any id already taken (incl. by a client label). */
+  _mintHandleId() {
+    let id;
+    do { id = `codex_${++this.handleSeq}`; } while (this.handles.has(id));
+    return id;
   }
 
   async send(handleId, text) {

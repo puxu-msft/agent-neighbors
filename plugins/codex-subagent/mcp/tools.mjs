@@ -27,7 +27,8 @@ export function codexTools(manager) {
         cwd: STR("Working directory for the codex worker (defaults to the session cwd)."),
         model: STR("Optional model override."),
         sandbox: OBJ("Optional sandbox policy object."),
-        approval_policy: STR("Optional approval policy (e.g. on-request, never).")
+        approval_policy: STR("Optional approval policy (e.g. on-request, never)."),
+        label: STR("Optional stable handle id to assign yourself (for abort recovery / deterministic re-dispatch of a kept handle); defaults to an auto-minted codex_N. Must be unique among open handles.")
       },
       handler: async (a = {}) => {
         try {
