@@ -112,3 +112,26 @@ The new session inherits every repo + user rule. The non-negotiable ones for THI
 Copy the kickoff prompt in [`2026-07-07-ma-native-s4-kickoff.md`](2026-07-07-ma-native-s4-kickoff.md). It directs the new session to pick up **S4**: read this handover + the S4 spec, run the `spec-plan-exec-workflow` starting from **planning** (the spec is Draft — the plan must first settle the H3 transport spike + auth/quota topology before any code), with adversarial review at each boundary and billed probes only on approval.
 
 复制 [`2026-07-07-ma-native-s4-kickoff.md`](2026-07-07-ma-native-s4-kickoff.md) 里的 kickoff 提示词。它指示新会话接手 **S4**:读本交接 + S4 spec,从 **planning** 开始跑 `spec-plan-exec-workflow`(spec 尚 Draft——plan 须先敲定 H3 传输 spike + 鉴权/配额拓扑再写代码),每边界对抗复审、计费探针仅在批准后跑。
+
+---
+
+## 8. Post-S5 roadmap / S5 之后的路线图 (2026-07-08)
+
+The S0–S5 stack is COMPLETE. Remaining items are the explicitly-DEFERRED scope recorded across the specs/ADRs (each with a why + what-un-defers-it, per the S0-index rule) + the closed follow-ups. **Refs (authoritative Anthropic MA docs) now live at `~/refs/claude-code-<ver>/managed-agents-docs/MA-*.md`** (moved from the old in-tree git-ignored `refs/`).
+
+**Closed follow-ups (done, on `main`):** S4 ADV-1 redis-up (ephemeral-redis harness runs redis-mode `send_and_wait` + SSE for real) · `archive` MCP tool (ownership-checked) · `observeToolCalls` audit-log consumer (+ forensic seam-widen: target + outcome) · parametrized registry-derived cross-tree isolation sweep (auto-covers new drive tools) · **C1** `list_sessions` owner-filter over the FULL set (P3-m2).
+
+**Open (grounded, prioritized by the user 2026-07-08 as C → A → B):**
+
+| Item | Size | Status / notes |
+|---|---|---|
+| **A — honor agent `skills`** | **module** (spike→spec→plan→exec) | Kickoff: [`2026-07-08-ma-native-a-skills-kickoff.md`](2026-07-08-ma-native-a-skills-kickoff.md). Wire SETTLED via refs: `skills` = reference array `[{type:"anthropic",skill_id}, {type:"custom",skill_id,version?}]`, max 20; anthropic = pre-built doc skills (xlsx/docx/pptx/pdf), custom = a SEPARATE Skills API (`skills-2025-10-02`, `/v1/skills` CRUD+versions). Honoring custom skills ⇒ implement the Skills API + materialize the referenced definition into the worker `<CLAUDE_CONFIG_DIR>/skills/<name>/`; anthropic refs ⇒ map to local availability or honest-defer. One billed probe left (claude honors a materialized skill in an isolated config dir). |
+| **B — rc-bridge workers as peers** | module | ma-api cloud workers now join the intercom mesh (S5); rc-bridge workers (spawned via `createBridgeDriver` on the data plane, env not owned by ma-api) still don't. Wire them in like ma-api's — identity env + callback + mesh via project `.claude`. **Folds in C2** (cwd/spawn_mode into the bridge orchestrator — a prerequisite: a bridge worker needs cwd=the project to join the project mesh). |
+| **C2 — cwd/spawn_mode into bridge/codex** | small, ⊂ B | Cloud-only today (ADR-035); wiring cwd into the bridge orchestrator is a B prerequisite — do it as part of B. |
+| `multiagent` passthrough | DEFER | Native Task/subagent orchestration is large; S4/S5 recursive `spawn_peer` IS the ma-api-native path. Un-defer: its own spec. |
+| `spawn_mode`→`--spawn` flag | DEFER | Persisted, not emitted; `--spawn` unverified for `claude --print` (ADR-035). Un-defer: verify headless semantics. |
+| output-styles / thinking-budget / partial-messages | DEFER | Cosmetic/streaming-granularity for a headless worker. Un-defer: a use case. |
+| per-worker token rotation (`headersHelper`) | DEFER | Static per-worker token today; blast radius bounded (ADR-039). Un-defer: short-TTL rotation wanted. |
+| per-worker uid isolation | out of S0 scope | The D2-accepted co-resident-token limit; needs a permissions/sandbox spec. |
+| `/mcp` marketplace-plugin packaging | DEFER | In-tree `.mcp.json` today; marketplace packaging like codex-subagent's deferred-then-shipped path (S4 spec §8). |
+| recursive/cascade `archive` (tree teardown) | small | The `archive` tool is per-session; a whole-subtree archive is a natural extension. |
