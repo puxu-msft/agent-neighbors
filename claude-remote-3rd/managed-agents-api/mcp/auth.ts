@@ -28,6 +28,7 @@
  *     Host match can't tolerate, so we don't force it — a hardened deploy that knows its host:port pins it.
  */
 import { timingSafeEqual } from "node:crypto";
+import type { WorkerTokenRegistry } from "./worker-tokens";
 
 /** The configured bind host (mirrors main.ts:63 — MA_BIND ?? "127.0.0.1"). Read at request time. */
 function bindHost(): string {
@@ -56,6 +57,14 @@ function authError(status: number, code: number, message: string): Response {
   return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }), { status, headers });
 }
 
+/** Extract the raw Bearer credential from the Authorization header ("" when absent/other-scheme). The
+ *  auth-scheme name is case-insensitive per RFC 7235 ("Bearer"/"bearer"); the credential itself is not. */
+function bearerOf(req: Request): string {
+  const header = req.headers.get("authorization") ?? "";
+  const match = /^Bearer[ \t]+(.*)$/i.exec(header);
+  return match ? match[1] : "";
+}
+
 /**
  * The /mcp auth + posture guard. Returns a Response to SEND (reject) or undefined to PASS. Enforced in
  * mcp/server.ts's handleMcpRequest BEFORE any transport work, on every request/method. Order: the
@@ -72,14 +81,43 @@ export function mcpAuthGuard(req: Request): Response | undefined {
   // the F12b refusal above rather than accepting a blank bearer. Fail-safe on the exposed path.)
   if (!token) return undefined;
   // Token configured → require a matching Bearer on EVERY request/method, independent of session state.
-  // The auth-scheme name is case-insensitive per RFC 7235 ("Bearer"/"bearer"); the token itself is not.
-  const header = req.headers.get("authorization") ?? "";
-  const match = /^Bearer[ \t]+(.*)$/i.exec(header);
-  const presented = match ? match[1] : "";
+  const presented = bearerOf(req);
   if (!constantTimeEqual(presented, token)) {
     return authError(401, -32001, "unauthorized: missing or invalid bearer token");
   }
   return undefined;
+}
+
+/**
+ * Caller — the RESOLVED identity of a /mcp request, decoupled from the ACCESS gate (S5 P1, feasibility #1).
+ * A `worker` carries its unforgeable, token-derived identity tuple; an `operator` is the shared-token or
+ * anonymous-loopback caller (S4's per-connection model). NEVER derived from the transport `mcp-session-id`.
+ */
+export type Caller =
+  | { kind: "operator" }
+  | { kind: "worker"; sessionId: string; depth: number; treeId: string };
+
+/**
+ * resolveCaller — ALWAYS inspect the Authorization Bearer to classify the caller, independent of whether
+ * MA_MCP_TOKEN (the access gate) is set. This is the fix for `mcpAuthGuard`'s `if(!token) return undefined`
+ * short-circuit, under which a worker Bearer was never inspected in the permissive tokenless-loopback
+ * default. Resolution order:
+ *   (a) the Bearer matches a REGISTERED worker token → that worker's identity {sessionId, depth, treeId};
+ *   (b) else it matches the shared MA_MCP_TOKEN (when set) → operator;
+ *   (c) else (absent / unknown / revoked) → operator (anonymous loopback).
+ * IDENTITY ONLY — resolveCaller never rejects; mcpAuthGuard independently owns the 401/403. A revoked or
+ * unknown worker token resolves identically to `operator` (no existence oracle). The registry is consulted
+ * FIRST so a worker token is a worker even when the shared operator token is also configured.
+ */
+export function resolveCaller(req: Request, registry: WorkerTokenRegistry): Caller {
+  const presented = bearerOf(req);
+  if (presented) {
+    const worker = registry.resolve(presented);
+    if (worker) return { kind: "worker", sessionId: worker.sessionId, depth: worker.depth, treeId: worker.treeId };
+    const shared = process.env.MA_MCP_TOKEN;
+    if (shared && constantTimeEqual(presented, shared)) return { kind: "operator" };
+  }
+  return { kind: "operator" };
 }
 
 /** The localhost Origin variants allowed by default (a browser served from localhost). Overridable. */
