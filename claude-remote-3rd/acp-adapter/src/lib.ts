@@ -48,6 +48,7 @@ export type {
   ClaudeEvent,
   ClaudeContentMeta,
   ClaudeSubagentMeta,
+  ClaudeSteeredMeta,
   ClaudeRewindRequest,
   ClaudeRequestMeta,
   FrameMeta,
@@ -56,6 +57,7 @@ export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./hel
 export { decodeEventMeta, decodeEventNotification, renderEvent } from "./helper/index.ts";
 export { decodeContentMeta, contentResultText } from "./helper/index.ts";
 export { decodeSubagentMeta, isSubagentFrame } from "./helper/index.ts";
+export { decodeSteered, isSteeredResponse } from "./helper/index.ts";
 
 // Drift guard — the `claude` build-version detector (the forking tax).
 export {

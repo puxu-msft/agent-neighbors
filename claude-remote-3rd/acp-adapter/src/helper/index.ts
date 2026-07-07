@@ -6,11 +6,13 @@ export { decodeUsageMeta, collectUsage, renderUsage, summarizeTurn } from "./usa
 export { decodeEventMeta, decodeEventNotification, renderEvent } from "./events.ts";
 export { decodeContentMeta, contentResultText } from "./content.ts";
 export { decodeSubagentMeta, isSubagentFrame } from "./subagent.ts";
+export { decodeSteered, isSteeredResponse } from "./steered.ts";
 export type {
   ClaudeUsageMeta,
   ClaudeCodeMeta,
   ClaudeEvent,
   ClaudeContentMeta,
   ClaudeSubagentMeta,
+  ClaudeSteeredMeta,
   FrameMeta,
 } from "../meta-schema.ts";

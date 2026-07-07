@@ -4,8 +4,9 @@ import { ENHANCED_VERSION } from "./meta.ts";
 /**
  * The `_meta.claudeCode.enhanced` capability block, advertised in `initialize` so
  * enhanced clients can opt into our enrichment and neutral clients ignore it.
- * `usage` (Stage 2), `events` (Stage 3), `subagent` (v1.1 gap 5), and `rewind`
- * (v1.1 gap 8) are ON; the rest flip on as later stages ship.
+ * `usage` (Stage 2), `events` (Stage 3), `subagent` (v1.1 gap 5), `rewind`
+ * (v1.1 gap 8), and `steering` (Phase E — in-flight steer + forced interrupt) are
+ * ON; the rest flip on as later stages ship.
  */
 export interface EnhancedCapabilities {
   version: number;
@@ -13,6 +14,7 @@ export interface EnhancedCapabilities {
   events: boolean;
   subagent: boolean;
   rewind: boolean;
+  steering: boolean;
   governance: boolean;
   audit: boolean;
 }
@@ -24,6 +26,7 @@ export function enhancedCapabilities(): EnhancedCapabilities {
     events: true,
     subagent: true,
     rewind: true,
+    steering: true,
     governance: false,
     audit: false,
   };

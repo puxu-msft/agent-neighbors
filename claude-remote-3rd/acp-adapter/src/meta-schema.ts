@@ -63,6 +63,22 @@ export interface ClaudeSubagentMeta {
   taskId?: string;
 }
 
+/**
+ * Steer provenance (Phase E) on a superseded turn's `PromptResponse._meta`. A
+ * `session/prompt` that arrives while a turn is in flight is pushed onto the live
+ * input; when `claude` merges it (mid-tool steer) the EARLIER turn is superseded and
+ * settles the standard wire `stopReason: "cancelled"` — ACP `StopReason` is a closed
+ * zod enum with no "steered" value — plus THIS meta so an enhanced client can tell
+ * "steered by a follow-up" apart from a plain user cancel. `byPromptUuid` /
+ * `bySessionMessageId` link to the SUPERSEDING turn. The superseded turn reports no
+ * usage (the single merged `result` is attributed to the superseding turn).
+ */
+export interface ClaudeSteeredMeta {
+  steered: true;
+  byPromptUuid?: string;
+  bySessionMessageId?: string;
+}
+
 /** The `_meta.claudeCode` root object. Grows as later stages add enrichment. */
 export interface ClaudeCodeMeta {
   usage?: ClaudeUsageMeta;
@@ -70,6 +86,7 @@ export interface ClaudeCodeMeta {
   event?: ClaudeEvent;
   content?: ClaudeContentMeta;
   subagent?: ClaudeSubagentMeta;
+  steered?: ClaudeSteeredMeta;
 }
 
 /** An ACP frame's `_meta` with our vendor root. */
@@ -78,22 +95,25 @@ export interface FrameMeta {
 }
 
 /**
- * REQUEST-side `_meta.claudeCode` (gap 8): the by-message rewind/fork point an
- * enhanced client adds to a STANDARD `session/fork` or `session/resume` request (the
- * standard request body has no message-id field). A neutral client omits it and gets
- * a whole-session fork / a plain resume. `messageId` is an ACP messageId the client
- * saw on an `agent_message_chunk`/`agent_thought_chunk` frame (resolved to the SDK
- * message uuid the levers key on). On `session/fork` it slices a new session at that
+ * REQUEST-side `_meta.claudeCode` (gap 8 + Phase E): the by-message rewind/fork point
+ * an enhanced client adds to a STANDARD `session/fork` or `session/resume` request (the
+ * standard request body has no message-id field), and the Phase-E forced-interrupt flag
+ * on a `session/prompt`. A neutral client omits both and gets a whole-session fork / a
+ * plain resume / a push-based (non-forcing) 2nd prompt. `messageId` is an ACP messageId
+ * the client saw on an `agent_message_chunk`/`agent_thought_chunk` frame (resolved to the
+ * SDK message uuid the levers key on). On `session/fork` it slices a new session at that
  * point (`forkSession({upToMessageId})`); on `session/resume` it arms an in-place
- * truncation applied to the next prompt (`Options.resumeSessionAt`). `rewindFiles`
- * also rewinds tracked files — deferred (Phase 4), rejected for now.
+ * truncation applied to the next prompt (`Options.resumeSessionAt`). `rewindFiles` also
+ * rewinds tracked files — deferred (Phase 4), rejected for now. `interrupt` on a 2nd
+ * `session/prompt` forces `query.interrupt()` (stop the current turn NOW, without waiting
+ * for a tool-use boundary) then pushes the new prompt as the next turn.
  */
 export interface ClaudeRewindRequest {
   messageId: string;
   rewindFiles?: boolean;
 }
 
-/** The `_meta` an ACP client may attach to a fork/resume request (vendor root). */
+/** The `_meta` an ACP client may attach to a fork/resume/prompt request (vendor root). */
 export interface ClaudeRequestMeta {
-  claudeCode?: { rewind?: ClaudeRewindRequest };
+  claudeCode?: { rewind?: ClaudeRewindRequest; interrupt?: boolean };
 }

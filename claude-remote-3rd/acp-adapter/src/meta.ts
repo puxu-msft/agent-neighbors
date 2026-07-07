@@ -7,5 +7,6 @@ export const AGENT_VERSION = "0.1.0";
 // enhanced client can pin compatibility (the per-feature `enhanced.*` flags gate
 // individual features; this number tracks the schema as a whole). v2 added `content`
 // (3.1) + native blocks (3.2) + `subagent` (gap 5); v3 adds the first REQUEST-side
-// `_meta.claudeCode.rewind` (gap 8).
-export const ENHANCED_VERSION = 3;
+// `_meta.claudeCode.rewind` (gap 8); v4 adds `steered` (frame-side, Phase E) +
+// `interrupt` (request-side, Phase E forced interrupt-and-redirect).
+export const ENHANCED_VERSION = 4;
