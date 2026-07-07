@@ -281,6 +281,35 @@ test("callback-capable: a worker parent (not operator) is threaded verbatim into
   sess.stop();
 });
 
+// --- S5 P2 (F3): the callback-credential invariant is STRUCTURALLY welded ------------------------
+// callbackCapable ⟹ workerToken && mcpUrl are BOTH present. The `ma-peers` --mcp-config entry (gated on
+// callbackCapable alone) emits literal `${MA_MCP_URL}`/`${MA_MCP_WORKER_TOKEN}`; if the env were dropped
+// while callbackCapable stayed true, claude would see a dangling `${VAR}` and fail to parse the WHOLE
+// --mcp-config (breaking the worker's own mcp_servers — the exact F3 failure). So the invalid combo must
+// be IMPOSSIBLE TO CONSTRUCT, not a 3-call-site convention: the Session constructor throws loud.
+
+test("F3 weld: constructing a callbackCapable session with a MISSING workerToken throws (impossible to construct)", () => {
+  const events: any[] = [];
+  // A desync where a future caller flags callbackCapable:true but forgets the token must fail LOUD at
+  // construction — never silently drop the env and emit a dangling `${MA_MCP_WORKER_TOKEN}`.
+  expect(() => cbEnvSession("session_cb_no_token", "cbnotok", events, {
+    callbackCapable: true, mcpUrl: "http://127.0.0.1:8787", parent: "operator", // workerToken MISSING
+  })).toThrow(/callbackCapable requires both workerToken and mcpUrl/);
+});
+
+test("F3 weld: constructing a callbackCapable session with a MISSING mcpUrl throws (impossible to construct)", () => {
+  const events: any[] = [];
+  expect(() => cbEnvSession("session_cb_no_url", "cbnourl", events, {
+    callbackCapable: true, workerToken: "wt-secret", parent: "operator", // mcpUrl MISSING
+  })).toThrow(/callbackCapable requires both workerToken and mcpUrl/);
+});
+
+test("F3 weld: a NON-callback session with no token/url constructs fine (invariant only binds callback-capable)", () => {
+  const events: any[] = [];
+  // The invariant must NOT fire for a plain (non-callback) peer that legitimately carries none of them.
+  expect(() => cbEnvSession("session_cb_absent", "cbabsent", events, {})).not.toThrow();
+});
+
 async function waitFor(pred: () => boolean, ms: number) {
   const t0 = Date.now();
   while (!pred()) {

@@ -74,6 +74,9 @@ export function buildMcpConfig(mcpServers: unknown[], callbackCapable = false): 
   }
   // S5 P2 (F3): the ATOMIC gate — a callback-capable cloud peer ALWAYS gets the `ma-peers` entry (merged
   // alongside its own servers), so the config is never null for it. session.ts injects the matching env.
+  // `ma-peers` is a RESERVED server name: this assignment runs AFTER the agent's own servers, so it
+  // INTENTIONALLY OVERWRITES any agent-declared server of the same name — a deliberate security choice so
+  // an agent can never shadow/hijack the trusted callback server by declaring its own `ma-peers`.
   if (callbackCapable) servers[MA_PEERS_SERVER_NAME] = maPeersEntry();
   if (Object.keys(servers).length === 0) return null;
   const json: McpConfigJson = { mcpServers: servers };
