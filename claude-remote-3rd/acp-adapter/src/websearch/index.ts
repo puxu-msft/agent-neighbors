@@ -1,5 +1,5 @@
 import { createSdkMcpServer, type McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import type { WebSearchConfig } from "./config.ts";
+import { readWebSearchConfig, webSearchConfigError, type WebSearchConfig } from "./config.ts";
 import { webSearchTool } from "./tool.ts";
 import { duckDuckGo } from "./providers/duckduckgo.ts";
 import { tavily } from "./providers/tavily.ts";
@@ -39,6 +39,24 @@ export function buildWebSearchMcp(
     return { websearch: cfg.mcpSpec as McpServerConfig };
   }
   return undefined;
+}
+
+/**
+ * Read config from `env`, VALIDATE it fail-closed, then build. Throws on any misconfig so
+ * the fail-closed guarantee is COLOCATED with the build (a caller that reaches for the
+ * env-derived servers can't silently get off-behavior on a typo'd `CLAUDE_ACP_WEB_SEARCH`).
+ * The front-ends validate + `process.exit(2)` explicitly at startup; this covers any other
+ * caller (e.g. `createAcpServer`'s default) with the same fail-closed contract.
+ */
+export function buildWebSearchMcpFromEnv(
+  env: Record<string, string | undefined>,
+): Record<string, McpServerConfig> | undefined {
+  const cfg = readWebSearchConfig(env);
+  const err = webSearchConfigError(cfg);
+  if (err !== undefined) {
+    throw new Error(`web_search misconfigured: ${err}`);
+  }
+  return buildWebSearchMcp(cfg);
 }
 
 /** Instantiate the configured builtin provider. Throws on an unknown provider / missing

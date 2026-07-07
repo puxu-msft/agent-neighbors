@@ -38,8 +38,15 @@ export function duckDuckGo(opts: { search?: DdgSearchFn } = {}): SearchProvider 
       return res.results.slice(0, limit).map((r) => ({
         title: r.title || r.url,
         url: r.url,
-        snippet: r.description || undefined,
+        // DDG leaves highlight markup (`<b>…</b>`) in the description — strip it so the
+        // snippet is clean text for the markdown result (not literal tags).
+        snippet: stripBold(r.description) || undefined,
       }));
     },
   };
+}
+
+/** Remove DuckDuckGo's `<b>`/`</b>` highlight markup from a snippet. */
+function stripBold(s: string | undefined): string {
+  return (s ?? "").replace(/<\/?b>/gi, "");
 }

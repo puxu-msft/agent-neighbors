@@ -40,7 +40,8 @@ describe("duckDuckGo provider", () => {
     expect(rows[0]).toEqual({
       title: "Agent Client Protocol",
       url: "https://agentclientprotocol.com/",
-      snippet: "The <b>ACP</b> protocol specification for editor-agent communication.",
+      // DDG highlight markup (<b>…</b>) is stripped from the snippet.
+      snippet: "The ACP protocol specification for editor-agent communication.",
     });
   });
 

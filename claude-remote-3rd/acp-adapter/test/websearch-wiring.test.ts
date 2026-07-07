@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { buildWebSearchMcp } from "../src/websearch/index.ts";
+import { buildWebSearchMcp, buildWebSearchMcpFromEnv } from "../src/websearch/index.ts";
 import { readWebSearchConfig } from "../src/websearch/config.ts";
 import { stdioHooks } from "../src/frontend/stdio.ts";
 import { createLocalQueryFactory, type AgentSdk } from "../src/driver/local-sdk.ts";
@@ -63,6 +63,32 @@ describe("buildWebSearchMcp", () => {
     const cfg = readWebSearchConfig({ CLAUDE_ACP_WEB_SEARCH: "builtin" });
     (cfg as { provider: unknown }).provider = { unknown: "bing" };
     expect(() => buildWebSearchMcp(cfg)).toThrow(/bing/);
+  });
+});
+
+describe("buildWebSearchMcpFromEnv (fail-closed colocated with the build)", () => {
+  it("returns undefined for off", () => {
+    expect(buildWebSearchMcpFromEnv({})).toBeUndefined();
+  });
+
+  it("builds for a valid builtin env", () => {
+    const mcp = buildWebSearchMcpFromEnv({ CLAUDE_ACP_WEB_SEARCH: "builtin" });
+    expect((mcp!.websearch as { type?: string }).type).toBe("sdk");
+  });
+
+  it("THROWS (fail-closed) on a typo'd mode — never silently off", () => {
+    expect(() => buildWebSearchMcpFromEnv({ CLAUDE_ACP_WEB_SEARCH: "buildin" })).toThrow(
+      /misconfigured/,
+    );
+  });
+
+  it("THROWS on builtin + tavily without a key", () => {
+    expect(() =>
+      buildWebSearchMcpFromEnv({
+        CLAUDE_ACP_WEB_SEARCH: "builtin",
+        CLAUDE_ACP_WEB_SEARCH_PROVIDER: "tavily",
+      }),
+    ).toThrow(/misconfigured/);
   });
 });
 

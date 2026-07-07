@@ -16,7 +16,7 @@ import {
 } from "../pipeline/config.ts";
 import { buildTelemetryPipeline, type BuiltTelemetry } from "../pipeline/index.ts";
 import { readWebSearchConfig, webSearchConfigError } from "../websearch/config.ts";
-import { buildWebSearchMcp } from "../websearch/index.ts";
+import { buildWebSearchMcp, buildWebSearchMcpFromEnv } from "../websearch/index.ts";
 
 /**
  * The `server` front-end: run the engine in-process behind the SDK's `AcpServer`
@@ -47,9 +47,10 @@ export function createAcpServer(
   const pipeline = deps.telemetry?.pipeline;
   // Web-search MCP server(s): built ONCE here at `createAcpServer` scope (NOT inside the
   // per-connection factory below — else N `createSdkMcpServer` instances) and closed over,
-  // then added to every connection's hooks. Defaults to reading the env (runServer injects
-  // the validated build; WS tests that pass no env get `off` → undefined → no change).
-  const webSearchMcp = deps.webSearchMcp ?? buildWebSearchMcp(readWebSearchConfig(process.env));
+  // then added to every connection's hooks. `runServer` injects the validated build; a
+  // direct caller falls back to the env — validated fail-closed (throws on a typo'd mode,
+  // never silently off) so the guarantee holds outside the runServer path too.
+  const webSearchMcp = deps.webSearchMcp ?? buildWebSearchMcpFromEnv(process.env);
   return new AcpServer({
     createLegacyAgent: (conn: AgentSideConnection) => {
       // KNOWN LIMITATION (P4 review MEDIUM, data-quality): the server serves BOTH the WS and

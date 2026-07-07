@@ -75,16 +75,22 @@ export function webSearchTool(
 }
 
 /** A numbered markdown list — each `N. [title](url)` with an indented snippet line. Titles
- *  and snippets are trimmed; a missing title falls back to the url. */
+ *  are trimmed; a missing title falls back to the url. Snippet interior whitespace/newlines
+ *  are collapsed to single spaces so a multi-line snippet can't break the list indentation. */
 function formatMarkdown(results: SearchResult[]): string {
   return results
     .map((r, i) => {
-      const title = (r.title || r.url).trim();
+      const title = collapse(r.title || r.url);
       const line = `${i + 1}. [${title}](${r.url})`;
-      const snippet = r.snippet?.trim();
+      const snippet = r.snippet ? collapse(r.snippet) : "";
       return snippet ? `${line}\n   ${snippet}` : line;
     })
     .join("\n");
+}
+
+/** Collapse runs of whitespace (incl. newlines) to a single space and trim. */
+function collapse(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
 }
 
 function clamp(n: number, lo: number, hi: number): number {

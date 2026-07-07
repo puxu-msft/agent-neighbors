@@ -122,6 +122,21 @@ describe("webSearchTool", () => {
     expect(elapsed).toBeLessThan(2_000); // unblocked by the timeout, not hung
   });
 
+  it("collapses snippet newlines/whitespace so a multi-line snippet can't break the list", async () => {
+    const r = await run(
+      stubProvider(async () => [
+        { title: "T", url: "https://a.test/1", snippet: "line one\n  line two\t more" },
+      ]),
+      {},
+      { query: "acp" },
+    );
+    const t = text(r);
+    // the snippet line has no interior newline (would break the numbered-list indentation)
+    const snippetLine = t.split("\n").find((l) => l.includes("line one"));
+    expect(snippetLine).toBeDefined();
+    expect(snippetLine).toContain("line one line two more");
+  });
+
   it("passes an AbortSignal to the provider", async () => {
     let gotSignal = false;
     await run(
