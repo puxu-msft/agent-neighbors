@@ -1,6 +1,6 @@
 // ==VENDORED from claude-remote-3rd/codex-broker/src/mcp/tools.mjs; regenerate via plugins/codex-subagent/scripts/sync-core.mjs; edit the source, not this copy ==END==
 /**
- * tools.mjs — the 6 codex_* MCP tool definitions over an McpCodexManager.
+ * tools.mjs — the 7 codex_* MCP tool definitions over an McpCodexManager.
  *
  * Kept transport-free: each tool is { name, description, params, handler } where
  * `params` is a plain descriptor (server.mjs maps it to a zod inputSchema at
@@ -16,7 +16,7 @@ function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the 6 tools bound to a manager. */
+/** Build the 7 tools bound to a manager. */
 export function codexTools(manager) {
   return [
     {
@@ -127,12 +127,33 @@ export function codexTools(manager) {
           return text(`[codex_stop failed] ${errMsg(error)}`);
         }
       }
+    },
+    {
+      name: "codex_list",
+      description: "List the open codex handles (handle id, thread_id, status idle/running/gated, turn age, open gates, idle time). Use it to find a handle whose id you've lost (e.g. a driver subagent that died) so you can codex_stop it.",
+      params: {},
+      handler: async () => {
+        try {
+          const rows = manager.list();
+          if (!rows || rows.length === 0) return text("(no open codex handles)");
+          return text(rows.map(formatHandleRow).join("\n"));
+        } catch (error) {
+          return text(`[codex_list failed] ${errMsg(error)}`);
+        }
+      }
     }
   ];
 }
 
 function errMsg(error) {
   return String(error?.message ?? error);
+}
+
+function formatHandleRow(h) {
+  const secs = (ms) => (ms == null ? "?" : Math.round(ms / 1000));
+  const age = h.status === "idle" ? "" : ` turn-age=${secs(h.turn_age_ms)}s`;
+  const gates = h.open_gates > 0 ? ` open-gates=${h.open_gates}` : "";
+  return `${h.handle} [${h.status}] thread=${h.thread_id ?? "?"}${age}${gates} idle=${secs(h.last_activity_ms)}s`;
 }
 
 function formatEvents(events) {

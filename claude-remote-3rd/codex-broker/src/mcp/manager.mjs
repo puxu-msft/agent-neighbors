@@ -3,7 +3,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This is the object the 6 codex_* tools sit on. See
+ * thread each). This is the object the 7 codex_* tools sit on. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -276,6 +276,11 @@ export class McpCodexManager {
   answer(handleId, gateId, decision, input) {
     const handle = this._live(handleId);
     return handle.answer(gateId, decision, input); // resolveGate is local (no RPC)
+  }
+
+  /** Enumerate open handles (observability + driver-abort orphan recovery). No RPC. */
+  list(now = Date.now()) {
+    return [...this.handles.values()].map((h) => h.describe(now));
   }
 
   async interrupt(handleId) {

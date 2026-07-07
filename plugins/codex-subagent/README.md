@@ -13,6 +13,7 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 | `codex_answer` | 结构化应答一个 held gate（approve/decline + user-input 结构化答案）。 |
 | `codex_interrupt` | `turn/interrupt` 取消活跃 turn，不拆线程。 |
 | `codex_stop` | 关闭该任务线程（`closeThread` 本地 detach；app-server 子进程存活给后续 handle）。 |
+| `codex_list` | 列出打开的 handle（id、thread_id、状态 idle/running/gated、turn 年龄、open gates、空闲时长）——找回丢失的 handle id（如 driver 子代理死掉后）以便 `codex_stop`。 |
 
 Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md).
 

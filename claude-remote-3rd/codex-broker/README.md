@@ -97,7 +97,7 @@ codex-broker/
 │   │   │                       ring buffer + cursor + drop-notice; stable gate ids; structured answers
 │   │   ├── manager.mjs        one lazy CodexConnection/session + task-scoped handles; connectionDead
 │   │   │                       guard (fail-loud, no hang); codex_stop=closeThread (child survives)
-│   │   ├── tools.mjs          the 6 codex_* tool defs (transport-free; format manager output as MCP text)
+│   │   ├── tools.mjs          the 7 codex_* tool defs (transport-free; format manager output as MCP text)
 │   │   ├── server.mjs         stdio MCP entry Claude Code spawns per session (zod schemas + registration)
 │   │   └── _exit-on-disconnect.mjs  vendored reaper, made ASYNC so teardown reaps the app-server child
 │   ├── broker.mjs          daemon: connection ⨝ bus ⨝ relationship; --mode subagent|peer;

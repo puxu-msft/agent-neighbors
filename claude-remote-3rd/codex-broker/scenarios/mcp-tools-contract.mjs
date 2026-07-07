@@ -144,6 +144,25 @@ async function run() {
     check("unauth codex_start spawns nothing", clients.length === 0);
   }
 
+  // ---- codex_list: enumerate handles with gate-first status (observability / abort recovery) ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const idle = await mgr.start({ label: "idle-one" });        // thr_1, no turn
+    const running = await mgr.start({ label: "running-one" });  // thr_2
+    await mgr.send(running.handle, "go");                       // running: activeTurnId set
+    const gated = await mgr.start({ label: "gated-one" });      // thr_3
+    await mgr.send(gated.handle, "go");
+    clients[0].emitServerRequest(77, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: "thr_3", path: "x.ts" });
+    const rows = mgr.list();
+    check("codex_list returns one row per open handle", rows.length === 3);
+    const byId = Object.fromEntries(rows.map((r) => [r.handle, r]));
+    check("idle handle reports status idle", byId["idle-one"].status === "idle");
+    check("running handle reports status running", byId["running-one"].status === "running");
+    check("gated handle reports status gated (gate-first, not running)", byId["gated-one"].status === "gated" && byId["gated-one"].open_gates === 1);
+    check("list rows carry thread_id", byId["idle-one"].thread_id === "thr_1");
+  }
+
   // ---- codex_start capability surface: sandbox wire fix + identity + thread_options + merged validation ----
   {
     const { connectFn, clients } = fakeConnector();
@@ -247,13 +266,13 @@ async function run() {
     check("watchdog scans handles when the connection is live", ticks === 1);
   }
 
-  // ---- tools.mjs: 6 tools registered; a handler formats manager output as text ----
+  // ---- tools.mjs: 7 tools registered; a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    check("exactly the 6 codex_* tools are exposed", names.join(",") === "codex_answer,codex_interrupt,codex_poll,codex_send,codex_start,codex_stop");
+    check("exactly the 7 codex_* tools are exposed", names.join(",") === "codex_answer,codex_interrupt,codex_list,codex_poll,codex_send,codex_start,codex_stop");
     const startTool = tools.find((t) => t.name === "codex_start");
     const res = await startTool.handler({});
     check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");

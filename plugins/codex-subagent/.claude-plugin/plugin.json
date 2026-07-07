@@ -1,6 +1,6 @@
 {
   "name": "codex-subagent",
-  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server）：codex_start/send/poll/answer/interrupt/stop。与 intercom 平行的第四张面。",
+  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server）：codex_start/send/poll/answer/interrupt/stop/list。与 intercom 平行的第四张面。",
   "userConfig": {
     "RUNTIME": {
       "type": "string",

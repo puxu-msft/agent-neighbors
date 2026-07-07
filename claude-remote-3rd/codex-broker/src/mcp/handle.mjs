@@ -106,6 +106,25 @@ export class McpCodexHandle {
   }
 
   /**
+   * A neutral snapshot of this handle for codex_list — status is GATE-FIRST (an open
+   * gate is surfaced as `gated`, not `running`, so a pending action isn't masked),
+   * then `running` (a turn is active), else `idle`. turn_age_ms is derived from the
+   * turn-start truth source (null until the TURN_STARTED notification lands).
+   */
+  describe(now = Date.now()) {
+    const running = this.session.activeTurnId != null;
+    const gated = this.gates.size > 0;
+    return {
+      handle: this.handleId,
+      thread_id: this.threadId,
+      status: gated ? "gated" : running ? "running" : "idle",
+      turn_age_ms: this.turnStartedAt != null ? now - this.turnStartedAt : null,
+      open_gates: this.gates.size,
+      last_activity_ms: now - this.lastActivityAt
+    };
+  }
+
+  /**
    * Mark this handle as attended (any tool touched it) — refresh the liveness
    * clock and clear the stale debounce so a fresh un-attended period re-notifies.
    * The turn-stalled debounce is NOT cleared here (it is a per-turn signal, reset
