@@ -76,6 +76,14 @@ describe("serializeTurnRecord — key whitelist (content-free at runtime, §9)",
     const out = serializeTurnRecord(rec);
     expect(JSON.stringify(out)).not.toContain("SECRET");
   });
+
+  it("drops a non-numeric (content-smuggling) tools entry, keeps the counts", () => {
+    const rec = fullRecord();
+    (rec.tools as Record<string, unknown>).Evil = "SECRET USER ARG";
+    const out = serializeTurnRecord(rec);
+    expect(out.tools).toEqual({ Read: 2, Bash: 1 }); // string entry dropped
+    expect(JSON.stringify(out)).not.toContain("SECRET");
+  });
 });
 
 describe("TurnRecord — content-free by construction (compile-time NEGATIVE guard, §9)", () => {
