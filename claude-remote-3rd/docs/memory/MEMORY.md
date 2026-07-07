@@ -8,3 +8,4 @@ claude-remote-3rd 子项目专属记忆(从根 `docs/memory/` 迁入)。语言�
 - [第三方 RC E2E + worker 足迹](third-party-rc-e2e-and-worker-footprint.md) — 完整 E2E 达成；worker 留本地 transcript 未注册 peer；l1 隔离三件套+凭据陷阱
 - [职责分界：通信层 vs 模型渠道](third-party-scope-comms-vs-model-channel.md) — 主管通信/框架/agent 层，模型渠道用户自管 out of scope；两道非鉴权闸
 - [bun:test skip 惯用法](bun-test-skip-idiom-not-node-test.md) — bun:test 用 `test.skip`/`skipIf`，不认 node:test 的 `test(name,{skip},fn)`；抄 intercom 会静默失效、依赖可用时被掩盖，改完须在依赖不可用时实跑验 skip
+- [长命 per-session query 已交付 + R1/session-id 实证](long-lived-query-shipped-and-r1.md) — acp-adapter local 后端切长命 query()+流式 consumer(B/C/D，`dcb2912`)，MA 经 ExecutionBackend 判别式共存；D-C 对真 claude 2.1.201 核验:options.sessionId 必须合法 UUID 且被 SDK 认(R1)、长命 query 形态(streaming Pushable+replay-user-messages+includePartialMessages)、session_id 从任意消息归一、in-place rewind=quiesce+全新 input 重建(不复用)；as-built 见 long-lived-query-phase-c-cutover.md
