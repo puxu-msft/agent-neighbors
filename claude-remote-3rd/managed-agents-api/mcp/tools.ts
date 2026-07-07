@@ -469,5 +469,30 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
         }
       },
     },
+    {
+      name: "archive",
+      description:
+        "Terminate (archive) an owned peer session: stop its worker child, release its spawn-quota slot, drop its ownership, and emit the terminal event. This is the clean lifecycle-close counterpart to spawn_peer — use it to DETERMINISTICALLY tear down a peer you own rather than waiting for idle/hibernate-TTL reclaim. Ownership-checked (a session this caller didn't spawn — or an unknown/already-gone one — → not_found, no existence leak). Works for BOTH an operator caller (archive its per-connection-owned peer) and a per-tree worker caller (archive any session in its tree).",
+      params: {
+        session_id: STR("The ma session id to archive (must be owned by this caller, or in your tree).", { required: true }),
+      },
+      handler: async (a = {}, callCtx) => {
+        try {
+          const sessionId = sessionIdOf(a);
+          // Ownership guard mirrors the drive tools: it covers BOTH not-owned and non-existent (an unknown
+          // session → ownerOf undefined → not_found), so no separate existence check is needed. Per-tree for
+          // a worker caller, per-connection (operator-conn) for an operator/unidentified caller.
+          const denied = ownershipDenied(ctx, callCtx, sessionId);
+          if (denied) return denied;
+          // Guard the OPTIONAL archive seam (a $0 tool test may omit it; buildMcpFace's real ctx always wires
+          // it to terminateLive → frees child + releases quota + drops ownership via onSessionTerminal).
+          if (!ctx.archiveSession) return text("[archive unavailable] this backend has no archive seam wired");
+          ctx.archiveSession(sessionId);
+          return text(JSON.stringify({ status: "archived", session_id: sessionId }, null, 2));
+        } catch (error) {
+          return text(`[archive failed] ${errMsg(error)}`);
+        }
+      },
+    },
   ];
 }
