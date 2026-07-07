@@ -194,8 +194,10 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
             return text(`[spawn_peer failed] ${result.status} ${result.type}: ${result.message}`);
           }
           const id = result.session.id;
-          ctx.quota.commit(id); // the reservation is now bound to a real session id
+          // Record ownership BEFORE commit so commit(id) is the LAST mutation in the try — nothing after
+          // it can throw into the catch (which would otherwise rollback an already-committed reservation).
           if (callCtx?.mcpSessionId) ctx.ownership.record(id, callCtx.mcpSessionId); // record who spawned it
+          ctx.quota.commit(id); // the reservation is now bound to a real session id
           return text(JSON.stringify({ session_id: id, session: result.session }, null, 2));
         } catch (error) {
           ctx.quota.rollback(); // F4: an unexpected throw must also release the reservation
