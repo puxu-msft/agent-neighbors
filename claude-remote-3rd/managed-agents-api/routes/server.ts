@@ -8,7 +8,7 @@ import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
 import { formatSse, heartbeat } from "../core/sse";
-import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode } from "../core/types";
+import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -588,6 +588,180 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     return live.get(id)!; // spawnCloudWorker set it
   };
 
+  // Mint + persist an agent from a request body (the shared POST /v1/agents store path). Reused by the
+  // MCP `create_agent`/`spawn_peer` tools so the store write is NOT duplicated. Normalizes `model` (bare
+  // string OR { id, speed }) to the SDK's object shape; a tool that omits `model` gets DEFAULT_AGENT_MODEL
+  // (permissive default — a self-serving peer shouldn't have to name a model). The /v1 route keeps its own
+  // 400 name/model validation BEFORE calling this (the HTTP contract is unchanged).
+  const DEFAULT_AGENT_MODEL = "claude-opus-4-8";
+  const mintAgent = (b: any): AgentObj => {
+    const rawModel = b?.model ?? DEFAULT_AGENT_MODEL;
+    const model = typeof rawModel === "string"
+      ? { id: rawModel, speed: "standard" as const }
+      : { id: rawModel.id, speed: rawModel.speed ?? "standard" };
+    const obj: AgentObj = {
+      type: "agent",
+      id: ids("agent"),
+      name: b?.name ?? "agent",
+      model,
+      version: 1,
+      description: b?.description ?? null,
+      system: b?.system ?? null,
+      tools: b?.tools ?? [],
+      skills: b?.skills ?? [],
+      mcp_servers: b?.mcp_servers ?? [],
+      metadata: b?.metadata ?? {},
+      multiagent: b?.multiagent ?? null,
+      created_at: now(),
+      updated_at: now(),
+      archived_at: null,
+    };
+    store.putAgent(obj);
+    return obj;
+  };
+
+  // Mint + persist an environment from a request body (the shared POST /v1/environments store path).
+  // Reused by the MCP `create_environment`/`spawn_peer` tools. No required fields (the /v1 route has
+  // none either) — an absent `config` defaults to a cloud env (byte-equivalent to the inline default).
+  const mintEnvironment = (b: any): EnvObj => {
+    const obj: EnvObj = {
+      type: "environment",
+      id: ids("env"),
+      name: b?.name ?? "environment",
+      config: b?.config ?? { type: "cloud", networking: { type: "unrestricted" }, packages: {} },
+      description: b?.description ?? "",
+      metadata: b?.metadata ?? {},
+      created_at: now(),
+      updated_at: now(),
+      archived_at: null,
+    };
+    store.putEnv(obj);
+    return obj;
+  };
+
+  // createSessionInternal (F6) — the shared session-create ENGINE, extracted verbatim from the POST
+  // /v1/sessions inline block so BOTH `/v1/sessions` and the MCP `spawn_peer` tool drive one code path.
+  // Behaviour-preserving (NOT a byte copy): the ≥9 inline `Response` return points become discriminated
+  // `{ ok:false, status, type, message }` results; the success becomes `{ ok:true, session }`. `/v1`
+  // re-wraps them into the EXACT same HTTP envelopes it produced before. It reads the LIVE mutable
+  // `codexConn` holder (a `let` reassigned on codex death/respawn) — NEVER a captured snapshot — because
+  // it's defined in buildServer scope, so `const conn = codexConn` re-reads the current binding each call.
+  const createSessionInternal = async (b: any): Promise<CreateSessionResult> => {
+    if (!b?.agent || !b?.environment_id) return { ok: false, status: 400, type: "invalid_request_error", message: "agent and environment_id are required" };
+    // Cap concurrent live sessions (each cloud session spawns a real claude child) to bound fork/DoS.
+    if (live.size >= LIMITS.maxSessions) return { ok: false, status: 503, type: "overloaded_error", message: `live session limit (${LIMITS.maxSessions}) reached` };
+    // Referential integrity (ADR-013): a session must reference resources that actually exist.
+    const env = store.getEnv(b.environment_id);
+    if (!env) return { ok: false, status: 404, type: "not_found_error", message: "environment not found" };
+    // The client sends `agent` as a bare id string OR `{ type, id, version }`. Resolve the id, look up
+    // the created agent, and embed a SNAPSHOT built from it (the SDK's session.agent is a snapshot).
+    const resolvedId: string = typeof b.agent === "string" ? b.agent : b.agent.id;
+    const found = store.getAgent(resolvedId);
+    if (!found) return { ok: false, status: 404, type: "not_found_error", message: "agent not found" };
+    // S1 Phase 3: per-session runtime identity is CLOUD-ONLY. Read the env config once and resolve the
+    // claude session-id (caller-supplied or minted) up front, so a duplicate is rejected BEFORE any side
+    // effect (no id-counter bump, no persisted stub).
+    const cfg = (env.config ?? {}) as EnvConfig;
+    const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
+    let claudeSessionId: string | undefined;
+    let workerMode: WorkerConfigMode | undefined;
+    let workerConfigDir: string | undefined;
+    if (isCloud) {
+      claudeSessionId = (typeof b.claude_session_id === "string" && b.claude_session_id) || crypto.randomUUID();
+      // Reject a claude_session_id already held by a LIVE session (a terminated session's id is reusable).
+      for (const held of claudeIdBySession.values()) {
+        if (held === claudeSessionId) return { ok: false, status: 409, type: "invalid_request_error", message: "claude_session_id already in use" };
+      }
+      // S2 #3: resolve the worker restriction mode + persistent CLAUDE_CONFIG_DIR NOW (before the obj), so
+      // ma:runtime persists the RESOLVED values (reawaken reads them back rather than recomputing).
+      workerMode = resolveWorkerConfigMode();
+      workerConfigDir = resolveWorkerConfigDir(workerMode, cfg, claudeSessionId!);
+    }
+    // Both referential-integrity checks have passed; only now mint the session id.
+    const id = ids("session");
+    const agentSnapshot: SessionAgentSnapshot = {
+      type: "agent",
+      id: found.id,
+      name: found.name,
+      model: found.model,
+      version: found.version,
+      description: found.description,
+      system: found.system,
+      tools: found.tools,
+      skills: found.skills,
+      mcp_servers: found.mcp_servers,
+      multiagent: null,
+    };
+    const obj: SessionObj = {
+      type: "session",
+      id,
+      title: b.title ?? null,
+      status: "idle",
+      created_at: now(),
+      updated_at: now(),
+      archived_at: null,
+      environment_id: b.environment_id,
+      agent: agentSnapshot,
+      resources: [],
+      outcome_evaluations: [],
+      stats: {},
+      usage: {},
+      vault_ids: b.vault_ids ?? [],
+      // Cloud sessions persist per-session runtime facts under the reserved ma:runtime key (a JSON STRING
+      // so the wire stays SDK-faithful; server value wins over caller metadata). Non-cloud → caller metadata.
+      metadata: isCloud
+        ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode }) }
+        : (b.metadata ?? {}),
+    };
+    store.putSession(obj);
+    metrics.sessions_created++;
+    log.info("session.create", { sessionId: id, kind: ((env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : (env.config as { type?: string } | null)?.type === "codex" ? "codex" : "cloud"), environment_id: b.environment_id });
+    const subscribers = new Set<(e: MaEvent, seq: number) => void>();
+    const envTypeForKind = (env.config as { type?: string } | null)?.type;
+    const kind = envTypeForKind === "bridge" ? "bridge" : envTypeForKind === "codex" ? "codex" : "cloud"; // for ma:sess + dispatch
+    // One event sink for both drivers (persist, advance status, fan out to SSE): the buildServer-scope
+    // `sinkFor` factory, bound to this session's id/subscribers/obj/kind. S2 reawaken binds the same.
+    const makeSink = () => sinkFor(id, subscribers, obj, kind);
+    // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`) is
+    // identical for both paths; only where the turn actually runs differs.
+    const envType = (env.config as { type?: string } | null)?.type;
+    if (envType === "bridge") {
+      if (!opts.engine) return { ok: false, status: 400, type: "invalid_request_error", message: "bridge environment requires an injected rc-bridge engine" };
+      const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
+      await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
+      live.set(id, { kind: "bridge", subscribers, driver });
+      if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
+      return { ok: true, session: obj };
+    }
+    if (envType === "codex") {
+      // codex env requires a live shared CodexConnection. Read the CURRENT holder (a post-death respawn
+      // swaps it — hence createSessionInternal must close over the live binding, not a snapshot). Distinguish
+      // never-configured (400 misconfig) from configured-but-down (transient 503).
+      const conn = codexConn;
+      if (!conn) {
+        return codexConfigured
+          ? { ok: false, status: 503, type: "overloaded_error", message: "codex backend is unavailable (restarting or down); retry shortly" }
+          : { ok: false, status: 400, type: "invalid_request_error", message: "codex environment requires an injected codex connection" };
+      }
+      const driver = createCodexDriver({ connection: conn, onEvent: makeSink(), idGen: ids, now });
+      await driver.start({ sessionId: id }); // await: the thread must be open before create returns
+      // A death may have swapped the connection while openThread was in flight → this thread is on the DEAD
+      // conn. Detach it and 503 rather than register a zombie live session bound to a dead transport.
+      if (codexConn !== conn) { try { driver.stop(id); } catch { /* best-effort */ } return { ok: false, status: 503, type: "overloaded_error", message: "codex backend restarted mid-open; retry" }; }
+      live.set(id, { kind: "codex", subscribers, driver });
+      if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); }
+      armIdle(id); // idle-reclaim clock (a codex thread holds a remote resource)
+      return { ok: true, session: obj };
+    }
+    // custom_tools may be declared per session (the Form C client's tools) or server-wide.
+    const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
+    // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
+    // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity), arm
+    // idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above.
+    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false });
+    return { ok: true, session: obj };
+  };
+
   async function readJson(req: Request): Promise<any> {
     try { return await req.json(); } catch { return null; }
   }
@@ -661,30 +835,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (m === "POST" && p === "/v1/agents") {
       const b = await readJson(req);
       if (!b?.name || !b?.model) return ERR(400, "invalid_request_error", "name and model are required");
-      // The client may send `model` as a bare string OR as a `{ id, speed }` object.
-      // The SDK's BetaManagedAgentsModelConfig is always an object, so normalize.
-      const model = typeof b.model === "string"
-        ? { id: b.model, speed: "standard" as const }
-        : { id: b.model.id, speed: b.model.speed ?? "standard" };
-      const obj: AgentObj = {
-        type: "agent",
-        id: ids("agent"),
-        name: b.name,
-        model,
-        version: 1,
-        description: b.description ?? null,
-        system: b.system ?? null,
-        tools: b.tools ?? [],
-        skills: b.skills ?? [],
-        mcp_servers: b.mcp_servers ?? [],
-        metadata: b.metadata ?? {},
-        multiagent: b.multiagent ?? null,
-        created_at: now(),
-        updated_at: now(),
-        archived_at: null,
-      };
-      store.putAgent(obj);
-      return Response.json(obj);
+      // The client may send `model` as a bare string OR as a `{ id, speed }` object; mintAgent normalizes.
+      return Response.json(mintAgent(b));
     }
 
     let mm = p.match(/^\/v1\/agents\/([^/]+)$/);
@@ -699,19 +851,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     if (m === "POST" && p === "/v1/environments") {
       const b = (await readJson(req)) ?? {};
-      const obj: EnvObj = {
-        type: "environment",
-        id: ids("env"),
-        name: b.name ?? "environment",
-        config: b.config ?? { type: "cloud", networking: { type: "unrestricted" }, packages: {} },
-        description: b.description ?? "",
-        metadata: b.metadata ?? {},
-        created_at: now(),
-        updated_at: now(),
-        archived_at: null,
-      };
-      store.putEnv(obj);
-      return Response.json(obj);
+      return Response.json(mintEnvironment(b));
     }
 
     mm = p.match(/^\/v1\/environments\/([^/]+)$/);
@@ -721,139 +861,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
 
     if (m === "POST" && p === "/v1/sessions") {
+      // The create logic lives in the shared engine fn (F6); re-wrap its discriminated result into the
+      // EXACT same HTTP envelopes this route produced inline before (ok → the session object; !ok → ERR).
       const b = await readJson(req);
-      if (!b?.agent || !b?.environment_id) return ERR(400, "invalid_request_error", "agent and environment_id are required");
-      // Cap concurrent live sessions (each cloud session spawns a real claude child) to bound fork/DoS.
-      if (live.size >= LIMITS.maxSessions) return ERR(503, "overloaded_error", `live session limit (${LIMITS.maxSessions}) reached`);
-      // Referential integrity (ADR-013): a session must reference resources that actually exist.
-      // Reject a dangling `environment_id` or `agent` with 404 not_found_error rather than creating
-      // a session that points at nothing (the old silent-stub behavior).
-      const env = store.getEnv(b.environment_id);
-      if (!env) return ERR(404, "not_found_error", "environment not found");
-      // The client sends `agent` as a bare id string OR `{ type, id, version }`.
-      // The SDK's session.agent is a resolved SNAPSHOT, not the raw ref. Resolve the id, look up the
-      // created agent, and embed a snapshot built from it.
-      const resolvedId: string = typeof b.agent === "string" ? b.agent : b.agent.id;
-      const found = store.getAgent(resolvedId);
-      if (!found) return ERR(404, "not_found_error", "agent not found");
-      // S1 Phase 3: per-session runtime identity is CLOUD-ONLY (the bridge/codex backends run the
-      // turn elsewhere and ignore cwd/spawn_mode/claude session-id). Read the env config once and
-      // resolve the claude session-id (caller-supplied or minted) up front, so a duplicate is
-      // rejected BEFORE any side effect (no id-counter bump, no persisted stub).
-      const cfg = (env.config ?? {}) as EnvConfig;
-      const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
-      let claudeSessionId: string | undefined;
-      let workerMode: WorkerConfigMode | undefined;
-      let workerConfigDir: string | undefined;
-      if (isCloud) {
-        claudeSessionId = (typeof b.claude_session_id === "string" && b.claude_session_id) || crypto.randomUUID();
-        // Reject a claude_session_id already held by a LIVE session (a terminated session's id is reusable).
-        for (const held of claudeIdBySession.values()) {
-          if (held === claudeSessionId) return ERR(409, "invalid_request_error", "claude_session_id already in use");
-        }
-        // S2 #3: resolve the worker restriction mode + persistent CLAUDE_CONFIG_DIR NOW (before the obj),
-        // so ma:runtime persists the RESOLVED values. reawaken (Task 3) reads them BACK rather than
-        // recomputing — `mode` is read from process.env at request time, so a restart/env-change would
-        // resolve a DIFFERENT dir and a --resume would miss the transcript. (mode/dir also feed the spawn.)
-        workerMode = resolveWorkerConfigMode();
-        workerConfigDir = resolveWorkerConfigDir(workerMode, cfg, claudeSessionId!);
-      }
-      // Both referential-integrity checks have passed; only now mint the session id (no id-counter
-      // side effect on a rejected request).
-      const id = ids("session");
-      const agentSnapshot: SessionAgentSnapshot = {
-        type: "agent",
-        id: found.id,
-        name: found.name,
-        model: found.model,
-        version: found.version,
-        description: found.description,
-        system: found.system,
-        tools: found.tools,
-        skills: found.skills,
-        mcp_servers: found.mcp_servers,
-        multiagent: null,
-      };
-      const obj: SessionObj = {
-        type: "session",
-        id,
-        title: b.title ?? null,
-        status: "idle",
-        created_at: now(),
-        updated_at: now(),
-        archived_at: null,
-        environment_id: b.environment_id,
-        agent: agentSnapshot,
-        resources: [],
-        outcome_evaluations: [],
-        stats: {},
-        usage: {},
-        vault_ids: b.vault_ids ?? [],
-        // Cloud sessions persist per-session runtime facts under the reserved ma:runtime key. DECISION
-        // #2: the value is a JSON STRING (the SDK types metadata as { [key:string]: string }), so the
-        // wire response stays SDK-faithful. Server value wins: caller metadata is spread first, then
-        // ma:runtime overwrites any caller-forged key. Non-cloud sessions carry only caller metadata.
-        // S2 #3: config_dir (the RESOLVED persistent CLAUDE_CONFIG_DIR, or null in inherit mode) + mode
-        // are persisted too — reawaken reads them back to re-spawn with the SAME dir (never recompute).
-        metadata: isCloud
-          ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode }) }
-          : (b.metadata ?? {}),
-      };
-      store.putSession(obj);
-      metrics.sessions_created++;
-      log.info("session.create", { sessionId: id, kind: ((env.config as { type?: string } | null)?.type === "bridge" ? "bridge" : (env.config as { type?: string } | null)?.type === "codex" ? "codex" : "cloud"), environment_id: b.environment_id });
-      const subscribers = new Set<(e: MaEvent, seq: number) => void>();
-      const envTypeForKind = (env.config as { type?: string } | null)?.type;
-      const kind = envTypeForKind === "bridge" ? "bridge" : envTypeForKind === "codex" ? "codex" : "cloud"; // for ma:sess + dispatch
-      // One event sink for both drivers (persist, advance status, fan out to SSE): the buildServer-scope
-      // `sinkFor` factory, bound to this session's id/subscribers/obj/kind. S2 reawaken binds the same.
-      const makeSink = () => sinkFor(id, subscribers, obj, kind);
-      // Dispatch the execution backend by environment type (ADR-004). The session response (`obj`)
-      // is identical for both paths; only where the turn actually runs differs.
-      const envType = (env.config as { type?: string } | null)?.type;
-      if (envType === "bridge") {
-        // bridge env requires an injected rc-bridge engine to enqueue onto; without one this
-        // is an unsupported config (e.g. a standalone MA server with no broker behind it).
-        if (!opts.engine) return ERR(400, "invalid_request_error", "bridge environment requires an injected rc-bridge engine");
-        const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
-        await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
-        live.set(id, { kind: "bridge", subscribers, driver });
-        if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
-        return Response.json(obj);
-      }
-      if (envType === "codex") {
-        // codex env requires a live shared CodexConnection (spawned by the
-        // entrypoint, auto-respawned on death). Read the current holder, not the
-        // original inject — a post-death respawn swaps it. Distinguish two nulls:
-        // never-configured (no codex backend at all) is a 400 misconfiguration;
-        // a configured-but-currently-down backend (died/respawn-exhausted) is a
-        // transient 503 (well-formed request, backend unavailable).
-        const conn = codexConn;
-        if (!conn) {
-          return codexConfigured
-            ? ERR(503, "overloaded_error", "codex backend is unavailable (restarting or down); retry shortly")
-            : ERR(400, "invalid_request_error", "codex environment requires an injected codex connection");
-        }
-        const driver = createCodexDriver({ connection: conn, onEvent: makeSink(), idGen: ids, now });
-        await driver.start({ sessionId: id }); // await: the thread must be open before create returns
-        // A death may have swapped the connection while openThread was in flight
-        // (the death sweep snapshots `live` before this session is added, so it
-        // would miss us). If so, this thread is on the DEAD conn — detach it and
-        // 503 rather than register a zombie live session bound to a dead transport.
-        if (codexConn !== conn) { try { driver.stop(id); } catch { /* best-effort */ } return ERR(503, "overloaded_error", "codex backend restarted mid-open; retry"); }
-        live.set(id, { kind: "codex", subscribers, driver });
-        if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); }
-        armIdle(id); // idle-reclaim clock (a codex thread holds a remote resource)
-        return Response.json(obj);
-      }
-      // custom_tools may be declared per session (the Form C client's tools) or server-wide.
-      const customTools = (Array.isArray(b.custom_tools) ? b.custom_tools : undefined) ?? opts.customTools;
-      // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
-      // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity),
-      // arm idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above
-      // (persisted in ma:runtime). Output is BYTE-EQUIVALENT to the pre-extraction inline block.
-      spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false });
-      return Response.json(obj);
+      const r = await createSessionInternal(b);
+      return r.ok ? Response.json(r.session) : ERR(r.status, r.type, r.message);
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)$/);

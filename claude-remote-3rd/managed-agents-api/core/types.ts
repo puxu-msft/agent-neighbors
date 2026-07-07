@@ -83,6 +83,14 @@ export type SessionObj = {
   metadata: Record<string, unknown>;
 };
 
+/** Discriminated result of the shared session-create engine fn (`createSessionInternal`).
+ *  `POST /v1/sessions` re-wraps it into the same HTTP envelopes it produced inline before
+ *  (ok → Response.json(session); !ok → ERR(status, type, message)); `spawn_peer` surfaces the
+ *  same result as MCP text. Keeps the create logic in ONE place with NO transport dependency. */
+export type CreateSessionResult =
+  | { ok: true; session: SessionObj }
+  | { ok: false; status: number; type: string; message: string };
+
 /** An MA event after the server stamps id + processed_at. */
 export type MaEvent = { id: string; type: string; processed_at: string | null } & Record<string, unknown>;
 
