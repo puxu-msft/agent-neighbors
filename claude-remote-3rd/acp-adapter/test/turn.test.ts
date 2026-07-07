@@ -68,6 +68,9 @@ describe("driveTurn", () => {
     expect(settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
+      costUsd: 0.021598,
+      model: "claude-opus-4-8",
+      numTurns: 1,
     });
     // The connection saw the same frames the golden reducer produces.
     expect(frames.map(project)).toEqual(

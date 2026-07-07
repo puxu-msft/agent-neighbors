@@ -583,6 +583,12 @@ function handleResult(state: SessionState, msg: SdkResultMessage): ReduceResult 
   });
   return {
     frames,
-    settle: { stopReason: state.stopReason, usage: toResponseUsage(state.accumulated) },
+    settle: {
+      stopReason: state.stopReason,
+      usage: toResponseUsage(state.accumulated),
+      costUsd: msg.total_cost_usd,
+      model: state.lastAssistantModel,
+      numTurns: msg.num_turns,
+    },
   };
 }

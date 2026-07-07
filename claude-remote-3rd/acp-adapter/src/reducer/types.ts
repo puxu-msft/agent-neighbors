@@ -104,6 +104,9 @@ export interface SdkResultMessage {
   is_error?: boolean;
   stop_reason?: string | null;
   total_cost_usd?: number;
+  /** Turn count the SDK reports at the result (§4 R2-3: numTurns rides the settle
+   *  channel, NOT a frame). Read by handleResult into the settle. */
+  num_turns?: number;
   usage?: RawUsage;
   modelUsage?: Record<string, { contextWindow?: number } & Record<string, unknown>>;
   parent_tool_use_id?: string | null;
@@ -128,10 +131,33 @@ export interface ResponseUsage {
   totalTokens: number;
 }
 
-/** Emitted once at end of turn (settles the session/prompt response). */
+/** Emitted once at end of turn (settles the session/prompt response). The three
+ *  metadata fields (§4) ride the settle channel for the telemetry stage; the ACP
+ *  PromptResponse returned to the client keeps only the {stopReason, usage} subset. */
 export interface TurnSettle {
   stopReason: string;
   usage: ResponseUsage;
+  /** Ungated turn cost (USD) from result.total_cost_usd — for telemetry (§4). */
+  costUsd?: number;
+  /** The turn's model id (state.lastAssistantModel) — for telemetry (§4). */
+  model?: string;
+  /** Turn count from result.num_turns — for telemetry (§4). */
+  numTurns?: number;
+}
+
+/** The manager-level per-turn outcome delivered to the pipeline's Seam B (§2/§4).
+ *  Distinct from the ACP PromptResponse: `usage` is OPTIONAL (cancelled/error/husk
+ *  turns carry none, R2-2), and it carries cost/model/numTurns. A thrown turn is
+ *  delivered as a SYNTHESIZED outcome ({ stopReason: "error", errorKind, no usage }). */
+export interface TurnOutcome {
+  stopReason: string;
+  usage?: ResponseUsage;
+  costUsd?: number;
+  model?: string;
+  numTurns?: number;
+  retries?: number;
+  /** Set only on a synthesized error outcome (Seam B's finally): the error class. */
+  errorKind?: string;
 }
 
 /** What `reduce()` returns for a single input message. */

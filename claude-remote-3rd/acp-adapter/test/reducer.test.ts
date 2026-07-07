@@ -29,7 +29,19 @@ describe("reducer golden — simple-turn", () => {
     expect(run.settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
+      costUsd: 0.021598,
+      model: "claude-opus-4-8",
+      numTurns: 1,
     });
+  });
+
+  it("settle carries cost/model/numTurns for telemetry (§4)", () => {
+    const run = runReducer("simple-turn");
+    // NB: model is the last TOP-LEVEL assistant message's model, NOT "[1m]" (that
+    // string appears only on message_start/modelUsage) — verified from the fixture.
+    expect(run.settle?.costUsd).toBe(0.021598);
+    expect(run.settle?.model).toBe("claude-opus-4-8");
+    expect(run.settle?.numTurns).toBe(1);
   });
 });
 
@@ -46,6 +58,9 @@ describe("reducer golden — tool-turn", () => {
     expect(run.settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
+      costUsd: 0.047446,
+      model: "claude-opus-4-8",
+      numTurns: 2,
     });
   });
 });
@@ -96,6 +111,9 @@ describe("reducer golden — fetch-turn (WebFetch)", () => {
     expect(run.settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
+      costUsd: 0.069327,
+      model: "claude-opus-4-8",
+      numTurns: 2,
     });
   });
 });
@@ -186,6 +204,9 @@ describe("reducer golden — read-image (Read image: result-block parity)", () =
     expect(run.settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
+      costUsd: 0.22156449999999994,
+      model: "claude-opus-4-8",
+      numTurns: 3,
     });
   });
 });
@@ -290,6 +311,9 @@ describe("reducer golden — subagent-turn (Task subagent: tagging + transparenc
     expect(run.settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
+      costUsd: 0.09722,
+      model: "claude-opus-4-8",
+      numTurns: 2,
     });
   });
 });
