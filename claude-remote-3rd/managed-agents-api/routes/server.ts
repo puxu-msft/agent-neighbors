@@ -267,6 +267,22 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     archiveSession: (id) => { terminateLive(id); },
   });
 
+  // A7 — the production audit-log consumer for the /mcp face. Every tool call fires observeToolCalls with
+  // the RESOLVED, NON-SECRET caller identity (the token-derived Caller — the raw Bearer never rides here,
+  // and the Caller type doesn't carry it). Emit ONE structured info line per call: a shared, authenticated,
+  // multi-client, per-tree-drive /mcp face warrants an audit trail under the D2 posture (a compromised leaf
+  // can drive its whole tree). Zero-cost at normal rates — a single log.info per tool call, and tool calls
+  // are far rarer than the token-level events the model emits. Default-ON; MA_MCP_AUDIT=0 opts out.
+  // SECURITY: project ONLY the non-secret Caller fields — NEVER a token (asserted by test/mcp-audit.test.ts).
+  if (process.env.MA_MCP_AUDIT !== "0") {
+    mcpFace.observeToolCalls((caller, toolName) => {
+      const c = caller?.kind === "worker"
+        ? { kind: "worker", session: caller.sessionId, depth: caller.depth, tree: caller.treeId }
+        : { kind: caller?.kind ?? "anonymous" };
+      log.info("mcp.tool_call", { tool: toolName, caller: c });
+    });
+  }
+
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,
   // live slot freed). Any activity — inbound event or agent output — resets it. 0 disables; default 30m.
   const idleMs = (() => { const n = Number(process.env.MA_IDLE_MS); return Number.isFinite(n) && n >= 0 ? n : 30 * 60 * 1000; })();
