@@ -1,0 +1,143 @@
+/**
+ * server.ts — the ma-api HTTP MCP face: the transport owner.
+ *
+ * `buildMcpFace(ctx)` stands up a STATEFUL streamable-HTTP MCP server co-mounted
+ * at `/mcp` inside ma-api's Bun `fetch` handler (see routes/server.ts). It owns a
+ * per-connection session map keyed by the sdk-minted `mcp-session-id`: each entry
+ * pairs a `WebStandardStreamableHTTPServerTransport` with its `McpServer` (the
+ * P1 tool set registered on it). This mirrors the H3 spike's PROVEN shape
+ * (exp/ma-s4-h3-spike/spike.mjs) but runs THROUGH ma-api's real wrapper.
+ *
+ * Routing contract:
+ *  - No `mcp-session-id` header → this is the `initialize` request: mint a fresh
+ *    transport+server, connect, and let it handle the request. `onsessioninitialized`
+ *    records the new session in the map.
+ *  - A known `mcp-session-id` → route to that session's transport (its lifecycle).
+ *  - An UNKNOWN/evicted `mcp-session-id` → 404 (JSON-RPC error). We NEVER silently
+ *    mint a fresh server for an unknown id (that would resurrect a reaped session
+ *    under a client that thinks it's continuing an old one).
+ *
+ * Idle-TTL eviction: each entry tracks `lastSeen`; a lazy sweep on every access
+ * evicts sessions idle past MA_MCP_SESSION_TTL_MS (default 30m). P4 wires the
+ * peer-reap into this same eviction point (see the seam comment below).
+ */
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { z, type ZodTypeAny } from "zod";
+import { maTools, type MaToolCtx, type ToolParamSpec } from "./tools";
+
+// The idle window after which an untouched MCP session is evicted from the map.
+// Read at sweep time (not build) so it can be tuned per-decision without a rebuild;
+// a malformed/non-positive value falls back to the 30m default (never disables).
+function sessionTtlMs(): number {
+  const n = Number(process.env.MA_MCP_SESSION_TTL_MS);
+  return Number.isFinite(n) && n > 0 ? n : 30 * 60 * 1000;
+}
+
+/** Map a tool's plain param spec into a zod raw-shape inputSchema. */
+export function paramsToZodShape(params: Record<string, ToolParamSpec>): Record<string, ZodTypeAny> {
+  const shape: Record<string, ZodTypeAny> = {};
+  for (const [name, spec] of Object.entries(params)) {
+    let field: ZodTypeAny;
+    if (Array.isArray(spec.enum) && spec.enum.length > 0) {
+      field = z.enum(spec.enum as [string, ...string[]]);
+    } else if (spec.type === "number") {
+      field = z.number();
+    } else if (spec.type === "object") {
+      field = z.record(z.string(), z.any());
+    } else {
+      field = z.string();
+    }
+    if (spec.description) field = field.describe(spec.description);
+    if (!spec.required) field = field.optional();
+    shape[name] = field;
+  }
+  return shape;
+}
+
+type McpSession = { transport: WebStandardStreamableHTTPServerTransport; server: McpServer; lastSeen: number };
+
+// A minimal JSON-RPC error Response for an unknown/evicted session id. -32001 is the
+// sdk's "session not found" style code; a 404 status is what a client (and the tier-c
+// test) asserts. Body is spec-shaped JSON-RPC so a hand-rolled client can parse it.
+function sessionNotFound(): Response {
+  return new Response(
+    JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null }),
+    { status: 404, headers: { "content-type": "application/json" } },
+  );
+}
+
+export function buildMcpFace(ctx: MaToolCtx) {
+  const sessions = new Map<string, McpSession>();
+  const tools = maTools(ctx);
+
+  // Lazy idle sweep: evict any session untouched longer than the TTL. Called on every
+  // access (cheap — the map is per-process, small). P4 SEAM: the peer-reap will also
+  // evict here (e.g. when the owning peer session goes away), reusing this same close+
+  // delete path so a reaped session's transport is torn down exactly once.
+  const evictIdle = (): void => {
+    const cutoff = Date.now() - sessionTtlMs();
+    for (const [sid, ent] of sessions) {
+      if (ent.lastSeen < cutoff) {
+        sessions.delete(sid); // delete BEFORE close so onclose's delete is a harmless no-op
+        try {
+          void ent.transport.close();
+        } catch {
+          /* best-effort teardown — the entry is already gone from the map */
+        }
+      }
+    }
+  };
+
+  // Build a fresh transport+server pair for a new (initialize) connection. The
+  // transport mints the mcp-session-id and, once initialized, records the pair in
+  // the map; onclose (DELETE / client.close / transport error) removes it.
+  const newSession = (): McpSession => {
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: () => crypto.randomUUID(),
+      onsessioninitialized: (sid: string) => {
+        sessions.set(sid, { transport, server, lastSeen: Date.now() });
+      },
+    });
+    transport.onclose = () => {
+      if (transport.sessionId) sessions.delete(transport.sessionId);
+    };
+    const server = new McpServer(
+      { name: "managed-agents-api", version: "0.1.0" },
+      {
+        instructions:
+          "Drive the managed-agents backend over MCP: list_sessions enumerates sessions on this backend (later phases add the session lifecycle tools).",
+      },
+    );
+    for (const tool of tools) {
+      server.registerTool(
+        tool.name,
+        { description: tool.description, inputSchema: paramsToZodShape(tool.params) },
+        async (args: Record<string, unknown>) => tool.handler(args ?? {}),
+      );
+    }
+    return { transport, server, lastSeen: Date.now() };
+  };
+
+  async function handleMcpRequest(req: Request): Promise<Response> {
+    evictIdle(); // lazy sweep on access (the eviction seam P4 extends)
+    const sessionId = req.headers.get("mcp-session-id");
+    if (sessionId) {
+      const ent = sessions.get(sessionId);
+      if (!ent) return sessionNotFound(); // unknown/evicted — NEVER mint a fresh server
+      ent.lastSeen = Date.now();
+      return ent.transport.handleRequest(req);
+    }
+    // No session id → the initialize request (or a malformed non-initialize with no
+    // id, which the transport itself rejects). Mint a fresh pair and let it handle.
+    const created = newSession();
+    await created.server.connect(created.transport);
+    return created.transport.handleRequest(req);
+  }
+
+  // `sessions` is exposed for lifecycle tests (assert eviction/close removes entries)
+  // and for the P4 peer-reap to iterate. Not part of the request path.
+  return { handleMcpRequest, sessions };
+}
+
+export type McpFace = ReturnType<typeof buildMcpFace>;

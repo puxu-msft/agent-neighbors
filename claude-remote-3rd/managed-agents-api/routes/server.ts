@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
 import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive, writeSessRecord, delNode, type SessRecord } from "../events/fanout";
+import { buildMcpFace } from "../mcp/server";
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the
@@ -204,10 +205,27 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   const lim = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
   const LIMITS = {
     bodyBytes: lim(process.env.MA_MAX_BODY_BYTES, 1_048_576),
+    // /mcp gets a LARGER body cap than /v1: a later-phase spawn_peer tool carries a big
+    // system_prompt/config in its JSON-RPC params. Default 4 MiB, override MA_MCP_MAX_BODY_BYTES.
+    mcpBodyBytes: lim(process.env.MA_MCP_MAX_BODY_BYTES, 4 * 1_048_576),
     eventBatch: lim(process.env.MA_MAX_EVENT_BATCH, 256),
     maxSessions: lim(process.env.MA_MAX_SESSIONS, 1000),
     maxSse: lim(process.env.MA_MAX_SSE, 1000),
   };
+
+  // S4 — the HTTP MCP face co-mounted at /mcp. It closes over the engine handles it
+  // needs (P1: the store's session list); later phases widen the ctx for the lifecycle
+  // tools. listSessions applies the status filter + paging engine-side (it owns the
+  // store), mirroring the /v1/sessions paging (default 100, capped at MAX_LIMIT).
+  const mcpFace = buildMcpFace({
+    listSessions: ({ status, limit, page }) => {
+      const all = store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 });
+      const filtered = status ? all.filter((s) => s.status === status) : all;
+      const l = Number.isFinite(limit) && (limit as number) > 0 ? Math.min(limit as number, MAX_LIMIT) : 100;
+      const pg = Number.isFinite(page) && (page as number) > 0 ? (page as number) : 0;
+      return filtered.slice(pg * l, pg * l + l);
+    },
+  });
 
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,
   // live slot freed). Any activity — inbound event or agent output — resets it. 0 disables; default 30m.
@@ -585,7 +603,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       try {
         const res = await route(req);
         log.info("request", { reqId, method: req.method, path: url.pathname, status: res.status, ms: Date.now() - started });
-        res.headers.set("x-request-id", reqId);
+        // F9: a streaming MCP Response (from the WebStandard transport) may carry IMMUTABLE
+        // headers, so `res.headers.set(...)` would throw → caught → the client gets a bogus
+        // non-MCP ERR(500) instead of its SSE/JSON-RPC body. Skip the x-request-id stamp for
+        // /mcp only; every /v1 route keeps it unchanged (the error path below still stamps,
+        // since ERR() builds a fresh mutable Response).
+        if (url.pathname !== "/mcp") res.headers.set("x-request-id", reqId);
         return res;
       } catch (err) {
         log.error("request.error", { reqId, method: req.method, path: url.pathname, ms: Date.now() - started, error: String(err && (err as Error).stack || err) });
@@ -622,10 +645,18 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Body-size guard: reject oversized payloads up front (cheap, by content-length) so a hostile
     // body never gets buffered into memory. A guard, not a guarantee — an absent or chunked
     // content-length intentionally falls through to normal buffering. Bodyless methods are exempt.
+    // /mcp uses its own larger cap (a later-phase spawn_peer carries a big config).
     if (m !== "GET" && m !== "HEAD") {
       const cl = Number(req.headers.get("content-length"));
-      if (Number.isFinite(cl) && cl > LIMITS.bodyBytes) return ERR(413, "invalid_request_error", `request body exceeds ${LIMITS.bodyBytes} bytes`);
+      const cap = p === "/mcp" ? LIMITS.mcpBodyBytes : LIMITS.bodyBytes;
+      if (Number.isFinite(cl) && cl > cap) return ERR(413, "invalid_request_error", `request body exceeds ${cap} bytes`);
     }
+
+    // S4 — the HTTP MCP face. Mounted AFTER the content-length guard (so it's body-limited) and
+    // BEFORE the /v1 routes. handle()'s F9 special-case skips the x-request-id header mutation for
+    // this path (a streaming MCP Response may have immutable headers). Handles all methods (POST
+    // initialize/calls, GET SSE, DELETE terminate) — the transport dispatches internally.
+    if (p === "/mcp") return mcpFace.handleMcpRequest(req);
 
     if (m === "POST" && p === "/v1/agents") {
       const b = await readJson(req);
@@ -1024,5 +1055,5 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (redisOn()) { await delNode(replicaId); await closeRedis(); }
   };
 
-  return { fetch: handle, store, ingestWorkerEvent, shutdown };
+  return { fetch: handle, store, ingestWorkerEvent, shutdown, mcp: mcpFace };
 }
