@@ -138,8 +138,11 @@ export interface SessionRuntimeDeps {
  *  the persistent consumer. `submit` pushes a prompt + awaits its settle. */
 export interface SessionRuntime {
   /** Push a prompt + await its turn's settle. `opts.resumeAt` arms an in-place
-   *  rewind: the query is RECREATED at that truncation point before the prompt runs. */
-  submit(promptText: string, opts?: { resumeAt?: string }): Promise<PromptResponse>;
+   *  rewind: the query is RECREATED at that truncation point before the prompt runs.
+   *  `opts.interrupt` (Phase E B4 forced interrupt-and-redirect): interrupt the current
+   *  turn NOW (don't wait for a tool-use boundary) — it settles `cancelled` via the
+   *  user-cancel path — then push this prompt as the next turn. */
+  submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<PromptResponse>;
   cancel(): Promise<void>;
   /** Switch the model for subsequent turns (Phase E). Before the first query exists
    *  it is held pending (applied as `options.model` at the first create); with a live
@@ -645,7 +648,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   }
 
   return {
-    async submit(promptText: string, opts?: { resumeAt?: string }): Promise<PromptResponse> {
+    async submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<PromptResponse> {
       if (queryClosed) {
         throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
       }
@@ -654,6 +657,31 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       // turn is superseded, settled cancelled+steered by `activateTurn`) or sequences
       // it (atomic turn → FIFO). The within-connection serialization for prompts moved
       // to `session.ts`'s gate (T4); only a husk (queryClosed) still rejects here.
+
+      // Phase E B4 — FORCED interrupt-and-redirect: if requested, interrupt the current
+      // turn NOW (don't wait for a tool-use boundary as push-based steer would). This
+      // takes the USER-CANCEL path (not steer): the current active turn settles
+      // `cancelled` at the interrupt's trailing idle, and a queued (un-activated) turn
+      // settles immediately + expects its FIFO orphan. Then the new prompt is pushed as
+      // the next turn. Unlike steer, the superseded turn is a plain cancel (no
+      // `_meta.steered`) — the client explicitly asked to stop, not to be merged.
+      if (opts?.interrupt && query && (activeTurn || turnQueue.some((t) => !t.settled))) {
+        cancelled = true;
+        for (const queued of [...turnQueue]) {
+          if (queued !== activeTurn && !queued.settled) {
+            queued.settled = true;
+            queued.state = "settled";
+            turnQueue = turnQueue.filter((t) => t !== queued);
+            pendingOrphanResults++;
+            queued.resolve({ stopReason: "cancelled" });
+          }
+        }
+        if (activeTurn && cancelController && !cancelController.signal.aborted && !forceCancelTimer) {
+          const ctrl = cancelController;
+          forceCancelTimer = setTimeout(() => ctrl.abort(), forceCancelGraceMs);
+        }
+        await query.interrupt();
+      }
 
       // In-place rewind (C1): recreate the query at the truncation point BEFORE the
       // prompt runs, so the SDK truncates the transcript there. Only when a query

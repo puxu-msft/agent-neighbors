@@ -1134,3 +1134,57 @@ describe("consumer — steer / FIFO / orphan interleavings (Phase E T5)", () => 
     expect(runtime.isBusy()).toBe(false); // no hang, no lingering turn
   });
 });
+
+// ---- Phase E T8: forced interrupt-and-redirect (_meta.claudeCode.interrupt) ----
+
+describe("consumer — forced interrupt-and-redirect (Phase E T8)", () => {
+  it("interrupt:true cancels the current ACTIVE atomic turn NOW (user-cancel, not steered), then runs the new prompt", async () => {
+    // Real-SDK ordering: `submit` calls `query.interrupt()` BEFORE pushing turn-2, so the
+    // SDK winds turn-1 down (its trailing idle/result) STRICTLY BEFORE it reads + echoes
+    // turn-2 — idle-1 precedes echo-2. A fake COULD violate that order (echo-2 first) and
+    // then `activateTurn` would mis-label turn-1 as steered, but that interleave is
+    // unreachable against real claude (single ordered stream; D-E gate C confirms a
+    // forced-interrupt settles `cancelled`, not steered). Here turn-1 is driven genuinely
+    // ACTIVE (a tick lets its echo be consumed) so the active→idle cancel path — which
+    // hinges on `cancelled = true` — is actually exercised.
+    const { runtime, firstQuery } = makeRuntime({ forceCancelGraceMs: 10_000 });
+    const p1 = runtime.submit("count to 100");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(assistant("m1", "a1", "1 2 3")); // atomic turn in flight (no tool boundary)
+    await tick(); // let turn-1's echo be consumed → turn-1 is genuinely ACTIVE
+    // Forced interrupt: the 2nd prompt asks to stop NOW.
+    const p2 = runtime.submit("APPLE", { interrupt: true });
+    expect(fq.interruptCalls).toBe(1); // interrupt fired immediately (not waiting for a boundary)
+    await tick();
+    // The interrupt's trailing idle settles the ACTIVE turn-1 cancelled (user-cancel, NOT
+    // steered) — this drives the `cancelled`-gated idle branch, not the queued-cancel path.
+    fq.emit(idle());
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("cancelled");
+    expect(decodeSteered(s1)).toBeUndefined(); // a forced interrupt is a plain cancel, not a steer
+    // turn-1's own terminal result arrives (user-cancel path expects it) — dropped as orphan.
+    fq.emit(result({ input_tokens: 9, output_tokens: 9 }));
+    // turn-2 runs as the next turn.
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!));
+    fq.emit(result({ input_tokens: 3, output_tokens: 3 }));
+    const s2 = await p2;
+    expect(s2.stopReason).toBe("end_turn");
+    expect(s2.usage?.totalTokens).toBe(6); // its OWN usage, not turn-1's orphan
+  });
+
+  it("interrupt:true on an idle session (no in-flight turn) just runs the prompt (no interrupt call)", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    // First prompt with interrupt:true but nothing in flight → no query yet → plain run.
+    const p1 = runtime.submit("hi", { interrupt: true });
+    const fq = await firstQuery;
+    expect(fq.interruptCalls).toBe(0); // nothing to interrupt
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("end_turn");
+  });
+});

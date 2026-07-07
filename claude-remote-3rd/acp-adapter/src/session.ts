@@ -550,6 +550,10 @@ function createSessionManagerFor(
         // enter succeeded).
         const resumeAt = session.resumeAt;
         session.resumeAt = undefined;
+        // Phase E B4: a forced interrupt-and-redirect on THIS prompt (stop the current
+        // turn NOW, don't wait for a tool boundary). Long-lived only (per-turn MA has no
+        // live query to interrupt-then-redirect).
+        const interrupt = (params._meta as ClaudeRequestMeta | undefined)?.claudeCode?.interrupt === true;
 
         if (isLongLived) {
           // Mark active BEFORE admitSpawn so a concurrent admit can never pick THIS
@@ -562,10 +566,11 @@ function createSessionManagerFor(
           }
           const runtime = ensureRuntime(session, params.sessionId);
           try {
-            const settle = await runtime.submit(
-              text,
-              resumeAt !== undefined ? { resumeAt } : undefined,
-            );
+            const submitOpts =
+              resumeAt !== undefined || interrupt
+                ? { ...(resumeAt !== undefined ? { resumeAt } : {}), ...(interrupt ? { interrupt: true } : {}) }
+                : undefined;
+            const settle = await runtime.submit(text, submitOpts);
             return {
               stopReason: settle.stopReason as PromptResponse["stopReason"],
               usage: settle.usage as PromptResponse["usage"],

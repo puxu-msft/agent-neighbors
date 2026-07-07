@@ -731,14 +731,13 @@ function steerFakeSdk(): {
 } {
   const out = new Pushable<SdkMessage>();
   const inputs: string[] = [];
-  let notify: (() => void) | null = null;
   const waitInput = (n: number): Promise<void> =>
     new Promise((r) => {
-      const check = () => {
+      const poll = () => {
         if (inputs.length >= n) r();
-        else notify = check;
+        else setTimeout(poll, 5);
       };
-      check();
+      poll();
     });
   const sdk: AgentSdk = {
     query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
@@ -747,8 +746,6 @@ function steerFakeSdk(): {
       void (async () => {
         for await (const um of args.prompt) {
           inputs.push(um.uuid ?? "u?");
-          notify?.();
-          notify = null;
         }
       })();
       return {
@@ -817,3 +814,39 @@ describe("session manager — steer cutover (Phase E T7)", () => {
     out.end();
   });
 });
+
+// ---- Phase E T8: forced interrupt-and-redirect threads through the manager ----
+
+describe("session manager — forced interrupt (Phase E T8)", () => {
+  it("_meta.claudeCode.interrupt:true on a prompt interrupts the in-flight turn then runs", async () => {
+    const { sdk, out, inputs, waitInput } = steerFakeSdk();
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    const p1 = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "count to 100" }] } as never);
+    await waitInput(1);
+    out.push(echoReplay(inputs[0]!)); // turn-1 active
+    out.push(toolUseMsg("a1")); // in flight
+    await tick(); // let turn-1's echo be consumed → turn-1 is genuinely ACTIVE before the interrupt
+    // Forced interrupt via _meta: stop turn-1 NOW, run turn-2.
+    const p2 = mgr.prompt({
+      sessionId,
+      prompt: [{ type: "text", text: "APPLE" }],
+      _meta: { claudeCode: { interrupt: true } },
+    } as never);
+    await waitInput(2);
+    out.push(idle()); // interrupt's trailing idle → the ACTIVE turn-1 cancelled (user-cancel, not steered)
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("cancelled");
+    expect(decodeSteered(s1)).toBeUndefined(); // forced interrupt is a plain cancel
+    out.push(resultOk()); // turn-1's own orphan result — dropped
+    out.push(echoReplay(inputs[1]!)); // turn-2 activates
+    out.push(resultOk({ input_tokens: 2, output_tokens: 2 }));
+    const s2 = await p2;
+    expect(s2.stopReason).toBe("end_turn");
+    out.end();
+  });
+});
+
+function idle(): SdkMessage {
+  return { type: "system", subtype: "status", state: "idle", uuid: "ui_" + Math.random().toString(36).slice(2) } as unknown as SdkMessage;
+}
