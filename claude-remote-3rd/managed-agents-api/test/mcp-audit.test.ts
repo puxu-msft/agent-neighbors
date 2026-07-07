@@ -121,3 +121,19 @@ test("MA_MCP_AUDIT=0 opts out: no mcp.tool_call line is emitted", async () => {
     server.stop(true);
   }
 }, 15000);
+
+test("MA_MCP_AUDIT=false also opts out (aligned with the sibling MA_HIBERNATE 0/false convention)", async () => {
+  process.env.MA_MCP_AUDIT = "false";
+  const { app, server, base } = startBackend("a7-off-false");
+  try {
+    const recs = await captureAudit(async () => {
+      const { client } = await connect(base, "operator");
+      await client.callTool({ name: "list_sessions", arguments: {} });
+      await client.close();
+    });
+    expect(recs.length).toBe(0);
+  } finally {
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 15000);

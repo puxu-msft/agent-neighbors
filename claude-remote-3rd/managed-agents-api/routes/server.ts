@@ -272,16 +272,19 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // and the Caller type doesn't carry it). Emit ONE structured info line per call: a shared, authenticated,
   // multi-client, per-tree-drive /mcp face warrants an audit trail under the D2 posture (a compromised leaf
   // can drive its whole tree). Zero-cost at normal rates — a single log.info per tool call, and tool calls
-  // are far rarer than the token-level events the model emits. Default-ON; MA_MCP_AUDIT=0 opts out.
-  // SECURITY: project ONLY the non-secret Caller fields — NEVER a token (asserted by test/mcp-audit.test.ts).
-  if (process.env.MA_MCP_AUDIT !== "0") {
-    mcpFace.observeToolCalls((caller, toolName) => {
-      const c = caller?.kind === "worker"
-        ? { kind: "worker", session: caller.sessionId, depth: caller.depth, tree: caller.treeId }
-        : { kind: caller?.kind ?? "anonymous" };
-      log.info("mcp.tool_call", { tool: toolName, caller: c });
-    });
-  }
+  // are far rarer than the token-level events the model emits. The `reqId` correlates the audit line to
+  // this request's `request` log line (the observer fires synchronously inside reqCtx.run). Default-ON;
+  // MA_MCP_AUDIT=0 (or "false") opts out — read at CALL time (mirrors MA_HIBERNATE's decision-time gate) so
+  // audit can be toggled without a rebuild. SECURITY: project ONLY the non-secret Caller fields — NEVER a
+  // token (asserted by test/mcp-audit.test.ts).
+  const mcpAuditEnabled = () => { const v = process.env.MA_MCP_AUDIT; return v !== "0" && v !== "false"; };
+  mcpFace.observeToolCalls((caller, toolName) => {
+    if (!mcpAuditEnabled()) return;
+    const c = caller?.kind === "worker"
+      ? { kind: "worker", session: caller.sessionId, depth: caller.depth, tree: caller.treeId }
+      : { kind: caller?.kind ?? "anonymous" };
+    log.info("mcp.tool_call", { reqId: reqCtx.getStore()?.reqId, tool: toolName, caller: c });
+  });
 
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,
   // live slot freed). Any activity — inbound event or agent output — resets it. 0 disables; default 30m.
