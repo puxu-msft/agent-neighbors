@@ -13,5 +13,7 @@ coverageThreshold = 0.8
 # in-process coverage — both are validated end-to-end by the stdio smoke test.
 # src/frontend/** are the per-transport I/O shells (stdio/server bootstrap) — same
 # subprocess-only nature; the testable config/auth/engine logic lives elsewhere.
-coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**"]
+# src/server/listen.ts is the Bun.serve I/O shell (validated by the WS integration
+# test through a real port); auth.ts/registry.ts/ws-adapter.ts are unit-tested.
+coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts"]
 coverageReporter = ["text"]

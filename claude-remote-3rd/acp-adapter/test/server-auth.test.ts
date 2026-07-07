@@ -12,6 +12,7 @@ function cfg(overrides: Partial<Config> = {}): Config {
     allowNoAuth: false,
     sessionConfigDirBase: undefined,
     sessionNamespacePrefix: undefined,
+    maxSessions: 8,
     ...overrides,
   };
 }

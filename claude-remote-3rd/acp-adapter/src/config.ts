@@ -29,6 +29,9 @@ export interface Config {
   /** Prefix the manager suffixes with the sessionId for a per-session intercom
    *  namespace (undefined = inherit the ambient namespace). */
   sessionNamespacePrefix: string | undefined;
+  /** Global ceiling on concurrent `claude` subprocesses across all connections
+   *  (bounds the WSL orphan-accumulation crash vector). */
+  maxSessions: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -49,6 +52,7 @@ export function readConfig(env: Env = process.env): Config {
     allowNoAuth: env.CLAUDE_ACP_ALLOW_NO_AUTH === "1",
     sessionConfigDirBase: env.CLAUDE_ACP_SESSION_CONFIG_DIR_BASE || undefined,
     sessionNamespacePrefix: env.CLAUDE_ACP_SESSION_NAMESPACE_PREFIX || undefined,
+    maxSessions: parsePositiveInt(env.CLAUDE_ACP_MAX_SESSIONS, 8),
   };
 }
 
@@ -76,4 +80,9 @@ function splitList(raw: string | undefined): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  const n = raw !== undefined && raw !== "" ? Number(raw) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : fallback;
 }
