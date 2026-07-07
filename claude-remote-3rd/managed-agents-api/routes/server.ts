@@ -278,12 +278,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // audit can be toggled without a rebuild. SECURITY: project ONLY the non-secret Caller fields — NEVER a
   // token (asserted by test/mcp-audit.test.ts).
   const mcpAuditEnabled = () => { const v = process.env.MA_MCP_AUDIT; return v !== "0" && v !== "false"; };
-  mcpFace.observeToolCalls((caller, toolName) => {
+  mcpFace.observeToolCalls((caller, toolName, obs) => {
     if (!mcpAuditEnabled()) return;
     const c = caller?.kind === "worker"
       ? { kind: "worker", session: caller.sessionId, depth: caller.depth, tree: caller.treeId }
       : { kind: caller?.kind ?? "anonymous" };
-    log.info("mcp.tool_call", { reqId: reqCtx.getStore()?.reqId, tool: toolName, caller: c });
+    // `target` (the session the call named) + `outcome` (ok/denied/error) make otherwise byte-identical lines
+    // forensically distinguishable (D2): a worker's successful sibling archive, a cross-tree DENIAL, and a root
+    // archive are the SAME caller+tool but differ in target and/or outcome. Both are NON-secret — never a token.
+    log.info("mcp.tool_call", { reqId: reqCtx.getStore()?.reqId, tool: toolName, caller: c, target: obs.sessionId, outcome: obs.outcome });
   });
 
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,

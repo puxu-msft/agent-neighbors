@@ -25,7 +25,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { z, type ZodTypeAny } from "zod";
-import { maTools, type MaEngineCtx, type ToolParamSpec } from "./tools";
+import { maTools, type MaEngineCtx, type ToolParamSpec, type ToolResult } from "./tools";
 import { createOwnership } from "./ownership";
 import { createQuota } from "./quota";
 import { createWorkerTokenRegistry } from "./worker-tokens";
@@ -84,6 +84,41 @@ export function paramsToZodShape(params: Record<string, ToolParamSpec>): Record<
   return shape;
 }
 
+// The coarse forensic OUTCOME an audit consumer records alongside the caller + tool (D2: reconstruct what a
+// compromised leaf targeted AND whether it was denied). "ok" = a permitted call that ran; "denied" = an
+// ownership/scope (`not_found`) or quota (`… denied`) rejection; "error" = a loud tool failure. Derived from
+// the handler's RESULT — so the observer must fire AFTER tool.handler (not before, as the pre-widen seam did).
+export type ToolCallOutcome = "ok" | "denied" | "error";
+// The extra, extensible observation payload threaded to a tool-call observer. A single OBJECT arg (not more
+// positionals) so future forensic fields can be added without re-breaking existing subscribers. `sessionId`
+// is the TARGET session the call named (undefined for spawn_peer/list_sessions/create_* which name none) —
+// a non-secret session id, NEVER a token.
+export type ToolCallObservation = { sessionId?: string; outcome: ToolCallOutcome };
+
+/** The TARGET session id a tool call named (its `session_id`/`sessionId` arg), or undefined when it names
+ *  none (spawn_peer/list_sessions/create_agent/create_environment). Non-secret — a session id, never a token. */
+function targetSessionId(args: Record<string, unknown> | undefined): string | undefined {
+  const s = args?.session_id ?? args?.sessionId;
+  return typeof s === "string" && s.length > 0 ? s : undefined;
+}
+
+/** Coarsely classify a tool result into a forensic OUTCOME. The tools surface EVERY failure LOUDLY as a
+ *  bracket-tagged text result (mcp/tools.ts discipline: `[not_found] …`, `[… denied] …`, `[… failed] …`,
+ *  `[… unavailable] …`) while EVERY success is a JSON object (leads with `{`, never `[`). So the LEADING
+ *  bracket tag alone is a faithful, non-fragile discriminator: an ownership/scope `not_found` or a quota
+ *  `… denied` → "denied"; any other top-level bracket-tagged loud failure → "error"; no leading bracket
+ *  tag → "ok" (a legitimately permitted call — including a timeout/requires_action, whose bracket note is
+ *  NESTED inside the JSON body, not a leading tag). String-classify on the tag (not a threaded flag) is the
+ *  honest choice here because the failure convention is centralized + uniform: a new bracket-tagged failure
+ *  is classified correctly WITHOUT the tool author remembering to set a flag. */
+function classifyToolOutcome(result: ToolResult): ToolCallOutcome {
+  const t = result.content?.[0]?.text ?? "";
+  const tag = /^\[([^\]]*)\]/.exec(t)?.[1];
+  if (tag === undefined) return "ok"; // JSON success result (never leads with '[')
+  if (tag === "not_found" || tag.endsWith("denied")) return "denied";
+  return "error"; // any other top-level bracket tag is a loud failure, not a success
+}
+
 type McpSession = { transport: WebStandardStreamableHTTPServerTransport; server: McpServer; lastSeen: number };
 
 // A minimal JSON-RPC error Response for an unknown/evicted session id. -32001 is the
@@ -117,11 +152,13 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   // is spawned; resolved on EVERY /mcp request (never cached by mcp-session-id — F2); revoked on genuine
   // terminal via onSessionTerminal (below), matching the quota's hold-through-hibernate lifecycle.
   const workerTokens = createWorkerTokenRegistry();
-  // Observability seam: fired with the resolved Caller of every tool invocation. Used by the P1 identity
-  // tests + the gated live confirmation to assert the header→identity path server-side (a future audit-log
-  // consumer can subscribe the same way). Never surfaces a token — only the non-secret Caller.
-  const toolCallObservers = new Set<(caller: Caller | undefined, toolName: string) => void>();
-  const observeToolCalls = (fn: (caller: Caller | undefined, toolName: string) => void): (() => void) => {
+  // Observability seam: fired with the resolved Caller of every tool invocation, PLUS a forensic observation
+  // ({ target sessionId, coarse outcome }) so an audit consumer can distinguish otherwise byte-identical calls
+  // (D2: e.g. a worker's successful sibling archive vs a cross-tree DENIAL vs a root archive — same caller+tool,
+  // different target/outcome). Used by the P1 identity tests + the gated live confirmation + the A7 audit-log
+  // consumer. Never surfaces a token — only the non-secret Caller + a non-secret target session id.
+  const toolCallObservers = new Set<(caller: Caller | undefined, toolName: string, obs: ToolCallObservation) => void>();
+  const observeToolCalls = (fn: (caller: Caller | undefined, toolName: string, obs: ToolCallObservation) => void): (() => void) => {
     toolCallObservers.add(fn);
     return () => toolCallObservers.delete(fn);
   };
@@ -240,8 +277,18 @@ export function buildMcpFace(ctx: MaEngineCtx) {
         // (F2 hijack fix). mcpSessionId stays for the operator per-connection ownership model (S4).
         async (args: Record<string, unknown>, extra: { sessionId?: string; authInfo?: AuthInfo }) => {
           const caller = (extra?.authInfo?.extra as { caller?: Caller } | undefined)?.caller;
-          for (const obs of toolCallObservers) obs(caller, tool.name);
-          return tool.handler(args ?? {}, { mcpSessionId: extra?.sessionId, caller });
+          // Fire the observer AFTER the handler so the forensic outcome is known (success vs denied/error);
+          // the `finally` fires it EXACTLY once even if the handler throws (outcome stays "error" — a throw
+          // is a failed call, never silently unobserved). The target session id comes from the call args.
+          let outcome: ToolCallOutcome = "error";
+          try {
+            const result = await tool.handler(args ?? {}, { mcpSessionId: extra?.sessionId, caller });
+            outcome = classifyToolOutcome(result);
+            return result;
+          } finally {
+            const observation: ToolCallObservation = { sessionId: targetSessionId(args), outcome };
+            for (const obs of toolCallObservers) obs(caller, tool.name, observation);
+          }
         },
       );
     }

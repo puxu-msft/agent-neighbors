@@ -2,6 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+import { readRuntime } from "../core/runtime";
 
 // A7 — the production audit-log consumer wired to buildMcpFace's observeToolCalls seam. Every /mcp tool call
 // emits ONE structured `mcp.tool_call` info line carrying the tool name + the RESOLVED, NON-SECRET caller
@@ -137,3 +138,60 @@ test("MA_MCP_AUDIT=false also opts out (aligned with the sibling MA_HIBERNATE 0/
     server.stop(true);
   }
 }, 15000);
+
+// ─── FORENSIC DISTINGUISHABILITY (D2): the widened seam records target + outcome ───
+// The finding: on a per-tree /mcp face a worker's THREE `archive` calls — a successful in-tree sibling
+// archive, a cross-tree DENIAL, and an in-tree root archive — are the SAME caller + tool, so the pre-widen
+// audit line (caller + tool only) recorded all three BYTE-IDENTICAL, defeating the audit's own forensic
+// purpose (reconstruct WHAT a compromised leaf targeted + WHETHER it was denied). This test proves the
+// widened line now distinguishes them via the non-secret `target` (session id) + coarse `outcome`.
+async function spawnId(client: Client, args: Record<string, unknown> = {}): Promise<string> {
+  const res = (await client.callTool({ name: "spawn_peer", arguments: args })) as any;
+  return JSON.parse(res.content[0].text as string).session_id as string;
+}
+
+test("forensic: a worker's three archive calls (in-tree sibling → ok, cross-tree → denied, in-tree root → ok) are DISTINGUISHABLE in the audit trail via target + outcome; still NO token", async () => {
+  const { app, server, base } = startBackend("a7-forensic");
+  let tokenA = "", R = "", B = "", C = "";
+  try {
+    const recs = await captureAudit(async () => {
+      // Operator roots a FRESH tree T with R; worker A (in T at depth 1) spawns B → B inherits tree T.
+      const op = await connect(base, "operator");
+      R = await spawnId(op.client);
+      const T = readRuntime(app.store.getSession(R)!).tree_id as string;
+      tokenA = app.mcp.workerTokens.mint("worker-A-forensic", 1, T);
+      const a = await connect(base, "worker-A", tokenA);
+      B = await spawnId(a.client); // A's in-tree descendant
+      C = await spawnId(op.client); // operator roots a DIFFERENT tree → cross-tree for A
+
+      // A's THREE archives — the exact scenario from the finding.
+      await a.client.callTool({ name: "archive", arguments: { session_id: B } }); // in-tree sibling/descendant → ok
+      await a.client.callTool({ name: "archive", arguments: { session_id: C } }); // cross-tree → not_found → denied
+      await a.client.callTool({ name: "archive", arguments: { session_id: R } }); // in-tree root → ok
+
+      await a.client.close();
+      await op.client.close();
+    });
+
+    // The three archive audit records emitted for worker-A-forensic.
+    const arch = recs.filter((r) => r.tool === "archive" && r.caller?.session === "worker-A-forensic");
+    expect(arch.length).toBe(3);
+    // DISTINGUISHABLE: each records a distinct (target, outcome) tuple — the pre-widen seam recorded all
+    // three identical (only tool + caller). The audit trail can now reconstruct target + result.
+    const tuples = arch.map((r) => `${r.target}:${r.outcome}`);
+    expect(new Set(tuples).size).toBe(3);
+    // The specific forensic facts: WHICH session each call targeted + WHETHER it was denied.
+    expect(arch.find((r) => r.target === B)?.outcome).toBe("ok");
+    expect(arch.find((r) => r.target === C)?.outcome).toBe("denied");
+    expect(arch.find((r) => r.target === R)?.outcome).toBe("ok");
+    // Every archive line carries the (non-secret) target session id it named.
+    for (const r of arch) expect(typeof r.target).toBe("string");
+
+    // SECURITY (unchanged): the widened line still NEVER contains the worker's raw Bearer token.
+    expect(tokenA.length).toBeGreaterThan(20);
+    for (const r of recs) expect(JSON.stringify(r)).not.toContain(tokenA);
+  } finally {
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 25000);
