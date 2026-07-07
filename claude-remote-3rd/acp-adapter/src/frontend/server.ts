@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AcpServer } from "@agentclientprotocol/sdk/experimental/server";
 import type { AgentSideConnection } from "@agentclientprotocol/sdk";
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { createAgent } from "../agent.ts";
 import { disposeOnClose } from "../serve.ts";
 import { ServerRegistry } from "../server/registry.ts";
@@ -8,8 +9,14 @@ import { serve, type ServerHandle } from "../server/listen.ts";
 import { startIdleSweep } from "../server/idle-sweep.ts";
 import { serverConfigError, type Config } from "../config.ts";
 import { defaultAgentSdk, type AgentSdk, type ServerHooks } from "../session.ts";
-import { readTelemetryConfig, telemetryConfigError, telemetryEnabledFor } from "../pipeline/config.ts";
+import {
+  readTelemetryConfig,
+  telemetryConfigError,
+  telemetryEnabledFor,
+} from "../pipeline/config.ts";
 import { buildTelemetryPipeline, type BuiltTelemetry } from "../pipeline/index.ts";
+import { readWebSearchConfig, webSearchConfigError } from "../websearch/config.ts";
+import { buildWebSearchMcp } from "../websearch/index.ts";
 
 /**
  * The `server` front-end: run the engine in-process behind the SDK's `AcpServer`
@@ -27,12 +34,22 @@ import { buildTelemetryPipeline, type BuiltTelemetry } from "../pipeline/index.t
  *  connection; absent → no telemetry (behaviour-preserving, what the WS tests use). */
 export function createAcpServer(
   cfg: Config,
-  deps: { sdk?: AgentSdk; registry?: ServerRegistry; telemetry?: BuiltTelemetry } = {},
+  deps: {
+    sdk?: AgentSdk;
+    registry?: ServerRegistry;
+    telemetry?: BuiltTelemetry;
+    webSearchMcp?: Record<string, McpServerConfig>;
+  } = {},
 ): AcpServer {
   const registry = deps.registry ?? new ServerRegistry({ maxSessions: cfg.maxSessions });
   const sdk = deps.sdk ?? defaultAgentSdk;
   const envForSession = makeEnvForSession(cfg);
   const pipeline = deps.telemetry?.pipeline;
+  // Web-search MCP server(s): built ONCE here at `createAcpServer` scope (NOT inside the
+  // per-connection factory below — else N `createSdkMcpServer` instances) and closed over,
+  // then added to every connection's hooks. Defaults to reading the env (runServer injects
+  // the validated build; WS tests that pass no env get `off` → undefined → no change).
+  const webSearchMcp = deps.webSearchMcp ?? buildWebSearchMcp(readWebSearchConfig(process.env));
   return new AcpServer({
     createLegacyAgent: (conn: AgentSideConnection) => {
       // KNOWN LIMITATION (P4 review MEDIUM, data-quality): the server serves BOTH the WS and
@@ -40,7 +57,14 @@ export function createAcpServer(
       // not hand us which transport a connection used — so telemetry stamps `transport:"ws"`
       // for every server-mode turn, mislabeling HTTP/SSE clients. Distinguishing them needs
       // transport plumbing through AcpServer (not exposed today); deferred as follow-up.
-      const hooks: ServerHooks = { registry, connId: randomUUID(), envForSession, pipeline, transport: "ws" };
+      const hooks: ServerHooks = {
+        registry,
+        connId: randomUUID(),
+        envForSession,
+        pipeline,
+        transport: "ws",
+        mcpServers: webSearchMcp,
+      };
       const agent = createAgent(conn, sdk, hooks);
       // C1: defer the `conn.closed` read past construction — the SDK assigns the
       // underlying connection only AFTER this factory returns, so an eager read
@@ -87,13 +111,24 @@ export function runServer(cfg: Config): void {
   if (telemetryEnabledFor(telemetryCfg, "ws")) {
     const telemetryErr = telemetryConfigError(telemetryCfg);
     if (telemetryErr) {
-      console.error("[claude-acp] refusing to start server: telemetry misconfigured:", telemetryErr);
+      console.error(
+        "[claude-acp] refusing to start server: telemetry misconfigured:",
+        telemetryErr,
+      );
       process.exit(2);
     }
   }
   const telemetry = buildTelemetryPipeline(telemetryCfg, "ws");
+  // Web search opt-in (§7): fail-closed at startup on ANY misconfig (incl. a typo'd mode).
+  const webSearchCfg = readWebSearchConfig(process.env);
+  const webSearchErr = webSearchConfigError(webSearchCfg);
+  if (webSearchErr) {
+    console.error("[claude-acp] refusing to start server: web_search misconfigured:", webSearchErr);
+    process.exit(2);
+  }
+  const webSearchMcp = buildWebSearchMcp(webSearchCfg);
   const registry = new ServerRegistry({ maxSessions: cfg.maxSessions });
-  const acpServer = createAcpServer(cfg, { registry, telemetry });
+  const acpServer = createAcpServer(cfg, { registry, telemetry, webSearchMcp });
   const handle: ServerHandle = serve(cfg, acpServer);
   const stopSweep = startIdleSweep(registry, cfg.sessionIdleTtlMs);
   console.error(
@@ -107,7 +142,9 @@ export function runServer(cfg: Config): void {
     // (§5); a hard crash loss is accepted (fail-open). Bounded by a hard deadline so a
     // black-hole collector can never hang the exit (HIGH review) — exit wins the race.
     const disposeThenStop = handle.stop().then(() => (telemetry ? telemetry.dispose() : undefined));
-    void Promise.race([disposeThenStop, delay(SHUTDOWN_DEADLINE_MS)]).finally(() => process.exit(0));
+    void Promise.race([disposeThenStop, delay(SHUTDOWN_DEADLINE_MS)]).finally(() =>
+      process.exit(0),
+    );
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

@@ -1,11 +1,18 @@
 import { Readable, Writable } from "node:stream";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 import type { AgentSideConnection } from "@agentclientprotocol/sdk";
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { serve } from "../serve.ts";
 import { createAgent } from "../agent.ts";
 import { defaultAgentSdk, type ServerHooks } from "../session.ts";
-import { readTelemetryConfig, telemetryConfigError, telemetryEnabledFor } from "../pipeline/config.ts";
-import { buildTelemetryPipeline } from "../pipeline/index.ts";
+import {
+  readTelemetryConfig,
+  telemetryConfigError,
+  telemetryEnabledFor,
+} from "../pipeline/config.ts";
+import { buildTelemetryPipeline, type BuiltTelemetry } from "../pipeline/index.ts";
+import { readWebSearchConfig, webSearchConfigError } from "../websearch/config.ts";
+import { buildWebSearchMcp } from "../websearch/index.ts";
 
 /** Hard ceiling on the shutdown flush so a wedged collector can't block `process.exit`. */
 const SHUTDOWN_DEADLINE_MS = 5_000;
@@ -15,6 +22,22 @@ function delay(ms: number): Promise<void> {
     const t = setTimeout(resolve, ms);
     (t as unknown as { unref?: () => void }).unref?.();
   });
+}
+
+/**
+ * The stdio `ServerHooks` (or `undefined` when NOTHING needs them). Built when telemetry
+ * OR web_search is enabled — the NEW-ISSUE-A widening: `stdio + web_search + telemetry
+ * off` (acceptance-1) MUST still produce hooks carrying `mcpServers`, else the tool never
+ * registers. Pure + exported so the widening is unit-testable (the regression guard).
+ */
+export function stdioHooks(
+  webSearchMcp: Record<string, McpServerConfig> | undefined,
+  telemetry: BuiltTelemetry | undefined,
+): ServerHooks | undefined {
+  if (!telemetry && !webSearchMcp) {
+    return undefined;
+  }
+  return { pipeline: telemetry?.pipeline, transport: "stdio", mcpServers: webSearchMcp };
 }
 
 /**
@@ -44,13 +67,26 @@ export function runStdio(): void {
   }
   const telemetry = buildTelemetryPipeline(telemetryCfg, "stdio");
 
+  // Web search is opt-in (§7). Fail-closed at startup on ANY misconfig — including a TYPO
+  // in CLAUDE_ACP_WEB_SEARCH (unknown mode → error, NOT silent-off) — since enabling it is
+  // a deliberate operator decision. `off`/unset validates clean.
+  const webSearchCfg = readWebSearchConfig(process.env);
+  const webSearchErr = webSearchConfigError(webSearchCfg);
+  if (webSearchErr) {
+    console.error("[claude-acp] refusing to start: web_search misconfigured:", webSearchErr);
+    process.exit(2);
+  }
+  const webSearchMcp = buildWebSearchMcp(webSearchCfg);
+
   const output = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const input = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;
-  const makeAgent = telemetry
-    ? (conn: AgentSideConnection) => {
-        const hooks: ServerHooks = { pipeline: telemetry.pipeline, transport: "stdio" };
-        return createAgent(conn, defaultAgentSdk, hooks);
-      }
+  // NEW-ISSUE-A: build hooks/makeAgent when telemetry OR web_search is enabled (previously
+  // ONLY telemetry — so acceptance-1 `stdio + web_search + telemetry off` would have gotten
+  // no hooks and the tool would never register). `stdioHooks` centralizes that condition so
+  // it is unit-testable (the regression guard) rather than buried in the I/O shell.
+  const hooks = stdioHooks(webSearchMcp, telemetry);
+  const makeAgent = hooks
+    ? (conn: AgentSideConnection) => createAgent(conn, defaultAgentSdk, hooks)
     : undefined;
   const { connection } = serve(ndJsonStream(output, input), makeAgent);
 
@@ -59,7 +95,9 @@ export function runStdio(): void {
     // (§5). Bounded by a hard deadline so a black-hole collector can never hang exit (HIGH
     // review) — the exit wins the race.
     if (telemetry) {
-      void Promise.race([telemetry.dispose(), delay(SHUTDOWN_DEADLINE_MS)]).finally(() => process.exit(0));
+      void Promise.race([telemetry.dispose(), delay(SHUTDOWN_DEADLINE_MS)]).finally(() =>
+        process.exit(0),
+      );
     } else {
       process.exit(0);
     }

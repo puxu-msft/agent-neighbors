@@ -17,7 +17,7 @@ import type {
   SetSessionConfigOptionRequest,
   SetSessionConfigOptionResponse,
 } from "@agentclientprotocol/sdk";
-import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
+import type { McpServerConfig, ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { createInitialState, type SessionState } from "./reducer/state.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { userMessageChunk } from "./reducer/frames.ts";
@@ -39,11 +39,7 @@ import {
   extractPromptText,
   type TurnConnection,
 } from "./turn.ts";
-import {
-  type AgentSdk,
-  defaultAgentSdk,
-  createLocalQueryFactory,
-} from "./driver/local-sdk.ts";
+import { type AgentSdk, defaultAgentSdk, createLocalQueryFactory } from "./driver/local-sdk.ts";
 import type { Driver } from "./driver/types.ts";
 import { createSessionRuntime, type QueryFactory, type SessionRuntime } from "./consumer.ts";
 import type { SessionRegistry } from "./server/registry.ts";
@@ -61,7 +57,10 @@ export type { AgentSdk } from "./driver/local-sdk.ts";
 /** The ops both backends share (backend-agnostic: load/resume/fork use these, not the turn model). */
 interface SharedBackend {
   getSessionMessages(sdkSessionId: string, opts: { dir: string }): Promise<unknown[]>;
-  forkSession(sdkSessionId: string, opts: { dir: string; upToMessageId?: string }): Promise<{ sessionId: string }>;
+  forkSession(
+    sdkSessionId: string,
+    opts: { dir: string; upToMessageId?: string },
+  ): Promise<{ sessionId: string }>;
 }
 
 /** An execution backend: the two shared caps + EXACTLY ONE turn strategy. */
@@ -126,7 +125,9 @@ export interface SessionManager {
   /** Phase E: set a session config option (currently only "model" → setModel).
    *  Advertised late (after the first query init) + gated on the client having
    *  advertised session config-option support (see {@link noteClientCapabilities}). */
-  setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse>;
+  setSessionConfigOption(
+    params: SetSessionConfigOptionRequest,
+  ): Promise<SetSessionConfigOptionResponse>;
   /** Phase E: record the client's capabilities (from `initialize`) so the manager
    *  knows whether to advertise config options. The manager is built BEFORE
    *  `initialize` runs, so this is a post-construction setter. Idempotent. */
@@ -175,6 +176,12 @@ export interface ServerHooks {
   /** The transport this connection runs on, stamped onto each turn's telemetry context.
    *  Defaults to "stdio" when absent. */
   transport?: "stdio" | "ws" | "http";
+  /** Operator-locked web-search MCP server(s) (design §4/§8), env-derived at front-end
+   *  startup and forwarded into the LOCAL backend's `sdk.query` options so the model can
+   *  call `mcp__websearch__web_search`. Undefined (default + managed-agents path) = no
+   *  mcpServers added, byte-identical to before this feature. This is an OPERATOR trust
+   *  tier (a different seam from the unconsumed client `_meta.options.mcpServers`, §2). */
+  mcpServers?: Record<string, McpServerConfig>;
 }
 
 /**
@@ -192,8 +199,9 @@ export function createSessionManager(
     connection,
     {
       mode: "long-lived",
-      createQuery: createLocalQueryFactory(sdk),
-      getSessionMessages: (id, opts) => sdk.getSessionMessages(id, opts) as unknown as Promise<unknown[]>,
+      createQuery: createLocalQueryFactory(sdk, hooks?.mcpServers),
+      getSessionMessages: (id, opts) =>
+        sdk.getSessionMessages(id, opts) as unknown as Promise<unknown[]>,
       forkSession: (id, opts) => sdk.forkSession(id, opts),
     },
     hooks,
@@ -226,7 +234,10 @@ const MODEL_CONFIG_ID = "model";
 /** Build the "model" `SessionConfigOption` (a select) from the SDK model list +
  *  the current selection. `currentValue` falls back to the first model's value when
  *  the client has not chosen one (a select must carry a currentValue). */
-function buildModelConfigOption(models: ModelInfo[], current: string | undefined): SessionConfigOption {
+function buildModelConfigOption(
+  models: ModelInfo[],
+  current: string | undefined,
+): SessionConfigOption {
   const currentValue = current ?? models[0]?.value ?? "";
   return {
     id: MODEL_CONFIG_ID,
@@ -273,8 +284,9 @@ function createSessionManagerFor(
   /** The connection every egress path uses. When the pipeline has stages it is the
    *  Seam-A decorator; otherwise the raw connection (zero cost). Used everywhere the
    *  manager previously referenced `connection` directly. */
-  const conn: TurnConnection =
-    pipeline?.hasStages ? wrapConnection(connection, pipeline, (sid) => activeCtx.get(sid)) : connection;
+  const conn: TurnConnection = pipeline?.hasStages
+    ? wrapConnection(connection, pipeline, (sid) => activeCtx.get(sid))
+    : connection;
   /** Phase E: whether the client advertised session config-option support (via
    *  `initialize` → {@link noteClientCapabilities}). Gates the late model
    *  advertisement so a neutral client never receives a `config_option_update`. */
@@ -317,8 +329,13 @@ function createSessionManagerFor(
     if (!registry) {
       return;
     }
-    if (registry.claim(sessionId, connId, () => teardownSession(sessionId)) === "in-use-elsewhere") {
-      throw RequestError.invalidRequest(undefined, `session ${sessionId} is in use on another connection`);
+    if (
+      registry.claim(sessionId, connId, () => teardownSession(sessionId)) === "in-use-elsewhere"
+    ) {
+      throw RequestError.invalidRequest(
+        undefined,
+        `session ${sessionId} is in use on another connection`,
+      );
     }
   }
 
@@ -441,7 +458,10 @@ function createSessionManagerFor(
             .catch((err) => {
               // A dropped advertisement is non-fatal (the client can still call
               // setSessionConfigOption blind), but never swallow it silently.
-              console.error(`[claude-acp] model config advertisement failed for ${sessionId}:`, err);
+              console.error(
+                `[claude-acp] model config advertisement failed for ${sessionId}:`,
+                err,
+              );
             });
         }
       },
@@ -480,7 +500,10 @@ function createSessionManagerFor(
       return undefined;
     }
     if (rewind.rewindFiles) {
-      throw RequestError.invalidParams(undefined, "rewindFiles is not supported yet (gap-8 Phase 4)");
+      throw RequestError.invalidParams(
+        undefined,
+        "rewindFiles is not supported yet (gap-8 Phase 4)",
+      );
     }
     let uuid = resolveRewindUuid(session.messageIdToUuid, rewind.messageId);
     if (uuid === undefined) {
@@ -518,7 +541,9 @@ function createSessionManagerFor(
     sdkSessionId: string,
     cwd: string,
   ): Promise<void> {
-    const messages = (await backend.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const messages = (await backend.getSessionMessages(sdkSessionId, {
+      dir: cwd,
+    })) as unknown as SessionMessage[];
     indexTranscript(session, messages);
   }
 
@@ -535,7 +560,9 @@ function createSessionManagerFor(
     cwd: string,
   ): Promise<void> {
     const sdkSessionId = session.sdkSessionId ?? acpSessionId; // unified id
-    const messages = (await backend.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const messages = (await backend.getSessionMessages(sdkSessionId, {
+      dir: cwd,
+    })) as unknown as SessionMessage[];
     indexTranscript(session, messages); // record the full id index (user + assistant)
     const state = createInitialState();
     state.cwd = session.cwd;
@@ -594,9 +621,7 @@ function createSessionManagerFor(
           activeCtx.set(params.sessionId, ctx);
           await pipeline!.onTurnStart(ctx);
         }
-        const text = extractPromptText(
-          params.prompt as Array<{ type?: string; text?: string }>,
-        );
+        const text = extractPromptText(params.prompt as Array<{ type?: string; text?: string }>);
         // gap-8 in-place rewind: consume the one-shot armed truncation point (now that
         // enter succeeded).
         const resumeAt = session.resumeAt;
@@ -604,7 +629,8 @@ function createSessionManagerFor(
         // Phase E B4: a forced interrupt-and-redirect on THIS prompt (stop the current
         // turn NOW, don't wait for a tool boundary). Long-lived only (per-turn MA has no
         // live query to interrupt-then-redirect).
-        const interrupt = (params._meta as ClaudeRequestMeta | undefined)?.claudeCode?.interrupt === true;
+        const interrupt =
+          (params._meta as ClaudeRequestMeta | undefined)?.claudeCode?.interrupt === true;
 
         if (isLongLived) {
           // Mark active BEFORE admitSpawn so a concurrent admit can never pick THIS
@@ -613,13 +639,19 @@ function createSessionManagerFor(
           // capacity; no-op in stdio).
           registry?.markActive(params.sessionId, true);
           if (registry && (await registry.admitSpawn(params.sessionId)) === "at-capacity") {
-            throw RequestError.internalError(undefined, "server is at session capacity; retry later");
+            throw RequestError.internalError(
+              undefined,
+              "server is at session capacity; retry later",
+            );
           }
           const runtime = ensureRuntime(session, params.sessionId);
           try {
             const submitOpts =
               resumeAt !== undefined || interrupt
-                ? { ...(resumeAt !== undefined ? { resumeAt } : {}), ...(interrupt ? { interrupt: true } : {}) }
+                ? {
+                    ...(resumeAt !== undefined ? { resumeAt } : {}),
+                    ...(interrupt ? { interrupt: true } : {}),
+                  }
                 : undefined;
             const settle = await runtime.submit(text, submitOpts);
             outcome = settle; // the manager-level TurnOutcome (cost/model/numTurns) for Seam B
@@ -692,7 +724,10 @@ function createSessionManagerFor(
         // steer may have already replaced the sessionId's active ctx with a newer turn's.
         if (ctx) {
           try {
-            await pipeline!.onTurnSettle(ctx, outcome ?? { stopReason: "error", errorKind: "unknown" });
+            await pipeline!.onTurnSettle(
+              ctx,
+              outcome ?? { stopReason: "error", errorKind: "unknown" },
+            );
           } catch (e) {
             console.error("[claude-acp] telemetry onTurnSettle failed:", e);
           }

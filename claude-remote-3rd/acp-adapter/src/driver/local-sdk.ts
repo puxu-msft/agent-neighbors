@@ -3,6 +3,7 @@ import {
   forkSession,
   getSessionMessages,
   type CanUseTool,
+  type McpServerConfig,
   type ModelInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import { RequestError } from "@agentclientprotocol/sdk";
@@ -31,20 +32,31 @@ export const defaultAgentSdk: AgentSdk = { query, forkSession, getSessionMessage
  * `resourceNotFound` at query creation (not mid-stream). The `next()` wrapper taps the
  * first `system:init` for the build-drift warning + forwards the SDK-reported
  * `session_id` (reconciliation, so recreation resumes the right transcript).
+ *
+ * `mcpServers` (optional) is the operator-locked web-search server(s), env-derived at
+ * front-end startup and threaded via `ServerHooks`; when set it is spread into the query
+ * options so the model can call `mcp__websearch__web_search`. `undefined` (the default,
+ * and the managed-agents path) = byte-identical to before this feature.
  */
-export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryFactory {
+export function createLocalQueryFactory(
+  sdk: AgentSdk = defaultAgentSdk,
+  mcpServers?: Record<string, McpServerConfig>,
+): QueryFactory {
   return async (params: CreateQueryParams): Promise<LongLivedQuery> => {
     const q = sdk.query({
       prompt: params.input as never,
       options: {
         cwd: params.cwd,
         ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
-        ...(params.resumeSessionAt !== undefined ? { resumeSessionAt: params.resumeSessionAt } : {}),
+        ...(params.resumeSessionAt !== undefined
+          ? { resumeSessionAt: params.resumeSessionAt }
+          : {}),
         ...(params.model !== undefined ? { model: params.model } : {}),
         includePartialMessages: true,
         canUseTool: params.canUseTool as unknown as CanUseTool,
         abortController: params.abort,
         ...(params.env !== undefined ? { env: params.env } : {}),
+        ...(mcpServers ? { mcpServers } : {}),
         extraArgs: { "replay-user-messages": "" },
       },
     });
@@ -77,7 +89,11 @@ export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryF
     let sessionIdReported = false;
     let driftChecked = false;
     const tap = (msg: SdkMessage): void => {
-      const m = msg as SdkMessage & { subtype?: string; session_id?: string; claude_code_version?: unknown };
+      const m = msg as SdkMessage & {
+        subtype?: string;
+        session_id?: string;
+        claude_code_version?: unknown;
+      };
       // Reconcile the SDK-reported session id from the FIRST message that carries one.
       // Read it from ANY message type (stock parity, acp-agent.ts) — robust even if
       // `initializationResult()` consumes the `system:init` frame so it never reaches
