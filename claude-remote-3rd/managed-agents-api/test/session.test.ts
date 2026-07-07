@@ -219,6 +219,68 @@ test("opt-in but no identity provided: flag=1 without identity -> child env stay
   }
 });
 
+// --- S5 P2: callback-capable credential env (F3, atomic gate) ------------------------------------
+// A callback-capable cloud peer's spawn env carries the always-on own-MA-id remote id + the /mcp
+// callback credential (token/url/parent). Observed at a REAL spawn point via the env-echoing fake.
+function cbEnvSession(id: string, salt: string, events: any[], extra: Partial<{ callbackCapable: boolean; workerToken: string; mcpUrl: string; parent: string }>) {
+  return new Session({
+    id,
+    argv: ["node", `${import.meta.dir}/fixtures/fake-claude-env.mjs`],
+    idGen: makeIdGen(salt),
+    now: () => "2026-06-24T00:00:00.000Z",
+    onEvent: (e) => events.push(e),
+    ...extra,
+  });
+}
+
+test("callback-capable: spawn env carries own-MA-id remote id + token/url/parent (independent of MA_INJECT flag)", async () => {
+  const prev = process.env.MA_INJECT_REMOTE_IDENTITY;
+  delete process.env.MA_INJECT_REMOTE_IDENTITY; // prove independence from the opt-in identity flag
+  try {
+    const events: any[] = [];
+    const sess = cbEnvSession("session_cb_on", "cbon", events, {
+      callbackCapable: true, workerToken: "wt-secret-123", mcpUrl: "http://127.0.0.1:8787", parent: "operator",
+    });
+    const env = await observedEnv(sess, events);
+    expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBe("session_cb_on"); // the OWN MA id (opts.id), not a claude id
+    expect(env.MA_MCP_WORKER_TOKEN).toBe("wt-secret-123");
+    expect(env.MA_MCP_URL).toBe("http://127.0.0.1:8787");
+    expect(env.MA_PARENT_SESSION_ID).toBe("operator");
+    sess.stop();
+  } finally {
+    if (prev === undefined) delete process.env.MA_INJECT_REMOTE_IDENTITY;
+    else process.env.MA_INJECT_REMOTE_IDENTITY = prev;
+  }
+});
+
+test("F3 regression: a NON-callback peer's env carries NONE of the callback vars (no dangling ${VAR})", async () => {
+  const prev = process.env.MA_INJECT_REMOTE_IDENTITY;
+  delete process.env.MA_INJECT_REMOTE_IDENTITY;
+  try {
+    const events: any[] = [];
+    const sess = cbEnvSession("session_cb_off", "cboff", events, {}); // callbackCapable falsy
+    const env = await observedEnv(sess, events);
+    expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBeUndefined();
+    expect(env.MA_MCP_WORKER_TOKEN).toBeUndefined();
+    expect(env.MA_MCP_URL).toBeUndefined();
+    expect(env.MA_PARENT_SESSION_ID).toBeUndefined();
+    sess.stop();
+  } finally {
+    if (prev === undefined) delete process.env.MA_INJECT_REMOTE_IDENTITY;
+    else process.env.MA_INJECT_REMOTE_IDENTITY = prev;
+  }
+});
+
+test("callback-capable: a worker parent (not operator) is threaded verbatim into MA_PARENT_SESSION_ID", async () => {
+  const events: any[] = [];
+  const sess = cbEnvSession("session_cb_parent", "cbparent", events, {
+    callbackCapable: true, workerToken: "wt-x", mcpUrl: "http://127.0.0.1:9999", parent: "ma-parent-42",
+  });
+  const env = await observedEnv(sess, events);
+  expect(env.MA_PARENT_SESSION_ID).toBe("ma-parent-42");
+  sess.stop();
+});
+
 async function waitFor(pred: () => boolean, ms: number) {
   const t0 = Date.now();
   while (!pred()) {
