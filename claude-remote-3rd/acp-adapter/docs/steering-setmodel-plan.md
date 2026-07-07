@@ -533,3 +533,13 @@ it("manager: _meta.claudeCode.interrupt:true on a prompt threads through to runt
 - **B3 reject-before-first-prompt** — 未采纳：客户端应能在首 prompt 前选模型；采纳 hold-pending。
 - **RC-1 两独立 gate** — 未采纳：两调用面 + 重复 busy 记账；采纳单点 `enter({op})`。
 - **B4 defer forced-interrupt** — 未采纳：原子轮不可打断会让 steer 对该类轮「不响应」，与 meaningful-complete 冲突；纳入 Phase E 末。
+
+## D-E 门结果 — 真-`claude` steer smoke PASSED（2026-07-07，claude 2.1.186）
+
+在 steer cutover(T7) 提交前跑 `scenarios/steer-de-gate.ts`（隔离 `CLAUDE_CONFIG_DIR=/tmp/steer-de-cfg` + `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE=test-de`，不入 CI），`RESULT: PASS`：
+
+- **A — tool 轮 steer（承重）**：prompt-1「逐个 Write step1..step10」→ ~3s 后 push「reply APPLE」→ **turn-1 settle `cancelled` + `_meta.claudeCode.steered`**（`byPromptUuid` 指向 turn-2）、**turn-2 `end_turn`** 带真 usage（totalTokens 24876）。该 settle 组合（turn-1 cancelled+steered ⟹ 唯一 result 归 turn-2）**推断**出 1 个合并 result——契约（DE-2）对真 claude 成立。**BA-1 探针**：本次 tool 轮 steer 的 settle 组合与「1 合并 result」一致（探针从 settle 组合反推而非直接计 result 帧；如需精确计数需在 connection 侧计帧）。
+- **B — 原子轮 FIFO**：prompt-1「haiku about sea」→ 800ms 后 push「haiku about mountains」→ **两轮各 `end_turn`**、无 steered meta——2 个干净 result（FIFO），判别子（echo 晚于 result-1）对真 claude 成立。
+- **C — BA-2 cancel×redirect 观测**：cancel 一个计数轮 → turn-1 `cancelled` → 立即 redirect「reply DONE」→ turn-2 `end_turn`。无挂起、无 double-settle（观测项，非硬断言）。
+
+**结论**：steer 的 wire 契约（tool 轮合并 + cancelled+steered、原子轮 FIFO）+ 判别子 + `_meta` 端到端贯通（含 T7 修复的 manager `_meta` 转发）均对真 claude 验证通过。`scenarios/steer-poc{,2,3}.ts` 为种子；`steer-de-gate.ts` 为可复用门工具。

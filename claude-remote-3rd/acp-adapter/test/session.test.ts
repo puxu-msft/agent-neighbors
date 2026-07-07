@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { createSessionManager, createSessionManagerWithDriver, type AgentSdk } from "../src/session.ts";
 import { ServerRegistry, type SessionRegistry } from "../src/server/registry.ts";
 import { resolveRewindUuid } from "../src/reducer/rewind.ts";
+import { decodeSteered } from "../src/helper/steered.ts";
 import { Pushable } from "../src/pushable.ts";
 import type { SdkMessage } from "../src/reducer/types.ts";
 import type { TurnConnection } from "../src/turn.ts";
@@ -714,5 +715,105 @@ describe("session manager — gate split (Phase E T4)", () => {
     await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(/busy/i);
     release();
     await inflight;
+  });
+});
+
+// ---- Phase E T7: steer cutover — manager-level end-to-end steer + RC-2 markActive span ----
+
+/** A steer-capable fake SDK: exposes the live `out` Pushable + the pushed uuids so a
+ *  test can script echo/result ordering across two concurrent prompts (a manager-level
+ *  steer). Unlike the auto-responding fakeSdk, this one is fully test-driven. */
+function steerFakeSdk(): {
+  sdk: AgentSdk;
+  out: Pushable<SdkMessage>;
+  inputs: string[];
+  waitInput: (n: number) => Promise<void>;
+} {
+  const out = new Pushable<SdkMessage>();
+  const inputs: string[] = [];
+  let notify: (() => void) | null = null;
+  const waitInput = (n: number): Promise<void> =>
+    new Promise((r) => {
+      const check = () => {
+        if (inputs.length >= n) r();
+        else notify = check;
+      };
+      check();
+    });
+  const sdk: AgentSdk = {
+    query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+      const iter = out[Symbol.asyncIterator]();
+      out.push(initMsg("sess"));
+      void (async () => {
+        for await (const um of args.prompt) {
+          inputs.push(um.uuid ?? "u?");
+          notify?.();
+          notify = null;
+        }
+      })();
+      return {
+        next: () => iter.next(),
+        async interrupt() {},
+        async setModel() {},
+        close() {
+          out.end();
+        },
+        async initializationResult() {
+          return { models: [] };
+        },
+      };
+    }) as unknown as AgentSdk["query"],
+    forkSession: (async () => ({ sessionId: "f" })) as unknown as AgentSdk["forkSession"],
+    getSessionMessages: (async () => []) as unknown as AgentSdk["getSessionMessages"],
+  };
+  return { sdk, out, inputs, waitInput };
+}
+
+function toolUseMsg(uuid: string): SdkMessage {
+  return {
+    type: "assistant",
+    parent_tool_use_id: null,
+    uuid,
+    message: { id: "m_" + uuid, role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "tool_use", id: "tu", name: "Write", input: {} }] },
+  } as unknown as SdkMessage;
+}
+function echoReplay(uuid: string): SdkMessage {
+  return { type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage;
+}
+function resultOk(usage: Record<string, number> = {}): SdkMessage {
+  return { type: "result", subtype: "success", uuid: "r_" + Math.random().toString(36).slice(2), usage, total_cost_usd: 0, stop_reason: "end_turn" } as unknown as SdkMessage;
+}
+
+describe("session manager — steer cutover (Phase E T7)", () => {
+  it("a 2nd prompt while turn-1 is mid-tool steers turn-1 (cancelled + _meta.steered), turn-2 gets the result", async () => {
+    const { sdk, out, inputs, waitInput } = steerFakeSdk();
+    const markActiveCalls: boolean[] = [];
+    const registry: SessionRegistry = {
+      claim: () => "ok",
+      release: () => {},
+      markActive: (_id, a) => markActiveCalls.push(a),
+      admitSpawn: async () => "ok",
+      releaseSpawn: () => {},
+    };
+    const mgr = createSessionManager(noopConnection(), sdk, { registry, connId: "A" });
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    const p1 = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "one" }] } as never);
+    await waitInput(1);
+    out.push(echoReplay(inputs[0]!)); // turn-1 active
+    out.push(toolUseMsg("a1")); // turn-1 partial (mid-tool)
+    // 2nd prompt — NOT busy-rejected (steer). Its echo lands before any result.
+    const p2 = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never);
+    await waitInput(2);
+    out.push(echoReplay(inputs[1]!)); // steer: supersede turn-1, activate turn-2
+    out.push(resultOk({ input_tokens: 5, output_tokens: 5 })); // ONE merged result → turn-2
+    const s1 = await p1;
+    const s2 = await p2;
+    expect(s1.stopReason).toBe("cancelled");
+    expect(decodeSteered(s1)).toEqual({ steered: true, byPromptUuid: inputs[1] });
+    expect(s2.stopReason).toBe("end_turn");
+    // RC-2: markActive must NOT have gone false while turn-2 was still in flight — the
+    // last markActive before both settle should be true (no mid-steer idle).
+    expect(markActiveCalls.filter((a) => a === false)).toHaveLength(1); // exactly one final idle
+    out.end();
   });
 });

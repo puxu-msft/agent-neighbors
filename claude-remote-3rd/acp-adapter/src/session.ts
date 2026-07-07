@@ -569,6 +569,10 @@ function createSessionManagerFor(
             return {
               stopReason: settle.stopReason as PromptResponse["stopReason"],
               usage: settle.usage as PromptResponse["usage"],
+              // Forward `_meta` (Phase E: a superseded turn carries
+              // `_meta.claudeCode.steered` — DE-2 — so the client can distinguish a
+              // steer from a plain cancel; dropping it here would break the wire contract).
+              ...(settle._meta != null ? { _meta: settle._meta } : {}),
             };
           } catch (err) {
             // A query-creation failure (e.g. resume-not-found) husks the runtime;
