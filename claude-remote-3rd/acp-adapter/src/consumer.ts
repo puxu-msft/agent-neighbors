@@ -364,10 +364,12 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
      *  orphan result, and EXIT if torn down else re-arm. Returns true → consumer exits. */
     const takeAbortPath = (): boolean => {
       if (quiescing) {
-        // In-place rewind is quiescing us: exit cleanly. D3 guarantees no active
-        // turn here (the prior turn settled before the rewind prompt could enter),
-        // so there is nothing to settle — the essential job is the early return that
-        // avoids the re-arm-and-continue that would deadlock `await consumer`.
+        // In-place rewind is quiescing us: exit cleanly. `recreateQuery` already DRAINED
+        // every in-flight + queued turn (settled them cancelled) and reset the orphan
+        // bookkeeping BEFORE setting `quiescing` (RC-4), and a rewind is a session-level
+        // EXCLUSIVE control op (T4) — so there is nothing left to settle here. The
+        // essential job is the early return that avoids the re-arm-and-continue that
+        // would deadlock `await consumer`.
         return true;
       }
       if (activeTurn) {
@@ -576,11 +578,41 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     void consumer.catch(() => {});
   }
 
-  /** In-place rewind (C1): QUIESCE the old consumer (so `await consumer` resolves
-   *  rather than deadlocking), release the old query + its input WITHOUT husking,
-   *  swap in a FRESH input, and recreate the query at the `resumeAt` truncation
-   *  point. The rewind prompt is pushed onto the fresh input by `submit` AFTER this. */
+  /** In-place rewind (C1 + RC-4): DRAIN any in-flight/queued turns first (settle them
+   *  `cancelled` so no deferred is stranded — a rewind is a session-level EXCLUSIVE
+   *  control op per T4, so normally the queue is already empty, but the drain is the
+   *  robust backstop), QUIESCE the old consumer (so `await consumer` resolves rather than
+   *  deadlocking), release the old query + its input WITHOUT husking, swap in a FRESH
+   *  input, and recreate the query at the `resumeAt` truncation point. The rewind prompt
+   *  is pushed onto the fresh input by `submit` AFTER this. */
   async function recreateQuery(resumeAt: string): Promise<void> {
+    // RC-4 drain: settle any turn still in flight/queued as `cancelled` BEFORE quiescing,
+    // so recreation never strands a deferred. (T4 makes rewind exclusive, so this is a
+    // belt-and-suspenders backstop; the loop covers active + queued.)
+    if (activeTurn || turnQueue.some((t) => !t.settled)) {
+      const inflight = [
+        ...(activeTurn ? [activeTurn] : []),
+        ...turnQueue.filter((t) => t !== activeTurn && !t.settled),
+      ];
+      clearForceCancelTimer();
+      turnQueue = [];
+      activeTurn = null;
+      for (const t of inflight) {
+        if (!t.settled) {
+          t.settled = true;
+          t.state = "settled";
+          t.resolve({ stopReason: "cancelled" });
+        }
+      }
+    }
+    // Fresh stream = fresh accounting: the recreated query is a brand-new SDK stream, so
+    // any orphan/cancel bookkeeping from the OLD stream must not carry over (a bumped
+    // `pendingOrphanResults` awaiting an orphan on the dead stream would else wrongly
+    // skip the NEW stream's first result). Reset explicitly rather than relying on the
+    // next `activateTurn` to clear it (RC-4 review R1).
+    pendingOrphanResults = 0;
+    cancelled = false;
+    cancelledResultSeen = false;
     if (consumer) {
       quiescing = true;
       cancelController?.abort();

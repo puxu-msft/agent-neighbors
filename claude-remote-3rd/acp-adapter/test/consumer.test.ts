@@ -804,6 +804,60 @@ describe("consumer — in-place-rewind recreation (Decision 5 / C1)", () => {
     queries[0]!.emit(result({ input_tokens: 1, output_tokens: 1 }));
     await p;
   });
+
+  it("RC-4: recreation while a turn is ACTIVE settles that turn cancelled (drain, no hang) before recreating", async () => {
+    // Session-level exclusivity (T4) normally prevents a rewind entering while a turn is
+    // in flight, but the runtime must be robust: if a turn is still active when a rewind
+    // submit runs, recreation DRAINS it (settles cancelled) rather than stranding its
+    // deferred forever. Turn-1 stays active (no result), then submit a rewind prompt.
+    const { runtime, calls, queries } = makeRecordingRuntime();
+    const p1 = runtime.submit("one");
+    const q0 = queries[0]!;
+    const u1 = await q0.takeInput();
+    q0.emit(echo(u1.uuid!)); // turn-1 active
+    q0.emit(assistant("msg_1", "uuid_1")); // partial, no result → still in flight
+    const p2 = runtime.submit("two", { resumeAt: "uuid_1" });
+    // Turn-1's deferred must settle (drained cancelled), not hang.
+    const s1 = await Promise.race([
+      p1.then((s) => ({ hung: false as const, s })),
+      new Promise<{ hung: true }>((r) => setTimeout(() => r({ hung: true }), 400)),
+    ]);
+    expect(s1.hung).toBe(false);
+    if (!s1.hung) {
+      expect(s1.s.stopReason).toBe("cancelled");
+    }
+    // Recreation happened; turn-2 runs on the fresh query and settles.
+    await tick();
+    expect(calls).toHaveLength(2);
+    const q1 = queries[1]!;
+    const u2 = await q1.takeInput();
+    q1.emit(echo(u2.uuid!));
+    q1.emit(result({ input_tokens: 3, output_tokens: 3 }));
+    const s2 = await p2;
+    expect(s2.stopReason).toBe("end_turn");
+  });
+
+  it("recreation carries the last-known model (currentModel) to the recreated query", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime();
+    await runtime.setModel("model-B");
+    const p1 = runtime.submit("one");
+    await tick();
+    expect(calls[0]!.model).toBe("model-B");
+    const q0 = queries[0]!;
+    const u1 = await q0.takeInput();
+    q0.emit(echo(u1.uuid!));
+    q0.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p1;
+    const p2 = runtime.submit("two", { resumeAt: "uuid_1" });
+    await tick();
+    // The recreated query resumes with the last-known model, not undefined/stale.
+    expect(calls[1]!.model).toBe("model-B");
+    const q1 = queries[1]!;
+    const u2 = await q1.takeInput();
+    q1.emit(echo(u2.uuid!));
+    q1.emit(result({ input_tokens: 2, output_tokens: 2 }));
+    await p2;
+  });
 });
 
 // ---- Phase E T2: setModel (single source of truth `currentModel`, husk reject) ----
