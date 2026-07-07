@@ -13,8 +13,11 @@ neutral clients via `_meta`.
 > the `_meta`. Stages 3.1 (structured content via `_meta`) and 3.2 (native ACP
 > ContentBlocks) have also landed. **Form C (the Managed-Agents execution backend) has shipped** — the
 > agent can drive a self-hosted `/v1/sessions` backend via `CLAUDE_ACP_BACKEND=managed-agents` (see Usage
-> + ADR-021/022). Remaining: the rest of v2 (governance / telemetry-audit /
-> shim / server). Implementation follows [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
+> + ADR-021/022). **Server mode (Stage 7) has shipped** — a long-lived multi-connection listener at
+> transport parity across stdio / ws / http (`CLAUDE_ACP_MODE=server`; bearer auth + per-session
+> isolation + a cross-connection session registry; see below + [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md)).
+> Remaining v2: governance / telemetry-audit / the Form-B shim. Implementation follows
+> [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
 
 ## Why
 
