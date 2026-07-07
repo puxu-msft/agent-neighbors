@@ -33,7 +33,14 @@ import type { SdkMessage } from "../src/reducer/types.ts";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const cwd = process.env.WS_SMOKE_CWD ?? "/tmp/ws-smoke-cwd";
 
-const allow: ResolvePermission = (async () => ({ behavior: "allow" })) as unknown as ResolvePermission;
+// The allow branch MUST echo `updatedInput` (mirrors the real adapter's permission.ts:129
+// + the PoC finding): an in-process MCP tool (mcp__*) is REJECTED at the permission layer
+// if `updatedInput` is absent, so a bare `{behavior:"allow"}` would deny web_search before
+// it ever runs. Echo the input so the tool actually executes.
+const allow: ResolvePermission = (async (_toolName: string, input: Record<string, unknown>) => ({
+  behavior: "allow",
+  updatedInput: input,
+})) as unknown as ResolvePermission;
 
 function log(...a: unknown[]) {
   console.error("[ws-smoke]", ...a);
@@ -114,7 +121,8 @@ async function main() {
     const t = await runTurn(
       "Use the web_search tool (the one named mcp__websearch__web_search — do NOT use WebFetch or WebSearch) " +
         "to search the web for the latest news about the Agent Client Protocol. I need live info you cannot know " +
-        "without searching. Report one result's title and URL in one sentence.",
+        "without searching. Report one result's title and URL in one sentence. " +
+        "If the tool returns an error, report that error in one sentence and STOP — do NOT retry.",
     );
 
     // (a) WIRING gate: did a mcp__websearch__web_search tool_call frame reach the ACP frames?
