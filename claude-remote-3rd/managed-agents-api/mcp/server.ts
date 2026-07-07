@@ -27,6 +27,7 @@ import { z, type ZodTypeAny } from "zod";
 import { maTools, type MaEngineCtx, type ToolParamSpec } from "./tools";
 import { createOwnership } from "./ownership";
 import { createQuota } from "./quota";
+import { mcpAuthGuard, dnsRebindOptions } from "./auth";
 
 // The idle window after which an untouched MCP session is evicted from the map.
 // Read at sweep time (not build) so it can be tuned per-decision without a rebuild;
@@ -105,6 +106,10 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   const newSession = (): McpSession => {
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
+      // F12(a): DNS-rebind protection — Origin allow-list (localhost by default, MA_MCP_ALLOWED_ORIGINS
+      // override) + opt-in Host allow-list, so a browser DNS-rebind can't reach /mcp even on a loopback
+      // bind. Origin is checked ONLY when present, so headerless non-browser clients are unaffected.
+      ...dnsRebindOptions(),
       onsessioninitialized: (sid: string) => {
         sessions.set(sid, { transport, server, lastSeen: Date.now() });
       },
@@ -132,6 +137,11 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   };
 
   async function handleMcpRequest(req: Request): Promise<Response> {
+    // A6a/F11/F12(b): auth + network-posture guard runs BEFORE any transport work, on EVERY request/method
+    // (POST/GET/DELETE), independent of session state — a request bearing a valid mcp-session-id but a
+    // missing/wrong token is still 401. Tokenless loopback → undefined → permissive (unchanged default).
+    const denied = mcpAuthGuard(req);
+    if (denied) return denied;
     evictIdle(); // lazy sweep on access (the eviction seam P4 extends)
     const sessionId = req.headers.get("mcp-session-id");
     if (sessionId) {

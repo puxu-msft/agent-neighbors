@@ -1,0 +1,175 @@
+import { test, expect, afterEach } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { buildServer } from "../routes/server";
+import { mcpAuthGuard, constantTimeEqual } from "../mcp/auth";
+
+// S4 P4 — /mcp auth (A6a) + network posture (F11/F12). Permissive-by-default: a tokenless loopback
+// backend keeps working (initialize + tools/list). With MA_MCP_TOKEN set, EVERY request/method (not just
+// initialize) must carry a matching Bearer or it's 401 — including a request bearing a valid session id.
+
+// Env vars this suite toggles; always restored so a mis-set value can't leak into a sibling test.
+const ENV_KEYS = ["MA_MCP_TOKEN", "MA_BIND", "MA_MCP_ALLOWED_ORIGINS", "MA_MCP_ALLOWED_HOSTS"] as const;
+const saved: Record<string, string | undefined> = {};
+for (const k of ENV_KEYS) saved[k] = process.env[k];
+afterEach(() => {
+  for (const k of ENV_KEYS) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+});
+
+function startBackend(salt: string) {
+  const app = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`], salt });
+  const server = Bun.serve({ port: 0, fetch: app.fetch });
+  return { app, server, base: `http://localhost:${server.port}` };
+}
+
+// ─────────────────────────── unit: the guard fn ───────────────────────────
+
+test("constantTimeEqual: equal strings match, unequal (incl. different length) do not", () => {
+  expect(constantTimeEqual("s3cret", "s3cret")).toBe(true);
+  expect(constantTimeEqual("s3cret", "s3creX")).toBe(false);
+  expect(constantTimeEqual("s3cret", "s3cre")).toBe(false); // length guard — no throw
+  expect(constantTimeEqual("", "")).toBe(true);
+});
+
+test("mcpAuthGuard: tokenless loopback passes (permissive default)", () => {
+  delete process.env.MA_MCP_TOKEN;
+  delete process.env.MA_BIND;
+  expect(mcpAuthGuard(new Request("http://localhost/mcp", { method: "POST" }))).toBeUndefined();
+});
+
+test("mcpAuthGuard: token set → missing/wrong Bearer → 401, correct → pass (every method)", () => {
+  process.env.MA_MCP_TOKEN = "tok-abc";
+  delete process.env.MA_BIND;
+  const mk = (headers?: Record<string, string>, method = "POST") => new Request("http://localhost/mcp", { method, headers });
+  expect(mcpAuthGuard(mk())?.status).toBe(401); // no header
+  expect(mcpAuthGuard(mk({ authorization: "Bearer wrong" }))?.status).toBe(401);
+  expect(mcpAuthGuard(mk({ authorization: "Basic tok-abc" }))?.status).toBe(401); // wrong scheme
+  expect(mcpAuthGuard(mk({ authorization: "Bearer tok-abc" }))).toBeUndefined();
+  // enforced on GET + DELETE too (not initialize-only)
+  expect(mcpAuthGuard(mk(undefined, "GET"))?.status).toBe(401);
+  expect(mcpAuthGuard(mk({ authorization: "Bearer tok-abc" }, "DELETE"))).toBeUndefined();
+});
+
+test("mcpAuthGuard: non-loopback bind + no token → 403 refused; a token flips it to the bearer check", () => {
+  delete process.env.MA_MCP_TOKEN;
+  process.env.MA_BIND = "0.0.0.0";
+  expect(mcpAuthGuard(new Request("http://x/mcp", { method: "POST" }))?.status).toBe(403);
+  // with a token, the non-loopback bind is allowed to serve /mcp — subject to the bearer check
+  process.env.MA_MCP_TOKEN = "tok-net";
+  expect(mcpAuthGuard(new Request("http://x/mcp", { method: "POST" }))?.status).toBe(401); // no bearer → 401 now, not 403
+  expect(mcpAuthGuard(new Request("http://x/mcp", { method: "POST", headers: { authorization: "Bearer tok-net" } }))).toBeUndefined();
+});
+
+// ─────────────────────────── e2e: through buildServer /mcp ───────────────────────────
+
+test("tokenless loopback: sdk Client completes initialize + tools/list (permissive default preserved)", async () => {
+  delete process.env.MA_MCP_TOKEN;
+  delete process.env.MA_BIND;
+  const { app, server, base } = startBackend("p4-auth-none");
+  const client = new Client({ name: "p4-none", version: "0.0.0" });
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`));
+  try {
+    await client.connect(transport);
+    expect((await client.listTools()).tools.map((t) => t.name)).toContain("list_sessions");
+  } finally {
+    await client.close();
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 15000);
+
+test("token set: initialize with the correct Bearer works; a wrong/missing token → 401 on initialize", async () => {
+  process.env.MA_MCP_TOKEN = "sekret";
+  delete process.env.MA_BIND;
+  const { app, server, base } = startBackend("p4-auth-tok");
+  try {
+    // missing token → 401 on the raw initialize POST
+    const noTok = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
+    });
+    expect(noTok.status).toBe(401);
+    // wrong token → 401
+    const wrong = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer nope" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
+    });
+    expect(wrong.status).toBe(401);
+    // correct token via the sdk Client (threaded as an Authorization header) → full handshake works
+    const client = new Client({ name: "p4-tok", version: "0.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: "Bearer sekret" } } });
+    await client.connect(transport);
+    expect((await client.listTools()).tools.map((t) => t.name)).toContain("list_sessions");
+    await client.close();
+  } finally {
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 15000);
+
+test("token set: a request bearing an otherwise-VALID mcp-session-id but no/wrong token is still 401 (not initialize-only)", async () => {
+  process.env.MA_MCP_TOKEN = "sekret2";
+  delete process.env.MA_BIND;
+  const { app, server, base } = startBackend("p4-auth-sid");
+  try {
+    // Establish a real, valid session with the correct token.
+    const client = new Client({ name: "p4-sid", version: "0.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: "Bearer sekret2" } } });
+    await client.connect(transport);
+    const sid = transport.sessionId as string;
+    expect(typeof sid).toBe("string");
+    // A hand-rolled request bearing that valid session id but NO token → still 401 (guard is per-request).
+    const noTok = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": sid },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+    expect(noTok.status).toBe(401);
+    // Same session id WITH the token → 200.
+    const withTok = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": sid, authorization: "Bearer sekret2" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    });
+    expect(withTok.status).toBe(200);
+    await client.close();
+  } finally {
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 15000);
+
+test("network posture: MA_BIND=0.0.0.0 + no token → /mcp refused (403); with a token → allowed", async () => {
+  process.env.MA_BIND = "0.0.0.0";
+  delete process.env.MA_MCP_TOKEN;
+  const refused = startBackend("p4-net-refuse");
+  try {
+    const r = await fetch(`${refused.base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
+    });
+    expect(r.status).toBe(403);
+  } finally {
+    await refused.app.shutdown();
+    refused.server.stop(true);
+  }
+  // Same non-loopback bind, but WITH a token → the client connects fine.
+  process.env.MA_MCP_TOKEN = "net-tok";
+  const allowed = startBackend("p4-net-allow");
+  try {
+    const client = new Client({ name: "p4-net", version: "0.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`${allowed.base}/mcp`), { requestInit: { headers: { authorization: "Bearer net-tok" } } });
+    await client.connect(transport);
+    expect((await client.listTools()).tools.map((t) => t.name)).toContain("list_sessions");
+    await client.close();
+  } finally {
+    await allowed.app.shutdown();
+    allowed.server.stop(true);
+  }
+}, 15000);
