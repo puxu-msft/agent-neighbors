@@ -21,7 +21,7 @@ async fetch(request: Request): Promise<Response> {
 
 ## Proof (this spike) / 证据
 
-[`spike.mjs`](./spike.mjs) is $0 (a trivial `echo` tool, **no real claude, no billing**). It mirrors production topology: **stateful multi-session** (a `sessionIdGenerator` mints a per-connection MCP session id; a `Map<mcpSessionId, transport>` routes subsequent requests by the `mcp-session-id` header) — exactly what S4's inverted topology needs for per-client session scoping (A6a/A6q). An **independent** sdk `Client` + `StreamableHTTPClientTransport` (the oracle, NOT ma-api's own caller) drove it. Run:
+[`spike.mjs`](./spike.mjs) is $0 (a trivial `echo` tool, **no real claude, no billing**). It stands up the stateful shape (a `sessionIdGenerator` mints a per-connection MCP session id; a `Map<mcpSessionId, transport>` routes by the `mcp-session-id` header) and an sdk `Client` + `StreamableHTTPClientTransport` drove it. Run:
 
 ```
 cd managed-agents-api && bun ../exp/ma-s4-h3-spike/spike.mjs
@@ -33,6 +33,13 @@ Result — **A6t SPIKE: PASS**:
 - ✅ server minted an `mcp-session-id` (stateful mode works).
 - ✅ `tools/list` returns the registered tool.
 - ✅ `tools/call` round-trips the argument.
+
+**Scope of what this spike PROVES vs what it does NOT (adversarial-review corrections):**
+
+- ✅ Proves the **one load-bearing unknown**: `WebStandardStreamableHTTPServerTransport.handleRequest(Request)→Response` slots into a Bun `fetch` handler without mangling. That is A6t's core question and it is settled.
+- ⚠️ **Does NOT** prove the *production wrapper* path: the spike runs a **bare `Bun.serve`**, not through ma-api's `handle()`/`route()`/`reqCtx.run` (which mutates response headers `server.ts:588` and wraps throws into a non-MCP `ERR(500)`). Whether a streaming MCP `Response`'s headers are mutable there is a **P1 test** obligation, not proven here.
+- ⚠️ **Does NOT** prove multi-client: the spike drives exactly **one** client (N=1). Concurrent clients, `DELETE`/`onclose` teardown, GET-SSE downstream, and reject-on-unknown-session are **P1 test** obligations.
+- ⚠️ **Oracle independence:** the spike's client and server are BOTH sdk `1.29.0` — self-consistent at the wire layer (JSON-RPC framing, `mcp-session-id` casing, SSE framing). That is fine for the *Bun-seam* question (the sdk halves are fixed known-good; only the Bun glue is under test), but it does **NOT** verify wire-compat with a *different* client implementation. P1 adds a **raw JSON-RPC oracle** (framing-independent) for the handshake; real-`claude`-client compat is genuinely exercised only at S5 (the worker callback), leaning on billed-probe fact #6 until then.
 
 Resolution note: the sdk + `zod` resolve by natural node_modules walk-up to `/home/xp/src/neighbors/node_modules` **without** `NODE_PATH` or an ensure-deps shim (matching the codex-broker precedent). **Plan action:** declare `@modelcontextprotocol/sdk` + `zod` explicitly in `managed-agents-api/package.json` for honest dependency provenance (today they resolve only transitively via a sibling's declaration + hoisting — works in-tree but is fragile).
 
