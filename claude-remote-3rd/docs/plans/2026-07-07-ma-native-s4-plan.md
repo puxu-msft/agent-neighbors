@@ -120,7 +120,7 @@ Behavior-first with an **independent MCP client** (sdk `Client` AND a raw JSON-R
 ## 9. Living-doc + ADR on completion / 完成时活文档与 ADR
 
 - [`managed-agents-api/README.md`](../../managed-agents-api/README.md): `/mcp` face section + tool table + `MA_MCP_TOKEN` / `MA_MCP_SPAWN_QUOTA` / `MA_MCP_SPAWN_QUOTA_PER_CONN` / `MA_MCP_MAX_DEPTH` / `MA_MCP_MAX_BODY_BYTES` / `MA_MCP_KEEP_ORPHANS` env rows + the network-posture note.
-- [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md): ma-api gains a **fifth face**.
+- [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md): ma-api gains a **fifth face**. **(Impl note: no `docs/ARCHITECTURE.md` exists — the ma-api living-doc is [`managed-agents-api/README.md`](../../managed-agents-api/README.md), where the fifth-face section + env rows landed.)**
 - **ADR-038**: co-mount + Streamable-HTTP (WebStandard-over-Bun) + direct-drive-the-engine + inverted-topology auth/ownership/quota, x-ref ADR-034; records the two extractions + the A6q churn-proof-global vs S5-depth split. Flip spec S4 Draft→Accepted with the ADR (spec-owner sign-off, ADR-034 pattern).
 
 ---
