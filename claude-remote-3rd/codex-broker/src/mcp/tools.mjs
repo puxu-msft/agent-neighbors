@@ -1,5 +1,5 @@
 /**
- * tools.mjs — the 8 codex_* MCP tool definitions over an McpCodexManager.
+ * tools.mjs — the 9 codex_* MCP tool definitions over an McpCodexManager.
  *
  * Kept transport-free: each tool is { name, description, params, handler } where
  * `params` is a plain descriptor (server.mjs maps it to a zod inputSchema at
@@ -11,12 +11,13 @@
 const STR = (description, { required = false, enumValues } = {}) => ({ type: "string", required, description, ...(enumValues ? { enum: enumValues } : {}) });
 const OBJ = (description) => ({ type: "object", required: false, description });
 const BOOL = (description) => ({ type: "boolean", required: false, description });
+const NUM = (description) => ({ type: "number", required: false, description });
 
 function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the 8 tools bound to a manager. */
+/** Build the 9 tools bound to a manager. */
 export function codexTools(manager) {
   return [
     {
@@ -158,6 +159,34 @@ export function codexTools(manager) {
           return text(`codex handle ${r.handle} resumed (thread ${r.thread_id}). Drive it with codex_send/codex_poll; end with codex_stop.`);
         } catch (error) {
           return text(`[codex_resume failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "codex_delegate",
+      description:
+        "ONE-SHOT blocking delegation: open a codex worker, run `prompt` to completion, and return codex's final assistant output — WITHOUT the intermediate reasoning/gate noise reaching your context. Non-interactive (no mid-flight steer, no gate answering): PRE-AUTHORIZE it (e.g. approval_policy=\"never\" with a tight sandbox/permissions) or codex's approval gates are auto-declined. For an interactive or distilled delegation, drive codex_start/send/poll yourself (optionally from a subagent). Blocks up to timeout_ms.",
+      params: {
+        prompt: STR("The task/instruction for the codex worker.", { required: true }),
+        timeout_ms: NUM("Max wall-clock ms to block waiting for completion (default 600000)."),
+        cwd: STR("Working directory (defaults to the session cwd)."),
+        model: STR("Optional model override."),
+        sandbox: STR("Thread sandbox mode.", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
+        approval_policy: STR("Approval policy (use \"never\" for autonomous non-interactive work)."),
+        base_instructions: STR("Replace codex's built-in system prompt (the worker's 'soul')."),
+        developer_instructions: STR("APPEND developer instructions on top of the base prompt."),
+        personality: STR("Optional personality preset.", { enumValues: ["none", "friendly", "pragmatic"] }),
+        permissions: STR("Optional named permission profile id (mutually exclusive with sandbox)."),
+        config: OBJ("Optional codex config overrides (free-form map)."),
+        thread_options: OBJ("Escape hatch for extra native thread/start fields.")
+      },
+      handler: async (a = {}) => {
+        try {
+          const r = await manager.delegate(a);
+          const foot = `\n\n[delegate] status=${r.status} thread=${r.thread_id ?? "?"}${r.gates_declined ? ` gates-auto-declined=${r.gates_declined}` : ""}${r.tokens ? ` tokens=${r.tokens.total ?? "?"}/${r.tokens.context_window ?? "?"}` : ""}`;
+          return text((r.text || "(codex produced no assistant message)") + foot);
+        } catch (error) {
+          return text(`[codex_delegate failed] ${errMsg(error)}`);
         }
       }
     }

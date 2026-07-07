@@ -4,7 +4,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This is the object the 8 codex_* tools sit on. See
+ * thread each). This is the object the 9 codex_* tools sit on. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -23,6 +23,8 @@ import { join } from "node:path";
 import process from "node:process";
 import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
+import { EVENT } from "../codex/events.mjs";
+import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { McpCodexHandle } from "./handle.mjs";
 
 // Capacity knobs, env-configurable so the plugin can expose them as userConfig
@@ -50,6 +52,10 @@ const DEFAULT_WATCHDOG_INTERVAL_MS = envPosInt("CODEX_WATCHDOG_INTERVAL_MS", 60_
 // app-server survives anyway, so auto-stopping a caller's kept handle is a bad trade.
 const DEFAULT_IDLE_STALE_MS = envPosInt("CODEX_IDLE_STALE_MS", 60 * 60_000);
 const DEFAULT_IDLE_REAP = /^(1|true|yes|on)$/i.test(String(process.env.CODEX_IDLE_REAP ?? ""));
+// codex_delegate wall-clock upper bound: a blocking delegate awaits waitForIdle with
+// THIS timeout (never 0/unbounded — an app-server death doesn't propagate through the
+// session, so the timeout is the death backstop). Caller may override per call.
+const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 60_000);
 
 /**
  * Build the default auth precheck — the ratified bin.mjs precedent, hardened with:
@@ -220,7 +226,7 @@ export class McpCodexManager {
     return handle;
   }
 
-  // ---- the 8 tool operations -------------------------------------------------
+  // ---- the 9 tool operations -------------------------------------------------
 
   async start(opts = {}) {
     // Client-supplied handle label: a caller may pre-choose the handle id so it is
@@ -343,6 +349,55 @@ export class McpCodexManager {
   /** Enumerate open handles (observability + driver-abort orphan recovery). No RPC. */
   list(now = Date.now()) {
     return [...this.handles.values()].map((h) => h.describe(now));
+  }
+
+  /**
+   * codex_delegate — the server-side BLOCKING delegation face (spec P1-5). Opens a
+   * keepAlive handle (so the watchdog won't interrupt its own blocking turn), sends
+   * the prompt, auto-declines any requires-action gate to its safe default (this
+   * face is PRE-AUTHORIZED / non-interactive — pass approval_policy=never + a tight
+   * sandbox/permissions for autonomy), blocks on turn completion (bounded by
+   * timeoutMs — the app-server-death backstop), then returns codex's assistant
+   * output and stops the handle (one-shot). NO LLM distillation (that's the
+   * codex-driver subagent's job) — this returns codex's raw final message(s) while
+   * keeping the intermediate delta/reasoning/gate noise out of the caller's context.
+   */
+  async delegate(opts = {}) {
+    const { prompt, timeout_ms, ...startOpts } = opts;
+    if (!prompt || typeof prompt !== "string") {
+      throw new Error("codex_delegate: prompt is required.");
+    }
+    const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
+    // keepAlive: the blocking wait doesn't _touch, so exempt the handle from the
+    // watchdog (else tier-2 would interrupt the delegate's own long turn).
+    const { handle: handleId } = await this.start({ ...startOpts, keep_alive: true });
+    const handle = this.handles.get(handleId);
+    const session = handle.session;
+    const threadId = session.threadId;
+    const messages = [];
+    let tokens = null;
+    let gatesDeclined = 0;
+    const unsub = session.onEvent((e) => {
+      if (e.kind === EVENT.MESSAGE) messages.push(e.text);
+      else if (e.kind === EVENT.REQUIRES_ACTION) { session.resolveGate(e.gateId, null); gatesDeclined++; } // pre-authorized: safe-default decline
+      else if (e.kind === EVENT.TOKEN_USAGE) tokens = { total: e.total ?? null, context_window: e.contextWindow ?? null };
+    });
+    let status = "completed";
+    try {
+      const turnId = await session.inject(prompt);
+      if (turnId === INJECT_DEFERRED) {
+        status = "deferred"; // codex was on a non-steerable turn (should not happen on a fresh thread)
+      } else {
+        await session.waitForIdle(turnId, { timeoutMs });
+      }
+    } catch (error) {
+      status = /timed out/.test(String(error?.message ?? "")) ? "timeout" : "error";
+      this.logger?.warn?.("codex_delegate wait failed", { handleId, error: String(error?.message ?? error) });
+    } finally {
+      unsub();
+      await this.stop(handleId); // one-shot: always stop (interrupts a still-running turn on timeout)
+    }
+    return { text: messages.join("\n").trim(), thread_id: threadId, status, tokens, gates_declined: gatesDeclined };
   }
 
   async interrupt(handleId) {

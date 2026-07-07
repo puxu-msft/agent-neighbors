@@ -50,6 +50,37 @@ function fakeConnector() {
   return { connectFn, clients };
 }
 
+// A connector whose TURN_START auto-drives the turn to completion: it emits an
+// assistant message (+ optional gate) then turn/completed, so codex_delegate's
+// blocking waitForIdle resolves. `emitGate` exercises the auto-decline path.
+function delegatingConnector({ answer = "the answer", emitGate = false } = {}) {
+  const clients = [];
+  let threadSeq = 0;
+  const connectFn = async () => {
+    const client = new FakeCodexClient({
+      responses: {
+        [METHOD.THREAD_START]: () => ({ thread: { id: `thr_${++threadSeq}` } }),
+        [METHOD.TURN_START]: (p) => {
+          const turnId = "turn_d";
+          // Emit on a macrotask (setTimeout) so the turn/start RESPONSE is fully
+          // processed first (activeTurnId set) — mirrors the real wire, where
+          // turn/completed always arrives AFTER the turn/start response.
+          setTimeout(() => {
+            if (emitGate) client.emitServerRequest(900, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: p.threadId, path: "z.ts" });
+            client.emitNotification("item/completed", { threadId: p.threadId, item: { type: "agentMessage", text: answer } });
+            client.emitNotification("turn/completed", { threadId: p.threadId, turn: { id: turnId } });
+          }, 0);
+          return { turn: { id: turnId } };
+        },
+        [METHOD.TURN_INTERRUPT]: () => ({})
+      }
+    });
+    clients.push(client);
+    return client;
+  };
+  return { connectFn, clients };
+}
+
 async function run() {
   // ---- start: lazy single spawn + auth precheck + stable handle ----
   {
@@ -161,6 +192,39 @@ async function run() {
     check("running handle reports status running", byId["running-one"].status === "running");
     check("gated handle reports status gated (gate-first, not running)", byId["gated-one"].status === "gated" && byId["gated-one"].open_gates === 1);
     check("list rows carry thread_id", byId["idle-one"].thread_id === "thr_1");
+  }
+
+  // ---- codex_delegate: blocking one-shot; returns final message; auto-declines gates; stops (S1-1) ----
+  {
+    const { connectFn } = delegatingConnector({ answer: "42 is the answer" });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const r = await mgr.delegate({ prompt: "what is the answer" });
+    check("codex_delegate returns codex's assistant final message", r.text.includes("42 is the answer"));
+    check("codex_delegate reports completed status", r.status === "completed");
+    check("codex_delegate is one-shot (stops the handle)", mgr.handles.size === 0);
+  }
+  {
+    const { connectFn } = delegatingConnector({ answer: "done", emitGate: true });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const r = await mgr.delegate({ prompt: "do it", approval_policy: "never" });
+    check("codex_delegate auto-declines a gate (pre-authorized/non-interactive)", r.gates_declined >= 1);
+    check("codex_delegate still completes + stops after a gate", r.status === "completed" && mgr.handles.size === 0);
+  }
+  {
+    // no completion emitted -> waitForIdle times out -> status timeout, still stops.
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const r = await mgr.delegate({ prompt: "hang", timeout_ms: 5 });
+    check("codex_delegate times out cleanly (bounded, not a hang)", r.status === "timeout");
+    check("codex_delegate stops the handle even on timeout", mgr.handles.size === 0);
+    void clients;
+  }
+  {
+    const { connectFn } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    let missing = false;
+    try { await mgr.delegate({}); } catch { missing = true; }
+    check("codex_delegate requires a prompt", missing);
   }
 
   // ---- codex_resume: durable reattach by thread_id + double-attach guard (S1-4) ----
@@ -305,13 +369,13 @@ async function run() {
     check("watchdog scans handles when the connection is live", ticks === 1);
   }
 
-  // ---- tools.mjs: 8 tools registered; a handler formats manager output as text ----
+  // ---- tools.mjs: 9 tools registered; a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    check("exactly the 8 codex_* tools are exposed", names.join(",") === "codex_answer,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_start,codex_stop");
+    check("exactly the 9 codex_* tools are exposed", names.join(",") === "codex_answer,codex_delegate,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_start,codex_stop");
     const startTool = tools.find((t) => t.name === "codex_start");
     const res = await startTool.handler({});
     check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");
