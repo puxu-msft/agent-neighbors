@@ -9,6 +9,16 @@
 //   CLAUDE_CONFIG_DIR=/tmp/enrich-smoke-cfg bun scenarios/enrichment-smoke.ts
 //
 // NOT part of CI (spawns a real subprocess + spends credits; web_search is billed).
+//
+// FINDING (2026-07-08, claude 2.1.186): is_error is real-wire VERIFIED (turn B →
+// test/fixtures/is-error.sdk.jsonl). web_search could NOT be captured: the model DOES
+// call WebSearch, but the backend rejects it — `API Error: 400 "Tool 'web_search' not
+// found in provided tools"`. WebSearch is in Claude Code's tool LIST but the Agent SDK
+// `query()` as our adapter calls it (createLocalQueryFactory) does not PROVISION the
+// `web_search_20250305` SERVER tool in the request, so no web_search_result ever reaches
+// the reducer. The resource_link mapping is correct + unit-tested but DORMANT until the
+// adapter enables the web_search server tool (a separate capability decision — a billed
+// server tool). Re-run this smoke to capture the golden once web_search is provisioned.
 
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -97,7 +107,7 @@ async function main() {
   let a: Awaited<ReturnType<typeof runTurn>> | undefined;
   try {
     a = await runTurn(
-      "Use the web_search tool to search for 'Agent Client Protocol'. Then tell me, in one sentence, the title and URL of the top result.",
+      "Use the web_search tool (do NOT use WebFetch) to search the web for the current weather in Tokyo right now. I need live, up-to-the-minute info you cannot know without searching. Report one search result's title and URL in one sentence.",
     );
     const links = toolUpdates(a.frames).flatMap((u) => (u.content ?? [])).filter((b) => b.content?.type === "resource_link");
     log(`web_search: ${a.sdk.filter((m) => JSON.stringify(m).includes("web_search_result")).length} web_search_result blocks in the SDK stream; ${links.length} resource_link ACP blocks emitted`);
