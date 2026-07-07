@@ -9,14 +9,19 @@ import { createClientToolRegistry } from "./driver/client-tools.ts";
 import { registerAcpClientTools, type AcpClientCapabilities, type FsCapableConnection } from "./driver/acp-client-tools.ts";
 import type { TurnConnection } from "./turn.ts";
 
+/** The forked ACP agent, plus `dispose()` to tear down all sessions when the connection closes. */
+export type DisposableAgent = Agent & { dispose(): Promise<void> };
+
 /**
  * The forked ACP agent: maps an execution backend's stream to ACP through the deterministic reducer
  * (see src/reducer/). This is the thin I/O shell — the session lifecycle (newSession/prompt/cancel +
  * gap-8 fork/resume) lives in {@link createSessionManager}, the mapping in the reducer. The backend is
- * chosen by {@link backendFromEnv}: the local Agent SDK by default, or a Managed-Agents `/v1/sessions`
- * backend when CLAUDE_ACP_BACKEND=managed-agents. `sdk` is injectable so tests can stub the local SDK.
+ * chosen by {@link backendFromEnv}: the local Agent SDK by default (long-lived per-session query), or a
+ * Managed-Agents `/v1/sessions` backend when CLAUDE_ACP_BACKEND=managed-agents. `sdk` is injectable so
+ * tests can stub the local SDK. Exposes `dispose()` so a multi-connection server can release a closed
+ * connection's sessions (the stdio entrypoint's process.exit also suffices for one-connection-per-process).
  */
-export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultAgentSdk): Agent {
+export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultAgentSdk): DisposableAgent {
   const cfg = backendFromEnv();
   // The ACP client's capabilities (e.g. fs) become custom tools the MA-hosted agent can call back
   // through this connection (registered at initialize, below). Lazily read by the driver at session
@@ -51,5 +56,7 @@ export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultA
     loadSession: sessions.loadSession,
     resumeSession: sessions.resumeSession,
     unstable_forkSession: sessions.unstable_forkSession,
+    // Tear down every live session when the connection closes (subprocess cleanup).
+    dispose: sessions.dispose,
   };
 }

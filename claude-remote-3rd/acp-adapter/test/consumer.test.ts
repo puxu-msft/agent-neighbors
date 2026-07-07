@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { createSessionRuntime, type LongLivedQuery, type QueryFactory } from "../src/consumer.ts";
+import {
+  createSessionRuntime,
+  type CreateQueryParams,
+  type LongLivedQuery,
+  type QueryFactory,
+} from "../src/consumer.ts";
 import { createInitialState } from "../src/reducer/state.ts";
 import { resolveRewindUuid, userUuidForMessageId, type MessageIndex } from "../src/reducer/rewind.ts";
 import type { SdkMessage, SdkUserMessage } from "../src/reducer/types.ts";
@@ -592,5 +597,156 @@ describe("consumer — rich id index (C4)", () => {
     // assistant resolvable via the reducer projection; user via the rich index.
     expect(resolveRewindUuid(state.messageIdToUuid, "msg_1")).toBe("uuid_1");
     expect(userUuidForMessageId(index, u.uuid!)).toBe(u.uuid);
+  });
+});
+
+// ---- Phase C: adopted resume seed (HIGH-1) + in-place-rewind recreation (Decision 5) ----
+
+/** A factory that records EVERY createQuery call's params and hands each created
+ *  FakeQuery to the test — so recreation (which creates a 2nd query) is inspectable. */
+function makeRecordingFactory(): {
+  factory: QueryFactory;
+  calls: CreateQueryParams[];
+  queries: FakeQuery[];
+} {
+  const calls: CreateQueryParams[] = [];
+  const queries: FakeQuery[] = [];
+  const factory: QueryFactory = async (params) => {
+    calls.push(params);
+    const fq = new FakeQuery();
+    queries.push(fq);
+    void (async () => {
+      for await (const m of params.input) {
+        fq.feedInput(m);
+      }
+    })();
+    return fq;
+  };
+  return { factory, calls, queries };
+}
+
+function makeRecordingRuntime(overrides: { resume?: string; onSessionId?: (id: string) => void } = {}) {
+  const { factory, calls, queries } = makeRecordingFactory();
+  const { connection } = recordingConnection();
+  const index: MessageIndex = { byAcpId: new Map(), order: [] };
+  const state = createInitialState();
+  const runtime = createSessionRuntime({
+    sessionId: "sess_1",
+    cwd: "/tmp",
+    connection,
+    state,
+    index,
+    createQuery: factory,
+    canUseTool: noopPermission,
+    resume: overrides.resume,
+    onSessionId: overrides.onSessionId,
+  });
+  return { runtime, calls, queries };
+}
+
+describe("consumer — adopted resume seed (HIGH-1)", () => {
+  it("a brand-new session's first query CREATEs (firstCreate:true, no resume)", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime(); // no resume seed
+    const p = runtime.submit("hi");
+    await tick();
+    expect(calls[0]!.firstCreate).toBe(true);
+    expect(calls[0]!.resume).toBeUndefined();
+    // finish so the pending promise resolves
+    const u = await queries[0]!.takeInput();
+    queries[0]!.emit(echo(u.uuid!));
+    queries[0]!.emit(result());
+    await p;
+  });
+
+  it("an ADOPTED session's first query RESUMEs (firstCreate:false, resume=seed) — no CREATE-with-existing-id", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime({ resume: "prior-sdk-id" });
+    const p = runtime.submit("hi");
+    await tick();
+    // The regression this guards: without the seed the first query would CREATE
+    // (options.sessionId) an id that already has a transcript → silent context loss.
+    expect(calls[0]!.firstCreate).toBe(false);
+    expect(calls[0]!.resume).toBe("prior-sdk-id");
+    const u = await queries[0]!.takeInput();
+    queries[0]!.emit(echo(u.uuid!));
+    queries[0]!.emit(result());
+    await p;
+  });
+});
+
+describe("consumer — in-place-rewind recreation (Decision 5 / C1)", () => {
+  it("submit({resumeAt}) recreates the query at the truncation point without deadlock", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime();
+    // Turn 1 on the first query.
+    const p1 = runtime.submit("one");
+    const q0 = queries[0]!;
+    const u1 = await q0.takeInput();
+    q0.emit(echo(u1.uuid!));
+    q0.emit(assistant("msg_1", "uuid_1"));
+    q0.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p1;
+
+    // Turn 2 with a rewind: the runtime must QUIESCE the (now-parked) first consumer,
+    // close the first query, and recreate a SECOND query carrying resumeSessionAt.
+    const p2 = runtime.submit("two", { resumeAt: "uuid_1" });
+    // Recreation happened: a 2nd createQuery, resume (not create), resumeSessionAt set.
+    await tick();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.firstCreate).toBe(false);
+    expect(calls[1]!.resumeSessionAt).toBe("uuid_1");
+    expect(q0.closed).toBe(true); // the old query was closed
+    // Turn 2 runs on the fresh query and settles (no deadlock from quiesce+await).
+    const q1 = queries[1]!;
+    const u2 = await q1.takeInput();
+    q1.emit(echo(u2.uuid!));
+    q1.emit(result({ input_tokens: 4, output_tokens: 4 }));
+    const outcome = await Promise.race([
+      p2.then((s) => ({ hung: false as const, s })),
+      new Promise<{ hung: true }>((r) => setTimeout(() => r({ hung: true }), 400)),
+    ]);
+    expect(outcome.hung).toBe(false);
+    if (!outcome.hung) {
+      expect(outcome.s.stopReason).toBe("end_turn");
+      expect(outcome.s.usage?.totalTokens).toBe(8); // ITS OWN usage — accumulator reset
+    }
+  });
+
+  it("recreation resumes by the RECONCILED session_id, not the immutable ACP id (round-2 NEW)", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime();
+    // Turn 1: the SDK reports a DIVERGENT session_id via onSessionId (the reconciliation
+    // hazard). The runtime must capture it and resume by it on recreation.
+    const p1 = runtime.submit("one");
+    calls[0]!.onSessionId?.("sdk-divergent-id");
+    const q0 = queries[0]!;
+    const u1 = await q0.takeInput();
+    q0.emit(echo(u1.uuid!));
+    q0.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p1;
+
+    const p2 = runtime.submit("two", { resumeAt: "uuid_1" });
+    await tick();
+    // NOT "sess_1" (the ACP id) — the reconciled id, matching the per-turn model's
+    // defensive resume-by-sdkSessionId posture.
+    expect(calls[1]!.resume).toBe("sdk-divergent-id");
+    const q1 = queries[1]!;
+    const u2 = await q1.takeInput();
+    q1.emit(echo(u2.uuid!));
+    q1.emit(result({ input_tokens: 2, output_tokens: 2 }));
+    await p2;
+  });
+
+  it("first-prompt in-place rewind: an armed resumeAt reaches the FIRST create (no prior query)", async () => {
+    // An adopted session (resume seed) whose resumeAt is armed BEFORE any prompt →
+    // the first submit carries resumeSessionAt on the first createQuery (no recreation).
+    const { runtime, calls, queries } = makeRecordingRuntime({ resume: "prior-sdk-id" });
+    const p = runtime.submit("first", { resumeAt: "uuid_9" });
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.firstCreate).toBe(false); // adopted → resume
+    expect(calls[0]!.resume).toBe("prior-sdk-id");
+    expect(calls[0]!.resumeSessionAt).toBe("uuid_9"); // armed truncation reaches the first create
+    const u = await queries[0]!.takeInput();
+    queries[0]!.emit(echo(u.uuid!));
+    queries[0]!.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p;
   });
 });

@@ -42,15 +42,20 @@ export interface CreateQueryParams {
   cwd: string;
   /** The unified session id (ACP id == SDK id, R1). */
   sessionId: string;
-  /** True only on the FIRST creation of a session's query: set `options.sessionId`
-   *  (R1). On a recreation (in-place rewind, Phase D) it is false → resume instead. */
+  /** True only on the FIRST creation of a BRAND-NEW session's query: set
+   *  `options.sessionId` (R1). False for an adopted/resumed/forked session's first
+   *  query and for every recreation (in-place rewind) → resume instead. */
   firstCreate: boolean;
-  /** The SDK session id to resume (undefined on the first create). */
+  /** The SDK session id to resume (undefined only on a brand-new first create). */
   resume: string | undefined;
-  /** gap-8 in-place-rewind truncation point, applied at query creation (Phase D). */
+  /** gap-8 in-place-rewind truncation point, applied at query creation. */
   resumeSessionAt: string | undefined;
   canUseTool: ResolvePermission;
   abort: AbortController;
+  /** Reconciliation: forward the SDK-reported `session_id` from the first
+   *  `system:init` so the owner can update its record for later fork/backfill,
+   *  and the runtime can resume by the reconciled id on recreation. */
+  onSessionId?: (id: string) => void;
 }
 
 /**
@@ -88,6 +93,13 @@ export interface SessionRuntimeDeps {
   index: MessageIndex;
   createQuery: QueryFactory;
   canUseTool: ResolvePermission;
+  /** The SDK session id to resume on the FIRST query (HIGH-1): set for an
+   *  adopted/resumed/forked session (its `sdkSessionId` is already known), undefined
+   *  for a brand-new session (which CREATEs with `options.sessionId`, R1). */
+  resume?: string;
+  /** Called when the owner should reconcile the SDK-reported `session_id` (for
+   *  later fork/backfill). */
+  onSessionId?: (id: string) => void;
   /** Called when the session is evicted (process death) so the owner drops it. */
   onEvicted?: () => void;
   /** Test seam: shrink the force-cancel grace so the backstop is assertable. */
@@ -97,7 +109,9 @@ export interface SessionRuntimeDeps {
 /** The long-lived per-session runtime: owns one `query()`, a streaming input, and
  *  the persistent consumer. `submit` pushes a prompt + awaits its settle. */
 export interface SessionRuntime {
-  submit(promptText: string): Promise<PromptResponse>;
+  /** Push a prompt + await its turn's settle. `opts.resumeAt` arms an in-place
+   *  rewind: the query is RECREATED at that truncation point before the prompt runs. */
+  submit(promptText: string, opts?: { resumeAt?: string }): Promise<PromptResponse>;
   cancel(): Promise<void>;
   teardown(): Promise<void>;
   /** A husk whose stream has ended (queryClosed) — every entry rejects. */
@@ -110,13 +124,27 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   const { sessionId, cwd, connection, state, index, createQuery, canUseTool } = deps;
   const forceCancelGraceMs = deps.forceCancelGraceMs ?? DEFAULT_FORCE_CANCEL_GRACE_MS;
 
-  const input = new Pushable<SdkUserMessage>();
+  /** The streaming input the SDK drains. A FRESH one is swapped in on each
+   *  in-place-rewind recreation (the stock builds a new Pushable per createSession,
+   *  acp-agent.ts:2981) — reusing one across two live queries would double-drain it
+   *  (Pushable's iterators share one queue), so `input` is mutable. */
+  let input = new Pushable<SdkUserMessage>();
   /** The SDK abort signal — aborted only on explicit teardown (kills the subprocess). */
   const abortController = new AbortController();
 
   let query: LongLivedQuery | undefined;
   let consumer: Promise<void> | undefined;
-  let firstCreate = true;
+  /** True only for a brand-new session's first query (→ set `options.sessionId`, R1);
+   *  false for an adopted/resumed/forked session's first query and every recreation
+   *  (→ resume). Seeded from `deps.resume` (HIGH-1). */
+  let firstCreate = deps.resume === undefined;
+  /** The SDK-reported session id, reconciled from the first `system:init`; recreation
+   *  resumes by this (graceful degradation vs the immutable ACP id). */
+  let reconciledSessionId: string | undefined = deps.resume;
+  /** Set while an in-place-rewind recreation is quiescing the old consumer, so the
+   *  abort branch EXITS the old loop instead of re-arming (else "abort + await
+   *  consumer" DEADLOCKS, plan C1). */
+  let quiescing = false;
 
   let turnQueue: Turn[] = [];
   let activeTurn: Turn | null = null;
@@ -250,10 +278,18 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   async function runConsumer(q: LongLivedQuery): Promise<void> {
     let ctrl = cancelController!;
 
-    /** The waking-abort path (cancel backstop / teardown): settle the active turn
-     *  "cancelled", expect its orphan result, and EXIT if torn down else re-arm.
-     *  Returns true if the consumer should exit. */
+    /** The waking-abort path (cancel backstop / teardown / rewind-quiesce): during a
+     *  rewind quiesce, EXIT the old loop WITHOUT settling (the recreation owns the
+     *  turn lifecycle); otherwise settle the active turn "cancelled", expect its
+     *  orphan result, and EXIT if torn down else re-arm. Returns true → consumer exits. */
     const takeAbortPath = (): boolean => {
+      if (quiescing) {
+        // In-place rewind is quiescing us: exit cleanly. D3 guarantees no active
+        // turn here (the prior turn settled before the rewind prompt could enter),
+        // so there is nothing to settle — the essential job is the early return that
+        // avoids the re-arm-and-continue that would deadlock `await consumer`.
+        return true;
+      }
       if (activeTurn) {
         expectOrphanIfUnconsumed();
       }
@@ -424,21 +460,24 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     query?.close();
   }
 
-  /** Lazily create the query + start the consumer on the first submit (D6). */
-  async function ensureQueryAndConsumer(): Promise<void> {
-    if (query) {
-      return;
-    }
+  /** Create the query + start the consumer over the CURRENT `input`. Shared by the
+   *  lazy first create and the in-place-rewind recreation. `firstCreate` flips false
+   *  after the first call, so every later create (recreation) resumes. */
+  async function startQuery(resumeSessionAt: string | undefined): Promise<void> {
     cancelController = new AbortController();
     const q = await createQuery({
       input,
       cwd,
       sessionId,
       firstCreate,
-      resume: firstCreate ? undefined : sessionId,
-      resumeSessionAt: undefined,
+      resume: firstCreate ? undefined : (reconciledSessionId ?? sessionId),
+      resumeSessionAt,
       canUseTool,
       abort: abortController,
+      onSessionId: (id) => {
+        reconciledSessionId = id;
+        deps.onSessionId?.(id);
+      },
     });
     firstCreate = false;
     query = q;
@@ -446,8 +485,44 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     void consumer.catch(() => {});
   }
 
+  /** In-place rewind (C1): QUIESCE the old consumer (so `await consumer` resolves
+   *  rather than deadlocking), release the old query + its input WITHOUT husking,
+   *  swap in a FRESH input, and recreate the query at the `resumeAt` truncation
+   *  point. The rewind prompt is pushed onto the fresh input by `submit` AFTER this. */
+  async function recreateQuery(resumeAt: string): Promise<void> {
+    if (consumer) {
+      quiescing = true;
+      cancelController?.abort();
+      await consumer;
+      quiescing = false;
+    }
+    // If the old consumer hit process-death during the quiesce, the stream is a husk
+    // (queryClosed set, session evicted) — do NOT rebuild on a dead process; the
+    // caller (submit) husk-guards and rejects.
+    if (queryClosed) {
+      throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
+    }
+    clearForceCancelTimer();
+    // End the OLD input (stops the old query's drain) + close the OLD query, but do
+    // NOT set queryClosed — the session stays alive for the recreated query.
+    input.end();
+    query?.close();
+    input = new Pushable<SdkUserMessage>();
+    query = undefined;
+    consumer = undefined;
+    await startQuery(resumeAt);
+  }
+
+  /** Lazily create the query + start the consumer on the first submit (D6). */
+  async function ensureQueryAndConsumer(resumeSessionAt?: string): Promise<void> {
+    if (query) {
+      return;
+    }
+    await startQuery(resumeSessionAt);
+  }
+
   return {
-    async submit(promptText: string): Promise<PromptResponse> {
+    async submit(promptText: string, opts?: { resumeAt?: string }): Promise<PromptResponse> {
       if (queryClosed) {
         throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
       }
@@ -455,6 +530,19 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       // (full FIFO prompt-queueing is deferred to Phase E).
       if (activeTurn || turnQueue.some((t) => !t.settled)) {
         throw RequestError.invalidRequest(undefined, `session busy: ${sessionId}`);
+      }
+
+      // In-place rewind (C1): recreate the query at the truncation point BEFORE the
+      // prompt runs, so the SDK truncates the transcript there. Only when a query
+      // already exists — a first-prompt rewind (armed on an adopted session) instead
+      // passes resumeSessionAt to the lazy first create below.
+      if (opts?.resumeAt !== undefined && query) {
+        try {
+          await recreateQuery(opts.resumeAt);
+        } catch (error) {
+          closeQueryStream();
+          throw error;
+        }
       }
 
       const promptUuid = randomUUID();
@@ -473,7 +561,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       turnQueue.push(turn);
       input.push(userMessage);
       try {
-        await ensureQueryAndConsumer();
+        await ensureQueryAndConsumer(opts?.resumeAt);
       } catch (error) {
         // Query creation failed (e.g. resume-not-found from initializationResult):
         // reject this turn and mark the husk so a retry fails clearly.

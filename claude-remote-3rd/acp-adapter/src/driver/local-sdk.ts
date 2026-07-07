@@ -4,7 +4,9 @@ import {
   getSessionMessages,
   type CanUseTool,
 } from "@anthropic-ai/claude-agent-sdk";
+import { RequestError } from "@agentclientprotocol/sdk";
 import type { SdkMessage } from "../reducer/types.ts";
+import type { CreateQueryParams, LongLivedQuery, QueryFactory } from "../consumer.ts";
 import { claudeBuildFromInit, driftWarning, isBuildDrift } from "../version.ts";
 import type { Driver, RunTurnParams } from "./types.ts";
 
@@ -18,9 +20,87 @@ export interface AgentSdk {
 export const defaultAgentSdk: AgentSdk = { query, forkSession, getSessionMessages };
 
 /**
+ * The LONG-LIVED local backend factory (Phase C): builds ONE `sdk.query({ prompt:
+ * <the streaming input>, options })` per session and adapts the SDK `Query` to the
+ * {@link LongLivedQuery} the consumer drains. The `prompt` is an async-iterable (the
+ * session's `Pushable`), which is what makes the control methods (`interrupt`/`close`)
+ * exist. `extraArgs:{"replay-user-messages":""}` echoes each pushed user message so
+ * the consumer can correlate output to its turn; `includePartialMessages` streams
+ * deltas. `initializationResult()` is awaited so a resume-not-found surfaces as
+ * `resourceNotFound` at query creation (not mid-stream). The `next()` wrapper taps the
+ * first `system:init` for the build-drift warning + forwards the SDK-reported
+ * `session_id` (reconciliation, so recreation resumes the right transcript).
+ */
+export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryFactory {
+  return async (params: CreateQueryParams): Promise<LongLivedQuery> => {
+    const q = sdk.query({
+      prompt: params.input as never,
+      options: {
+        cwd: params.cwd,
+        ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
+        ...(params.resumeSessionAt !== undefined ? { resumeSessionAt: params.resumeSessionAt } : {}),
+        includePartialMessages: true,
+        canUseTool: params.canUseTool as unknown as CanUseTool,
+        abortController: params.abort,
+        extraArgs: { "replay-user-messages": "" },
+      },
+    });
+
+    try {
+      await q.initializationResult();
+    } catch (error) {
+      // A resume against a session id the SDK doesn't know → ACP resourceNotFound
+      // (only when we were resuming; a first-create failure is a real error).
+      const msg = error instanceof Error ? error.message : String(error);
+      if (
+        !params.firstCreate &&
+        (msg.includes("No conversation found with session ID") ||
+          msg.includes("Query closed before response received"))
+      ) {
+        throw RequestError.resourceNotFound(params.sessionId);
+      }
+      throw error;
+    }
+
+    let sessionIdReported = false;
+    let driftChecked = false;
+    const tap = (msg: SdkMessage): void => {
+      const m = msg as SdkMessage & { subtype?: string; session_id?: string; claude_code_version?: unknown };
+      // Reconcile the SDK-reported session id from the FIRST message that carries one.
+      // Read it from ANY message type (stock parity, acp-agent.ts) — robust even if
+      // `initializationResult()` consumes the `system:init` frame so it never reaches
+      // this tap; otherwise a fork right after the first prompt would fail (no sdkSessionId).
+      if (!sessionIdReported && typeof m.session_id === "string") {
+        sessionIdReported = true;
+        params.onSessionId?.(m.session_id);
+      }
+      // The build-drift warning needs `claude_code_version`, which only `system:init` carries.
+      if (!driftChecked && m.type === "system" && m.subtype === "init") {
+        driftChecked = true;
+        warnOnBuildDrift(claudeBuildFromInit(m));
+      }
+    };
+
+    return {
+      async next(): Promise<IteratorResult<SdkMessage, void>> {
+        const r = (await q.next()) as IteratorResult<SdkMessage, void>;
+        if (!r.done && r.value) {
+          tap(r.value);
+        }
+        return r;
+      },
+      interrupt: () => q.interrupt(),
+      close: () => q.close(),
+      initializationResult: () => q.initializationResult(),
+    };
+  };
+}
+
+/**
  * The local execution backend: drives `@anthropic-ai/claude-agent-sdk` in-process. This is the
  * extraction of the former inline `sdk.query(...)` + `tapSessionId` block — behaviourally identical,
- * so the existing session/turn/reducer tests stay green.
+ * so the existing session/turn/reducer tests stay green. (Per-turn model, kept for the legacy path
+ * and the driver-level tests; the production local path now uses {@link createLocalQueryFactory}.)
  */
 export function createLocalSdkDriver(sdk: AgentSdk = defaultAgentSdk): Driver {
   return {

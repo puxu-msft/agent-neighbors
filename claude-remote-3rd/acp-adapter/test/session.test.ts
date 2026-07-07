@@ -1,14 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import { createSessionManager, type AgentSdk } from "../src/session.ts";
 import { resolveRewindUuid } from "../src/reducer/rewind.ts";
+import { Pushable } from "../src/pushable.ts";
 import type { SdkMessage } from "../src/reducer/types.ts";
 import type { TurnConnection } from "../src/turn.ts";
 
-// gap-8 fork-core contract tests. The session manager drives the Agent SDK via an
-// INJECTED `AgentSdk`, so we assert the by-message fork wiring deterministically
-// (no live model, no stock oracle — same approach as the web-fetch/subagent
-// enhancements). A fake `query` yields a minimal SDK stream so the reducer
-// populates the session's messageId→uuid map across a prompt.
+// gap-8 fork-core contract tests, rewritten for the LONG-LIVED local query model
+// (Phase C cutover). The session manager now drives one long-lived `sdk.query({
+// prompt: <streaming input> })` per session via the injected `AgentSdk`; the fake
+// query drains the pushed input, echoes each user message (so the consumer correlates
+// the turn), and yields a minimal assistant + result so the reducer records
+// msg_1 → uuid_1 on the persistent session map. We assert the fork/resume/rewind
+// wiring deterministically (no live model, no stock oracle).
 
 function noopConnection(): TurnConnection {
   return {
@@ -38,22 +41,35 @@ function recordingConnection(): {
   return { connection, frames };
 }
 
-/** A minimal SDK stream for one prompt: system:init (carries the session id) + one
- *  assistant message (id `msg_1`, uuid `uuid_1`) + a result. */
-function fakeStream(sessionId: string): SdkMessage[] {
-  return [
-    { type: "system", subtype: "init", session_id: sessionId, model: "claude-opus-4-8[1m]", uuid: "u0" },
-    {
-      type: "assistant",
-      parent_tool_use_id: null,
-      uuid: "uuid_1",
-      message: { id: "msg_1", role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text: "hi" }] },
-    },
-    { type: "result", subtype: "success", uuid: "u2", usage: {}, total_cost_usd: 0, stop_reason: "end_turn" },
-  ] as unknown as SdkMessage[];
+// ---- long-lived-query fake SDK ------------------------------------------------
+
+function initMsg(sid: string): SdkMessage {
+  return { type: "system", subtype: "init", session_id: sid, model: "claude-opus-4-8[1m]", uuid: "u0" } as unknown as SdkMessage;
+}
+function echoMsg(uuid: string): SdkMessage {
+  return { type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage;
+}
+function assistantMsg(): SdkMessage {
+  return {
+    type: "assistant",
+    parent_tool_use_id: null,
+    uuid: "uuid_1",
+    message: { id: "msg_1", role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text: "hi" }] },
+  } as unknown as SdkMessage;
+}
+function resultMsg(): SdkMessage {
+  return { type: "result", subtype: "success", uuid: "u2", usage: {}, total_cost_usd: 0, stop_reason: "end_turn" } as unknown as SdkMessage;
 }
 
-function fakeSdk(overrides: Partial<AgentSdk> = {}): {
+/**
+ * A long-lived-query fake SDK. `query({ prompt, options })` records the options,
+ * drains the streaming input, and for each pushed user message emits the echo (so
+ * the consumer activates the turn) + an assistant (msg_1 → uuid_1) + a terminal
+ * result. `gate` (optional) holds each turn's response so a test can keep it in
+ * flight (R4 / busy). `queryCalls` records every createQuery's options (so recreation
+ * / in-place-rewind is inspectable).
+ */
+function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void> } = {}): {
   sdk: AgentSdk;
   forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }>;
   getMessagesCalls: string[];
@@ -62,15 +78,36 @@ function fakeSdk(overrides: Partial<AgentSdk> = {}): {
   const forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }> = [];
   const getMessagesCalls: string[] = [];
   const queryCalls: Array<Record<string, unknown>> = [];
+  const { gate, ...sdkOverrides } = overrides;
   const sdk: AgentSdk = {
-    query: ((args: { options?: Record<string, unknown> }) => {
-      const opts = args.options ?? {};
-      queryCalls.push(opts);
-      const sid = (opts.sessionId as string) ?? (opts.resume as string) ?? "sess_unknown";
-      const messages = fakeStream(sid);
-      return (async function* () {
-        for (const m of messages) yield m;
+    query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+      const options = args.options ?? {};
+      queryCalls.push(options);
+      const sid = (options.sessionId as string) ?? (options.resume as string) ?? "sess_unknown";
+      const out = new Pushable<SdkMessage>();
+      out.push(initMsg(sid));
+      const iter = out[Symbol.asyncIterator]();
+      // Drain the pushed input; auto-respond to each user message.
+      void (async () => {
+        for await (const um of args.prompt) {
+          if (gate) {
+            await gate;
+          }
+          out.push(echoMsg(um.uuid ?? "u?"));
+          out.push(assistantMsg());
+          out.push(resultMsg());
+        }
       })();
+      return {
+        next: () => iter.next(),
+        async interrupt() {},
+        close() {
+          out.end();
+        },
+        async initializationResult() {
+          return {};
+        },
+      };
     }) as unknown as AgentSdk["query"],
     forkSession: (async (sessionId: string, options: Record<string, unknown>) => {
       forkCalls.push({ sessionId, options: options ?? {} });
@@ -80,7 +117,7 @@ function fakeSdk(overrides: Partial<AgentSdk> = {}): {
       getMessagesCalls.push(sessionId);
       return [];
     }) as unknown as AgentSdk["getSessionMessages"],
-    ...overrides,
+    ...sdkOverrides,
   };
   return { sdk, forkCalls, getMessagesCalls, queryCalls };
 }
@@ -93,7 +130,7 @@ describe("resolveRewindUuid", () => {
   });
 });
 
-describe("session manager — gap-8 fork core", () => {
+describe("session manager — gap-8 fork core (long-lived)", () => {
   it("whole-session fork: forkSession with NO upToMessageId; returns the new id", async () => {
     const { sdk, forkCalls } = fakeSdk();
     const mgr = createSessionManager(noopConnection(), sdk);
@@ -158,34 +195,43 @@ describe("session manager — gap-8 fork core", () => {
     await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow();
   });
 
-  it("in-place rewind: session/resume + rewind arms resumeSessionAt on the next prompt (one-shot)", async () => {
+  it("in-place rewind: session/resume + rewind RECREATES the next query at the truncation point (one-shot)", async () => {
     const { sdk, queryCalls } = fakeSdk();
     const mgr = createSessionManager(noopConnection(), sdk);
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
-    // Prompt populates the map (msg_1 -> uuid_1) and sets sdkSessionId.
+    // Prompt 1 CREATEs the long-lived query (options.sessionId) and populates the map.
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    expect(queryCalls).toHaveLength(1);
+    expect(queryCalls[0]!.sessionId).toBe(sessionId);
+    expect(queryCalls[0]!.resumeSessionAt).toBeUndefined();
     // session/resume + rewind arms the truncation point.
     await mgr.resumeSession({
       sessionId,
       cwd: "/tmp",
       _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
     } as never);
-    // The NEXT prompt carries options.resumeSessionAt = the resolved uuid.
+    // Prompt 2 RECREATES the query at the rewind point: a SECOND createQuery that
+    // RESUMEs (not create) and carries options.resumeSessionAt = the resolved uuid.
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] } as never);
-    expect(queryCalls[queryCalls.length - 1]!.resumeSessionAt).toBe("uuid_1");
-    // One-shot: a subsequent prompt does NOT carry resumeSessionAt.
+    expect(queryCalls).toHaveLength(2);
+    expect(queryCalls[1]!.resume).toBe(sessionId); // resumes the unified id
+    expect(queryCalls[1]!.sessionId).toBeUndefined();
+    expect(queryCalls[1]!.resumeSessionAt).toBe("uuid_1");
+    // One-shot: a subsequent prompt reuses the live query (NO new createQuery, no rewind).
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "third" }] } as never);
-    expect(queryCalls[queryCalls.length - 1]!.resumeSessionAt).toBeUndefined();
+    expect(queryCalls).toHaveLength(2);
   });
 
   it("resumeSession adopts an external (cross-process) id so the next prompt resumes it", async () => {
-    const { sdk } = fakeSdk();
+    const { sdk, queryCalls } = fakeSdk();
     const mgr = createSessionManager(noopConnection(), sdk);
     // No newSession — simulate a fresh process reconnecting by the persisted id.
     const res = await mgr.resumeSession({ sessionId: "prior-id", cwd: "/tmp" } as never);
     expect(res).toEqual({});
-    // The adopted session is usable: a prompt + fork round-trips.
+    // The adopted session is usable: a prompt RESUMEs (not creates) the prior id.
     await mgr.prompt({ sessionId: "prior-id", prompt: [{ type: "text", text: "hi" }] } as never);
+    expect(queryCalls[0]!.resume).toBe("prior-id"); // HIGH-1: adopted → resume on first prompt
+    expect(queryCalls[0]!.sessionId).toBeUndefined();
     const fork = await mgr.unstable_forkSession({ sessionId: "prior-id", cwd: "/tmp" } as never);
     expect(fork.sessionId).toBe("forked_1");
   });
@@ -259,21 +305,13 @@ describe("session manager — gap-8 fork core", () => {
     const gate = new Promise<void>((r) => {
       release = r;
     });
-    const { sdk, forkCalls } = fakeSdk({
-      // A gated query: the prompt stays in flight (busy) until we release the gate.
-      query: ((args: { options?: { sessionId?: string; resume?: string } }) => {
-        const sid = args.options?.sessionId ?? args.options?.resume ?? "s";
-        return (async function* () {
-          await gate;
-          for (const m of fakeStream(sid)) yield m;
-        })();
-      }) as unknown as AgentSdk["query"],
-    });
+    // A gated query: the prompt's turn stays unsettled (busy) until we release the gate.
+    const { sdk, forkCalls } = fakeSdk({ gate });
     const mgr = createSessionManager(noopConnection(), sdk);
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
 
     const inflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
-    // busy is set synchronously before the first await, so the overlapping fork rejects.
+    // busy is set synchronously at prompt entry, so the overlapping fork rejects.
     await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(
       /busy/i,
     );
@@ -284,5 +322,17 @@ describe("session manager — gap-8 fork core", () => {
     const res = await mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never);
     expect(res.sessionId).toBe("forked_1");
     expect(forkCalls).toHaveLength(1);
+  });
+
+  it("dispose() tears down live sessions", async () => {
+    const { sdk } = fakeSdk();
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await mgr.dispose();
+    // After dispose the session is gone → a follow-up prompt is resourceNotFound.
+    await expect(
+      mgr.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] } as never),
+    ).rejects.toThrow();
   });
 });

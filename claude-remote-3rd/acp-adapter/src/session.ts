@@ -13,7 +13,7 @@ import type {
   ResumeSessionRequest,
   ResumeSessionResponse,
 } from "@agentclientprotocol/sdk";
-import { createInitialState } from "./reducer/state.ts";
+import { createInitialState, type SessionState } from "./reducer/state.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { userMessageChunk } from "./reducer/frames.ts";
 import {
@@ -27,16 +27,39 @@ import {
 } from "./reducer/rewind.ts";
 import type { SdkMessage } from "./reducer/types.ts";
 import type { ClaudeRequestMeta } from "./meta-schema.ts";
-import { createCanUseTool, driveTurn, extractPromptText, type TurnConnection } from "./turn.ts";
-import { type AgentSdk, defaultAgentSdk, createLocalSdkDriver } from "./driver/local-sdk.ts";
+import {
+  applyReduceResult,
+  createCanUseTool,
+  driveTurn,
+  extractPromptText,
+  type TurnConnection,
+} from "./turn.ts";
+import {
+  type AgentSdk,
+  defaultAgentSdk,
+  createLocalQueryFactory,
+} from "./driver/local-sdk.ts";
 import type { Driver } from "./driver/types.ts";
+import { createSessionRuntime, type QueryFactory, type SessionRuntime } from "./consumer.ts";
 
-// The execution-backend seam: AgentSdk (the local Agent SDK fns) stays the public injection point
-// (re-exported for back-compat); a Driver wraps it. createSessionManager builds a LocalSdkDriver from
-// the injected sdk, so the prompt/fork/load paths go through the Driver and a 2nd backend (Managed
-// Agents) can slot in unchanged downstream.
+// The execution-backend seam. Two turn-execution strategies coexist behind ONE session manager
+// (Phase C cutover): the LOCAL backend runs a long-lived per-session query() via a QueryFactory +
+// the streaming consumer (src/consumer.ts); the Managed-Agents (MA) backend keeps its per-turn
+// runTurn model. Both share the backend-agnostic getSessionMessages/forkSession used by
+// load/resume/fork. `AgentSdk` stays the public injection point (re-exported for back-compat).
 export { defaultAgentSdk } from "./driver/local-sdk.ts";
 export type { AgentSdk } from "./driver/local-sdk.ts";
+
+/** The ops both backends share (backend-agnostic: load/resume/fork use these, not the turn model). */
+interface SharedBackend {
+  getSessionMessages(sdkSessionId: string, opts: { dir: string }): Promise<unknown[]>;
+  forkSession(sdkSessionId: string, opts: { dir: string; upToMessageId?: string }): Promise<{ sessionId: string }>;
+}
+
+/** An execution backend: the two shared caps + EXACTLY ONE turn strategy. */
+type ExecutionBackend =
+  | ({ mode: "long-lived"; createQuery: QueryFactory } & SharedBackend)
+  | ({ mode: "per-turn"; runTurn: Driver["runTurn"] } & SharedBackend);
 
 /** Per-session lifecycle state. The ACP sessionId IS the SDK session id (unified,
  *  R1) so a client can persist one id and reconnect. */
@@ -45,26 +68,28 @@ interface Session {
   /** The SDK session id (== the ACP id after the first prompt / for forked & adopted
    *  sessions), used to resume on the next prompt. */
   sdkSessionId: string | undefined;
-  abort: AbortController | undefined;
   /** ACP messageId → SDK message uuid, accumulated across prompts (gap 8). The
-   *  assistant projection that `resolveRewindUuid` reads. */
+   *  assistant projection that `resolveRewindUuid` reads. For the long-lived backend
+   *  this is aliased by `state.messageIdToUuid` (so `reduce()` writes it). */
   messageIdToUuid: Map<string, string>;
   /** The complete per-session message index (gap-8 "record all the ids"): every
-   *  user + assistant id→uuid, role-tagged, in order. The assistant subset mirrors
-   *  `messageIdToUuid`; the user subset is what a future `rewindFiles` needs. Built
-   *  from the persisted transcript (`getSessionMessages`) at load/backfill time. */
+   *  user + assistant id→uuid, role-tagged, in order. Passed by reference into the
+   *  long-lived runtime so live user uuids (from the echo) land here too. */
   index: MessageIndex;
   /** gap-8 in-place rewind: a one-shot SDK assistant uuid armed by `session/resume`
-   *  + `_meta.claudeCode.rewind`; the next prompt passes it as `options.resumeSessionAt`
-   *  (which truncates the conversation at that point — confirmed by exp/gap-8-in-place-rewind)
-   *  then clears it. */
+   *  + `_meta.claudeCode.rewind`; the next prompt applies it (long-lived: query
+   *  recreation at that truncation point; per-turn: `options.resumeSessionAt`). */
   resumeAt: string | undefined;
-  /** R4: a prompt or a fork/resume op is in flight — reject overlapping ops. */
+  /** R4/D3: a prompt or a fork/resume op is in flight — reject overlapping ops. Set
+   *  synchronously at every entry, so serialization needs no runtime-timing subtlety. */
   busy: boolean;
+  /** Long-lived backend only: the ONE per-session reducer state (aliases
+   *  `messageIdToUuid`, seeds `cwd`), and the lazy long-lived runtime (D6). */
+  state?: SessionState;
+  runtime?: SessionRuntime;
+  /** Per-turn (MA) backend only: the in-flight turn's abort controller. */
+  abort?: AbortController;
 }
-
-/** The SDK functions the manager depends on — injectable so tests can spy/stub.
- *  (Defined in ./driver/local-sdk.ts; re-exported above for back-compat.) */
 
 export interface SessionManager {
   newSession(params: NewSessionRequest): NewSessionResponse;
@@ -73,13 +98,16 @@ export interface SessionManager {
   loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse>;
   resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse>;
   unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse>;
+  /** Tear down every live session (abort subprocesses, end inputs). Called when the
+   *  ACP connection closes — REQUIRED for a multi-connection server (else a closed
+   *  connection leaks its sessions' subprocesses). */
+  dispose(): Promise<void>;
 }
 
 function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Session {
   return {
     cwd,
     sdkSessionId,
-    abort: undefined,
     messageIdToUuid: new Map(),
     index: { byAcpId: new Map(), order: [] },
     resumeAt: undefined,
@@ -88,24 +116,42 @@ function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Sessio
 }
 
 /**
- * The session lifecycle (newSession / prompt / cancel / resume / fork). Drives the
- * Agent SDK per prompt (fresh `query({resume})`) and folds its stream through the
- * deterministic reducer (see turn.ts). gap-8 adds fork-by-message: a `session/fork`
- * with `_meta.claudeCode.rewind.{messageId}` resolves the id to the SDK uuid and
- * slices the fork at that point (`forkSession({upToMessageId})`).
+ * The session lifecycle (newSession / prompt / cancel / resume / fork) over the LOCAL
+ * long-lived query model (Phase C): a per-session `query()` whose input is a streaming
+ * `Pushable`, drained by the persistent consumer (src/consumer.ts). `sdk` is injectable
+ * so tests can stub the Agent SDK. gap-8 fork/resume/rewind are preserved.
  */
 export function createSessionManager(
   connection: TurnConnection,
   sdk: AgentSdk = defaultAgentSdk,
 ): SessionManager {
-  // Back-compat entry: wrap the injected local Agent SDK in a driver.
-  return createSessionManagerWithDriver(connection, createLocalSdkDriver(sdk));
+  return createSessionManagerFor(connection, {
+    mode: "long-lived",
+    createQuery: createLocalQueryFactory(sdk),
+    getSessionMessages: (id, opts) => sdk.getSessionMessages(id, opts) as unknown as Promise<unknown[]>,
+    forkSession: (id, opts) => sdk.forkSession(id, opts),
+  });
 }
 
-/** The session lifecycle over any execution {@link Driver} (local SDK or Managed Agents). */
+/** The session lifecycle over a per-turn {@link Driver} (Managed-Agents, or a legacy
+ *  per-turn local driver). Each prompt runs a fresh `driver.runTurn` folded through
+ *  `driveTurn`; cancel aborts. */
 export function createSessionManagerWithDriver(
   connection: TurnConnection,
   driver: Driver,
+): SessionManager {
+  return createSessionManagerFor(connection, {
+    mode: "per-turn",
+    runTurn: (params) => driver.runTurn(params),
+    getSessionMessages: (id, opts) => driver.getSessionMessages(id, opts),
+    forkSession: (id, opts) => driver.forkSession(id, opts),
+  });
+}
+
+/** The unified session manager over either turn strategy. */
+function createSessionManagerFor(
+  connection: TurnConnection,
+  backend: ExecutionBackend,
 ): SessionManager {
   const sessions = new Map<string, Session>();
 
@@ -132,11 +178,51 @@ export function createSessionManagerWithDriver(
 
   function enter(session: Session, sessionId: string): void {
     if (session.busy) {
-      // R4: a prompt or fork/resume is in flight — reject the overlapping op with a
+      // R4/D3: a prompt or fork/resume is in flight — reject the overlapping op with a
       // typed ACP error (not a plain Error) so the client can distinguish it.
       throw RequestError.invalidRequest(undefined, `session busy: ${sessionId}`);
     }
     session.busy = true;
+  }
+
+  /** Lazily create the long-lived runtime on first prompt (D6). Establishes the
+   *  per-session reducer state (aliasing `messageIdToUuid`, seeding `cwd`), seeds the
+   *  resume id for an adopted session (HIGH-1), reconciles the SDK session id
+   *  (HIGH-3), and evicts on process death with an identity guard (Decision 7). */
+  function ensureRuntime(session: Session, sessionId: string): SessionRuntime {
+    if (session.runtime) {
+      return session.runtime;
+    }
+    if (backend.mode !== "long-lived") {
+      throw new Error("ensureRuntime called on a per-turn backend");
+    }
+    if (!session.state) {
+      const state = createInitialState();
+      state.cwd = session.cwd;
+      state.messageIdToUuid = session.messageIdToUuid; // alias: reduce() writes the shared map
+      session.state = state;
+    }
+    const runtime = createSessionRuntime({
+      sessionId,
+      cwd: session.cwd,
+      connection,
+      state: session.state,
+      index: session.index,
+      createQuery: backend.createQuery,
+      canUseTool: createCanUseTool(connection, sessionId, session.cwd),
+      resume: session.sdkSessionId, // HIGH-1: adopted → resume on first prompt
+      onSessionId: (id) => {
+        session.sdkSessionId = id;
+      },
+      onEvicted: () => {
+        // Identity guard: don't drop a freshly re-adopted successor bearing the same id.
+        if (sessions.get(sessionId) === session) {
+          sessions.delete(sessionId);
+        }
+      },
+    });
+    session.runtime = runtime;
+    return runtime;
   }
 
   /** Resolve a by-message rewind point from a request's `_meta.claudeCode.rewind`,
@@ -191,7 +277,7 @@ export function createSessionManagerWithDriver(
     sdkSessionId: string,
     cwd: string,
   ): Promise<void> {
-    const messages = (await driver.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const messages = (await backend.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
     indexTranscript(session, messages);
   }
 
@@ -208,7 +294,7 @@ export function createSessionManagerWithDriver(
     cwd: string,
   ): Promise<void> {
     const sdkSessionId = session.sdkSessionId ?? acpSessionId; // unified id
-    const messages = (await driver.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
+    const messages = (await backend.getSessionMessages(sdkSessionId, { dir: cwd })) as unknown as SessionMessage[];
     indexTranscript(session, messages); // record the full id index (user + assistant)
     const state = createInitialState();
     state.cwd = session.cwd;
@@ -223,12 +309,7 @@ export function createSessionManagerWithDriver(
         continue;
       }
       const result = reduce(state, sessionMessageToSdk(sm) as SdkMessage);
-      for (const frame of result.frames) {
-        await connection.sessionUpdate({ sessionId: acpSessionId, update: frame });
-      }
-      for (const event of result.events ?? []) {
-        await connection.notify("_claude/event", { sessionId: acpSessionId, event });
-      }
+      await applyReduceResult(connection, acpSessionId, result);
     }
   }
 
@@ -241,26 +322,36 @@ export function createSessionManagerWithDriver(
 
     async prompt(params: PromptRequest): Promise<PromptResponse> {
       const session = requireSession(params.sessionId);
-      enter(session, params.sessionId);
+      enter(session, params.sessionId); // R4/D3: sync busy=true before any await
       try {
         const text = extractPromptText(
           params.prompt as Array<{ type?: string; text?: string }>,
         );
-        const state = createInitialState();
-        state.cwd = session.cwd;
-        state.messageIdToUuid = session.messageIdToUuid; // gap-8 phase-1 alias
-
-        const abort = new AbortController();
-        session.abort = abort;
-        // R1: a brand-new session (no SDK transcript yet) adopts the ACP id as the
-        // SDK session id (unified, cross-process resumable); thereafter resume by it.
-        const firstPrompt = session.sdkSessionId === undefined;
-        // gap-8 in-place rewind: apply a one-shot armed truncation point (only valid
-        // with `resume`, which is set whenever firstPrompt is false), then clear it.
+        // gap-8 in-place rewind: apply a one-shot armed truncation point, then clear it.
         const resumeAt = session.resumeAt;
         session.resumeAt = undefined;
 
-        const stream = driver.runTurn({
+        if (backend.mode === "long-lived") {
+          const runtime = ensureRuntime(session, params.sessionId);
+          const settle = await runtime.submit(
+            text,
+            resumeAt !== undefined ? { resumeAt } : undefined,
+          );
+          return {
+            stopReason: settle.stopReason as PromptResponse["stopReason"],
+            usage: settle.usage as PromptResponse["usage"],
+          };
+        }
+
+        // Per-turn (MA) backend: a fresh query per prompt, folded through driveTurn.
+        const state = createInitialState();
+        state.cwd = session.cwd;
+        state.messageIdToUuid = session.messageIdToUuid;
+        const abort = new AbortController();
+        session.abort = abort;
+        // R1: a brand-new session adopts the ACP id as the SDK session id; thereafter resume.
+        const firstPrompt = session.sdkSessionId === undefined;
+        const stream = backend.runTurn({
           prompt: text,
           cwd: session.cwd,
           sessionId: params.sessionId,
@@ -269,15 +360,11 @@ export function createSessionManagerWithDriver(
           resumeSessionAt: resumeAt,
           abort,
           resolvePermission: createCanUseTool(connection, params.sessionId, session.cwd),
-          onSessionId: (id) => { session.sdkSessionId = id; },
+          onSessionId: (id) => {
+            session.sdkSessionId = id;
+          },
         });
-
-        const settle = await driveTurn(
-          stream,
-          state,
-          params.sessionId,
-          connection,
-        );
+        const settle = await driveTurn(stream, state, params.sessionId, connection);
         return {
           stopReason: settle.stopReason as PromptResponse["stopReason"],
           usage: settle.usage as PromptResponse["usage"],
@@ -288,7 +375,16 @@ export function createSessionManagerWithDriver(
     },
 
     async cancel(params: CancelNotification): Promise<void> {
-      sessions.get(params.sessionId)?.abort?.abort();
+      const session = sessions.get(params.sessionId);
+      if (!session) {
+        return;
+      }
+      if (backend.mode === "long-lived") {
+        // A never-prompted session has no runtime → correct no-op.
+        await session.runtime?.cancel();
+      } else {
+        session.abort?.abort();
+      }
     },
 
     async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
@@ -313,8 +409,8 @@ export function createSessionManagerWithDriver(
       enter(session, params.sessionId);
       try {
         // gap-8 in-place rewind: with _meta.claudeCode.rewind.{messageId}, resolve the
-        // truncation point and ARM it — the next prompt passes options.resumeSessionAt,
-        // discarding the turns after that message (confirmed truncating, exp/gap-8-in-place-rewind).
+        // truncation point and ARM it — the next prompt recreates the query at that
+        // point (long-lived) / passes options.resumeSessionAt (per-turn).
         const sdkSessionId = session.sdkSessionId ?? params.sessionId;
         const uuid = await rewindPoint(session, sdkSessionId, params.cwd, params._meta);
         if (uuid !== undefined) {
@@ -338,7 +434,7 @@ export function createSessionManagerWithDriver(
         // gap-8: by-message fork when the request carries _meta.claudeCode.rewind;
         // whole-session fork otherwise.
         const upToMessageId = await rewindPoint(src, srcSdkId, params.cwd, params._meta);
-        const forked = await driver.forkSession(srcSdkId, {
+        const forked = await backend.forkSession(srcSdkId, {
           dir: params.cwd,
           ...(upToMessageId !== undefined ? { upToMessageId } : {}),
         });
@@ -352,6 +448,25 @@ export function createSessionManagerWithDriver(
         src.busy = false;
       }
     },
+
+    async dispose(): Promise<void> {
+      // Snapshot the values — teardown/onEvicted may delete from the map mid-iteration.
+      const live = [...sessions.values()];
+      await Promise.all(
+        live.map(async (session) => {
+          try {
+            if (session.runtime) {
+              await session.runtime.teardown();
+            } else {
+              session.abort?.abort();
+            }
+          } catch {
+            // Best-effort: one session's teardown failure must not skip the others
+            // or the map clear below (a stale map would leak on a server).
+          }
+        }),
+      );
+      sessions.clear();
+    },
   };
 }
-
