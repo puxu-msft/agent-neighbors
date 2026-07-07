@@ -3,6 +3,7 @@ import {
   forkSession,
   getSessionMessages,
   type CanUseTool,
+  type ModelInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import { RequestError } from "@agentclientprotocol/sdk";
 import type { SdkMessage } from "../reducer/types.ts";
@@ -49,7 +50,16 @@ export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryF
     });
 
     try {
-      await q.initializationResult();
+      const init = await q.initializationResult();
+      // Phase E A2: forward the available model list (known only now, after the first
+      // spawn — D6 defers the spawn to the first prompt) so the manager can advertise
+      // the "model" config option late. `initializationResult()` is typed `unknown` on
+      // our LongLivedQuery surface; the SDK's real shape is SDKControlInitializeResponse
+      // with `models: ModelInfo[]`.
+      const models = (init as { models?: ModelInfo[] } | undefined)?.models;
+      if (params.onModelsAvailable && Array.isArray(models)) {
+        params.onModelsAvailable(models);
+      }
     } catch (error) {
       // A resume against a session id the SDK doesn't know → ACP resourceNotFound
       // (only when we were resuming; a first-create failure is a real error).

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "@agentclientprotocol/sdk";
 import type {
   CancelNotification,
+  ClientCapabilities,
   ForkSessionRequest,
   ForkSessionResponse,
   LoadSessionRequest,
@@ -12,7 +13,11 @@ import type {
   PromptResponse,
   ResumeSessionRequest,
   ResumeSessionResponse,
+  SessionConfigOption,
+  SetSessionConfigOptionRequest,
+  SetSessionConfigOptionResponse,
 } from "@agentclientprotocol/sdk";
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { createInitialState, type SessionState } from "./reducer/state.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { userMessageChunk } from "./reducer/frames.ts";
@@ -90,6 +95,13 @@ interface Session {
   runtime?: SessionRuntime;
   /** Per-turn (MA) backend only: the in-flight turn's abort controller. */
   abort?: AbortController;
+  /** Phase E setModel: the available model list captured from the first query's
+   *  init (A2 late advertisement); undefined until the first prompt spawns the query. */
+  availableModels?: ModelInfo[];
+  /** Phase E setModel: the currently-selected model value for the "model" config
+   *  option (wire echo only — the runtime's `currentModel` is the source of truth).
+   *  Also holds a value set BEFORE the first prompt so it seeds the runtime at spawn. */
+  configModel?: string;
 }
 
 export interface SessionManager {
@@ -99,6 +111,14 @@ export interface SessionManager {
   loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse>;
   resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse>;
   unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse>;
+  /** Phase E: set a session config option (currently only "model" → setModel).
+   *  Advertised late (after the first query init) + gated on the client having
+   *  advertised session config-option support (see {@link noteClientCapabilities}). */
+  setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse>;
+  /** Phase E: record the client's capabilities (from `initialize`) so the manager
+   *  knows whether to advertise config options. The manager is built BEFORE
+   *  `initialize` runs, so this is a post-construction setter. Idempotent. */
+  noteClientCapabilities(caps: ClientCapabilities | undefined): void;
   /** Tear down every live session (abort subprocesses, end inputs). Called when the
    *  ACP connection closes — REQUIRED for a multi-connection server (else a closed
    *  connection leaks its sessions' subprocesses). */
@@ -178,6 +198,28 @@ export function createSessionManagerWithDriver(
   );
 }
 
+/** The config-option id for the model selector (Phase E). */
+const MODEL_CONFIG_ID = "model";
+
+/** Build the "model" `SessionConfigOption` (a select) from the SDK model list +
+ *  the current selection. `currentValue` falls back to the first model's value when
+ *  the client has not chosen one (a select must carry a currentValue). */
+function buildModelConfigOption(models: ModelInfo[], current: string | undefined): SessionConfigOption {
+  const currentValue = current ?? models[0]?.value ?? "";
+  return {
+    id: MODEL_CONFIG_ID,
+    type: "select",
+    name: "Model",
+    category: "model",
+    currentValue,
+    options: models.map((m) => ({
+      value: m.value,
+      name: m.displayName,
+      ...(m.description ? { description: m.description } : {}),
+    })),
+  } as SessionConfigOption;
+}
+
 /** The unified session manager over either turn strategy. */
 function createSessionManagerFor(
   connection: TurnConnection,
@@ -187,6 +229,10 @@ function createSessionManagerFor(
   const sessions = new Map<string, Session>();
   const registry = hooks?.registry;
   const connId = hooks?.connId ?? "";
+  /** Phase E: whether the client advertised session config-option support (via
+   *  `initialize` → {@link noteClientCapabilities}). Gates the late model
+   *  advertisement so a neutral client never receives a `config_option_update`. */
+  let clientSupportsConfigOptions = false;
 
   function requireSession(sessionId: string): Session {
     const session = sessions.get(sessionId);
@@ -283,6 +329,27 @@ function createSessionManagerFor(
       onSessionId: (id) => {
         session.sdkSessionId = id;
       },
+      onModelsAvailable: (models) => {
+        // Phase E A2: the model list is known only now (after the first spawn). Record
+        // it, then advertise the "model" config option late — but ONLY if the client
+        // opted into config options (neutral clients unaffected).
+        session.availableModels = models;
+        if (clientSupportsConfigOptions) {
+          void connection
+            .sessionUpdate({
+              sessionId,
+              update: {
+                sessionUpdate: "config_option_update",
+                configOptions: [buildModelConfigOption(models, session.configModel)],
+              },
+            })
+            .catch((err) => {
+              // A dropped advertisement is non-fatal (the client can still call
+              // setSessionConfigOption blind), but never swallow it silently.
+              console.error(`[claude-acp] model config advertisement failed for ${sessionId}:`, err);
+            });
+        }
+      },
       onEvicted: () => {
         // Process death: release the registry spawn slot + ownership, then drop the
         // record. Identity guard: don't drop a freshly re-adopted successor.
@@ -294,6 +361,13 @@ function createSessionManagerFor(
       },
     });
     session.runtime = runtime;
+    // Phase E: if the client chose a model BEFORE the first prompt (runtime did not
+    // exist yet), seed it into the freshly-created runtime so its first query is
+    // created with `options.model`. `setModel` before the first `submit` holds it
+    // pending (no live query yet), applied at the first create.
+    if (session.configModel !== undefined) {
+      void runtime.setModel(session.configModel);
+    }
     return runtime;
   }
 
@@ -540,6 +614,38 @@ function createSessionManagerFor(
       } finally {
         src.busy = false;
       }
+    },
+
+    async setSessionConfigOption(
+      params: SetSessionConfigOptionRequest,
+    ): Promise<SetSessionConfigOptionResponse> {
+      const session = requireSession(params.sessionId);
+      if (params.configId !== MODEL_CONFIG_ID) {
+        throw RequestError.invalidParams(undefined, `unknown config option: ${params.configId}`);
+      }
+      // The model select carries a value id (no `type:"boolean"` discriminator).
+      const value = (params as { value?: unknown }).value;
+      if (typeof value !== "string") {
+        throw RequestError.invalidParams(undefined, "model config option requires a string value");
+      }
+      // Phase E: setModel is NOT gated on a turn being in flight (B3 — a mid-turn
+      // model switch is legal and takes effect on the NEXT turn; the current turn is
+      // unaffected). It only delegates to the live query (or holds the value until the
+      // runtime spawns). The dedicated `op:"setModel"` serialization gate lands in T4;
+      // here the delegation is inherently safe to call anytime.
+      session.configModel = value; // wire echo (+ pre-spawn hold, seeded at ensureRuntime)
+      if (session.runtime) {
+        await session.runtime.setModel(value);
+      }
+      return { configOptions: [buildModelConfigOption(session.availableModels ?? [], value)] };
+    },
+
+    noteClientCapabilities(caps: ClientCapabilities | undefined): void {
+      // Gate the late model advertisement on the client having advertised session
+      // config-option support. `session.configOptions` has only a `boolean?` sub-cap
+      // (no `select?`), so we gate on the object's PRESENCE (RC-6): a config-options-
+      // aware client opts in, a neutral client never receives a `config_option_update`.
+      clientSupportsConfigOptions = caps?.session?.configOptions != null;
     },
 
     async dispose(): Promise<void> {

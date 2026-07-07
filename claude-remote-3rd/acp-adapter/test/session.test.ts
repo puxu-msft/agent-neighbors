@@ -72,7 +72,7 @@ function resultMsg(): SdkMessage {
  * flight (R4 / busy). `queryCalls` records every createQuery's options (so recreation
  * / in-place-rewind is inspectable).
  */
-function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void> } = {}): {
+function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void>; models?: Array<{ value: string; displayName: string; description: string }> } = {}): {
   sdk: AgentSdk;
   forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }>;
   getMessagesCalls: string[];
@@ -81,7 +81,7 @@ function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void> } = {}): 
   const forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }> = [];
   const getMessagesCalls: string[] = [];
   const queryCalls: Array<Record<string, unknown>> = [];
-  const { gate, ...sdkOverrides } = overrides;
+  const { gate, models, ...sdkOverrides } = overrides;
   const sdk: AgentSdk = {
     query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
       const options = args.options ?? {};
@@ -104,11 +104,12 @@ function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void> } = {}): 
       return {
         next: () => iter.next(),
         async interrupt() {},
+        async setModel() {},
         close() {
           out.end();
         },
         async initializationResult() {
-          return {};
+          return { models: models ?? [] };
         },
       };
     }) as unknown as AgentSdk["query"],
@@ -440,5 +441,109 @@ describe("session manager — gap-8 fork core (long-lived)", () => {
     await expect(
       mgr.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] } as never),
     ).rejects.toThrow();
+  });
+});
+
+// ---- Phase E T3: setModel config-option surface (advertise + set + capability gate) ----
+
+describe("session manager — setModel config option (Phase E T3)", () => {
+  const M1 = { value: "m1", displayName: "Model One", description: "" };
+  const M2 = { value: "m2", displayName: "Model Two", description: "" };
+
+  it("advertises the model config option after the first query initializes (opted-in client)", async () => {
+    const { sdk } = fakeSdk({ models: [M1, M2] });
+    const { connection, frames } = recordingConnection();
+    const mgr = createSessionManager(connection, sdk);
+    mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await tick();
+    const cfg = frames.find((f) => f.sessionUpdate === "config_option_update") as
+      | { configOptions: Array<{ id: string; type: string; currentValue: string; options: unknown }> }
+      | undefined;
+    expect(cfg).toBeDefined();
+    expect(cfg!.configOptions[0]!.id).toBe("model");
+    expect(cfg!.configOptions[0]!.type).toBe("select");
+    // currentValue defaults to the first model when the client has not set one.
+    expect(cfg!.configOptions[0]!.currentValue).toBe("m1");
+  });
+
+  it("a neutral client (no configOptions capability) does NOT receive config_option_update", async () => {
+    const { sdk } = fakeSdk({ models: [M1] });
+    const { connection, frames } = recordingConnection();
+    const mgr = createSessionManager(connection, sdk);
+    // no noteClientCapabilities → flag stays false
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await tick();
+    expect(frames.find((f) => f.sessionUpdate === "config_option_update")).toBeUndefined();
+  });
+
+  it("setSessionConfigOption('model', v) round-trips + echoes the new currentValue", async () => {
+    const { sdk } = fakeSdk({ models: [M1, M2] });
+    const mgr = createSessionManager(noopConnection(), sdk);
+    mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    const res = await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m2" } as never);
+    expect(res.configOptions[0]!.id).toBe("model");
+    expect(res.configOptions[0]!.currentValue).toBe("m2");
+  });
+
+  it("setSessionConfigOption before the first prompt holds the value (seeded at first create)", async () => {
+    const { sdk, queryCalls } = fakeSdk({ models: [M1, M2] });
+    const mgr = createSessionManager(noopConnection(), sdk);
+    mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    // No prompt yet → runtime not spawned. Setting the model must not NPE; it is held.
+    const res = await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m2" } as never);
+    expect(res.configOptions[0]!.currentValue).toBe("m2");
+    // The first prompt then creates the query with options.model === "m2".
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    expect(queryCalls[0]!.model).toBe("m2");
+  });
+
+  it("rejects an unknown configId", async () => {
+    const { sdk } = fakeSdk({ models: [M1] });
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await expect(
+      mgr.setSessionConfigOption({ sessionId, configId: "bogus", value: "x" } as never),
+    ).rejects.toThrow();
+  });
+
+  it("advertises for an ADOPTED (resumed) session too — not just brand-new (regression: isFirstSpawn tied to firstCreate)", async () => {
+    // An adopted session's first spawn resumes (firstCreate=false). Advertisement must
+    // NOT be gated on firstCreate, or a reconnected client never gets the model selector.
+    const { sdk } = fakeSdk({ models: [M1, M2] });
+    const { connection, frames } = recordingConnection();
+    const mgr = createSessionManager(connection, sdk);
+    mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
+    await mgr.resumeSession({ sessionId: "adopted-sess", cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId: "adopted-sess", prompt: [{ type: "text", text: "hi" }] } as never);
+    await tick();
+    const cfg = frames.find((f) => f.sessionUpdate === "config_option_update");
+    expect(cfg).toBeDefined();
+  });
+
+  it("does NOT re-advertise on an in-place-rewind recreation (dedup: one config_option_update)", async () => {
+    const { sdk } = fakeSdk({ models: [M1, M2] });
+    const { connection, frames } = recordingConnection();
+    const mgr = createSessionManager(connection, sdk);
+    mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    // Turn 1 → advertise once.
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "one" }] } as never);
+    // Turn 2 with an in-place rewind → recreates the query (2nd spawn) but must NOT re-advertise.
+    await mgr.resumeSession({
+      sessionId,
+      cwd: "/tmp",
+      _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
+    } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never);
+    await tick();
+    const ads = frames.filter((f) => f.sessionUpdate === "config_option_update");
+    expect(ads).toHaveLength(1);
   });
 });

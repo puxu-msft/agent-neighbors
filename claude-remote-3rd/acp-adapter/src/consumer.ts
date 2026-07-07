@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { RequestError } from "@agentclientprotocol/sdk";
 import type { PromptResponse } from "@agentclientprotocol/sdk";
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { Pushable } from "./pushable.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { resetTurnScratch, type SessionState } from "./reducer/state.ts";
@@ -65,6 +66,10 @@ export interface CreateQueryParams {
    *  `system:init` so the owner can update its record for later fork/backfill,
    *  and the runtime can resume by the reconciled id on recreation. */
   onSessionId?: (id: string) => void;
+  /** Phase E: forward the available model list from the first query's
+   *  `initializationResult()` (known only after the first spawn, D6) so the manager
+   *  can advertise the "model" config option late (A2 advertise-after-first-init). */
+  onModelsAvailable?: (models: ModelInfo[]) => void;
 }
 
 /**
@@ -112,6 +117,9 @@ export interface SessionRuntimeDeps {
   /** Called when the owner should reconcile the SDK-reported `session_id` (for
    *  later fork/backfill). */
   onSessionId?: (id: string) => void;
+  /** Called with the available model list once the first query initializes (Phase E
+   *  A2: late model advertisement — the list is known only after the first spawn, D6). */
+  onModelsAvailable?: (models: ModelInfo[]) => void;
   /** Called when the session is evicted (process death) so the owner drops it. */
   onEvicted?: () => void;
   /** Test seam: shrink the force-cancel grace so the backstop is assertable. */
@@ -171,6 +179,11 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
    *  recreation never reverts to a stale value); passed as `options.model` at every
    *  `createQuery` (first create + recreation). Undefined → the SDK default. */
   let currentModel: string | undefined;
+  /** True once the model list has been forwarded (A2 late advertisement) — set on the
+   *  FIRST spawn of this runtime regardless of brand-new-vs-adopted, so a recreation
+   *  (in-place rewind) does not re-advertise. Decoupled from `firstCreate` (which is
+   *  false for adopted sessions → would never advertise on reconnect). */
+  let modelsForwarded = false;
   /** Results to skip (don't attribute to any turn) — a cancelled turn's SDK work
    *  still emits a terminal `result` after the turn settled "cancelled"; that
    *  orphan must never promote/settle a LATER turn (review CRITICAL-1). One is
@@ -486,6 +499,12 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
    *  after the first call, so every later create (recreation) resumes. */
   async function startQuery(resumeSessionAt: string | undefined): Promise<void> {
     cancelController = new AbortController();
+    // Forward the model list only on the FIRST spawn OF THIS RUNTIME (A2 late
+    // advertisement), whether the session is brand-new OR adopted (resume/fork/load) —
+    // do NOT tie this to `firstCreate` (which is false for adopted sessions, so tying
+    // it there would never advertise on a reconnect). A recreation (in-place rewind)
+    // re-inits the same model set, so re-advertising would be redundant noise.
+    const forwardModels = !modelsForwarded;
     const q = await createQuery({
       input,
       cwd,
@@ -501,8 +520,10 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         reconciledSessionId = id;
         deps.onSessionId?.(id);
       },
+      onModelsAvailable: forwardModels ? deps.onModelsAvailable : undefined,
     });
     firstCreate = false;
+    modelsForwarded = true; // set after a successful spawn (symmetry with firstCreate)
     query = q;
     consumer = runConsumer(q);
     void consumer.catch(() => {});

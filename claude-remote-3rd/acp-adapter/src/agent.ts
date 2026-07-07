@@ -34,6 +34,9 @@ export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultA
     initialize(params: InitializeRequest): InitializeResponse {
       // Surface the client's advertised fs capability as client tools (editor_read_file/_write_file).
       registerAcpClientTools(clientTools, connection as unknown as Partial<FsCapableConnection>, params.clientCapabilities as AcpClientCapabilities | undefined);
+      // Phase E: record whether the client supports session config options so the
+      // manager knows whether to advertise the "model" config option late.
+      sessions.noteClientCapabilities(params.clientCapabilities);
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: AGENT_NAME, version: AGENT_VERSION },
@@ -56,6 +59,8 @@ export function createAgent(connection: TurnConnection, sdk: AgentSdk = defaultA
     loadSession: sessions.loadSession,
     resumeSession: sessions.resumeSession,
     unstable_forkSession: sessions.unstable_forkSession,
+    // Phase E: model selection via the ACP session config-option surface (@experimental).
+    setSessionConfigOption: sessions.setSessionConfigOption,
     // Tear down every live session when the connection closes (subprocess cleanup).
     dispose: sessions.dispose,
   };
