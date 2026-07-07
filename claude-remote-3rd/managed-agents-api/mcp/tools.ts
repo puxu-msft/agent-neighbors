@@ -50,7 +50,11 @@ export type MaTool = {
 // createAgent/createEnvironment/createSession reuse the SAME store/engine paths the /v1 routes use
 // (no duplicated writes). `serverCwd` is the spawn_peer default cwd (the server's process.cwd()).
 export type MaEngineCtx = {
-  listSessions: (query: { status?: string; limit?: number; page?: number }) => SessionObj[];
+  // `filter` (S5 P3-m2) is an optional per-session predicate applied AFTER the status filter and BEFORE the
+  // page slice, so the list_sessions tool's owner/tree filter runs over the FULL status-filtered store set
+  // (not just the first `limit` rows) — a caller's owned session past store-row 1000 stays visible. Absent →
+  // no extra filtering (the /v1 paging path).
+  listSessions: (query: { status?: string; limit?: number; page?: number; filter?: (s: SessionObj) => boolean }) => SessionObj[];
   createAgent: (body: Record<string, unknown>) => AgentObj;
   createEnvironment: (body: Record<string, unknown>) => EnvObj;
   // S5 P2 — `opts` is the TRUSTED (never-wire) create-side switch the MCP tool supplies: `callbackCapable`
@@ -159,11 +163,12 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           const page = typeof a.page === "number" && a.page > 0 ? a.page : 0;
           // S5 P3 drive-scope: a WORKER caller sees its WHOLE tree (every session with treeIdOf === its
           // treeId); an OPERATOR caller (or an unidentified call) sees its per-connection operator-conn set
-          // (S4). Owner/tree-filter FIRST (over the full status-filtered set, capped at the engine's 1000 =
-          // maxSessions bound), THEN page — so a page reflects the caller's OWN slice, not the global set.
+          // (S4). Pass `inScope` to the engine so the owner/tree filter runs over the FULL status-filtered
+          // store set BEFORE the page slice (P3-m2) — a caller's owned session past store-row 1000 stays
+          // visible; the returned PAGE is then the caller's OWN slice, not a slice of the global set. The
+          // `limit` still caps the RETURNED page at 1000; it's the old candidate-set cap that was the bug.
           const caller = callCtx?.caller;
           const mcpSid = callCtx?.mcpSessionId;
-          const all = ctx.listSessions({ status, limit: 1000, page: 0 });
           const inScope = (s: SessionObj): boolean => {
             if (caller?.kind === "worker") {
               const tid = ctx.treeIdOf?.(s.id);
@@ -173,8 +178,7 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
             const owner = ctx.ownership.ownerOf(s.id);
             return !!owner && owner.model === "operator-conn" && owner.mcpSessionId === mcpSid;
           };
-          const mine = all.filter(inScope);
-          const data = mine.slice(page * limit, page * limit + limit);
+          const data = ctx.listSessions({ status, limit, page, filter: inScope });
           // richest-context-flow: hand the client the FULL session objects, not a
           // trimmed projection — it decides what it needs downstream.
           return text(JSON.stringify({ data }, null, 2));

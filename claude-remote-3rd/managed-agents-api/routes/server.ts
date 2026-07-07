@@ -233,14 +233,18 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // mintEnvironment; createSession is the extracted createSessionInternal engine fn) + serverCwd (the
   // spawn_peer default cwd). Those create fns are defined LATER in this scope (const); the ctx methods
   // are arrows invoked at REQUEST time, so they resolve the initialized bindings (never a TDZ hit).
-  // listSessions applies the status filter + paging engine-side, mirroring /v1/sessions paging.
+  // listSessions applies the status filter + the tool's owner/tree `filter` + paging engine-side, mirroring
+  // /v1/sessions paging. The optional `filter` (S5 P3-m2) runs AFTER the status filter and BEFORE the slice,
+  // so the list_sessions tool's owner-filter covers the FULL status-filtered store set (not just the first
+  // `limit` rows) — a caller's owned session past store-row 1000 stays listable.
   const mcpFace = buildMcpFace({
-    listSessions: ({ status, limit, page }) => {
+    listSessions: ({ status, limit, page, filter }) => {
       const all = store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 });
       const filtered = status ? all.filter((s) => s.status === status) : all;
+      const scoped = filter ? filtered.filter(filter) : filtered;
       const l = Number.isFinite(limit) && (limit as number) > 0 ? Math.min(limit as number, MAX_LIMIT) : 100;
       const pg = Number.isFinite(page) && (page as number) > 0 ? (page as number) : 0;
-      return filtered.slice(pg * l, pg * l + l);
+      return scoped.slice(pg * l, pg * l + l);
     },
     createAgent: (b) => mintAgent(b),
     createEnvironment: (b) => mintEnvironment(b),
