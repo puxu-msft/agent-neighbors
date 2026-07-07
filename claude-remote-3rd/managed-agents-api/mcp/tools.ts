@@ -18,6 +18,7 @@
 import type { SessionObj, AgentObj, EnvObj, MaEvent, InboundEvent, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import type { Ownership } from "./ownership";
 import type { Quota } from "./quota";
+import { resolveMaxDepth, depthCheck } from "./depth";
 
 // A plain param spec — server.ts's paramsToZodShape maps it to a zod field. `type` covers
 // string/number/object/array; an `enum` narrows a string field to a fixed set.
@@ -208,6 +209,16 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
             ? `[spawn_peer denied] per-connection spawn quota reached (MA_MCP_SPAWN_QUOTA_PER_CONN); this connection already holds its budget of concurrent peers — terminate one before spawning another`
             : `[spawn_peer denied] global spawn quota reached (MA_MCP_SPAWN_QUOTA); the backend is at its concurrent-peer ceiling — retry once some peers terminate`);
         }
+        // F15 depth enforcement (INERT in S4): an external client's incoming depth is ALWAYS 0 (no callback
+        // threads a parent depth yet — that's S5), so this never rejects here and childDepth is always 1.
+        // The check + the MA_MCP_SPAWN_DEPTH env seam land NOW; S5 makes it live by supplying a non-zero
+        // incoming depth from the in-worker spawn_peer callback. Reject BEFORE any mint (release the slot).
+        const incomingDepth = 0; // S4: no callback supplies a parent depth → external depth is 0
+        const depth = depthCheck(incomingDepth, resolveMaxDepth());
+        if (!depth.ok) {
+          ctx.quota.rollback(mcpSid); // no slot leak — the reservation never became a session
+          return text(`[spawn_peer denied] max spawn depth ${depth.max} exceeded (MA_MCP_MAX_DEPTH)`);
+        }
         try {
           // 1) Auto-mint a throwaway PERMISSIVE agent (given fields, else permissive defaults).
           const agentBody: Record<string, unknown> = { name: "mcp-peer" };
@@ -234,8 +245,9 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           };
           const env = ctx.createEnvironment({ name: "mcp-peer-env", config });
 
-          // 3) Spawn the cloud peer through the SHARED engine fn (same path as POST /v1/sessions).
-          const result = await ctx.createSession({ agent: agent.id, environment_id: env.id });
+          // 3) Spawn the cloud peer through the SHARED engine fn (same path as POST /v1/sessions). Thread
+          //    the child's spawn depth (F15) so the worker env carries MA_MCP_SPAWN_DEPTH (inert in S4).
+          const result = await ctx.createSession({ agent: agent.id, environment_id: env.id, spawn_depth: depth.childDepth });
           if (!result.ok) {
             ctx.quota.rollback(mcpSid); // F4: no slot leak — the reservation never became a session
             return text(`[spawn_peer failed] ${result.status} ${result.type}: ${result.message}`);

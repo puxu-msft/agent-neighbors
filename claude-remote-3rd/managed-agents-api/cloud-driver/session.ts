@@ -37,6 +37,11 @@ export type SessionOpts = {
    *  FRESH (`--session-id <same id>`) + emits an observable session.reawaken_fresh, NEVER silently
    *  pretending continuity. Any OTHER nonzero exit → normal fail(). Absent → all nonzero exits fail(). */
   onResumeMiss?: () => void;
+  /** S4 P4 (F15) spawn-depth env seam: when present, injected as `MA_MCP_SPAWN_DEPTH=<n>` into the child's
+   *  worker env (guarded like identity/configDir — set only when present). This is the value S5's in-worker
+   *  spawn_peer callback reads back + forwards as ITS incoming depth. Inert in S4 (external depth is always
+   *  0 → this is always 1, and nothing in-worker reads it yet). Rides in the ENV only — never a SessionObj field. */
+  spawnDepth?: number;
 };
 
 /** The stderr signature real claude prints on a `--resume` of a missing/purged transcript (H5-measured:
@@ -93,6 +98,9 @@ export class Session {
     // CLAUDE_CONFIG_DIR override (isolated/allowlist modes, resolved by the server): thread it in only
     // when present so inherit mode leaves the child on the server's ~/.claude (or an inherited value).
     if (this.opts.configDir) env.CLAUDE_CONFIG_DIR = this.opts.configDir;
+    // S4 P4 (F15) spawn-depth: inject the child's depth so S5's in-worker spawn_peer callback can read it
+    // back + forward. Guarded like the above — set only when threaded. Inert in S4 (always 1, unread).
+    if (this.opts.spawnDepth != null) env.MA_MCP_SPAWN_DEPTH = String(this.opts.spawnDepth);
     // stderr: default "inherit" (byte-equivalent create path). captureStderr opts into "pipe" so the
     // reawaken path (Task 4) can read the child's stderr and match a --resume miss after a nonzero exit.
     const stderr: "pipe" | "inherit" = this.opts.captureStderr ? "pipe" : "inherit";

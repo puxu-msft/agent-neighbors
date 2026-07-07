@@ -501,6 +501,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     resume: boolean;                  // false = create (--session-id), true = reawaken (--resume)
     captureStderr?: boolean;          // S2 A3f: only the reawaken spawn pipes stderr (to match a --resume miss)
     onResumeMiss?: () => void;        // S2 A3f: reawaken passes the fresh-fallback hook (see reawaken)
+    spawnDepth?: number;              // S4 P4 (F15): the child's MA_MCP_SPAWN_DEPTH env (set only on the spawn_peer path; inert in S4)
   }): void => {
     const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
     const mcpDir = opts.dataDir ?? tmpdir();
@@ -530,7 +531,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const onTeardown = mcpConfigPath !== undefined
       ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
       : undefined;
-    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss });
+    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, spawnDepth: args.spawnDepth });
     session.start();
     live.set(id, { kind: "cloud", session, subscribers });
     claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
@@ -692,6 +693,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // effect (no id-counter bump, no persisted stub).
     const cfg = (env.config ?? {}) as EnvConfig;
     const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
+    // S4 P4 (F15): spawn_peer threads the child's depth via b.spawn_depth (cloud only). A /v1 create omits
+    // it → undefined → no MA_MCP_SPAWN_DEPTH injected. Rides in the worker ENV only, never a SessionObj field.
+    const spawnDepth = isCloud && typeof b.spawn_depth === "number" ? b.spawn_depth : undefined;
     let claudeSessionId: string | undefined;
     let workerMode: WorkerConfigMode | undefined;
     let workerConfigDir: string | undefined;
@@ -787,7 +791,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
     // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity), arm
     // idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above.
-    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false });
+    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, spawnDepth });
     return { ok: true, session: obj };
   };
 

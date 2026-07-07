@@ -19,6 +19,7 @@ rl.on("line", (raw) => {
     CLAUDE_CODE_REMOTE_SESSION_ID: process.env.CLAUDE_CODE_REMOTE_SESSION_ID,
     CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE: process.env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE,
     CLAUDE_CODE_REMOTE: process.env.CLAUDE_CODE_REMOTE,
+    MA_MCP_SPAWN_DEPTH: process.env.MA_MCP_SPAWN_DEPTH,
   });
   const assistant = {
     type: "assistant",
