@@ -9,6 +9,28 @@
 
 ## Current state / 当前状态
 
+> **✅ SHIPPED — Phases B, C, and D are DONE and on `main` (commit `dcb2912`).** The long-lived
+> per-session `query()` + streaming consumer is wired into `prompt`/`cancel` (LOCAL backend);
+> Managed-Agents keeps its per-turn model behind an `ExecutionBackend` seam; in-place rewind runs via
+> quiesce+recreation (Phase D was folded into the cutover — recreation is a prerequisite for a green
+> cutover, since in-place rewind is a shipped feature); `dispose()`→teardown-all wires on
+> `connection.closed`. `bun test` green (190 pass, per-file coverage ≥80%), typecheck + lint clean,
+> `reduce.ts` verbatim; verified by the D-C real-`claude` gate (`scenarios/dc-smoke.ts`). The concrete
+> cutover design + two adversarial-review rounds + the D-C result live in
+> [`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md) (the as-built record).
+> **Only Phase E remains deferred** (full FIFO prompt-queueing + orphan-handling +
+> `setModel`/`interrupt`/`rewindFiles` surface + checkpointing opt-in). The paste-ready block below is
+> now HISTORICAL (it targeted the C-start hand-off).
+>
+> **✅ 已交付——Phase B/C/D 完成、在 `main`(提交 `dcb2912`)。** 长命 per-session `query()` + 流式
+> consumer 已接进 `prompt`/`cancel`(LOCAL 后端);Managed-Agents 经 `ExecutionBackend` 接缝保留 per-turn
+> 模型;in-place rewind 走 quiesce+重建(Phase D 并入切换——recreation 是绿色切换的前置,因 in-place
+> rewind 是已交付特性);`dispose()`→teardown 全部 接在 `connection.closed`。`bun test` 绿(190 pass、每文件
+> 覆盖率 ≥80%)、typecheck + lint 净、`reduce.ts` 逐字未动;经 D-C 真-`claude` 门(`scenarios/dc-smoke.ts`)
+> 核验。切换设计 + 两轮对抗复审 + D-C 结果见
+> [`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md)(as-built 记录)。**仅
+> Phase E 推迟**。下面 paste-ready 块现为**历史**(它面向 C-起点交接)。
+
 **Phase A is DONE and on `main`** (commit `2810205`): the rich per-session `MessageIndex` (records
 ALL ids — user + assistant uuids, role-tagged, in order, from `getSessionMessages`) is shipped in the
 CURRENT per-prompt model, zero behaviour change, 118 tests green, mutation-verified. Phases **B–E (the

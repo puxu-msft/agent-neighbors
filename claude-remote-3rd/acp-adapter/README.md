@@ -209,11 +209,17 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 > [`docs/gap-8-rewind-fork.md`](docs/gap-8-rewind-fork.md). The reference helper decodes usage, both
 > event channels, structured content, and the subagent tag.
 
-> **In progress — long-lived per-session query refactor** (extend `query()` to session granularity +
-> record all message ids; the live `Query` handle + v2 server-mode foundation). Phase A (a rich
-> per-session message-id index in the current model) is shipped; Phases B–E (the consumer rewrite)
-> remain — approved plan: [`docs/long-lived-query-plan.md`](docs/long-lived-query-plan.md); a fresh
-> session continues from [`docs/long-lived-query-kickoff.md`](docs/long-lived-query-kickoff.md).
+> **Shipped — long-lived per-session query** (extend `query()` to session granularity + record all
+> message ids; the live `Query` handle + v2 server-mode foundation). The LOCAL backend now runs ONE
+> long-lived `query()` per session drained by a streaming consumer; prompts push onto a `Pushable` and
+> await their turn's settle; cancel via interrupt + a 30s backstop; in-place rewind via
+> quiesce+recreation; `dispose()`→teardown-all on connection close. Managed-Agents keeps its per-turn
+> model behind an `ExecutionBackend` seam. Phases A–D done (commits `2810205`, `f96b6f4`, `bbb5e92`,
+> `dcb2912`); **Phase E deferred** (FIFO prompt-queueing + `setModel`/`interrupt`/`rewindFiles` surface
+> + checkpointing opt-in). Design + as-built:
+> [`docs/long-lived-query-plan.md`](docs/long-lived-query-plan.md) (plan-of-record) +
+> [`docs/long-lived-query-phase-c-cutover.md`](docs/long-lived-query-phase-c-cutover.md) (cutover
+> design + review log).
 
 > Stage-1 scope notes (carried forward): the leading `available_commands_update` (a session-setup
 > frame whose descriptions aren't on the SDK wire) and the PostToolUse hook-diff `tool_call_update`

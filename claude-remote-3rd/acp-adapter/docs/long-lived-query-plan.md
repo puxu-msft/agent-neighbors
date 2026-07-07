@@ -173,6 +173,14 @@ multi-connection server — it would kill other sessions). `reducer/state.ts`: a
 
 ## Phasing — suite green at each step / 阶段:每步都绿
 
+> **STATUS (as-built): A ✅ (`2810205`) · B ✅ (`f96b6f4` prewarm, `bbb5e92` consumer) · C+D ✅ (`dcb2912`) · E deferred.**
+> Phase D (in-place rewind via quiesce+recreation) was FOLDED INTO the Phase-C cutover — recreation is a
+> prerequisite for a green cutover because in-place rewind is a shipped feature that must not regress
+> (see [`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md) Decision 5 + the
+> round-2/3/4 review logs for the as-built + the MA-coexistence `ExecutionBackend` seam the plan
+> predated). 阶段 D(quiesce+重建的 in-place rewind)**并入** Phase-C 切换——recreation 是绿色切换的前置
+> (in-place rewind 是不可回归的已交付特性);as-built + MA 共存的 `ExecutionBackend` 接缝见切换文档。
+
 - **A** — index enrichment only (add `MessageIndex` alongside `messageIdToUuid` in the *current* model
   + replay; maintain an incremental assistant-uuid projection so `resolveRewindUuid` keeps its
   `ReadonlyMap<string,string>` signature — see C4). **B** — build the FULL consumer
