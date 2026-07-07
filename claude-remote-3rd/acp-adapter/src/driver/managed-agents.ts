@@ -59,7 +59,7 @@ export function createManagedAgentsDriver(cfg: BackendConfig, opts: { clientTool
     for (const id of eventIds) {
       const tool = toolUses.get(id);
       if (!tool) continue; // no tool info for this id — can't resolve; skip defensively
-      let result: "allow" | "deny" = "deny";
+      let result: "allow" | "deny";
       let denyMessage: string | undefined;
       try {
         const decision = (await params.resolvePermission(tool.name, tool.input, { toolUseID: id } as never)) as
