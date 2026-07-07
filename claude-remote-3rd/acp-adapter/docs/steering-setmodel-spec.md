@@ -44,6 +44,13 @@ A mid-turn push yields **2 echoes but sometimes only 1 `result`** (steer/merge) 
 - **FIFO case is already correct** via the existing echo→activate + result→settle machinery: turn-1 settles at result-1 (no active turn when echo-2 arrives → activate turn-2 → result-2 settles it). Two clean results.
   **FIFO 已正确**:turn-1 在 result-1 settle,echo-2 到时无 active turn → 激活 turn-2 → result-2 settle。两个干净结果。
 
+**Two accepted contract warts (self-review B1/B2 — state them, don't hide them):**
+**两个已接受的契约瑕疵(自审 B1/B2,显式声明):**
+- **B1 — prompt-1's settle is client-UNPREDICTABLE.** The SAME client action (2nd prompt while busy) settles prompt-1 as `end_turn` (FIFO/atomic turn) OR `cancelled`+steered (merge/tool turn), depending on whether `claude` was mid-tool-use — the client cannot predict which (inherent to the SDK, per PoC). Accepted; the client guidance (README) MUST tell clients an early prompt can settle either way.
+  同一客户端动作按 claude 是否在 tool 边界产生不同 settle,客户端无法预测(SDK 固有);接受,但客户端文档须说明。
+- **B2 — merged usage is over-attributed to the superseding turn.** The single merged `result`'s usage includes prompt-1's partial work (e.g. PoC #2's `Write(step1)` tokens), all billed to the superseding turn; the superseded turn reports none. Accepted rule: "merged usage is attributed to the turn that owns the `result`." No per-turn split is available. Document it.
+  合并 result 的用量含 prompt-1 的部分工作,全归取代者;被取代轮不报。接受规则:「合并用量归拥有 result 的轮」;无法拆分。文档化。
+
 ## Consumer changes / consumer 改动
 
 The Phase-B consumer already has the substrate (a `turnQueue`, echo-driven `activateTurn`, `settleActive`); it was deliberately gated to one turn by D3, with cross-turn handoff called out as Phase E ([`long-lived-query-kickoff.md`](long-lived-query-kickoff.md)). Phase E:
@@ -53,10 +60,22 @@ Phase-B consumer 已有底座(`turnQueue`、echo 驱动 `activateTurn`、`settle
    忙时 `submit` → push 不拒;入队 Turn、push 到活 `input`;去掉/放松 busy 闸。
 2. **On a new echo activating a turn while a DIFFERENT turn is active+unsettled → settle the previous active turn `cancelled` + `_meta.claudeCode.steered` FIRST, then activate the new turn.** (Today `activateTurn` silently switches `activeTurn`, stranding the previous — the exact hang the contract closes.)
    新 echo 激活某轮而另一轮 active+未结 → **先**把前一 active 轮 settle `cancelled`+`_meta.steered`,**再**激活新轮。
-3. **Re-examine orphan bookkeeping under multi-turn** — the Phase-B `pendingOrphanResults` / `cancelledResultSeen` logic assumed single-in-flight; the cross-turn interleavings (cancel a queued turn, then a steer, then a result) must be re-verified with adversarial fake interleavings (the Phase-B notes flagged "an orphan after the next turn's echo is Phase E").
-   多轮下重审 orphan 记账 —— Phase-B 逻辑假设单轮在飞;跨轮交错须用对抗 fake 重验。
+3. **Multi-turn turn-state machine + orphan CORE is a REWRITE CANDIDATE, not a re-verify (self-review A1 — the hardest, highest-risk part).** The Phase-B orphan machinery (`pendingOrphanResults`, `cancelledResultSeen`) was built for EXACTLY ONE in-flight turn (its kickoff says "an orphan after the next turn's echo is provably-unreachable [serialized] and is explicitly Phase E"). Phase E makes it reachable. Planning MUST first define an explicit turn-state machine — `queued → active → settled(end_turn | cancelled | steered)`; a `result` has exactly one owner (the active turn); an **orphan = a result with no owner** — and re-derive the orphan rules from it. Undefined interleavings to pin: cancel a QUEUED (not-yet-activated) turn while an earlier turn runs; steer then cancel the steering turn; a stray result after a merge. Budget the orphan core as a partial rewrite, prove with adversarial fake interleavings + the D-E real gate.
+   **多轮 turn 状态机 + orphan 核心是重写候选、非重验(自审 A1,最难最险)。** Phase-B orphan 机制是为**单轮在飞**造的;Phase E 让跨轮可达。规划须先定义显式 turn 状态机(`queued→active→settled(end_turn|cancelled|steered)`;一个 result 恰一 owner;**orphan=无 owner 的 result**),据此重推 orphan 规则。待钉交错:在飞时 cancel 排队轮、steer 后 cancel steer 轮、合并后的 stray result。按部分重写预算,用对抗 fake + D-E 真门证。
 4. **`applyReduceResult` for the superseded turn:** the merged interaction's frames still flow (the steer's assistant output reaches the client); only the earlier `prompt()` deferred settles `cancelled`. No frames are dropped.
    被取代轮的帧照常流(steer 的助手输出到达客户端);只是前一个 `prompt()` deferred settle `cancelled`,不丢帧。
+
+## Server coexistence — corrected (was DE-5, self-review A3) / server 共存(已修正)
+
+**There is NO server-level "reject a 2nd prompt" test to reconcile** (a self-review correction). The reject-a-2nd-prompt-while-busy behavior lives in the **consumer's D3** — tested by `test/consumer.test.ts:528` ("D3 serialize: a second concurrent submit rejects busy") — code shipped in Phase C, which Phase E legitimately owns and changes. The server registry's `markActive` (`test/server-registry.test.ts:70`) tracks busy for **eviction safety** (don't evict an in-flight session), NOT prompt rejection; cross-connection safety is `registry.claim` (`:8`), untouched by steer.
+**不存在**要协调的 server 级「拒第二 prompt」测试(自审修正)。忙时拒第二 prompt 在 **consumer 的 D3**(`consumer.test.ts:528`),是 Phase C 交付、Phase E 合法改的代码。registry 的 `markActive` 是**驱逐安全**、非拒 prompt;跨连接安全是 `registry.claim`,steer 不碰。
+
+So the real requirements are:
+故真实要求是:
+- **(1)** Rewrite the within-connection reject test (`consumer.test.ts:528`) to the steer/queue semantics. It is MY code, not a foreign server test.
+- **(2)** **A queued / steered turn must keep the session `markActive(true)`** so the registry does not evict it mid-steer/mid-queue. `runtime.isBusy()` already counts queued turns; the manager must reflect that into `registry.markActive` (verify the wiring — the server marks active around a prompt; ensure "busy" spans the whole queue, not just the head turn).
+- **(3)** **Cross-connection is already safe + unchanged:** `registry.claim` blocks a 2nd connection from adopting an owned `sessionId`, so a concurrent prompt can only ever reach the SAME manager (same connection) — steering is inherently within-owner. Multi-connection reject is preserved for free.
+- **(4)** Still coordinate file-level on `session.ts`/`consumer.ts` with the ACTIVE server-mode session (server Phase 3/4 in flight as of 2026-07-07) — small-increment pathspec commits, announce the shared-file edits. This is file-coordination, not test-reconciliation.
 
 ## setModel surface / setModel 面
 
@@ -65,22 +84,27 @@ Expose via the ACP-standard **`SetSessionConfigOptionRequest`** (`session/set_se
 
 - **`LongLivedQuery`** gains `setModel(model?: string): Promise<void>`; the local factory delegates to the SDK query; the fake stubs it.
   `LongLivedQuery` 增 `setModel`;local factory 委托 SDK query;fake 桩它。
-- **`SessionRuntime`** gains `setModel(model: string)`; a husk (queryClosed) rejects; if no query yet (never prompted) → hold as a pending model applied at first `createQuery` (or reject — decide in planning).
-  `SessionRuntime` 增 `setModel`;husk 拒;尚无 query 时暂存待首建应用(或拒——规划时定)。
-- **The manager** advertises the "model" option (from the captured `initializationResult().models`) in session capabilities + handles `setSessionConfigOption`. Advertising requires threading the model list out of the factory's `initializationResult()` (currently discarded) — a small plumb.
-  manager 广告 "model" 项 + 处理 `setSessionConfigOption`;广告需把 model list 从 factory 的 `initializationResult()` 引出(现被丢弃)——小铺线。
+- **`SessionRuntime`** gains `setModel(model: string)`; a husk (queryClosed) rejects.
+  `SessionRuntime` 增 `setModel`;husk 拒。
+- **The manager** advertises the "model" option + handles `setSessionConfigOption`. Advertising requires the model list from the factory's `initializationResult()` (currently discarded) — a small plumb.
+  manager 广告 "model" 项 + 处理 `setSessionConfigOption`;需把 model list 从 factory 的 `initializationResult()` 引出——小铺线。
 - **ACP capability gating:** only advertise the config option if the client supports session config options (`SessionConfigOptionsCapabilities`); neutral clients unaffected.
   仅当客户端支持 session config options 才广告;中立客户端不受影响。
 
-## Server coexistence (COORDINATION REQUIRED) / server 共存(须协调)
+### A2 — availableModels advertisement vs D6 lazy spawn (open decision) / 模型广告 与 D6 惰性 spawn(待决)
 
-The server plan §9 lists "same-session concurrent writes (server MUST **reject** a 2nd prompt on a busy session — a tested behaviour)" as a boundary. Steering **changes that within-connection behavior** from reject to push/steer. Resolution to reconcile with the server owner BEFORE implementation:
-server 计划 §9 把「同 session 并发写:server **必须拒绝**忙 session 的第 2 个 prompt(已测行为)」列为边界。steer **改的正是这个连接内行为**(拒 → push/steer)。实现前须与 server owner 协调的解法:
+`initializationResult().models` is known only at the **first** `createQuery`, which D6 defers to the **first prompt** (no subprocess before). ACP config options are normally advertised at `initialize`/`newSession` — before any prompt. So at session-open we do NOT know the model list. Options:
+`initializationResult().models` 只在**首次** `createQuery`(D6 推到首 prompt)才有;ACP 配置项通常在 `newSession`(任何 prompt 前)广告。故会话打开时不知道模型列表。选项:
+- **(a) advertise-after-first-init (LEAN)** — emit a `ConfigOptionUpdate` once the first query initializes; the "model" option is absent until the first turn. Preserves D6, honest.
+- **(b) eager-spawn** — spawn at `newSession` to read the models. Breaks D6 + sync `newSession`.
+- **(c) config/static list** — advertise a configured list; validate at set time against live models.
+**Decision:** pin in planning; my lean is **(a)**. `setModel` before the first prompt then falls to B3 below.
+**决策**:规划钉;倾向 (a)。首 prompt 前 setModel 见下 B3。
 
-- **Split the "busy" gate by origin.** A concurrent prompt from a DIFFERENT connection is still rejected (multi-connection safety — the registry's single-owner claim already blocks a 2nd connection from even resuming the id). A concurrent prompt from the OWNING connection (same manager) is a STEER (push). So the server's multi-connection safety is preserved; only the *within-connection* D3 reject becomes steer.
-  **按来源拆「busy」闸。** 不同连接的并发 prompt 仍拒(多连接安全——registry 单-owner claim 已挡第 2 连接 resume);**同一(owning)连接**的并发 prompt 是 STEER(push)。server 多连接安全不变,只有连接内 D3 拒变 steer。
-- **Verify what the server test actually asserts** (within- vs cross-connection) and update it to the steer semantics if it asserts the within-connection reject. This is the one cross-file seam; treat as a coordination point (the server front-end is recently-built, possibly still active). **Do not silently flip a server-tested behavior — reconcile first.**
-  **核实 server 测试到底断言什么**(连接内 vs 跨连接),若断言连接内拒则更新到 steer 语义。这是唯一跨件缝、作协调点。**别静默翻转 server 已测行为——先协调。**
+### B3 — setModel timing (open decision) / setModel 时序(待决)
+- **Before first prompt** (no query yet): **hold pending** (LEAN), applied as `options.model` at the first `createQuery`, so a client can pick a model before prompting; OR reject.
+- **Mid-turn:** `query.setModel()` on a live query — apply to the query (affects the NEXT turn); document that the CURRENT turn is unaffected. Interaction with an in-flight steer: setModel does not settle/alter turns, only the model for subsequent turns.
+- **首 prompt 前**:暂存待首建应用(倾向)或拒。**轮中**:作用于 query(影响下一轮),当前轮不受影响;与在飞 steer 无 settle 交互。
 
 ## Test seam / 测试缝
 
@@ -98,13 +122,26 @@ Against the programmable fake (extend `test/consumer.test.ts`'s `FakeQuery`; the
 - **D-E real-`claude` gate** (like D-C): one real steer (tool-turn) → assert 1 merged result + the earlier prompt settled cancelled+steered; one real FIFO (atomic-turn) → 2 results. `scenarios/steer-poc*.ts` are the seed. NOT in CI.
   D-E 真-`claude` 门:一次真 steer(tool 轮)→ 1 合并 result + 前 prompt cancelled+steered;一次真 FIFO(原子轮)→ 2 result。`scenarios/steer-poc*.ts` 为种子。不入 CI。
 
+### Assumptions to re-verify + details to pin (self-review C/D) / 待验假设 + 待钉细节
+
+- **C1 — echo-vs-result ordering is the load-bearing distinguisher.** The contract hinges on a later echo arriving strictly before/after the earlier `result`. Re-verify no ambiguous interleave (reason from the SDK's single ordered FIFO stream, or a targeted PoC). The rule "a turn is steered only if a NEW echo activates it while the prior turn is active-unsettled" is already race-safe IF no `result` can be mis-ordered after the next echo — confirm.
+  C1:判别子依赖 SDK 单条有序流,再核实无歧义交错。
+- **C2 — fake fidelity (oracle risk).** The fake must replay PoC #2's real shape: assistant + `tool_use` + `tool_result` (turn-1 partial) → THEN the steer echo → assistant(steer) → one `result`. A too-simple fake (echo-2 immediately) is self-consistent, not an oracle ([[self-consistent-needs-independent-oracle]]); the D-E real gate is the backstop.
+  C2:fake 须复现 PoC 的部分-turn1-然后-steer 形状,否则自洽非 oracle;D-E 真门兜底。
+- **C3 — steer × in-place-rewind recreation.** Define a 2nd prompt (steer) arriving DURING a quiescing `recreateQuery` (input is being ended+swapped): likely drain/reject the queue before recreation, or disallow steer during recreation. Undefined today.
+  C3:重建期间到达的 steer 与 input 交换的竞争须定义。
+- **D1 — `_meta.claudeCode.steered` shape** in `meta-schema.ts`: `{ steered: true; byPromptUuid?: string; bySessionMessageId?: string }` (the superseding turn's id, to link them) + a decode helper + a test.
+  D1:`_meta.claudeCode.steered` 形状 + decode helper + 测试。
+- **D2 — `resetTurnScratch` on a MID-TURN activation (steer).** The C3 allowlist was designed for turn boundaries; verify resetting `accumulated`/`lastAssistant`/`stopReason` while turn-1's frames may be mid-flight doesn't corrupt the merged usage or the streamed-block dedup (`streamedBlocks`/`currentStreamMessageId` correctly NOT reset). Test it.
+  D2:steer 的 mid-turn 激活上 `resetTurnScratch` 需验不破坏合并用量/去重。
+
 ## Acceptance criteria / 验收
 
 - A `session/prompt` while busy (same connection) is pushed onto the live input, never `busy`-rejected; steer merges (1 result, earlier turn `cancelled`+`_meta.steered`) and FIFO sequences (2 results) both correct + contract-tested; no `prompt()` deferred ever hangs.
-- `setModel` works via `setSessionConfigOption("model", …)` → `query.setModel`; available models advertised (capability-gated); husk rejects.
-- Server multi-connection reject preserved; the within-connection reject-test reconciled to steer with the server owner.
-- `bun test` green (incl. the new steer/FIFO/setModel contract tests + re-verified orphan interleavings), typecheck + lint clean, per-file ≥80%, `reduce.ts` verbatim; the D-E real-`claude` gate run once before the steer cutover commit. Independent adversarial review to consensus per phase.
-- 忙时(同连接)prompt push 不拒;steer/FIFO 均正确且契约测试;无 deferred 挂起。setModel 经标准面工作、模型广告、husk 拒。server 多连接拒保留;连接内拒测试与 server owner 协调改 steer。门全绿 + D-E 真门一次 + 每阶段对抗复审。
+- `setModel` works via `setSessionConfigOption("model", …)` → `query.setModel`; available models advertised (capability-gated, timing per A2); husk rejects.
+- Cross-connection reject preserved by the registry `claim`; a queued/steered turn keeps the session `markActive(true)` (not evicted mid-steer); the within-connection D3 reject test (`consumer.test.ts:528`, MY code) rewritten to steer.
+- `bun test` green (incl. the new steer/FIFO/setModel contract tests + the re-derived multi-turn orphan interleavings), typecheck + lint clean, per-file ≥80%, `reduce.ts` verbatim; the D-E real-`claude` gate run once before the steer cutover commit. Independent adversarial review to consensus per phase; file-level coordinate on `session.ts`/`consumer.ts` with the active server-mode work.
+- 忙时(同连接)prompt push 不拒;steer/FIFO 均正确且契约测试;无 deferred 挂起。setModel 经标准面工作、模型广告(时序按 A2)、husk 拒。registry claim 保跨连接拒;排队/steer 轮保持 markActive 不被驱逐;连接内 D3 拒测试(我的代码)改 steer。门全绿 + D-E 真门一次 + 每阶段对抗复审 + 与在途 server 工作做文件级协调。
 
 ## Decisions settled (do not relitigate) / 已定决策
 
@@ -112,4 +149,11 @@ Against the programmable fake (extend `test/consumer.test.ts`'s `FakeQuery`; the
 - **DE-2** Superseded turn settles wire `cancelled` + `_meta.claudeCode.steered` (NOT a non-standard `stopReason`); no usage on the superseded turn.
 - **DE-3** setModel via ACP `SetSessionConfigOptionRequest` (stock-parity), not custom `_meta`.
 - **DE-4** rewindFiles + checkpointing OUT (separate follow-up).
-- **DE-5** Server multi-connection reject preserved; only within-connection D3 reject becomes steer — reconcile the server test with its owner before flipping.
+- **DE-5 (corrected)** No server "reject-2nd-prompt" test exists; the within-connection reject is the consumer D3 test (`consumer.test.ts:528`, mine) → rewrite it to steer. Cross-connection reject stays via `registry.claim`; a queued/steered turn must stay `markActive`. File-coordinate on the shared hot files with the active server session.
+
+## Open decisions for planning (self-review, not yet settled) / 规划待决(自审,未定)
+
+- **B3** setModel before first prompt (hold-pending vs reject) + mid-turn semantics — lean: hold-pending applied at first `createQuery`; mid-turn affects the next turn.
+- **B4** A FORCED interrupt-and-redirect entry (e.g. `_meta.claudeCode.interrupt:true` on the 2nd prompt → `query.interrupt()` then push, "stop NOW" without waiting for a tool boundary) — IN Phase E or a follow-up? Push-based alone can feel unresponsive for atomic turns. Decide.
+- **A2** model-advertisement timing (a/b/c) — lean (a) advertise-after-first-init.
+- **B4/A2/B3 未定;A1 的多轮 orphan 状态机在 planning 首先定义。**
