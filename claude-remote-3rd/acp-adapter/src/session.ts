@@ -30,7 +30,7 @@ import {
   type MessageIndex,
   type SessionMessage,
 } from "./reducer/rewind.ts";
-import type { SdkMessage } from "./reducer/types.ts";
+import type { SdkMessage, TurnOutcome } from "./reducer/types.ts";
 import type { ClaudeRequestMeta } from "./meta-schema.ts";
 import {
   applyReduceResult,
@@ -47,6 +47,8 @@ import {
 import type { Driver } from "./driver/types.ts";
 import { createSessionRuntime, type QueryFactory, type SessionRuntime } from "./consumer.ts";
 import type { SessionRegistry } from "./server/registry.ts";
+import { wrapConnection } from "./pipeline/connection.ts";
+import type { Pipeline, TurnContext } from "./pipeline/types.ts";
 
 // The execution-backend seam. Two turn-execution strategies coexist behind ONE session manager
 // (Phase C cutover): the LOCAL backend runs a long-lived per-session query() via a QueryFactory +
@@ -165,6 +167,14 @@ export interface ServerHooks {
   registry?: SessionRegistry;
   /** This connection's id, for registry ownership. Required when `registry` is set. */
   connId?: string;
+  /** Optional governance pipeline (§2): when present with stages, the manager installs
+   *  Seam A (an egress/control decorator over the connection) + Seam B (a per-turn
+   *  lifecycle-emit around `prompt`). Undefined/absent → the manager makes NO pipeline
+   *  calls and uses the raw connection (zero cost, behaviour-preserving). */
+  pipeline?: Pipeline;
+  /** The transport this connection runs on, stamped onto each turn's telemetry context.
+   *  Defaults to "stdio" when absent. */
+  transport?: "stdio" | "ws" | "http";
 }
 
 /**
@@ -241,6 +251,20 @@ function createSessionManagerFor(
   const sessions = new Map<string, Session>();
   const registry = hooks?.registry;
   const connId = hooks?.connId ?? "";
+  /** Governance pipeline (§2), absent by default. When it has stages, Seam A wraps the
+   *  connection and Seam B emits per-turn lifecycle. */
+  const pipeline = hooks?.pipeline;
+  const transport = hooks?.transport ?? "stdio";
+  /** The per-turn telemetry contexts, keyed by sessionId (HIGH-1): ONE connection serves
+   *  many sessions, so the Seam-A decorator selects the active ctx by the frame's
+   *  sessionId. Set in `prompt` (Seam B) at onTurnStart; cleared in the finally with an
+   *  identity guard (a concurrent steer may have already replaced it). */
+  const activeCtx = new Map<string, TurnContext>();
+  /** The connection every egress path uses. When the pipeline has stages it is the
+   *  Seam-A decorator; otherwise the raw connection (zero cost). Used everywhere the
+   *  manager previously referenced `connection` directly. */
+  const conn: TurnConnection =
+    pipeline?.hasStages ? wrapConnection(connection, pipeline, (sid) => activeCtx.get(sid)) : connection;
   /** Phase E: whether the client advertised session config-option support (via
    *  `initialize` → {@link noteClientCapabilities}). Gates the late model
    *  advertisement so a neutral client never receives a `config_option_update`. */
@@ -380,11 +404,11 @@ function createSessionManagerFor(
     const runtime = createSessionRuntime({
       sessionId,
       cwd: session.cwd,
-      connection,
+      connection: conn,
       state: session.state,
       index: session.index,
       createQuery: backend.createQuery,
-      canUseTool: createCanUseTool(connection, sessionId, session.cwd),
+      canUseTool: createCanUseTool(conn, sessionId, session.cwd),
       env: hooks?.envForSession?.(sessionId),
       resume: session.sdkSessionId, // HIGH-1: adopted → resume on first prompt
       onSessionId: (id) => {
@@ -396,7 +420,7 @@ function createSessionManagerFor(
         // opted into config options (neutral clients unaffected).
         session.availableModels = models;
         if (clientSupportsConfigOptions) {
-          void connection
+          void conn
             .sessionUpdate({
               sessionId,
               update: {
@@ -509,14 +533,14 @@ function createSessionManagerFor(
     for (const sm of messages) {
       const userText = userMessageText(sm);
       if (userText !== undefined) {
-        await connection.sessionUpdate({
+        await conn.sessionUpdate({
           sessionId: acpSessionId,
           update: userMessageChunk(userText, messageIdOf(sm)),
         });
         continue;
       }
       const result = reduce(state, sessionMessageToSdk(sm) as SdkMessage);
-      await applyReduceResult(connection, acpSessionId, result);
+      await applyReduceResult(conn, acpSessionId, result);
     }
   }
 
@@ -542,6 +566,20 @@ function createSessionManagerFor(
         rewindArmed ? "control" : "prompt",
         isLongLived,
       ); // sync guard set before any await
+      // Seam B (§2): open the per-turn telemetry context BEFORE the turn, register it for
+      // the Seam-A decorator to tally into (keyed by sessionId, HIGH-1), and fire
+      // onTurnStart. Undefined when no pipeline → NO calls (zero behaviour change).
+      const ctx = pipeline?.hasStages
+        ? pipeline.makeContext({ sessionId: params.sessionId, transport })
+        : undefined;
+      if (ctx) {
+        activeCtx.set(params.sessionId, ctx);
+        await pipeline!.onTurnStart(ctx);
+      }
+      // The manager-level outcome delivered to onTurnSettle. Assigned on every exit — a
+      // normal return sets it from the settle; a throw synthesizes an error outcome
+      // (below) so an error turn still produces a telemetry record (R2-1).
+      let outcome: TurnOutcome | undefined;
       try {
         const text = extractPromptText(
           params.prompt as Array<{ type?: string; text?: string }>,
@@ -571,6 +609,7 @@ function createSessionManagerFor(
                 ? { ...(resumeAt !== undefined ? { resumeAt } : {}), ...(interrupt ? { interrupt: true } : {}) }
                 : undefined;
             const settle = await runtime.submit(text, submitOpts);
+            outcome = settle; // the manager-level TurnOutcome (cost/model/numTurns) for Seam B
             return {
               stopReason: settle.stopReason as PromptResponse["stopReason"],
               usage: settle.usage as PromptResponse["usage"],
@@ -582,7 +621,7 @@ function createSessionManagerFor(
           } catch (err) {
             // A query-creation failure (e.g. resume-not-found) husks the runtime;
             // reclaim it (delete + release the spawn slot/ownership) so it doesn't
-            // hold a ceiling slot as an unusable husk.
+            // hold a ceiling slot as an unusable husk. (LOW-2: preserved inside Seam B.)
             if (registry && session.runtime?.isClosed()) {
               await teardownSession(params.sessionId);
             }
@@ -606,23 +645,47 @@ function createSessionManagerFor(
           sdkSessionId: session.sdkSessionId,
           resumeSessionAt: resumeAt,
           abort,
-          resolvePermission: createCanUseTool(connection, params.sessionId, session.cwd),
+          resolvePermission: createCanUseTool(conn, params.sessionId, session.cwd),
           onSessionId: (id) => {
             session.sdkSessionId = id;
           },
         });
-        const settle = await driveTurn(stream, state, params.sessionId, connection);
+        const settle = await driveTurn(stream, state, params.sessionId, conn);
+        outcome = settle; // TurnSettle is TurnOutcome-compatible (usage present)
         return {
           stopReason: settle.stopReason as PromptResponse["stopReason"],
           usage: settle.usage as PromptResponse["usage"],
         };
+      } catch (err) {
+        // A thrown turn (husk / at-capacity / stream-death) still gets a synthesized error
+        // outcome so onTurnSettle fires with a valid record (R2-1); the ORIGINAL error
+        // propagates unchanged.
+        if (ctx) {
+          outcome = { stopReason: "error", errorKind: err instanceof Error ? err.name : "unknown" };
+        }
+        throw err;
       } finally {
+        // Unconditional cleanup FIRST — must run even if the emit throws (MEDIUM-1), else a
+        // rejecting telemetry hook would wedge the session under D3 serialization.
         release();
         // RC-2: mark idle by SESSION SPAN, not per-prompt. Under a steer TWO prompts
         // run concurrently; the first to finish must NOT mark the session idle while
         // the other turn is still in flight (a mid-steer idle → an eviction victim).
         if (!(session.runtime?.isBusy() ?? false)) {
           registry?.markActive(params.sessionId, false);
+        }
+        // Seam B settle emit — fail-open + guarded so it can NEVER mask the turn error or
+        // block cleanup. Then drop this turn's context with an identity guard: a concurrent
+        // steer may have already replaced the sessionId's active ctx with a newer turn's.
+        if (ctx) {
+          try {
+            await pipeline!.onTurnSettle(ctx, outcome ?? { stopReason: "error", errorKind: "unknown" });
+          } catch (e) {
+            console.error("[claude-acp] telemetry onTurnSettle failed:", e);
+          }
+          if (activeCtx.get(params.sessionId) === ctx) {
+            activeCtx.delete(params.sessionId);
+          }
         }
       }
     },
