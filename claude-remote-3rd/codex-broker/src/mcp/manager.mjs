@@ -3,7 +3,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This is the object the 7 codex_* tools sit on. See
+ * thread each). This is the object the 8 codex_* tools sit on. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -219,28 +219,14 @@ export class McpCodexManager {
     return handle;
   }
 
-  // ---- the 7 tool operations -------------------------------------------------
+  // ---- the 8 tool operations -------------------------------------------------
 
   async start(opts = {}) {
-    const label = opts.label;
     // Client-supplied handle label: a caller may pre-choose the handle id so it is
     // PREDICTABLE — needed for abort recovery (a driver subagent that dies without
     // returning the id) and deterministic re-dispatch of a keep-alive handle. Fail
     // fast on a bad/colliding label BEFORE spawning (no wasted app-server/thread).
-    if (label != null) {
-      if (typeof label !== "string" || !label.trim()) {
-        throw new Error("codex_start: label must be a non-empty string.");
-      }
-      // Light footgun guard: label is an id (Map key + interpolated into the start
-      // receipt), never sent to codex. Reject control chars / newlines / overlong so
-      // it can't garble the receipt or the model's handle echo.
-      if (label.length > 64 || /[\x00-\x1f\x7f]/.test(label)) {
-        throw new Error("codex_start: label must be <=64 chars with no control characters.");
-      }
-      if (this.handles.has(label)) {
-        throw new Error(`codex_start: handle label "${label}" already in use; codex_stop it first or pick another.`);
-      }
-    }
+    this._validateLabelEarly(opts.label);
     // Build + VALIDATE thread options before spawning (buildThreadOptions throws on
     // a bad merged option set, e.g. permissions+sandbox), so a bad request fails
     // loud without a wasted app-server/thread.
@@ -250,15 +236,72 @@ export class McpCodexManager {
       throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
     }
     const session = await connection.openThread({ threadOptions });
-    const handleId = label ?? this._mintHandleId();
-    // Defensive re-check: two concurrent same-label starts could both pass the early
-    // check across the openThread await — don't clobber the first; drop this thread.
-    if (this.handles.has(handleId)) {
-      try { connection.closeThread(session.threadId); } catch { /* best-effort */ }
-      throw new Error(`codex_start: handle label "${handleId}" already in use; codex_stop it first or pick another.`);
-    }
+    const handleId = this._claimHandleId(opts.label, session, connection);
     this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true }));
     return { handle: handleId, thread_id: session.threadId };
+  }
+
+  /**
+   * Resume a persisted codex thread by threadId and attach it as a new handle
+   * (durable reattach — spec P1-8). Thin wrapper over the connection's tested
+   * resumeThread; a double-attach guard refuses a thread already live here (two
+   * clients driving one thread). NOTE: resume restores CONTEXT, not an in-flight
+   * turn (an app-server death loses the running turn); the thread must be under the
+   * same CODEX_HOME the rollout was written to.
+   */
+  async resume({ thread_id, label, keep_alive } = {}) {
+    if (!thread_id || typeof thread_id !== "string") {
+      throw new Error("codex_resume: thread_id is required.");
+    }
+    this._validateLabelEarly(label);
+    // Double-attach guard: not if already attached as a handle here...
+    for (const h of this.handles.values()) {
+      if (h.threadId === thread_id) {
+        throw new Error(`codex_resume: thread ${thread_id} is already attached (handle ${h.handleId}).`);
+      }
+    }
+    const connection = await this._ensureConnection();
+    // ...nor if already live on the connection (registered but not in our map).
+    if (connection.getSession(thread_id)) {
+      throw new Error(`codex_resume: thread ${thread_id} is already live on this connection.`);
+    }
+    if (this.handles.size >= this.maxHandles) {
+      throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
+    }
+    const session = await connection.resumeThread(thread_id);
+    const handleId = this._claimHandleId(label, session, connection);
+    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: keep_alive === true }));
+    return { handle: handleId, thread_id: session.threadId };
+  }
+
+  /** Validate a client-supplied handle label BEFORE spawning (fail fast, no wasted thread). */
+  _validateLabelEarly(label) {
+    if (label == null) return;
+    if (typeof label !== "string" || !label.trim()) {
+      throw new Error("handle label must be a non-empty string.");
+    }
+    // Light footgun guard: label is an id (Map key + interpolated into the receipt),
+    // never sent to codex. Reject control chars / newlines / overlong.
+    if (label.length > 64 || /[\x00-\x1f\x7f]/.test(label)) {
+      throw new Error("handle label must be <=64 chars with no control characters.");
+    }
+    if (this.handles.has(label)) {
+      throw new Error(`handle label "${label}" already in use; codex_stop it first or pick another.`);
+    }
+  }
+
+  /**
+   * Resolve the final handle id (client label or auto-mint) with a defensive re-check:
+   * two concurrent same-label opens could both pass the early check across the open/
+   * resume await — don't clobber the first; drop this thread and fail loud.
+   */
+  _claimHandleId(label, session, connection) {
+    const handleId = label ?? this._mintHandleId();
+    if (this.handles.has(handleId)) {
+      try { connection.closeThread(session.threadId); } catch { /* best-effort */ }
+      throw new Error(`handle label "${handleId}" already in use; codex_stop it first or pick another.`);
+    }
+    return handleId;
   }
 
   /** Auto-mint a unique server handle id, skipping any id already taken (incl. by a client label). */

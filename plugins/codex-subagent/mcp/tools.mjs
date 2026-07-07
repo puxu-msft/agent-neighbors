@@ -1,6 +1,6 @@
 // ==VENDORED from claude-remote-3rd/codex-broker/src/mcp/tools.mjs; regenerate via plugins/codex-subagent/scripts/sync-core.mjs; edit the source, not this copy ==END==
 /**
- * tools.mjs — the 7 codex_* MCP tool definitions over an McpCodexManager.
+ * tools.mjs — the 8 codex_* MCP tool definitions over an McpCodexManager.
  *
  * Kept transport-free: each tool is { name, description, params, handler } where
  * `params` is a plain descriptor (server.mjs maps it to a zod inputSchema at
@@ -17,7 +17,7 @@ function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the 7 tools bound to a manager. */
+/** Build the 8 tools bound to a manager. */
 export function codexTools(manager) {
   return [
     {
@@ -141,6 +141,24 @@ export function codexTools(manager) {
           return text(rows.map(formatHandleRow).join("\n"));
         } catch (error) {
           return text(`[codex_list failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "codex_resume",
+      description:
+        "Reattach a PERSISTED codex thread by its thread_id and drive it as a new handle — durable resume across an app-server restart or a new session (e.g. a driver subagent continuing a long thread). Returns a handle you drive with codex_send/poll. Note: restores the conversation CONTEXT, not an in-flight turn; the thread must be under the same CODEX_HOME its rollout was written to.",
+      params: {
+        thread_id: STR("The codex thread_id to resume (from a prior codex_start/codex_list).", { required: true }),
+        label: STR("Optional stable handle id to assign the resumed handle (see codex_start)."),
+        keep_alive: BOOL("Keep the resumed handle alive (exempt from the watchdog's idle-reap / unattended interrupt).")
+      },
+      handler: async (a = {}) => {
+        try {
+          const r = await manager.resume(a);
+          return text(`codex handle ${r.handle} resumed (thread ${r.thread_id}). Drive it with codex_send/codex_poll; end with codex_stop.`);
+        } catch (error) {
+          return text(`[codex_resume failed] ${errMsg(error)}`);
         }
       }
     }

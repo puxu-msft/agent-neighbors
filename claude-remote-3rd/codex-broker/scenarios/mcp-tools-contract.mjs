@@ -163,6 +163,22 @@ async function run() {
     check("list rows carry thread_id", byId["idle-one"].thread_id === "thr_1");
   }
 
+  // ---- codex_resume: durable reattach by thread_id + double-attach guard (S1-4) ----
+  {
+    const { connectFn } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const r = await mgr.resume({ thread_id: "thr_persisted", label: "resumed" });
+    check("codex_resume attaches a persisted thread as a handle", r.handle === "resumed" && r.thread_id === "thr_persisted");
+    check("resumed thread is registered on the connection", mgr.connection.getSession("thr_persisted") != null);
+    check("resumed handle is drivable by its label", mgr.handles.has("resumed"));
+    let dup = false;
+    try { await mgr.resume({ thread_id: "thr_persisted" }); } catch { dup = true; }
+    check("double-attach of an already-attached thread is refused", dup);
+    let missing = false;
+    try { await mgr.resume({}); } catch { missing = true; }
+    check("codex_resume requires a thread_id", missing);
+  }
+
   // ---- codex_start capability surface: sandbox wire fix + identity + thread_options + merged validation ----
   {
     const { connectFn, clients } = fakeConnector();
@@ -289,13 +305,13 @@ async function run() {
     check("watchdog scans handles when the connection is live", ticks === 1);
   }
 
-  // ---- tools.mjs: 7 tools registered; a handler formats manager output as text ----
+  // ---- tools.mjs: 8 tools registered; a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    check("exactly the 7 codex_* tools are exposed", names.join(",") === "codex_answer,codex_interrupt,codex_list,codex_poll,codex_send,codex_start,codex_stop");
+    check("exactly the 8 codex_* tools are exposed", names.join(",") === "codex_answer,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_start,codex_stop");
     const startTool = tools.find((t) => t.name === "codex_start");
     const res = await startTool.handler({});
     check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");
