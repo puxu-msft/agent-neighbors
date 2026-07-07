@@ -3,6 +3,7 @@ import { AcpServer } from "@agentclientprotocol/sdk/experimental/server";
 import type { Config } from "../config.ts";
 import { authorize, authHeadersOf } from "./auth.ts";
 import { createWsAdapter, type WsAdapter } from "./ws-adapter.ts";
+import { primeSseHeaders, SSE_IDLE_TIMEOUT_SECONDS } from "./sse-prime.ts";
 
 /**
  * The ONE Bun-runtime-bound file (with ws-adapter.ts): binds `Bun.serve`, checks
@@ -30,6 +31,12 @@ export function serve(cfg: Config, acpServer: AcpServer): ServerHandle {
   const server = Bun.serve<WsData>({
     hostname: cfg.host,
     port: cfg.port ?? 0,
+    // Streamable HTTP holds a long-lived SSE GET open for server→client push. Bun's
+    // DEFAULT idleTimeout (10s) is shorter than the SDK's keep-alive interval, so it
+    // reaps a quiet-but-live stream before the keep-alive can reset the timer — see
+    // sse-prime.ts fact (2). Ship a value ABOVE the keep-alive; the invariant is guarded
+    // by test/server-sse-prime.test.ts, the reap behaviour is documented from probes there.
+    idleTimeout: SSE_IDLE_TIMEOUT_SECONDS,
     async fetch(req, srv: Bun.Server<WsData>): Promise<Response | undefined> {
       // Auth at the entry — before any SDK handling / upgrade (design §6).
       const decision = authorize(authHeadersOf(req), cfg);
@@ -49,7 +56,8 @@ export function serve(cfg: Config, acpServer: AcpServer): ServerHandle {
         return undefined; // Bun sends the 101; the socket arrives in websocket.open.
       }
       // Streamable HTTP (POST client messages + SSE GET streams) — Fetch-standard.
-      return acpServer.handleRequest(req);
+      // primeSseHeaders forces Bun to flush the SSE headers at once (see sse-prime.ts).
+      return primeSseHeaders(await acpServer.handleRequest(req));
     },
     websocket: {
       open(ws: ServerWebSocket<WsData>) {
