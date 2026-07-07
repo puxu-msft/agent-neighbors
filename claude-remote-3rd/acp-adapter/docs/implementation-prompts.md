@@ -226,9 +226,12 @@ Stage 3.2 (native ACP ContentBlocks — image parity + web-fetch `resource` + Ba
 **v1.1 gaps:** gap-5 (subagent transparency) + gap-8 (rewind/fork-by-message, incl. in-place rewind)
 are **shipped** — as-built reference [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md). The **long-lived
 per-session query refactor** (extend `query()` to session granularity + record all ids; the v2
-server-mode foundation) is **in progress**: Phase A (rich id index) shipped; Phases B–E remain, fully
-specified in the approved [`long-lived-query-plan.md`](long-lived-query-plan.md) — a fresh session
-continues from the paste-ready [`long-lived-query-kickoff.md`](long-lived-query-kickoff.md).
+server-mode foundation) is **shipped through Phase D** (commit `dcb2912`): the local backend runs one
+long-lived `query()` + streaming consumer, Managed-Agents keeps a per-turn model behind an
+`ExecutionBackend` seam, in-place rewind via quiesce+recreation, `dispose()`→teardown-all. Only
+**Phase E** (FIFO prompt-queueing + `setModel`/`interrupt`/`rewindFiles` surface + checkpointing)
+remains deferred. Plan-of-record [`long-lived-query-plan.md`](long-lived-query-plan.md); as-built
+[`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md).
 
 ---
 

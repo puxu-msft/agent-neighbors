@@ -101,10 +101,11 @@ mutation probes in the adversarial review. loadSession replay is contract-tested
 ## Deferred / 推迟
 
 - **File-state rewind** (`rewindFiles: true`): needs `enableFileCheckpointing` set at query creation
-  (a global per-turn behaviour change), a live `Query` handle (our per-prompt query is torn down each
-  turn), AND a user-message uuid the assistant-keyed map doesn't hold. Rejected with a typed error for
-  now (Phase 4).
-  **文件状态 rewind**(`rewindFiles: true`):需在建 query 时置 `enableFileCheckpointing`(全局的每轮行为改变)、一个 live `Query` 句柄(我们的 per-prompt query 每轮被拆)、还需一个 assistant-keyed map 里没有的用户消息 uuid。暂以 typed 错误拒绝(Phase 4)。
+  (plumbed but left OFF — D1) AND a user-message uuid the assistant-keyed map doesn't hold (the rich
+  per-session `MessageIndex` now records it, but the `rewindFiles` surface itself is unbuilt). The
+  local backend now HAS a live long-lived `Query` handle (since the Phase-C cutover, `dcb2912`), so
+  that former blocker is gone; `rewindFiles` stays rejected with a typed error as **Phase E** scope.
+  **文件状态 rewind**(`rewindFiles: true`):需在建 query 时置 `enableFileCheckpointing`(已铺线但关闭——D1),还需一个 assistant-keyed map 里没有的用户消息 uuid(富 `MessageIndex` 现已记录,但 `rewindFiles` 面本身未建)。local 后端自 Phase-C 切换(`dcb2912`)起**已有**长命 `Query` 句柄,故旧的「per-prompt query 每轮被拆」阻碍已消除;`rewindFiles` 仍以 typed 错误拒绝,属 **Phase E** 范围。
 - **Stock-parity load-replay golden:** our replay folds history through `reduce`; the stock uses
   `toAcpNotifications` — different engines, so a byte-for-projection parity golden is a gated/maintainer
   task (needs new capture-harness code + a logged-in `claude`). Behaviour is covered by the contract
