@@ -41,15 +41,17 @@ export type Quota = {
   readonly mcpSpawned: Set<string>;
 };
 
-// The default caps. Read at reserve time (not build) so they're tunable per-decision without a rebuild;
-// a malformed/non-positive value falls back to the default (never silently disables the cap).
+// The default caps. Read at reserve time (not build) so they're tunable per-decision without a rebuild.
+// A malformed/negative value falls back to the default (never silently disables the cap), but an explicit
+// 0 is HONORED as "forbid all spawns" (n >= 0) — symmetric with depth's resolveMaxDepth, so an operator
+// who sets the cap to 0 to freeze spawning gets exactly that, not a silent fallback to the default.
 function globalCap(): number {
   const n = Number(process.env.MA_MCP_SPAWN_QUOTA);
-  return Number.isFinite(n) && n > 0 ? n : 32;
+  return Number.isFinite(n) && n >= 0 ? n : 32;
 }
 function perConnCap(): number {
   const n = Number(process.env.MA_MCP_SPAWN_QUOTA_PER_CONN);
-  return Number.isFinite(n) && n > 0 ? n : 8;
+  return Number.isFinite(n) && n >= 0 ? n : 8;
 }
 
 export function createQuota(): Quota {

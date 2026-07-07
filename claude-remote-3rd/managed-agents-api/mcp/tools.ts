@@ -69,8 +69,14 @@ export type MaEngineCtx = {
 };
 
 // The full ctx bound into the tools: the engine surface PLUS the spawn-accounting seams (built by
-// buildMcpFace and merged in, since they're transport-scoped, not engine-scoped).
-export type MaToolCtx = MaEngineCtx & { ownership: Ownership; quota: Quota };
+// buildMcpFace and merged in, since they're transport-scoped, not engine-scoped). `reapIfConnClosed` is
+// the in-flight-spawn backstop: spawn_peer calls it AFTER commit so a peer whose owning connection
+// disconnected mid-spawn (onclose's reap already fired, before ownership was recorded) is reaped now.
+export type MaToolCtx = MaEngineCtx & {
+  ownership: Ownership;
+  quota: Quota;
+  reapIfConnClosed?: (maSessionId: string, mcpSessionId: string) => boolean;
+};
 
 const STR = (description: string, opts: { required?: boolean; enum?: string[] } = {}): ToolParamSpec => ({
   type: "string",
@@ -253,11 +259,19 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
             return text(`[spawn_peer failed] ${result.status} ${result.type}: ${result.message}`);
           }
           const id = result.session.id;
-          // Record ownership BEFORE commit so commit(id) is the LAST mutation in the try — nothing after
-          // it can throw into the catch (which would otherwise rollback an already-committed reservation).
+          // Build the success text BEFORE commit so nothing after commit can throw into the catch (a throw
+          // there would rollback an ALREADY-committed reservation — double-decrement). SessionObj is plain
+          // server-built data, but precomputing removes the theoretical JSON.stringify throw window.
+          const okText = JSON.stringify({ session_id: id, session: result.session }, null, 2);
+          // Record ownership BEFORE commit so commit(id) is the LAST accounting mutation — nothing after it
+          // rolls back. commit + the in-flight-close backstop below cannot throw.
           if (mcpSid) ctx.ownership.record(id, mcpSid); // record who spawned it
           ctx.quota.commit(id, mcpSid); // the reservation is now bound to a real session id (+ conn tally)
-          return text(JSON.stringify({ session_id: id, session: result.session }, null, 2));
+          // Owner-disconnect race: if THIS connection closed while createSession was in flight (its onclose
+          // reap ran before the ownership.record above), reap the just-committed peer now — otherwise it
+          // would be an orphan the owner-disconnect guarantee already missed. No-op when the conn is alive.
+          if (mcpSid) ctx.reapIfConnClosed?.(id, mcpSid);
+          return text(okText);
         } catch (error) {
           ctx.quota.rollback(mcpSid); // F4: an unexpected throw must also release the reservation
           return text(`[spawn_peer failed] ${errMsg(error)}`);

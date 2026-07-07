@@ -14,6 +14,10 @@
  *  2. Non-loopback refusal (F12 b) — if MA_BIND is non-loopback (not 127.0.0.1/localhost/::1) AND
  *     MA_MCP_TOKEN is UNSET, /mcp is refused entirely (403). A spawn_peer-open-to-the-network posture
  *     must be a deliberate opt-in: bind wide, you MUST set a token. (bind loopback → permissive as ever.)
+ *     CAVEAT: this judges the CONFIGURED bind (MA_BIND), not the true reachability. A reverse proxy /
+ *     port-forward that fronts a loopback-bound backend exposes /mcp to the network WITHOUT tripping this
+ *     guard (the backend still sees a loopback bind). MA_BIND is a binding HINT, not a security boundary:
+ *     ANY network exposure (incl. a proxy) MUST set MA_MCP_TOKEN. See docs.
  *
  *  3. DNS-rebind protection (F12 a) — dnsRebindOptions() feeds the transport enableDnsRebindingProtection
  *     + an Origin allow-list (localhost variants by default, overridable via MA_MCP_ALLOWED_ORIGINS) so a
@@ -63,11 +67,15 @@ export function mcpAuthGuard(req: Request): Response | undefined {
   if (!token && !isLoopback(bindHost())) {
     return authError(403, -32003, "/mcp is refused: MA_BIND is non-loopback but MA_MCP_TOKEN is unset. Set MA_MCP_TOKEN to expose /mcp to the network.");
   }
-  // Permissive loopback default: no token configured → allowed.
+  // Permissive loopback default: no token configured → allowed. (An empty MA_MCP_TOKEN counts as UNSET —
+  // `!token` is true for "" — so a blank value is permissive on loopback and, on a non-loopback bind, hits
+  // the F12b refusal above rather than accepting a blank bearer. Fail-safe on the exposed path.)
   if (!token) return undefined;
   // Token configured → require a matching Bearer on EVERY request/method, independent of session state.
+  // The auth-scheme name is case-insensitive per RFC 7235 ("Bearer"/"bearer"); the token itself is not.
   const header = req.headers.get("authorization") ?? "";
-  const presented = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+  const match = /^Bearer[ \t]+(.*)$/i.exec(header);
+  const presented = match ? match[1] : "";
   if (!constantTimeEqual(presented, token)) {
     return authError(401, -32001, "unauthorized: missing or invalid bearer token");
   }

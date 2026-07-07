@@ -77,6 +77,15 @@ test("reserve: release frees both the global count and the owning conn's tally",
   expect(q.reserve("conn_a").ok).toBe(true); // budget freed
 });
 
+test("reserve: an explicit MA_MCP_SPAWN_QUOTA=0 is HONORED as forbid-all (not a silent fallback to 32)", () => {
+  process.env.MA_MCP_SPAWN_QUOTA = "0";
+  delete process.env.MA_MCP_SPAWN_QUOTA_PER_CONN;
+  const q = createQuota();
+  const r = q.reserve("conn_a");
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.which).toBe("global");
+});
+
 // ─────────────────────────── e2e: through spawn_peer ───────────────────────────
 
 test("per-conn N+1: the N+1 spawn_peer on one connection is rejected with the per_conn message", async () => {

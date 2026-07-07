@@ -9,7 +9,7 @@ import { mcpAuthGuard, constantTimeEqual } from "../mcp/auth";
 // initialize) must carry a matching Bearer or it's 401 — including a request bearing a valid session id.
 
 // Env vars this suite toggles; always restored so a mis-set value can't leak into a sibling test.
-const ENV_KEYS = ["MA_MCP_TOKEN", "MA_BIND", "MA_MCP_ALLOWED_ORIGINS", "MA_MCP_ALLOWED_HOSTS"] as const;
+const ENV_KEYS = ["MA_MCP_TOKEN", "MA_BIND", "MA_MCP_ALLOWED_ORIGINS", "MA_MCP_ALLOWED_HOSTS", "MA_MCP_MAX_CONNECTIONS"] as const;
 const saved: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) saved[k] = process.env[k];
 afterEach(() => {
@@ -139,6 +139,34 @@ test("token set: a request bearing an otherwise-VALID mcp-session-id but no/wron
     expect(withTok.status).toBe(200);
     await client.close();
   } finally {
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 15000);
+
+test("connection-map cap: initialize past MA_MCP_MAX_CONNECTIONS is refused 503 (DoS bound, no peer spawned)", async () => {
+  delete process.env.MA_MCP_TOKEN;
+  delete process.env.MA_BIND;
+  process.env.MA_MCP_MAX_CONNECTIONS = "2";
+  const { app, server, base } = startBackend("p4-conncap");
+  const clients: Client[] = [];
+  try {
+    for (let i = 0; i < 2; i++) {
+      const client = new Client({ name: `cc-${i}`, version: "0.0.0" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+      clients.push(client);
+    }
+    expect(app.mcp.sessions.size).toBe(2);
+    // A 3rd raw initialize → 503 (refused); the map does not grow past the cap.
+    const third = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
+    });
+    expect(third.status).toBe(503);
+    expect(app.mcp.sessions.size).toBe(2); // unchanged — no unbounded growth
+  } finally {
+    for (const c of clients) { try { await c.close(); } catch { /* best-effort */ } }
     await app.shutdown();
     server.stop(true);
   }

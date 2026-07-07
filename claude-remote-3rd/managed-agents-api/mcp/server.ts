@@ -37,6 +37,15 @@ function sessionTtlMs(): number {
   return Number.isFinite(n) && n > 0 ? n : 30 * 60 * 1000;
 }
 
+// Cap on concurrent MCP connections (transport+server pairs in the map). Each `initialize` with no
+// session id mints a pair; without a ceiling an `initialize` FLOOD would grow the map unbounded until the
+// idle-TTL sweep (30m) — a memory-exhaustion vector that spawns NO peer, so the spawn quota never sees it.
+// Read at check time; malformed/non-positive → the 256 default (never disables the guard).
+function maxConnections(): number {
+  const n = Number(process.env.MA_MCP_MAX_CONNECTIONS);
+  return Number.isFinite(n) && n > 0 ? n : 256;
+}
+
 /** Map a tool's plain param spec into a zod raw-shape inputSchema. */
 export function paramsToZodShape(params: Record<string, ToolParamSpec>): Record<string, ZodTypeAny> {
   const shape: Record<string, ZodTypeAny> = {};
@@ -72,6 +81,15 @@ function sessionNotFound(): Response {
   );
 }
 
+// A 503 JSON-RPC error when the connection-map cap is hit — a new `initialize` is refused (rather than
+// growing the map unbounded). Existing sessions keep working; the flood is bounded, not the backend.
+function connectionLimit(): Response {
+  return new Response(
+    JSON.stringify({ jsonrpc: "2.0", error: { code: -32003, message: "MCP connection limit reached (MA_MCP_MAX_CONNECTIONS); retry once some connections close or idle out" }, id: null }),
+    { status: 503, headers: { "content-type": "application/json" } },
+  );
+}
+
 export function buildMcpFace(ctx: MaEngineCtx) {
   const sessions = new Map<string, McpSession>();
   // The spawn-accounting seams: OWNERSHIP (which mcp connection spawned which ma session) + QUOTA
@@ -80,7 +98,6 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   // (onSessionTerminal, called from routes/server.ts's terminal sites) drains them when a session ends.
   const ownership = createOwnership();
   const quota = createQuota();
-  const tools = maTools({ ...ctx, ownership, quota });
 
   // P4 owner-disconnect / idle reap (NEW-1, §3a). When an MCP connection goes away — a DELETE, an SSE
   // abort, or an idle-TTL eviction (evictIdle calls transport.close(), which fires onclose) — ARCHIVE the
@@ -93,19 +110,45 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   // (A6s untouched): reapConnection is called from onclose/evict, never from the turn path. Idempotent (a
   // second call finds the entries already gone), so the evict-then-onclose double-fire is harmless.
   const reapConnection = (mcpSessionId: string): void => {
-    const keepOrphans = process.env.MA_MCP_KEEP_ORPHANS === "1";
+    markClosed(mcpSessionId); // remember the close so an in-flight spawn (its ownership not yet recorded) reaps on commit
     // Snapshot: archiveSession → onSessionTerminal mutates ownership.map mid-iteration.
     for (const [maSid, owner] of [...ownership.map]) {
-      if (owner !== mcpSessionId) continue;
-      if (keepOrphans) {
-        // Release the accounting but leave the peer running (resumable) — uncounted + unowned.
-        quota.release(maSid);
-        ownership.delete(maSid);
-      } else {
-        ctx.archiveSession?.(maSid); // archive: terminateLive frees child + releases quota + drops ownership
-      }
+      if (owner === mcpSessionId) reapPeer(maSid);
     }
   };
+  // Reap ONE peer (the shared per-peer action used by reapConnection + the in-flight-spawn backstop).
+  function reapPeer(maSid: string): void {
+    if (process.env.MA_MCP_KEEP_ORPHANS === "1") {
+      // Release the accounting but leave the peer running (resumable) — uncounted + unowned.
+      quota.release(maSid);
+      ownership.delete(maSid);
+    } else {
+      ctx.archiveSession?.(maSid); // archive: terminateLive frees child + releases quota + drops ownership
+    }
+  }
+  // Bounded record of mcp-session-ids whose onclose reap has already fired. A spawn_peer whose owning
+  // connection disconnected WHILE its createSession await was in flight (so ownership.record ran AFTER the
+  // onclose snapshot) would leave a committed peer owned by a dead connection that onclose already missed —
+  // an orphan the owner-disconnect guarantee should have reaped. spawn_peer calls reapIfConnClosed AFTER
+  // commit to close that race. Bounded FIFO (a closed sid only matters until in-flight spawns drain).
+  const closedConns = new Set<string>();
+  const CLOSED_CONNS_CAP = 512;
+  const markClosed = (sid: string): void => {
+    closedConns.add(sid);
+    if (closedConns.size > CLOSED_CONNS_CAP) {
+      const oldest = closedConns.values().next().value;
+      if (oldest !== undefined) closedConns.delete(oldest);
+    }
+  };
+  const reapIfConnClosed = (maSessionId: string, mcpSessionId: string): boolean => {
+    if (!closedConns.has(mcpSessionId)) return false;
+    reapPeer(maSessionId); // owner disconnected mid-spawn → reap the just-committed orphan now
+    return true;
+  };
+
+  // Tools are built AFTER the reap helpers so reapIfConnClosed can be merged into the ctx (spawn_peer calls
+  // it post-commit to close the in-flight-spawn/owner-disconnect race). ownership/quota are transport-scoped.
+  const tools = maTools({ ...ctx, ownership, quota, reapIfConnClosed });
 
   // Lazy idle sweep: evict any session untouched longer than the TTL. Called on every
   // access (cheap — the map is per-process, small). P4 SEAM: the peer-reap will also
@@ -183,7 +226,9 @@ export function buildMcpFace(ctx: MaEngineCtx) {
       return ent.transport.handleRequest(req);
     }
     // No session id → the initialize request (or a malformed non-initialize with no
-    // id, which the transport itself rejects). Mint a fresh pair and let it handle.
+    // id, which the transport itself rejects). Cap the connection map first (DoS: an initialize flood
+    // would otherwise grow it unbounded until the idle-TTL sweep), then mint a fresh pair and let it handle.
+    if (sessions.size >= maxConnections()) return connectionLimit();
     const created = newSession();
     await created.server.connect(created.transport);
     return created.transport.handleRequest(req);
