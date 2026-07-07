@@ -1,7 +1,9 @@
 # Spec S2 — Reawaken / resume lifecycle
 # 规格 S2 —— 重新唤醒 / 续接生命周期
 
-**Status:** Draft for review — **§0 GATE PASSED (native resume confirmed; see §0)** · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S1 (stable persisted session id + cwd/spawn_mode), S3 (config-dir/transcript-persistence decision — LANDED, ADR-036) · **Blocks:** S4 (durable `send_and_wait`) · **Decision:** ADR TBD · **Convention:** bilingual, English first.
+**Status:** Accepted (implemented; [ADR-037](../decisions/2026-07-06-ma-native-s2-reawaken.md)) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S1 (stable persisted session id + cwd/spawn_mode), S3 (config-dir/transcript-persistence decision — LANDED, ADR-036) · **Blocks:** S4 (durable `send_and_wait`) · **Decision:** [ADR-037](../decisions/2026-07-06-ma-native-s2-reawaken.md) · **Convention:** bilingual, English first.
+
+> **Implemented in commits `d7af4c7..d617e77` ([ADR-037](../decisions/2026-07-06-ma-native-s2-reawaken.md)).** The billed A3 continuity proof PASSES in BOTH `inherit` + `isolated` modes — a hibernated session reawakened through ma-api via `claude --resume` has the real model recall prior context end-to-end (oracle = model continuity, not ma-api's own state flag). / **实现于提交 `d7af4c7..d617e77`（[ADR-037](../decisions/2026-07-06-ma-native-s2-reawaken.md)）。** billed A3 连续性证明在 `inherit` + `isolated` **两种**模式下均**通过**——经 ma-api 经 `claude --resume` 重新唤醒的休眠会话让真模型端到端回忆先前上下文（oracle = 模型连续性、非 ma-api 自家状态标志）。
 
 ## 0. BLOCKING pre-verification — PASSED / 阻断前置验证 —— 已过
 
