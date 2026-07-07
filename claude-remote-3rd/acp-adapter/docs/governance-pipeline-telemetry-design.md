@@ -192,3 +192,31 @@ The same reviewer re-checked v2 against the code. Verdict: "**substantially more
 - **R2-5 (minor, pinned for the plan):** the flush-handle plumbing up to `runServer`/stdio shutdown (§5), the persist-bus copy timing (§8, only matters when audit lands), and the key-whitelist serializer that makes content-free structural at runtime (§9) — all pinned in the design, to be nailed in the implementation plan.
 
 Consensus reached with the reviewer: with R2-1..R2-4 folded, the design is **sound + feasible to plan**.
+
+## 12. As-built — what shipped / 已实现现状
+
+Implemented per [`plan/2026-07-07-governance-pipeline-telemetry.md`](plan/2026-07-07-governance-pipeline-telemetry.md) in 4 phases, each with an independent adversarial code review to consensus before commit. Full suite green (379 tests); the stdio agent + every pre-existing suite unchanged when telemetry is off.
+
+已按计划分 4 phase 实现,每 phase 独立对抗复审至共识后提交。全套件绿;遥测关闭时 stdio agent 与所有既有套件零改变。
+
+**File-by-file (src/pipeline/ unless noted):**
+- `types.ts` — `Capability`/`MiddlewareStage`/`TurnContext`/`Pipeline` (§3); `TurnOutcome` re-export.
+- `pipeline.ts` — `createPipeline` (tier-ordered async runner, per-stage timeout, fail-policy) + `emptyPipeline`.
+- `connection.ts` — Seam-A decorator (`wrapConnection`): sessionId-keyed ctx tally (tools from `_meta.claudeCode.toolName`, ttft from first real text chunk), onFrame transform/drop, permission decide.
+- `record.ts` — closed `TurnRecord` + `TelemetrySink` + `serializeTurnRecord` key-whitelist.
+- `telemetry.ts` — the `observe` stage building one record per turn at settle.
+- `sink.ts` — `createBufferedSink` (fail-open, bounded ring drop-oldest-counted, serialized flush, unref'd flusher).
+- `config.ts` — `readTelemetryConfig` + `telemetryEnabledFor` + `telemetryConfigError`.
+- `otel-sink.ts` / `http-sink.ts` — the OTEL (metrics + OTLP log) and HTTP/NDJSON exporters (network I/O shells, coverage-excluded; the HTTP fetch is `AbortSignal.timeout`-bounded).
+- `index.ts` — `buildTelemetryPipeline(cfg, transport)` assembly + flush/dispose handles.
+- `reducer/{types,reduce}.ts` — `TurnSettle`/`SdkResultMessage` grew cost/model/numTurns (frames verbatim); `message_start` model write guarded by `topLevel`.
+- `consumer.ts` — `SessionRuntime.submit` widened to `Promise<TurnOutcome>`; every settle site threaded (boundarySettle leaves cost/numTurns absent — CRITICAL-1).
+- `session.ts` — Seam-B lifecycle-emit in `prompt` (try/finally, synthesized error outcome, guarded emit, sessionId-keyed activeCtx).
+- `frontend/{server,stdio}.ts` — fail-closed enforce (gated on `telemetryEnabledFor`) + pipeline injection + bounded flush-on-shutdown.
+
+**§6 config-semantics decision (as-built, user-ratified):** "telemetry enabled" = the mode permits the transport **AND** a sink endpoint is configured. A **missing** endpoint = not configured = **off** (a bare default `server`/stdio boots telemetry-free — no forced-on). A **present-but-invalid** endpoint (malformed, or cleartext without `_ALLOW_INSECURE`) is the misconfig that fails closed at startup. This refines the round-1 "default-on in server" wording: the default *mode* is `server`, but telemetry only actually runs once an operator opts in with an endpoint. (An adversarial reviewer read "default-on" as "server must configure telemetry or refuse to boot"; the user chose the boot-telemetry-free semantics to avoid bricking existing deployments.)
+
+**Known limitations (deferred, documented in-code):**
+- **Steer concurrent-ctx tally skew** (session.ts): `activeCtx` is one slot per sessionId, so under a steer two concurrent same-session turns cannot be tally-attributed apart (ACP frames carry no turn id). A turn-accurate tally must be driven from the consumer. `stopReason`/usage/cost are unaffected (they ride the settle outcome, not the tally).
+- **`transport:"ws"` for HTTP/SSE server clients** (frontend/server.ts): the one AcpServer factory can't tell ws from streamable-HTTP, so server-mode records are stamped `ws`. Needs transport plumbing through `AcpServer`.
+- **Out of this slice** (per §8): redaction/DLP, audit, policy, budget, file sink, Form-B shim — the async capability-tiered interface + egress/persist split host them as "add a stage".

@@ -17,7 +17,11 @@ neutral clients via `_meta`.
 > transport parity across stdio / ws / http (`CLAUDE_ACP_MODE=server`; bearer auth + per-session
 > isolation + a cross-connection session registry; see below + [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md)).
 > Remaining v2: governance / telemetry-audit / the Form-B shim. Implementation follows
-> [`docs/plan.md`](docs/plan.md#mvp-cut-decided).
+> [`docs/plan.md`](docs/plan.md#mvp-cut-decided). **Governance slice 1 (the middleware pipeline +
+> telemetry sink) has shipped** — an async capability-tiered pipeline with a content-free per-turn
+> telemetry stage over an OTEL/HTTP sink (operator-locked, fail-open, flush-on-shutdown;
+> `CLAUDE_ACP_TELEMETRY=server|all` + a sink endpoint; see
+> [`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md)).
 
 ## Why
 
@@ -123,6 +127,12 @@ Clients connect with the SDK's own transports — `createWebSocketStream("ws://�
 | `CLAUDE_ACP_SESSION_IDLE_TTL_MS` | `1800000` (30 min) | tear down a session idle this long, reclaiming its subprocess (`0` disables). A reconnecting client re-materialises state via `session/load` |
 | `CLAUDE_ACP_SESSION_CONFIG_DIR_BASE` | — | per-session `CLAUDE_CONFIG_DIR` isolation: `<base>/<sessionId>` (history/auth/transcripts isolated between sessions) |
 | `CLAUDE_ACP_SESSION_NAMESPACE_PREFIX` | — | per-session intercom namespace: `<prefix>-<sessionId>` |
+| `CLAUDE_ACP_TELEMETRY` | `server` | governance telemetry: `off` · `server` (ws/http only) · `all` (incl. stdio). Runs only once a sink endpoint is set (operator opt-in); a bare server/stdio with no endpoint boots telemetry-free |
+| `CLAUDE_ACP_TELEMETRY_SINK` | `otlp` | `otlp` (OTEL metrics + OTLP log) or `http` (NDJSON POST). One content-free per-turn record; no prompt/tool-arg/assistant content ever leaves |
+| `CLAUDE_ACP_TELEMETRY_OTLP_ENDPOINT` / `_HTTP_ENDPOINT` | — | sink endpoint (per `_SINK`). **HTTPS-required** unless `_ALLOW_INSECURE=1`; a present-but-invalid endpoint **fails closed** at startup |
+| `CLAUDE_ACP_TELEMETRY_HEADERS` | — | static export headers, `k=v,k=v` (bearer/tenant) |
+| `CLAUDE_ACP_TELEMETRY_ALLOW_INSECURE` | `0` | set `1` to permit a cleartext `http://` sink endpoint on a trusted network |
+| `CLAUDE_ACP_TELEMETRY_BUFFER_MAX` | `1000` | ring-buffer cap; on overflow the oldest record is dropped + counted (fail-open — a dead collector never blocks a turn) |
 
 **Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin`/`Host`
 allowlist · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set

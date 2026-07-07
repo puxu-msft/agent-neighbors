@@ -35,6 +35,11 @@ export function createAcpServer(
   const pipeline = deps.telemetry?.pipeline;
   return new AcpServer({
     createLegacyAgent: (conn: AgentSideConnection) => {
+      // KNOWN LIMITATION (P4 review MEDIUM, data-quality): the server serves BOTH the WS and
+      // the streamable-HTTP transport through this ONE factory, but the SDK's AcpServer does
+      // not hand us which transport a connection used — so telemetry stamps `transport:"ws"`
+      // for every server-mode turn, mislabeling HTTP/SSE clients. Distinguishing them needs
+      // transport plumbing through AcpServer (not exposed today); deferred as follow-up.
       const hooks: ServerHooks = { registry, connId: randomUUID(), envForSession, pipeline, transport: "ws" };
       const agent = createAgent(conn, sdk, hooks);
       // C1: defer the `conn.closed` read past construction — the SDK assigns the
