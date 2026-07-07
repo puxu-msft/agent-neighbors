@@ -83,13 +83,21 @@ export interface CreateQueryParams {
 export type QueryFactory = (params: CreateQueryParams) => Promise<LongLivedQuery>;
 
 /** One in-flight `prompt()`. The persistent consumer settles its deferred when the
- *  turn's outcome is known; `submit()` itself holds no loop. */
+ *  turn's outcome is known; `submit()` itself holds no loop. The explicit A1 state
+ *  machine: `queued` (pushed, echo not yet seen or another turn active) → `active`
+ *  (its echo arrived + it owns output) → `settled` (deferred resolved/rejected). At
+ *  most one `active` turn; a `result` has exactly one owner (the active turn); an
+ *  orphan is a `result` with no owner. */
 interface Turn {
   /** uuid stamped on the pushed user message; the SDK echoes it back (via
    *  `--replay-user-messages`) so the consumer can correlate output to this turn. */
   promptUuid: string;
+  /** A1 explicit state. `queued` at push; `active` when its echo activates it;
+   *  `settled` once its deferred resolves/rejects. */
+  state: "queued" | "active" | "settled";
   /** Set once resolved/rejected so a turn never settles twice (idle + result +
-   *  stream-end can all race); `settleActive` is idempotent on it. */
+   *  stream-end can all race); `settleActive` is idempotent on it. Mirrors
+   *  `state === "settled"`. */
   settled: boolean;
   resolve: (r: PromptResponse) => void;
   reject: (e: unknown) => void;
@@ -213,13 +221,49 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
    *  (the usage accumulators — C3) starts fresh. Clears `cancelled` so a turn
    *  enqueued after a prior cancel isn't treated as cancelled, and drops any stale
    *  orphan-skip count / seen-flag (a live turn activating means every FIFO orphan
-   *  from a prior cancel has already arrived). */
+   *  from a prior cancel has already arrived).
+   *
+   *  STEER (Phase E A1): if a DIFFERENT turn is currently active + unsettled when a new
+   *  echo activates this one, the prior turn was superseded (its echo/result ordering
+   *  proved a mid-turn steer) — settle it `cancelled`+`_meta.steered` FIRST (RC-5: NO
+   *  orphan bump — a steered turn never emits its own result), then activate this one. */
   function activateTurn(turn: Turn): void {
+    if (activeTurn && activeTurn !== turn && activeTurn.state === "active") {
+      settleSteered(activeTurn, turn);
+    }
     activeTurn = turn;
+    turn.state = "active";
     cancelled = false;
     pendingOrphanResults = 0;
     cancelledResultSeen = false;
     resetTurnScratch(state);
+  }
+
+  /** Settle a turn that was SUPERSEDED by a steer: it resolves the standard wire
+   *  `stopReason: "cancelled"` + `_meta.claudeCode.steered` (linking the superseding
+   *  turn) and reports NO usage. Crucially — unlike a user-cancel — it does NOT bump
+   *  `pendingOrphanResults` (RC-5): a steered turn has NO later result of its own (the
+   *  single merged `result` belongs to the superseding turn), so expecting an orphan
+   *  would eat the superseder's real result → a hang. It also does NOT `resetTurnScratch`:
+   *  the reset is unnecessary here (a steered turn emitted no `result` of its own, so it
+   *  contributed nothing to `state.accumulated`, which only sums at a `result` frame),
+   *  and `activateTurn` resets the scratch anyway when it promotes the superseder next.
+   *  The superseder's merged usage rides on its own terminal `result` (B2). */
+  function settleSteered(superseded: Turn, superseder: Turn): void {
+    if (superseded.settled) {
+      return;
+    }
+    superseded.settled = true;
+    superseded.state = "settled";
+    clearForceCancelTimer();
+    turnQueue = turnQueue.filter((t) => t !== superseded);
+    if (activeTurn === superseded) {
+      activeTurn = null;
+    }
+    superseded.resolve({
+      stopReason: "cancelled",
+      _meta: { claudeCode: { steered: { steered: true, byPromptUuid: superseder.promptUuid } } },
+    } as PromptResponse);
   }
 
   /** Promote the queue head (a turn that never got its own echo — a local-only
@@ -251,6 +295,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       return;
     }
     turn.settled = true;
+    turn.state = "settled";
     clearForceCancelTimer();
     turnQueue = turnQueue.filter((t) => t !== turn);
     activeTurn = null;
@@ -268,6 +313,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     for (const turn of turns) {
       if (!turn.settled) {
         turn.settled = true;
+        turn.state = "settled";
         turn.reject(error);
       }
     }
@@ -377,6 +423,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
           for (const queued of [...turnQueue]) {
             if (!queued.settled) {
               queued.settled = true;
+              queued.state = "settled";
               queued.reject(RequestError.internalError(undefined, SESSION_ENDED_MESSAGE));
             }
           }
@@ -570,11 +617,11 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       if (queryClosed) {
         throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
       }
-      // D3: serialize turns — reject an overlapping prompt with a typed error
-      // (full FIFO prompt-queueing is deferred to Phase E).
-      if (activeTurn || turnQueue.some((t) => !t.settled)) {
-        throw RequestError.invalidRequest(undefined, `session busy: ${sessionId}`);
-      }
+      // Phase E: a 2nd prompt while a turn is in flight is NOT rejected — it is pushed
+      // onto the live input (STEER). `claude` merges it (mid-tool steer → the earlier
+      // turn is superseded, settled cancelled+steered by `activateTurn`) or sequences
+      // it (atomic turn → FIFO). The within-connection serialization for prompts moved
+      // to `session.ts`'s gate (T4); only a husk (queryClosed) still rejects here.
 
       // In-place rewind (C1): recreate the query at the truncation point BEFORE the
       // prompt runs, so the SDK truncates the transcript there. Only when a query
@@ -597,7 +644,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         uuid: promptUuid,
       };
 
-      const turn: Turn = { promptUuid, settled: false, resolve: () => {}, reject: () => {} };
+      const turn: Turn = { promptUuid, state: "queued", settled: false, resolve: () => {}, reject: () => {} };
       const response = new Promise<PromptResponse>((resolve, reject) => {
         turn.resolve = resolve;
         turn.reject = reject;
@@ -610,6 +657,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         // Query creation failed (e.g. resume-not-found from initializationResult):
         // reject this turn and mark the husk so a retry fails clearly.
         turn.settled = true;
+        turn.state = "settled";
         turnQueue = turnQueue.filter((t) => t !== turn);
         closeQueryStream();
         throw error;
@@ -633,6 +681,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       for (const queued of [...turnQueue]) {
         if (queued !== activeTurn && !queued.settled) {
           queued.settled = true;
+          queued.state = "settled";
           turnQueue = turnQueue.filter((t) => t !== queued);
           pendingOrphanResults++;
           queued.resolve({ stopReason: "cancelled" });

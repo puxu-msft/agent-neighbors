@@ -7,6 +7,7 @@ import {
 } from "../src/consumer.ts";
 import { createInitialState } from "../src/reducer/state.ts";
 import { resolveRewindUuid, userUuidForMessageId, type MessageIndex } from "../src/reducer/rewind.ts";
+import { decodeSteered } from "../src/helper/steered.ts";
 import type { SdkMessage, SdkUserMessage } from "../src/reducer/types.ts";
 import type { TurnConnection } from "../src/turn.ts";
 import type { ResolvePermission } from "../src/driver/types.ts";
@@ -156,7 +157,46 @@ function result(usage: Record<string, number> = {}, stop = "end_turn"): SdkMessa
 function idle(): SdkMessage {
   return { type: "system", subtype: "status", state: "idle", uuid: "ui" } as unknown as SdkMessage;
 }
-
+/** An assistant message carrying a tool_use block (PoC #2 steer framing: turn-1 does
+ *  tool work at whose boundary a steer is injected). */
+function toolUse(toolId: string, uuid: string, name = "Write"): SdkMessage {
+  return {
+    type: "assistant",
+    parent_tool_use_id: null,
+    uuid,
+    message: {
+      id: "msg_" + uuid,
+      role: "assistant",
+      model: "claude-opus-4-8[1m]",
+      content: [{ type: "tool_use", id: toolId, name, input: { path: "step1.txt" } }],
+    },
+  } as unknown as SdkMessage;
+}
+/** A user message carrying a tool_result (NOT a replay echo) — turn-1's partial work. */
+function toolResult(toolId: string, uuid: string): SdkMessage {
+  return {
+    type: "user",
+    parent_tool_use_id: null,
+    uuid,
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: "ok" }] },
+  } as unknown as SdkMessage;
+}
+/** A stream_event message_start (opens a streamed message → seeds currentStreamMessageId). */
+function messageStart(id: string): SdkMessage {
+  return {
+    type: "stream_event",
+    event: { type: "message_start", message: { id } },
+    parent_tool_use_id: null,
+  } as unknown as SdkMessage;
+}
+/** A stream_event text delta (fills streamedBlocks for dedup against the consolidated). */
+function textDelta(text: string, index = 0): SdkMessage {
+  return {
+    type: "stream_event",
+    event: { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+    parent_tool_use_id: null,
+  } as unknown as SdkMessage;
+}
 // ---- harness ------------------------------------------------------------------
 
 function recordingConnection(sessionUpdateDelayMs = 0): {
@@ -529,16 +569,27 @@ describe("consumer — husk / lifecycle", () => {
     await expect(runtime.submit("again")).rejects.toThrow(/session has ended/i);
   });
 
-  it("D3 serialize: a second concurrent submit rejects busy", async () => {
+  it("a 2nd submit while a turn is in flight is pushed onto the live input (steer/queue, not busy-rejected)", async () => {
+    // Phase E: the consumer no longer hard-rejects an overlapping submit (that D3 gate
+    // moved to session.ts). A 2nd submit is pushed onto the live input — `claude`
+    // decides steer-vs-FIFO. Here, the 2nd echo arriving while turn-1 is active steers
+    // turn-1 (settled cancelled+steered) and turn-2 owns the single merged result.
     const { runtime, firstQuery } = makeRuntime();
     const p1 = runtime.submit("one");
     const fq = await firstQuery;
-    await fq.takeInput();
-    // turn 1 is in flight (unsettled) → turn 2 rejects.
-    await expect(runtime.submit("two")).rejects.toThrow(/busy/i);
-    // let turn 1 finish so the test doesn't leak a pending promise
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(toolUse("t1", "a1"));
+    const p2 = runtime.submit("two"); // NOT rejected — pushed onto the live input
+    const u2 = await fq.takeInput();
+    expect(u2.uuid).not.toBe(u1.uuid); // a distinct 2nd prompt reached the input
+    fq.emit(echo(u2.uuid!)); // steer: supersede turn-1, activate turn-2
     fq.emit(result({ input_tokens: 1, output_tokens: 1 }));
-    await p1;
+    const s1 = await p1;
+    const s2 = await p2;
+    expect(s1.stopReason).toBe("cancelled");
+    expect(decodeSteered(s1)).toEqual({ steered: true, byPromptUuid: u2.uuid });
+    expect(s2.stopReason).toBe("end_turn");
   });
 });
 
@@ -822,5 +873,210 @@ describe("consumer — setModel (Phase E T2)", () => {
     q1.emit(echo(u2.uuid!));
     q1.emit(result({ input_tokens: 2, output_tokens: 2 }));
     await p2;
+  });
+});
+
+// ---- Phase E T5: multi-turn state machine + settleSteered (A1/RC-5) ----
+
+describe("consumer — steer / FIFO / orphan interleavings (Phase E T5)", () => {
+  it("steer merge: turn-1 settles cancelled+steered (no usage), turn-2 gets the single result", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    const p1 = runtime.submit("write files");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!)); // turn-1 activates
+    fq.emit(toolUse("t1", "a1")); // turn-1 partial (a tool-use boundary)
+    fq.emit(toolResult("t1", "r1"));
+    // A 2nd prompt arrives while turn-1 is active (steer). Its echo lands BEFORE any
+    // result → turn-1 is superseded.
+    const p2 = runtime.submit("reply APPLE");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!)); // supersede turn-1, activate turn-2
+    fq.emit(assistant("msg_s", "as", "APPLE"));
+    fq.emit(result({ input_tokens: 50, output_tokens: 10 })); // ONE merged result → turn-2
+    const s1 = await p1;
+    const s2 = await p2;
+    expect(s1.stopReason).toBe("cancelled");
+    expect(decodeSteered(s1)).toEqual({ steered: true, byPromptUuid: u2.uuid });
+    expect(s1.usage).toBeUndefined(); // superseded turn reports no usage
+    expect(s2.stopReason).toBe("end_turn");
+    expect(s2.usage?.totalTokens).toBe(60); // merged usage attributed to the superseder (B2)
+  });
+
+  it("FIFO: echo-1/result-1/echo-2/result-2 → both end_turn with their own usage", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(assistant("msg_1", "uuid_1"));
+    fq.emit(result({ input_tokens: 10, output_tokens: 5 })); // turn-1 settles first
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("end_turn");
+    expect(s1.usage?.totalTokens).toBe(15);
+    // turn-2 pushed after turn-1 settled — a clean sequential turn (PoC #3 shape).
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!));
+    fq.emit(assistant("msg_2", "uuid_2"));
+    fq.emit(result({ input_tokens: 20, output_tokens: 7 }));
+    const s2 = await p2;
+    expect(s2.stopReason).toBe("end_turn");
+    expect(s2.usage?.totalTokens).toBe(27); // its OWN usage, not 15+27
+  });
+
+  it("steer then cancel the steering turn: turn-1 stays steered, turn-2 cancels", async () => {
+    const { runtime, firstQuery } = makeRuntime({ forceCancelGraceMs: 10_000 });
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(toolUse("t1", "a1"));
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!)); // supersede turn-1 → settled cancelled+steered
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("cancelled");
+    expect(decodeSteered(s1)).toEqual({ steered: true, byPromptUuid: u2.uuid });
+    // Now cancel turn-2 (the steering turn) — it settles cancelled at its trailing idle.
+    await runtime.cancel();
+    fq.emit(idle());
+    const s2 = await p2;
+    expect(s2.stopReason).toBe("cancelled");
+  });
+
+  it("cancel a queued turn, then a fresh 3rd turn on the idle session: all three settle, no hang (orphan bookkeeping safety)", async () => {
+    // t1 active (mid-tool) + t2 queued → cancel (t2 settles cancelled immediately, its
+    // FIFO orphan expected) → t1 settles cancelled at idle → a fresh t3 activates on the
+    // now-idle session (a SEQUENTIAL turn — settleSteered does NOT fire here). The SAFETY
+    // invariant (plan BA-2): all three deferreds settle, no double-settle, no hang, and a
+    // late FIFO orphan for t2 is harmlessly dropped. Per-turn usage across a cancel×orphan
+    // interleaving is an accepted approximation (BA-2), so this pins SAFETY, not exact usage.
+    const { runtime, firstQuery } = makeRuntime({ forceCancelGraceMs: 10_000 });
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!)); // t1 active
+    fq.emit(toolUse("t1a", "a1"));
+    const p2 = runtime.submit("two"); // t2 queued (no echo yet)
+    const u2 = await fq.takeInput();
+    // Cancel: t2 (queued, not active) settles cancelled now; t1 (active) settles at idle.
+    await runtime.cancel();
+    const s2 = await p2;
+    expect(s2.stopReason).toBe("cancelled");
+    // t1's cancelled settle at its trailing idle.
+    fq.emit(idle());
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("cancelled");
+    // Now submit a fresh 3rd prompt on the (idle) session — a sequential turn.
+    const p3 = runtime.submit("three");
+    const u3 = await fq.takeInput();
+    expect(u3.uuid).not.toBe(u2.uuid);
+    fq.emit(echo(u3.uuid!)); // t3 activates
+    fq.emit(result({ input_tokens: 10, output_tokens: 5 })); // t3's own result
+    const s3 = await p3;
+    // SAFETY: t3 settles (no hang), all deferreds resolved, session idle afterward.
+    expect(["end_turn", "cancelled"]).toContain(s3.stopReason);
+    // A late FIFO orphan for t2 arrives — harmlessly dropped, no double-settle / hang.
+    fq.emit(result({ input_tokens: 777, output_tokens: 0 }));
+    await tick();
+    expect(runtime.isBusy()).toBe(false);
+  });
+
+  it("D2: a steer's mid-turn resetTurnScratch does not clear streamedBlocks (no duplicate consolidated text across the steer boundary)", async () => {
+    // The load-bearing invariant (state.ts): resetTurnScratch (run when a steer echo
+    // activates turn-2) must NOT touch streamedBlocks / currentStreamMessageId — else a
+    // streamed delta that STRADDLES the steer boundary loses its dedup slot and the
+    // consolidated block re-emits (duplicate text). This test builds that exact straddle:
+    // a delta arrives, THEN the steer echo resets the scratch, THEN the consolidated
+    // block matching the delta arrives. If reset wrongly cleared streamedBlocks, "APPLE"
+    // would appear twice.
+    const { runtime, firstQuery, frames } = makeRuntime();
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(toolUse("t1a", "a1"));
+    // A streamed text delta arrives (fills streamedBlocks) BEFORE the steer boundary.
+    fq.emit(messageStart("m_steer"));
+    fq.emit(textDelta("APPLE"));
+    // Steer: the 2nd echo activates turn-2 → resetTurnScratch runs HERE (the straddle).
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!));
+    // The consolidated block matching the streamed delta — must dedup against the
+    // still-present streamedBlocks, not re-emit.
+    fq.emit(assistant("m_steer", "as", "APPLE"));
+    fq.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p1;
+    await p2;
+    const appleChunks = frames.filter(
+      (f) =>
+        f.sessionUpdate === "agent_message_chunk" &&
+        JSON.stringify((f as { content?: unknown }).content ?? "").includes("APPLE"),
+    );
+    // "APPLE" streamed once as a delta and deduped at the consolidated block → exactly one.
+    expect(appleChunks.length).toBe(1);
+  });
+
+  it("process death mid-steer: both deferreds reject, session evicts", async () => {
+    let evicted = false;
+    const { runtime, firstQuery } = makeRuntime({ onEvicted: () => (evicted = true) });
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(toolUse("t1", "a1"));
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!)); // turn-1 steered (settled), turn-2 active
+    const s1 = await p1;
+    expect(s1.stopReason).toBe("cancelled"); // already settled steered
+    fq.throwNext(new Error("process exited with code 1"));
+    await expect(p2).rejects.toThrow(/exited unexpectedly/i);
+    await tick();
+    expect(evicted).toBe(true);
+  });
+
+  it("stray result after a merge (no active turn) is scrubbed, not attributed", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(toolUse("t1", "a1"));
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!));
+    fq.emit(result({ input_tokens: 50, output_tokens: 10 })); // turn-2 settles
+    await p1;
+    const s2 = await p2;
+    expect(s2.usage?.totalTokens).toBe(60);
+    // A stray extra result with no owner must be scrubbed (not double-settle anything).
+    fq.emit(result({ input_tokens: 99, output_tokens: 99 }));
+    await tick();
+    expect(runtime.isBusy()).toBe(false);
+  });
+
+  it("BA-1 divergence: a superseded turn that ALSO emits its own result does not double-settle or hang", async () => {
+    // The n=1 PoC observed 1 merged result; if the SDK ever emits a 2nd (turn-1's own),
+    // the invariant to hold is SAFETY: both deferreds settle, no double-settle, no hang.
+    const { runtime, firstQuery } = makeRuntime();
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(toolUse("t1", "a1"));
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!)); // turn-1 steered
+    fq.emit(result({ input_tokens: 50, output_tokens: 10 })); // result A → turn-2 (owner)
+    fq.emit(result({ input_tokens: 99, output_tokens: 99 })); // result B (divergent extra) → scrubbed
+    const s1 = await p1;
+    const s2 = await p2;
+    expect(s1.stopReason).toBe("cancelled"); // steered, settled once
+    expect(s2.stopReason).toBe("end_turn"); // settled once
+    await tick();
+    expect(runtime.isBusy()).toBe(false); // no hang, no lingering turn
   });
 });
