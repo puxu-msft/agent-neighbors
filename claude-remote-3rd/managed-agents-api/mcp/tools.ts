@@ -15,7 +15,7 @@
  * `createSessionInternal` engine fn). `spawn_peer` also records ownership +
  * reserves a quota slot (P4 enforces the LIMIT; P2 only accounts).
  */
-import type { SessionObj, AgentObj, EnvObj, CreateSessionResult } from "../core/types";
+import type { SessionObj, AgentObj, EnvObj, MaEvent, InboundEvent, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import type { Ownership } from "./ownership";
 import type { Quota } from "./quota";
 
@@ -52,6 +52,14 @@ export type MaEngineCtx = {
   createEnvironment: (body: Record<string, unknown>) => EnvObj;
   createSession: (body: Record<string, unknown>) => Promise<CreateSessionResult>;
   serverCwd: string;
+  // P3 drive seams (buildServer-scope engine fns): sendTurn is the shared turn-drive (F5, preserves the
+  // synchronous reawaken guard); awaitIdle blocks a turn on status_idle{end_turn} via the race-free
+  // subscribeWithBackfill (F2); maxSeq snapshots the send cursor BEFORE a send; tail drains the event log
+  // by seq cursor. All invoked at REQUEST time so they resolve buildServer's initialized bindings.
+  sendTurn: (sessionId: string, events: InboundEvent[]) => Promise<SendTurnResult>;
+  awaitIdle: (sessionId: string, sinceSeq: number, timeoutMs: number) => Promise<IdleWaitResult>;
+  maxSeq: (sessionId: string) => number;
+  tail: (sessionId: string, afterSeq: number, limit: number) => { events: Array<{ seq: number; event: MaEvent }>; last_seq: number };
 };
 
 // The full ctx bound into the tools: the engine surface PLUS the spawn-accounting seams (built by
@@ -76,13 +84,33 @@ function errMsg(error: unknown): string {
   return String((error as { message?: unknown } | null)?.message ?? error);
 }
 
+// Default block window for send_and_wait when the caller omits timeout_ms.
+const DEFAULT_WAIT_MS = 60_000;
+
+// F7 ownership ENFORCEMENT. A drive/poll tool may only touch a session THIS connection spawned. A
+// session owned by ANOTHER connection — or by no MCP connection (a /v1-created session) — is rejected
+// with the SAME not_found result an absent session gets, so the tool never LEAKS the existence of
+// another peer's session. Returns the rejection ToolResult, or undefined when the caller owns it.
+function ownershipDenied(ctx: MaToolCtx, callCtx: ToolCallCtx | undefined, sessionId: string): ToolResult | undefined {
+  const mcpSid = callCtx?.mcpSessionId;
+  if (!mcpSid || ctx.ownership.ownerOf(sessionId) !== mcpSid) {
+    return text(`[not_found] session not found`); // uniform 404-equivalent — no existence leak
+  }
+  return undefined;
+}
+
+/** Extract the single required session_id arg as a string ("" when absent → ownership rejects it). */
+function sessionIdOf(a: Record<string, unknown>): string {
+  return typeof a.session_id === "string" ? a.session_id : "";
+}
+
 /** Build the tool set bound to an engine + accounting ctx. */
 export function maTools(ctx: MaToolCtx): MaTool[] {
   return [
     {
       name: "list_sessions",
       description:
-        "List managed-agent sessions on this backend (id, status, agent snapshot, timestamps, …). Optionally filter by status and page through the results. Returns the full session objects as JSON so a client can drive the lifecycle.",
+        "List the managed-agent sessions THIS connection spawned (via spawn_peer) on this backend (id, status, agent snapshot, timestamps, …). Scoped to your own sessions — a session another connection spawned (or a session created out-of-band via the HTTP API) is not listed. Optionally filter by status and page. Returns the full session objects as JSON so a client can drive the lifecycle.",
       params: {
         status: STR("Optional status filter: one of running, idle, rescheduling, terminated.", {
           enum: ["running", "idle", "rescheduling", "terminated"],
@@ -90,12 +118,18 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
         limit: NUM("Max sessions to return (default 100, capped at 1000)."),
         page: NUM("Zero-based page index (default 0)."),
       },
-      handler: async (a = {}) => {
+      handler: async (a = {}, callCtx) => {
         try {
           const status = typeof a.status === "string" ? a.status : undefined;
-          const limit = typeof a.limit === "number" ? a.limit : undefined;
-          const page = typeof a.page === "number" ? a.page : undefined;
-          const data = ctx.listSessions({ status, limit, page });
+          const limit = typeof a.limit === "number" && a.limit > 0 ? Math.min(a.limit, 1000) : 100;
+          const page = typeof a.page === "number" && a.page > 0 ? a.page : 0;
+          const mcpSid = callCtx?.mcpSessionId;
+          // F7: scope to sessions THIS connection spawned. No connection id → nothing owned. Owner-filter
+          // FIRST (over the full status-filtered set, capped at the engine's 1000 = maxSessions bound),
+          // THEN page — so a page reflects the caller's OWNED slice, not a page of the global set.
+          const all = ctx.listSessions({ status, limit: 1000, page: 0 });
+          const mine = mcpSid ? all.filter((s) => ctx.ownership.ownerOf(s.id) === mcpSid) : [];
+          const data = mine.slice(page * limit, page * limit + limit);
           // richest-context-flow: hand the client the FULL session objects, not a
           // trimmed projection — it decides what it needs downstream.
           return text(JSON.stringify({ data }, null, 2));
@@ -202,6 +236,151 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
         } catch (error) {
           ctx.quota.rollback(); // F4: an unexpected throw must also release the reservation
           return text(`[spawn_peer failed] ${errMsg(error)}`);
+        }
+      },
+    },
+    {
+      name: "send",
+      description:
+        "Send a user message to an owned peer session and return IMMEDIATELY (fire-and-forget: the turn runs asynchronously; the ack echoes the accepted inbound event, NOT the reply). Use send_and_wait to block for the assistant's reply. Ownership-checked (a session this connection didn't spawn → not_found).",
+      params: {
+        session_id: STR("The ma session id to drive (must be owned by this connection).", { required: true }),
+        text: STR("The user message text to send.", { required: true }),
+      },
+      handler: async (a = {}, callCtx) => {
+        try {
+          const sessionId = sessionIdOf(a);
+          const denied = ownershipDenied(ctx, callCtx, sessionId);
+          if (denied) return denied;
+          const r = await ctx.sendTurn(sessionId, [{ type: "user.message", content: [{ type: "text", text: String(a.text ?? "") }] }]);
+          if (!r.ok) return text(`[send failed] ${r.status} ${r.type}: ${r.message}`);
+          return text(JSON.stringify({ status: "sent", session_id: sessionId, events: r.events }, null, 2));
+        } catch (error) {
+          return text(`[send failed] ${errMsg(error)}`);
+        }
+      },
+    },
+    {
+      name: "send_and_wait",
+      description:
+        "Send a user message to an owned peer session and BLOCK until the turn completes, then return the assistant text of THIS turn. Resolves ONLY on session.status_idle{end_turn}. On a permission gate it returns status 'requires_action' with the pending event_ids + a pointer to `respond` (never a silent partial); on timeout it returns status 'timeout' with the accumulated partial text + a [timeout] note (never a silent empty). Ownership-checked (a session this connection didn't spawn → not_found).",
+      params: {
+        session_id: STR("The ma session id to drive (must be owned by this connection).", { required: true }),
+        text: STR("The user message text to send.", { required: true }),
+        timeout_ms: NUM("Max ms to wait for the turn to reach end_turn (default 60000)."),
+      },
+      handler: async (a = {}, callCtx) => {
+        try {
+          const sessionId = sessionIdOf(a);
+          const denied = ownershipDenied(ctx, callCtx, sessionId);
+          if (denied) return denied;
+          const timeoutMs = typeof a.timeout_ms === "number" && a.timeout_ms > 0 ? a.timeout_ms : DEFAULT_WAIT_MS;
+          // Snapshot the send cursor BEFORE the send, so awaitIdle's backfill can replay every event of
+          // THIS turn even if it completes synchronously between the send and the subscribe (F2 race fix).
+          const sinceSeq = ctx.maxSeq(sessionId);
+          const sent = await ctx.sendTurn(sessionId, [{ type: "user.message", content: [{ type: "text", text: String(a.text ?? "") }] }]);
+          if (!sent.ok) return text(`[send_and_wait failed] ${sent.status} ${sent.type}: ${sent.message}`);
+          const r = await ctx.awaitIdle(sessionId, sinceSeq, timeoutMs);
+          if (r.kind === "idle") {
+            return text(JSON.stringify({ status: "idle", stop_reason: "end_turn", session_id: sessionId, text: r.text }, null, 2));
+          }
+          if (r.kind === "requires_action") {
+            return text(JSON.stringify({
+              status: "requires_action",
+              session_id: sessionId,
+              text: r.text,
+              event_ids: r.event_ids,
+              note: "[requires_action] the turn paused on a permission gate",
+              hint: "answer it with respond {session_id, event_id, decision:'approve'|'deny'}",
+            }, null, 2));
+          }
+          return text(JSON.stringify({
+            status: "timeout",
+            session_id: sessionId,
+            text: r.text,
+            timeout_ms: timeoutMs,
+            note: "[timeout] the turn did not reach end_turn before the deadline; any partial assistant text is above",
+          }, null, 2));
+        } catch (error) {
+          return text(`[send_and_wait failed] ${errMsg(error)}`);
+        }
+      },
+    },
+    {
+      name: "respond",
+      description:
+        "Answer an owned peer session's pending PERMISSION gate (the requires_action surfaced by send_and_wait). decision 'approve' allows the gated tool, 'deny' rejects it; the turn then proceeds (poll it with send_and_wait/tail_events). PERMISSION gates only — spawn_peer mints no client custom tools, so custom-tool gates are out of scope. Ownership-checked (a session this connection didn't spawn → not_found).",
+      params: {
+        session_id: STR("The ma session id (must be owned by this connection).", { required: true }),
+        event_id: STR("The agent.tool_use event id from the requires_action event_ids.", { required: true }),
+        decision: STR("approve to allow the gated tool, deny to reject it.", { required: true, enum: ["approve", "deny"] }),
+        input: OBJ("Optional passthrough; { message } supplies the deny reason on a deny."),
+      },
+      handler: async (a = {}, callCtx) => {
+        try {
+          const sessionId = sessionIdOf(a);
+          const denied = ownershipDenied(ctx, callCtx, sessionId);
+          if (denied) return denied;
+          // The Session's resolveConfirmation reads `result: "allow"|"deny"` — map the friendlier
+          // approve/deny decision to it. A deny may carry a reason via input.message (deny_message).
+          const isDeny = a.decision === "deny";
+          const confirmation: InboundEvent = {
+            type: "user.tool_confirmation",
+            tool_use_id: typeof a.event_id === "string" ? a.event_id : "",
+            result: isDeny ? "deny" : "allow",
+          };
+          const inp = a.input;
+          if (isDeny && inp && typeof inp === "object" && typeof (inp as Record<string, unknown>).message === "string") {
+            (confirmation as Record<string, unknown>).deny_message = (inp as Record<string, unknown>).message;
+          }
+          const r = await ctx.sendTurn(sessionId, [confirmation]);
+          if (!r.ok) return text(`[respond failed] ${r.status} ${r.type}: ${r.message}`);
+          return text(JSON.stringify({ status: "responded", session_id: sessionId, event_id: a.event_id, decision: isDeny ? "deny" : "approve" }, null, 2));
+        } catch (error) {
+          return text(`[respond failed] ${errMsg(error)}`);
+        }
+      },
+    },
+    {
+      name: "tail_events",
+      description:
+        "Drain an owned peer session's durable event log by seq cursor. after_seq returns only events with seq greater than it (omit it for the full log from the start); limit caps the batch. Returns { events:[{seq,event}], last_seq } — poll again with last_seq as the next after_seq. Ownership-checked (a session this connection didn't spawn → not_found).",
+      params: {
+        session_id: STR("The ma session id (must be owned by this connection).", { required: true }),
+        after_seq: NUM("Return only events with seq > this (default: -1 = from the start)."),
+        limit: NUM("Max events to return (default 1000, capped at 10000)."),
+      },
+      handler: async (a = {}, callCtx) => {
+        try {
+          const sessionId = sessionIdOf(a);
+          const denied = ownershipDenied(ctx, callCtx, sessionId);
+          if (denied) return denied;
+          const afterSeq = typeof a.after_seq === "number" ? a.after_seq : -1;
+          const limit = typeof a.limit === "number" && a.limit > 0 ? Math.min(a.limit, 10000) : 1000;
+          const { events, last_seq } = ctx.tail(sessionId, afterSeq, limit);
+          return text(JSON.stringify({ events, last_seq }, null, 2));
+        } catch (error) {
+          return text(`[tail_events failed] ${errMsg(error)}`);
+        }
+      },
+    },
+    {
+      name: "interrupt",
+      description:
+        "Interrupt an owned peer session's in-flight turn (SIGINT to its worker), leaving it idle and ready for the next message. Ownership-checked (a session this connection didn't spawn → not_found).",
+      params: {
+        session_id: STR("The ma session id to interrupt (must be owned by this connection).", { required: true }),
+      },
+      handler: async (a = {}, callCtx) => {
+        try {
+          const sessionId = sessionIdOf(a);
+          const denied = ownershipDenied(ctx, callCtx, sessionId);
+          if (denied) return denied;
+          const r = await ctx.sendTurn(sessionId, [{ type: "interrupt" }]);
+          if (!r.ok) return text(`[interrupt failed] ${r.status} ${r.type}: ${r.message}`);
+          return text(JSON.stringify({ status: "interrupted", session_id: sessionId }, null, 2));
+        } catch (error) {
+          return text(`[interrupt failed] ${errMsg(error)}`);
         }
       },
     },

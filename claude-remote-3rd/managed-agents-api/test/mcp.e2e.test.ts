@@ -41,15 +41,22 @@ test("(a) sdk Client completes initialize + tools/list + tools/call list_session
     const names = listed.tools.map((t) => t.name);
     expect(names).toContain("list_sessions");
 
+    // S4 P3 (F7): list_sessions is SCOPED to sessions THIS connection spawned. Spawn one via the
+    // client so it's owned + visible; the /v1-seeded session (spawned out-of-band, owned by no MCP
+    // connection) must NOT appear — proving the scoping, not just that the tool returns something.
+    const spawned = (await client.callTool({ name: "spawn_peer", arguments: {} })) as any;
+    const ownedId = JSON.parse(spawned.content[0].text).session_id as string;
+
     const called = (await client.callTool({ name: "list_sessions", arguments: {} })) as any;
     const outText = called.content?.[0]?.text as string;
-    // The tool returns the engine's session list as JSON text — assert it reflects the
-    // seeded session (behavior, not a byte-pinned template).
+    // The tool returns the engine's session list as JSON text — assert it reflects the OWNED
+    // session (behavior, not a byte-pinned template) and hides the unowned /v1-seeded one.
     const parsed = JSON.parse(outText);
     expect(Array.isArray(parsed.data)).toBe(true);
-    expect(parsed.data.map((s: any) => s.id)).toContain(sessionId);
+    expect(parsed.data.map((s: any) => s.id)).toContain(ownedId);
+    expect(parsed.data.map((s: any) => s.id)).not.toContain(sessionId); // unowned → not leaked
 
-    // status filter narrows: the seeded session is idle → filtering to "terminated" is empty.
+    // status filter narrows: the owned session is idle → filtering to "terminated" is empty.
     const none = (await client.callTool({ name: "list_sessions", arguments: { status: "terminated" } })) as any;
     expect(JSON.parse(none.content[0].text).data.length).toBe(0);
   } finally {

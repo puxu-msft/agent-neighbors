@@ -8,7 +8,7 @@ import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
 import { formatSse, heartbeat } from "../core/sse";
-import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult } from "../core/types";
+import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +17,10 @@ import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
 import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, readStreamRange, isMarkedLive, writeSessRecord, delNode, type SessRecord } from "../events/fanout";
 import { buildMcpFace } from "../mcp/server";
+
+// A per-session SSE subscriber sink: receives each emitted event + its durable seq. The `live` /
+// `hibernated` Sets hold these; subscribeWithBackfill attaches/detaches one, and sinkFor fans out to them.
+type Subscriber = (e: MaEvent, seq: number) => void;
 
 // A bridge-type session has no in-proc Session (it runs on the rc-bridge engine),
 // so `session` is optional; only the cloud path populates it. `driver` is set for the
@@ -231,6 +235,16 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     createEnvironment: (b) => mintEnvironment(b),
     createSession: (b) => createSessionInternal(b),
     serverCwd: process.cwd(),
+    // P3 drive seams — invoked at REQUEST time so they resolve the buildServer-scope fns defined below
+    // (sendTurnInternal/awaitIdleText are `const`s hoisted TDZ-safe by request timing, like createSession).
+    sendTurn: (sessionId, events) => sendTurnInternal(sessionId, events),
+    awaitIdle: (sessionId, sinceSeq, timeoutMs) => awaitIdleText(sessionId, sinceSeq, timeoutMs),
+    maxSeq: (sessionId) => store.maxSeq(sessionId),
+    tail: (sessionId, afterSeq, limit) => {
+      const events = store.listEventsSince(sessionId, afterSeq, limit);
+      const last_seq = events.length > 0 ? events[events.length - 1].seq : afterSeq;
+      return { events, last_seq };
+    },
   });
 
   // Idle-session reclaim (P1-4): a cloud session idle beyond this window is terminated (child stopped,
@@ -776,6 +790,152 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     try { return await req.json(); } catch { return null; }
   }
 
+  // The CURRENT SSE subscribers Set for a session — the live entry's, or (during hibernation) the carried
+  // Set in the `hibernated` map. Resolved AT CALL time so awaitIdleText attaches to the Set the reawaken
+  // in sendTurnInternal just minted (F14 — reawaken mints a fresh Set), never a stale one.
+  const subsFor = (sessionId: string): Set<Subscriber> | undefined =>
+    live.get(sessionId)?.subscribers ?? hibernated.get(sessionId)?.subscribers;
+
+  // subscribeWithBackfill (F2) — the SINGLE copy of the race-free attach→buffer→backfill→flush→seq-dedup
+  // dance, shared by the SSE `/events/stream` handler AND awaitIdleText. It ATTACHES the buffered `push`
+  // to the live subscribers Set FIRST, so any event emitted during the (possibly async) backfill is
+  // BUFFERED not lost; backfill then replays the gap (from the durable log / redis Stream — the caller
+  // supplies the source via `backfill`); `ready` flips and the buffer flushes; every write dedups by
+  // monotonic seq (`setFloor` seeds the floor — the redis cursor isn't known until pump.watch runs).
+  // A naive post-hoc subscribe would race the turn's events fanned out synchronously between the send
+  // and the attach (sinkFor has NO replay) → a silent timeout. Attach-first + backfill closes that gap.
+  const subscribeWithBackfill = async (
+    subs: Set<Subscriber>,
+    args: {
+      fromSeq: number;                                                    // initial dedup floor (overridable via setFloor)
+      onEvent: Subscriber;                                                // the wire/collector writer
+      backfill?: (deliver: Subscriber, setFloor: (n: number) => void) => Promise<void> | void;
+      isClosed?: () => boolean;                                           // stop delivering once the consumer is done/closed
+    },
+  ): Promise<() => void> => {
+    let ready = false;
+    const buf: Array<[MaEvent, number]> = [];
+    let deliveredUpTo = args.fromSeq;
+    const setFloor = (n: number) => { deliveredUpTo = n; };
+    const send: Subscriber = (e, seq) => {
+      if (args.isClosed?.()) return;
+      if (seq !== undefined && seq <= deliveredUpTo) return; // dedup: never re-send a seq already delivered
+      args.onEvent(e, seq);
+      if (seq !== undefined) deliveredUpTo = seq;
+    };
+    const push: Subscriber = (e, seq) => {
+      if (args.isClosed?.()) return;
+      if (!ready) buf.push([e, seq]); else send(e, seq);
+    };
+    subs.add(push); // attach FIRST so live events buffer during the (possibly async) backfill
+    if (args.backfill) await args.backfill(send, setFloor);
+    ready = true;
+    for (const [e, seq] of buf.splice(0)) send(e, seq); // flush buffered live events (seq-guard dedups)
+    return () => { subs.delete(push); };
+  };
+
+  // Extract the assistant text of an agent.message event (the fake emits `echo:<sentText>`), or undefined
+  // for any other event. INDEPENDENT ORACLE: cloud-driver/translate.ts maps a claude assistant text block
+  // to `{ type:"agent.message", content:[{type:"text",text}] }` — this reads that ACTUAL emitted shape
+  // (NOT a guessed field), so send_and_wait's returned text is the AGENT's emission, not the user echo.
+  const agentMessageText = (e: MaEvent): string | undefined => {
+    if (e.type !== "agent.message") return undefined;
+    const blocks = (e as { content?: unknown }).content;
+    if (!Array.isArray(blocks)) return undefined;
+    return blocks.filter((b: any) => b?.type === "text").map((b: any) => String(b?.text ?? "")).join("");
+  };
+
+  // awaitIdleText (P3) — block a driven turn until it reaches the RIGHT idle sub-state, NEVER a silent
+  // empty. Subscribes via subscribeWithBackfill to the CURRENT Set (attach-first + backfill from the send
+  // cursor, so a turn that completed synchronously between the send and this call is still seen — the F2
+  // race fix). Accumulates agent.message text; resolves ONLY on status_idle{end_turn} (F1), surfaces a
+  // status_idle{requires_action} as a permission gate (event_ids → respond), a mid-turn terminal or the
+  // deadline as an explicit timeout carrying the partial. sinceSeq is captured by the caller BEFORE the send.
+  const awaitIdleText = async (sessionId: string, sinceSeq: number, timeoutMs: number): Promise<IdleWaitResult> => {
+    const subs = subsFor(sessionId);
+    if (!subs) return { kind: "timeout", text: "" }; // no live/hibernated entry (already terminated) — nothing to await
+    let acc = "";
+    let result: IdleWaitResult | undefined;
+    let settle!: () => void;
+    const done = new Promise<void>((r) => { settle = r; });
+    const onEvent: Subscriber = (e) => {
+      if (result) return;
+      const t = agentMessageText(e);
+      if (t !== undefined) acc += t;
+      if (e.type === "session.status_idle") {
+        const sr = (e as { stop_reason?: { type?: string; event_ids?: string[] } }).stop_reason;
+        if (sr?.type === "end_turn") { result = { kind: "idle", text: acc }; settle(); }
+        else if (sr?.type === "requires_action") { result = { kind: "requires_action", text: acc, event_ids: sr.event_ids ?? [] }; settle(); }
+        // any other stop_reason (e.g. retries_exhausted): keep waiting for a definitive end/gate or the deadline
+      } else if (e.type === "session.status_terminated") {
+        result = { kind: "timeout", text: acc }; settle(); // turn died before end_turn — surface the partial, never hang
+      }
+    };
+    const unsub = await subscribeWithBackfill(subs, {
+      fromSeq: sinceSeq,
+      onEvent,
+      isClosed: () => result !== undefined,
+      backfill: (deliver) => { for (const { seq, event } of store.listEventsSince(sessionId, sinceSeq, SSE_BACKFILL_CAP)) deliver(event, seq); },
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([done, new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); (timer as { unref?: () => void }).unref?.(); })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      unsub();
+    }
+    return result ?? { kind: "timeout", text: acc };
+  };
+
+  // sendTurnInternal (F5) — the shared turn-drive ENGINE, extracted from the POST /v1/sessions/{id}/events
+  // inline block so BOTH `/v1/.../events` AND the MCP drive tools (send/send_and_wait/respond/interrupt)
+  // route through ONE path. Preserves, in order: the terminated 409 guard; the SYNCHRONOUS reawaken guard
+  // (before any await → two concurrent inbounds can't double-spawn a hibernated session); the relay 404;
+  // whole-batch validation BEFORE any mutation (an invalid event late in the batch applies none); echo+emit
+  // + per-driver dispatch (NEVER `l.session.send` directly — that bypasses reawaken/echo/validation/armIdle);
+  // armIdle. `/v1` re-wraps the discriminated result into today's EXACT envelopes (409/404/400/{data}).
+  const sendTurnInternal = async (sessionId: string, events: InboundEvent[]): Promise<SendTurnResult> => {
+    const s = store.getSession(sessionId);
+    // Terminated/archived sessions answer 409 from the durable catalog even after their live entry was reclaimed.
+    if (s?.status === "terminated") return { ok: false, status: 409, type: "invalid_request_error", message: "session is terminated" };
+    let l = live.get(sessionId);
+    // S2 reawaken: no live entry but the session is HIBERNATED (in-memory map) or reconcile-resumable
+    // (persisted hibernated flag + claude_session_id, cross-restart) → re-spawn via `claude --resume` RIGHT
+    // HERE, SYNCHRONOUSLY (before any await), so two concurrent inbounds can't double-spawn; then fall through.
+    if (!l && s) {
+      const hib = hibernated.get(sessionId);
+      const rt = readRuntime(s);
+      const reconcileResumable = !!rt.hibernated && !!rt.claude_session_id; // s.status !== "terminated" already checked above
+      if (hib || reconcileResumable) {
+        const awoken = reawaken(sessionId, s, hib);
+        if (awoken instanceof Response) return { ok: false, status: 503, type: "overloaded_error", message: `live session limit (${LIMITS.maxSessions}) reached` };
+        l = awoken;
+      }
+    }
+    if (!l) return { ok: false, status: 404, type: "not_found_error", message: "session not found" };
+    // A relay entry only mirrors a session owned elsewhere — it can't drive it; the client must reach the owner.
+    if (l.kind === "relay") return { ok: false, status: 404, type: "not_found_error", message: "session not owned by this replica" };
+    if (events.length > LIMITS.eventBatch) return { ok: false, status: 400, type: "invalid_request_error", message: `event batch exceeds ${LIMITS.eventBatch} events` };
+    // Validate the WHOLE batch before mutating/echoing/sending anything, so an invalid event late in the batch cannot partially apply earlier ones.
+    for (const ev of events) {
+      if (!["user.message", "user.interrupt", "interrupt", "user.tool_confirmation", "user.custom_tool_result"].includes((ev as { type?: string })?.type as string))
+        return { ok: false, status: 400, type: "invalid_request_error", message: `unsupported event type: ${(ev as { type?: string })?.type}` };
+    }
+    const echoedEvents: MaEvent[] = [];
+    for (const ev of events) {
+      const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev } as MaEvent;
+      const echoSeq = emit(sessionId, echoed);
+      echoedEvents.push(echoed);
+      if (!redisOn()) for (const sub of l.subscribers) sub(echoed, echoSeq); // redis: the pump delivers (incl. cross-replica)
+      // Deliver the inbound turn to the executor: cloud → its in-proc Session; bridge/codex → the driver.
+      if (l.kind === "cloud") await l.session.send(ev);
+      else if (l.kind === "codex") await l.driver.send(sessionId, ev);
+      else await l.driver.send(sessionId, ev);
+    }
+    armIdle(sessionId); // inbound activity resets the idle-reclaim clock (P1-4)
+    return { ok: true, events: echoedEvents };
+  };
+
   // The request boundary: mint/propagate a correlation id, run the route inside its context, time
   // it, log one line per request, and convert any unexpected throw into a 500 envelope (so a
   // handler bug never crashes the listener or leaks a stack to the client).
@@ -924,58 +1084,55 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
           const enc = new TextEncoder();
           let closed = false;
           let hb: ReturnType<typeof setInterval> | undefined;
+          let unsub: (() => void) | undefined;
           // Prime the stream so the client's fetch() resolves and this subscriber is registered before any subsequent POST drives session events. Without an immediate first byte, Bun's loopback fetch() never resolves the response promise, so the caller would block before it can register.
           ctrl.enqueue(enc.encode(heartbeat()));
 
-          // Per-subscriber delivery state (attach → buffer → backfill → flush → live). Live events fan
-          // in via `push` and are buffered until backfill completes; `send` is the monotonic, dedup'd
-          // wire writer (skips any seq already delivered), so buffered/backfilled/live can't gap or dup.
-          let ready = false;
-          const buf: Array<[MaEvent, number | undefined]> = [];
-          let deliveredUpTo = -Infinity;
           const cleanup = () => {
             if (closed) return;
             closed = true;
             if (hb) clearInterval(hb);
-            subs.delete(push);
+            unsub?.(); // detach this stream's buffered sink from the subscribers Set
             metrics.sse_subscribers--;
             if (pump && subs.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
             if (isRelay && subs.size === 0) live.delete(sid); // GC the relay entry (non-owner has no other reason to keep it)
             try { ctrl.close(); } catch {}
           };
-          const send = (e: MaEvent, seq?: number) => {
-            if (closed) return;
-            if (seq !== undefined && seq <= deliveredUpTo) return; // dedup: never re-send a seq already delivered
+          // The wire writer: encode + enqueue one event, then close on the terminal. subscribeWithBackfill
+          // owns the attach-first → buffer → backfill → flush → seq-dedup dance (the single copy of it);
+          // this stream supplies only the transport concerns (encoding, terminal-close, heartbeat, metrics).
+          const onEvent: Subscriber = (e, seq) => {
             try { ctrl.enqueue(enc.encode(formatSse(e.type, e, seq))); } catch {}
-            if (seq !== undefined) deliveredUpTo = seq;
             if (e.type === "session.status_terminated") cleanup();
           };
-          const push = (e: MaEvent, seq?: number) => {
-            if (closed) return;
-            if (!ready) buf.push([e, seq]); else send(e, seq);
-          };
           req.signal.addEventListener("abort", cleanup);
-          subs.add(push); // attach FIRST so live events buffer during the (possibly async) backfill
           metrics.sse_subscribers++;
 
           // Reconnect: EventSource echoes the last `id:` line as the Last-Event-ID header (also accept a
-          // query param for non-EventSource clients). Backfill the gap from the durable log, then flush.
+          // query param for non-EventSource clients). Backfill the gap, then flush. The backfill SOURCE
+          // differs by mode (redis Stream via the pump cursor, else the durable log) and seeds the dedup
+          // floor via setFloor — the redis cursor isn't known until pump.watch runs.
           const lastEventId = parseLastEventId(req, url);
-          if (redisOn() && pump) {
-            // Redis mode: the pump delivers live events; coordinate the cursor so backfill meets the
-            // pump's tail with no gap. watch() seeds at the stream end (new watch) and returns its seq.
-            const cursorSeq = await pump.watch(sid);
-            const from = lastEventId ?? cursorSeq; // reconnect: from client's last-seen; fresh: from pump cursor (future only)
-            deliveredUpTo = from;
-            if (lastEventId !== undefined) for (const { seq, event } of await readStreamRange(sid, from, cursorSeq)) send(event, seq);
-          } else if (lastEventId !== undefined) {
-            deliveredUpTo = lastEventId; // no-redis reconnect: backfill the gap from the durable log
-            for (const { seq, event } of store.listEventsSince(sid, lastEventId, SSE_BACKFILL_CAP)) send(event, seq);
-          } else {
-            deliveredUpTo = store.maxSeq(sid); // no-redis fresh connect: only strictly-later events
-          }
-          ready = true;
-          for (const [e, seq] of buf.splice(0)) send(e, seq); // flush live events buffered during backfill (seq-guard dedups)
+          unsub = await subscribeWithBackfill(subs, {
+            fromSeq: lastEventId ?? store.maxSeq(sid), // seed; redis overrides via setFloor in backfill
+            onEvent,
+            isClosed: () => closed,
+            backfill: async (deliver, setFloor) => {
+              if (redisOn() && pump) {
+                // Redis mode: the pump delivers live events; coordinate the cursor so backfill meets the
+                // pump's tail with no gap. watch() seeds at the stream end (new watch) and returns its seq.
+                const cursorSeq = await pump.watch(sid);
+                const from = lastEventId ?? cursorSeq; // reconnect: from client's last-seen; fresh: from pump cursor (future only)
+                setFloor(from);
+                if (lastEventId !== undefined) for (const { seq, event } of await readStreamRange(sid, from, cursorSeq)) deliver(event, seq);
+              } else if (lastEventId !== undefined) {
+                setFloor(lastEventId); // no-redis reconnect: backfill the gap from the durable log
+                for (const { seq, event } of store.listEventsSince(sid, lastEventId, SSE_BACKFILL_CAP)) deliver(event, seq);
+              } else {
+                setFloor(store.maxSeq(sid)); // no-redis fresh connect: only strictly-later events
+              }
+            },
+          });
 
           if (!closed) { hb = setInterval(() => { if (!closed) ctrl.enqueue(enc.encode(heartbeat())); }, 15000); }
         },
@@ -985,57 +1142,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "POST" && mm) {
-      const s = store.getSession(mm[1]);
-      // Terminated/archived sessions answer 409 from the durable catalog even after their live entry
-      // was reclaimed (live is freed on termination/archive to bound the session cap).
-      if (s?.status === "terminated") return ERR(409, "invalid_request_error", "session is terminated");
-      let l = live.get(mm[1]);
-      // S2 reawaken (#2): no live entry, but the session is HIBERNATED (the in-memory `hibernated` map)
-      // → re-spawn via `claude --resume` RIGHT HERE, SYNCHRONOUSLY (before the await readJson) so two
-      // concurrent inbounds can't double-spawn. Then fall through: live.get now returns the fresh cloud
-      // entry → deliver normally (no 404/409).
-      //   The `reconcileResumable` branch (persisted hibernated flag + claude_session_id, no in-memory
-      // entry) is the CROSS-RESTART path and is ACTIVE: reconcileOnBoot (core/reconcile.ts, run at boot) is
-      // hibernation-aware — it PRESERVES a resumable cloud orphan as `idle`+`hibernated` (not `terminated`)
-      // when MA_HIBERNATE≠0 — so a hibernated session that survived a restart is NOT terminated, reaches
-      // here on its first post-restart inbound, and reawakens with a fresh subscribers Set (no carried
-      // in-memory Set post-restart). A non-resumable orphan is still terminated → the 409 guard above fires.
-      if (!l && s) {
-        const hib = hibernated.get(mm[1]);
-        const rt = readRuntime(s);
-        const reconcileResumable = !!rt.hibernated && !!rt.claude_session_id; // s.status !== "terminated" already checked above
-        if (hib || reconcileResumable) {
-          const awoken = reawaken(mm[1], s, hib);
-          if (awoken instanceof Response) return awoken; // 503 at the live cap — honest, no over-fork
-          l = awoken;
-        }
-      }
-      if (!l) return ERR(404, "not_found_error", "session not found");
-      // A relay entry means this replica only mirrors the session's events (it's owned elsewhere) — it
-      // can't drive it. Driving cross-replica is session-lifecycle (#3); the client must reach the owner.
-      if (l.kind === "relay") return ERR(404, "not_found_error", "session not owned by this replica");
+      // The turn-drive logic lives in the shared engine fn (F5): the terminated 409 guard, the SYNCHRONOUS
+      // reawaken guard, the relay 404, whole-batch validation, echo+emit, per-driver dispatch, armIdle. Parse
+      // the body, then re-wrap sendTurnInternal's discriminated result into the EXACT same HTTP envelopes this
+      // route produced inline before (ok → { data: echoedEvents }; !ok → ERR(status, type, message)).
       const b = await readJson(req);
-      const events = b?.events ?? [];
-      if (events.length > LIMITS.eventBatch) return ERR(400, "invalid_request_error", `event batch exceeds ${LIMITS.eventBatch} events`);
-      // Validate the whole batch before mutating/echoing/sending anything, so an invalid event late in the batch cannot partially apply earlier ones.
-      for (const ev of events) {
-        if (!["user.message", "user.interrupt", "interrupt", "user.tool_confirmation", "user.custom_tool_result"].includes(ev?.type))
-          return ERR(400, "invalid_request_error", `unsupported event type: ${ev?.type}`);
-      }
-      const echoedEvents: MaEvent[] = [];
-      for (const ev of events) {
-        const echoed: MaEvent = { id: ids("sevt"), processed_at: now(), ...ev };
-        const echoSeq = emit(mm[1], echoed);
-        echoedEvents.push(echoed);
-        if (!redisOn()) for (const sub of l.subscribers) sub(echoed, echoSeq); // redis: the pump delivers (incl. cross-replica)
-        // Deliver the inbound turn to the executor: cloud → its in-proc Session; bridge → the
-        // worker data plane via the driver's injected sink (no-op until the composition wires it).
-        if (l.kind === "cloud") await l.session.send(ev);
-        else if (l.kind === "codex") await l.driver.send(mm[1], ev);
-        else await l.driver.send(mm[1], ev);
-      }
-      armIdle(mm[1]); // inbound activity resets the idle-reclaim clock (P1-4)
-      return Response.json({ data: echoedEvents });
+      const r = await sendTurnInternal(mm[1], b?.events ?? []);
+      return r.ok ? Response.json({ data: r.events }) : ERR(r.status, r.type, r.message);
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
