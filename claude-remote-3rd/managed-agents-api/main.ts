@@ -57,10 +57,13 @@ if (process.env.MA_CODEX === "1") {
   }
 }
 
-const app = buildServer({ claudeArgv, dataDir, codexConnection, codexConnect: codexConnection ? codexConnect : undefined });
 const port = Number(process.env.PORT ?? "8787");
 // Bind loopback by default (Bun.serve defaults to all interfaces); set MA_BIND=0.0.0.0 to expose.
 const hostname = process.env.MA_BIND ?? "127.0.0.1";
+// S5 P2 — the callback base URL injected as MA_MCP_URL into callback-capable peers. ALWAYS loopback (the
+// worker is co-resident and reaches ma-api on 127.0.0.1 regardless of MA_BIND); pass the REAL bound port
+// so a non-default PORT is honored (buildServer's own default mirrors PORT ?? 8787).
+const app = buildServer({ claudeArgv, dataDir, mcpBaseUrl: `http://127.0.0.1:${port}`, codexConnection, codexConnect: codexConnection ? codexConnect : undefined });
 const server = Bun.serve({ port, hostname, fetch: app.fetch });
 installLifecycle({ logger: log, shutdown: async () => { server.stop(true); await app.shutdown(); } });
 console.log(`managed-agents local backend on http://${hostname}:${port}  (claude: ${claudeArgv[0]})`);
