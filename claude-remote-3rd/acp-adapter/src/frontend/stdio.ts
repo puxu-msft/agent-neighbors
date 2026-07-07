@@ -1,6 +1,11 @@
 import { Readable, Writable } from "node:stream";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
+import type { AgentSideConnection } from "@agentclientprotocol/sdk";
 import { serve } from "../serve.ts";
+import { createAgent } from "../agent.ts";
+import { defaultAgentSdk, type ServerHooks } from "../session.ts";
+import { readTelemetryConfig, telemetryConfigError } from "../pipeline/config.ts";
+import { buildTelemetryPipeline } from "../pipeline/index.ts";
 
 /**
  * The `agent` front-end: run the ACP agent as a stdio subprocess (the default,
@@ -16,12 +21,35 @@ export function runStdio(): void {
   console.warn = console.error;
   console.debug = console.error;
 
+  // Telemetry is opt-in for stdio (mode `all`, §6). Fail-closed at startup if enabled but
+  // misconfigured (HIGH-2), then build the pipeline for the stdio transport (undefined in
+  // the default `server`/`off` modes → no telemetry, behaviour-preserving).
+  const telemetryCfg = readTelemetryConfig(process.env);
+  const telemetryErr = telemetryConfigError(telemetryCfg);
+  if (telemetryErr) {
+    console.error("[claude-acp] refusing to start: telemetry misconfigured:", telemetryErr);
+    process.exit(2);
+  }
+  const telemetry = buildTelemetryPipeline(telemetryCfg, "stdio");
+
   const output = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const input = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;
-  const { connection } = serve(ndJsonStream(output, input));
+  const makeAgent = telemetry
+    ? (conn: AgentSideConnection) => {
+        const hooks: ServerHooks = { pipeline: telemetry.pipeline, transport: "stdio" };
+        return createAgent(conn, defaultAgentSdk, hooks);
+      }
+    : undefined;
+  const { connection } = serve(ndJsonStream(output, input), makeAgent);
 
   function shutdown(): void {
-    process.exit(0);
+    // Flush + dispose telemetry before exit so the last buffered records reach the collector
+    // (§5). Best-effort + bounded — never block the exit path on a dead collector.
+    if (telemetry) {
+      void telemetry.dispose().finally(() => process.exit(0));
+    } else {
+      process.exit(0);
+    }
   }
 
   // Exit cleanly when the ACP connection closes (stdin EOF / transport error).

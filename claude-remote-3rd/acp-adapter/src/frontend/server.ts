@@ -8,6 +8,8 @@ import { serve, type ServerHandle } from "../server/listen.ts";
 import { startIdleSweep } from "../server/idle-sweep.ts";
 import { serverConfigError, type Config } from "../config.ts";
 import { defaultAgentSdk, type AgentSdk, type ServerHooks } from "../session.ts";
+import { readTelemetryConfig, telemetryConfigError } from "../pipeline/config.ts";
+import { buildTelemetryPipeline, type BuiltTelemetry } from "../pipeline/index.ts";
 
 /**
  * The `server` front-end: run the engine in-process behind the SDK's `AcpServer`
@@ -20,17 +22,20 @@ import { defaultAgentSdk, type AgentSdk, type ServerHooks } from "../session.ts"
 /** Build the SDK `AcpServer` with our per-connection factory: one `createAgent` per
  *  accepted connection, sharing the ONE `registry`, isolated per-session env, and a
  *  DEFERRED dispose (plan §11 C1 — `conn.closed` throws if read during the factory
- *  call, so schedule it in a microtask after `AgentSideConnection` construction). */
+ *  call, so schedule it in a microtask after `AgentSideConnection` construction).
+ *  `deps.telemetry` (optional) installs the governance pipeline (Seam A/B) on every
+ *  connection; absent → no telemetry (behaviour-preserving, what the WS tests use). */
 export function createAcpServer(
   cfg: Config,
-  deps: { sdk?: AgentSdk; registry?: ServerRegistry } = {},
+  deps: { sdk?: AgentSdk; registry?: ServerRegistry; telemetry?: BuiltTelemetry } = {},
 ): AcpServer {
   const registry = deps.registry ?? new ServerRegistry({ maxSessions: cfg.maxSessions });
   const sdk = deps.sdk ?? defaultAgentSdk;
   const envForSession = makeEnvForSession(cfg);
+  const pipeline = deps.telemetry?.pipeline;
   return new AcpServer({
     createLegacyAgent: (conn: AgentSideConnection) => {
-      const hooks: ServerHooks = { registry, connId: randomUUID(), envForSession };
+      const hooks: ServerHooks = { registry, connId: randomUUID(), envForSession, pipeline, transport: "ws" };
       const agent = createAgent(conn, sdk, hooks);
       // C1: defer the `conn.closed` read past construction — the SDK assigns the
       // underlying connection only AFTER this factory returns, so an eager read
@@ -69,18 +74,32 @@ export function runServer(cfg: Config): void {
     console.error("[claude-acp] refusing to start server:", err);
     process.exit(2);
   }
+  // HIGH-2 (§6): fail-closed at startup if telemetry is enabled but misconfigured (no/
+  // invalid endpoint, or cleartext without opt-in) — a misconfigured operator learns now.
+  const telemetryCfg = readTelemetryConfig(process.env);
+  const telemetryErr = telemetryConfigError(telemetryCfg);
+  if (telemetryErr) {
+    console.error("[claude-acp] refusing to start server: telemetry misconfigured:", telemetryErr);
+    process.exit(2);
+  }
+  const telemetry = buildTelemetryPipeline(telemetryCfg, "ws");
   const registry = new ServerRegistry({ maxSessions: cfg.maxSessions });
-  const acpServer = createAcpServer(cfg, { registry });
+  const acpServer = createAcpServer(cfg, { registry, telemetry });
   const handle: ServerHandle = serve(cfg, acpServer);
   const stopSweep = startIdleSweep(registry, cfg.sessionIdleTtlMs);
   console.error(
     `[claude-acp] server listening on ${handle.hostname}:${handle.port} ` +
       `(auth: ${cfg.authToken ? "bearer" : "NONE"}; maxSessions: ${cfg.maxSessions}; ` +
-      `idleTtlMs: ${cfg.sessionIdleTtlMs || "off"})`,
+      `idleTtlMs: ${cfg.sessionIdleTtlMs || "off"}; telemetry: ${telemetry ? telemetryCfg.sink : "off"})`,
   );
   const shutdown = (): void => {
     stopSweep();
-    void handle.stop().finally(() => process.exit(0));
+    // Flush + dispose telemetry BEFORE exit so the last buffered records reach the collector
+    // (§5); a hard crash loss is accepted (fail-open). Best-effort — never block exit forever.
+    void handle
+      .stop()
+      .then(() => (telemetry ? telemetry.dispose() : undefined))
+      .finally(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
