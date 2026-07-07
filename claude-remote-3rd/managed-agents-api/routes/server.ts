@@ -51,6 +51,10 @@ const ERR = (status: number, type: string, message: string) =>
 // this catches up via the paged GET /events endpoint. Bounds a reconnect's replay cost.
 const SSE_BACKFILL_CAP = 10000;
 
+// The single mount path for the co-mounted HTTP MCP face (used by the content-length cap branch + the
+// dispatch branch in route()). A shared const so the literal isn't duplicated across those call sites.
+const MCP_PATH = "/mcp";
+
 // Resolve the reconnect cursor: EventSource sends the last `id:` line back as the Last-Event-ID header;
 // also accept a ?last-event-id / ?lastEventId query param for non-EventSource clients and tests. Returns
 // a non-negative integer seq, or undefined (a fresh connect) for absent/malformed values.
@@ -125,7 +129,7 @@ function resolveToolFlags(tools: unknown): { disallowedTools?: string[]; allowed
   return out;
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean; makePump?: (deps: { subscribersFor: (sid: string) => Set<Subscriber> | undefined; isRelay: (sid: string) => boolean }) => ReturnType<typeof makeReplicaPump> }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -188,7 +192,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // subscribers attach via the pump (Phase 5). See events/fanout.ts + events/contract.md.
   const emit = makeEmit(store, redisOn);
   const pump = redisOn()
-    ? makeReplicaPump({ subscribersFor: (sid) => live.get(sid)?.subscribers ?? hibernated.get(sid)?.subscribers, isRelay: (sid) => live.get(sid)?.kind === "relay" })
+    ? (opts.makePump ?? makeReplicaPump)({ subscribersFor: (sid) => live.get(sid)?.subscribers ?? hibernated.get(sid)?.subscribers, isRelay: (sid) => live.get(sid)?.kind === "relay" })
     : undefined;
   const stopBeat = redisOn()
     ? startLiveMarkerBeat(replicaId, nodeStartedAt, () => [...live.keys()].filter((sid) => live.get(sid)?.kind !== "relay")) // owned only, never relay
@@ -884,7 +888,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       fromSeq: sinceSeq,
       onEvent,
       isClosed: () => result !== undefined,
-      backfill: (deliver) => { for (const { seq, event } of store.listEventsSince(sessionId, sinceSeq, SSE_BACKFILL_CAP)) deliver(event, seq); },
+      backfill: async (deliver) => {
+        // Redis mode: sinkFor does NOT locally fan non-terminal events — the pump's drain delivers them, but
+        // ONLY for WATCHED cursors. Seed the cursor here (mirror the SSE handler) so a dropped best-effort
+        // wake PUBLISH doesn't silently time out this wait; a real SSE consumer self-heals via its own watch().
+        // watch() BEFORE the store read so the pump tail meets the backfill with no gap (attach-first + seq
+        // dedup absorbs any overlap). No-op when no-redis / no-pump — the local fanout is the delivery there.
+        if (redisOn() && pump) await pump.watch(sessionId);
+        for (const { seq, event } of store.listEventsSince(sessionId, sinceSeq, SSE_BACKFILL_CAP)) deliver(event, seq);
+      },
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -892,6 +904,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     } finally {
       if (timer) clearTimeout(timer);
       unsub();
+      // Mirror the SSE cleanup: release the pump cursor iff no other subscriber (an SSE consumer) is still
+      // watching this session — otherwise unwatching here would stall that consumer's live tail.
+      if (redisOn() && pump && subs.size === 0) pump.unwatch(sessionId);
     }
     return result ?? { kind: "timeout", text: acc };
   };
@@ -956,12 +971,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       try {
         const res = await route(req);
         log.info("request", { reqId, method: req.method, path: url.pathname, status: res.status, ms: Date.now() - started });
-        // F9: a streaming MCP Response (from the WebStandard transport) may carry IMMUTABLE
-        // headers, so `res.headers.set(...)` would throw → caught → the client gets a bogus
-        // non-MCP ERR(500) instead of its SSE/JSON-RPC body. Skip the x-request-id stamp for
-        // /mcp only; every /v1 route keeps it unchanged (the error path below still stamps,
-        // since ERR() builds a fresh mutable Response).
-        if (url.pathname !== "/mcp") res.headers.set("x-request-id", reqId);
+        // F9 (ADV-4): a STREAMING MCP Response (from the WebStandard transport) may carry IMMUTABLE headers,
+        // so `res.headers.set(...)` throws → the old code dropped the stamp on ALL /mcp responses to avoid
+        // that throw, losing x-request-id on non-streaming /mcp errors (401/403/404/413/503/202) too. Guard
+        // the set instead: it stamps every mutable response (incl. those errors) and silently no-ops on an
+        // immutable streaming Response — so /v1 is unchanged and non-streaming /mcp errors keep the id.
+        try { res.headers.set("x-request-id", reqId); } catch { /* immutable streaming Response — leave as-is */ }
         return res;
       } catch (err) {
         log.error("request.error", { reqId, method: req.method, path: url.pathname, ms: Date.now() - started, error: String(err && (err as Error).stack || err) });
@@ -1001,15 +1016,16 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // /mcp uses its own larger cap (a later-phase spawn_peer carries a big config).
     if (m !== "GET" && m !== "HEAD") {
       const cl = Number(req.headers.get("content-length"));
-      const cap = p === "/mcp" ? LIMITS.mcpBodyBytes : LIMITS.bodyBytes;
+      const cap = p === MCP_PATH ? LIMITS.mcpBodyBytes : LIMITS.bodyBytes;
       if (Number.isFinite(cl) && cl > cap) return ERR(413, "invalid_request_error", `request body exceeds ${cap} bytes`);
     }
 
     // S4 — the HTTP MCP face. Mounted AFTER the content-length guard (so it's body-limited) and
-    // BEFORE the /v1 routes. handle()'s F9 special-case skips the x-request-id header mutation for
-    // this path (a streaming MCP Response may have immutable headers). Handles all methods (POST
-    // initialize/calls, GET SSE, DELETE terminate) — the transport dispatches internally.
-    if (p === "/mcp") return mcpFace.handleMcpRequest(req);
+    // BEFORE the /v1 routes. handle()'s x-request-id stamp is a guarded try/catch (ADV-4), so a
+    // streaming MCP Response with immutable headers is left as-is while non-streaming /mcp errors
+    // still carry the id. Handles all methods (POST initialize/calls, GET SSE, DELETE terminate) —
+    // the transport dispatches internally.
+    if (p === MCP_PATH) return mcpFace.handleMcpRequest(req);
 
     if (m === "POST" && p === "/v1/agents") {
       const b = await readJson(req);
@@ -1097,14 +1113,18 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
           // Prime the stream so the client's fetch() resolves and this subscriber is registered before any subsequent POST drives session events. Without an immediate first byte, Bun's loopback fetch() never resolves the response promise, so the caller would block before it can register.
           ctrl.enqueue(enc.encode(heartbeat()));
 
+          const releaseWatch = () => {
+            if (pump && subs.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
+            if (isRelay && subs.size === 0) live.delete(sid); // GC the relay entry (non-owner has no other reason to keep it)
+          };
           const cleanup = () => {
             if (closed) return;
             closed = true;
             if (hb) clearInterval(hb);
-            unsub?.(); // detach this stream's buffered sink from the subscribers Set
+            unsub?.(); // detach this stream's buffered sink (NO-OP if backfill hasn't returned yet → `unsub` still
+                       // undefined; the post-await abort guard re-detaches + releases in that abort-mid-backfill case)
             metrics.sse_subscribers--;
-            if (pump && subs.size === 0) pump.unwatch(sid); // stop reading a session nobody's listening to
-            if (isRelay && subs.size === 0) live.delete(sid); // GC the relay entry (non-owner has no other reason to keep it)
+            releaseWatch();
             try { ctrl.close(); } catch {}
           };
           // The wire writer: encode + enqueue one event, then close on the terminal. subscribeWithBackfill
@@ -1142,6 +1162,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
               }
             },
           });
+          // Abort DURING the (awaited) backfill: cleanup() already ran with `unsub` still undefined, so this
+          // stream's `push` was never detached — subs.size stayed >0, so cleanup's releaseWatch() skipped
+          // pump.unwatch + relay-GC, permanently blocking pump.unwatch/relay-GC (a leak in the hot SSE path).
+          // Detach now + re-release so the subscriber Set drains to 0 and the watch/relay entry is freed.
+          if (closed) { unsub(); releaseWatch(); return; }
 
           if (!closed) { hb = setInterval(() => { if (!closed) ctrl.enqueue(enc.encode(heartbeat())); }, 15000); }
         },

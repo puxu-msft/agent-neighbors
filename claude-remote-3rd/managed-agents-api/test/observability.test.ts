@@ -50,6 +50,20 @@ test("live_sessions + sse_subscribers count up while a stream is open and back d
   expect(((await (await fetch(new Request("http://x/healthz"))).json()) as any).sse_subscribers).toBe(0);
 });
 
+test("a non-streaming /mcp error response carries x-request-id (ADV-4)", async () => {
+  // The old code skipped the x-request-id stamp for the WHOLE /mcp path (to dodge a throw on an immutable
+  // streaming Response), dropping the id on non-streaming /mcp errors too. A 413 (body-cap) is a plain
+  // mutable ERR() Response returned at the route boundary before the transport — it must carry the id now.
+  const { fetch } = buildServer({ claudeArgv: [] });
+  // content-length over the /mcp body cap (default 4 MiB) → route-level 413, before the MCP transport.
+  const res = await fetch(new Request("http://x/mcp", { method: "POST", headers: { ...H, "content-length": "5000000" }, body: "{}" }));
+  expect(res.status).toBe(413);
+  const id = res.headers.get("x-request-id");
+  expect(id).toMatch(/^req_/);
+  const j = await res.json() as any;
+  expect(id).toBe(j.request_id); // header and envelope agree, just like /v1
+});
+
 test("a handler throw is converted to a 500 envelope, not a crashed listener", async () => {
   const { fetch } = buildServer({ claudeArgv: [] });
   // listSessions with a hostile page that forces a downstream throw is hard to trigger; instead
