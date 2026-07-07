@@ -15,5 +15,9 @@ coverageThreshold = 0.8
 # subprocess-only nature; the testable config/auth/engine logic lives elsewhere.
 # src/server/listen.ts is the Bun.serve I/O shell (validated by the WS integration
 # test through a real port); auth.ts/registry.ts/ws-adapter.ts are unit-tested.
-coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts"]
+# src/pipeline/{otel,http}-sink.ts are the telemetry network I/O shells (OTLP/HTTP
+# exporters) — same subprocess/socket nature as listen.ts; validated by the fake-
+# collector integration test, not in-process line coverage. The testable telemetry
+# logic (buffer, whitelist, config, record-build, pipeline, assembly) stays covered.
+coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts", "src/pipeline/otel-sink.ts", "src/pipeline/http-sink.ts"]
 coverageReporter = ["text"]
