@@ -23,11 +23,26 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { z, type ZodTypeAny } from "zod";
 import { maTools, type MaEngineCtx, type ToolParamSpec } from "./tools";
 import { createOwnership } from "./ownership";
 import { createQuota } from "./quota";
-import { mcpAuthGuard, dnsRebindOptions } from "./auth";
+import { createWorkerTokenRegistry } from "./worker-tokens";
+import { mcpAuthGuard, resolveCaller, dnsRebindOptions, type Caller } from "./auth";
+
+/** Encode the resolved Caller into an sdk `AuthInfo` so it surfaces at the tool handler as
+ *  `extra.authInfo.extra.caller` (confirmed channel: `handleRequest(req,{authInfo})` → `onmessage(msg,
+ *  {authInfo})` → `RequestHandlerExtra.authInfo`, sdk 1.29). The raw Bearer is NEVER surfaced (token:"")
+ *  — the identity rides in `extra.caller`. `clientId` is a non-secret label for logs. */
+function callerToAuthInfo(caller: Caller): AuthInfo {
+  return {
+    token: "", // the raw worker token is never handed to a tool handler — identity is in `extra.caller`
+    clientId: caller.kind === "worker" ? `worker:${caller.sessionId}` : "operator",
+    scopes: [],
+    extra: { caller },
+  };
+}
 
 // The idle window after which an untouched MCP session is evicted from the map.
 // Read at sweep time (not build) so it can be tuned per-decision without a rebuild;
@@ -98,6 +113,18 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   // (onSessionTerminal, called from routes/server.ts's terminal sites) drains them when a session ends.
   const ownership = createOwnership();
   const quota = createQuota();
+  // S5 P1: the per-worker MCP callback-token registry. Minted (later phase) when a callback-capable peer
+  // is spawned; resolved on EVERY /mcp request (never cached by mcp-session-id — F2); revoked on genuine
+  // terminal via onSessionTerminal (below), matching the quota's hold-through-hibernate lifecycle.
+  const workerTokens = createWorkerTokenRegistry();
+  // Observability seam: fired with the resolved Caller of every tool invocation. Used by the P1 identity
+  // tests + the gated live confirmation to assert the header→identity path server-side (a future audit-log
+  // consumer can subscribe the same way). Never surfaces a token — only the non-secret Caller.
+  const toolCallObservers = new Set<(caller: Caller | undefined, toolName: string) => void>();
+  const observeToolCalls = (fn: (caller: Caller | undefined, toolName: string) => void): (() => void) => {
+    toolCallObservers.add(fn);
+    return () => toolCallObservers.delete(fn);
+  };
 
   // P4 owner-disconnect / idle reap (NEW-1, §3a). When an MCP connection goes away — a DELETE, an SSE
   // abort, or an idle-TTL eviction (evictIdle calls transport.close(), which fires onclose) — ARCHIVE the
@@ -203,9 +230,15 @@ export function buildMcpFace(ctx: MaEngineCtx) {
       server.registerTool(
         tool.name,
         { description: tool.description, inputSchema: paramsToZodShape(tool.params) },
-        // Thread the calling connection's mcp-session-id (SDK RequestHandlerExtra.sessionId) into the
-        // handler so spawn_peer can record spawn ownership against it.
-        async (args: Record<string, unknown>, extra: { sessionId?: string }) => tool.handler(args ?? {}, { mcpSessionId: extra?.sessionId }),
+        // Thread the calling connection's mcp-session-id (SDK RequestHandlerExtra.sessionId) AND the
+        // token-derived Caller (from RequestHandlerExtra.authInfo, set per-request by handleMcpRequest) into
+        // the handler. The Caller keys off the Bearer, re-resolved EVERY request — NEVER the mcp-session-id
+        // (F2 hijack fix). mcpSessionId stays for the operator per-connection ownership model (S4).
+        async (args: Record<string, unknown>, extra: { sessionId?: string; authInfo?: AuthInfo }) => {
+          const caller = (extra?.authInfo?.extra as { caller?: Caller } | undefined)?.caller;
+          for (const obs of toolCallObservers) obs(caller, tool.name);
+          return tool.handler(args ?? {}, { mcpSessionId: extra?.sessionId, caller });
+        },
       );
     }
     return { transport, server, lastSeen: Date.now() };
@@ -217,13 +250,17 @@ export function buildMcpFace(ctx: MaEngineCtx) {
     // missing/wrong token is still 401. Tokenless loopback → undefined → permissive (unchanged default).
     const denied = mcpAuthGuard(req);
     if (denied) return denied;
+    // S5 P1 (F2): resolve the caller's identity from the Bearer FRESH on EVERY request (never cached by
+    // mcp-session-id) and thread it to the tool handler via the sdk `authInfo` seam. Runs even in the
+    // tokenless-loopback default (decoupled from the access gate above) — a worker Bearer still resolves.
+    const authInfo = callerToAuthInfo(resolveCaller(req, workerTokens));
     evictIdle(); // lazy sweep on access (the eviction seam P4 extends)
     const sessionId = req.headers.get("mcp-session-id");
     if (sessionId) {
       const ent = sessions.get(sessionId);
       if (!ent) return sessionNotFound(); // unknown/evicted — NEVER mint a fresh server
       ent.lastSeen = Date.now();
-      return ent.transport.handleRequest(req);
+      return ent.transport.handleRequest(req, { authInfo });
     }
     // No session id → the initialize request (or a malformed non-initialize with no
     // id, which the transport itself rejects). Cap the connection map first (DoS: an initialize flood
@@ -231,7 +268,7 @@ export function buildMcpFace(ctx: MaEngineCtx) {
     if (sessions.size >= maxConnections()) return connectionLimit();
     const created = newSession();
     await created.server.connect(created.transport);
-    return created.transport.handleRequest(req);
+    return created.transport.handleRequest(req, { authInfo });
   }
 
   // The terminal-release hook: when an ma session reaches terminal (routes/server.ts's terminateLive +
@@ -241,12 +278,17 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   const onSessionTerminal = (maSessionId: string): void => {
     quota.release(maSessionId);
     ownership.delete(maSessionId);
+    // S5 P1: revoke the worker's callback token on genuine terminal (survives hibernation — only terminal
+    // revokes, matching quota's hold-through-hibernate). No-op for a non-worker session (never minted one).
+    workerTokens.revoke(maSessionId);
   };
 
   // `sessions` is exposed for lifecycle tests (assert eviction/close removes entries) and for the P4
   // peer-reap to iterate. `ownership`/`quota` are exposed for the accounting tests + P3/P4 enforcement.
-  // `onSessionTerminal` is the hook the engine's terminal sites call. None are part of the request path.
-  return { handleMcpRequest, sessions, ownership, quota, onSessionTerminal };
+  // `workerTokens` (S5 P1) is exposed for the identity tests + P2/P3 mint-on-spawn + the live confirmation;
+  // `observeToolCalls` is the resolved-Caller observability seam. `onSessionTerminal` is the hook the
+  // engine's terminal sites call (now also revokes the worker token). None are part of the request path.
+  return { handleMcpRequest, sessions, ownership, quota, workerTokens, observeToolCalls, onSessionTerminal };
 }
 
 export type McpFace = ReturnType<typeof buildMcpFace>;

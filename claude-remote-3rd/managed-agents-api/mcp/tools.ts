@@ -18,6 +18,7 @@
 import type { SessionObj, AgentObj, EnvObj, MaEvent, InboundEvent, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import type { Ownership } from "./ownership";
 import type { Quota } from "./quota";
+import type { Caller } from "./auth";
 import { resolveMaxDepth, depthCheck } from "./depth";
 
 // A plain param spec — server.ts's paramsToZodShape maps it to a zod field. `type` covers
@@ -32,9 +33,11 @@ export type ToolParamSpec = {
 export type ToolResult = { content: Array<{ type: "text"; text: string }> };
 
 // Per-call context the transport threads in: the calling connection's mcp-session-id (from the
-// SDK's RequestHandlerExtra.sessionId), so `spawn_peer` can record spawn ownership. Optional —
-// a $0 direct-call test may omit it, and a stateless call has none.
-export type ToolCallCtx = { mcpSessionId?: string };
+// SDK's RequestHandlerExtra.sessionId), so `spawn_peer` can record spawn ownership; and (S5 P1) the
+// token-derived resolved `caller` identity (from RequestHandlerExtra.authInfo, re-resolved every request —
+// never mcp-session-id-derived, F2). Both optional — a $0 direct-call test may omit them, and a stateless
+// call has no session id. P1 threads `caller` through; P3 consumes it for per-tree ownership + depth.
+export type ToolCallCtx = { mcpSessionId?: string; caller?: Caller };
 
 export type MaTool = {
   name: string;
