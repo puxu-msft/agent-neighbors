@@ -89,6 +89,10 @@ class FakeQuery implements LongLivedQuery {
     this.interruptCalls++;
     this.onInterrupt?.();
   }
+  setModelCalls: Array<string | undefined> = [];
+  async setModel(model?: string): Promise<void> {
+    this.setModelCalls.push(model);
+  }
   close(): void {
     this.closed = true;
   }
@@ -748,5 +752,75 @@ describe("consumer — in-place-rewind recreation (Decision 5 / C1)", () => {
     queries[0]!.emit(echo(u.uuid!));
     queries[0]!.emit(result({ input_tokens: 1, output_tokens: 1 }));
     await p;
+  });
+});
+
+// ---- Phase E T2: setModel (single source of truth `currentModel`, husk reject) ----
+
+describe("consumer — setModel (Phase E T2)", () => {
+  it("setModel before the first prompt holds pending → applied as options.model at the first createQuery", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime();
+    await runtime.setModel("claude-opus-4-8");
+    const p = runtime.submit("hi");
+    await tick();
+    expect(calls[0]!.model).toBe("claude-opus-4-8");
+    // settle so the pending promise resolves
+    const u = await queries[0]!.takeInput();
+    queries[0]!.emit(echo(u.uuid!));
+    queries[0]!.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p;
+  });
+
+  it("setModel mid-session delegates to the live query (affects the next turn)", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    const p = runtime.submit("hi");
+    const fq = await firstQuery;
+    const u = await fq.takeInput();
+    fq.emit(echo(u.uuid!));
+    fq.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p;
+    await runtime.setModel("claude-haiku-4-5");
+    expect(fq.setModelCalls).toEqual(["claude-haiku-4-5"]);
+  });
+
+  it("setModel on a husk (queryClosed) rejects", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    const p = runtime.submit("hi");
+    const fq = await firstQuery;
+    const u = await fq.takeInput();
+    fq.emit(echo(u.uuid!));
+    fq.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p;
+    fq.finish();
+    await tick();
+    expect(runtime.isClosed()).toBe(true);
+    await expect(runtime.setModel("m")).rejects.toThrow(/session has ended/i);
+  });
+
+  it("mid-session setModel updates the last-known model so recreation does not revert it", async () => {
+    const { runtime, calls, queries } = makeRecordingRuntime();
+    // Model chosen before the first prompt → first create carries "A".
+    await runtime.setModel("model-A");
+    const p1 = runtime.submit("one");
+    await tick();
+    expect(calls[0]!.model).toBe("model-A");
+    const q0 = queries[0]!;
+    const u1 = await q0.takeInput();
+    q0.emit(echo(u1.uuid!));
+    q0.emit(result({ input_tokens: 1, output_tokens: 1 }));
+    await p1;
+
+    // Switch model mid-session, then trigger an in-place-rewind recreation.
+    await runtime.setModel("model-B");
+    expect(q0.setModelCalls).toEqual(["model-B"]); // delegated to the live query
+    const p2 = runtime.submit("two", { resumeAt: "uuid_1" });
+    await tick();
+    // The recreated query must carry the LAST-KNOWN model "B", not the stale "A".
+    expect(calls[1]!.model).toBe("model-B");
+    const q1 = queries[1]!;
+    const u2 = await q1.takeInput();
+    q1.emit(echo(u2.uuid!));
+    q1.emit(result({ input_tokens: 2, output_tokens: 2 }));
+    await p2;
   });
 });

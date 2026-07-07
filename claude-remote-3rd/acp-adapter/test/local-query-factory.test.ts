@@ -23,6 +23,8 @@ function fakeSdk(opts: { initThrows?: Error; stream?: SdkMessage[] } = {}): {
   ];
   const sdk: AgentSdk = {
     query: ((args: any) => {
+      const setModelCalls: Array<string | undefined> = [];
+      args.setModelCalls = setModelCalls; // expose on the recorded call for assertions
       calls.push(args);
       let i = 0;
       return {
@@ -33,6 +35,9 @@ function fakeSdk(opts: { initThrows?: Error; stream?: SdkMessage[] } = {}): {
           return { value: undefined, done: true };
         },
         async interrupt() {},
+        async setModel(model?: string) {
+          setModelCalls.push(model);
+        },
         close() {},
         async initializationResult() {
           if (opts.initThrows) {
@@ -56,6 +61,7 @@ function baseParams(over: Partial<CreateQueryParams> = {}): CreateQueryParams {
     firstCreate: true,
     resume: undefined,
     resumeSessionAt: undefined,
+    model: undefined,
     canUseTool: noopPermission,
     abort: new AbortController(),
     ...over,
@@ -83,6 +89,23 @@ test("recreation passes resume + resumeSessionAt (no sessionId)", async () => {
   expect(o.resume).toBe("sdk-9");
   expect(o.sessionId).toBeUndefined();
   expect(o.resumeSessionAt).toBe("uuid-7");
+});
+
+test("model is passed as options.model when set, omitted when undefined (Phase E setModel)", async () => {
+  const { sdk, calls } = fakeSdk();
+  const factory = createLocalQueryFactory(sdk);
+  await factory(baseParams({ model: "claude-opus-4-8" }));
+  expect(calls[0].options.model).toBe("claude-opus-4-8");
+  await factory(baseParams({ model: undefined }));
+  expect("model" in calls[1].options).toBe(false); // omitted, not model:undefined
+});
+
+test("the wrapped query delegates setModel to the SDK query (Phase E)", async () => {
+  const { sdk, calls } = fakeSdk();
+  const factory = createLocalQueryFactory(sdk);
+  const q = await factory(baseParams());
+  await q.setModel("claude-haiku-4-5");
+  expect(calls[0].setModelCalls).toEqual(["claude-haiku-4-5"]);
 });
 
 test("resume-not-found from initializationResult maps to resourceNotFound", async () => {

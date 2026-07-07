@@ -29,6 +29,8 @@ export interface LongLivedQuery {
   next(): Promise<IteratorResult<SdkMessage, void>>;
   /** Ask the SDK to stop the in-flight turn (yields a trailing idle when healthy). */
   interrupt(): Promise<void>;
+  /** Switch the model on the live query — affects the NEXT turn (Phase E). */
+  setModel(model?: string): Promise<void>;
   /** Permanently close the query + terminate the subprocess. Not revivable. */
   close(): void;
   /** Resolves once the SDK has initialized (resume-not-found rejects here). */
@@ -50,6 +52,9 @@ export interface CreateQueryParams {
   resume: string | undefined;
   /** gap-8 in-place-rewind truncation point, applied at query creation. */
   resumeSessionAt: string | undefined;
+  /** The model to start this query with (Phase E setModel hold-pending / last-known);
+   *  undefined → the SDK default. Applied as `options.model` at creation. */
+  model: string | undefined;
   canUseTool: ResolvePermission;
   abort: AbortController;
   /** Per-session env for the SDK's `options.env` — carries `CLAUDE_CONFIG_DIR` +
@@ -120,6 +125,10 @@ export interface SessionRuntime {
    *  rewind: the query is RECREATED at that truncation point before the prompt runs. */
   submit(promptText: string, opts?: { resumeAt?: string }): Promise<PromptResponse>;
   cancel(): Promise<void>;
+  /** Switch the model for subsequent turns (Phase E). Before the first query exists
+   *  it is held pending (applied as `options.model` at the first create); with a live
+   *  query it delegates to `query.setModel` (affects the NEXT turn). A husk rejects. */
+  setModel(model?: string): Promise<void>;
   teardown(): Promise<void>;
   /** A husk whose stream has ended (queryClosed) — every entry rejects. */
   isClosed(): boolean;
@@ -157,6 +166,11 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   let activeTurn: Turn | null = null;
   let cancelled = false;
   let queryClosed = false;
+  /** The single source of truth for the session's model (Phase E setModel). Set by
+   *  `setModel` (BOTH before the first query — held pending — AND mid-session, so
+   *  recreation never reverts to a stale value); passed as `options.model` at every
+   *  `createQuery` (first create + recreation). Undefined → the SDK default. */
+  let currentModel: string | undefined;
   /** Results to skip (don't attribute to any turn) — a cancelled turn's SDK work
    *  still emits a terminal `result` after the turn settled "cancelled"; that
    *  orphan must never promote/settle a LATER turn (review CRITICAL-1). One is
@@ -479,6 +493,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       firstCreate,
       resume: firstCreate ? undefined : (reconciledSessionId ?? sessionId),
       resumeSessionAt,
+      model: currentModel,
       canUseTool,
       abort: abortController,
       env: deps.env,
@@ -611,6 +626,23 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         forceCancelTimer = setTimeout(() => ctrl.abort(), forceCancelGraceMs);
       }
       await query.interrupt();
+    },
+
+    async setModel(model?: string): Promise<void> {
+      // A husk's query stream has permanently ended — reject so the client starts
+      // fresh (mirrors submit's husk guard) BEFORE touching the source of truth.
+      if (queryClosed) {
+        throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
+      }
+      // `currentModel` is the single source of truth: update it on BOTH paths so a
+      // later recreation (in-place rewind) resumes with the last-known model, never a
+      // stale value. With a live query, also delegate to the SDK (affects the NEXT
+      // turn — the current turn is unaffected); before the first query it is held
+      // pending and applied as `options.model` at the first create.
+      currentModel = model;
+      if (query) {
+        await query.setModel(model);
+      }
     },
 
     async teardown(): Promise<void> {

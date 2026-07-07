@@ -39,6 +39,7 @@ export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryF
         cwd: params.cwd,
         ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
         ...(params.resumeSessionAt !== undefined ? { resumeSessionAt: params.resumeSessionAt } : {}),
+        ...(params.model !== undefined ? { model: params.model } : {}),
         includePartialMessages: true,
         canUseTool: params.canUseTool as unknown as CanUseTool,
         abortController: params.abort,
@@ -91,6 +92,7 @@ export function createLocalQueryFactory(sdk: AgentSdk = defaultAgentSdk): QueryF
         return r;
       },
       interrupt: () => q.interrupt(),
+      setModel: (model) => q.setModel(model),
       close: () => q.close(),
       initializationResult: () => q.initializationResult(),
     };
