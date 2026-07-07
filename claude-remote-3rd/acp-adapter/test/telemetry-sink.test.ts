@@ -56,6 +56,16 @@ describe("buffered sink — fail-open", () => {
     // flush swallows the export failure (fail-open) — resolves, does not reject.
     await sink.flush();
   });
+
+  it("an export failure counts the lost records as dropped (stderr + counted contract)", async () => {
+    const { exporter } = fakeExporter({ fail: true });
+    const sink = createBufferedSink(exporter, { bufferMax: 10 });
+    sink.emit(rec("a"));
+    sink.emit(rec("b"));
+    await sink.flush(); // export rejects → both records lost + counted
+    expect(sink.droppedCount()).toBe(2);
+    expect(sink.bufferedCount()).toBe(0);
+  });
 });
 
 describe("buffered sink — bounded ring + drop-oldest-counted", () => {

@@ -7,6 +7,16 @@ import { defaultAgentSdk, type ServerHooks } from "../session.ts";
 import { readTelemetryConfig, telemetryConfigError, telemetryEnabledFor } from "../pipeline/config.ts";
 import { buildTelemetryPipeline } from "../pipeline/index.ts";
 
+/** Hard ceiling on the shutdown flush so a wedged collector can't block `process.exit`. */
+const SHUTDOWN_DEADLINE_MS = 5_000;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    (t as unknown as { unref?: () => void }).unref?.();
+  });
+}
+
 /**
  * The `agent` front-end: run the ACP agent as a stdio subprocess (the default,
  * one-connection-per-process transport). This is the thin I/O shell formerly
@@ -46,9 +56,10 @@ export function runStdio(): void {
 
   function shutdown(): void {
     // Flush + dispose telemetry before exit so the last buffered records reach the collector
-    // (§5). Best-effort + bounded — never block the exit path on a dead collector.
+    // (§5). Bounded by a hard deadline so a black-hole collector can never hang exit (HIGH
+    // review) — the exit wins the race.
     if (telemetry) {
-      void telemetry.dispose().finally(() => process.exit(0));
+      void Promise.race([telemetry.dispose(), delay(SHUTDOWN_DEADLINE_MS)]).finally(() => process.exit(0));
     } else {
       process.exit(0);
     }

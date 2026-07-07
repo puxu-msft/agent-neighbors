@@ -1,7 +1,7 @@
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import type { Counter } from "@opentelemetry/api";
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
-import { SeverityNumber, type Logger } from "@opentelemetry/api-logs";
+import { SeverityNumber, type Logger, type AnyValueMap } from "@opentelemetry/api-logs";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import type { RecordExporter } from "./sink.ts";
@@ -85,8 +85,10 @@ function emitLog(logger: Logger, record: TurnRecord): void {
   logger.emit({
     severityNumber: SeverityNumber.INFO,
     severityText: "INFO",
-    // The content-free serialized record as the log body (§9 whitelist boundary).
-    body: serializeTurnRecord(record) as never,
+    // The content-free serialized record as the log body (§9 whitelist boundary). The OTLP
+    // LogBody is an AnyValue (a kvlist here); the serializer already dropped any non-known
+    // key, so the whole object is a safe metadata map.
+    body: serializeTurnRecord(record) as AnyValueMap,
     attributes: {
       "claude_code.session_id": record.sessionId,
       "claude_code.transport": record.transport,

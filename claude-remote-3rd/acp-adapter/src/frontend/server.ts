@@ -99,12 +99,21 @@ export function runServer(cfg: Config): void {
   const shutdown = (): void => {
     stopSweep();
     // Flush + dispose telemetry BEFORE exit so the last buffered records reach the collector
-    // (§5); a hard crash loss is accepted (fail-open). Best-effort — never block exit forever.
-    void handle
-      .stop()
-      .then(() => (telemetry ? telemetry.dispose() : undefined))
-      .finally(() => process.exit(0));
+    // (§5); a hard crash loss is accepted (fail-open). Bounded by a hard deadline so a
+    // black-hole collector can never hang the exit (HIGH review) — exit wins the race.
+    const disposeThenStop = handle.stop().then(() => (telemetry ? telemetry.dispose() : undefined));
+    void Promise.race([disposeThenStop, delay(SHUTDOWN_DEADLINE_MS)]).finally(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+}
+
+/** Hard ceiling on the shutdown flush so a wedged collector can't block `process.exit`. */
+const SHUTDOWN_DEADLINE_MS = 5_000;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    (t as unknown as { unref?: () => void }).unref?.();
+  });
 }
