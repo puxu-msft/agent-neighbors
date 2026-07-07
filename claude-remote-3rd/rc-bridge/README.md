@@ -62,6 +62,8 @@ The full third-party bridge E2E (L3) was achieved: this control plane + broker s
 
 The E2E worker is **un-isolated by design** (matching the original run): it leaves a normal `~/.claude` session transcript, keyed by the worker's own UUID (not the bridge `--session-id`), under its cwd's project hash. It does **not** register as a neighbors peer. To run with zero local footprint, isolate like `ccr-ingress/l1.sh` (temp `CLAUDE_CONFIG_DIR` + scratch cwd + test namespace) — but a temp config has no login, so seed `~/.claude/.credentials.json` or the turn can't authenticate.
 
+> **Note (2026-07-08, S5 — [ADR-039](../docs/decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md)).** The "does **not** register as a neighbors peer" statement is specific to **rc-bridge** workers (spawned via `createBridgeDriver` on the data plane, whose env rc-bridge does not own). It is **no longer universal**: a `managed-agents-api` **cloud** worker spawned via `/mcp` `spawn_peer` in **inherit** mode now DOES auto-join the intercom mesh (it loads the project `.claude`) and calls back into ma-api's `/mcp` with an unforgeable per-tree identity. Wiring rc-bridge workers as peers similarly is out of S5 scope (a separate effort).
+
 E2E worker **按设计不隔离**(与原始 run 一致):会留一份正常的 `~/.claude` 会话 transcript,按 worker 自生 UUID(不是桥 `--session-id`)、落在其 cwd 的 project 哈希下;**不**注册成 neighbors peer。若要零本地足迹,照 `ccr-ingress/l1.sh` 隔离(临时 `CLAUDE_CONFIG_DIR` + scratch cwd + 测试 namespace)——但临时 config 没登录,需 seed `~/.claude/.credentials.json`,否则回合无法鉴权。
 
 ## Reports (English) / 报告(英文)

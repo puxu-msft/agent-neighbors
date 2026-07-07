@@ -1,7 +1,7 @@
 # Spec S5 — Worker identity & peer communication
 # 规格 S5 —— worker 身份与 peer 通信
 
-**Status:** Draft for review · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S4 (the `/mcp` face to call back into), S3 (worker loads project `.claude` incl. intercom), S1 (identity env) · **Blocks:** none (top of stack) · **Decision:** ADR TBD · **Convention:** bilingual, English first.
+**Status:** **Accepted ✓ implemented** (flipped from Draft with [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md); plan [`../plans/2026-07-07-ma-native-s5-plan.md`](../plans/2026-07-07-ma-native-s5-plan.md) rev-2.1; implemented `649d243..e02b4a0`, both keystones proven live with real claude, suite green) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S4 (the `/mcp` face to call back into), S3 (worker loads project `.claude` incl. intercom), S1 (identity env) · **Blocks:** none (top of stack) · **Decision:** [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md) · **Convention:** bilingual, English first.
 
 ## 1. Goal / 目标
 

@@ -3,9 +3,9 @@
 
 **Date:** 2026-07-07 · **For:** a fresh session picking up the ma-api native-fidelity work · **North star:** [S0 index](../specs/2026-07-05-ma-native-fidelity-index.md) — *ma-api 绝不做最小子集,充分接入原生支持。* · **Convention:** bilingual, English first.
 
-> **One-line status.** S1 + S3 + S2 + **S4** are **Accepted & implemented** (ADR-035 / 036 / 037 / **038**), all on `main`, suite green. **S5 (worker identity & peer comms) is the recommended next module** — its spec is Draft, no plan yet; it wires a spawned worker to call back into S4's `/mcp` face (forwarding depth, durable ownership). S4 shipped subagent-driven across P1-P5 (`6c18c6a..b21100a`) with a billed live E2E; details in [`2026-07-07-ma-native-s4-plan.md`](2026-07-07-ma-native-s4-plan.md) + [ADR-038](../decisions/2026-07-07-ma-native-s4-http-mcp-face.md).
+> **One-line status.** S1 + S3 + S2 + **S4 + S5** are **Accepted & implemented** (ADR-035 / 036 / 037 / **038 / 039**), all on `main`, suite green. **The S0–S5 native-fidelity stack is COMPLETE.** S5 (workers as first-class peers — token-derived identity, per-tree `/mcp` drive, intercom mesh membership) shipped subagent-driven across P1-P5 (`649d243..e02b4a0`); both keystones proven live with real claude (a real worker's native MCP client spawned a sub-peer in its tree; a real worker registered in a real redis intercom mesh + was reachable). Details: [`2026-07-07-ma-native-s5-plan.md`](2026-07-07-ma-native-s5-plan.md) + [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md).
 >
-> **一句话状态。** S1 + S3 + S2 + **S4** 均**已接受并实现**(ADR-035 / 036 / 037 / **038**),全部在 `main`,测试全绿。**S5(worker 身份与 peer 通信)是推荐的下一模块**——其 spec 尚为 Draft、无 plan;它把被 spawn 的 worker 接回 S4 的 `/mcp` 面(转发 depth、耐久归属)。S4 以 subagent-driven 分 P1-P5 交付(`6c18c6a..b21100a`)、含 billed live E2E;详见 [`2026-07-07-ma-native-s4-plan.md`](2026-07-07-ma-native-s4-plan.md) + [ADR-038](../decisions/2026-07-07-ma-native-s4-http-mcp-face.md)。
+> **一句话状态。** S1 + S3 + S2 + **S4 + S5** 均**已接受并实现**(ADR-035 / 036 / 037 / **038 / 039**),全部在 `main`,测试全绿。**S0–S5 原生保真度栈已完整。** S5(workers 成为一等 peer——token 派生身份、per-tree `/mcp` 驱动、intercom mesh 成员)以 subagent-driven 分 P1-P5 交付(`649d243..e02b4a0`);两个拱心石均以真 claude 真跑证明(真 worker 原生 MCP client 在树内 spawn sub-peer;真 worker 注册进真 redis intercom mesh 且可达)。详见 [`2026-07-07-ma-native-s5-plan.md`](2026-07-07-ma-native-s5-plan.md) + [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md)。
 
 ---
 
@@ -26,7 +26,7 @@ The user's original question — *"can a Claude session spawn a same-project pee
 | **S3** native config & MCP passthrough | [s3](../specs/2026-07-05-ma-native-config-mcp-passthrough.md) | **Accepted ✓ implemented** | [ADR-036](../decisions/2026-07-06-ma-native-s3-config-mcp.md) | [plan](2026-07-06-ma-native-s3-plan.md) · [kickoff](2026-07-06-ma-native-s3-kickoff.md) |
 | **S2** reawaken / resume lifecycle | [s2](../specs/2026-07-05-ma-native-reawaken-lifecycle.md) | **Accepted ✓ implemented** | [ADR-037](../decisions/2026-07-06-ma-native-s2-reawaken.md) | [plan](2026-07-06-ma-native-s2-plan.md) · [kickoff](2026-07-06-ma-native-s2-kickoff.md) |
 | **S4** HTTP MCP server face | [s4](../specs/2026-07-05-ma-native-http-mcp-face.md) | **Accepted ✓ implemented** | [ADR-038](../decisions/2026-07-07-ma-native-s4-http-mcp-face.md) | [plan](2026-07-07-ma-native-s4-plan.md) · [kickoff](2026-07-07-ma-native-s4-impl-kickoff.md) |
-| **S5** worker identity & peer comms | [s5](../specs/2026-07-05-ma-native-worker-identity-peer-comms.md) | **Draft — NEXT, not yet planned** | TBD | — |
+| **S5** worker identity & peer comms | [s5](../specs/2026-07-05-ma-native-worker-identity-peer-comms.md) | **Accepted ✓ implemented** | [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md) | [plan](2026-07-07-ma-native-s5-plan.md) · [kickoff](2026-07-07-ma-native-s5-impl-kickoff.md) |
 
 **Dependency edges:** S1 → {S2, S3, S4}; S3 → {S2, S4}; S2 → S4 (durable `send_and_wait`); S4 → S5. So with S1/S2/S3 done, **S4's prerequisites are all satisfied.**
 
