@@ -25,8 +25,16 @@ export function codexTools(manager) {
       params: {
         cwd: STR("Working directory for the codex worker (defaults to the session cwd)."),
         model: STR("Optional model override."),
-        sandbox: OBJ("Optional sandbox policy object."),
+        model_provider: STR("Optional model provider override."),
+        service_tier: STR("Optional service tier."),
+        sandbox: STR("Thread sandbox mode.", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
         approval_policy: STR("Optional approval policy (e.g. on-request, never)."),
+        base_instructions: STR("Replace codex's built-in system prompt for this thread (the worker's 'soul'). Use to give codex a specific persona/instructions; omit to keep codex's default."),
+        developer_instructions: STR("APPEND developer instructions on top of the base system prompt (not a replacement)."),
+        personality: STR("Optional built-in personality preset.", { enumValues: ["none", "friendly", "pragmatic"] }),
+        permissions: STR("Optional named permission profile id (mutually exclusive with sandbox)."),
+        config: OBJ("Optional codex config overrides (free-form map, e.g. reasoning effort)."),
+        thread_options: OBJ("Escape hatch: extra native thread/start fields (e.g. runtimeWorkspaceRoots, environments, approvalsReviewer). First-class params override these; internal/test fields are dropped."),
         label: STR("Optional stable handle id to assign yourself (for abort recovery / deterministic re-dispatch of a kept handle); defaults to an auto-minted codex_N. Must be unique among open handles.")
       },
       handler: async (a = {}) => {

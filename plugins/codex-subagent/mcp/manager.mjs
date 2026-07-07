@@ -204,7 +204,8 @@ export class McpCodexManager {
 
   // ---- the 6 tool operations -------------------------------------------------
 
-  async start({ cwd, model, sandbox, approval_policy, label } = {}) {
+  async start(opts = {}) {
+    const label = opts.label;
     // Client-supplied handle label: a caller may pre-choose the handle id so it is
     // PREDICTABLE — needed for abort recovery (a driver subagent that dies without
     // returning the id) and deterministic re-dispatch of a keep-alive handle. Fail
@@ -223,11 +224,15 @@ export class McpCodexManager {
         throw new Error(`codex_start: handle label "${label}" already in use; codex_stop it first or pick another.`);
       }
     }
-    const connection = await this._ensureConnection(cwd);
+    // Build + VALIDATE thread options before spawning (buildThreadOptions throws on
+    // a bad merged option set, e.g. permissions+sandbox), so a bad request fails
+    // loud without a wasted app-server/thread.
+    const threadOptions = buildThreadOptions({ ...opts, cwd: opts.cwd ?? this.cwd });
+    const connection = await this._ensureConnection(opts.cwd);
     if (this.handles.size >= this.maxHandles) {
       throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
     }
-    const session = await connection.openThread({ threadOptions: buildThreadOptions({ cwd: cwd ?? this.cwd, model, sandbox, approval_policy }) });
+    const session = await connection.openThread({ threadOptions });
     const handleId = label ?? this._mintHandleId();
     // Defensive re-check: two concurrent same-label starts could both pass the early
     // check across the openThread await — don't clobber the first; drop this thread.
@@ -308,12 +313,60 @@ export class McpCodexManager {
   }
 }
 
-/** Map neutral codex_start params into thread/start options (session.mjs:117). */
-function buildThreadOptions({ cwd, model, sandbox, approval_policy }) {
+// Internal/test-only thread/start fields the passthrough escape hatch must NOT
+// forward (hygiene, not a security boundary — see buildThreadOptions).
+const THREAD_OPTIONS_DENYLIST = new Set(["experimentalRawEvents", "mockExperimentalField"]);
+const VALID_PERSONALITIES = new Set(["none", "friendly", "pragmatic"]);
+
+/**
+ * Map neutral codex_start params into thread/start options (session.mjs sends this
+ * as the thread/start params). Two tiers, richest-context-flow:
+ *   - `thread_options`: a passthrough escape hatch for long-tail native fields
+ *     (runtimeWorkspaceRoots / environments / dynamicTools / approvalsReviewer …),
+ *     minus a denylist of internal/test-only fields. NOT a security boundary — it
+ *     can carry any field, so validation runs on the MERGED result below.
+ *   - first-class snake_case params -> camelCase wire fields, override passthrough.
+ * `sandbox` is the THREAD-level `SandboxMode` string enum (read-only/workspace-write/
+ * danger-full-access) — NOT the turn-level `sandboxPolicy` object (the old code sent
+ * `sandboxPolicy` here, which thread/start ignores → sandbox was a silent no-op).
+ */
+function buildThreadOptions(params = {}) {
+  const { cwd, model, model_provider, service_tier, sandbox, approval_policy, base_instructions, developer_instructions, personality, permissions, config, thread_options } = params;
   const o = {};
+  if (thread_options && typeof thread_options === "object") {
+    for (const [k, v] of Object.entries(thread_options)) {
+      if (THREAD_OPTIONS_DENYLIST.has(k)) continue;
+      o[k] = v;
+    }
+  }
   if (cwd != null) o.cwd = cwd;
   if (model != null) o.model = model;
-  if (sandbox != null) o.sandboxPolicy = sandbox;
+  if (model_provider != null) o.modelProvider = model_provider;
+  if (service_tier != null) o.serviceTier = service_tier;
+  if (sandbox != null) o.sandbox = sandbox;
   if (approval_policy != null) o.approvalPolicy = approval_policy;
+  if (base_instructions != null) o.baseInstructions = base_instructions;
+  if (developer_instructions != null) o.developerInstructions = developer_instructions;
+  if (personality != null) o.personality = personality;
+  if (permissions != null) o.permissions = permissions;
+  if (config != null) o.config = config;
+  validateThreadOptions(o);
   return o;
 }
+
+/** Validate the MERGED thread options (so thread_options can't smuggle past these). */
+function validateThreadOptions(o) {
+  // permissions (named profile) cannot be combined with sandbox (ThreadStartParams).
+  if (o.permissions != null && o.sandbox != null) {
+    throw new Error("codex_start: permissions and sandbox are mutually exclusive — pick one.");
+  }
+  if (o.personality != null && !VALID_PERSONALITIES.has(o.personality)) {
+    throw new Error(`codex_start: personality must be one of none|friendly|pragmatic (got ${JSON.stringify(o.personality)}).`);
+  }
+  if (o.runtimeWorkspaceRoots != null) {
+    if (!Array.isArray(o.runtimeWorkspaceRoots) || o.runtimeWorkspaceRoots.some((p) => typeof p !== "string" || !p.startsWith("/"))) {
+      throw new Error("codex_start: runtimeWorkspaceRoots must be an array of absolute paths.");
+    }
+  }
+}
+

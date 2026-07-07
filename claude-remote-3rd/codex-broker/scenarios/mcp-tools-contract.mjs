@@ -20,7 +20,7 @@
 import { McpCodexManager, makeAuthCheck } from "../src/mcp/manager.mjs";
 import { codexTools } from "../src/mcp/tools.mjs";
 import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
-import { FakeCodexClient } from "./_lib.mjs";
+import { FakeCodexClient, lastSent } from "./_lib.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -142,6 +142,37 @@ async function run() {
     try { await mgr.start({}); } catch (e) { msg = String(e.message); }
     check("unauth codex_start fails loud with a clear message", /not authenticated|codex login/i.test(msg));
     check("unauth codex_start spawns nothing", clients.length === 0);
+  }
+
+  // ---- codex_start capability surface: sandbox wire fix + identity + thread_options + merged validation ----
+  {
+    const { connectFn, clients } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    // S0-1: sandbox goes on the wire as `sandbox` (SandboxMode enum), NOT `sandboxPolicy`.
+    await mgr.start({ sandbox: "read-only" });
+    const p1 = lastSent(clients[0], METHOD.THREAD_START).params;
+    check("sandbox is sent as thread-level `sandbox` (not sandboxPolicy)", p1.sandbox === "read-only" && !("sandboxPolicy" in p1));
+    // S0-2: identity first-class params map snake_case -> camelCase wire fields.
+    await mgr.start({ base_instructions: "BE-X", developer_instructions: "DEV-Y", personality: "pragmatic", model_provider: "openai", service_tier: "flex" });
+    const p2 = lastSent(clients[0], METHOD.THREAD_START).params;
+    check("identity params map to camelCase wire fields",
+      p2.baseInstructions === "BE-X" && p2.developerInstructions === "DEV-Y" && p2.personality === "pragmatic" && p2.modelProvider === "openai" && p2.serviceTier === "flex");
+    // S0-3: thread_options passthrough — long-tail forwarded, denylist dropped, first-class overrides.
+    await mgr.start({ model: "M", thread_options: { runtimeWorkspaceRoots: ["/abs"], experimentalRawEvents: true, model: "OVERRIDDEN" } });
+    const p3 = lastSent(clients[0], METHOD.THREAD_START).params;
+    check("thread_options forwards long-tail native fields", Array.isArray(p3.runtimeWorkspaceRoots) && p3.runtimeWorkspaceRoots[0] === "/abs");
+    check("thread_options denylist drops internal/test fields", !("experimentalRawEvents" in p3));
+    check("first-class param overrides thread_options", p3.model === "M");
+    // S0-4: validation runs on the MERGED object (thread_options can't smuggle past it).
+    let mutex = false;
+    try { await mgr.start({ sandbox: "read-only", thread_options: { permissions: "prof" } }); } catch { mutex = true; }
+    check("permissions+sandbox is rejected even when smuggled via thread_options (merged validation)", mutex);
+    let badPers = false;
+    try { await mgr.start({ personality: "bogus" }); } catch { badPers = true; }
+    check("an invalid personality is rejected", badPers);
+    let relPath = false;
+    try { await mgr.start({ thread_options: { runtimeWorkspaceRoots: ["rel/path"] } }); } catch { relPath = true; }
+    check("relative runtimeWorkspaceRoots is rejected (must be absolute)", relPath);
   }
 
   // ---- client-supplied handle label (predictable id for abort recovery / re-dispatch) ----
