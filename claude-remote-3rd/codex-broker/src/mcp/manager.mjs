@@ -219,7 +219,7 @@ export class McpCodexManager {
     return handle;
   }
 
-  // ---- the 6 tool operations -------------------------------------------------
+  // ---- the 7 tool operations -------------------------------------------------
 
   async start(opts = {}) {
     const label = opts.label;
