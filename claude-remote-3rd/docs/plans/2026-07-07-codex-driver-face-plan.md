@@ -63,6 +63,9 @@ drift-guard 绿;sandbox wire 字段=`sandbox` 枚举(独立 oracle);identity 透
 
 **S1-3 abort 恢复 + 安全文档** — driver/delegate 文档:driver abort→主会话 `codex_list` 发现孤儿+`codex_stop`;`base/developer_instructions` 透传=改写 codex 系统指令;`never`+`danger-full-access`=无人审批全权 codex,默认收紧、显式告警。
 
+**S1-4 `codex_resume` 工具(耐久 reattach,thread_id-passthrough 首切)** — `src/mcp/`:`McpCodexManager.resume({thread_id, label})` → double-attach guard(`connection.getSession(thread_id)` 已在册 或 任一 handle.threadId===thread_id → 大声报错)→ `_ensureConnection` → `connection.resumeThread(thread_id)`(现成、有 `resume-contract` 测试)→ 用 label(复用 label 的校验/collision)或 auto-mint 注册 handle → 回 `{handle, thread_id}`。`tools.mjs` 加 `codex_resume`(`thread_id` required、`label` optional)。**工具计数再 +1**(codex_list 之后 7→8)——同 S0-5 的两处断言 + 全仓 sweep 一并更新。driver 用法(用户认可):主会话把 thread_id 派给 driver subagent,driver codex_resume 重挂、继续 send/poll、回蒸馏结论。
+- **测试**:fake connector 加 `THREAD_RESUME` 响应;`resume({thread_id:"thr_x", label:"resumed"})` → handle==="resumed" 且 `connection.getSession("thr_x")` 在册;double-attach(先 open/resume 同 thread_id 再 resume)→ 报错;resume 失败(connection.resumeThread reject)→ 无 phantom handle。caveats(in-flight turn 不恢复、gate 重放、同 CODEX_HOME)写工具描述;真·跨重启 resume 留 billed E2E。exec 时给 ADR-034 补 amendment。
+
 **S1-4 活文档** — codex-broker README 第四张面补三张委派面表;ROADMAP §5 移入 Shipped;spec/plan 状态更新。
 
 ### Phase 1 验收
