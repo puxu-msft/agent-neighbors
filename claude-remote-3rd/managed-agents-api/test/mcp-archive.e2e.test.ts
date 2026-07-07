@@ -2,6 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+import { readRuntime } from "../core/runtime";
 
 // A6 — the ownership-checked `archive` MCP tool. The clean lifecycle-close counterpart to spawn_peer: a
 // caller can deterministically tear down a peer it owns (frees the child + releases the quota slot + drops
@@ -111,18 +112,18 @@ test("per-tree archive: a worker archives a tree sibling it owns-by-tree (allowe
   try {
     // Operator spawns R → roots a FRESH tree T at depth 0.
     const R = (await callJson(op.client, "spawn_peer")).session_id as string;
-    const T = JSON.parse(app.store.getSession(R)!.metadata["ma:runtime"]).tree_id as string;
+    const T = readRuntime(app.store.getSession(R)!).tree_id as string;
     expect(typeof T).toBe("string");
 
     // Simulate a worker A in tree T (a child of R) calling back; A spawns B → B INHERITS tree T.
     const tokenA = app.mcp.workerTokens.mint("worker-A", 1, T);
     const a = await connect(base, "worker-A", tokenA);
     const B = (await callJson(a.client, "spawn_peer")).session_id as string;
-    expect(JSON.parse(app.store.getSession(B)!.metadata["ma:runtime"]).tree_id).toBe(T);
+    expect(readRuntime(app.store.getSession(B)!).tree_id).toBe(T);
 
     // Operator spawns C → a DIFFERENT tree U.
     const C = (await callJson(op.client, "spawn_peer")).session_id as string;
-    const U = JSON.parse(app.store.getSession(C)!.metadata["ma:runtime"]).tree_id as string;
+    const U = readRuntime(app.store.getSession(C)!).tree_id as string;
     expect(U).not.toBe(T);
 
     // A archives its in-tree sibling B (allowed — per-tree scope), which terminates B + frees its slot.
