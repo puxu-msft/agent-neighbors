@@ -298,21 +298,32 @@ type ResourceContentBlock = {
   type: "content";
   content: { type: "resource"; resource: { uri: string; mimeType: string; text: string } };
 };
-type ResultContentBlock = TextContentBlock | ImageContentBlock;
+/** A native ACP `resource_link` (ContentBlock variant; requires name + uri). Used to
+ *  surface web_search results structurally (enhancement — see resultContentBlocks). */
+type ResourceLinkContentBlock = {
+  type: "content";
+  content: { type: "resource_link"; uri: string; name: string; title?: string };
+};
+type ResultContentBlock = TextContentBlock | ImageContentBlock | ResourceLinkContentBlock;
 
 type TextContentBlock = { type: "content"; content: { type: "text"; text: string } };
 
 /**
  * Reproduce the stock's tool_result → ACP `content[]` blocks (what a neutral
  * client renders), so it isn't only in rawOutput. Write/Edit emit none (the
- * stock's diff comes from a PostToolUse hook). Handles TEXT (the common case)
- * and base64 IMAGE blocks (Read on an image → the stock's PATH-A native ACP
- * `image`; closing the Stage-3.1 image-drop gap). KNOWN parity gaps still
- * deferred: (a) `is_error` text fencing (stock wraps in ``` fences; we emit
- * raw); (b) url/file image sources fall back to text (no fixture). The lossless
- * structured copy is always preserved under `_meta.claudeCode.content`.
+ * stock's diff comes from a PostToolUse hook). Handles TEXT (the common case),
+ * base64 IMAGE blocks (Read on an image → native ACP `image`), and web_search
+ * results (→ native `resource_link`, see below). `isError` fences text in plain
+ * ``` (stock parity, refs/claude-agent-acp tools.ts:647). The lossless structured
+ * copy is always preserved under `_meta.claudeCode.content`; unmapped block types
+ * fall back to the rawOutput floor.
+ *
+ * Fidelity note: web_search / is_error had NO golden fixture (deferred at Stage 3.2);
+ * the shapes here are from the SDK types (WebSearchResultBlock {title,url}) + the stock
+ * oracle (is_error → ``` fences), and are unit-tested against synthesized inputs. A
+ * real-`claude` capture would add a golden regression.
  */
-function resultContentBlocks(toolName: string, content: unknown): ResultContentBlock[] {
+function resultContentBlocks(toolName: string, content: unknown, isError: boolean): ResultContentBlock[] {
   if (toolName === "Write" || toolName === "Edit") {
     return [];
   }
@@ -328,11 +339,35 @@ function resultContentBlocks(toolName: string, content: unknown): ResultContentB
     if (type === "text") {
       const text = (b as { text?: unknown }).text;
       if (typeof text === "string") {
-        // Bash/terminal output is fenced by the stock as a ```console code block
-        // (read-image.acp.json Bash frame); rawOutput stays the raw text. No
-        // fixture for other exec tools or multi-block Bash output → Bash-only.
-        const rendered = toolName === "Bash" ? "```console\n" + text + "\n```" : text;
+        // is_error → plain ``` fences (stock parity). Otherwise Bash/terminal output is
+        // fenced as ```console (read-image.acp.json Bash frame); rawOutput stays raw.
+        const rendered = isError
+          ? "```\n" + text + "\n```"
+          : toolName === "Bash"
+            ? "```console\n" + text + "\n```"
+            : text;
         out.push({ type: "content", content: { type: "text", text: rendered } });
+      }
+      continue;
+    }
+    if (type === "web_search_result") {
+      // web_search ENHANCEMENT (designed divergence; the stock flattens each result to
+      // a one-line `${title} (${url})` text — tools.ts:693): emit a native ACP
+      // `resource_link` so neutral clients get a structured, addressable link. The raw
+      // text stays under rawOutput/_meta as the floor, so nothing is lost.
+      const url = (b as { url?: unknown }).url;
+      const title = (b as { title?: unknown }).title;
+      if (typeof url === "string") {
+        const name = typeof title === "string" && title.length > 0 ? title : url;
+        out.push({
+          type: "content",
+          content: {
+            type: "resource_link",
+            uri: url,
+            name,
+            ...(typeof title === "string" && title.length > 0 ? { title } : {}),
+          },
+        });
       }
       continue;
     }
@@ -509,7 +544,7 @@ function handleUser(state: SessionState, msg: SdkUserMessage): ReduceResult {
     }
     const contentMeta =
       toolUseResult !== undefined ? { tool: cached.name, result: toolUseResult } : undefined;
-    const baseBlocks = resultContentBlocks(cached.name, block.content);
+    const baseBlocks = resultContentBlocks(cached.name, block.content, block.is_error === true);
     // WebFetch ENHANCEMENT (Stage 3.2 designed divergence): when the structured
     // tool_use_result carries {url, result}, REPLACE the flattened text with a
     // native ACP `resource` so neutral clients render it structurally. rawOutput

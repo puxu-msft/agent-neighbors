@@ -309,9 +309,10 @@ describe("structured tool result — join safety + content shapes", () => {
     } as SdkMessage);
     const f = out.frames[0] as { status?: string; content?: unknown[]; rawOutput?: unknown };
     expect(f.status).toBe("failed");
+    // is_error → each text block fenced in plain ``` (stock parity, tools.ts:647).
     expect(f.content).toEqual([
-      { type: "content", content: { type: "text", text: "line1" } },
-      { type: "content", content: { type: "text", text: "line2" } },
+      { type: "content", content: { type: "text", text: "```\nline1\n```" } },
+      { type: "content", content: { type: "text", text: "```\nline2\n```" } },
     ]);
     // rawOutput is the RAW tool_result.content passed through (stock parity), NOT a
     // flattened/joined string — the stock keeps whatever shape the result carried.
@@ -320,5 +321,77 @@ describe("structured tool result — join safety + content shapes", () => {
       { type: "image", source: {} },
       { type: "text", text: "line2" },
     ]);
+  });
+});
+
+describe("tool-result content mapping — enrichment gaps (web_search, is_error)", () => {
+  // No golden fixture for these (deferred at Stage 3.2); synthesized inputs, shapes
+  // from the SDK types (WebSearchResultBlock) + the stock oracle (is_error → ``` fences).
+
+  /** Cache a tool_use (name), then reduce a tool_result; return its tool_call_update. */
+  function toolResult(name: string, content: unknown, isError = false): Record<string, unknown> {
+    const s = createInitialState();
+    reduce(s, {
+      type: "assistant",
+      parent_tool_use_id: null,
+      uuid: "a1",
+      message: { id: "m1", role: "assistant", model: "claude-opus-4-8", content: [{ type: "tool_use", id: "tu1", name, input: {} }] },
+    } as unknown as SdkMessage);
+    const frames = reduce(s, {
+      type: "user",
+      parent_tool_use_id: null,
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content, is_error: isError }] },
+    } as unknown as SdkMessage).frames;
+    const upd = frames.find((f) => (f as { sessionUpdate?: string }).sessionUpdate === "tool_call_update");
+    if (!upd) throw new Error("no tool_call_update");
+    return upd as Record<string, unknown>;
+  }
+  function blocks(upd: Record<string, unknown>): Array<{ type: string; content: Record<string, unknown> }> {
+    return (upd.content as Array<{ type: string; content: Record<string, unknown> }>) ?? [];
+  }
+
+  it("web_search_result → a native ACP resource_link {uri, name:title, title}", () => {
+    const upd = toolResult("WebSearch", [
+      { type: "web_search_result", title: "ACP", url: "https://agentclientprotocol.com", encrypted_content: "x", page_age: null },
+      { type: "web_search_result", title: "Zed", url: "https://zed.dev" },
+    ]);
+    const cs = blocks(upd).map((b) => b.content);
+    expect(cs).toEqual([
+      { type: "resource_link", uri: "https://agentclientprotocol.com", name: "ACP", title: "ACP" },
+      { type: "resource_link", uri: "https://zed.dev", name: "Zed", title: "Zed" },
+    ]);
+    // rawOutput keeps the raw blocks (the neutral floor) — nothing lost.
+    expect(Array.isArray(upd.rawOutput)).toBe(true);
+  });
+
+  it("web_search_result with no title falls back to name:url", () => {
+    const upd = toolResult("WebSearch", [{ type: "web_search_result", url: "https://x.test" }]);
+    expect(blocks(upd)[0]!.content).toEqual({ type: "resource_link", uri: "https://x.test", name: "https://x.test" });
+  });
+
+  it("web_search_result missing a url is skipped (falls back to the rawOutput floor)", () => {
+    const upd = toolResult("WebSearch", [{ type: "web_search_result", title: "no url" }]);
+    expect(blocks(upd)).toEqual([]);
+  });
+
+  it("is_error fences the result text in plain ``` (stock parity)", () => {
+    const upd = toolResult("Grep", "no matches found", true);
+    expect(blocks(upd)[0]!.content).toEqual({ type: "text", text: "```\nno matches found\n```" });
+    expect(upd.status).toBe("failed");
+  });
+
+  it("an is_error Bash result fences in plain ``` (error precedence over ```console)", () => {
+    const upd = toolResult("Bash", [{ type: "text", text: "command failed" }], true);
+    expect(blocks(upd)[0]!.content).toEqual({ type: "text", text: "```\ncommand failed\n```" });
+  });
+
+  it("a NON-error Bash result still fences as ```console (regression)", () => {
+    const upd = toolResult("Bash", [{ type: "text", text: "ok" }], false);
+    expect(blocks(upd)[0]!.content).toEqual({ type: "text", text: "```console\nok\n```" });
+  });
+
+  it("a NON-error plain text result is unfenced (regression)", () => {
+    const upd = toolResult("Grep", "match", false);
+    expect(blocks(upd)[0]!.content).toEqual({ type: "text", text: "match" });
   });
 });

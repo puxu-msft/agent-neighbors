@@ -275,9 +275,13 @@ v1 is feature-complete; Stages 3.1 + 3.2 (structured content) are in; v2 (govern
 > floor. **Stage 3.2** then adds native ACP ContentBlocks so neutral clients render the
 > ACP-expressible kinds: Read **image** → native `image` (parity fix), WebFetch page → native
 > `resource` (enhancement; a documented field-level golden divergence), and Bash result ```console
-> fencing; `rawOutput` is now the raw `tool_result.content` passed through (stock-faithful). Deferred
-> (no fixture): web-search → `resource_link`, document → `resource`, `is_error` fencing — their
-> structured data still rides under `_meta`. **v1.1 gap-5 subagent transparency** is in: a Task
+> fencing; `rawOutput` is now the raw `tool_result.content` passed through (stock-faithful). **Two
+> Stage-3.2 gaps are now closed** (unit-tested; no golden fixture, shapes from the SDK types + the
+> stock oracle): **`is_error` fencing** (error tool-result text is wrapped in plain ``` fences, stock
+> parity — plain ```, and it takes precedence over the Bash ```console rendering) and **web-search →
+> native `resource_link`** (each `web_search_result` `{title,url}` → a native ACP `resource_link`, an
+> enhancement over the stock's flattened `${title} (${url})` text). Still deferred (no oracle/shape/
+> fixture): document → `resource` — its structured data still rides under `_meta`. **v1.1 gap-5 subagent transparency** is in: a Task
 > subagent's inner tool calls are tagged `_meta.claudeCode.subagent = {parentToolUseId, agentType,
 > taskId}`, its completion surfaces as a `task_notification` event, and its prose rides in the Task
 > result's `_meta.claudeCode.content` (Stage 3.1). **v1.1 gap-8 rewind/fork-by-message** is in (core):
