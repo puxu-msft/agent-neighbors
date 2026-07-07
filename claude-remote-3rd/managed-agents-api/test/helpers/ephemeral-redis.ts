@@ -4,10 +4,11 @@
 // instead of skipping on an absent EXTERNAL redis. GRACEFUL: no binary → returns null → callers skip.
 //
 // The FIRST call in a test process boots one save-less/appendonly-off redis-server on a random free port,
-// waits until it answers PING, points the shared client at it (sets process.env.MA_REDIS_URL + __resetClient
-// so getRedisClient() reconnects there), and registers a process-exit/SIGINT/SIGTERM kill so no server
-// leaks. Subsequent calls return the SAME memoized instance. One shared ephemeral redis per process is fine:
-// the suites SALT-prefix their keys, so they never collide.
+// waits until it answers PING, points the shared client at it (sets process.env.REDIS_URL — the connection
+// target, NOT the MA_REDIS_URL enable gate; see the boot body — + __resetClient() so getRedisClient()
+// reconnects there), and registers a watchdog that reaps the server when this process dies (bun test does
+// not fire process 'exit'). Subsequent calls return the SAME memoized instance. One shared ephemeral redis
+// per process is fine: the suites SALT-prefix their keys, so they never collide.
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,10 +80,16 @@ export async function ensureEphemeralRedis(): Promise<{ url: string } | null> {
       try { proc.kill(); } catch { /* best-effort */ }
       throw new Error(`ephemeral redis on ${port} never became ready`);
     }
-    // Point the shared conn.mjs client at the ephemeral redis: MA_REDIS_URL is the connection target and
-    // (via maRedisEnabled) the enable gate; __resetClient() drops any cached singleton so the next
+    // Point the shared conn.mjs client at the ephemeral redis via REDIS_URL — the CONNECTION TARGET, which
+    // redisUrl() prefers over MA_REDIS_URL. We deliberately do NOT set MA_REDIS_URL: that is the *enable
+    // gate* (maRedisEnabled() === "MA_REDIS_URL" in process.env), and this whole test suite runs in ONE
+    // shared bun process — setting it would silently flip EVERY other test's default into redis mode
+    // (breaking the no-redis suites: sse-reconnect's durable-log backfill, config-tools' local SSE fanout,
+    // …). The redis suites all pass `buildServer({ redisEnabled: true })` explicitly, so they force redis
+    // mode without needing the env gate; REDIS_URL alone is inert for a no-redis server (it only calls
+    // redisUrl() when it actually connects). __resetClient() drops any cached singleton so the next
     // getRedisClient() connects here.
-    process.env.MA_REDIS_URL = url;
+    process.env.REDIS_URL = url;
     __resetClient();
     // Reap the child at true process teardown. The bun test runner does NOT fire `process.on("exit")` /
     // `beforeExit` (empirically verified), so those hooks alone would leak the redis-server. The RELIABLE

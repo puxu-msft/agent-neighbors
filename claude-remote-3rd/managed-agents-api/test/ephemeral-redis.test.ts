@@ -24,12 +24,14 @@ test("no-binary contract: ensureEphemeralRedis returns null so callers skip (doc
   expect(bin).toBeNull();
 });
 
-t("ensureEphemeralRedis boots one redis, sets MA_REDIS_URL, and the shared client connects to it", async () => {
+t("ensureEphemeralRedis boots one redis, targets the shared client at it, and answers a command", async () => {
   const inst = await ensureEphemeralRedis();
   expect(inst).not.toBeNull();
   expect(inst!.url).toMatch(/^redis:\/\/127\.0\.0\.1:\d+$/);
-  // The helper pointed the shared conn.mjs client at the ephemeral instance.
-  expect(process.env.MA_REDIS_URL).toBe(inst!.url);
+  // The helper pointed the shared conn.mjs client at the ephemeral instance via REDIS_URL (the connection
+  // target — NOT MA_REDIS_URL, whose presence would flip the global enable gate for the whole test process).
+  expect(process.env.REDIS_URL).toBe(inst!.url);
+  expect(process.env.MA_REDIS_URL).not.toBe(inst!.url); // the helper must NOT point the enable gate here (no cross-suite leak)
   // getRedisClient() now connects HERE (not an external 6379) and answers a real command.
   const c = await getRedisClient();
   const pong = await c.sendCommand(["PING"]);
