@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { readTelemetryConfig, telemetryConfigError } from "../src/pipeline/config.ts";
+import { readTelemetryConfig, telemetryConfigError, telemetryEnabledFor } from "../src/pipeline/config.ts";
 
 describe("telemetry config — parse", () => {
   it("defaults to mode 'server' with a sane buffer when unset", () => {
@@ -42,15 +42,19 @@ describe("telemetry config — validator (fail-closed at startup, §6)", () => {
     expect(telemetryConfigError(readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "off" }))).toBeUndefined();
   });
 
-  it("enabled otlp with no endpoint → error", () => {
-    const err = telemetryConfigError(readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "all", CLAUDE_ACP_TELEMETRY_SINK: "otlp" }));
-    expect(err).toBeDefined();
-    expect(err).toContain("ENDPOINT");
+  it("enabled mode with NO endpoint → valid (not configured = off, so a default server boots)", () => {
+    // A missing endpoint means the operator did not opt into telemetry — telemetry is simply
+    // off, NOT misconfigured. A bare `server`/`all` with no endpoint must still start.
+    expect(telemetryConfigError(readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "all", CLAUDE_ACP_TELEMETRY_SINK: "otlp" }))).toBeUndefined();
+    expect(telemetryConfigError(readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "server", CLAUDE_ACP_TELEMETRY_SINK: "http" }))).toBeUndefined();
   });
 
-  it("enabled http with no endpoint → error", () => {
-    const err = telemetryConfigError(readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "server", CLAUDE_ACP_TELEMETRY_SINK: "http" }));
+  it("a PRESENT-but-malformed endpoint → error (opted in but botched)", () => {
+    const err = telemetryConfigError(
+      readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "all", CLAUDE_ACP_TELEMETRY_SINK: "otlp", CLAUDE_ACP_TELEMETRY_OTLP_ENDPOINT: "not-a-url" }),
+    );
     expect(err).toBeDefined();
+    expect(err).toContain("ENDPOINT");
   });
 
   it("HTTPS required: http:// endpoint without ALLOW_INSECURE → error", () => {
@@ -86,5 +90,35 @@ describe("telemetry config — validator (fail-closed at startup, §6)", () => {
       }),
     );
     expect(err).toBeUndefined();
+  });
+});
+
+describe("telemetryEnabledFor — endpoint-gated (a bare default server/stdio stays off)", () => {
+  it("mode server + NO endpoint → off on every transport (default deployment boots telemetry-free)", () => {
+    const cfg = readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "server" }); // the DEFAULT
+    expect(telemetryEnabledFor(cfg, "ws")).toBe(false);
+    expect(telemetryEnabledFor(cfg, "stdio")).toBe(false);
+  });
+
+  it("mode server + endpoint → on for ws/http, off for stdio", () => {
+    const cfg = readTelemetryConfig({
+      CLAUDE_ACP_TELEMETRY: "server",
+      CLAUDE_ACP_TELEMETRY_SINK: "http",
+      CLAUDE_ACP_TELEMETRY_HTTP_ENDPOINT: "https://c.example/i",
+    });
+    expect(telemetryEnabledFor(cfg, "ws")).toBe(true);
+    expect(telemetryEnabledFor(cfg, "http")).toBe(true);
+    expect(telemetryEnabledFor(cfg, "stdio")).toBe(false);
+  });
+
+  it("mode all + endpoint → on everywhere incl. stdio; off mode → never", () => {
+    const on = readTelemetryConfig({
+      CLAUDE_ACP_TELEMETRY: "all",
+      CLAUDE_ACP_TELEMETRY_SINK: "http",
+      CLAUDE_ACP_TELEMETRY_HTTP_ENDPOINT: "https://c.example/i",
+    });
+    expect(telemetryEnabledFor(on, "stdio")).toBe(true);
+    const off = readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "off", CLAUDE_ACP_TELEMETRY_HTTP_ENDPOINT: "https://c.example/i" });
+    expect(telemetryEnabledFor(off, "ws")).toBe(false);
   });
 });
