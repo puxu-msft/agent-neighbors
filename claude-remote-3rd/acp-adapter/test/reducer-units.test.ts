@@ -9,6 +9,34 @@ function frameTypes(frames: { sessionUpdate?: unknown }[]): unknown[] {
 }
 
 describe("reducer edge cases", () => {
+  it("a subagent message_start does NOT clobber the top-level turn model (telemetry §4)", () => {
+    const s = createInitialState();
+    // Top-level message_start sets the turn model.
+    reduce(s, {
+      type: "stream_event",
+      event: { type: "message_start", message: { id: "m1", model: "claude-opus-4-8" } },
+      parent_tool_use_id: null,
+    } as SdkMessage);
+    expect(s.lastAssistantModel).toBe("claude-opus-4-8");
+    // A subagent message_start (parent_tool_use_id set) with a DIFFERENT model must not
+    // overwrite it — else the subagent's model would leak into the turn's settle/record.
+    reduce(s, {
+      type: "stream_event",
+      event: { type: "message_start", message: { id: "m2", model: "claude-haiku-4-5-20251001" } },
+      parent_tool_use_id: "tu_parent",
+    } as SdkMessage);
+    expect(s.lastAssistantModel).toBe("claude-opus-4-8"); // unchanged
+    // The turn-final result carries the top-level model in the settle.
+    const settle = reduce(s, {
+      type: "result",
+      subtype: "success",
+      usage: {},
+      total_cost_usd: 0,
+      stop_reason: "end_turn",
+    } as SdkMessage).settle;
+    expect(settle?.model).toBe("claude-opus-4-8");
+  });
+
   it("emits agent_thought_chunk for non-empty thinking deltas and dedups the consolidated block", () => {
     const s = createInitialState();
     reduce(s, {

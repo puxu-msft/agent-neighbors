@@ -132,7 +132,13 @@ function handleStreamEvent(state: SessionState, msg: SdkStreamEvent): ReduceResu
         state.streamedBlocks = [];
       }
       state.lastAssistant = snapshotFromUsage(event.message?.usage);
-      state.lastAssistantModel = event.message?.model;
+      // Only a TOP-LEVEL message_start updates the turn model (mirrors handleAssistant's
+      // `if (!subagent)` guard) — a subagent's message_start must not clobber the main
+      // agent's model, which now rides the settle for telemetry (§4). A subagent may run a
+      // different model; without this guard its model could leak into the turn record.
+      if (topLevel) {
+        state.lastAssistantModel = event.message?.model;
+      }
       return {
         frames: usageFrames(state, {
           meta: midStreamUsageMeta(state.lastAssistant, state.lastAssistantModel),
