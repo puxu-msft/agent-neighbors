@@ -41,6 +41,7 @@ import {
 } from "./driver/local-sdk.ts";
 import type { Driver } from "./driver/types.ts";
 import { createSessionRuntime, type QueryFactory, type SessionRuntime } from "./consumer.ts";
+import type { SessionRegistry } from "./server/registry.ts";
 
 // The execution-backend seam. Two turn-execution strategies coexist behind ONE session manager
 // (Phase C cutover): the LOCAL backend runs a long-lived per-session query() via a QueryFactory +
@@ -126,6 +127,12 @@ export interface ServerHooks {
   /** Per-session env (CLAUDE_CONFIG_DIR + intercom namespace) for isolation; returns
    *  undefined to inherit the process env. */
   envForSession?: (sessionId: string) => Record<string, string | undefined> | undefined;
+  /** Cross-connection admission control (single-owner-per-sessionId claim + a global
+   *  spawn ceiling with LRU eviction, plan §11 Amendment B). Undefined in stdio → no
+   *  cross-connection coordination (single connection per process). */
+  registry?: SessionRegistry;
+  /** This connection's id, for registry ownership. Required when `registry` is set. */
+  connId?: string;
 }
 
 /**
@@ -178,6 +185,8 @@ function createSessionManagerFor(
   hooks?: ServerHooks,
 ): SessionManager {
   const sessions = new Map<string, Session>();
+  const registry = hooks?.registry;
+  const connId = hooks?.connId ?? "";
 
   function requireSession(sessionId: string): Session {
     const session = sessions.get(sessionId);
@@ -185,6 +194,40 @@ function createSessionManagerFor(
       throw RequestError.resourceNotFound(sessionId);
     }
     return session;
+  }
+
+  /** Tear a session down + release its registry ownership + spawn slot. Registered
+   *  as the registry's teardown hook (so a cross-connection LRU eviction can reclaim
+   *  this session's subprocess) and used by `dispose`. */
+  async function teardownSession(sessionId: string): Promise<void> {
+    const session = sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    sessions.delete(sessionId);
+    registry?.releaseSpawn(sessionId);
+    registry?.release(sessionId, connId);
+    try {
+      if (session.runtime) {
+        await session.runtime.teardown();
+      } else {
+        session.abort?.abort();
+      }
+    } catch {
+      // Best-effort: one teardown failure must not strand others.
+    }
+  }
+
+  /** Claim single-ownership of a sessionId for THIS connection (registers the
+   *  teardown hook). Rejects if another live connection already owns it — the guard
+   *  against two connections resuming one id into two subprocesses. No-op in stdio. */
+  function claimOwnership(sessionId: string): void {
+    if (!registry) {
+      return;
+    }
+    if (registry.claim(sessionId, connId, () => teardownSession(sessionId)) === "in-use-elsewhere") {
+      throw RequestError.invalidRequest(undefined, `session ${sessionId} is in use on another connection`);
+    }
   }
 
   /** Get a session, or ADOPT an external id (resume/fork of a session this process
@@ -195,6 +238,7 @@ function createSessionManagerFor(
       existing.cwd = cwd;
       return existing;
     }
+    claimOwnership(sessionId); // cross-connection single-owner guard (throws in-use-elsewhere)
     const session = newSessionRecord(cwd, sessionId);
     sessions.set(sessionId, session);
     return session;
@@ -240,9 +284,12 @@ function createSessionManagerFor(
         session.sdkSessionId = id;
       },
       onEvicted: () => {
-        // Identity guard: don't drop a freshly re-adopted successor bearing the same id.
+        // Process death: release the registry spawn slot + ownership, then drop the
+        // record. Identity guard: don't drop a freshly re-adopted successor.
         if (sessions.get(sessionId) === session) {
           sessions.delete(sessionId);
+          registry?.releaseSpawn(sessionId);
+          registry?.release(sessionId, connId);
         }
       },
     });
@@ -341,6 +388,7 @@ function createSessionManagerFor(
   return {
     newSession(params: NewSessionRequest): NewSessionResponse {
       const sessionId = randomUUID();
+      claimOwnership(sessionId); // register ownership + teardown hook (fresh uuid → always ok)
       sessions.set(sessionId, newSessionRecord(params.cwd, undefined));
       return { sessionId };
     },
@@ -357,15 +405,32 @@ function createSessionManagerFor(
         session.resumeAt = undefined;
 
         if (backend.mode === "long-lived") {
+          // Admit the subprocess spawn under the global ceiling (evicts an idle
+          // session if at capacity; no-op in stdio). Mark active so LRU never evicts
+          // a session mid-turn.
+          if (registry && (await registry.admitSpawn(params.sessionId)) === "at-capacity") {
+            throw RequestError.internalError(undefined, "server is at session capacity; retry later");
+          }
+          registry?.markActive(params.sessionId, true);
           const runtime = ensureRuntime(session, params.sessionId);
-          const settle = await runtime.submit(
-            text,
-            resumeAt !== undefined ? { resumeAt } : undefined,
-          );
-          return {
-            stopReason: settle.stopReason as PromptResponse["stopReason"],
-            usage: settle.usage as PromptResponse["usage"],
-          };
+          try {
+            const settle = await runtime.submit(
+              text,
+              resumeAt !== undefined ? { resumeAt } : undefined,
+            );
+            return {
+              stopReason: settle.stopReason as PromptResponse["stopReason"],
+              usage: settle.usage as PromptResponse["usage"],
+            };
+          } catch (err) {
+            // A query-creation failure (e.g. resume-not-found) husks the runtime;
+            // reclaim it (delete + release the spawn slot/ownership) so it doesn't
+            // hold a ceiling slot as an unusable husk.
+            if (registry && session.runtime?.isClosed()) {
+              await teardownSession(params.sessionId);
+            }
+            throw err;
+          }
         }
 
         // Per-turn (MA) backend: a fresh query per prompt, folded through driveTurn.
@@ -396,6 +461,7 @@ function createSessionManagerFor(
         };
       } finally {
         session.busy = false;
+        registry?.markActive(params.sessionId, false);
       }
     },
 
@@ -467,6 +533,7 @@ function createSessionManagerFor(
         const child = newSessionRecord(params.cwd, newId);
         // Carry the resolution map so the fork can itself be forked by message.
         child.messageIdToUuid = new Map(src.messageIdToUuid);
+        claimOwnership(newId); // register the fork's own ownership (fresh id)
         sessions.set(newId, child);
         return { sessionId: newId };
       } finally {
@@ -475,22 +542,11 @@ function createSessionManagerFor(
     },
 
     async dispose(): Promise<void> {
-      // Snapshot the values — teardown/onEvicted may delete from the map mid-iteration.
-      const live = [...sessions.values()];
-      await Promise.all(
-        live.map(async (session) => {
-          try {
-            if (session.runtime) {
-              await session.runtime.teardown();
-            } else {
-              session.abort?.abort();
-            }
-          } catch {
-            // Best-effort: one session's teardown failure must not skip the others
-            // or the map clear below (a stale map would leak on a server).
-          }
-        }),
-      );
+      // Snapshot the ids — teardownSession deletes from the map mid-iteration. Route
+      // through teardownSession so each session releases its registry ownership +
+      // spawn slot (else a server would leak ceiling slots on a connection close).
+      const ids = [...sessions.keys()];
+      await Promise.all(ids.map((id) => teardownSession(id)));
       sessions.clear();
     },
   };

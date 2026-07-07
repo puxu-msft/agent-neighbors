@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createSessionManager, type AgentSdk } from "../src/session.ts";
+import { ServerRegistry } from "../src/server/registry.ts";
 import { resolveRewindUuid } from "../src/reducer/rewind.ts";
 import { Pushable } from "../src/pushable.ts";
 import type { SdkMessage } from "../src/reducer/types.ts";
@@ -12,6 +13,8 @@ import type { TurnConnection } from "../src/turn.ts";
 // the turn), and yields a minimal assistant + result so the reducer records
 // msg_1 → uuid_1 on the persistent session map. We assert the fork/resume/rewind
 // wiring deterministically (no live model, no stock oracle).
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function noopConnection(): TurnConnection {
   return {
@@ -127,6 +130,56 @@ describe("resolveRewindUuid", () => {
     const map = new Map([["msg_1", "uuid_1"]]);
     expect(resolveRewindUuid(map, "msg_1")).toBe("uuid_1");
     expect(resolveRewindUuid(map, "msg_unknown")).toBeUndefined();
+  });
+});
+
+describe("session manager — cross-connection registry (server mode, Amendment B)", () => {
+  const prompt = (mgr: ReturnType<typeof createSessionManager>, sessionId: string) =>
+    mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+
+  it("rejects a second connection resuming a sessionId owned by the first", async () => {
+    const registry = new ServerRegistry({ maxSessions: 10 });
+    const mgrA = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "A" });
+    const mgrB = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "B" });
+    const { sessionId } = mgrA.newSession({ cwd: "/tmp" } as never);
+    await expect(
+      mgrB.resumeSession({ sessionId, cwd: "/tmp" } as never),
+    ).rejects.toThrow(/in use on another connection/);
+  });
+
+  it("releases ownership on dispose so another connection can adopt the id", async () => {
+    const registry = new ServerRegistry({ maxSessions: 10 });
+    const mgrA = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "A" });
+    const mgrB = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "B" });
+    const { sessionId } = mgrA.newSession({ cwd: "/tmp" } as never);
+    await mgrA.dispose();
+    // Now B may take over the (persisted) session id — reconnect handoff.
+    await expect(mgrB.resumeSession({ sessionId, cwd: "/tmp" } as never)).resolves.toEqual({});
+  });
+
+  it("evicts an idle spawned session when a new spawn hits the ceiling", async () => {
+    const registry = new ServerRegistry({ maxSessions: 1 });
+    const mgr = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "A" });
+    const s1 = mgr.newSession({ cwd: "/tmp" } as never).sessionId;
+    await prompt(mgr, s1); // spawns s1, then it goes idle (markActive false in finally)
+    const s2 = mgr.newSession({ cwd: "/tmp" } as never).sessionId;
+    await prompt(mgr, s2); // capacity 1, s1 idle → s1 is evicted, s2 spawns
+    // s1 was torn down by the eviction → it is gone from the manager.
+    await expect(prompt(mgr, s1)).rejects.toThrow();
+  });
+
+  it("refuses a new spawn at capacity while the only session is mid-turn (never evicts active)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const registry = new ServerRegistry({ maxSessions: 1 });
+    const mgr = createSessionManager(noopConnection(), fakeSdk({ gate }).sdk, { registry, connId: "A" });
+    const s1 = mgr.newSession({ cwd: "/tmp" } as never).sessionId;
+    const p1 = prompt(mgr, s1); // held in flight by the gate → s1 is active
+    await tick();
+    const s2 = mgr.newSession({ cwd: "/tmp" } as never).sessionId;
+    await expect(prompt(mgr, s2)).rejects.toThrow(/at session capacity/);
+    release();
+    await p1;
   });
 });
 
