@@ -192,9 +192,17 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
         config: OBJ("Extra environment config passthrough (merged under cwd/spawn_mode/permission_mode)."),
       },
       handler: async (a = {}, callCtx) => {
-        // F4: reserve a quota slot SYNCHRONOUSLY, before any await — so a concurrent spawn can't slip
-        // past a future (P4) cap between the check and the mint, and so the accounting can't leak.
-        ctx.quota.reserve();
+        const mcpSid = callCtx?.mcpSessionId;
+        // F4 + A6q: reserve a quota slot SYNCHRONOUSLY, before any await — so a concurrent spawn can't slip
+        // past the cap between the check and the mint, and so the accounting can't leak. P4 ENFORCES the
+        // layered caps here: a rejection surfaces WHICH cap (global backend ceiling vs this connection's
+        // per-conn budget) LOUDLY as MCP text, and NEVER mints a session.
+        const reserved = ctx.quota.reserve(mcpSid);
+        if (!reserved.ok) {
+          return text(reserved.which === "per_conn"
+            ? `[spawn_peer denied] per-connection spawn quota reached (MA_MCP_SPAWN_QUOTA_PER_CONN); this connection already holds its budget of concurrent peers — terminate one before spawning another`
+            : `[spawn_peer denied] global spawn quota reached (MA_MCP_SPAWN_QUOTA); the backend is at its concurrent-peer ceiling — retry once some peers terminate`);
+        }
         try {
           // 1) Auto-mint a throwaway PERMISSIVE agent (given fields, else permissive defaults).
           const agentBody: Record<string, unknown> = { name: "mcp-peer" };
@@ -224,17 +232,17 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           // 3) Spawn the cloud peer through the SHARED engine fn (same path as POST /v1/sessions).
           const result = await ctx.createSession({ agent: agent.id, environment_id: env.id });
           if (!result.ok) {
-            ctx.quota.rollback(); // F4: no slot leak — the reservation never became a session
+            ctx.quota.rollback(mcpSid); // F4: no slot leak — the reservation never became a session
             return text(`[spawn_peer failed] ${result.status} ${result.type}: ${result.message}`);
           }
           const id = result.session.id;
           // Record ownership BEFORE commit so commit(id) is the LAST mutation in the try — nothing after
           // it can throw into the catch (which would otherwise rollback an already-committed reservation).
-          if (callCtx?.mcpSessionId) ctx.ownership.record(id, callCtx.mcpSessionId); // record who spawned it
-          ctx.quota.commit(id); // the reservation is now bound to a real session id
+          if (mcpSid) ctx.ownership.record(id, mcpSid); // record who spawned it
+          ctx.quota.commit(id, mcpSid); // the reservation is now bound to a real session id (+ conn tally)
           return text(JSON.stringify({ session_id: id, session: result.session }, null, 2));
         } catch (error) {
-          ctx.quota.rollback(); // F4: an unexpected throw must also release the reservation
+          ctx.quota.rollback(mcpSid); // F4: an unexpected throw must also release the reservation
           return text(`[spawn_peer failed] ${errMsg(error)}`);
         }
       },

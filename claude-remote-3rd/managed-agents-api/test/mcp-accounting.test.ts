@@ -69,7 +69,20 @@ test("quota release(id) drops a committed session on terminal; count shrinks", (
   expect(q.count()).toBe(1);
 });
 
-test("quota reserve() always succeeds in P2 (LIMIT enforcement deferred to P4)", () => {
-  const q = createQuota();
-  for (let i = 0; i < 10000; i++) expect(q.reserve()).toBe(true);
+test("quota reserve() succeeds under the cap and returns a discriminated ok result (P4 enforcement)", () => {
+  process.env.MA_MCP_SPAWN_QUOTA = "5";
+  try {
+    const q = createQuota();
+    for (let i = 0; i < 5; i++) {
+      const r = q.reserve();
+      expect(r.ok).toBe(true);
+      q.commit(`sess_${i}`);
+    }
+    // the 6th reservation trips the global cap (committed=5 ≥ 5) and reports which one.
+    const over = q.reserve();
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.which).toBe("global");
+  } finally {
+    delete process.env.MA_MCP_SPAWN_QUOTA;
+  }
 });
