@@ -1,0 +1,12 @@
+You are running a platform probe. Follow these steps EXACTLY and in order. Do not skip the subagent step.
+
+STEP 1 (main context): Call tool `mcp__shared-instance-probe__probe_whoami`. Then call `mcp__shared-instance-probe__probe_set` with key="premise" and value="MAIN-WROTE-THIS-42". Remember the whoami JSON as MAIN_WHOAMI.
+
+STEP 2 (subagent): Use the Task tool to spawn ONE general-purpose subagent. Give the subagent this exact instruction:
+"""
+Call the tool mcp__shared-instance-probe__probe_whoami and then the tool mcp__shared-instance-probe__probe_get with key="premise". Output ONLY a single JSON object of the form {"whoami": <the probe_whoami result JSON>, "get": <the probe_get result JSON>}. If either tool is not available to you, output instead {"error":"tools unavailable to subagent"}.
+"""
+Capture the subagent's returned JSON as SUB_RESULT.
+
+STEP 3 (final output): Output ONLY a single JSON object, no prose, exactly:
+{"main_whoami": <MAIN_WHOAMI>, "sub_result": <SUB_RESULT>}
