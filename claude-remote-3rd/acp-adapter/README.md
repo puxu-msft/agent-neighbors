@@ -146,6 +146,29 @@ connections resuming one transcript into two subprocesses; **reconnect** = a fre
 
 By default the agent drives a **local** `claude` (the Agent SDK in-process). No backend config is needed for normal use.
 
+### Web search (built-in `web_search` tool)
+
+Give the model a real web-search capability WITHOUT provisioning Anthropic's first-party
+(Anthropic-billed) `web_search` server tool. Opt-in via env (works in **both** `agent`/stdio
+and `server` modes; `off` by default → zero behavior change). Results are delivered as
+**markdown text** — a markdown-capable ACP client typically renders `[title](url)` as a
+clickable link. Design + rationale: [`docs/web-search-tool-design.md`](docs/web-search-tool-design.md).
+
+| env | default | meaning |
+|---|---|---|
+| `CLAUDE_ACP_WEB_SEARCH` | `off` | `off` · `builtin` (in-process tool) · `external` (forward your own search MCP). An **unknown value fails closed** at startup (a typo won't silently disable it) |
+| `CLAUDE_ACP_WEB_SEARCH_PROVIDER` | `duckduckgo` | builtin provider: `duckduckgo` (keyless) · `tavily` · `brave` |
+| `CLAUDE_ACP_WEB_SEARCH_API_KEY` | — | required for `tavily`/`brave` (fails closed if missing); read from env only, never logged, never on the ACP wire |
+| `CLAUDE_ACP_WEB_SEARCH_MAX_RESULTS` | `5` | default result cap (the model may request 1–20 per call) |
+| `CLAUDE_ACP_WEB_SEARCH_TIMEOUT_MS` | `10000` | per-search timeout (AbortController-bounded — a stalled fetch can't hang the turn) |
+| `CLAUDE_ACP_WEB_SEARCH_MCP` | — | `external` mode: a JSON MCP server spec (`{command,args,env}` or `{url}`) forwarded verbatim |
+
+**Provider reliability:** the keyless **DuckDuckGo** default is reliable from residential/local
+IPs (the adapter's primary stdio/Zed-on-a-dev-machine use) but is frequently rate-limited/blocked
+from **datacenter IPs** — a server/cloud deployment should set `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily`
+or `brave` with a key. A blocked/failed search surfaces a clear "unavailable" message (never a silent
+empty). The tool call still flows through the client's normal `canUseTool` approval like any other tool.
+
 ### Running against a Managed-Agents backend (Form C)
 
 The same agent can execute through a self-hosted **Managed Agents `/v1/sessions`** backend (e.g.

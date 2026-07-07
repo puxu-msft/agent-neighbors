@@ -11,14 +11,20 @@
 // NOT part of CI (spawns a real subprocess + spends credits; web_search is billed).
 //
 // FINDING (2026-07-08, claude 2.1.186): is_error is real-wire VERIFIED (turn B →
-// test/fixtures/is-error.sdk.jsonl). web_search could NOT be captured: the model DOES
+// test/fixtures/is-error.sdk.jsonl). web_search could NOT be captured HERE: the model DOES
 // call WebSearch, but the backend rejects it — `API Error: 400 "Tool 'web_search' not
 // found in provided tools"`. WebSearch is in Claude Code's tool LIST but the Agent SDK
 // `query()` as our adapter calls it (createLocalQueryFactory) does not PROVISION the
 // `web_search_20250305` SERVER tool in the request, so no web_search_result ever reaches
 // the reducer. The resource_link mapping is correct + unit-tested but DORMANT until the
-// adapter enables the web_search server tool (a separate capability decision — a billed
-// server tool). Re-run this smoke to capture the golden once web_search is provisioned.
+// adapter enables the web_search SERVER tool (option C — Anthropic-billed).
+//
+// SUPERSEDED for the general capability: the built-in web_search tool now ships (方案 2,
+// docs/web-search-tool-design.md) — it delivers results as markdown TEXT via an in-process
+// MCP tool (the MCP bridge flattens result blocks to text, so it does NOT use the dormant
+// resource_link path above; that path stays reserved for option C). Its own real-claude
+// gate is scenarios/websearch-smoke.ts. Re-run THIS smoke only to capture the resource_link
+// golden if/when the Anthropic server tool is provisioned.
 
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";

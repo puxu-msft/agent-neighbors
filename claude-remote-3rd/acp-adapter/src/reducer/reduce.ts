@@ -321,10 +321,13 @@ type TextContentBlock = { type: "content"; content: { type: "text"; text: string
  * Fidelity note: is_error is REAL-WIRE VERIFIED (golden fixture `is-error`, a real
  * failing-Read turn captured on claude 2.1.186 via scenarios/enrichment-smoke.ts →
  * test/content.test.ts). web_search's resource_link mapping is unit-tested but DORMANT:
- * a live capture showed the backend rejects web_search (`Tool 'web_search' not found in
- * provided tools`) — the Agent SDK query() our adapter builds does not provision the
- * `web_search` SERVER tool, so no web_search_result reaches the reducer until that tool
- * is enabled (a separate capability decision). Shape is from WebSearchResultBlock + reviewed.
+ * it fires ONLY for the first-party Anthropic `web_search` SERVER tool (which emits
+ * `web_search_result` blocks that bypass the MCP bridge), which the adapter does not
+ * provision (option C — Anthropic-billed). The shipped built-in web_search tool (方案 2,
+ * docs/web-search-tool-design.md) does NOT use this path: a PoC proved Claude Code's MCP
+ * bridge FLATTENS every MCP result block to text (exp/websearch-poc/), so that tool
+ * delivers markdown TEXT, not `resource_link`. This mapping therefore stays reserved for
+ * the future server-tool path. Shape is from WebSearchResultBlock + reviewed.
  */
 function resultContentBlocks(toolName: string, content: unknown, isError: boolean): ResultContentBlock[] {
   if (toolName === "Write" || toolName === "Edit") {
