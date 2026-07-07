@@ -318,10 +318,11 @@ type TextContentBlock = { type: "content"; content: { type: "text"; text: string
  * copy is always preserved under `_meta.claudeCode.content`; unmapped block types
  * fall back to the rawOutput floor.
  *
- * Fidelity note: web_search / is_error had NO golden fixture (deferred at Stage 3.2);
- * the shapes here are from the SDK types (WebSearchResultBlock {title,url}) + the stock
- * oracle (is_error → ``` fences), and are unit-tested against synthesized inputs. A
- * real-`claude` capture would add a golden regression.
+ * Fidelity note: is_error is REAL-WIRE VERIFIED (golden fixture `is-error`, a real
+ * failing-Read turn captured on claude 2.1.186 via scenarios/enrichment-smoke.ts →
+ * test/content.test.ts). web_search's resource_link mapping is unit-tested only (shape
+ * from WebSearchResultBlock + the stock oracle; a live capture did not invoke web_search
+ * — retriable via that smoke when the model searches).
  */
 function resultContentBlocks(toolName: string, content: unknown, isError: boolean): ResultContentBlock[] {
   if (toolName === "Write" || toolName === "Edit") {

@@ -66,3 +66,23 @@ describe("structured content (gap 11) — fetch-turn", () => {
     expect(decodeContentMeta(null)).toBeUndefined();
   });
 });
+
+describe("is_error fencing — real-wire golden (captured on claude 2.1.186)", () => {
+  // A real failing-tool turn captured via scenarios/enrichment-smoke.ts (a Read of a
+  // nonexistent path → is_error:true). Confirms our reducer fences the error text in
+  // plain ``` on the REAL wire (parity with the stock), closing the "no fixture" caveat
+  // for is_error. (sdk-only fixture: no stock .acp.json oracle — is_error is parity, so
+  // the assertion is the fenced shape directly.)
+  it("a real failing-tool turn: the failed tool_call_update text is plain ```-fenced", () => {
+    const run = runReducer("is-error");
+    const failed = run.frames.filter(
+      (f) => f.sessionUpdate === "tool_call_update" && f.status === "failed",
+    );
+    expect(failed.length).toBeGreaterThan(0);
+    const block = (failed[0] as { content?: Array<{ content?: { type?: string; text?: string } }> })
+      .content?.[0]?.content;
+    expect(block?.type).toBe("text");
+    expect(block?.text?.startsWith("```\n")).toBe(true);
+    expect(block?.text?.endsWith("\n```")).toBe(true);
+  });
+});
