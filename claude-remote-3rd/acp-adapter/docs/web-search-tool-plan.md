@@ -101,12 +101,14 @@ Files: `scenarios/websearch-smoke.ts` (new), `README.md`, reconcile `scenarios/e
 
 ---
 
-## Closeout (per spec-plan-exec-workflow)
+## Closeout (per spec-plan-exec-workflow) — DONE (2026-07-08)
 
-- Full `bun test` green (387 existing + new).
-- One independent adversarial **code** review subagent over the merged feature; close the loop (return to the same reviewer until AGREED); then a holistic merged-state pass.
-- Update the design doc Status → SHIPPED with the commit SHAs; sync README/roadmap.
-- Mark 方案 1 external passthrough as shipped (it was "future optional" — now delivered); leave the recorded follow-ups (caching, richer blocks, option B/C) in §11.
+- ✅ Full `bun test` green: **434 pass / 0 fail** (429 existing/new + 5 review-fold); typecheck + lint clean.
+- ✅ Independent adversarial **code** review (ecc:typescript-reviewer) over the merged feature: APPROVE, no blocker/major; two advisories folded in `f007dc3`; re-review returned **AGREED — loop closed** (holistic merged-state pass included).
+- ✅ Design doc Status → SHIPPED with the commit SHAs (see design §Status / §13 Implementation review); README + roadmap synced; enrichment-smoke + reducer dormant-web_search comments reconciled.
+- ✅ 方案 1 external passthrough marked SHIPPED in design §11 (was "future optional" — now delivered); recorded follow-ups (caching, richer blocks, option B/C) left in §11.
+
+As-built commits: `1681e10` dep · `cce5a99` providers · `76b1eee` tool+timeout · `3bda69c` config · `8eca734` wiring · `87ab43c` gate+docs · `f007dc3` review folds.
 
 ## Phase dependency / parallelism
 

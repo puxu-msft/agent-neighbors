@@ -1,6 +1,6 @@
 # Web Search Tool — Design (方案 1+2, markdown-text delivery)
 
-Status: DESIGN — adversarial review to consensus (2 rounds); PENDING USER APPROVAL
+Status: SHIPPED (2026-07-08) — implemented TDD + independent adversarial code-review to consensus (AGREED, no blocker/major; two advisories folded). Commits: `1681e10` (dep) · `cce5a99` (providers) · `76b1eee` (tool+timeout) · `3bda69c` (config) · `8eca734` (wiring, both modes) · `87ab43c` (real-claude gate + docs) · `f007dc3` (review folds). Real-claude gate: `scenarios/websearch-smoke.ts` (billed, NOT CI). Full suite 434 pass / 0 fail.
 Date: 2026-07-08
 Sibling of: `docs/governance-pipeline-telemetry-design.md`
 Supersedes the deferred "web_search server tool" follow-up recorded in `scenarios/enrichment-smoke.ts`.
@@ -148,7 +148,7 @@ The front-ends do NOT call `createLocalQueryFactory` — it is created inside `c
 
 ## 11. Scope / phasing (against-yagni: all in v1 unless flagged)
 
-- **Core (v1):** config + `SearchProvider` + DuckDuckGo provider + built-in tool + wiring + external passthrough + both modes + unit tests + the real-claude gate. Tavily + Brave providers ship in v1 too (they are small and complete the "key upgrade" story the user chose).
+- **Core (v1) — SHIPPED:** config + `SearchProvider` + DuckDuckGo provider + built-in tool + wiring + external passthrough + both modes + unit tests + the real-claude gate. Tavily + Brave providers shipped in v1 too (they are small and complete the "key upgrade" story the user chose). **方案 1 (external MCP passthrough) is SHIPPED** (`external` mode forwards the operator's MCP spec verbatim), not just 方案 2.
 - **Follow-ups (recorded, not cut for YAGNI — genuinely out of the coherent v1 unit):** result caching; richer result blocks (answer box / related); reducer bridge-text→resource_link (option B) behind a flag; provisioning the Anthropic server tool (option C).
 
 ## 12. Live-docs to update on completion
@@ -170,3 +170,5 @@ An independent adversarial reviewer (ecc:architect) attacked the load-bearing pr
 **Round 2 (fold confirmation) — CONSENSUS.** The reviewer re-verified all 6 folds AGREED and returned "READY for user review + implementation plan; no BLOCKER". Two plan-level NEW-ISSUEs surfaced and were folded:
 - **NEW-ISSUE-A → §8 step 4:** `stdio.ts` builds `hooks` only under telemetry; acceptance-1 (stdio + web_search + telemetry off) would get no hooks → tool never registers. §8 now flags that `stdio.ts` must widen the hooks-construction condition to telemetry OR web_search (~3 lines).
 - **NEW-ISSUE-B → §5:** DDG block/CAPTCHA returns HTTP 200 zero-rows → the provider must classify block-shaped responses as a thrown error, not a legitimate empty.
+
+**Implementation review (2026-07-08) — CONSENSUS.** After the TDD implementation an independent adversarial code reviewer (ecc:typescript-reviewer) attacked every load-bearing premise against the merged source (incl. the `duck-duck-scrape` internals + SDK types): verdict **APPROVE, no blocker/major**. Confirmed grounded: the timeout is genuinely WIRED (AbortController + Promise-race so a signal-ignoring provider is still bounded); NEW-ISSUE-A widening correct (stdio hooks built on telemetry OR web_search, regression-guarded); NEW-ISSUE-B correct (the library throws on every block shape, `noResults:true` maps to `[]`); keys never logged / never on the wire; `off` is byte-identical. Two advisories folded (`f007dc3`): (1) colocated the fail-closed guarantee with the build (`buildWebSearchMcpFromEnv` throws on a misconfig, used by `createAcpServer`'s non-`runServer` fallback); (2) strip DDG `<b>` markup + collapse snippet whitespace so a multi-line snippet can't break list indentation. Re-review of the folds returned **AGREED — loop closed**.
