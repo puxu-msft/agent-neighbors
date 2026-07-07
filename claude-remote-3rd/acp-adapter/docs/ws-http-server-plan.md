@@ -105,6 +105,8 @@ Pure parse/validate (unit-tested): reject a server mode with no auth token unles
 
 ## 7. Phasing — suite green at each step / 阶段:每步都绿
 
+> **As-built (2026-07-07):** **Phase 1 shipped** (`0e887f6`). **Phase 2 shipped + reviewed to consensus** (`88c4766` auth+registry, `94f6266` env seam, `e025a3d` registry injection, `b73aee1` WS transport on Bun.serve, `499c7ad` review fixes, `c4b261b` test hardening) — a **3-round** adversarial review found + fixed the `admitSpawn` TOCTOU (serialized + markActive-before-admit) and the C1 dispose-on-WS-close test gap, and closed the regression-test vacuity (both mutations now caught deterministically). **The WS server is live end-to-end** (initialize + newSession + prompt over a real `Bun.serve` via the SDK `createWebSocketStream` oracle; auth 401/403 at the entry; per-connection dispose fires on WS close, proven by probe). HTTP `handleRequest` is wired (a request with a valid bearer reaches it) — **Phase 3 adds the `createHttpStream` oracle parity test + the 3-transport matrix**; **Phase 4** is reconnect + lifecycle hardening + README/spec status. 240 tests green.
+
 **Phase 1 — front-end refactor + stdio parity (pure refactor, zero behaviour change).**
 Extract the testable logic from `index.ts` into `frontend/stdio.ts` (`runStdio()`: build `ndJsonStream` over `process.stdio` → `serve()` → wire lifecycle). Add `config.ts` (`readConfig()` → `{ mode, host, port, ... }`) + `index.ts` dispatch (`mode==="server" ? runServer() : runStdio()`). `frontend/server.ts` is a stub throwing "not built" this phase. Export `disposeOnClose` from `serve.ts`. **Gate:** the stdio smoke test (`test/smoke.test.ts`) stays green (agent mode unchanged); `config.ts` unit tests; typecheck+lint; ≥80% per-file coverage.
 
