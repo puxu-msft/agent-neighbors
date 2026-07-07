@@ -93,6 +93,44 @@ ACP works; the `_meta.claudeCode` enrichment is ignored harmlessly. Example Zed
 { "agent_servers": { "claude-acp": { "command": "bunx", "args": ["claude-acp"] } } }
 ```
 
+### Server mode (WS / HTTP) — a listening, multi-connection agent
+
+By default the adapter is an **`agent`**: one stdio ACP connection per subprocess (the block
+above). Set `CLAUDE_ACP_MODE=server` to instead run a **long-lived listener** that serves the SAME
+engine over the SDK's WebSocket and streamable-HTTP/SSE transports, to many connections at once — for
+remote/hosted editors, or several clients against one running agent. The wire semantics are identical
+across all three transports (stdio · ws · http), asserted by the 3-transport parity suite.
+
+```sh
+CLAUDE_ACP_MODE=server CLAUDE_ACP_PORT=8788 CLAUDE_ACP_AUTH_TOKEN=$(openssl rand -hex 32) bunx claude-acp
+```
+
+Clients connect with the SDK's own transports — `createWebSocketStream("ws://…")` or
+`createHttpStream("http://…")` — sending `Authorization: Bearer <token>` on every request.
+
+| env | default | meaning |
+|---|---|---|
+| `CLAUDE_ACP_MODE` | `agent` | `server` opens a WS/HTTP listener; `agent` is the stdio subprocess |
+| `CLAUDE_ACP_HOST` | `127.0.0.1` | bind address. **Loopback by default**; a non-loopback bind is a browser-reachable code-execution surface and requires a bearer token (front it with a reverse proxy + `wss://`) |
+| `CLAUDE_ACP_PORT` | — | TCP port (required in server mode) |
+| `CLAUDE_ACP_AUTH_TOKEN` | — | bearer token required on every connection; checked at the entry **before** the SDK. Server mode **fails closed** without it |
+| `CLAUDE_ACP_ALLOW_NO_AUTH` | `0` | set `1` to run with NO token on a trusted loopback network (escape hatch; an unauthenticated port drives real `claude` tool execution) |
+| `CLAUDE_ACP_ALLOWED_ORIGINS` | — | comma-separated `Origin`/`Host` allowlist (defeats DNS-rebinding / a malicious web page POSTing to `localhost`) |
+| `CLAUDE_ACP_MAX_SESSIONS` | `8` | global ceiling on concurrent `claude` subprocesses across all connections; at capacity an idle session is LRU-evicted |
+| `CLAUDE_ACP_SESSION_IDLE_TTL_MS` | `1800000` (30 min) | tear down a session idle this long, reclaiming its subprocess (`0` disables). A reconnecting client re-materialises state via `session/load` |
+| `CLAUDE_ACP_SESSION_CONFIG_DIR_BASE` | — | per-session `CLAUDE_CONFIG_DIR` isolation: `<base>/<sessionId>` (history/auth/transcripts isolated between sessions) |
+| `CLAUDE_ACP_SESSION_NAMESPACE_PREFIX` | — | per-session intercom namespace: `<prefix>-<sessionId>` |
+
+**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin`/`Host`
+allowlist · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set
+`_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode.
+**Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess
+ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two
+connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection +
+`session/load` (state replays from the on-disk transcript). Design + rationale:
+[`docs/ws-http-server-design.md`](docs/ws-http-server-design.md); phased plan + as-built:
+[`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md).
+
 By default the agent drives a **local** `claude` (the Agent SDK in-process). No backend config is needed for normal use.
 
 ### Running against a Managed-Agents backend (Form C)

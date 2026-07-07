@@ -5,6 +5,7 @@ import { createAgent } from "../agent.ts";
 import { disposeOnClose } from "../serve.ts";
 import { ServerRegistry } from "../server/registry.ts";
 import { serve, type ServerHandle } from "../server/listen.ts";
+import { startIdleSweep } from "../server/idle-sweep.ts";
 import { serverConfigError, type Config } from "../config.ts";
 import { defaultAgentSdk, type AgentSdk, type ServerHooks } from "../session.ts";
 
@@ -20,7 +21,10 @@ import { defaultAgentSdk, type AgentSdk, type ServerHooks } from "../session.ts"
  *  accepted connection, sharing the ONE `registry`, isolated per-session env, and a
  *  DEFERRED dispose (plan §11 C1 — `conn.closed` throws if read during the factory
  *  call, so schedule it in a microtask after `AgentSideConnection` construction). */
-export function createAcpServer(cfg: Config, deps: { sdk?: AgentSdk; registry?: ServerRegistry } = {}): AcpServer {
+export function createAcpServer(
+  cfg: Config,
+  deps: { sdk?: AgentSdk; registry?: ServerRegistry } = {},
+): AcpServer {
   const registry = deps.registry ?? new ServerRegistry({ maxSessions: cfg.maxSessions });
   const sdk = deps.sdk ?? defaultAgentSdk;
   const envForSession = makeEnvForSession(cfg);
@@ -56,20 +60,26 @@ function makeEnvForSession(cfg: Config): ServerHooks["envForSession"] {
 }
 
 /** Start the server (fail-closed on an unsafe config), keep the process alive, and
- *  shut down cleanly on a signal. */
+ *  shut down cleanly on a signal. Owns the cross-connection `ServerRegistry` and its
+ *  idle-eviction sweep (the timer lives here, in the I/O shell; the eviction LOGIC is
+ *  the unit-tested `registry.evictIdle`). */
 export function runServer(cfg: Config): void {
   const err = serverConfigError(cfg);
   if (err) {
     console.error("[claude-acp] refusing to start server:", err);
     process.exit(2);
   }
-  const acpServer = createAcpServer(cfg);
+  const registry = new ServerRegistry({ maxSessions: cfg.maxSessions });
+  const acpServer = createAcpServer(cfg, { registry });
   const handle: ServerHandle = serve(cfg, acpServer);
+  const stopSweep = startIdleSweep(registry, cfg.sessionIdleTtlMs);
   console.error(
     `[claude-acp] server listening on ${handle.hostname}:${handle.port} ` +
-      `(auth: ${cfg.authToken ? "bearer" : "NONE"}; maxSessions: ${cfg.maxSessions})`,
+      `(auth: ${cfg.authToken ? "bearer" : "NONE"}; maxSessions: ${cfg.maxSessions}; ` +
+      `idleTtlMs: ${cfg.sessionIdleTtlMs || "off"})`,
   );
   const shutdown = (): void => {
+    stopSweep();
     void handle.stop().finally(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);

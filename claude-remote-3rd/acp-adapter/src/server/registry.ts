@@ -17,7 +17,11 @@ interface Entry {
   /** True while a turn is in flight — never evicted mid-turn. */
   active: boolean;
   lastActivity: number;
-  /** The owning manager's teardown for THIS session (aborts the subprocess). */
+  /** The owning manager's teardown for THIS session (aborts the subprocess). CONTRACT:
+   *  best-effort — it MUST NOT throw/reject (the bare `await teardown()` in `admitSpawn`
+   *  and `evictIdle` relies on this; a rejecting hook would abort the eviction loop and
+   *  strand later victims). The sole registrant, `session.ts`'s `teardownSession`, catches
+   *  its own runtime-teardown failures. */
   teardown: () => Promise<void>;
 }
 
@@ -30,7 +34,11 @@ export interface ServerRegistryOptions {
 
 /** The narrow surface a per-connection `SessionManager` consults (stdio passes none). */
 export interface SessionRegistry {
-  claim(sessionId: string, ownerConnId: string, teardown: () => Promise<void>): "ok" | "in-use-elsewhere";
+  claim(
+    sessionId: string,
+    ownerConnId: string,
+    teardown: () => Promise<void>,
+  ): "ok" | "in-use-elsewhere";
   release(sessionId: string, ownerConnId: string): void;
   markActive(sessionId: string, active: boolean): void;
   admitSpawn(sessionId: string): Promise<"ok" | "at-capacity">;
@@ -54,7 +62,11 @@ export class ServerRegistry implements SessionRegistry {
   /** Claim ownership of a sessionId for a connection (on newSession / adopt). A
    *  sessionId already owned by a DIFFERENT live connection is rejected (the
    *  double-spawn guard). Re-claiming by the same owner refreshes the teardown hook. */
-  claim(sessionId: string, ownerConnId: string, teardown: () => Promise<void>): "ok" | "in-use-elsewhere" {
+  claim(
+    sessionId: string,
+    ownerConnId: string,
+    teardown: () => Promise<void>,
+  ): "ok" | "in-use-elsewhere" {
     const existing = this.entries.get(sessionId);
     if (existing && existing.ownerConnId !== ownerConnId) {
       return "in-use-elsewhere";
@@ -130,6 +142,50 @@ export class ServerRegistry implements SessionRegistry {
     const e = this.entries.get(sessionId);
     if (e) {
       e.spawned = false;
+    }
+  }
+
+  /**
+   * Time-based idle eviction (plan §5/M2 — REQUIRED for the HTTP leg's correctness):
+   * a vanished client (an HTTP client that never sent a `DELETE`, or any long-idle
+   * session) leaves its `claude` subprocess alive with no capacity pressure to reclaim
+   * it (the documented WSL orphan-accumulation crash vector, [[wsl-windows-commit-
+   * exhaustion-crash]]). Sweep every SPAWNED, IDLE (never mid-turn) session that has been
+   * idle for AT LEAST `ttlMs` (last activity `<= now - ttlMs`) and tear it down (its
+   * `dispose()` aborts the subprocess and releases the slot). A reconnect re-materialises
+   * state via `session/load` from the on-disk transcript (design §8: Idle → Evicted →
+   * Resuming). `ttlMs <= 0` disables the sweep.
+   *
+   * Collects victim IDS first, then RE-VALIDATES each against the live entry right before
+   * its teardown: a teardown `await` yields the event loop, during which an incoming
+   * prompt could re-activate or refresh a pending victim (markActive), or a reconnect
+   * could replace the entry — tearing it down then would cancel a fresh turn (a TOCTOU).
+   * Re-checking identity + `active` + expiry against the current entry closes that window.
+   * Before awaiting, it OPTIMISTICALLY RESERVES the victim (`spawned = false`) so neither a
+   * concurrent `admitSpawn` (off the `admitChain` mutex — the sweep is not on it) nor an
+   * overlapping sweep can re-select the same session for a double teardown; this makes the
+   * registry correct regardless of when the caller's teardown releases the slot.
+   */
+  async evictIdle(ttlMs: number): Promise<void> {
+    if (ttlMs <= 0) {
+      return;
+    }
+    const victims: string[] = [];
+    const cutoff = this.clock() - ttlMs;
+    for (const [id, e] of this.entries) {
+      if (e.spawned && !e.active && e.lastActivity <= cutoff) {
+        victims.push(id);
+      }
+    }
+    for (const id of victims) {
+      const e = this.entries.get(id);
+      // Skip if the entry vanished (already torn down) or was re-activated / refreshed
+      // during an earlier teardown's await — never tear down a now-active session.
+      if (!e || !e.spawned || e.active || e.lastActivity > this.clock() - ttlMs) {
+        continue;
+      }
+      e.spawned = false; // reserve BEFORE the await → no concurrent admit/sweep re-selects it
+      await e.teardown();
     }
   }
 

@@ -168,3 +168,119 @@ describe("ServerRegistry — spawn ceiling + LRU eviction", () => {
     expect(torn).toEqual([]); // the active session was NOT torn down
   });
 });
+
+describe("ServerRegistry — time-based idle eviction (Phase 4)", () => {
+  /** Build a registry + a teardown that records the id and does the manager's release. */
+  function withClock(maxSessions = 10) {
+    let clock = 0;
+    const r = new ServerRegistry({ maxSessions, now: () => clock });
+    const torn: string[] = [];
+    const td = (id: string) => async () => {
+      torn.push(id);
+      r.releaseSpawn(id);
+      r.release(id, "c");
+    };
+    return { r, torn, td, setClock: (t: number) => (clock = t) };
+  }
+
+  it("evicts a spawned, idle session whose last activity is older than the TTL", async () => {
+    const { r, torn, td, setClock } = withClock();
+    setClock(1000);
+    r.claim("s1", "c", td("s1"));
+    await r.admitSpawn("s1");
+    r.markActive("s1", false); // idle, lastActivity=1000
+    setClock(1000 + 30_000); // 30s later
+    await r.evictIdle(10_000); // TTL 10s → s1 (idle 30s) is evicted
+    expect(torn).toEqual(["s1"]);
+    // The slot is freed: the id is re-claimable.
+    expect(r.claim("s1", "other", noopTeardown)).toBe("ok");
+  });
+
+  it("does NOT evict a session still within the TTL", async () => {
+    const { r, torn, td, setClock } = withClock();
+    setClock(1000);
+    r.claim("s1", "c", td("s1"));
+    await r.admitSpawn("s1");
+    r.markActive("s1", false);
+    setClock(1000 + 5_000); // only 5s later
+    await r.evictIdle(10_000); // TTL 10s → not expired
+    expect(torn).toEqual([]);
+  });
+
+  it("never evicts an ACTIVE session even when long past the TTL (no mid-turn teardown)", async () => {
+    const { r, torn, td, setClock } = withClock();
+    setClock(1000);
+    r.claim("busy", "c", td("busy"));
+    await r.admitSpawn("busy");
+    r.markActive("busy", true); // a turn is in flight (activity refreshed to 1000)
+    setClock(1000 + 10 * 60_000); // 10 min later — well past any TTL
+    await r.evictIdle(60_000);
+    expect(torn).toEqual([]); // active → never evicted
+  });
+
+  it("does NOT evict a claimed-but-unspawned session (no subprocess to reclaim)", async () => {
+    const { r, torn, td, setClock } = withClock();
+    setClock(1000);
+    r.claim("cold", "c", td("cold")); // claimed, never admitSpawn'd
+    setClock(1000 + 10 * 60_000);
+    await r.evictIdle(60_000);
+    expect(torn).toEqual([]); // idle eviction targets the process-count vector (spawned only)
+  });
+
+  it("evicts every expired idle session in one sweep, keeping fresh + active ones", async () => {
+    const { r, torn, td, setClock } = withClock();
+    setClock(0);
+    for (const id of ["old1", "old2", "fresh", "active"]) {
+      r.claim(id, "c", td(id));
+      await r.admitSpawn(id);
+    }
+    // old1/old2 idle since 0; fresh refreshed at 50s; active is mid-turn.
+    r.markActive("old1", false);
+    r.markActive("old2", false);
+    setClock(50_000);
+    r.markActive("fresh", false); // lastActivity=50s
+    r.markActive("active", true); // mid-turn (activity 50s too, but active)
+    setClock(70_000); // TTL 30s: old1/old2 (idle 70s) expired; fresh (idle 20s) not
+    await r.evictIdle(30_000);
+    expect(torn.sort()).toEqual(["old1", "old2"]);
+  });
+
+  it("is a no-op when the TTL is disabled (0)", async () => {
+    const { r, torn, td, setClock } = withClock();
+    setClock(1000);
+    r.claim("s1", "c", td("s1"));
+    await r.admitSpawn("s1");
+    r.markActive("s1", false);
+    setClock(1000 + 10 * 60_000);
+    await r.evictIdle(0); // disabled → never sweeps
+    expect(torn).toEqual([]);
+  });
+
+  it("spares a victim that is RE-ACTIVATED during the sweep's teardown awaits (TOCTOU)", async () => {
+    // Two expired idle victims. Tearing down the FIRST re-activates the second (a fresh
+    // prompt arriving mid-sweep) — the second must NOT be torn down (no mid-turn kill).
+    let clock = 0;
+    const r = new ServerRegistry({ maxSessions: 10, now: () => clock });
+    const torn: string[] = [];
+    clock = 10;
+    r.claim("first", "c", async () => {
+      torn.push("first");
+      r.markActive("second", true); // a turn starts on "second" during the sweep
+      r.releaseSpawn("first");
+      r.release("first", "c");
+    });
+    r.claim("second", "c", async () => {
+      torn.push("second");
+      r.releaseSpawn("second");
+      r.release("second", "c");
+    });
+    await r.admitSpawn("first");
+    await r.admitSpawn("second");
+    r.markActive("first", false);
+    r.markActive("second", false);
+    clock = 10 + 60_000; // both idle since ~10, well past the TTL
+    await r.evictIdle(30_000);
+    // "first" evicted; "second" was re-activated mid-sweep → spared.
+    expect(torn).toEqual(["first"]);
+  });
+});

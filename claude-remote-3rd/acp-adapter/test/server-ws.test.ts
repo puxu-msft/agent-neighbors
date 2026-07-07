@@ -26,6 +26,7 @@ function cfg(overrides: Partial<Config> = {}): Config {
     sessionConfigDirBase: undefined,
     sessionNamespacePrefix: undefined,
     maxSessions: 8,
+    sessionIdleTtlMs: 0, // idle eviction off — not under test here
     ...overrides,
   };
 }

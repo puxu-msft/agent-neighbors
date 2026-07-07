@@ -48,23 +48,55 @@ describe("readConfig", () => {
     expect(readConfig({ CLAUDE_ACP_MODE: "SERVER" }).mode).toBe("agent");
     expect(readConfig({ CLAUDE_ACP_MODE: "" }).mode).toBe("agent");
   });
+
+  it("defaults the session idle TTL to 30 min and reads/validates overrides", () => {
+    expect(readConfig({}).sessionIdleTtlMs).toBe(30 * 60_000);
+    expect(readConfig({ CLAUDE_ACP_SESSION_IDLE_TTL_MS: "60000" }).sessionIdleTtlMs).toBe(60000);
+    // 0 is a MEANINGFUL value (idle eviction disabled), not a fallback trigger.
+    expect(readConfig({ CLAUDE_ACP_SESSION_IDLE_TTL_MS: "0" }).sessionIdleTtlMs).toBe(0);
+    // A negative / non-integer input falls back to the default.
+    expect(readConfig({ CLAUDE_ACP_SESSION_IDLE_TTL_MS: "-5" }).sessionIdleTtlMs).toBe(30 * 60_000);
+    expect(readConfig({ CLAUDE_ACP_SESSION_IDLE_TTL_MS: "abc" }).sessionIdleTtlMs).toBe(
+      30 * 60_000,
+    );
+  });
 });
 
 describe("serverConfigError", () => {
   it("is undefined for agent mode regardless of the rest", () => {
     expect(serverConfigError(readConfig({}))).toBeUndefined();
-    expect(serverConfigError(readConfig({ CLAUDE_ACP_MODE: "agent", CLAUDE_ACP_PORT: "x" }))).toBeUndefined();
+    expect(
+      serverConfigError(readConfig({ CLAUDE_ACP_MODE: "agent", CLAUDE_ACP_PORT: "x" })),
+    ).toBeUndefined();
   });
 
   it("requires a valid port in server mode", () => {
-    expect(serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_AUTH_TOKEN: "t" }))).toMatch(/CLAUDE_ACP_PORT/);
-    expect(serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_PORT: "70000", CLAUDE_ACP_AUTH_TOKEN: "t" }))).toMatch(/CLAUDE_ACP_PORT/);
+    expect(
+      serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_AUTH_TOKEN: "t" })),
+    ).toMatch(/CLAUDE_ACP_PORT/);
+    expect(
+      serverConfigError(
+        readConfig({
+          CLAUDE_ACP_MODE: "server",
+          CLAUDE_ACP_PORT: "70000",
+          CLAUDE_ACP_AUTH_TOKEN: "t",
+        }),
+      ),
+    ).toMatch(/CLAUDE_ACP_PORT/);
   });
 
   it("fails closed with no auth token unless explicitly allowed", () => {
-    expect(serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_PORT: "8788" }))).toMatch(/CLAUDE_ACP_AUTH_TOKEN/);
     expect(
-      serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_PORT: "8788", CLAUDE_ACP_ALLOW_NO_AUTH: "1" })),
+      serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_PORT: "8788" })),
+    ).toMatch(/CLAUDE_ACP_AUTH_TOKEN/);
+    expect(
+      serverConfigError(
+        readConfig({
+          CLAUDE_ACP_MODE: "server",
+          CLAUDE_ACP_PORT: "8788",
+          CLAUDE_ACP_ALLOW_NO_AUTH: "1",
+        }),
+      ),
     ).toBeUndefined();
   });
 
@@ -82,7 +114,13 @@ describe("serverConfigError", () => {
 
   it("accepts a well-formed loopback server config with a token", () => {
     expect(
-      serverConfigError(readConfig({ CLAUDE_ACP_MODE: "server", CLAUDE_ACP_PORT: "8788", CLAUDE_ACP_AUTH_TOKEN: "t" })),
+      serverConfigError(
+        readConfig({
+          CLAUDE_ACP_MODE: "server",
+          CLAUDE_ACP_PORT: "8788",
+          CLAUDE_ACP_AUTH_TOKEN: "t",
+        }),
+      ),
     ).toBeUndefined();
   });
 });

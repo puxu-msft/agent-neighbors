@@ -32,6 +32,10 @@ export interface Config {
   /** Global ceiling on concurrent `claude` subprocesses across all connections
    *  (bounds the WSL orphan-accumulation crash vector). */
   maxSessions: number;
+  /** Tear down a spawned session after it is idle (no turn) this many ms — reclaims the
+   *  subprocess of a vanished/long-idle client (design §8; the reconnect path re-loads
+   *  state via `session/load`). `0` disables idle eviction. */
+  sessionIdleTtlMs: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -53,6 +57,7 @@ export function readConfig(env: Env = process.env): Config {
     sessionConfigDirBase: env.CLAUDE_ACP_SESSION_CONFIG_DIR_BASE || undefined,
     sessionNamespacePrefix: env.CLAUDE_ACP_SESSION_NAMESPACE_PREFIX || undefined,
     maxSessions: parsePositiveInt(env.CLAUDE_ACP_MAX_SESSIONS, 8),
+    sessionIdleTtlMs: parseNonNegativeInt(env.CLAUDE_ACP_SESSION_IDLE_TTL_MS, 30 * 60_000),
   };
 }
 
@@ -69,7 +74,12 @@ export function serverConfigError(cfg: Config): string | undefined {
   if (!cfg.authToken && !cfg.allowNoAuth) {
     return "server mode requires CLAUDE_ACP_AUTH_TOKEN (an unauthenticated port drives real claude tool execution); set the token, or CLAUDE_ACP_ALLOW_NO_AUTH=1 to bypass on a trusted network";
   }
-  if (cfg.host !== "127.0.0.1" && cfg.host !== "localhost" && cfg.host !== "::1" && !cfg.authToken) {
+  if (
+    cfg.host !== "127.0.0.1" &&
+    cfg.host !== "localhost" &&
+    cfg.host !== "::1" &&
+    !cfg.authToken
+  ) {
     return "a non-loopback bind without a bearer token is a browser-reachable code-execution surface; set CLAUDE_ACP_AUTH_TOKEN (and front with a reverse proxy + wss://)";
   }
   return undefined;
@@ -85,4 +95,11 @@ function splitList(raw: string | undefined): string[] {
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const n = raw !== undefined && raw !== "" ? Number(raw) : NaN;
   return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/** Like {@link parsePositiveInt} but accepts `0` (a meaningful "disabled" value, e.g.
+ *  idle eviction off); a negative or non-integer input falls back. */
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  const n = raw !== undefined && raw !== "" ? Number(raw) : NaN;
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
