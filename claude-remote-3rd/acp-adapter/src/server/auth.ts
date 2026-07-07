@@ -6,8 +6,9 @@ import type { Config } from "../config.ts";
  * the request reaches the SDK (design §6). Pure + unit-tested; the transport shell
  * (`listen.ts`) reads the request headers and calls {@link authorize}, rejecting
  * with the returned status before any `handleRequest`/WS upgrade. Two independent
- * gates: a bearer token (constant-time) and an Origin/Host allowlist (DNS-rebinding
+ * gates: a bearer token (constant-time) and an Origin allowlist (DNS-rebinding
  * defense — a malicious web page carries a browser `Origin` that will not match).
+ * (`host` is captured for a future Host allowlist but is NOT yet enforced.)
  */
 
 export interface AuthDecision {

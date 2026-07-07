@@ -108,4 +108,30 @@ describe("ServerRegistry — spawn ceiling + LRU eviction", () => {
     const r = new ServerRegistry({ maxSessions: 0 });
     expect(await r.admitSpawn("never-claimed")).toBe("ok");
   });
+
+  it("serialized concurrent admits never evict a just-admitted active session (TOCTOU)", async () => {
+    let clock = 0;
+    const r = new ServerRegistry({ maxSessions: 1, now: () => clock });
+    const torn: string[] = [];
+    const td = (id: string) => async () => {
+      torn.push(id);
+      r.release(id, "c");
+    };
+    // An idle spawned victim V occupies the single slot.
+    clock = 10;
+    r.claim("V", "c", td("V"));
+    await r.admitSpawn("V");
+    r.markActive("V", false);
+    // Two sessions race to spawn. The manager marks each ACTIVE before admitting
+    // (session.ts order), so neither can be evicted as the other's victim — only V is.
+    clock = 20;
+    r.claim("sB", "c", td("sB"));
+    r.claim("sA", "c", td("sA"));
+    r.markActive("sB", true);
+    r.markActive("sA", true);
+    const [rB, rA] = await Promise.all([r.admitSpawn("sB"), r.admitSpawn("sA")]);
+    expect(torn).toEqual(["V"]); // ONLY the idle victim — never sB or sA
+    expect([rB, rA].filter((x) => x === "ok")).toHaveLength(1);
+    expect([rB, rA].filter((x) => x === "at-capacity")).toHaveLength(1);
+  });
 });

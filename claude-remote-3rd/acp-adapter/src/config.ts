@@ -18,7 +18,7 @@ export interface Config {
   port: number | undefined;
   /** Bearer token required on every server-mode connection (undefined = none). */
   authToken: string | undefined;
-  /** Origin/Host allowlist (defeats DNS-rebinding); empty = no cross-origin allowed. */
+  /** Origin allowlist (defeats DNS-rebinding); empty = no cross-origin allowed. */
   allowedOrigins: string[];
   /** Escape hatch to run server mode with NO bearer token — fail-safe OFF by
    *  default (an unauthenticated port is a local-privilege-escalation surface). */

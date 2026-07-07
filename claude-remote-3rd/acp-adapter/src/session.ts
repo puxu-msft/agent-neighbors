@@ -405,13 +405,14 @@ function createSessionManagerFor(
         session.resumeAt = undefined;
 
         if (backend.mode === "long-lived") {
-          // Admit the subprocess spawn under the global ceiling (evicts an idle
-          // session if at capacity; no-op in stdio). Mark active so LRU never evicts
-          // a session mid-turn.
+          // Mark active BEFORE admitSpawn so a concurrent admit can never pick THIS
+          // session as an eviction victim during its own admit (review HIGH TOCTOU);
+          // then admit the lazy spawn under the ceiling (evicts an idle session if at
+          // capacity; no-op in stdio).
+          registry?.markActive(params.sessionId, true);
           if (registry && (await registry.admitSpawn(params.sessionId)) === "at-capacity") {
             throw RequestError.internalError(undefined, "server is at session capacity; retry later");
           }
-          registry?.markActive(params.sessionId, true);
           const runtime = ensureRuntime(session, params.sessionId);
           try {
             const settle = await runtime.submit(

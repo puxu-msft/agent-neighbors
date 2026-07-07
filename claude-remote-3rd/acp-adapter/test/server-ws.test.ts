@@ -33,7 +33,7 @@ function cfg(overrides: Partial<Config> = {}): Config {
 function initMsg(sid: string): SdkMessage {
   return { type: "system", subtype: "init", session_id: sid, uuid: "u0" } as unknown as SdkMessage;
 }
-function fakeSdk(): AgentSdk {
+function fakeSdk(onClose?: () => void): AgentSdk {
   return {
     query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
       const options = args.options ?? {};
@@ -52,6 +52,7 @@ function fakeSdk(): AgentSdk {
         next: () => iter.next(),
         async interrupt() {},
         close() {
+          onClose?.();
           out.end();
         },
         async initializationResult() {
@@ -62,6 +63,14 @@ function fakeSdk(): AgentSdk {
     forkSession: (async () => ({ sessionId: "f" })) as unknown as AgentSdk["forkSession"],
     getSessionMessages: (async () => []) as unknown as AgentSdk["getSessionMessages"],
   };
+}
+
+async function waitUntil(pred: () => boolean, timeoutMs = 2000): Promise<boolean> {
+  const start = Date.now();
+  while (!pred() && Date.now() - start < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  return pred();
 }
 
 describe("WS transport — end-to-end through a real Bun.serve", () => {
@@ -102,6 +111,30 @@ describe("WS transport — end-to-end through a real Bun.serve", () => {
     const res = await client.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
     expect(res.stopReason).toBe("end_turn");
     expect(frames).toContain("agent_message_chunk");
+  });
+
+  it("closing the WS connection disposes the connection's sessions — C1 (deferred dispose fires)", async () => {
+    let closeCount = 0;
+    handle = serve(cfg(), createAcpServer(cfg(), { sdk: fakeSdk(() => closeCount++) }));
+    const stream = createWebSocketStream(`ws://127.0.0.1:${handle.port}`, { WebSocket: WebSocket as never });
+    const client = new ClientSideConnection(
+      () => ({
+        async requestPermission() {
+          return { outcome: { outcome: "cancelled" } };
+        },
+        async sessionUpdate() {},
+      }),
+      stream,
+    );
+    await client.initialize({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    const { sessionId } = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
+    await client.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] }); // spawns the long-lived query
+    expect(closeCount).toBe(0);
+    // Close the client side → server sees inbound EOF → conn.closed → the DEFERRED
+    // disposeOnClose runs → agent.dispose() → runtime.teardown() → query.close().
+    // Without the queueMicrotask defer (C1), dispose would silently never fire.
+    await stream.writable.close();
+    expect(await waitUntil(() => closeCount > 0)).toBe(true);
   });
 
   it("rejects a WS/HTTP request with a missing/bad bearer at the entry (before the SDK)", async () => {

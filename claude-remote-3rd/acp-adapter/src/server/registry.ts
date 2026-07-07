@@ -41,6 +41,10 @@ export class ServerRegistry implements SessionRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly maxSessions: number;
   private readonly clock: () => number;
+  /** Serializes `admitSpawn` so the ceiling check + eviction + reservation stay
+   *  consistent across the eviction `await` (a concurrent admit must not slip
+   *  through, breach the ceiling, or evict a just-admitted sibling — review HIGH). */
+  private admitChain: Promise<unknown> = Promise.resolve();
 
   constructor(opts: ServerRegistryOptions) {
     this.maxSessions = opts.maxSessions;
@@ -88,10 +92,24 @@ export class ServerRegistry implements SessionRegistry {
     }
   }
 
-  /** Admit a subprocess spawn under the global ceiling. If at capacity, LRU-evict an
-   *  IDLE spawned session (never an active one) and retry; if none is evictable,
-   *  refuse. Called by the runtime before it creates its `query()` (lazy, D6). */
-  async admitSpawn(sessionId: string): Promise<"ok" | "at-capacity"> {
+  /** Admit a subprocess spawn under the global ceiling. Serialized (see
+   *  `admitChain`) so the check + eviction + reservation are atomic w.r.t. other
+   *  admits. If at capacity, LRU-evict an IDLE spawned session (never an active one)
+   *  and retry; if none is evictable, refuse. Called by the runtime before it creates
+   *  its `query()` (lazy, D6). The caller marks the session active BEFORE calling this
+   *  (session.ts) so it cannot be chosen as an eviction victim mid-admit. */
+  admitSpawn(sessionId: string): Promise<"ok" | "at-capacity"> {
+    const run = this.admitChain.then(() => this.doAdmitSpawn(sessionId));
+    // Chain the next admit after this one settles (swallow errors so one failed
+    // admit can't wedge the chain).
+    this.admitChain = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  private async doAdmitSpawn(sessionId: string): Promise<"ok" | "at-capacity"> {
     const e = this.entries.get(sessionId);
     if (!e || e.spawned) {
       return "ok"; // unregistered (stdio) or already counted
