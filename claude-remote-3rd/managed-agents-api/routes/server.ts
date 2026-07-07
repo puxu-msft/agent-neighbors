@@ -129,7 +129,7 @@ function resolveToolFlags(tools: unknown): { disallowedTools?: string[]; allowed
   return out;
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean; makePump?: (deps: { subscribersFor: (sid: string) => Set<Subscriber> | undefined; isRelay: (sid: string) => boolean }) => ReturnType<typeof makeReplicaPump> }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; mcpBaseUrl?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean; makePump?: (deps: { subscribersFor: (sid: string) => Set<Subscriber> | undefined; isRelay: (sid: string) => boolean }) => ReturnType<typeof makeReplicaPump> }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -140,6 +140,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // keeps the deterministic counter.
   const ids = makeIdGen(opts.salt);
   const now = () => new Date().toISOString();
+  // S5 P2 — the ma-api callback base URL injected as `MA_MCP_URL` into a callback-capable peer's worker env
+  // (the `ma-peers` --mcp-config entry interpolates `${MA_MCP_URL}/mcp`). ALWAYS loopback (127.0.0.1): the
+  // worker is co-resident and reaches the server on loopback regardless of MA_BIND. main.ts passes the real
+  // PORT; the default mirrors main.ts's `PORT ?? 8787`. Overridable via opts for a non-default bind.
+  const mcpBaseUrl = opts.mcpBaseUrl ?? `http://127.0.0.1:${Number(process.env.PORT ?? 8787)}`;
   // Per-process identity + start time for the ma:node heartbeat (opt-in observability). Salted → the
   // id is deterministic in tests (flushable); production → ULID.
   const replicaId = ids("replica");
@@ -237,7 +242,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     },
     createAgent: (b) => mintAgent(b),
     createEnvironment: (b) => mintEnvironment(b),
-    createSession: (b) => createSessionInternal(b),
+    createSession: (b, sopts) => createSessionInternal(b, sopts),
     serverCwd: process.cwd(),
     // P3 drive seams — invoked at REQUEST time so they resolve the buildServer-scope fns defined below
     // (sendTurnInternal/awaitIdleText are `const`s hoisted TDZ-safe by request timing, like createSession).
@@ -506,20 +511,40 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     captureStderr?: boolean;          // S2 A3f: only the reawaken spawn pipes stderr (to match a --resume miss)
     onResumeMiss?: () => void;        // S2 A3f: reawaken passes the fresh-fallback hook (see reawaken)
     spawnDepth?: number;              // S4 P4 (F15): the child's MA_MCP_SPAWN_DEPTH env (set only on the spawn_peer path; inert in S4)
+    // S5 P2 — callback capability (F3, atomic). callbackCapable gates the `ma-peers` --mcp-config merge, the
+    // allowlist `mcp__ma-peers__*` grant, the identity system-prompt line, AND the credential env below.
+    callbackCapable?: boolean;
+    workerToken?: string;             // S5 P2: the freshly-minted per-worker Bearer → MA_MCP_WORKER_TOKEN (never persisted)
+    parent?: string;                  // S5 P2: the spawning caller's id or the `operator` marker → MA_PARENT_SESSION_ID
   }): void => {
     const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
     const mcpDir = opts.dataDir ?? tmpdir();
-    const built = buildMcpConfig(agentSnapshot.mcp_servers);
+    const built = buildMcpConfig(agentSnapshot.mcp_servers, args.callbackCapable);
     const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
     const toolFlags = resolveToolFlags(agentSnapshot.tools);
-    // allowlist-only tool narrowing: enabled built-ins + custom-tool names survive; empty → omit.
+    // allowlist-only tool narrowing: enabled built-ins + custom-tool names survive; empty → omit. S5 P2: a
+    // callback-capable peer ALSO gets `mcp__ma-peers__*` (parallel to the acp-custom survival) — else the
+    // `ma-peers` server loads but its tools are disallowed and the A7m /mcp-only fallback breaks.
     const allowedTools = mode === "allowlist"
-      ? [...(toolFlags.allowedTools ?? []), ...((customTools ?? []).map((t: CustomToolDecl) => `mcp__acp-custom__${t.name}`))]
+      ? [
+          ...(toolFlags.allowedTools ?? []),
+          ...((customTools ?? []).map((t: CustomToolDecl) => `mcp__acp-custom__${t.name}`)),
+          ...(args.callbackCapable ? ["mcp__ma-peers__*"] : []),
+        ]
       : undefined;
+    // S5 P2 (#8) — the factual identity system-prompt line, CONCATENATED onto the agent's own prompt (a
+    // single --append-system-prompt; no flag-arity change). Emitted ONLY for a callback-capable peer, even
+    // when the agent declared no system prompt. Factual only — no fabricated relationships.
+    const identityLine = args.callbackCapable
+      ? `[managed-agents identity] You are managed-agents session ${id}. Your parent is ${args.parent ?? "operator"}. You can call the mcp__ma-peers__* tools to drive your peer tree and spawn sub-peers (bounded by depth and quota); you are a member of this project's intercom mesh.`
+      : undefined;
+    const systemText = agentSnapshot.system != null
+      ? (identityLine ? `${agentSnapshot.system}\n\n${identityLine}` : agentSnapshot.system)
+      : identityLine; // null agent prompt + callback-capable → the identity line alone; else undefined
     // --model is REQUIRED (always emitted). config is always defined (at minimum { model }).
     const config: ClaudeConfig = {
       model: agentSnapshot.model.id,
-      ...(agentSnapshot.system != null ? { systemPrompt: { flag: "--append-system-prompt" as const, text: agentSnapshot.system } } : {}),
+      ...(systemText != null ? { systemPrompt: { flag: "--append-system-prompt" as const, text: systemText } } : {}),
       ...(cfg.permission_mode ? { permissionMode: cfg.permission_mode } : {}),
       ...(cfg.add_dirs ? { addDirs: cfg.add_dirs } : {}),
       ...(mcpConfigPath !== undefined ? { mcpConfigPath } : {}),
@@ -535,7 +560,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const onTeardown = mcpConfigPath !== undefined
       ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
       : undefined;
-    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, spawnDepth: args.spawnDepth });
+    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, spawnDepth: args.spawnDepth, callbackCapable: args.callbackCapable, workerToken: args.workerToken, mcpUrl: args.callbackCapable ? mcpBaseUrl : undefined, parent: args.parent });
     session.start();
     live.set(id, { kind: "cloud", session, subscribers });
     claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
@@ -588,6 +613,22 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const configDir = rt.config_dir ?? undefined; // PERSISTED resolved dir (null in inherit → undefined)
     const subscribers = hib?.subscribers ?? new Set<(e: MaEvent, seq: number) => void>(); // reuse the carried Set (SSE continuity)
     const awake = markAwake(obj); // clear the hibernate marker; the re-spawned sink persists from this obj
+    // S5 P2 (F5/F6) — callback-capable reawaken. A callback-capable peer persisted the {parent, depth,
+    // tree_id} tuple (tree_id present ⟺ callback-capable). No worker survives an ma-api process (Bun.spawn
+    // children die with the parent), and even a hibernate→reawaken within one process needs a valid registry
+    // entry — so BOTH reawaken spawn sites (the --resume spawn AND the A3f fresh-fallback) RE-MINT a fresh
+    // token + re-inject token/depth/parent + re-write the `ma-peers` config (callbackCapable:true → the
+    // buildMcpConfig merge + the env). Each cbFields() call mints anew (mint supersedes the prior — no stale
+    // token lingers), so the resume spawn and a later fresh-fallback each carry their own valid token.
+    const reawakenCallbackCapable = rt.tree_id != null;
+    const cbFields = () => reawakenCallbackCapable
+      ? {
+          callbackCapable: true,
+          workerToken: mcpFace.workerTokens.mint(id, rt.depth ?? 0, rt.tree_id!),
+          parent: rt.parent ?? "operator",
+          spawnDepth: rt.depth, // re-inject MA_MCP_SPAWN_DEPTH (else the ceiling resets across a restart)
+        }
+      : {};
     // A3f (#4b) fresh-fallback: if the `--resume` child dies with the "No conversation found" signature
     // (the transcript was purged/lost), we must NOT silently pretend continuity. Re-spawn FRESH under
     // the SAME MA + claude session id (resume:false → `--session-id <same id>`, a NEW transcript) reusing
@@ -608,6 +649,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         id, claudeSessionId, agentSnapshot: awake.agent, cfg, mode, configDir,
         customTools: opts.customTools, obj: awake, subscribers,
         makeSink: () => sinkFor(id, subscribers, awake, "cloud"), resume: false, // FRESH: --session-id <same id>
+        ...cbFields(), // S5 P2: re-mint + re-inject on the fresh-fallback path too (else ${VAR} dangles)
       });
     };
     spawnCloudWorker({
@@ -615,6 +657,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       customTools: opts.customTools, obj: awake, subscribers,
       makeSink: () => sinkFor(id, subscribers, awake, "cloud"), resume: true, // --resume <claude_session_id>
       captureStderr: true, onResumeMiss, // A3f: pipe stderr so a resume-miss is caught + handled fresh
+      ...cbFields(), // S5 P2: re-mint a fresh token + re-inject token/depth/parent + re-write the ma-peers config
     });
     store.putSession(awake);
     hibernated.delete(id);
@@ -680,7 +723,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // re-wraps them into the EXACT same HTTP envelopes it produced before. It reads the LIVE mutable
   // `codexConn` holder (a `let` reassigned on codex death/respawn) — NEVER a captured snapshot — because
   // it's defined in buildServer scope, so `const conn = codexConn` re-reads the current binding each call.
-  const createSessionInternal = async (b: any): Promise<CreateSessionResult> => {
+  const createSessionInternal = async (b: any, sopts?: { callbackCapable?: boolean; parent?: string }): Promise<CreateSessionResult> => {
     if (!b?.agent || !b?.environment_id) return { ok: false, status: 400, type: "invalid_request_error", message: "agent and environment_id are required" };
     // Cap concurrent live sessions (each cloud session spawns a real claude child) to bound fork/DoS.
     if (live.size >= LIMITS.maxSessions) return { ok: false, status: 503, type: "overloaded_error", message: `live session limit (${LIMITS.maxSessions}) reached` };
@@ -716,6 +759,24 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     // Both referential-integrity checks have passed; only now mint the session id.
     const id = ids("session");
+    // S5 P2 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer for
+    // which a worker token is minted = a /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
+    // via the TRUSTED `sopts`, never the wire body — a /v1 create omits it → NOT callback-capable, F3). When
+    // callback-capable: mint a fresh per-worker token (F6/F10) bound to {id, depth, tree_id}, thread it +
+    // MA_MCP_URL + parent into the spawn (env + `ma-peers` config), and persist the NON-SECRET {parent,
+    // depth, tree_id} tuple in ma:runtime (the token NEVER lands there — Role-4). depth = the peer's own
+    // depth (the spawn path's spawnDepth); tree_id = a fresh per-peer uuid in P2.
+    const callbackCapable = isCloud && sopts?.callbackCapable === true;
+    let workerToken: string | undefined;
+    let treeId: string | undefined;
+    let parent: string | undefined;
+    let workerDepth: number | undefined;
+    if (callbackCapable) {
+      workerDepth = spawnDepth ?? 0; // the peer's own depth (spawn_peer threads childDepth via b.spawn_depth)
+      treeId = crypto.randomUUID(); // P3: inherit caller tree_id — a worker-spawned peer INHERITS W.treeId (P2 mints fresh)
+      parent = (typeof sopts?.parent === "string" && sopts.parent) || "operator"; // A7h: honest parent or the operator marker
+      workerToken = mcpFace.workerTokens.mint(id, workerDepth!, treeId); // token NEVER persisted/logged (Role-4)
+    }
     const agentSnapshot: SessionAgentSnapshot = {
       type: "agent",
       id: found.id,
@@ -747,7 +808,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // Cloud sessions persist per-session runtime facts under the reserved ma:runtime key (a JSON STRING
       // so the wire stays SDK-faithful; server value wins over caller metadata). Non-cloud → caller metadata.
       metadata: isCloud
-        ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode }) }
+        ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode,
+            // S5 P2 — the non-secret callback-identity tuple (ONLY for a callback-capable peer; token NEVER here).
+            // Both reawaken sites re-read + re-mint from it. `tree_id` present ⟺ callback-capable.
+            ...(callbackCapable ? { parent, depth: workerDepth, tree_id: treeId } : {}) })
+          }
         : (b.metadata ?? {}),
     };
     store.putSession(obj);
@@ -795,7 +860,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
     // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity), arm
     // idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above.
-    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, spawnDepth });
+    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, spawnDepth, callbackCapable, workerToken, parent });
     return { ok: true, session: obj };
   };
 

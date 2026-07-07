@@ -54,7 +54,11 @@ export type MaEngineCtx = {
   listSessions: (query: { status?: string; limit?: number; page?: number }) => SessionObj[];
   createAgent: (body: Record<string, unknown>) => AgentObj;
   createEnvironment: (body: Record<string, unknown>) => EnvObj;
-  createSession: (body: Record<string, unknown>) => Promise<CreateSessionResult>;
+  // S5 P2 — `opts` is the TRUSTED (never-wire) create-side switch the MCP tool supplies: `callbackCapable`
+  // flags a /mcp-spawn_peer-origin cloud peer (→ mint token + `ma-peers` config + credential env), and
+  // `parent` is the honest spawning caller (a worker's own session id, or the `operator` marker). The /v1
+  // route OMITS `opts` → not callback-capable (F3). P3 replaces this with the richer `callerIdentity`.
+  createSession: (body: Record<string, unknown>, opts?: { callbackCapable?: boolean; parent?: string }) => Promise<CreateSessionResult>;
   serverCwd: string;
   // P3 drive seams (buildServer-scope engine fns): sendTurn is the shared turn-drive (F5, preserves the
   // synchronous reawaken guard); awaitIdle blocks a turn on status_idle{end_turn} via the race-free
@@ -255,8 +259,16 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           const env = ctx.createEnvironment({ name: "mcp-peer-env", config });
 
           // 3) Spawn the cloud peer through the SHARED engine fn (same path as POST /v1/sessions). Thread
-          //    the child's spawn depth (F15) so the worker env carries MA_MCP_SPAWN_DEPTH (inert in S4).
-          const result = await ctx.createSession({ agent: agent.id, environment_id: env.id, spawn_depth: depth.childDepth });
+          //    the child's spawn depth (F15) so the worker env carries MA_MCP_SPAWN_DEPTH (inert in S4). S5 P2:
+          //    a spawn_peer-origin cloud peer is CALLBACK-CAPABLE — pass the trusted callbackCapable flag +
+          //    the honest parent (the calling WORKER's own id, or the `operator` marker when directly created,
+          //    A7h — from the P1-resolved caller identity, never fabricated) so createSession mints its
+          //    callback token + merges the `ma-peers` config + injects the credential env, ATOMICALLY.
+          const parent = callCtx?.caller?.kind === "worker" ? callCtx.caller.sessionId : "operator";
+          const result = await ctx.createSession(
+            { agent: agent.id, environment_id: env.id, spawn_depth: depth.childDepth },
+            { callbackCapable: true, parent },
+          );
           if (!result.ok) {
             ctx.quota.rollback(mcpSid); // F4: no slot leak — the reservation never became a session
             return text(`[spawn_peer failed] ${result.status} ${result.type}: ${result.message}`);

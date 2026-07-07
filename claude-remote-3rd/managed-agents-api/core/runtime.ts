@@ -14,6 +14,14 @@ export type Runtime = {
   mode?: WorkerConfigMode | string;
   hibernated?: boolean;
   hibernated_at?: string | null;
+  // S5 P2 — the NON-SECRET callback-identity tuple, persisted ONLY for a callback-capable cloud peer (the
+  // token NEVER lands here — Role-4). `tree_id` present ⟺ the peer is callback-capable, so BOTH reawaken
+  // spawn sites re-mint a fresh token + re-inject on `tree_id != null`. `parent` is the spawning worker's id
+  // or the `operator` marker (A7h); `depth` reconstructs `MA_MCP_SPAWN_DEPTH` (else the ceiling resets on a
+  // cross-restart reawaken). `tree_id` is a per-peer uuid in P2 (P3 makes a worker-spawned peer INHERIT it).
+  parent?: string | null;
+  depth?: number;
+  tree_id?: string;
 };
 
 /** Parse a SessionObj's metadata["ma:runtime"] string into a Runtime. Tolerant: an absent key, a
