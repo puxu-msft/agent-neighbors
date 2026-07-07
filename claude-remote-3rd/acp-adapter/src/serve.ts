@@ -28,17 +28,21 @@ export function serve(
     return agent;
   }, stream);
   // Release the connection's sessions when it closes.
-  void disposeOnClose(connection, () => agent);
+  void disposeOnClose(connection, () => agent as { dispose?: () => Promise<void> });
   return { connection, agent };
 }
 
 /** Await the connection's close, then dispose the agent's sessions. Best-effort:
  *  a teardown failure is logged (to stderr — never the ACP wire) and swallowed so
- *  it can't crash the process or surface as an unhandled rejection. */
-async function disposeOnClose(connection: AgentSideConnection, getAgent: () => Agent): Promise<void> {
+ *  it can't crash the process or surface as an unhandled rejection. Exported so the
+ *  server front-end wires the SAME dispose-on-close per accepted connection. */
+export async function disposeOnClose(
+  connection: { closed: Promise<void> },
+  getAgent: () => { dispose?: () => Promise<void> },
+): Promise<void> {
   try {
     await connection.closed;
-    await (getAgent() as { dispose?: () => Promise<void> }).dispose?.();
+    await getAgent().dispose?.();
   } catch (err) {
     console.error("[claude-acp] session teardown on connection close failed:", err);
   }

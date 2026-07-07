@@ -11,5 +11,7 @@ coverageThreshold = 0.8
 # src/index.ts and src/agent.ts are I/O shells: index.ts wires stdio; agent.ts
 # drives the live SDK query() (spawns claude). Neither can be measured by
 # in-process coverage — both are validated end-to-end by the stdio smoke test.
-coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts"]
+# src/frontend/** are the per-transport I/O shells (stdio/server bootstrap) — same
+# subprocess-only nature; the testable config/auth/engine logic lives elsewhere.
+coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**"]
 coverageReporter = ["text"]
