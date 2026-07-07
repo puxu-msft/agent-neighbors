@@ -1,8 +1,15 @@
 # Plan — codex-subagent §5:身份感知直驱 + 委派面(分阶段)
 
-- 状态:草案(已过一轮独立对抗复审、4 项必修并入;待用户确认)。日期:2026-07-07。规格:[docs/spec/2026-07-07-codex-driver-face.md](../spec/2026-07-07-codex-driver-face.md)。
+- 状态:**Phase 0 已实现 + 过独立对抗代码复审(2026-07-07,无阻塞必修,已随手修 3 处陈旧注释)**;commit `c7399e4`(S0-1..4)/`49a4b05`(S0-5)/`cd5a16d`(S0-6/7/8)/`d8f083a`(注释)。Phase 1 待做。日期:2026-07-07。规格:[docs/spec/2026-07-07-codex-driver-face.md](../spec/2026-07-07-codex-driver-face.md)。
 - 落点纪律:行为变更改 `claude-remote-3rd/codex-broker/src`,再 `cd plugins/codex-subagent && bun scripts/sync-core.mjs`,`bun test-selfcheck.mjs` 的 drift-guard 断言 vendored≡source。**绝不直接改 vendored 拷贝。** 多会话共享树:一律 `git add -- <paths>` 精确 pathspec、提交前 `git diff --cached --name-status` 验暂存集。
 - wire 正确性判据用**独立 oracle**(FakeCodexClient 录到的 `sent`),不 byte-pin 模板;见 skill `intercom-test-discipline`。
+
+## Phase 0 复审结论 + follow-ups(2026-07-07)
+
+Phase 0 全量对抗代码复审通过:wire 字段名/枚举与 generated 类型逐字节一致、merged 校验不可被 thread_options 绕过、watchdog 五档无漏接、idle-GC 迭代安全无双 stop、teardown 清理链完整、两套件全绿、vendored 零行为漂移。三条**可延 follow-up**(不阻塞 Phase 0,记此):
+- **[Phase 1 硬要求] `waitForIdle` 默认 `timeoutMs=0`=无界等**:app-server 死时 manager 只置 `connectionDead`、不经 session 传播,`timeoutMs:0` 的阻塞 waiter 会挂到下次 codex_start/teardown。现零消费者(inert),但 **codex_delegate(S1-1)必须显式传有限 `timeoutMs`**(见 S1-1)。
+- **passthrough `sandbox`/`approvalPolicy` 本地枚举校验**:`thread_options` 里塞非法 `sandbox:"bogus"` 不过本地校验、裸发上 wire 靠 app-server 兜底(非 fail-loud-local)。可在 `validateThreadOptions` 加枚举校验。低危可延。
+- **user-input gate `decline` 语义**:`buildGateResult` 的 USER_INPUT 分支忽略 decision,decline 仍提交空答案而非跳过。边缘低危可延。
 
 ---
 
@@ -50,7 +57,7 @@ drift-guard 绿;sandbox wire 字段=`sandbox` 枚举(独立 oracle);identity 透
 
 ### 步骤
 
-**S1-1 `codex_delegate` 工具(薄封装于 Phase 0 原语)** — `src/mcp/`:阻塞工具,内部 `start(L2/L3 params, keep_alive?)→send(prompt)→await session.waitForIdle(turnId)(P0-7,带 blocking 豁免不自杀)→收终帖 assistant message→one-shot 则 stop→返回终帖 + footer(thread_id/tokens/status)`。gate 靠预授权自动过;**自订阅 events、见 requires-action 立即按安全默认 decline 并在返回标注**(不等 30min);wall-clock 上界(P0-7 race)。多 delegate 并发各占一个 maxHandles 名额——文档说明。
+**S1-1 `codex_delegate` 工具(薄封装于 Phase 0 原语)** — `src/mcp/`:阻塞工具,内部 `start(L2/L3 params, keep_alive?)→send(prompt)→await session.waitForIdle(turnId, { timeoutMs })(P0-7,带 blocking 豁免不自杀;**必须显式传有限 timeoutMs**——默认 0 是无界等,app-server 死不经 session 传播,见 Phase 0 follow-up)→收终帖 assistant message→one-shot 则 stop→返回终帖 + footer(thread_id/tokens/status)`。gate 靠预授权自动过;**自订阅 events、见 requires-action 立即按安全默认 decline 并在返回标注**(不等 30min);wall-clock 上界=该 timeoutMs。多 delegate 并发各占一个 maxHandles 名额——文档说明。
 - **测试**:fake transport 驱动 delegate,emit turn/started→message→turn/completed,断言只回终帖、stop 已发、footer 正确;撞 gate→自动 decline + 标注。
 
 **S1-2 `codex-driver.md` 薄操作员 agent** — `plugins/codex-subagent/agents/codex-driver.md`(**插件产物、非 vendored core**,不受 drift-guard 约束)。frontmatter:`name: codex-driver`、`description`(何时用)、`tools: mcp__codex__codex_start, ..._send, ..._poll, ..._answer, ..._interrupt, ..._stop, ..._list`、`model`(便宜档,它是操作员)。prompt 内容:
