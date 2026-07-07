@@ -1,17 +1,19 @@
 import { test, expect, afterAll } from "bun:test";
 import { buildServer } from "../routes/server";
 import { getRedisClient, closeRedis, flushPrefix, __resetClient } from "../../shared/redis/conn.mjs";
+import { ensureEphemeralRedis } from "./helpers/ephemeral-redis";
 
 const H = { "content-type": "application/json", "x-api-key": "sk-test", "anthropic-beta": "managed-agents-2026-04-01" };
 
-// Skip the whole file if Redis is unreachable (CI without a daemon stays green).
-let redisUp = false;
-try { await getRedisClient(); redisUp = true; } catch { redisUp = false; }
-const t = redisUp ? test : test.skip;
+// Runs whenever a `redis-server` binary is present: the shared helper boots ONE ephemeral redis for the
+// process and points the client at it. Skips ONLY when no binary is installed (CI/dev without redis stays
+// green) — no longer gated on an external redis daemon being up.
+const redis = await ensureEphemeralRedis();
+const t = redis ? test : test.skip;
 
 // Unique salt so this run's session ids (and thus ma:events:/ma:live: keys) never collide.
 const SALT = `r4${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-afterAll(async () => { if (redisUp) { await flushPrefix(`ma:events:session_${SALT}`); await flushPrefix(`ma:live:session_${SALT}`); await flushPrefix(`ma:sess:session_${SALT}`); await flushPrefix(`ma:node:replica_${SALT}`); await closeRedis(); __resetClient(); } });
+afterAll(async () => { if (redis) { await flushPrefix(`ma:events:session_${SALT}`); await flushPrefix(`ma:live:session_${SALT}`); await flushPrefix(`ma:sess:session_${SALT}`); await flushPrefix(`ma:node:replica_${SALT}`); await closeRedis(); __resetClient(); } });
 
 async function collectSse(url: string, headers: Record<string, string>, stopType: string, ms = 5000) {
   const sse = await fetch(url, { headers });

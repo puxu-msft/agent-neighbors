@@ -1,15 +1,16 @@
 import { test, expect, afterAll } from "bun:test";
 import { buildServer } from "../routes/server";
-import { getRedisClient, closeRedis, flushPrefix, __resetClient } from "../../shared/redis/conn.mjs";
+import { closeRedis, flushPrefix, __resetClient } from "../../shared/redis/conn.mjs";
+import { ensureEphemeralRedis } from "./helpers/ephemeral-redis";
 
 const H = { "content-type": "application/json", "x-api-key": "sk-test", "anthropic-beta": "managed-agents-2026-04-01" };
 const FAKE = ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`];
 
-let redisUp = false;
-try { await getRedisClient(); redisUp = true; } catch { redisUp = false; }
-const t = redisUp ? test : test.skip;
+// Runs whenever `redis-server` is installed (shared ephemeral redis); skips only when the binary is absent.
+const redis = await ensureEphemeralRedis();
+const t = redis ? test : test.skip;
 const SALT = `x5${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-afterAll(async () => { if (redisUp) { await flushPrefix(`ma:events:session_${SALT}`); await flushPrefix(`ma:live:session_${SALT}`); await flushPrefix(`ma:sess:session_${SALT}`); await flushPrefix(`ma:node:replica_${SALT}`); await closeRedis(); __resetClient(); } });
+afterAll(async () => { if (redis) { await flushPrefix(`ma:events:session_${SALT}`); await flushPrefix(`ma:live:session_${SALT}`); await flushPrefix(`ma:sess:session_${SALT}`); await flushPrefix(`ma:node:replica_${SALT}`); await closeRedis(); __resetClient(); } });
 
 function collectSse(url: string, headers: Record<string, string>, stopType: string, ms = 5000) {
   return (async () => {
