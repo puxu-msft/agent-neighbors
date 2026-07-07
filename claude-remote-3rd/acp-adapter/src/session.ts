@@ -86,9 +86,19 @@ interface Session {
    *  + `_meta.claudeCode.rewind`; the next prompt applies it (long-lived: query
    *  recreation at that truncation point; per-turn: `options.resumeSessionAt`). */
   resumeAt: string | undefined;
-  /** R4/D3: a prompt or a fork/resume op is in flight — reject overlapping ops. Set
-   *  synchronously at every entry, so serialization needs no runtime-timing subtlety. */
-  busy: boolean;
+  /** R4/D3 + Phase E gate split (RC-1/RC-2). Serialization is split by op kind so a
+   *  long-lived 2nd prompt can STEER (not reject) while control ops (load/resume/fork/
+   *  rewind-armed prompt) stay exclusive:
+   *  - `controlBusy` — a control op is in flight (blocks prompts + other control ops).
+   *  - `promptPending` — COUNT of prompts between `enter` and `finally` (covers the
+   *    admit-spawn window BEFORE the turn is pushed, where `runtime.isBusy()` is still
+   *    false — RC-1 B-axis race). A counter, not a boolean, so concurrent steering
+   *    prompts don't clear each other's guard early.
+   *  - `configBusy` — a setModel is in flight (serializes concurrent setModels only;
+   *    NEVER blocks a prompt/turn — B3: mid-turn setModel is legal). */
+  controlBusy: boolean;
+  promptPending: number;
+  configBusy: boolean;
   /** Long-lived backend only: the ONE per-session reducer state (aliases
    *  `messageIdToUuid`, seeds `cwd`), and the lazy long-lived runtime (D6). */
   state?: SessionState;
@@ -132,7 +142,9 @@ function newSessionRecord(cwd: string, sdkSessionId: string | undefined): Sessio
     messageIdToUuid: new Map(),
     index: { byAcpId: new Map(), order: [] },
     resumeAt: undefined,
-    busy: false,
+    controlBusy: false,
+    promptPending: 0,
+    configBusy: false,
   };
 }
 
@@ -290,13 +302,62 @@ function createSessionManagerFor(
     return session;
   }
 
-  function enter(session: Session, sessionId: string): void {
-    if (session.busy) {
-      // R4/D3: a prompt or fork/resume is in flight — reject the overlapping op with a
-      // typed ACP error (not a plain Error) so the client can distinguish it.
+  /**
+   * The serialization gate (RC-1 gate split). `op` selects the semantics:
+   *
+   * - **prompt** (a plain `session/prompt`, no rewind): rejected only by a control op
+   *   in flight (`controlBusy`). A 2nd prompt while a turn is in flight is NOT rejected
+   *   for the long-lived backend — it STEERS (pushed onto the live input, T5/T7). MA
+   *   (per-turn) has no steer, so it also rejects on `promptPending` (kept serial).
+   *   Increments `promptPending` synchronously (before any await) so a concurrent
+   *   control op is blocked across the admit-spawn window where the turn is not yet
+   *   pushed and `runtime.isBusy()` is still false (RC-1 B-axis race).
+   * - **control** (load/resume/fork, OR a rewind-armed prompt — RC-4 exclusivity):
+   *   exclusive. Rejected by ANY in-flight op (`controlBusy || promptPending>0 ||
+   *   runtime.isBusy()`) and sets `controlBusy`.
+   * - **setModel**: serializes concurrent setModels only (`configBusy`); NEVER blocks
+   *   on a turn/prompt (B3: mid-turn setModel is legal).
+   *
+   * Returns a release closure that clears exactly the flag this entry set (idempotent).
+   */
+  function enter(
+    session: Session,
+    sessionId: string,
+    op: "prompt" | "control" | "setModel",
+    isLongLived: boolean,
+  ): () => void {
+    const turnInFlight = () => session.runtime?.isBusy() ?? false;
+    const rejectBusy = () => {
+      // R4/D3: an overlapping op — reject with a typed ACP error (not a plain Error)
+      // so the client can distinguish it.
       throw RequestError.invalidRequest(undefined, `session busy: ${sessionId}`);
+    };
+    if (op === "setModel") {
+      if (session.configBusy) {
+        rejectBusy();
+      }
+      session.configBusy = true;
+      return () => {
+        session.configBusy = false;
+      };
     }
-    session.busy = true;
+    if (op === "control") {
+      if (session.controlBusy || session.promptPending > 0 || turnInFlight()) {
+        rejectBusy();
+      }
+      session.controlBusy = true;
+      return () => {
+        session.controlBusy = false;
+      };
+    }
+    // op === "prompt"
+    if (session.controlBusy || (!isLongLived && (session.promptPending > 0 || turnInFlight()))) {
+      rejectBusy();
+    }
+    session.promptPending++;
+    return () => {
+      session.promptPending--;
+    };
   }
 
   /** Lazily create the long-lived runtime on first prompt (D6). Establishes the
@@ -469,16 +530,28 @@ function createSessionManagerFor(
 
     async prompt(params: PromptRequest): Promise<PromptResponse> {
       const session = requireSession(params.sessionId);
-      enter(session, params.sessionId); // R4/D3: sync busy=true before any await
+      const isLongLived = backend.mode === "long-lived";
+      // Peek (do NOT clear yet — NEW-B) the armed rewind point to decide the op kind:
+      // a rewind-armed prompt is an EXCLUSIVE control op (RC-4) so a concurrent steer
+      // can't push onto the input mid-recreation. If enter() rejects busy, resumeAt
+      // stays armed for a retry (clearing it before the throw would silently lose it).
+      const rewindArmed = session.resumeAt !== undefined;
+      const release = enter(
+        session,
+        params.sessionId,
+        rewindArmed ? "control" : "prompt",
+        isLongLived,
+      ); // sync guard set before any await
       try {
         const text = extractPromptText(
           params.prompt as Array<{ type?: string; text?: string }>,
         );
-        // gap-8 in-place rewind: apply a one-shot armed truncation point, then clear it.
+        // gap-8 in-place rewind: consume the one-shot armed truncation point (now that
+        // enter succeeded).
         const resumeAt = session.resumeAt;
         session.resumeAt = undefined;
 
-        if (backend.mode === "long-lived") {
+        if (isLongLived) {
           // Mark active BEFORE admitSpawn so a concurrent admit can never pick THIS
           // session as an eviction victim during its own admit (review HIGH TOCTOU);
           // then admit the lazy spawn under the ceiling (evicts an idle session if at
@@ -535,8 +608,13 @@ function createSessionManagerFor(
           usage: settle.usage as PromptResponse["usage"],
         };
       } finally {
-        session.busy = false;
-        registry?.markActive(params.sessionId, false);
+        release();
+        // RC-2: mark idle by SESSION SPAN, not per-prompt. Under a steer TWO prompts
+        // run concurrently; the first to finish must NOT mark the session idle while
+        // the other turn is still in flight (a mid-steer idle → an eviction victim).
+        if (!(session.runtime?.isBusy() ?? false)) {
+          registry?.markActive(params.sessionId, false);
+        }
       }
     },
 
@@ -559,12 +637,12 @@ function createSessionManagerFor(
       // conversation — no model re-run. (History replay is what distinguishes
       // loadSession from resumeSession.)
       const session = adopt(params.sessionId, params.cwd);
-      enter(session, params.sessionId);
+      const release = enter(session, params.sessionId, "control", backend.mode === "long-lived");
       try {
         await replaySessionHistory(params.sessionId, session, params.cwd);
         return {};
       } finally {
-        session.busy = false;
+        release();
       }
     },
 
@@ -572,7 +650,7 @@ function createSessionManagerFor(
       // The unified ACP id IS the SDK session id (R1) — adopt it so the next prompt
       // resumes the persisted transcript. (History replay is loadSession's job.)
       const session = adopt(params.sessionId, params.cwd);
-      enter(session, params.sessionId);
+      const release = enter(session, params.sessionId, "control", backend.mode === "long-lived");
       try {
         // gap-8 in-place rewind: with _meta.claudeCode.rewind.{messageId}, resolve the
         // truncation point and ARM it — the next prompt recreates the query at that
@@ -584,13 +662,13 @@ function createSessionManagerFor(
         }
         return {};
       } finally {
-        session.busy = false;
+        release();
       }
     },
 
     async unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
       const src = adopt(params.sessionId, params.cwd);
-      enter(src, params.sessionId);
+      const release = enter(src, params.sessionId, "control", backend.mode === "long-lived");
       try {
         const srcSdkId = src.sdkSessionId;
         if (srcSdkId === undefined) {
@@ -612,7 +690,7 @@ function createSessionManagerFor(
         sessions.set(newId, child);
         return { sessionId: newId };
       } finally {
-        src.busy = false;
+        release();
       }
     },
 
@@ -628,16 +706,20 @@ function createSessionManagerFor(
       if (typeof value !== "string") {
         throw RequestError.invalidParams(undefined, "model config option requires a string value");
       }
-      // Phase E: setModel is NOT gated on a turn being in flight (B3 — a mid-turn
-      // model switch is legal and takes effect on the NEXT turn; the current turn is
-      // unaffected). It only delegates to the live query (or holds the value until the
-      // runtime spawns). The dedicated `op:"setModel"` serialization gate lands in T4;
-      // here the delegation is inherently safe to call anytime.
-      session.configModel = value; // wire echo (+ pre-spawn hold, seeded at ensureRuntime)
-      if (session.runtime) {
-        await session.runtime.setModel(value);
+      // Phase E gate (RC-1): setModel uses its OWN gate — it serializes concurrent
+      // setModels (configBusy) but NEVER rejects on a turn/prompt in flight (B3: a
+      // mid-turn model switch is legal and takes effect on the NEXT turn). It only
+      // delegates to the live query (or holds the value until the runtime spawns).
+      const release = enter(session, params.sessionId, "setModel", backend.mode === "long-lived");
+      try {
+        session.configModel = value; // wire echo (+ pre-spawn hold, seeded at ensureRuntime)
+        if (session.runtime) {
+          await session.runtime.setModel(value);
+        }
+        return { configOptions: [buildModelConfigOption(session.availableModels ?? [], value)] };
+      } finally {
+        release();
       }
-      return { configOptions: [buildModelConfigOption(session.availableModels ?? [], value)] };
     },
 
     noteClientCapabilities(caps: ClientCapabilities | undefined): void {

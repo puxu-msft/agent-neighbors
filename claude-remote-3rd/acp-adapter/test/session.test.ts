@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { createSessionManager, type AgentSdk } from "../src/session.ts";
+import { createSessionManager, createSessionManagerWithDriver, type AgentSdk } from "../src/session.ts";
 import { ServerRegistry, type SessionRegistry } from "../src/server/registry.ts";
 import { resolveRewindUuid } from "../src/reducer/rewind.ts";
 import { Pushable } from "../src/pushable.ts";
@@ -545,5 +545,174 @@ describe("session manager — setModel config option (Phase E T3)", () => {
     await tick();
     const ads = frames.filter((f) => f.sessionUpdate === "config_option_update");
     expect(ads).toHaveLength(1);
+  });
+});
+
+// ---- Phase E T4: RC-1 gate split (prompt vs control vs setModel) + RC-2 markActive span ----
+
+describe("session manager — gate split (Phase E T4)", () => {
+  /** A recording registry that lets a test drive admitSpawn (hang it to open the
+   *  prompt-pending race window) and observe markActive calls (RC-2 span). */
+  function recordingRegistry(admitGate?: Promise<void>): {
+    registry: SessionRegistry;
+    markActive: Array<boolean>;
+  } {
+    const markActive: Array<boolean> = [];
+    const registry: SessionRegistry = {
+      claim: () => "ok",
+      release: () => {},
+      markActive: (_id, active) => {
+        markActive.push(active);
+      },
+      admitSpawn: async () => {
+        if (admitGate) {
+          await admitGate;
+        }
+        return "ok";
+      },
+      releaseSpawn: () => {},
+    };
+    return { registry, markActive };
+  }
+
+  it("RC-1 race: a control op (fork) arriving while a prompt is mid-admitSpawn STILL rejects busy", async () => {
+    // The prompt is parked inside `await registry.admitSpawn` — its turn is NOT yet
+    // pushed, so `runtime.isBusy()` is still false. Only the synchronous `promptPending`
+    // guard blocks the concurrent fork. If the gate relied on isBusy() alone, the fork
+    // would slip through (the RC-1 B-axis race).
+    let releaseAdmit!: () => void;
+    const admitGate = new Promise<void>((r) => (releaseAdmit = r));
+    const { registry } = recordingRegistry(admitGate);
+    const { sdk } = fakeSdk();
+    const mgr = createSessionManager(noopConnection(), sdk, { registry, connId: "A" });
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    const inflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await tick(); // let the prompt reach the admitSpawn await
+    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(/busy/i);
+    releaseAdmit();
+    await inflight;
+  });
+
+  it("a rewind-armed prompt is a CONTROL op: a concurrent plain prompt rejects busy (RC-4 exclusivity)", async () => {
+    // A re-armable gate: turn 1 runs ungated (to build the msg_1 map for the rewind),
+    // then the rewind-prompt is held in flight so we can fire a concurrent plain prompt.
+    const gateBox: { resolve: (() => void) | null } = { resolve: null };
+    let armed = false;
+    const nextGate = (): Promise<void> => {
+      if (!armed) return Promise.resolve();
+      return new Promise<void>((r) => {
+        gateBox.resolve = r;
+      });
+    };
+    const { sdk } = fakeSdk({ gate: { then: (cb: () => void) => nextGate().then(cb) } as never });
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "one" }] } as never); // builds msg_1
+    await mgr.resumeSession({
+      sessionId,
+      cwd: "/tmp",
+      _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
+    } as never); // arms resumeAt → next prompt is classified "control"
+    armed = true; // gate the rewind-prompt's turn so it stays in flight
+    const rewindInflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never);
+    await tick();
+    // A concurrent PLAIN prompt must reject busy (the rewind-prompt is an exclusive
+    // control op — a plain 2nd prompt cannot steer onto a recreating query, RC-4).
+    await expect(
+      mgr.prompt({ sessionId, prompt: [{ type: "text", text: "three" }] } as never),
+    ).rejects.toThrow(/busy/i);
+    gateBox.resolve?.();
+    await rewindInflight;
+  });
+
+  it("B3: setModel is NOT rejected while a turn is in flight (mid-turn model switch)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { sdk } = fakeSdk({ gate });
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    const inflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await tick(); // turn is in flight (gated, unsettled)
+    // setModel must NOT reject busy (B3) — it uses its own configBusy gate, not the turn.
+    const res = await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m9" } as never);
+    expect(res.configOptions[0]!.currentValue).toBe("m9");
+    release();
+    await inflight;
+  });
+
+  it("configBusy (setModel) is orthogonal: it never blocks a control op", async () => {
+    const { sdk } = fakeSdk();
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m1" } as never);
+    // A fork on a never-prompted session throws resourceNotFound (no transcript), NOT
+    // busy — proving the setModel op did not leave a lingering gate that blocks control.
+    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(
+      /not found|resource/i,
+    );
+  });
+
+  it("NEW-B: a busy-rejected rewind-armed prompt KEEPS resumeAt armed (no silent loss on retry)", async () => {
+    // Hold a rewind-prompt in flight (control), fire a concurrent plain prompt that is
+    // busy-rejected — the rejected prompt must not have consumed the armed truncation
+    // point (peek-not-clear). We observe this indirectly: after the rewind-prompt
+    // completes, the recreation happened exactly once (the rejected prompt did not run).
+    const gateBox: { resolve: (() => void) | null } = { resolve: null };
+    let armed = false;
+    const nextGate = (): Promise<void> => {
+      if (!armed) return Promise.resolve();
+      return new Promise<void>((r) => {
+        gateBox.resolve = r;
+      });
+    };
+    const { sdk, queryCalls } = fakeSdk({ gate: { then: (cb: () => void) => nextGate().then(cb) } as never });
+    const mgr = createSessionManager(noopConnection(), sdk);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "one" }] } as never); // builds msg_1 (1 query)
+    await mgr.resumeSession({
+      sessionId,
+      cwd: "/tmp",
+      _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
+    } as never);
+    armed = true;
+    const rewindInflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never);
+    await tick();
+    // The concurrent plain prompt is busy-rejected; because resumeAt was only PEEKed
+    // (not cleared) it did not consume the armed rewind, and it never ran a turn.
+    await expect(
+      mgr.prompt({ sessionId, prompt: [{ type: "text", text: "three" }] } as never),
+    ).rejects.toThrow(/busy/i);
+    gateBox.resolve?.();
+    await rewindInflight;
+    // Exactly 2 createQuery: the initial + the ONE recreation for the rewind-prompt.
+    // A 3rd would mean the rejected prompt (or a lost/rearmed resumeAt) spawned again.
+    expect(queryCalls).toHaveLength(2);
+  });
+
+  it("MA (per-turn) backend: a 2nd concurrent prompt STILL rejects busy (no steer), fork too", async () => {
+    // MA has no runtime → serialization rests on `promptPending` alone. A gated MA turn
+    // holds promptPending; a concurrent prompt/fork must reject busy (per-turn is serial).
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const driver = {
+      runTurn: (): AsyncIterable<SdkMessage> => ({
+        async *[Symbol.asyncIterator]() {
+          await gate; // hold the turn in flight
+          yield { type: "result", subtype: "success", uuid: "u", usage: {}, stop_reason: "end_turn" } as unknown as SdkMessage;
+        },
+      }),
+      forkSession: async () => ({ sessionId: "f" }),
+      getSessionMessages: async () => [],
+    };
+    const mgr = createSessionManagerWithDriver(noopConnection(), driver);
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    const inflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
+    await tick();
+    await expect(
+      mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never),
+    ).rejects.toThrow(/busy/i);
+    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(/busy/i);
+    release();
+    await inflight;
   });
 });
