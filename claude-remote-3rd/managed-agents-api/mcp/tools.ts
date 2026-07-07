@@ -241,10 +241,10 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           const cwd = (typeof a.cwd === "string" ? a.cwd : undefined) ?? (typeof extraCfg.cwd === "string" ? extraCfg.cwd : undefined) ?? ctx.serverCwd;
           const spawn_mode = (typeof a.spawn_mode === "string" ? a.spawn_mode : undefined) ?? (typeof extraCfg.spawn_mode === "string" ? extraCfg.spawn_mode : undefined);
           const config: Record<string, unknown> = {
-            type: "cloud",
             networking: { type: "unrestricted" },
             packages: {},
             ...extraCfg,
+            type: "cloud", // PINNED LAST: spawn_peer always mints a CLOUD peer — a caller's config.type (e.g. "bridge") must not override it (ADV-5)
             cwd,
             permission_mode,
             ...(spawn_mode ? { spawn_mode } : {}),

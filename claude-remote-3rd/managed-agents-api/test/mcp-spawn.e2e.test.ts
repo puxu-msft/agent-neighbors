@@ -86,6 +86,25 @@ test("spawn_peer default permission_mode is bypassPermissions; an explicit mode 
   }
 }, 15000);
 
+test("spawn_peer {config:{type:'bridge'}} still mints a CLOUD peer — the cloud pin overrides a caller's config.type (ADV-5)", async () => {
+  const { app, server, base } = await startBackend("p2-cloudpin");
+  const { client } = await connect(base, "spawner");
+  try {
+    // A caller passing config.type:"bridge" must NOT flip the spawned peer to a bridge env (which would need
+    // an injected rc-bridge engine and, absent one, 400). spawn_peer always mints a cloud peer.
+    const out = await callJson(client, "spawn_peer", { config: { type: "bridge" } });
+    const id = out.session_id as string;
+    expect(typeof id).toBe("string");
+    const sess = app.store.getSession(id)!;
+    const env = app.store.getEnv(sess.environment_id)!;
+    expect((env.config as any).type).toBe("cloud"); // the pin wins over the caller's bridge
+  } finally {
+    await client.close();
+    await app.shutdown();
+    server.stop(true);
+  }
+}, 15000);
+
 test("spawn_peer records ownership (this connection) + reserves a quota slot; terminal releases both", async () => {
   const { app, server, base } = await startBackend("p2-acct");
   const { client, transport } = await connect(base, "spawner");
