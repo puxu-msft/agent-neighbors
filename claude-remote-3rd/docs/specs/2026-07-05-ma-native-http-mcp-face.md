@@ -1,7 +1,7 @@
 # Spec S4 — HTTP MCP server face for ma-api
 # 规格 S4 —— ma-api 的 HTTP MCP server 面
 
-**Status:** Draft for review · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S1 (cwd/spawn-mode for `spawn_peer`), S3 (config passthrough), benefits from S2 (durable `send_and_wait`) · **Blocks:** S5 · **Decision:** ADR TBD · **Convention:** bilingual, English first.
+**Status:** **Accepted ✓ implemented** (flipped from Draft with [ADR-038](../decisions/2026-07-07-ma-native-s4-http-mcp-face.md); plan [`../plans/2026-07-07-ma-native-s4-plan.md`](../plans/2026-07-07-ma-native-s4-plan.md) rev-3; implemented `6c18c6a..b21100a`, billed live E2E passed, suite green) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S1 (cwd/spawn-mode for `spawn_peer`), S3 (config passthrough), benefits from S2 (durable `send_and_wait`) · **Blocks:** S5 · **Decision:** [ADR-038](../decisions/2026-07-07-ma-native-s4-http-mcp-face.md) · **Convention:** bilingual, English first.
 
 ## 1. Goal / 目标
 
