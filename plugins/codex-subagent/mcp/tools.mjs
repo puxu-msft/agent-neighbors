@@ -11,6 +11,7 @@
 
 const STR = (description, { required = false, enumValues } = {}) => ({ type: "string", required, description, ...(enumValues ? { enum: enumValues } : {}) });
 const OBJ = (description) => ({ type: "object", required: false, description });
+const BOOL = (description) => ({ type: "boolean", required: false, description });
 
 function text(t) {
   return { content: [{ type: "text", text: t }] };
@@ -36,6 +37,7 @@ export function codexTools(manager) {
         permissions: STR("Optional named permission profile id (mutually exclusive with sandbox)."),
         config: OBJ("Optional codex config overrides (free-form map, e.g. reasoning effort)."),
         thread_options: OBJ("Escape hatch: extra native thread/start fields (e.g. runtimeWorkspaceRoots, environments, approvalsReviewer). First-class params override these; internal/test fields are dropped."),
+        keep_alive: BOOL("Keep this handle alive: exempt it from the watchdog's idle auto-reap and unattended-turn interrupt (for a handle you intend to detach and re-dispatch later, or a blocking delegate). Default false."),
         label: STR("Optional stable handle id to assign yourself (for abort recovery / deterministic re-dispatch of a kept handle); defaults to an auto-minted codex_N. Must be unique among open handles.")
       },
       handler: async (a = {}) => {
@@ -189,6 +191,8 @@ function formatEvent(e) {
         return `[stale] no poll for ~${mins(e.idle_ms)}m with a gate open — auto-declined it and interrupted the turn. An un-stopped handle keeps billing; codex_stop when done.`;
       if (e.reason === "runaway")
         return `[stale] no poll for ~${mins(e.idle_ms)}m on a turn running ~${mins(e.turn_ms)}m — interrupted it (unattended upper bound). codex_send to continue or codex_stop.`;
+      if (e.reason === "idle")
+        return `[stale] this handle has been idle (no turn, no gate) and untouched for ~${mins(e.idle_ms)}m — codex_stop it if you're done (an un-stopped handle holds a slot), or codex_send to reuse it.`;
       return `[stale] no poll for ~${mins(e.idle_ms)}m while a turn is running — poll to keep watching, or codex_stop to end it (an un-stopped handle keeps billing).`;
     }
     case "turn-stalled":

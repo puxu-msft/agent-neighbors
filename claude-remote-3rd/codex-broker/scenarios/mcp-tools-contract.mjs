@@ -221,6 +221,29 @@ async function run() {
     check("auto-mint skips a client label that took the codex_N slot", skipped.handle === "codex_2");
   }
 
+  // ---- idle-GC reap (opt-in, keepAlive-exempt — S0-6) ----
+  {
+    const { connectFn } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, reapIdle: true, idleStaleMs: 1000 });
+    const keep = await mgr.start({ label: "keep", keep_alive: true });
+    const drop = await mgr.start({ label: "drop" });
+    check("keep_alive flows to the handle", mgr.handles.get(keep.handle).keepAlive === true);
+    check("a plain handle is not keepAlive", mgr.handles.get(drop.handle).keepAlive === false);
+    mgr._watchdogTick(Date.now() + 60_000); // both idle; advance past idleStaleMs
+    await new Promise((r) => setTimeout(r, 0)); // let the async reap stop() run
+    check("idle-reap stops a plain idle handle (frees the slot)", !mgr.handles.has("drop"));
+    check("idle-reap EXEMPTS a keepAlive handle", mgr.handles.has("keep"));
+  }
+  {
+    // reap OFF (default) — an idle handle is NOT auto-stopped.
+    const { connectFn } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, idleStaleMs: 1000 });
+    await mgr.start({ label: "keep-default" });
+    mgr._watchdogTick(Date.now() + 60_000);
+    await new Promise((r) => setTimeout(r, 0));
+    check("idle-reap OFF by default — idle handle survives (notice-only)", mgr.handles.has("keep-default"));
+  }
+
   // ---- makeAuthCheck: success-only TTL cache + codex-not-on-PATH (review P6) ----
   {
     // TTL: a success is cached; a reconnect within the window does NOT re-spawn.

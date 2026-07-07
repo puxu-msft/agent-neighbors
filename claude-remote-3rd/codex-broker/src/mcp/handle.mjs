@@ -61,14 +61,19 @@ const BUFFERED_KINDS = new Set([
 export class McpCodexHandle {
   /**
    * @param {import("../codex/session.mjs").CodexSession} session
-   * @param {object} [opts]  { handleId, maxBuffered, logger, now }
+   * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now() } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
     this.logger = logger ?? null;
     this._now = now; // injectable clock ($0 watchdog tests)
+    // keepAlive: this handle is intentionally kept (a keep-alive detach for later
+    // re-dispatch, or a blocking codex_delegate) — the watchdog must NOT auto-reap
+    // it for being idle (idle-GC) NOR interrupt its long turn for being unattended
+    // (tier-2). It still gets notices; correctness tiers (gate) still apply.
+    this.keepAlive = keepAlive === true;
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -95,6 +100,7 @@ export class McpCodexHandle {
     this._staleNotifiedFlag = false; // debounce the unpolled `stale` notice
     this._staleInterruptedFlag = false; // debounce the stale auto-interrupt
     this._turnStalledFlag = false; // debounce the attended `turn-stalled` notice
+    this._idleNotifiedFlag = false; // debounce the idle-stale notice (idle-GC)
     this._interruptInFlight = false; // guard a watchdog interrupt in progress
 
     this.closed = false;
@@ -134,6 +140,12 @@ export class McpCodexHandle {
     this.lastActivityAt = this._now();
     this._staleNotifiedFlag = false;
     this._staleInterruptedFlag = false;
+    this._idleNotifiedFlag = false;
+  }
+
+  /** True when this handle has been idle (no turn, no gate) and un-touched past the threshold — the idle-GC judge (used by the manager). */
+  isIdleStale(now, idleStaleMs) {
+    return this.session.activeTurnId == null && this.gates.size === 0 && (now - this.lastActivityAt) >= idleStaleMs;
   }
 
   // ---- session -> buffer/gate map -------------------------------------------
@@ -264,14 +276,15 @@ export class McpCodexHandle {
    * the shared thresholds. Priority chain (gate first — do NOT use independent ifs,
    * or a gate+running+long+unpolled handle double-fires):
    *   tier-1  open gate + unattended            -> reject gates + interrupt (+ stale:gate)
-   *   tier-2  running + unattended + turn LONG  -> interrupt (+ stale:runaway)  [runaway/wedged upper bound]
-   *   tier-3  running + unattended + turn short -> stale:unpolled notice only   [healthy turn self-completes]
-   *   tier-4  running + attended  + turn LONG   -> turn-stalled notice only     [long turn is legit; driver decides]
+   *   tier-2  running + unattended + turn LONG   -> interrupt (+ stale:runaway)  [runaway/wedged upper bound; EXEMPT if keepAlive]
+   *   tier-3  running + unattended + turn short  -> stale:unpolled notice only   [healthy turn self-completes]
+   *   tier-4  running + attended  + turn LONG    -> turn-stalled notice only     [long turn is legit; driver decides]
+   *   tier-5  idle + detached + un-touched long  -> stale:idle notice only       [idle-GC; manager does opt-in reap, exempts keepAlive]
    * "unattended" = idle past stalePollMs since the last tool interaction (_touch).
    * Purely local reads; the actual interrupt is fire-and-forget with a timeout and
    * only flips the interrupt debounce on success (so a failed interrupt retries).
    */
-  watchdogTick(now, { stalePollMs, turnStalledMs } = {}) {
+  watchdogTick(now, { stalePollMs, turnStalledMs, idleStaleMs } = {}) {
     if (this.closed) return;
     const idle = now - this.lastActivityAt;
     const unattended = idle >= stalePollMs;
@@ -287,7 +300,7 @@ export class McpCodexHandle {
       }
       return;
     }
-    if (running && unattended && turnLong) {
+    if (running && unattended && turnLong && !this.keepAlive) {
       if (!this._staleInterruptedFlag && !this._interruptInFlight) {
         void this._watchdogInterrupt("runaway", { idle_ms: idle, turn_ms: turnAge });
       }
@@ -296,6 +309,7 @@ export class McpCodexHandle {
     if (running && unattended) {
       // Healthy but unpolled: notice only — the turn will complete on its own and
       // self-bound; auto-interrupting here would discard in-progress billed work.
+      // (Also the fall-through for a keepAlive long-unattended turn: notice, no kill.)
       if (!this._staleNotifiedFlag) {
         this._staleNotifiedFlag = true;
         this._push({ kind: "stale", reason: "unpolled", idle_ms: idle, turn_ms: turnAge ?? undefined });
@@ -308,6 +322,15 @@ export class McpCodexHandle {
       if (!this._turnStalledFlag) {
         this._turnStalledFlag = true;
         this._push({ kind: "turn-stalled", turn_ms: turnAge });
+      }
+      return;
+    }
+    if (idleStaleMs != null && this.isIdleStale(now, idleStaleMs)) {
+      // Idle + detached + un-touched past the threshold — a notice (idle-GC is
+      // notice-only here; the manager does opt-in reaping and exempts keepAlive).
+      if (!this._idleNotifiedFlag) {
+        this._idleNotifiedFlag = true;
+        this._push({ kind: "stale", reason: "idle", idle_ms: idle });
       }
       return;
     }

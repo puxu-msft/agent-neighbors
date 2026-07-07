@@ -42,6 +42,13 @@ const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 8);
 const DEFAULT_STALE_HANDLE_MS = envPosInt("CODEX_STALE_HANDLE_MS", 15 * 60_000);
 const DEFAULT_TURN_STALLED_MS = envPosInt("CODEX_TURN_STALLED_MS", 10 * 60_000);
 const DEFAULT_WATCHDOG_INTERVAL_MS = envPosInt("CODEX_WATCHDOG_INTERVAL_MS", 60_000);
+// idle-GC (review P3, S0-6). IDLE_STALE_MS: an idle (no turn, no gate) detached handle
+// un-touched past this is surfaced with a `[stale] idle` notice — and, only if
+// IDLE_REAP is on AND the handle is not keepAlive, auto-stopped to free a maxHandles
+// slot. Default is notice-only (reap off): an idle handle doesn't bill and the
+// app-server survives anyway, so auto-stopping a caller's kept handle is a bad trade.
+const DEFAULT_IDLE_STALE_MS = envPosInt("CODEX_IDLE_STALE_MS", 60 * 60_000);
+const DEFAULT_IDLE_REAP = /^(1|true|yes|on)$/i.test(String(process.env.CODEX_IDLE_REAP ?? ""));
 
 /**
  * Build the default auth precheck — the ratified bin.mjs precedent, hardened with:
@@ -83,7 +90,7 @@ export class McpCodexManager {
    * @param {object} [opts]  { cwd, logger, connectFn, authCheck, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
    *   connectFn/authCheck are injectable for $0 testing.
    */
-  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
@@ -93,6 +100,8 @@ export class McpCodexManager {
     this.stalePollMs = stalePollMs;
     this.turnStalledMs = turnStalledMs;
     this.watchdogIntervalMs = watchdogIntervalMs;
+    this.idleStaleMs = idleStaleMs;
+    this.reapIdle = reapIdle;
 
     this.connection = null;
     this.connectionDead = false;
@@ -136,8 +145,17 @@ export class McpCodexManager {
     // A dead connection means every interrupt RPC would hang (post-death, plan §1 #4);
     // skip the whole scan until the next codex_start resets the connection.
     if (this.connectionDead) return;
-    for (const handle of this.handles.values()) {
-      handle.watchdogTick(now, { stalePollMs: this.stalePollMs, turnStalledMs: this.turnStalledMs });
+    const toReap = [];
+    for (const [handleId, handle] of this.handles) {
+      handle.watchdogTick(now, { stalePollMs: this.stalePollMs, turnStalledMs: this.turnStalledMs, idleStaleMs: this.idleStaleMs });
+      // idle-GC (S0-6): opt-in reap of a truly idle detached handle to free a slot —
+      // NEVER a keepAlive handle (kept on purpose for re-dispatch / blocking delegate).
+      if (this.reapIdle && !handle.keepAlive && handle.isIdleStale(now, this.idleStaleMs)) {
+        toReap.push(handleId);
+      }
+    }
+    for (const handleId of toReap) {
+      this.stop(handleId).catch((error) => this.logger?.warn?.("idle-reap stop failed", { handleId, error: String(error?.message ?? error) }));
     }
   }
 
@@ -239,7 +257,7 @@ export class McpCodexManager {
       try { connection.closeThread(session.threadId); } catch { /* best-effort */ }
       throw new Error(`codex_start: handle label "${handleId}" already in use; codex_stop it first or pick another.`);
     }
-    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger }));
+    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true }));
     return { handle: handleId, thread_id: session.threadId };
   }
 

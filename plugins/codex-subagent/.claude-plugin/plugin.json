@@ -42,6 +42,19 @@
       "description": "单个 turn 运行超过此毫秒仍未完成：有人照看则只发 turn-stalled 提示(长 turn 合法、交你决定)，无人照看则计入中止上界。默认 600000(10 分钟)。",
       "default": 600000,
       "min": 1000
+    },
+    "IDLE_STALE_MS": {
+      "type": "number",
+      "title": "空闲 handle 阈值毫秒 (Idle handle ms)",
+      "description": "一个空闲(无 turn、无 gate)且未被交互的 detached handle 超过此毫秒，poll 会给 stale:idle 提示;若开启 IDLE_REAP 还会自动 codex_stop 释放名额。默认 3600000(60 分钟)。",
+      "default": 3600000,
+      "min": 1000
+    },
+    "IDLE_REAP": {
+      "type": "boolean",
+      "title": "自动回收空闲 handle (Reap idle handles)",
+      "description": "开启后，空闲超 IDLE_STALE_MS 的 handle 会被自动 codex_stop 释放名额(带 keep_alive 的 handle 永不回收)。默认关闭(仅提示，不自动停)——空闲 handle 不计费，自动停可能砍掉你想续用的 handle。",
+      "default": false
     }
   }
 }

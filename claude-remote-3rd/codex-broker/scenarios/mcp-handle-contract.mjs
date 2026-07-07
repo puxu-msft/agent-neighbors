@@ -302,6 +302,67 @@ async function run() {
     check("W8 next tick retries the interrupt (a single failure never disarms the watchdog)", after > before);
   }
 
+  // W9 (S0-7): a keepAlive handle is EXEMPT from tier-2 runaway interrupt (blocking/kept).
+  {
+    const clock = { t: 1_000_000 };
+    const client = new FakeCodexClient({ responses: STEER_OK });
+    const session = new CodexSession(client, {});
+    attachSession(client, session);
+    await session.start();
+    const handle = new McpCodexHandle(session, { handleId: "ka", now: () => clock.t, keepAlive: true });
+    await handle.send("go");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 5000; // unattended + long -> tier-2 for a normal handle
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W9 keepAlive handle is NOT interrupted (tier-2 exempt)", !lastSent(client, METHOD.TURN_INTERRUPT));
+  }
+
+  // W10 (S0-6): an idle, untouched handle emits a stale:idle notice (notice-only).
+  {
+    const clock = { t: 1_000_000 };
+    const { handle } = await makeHandle(STEER_OK, { now: () => clock.t }); // no turn -> idle
+    clock.t += 2000;
+    handle.watchdogTick(clock.t, { ...WD, idleStaleMs: 1000 });
+    await settle();
+    check("W10 idle+untouched handle emits a stale:idle notice", handle.buffer.some((e) => e.kind === "stale" && e.reason === "idle"));
+  }
+
+  // WI (S0-7): session.waitForIdle — the codex_delegate blocking primitive.
+  {
+    const { session } = await makeHandle(STEER_OK); // idle
+    let immediate = false;
+    await session.waitForIdle().then(() => { immediate = true; });
+    check("WI waitForIdle resolves immediately when already idle", immediate);
+  }
+  {
+    const { client, session } = await makeHandle(STEER_OK);
+    const turnId = await session.inject("go"); // starts a turn
+    let done = false;
+    const p = session.waitForIdle(turnId).then(() => { done = true; });
+    await settle();
+    check("WI waitForIdle stays pending while the turn runs", done === false);
+    client.emitNotification(NOTIFY.TURN_COMPLETED, { turn: { id: turnId } });
+    await p;
+    check("WI waitForIdle resolves on TURN_COMPLETED", done === true);
+  }
+  {
+    const { session } = await makeHandle(STEER_OK);
+    await session.inject("go");
+    let rejected = false;
+    await session.waitForIdle(null, { timeoutMs: 5 }).catch(() => { rejected = true; });
+    check("WI waitForIdle rejects on timeout (app-server-death backstop)", rejected);
+  }
+  {
+    const { session } = await makeHandle(STEER_OK);
+    await session.inject("go");
+    let rejected = false;
+    const p = session.waitForIdle().catch(() => { rejected = true; });
+    session.close();
+    await p;
+    check("WI waitForIdle rejects when the session closes mid-wait", rejected);
+  }
+
   console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (fake transport, direct-drive handle)" : `\nFAIL: ${failures} check(s)`);
   if (failures > 0) process.exit(1);
 }

@@ -27,6 +27,8 @@ export function paramsToZodShape(params = {}) {
       field = z.enum(spec.enum);
     } else if (spec.type === "object") {
       field = z.record(z.string(), z.any());
+    } else if (spec.type === "boolean") {
+      field = z.boolean();
     } else {
       field = z.string();
     }

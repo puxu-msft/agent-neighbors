@@ -65,9 +65,11 @@ const sendShape = z.object(paramsToZodShape({ handle: { type: "string", required
 check("required fields reject a missing value", sendShape.safeParse({ handle: "h" }).success === false);
 check("all-required-present parses", sendShape.safeParse({ handle: "h", text: "hi" }).success === true);
 
-const startShape = z.object(paramsToZodShape({ cwd: { type: "string" }, thread_options: { type: "object" } }));
+const startShape = z.object(paramsToZodShape({ cwd: { type: "string" }, thread_options: { type: "object" }, keep_alive: { type: "boolean" } }));
 check("optional fields parse when omitted", startShape.safeParse({}).success === true);
 check("object param accepts an object", startShape.safeParse({ thread_options: { model: "x" } }).success === true);
+check("boolean param accepts a boolean", startShape.safeParse({ keep_alive: true }).success === true);
+check("boolean param rejects a non-boolean", startShape.safeParse({ keep_alive: "yes" }).success === false);
 
 const answerShape = z.object(paramsToZodShape({ decision: { type: "string", required: true, enum: ["approve", "decline"] } }));
 check("enum param accepts a valid value", answerShape.safeParse({ decision: "approve" }).success === true);

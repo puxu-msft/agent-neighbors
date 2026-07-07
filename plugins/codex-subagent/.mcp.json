@@ -11,7 +11,9 @@
         "CODEX_GATE_TIMEOUT_MS": "${user_config.GATE_TIMEOUT_MS}",
         "CODEX_MAX_BUFFERED": "${user_config.MAX_BUFFERED}",
         "CODEX_STALE_HANDLE_MS": "${user_config.STALE_HANDLE_MS}",
-        "CODEX_TURN_STALLED_MS": "${user_config.TURN_STALLED_MS}"
+        "CODEX_TURN_STALLED_MS": "${user_config.TURN_STALLED_MS}",
+        "CODEX_IDLE_STALE_MS": "${user_config.IDLE_STALE_MS}",
+        "CODEX_IDLE_REAP": "${user_config.IDLE_REAP}"
       }
     }
   }
