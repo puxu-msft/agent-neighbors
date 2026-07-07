@@ -158,8 +158,17 @@ async function run() {
     let bad = false;
     try { await mgr.start({ label: "  " }); } catch { bad = true; }
     check("a blank label is rejected", bad);
+    let ctrl = false;
+    try { await mgr.start({ label: "a\nb" }); } catch { ctrl = true; }
+    check("a label with control chars is rejected", ctrl);
     const auto = await mgr.start({});
     check("an unlabeled start still auto-mints codex_N", /^codex_\d+$/.test(auto.handle));
+    // auto-mint must SKIP a client label that collides with the codex_N pattern
+    const mgr2Ctx = fakeConnector();
+    const mgr2 = new McpCodexManager({ cwd: "/repo", connectFn: mgr2Ctx.connectFn, authCheck: () => {} });
+    await mgr2.start({ label: "codex_1" });        // squat the first auto id
+    const skipped = await mgr2.start({});           // auto-mint must skip codex_1
+    check("auto-mint skips a client label that took the codex_N slot", skipped.handle === "codex_2");
   }
 
   // ---- makeAuthCheck: success-only TTL cache + codex-not-on-PATH (review P6) ----

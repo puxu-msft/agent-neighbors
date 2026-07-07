@@ -212,6 +212,12 @@ export class McpCodexManager {
       if (typeof label !== "string" || !label.trim()) {
         throw new Error("codex_start: label must be a non-empty string.");
       }
+      // Light footgun guard: label is an id (Map key + interpolated into the start
+      // receipt), never sent to codex. Reject control chars / newlines / overlong so
+      // it can't garble the receipt or the model's handle echo.
+      if (label.length > 64 || /[\x00-\x1f\x7f]/.test(label)) {
+        throw new Error("codex_start: label must be <=64 chars with no control characters.");
+      }
       if (this.handles.has(label)) {
         throw new Error(`codex_start: handle label "${label}" already in use; codex_stop it first or pick another.`);
       }
