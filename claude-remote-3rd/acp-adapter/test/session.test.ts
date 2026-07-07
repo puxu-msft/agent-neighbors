@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createSessionManager, type AgentSdk } from "../src/session.ts";
-import { ServerRegistry } from "../src/server/registry.ts";
+import { ServerRegistry, type SessionRegistry } from "../src/server/registry.ts";
 import { resolveRewindUuid } from "../src/reducer/rewind.ts";
 import { Pushable } from "../src/pushable.ts";
 import type { SdkMessage } from "../src/reducer/types.ts";
@@ -180,6 +180,32 @@ describe("session manager — cross-connection registry (server mode, Amendment 
     await expect(prompt(mgr, s2)).rejects.toThrow(/at session capacity/);
     release();
     await p1;
+  });
+
+  it("prompt marks the session ACTIVE before admitting its spawn (ordering guards the TOCTOU)", async () => {
+    // The session.ts markActive-BEFORE-admitSpawn ordering is the essential protection
+    // (a session admitted-but-not-yet-active could be evicted by a concurrent admit).
+    // Assert the order directly via a recording fake registry — deterministic, no race.
+    const calls: string[] = [];
+    const recordingRegistry: SessionRegistry = {
+      claim: () => "ok",
+      release: () => {},
+      markActive: (_id, active) => {
+        if (active) calls.push("markActive");
+      },
+      admitSpawn: async () => {
+        calls.push("admitSpawn");
+        return "ok";
+      },
+      releaseSpawn: () => {},
+    };
+    const mgr = createSessionManager(noopConnection(), fakeSdk().sdk, {
+      registry: recordingRegistry,
+      connId: "A",
+    });
+    const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
+    await prompt(mgr, sessionId);
+    expect(calls).toEqual(["markActive", "admitSpawn"]);
   });
 });
 
