@@ -158,6 +158,12 @@ export interface TurnOutcome {
   retries?: number;
   /** Set only on a synthesized error outcome (Seam B's finally): the error class. */
   errorKind?: string;
+  /** Wire `_meta` passthrough for the ACP PromptResponse (Phase E: a superseded turn
+   *  carries `_meta.claudeCode.steered`, DE-2, so the client distinguishes a steer from
+   *  a plain cancel). The manager forwards this verbatim onto the PromptResponse; the
+   *  telemetry stage ignores it (content-free — §9). Kept on the outcome so widening
+   *  `submit` to deliver a TurnOutcome does not drop the steer wire contract. */
+  _meta?: Record<string, unknown>;
 }
 
 /** What `reduce()` returns for a single input message. */

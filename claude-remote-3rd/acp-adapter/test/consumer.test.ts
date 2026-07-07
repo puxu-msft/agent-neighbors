@@ -144,13 +144,18 @@ function assistant(id: string, uuid: string, text = "hello"): SdkMessage {
     message: { id, role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text }] },
   } as unknown as SdkMessage;
 }
-function result(usage: Record<string, number> = {}, stop = "end_turn"): SdkMessage {
+function result(
+  usage: Record<string, number> = {},
+  stop = "end_turn",
+  opts: { cost?: number; numTurns?: number } = {},
+): SdkMessage {
   return {
     type: "result",
     subtype: "success",
     uuid: "ur_" + Math.random().toString(36).slice(2),
     usage,
-    total_cost_usd: 0,
+    total_cost_usd: opts.cost ?? 0,
+    ...(opts.numTurns !== undefined ? { num_turns: opts.numTurns } : {}),
     stop_reason: stop,
   } as unknown as SdkMessage;
 }
@@ -258,6 +263,49 @@ describe("consumer — happy path", () => {
     const settle = await p;
     expect(settle.stopReason).toBe("end_turn");
     expect(settle.usage?.totalTokens).toBe(15);
+  });
+});
+
+describe("consumer — TurnOutcome delivery (§4 P1.3)", () => {
+  it("submit outcome carries cost/model/numTurns on the long-lived path", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    const p = runtime.submit("hi");
+    const fq = await firstQuery;
+    const u = await fq.takeInput();
+    fq.emit(echo(u.uuid!));
+    fq.emit(assistant("msg_1", "uuid_1")); // fake sets model "claude-opus-4-8[1m]"
+    fq.emit(result({ input_tokens: 10, output_tokens: 5 }, "end_turn", { cost: 0.0042, numTurns: 3 }));
+    const outcome = await p;
+    expect(outcome.costUsd).toBe(0.0042);
+    // NB: fake-message pin (assistant() helper sets "[1m]"), distinct from the
+    // real-fixture reducer tests which resolve "claude-opus-4-8".
+    expect(outcome.model).toBe("claude-opus-4-8[1m]");
+    expect(outcome.numTurns).toBe(3);
+  });
+
+  it("a stream-death boundary settle does NOT borrow a prior turn's cost/numTurns (CRITICAL-1)", async () => {
+    const { runtime, firstQuery } = makeRuntime();
+    // Turn 1 completes with a real cost.
+    const p1 = runtime.submit("one");
+    const fq = await firstQuery;
+    const u1 = await fq.takeInput();
+    fq.emit(echo(u1.uuid!));
+    fq.emit(assistant("msg_1", "uuid_1"));
+    fq.emit(result({ input_tokens: 10, output_tokens: 5 }, "end_turn", { cost: 0.0099, numTurns: 2 }));
+    const o1 = await p1;
+    expect(o1.costUsd).toBe(0.0099);
+
+    // Turn 2's stream dies at the boundary (done) BEFORE its own result — it must NOT
+    // inherit turn 1's cost/numTurns (they are legitimately absent; model may be present).
+    const p2 = runtime.submit("two");
+    const u2 = await fq.takeInput();
+    fq.emit(echo(u2.uuid!));
+    fq.emit(assistant("msg_2", "uuid_2"));
+    fq.finish(); // stream done with no result for turn 2 (boundarySettle path)
+    const o2 = await p2;
+    expect(o2.stopReason).toBe("end_turn"); // boundarySettle non-cancelled branch
+    expect(o2.costUsd).toBeUndefined();
+    expect(o2.numTurns).toBeUndefined();
   });
 });
 

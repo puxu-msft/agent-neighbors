@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { RequestError } from "@agentclientprotocol/sdk";
-import type { PromptResponse } from "@agentclientprotocol/sdk";
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { Pushable } from "./pushable.ts";
 import { reduce } from "./reducer/reduce.ts";
 import { resetTurnScratch, type SessionState } from "./reducer/state.ts";
 import { toResponseUsage } from "./reducer/usage.ts";
 import { applyReduceResult } from "./turn.ts";
-import type { SdkMessage, SdkUserMessage } from "./reducer/types.ts";
+import type { SdkMessage, SdkUserMessage, TurnOutcome } from "./reducer/types.ts";
 import type { MessageIndex, MessageIndexEntry } from "./reducer/rewind.ts";
 import type { TurnConnection } from "./turn.ts";
 import type { ResolvePermission } from "./driver/types.ts";
@@ -99,7 +98,7 @@ interface Turn {
    *  stream-end can all race); `settleActive` is idempotent on it. Mirrors
    *  `state === "settled"`. */
   settled: boolean;
-  resolve: (r: PromptResponse) => void;
+  resolve: (r: TurnOutcome) => void;
   reject: (e: unknown) => void;
 }
 
@@ -142,7 +141,7 @@ export interface SessionRuntime {
    *  `opts.interrupt` (Phase E B4 forced interrupt-and-redirect): interrupt the current
    *  turn NOW (don't wait for a tool-use boundary) — it settles `cancelled` via the
    *  user-cancel path — then push this prompt as the next turn. */
-  submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<PromptResponse>;
+  submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<TurnOutcome>;
   cancel(): Promise<void>;
   /** Switch the model for subsequent turns (Phase E). Before the first query exists
    *  it is held pending (applied as `options.model` at the first create); with a live
@@ -266,7 +265,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     superseded.resolve({
       stopReason: "cancelled",
       _meta: { claudeCode: { steered: { steered: true, byPromptUuid: superseder.promptUuid } } },
-    } as PromptResponse);
+    });
   }
 
   /** Promote the queue head (a turn that never got its own echo — a local-only
@@ -292,7 +291,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   }
 
   /** Settle the active turn's deferred exactly once, disarm the backstop, drop it. */
-  function settleActive(result: PromptResponse): void {
+  function settleActive(result: TurnOutcome): void {
     const turn = activeTurn;
     if (!turn || turn.settled) {
       return;
@@ -323,11 +322,20 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   }
 
   /** The settle payload for a turn ending at a stream boundary (done): "cancelled"
-   *  if a cancel is pending, else the accumulated outcome the reducer built. */
-  function boundarySettle(): PromptResponse {
+   *  if a cancel is pending, else the accumulated outcome the reducer built. A turn
+   *  reaching this path by construction never saw its own `result` (the result-driven
+   *  settle removes the active turn instantly), so `costUsd`/`numTurns` are legitimately
+   *  ABSENT here — NOT borrowed from a prior turn (that would misattribute cost, the
+   *  round-2 trap). `model` is valid + current-turn-specific from `state.lastAssistantModel`
+   *  (reset per turn by `resetTurnScratch`). */
+  function boundarySettle(): TurnOutcome {
     return cancelled
       ? { stopReason: "cancelled" }
-      : { stopReason: state.stopReason as PromptResponse["stopReason"], usage: toResponseUsage(state.accumulated) };
+      : {
+          stopReason: state.stopReason,
+          usage: toResponseUsage(state.accumulated),
+          model: state.lastAssistantModel,
+        };
   }
 
   /** Record the rich id index live: user entries from the echo (their uuid IS the
@@ -494,8 +502,11 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
             ensureActiveTurn();
             if (activeTurn && !cancelled) {
               settleActive({
-                stopReason: result.settle.stopReason as PromptResponse["stopReason"],
-                usage: result.settle.usage as PromptResponse["usage"],
+                stopReason: result.settle.stopReason,
+                usage: result.settle.usage,
+                costUsd: result.settle.costUsd,
+                model: result.settle.model,
+                numTurns: result.settle.numTurns,
               });
             } else {
               resetTurnScratch(state);
@@ -648,7 +659,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   }
 
   return {
-    async submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<PromptResponse> {
+    async submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<TurnOutcome> {
       if (queryClosed) {
         throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
       }
@@ -705,7 +716,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       };
 
       const turn: Turn = { promptUuid, state: "queued", settled: false, resolve: () => {}, reject: () => {} };
-      const response = new Promise<PromptResponse>((resolve, reject) => {
+      const response = new Promise<TurnOutcome>((resolve, reject) => {
         turn.resolve = resolve;
         turn.reject = reject;
       });
