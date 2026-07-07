@@ -265,6 +265,12 @@ test("archiving a hibernated session emits the terminal, closes its carried SSE 
       // The hibernated entry is gone → a POST no longer reawakens; the session is terminal (409).
       const post = await fetch(`${base}/v1/sessions/${session.id}/events`, { method: "POST", headers: H, body: JSON.stringify({ events: [{ type: "user.message", content: "hi" }] }) });
       expect(post.status).toBe(409);
+
+      // Final-review M1: terminating FROM hibernation clears the stale hibernate marker — the terminated
+      // session must NOT show terminated + hibernated:true together.
+      const term = await (await fetch(`${base}/v1/sessions/${session.id}`, { headers: H })).json();
+      expect(term.status).toBe("terminated");
+      expect(JSON.parse(term.metadata["ma:runtime"]).hibernated).toBeUndefined();
     } finally {
       server.stop(true);
     }

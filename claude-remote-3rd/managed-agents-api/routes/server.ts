@@ -240,8 +240,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       if (redisOn()) void unmarkLive(id);
     }
     clearIdle(id);
-    const s = store.getSession(id);
+    const s0 = store.getSession(id);
+    // Clear any stale hibernate marker on terminate (final-review M1): a session terminated FROM hibernation
+    // (TTL sweep / archive / MA_HIBERNATE=0 reclaim) must not show `terminated` alongside a lingering
+    // `ma:runtime.hibernated=true`. Only touch metadata when the flag is actually set — never add a spurious
+    // `ma:runtime` to a session that never carried one (e.g. a bridge/codex session — wire-fidelity).
+    const wasHibernated = s0 ? !!readRuntime(s0).hibernated : false;
+    const s = wasHibernated ? markAwake(s0!) : s0;
     if (s && s.status !== "terminated") { s.status = "terminated"; s.archived_at = s.archived_at ?? now(); store.putSession(s); }
+    else if (s && wasHibernated) { store.putSession(s); } // already terminated but had a stale hibernate flag → persist the cleared marker
     if (redisOn() && s) { // ma:sess mirror: reflect terminated (makeSink may already have; harmless overwrite)
       const kind = (store.getEnv(s.environment_id)?.config as { type?: string } | null)?.type === "bridge" ? "bridge" : "cloud";
       void writeSessRecord(id, sessRecord(s, kind));
@@ -935,11 +942,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // concurrent inbounds can't double-spawn. Then fall through: live.get now returns the fresh cloud
       // entry → deliver normally (no 404/409).
       //   The `reconcileResumable` branch (persisted hibernated flag + claude_session_id, no in-memory
-      // entry) is the CROSS-RESTART path — FORWARD-WIRED for Task 4. It is dormant today: reconcileOnBoot
-      // (core/reconcile.ts, run at boot) still flips every non-terminal cloud orphan to `terminated`, so a
-      // hibernated session that survived a restart is already terminated → the 409 guard above fires first.
-      // Task 4 makes reconcileOnBoot hibernation-aware (preserve the flag + wire status idle), which
-      // activates this branch. Kept here (brief deliverable C) so Task 4 only touches reconcile.
+      // entry) is the CROSS-RESTART path and is ACTIVE: reconcileOnBoot (core/reconcile.ts, run at boot) is
+      // hibernation-aware — it PRESERVES a resumable cloud orphan as `idle`+`hibernated` (not `terminated`)
+      // when MA_HIBERNATE≠0 — so a hibernated session that survived a restart is NOT terminated, reaches
+      // here on its first post-restart inbound, and reawakens with a fresh subscribers Set (no carried
+      // in-memory Set post-restart). A non-resumable orphan is still terminated → the 409 guard above fires.
       if (!l && s) {
         const hib = hibernated.get(mm[1]);
         const rt = readRuntime(s);
