@@ -8,6 +8,8 @@
 
 **Design — not yet implemented.** This document is the design-of-record for adding **WS and HTTP transports** plus **basic server operation** (bearer auth + per-session isolation) to claude-acp, so the three ACP transports (stdio / ws / http) reach parity. It was rewritten after an independent adversarial review overturned the original "one subprocess per session + ACP proxy" approach — see [§13 Review record](#13-review-record--复审记录).
 
+> **Implementation status (2026-07-07):** the long-lived-query prerequisite (§0) has SHIPPED. The concrete implementation plan is [`ws-http-server-plan.md`](ws-http-server-plan.md); **server Phase 1 (front-end layer + config) is on `main`**. A plan-review round corrected two design points in this doc — **§5's env-isolation seam** (it is the long-lived `CreateQueryParams` path, NOT `RunTurnParams`) and **§8's maxSessions/adopt-lock** (they require a server-level cross-connection `ServerRegistry` injected into the per-connection managers — the "engine unchanged" framing needed this one optional, stdio-inert injection point). See [`ws-http-server-plan.md`](ws-http-server-plan.md) §11 Amendments A/B for the corrected approach; those supersede §5/§8 here where they differ.
+
 **设计阶段,尚未实施。** 本文是为 claude-acp 增加 **WS 与 HTTP 传输** + **基础 server 运维**(bearer 鉴权 + per-session 隔离)的设计依据,使三种 ACP 传输(stdio / ws / http)对等。它在一次独立对抗复审推翻了原"每 session 一子进程 + ACP 代理"方案后重写——见 [§13 复审记录](#13-review-record--复审记录)。
 
 ## 0. Hard prerequisite — long-lived-query B–E / 硬前置
