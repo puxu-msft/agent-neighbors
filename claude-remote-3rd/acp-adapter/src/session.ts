@@ -258,7 +258,17 @@ function createSessionManagerFor(
   /** The per-turn telemetry contexts, keyed by sessionId (HIGH-1): ONE connection serves
    *  many sessions, so the Seam-A decorator selects the active ctx by the frame's
    *  sessionId. Set in `prompt` (Seam B) at onTurnStart; cleared in the finally with an
-   *  identity guard (a concurrent steer may have already replaced it). */
+   *  identity guard (a concurrent steer may have already replaced it).
+   *
+   *  KNOWN LIMITATION (P2 review, structural): under a STEER two prompts run concurrently
+   *  for the SAME sessionId, but this map holds ONE slot per session. From the 2nd prompt's
+   *  onTurnStart onward, the still-live prior turn's egress frames tally into the NEW turn's
+   *  ctx (tools/ttft skew). For a merge-steer this is roughly consistent (claude merges the
+   *  work into the superseder's single result); for a FIFO-sequenced concurrent prompt it
+   *  mis-attributes. It is NOT fixable at Seam A because ACP `SessionUpdate` frames carry no
+   *  turn discriminator (only sessionId) — a turn-accurate tally must be driven from the
+   *  consumer (which knows the active turn). Deferred as future work; current behaviour is
+   *  pinned by a concurrent-same-session test. */
   const activeCtx = new Map<string, TurnContext>();
   /** The connection every egress path uses. When the pipeline has stages it is the
    *  Seam-A decorator; otherwise the raw connection (zero cost). Used everywhere the
@@ -566,21 +576,24 @@ function createSessionManagerFor(
         rewindArmed ? "control" : "prompt",
         isLongLived,
       ); // sync guard set before any await
-      // Seam B (§2): open the per-turn telemetry context BEFORE the turn, register it for
-      // the Seam-A decorator to tally into (keyed by sessionId, HIGH-1), and fire
-      // onTurnStart. Undefined when no pipeline → NO calls (zero behaviour change).
+      // Seam B (§2): the per-turn telemetry context (undefined when no pipeline → NO calls,
+      // zero behaviour change). Declared here so the finally can settle+clear it, but the
+      // registration + onTurnStart happen INSIDE the try (below) so a rejecting onTurnStart
+      // still runs the finally (never leaks the `enter` gate / orphans the ctx — P2 review).
       const ctx = pipeline?.hasStages
         ? pipeline.makeContext({ sessionId: params.sessionId, transport })
         : undefined;
-      if (ctx) {
-        activeCtx.set(params.sessionId, ctx);
-        await pipeline!.onTurnStart(ctx);
-      }
       // The manager-level outcome delivered to onTurnSettle. Assigned on every exit — a
       // normal return sets it from the settle; a throw synthesizes an error outcome
       // (below) so an error turn still produces a telemetry record (R2-1).
       let outcome: TurnOutcome | undefined;
       try {
+        if (ctx) {
+          // Register the ctx for the Seam-A decorator to tally into (keyed by sessionId,
+          // HIGH-1), then fire onTurnStart — inside the try so the finally always runs.
+          activeCtx.set(params.sessionId, ctx);
+          await pipeline!.onTurnStart(ctx);
+        }
         const text = extractPromptText(
           params.prompt as Array<{ type?: string; text?: string }>,
         );
