@@ -35,7 +35,7 @@ Direction for the `codex-subagent` plugin (codex-broker's 4th face, packaged for
 
 ## Priority (review §6, adjusted) / 优先级
 
-1. ~~Verify the review §5 platform premise~~ ✅ **verified YES** (2026-07-07, [`exp/mcp-shared-instance-probe/`](../../exp/mcp-shared-instance-probe/)): main ↔ Task subagent share one session MCP server + Map. **Next: build the `codex-driver` agent face** (persistent-handle re-dispatch for coarse re-steer; bundle P5 token-pressure guidance + a forced-`codex_stop` closeout contract into its prompt).
+1. ~~Verify the review §5 platform premise~~ ✅ **verified YES** (2026-07-07, [`exp/mcp-shared-instance-probe/`](../../exp/mcp-shared-instance-probe/)): main ↔ Task subagent share one session MCP server + Map. **Design refactored into a two-phase spec+plan** ([spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md), [plan](../../claude-remote-3rd/docs/plans/2026-07-07-codex-driver-face-plan.md)) — the driver face turned out to sit on a bigger surface (three identity layers, a shipped `sandbox` no-op correctness/security bug, idle-handle GC, `codex_list`, waitForIdle/watchdog-exemption primitives). **Phase 0** = codex_start capability surface + sandbox fix + codex_list + idle-GC + blocking primitives (core, drift-guarded, benefits direct-drive); **Phase 1** = `codex-driver` agent + `codex_delegate` tool + return/closeout/approval contracts. Adversarially reviewed (2 rounds), awaiting user go-ahead to execute Phase 0.
 2. ~~P3 unattended-handle~~ ✅ shipped (stale-handle watchdog).
 3. ~~P6 leftovers (auth-precheck TTL, RUNTIME-availability error)~~ ✅ shipped (auth TTL + codex-PATH error; RUNTIME self-check ruled out as undetectable).
-4. P5 token-pressure prompt guidance (bundle with the §5 driver agent).
+4. P5 token-pressure prompt guidance (folded into the §5 Phase 1 driver-agent prompt).
