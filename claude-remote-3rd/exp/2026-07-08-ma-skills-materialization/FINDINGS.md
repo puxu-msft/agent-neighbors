@@ -89,3 +89,11 @@ The probe's isolated-config-dir `init` skills list contained the **bundled** ski
 cd managed-agents-api/exp/2026-07-08-ma-skills-materialization   # (or the exp/ path)
 CCM_LIVE=1 bash probe.sh    # billed; prints init skills list, Skill tool-use, PASS/FAIL on the nonce
 ```
+
+---
+
+## §8.c micro-probe — the built-in `Skill` tool survives a narrow `--allowedTools` (billed, 2026-07-08)
+
+[`probe-allowlist.sh`](probe-allowlist.sh) ran the materialized skill under `--permission-mode default` with two allowlists: **A** = `Read Write` (Skill NOT granted), **B** = `Read Write Skill`. **In BOTH runs the `Skill` tool FIRED and the file-only nonce surfaced.** So a materialized skill is INVOCABLE in a narrow-allowlist worker **even when `Skill` is omitted from `--allowedTools`** — unlike S3's A4c finding that MCP custom tools (`mcp__acp-custom__*`) get stripped by a narrow allowlist and need explicit re-granting. The asymmetry is real: `Skill` is a core built-in, not an MCP tool.
+
+**Consequence for the plan (§8.c ANSWERED):** skill *invocation* does NOT require appending `Skill` to the allowlist grant. The plan MAY still append `Skill` defensively (cheap insurance against version drift) but it is not load-bearing. **Separate, still-real caveat:** a doc skill's `scripts/` (e.g. `xlsx`'s python) need their supporting tools — notably **`bash`** — enabled to EXECUTE; a narrow allowlist that omits `bash` loads the skill but blocks its scripts. ma documents this (the operator's allowlist choice), it does NOT auto-grant `bash` (that would over-reach the tools axis).
