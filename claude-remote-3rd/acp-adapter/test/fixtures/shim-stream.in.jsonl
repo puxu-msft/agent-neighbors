@@ -1,0 +1,2 @@
+{"request_id":"r5a9k1qkbb8","type":"control_request","request":{"subtype":"initialize","systemPrompt":[""]}}
+{"type":"user","session_id":"","message":{"role":"user","content":[{"type":"text","text":"Say hi in exactly one word."}]},"parent_tool_use_id":null}

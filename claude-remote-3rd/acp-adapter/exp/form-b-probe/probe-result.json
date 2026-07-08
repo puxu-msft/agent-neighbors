@@ -1,0 +1,43 @@
+{
+  "spawnCalls": [
+    {
+      "command": "/home/xp/src/neighbors/claude-remote-3rd/acp-adapter/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude",
+      "args": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-mode",
+        "default"
+      ]
+    }
+  ],
+  "framesOut": 6,
+  "msgTypes": [
+    "system:hook_started",
+    "system:hook_response",
+    "system:init",
+    "assistant",
+    "result"
+  ],
+  "result": "Hi",
+  "gracefulMs": 70.18900001049042,
+  "childExitInfo": {
+    "code": 0,
+    "signal": null
+  },
+  "killCalls": [],
+  "methodsExercised": [
+    "exitCode",
+    "killed",
+    "off:error",
+    "on:error",
+    "on:exit",
+    "once:error",
+    "once:exit",
+    "stdin",
+    "stdout"
+  ],
+  "verdict": "PASS — frames flowed, turn completed, child exited gracefully on stdin EOF (< 2s, no kill)"
+}
