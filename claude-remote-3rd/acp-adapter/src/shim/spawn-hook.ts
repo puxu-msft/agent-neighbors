@@ -59,9 +59,13 @@ export type SpawnImpl = (
 ) => SpawnedChild;
 
 /** Default spawn: the real `node:child_process.spawn`, wrapped so its overloads resolve
- *  cleanly against {@link SpawnImpl}. Default `stdio` is `pipe` for stdin/stdout/stderr,
- *  so `child.stdin`/`child.stdout` are the pipes the taps bridge. */
-const defaultSpawn: SpawnImpl = (command, args, options) => nodeSpawn(command, args, options);
+ *  cleanly against {@link SpawnImpl}. stdin/stdout are `pipe` (the taps bridge them); stderr
+ *  is `inherit` so the real `claude`'s stderr flows to the ENGINE's stderr (never the ACP
+ *  wire). Inheriting stderr is load-bearing: a `pipe`d stderr with NO reader deadlocks the
+ *  turn once `claude` writes >~64KB to it (the SDK omits `--debug-file` when
+ *  `spawnClaudeCodeProcess` is set, so under debug ALL debug output routes to stderr). */
+const defaultSpawn: SpawnImpl = (command, args, options) =>
+  nodeSpawn(command, args, { ...options, stdio: ["pipe", "pipe", "inherit"] });
 
 /**
  * Sanitize the environment handed to the spawned child (§9.4): drop
