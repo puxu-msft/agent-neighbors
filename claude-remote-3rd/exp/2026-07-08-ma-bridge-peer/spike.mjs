@@ -140,7 +140,8 @@ async function main() {
     //                       (the cloud allowlist recipe) and the ingress runs NO auto-approve — proving
     //                       the allowlist alone suppresses the gate (ma-api/spawn-contract owned).
     const useAllowlist = process.env.SPIKE_ALLOWLIST === '1'
-    const caps = useAllowlist ? [] : [toolMitm]
+    // bypass + allowlist both run WITHOUT data-plane auto-approve (the permission comes from the argv, not toolMitm).
+    const caps = (useAllowlist || process.env.SPIKE_BYPASS === '1') ? [] : [toolMitm]
     ingress = startIngress({
       port: DATA_PORT, useTls: true, certDir: CERT_DIR, capabilities: capabilitySet(caps, {}), appendWire,
       onSseOpen: () => ready.resolve(),
@@ -175,10 +176,16 @@ async function main() {
     writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { 'ma-peers': { type: 'http', url: `${base}/mcp` } } }))
 
     // Spawn args: the ccr-ingress contract + --mcp-config (the spike proves a --sdk-url worker honors it).
-    // SPIKE_ALLOWLIST: add the cloud allowlist recipe so the peer tools are callable WITHOUT data-plane auto-approve.
+    //   SPIKE_ALLOWLIST=1: cloud allowlist recipe (--allowedTools mcp__ma-peers__* --strict-mcp-config), no auto-approve.
+    //   SPIKE_BYPASS=1:    --permission-mode bypassPermissions, NO allowlist, no auto-approve — settles whether
+    //                      bypass mode makes the peer NON-SUBSET (its own built-ins callable) + ma-peers callable
+    //                      WITHOUT enumerating tools (the M1 fix candidate: spawn_peer already defaults cloud to bypass).
+    //   default:           data-plane auto-approve (toolMitm).
+    const useBypass = process.env.SPIKE_BYPASS === '1'
     const args = [...spawnArgsFor({ sessionId: SID, sdkUrl }), '--mcp-config', mcpConfigPath]
     if (useAllowlist) args.push('--allowedTools', 'mcp__ma-peers__*', '--strict-mcp-config')
-    console.log(`[b-spike] permission approach: ${useAllowlist ? 'ALLOWLIST (--allowedTools, no auto-approve)' : 'DATA-PLANE auto-approve (toolMitm)'}`)
+    if (useBypass) args.push('--permission-mode', 'bypassPermissions')
+    console.log(`[b-spike] permission approach: ${useBypass ? 'BYPASS (--permission-mode bypassPermissions, no allowlist, no auto-approve)' : useAllowlist ? 'ALLOWLIST (--allowedTools, no auto-approve)' : 'DATA-PLANE auto-approve (toolMitm)'}`)
     const spawnEnv = spawnEnvFor({ caPath: CERT, token: `sk-ant-si-fake-${randomUUID()}`, epoch: 1, ingressBaseUrl: `https://${HOST}:${DATA_PORT}`, configDir: cfgDir, namespace: ns })
     worker = nodeSpawn(CLAUDE, args, { cwd: workerCwd, env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'] })
     worker.on('error', (e) => console.error('[b-spike] worker spawn error:', e.message))
@@ -188,9 +195,14 @@ async function main() {
     console.log('[b-spike] ✓ worker connected; sending the turn')
 
     // ONE turn: exercise the ma-peers MCP client (U1-reach) — SessionStart hook fires at turn start (U3-mesh).
-    await app.fetch(new Request(`http://x/v1/sessions/${SID}/events`, { method: 'POST', headers: H, body: JSON.stringify({ events: [{ type: 'user.message', content: [{ type: 'text', text:
-      `You have MCP tools from a server named "ma-peers". Call the tool named list_sessions ` +
-      `(fully-qualified mcp__ma-peers__list_sessions) with no arguments. After it returns, reply with exactly: DONE` }] }] }) }))
+    // In BYPASS mode ALSO drive a built-in (Bash) to prove the peer is NON-SUBSET (its own tools callable) without
+    // an enumerated allowlist (the M1 fix candidate). A non-ma-peers built-in hanging on can_use_tool = subset.
+    const turnText = useBypass
+      ? `First, use the Bash tool to run: echo SPIKE-BUILTIN-OK. Then call the MCP tool mcp__ma-peers__list_sessions ` +
+        `(no arguments). After both return, reply with exactly: DONE`
+      : `You have MCP tools from a server named "ma-peers". Call the tool named list_sessions ` +
+        `(fully-qualified mcp__ma-peers__list_sessions) with no arguments. After it returns, reply with exactly: DONE`
+    await app.fetch(new Request(`http://x/v1/sessions/${SID}/events`, { method: 'POST', headers: H, body: JSON.stringify({ events: [{ type: 'user.message', content: [{ type: 'text', text: turnText }] }] }) }))
     const res = await Promise.race([result.promise, sleep(120000).then(() => Promise.reject(new Error('no result in 120s')))])
     await sleep(300)
 

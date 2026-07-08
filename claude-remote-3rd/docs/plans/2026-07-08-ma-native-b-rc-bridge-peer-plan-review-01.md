@@ -28,5 +28,15 @@ Per `record-not-adopted`: every finding + disposition. All ADOPTED (the review w
 - **A-coordination** — Tasks 3.x share `routes/server.ts` with peer A (skills). → Added an explicit Phase-3 coordination gate (send A the regions, confirm zero overlap, filtered-patch if collision).
 - **BP coverage** — the review confirmed every BP1-BP9 mapped, no scope creep; BP10 added for the subset gap.
 
-## Re-review closure (2026-07-08)
-Returned to the SAME reviewer with the revised spec + plan. Outcome recorded below.
+## Re-review closure (2026-07-08) — round 2 findings + resolution
+Returned to the SAME reviewer with the revised spec + plan. It confirmed the BLOCKER + M3/M4/A1/A2/Q4 AGREED-RESOLVED, but found **two must-fix items** the revisions left/introduced — both correct, both adopted:
+
+- **M1 residual (subset peer) — the sharpest finding.** Forcing the bridge peer into `allowlist` mode + an auto-minted `tools:[]` agent → a BARE `mcp__ma-peers__*` allowlist → the peer's OWN Bash/Read HANG (subset, violates §1); `resolveToolFlags` only collects explicitly-enabled tools, so merging doesn't recover claude's default set. → **ADOPTED + SETTLED BY A THIRD BILLED PROBE.** Ran `SPIKE_BYPASS` (~$0.22): `--permission-mode bypassPermissions` (NO allowlist, NO auto-approve) made the worker run BOTH a built-in `Bash` (result surfaced) AND `mcp__ma-peers__list_sessions` — non-subset AND callback-capable, in one flag. This is spawn_peer's cloud DEFAULT ([tools.ts:280](../../managed-agents-api/mcp/tools.ts#L280)). **The whole `allowlist`-mode pin + `--allowedTools` CSV machinery is REVERSED**: bridge peer now uses `isolated` mode (mesh dir) + `bypassPermissions` (gate). Simpler + more correct. Spec §4.1a/§4.3/§4.4/BP4/BP10/Q2/Q3 + plan Tasks 1.1/2.1/2.2/3.0-3.1/3.2 all revised; the `allowedTools` field DROPPED, `permissionMode` field added.
+- **M2 field-set inconsistency (must-fix).** BP3 + Task 2.1 omitted `configDir` (+ `allowedTools`) while §4.3/Task 2.2 required them → the Phase-2→3 seam breaks, BP4 unsatisfiable. → **ADOPTED.** Reconciled the FULL canonical set `{workerToken, mcpUrl, parent, treeId, depth, cwd, configDir, permissionMode, mcpConfig}` at EVERY seam (BP3, Task 2.1, Task 2.2, Task 3.2).
+- **3.0/3.1 ordering (should-fix).** 3.0's "token minted" assertion depends on 3.1's gate re-scope → red at 3.0's commit. → **ADOPTED.** Merged Task 3.0+3.1 (ship together, split into two pathspec commits sharing one green suite).
+- Plus adopted: pre-existing config-dir leak note (ADR should name it — bridge peer never hibernates so its id-keyed isolated dir is never swept, same posture cloud has for never-hibernated sessions), Task 3.3 `markHibernated`/`markAwake` (not `markLive`) precision.
+
+All resolved via a third billed probe + targeted revisions. Second closure re-review recorded below.
+
+## Second closure re-review (2026-07-08)
+Outcome recorded after the reviewer re-checks the bypass-based revisions.
