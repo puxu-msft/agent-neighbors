@@ -91,11 +91,14 @@ function intEnv(v: string | undefined, def: number): number {
  *  `skill_id`; custom = the source basename), so a value like `"../../../x"`, `"."`, `".."`, or one carrying
  *  a path separator would normalize OUTSIDE `<configDir>/skills` and turn the clear-before-write `rmSync`
  *  into an arbitrary-path delete. Returns the name iff safe, else `undefined` (→ honest `skill-invalid-name`).
- *  Rejects: empty, `.`/`..`, or anything containing `/` or `\` (the latter for cross-platform safety). */
+ *  Rejects: empty, `.`/`..`, anything containing `/` or `\` (cross-platform), or any C0 control char / NUL
+ *  byte (which pass the separator checks but throw ERR_INVALID_ARG_VALUE deep inside mkdirSync/cpSync). */
 export function sanitizeSkillDir(name: string): string | undefined {
   if (name.length === 0) return undefined;
   if (name === "." || name === "..") return undefined;
   if (name.includes("/") || name.includes("\\")) return undefined;
+  // eslint-disable-next-line no-control-regex -- intentional: NUL/C0 chars are the exact fs-throw vector.
+  if (/[\x00-\x1f]/.test(name)) return undefined;
   return name;
 }
 
@@ -219,18 +222,26 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
     if (!source || !existsSync(join(source, "SKILL.md"))) { note("skill-unresolved", { ref }); return; }
     // Collision: this `<directory>` was already written this pass → first-wins, surface + skip (SK7).
     if (claimed.has(directory)) { note("skill-collision", { directory }); return; }
-    // Copy-bound pre-scan (the ONLY cap — cpSync has none). The bound is PER-SKILL, not cumulative across the
-    // agent's set (spec §8.e — a deliberate choice: each declared skill's tree is bounded independently).
-    const { files, bytes } = scanTree(source);
-    if (files > maxFiles || bytes > maxBytes) { note("skill-too-large", { directory, files, bytes }); return; }
-    // Clear-before-write: rm ONLY this target (idempotent re-materialization; never other dirs), then copy
-    // the WHOLE tree (SKILL.md + supporting files).
-    const target = join(configDir, "skills", directory);
-    rmSync(target, { recursive: true, force: true });
-    mkdirSync(target, { recursive: true });
-    cpSync(source, target, { recursive: true });
-    claimed.add(directory);
-    materialized.push(directory);
+    // Defense-in-depth (never-throw contract): materialize runs SYNCHRONOUSLY before session.start(), so a
+    // raw fs throw here (EACCES/ENOSPC/ENOTDIR mid-copy, a residual bad path, …) would abort the WHOLE pass
+    // and bubble into the spawn caller. Isolate it per-skill: any residual throw → an honest
+    // skill-write-failed note + skip, so one bad skill never un-materializes its valid siblings.
+    try {
+      // Copy-bound pre-scan (the ONLY cap — cpSync has none). The bound is PER-SKILL, not cumulative across
+      // the agent's set (spec §8.e — a deliberate choice: each declared skill's tree is bounded independently).
+      const { files, bytes } = scanTree(source);
+      if (files > maxFiles || bytes > maxBytes) { note("skill-too-large", { directory, files, bytes }); return; }
+      // Clear-before-write: rm ONLY this target (idempotent re-materialization; never other dirs), then copy
+      // the WHOLE tree (SKILL.md + supporting files).
+      const target = join(configDir, "skills", directory);
+      rmSync(target, { recursive: true, force: true });
+      mkdirSync(target, { recursive: true });
+      cpSync(source, target, { recursive: true });
+      claimed.add(directory);
+      materialized.push(directory);
+    } catch (e) {
+      note("skill-write-failed", { directory, error: String(e) });
+    }
   };
 
   // anthropic arm — `<directory>` = `skill_id`.

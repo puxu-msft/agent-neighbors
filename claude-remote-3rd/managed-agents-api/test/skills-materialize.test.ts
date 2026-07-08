@@ -350,3 +350,63 @@ test("a normal single-segment skill_id still materializes after the sanitize gat
   expect(notes).toEqual([]);
 });
 
+// ─────────────────────────── never-throw contract (control chars + fs-failure isolation) ───────────────────────────
+// materialize runs SYNCHRONOUSLY before session.start() (the double-spawn-guard region), so a raw throw from
+// ONE bad skill would abort the ENTIRE pass (all sibling skills un-materialized) and bubble into the spawn
+// caller. The contract is "never throws / every skip surfaces an onNote" — these oracles enforce it.
+
+test("control-char / null-byte skill names are rejected (skill-invalid-name), no throw, sibling still materializes", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "src"); // resolvable source for the bad names
+  fakeSkill(lib, "good", { body: "SIBLING-OK" });
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  // a null byte and a C0 control char both pass the old sanitize (no `/`,`\`, not `.`/`..`, non-empty)
+  // but throw ERR_INVALID_ARG_VALUE inside mkdirSync/cpSync — must be caught as skill-invalid-name.
+  const refs: ParsedSkillRefs = {
+    anthropic: [{ skill_id: "foo\0bar" }, { skill_id: "ctrl\x01x" }, { skill_id: "good" }],
+    custom: [], invalid: [],
+  };
+
+  let summary: any;
+  expect(() => {
+    summary = materializeSkills({
+      configDir: cfg, isMaDerived: true, refs,
+      resolveAnthropic: (id) => (id === "good" ? join(lib, "good") : join(lib, "src")),
+      resolveCustom: undefined, onNote,
+    });
+  }).not.toThrow(); // the whole pass must NOT bubble a throw
+
+  expect(summary.materialized).toEqual(["good"]); // the valid sibling still landed
+  expect(readFileSync(join(cfg, "skills", "good", "SKILL.md"), "utf8")).toContain("SIBLING-OK");
+  const bad = notes.filter((n) => n.reason === "skill-invalid-name");
+  expect(bad.map((n) => (n.detail as any)?.directory)).toEqual(["foo\0bar", "ctrl\x01x"]);
+});
+
+test("a residual fs throw inside writeOne → skill-write-failed note, pass continues (per-skill isolation)", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "boom");
+  fakeSkill(lib, "good", { body: "STILL-HERE" });
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  // Force a residual fs throw for the skill: make `<cfg>/skills` a FILE, so mkdirSync(`<cfg>/skills/boom`)
+  // (and the rmSync before it) throw ENOTDIR from inside writeOne — the try/catch must convert that into a
+  // skill-write-failed note rather than letting it bubble out of materializeSkills.
+  mkdirSync(cfg, { recursive: true });
+  writeFileSync(join(cfg, "skills"), "i am a file, not a dir");
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true, refs: anthro("boom"),
+    resolveAnthropic: (id) => join(lib, id), resolveCustom: undefined, onNote,
+  });
+
+  expect(summary.materialized).toEqual([]); // boom failed to write
+  const failed = notes.filter((n) => n.reason === "skill-write-failed");
+  expect(failed.length).toBe(1);
+  expect((failed[0].detail as any)?.directory).toBe("boom");
+  expect(typeof (failed[0].detail as any)?.error).toBe("string"); // the error is surfaced, not swallowed
+});
+
+
