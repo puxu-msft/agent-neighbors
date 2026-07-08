@@ -25,6 +25,12 @@
 //   rm -rf "$ISO"
 //
 // NOT part of CI (real subprocess + credits). Reusable gate tool.
+//
+// CI-GATING CONTRACT: a SKIP also exits 0, so the exit code ALONE is NOT a pass signal —
+// any CI/automation wiring this in MUST gate on stdout containing the literal `SHIM-E2E-OK`
+// (printed only on the all-checks-passed path below). A SKIP prints `SHIM-E2E-SKIP` and a
+// failure prints `SHIM-E2E-FAIL`; neither contains `SHIM-E2E-OK`, so grepping for that
+// marker cannot be masqueraded by a skipped or failed run.
 
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -33,6 +39,9 @@ import { join } from "node:path";
 
 const LIVE = process.argv.includes("--live") || process.env.RC_E2E_BILL === "1";
 if (!LIVE) {
+  // Exits 0 (so a manual run isn't a "failure"), but prints SHIM-E2E-SKIP — NOT
+  // SHIM-E2E-OK. CI must gate on the SHIM-E2E-OK marker, never on the exit code (see the
+  // CI-GATING CONTRACT in the header): a skip must never masquerade as a pass.
   console.log(
     "SHIM-E2E-SKIP — billed real-claude gate; re-run with --live or RC_E2E_BILL=1 (needs a logged-in claude).",
   );
