@@ -225,6 +225,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // Read at decision time (not build) so it can gate per-decision without a rebuild. Hoisted above
   // reconcile so boot reconciliation is hibernation-aware (preserves resumable cloud orphans as idle).
   const hibernateEnabled = () => { const v = process.env.MA_HIBERNATE; return v !== "0" && v !== "false"; };
+  // Spec skills-for-bridge — the operator-asserted "the bridge data-plane worker shares ma-api's filesystem"
+  // posture switch. Default OFF (opt-IN): materializing into a bridge worker's ma-derived config_dir is only
+  // visible when the fs is shared, and MA cannot INFER that (it only sees a local path) → require an explicit
+  // assertion. Truthy = set to a non-empty value other than "0"/"false". Read at decision time (not build).
+  const bridgeSharedFs = () => { const v = process.env.MA_BRIDGE_SHARED_FS; return v != null && v !== "" && v !== "0" && v !== "false"; };
   // Boot reconciliation (P0-3): orphaned cloud sessions reloaded from disk have no live child;
   // close them honestly so a reconnecting client sees a terminal state, not an un-driveable 404.
   // S2 #5: when hibernate is on, a resumable cloud orphan (persisted claude_session_id) is PRESERVED
@@ -1044,6 +1049,35 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const envType = (env.config as { type?: string } | null)?.type;
     if (envType === "bridge") {
       if (!opts.engine) return { ok: false, status: 400, type: "invalid_request_error", message: "bridge environment requires an injected rc-bridge engine" };
+      // Spec skills-for-bridge (SHARED-FS slice) — materialize the agent's declared `skills` for the bridge
+      // data-plane worker, SYNCHRONOUSLY BEFORE driver.start()/enqueueWork (mirroring cloud's pre-session.start
+      // invariant, so the worker sees skills the moment it polls; no await straddles the live-map read). B Task
+      // 3.2 threads `workerConfigDir` onto the work item → the worker's CLAUDE_CONFIG_DIR, so materializing into
+      // that same ma-derived isolated dir is visible to the worker IFF the operator asserts the data-plane
+      // shares ma-api's filesystem. MA cannot INFER that (it only sees a local path) → it is an explicit
+      // operator-asserted posture `MA_BRIDGE_SHARED_FS`, default OFF. PURE-ADDITIVE — touches neither B's token
+      // mint / ma:runtime / identity nor driver.start. Phase 2 (NOT-SHARED-FS tree-shipping) is DEFERRED.
+      if (bridgeSharedFs() && workerConfigDir != null) {
+        // Asserted shared-fs + an ma-derived config_dir → materialize identically to cloud (same helper).
+        materializeSessionSkills({ id, configDir: workerConfigDir, agentSnapshot });
+      } else {
+        // Not asserted (or no config_dir) — do NOT write to a maybe-invisible dir. Honest-defer: iff the agent
+        // DECLARED ≥1 (anthropic+custom) skill, surface the ONLY producer that detects the not-shared/not-
+        // asserted case (making the honest-defer REAL + testable). Gate on a non-empty parseSkillRefs set
+        // (mirroring materializeSkills's declared===0 early-return) so an EMPTY-skills bridge session stays
+        // byte-equivalent — no spurious notice where today it is silent.
+        const bridgeSkillRefs = parseSkillRefs(agentSnapshot.skills);
+        if (bridgeSkillRefs.anthropic.length + bridgeSkillRefs.custom.length > 0) {
+          emit(id, {
+            ...sessionNotice("skill", {
+              reason: "bridge-skills-not-materialized",
+              detail: { reason: "shared-fs not asserted (set MA_BRIDGE_SHARED_FS) or use Phase-2 shipping", count: bridgeSkillRefs.anthropic.length + bridgeSkillRefs.custom.length },
+            }),
+            id: ids("sevt"),
+            processed_at: now(),
+          });
+        }
+      }
       const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
       // S5 B (§4.3) — a CALLBACK-CAPABLE bridge peer rides the full ma-peers identity payload on its work item
       // so rc-bridge's /work/poll (spawnFieldsFor) + the orchestrator thread it into the out-of-process
