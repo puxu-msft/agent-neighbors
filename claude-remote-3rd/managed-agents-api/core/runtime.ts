@@ -56,6 +56,16 @@ export function markAwake(obj: SessionObj): SessionObj {
   return writeRuntime(obj, rest);
 }
 
+/** S5 B (§4.2a) — reconcile a bridge worker's self-assigned claude session-id into ma:runtime, FIRST-NON-NULL
+ *  WINS: writes `claudeSessionId` only when the current value is null/absent, so a second (or different) init
+ *  never overwrites the first (BP9 idempotence). Returns the SAME object reference when already set (a no-op the
+ *  caller can detect by identity) or a NEW object with the id written (immutable, value stays a JSON string). */
+export function reconcileClaudeSessionId(obj: SessionObj, claudeSessionId: string): SessionObj {
+  const rt = readRuntime(obj);
+  if (rt.claude_session_id) return obj; // first-non-null wins — never overwrite a reconciled id
+  return writeRuntime(obj, { ...rt, claude_session_id: claudeSessionId });
+}
+
 /** Re-stringify a Runtime back under metadata["ma:runtime"], returning a NEW SessionObj (immutable). */
 function writeRuntime(obj: SessionObj, rt: Runtime): SessionObj {
   return { ...obj, metadata: { ...obj.metadata, "ma:runtime": JSON.stringify(rt) } };

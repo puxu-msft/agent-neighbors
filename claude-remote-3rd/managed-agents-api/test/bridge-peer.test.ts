@@ -163,6 +163,57 @@ test("cross-component contract: ma-api's enqueued bridge identity keys equal rc-
   });
 }, 15000);
 
+test("BP9: a bridge worker's system/init session_id reconciles into ma:runtime.claude_session_id (first-non-null wins, never-init keeps null)", async () => {
+  await withConfigMode("inherit", async () => {
+    const engine = spyEngine();
+    const { app, server, base } = await startBackend("b-reconcile", { engine });
+    const { client } = await connect(base, "spawner");
+    try {
+      const out = await callJson(client, "spawn_peer", { backend: "bridge" });
+      const id = out.session_id as string;
+
+      // At create, the bridge worker has not self-assigned its claude sid yet → ma:runtime holds null.
+      const rt0 = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string);
+      expect(rt0.claude_session_id).toBeNull();
+
+      // Feed the worker's outbound batch carrying a system/init line (the shape ccr-ingress parses) → the
+      // worker's self-assigned claude sid reconciles into ma:runtime (BP9).
+      app.ingestWorkerEvent(id, { events: [{ payload: { type: "system", subtype: "init", session_id: "claude-abc-123" } }] });
+      const rt1 = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string);
+      expect(rt1.claude_session_id).toBe("claude-abc-123");
+
+      // Idempotent — a second/different init does NOT overwrite (first-non-null wins).
+      app.ingestWorkerEvent(id, { events: [{ payload: { type: "system", subtype: "init", session_id: "claude-DIFFERENT" } }] });
+      const rt2 = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string);
+      expect(rt2.claude_session_id).toBe("claude-abc-123");
+    } finally {
+      await client.close();
+      await app.shutdown();
+      server.stop(true);
+    }
+  });
+}, 15000);
+
+test("a bridge session whose worker never emits system/init keeps claude_session_id null", async () => {
+  await withConfigMode("inherit", async () => {
+    const engine = spyEngine();
+    const { app, server, base } = await startBackend("b-noinit", { engine });
+    const { client } = await connect(base, "spawner");
+    try {
+      const out = await callJson(client, "spawn_peer", { backend: "bridge" });
+      const id = out.session_id as string;
+      // A non-init worker batch (e.g. an assistant chunk) must NOT invent a claude sid.
+      app.ingestWorkerEvent(id, { events: [{ payload: { type: "assistant", message: { content: [] } } as any }] });
+      const rt = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string);
+      expect(rt.claude_session_id).toBeNull();
+    } finally {
+      await client.close();
+      await app.shutdown();
+      server.stop(true);
+    }
+  });
+}, 15000);
+
 test("spawn_peer {backend:'bridge'} with NO injected engine is a clean denial — no session, no quota leak", async () => {
   const { app, server, base } = await startBackend("b-bridge-noengine"); // no engine
   const { client } = await connect(base, "spawner");

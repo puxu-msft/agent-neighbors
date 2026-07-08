@@ -6,7 +6,7 @@ import { makeIdGen } from "../core/ids";
 import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
-import { readRuntime, markHibernated, markAwake } from "../core/runtime";
+import { readRuntime, markHibernated, markAwake, reconcileClaudeSessionId } from "../core/runtime";
 import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic, makeCustomResolver, MA_SKILL_MAX_BYTES_DEFAULT } from "../core/skills";
 import { parseSkillUpload, type UploadFile, type SkillVersionObj } from "../core/skills-store";
 import { ApiError } from "../core/errors";
@@ -1600,7 +1600,24 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // worker outbound batch (as parsed by ccr-ingress) back in, so it surfaces as MA events.
   const ingestWorkerEvent = (sessionId: string, parsed: { events?: Array<{ payload?: { type: string } & Record<string, any> }> }) => {
     const l = live.get(sessionId);
-    if (l?.kind === "bridge") l.driver.handleWorkerEvent(parsed);
+    if (l?.kind !== "bridge") return;
+    // S5 B (§4.2a) — reconcile the worker's SELF-ASSIGNED claude session-id (data-plane-side; ma:runtime held
+    // null at create) from its `system/init` line into ma:runtime.claude_session_id (BP9). Done HERE (not in
+    // the pure bridge-driver) because this seam has the sessionId + store scope. First-non-null wins. The store
+    // ALIASES the SessionObj (getSession returns the same ref sinkFor mutates), so writing the reconciled
+    // metadata onto that ref in place makes it durable AND visible to sinkFor's later status putSessions.
+    for (const ev of parsed?.events ?? []) {
+      const p = ev?.payload;
+      if (p?.type === "system" && p.subtype === "init" && typeof p.session_id === "string") {
+        const obj = store.getSession(sessionId);
+        if (obj) {
+          const reconciled = reconcileClaudeSessionId(obj, p.session_id);
+          if (reconciled !== obj) { obj.metadata = reconciled.metadata; store.putSession(obj); } // in-place on the shared ref
+        }
+        break; // first init in the batch wins
+      }
+    }
+    l.driver.handleWorkerEvent(parsed);
   };
 
   // Graceful-shutdown hook: stop in-proc cloud Sessions (kills their claude child) and close SSE
