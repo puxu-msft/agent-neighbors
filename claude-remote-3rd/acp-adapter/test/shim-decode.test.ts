@@ -7,6 +7,15 @@ describe("classifyFrame — metadata-only frame classification (§8)", () => {
     expect(f).toEqual({ type: "system", subtype: "init", build: "2.1.9" });
   });
 
+  it("normalizes a decorated claude_code_version to the bare triple (parseClaudeVersion)", () => {
+    const f = classifyFrame({
+      type: "system",
+      subtype: "init",
+      claude_code_version: "2.1.175 (Claude Code)",
+    });
+    expect(f.build).toBe("2.1.175");
+  });
+
   it("lifts a control_request's request_id into correlationId", () => {
     const f = classifyFrame({ type: "control_request", request_id: "r1" });
     expect(f.type).toBe("control_request");
@@ -76,7 +85,10 @@ describe("FrameSplitter — partial-line-safe ndjson framing FOR DECORATION ONLY
   it("handles a multi-byte UTF-8 char split across a chunk boundary", () => {
     const s = new FrameSplitter();
     const full = Buffer.from('{"e":"é"}\n', "utf8");
-    const cut = 8; // slice mid-way through the 2-byte é
+    // é is 0xC3 0xA9 at bytes 6-7; cut=7 splits BETWEEN its two bytes (true mid-char),
+    // so a naive per-chunk toString() would yield mojibake and fail — this pins the
+    // StringDecoder, which is the only reason FrameSplitter buffers bytes.
+    const cut = 7;
     expect(s.push(full.subarray(0, cut))).toEqual([]);
     const out = s.push(full.subarray(cut));
     expect(out).toEqual([{ line: '{"e":"é"}', obj: { e: "é" } }]);

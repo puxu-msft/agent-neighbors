@@ -8,7 +8,7 @@
  */
 
 import { StringDecoder } from "node:string_decoder";
-import { claudeBuildFromInit } from "../version.ts";
+import { claudeBuildFromInit, parseClaudeVersion } from "../version.ts";
 
 /** The metadata lifted off one stream-json frame — a closed set of routing primitives. */
 export interface DecodedFrame {
@@ -52,7 +52,12 @@ export function classifyFrame(obj: unknown): DecodedFrame {
     frame.correlationId = correlationId;
   }
   if (type === "system" && subtype === "init") {
-    const build = claudeBuildFromInit(obj);
+    // Reuse BOTH version.ts helpers: `claudeBuildFromInit` reads the raw
+    // `claude_code_version`, `parseClaudeVersion` normalizes it to the bare semver
+    // triple — so a decorated value ("2.1.175 (Claude Code)") still matches what
+    // `isBuildDrift` compares against `FIXTURE_CLAUDE_BUILD` (§8).
+    const rawBuild = claudeBuildFromInit(obj);
+    const build = rawBuild !== undefined ? parseClaudeVersion(rawBuild) : undefined;
     if (build !== undefined) {
       frame.build = build;
     }
@@ -73,7 +78,8 @@ export interface SplitLine {
  * holds any trailing partial for the next push. A line that fails `JSON.parse` yields
  * `obj: undefined` — it NEVER throws to the caller (fail-open decoration). Blank /
  * whitespace-only lines are skipped. The raw wire bytes are forwarded elsewhere; nothing
- * here is ever used to rebuild the stream.
+ * here is ever used to rebuild the stream. (No EOF flush of the decoder — a truncated
+ * trailing multibyte at true stream end is dropped, which is harmless for decoration.)
  */
 export class FrameSplitter {
   private buf = "";
