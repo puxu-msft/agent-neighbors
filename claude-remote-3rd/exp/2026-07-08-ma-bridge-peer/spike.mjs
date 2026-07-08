@@ -133,8 +133,16 @@ async function main() {
     app.mcp.observeToolCalls((caller, toolName) => { toolCallsSeen.push({ caller, toolName }) })
 
     // ── ccr-ingress (TLS data plane); worker outbound batch → app.ingestWorkerEvent.
+    // PERMISSION APPROACH (spike variant, settling BLOCKER-2). Two ways to make the worker's peer-tool
+    // call not hang on a can_use_tool gate over the ccr-ingress data plane:
+    //   default:            the ingress auto-approves via toolMitm (CCR_AUTO_APPROVE) — data-plane owned.
+    //   SPIKE_ALLOWLIST=1:  the spawn argv carries --allowedTools mcp__ma-peers__* --strict-mcp-config
+    //                       (the cloud allowlist recipe) and the ingress runs NO auto-approve — proving
+    //                       the allowlist alone suppresses the gate (ma-api/spawn-contract owned).
+    const useAllowlist = process.env.SPIKE_ALLOWLIST === '1'
+    const caps = useAllowlist ? [] : [toolMitm]
     ingress = startIngress({
-      port: DATA_PORT, useTls: true, certDir: CERT_DIR, capabilities: capabilitySet([toolMitm], {}), appendWire,
+      port: DATA_PORT, useTls: true, certDir: CERT_DIR, capabilities: capabilitySet(caps, {}), appendWire,
       onSseOpen: () => ready.resolve(),
       onWorkerEvent: (parsed) => {
         if (SID) app.ingestWorkerEvent(SID, parsed)
@@ -167,7 +175,10 @@ async function main() {
     writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { 'ma-peers': { type: 'http', url: `${base}/mcp` } } }))
 
     // Spawn args: the ccr-ingress contract + --mcp-config (the spike proves a --sdk-url worker honors it).
+    // SPIKE_ALLOWLIST: add the cloud allowlist recipe so the peer tools are callable WITHOUT data-plane auto-approve.
     const args = [...spawnArgsFor({ sessionId: SID, sdkUrl }), '--mcp-config', mcpConfigPath]
+    if (useAllowlist) args.push('--allowedTools', 'mcp__ma-peers__*', '--strict-mcp-config')
+    console.log(`[b-spike] permission approach: ${useAllowlist ? 'ALLOWLIST (--allowedTools, no auto-approve)' : 'DATA-PLANE auto-approve (toolMitm)'}`)
     const spawnEnv = spawnEnvFor({ caPath: CERT, token: `sk-ant-si-fake-${randomUUID()}`, epoch: 1, ingressBaseUrl: `https://${HOST}:${DATA_PORT}`, configDir: cfgDir, namespace: ns })
     worker = nodeSpawn(CLAUDE, args, { cwd: workerCwd, env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'] })
     worker.on('error', (e) => console.error('[b-spike] worker spawn error:', e.message))
