@@ -33,7 +33,7 @@ const usage = decodeUsageMeta(frame);       // { final, model, total_cost_usd?, 
 const line = summarizeTurn(framesThisTurn); // "usage(final) … cost $0.0216 · standard/global · models: …"
 ```
 
-**See also / 参见:** field-by-field schema — [`../meta-schema-reference.md`](../meta-schema-reference.md) (§ Usage / cost); the encoding rationale (why Tier-2 dual-fill) — [`../enrichment-encoding.md`](../enrichment-encoding.md).
+**See also / 参见:** field-by-field schema — [`meta-schema.md`](meta-schema.md) (§ Usage / cost); the encoding rationale (why Tier-2 dual-fill) — [`../enrichment-encoding.md`](../enrichment-encoding.md).
 
 ## 2. Event / tool / data-loss fidelity recovered / 恢复的事件、工具与数据丢失保真
 
@@ -59,7 +59,7 @@ const c   = decodeContentMeta(frame);            // structured tool result | und
 const body = c && contentResultText(c);          // pull the text body out of a known tool
 ```
 
-**See also / 参见:** [`../meta-schema-reference.md`](../meta-schema-reference.md) (§ Events, § Tools, § Structured tool content, § Native ContentBlocks); the tiered scheme + its losses — [`../enrichment-encoding.md`](../enrichment-encoding.md).
+**See also / 参见:** [`meta-schema.md`](meta-schema.md) (§ Events, § Tools, § Structured tool content, § Native ContentBlocks); the tiered scheme + its losses — [`../enrichment-encoding.md`](../enrichment-encoding.md).
 
 ## 3. Steering · setModel · forced interrupt / 引导 · 切模型 · 强制中断
 
@@ -109,7 +109,7 @@ Capabilities advertised in `initialize`: `loadSession: true`, `sessionCapabiliti
 
 `initialize` 广告的能力:`loadSession: true`、`sessionCapabilities: { fork: {}, resume: {} }`、`_meta.claudeCode.enhanced.rewind: true`。客户端请求类型用 `ClaudeRequestMeta` / `ClaudeRewindRequest`(包已导出)解码。文件状态 rewind(`rewindFiles: true`)推迟。
 
-**See also / 参见:** the as-built reference (loadSession replay, R1 id unification, deferred file rewind) — [`../gap-8-rewind-fork.md`](../gap-8-rewind-fork.md); the request-side `_meta` schema — [`../meta-schema-reference.md`](../meta-schema-reference.md) (§ Session rewind).
+**See also / 参见:** the as-built reference (loadSession replay, R1 id unification, deferred file rewind) — [`../gap-8-rewind-fork.md`](../gap-8-rewind-fork.md); the request-side `_meta` schema — [`meta-schema.md`](meta-schema.md) (§ Session rewind).
 
 ## 5. `_meta.claudeCode` extras, the reference helper & neutral compatibility / `_meta` 扩展、参考辅助库与中立兼容性
 
@@ -135,10 +135,10 @@ import {
 
 **中立客户端兼容性与漂移。** 中立兼容性是一条**硬不变量**:每个标准 ACP 字段自身都正确,所有额外信息只存放在 `_meta.claudeCode` / `_claude/event` 之下,一个把 `_meta` 剥光的客户端仍得到自洽、完整的 ACP(由 `test/neutral-compat.test.ts` 证明)。*fork* 映射的代价是**跟踪上游的税**:映射被钉在某个 `claude` 构建(`FIXTURE_CLAUDE_BUILD`)上;智能体从 `system:init` 探测运行时构建,若不同则向 stderr 打一行**漂移警告**。每个构建的再验证是维护者任务(golden-fixture「漂移套件」)。
 
-**See also / 参见:** the full enrichment contract — [`../meta-schema-reference.md`](../meta-schema-reference.md); the 6-tier encoding rule + honest loss account — [`../enrichment-encoding.md`](../enrichment-encoding.md); operating-side concerns — [Security & operations](security-and-operations.md).
+**See also / 参见:** the full enrichment contract — [`meta-schema.md`](meta-schema.md); the 6-tier encoding rule + honest loss account — [`../enrichment-encoding.md`](../enrichment-encoding.md); operating-side concerns — [Security & operations](security-and-operations.md).
 
 ## See also / 参见
 
 - **Sibling feature pages:** [Web search](web-search.md) · [Below-SDK tap (Form-B shim)](below-sdk-tap.md) · [Telemetry](telemetry.md)
-- **Design docs (authoritative):** [`../meta-schema-reference.md`](../meta-schema-reference.md) · [`../enrichment-encoding.md`](../enrichment-encoding.md) · [`../steering-setmodel-as-built.md`](../steering-setmodel-as-built.md) · [`../gap-8-rewind-fork.md`](../gap-8-rewind-fork.md)
+- **Design docs (authoritative):** [`meta-schema.md`](meta-schema.md) · [`../enrichment-encoding.md`](../enrichment-encoding.md) · [`../steering-setmodel-as-built.md`](../steering-setmodel-as-built.md) · [`../gap-8-rewind-fork.md`](../gap-8-rewind-fork.md)
 - **Env reference:** [Configuration reference](configuration.md) — the complete grouped `CLAUDE_ACP_*` table.

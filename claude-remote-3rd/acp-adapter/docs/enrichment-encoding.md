@@ -6,6 +6,8 @@ an honest account of what is lost or traded off. Concrete field names are PoC-co
 ([`../poc/RESULTS.md`](../poc/RESULTS.md)) / ACP-spec-confirmed
 ([`../../../exp/cc-internals/reports/acp-relationship.md`](../../../exp/cc-internals/reports/acp-relationship.md)).
 
+> **For how to consume enrichment as a client, see the usage guide → [`guide/capabilities.md`](guide/capabilities.md) + [`guide/meta-schema.md`](guide/meta-schema.md); this doc is the encoding rationale/tradeoffs.** / 作为客户端如何消费增强,见用法指南 → [`guide/capabilities.md`](guide/capabilities.md) + [`guide/meta-schema.md`](guide/meta-schema.md);本文是编码方案的取舍与理由。
+
 ## The core problem
 
 ACP is a **fixed, vendor-neutral, editor-facing** vocabulary: a closed set of `session/update`
