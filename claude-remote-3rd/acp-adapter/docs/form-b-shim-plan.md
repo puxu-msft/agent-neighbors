@@ -304,3 +304,11 @@ SIGTERM/SIGKILL. T5 (config "property" was one sample) → table-driven adversar
 `claude` for resolution, unique sentinels, behavioral operator-lock (evil never called), marker-not-timing for
 abort, injectable `spawnImpl` seam, `process.execPath` not `'node'`, always-present E2E frame, deep-equal
 intercept fence, durable probe findings. Bun harness capabilities verified sufficient (no platform blocker).
+
+## Deferred follow-ups (post-SHIP 2026-07-08 — recorded, not cut)
+
+Ruled ACCEPTABLE-FOLLOWUP by the final whole-branch review; none block SHIP:
+- **node-runnable bundled `.mjs` shim entry** for node-only foreign adapters (design §11). Current `bun` shebang suffices (project runs on Bun); only needed if a node-only foreign adapter must point `CLAUDE_CODE_EXECUTABLE` at us.
+- **operator-lock strip is a forward contract** — inert today (`local-sdk.ts` passes `clientMeta: undefined`; no client-options surface wired). When a per-session `_meta.claudeCode.options` surface is ever wired, it MUST route strip→merge→operator-last through `shimQueryOptions` (already tested).
+- **capture-file durability/lifecycle**: hybrid registers a process-exit `sink.close()` (final fsync); a fuller disposal seam through session-manager teardown is only needed if a multi-connection daemon ever becomes viable (currently ruled architecturally infeasible).
+- **Minor test/cosmetic**: dedicated short-write unit test for `emit.ts` writeLine; `fake-claude.mjs` SIGHUP handler (test-double only); dedup `sanitizeChildEnv`/`seqSource`/`warnCapture` across main/spawn-hook/wire; `record.ts` pick-loop DRY; `flush`/`close` `dead` short-circuit.
