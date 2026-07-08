@@ -85,6 +85,17 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   };
 }
 
+// Wrap a paged slice into the SDK `PageCursor` envelope `{ data, next_page }` (core/pagination.d.ts
+// `PageCursorResponse`). `next_page` is the OPAQUE cursor the SDK echoes back as `?page=` — we encode it as
+// the NEXT page index (the `paging()` helper parses `?page` as that same numeric offset, so it round-trips).
+// Emit a cursor iff the slice FILLED the page (length === limit ⇒ maybe more); a short/empty slice ⇒ null
+// (last page). Infinite-loop-proof: the SDK `PageCursor` stops on `next_page===null` OR an empty page
+// (`pagination.mjs` hasNextPage() is false on `!items.length`), so an over-emitted cursor at an exact-multiple
+// boundary costs at most one wasted fetch. Applied identically at all five GET list routes.
+function listEnvelope<T>(items: T[], page: number, limit: number): { data: T[]; next_page: string | null } {
+  return { data: items, next_page: items.length === limit ? String(page + 1) : null };
+}
+
 // Normalize a multipart skills upload (Bun `req.formData()`) into `parseSkillUpload`'s `UploadFile[]` shape.
 // The SDK's `beta.skills` client appends each Uploadable under the `files[]` field with stripFilenames=false
 // (see the SDK `multipartFormRequestOptions(..., false)`), so each File's `.name` carries the in-tree path
@@ -1245,7 +1256,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
 
     if (m === "GET" && p === "/v1/agents") {
-      return Response.json({ data: store.listAgents(paging(url, 100)) });
+      const pg = paging(url, 100);
+      return Response.json(listEnvelope(store.listAgents(pg), pg.page, pg.limit));
     }
 
     if (m === "POST" && p === "/v1/environments") {
@@ -1274,7 +1286,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
 
     if (m === "GET" && p === "/v1/sessions") {
-      return Response.json({ data: store.listSessions(paging(url, 100)) });
+      const pg = paging(url, 100);
+      return Response.json(listEnvelope(store.listSessions(pg), pg.page, pg.limit));
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/archive$/);
@@ -1391,7 +1404,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "GET" && mm) {
-      return Response.json({ data: store.listEvents(mm[1], paging(url, 1000)) });
+      const pg = paging(url, 1000);
+      return Response.json(listEnvelope(store.listEvents(mm[1], pg), pg.page, pg.limit));
     }
 
     // ─────────────── Skills API (SDK `skills-2025-10-02`) — Task 2.2 ───────────────
@@ -1417,7 +1431,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
 
     if (m === "GET" && p === "/v1/skills") {
-      return Response.json({ data: store.skills.listSkills(paging(url, 100)) });
+      const pg = paging(url, 100);
+      return Response.json(listEnvelope(store.skills.listSkills(pg), pg.page, pg.limit));
     }
 
     // Version DOWNLOAD (the SDK's `versions.download` — a distinct `/content` path, NOT the metadata route):
@@ -1459,7 +1474,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     if (m === "GET" && mm) {
       if (!store.skills.getSkill(mm[1])) return ERR(404, "not_found_error", "skill not found");
-      return Response.json({ data: store.skills.listSkillVersions(mm[1]).map(versionWire) });
+      // Was: returned ALL versions unpaged. W2 adds `paging()` + slice (same LIMIT/OFFSET semantics as the
+      // store lists) so this route pages identically and returns the SDK PageCursor `{ data, next_page }`.
+      const pg = paging(url, 100);
+      const all = store.skills.listSkillVersions(mm[1]).map(versionWire);
+      const slice = all.slice(pg.page * pg.limit, pg.page * pg.limit + pg.limit);
+      return Response.json(listEnvelope(slice, pg.page, pg.limit));
     }
 
     // Skill retrieve / delete: /v1/skills/{id}
