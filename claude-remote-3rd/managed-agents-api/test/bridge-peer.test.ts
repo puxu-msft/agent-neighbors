@@ -54,7 +54,9 @@ async function withConfigMode<T>(mode: string, fn: () => Promise<T>): Promise<T>
 }
 
 test("BP1/BP2: spawn_peer {backend:'bridge'} with an injected engine mints a callback-capable bridge session with identity + id-keyed isolated config-dir", async () => {
-  await withConfigMode("isolated", async () => {
+  // Run under the CLOUD default `inherit` to prove the bridge peer pins `isolated` UNCONDITIONALLY, ignoring
+  // the cloud MA_WORKER_CONFIG_MODE knob (§4.1a — a default deployment's bridge spawn just works, no 400).
+  await withConfigMode("inherit", async () => {
     const engine = spyEngine();
     const { app, server, base } = await startBackend("b-bridge-identity", { engine });
     const { client } = await connect(base, "spawner");
@@ -149,35 +151,29 @@ test("BP7: a /v1 bridge create (no sopts) is NON-callback — mints no worker to
     const env = await (await app.fetch(new Request(`${base}/v1/environments`, { method: "POST", body: JSON.stringify({ name: "e", config: { type: "bridge" } }) }))).json() as any;
     const agent = await (await app.fetch(new Request(`${base}/v1/agents`, { method: "POST", body: JSON.stringify({ name: "a", model: "claude-opus-4-8" }) }))).json() as any;
     const sess = await (await app.fetch(new Request(`${base}/v1/sessions`, { method: "POST", body: JSON.stringify({ agent: agent.id, environment_id: env.id }) }))).json() as any;
-    // Non-callback bridge: NO token minted; metadata carries no ma:runtime callback tuple.
+    // Non-callback bridge: NO token minted; metadata carries no ma:runtime tuple at all (a /v1 create with
+    // no metadata → sess.metadata is {} → no "ma:runtime" key). Asserted DIRECTLY (not inside a guard).
     expect(app.mcp.workerTokens.size).toBe(0);
-    const rt = sess.metadata?.["ma:runtime"];
-    // A /v1 bridge create persists caller metadata verbatim (no ma:runtime tuple synthesized).
-    if (typeof rt === "string") {
-      const parsed = JSON.parse(rt);
-      expect(parsed.tree_id).toBeUndefined();
-      expect(parsed.parent).toBeUndefined();
-    }
+    expect(sess.metadata?.["ma:runtime"]).toBeUndefined();
   } finally {
     await app.shutdown();
     server.stop(true);
   }
 }, 15000);
 
-test("a callback-capable bridge peer in 'inherit' config-mode is a create-time error (no isolated dir to seed the mesh)", async () => {
-  await withConfigMode("inherit", async () => {
+test("a callback-capable bridge peer pins isolated even under MA_WORKER_CONFIG_MODE=allowlist (the cloud knob is ignored, never coerced to allowlist)", async () => {
+  await withConfigMode("allowlist", async () => {
     const engine = spyEngine();
-    const { app, server, base } = await startBackend("b-inherit-error", { engine });
+    const { app, server, base } = await startBackend("b-allowlist-ignored", { engine });
     const { client } = await connect(base, "spawner");
     try {
-      const txt = await callText(client, "spawn_peer", { backend: "bridge" });
-      expect(txt).toContain("[spawn_peer failed]");
-      expect(txt.toLowerCase()).toContain("isolated");
-      // Loud failure → no session minted, no token, no quota leak, nothing enqueued.
-      expect(app.store.listSessions({ limit: 100 }).length).toBe(0);
-      expect(app.mcp.workerTokens.size).toBe(0);
-      expect(app.mcp.quota.count()).toBe(0);
-      expect(engine.items.length).toBe(0);
+      const out = await callJson(client, "spawn_peer", { backend: "bridge" });
+      const sess = app.store.getSession(out.session_id as string)!;
+      const rt = JSON.parse(sess.metadata!["ma:runtime"] as string);
+      // The bridge peer is permissive via bypassPermissions — NEVER allowlist-restricted (§4.4). The cloud
+      // knob's "allowlist" value must not leak into the bridge peer's mode.
+      expect(rt.mode).toBe("isolated");
+      expect(existsSync(rt.config_dir)).toBe(true);
     } finally {
       await client.close();
       await app.shutdown();

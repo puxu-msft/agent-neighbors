@@ -942,19 +942,17 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     // Both referential-integrity checks have passed; only now mint the session id.
     const id = ids("session");
-    // S5 B (§4.1a) — a callback-capable bridge peer runs ISOLATED config-mode: a persistent per-session
+    // S5 B (§4.1a) — a callback-capable bridge peer ALWAYS runs ISOLATED config-mode: a persistent per-session
     // CLAUDE_CONFIG_DIR (for intercom-mesh membership + no permissive-inherit wedge), NO allowlist flags (the
-    // data-plane gate is handled by bypassPermissions, not an allowlist). Keyed on the ma `id` — the bridge
-    // worker self-assigns its own claude sid data-plane-side, so there is no claude sid to key on at create.
-    // `inherit` is INCOMPATIBLE (no isolated dir to seed the mesh into) → a LOUD create-time error, never a
-    // silent wedge-prone inherit peer; `allowlist` coerces to `isolated` (the bridge peer is permissive via
-    // bypass, not allowlist-restricted — §4.4). Resolved AFTER id-mint (cloud's dir was keyed pre-id above).
+    // data-plane gate is handled by bypassPermissions, not an allowlist). Pinned UNCONDITIONALLY, IGNORING the
+    // cloud-worker MA_WORKER_CONFIG_MODE knob (which governs in-proc cloud workers — an orthogonal concern), so
+    // a default deployment's `spawn_peer {backend:"bridge"}` just works without flipping a global switch that
+    // would also change cloud behaviour. An explicit per-env `config_dir` is still honoured by
+    // resolveWorkerConfigDir. Keyed on the ma `id` — the bridge worker self-assigns its own claude sid
+    // data-plane-side, so there is no claude sid to key on at create. Resolved AFTER id-mint (cloud's dir was
+    // keyed pre-id above).
     if (callbackCapableBridge) {
-      const resolved = resolveWorkerConfigMode();
-      if (resolved === "inherit") {
-        return { ok: false, status: 400, type: "invalid_request_error", message: "callback-capable bridge peer requires an isolated config-dir (set MA_WORKER_CONFIG_MODE=isolated); 'inherit' has no isolated dir to seed the intercom mesh into" };
-      }
-      workerMode = "isolated"; // pin isolated (never allowlist for a bridge peer — bypass handles the gate)
+      workerMode = "isolated";
       workerConfigDir = resolveWorkerConfigDir(workerMode, cfg, id); // id-keyed (bridge has no claude sid yet)
     }
     // S5 P2/P3 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer
@@ -1039,7 +1037,16 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (envType === "bridge") {
       if (!opts.engine) return { ok: false, status: 400, type: "invalid_request_error", message: "bridge environment requires an injected rc-bridge engine" };
       const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
-      await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
+      // If the enqueue throws (e.g. a redis RPUSH failure) BEFORE the session goes live, revoke the just-
+      // minted callback token so it can't orphan in the registry with no session to ever hit onSessionTerminal
+      // (a bridge peer has no in-proc Session teardown to revoke it). Then rethrow — spawn_peer's catch rolls
+      // back the quota reservation. No-op when no token was minted (a /v1 non-callback bridge create).
+      try {
+        await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
+      } catch (e) {
+        if (workerToken) mcpFace.workerTokens.revoke(id);
+        throw e;
+      }
       live.set(id, { kind: "bridge", subscribers, driver });
       if (redisOn()) { void markLive(id); void writeSessRecord(id, sessRecord(obj, kind)); } // owner marks live (relay gate) + ma:sess mirror
       return { ok: true, session: obj };
