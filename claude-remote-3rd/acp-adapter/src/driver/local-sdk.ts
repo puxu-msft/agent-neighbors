@@ -5,11 +5,16 @@ import {
   type CanUseTool,
   type McpServerConfig,
   type ModelInfo,
+  type Options,
 } from "@anthropic-ai/claude-agent-sdk";
 import { RequestError } from "@agentclientprotocol/sdk";
 import type { SdkMessage } from "../reducer/types.ts";
 import type { CreateQueryParams, LongLivedQuery, QueryFactory } from "../consumer.ts";
 import { claudeBuildFromInit, driftWarning, isBuildDrift } from "../version.ts";
+import { readShimConfig, type ShimConfig } from "../shim/config.ts";
+import { createJsonlSink } from "../shim/emit.ts";
+import { createMemorySink, type ShimFrameSink } from "../shim/sink.ts";
+import { shimQueryOptions } from "../shim/wire.ts";
 import type { Driver, RunTurnParams } from "./types.ts";
 
 /** The SDK functions the local driver depends on — injectable so tests can spy/stub. */
@@ -20,6 +25,37 @@ export interface AgentSdk {
 }
 
 export const defaultAgentSdk: AgentSdk = { query, forkSession, getSessionMessages };
+
+/** The resolved Form-B hybrid tap context, built ONCE per factory when (and only when) the
+ *  master switch `CLAUDE_ACP_SHIM=on`. `undefined` = off = zero cost, byte-identical. */
+interface ShimContext {
+  cfg: ShimConfig;
+  sink: ShimFrameSink;
+  log: (m: string) => void;
+}
+
+/**
+ * Resolve the Form-B hybrid tap context from the process env — but ONLY when the master
+ * switch is on. This gate is load-bearing: `readShimConfig` FAIL-CLOSES on a stale
+ * `CLAUDE_ACP_SHIM_CAPTURE=frames` with no `OUT`, so an off run must not parse config at
+ * all (else a leftover capture env would crash a SHIM=off session). Off ⇒ `undefined`,
+ * and the query options pass through untouched (identity).
+ */
+function resolveShimContext(): ShimContext | undefined {
+  if (process.env.CLAUDE_ACP_SHIM !== "on") {
+    return undefined;
+  }
+  const cfg = readShimConfig(process.env);
+  // Diagnostics go to the engine log (stderr) — NEVER the ACP wire, and never frame `raw`.
+  const log = (m: string): void => {
+    console.error(m);
+  };
+  const sink: ShimFrameSink =
+    cfg.out !== undefined
+      ? createJsonlSink({ out: cfg.out, rotateBytes: cfg.rotateBytes, retain: cfg.retain })
+      : createMemorySink();
+  return { cfg, sink, log };
+}
 
 /**
  * The LONG-LIVED local backend factory (Phase C): builds ONE `sdk.query({ prompt:
@@ -42,23 +78,34 @@ export function createLocalQueryFactory(
   sdk: AgentSdk = defaultAgentSdk,
   mcpServers?: Record<string, McpServerConfig>,
 ): QueryFactory {
+  // Form-B hybrid tap context — resolved ONCE, and ONLY when CLAUDE_ACP_SHIM=on (off = zero
+  // cost, and config is not even parsed so a stale capture env can't fail-close an off run).
+  const shim = resolveShimContext();
   return async (params: CreateQueryParams): Promise<LongLivedQuery> => {
+    const base: Options = {
+      cwd: params.cwd,
+      ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
+      ...(params.resumeSessionAt !== undefined
+        ? { resumeSessionAt: params.resumeSessionAt }
+        : {}),
+      ...(params.model !== undefined ? { model: params.model } : {}),
+      includePartialMessages: true,
+      canUseTool: params.canUseTool as unknown as CanUseTool,
+      abortController: params.abort,
+      ...(params.env !== undefined ? { env: params.env } : {}),
+      ...(mcpServers ? { mcpServers } : {}),
+      extraArgs: { "replay-user-messages": "" },
+    };
+    // When the hybrid tap is on, thread the operator-locked wire (installs our
+    // spawnClaudeCodeProcess, leaves base.env intact). Off ⇒ `base` unchanged by identity.
+    // No client-supplied options surface exists in this path today, so `clientMeta` is
+    // undefined; the operator-lock is present and tested for when one is wired.
+    const options = shim
+      ? shimQueryOptions(base, shim.cfg, undefined, shim.sink, shim.log)
+      : base;
     const q = sdk.query({
       prompt: params.input as never,
-      options: {
-        cwd: params.cwd,
-        ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
-        ...(params.resumeSessionAt !== undefined
-          ? { resumeSessionAt: params.resumeSessionAt }
-          : {}),
-        ...(params.model !== undefined ? { model: params.model } : {}),
-        includePartialMessages: true,
-        canUseTool: params.canUseTool as unknown as CanUseTool,
-        abortController: params.abort,
-        ...(params.env !== undefined ? { env: params.env } : {}),
-        ...(mcpServers ? { mcpServers } : {}),
-        extraArgs: { "replay-user-messages": "" },
-      },
+      options,
     });
 
     try {
