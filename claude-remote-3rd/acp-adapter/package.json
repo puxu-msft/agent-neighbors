@@ -12,12 +12,16 @@
   "files": [
     "src/",
     "bin/",
+    "dist/",
     "README.md",
     "LICENSE",
     "NOTICE"
   ],
   "scripts": {
     "start": "bun src/index.ts",
+    "build": "rm -rf dist && bun build src/index.ts --target=bun --outfile dist/claude-acp.js && bun build src/shim/standalone-entry.ts --target=node --outfile dist/claude-acp-shim.mjs && chmod +x dist/claude-acp-shim.mjs",
+    "build:check": "bun run build && test \"$(head -1 dist/claude-acp-shim.mjs)\" = '#!/usr/bin/env node' && node --check dist/claude-acp-shim.mjs",
+    "prepublishOnly": "bun run build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
     "lint:fix": "eslint src test --fix",
