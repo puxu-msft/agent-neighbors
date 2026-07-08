@@ -19,6 +19,28 @@ bun install
 
 No compile step is needed — `bunx claude-acp` (or `bun src/index.ts`) executes the TypeScript entry (`src/index.ts`) directly under Bun. / 无需编译步骤——`bunx claude-acp`（或 `bun src/index.ts`）在 Bun 下直接执行 TypeScript 入口（`src/index.ts`）。
 
+## Copy-and-run (portable bundle) / 拷贝即跑（便携 bundle）
+
+To run on another machine **without** an npm install (offline, a colleague's box, CI cache), build a single self-contained file and copy just that: / 要在另一台机器上**免 npm install**运行（离线、同事的机器、CI 缓存），构建一个自足单文件，只拷它：
+
+```sh
+bun run build            # → dist/claude-acp.js (~3 MB) + dist/claude-acp-shim.mjs
+# copy dist/claude-acp.js to the target, then:
+bun claude-acp.js        # runs the stdio ACP agent, same as bunx claude-acp
+```
+
+The bundle inlines all JS dependencies, but it is **not** fully self-contained: like any run of this adapter it drives a **separate native `claude` binary** (a ~230 MB executable it does not — and cannot — bundle). Under Bun the agent SDK locates that binary via **Bun's global install cache / auto-install** (`~/.bun/install/cache`), so on a machine where you have run `bun install` for this SDK (or that has network for auto-install) the copied bundle resolves `claude` automatically — no extra config. / bundle 内联了所有 JS 依赖，但**并非**完全自足：和本适配器的任何一次运行一样，它要驱动一个**独立的原生 `claude` 二进制**（约 230 MB，无法打包进 bundle）。在 Bun 下，agent SDK 经 **Bun 的全局安装缓存 / 自动安装**（`~/.bun/install/cache`）定位该二进制——所以在你 `bun install` 过本 SDK（或有网络可自动安装）的机器上，拷过去的 bundle 会自动找到 `claude`，无需额外配置。
+
+**When Bun cannot resolve it** (air-gapped, no cache, or you want to pin a specific build), point the adapter at a claude binary explicitly: / **当 Bun 无法解析时**（离网、无缓存、或你想钉住特定构建），显式指定一个 claude 二进制：
+
+```sh
+CLAUDE_CODE_EXECUTABLE="$(command -v claude)" bun claude-acp.js
+```
+
+> **Security / 安全**: `CLAUDE_CODE_EXECUTABLE` is an **exec sink** — the adapter spawns exactly the path it names. Set it only from operator-trusted config (the same trust boundary as the rest of the process environment); never from untrusted input. / `CLAUDE_CODE_EXECUTABLE` 是一个 **exec sink**——适配器会 spawn 它指向的确切路径。只从 operator 可信的配置里设置它（与进程环境其余部分同一信任边界），绝不要用不可信输入。
+
+The build also emits `dist/claude-acp-shim.mjs`, a **node-runnable** Form-B tap host for pointing `CLAUDE_CODE_EXECUTABLE` at a `.mjs` (needs `node` on the target's `PATH`) — see [Form-B shim design §11](../form-b-shim-design.md). / 构建还产出 `dist/claude-acp-shim.mjs`，一个 **node 可运行**的 Form-B tap host，用于把 `CLAUDE_CODE_EXECUTABLE` 指向 `.mjs`（目标机 `PATH` 需有 `node`）——见 [Form-B shim design §11](../form-b-shim-design.md)。
+
 ## Run the stdio agent / 运行 stdio 智能体
 
 The default mode is a **stdio ACP agent**: one connection per subprocess, speaking ACP over stdin/stdout. Run it directly to confirm it starts (it will sit waiting for an ACP `initialize` on stdin): / 默认模式是 **stdio ACP 智能体**：每个子进程一条连接，经 stdin/stdout 说 ACP。直接运行以确认它能启动（它会等待 stdin 上的 ACP `initialize`）：

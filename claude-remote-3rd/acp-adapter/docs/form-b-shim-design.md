@@ -284,12 +284,22 @@ operator-locked (§9.2, §9.7).
 
 ## 11. Cross-platform / runtime (review Arch-8)
 
-> **[as-built]** The shipped `bin/claude-acp-shim` is an **extensionless bin with a `#!/usr/bin/env bun`
-> shebang** — the project ships and runs on **Bun** (`bunx claude-acp`, no build step), so the bun
-> shebang suffices for the wirings that exist. A **node-runnable bundled `.mjs`** (for pointing
-> `CLAUDE_CODE_EXECUTABLE` at a `.js/.mjs` so the SDK prepends its own runtime cross-platform, per the
-> bullets below) is a **roadmap follow-up, not shipped this iteration**. The hybrid wiring
-> (`CLAUDE_ACP_SHIM=on`, in-process) sidesteps the bin entirely and is the recommended default.
+> **[as-built, updated 2026-07-08]** The shipped `bin/claude-acp-shim` is an **extensionless bin with a
+> `#!/usr/bin/env bun` shebang** (the project runs on Bun; the bun shebang suffices for the foreign-Unix
+> wiring). The **node-runnable bundled `.mjs`** (once a roadmap follow-up) **is now shipped**: `bun run
+> build` emits `dist/claude-acp-shim.mjs` from a dedicated `.ts` entry (`src/shim/standalone-entry.ts`)
+> with a `#!/usr/bin/env node` shebang + exec bit, `--target=node`. The shim host (`main.ts`) is
+> runtime-agnostic (zero Bun deps, verified) so it runs identically under node and bun; a subprocess
+> smoke (`test/dist-smoke.test.ts`) drives the built `.mjs` under **real node** with byte-exact
+> passthrough. **Known limitation (NOT closed):** the host's real-cli spawn (`main.ts:133`) is a bare
+> `spawn(exe, args)` — it does **not** replicate the SDK's prepend-runtime logic, so a **JS** real-cli
+> still fails (native binaries and shebang'd scripts are fine). The hybrid wiring (`CLAUDE_ACP_SHIM=on`,
+> in-process) sidesteps the bin entirely and is the recommended default.
+>
+> **Correction to the bullet below:** empirically (`grep execPath sdk.mjs` = 0) the SDK does **not**
+> prepend `node|bun` when `pathToClaudeCodeExecutable` is a `.mjs`; it `spawn`s the path **directly**.
+> That is why the shipped `.mjs` needs a real shebang + exec bit (both provided). The "SDK runs `node|bun
+> <shim>`" wording below is inaccurate for this SDK version and is kept only for historical record.
 
 - Point `pathToClaudeCodeExecutable`/`CLAUDE_CODE_EXECUTABLE` at the **`.mjs`**, not an extensionless
   bin: the SDK's `CB(path)` treats non-`.js/.mjs/...` paths as native binaries and execs them directly
