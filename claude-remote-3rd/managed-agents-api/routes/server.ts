@@ -588,6 +588,60 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     return dir;
   };
 
+  // Spec A / ADR-040 + skills-for-bridge — the SHARED skills-materialization seam, called by BOTH the cloud
+  // spawn (spawnCloudWorker) AND the shared-fs bridge branch, so cloud/bridge skills logic can NEVER drift (a
+  // copy-paste would). Materialize the agent's declared `skills` into <configDir>/skills/<directory>/: parse the
+  // refs → the live-peer-aware `sharedByLivePeer` manifest-sweep guard → the SYNCHRONOUS materializeSkills write
+  // → surface every skip AND the malformed refs.invalid on the durable event log via a `session.notice`
+  // (notice="skill"). Load-bearingly SYNCHRONOUS + AWAIT-FREE: both callers invoke this BEFORE session.start()/
+  // enqueueWork (the double-spawn guard), and the `live`-map read must not straddle an await (else the "is this
+  // dir shared?" answer goes stale — TOCTOU). Materializes into ANY dedicated configDir (the ma-derived per-
+  // session dir OR an operator-supplied one, kept leak-free by an ma-managed manifest inside materializeSkills);
+  // inherit (configDir undefined) writes nothing (materializeSkills emits the single honest not-materialized
+  // note). Skills notes are INFORMATIONAL (the session LIVES) → a ma-specific session.notice, NEVER a
+  // session.error. Empty `skills` → no writes, no note → byte-equivalent (materializeSkills's declared===0
+  // early-return). Nothing is faked or swallowed (never-swallow-errors).
+  const materializeSessionSkills = (p: { id: string; configDir: string | undefined; agentSnapshot: SessionAgentSnapshot }): void => {
+    const { id, configDir, agentSnapshot } = p;
+    const skillRefs = parseSkillRefs(agentSnapshot.skills);
+    const skillNote = (reason: string, detail?: object) => {
+      emit(id, { ...sessionNotice("skill", detail ? { reason, detail } : { reason }), id: ids("sevt"), processed_at: now() });
+    };
+    // Live-peer-aware manifest sweep (W3 safety). When THIS dir is SHARED (an operator config_dir can be reused
+    // by concurrent sessions), materializeSkills must NOT sweep prior ma dirs — a concurrent live peer may be
+    // loading one whose name we can't reliably re-derive (its custom `"latest"` ref may have drifted to a new
+    // <directory> after it materialized the old one). Pass a COARSE `sharedByLivePeer` flag, NOT a re-resolved
+    // name set: does ANY other live session point at THIS SAME configDir? config_dir is canonicalized (realpath
+    // if it exists, else resolve) so a trailing slash / `.` / symlink can't miss a shared peer. `live` is small;
+    // the ma-derived per-session dir is never shared → false → normal leak-free sweep. This scan + the
+    // materializeSkills call MUST stay AWAIT-FREE (the double-spawn guard — see the header).
+    const customResolver = makeCustomResolver(store.skills);
+    let sharedByLivePeer = false;
+    if (configDir != null) {
+      const thisDir = canonicalizeDir(configDir);
+      for (const otherId of live.keys()) {
+        if (otherId === id) continue; // ourselves doesn't count as a sharing peer
+        const other = store.getSession(otherId);
+        const otherDir = other ? (readRuntime(other).config_dir ?? undefined) : undefined;
+        if (otherDir != null && canonicalizeDir(otherDir) === thisDir) { sharedByLivePeer = true; break; }
+      }
+    }
+    materializeSkills({
+      configDir,
+      refs: skillRefs,
+      resolveAnthropic,
+      // Task 2.3 — the store-backed custom resolver: a `{type:"custom",skill_id,version?}` ref materializes the
+      // resolved version's stored tree into <configDir>/skills/<directory>/ (same dedicated-dir + guard regime
+      // as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
+      resolveCustom: customResolver,
+      sharedByLivePeer,
+      onNote: skillNote,
+    });
+    // refs.invalid is deliberately NOT handled by the writer (it focuses on resolvable refs) — surface the
+    // malformed entries here so nothing off the wire is dropped silently (never-swallow-errors).
+    if (skillRefs.invalid.length > 0) skillNote("skill-invalid-ref", { count: skillRefs.invalid.length });
+  };
+
   // Spawn a cloud worker: assemble the FULL native config (gated by the worker restriction `mode`), build
   // the argv (buildClaudeArgv with resume:false=create/--session-id or true=reawaken/--resume ALONE),
   // spawn the claude child, register it live (binding onEvent to a sink over the PASSED-IN subscribers Set
@@ -623,60 +677,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   }): void => {
     const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
     // Spec A / ADR-040 — materialize the agent's declared `skills` into <configDir>/skills/<directory>/,
-    // SYNCHRONOUSLY, at the TOP of the spawn (this whole region runs to session.start() BEFORE any await —
-    // the double-spawn guard — so materializeSkills is mkdirSync/cpSync only, never async). This single seam
-    // covers ALL THREE spawn sites (create :921, --resume reawaken :689, A3f fresh-fallback :682), so a
-    // reawaken that finds `<configDir>/skills/` purged re-creates it idempotently (SK2). Materializes into ANY
-    // dedicated `configDir` — the ma-derived per-session dir OR an operator-supplied `cfg.config_dir` (W3
-    // un-defers the operator case, kept leak-free by an ma-managed manifest inside materializeSkills); ONLY
-    // inherit (configDir==undefined) writes nothing + a single honest not-materialized note (SK5), never
-    // mutating the operator's global ~/.claude/skills. Every skip — unresolved ref, collision, oversize,
-    // manifest-fs failure, AND malformed refs.invalid — surfaces on the durable event log via emit(). Skills
-    // notes are INFORMATIONAL (the session LIVES) → the ma-specific `session.notice` event (notice="skill",
-    // reason=category, detail=payload), NEVER a `session.error` (which now carries the SDK
-    // unknown_error+retry_status wrapper reserved for GENUINE, session-affecting failures). Nothing is faked
-    // or swallowed (SK3/SK7; never-swallow-errors). Empty `skills` → no writes, no note → byte-equiv (SK6).
-    const skillRefs = parseSkillRefs(agentSnapshot.skills);
-    const skillNote = (reason: string, detail?: object) => {
-      emit(id, { ...sessionNotice("skill", detail ? { reason, detail } : { reason }), id: ids("sevt"), processed_at: now() });
-    };
-    // Live-peer-aware manifest sweep (W3 safety). INVARIANT: this whole region — this shared-peer scan AND the
-    // materializeSkills call below — MUST stay AWAIT-FREE (it runs before session.start(), the double-spawn
-    // guard). No `await` may be introduced between the `live`-map read and materialize, else another spawn
-    // could register/deregister a peer mid-scan (TOCTOU) and the "is the dir shared?" answer would go stale.
-    //
-    // When this dir is SHARED (an operator `config_dir` can be reused by concurrent sessions), materializeSkills
-    // must NOT sweep prior ma dirs — a concurrent live peer may be loading one whose name we can't reliably
-    // re-derive (its custom `"latest"` ref may have drifted to a new <directory> after it materialized the old
-    // one). So we pass a COARSE `sharedByLivePeer` flag, NOT a re-resolved name set: does ANY other live session
-    // point at THIS SAME configDir? config_dir is canonicalized (realpath if it exists, else resolve) so a
-    // trailing slash / `.` / symlink can't miss a shared peer. `live` is small; the ma-derived per-session dir
-    // is never shared → false → normal leak-free sweep.
-    const customResolver = makeCustomResolver(store.skills);
-    let sharedByLivePeer = false;
-    if (configDir != null) {
-      const thisDir = canonicalizeDir(configDir);
-      for (const otherId of live.keys()) {
-        if (otherId === id) continue; // ourselves doesn't count as a sharing peer
-        const other = store.getSession(otherId);
-        const otherDir = other ? (readRuntime(other).config_dir ?? undefined) : undefined;
-        if (otherDir != null && canonicalizeDir(otherDir) === thisDir) { sharedByLivePeer = true; break; }
-      }
-    }
-    materializeSkills({
-      configDir,
-      refs: skillRefs,
-      resolveAnthropic,
-      // Task 2.3 — the store-backed custom resolver: a `{type:"custom",skill_id,version?}` ref materializes the
-      // resolved version's stored tree into <configDir>/skills/<directory>/ (same dedicated-dir + guard regime
-      // as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
-      resolveCustom: customResolver,
-      sharedByLivePeer,
-      onNote: skillNote,
-    });
-    // refs.invalid is deliberately NOT handled by the writer (it focuses on resolvable refs) — surface the
-    // malformed entries here so nothing off the wire is dropped silently (never-swallow-errors).
-    if (skillRefs.invalid.length > 0) skillNote("skill-invalid-ref", { count: skillRefs.invalid.length });
+    // SYNCHRONOUSLY, at the TOP of the spawn (this whole region runs to session.start() BEFORE any await — the
+    // double-spawn guard — so materializeSkills is mkdirSync/cpSync only, never async). This single seam covers
+    // ALL THREE spawn sites (create, --resume reawaken, A3f fresh-fallback), so a reawaken that finds
+    // `<configDir>/skills/` purged re-creates it idempotently (SK2). Extracted into the shared
+    // `materializeSessionSkills` helper (buildServer scope) so the bridge branch reuses the IDENTICAL logic —
+    // see its header for the full contract (dedicated-dir materialize, live-peer share-gate, honest notes,
+    // refs.invalid surfacing, empty-skills byte-equivalence). BYTE-EQUIVALENT to the prior inline block.
+    materializeSessionSkills({ id, configDir, agentSnapshot });
     const mcpDir = opts.dataDir ?? tmpdir();
     const built = buildMcpConfig(agentSnapshot.mcp_servers, args.callbackCapable);
     const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
