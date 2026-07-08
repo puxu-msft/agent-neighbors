@@ -184,3 +184,55 @@ test("a malformed skills entry surfaces a skill-invalid-ref note through the wir
     delete process.env.MA_WORKER_CONFIG_MODE;
   }
 });
+
+// ── Task 2.3 (through the wire): a custom ref materializes the stored version's tree from the Skills store ──
+// Upload a skill via /v1/skills into THIS server's store, reference it from an agent, spawn, and observe the
+// version's tree land at the ma-derived <configDir>/skills/<directory>/ — proving `resolveCustom` is wired
+// (makeCustomResolver(store.skills)) end-to-end, not just unit-tested.
+async function uploadSkill(app: ReturnType<typeof buildServer>, files: { path: string; body: string }[]): Promise<any> {
+  const form = new FormData();
+  for (const f of files) form.append("files[]", new File([f.body], f.path));
+  return jsonOf(await app.fetch(new Request("http://x/v1/skills", { method: "POST", body: form })));
+}
+
+test("SK-custom: an agent referencing a stored custom skill → spawn materializes the version's WHOLE tree", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "skcust", dataDir: mkdtempSync(join(tmpdir(), "skcust-")) });
+    const skill = await uploadSkill(app, [
+      { path: "mynotes/SKILL.md", body: "---\nname: mynotes\ndescription: d\n---\n# CUSTOM-BODY\n" },
+      { path: "mynotes/scripts/run.sh", body: "echo CUSTOM-SCRIPT\n" }, // supporting file → whole-tree copy
+    ]);
+    expect(skill.id).toBeTruthy();
+
+    const session = await mkSession(app, { skills: [{ type: "custom", skill_id: skill.id, version: "latest" }] }, { claude_session_id: "SKCUSTSESS" });
+    expect(session.status).toBe("idle");
+
+    const configDir = rtOf(session).config_dir as string;
+    const skillMd = join(configDir, "skills", "mynotes", "SKILL.md");
+    expect(existsSync(skillMd)).toBe(true); // the stored version's tree materialized
+    expect(readFileSync(skillMd, "utf8")).toContain("CUSTOM-BODY");
+    expect(readFileSync(join(configDir, "skills", "mynotes", "scripts", "run.sh"), "utf8")).toContain("CUSTOM-SCRIPT");
+    expect(await skillNotes(app, session.id)).toEqual([]); // clean — no defer/unresolved note
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+  }
+});
+
+test("SK-custom: an unknown custom skill_id emits skill-unresolved through the wire; spawn proceeds, nothing faked", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "skcustx", dataDir: mkdtempSync(join(tmpdir(), "skcustx-")) });
+    const session = await mkSession(app, { skills: [{ type: "custom", skill_id: "skill_ghost", version: "latest" }] }, { claude_session_id: "SKCUSTXSESS" });
+    expect(session.status).toBe("idle"); // spawn NOT blocked by the store miss
+
+    const configDir = rtOf(session).config_dir as string;
+    expect(existsSync(join(configDir, "skills"))).toBe(false); // nothing materialized, no faked dir
+    const notes = await skillNotes(app, session.id);
+    expect(notes.some((m) => m.includes("skill-unresolved"))).toBe(true);
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+  }
+});

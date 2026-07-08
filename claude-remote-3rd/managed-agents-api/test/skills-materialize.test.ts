@@ -7,8 +7,10 @@ import {
   resolveAnthropic,
   anthropicSkillLibs,
   parseSkillRefs,
+  makeCustomResolver,
   type ParsedSkillRefs,
 } from "../core/skills";
+import { Store } from "../core/store";
 
 // Task 1.2 — the SYNCHRONOUS materialization resolver + writer (anthropic arm) and the resolveAnthropic
 // probe chain. Every oracle is REAL: it asserts on-disk file contents / paths + the honest-defer note
@@ -50,6 +52,15 @@ function noteSink() {
 }
 
 const anthro = (...ids: string[]): ParsedSkillRefs => parseSkillRefs(ids.map((skill_id) => ({ type: "anthropic", skill_id })));
+
+/** base64-encode a UTF-8 string (a stored skill file's `base64` field). */
+const b64 = (s: string): string => Buffer.from(s).toString("base64");
+/** Build a stored custom-skill file tree `{ relPath, base64 }[]` from a `{ relPath: content }` map. */
+const treeFiles = (files: Record<string, string>): { relPath: string; base64: string }[] =>
+  Object.entries(files).map(([relPath, content]) => ({ relPath, base64: b64(content) }));
+/** A single custom ref parsed from a wire entry (mirrors what the spawn wire feeds `materializeSkills`). */
+const customRefs = (skill_id: string, version?: string): ParsedSkillRefs =>
+  parseSkillRefs([{ type: "custom", skill_id, ...(version !== undefined ? { version } : {}) }]);
 
 // ─────────────────────────── resolveAnthropic (probe chain) ───────────────────────────
 
@@ -316,7 +327,7 @@ test("path-traversal / non-segment skill directory names are rejected (skill-inv
   }
 });
 
-test("custom arm: a source basenamed '..' is rejected by sanitize (skill-invalid-name)", () => {
+test("custom arm: a stored version whose `directory` is '..' is rejected by sanitize (skill-invalid-name)", () => {
   const cfg = tmp("ma-cfg-");
   writeFileSync(join(cfg, "canary-root.txt"), "ROOT");
   const { notes, onNote } = noteSink();
@@ -325,7 +336,8 @@ test("custom arm: a source basenamed '..' is rejected by sanitize (skill-invalid
     configDir: cfg, isMaDerived: true,
     refs: { anthropic: [], custom: [{ skill_id: "x" }], invalid: [] },
     resolveAnthropic: () => undefined,
-    resolveCustom: () => "/some/path/..", // basename("/some/path/..") === ".."
+    // A pre-parser-fix stored record whose top-level `directory` is `..` — must be re-rejected on materialize.
+    resolveCustom: () => ({ directory: "..", files: treeFiles({ "SKILL.md": "x" }) }),
     onNote,
   });
 
@@ -407,6 +419,262 @@ test("a residual fs throw inside writeOne → skill-write-failed note, pass cont
   expect(failed.length).toBe(1);
   expect((failed[0].detail as any)?.directory).toBe("boom");
   expect(typeof (failed[0].detail as any)?.error).toBe("string"); // the error is surfaced, not swallowed
+});
+
+// ════════════════════════════ Task 2.3 — custom-ref materialization (store tree → fs) ════════════════════════════
+// A custom ref's content lives in the skills STORE as a base64 file tree (NOT a source directory). The
+// generalized writer resolves it to an in-memory tree and writes each `{relPath, base64→bytes}` through the
+// SAME guards as the anthropic cpSync arm: sanitizeSkillDir(directory) + per-relPath-segment sanitize +
+// pre-scan size-bound + collision(first-wins) + clear-before-write + never-throw try/catch → note. Every
+// oracle is REAL (on-disk bytes / honest-defer notes), never a self-consistent encode↔decode.
+
+// ─────────────────────────── makeCustomResolver — version resolution logic ───────────────────────────
+
+test("makeCustomResolver: omitted/'latest' → newest; specific version-id → that version; unknown skill/version/null-latest → undefined", () => {
+  // A structural SkillsLookup fake: skill "s" has latest "200"; versions "100"→v1, "200"→v2; "empty" has null latest.
+  const v1 = treeFiles({ "SKILL.md": "v1" });
+  const v2 = treeFiles({ "SKILL.md": "v2" });
+  const lookup = {
+    getSkill: (id: string) =>
+      id === "s" ? { latest_version: "200" } : id === "empty" ? { latest_version: null } : undefined,
+    getSkillVersion: (id: string, ver: string) => {
+      if (id !== "s") return undefined;
+      if (ver === "100") return { directory: "d", files: v1 };
+      if (ver === "200") return { directory: "d", files: v2 };
+      return undefined;
+    },
+  };
+  const resolve = makeCustomResolver(lookup);
+
+  expect(resolve("s")?.files[0]!.base64).toBe(b64("v2")); // omitted → latest (200)
+  expect(resolve("s", "latest")?.files[0]!.base64).toBe(b64("v2")); // "latest" → latest
+  expect(resolve("s", "100")?.files[0]!.base64).toBe(b64("v1")); // specific version-id → that exact version
+  expect(resolve("s", "999")).toBeUndefined(); // unknown version-id
+  expect(resolve("ghost")).toBeUndefined(); // unknown skill_id
+  expect(resolve("empty")).toBeUndefined(); // skill exists but latest_version is null (no versions)
+  expect(resolve("empty", "latest")).toBeUndefined();
+});
+
+test("makeCustomResolver over a REAL SkillsStore: two versions uploaded → 'latest' newest, explicit id → that tree", () => {
+  const store = new Store(); // :memory:
+  store.skills.putSkill({ type: "skill", id: "skill_1", display_title: "t", source: "custom", latest_version: null, created_at: "t0", updated_at: "t0" });
+  store.skills.addSkillVersion("skill_1", { directory: "dir1", name: "n", description: "d", files: treeFiles({ "SKILL.md": "VER-ONE" }) });
+  const v2 = store.skills.addSkillVersion("skill_1", { directory: "dir1", name: "n", description: "d", files: treeFiles({ "SKILL.md": "VER-TWO" }) });
+
+  const resolve = makeCustomResolver(store.skills);
+  const md = (r: ReturnType<typeof resolve>) => r?.files.find((f) => f.relPath === "SKILL.md")?.base64;
+
+  expect(md(resolve("skill_1", "latest"))).toBe(b64("VER-TWO")); // latest tracks the newest version
+  expect(md(resolve("skill_1", v2.version))).toBe(b64("VER-TWO")); // explicit newest version-id
+  const older = store.skills.listSkillVersions("skill_1")[0]!.version;
+  expect(md(resolve("skill_1", older))).toBe(b64("VER-ONE")); // explicit OLD version-id → the old tree
+  expect(resolve("skill_1", "nope")).toBeUndefined();
+  expect(resolve("skill_nope")).toBeUndefined();
+});
+
+// ─────────────────────────── happy path — store tree written with byte fidelity ───────────────────────────
+
+test("custom ref → the stored version's WHOLE tree materializes at <configDir>/skills/<directory>/ with byte fidelity", () => {
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+  const files = treeFiles({
+    "SKILL.md": "---\nname: notes\ndescription: d\n---\n# NOTES-BODY\n",
+    "scripts/run.py": "print('CUSTOM-SCRIPT')\n",
+    "assets/data.bin": "\x00\x01\x02BIN\xff", // binary/NUL bytes prove base64 round-trips, not text corruption
+  });
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: customRefs("skill_x", "latest"),
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => ({ directory: "my-notes", files }),
+    onNote,
+  });
+
+  const target = join(cfg, "skills", "my-notes");
+  expect(readFileSync(join(target, "SKILL.md"), "utf8")).toContain("NOTES-BODY");
+  expect(readFileSync(join(target, "scripts", "run.py"), "utf8")).toContain("CUSTOM-SCRIPT"); // nested supporting file
+  expect(readFileSync(join(target, "assets", "data.bin"))).toEqual(Buffer.from("\x00\x01\x02BIN\xff")); // exact bytes
+  expect(summary.materialized).toEqual(["my-notes"]);
+  expect(notes).toEqual([]);
+});
+
+// ─────────────────────────── honest-defer — unknown skill/version, sibling anthropic still lands ───────────────────────────
+
+test("custom ref that resolveCustom can't resolve (unknown skill/version) → skill-unresolved note + skip; a sibling anthropic still materializes", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "pdf", { body: "PDF-OK" });
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: parseSkillRefs([
+      { type: "anthropic", skill_id: "pdf" },
+      { type: "custom", skill_id: "ghost", version: "latest" },
+    ]),
+    resolveAnthropic: (id) => resolveAnthropic(id, [lib]),
+    resolveCustom: () => undefined, // store lookup miss (unknown skill or version)
+    onNote,
+  });
+
+  expect(existsSync(join(cfg, "skills", "pdf", "SKILL.md"))).toBe(true); // sibling anthropic landed
+  expect(summary.materialized).toEqual(["pdf"]);
+  const unresolved = notes.filter((n) => n.reason === "skill-unresolved");
+  expect(unresolved.length).toBe(1);
+  expect((unresolved[0].detail as any)?.ref?.skill_id).toBe("ghost"); // the custom ref surfaced, not swallowed
+});
+
+test("custom tree lacking a root SKILL.md → skill-unresolved note + skip (belt-and-suspenders vs a malformed stored record)", () => {
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: customRefs("c"),
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => ({ directory: "nomd", files: treeFiles({ "notes.txt": "no skill md here" }) }),
+    onNote,
+  });
+
+  expect(existsSync(join(cfg, "skills", "nomd"))).toBe(false); // no faked dir
+  expect(summary.materialized).toEqual([]);
+  expect(notes.some((n) => n.reason === "skill-unresolved")).toBe(true);
+});
+
+// ─────────────────────────── SECURITY REGRESSION — traversal / control-char in a STORED relPath ───────────────────────────
+// The upload parser now sanitizes, but a stored record could PREDATE the parser fix. The materialize side must
+// NOT trust the store blindly: every nested relPath is re-checked (each segment) BEFORE any write, and the
+// whole skill is skipped on a bad segment (no partial write, no throw, canaries outside the target survive).
+
+test("SECURITY: a stored version with a traversal / control-char relPath is rejected (skill-invalid-name), nothing outside touched, no throw, no partial write", () => {
+  for (const badRel of ["../escape.txt", "a/../../x", "scripts/foo\0.py", "ok/\x01ctrl", "/abs.txt"]) {
+    const cfg = tmp("ma-cfg-");
+    mkdirSync(join(cfg, "skills"), { recursive: true });
+    writeFileSync(join(cfg, "canary-root.txt"), "ROOT");
+    writeFileSync(join(cfg, "escape.txt"), "ESCAPE-CANARY"); // the `../escape.txt` exploit target
+    const { notes, onNote } = noteSink();
+
+    let summary: any;
+    expect(() => {
+      summary = materializeSkills({
+        configDir: cfg, isMaDerived: true,
+        refs: customRefs("s"),
+        resolveAnthropic: () => undefined,
+        resolveCustom: () => ({ directory: "safe", files: treeFiles({ "SKILL.md": "ok", [badRel]: "PWN" }) }),
+        onNote,
+      });
+    }).not.toThrow(); // a bad relPath must NEVER bubble a throw out of the pre-session.start() region
+
+    expect(summary.materialized).toEqual([]); // whole skill skipped on a bad relPath
+    expect(existsSync(join(cfg, "skills", "safe"))).toBe(false); // nothing partially written (validate-before-write)
+    expect(notes.some((n) => n.reason === "skill-invalid-name")).toBe(true);
+    // canaries survive — the write never escaped `<configDir>/skills/<safe>`
+    expect(readFileSync(join(cfg, "escape.txt"), "utf8")).toBe("ESCAPE-CANARY");
+    expect(readFileSync(join(cfg, "canary-root.txt"), "utf8")).toBe("ROOT");
+  }
+});
+
+test("SECURITY: a bad relPath does NOT clobber a previously-materialized good tree (validate before clear-before-write)", () => {
+  const cfg = tmp("ma-cfg-");
+  const { onNote } = noteSink();
+  // pass 1 — a clean tree lands
+  materializeSkills({
+    configDir: cfg, isMaDerived: true, refs: customRefs("c"),
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => ({ directory: "keep", files: treeFiles({ "SKILL.md": "GOOD-V1" }) }),
+    onNote,
+  });
+  expect(readFileSync(join(cfg, "skills", "keep", "SKILL.md"), "utf8")).toBe("GOOD-V1");
+  // pass 2 — same directory but a poisoned relPath → skipped; the existing good tree must be untouched.
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true, refs: customRefs("c"),
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => ({ directory: "keep", files: treeFiles({ "SKILL.md": "ok", "../evil": "PWN" }) }),
+    onNote,
+  });
+  expect(summary.materialized).toEqual([]);
+  expect(readFileSync(join(cfg, "skills", "keep", "SKILL.md"), "utf8")).toBe("GOOD-V1"); // NOT clobbered
+});
+
+// ─────────────────────────── size-bound + collision for the custom tree ───────────────────────────
+
+test("custom pre-scan byte breach → skill-too-large note + skip (no partial write)", () => {
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: customRefs("c"),
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => ({ directory: "big", files: treeFiles({ "SKILL.md": "x".repeat(1000) }) }),
+    onNote, maxBytes: 100, // 1000 decoded bytes > 100 → breach
+  });
+
+  expect(existsSync(join(cfg, "skills", "big"))).toBe(false);
+  expect(summary.materialized).toEqual([]);
+  expect(notes.some((n) => n.reason === "skill-too-large" && (n.detail as any)?.bytes > 100)).toBe(true);
+});
+
+test("custom pre-scan file-count breach → skill-too-large note + skip", () => {
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: customRefs("c"),
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => ({ directory: "many", files: treeFiles({ "SKILL.md": "a", "b.txt": "b", "c.txt": "c" }) }),
+    onNote, maxFiles: 2, // 3 files > 2 → breach
+  });
+
+  expect(existsSync(join(cfg, "skills", "many"))).toBe(false);
+  expect(summary.materialized).toEqual([]);
+  expect(notes.some((n) => n.reason === "skill-too-large" && (n.detail as any)?.files === 3)).toBe(true);
+});
+
+test("collision: an anthropic skill and a custom skill resolving to the SAME <directory> → first-wins (anthropic first) + skill-collision note", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "dup", { body: "ANTHROPIC-WON" });
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: parseSkillRefs([
+      { type: "anthropic", skill_id: "dup" },
+      { type: "custom", skill_id: "c" },
+    ]),
+    resolveAnthropic: (id) => resolveAnthropic(id, [lib]),
+    resolveCustom: () => ({ directory: "dup", files: treeFiles({ "SKILL.md": "CUSTOM-LOST" }) }),
+    onNote,
+  });
+
+  expect(summary.materialized).toEqual(["dup"]); // materialized exactly once
+  expect(readFileSync(join(cfg, "skills", "dup", "SKILL.md"), "utf8")).toContain("ANTHROPIC-WON"); // first-wins
+  expect(notes.some((n) => n.reason === "skill-collision" && (n.detail as any)?.directory === "dup")).toBe(true);
+});
+
+// ─────────────────────────── clear-before-write (custom) — idempotent re-materialization (SK2-style) ───────────────────────────
+
+test("clear-before-write (custom): re-materializing a SHRUNK custom tree leaves NO stale files (mirrors SK2 reawaken for custom)", () => {
+  const cfg = tmp("ma-cfg-");
+  const { onNote } = noteSink();
+  const pass = (files: { relPath: string; base64: string }[]) =>
+    materializeSkills({
+      configDir: cfg, isMaDerived: true, refs: customRefs("c"),
+      resolveAnthropic: () => undefined,
+      resolveCustom: () => ({ directory: "cust", files }),
+      onNote,
+    });
+
+  pass(treeFiles({ "SKILL.md": "v1", "extra/stale.txt": "STALE" }));
+  expect(existsSync(join(cfg, "skills", "cust", "extra", "stale.txt"))).toBe(true);
+
+  // shrink then re-materialize (mirrors reawaken re-running materialize over a present dir)
+  pass(treeFiles({ "SKILL.md": "v2" }));
+  expect(existsSync(join(cfg, "skills", "cust", "extra", "stale.txt"))).toBe(false); // stale gone (rm-before-write)
+  expect(readFileSync(join(cfg, "skills", "cust", "SKILL.md"), "utf8")).toBe("v2"); // fresh tree present
 });
 
 

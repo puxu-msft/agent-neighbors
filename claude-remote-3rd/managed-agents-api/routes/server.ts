@@ -7,7 +7,7 @@ import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
-import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic, MA_SKILL_MAX_BYTES_DEFAULT } from "../core/skills";
+import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic, makeCustomResolver, MA_SKILL_MAX_BYTES_DEFAULT } from "../core/skills";
 import { parseSkillUpload, type UploadFile, type SkillVersionObj } from "../core/skills-store";
 import { ApiError } from "../core/errors";
 import { zipSync } from "fflate";
@@ -613,7 +613,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       isMaDerived,
       refs: skillRefs,
       resolveAnthropic,
-      resolveCustom: undefined, // Phase 2 wires the store-backed custom resolver (custom refs honest-defer for now)
+      // Task 2.3 — the store-backed custom resolver: a `{type:"custom",skill_id,version?}` ref materializes the
+      // resolved version's stored tree into <configDir>/skills/<directory>/ (same ma-derived-dir-only + guard
+      // regime as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
+      resolveCustom: makeCustomResolver(store.skills),
       onNote: skillNote,
     });
     // refs.invalid is deliberately NOT handled by the writer (it focuses on resolvable refs) — surface the

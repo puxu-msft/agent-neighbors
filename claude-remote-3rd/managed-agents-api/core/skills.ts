@@ -11,8 +11,8 @@
 // is tolerated into `invalid`); `materializeSkills` + `resolveAnthropic` (Task 1.2) layer the SYNCHRONOUS
 // filesystem writer on top.
 
-import { existsSync, mkdirSync, rmSync, cpSync, readdirSync, statSync } from "node:fs";
-import { join, basename } from "node:path";
+import { existsSync, mkdirSync, rmSync, cpSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 
 /** The SDK's documented per-agent cap. A faithful backend rejects a create declaring more (spec §5 SK8). */
@@ -154,6 +154,17 @@ function scanTree(dir: string): { files: number; bytes: number } {
   return { files, bytes };
 }
 
+/** One file of a resolved custom skill's in-memory tree: `relPath` RELATIVE to the version's top-level
+ *  `directory` (e.g. `SKILL.md`, `scripts/x.py`), `base64` the raw bytes. Mirrors `skills-store.ts`'s
+ *  `SkillFile` (kept a local shape so `skills.ts` has no import edge back to the store — avoids a cycle). */
+export type SkillTreeFile = { relPath: string; base64: string };
+
+/** A custom skill resolved from the Skills store (Task 2.3): the stored version's top-level `directory`
+ *  (re-sanitized on materialize) + its base64 file tree. `resolveCustom` returns this INSTEAD of a source
+ *  dir path — a custom skill's content lives in the store, not on disk — and {@link materializeSkills}
+ *  writes it through the SAME guards as the anthropic `cpSync` arm. */
+export type ResolvedCustomSkill = { directory: string; files: SkillTreeFile[] };
+
 /** Options for {@link materializeSkills}. */
 export type MaterializeSkillsOpts = {
   /** The worker's `CLAUDE_CONFIG_DIR` (undefined in inherit mode). */
@@ -164,8 +175,9 @@ export type MaterializeSkillsOpts = {
   refs: ParsedSkillRefs;
   /** anthropic `skill_id` → source dir (or undefined). */
   resolveAnthropic: (skill_id: string) => string | undefined;
-  /** custom `(skill_id, version?)` → source dir; `undefined` in Phase 1 (custom refs honest-defer). */
-  resolveCustom?: ((skill_id: string, version?: string) => string | undefined) | undefined;
+  /** custom `(skill_id, version?)` → the stored version's tree (or undefined → honest-defer); `undefined`
+   *  in Phase 1 (custom refs deferred). Returns an in-memory tree, NOT a dir — see {@link ResolvedCustomSkill}. */
+  resolveCustom?: ((skill_id: string, version?: string) => ResolvedCustomSkill | undefined) | undefined;
   /** The honest-defer surface — called for every not-materialized / skipped ref (`never-swallow-errors`). */
   onNote: (reason: string, detail?: object) => void;
   /** Copy-bound overrides (default: env `MA_SKILL_MAX_FILES` / `MA_SKILL_MAX_BYTES`, else the constants). */
@@ -214,29 +226,69 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
   const materialized: string[] = [];
   const claimed = new Set<string>(); // `<directory>` names successfully written THIS pass (first-wins)
 
-  const writeOne = (directory: string, source: string | undefined, ref: unknown) => {
-    // Path-traversal guard (BLOCKER fix): `<directory>` is untrusted create-body input — reject anything that
-    // isn't a single safe path segment BEFORE any rmSync/mkdirSync/cpSync, else it escapes `<configDir>/skills`.
+  // A resolved skill's content is EITHER an on-disk source dir (anthropic → `cpSync`) OR an in-memory base64
+  // tree from the Skills store (custom → per-file `writeFileSync`). BOTH flow through the SAME `writeContent`
+  // below, so every guard (sanitize `<directory>` + per-relPath sanitize + size-bound + collision + clear-
+  // before-write + never-throw try/catch) is applied UNIFORMLY — a custom tree gets no weaker checks than a
+  // copied dir (Task 2.3: do NOT hack around the anthropic-arm hardening for the store path).
+  type ResolvedContent = { kind: "dir"; source: string } | { kind: "tree"; files: SkillTreeFile[] };
+
+  const writeContent = (directory: string, content: ResolvedContent | undefined, ref: unknown) => {
+    // Path-traversal guard: `<directory>` is untrusted create-body / store input (anthropic = the raw
+    // `skill_id`; custom = the stored version's `directory`, which could PREDATE the upload-parser sanitize) —
+    // reject anything that isn't a single safe path segment BEFORE any rmSync/mkdirSync/write, else it escapes
+    // `<configDir>/skills` and turns the clear-before-write `rmSync` into an arbitrary-path delete.
     if (sanitizeSkillDir(directory) === undefined) { note("skill-invalid-name", { directory }); return; }
-    // Unresolved: no source, or a source lacking a SKILL.md (belt-and-suspenders vs resolveAnthropic). Skip.
-    if (!source || !existsSync(join(source, "SKILL.md"))) { note("skill-unresolved", { ref }); return; }
+    // Unresolved: no source dir / a store miss → honest-defer (never a faked dir).
+    if (!content) { note("skill-unresolved", { ref }); return; }
+    // A resolvable skill MUST carry a root SKILL.md (belt-and-suspenders vs a resolver returning a bad tree).
+    const hasSkillMd = content.kind === "dir"
+      ? existsSync(join(content.source, "SKILL.md"))
+      : content.files.some((f) => f.relPath === "SKILL.md");
+    if (!hasSkillMd) { note("skill-unresolved", { ref }); return; }
     // Collision: this `<directory>` was already written this pass → first-wins, surface + skip (SK7).
     if (claimed.has(directory)) { note("skill-collision", { directory }); return; }
-    // Defense-in-depth (never-throw contract): materialize runs SYNCHRONOUSLY before session.start(), so a
-    // raw fs throw here (EACCES/ENOSPC/ENOTDIR mid-copy, a residual bad path, …) would abort the WHOLE pass
-    // and bubble into the spawn caller. Isolate it per-skill: any residual throw → an honest
-    // skill-write-failed note + skip, so one bad skill never un-materializes its valid siblings.
+    // Defense-in-depth (never-throw contract): materialize runs SYNCHRONOUSLY before session.start(), so a raw
+    // fs throw here (EACCES/ENOSPC/ENOTDIR mid-copy, a residual bad path, …) would abort the WHOLE pass and
+    // bubble into the spawn caller. Isolate it per-skill: any residual throw → a skill-write-failed note +
+    // skip, so one bad skill never un-materializes its valid siblings.
     try {
-      // Copy-bound pre-scan (the ONLY cap — cpSync has none). The bound is PER-SKILL, not cumulative across
-      // the agent's set (spec §8.e — a deliberate choice: each declared skill's tree is bounded independently).
-      const { files, bytes } = scanTree(source);
-      if (files > maxFiles || bytes > maxBytes) { note("skill-too-large", { directory, files, bytes }); return; }
-      // Clear-before-write: rm ONLY this target (idempotent re-materialization; never other dirs), then copy
-      // the WHOLE tree (SKILL.md + supporting files).
       const target = join(configDir, "skills", directory);
-      rmSync(target, { recursive: true, force: true });
-      mkdirSync(target, { recursive: true });
-      cpSync(source, target, { recursive: true });
+      if (content.kind === "dir") {
+        // Copy-bound pre-scan (the ONLY cap — cpSync has none). PER-SKILL, not cumulative (spec §8.e).
+        const { files, bytes } = scanTree(content.source);
+        if (files > maxFiles || bytes > maxBytes) { note("skill-too-large", { directory, files, bytes }); return; }
+        // Clear-before-write: rm ONLY this target (idempotent re-materialization; never other dirs), then copy
+        // the WHOLE tree (SKILL.md + supporting files).
+        rmSync(target, { recursive: true, force: true });
+        mkdirSync(target, { recursive: true });
+        cpSync(content.source, target, { recursive: true });
+      } else {
+        // Custom in-memory tree: decode + VALIDATE every relPath segment BEFORE any write. A stored `relPath`
+        // could carry `..` / a control char (a pre-parser-fix record); an unchecked one would let
+        // `join(target, relPath)` escape the target or throw ERR_INVALID_ARG_VALUE mid-write. Validating the
+        // WHOLE tree first ⇒ a poisoned tree is skipped ATOMICALLY — no partial write, and (crucially) the
+        // clear-before-write `rmSync` never runs, so a bad incoming version can't clobber a prior good target.
+        const decoded: { relPath: string; bytes: Buffer }[] = [];
+        for (const f of content.files) {
+          const segs = f.relPath.split("/");
+          if (f.relPath.length === 0 || segs.some((s) => sanitizeSkillDir(s) === undefined)) {
+            note("skill-invalid-name", { directory, relPath: f.relPath }); return;
+          }
+          decoded.push({ relPath: f.relPath, bytes: Buffer.from(f.base64, "base64") });
+        }
+        const totalBytes = decoded.reduce((n, d) => n + d.bytes.length, 0);
+        if (decoded.length > maxFiles || totalBytes > maxBytes) {
+          note("skill-too-large", { directory, files: decoded.length, bytes: totalBytes }); return;
+        }
+        rmSync(target, { recursive: true, force: true });
+        mkdirSync(target, { recursive: true });
+        for (const d of decoded) {
+          const dest = join(target, d.relPath);
+          mkdirSync(dirname(dest), { recursive: true }); // nested relPath dirs (scripts/, assets/, …)
+          writeFileSync(dest, d.bytes);
+        }
+      }
       claimed.add(directory);
       materialized.push(directory);
     } catch (e) {
@@ -244,17 +296,57 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
     }
   };
 
-  // anthropic arm — `<directory>` = `skill_id`.
-  for (const ref of refs.anthropic) writeOne(ref.skill_id, resolveAnthropic(ref.skill_id), ref);
+  // anthropic arm — `<directory>` = `skill_id`; content = the resolved source dir (undefined → honest-defer).
+  for (const ref of refs.anthropic) {
+    const source = resolveAnthropic(ref.skill_id);
+    writeContent(ref.skill_id, source ? { kind: "dir", source } : undefined, ref);
+  }
 
   // custom arm — Phase 1 has no `resolveCustom` → honest interim defer; Phase 2 wires a store-backed resolver
-  // whose returned source's basename is the `<directory>`.
+  // (see {@link makeCustomResolver}) returning the version's tree; `<directory>` = the stored (re-sanitized)
+  // `directory`. A store miss (unknown skill / version / null latest) → skill-unresolved (never a faked dir).
   for (const ref of refs.custom) {
     if (!resolveCustom) { note("custom-skill-deferred-phase-2", { skill_id: ref.skill_id }); continue; }
-    const source = resolveCustom(ref.skill_id, ref.version);
-    const directory = source ? basename(source) : ref.skill_id;
-    writeOne(directory, source, ref);
+    const resolved = resolveCustom(ref.skill_id, ref.version);
+    if (!resolved) { note("skill-unresolved", { ref }); continue; }
+    writeContent(resolved.directory, { kind: "tree", files: resolved.files }, ref);
   }
 
   return { materialized, notes: noteCount };
+}
+
+// ────────────────────────── Task 2.3 — the store-backed custom resolver ──────────────────────────
+//
+// A custom ref `{ type:"custom", skill_id, version? }` resolves against the Skills store (spec §4.3): look up
+// the skill, resolve `version` ("latest"/omitted → the skill's `latest_version`, else the given opaque
+// version-id string), fetch that version → its stored `{ directory, files }` tree. Any miss (unknown skill,
+// unknown version, or a null `latest_version` = no versions yet) → `undefined`, which `materializeSkills`
+// turns into an honest `skill-unresolved` note (never a faked dir).
+
+/** The minimal structural view of the Skills store this resolver needs (a `SkillsStore` satisfies it
+ *  structurally — so `skills.ts` keeps NO import edge to `skills-store.ts`, avoiding a cycle, and the resolver
+ *  stays trivially unit-testable with a fake). Only `latest_version` off the skill + the version's
+ *  `directory`/`files` are read; the full store objects carry more, harmlessly (`richest-context-flow`). */
+export type SkillsLookup = {
+  getSkill(id: string): { latest_version: string | null } | undefined;
+  getSkillVersion(skillId: string, version: string): { directory: string; files: SkillTreeFile[] } | undefined;
+};
+
+/** Build the `resolveCustom` wired into `materializeSkills`: `(skill_id, version?) → ResolvedCustomSkill | undefined`.
+ *  Resolution: unknown `skill_id` → undefined; `version` `undefined`/`"latest"` → the skill's `latest_version`
+ *  (a null latest, i.e. no versions, → undefined); else the given version-id string; unknown resolved version
+ *  → undefined. The returned tree is the stored version's `{ directory, files }` verbatim — `materializeSkills`
+ *  re-sanitizes both `directory` and every nested `relPath` before writing (defense in depth). */
+export function makeCustomResolver(
+  skills: SkillsLookup,
+): (skill_id: string, version?: string) => ResolvedCustomSkill | undefined {
+  return (skill_id, version) => {
+    const skill = skills.getSkill(skill_id);
+    if (!skill) return undefined; // unknown skill_id
+    const resolvedVersion = version === undefined || version === "latest" ? skill.latest_version : version;
+    if (!resolvedVersion) return undefined; // null latest_version (no versions) → honest-defer
+    const v = skills.getSkillVersion(skill_id, resolvedVersion);
+    if (!v) return undefined; // unknown/removed version
+    return { directory: v.directory, files: v.files };
+  };
 }
