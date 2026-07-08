@@ -98,7 +98,10 @@ describe("serializeRecord — key whitelist at the sink (mirrors pipeline/record
   });
 
   it("DROPS an injected extra field (whitelist enforced at the serializer)", () => {
-    const contaminated = { ...fullRecord(), leaked: "SECRET SMUGGLED FIELD" } as unknown as ShimFrameRecord;
+    const contaminated = {
+      ...fullRecord(),
+      leaked: "SECRET SMUGGLED FIELD",
+    } as unknown as ShimFrameRecord;
     const line = serializeRecord(contaminated);
     expect(line).not.toContain("SECRET");
     expect(JSON.parse(line).leaked).toBeUndefined();

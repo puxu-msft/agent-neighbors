@@ -75,11 +75,15 @@ describe("readShimConfig — defaults", () => {
   });
 
   it("parses rotateBytes / retain, ignoring garbage (falls back to defaults)", () => {
-    expect(readShimConfig({ CLAUDE_ACP_SHIM_ROTATE_BYTES: "500", CLAUDE_ACP_SHIM_RETAIN: "3" })).toMatchObject({
+    expect(
+      readShimConfig({ CLAUDE_ACP_SHIM_ROTATE_BYTES: "500", CLAUDE_ACP_SHIM_RETAIN: "3" }),
+    ).toMatchObject({
       rotateBytes: 500,
       retain: 3,
     });
-    expect(readShimConfig({ CLAUDE_ACP_SHIM_ROTATE_BYTES: "nope", CLAUDE_ACP_SHIM_RETAIN: "-2" })).toMatchObject({
+    expect(
+      readShimConfig({ CLAUDE_ACP_SHIM_ROTATE_BYTES: "nope", CLAUDE_ACP_SHIM_RETAIN: "-2" }),
+    ).toMatchObject({
       rotateBytes: 104857600,
       retain: 8,
     });
@@ -92,7 +96,9 @@ describe("readShimConfig — fail-closed contradiction (§9.1/D6)", () => {
   });
 
   it("does NOT throw when CAPTURE=frames AND OUT is set", () => {
-    expect(() => readShimConfig({ CLAUDE_ACP_SHIM_CAPTURE: "frames", CLAUDE_ACP_SHIM_OUT: "/tmp/x" })).not.toThrow();
+    expect(() =>
+      readShimConfig({ CLAUDE_ACP_SHIM_CAPTURE: "frames", CLAUDE_ACP_SHIM_OUT: "/tmp/x" }),
+    ).not.toThrow();
   });
 
   it("does NOT throw for capture=off without OUT (no contradiction)", () => {

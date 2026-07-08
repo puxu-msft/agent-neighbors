@@ -7,9 +7,18 @@ import { intercept, type Verdict } from "../src/shim/intercept.ts";
 // that clones the frame without changing its content (plan-review MINOR).
 const frames: { name: string; obj: unknown }[] = [
   { name: "system:init", obj: { type: "system", subtype: "init", claude_code_version: "2.1.9" } },
-  { name: "control_request", obj: { type: "control_request", request_id: "r1", request: { subtype: "interrupt" } } },
+  {
+    name: "control_request",
+    obj: { type: "control_request", request_id: "r1", request: { subtype: "interrupt" } },
+  },
   { name: "control_response", obj: { type: "control_response", response_id: "r1" } },
-  { name: "assistant", obj: { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } } },
+  {
+    name: "assistant",
+    obj: {
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text: "hi" }] },
+    },
+  },
   { name: "user", obj: { type: "user", message: { role: "user", content: "prompt" } } },
   { name: "result", obj: { type: "result", subtype: "success", total_cost_usd: 0.01 } },
   { name: "unknown shape", obj: { foo: 1, nested: { a: [1, 2, 3] } } },
