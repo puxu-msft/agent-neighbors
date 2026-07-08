@@ -279,3 +279,74 @@ test("custom ref with no resolveCustom (Phase 1) → custom-skill-deferred-phase
   expect(deferred.length).toBe(1);
   expect(deferred[0].detail).toMatchObject({ skill_id: "skill_abc" });
 });
+
+// ─────────────────────────── path-traversal safety (BLOCKER fix) ───────────────────────────
+// `<directory>` is derived from UNTRUSTED create-body input (anthropic = raw skill_id; custom = basename of
+// the resolved source). Without sanitization a ref like `"../../../x"` / `"."` / `".."` normalizes OUTSIDE
+// `<configDir>/skills`, turning the clear-before-write `rmSync({recursive,force})` into an arbitrary-path
+// delete. These oracles assert canaries OUTSIDE the skill target SURVIVE + an honest `skill-invalid-name`
+// note fires + nothing is materialized. A `resolveAnthropic` that returns a REAL source for any id is used
+// so the write path is genuinely reached (the exploit is live absent the sanitize).
+
+test("path-traversal / non-segment skill directory names are rejected (skill-invalid-name), nothing outside touched", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "src"); // a real resolvable source for EVERY id
+  const evil = ["../../../x", ".", "..", "a/b", "a\\b", ""];
+
+  for (const name of evil) {
+    const cfg = tmp("ma-cfg-");
+    // canaries the exploit would destroy: a sibling skill (`.` targets <cfg>/skills), a config-root file
+    // (`..` targets <cfg>), both of which the buggy rmSync would recursively delete.
+    mkdirSync(join(cfg, "skills", "keep"), { recursive: true });
+    writeFileSync(join(cfg, "skills", "keep", "canary.txt"), "KEEP");
+    writeFileSync(join(cfg, "canary-root.txt"), "ROOT");
+    const { notes, onNote } = noteSink();
+
+    const summary = materializeSkills({
+      configDir: cfg, isMaDerived: true,
+      refs: { anthropic: [{ skill_id: name }], custom: [], invalid: [] },
+      resolveAnthropic: () => join(lib, "src"), resolveCustom: undefined, onNote,
+    });
+
+    expect(summary.materialized).toEqual([]); // nothing written for a malformed name
+    expect(notes.some((n) => n.reason === "skill-invalid-name" && (n.detail as any)?.directory === name)).toBe(true);
+    // the exploit's targets survived — rmSync never escaped `<configDir>/skills/<safe-segment>`
+    expect(readFileSync(join(cfg, "skills", "keep", "canary.txt"), "utf8")).toBe("KEEP");
+    expect(readFileSync(join(cfg, "canary-root.txt"), "utf8")).toBe("ROOT");
+  }
+});
+
+test("custom arm: a source basenamed '..' is rejected by sanitize (skill-invalid-name)", () => {
+  const cfg = tmp("ma-cfg-");
+  writeFileSync(join(cfg, "canary-root.txt"), "ROOT");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true,
+    refs: { anthropic: [], custom: [{ skill_id: "x" }], invalid: [] },
+    resolveAnthropic: () => undefined,
+    resolveCustom: () => "/some/path/..", // basename("/some/path/..") === ".."
+    onNote,
+  });
+
+  expect(summary.materialized).toEqual([]);
+  expect(notes.some((n) => n.reason === "skill-invalid-name" && (n.detail as any)?.directory === "..")).toBe(true);
+  expect(existsSync(join(cfg, "canary-root.txt"))).toBe(true);
+});
+
+test("a normal single-segment skill_id still materializes after the sanitize gate", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "xlsx", { body: "GOOD" });
+  const cfg = tmp("ma-cfg-");
+  const { notes, onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, isMaDerived: true, refs: anthro("xlsx"),
+    resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
+  });
+
+  expect(summary.materialized).toEqual(["xlsx"]);
+  expect(readFileSync(join(cfg, "skills", "xlsx", "SKILL.md"), "utf8")).toContain("GOOD");
+  expect(notes).toEqual([]);
+});
+

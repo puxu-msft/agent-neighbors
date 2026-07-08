@@ -86,6 +86,19 @@ function intEnv(v: string | undefined, def: number): number {
   return Number.isFinite(n) && n > 0 ? n : def;
 }
 
+/** Validate that a resolved `<directory>` is a SINGLE SAFE PATH SEGMENT before it flows into
+ *  `rmSync`/`mkdirSync`/`cpSync`. `<directory>` derives from UNTRUSTED create-body input (anthropic = the raw
+ *  `skill_id`; custom = the source basename), so a value like `"../../../x"`, `"."`, `".."`, or one carrying
+ *  a path separator would normalize OUTSIDE `<configDir>/skills` and turn the clear-before-write `rmSync`
+ *  into an arbitrary-path delete. Returns the name iff safe, else `undefined` (→ honest `skill-invalid-name`).
+ *  Rejects: empty, `.`/`..`, or anything containing `/` or `\` (the latter for cross-platform safety). */
+export function sanitizeSkillDir(name: string): string | undefined {
+  if (name.length === 0) return undefined;
+  if (name === "." || name === "..") return undefined;
+  if (name.includes("/") || name.includes("\\")) return undefined;
+  return name;
+}
+
 /** Expand a leading `~/` (or bare `~`) to the home dir; other paths pass through unchanged. */
 function expandTilde(p: string, home: string): string {
   if (p === "~") return home;
@@ -199,11 +212,15 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
   const claimed = new Set<string>(); // `<directory>` names successfully written THIS pass (first-wins)
 
   const writeOne = (directory: string, source: string | undefined, ref: unknown) => {
+    // Path-traversal guard (BLOCKER fix): `<directory>` is untrusted create-body input — reject anything that
+    // isn't a single safe path segment BEFORE any rmSync/mkdirSync/cpSync, else it escapes `<configDir>/skills`.
+    if (sanitizeSkillDir(directory) === undefined) { note("skill-invalid-name", { directory }); return; }
     // Unresolved: no source, or a source lacking a SKILL.md (belt-and-suspenders vs resolveAnthropic). Skip.
     if (!source || !existsSync(join(source, "SKILL.md"))) { note("skill-unresolved", { ref }); return; }
     // Collision: this `<directory>` was already written this pass → first-wins, surface + skip (SK7).
     if (claimed.has(directory)) { note("skill-collision", { directory }); return; }
-    // Copy-bound pre-scan (the ONLY cap — cpSync has none).
+    // Copy-bound pre-scan (the ONLY cap — cpSync has none). The bound is PER-SKILL, not cumulative across the
+    // agent's set (spec §8.e — a deliberate choice: each declared skill's tree is bounded independently).
     const { files, bytes } = scanTree(source);
     if (files > maxFiles || bytes > maxBytes) { note("skill-too-large", { directory, files, bytes }); return; }
     // Clear-before-write: rm ONLY this target (idempotent re-materialization; never other dirs), then copy
