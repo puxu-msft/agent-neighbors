@@ -3,6 +3,10 @@ import { existsSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+// Cross-PACKAGE import (monorepo sibling, like codex-driver imports codex-broker): the SINGLE source of truth
+// for the bridge work-item identity field names lives in rc-bridge. Importing it here ties the two packages
+// together so a rename on EITHER side breaks this test (guards the §7 cross-component drift risk — MINOR-1).
+import { IDENTITY_FIELDS } from "../../rc-bridge/engine/work.mjs";
 
 // Phase 3 (spec B, BP1/BP2/BP7) — a CALLBACK-CAPABLE bridge peer minted through the REAL `spawn_peer
 // {backend:"bridge"}` operator entry point (§4.0) mints identity through the SAME createSessionInternal
@@ -129,6 +133,28 @@ test("BP3: a callback-capable bridge dispatch enqueues the FULL ma-peers identit
       expect(cfgStr).toContain("MA_MCP_URL");
       expect(cfgStr).toContain("MA_MCP_WORKER_TOKEN");
       expect(cfgStr).not.toContain(item.workerToken as string); // the real token never rides the config
+    } finally {
+      await client.close();
+      await app.shutdown();
+      server.stop(true);
+    }
+  });
+}, 15000);
+
+test("cross-component contract: ma-api's enqueued bridge identity keys equal rc-bridge's IDENTITY_FIELDS exactly (drift guard)", async () => {
+  await withConfigMode("inherit", async () => {
+    const engine = spyEngine();
+    const { app, server, base } = await startBackend("b-contract", { engine });
+    const { client } = await connect(base, "spawner");
+    try {
+      await callJson(client, "spawn_peer", { backend: "bridge" });
+      const item = engine.items[0]!;
+      // The identity keys ma-api rides = the enqueued item's keys minus the bare-contract keys {id, sessionId}.
+      // They must EQUAL rc-bridge's IDENTITY_FIELDS — the set /work/poll's spawnFieldsFor lifts + forwards.
+      // A rename/drop on either side (ma-api's payload OR rc-bridge's array) turns this red (the two byte-pins
+      // in each package would otherwise both stay green while the LIVE handoff silently broke).
+      const identityKeys = Object.keys(item).filter((k) => k !== "id" && k !== "sessionId").sort();
+      expect(identityKeys).toEqual([...IDENTITY_FIELDS].sort());
     } finally {
       await client.close();
       await app.shutdown();
