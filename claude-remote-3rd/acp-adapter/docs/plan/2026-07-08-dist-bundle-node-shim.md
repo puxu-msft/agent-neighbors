@@ -42,26 +42,27 @@ const claudeExe = process.env.CLAUDE_CODE_EXECUTABLE;
 - **bin 语义不变**：`bin.claude-acp` 仍指 `src/index.ts`；dist 是 additive 拷贝通道。
 
 ### 3. 冒烟测试（**非空测**）— 新增 `test/dist-smoke.test.ts`（`beforeAll` 跑 `bun run build`）
-- **逃生阀解析（判别式 oracle，确定性、无账单）**：`fs.mkdtempSync(path.join(os.tmpdir(), "acp-dist-"))` —— **临时目录必须在 repo 树外**（walk-up 会摸到本仓库已在场的平台包→假绿）。拷入 `dist/claude-acp.js`，驱动到第一次 spawn CLI：
-  - 负例：不设 env → 断言抛 **`/Native CLI binary for .+ not found/`**（真身有插值 `for ${platform}-${arch}`）。
-  - 正例：env 指打标记即退的小脚本 → 断言错误不再匹配上式、到达指定可执行。
-  - 可行性：直接驱动 `createLocalQueryFactory`、喂单条 prompt、await `initializationResult()`（[local-sdk.ts:136](../../src/driver/local-sdk.ts)）即强制 spawn。
-- **node shim passthrough（真 node）**：`spawn` 用显式 `node`（非 `process.execPath`，bun test 下它是 bun），被 spawn 的 shim 侧带 `process.versions.bun ? 非零退出` 判别式。REAL 指 [test/support/fake-claude.mjs](../../test/support/fake-claude.mjs)、断言 stdout==passthrough。无 node 显式 skip。
+> **[as-built 修正]** 顶部 banner 的前提翻转（bun 经全局缓存/auto-install 解析 claude）令原「负例：不设 env 抛 Native-not-found」**不成立、未采用**。下方划线项为原计划，实际交付的是 cache-independent 的 override 断言。
+- **逃生阀 override（判别式 oracle，确定性、cache-independent、无账单）**：`fs.mkdtempSync(path.join(os.tmpdir(), "acp-dist-"))`（repo 树外）拷入 `dist/claude-acp.js`，驱动到第一次 spawn CLI：
+  - **正例**：`CLAUDE_CODE_EXECUTABLE` 指打标记即退的小脚本（shebang+x）→ 断言标记文件出现（证 SDK 真 spawn 了**我们指定**的可执行、逃生阀被采纳）。
+  - **优先级（原“负例”改造）**：`CLAUDE_CODE_EXECUTABLE` 指**不存在**的路径 → 断言失败信息**包含该 bogus 路径**（证逃生阀**优先于** require.resolve，没有静默回落到缓存里的 claude）。
+  - ~~负例：不设 env → 断言抛 `/Native CLI binary for .+ not found/`~~（**未采用**：bun 缓存/auto-install 会解析成功，该断言在开发/CI 机上恒假绿或恒红，非 cache-independent）。
+- **node shim passthrough（真 node）**：`spawn` 用显式 `node`（非 `process.execPath`，bun test 下它是 bun），并 `isRealNode` 判别式（`node -e process.versions.bun` == "NODE"）证非 bun。REAL 指 [test/support/fake-claude.mjs](../../test/support/fake-claude.mjs)、断言 stdout==passthrough。无 node 显式 skip。
 - 单元 [test/local-query-factory.test.ts](../../test/local-query-factory.test.ts)：设 env → `base.pathToClaudeCodeExecutable`==该值、未设不含该键。
 - **import-guard**：grep-guard 断言全 src/bin 无文件 import `standalone-entry`。
-- **真 turn E2E** 留账单闸门（`scenarios/`）：新增 `CLAUDE_CODE_EXECUTABLE` 指真 claude、拷干净目录、跑完整 turn 的 billed 场景。
+- **真 turn E2E** 留账单闸门（`scenarios/`）：可新增 `CLAUDE_CODE_EXECUTABLE` 指真 claude、拷干净目录、跑完整 turn 的 billed 场景（follow-up，本次未落地）。
 
 ### 4. 活文档回写
-- [docs/guide/getting-started.md](../guide/getting-started.md)：加「拷贝 + Bun 快捷运行」，**诚实写明** bundle 不自足、需 claude 二进制、必须 `CLAUDE_CODE_EXECUTABLE`、SDK 不查 PATH；加安全句（`CLAUDE_CODE_EXECUTABLE` 是 exec sink、operator-trusted）。
-- [README.md](../../README.md)：分发章节补 dist + 逃生阀 + node `.mjs` shim 接线；写明 `.mjs` 需目标机 PATH 有 `node`。
+- [docs/guide/getting-started.md](../guide/getting-started.md)：加「拷贝 + Bun 快捷运行」，**诚实写明** bundle 不自足、需 claude 二进制、bun 经缓存/auto-install 解析（`CLAUDE_CODE_EXECUTABLE` 为 override）；加安全句（`CLAUDE_CODE_EXECUTABLE` 是 exec sink、operator-trusted）。
+- [README.md](../../README.md)：分发章节补 dist + override + node `.mjs` shim 接线；写明 `.mjs` 需目标机 PATH 有 `node`。
 - [docs/form-b-shim-design.md](../form-b-shim-design.md) §11：**不宣称整体 as-built**。记 node-可加载 host 已交付，但裸 `spawn`（[main.ts:133](../../src/shim/main.ts)）不复制 SDK prepend-runtime、JS-real-cli 仍失败；修正 §11「`.mjs`→SDK runs node|bun」为「SDK 直接 spawn、shebang+x 必需」（`execPath` 计数 0）。
 
 ## Verification
 1. `bun run build:check` → 产 dist 双文件、单行 node-shebang、node --check 过。
-2. `bun test test/dist-smoke.test.ts` → 负例抛 Native-not-found、正例到达 fake、node shim passthrough 字节相等且真跑 node。
-3. `bun test` 全量 + `bun run check`（typecheck/lint/format）→ 不回归、绿。
-4. 手验：`mkdir /tmp/clean && cp dist/claude-acp.js /tmp/clean && cd /tmp/clean && CLAUDE_CODE_EXECUTABLE=$(command -v claude) bun claude-acp.js` + ACP client 发一条 prompt → 真出对话响应。
-5. `bun pm pack` → tarball 含 dist、体积合理。
+2. `bun test test/dist-smoke.test.ts` → **正例**标记文件出现、**优先级**失败含 bogus 路径、node shim passthrough 字节相等且真跑 node、import-guard 空。（原「负例抛 Native-not-found」已按顶部 banner 作废。）
+3. `bun test` 全量 → 不回归（564 pass）。`bun run typecheck` 绿；`bun run check` 的 lint 有**既有** `spawn-hook.ts` NodeJS-undef 报错（非本次引入）。
+4. 手验：`mkdir /tmp/clean && cp dist/claude-acp.js /tmp/clean && cd /tmp/clean && bun claude-acp.js` + ACP client 发一条 prompt → 真出对话响应（bun 经缓存解析 claude；无缓存机器加 `CLAUDE_CODE_EXECUTABLE=$(command -v claude)`）。
+5. `npm pack --dry-run`（`bun run build` 后）→ tarball 含 `dist/`（`files` 白名单胜过 `.gitignore`）。**注意** `bun publish` 可能跳过 `prepublishOnly` → 发布走 `npm publish` 或先手动 `bun run build`。
 
 ## 阶段划分（落绿即提交，pathspec 精确暂存）
 - **阶段 1**：驱动逃生阀 + 单元测试 → `feat(driver): honor CLAUDE_CODE_EXECUTABLE via pathToClaudeCodeExecutable`。

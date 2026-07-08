@@ -7,7 +7,7 @@
 ## Prerequisites / 前置条件
 
 - **Bun.** The product ships as a `bunx` package and runs TypeScript directly — no build step. Install from [bun.sh](https://bun.sh). / **Bun**：产品以 `bunx` 包发布，直接运行 TypeScript——无构建步骤。
-- **A logged-in `claude` on `PATH`.** The default (Local-SDK) backend drives your local `claude` binary; the adapter itself doesn't authenticate. / **`PATH` 上一个登录好的 `claude`**：默认（Local-SDK）后端驱动你本地的 `claude` 二进制；适配器自身不做鉴权。
+- **An installed, logged-in `claude`.** The default (Local-SDK) backend drives your local `claude` binary; the adapter itself doesn't authenticate. (The agent SDK locates the binary via its own platform package / Bun's cache — not your shell `PATH` per se — so "installed + logged-in" is the real requirement; `command -v claude` is just a handy way to confirm it and to point `CLAUDE_CODE_EXECUTABLE` at one.) / **一个装好、登录好的 `claude`**：默认（Local-SDK）后端驱动你本地的 `claude` 二进制；适配器自身不做鉴权。（agent SDK 经自带平台包 / Bun 缓存定位该二进制——并非你的 shell `PATH` 本身——所以真正的前提是「装好+登录好」；`command -v claude` 只是确认它、以及给 `CLAUDE_CODE_EXECUTABLE` 取路径的便捷方式。）
 
 ## Install / 安装
 

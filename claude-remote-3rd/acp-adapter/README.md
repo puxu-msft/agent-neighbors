@@ -96,6 +96,8 @@ Point any ACP client at that command. **Neutral clients (e.g. Zed)** need zero c
 
 `bun run build` 产出自足的 `dist/claude-acp.js`（约 3 MB，内联全部 JS 依赖）加一个 node 可运行的 `dist/claude-acp-shim.mjs`。把 `claude-acp.js` 拷到任何装了 Bun 的机器 `bun claude-acp.js` 即可——免 npm install。它仍要驱动一个**独立的原生 `claude` 二进制**（无法打包）：在 Bun 下 SDK 经 Bun 全局安装缓存 / 自动安装找到它，所以 `bun install` 过本 SDK（或有网络）的机器会自动解析 `claude`。无法解析时（离线 / 钉住特定构建）设 `CLAUDE_CODE_EXECUTABLE=/path/to/claude`（一个 **exec sink**——仅限 operator 可信配置）。细节见 [getting-started「拷贝即跑」](docs/guide/getting-started.md)。
 
+> **Publishing / 发布**: `dist/` is git-ignored and rebuilt by the `prepublishOnly` hook. `bun publish` may skip npm lifecycle scripts — publish with **`npm publish`** (which runs `prepublishOnly`) or run **`bun run build`** first, so the tarball's `dist/` is fresh. / `dist/` 被 git 忽略、由 `prepublishOnly` 钩子重建。`bun publish` 可能跳过 npm 生命周期脚本——用 **`npm publish`**（会跑 `prepublishOnly`）或先 **`bun run build`**，确保 tarball 里的 `dist/` 是新的。
+
 ### Server mode (WS / HTTP) — a listening, multi-connection agent / 服务器模式（WS / HTTP）——监听式的多连接智能体
 
 By default the adapter is an **`agent`**: one stdio ACP connection per subprocess (the block above). Set `CLAUDE_ACP_MODE=server` to instead run a **long-lived listener** that serves the SAME engine over the SDK's WebSocket and streamable-HTTP/SSE transports, to many connections at once — for remote/hosted editors, or several clients against one running agent. The wire semantics are identical across all three transports (stdio · ws · http), asserted by the 3-transport parity suite.

@@ -305,10 +305,13 @@ operator-locked (§9.2, §9.7).
   bin: the SDK's `CB(path)` treats non-`.js/.mjs/...` paths as native binaries and execs them directly
   (no shebang on Windows). A `.mjs` → SDK runs `node|bun <shim>` cross-platform. Ship the extensionless
   bin only for the foreign-Unix case.
-- The script-path host is launched under the **SDK's own runtime** (`bun` if the SDK runs under bun,
-  else `node`) — the shebang is ignored. The tap host must be **runtime-agnostic** (node + bun) and,
-  if it must spawn a **JS** real-cli, replicate the SDK's prepend-runtime logic (`spawn(real)` fails on
-  a `.js`). For the default native-binary real, direct spawn is fine.
+- ~~The script-path host is launched under the **SDK's own runtime** (`bun` if the SDK runs under bun,
+  else `node`) — the shebang is ignored.~~ **[corrected 2026-07-08 — see banner]** empirically the SDK
+  does NOT prepend a runtime for a `.mjs` at `pathToClaudeCodeExecutable`; it `spawn`s it directly, so
+  the shebang + exec bit ARE used (both shipped on `dist/claude-acp-shim.mjs`). The tap host must be
+  **runtime-agnostic** (node + bun) and, if it must spawn a **JS** real-cli, replicate the SDK's
+  prepend-runtime logic (`spawn(real)` fails on a `.js`). For the default native-binary real, direct
+  spawn is fine.
 - `NODE_OPTIONS` is deleted by the SDK before spawn — the host cannot rely on it.
 
 ## 12. Testing
