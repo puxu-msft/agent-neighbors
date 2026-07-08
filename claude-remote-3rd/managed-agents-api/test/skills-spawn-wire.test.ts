@@ -1,0 +1,186 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildServer } from "../routes/server";
+
+// Spec A / ADR-040 Task 1.3 — `materializeSkills` wired into `spawnCloudWorker` (the SINGLE seam covering
+// create + BOTH reawaken spawn paths). Server-level tests: drive the real create/reawaken handlers through
+// the fake claude and observe (a) the materialized filesystem under the ma-derived <configDir>/skills/<dir>/
+// and (b) the honest-defer `session.error` notes on the DURABLE event log. `emit` archives but does NOT fan
+// out at create-time (no subscribers yet), so notes are asserted via GET events, never a live SSE push.
+// (The materialize UNIT — resolver/writer/collision/bound/sanitize — is covered in skills-materialize.test.ts;
+// this file proves the WIRING: all three spawn paths, the note shape, refs.invalid surfacing.)
+
+const H = { "content-type": "application/json", "x-api-key": "sk-test", "anthropic-beta": "managed-agents-2026-04-01" };
+const jsonOf = (r: Response) => r.json() as Promise<any>;
+const FAKE = ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`];
+
+const getSession = async (app: ReturnType<typeof buildServer>, id: string) => jsonOf(await app.fetch(new Request(`http://x/v1/sessions/${id}`, { headers: H })));
+const getEvents = async (app: ReturnType<typeof buildServer>, id: string) => (await jsonOf(await app.fetch(new Request(`http://x/v1/sessions/${id}/events`, { headers: H })))).data;
+const rtOf = (s: any) => JSON.parse(s.metadata["ma:runtime"]);
+
+// The `skills:`-prefixed session.error notes emitted by the materialize wire (see spawnCloudWorker).
+async function skillNotes(app: ReturnType<typeof buildServer>, id: string): Promise<string[]> {
+  return (await getEvents(app, id))
+    .filter((e: any) => e.type === "session.error" && typeof e.message === "string" && e.message.startsWith("skills:"))
+    .map((e: any) => e.message as string);
+}
+
+// Seed a fake anthropic-skills library: <lib>/<skill_id>/SKILL.md (+ a supporting file, proving the WHOLE
+// tree copies). Returns the lib dir for MA_ANTHROPIC_SKILLS_DIR.
+function seedAnthropicLib(skillId: string, skillMd: string): string {
+  const lib = mkdtempSync(join(tmpdir(), "ma-skill-lib-"));
+  const dir = join(lib, skillId);
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  writeFileSync(join(dir, "SKILL.md"), skillMd);
+  writeFileSync(join(dir, "scripts", "helper.py"), "print('helper')\n");
+  return lib;
+}
+
+async function mkAgentEnv(app: ReturnType<typeof buildServer>, agentBody: Record<string, unknown>, envConfig: Record<string, unknown>) {
+  const agent = await jsonOf(await app.fetch(new Request("http://x/v1/agents", { method: "POST", headers: H, body: JSON.stringify({ name: "t", model: "claude-opus-4-8", ...agentBody }) })));
+  const env = await jsonOf(await app.fetch(new Request("http://x/v1/environments", { method: "POST", headers: H, body: JSON.stringify({ config: envConfig }) })));
+  return { agent, env };
+}
+async function mkSession(app: ReturnType<typeof buildServer>, agentBody: Record<string, unknown>, body: Record<string, unknown> = {}, envConfig: Record<string, unknown> = { type: "cloud" }) {
+  const { agent, env } = await mkAgentEnv(app, agentBody, envConfig);
+  return await jsonOf(await app.fetch(new Request("http://x/v1/sessions", { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id, ...body }) })));
+}
+const post = (app: ReturnType<typeof buildServer>, id: string, text: string) =>
+  app.fetch(new Request(`http://x/v1/sessions/${id}/events`, { method: "POST", headers: H, body: JSON.stringify({ events: [{ type: "user.message", content: [{ type: "text", text }] }] }) }));
+
+// ── SK2 (keystone): create MATERIALIZES + reawaken RE-MATERIALIZES (a create-only wire FAILS this) ──
+test("SK2: create writes <configDir>/skills/<id>/ (whole tree); purge + reawaken RE-materializes it", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated"; // → a ma-derived per-session configDir
+  process.env.MA_IDLE_MS = "150";
+  const lib = seedAnthropicLib("xlsx", "---\nname: xlsx\ndescription: Make spreadsheets\n---\n# xlsx\n");
+  process.env.MA_ANTHROPIC_SKILLS_DIR = lib;
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "sk2", dataDir: mkdtempSync(join(tmpdir(), "sk2-")) });
+    const session = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "xlsx" }] }, { claude_session_id: "SK2SESS" });
+    expect(session.status).toBe("idle");
+
+    const configDir = rtOf(session).config_dir as string;
+    expect(typeof configDir).toBe("string");
+    const skillMd = join(configDir, "skills", "xlsx", "SKILL.md");
+    const helper = join(configDir, "skills", "xlsx", "scripts", "helper.py");
+    expect(existsSync(skillMd)).toBe(true); // create materialized the WHOLE tree
+    expect(readFileSync(skillMd, "utf8")).toContain("name: xlsx");
+    expect(existsSync(helper)).toBe(true); // supporting file copied too (not just SKILL.md)
+
+    // Purge the skills dir, then drive hibernate → inbound → reawaken. A create-only wire leaves it gone.
+    rmSync(join(configDir, "skills"), { recursive: true, force: true });
+    expect(existsSync(skillMd)).toBe(false);
+
+    await new Promise((r) => setTimeout(r, 400)); // idle past 150ms → hibernate
+    expect(rtOf(await getSession(app, session.id)).hibernated).toBe(true);
+    const p = await post(app, session.id, "wake"); // reawaken via --resume
+    expect(p.status).toBe(200);
+
+    // The reawaken spawn (top of spawnCloudWorker) must re-materialize the purged skill.
+    const t0 = Date.now();
+    while (!existsSync(skillMd) && Date.now() - t0 < 3000) await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(skillMd)).toBe(true); // RE-materialized on reawaken (SK2 keystone)
+    expect(existsSync(helper)).toBe(true);
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+    delete process.env.MA_IDLE_MS;
+    delete process.env.MA_ANTHROPIC_SKILLS_DIR;
+  }
+});
+
+// ── SK5: inherit mode → NO write + a not-materialized note (reason "inherit") ──
+test("SK5 inherit: no dedicated dir + a skills-not-materialized note on the archived event log", async () => {
+  const lib = seedAnthropicLib("xlsx", "---\nname: xlsx\ndescription: x\n---\n# xlsx\n");
+  process.env.MA_ANTHROPIC_SKILLS_DIR = lib;
+  // no MA_WORKER_CONFIG_MODE → inherit (configDir undefined)
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "sk5i", dataDir: mkdtempSync(join(tmpdir(), "sk5i-")) });
+    const session = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "xlsx" }] }, { claude_session_id: "SK5ISESS" });
+    expect(rtOf(session).config_dir).toBeNull(); // inherit → no dedicated dir
+
+    const notes = await skillNotes(app, session.id);
+    expect(notes.some((m) => m.includes("skills-not-materialized") && m.includes("inherit"))).toBe(true);
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_ANTHROPIC_SKILLS_DIR;
+  }
+});
+
+// ── SK5: operator-supplied config_dir (not the ma-derived path) → NO write + an operator-config-dir note ──
+test("SK5 operator config_dir: agent skills NOT written there + an operator-config-dir note", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  const lib = seedAnthropicLib("xlsx", "---\nname: xlsx\ndescription: x\n---\n# xlsx\n");
+  process.env.MA_ANTHROPIC_SKILLS_DIR = lib;
+  const operatorDir = mkdtempSync(join(tmpdir(), "sk5-op-"));
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "sk5o", dataDir: mkdtempSync(join(tmpdir(), "sk5o-")) });
+    const session = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "xlsx" }] }, { claude_session_id: "SK5OSESS" }, { type: "cloud", config_dir: operatorDir });
+    expect(rtOf(session).config_dir).toBe(operatorDir); // operator's dir, NOT the ma-derived path
+
+    expect(existsSync(join(operatorDir, "skills", "xlsx"))).toBe(false); // never written into the operator dir
+    const notes = await skillNotes(app, session.id);
+    expect(notes.some((m) => m.includes("skills-not-materialized") && m.includes("operator-config-dir"))).toBe(true);
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+    delete process.env.MA_ANTHROPIC_SKILLS_DIR;
+  }
+});
+
+// ── SK6: empty skills → no skills dir, no note-of-substance (byte-equivalent spawn) ──
+test("SK6: an agent with EMPTY skills spawns with no skills dir and no note", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "sk6", dataDir: mkdtempSync(join(tmpdir(), "sk6-")) });
+    const session = await mkSession(app, { skills: [] }, { claude_session_id: "SK6SESS" });
+    expect(session.status).toBe("idle");
+
+    const configDir = rtOf(session).config_dir as string;
+    expect(existsSync(join(configDir, "skills"))).toBe(false); // no skills dir at all
+    expect(await skillNotes(app, session.id)).toEqual([]); // no skills note emitted
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+  }
+});
+
+// ── SK3 (through the wire): an unresolvable ref surfaces a note + does NOT block spawn; a valid sibling lands ──
+test("an unresolvable anthropic ref emits skill-unresolved through the wire; spawn proceeds + valid siblings land", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  const lib = seedAnthropicLib("xlsx", "---\nname: xlsx\ndescription: x\n---\n# xlsx\n");
+  process.env.MA_ANTHROPIC_SKILLS_DIR = lib;
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "sk3", dataDir: mkdtempSync(join(tmpdir(), "sk3-")) });
+    const session = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "xlsx" }, { type: "anthropic", skill_id: "no-such-skill" }] }, { claude_session_id: "SK3SESS" });
+    expect(session.status).toBe("idle"); // spawn NOT blocked by the bad ref
+
+    const configDir = rtOf(session).config_dir as string;
+    expect(existsSync(join(configDir, "skills", "xlsx", "SKILL.md"))).toBe(true); // valid sibling landed
+    expect(existsSync(join(configDir, "skills", "no-such-skill"))).toBe(false); // no faked dir
+    const notes = await skillNotes(app, session.id);
+    expect(notes.some((m) => m.includes("skill-unresolved"))).toBe(true);
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+    delete process.env.MA_ANTHROPIC_SKILLS_DIR;
+  }
+});
+
+// ── refs.invalid surfaced at the wire site (never swallowed) — a malformed entry → a skill-invalid-ref note ──
+test("a malformed skills entry surfaces a skill-invalid-ref note through the wire (never silently dropped)", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "skinv", dataDir: mkdtempSync(join(tmpdir(), "skinv-")) });
+    // A junk entry (unknown type) is tolerated into refs.invalid by parseSkillRefs; the wire must surface it.
+    const session = await mkSession(app, { skills: [{ type: "bogus", skill_id: "x" }] }, { claude_session_id: "SKINVSESS" });
+    expect(session.status).toBe("idle");
+    const notes = await skillNotes(app, session.id);
+    expect(notes.some((m) => m.includes("skill-invalid-ref") && m.includes("\"count\":1"))).toBe(true);
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+  }
+});

@@ -7,7 +7,7 @@ import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
-import { MAX_SKILLS } from "../core/skills";
+import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic } from "../core/skills";
 import { ApiError } from "../core/errors";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
@@ -552,6 +552,34 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     parent?: string;                  // S5 P2: the spawning caller's id or the `operator` marker → MA_PARENT_SESSION_ID
   }): void => {
     const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
+    // Spec A / ADR-040 — materialize the agent's declared `skills` into <configDir>/skills/<directory>/,
+    // SYNCHRONOUSLY, at the TOP of the spawn (this whole region runs to session.start() BEFORE any await —
+    // the double-spawn guard — so materializeSkills is mkdirSync/cpSync only, never async). This single seam
+    // covers ALL THREE spawn sites (create :921, --resume reawaken :689, A3f fresh-fallback :682), so a
+    // reawaken that finds `<configDir>/skills/` purged re-creates it idempotently (SK2). Materializes ONLY
+    // into the ma-derived per-session dir (the discriminator mirrors the TTL sweep guard: configDir ===
+    // maDerivedConfigDir(claudeSessionId)); inherit (configDir==undefined) / operator-supplied cfg.config_dir
+    // (configDir !== ma-derived) write nothing and emit a single honest not-materialized note (SK5). Every
+    // skip — unresolved ref, collision, oversize, AND malformed refs.invalid — surfaces on the durable event
+    // log via emit(), using the codebase-consistent bare {id,type:"session.error",message,processed_at} shape
+    // (matching the four existing session.error emitters), never a bespoke event type. Nothing is faked or
+    // swallowed (SK3/SK7; never-swallow-errors). Empty `skills` → no writes, no note → byte-equivalent (SK6).
+    const isMaDerived = configDir != null && configDir === maDerivedConfigDir(claudeSessionId);
+    const skillRefs = parseSkillRefs(agentSnapshot.skills);
+    const skillNote = (reason: string, detail?: object) => {
+      emit(id, { id: ids("sevt"), type: "session.error", message: `skills: ${reason}${detail ? " " + JSON.stringify(detail) : ""}`, processed_at: now() });
+    };
+    materializeSkills({
+      configDir,
+      isMaDerived,
+      refs: skillRefs,
+      resolveAnthropic,
+      resolveCustom: undefined, // Phase 2 wires the store-backed custom resolver (custom refs honest-defer for now)
+      onNote: skillNote,
+    });
+    // refs.invalid is deliberately NOT handled by the writer (it focuses on resolvable refs) — surface the
+    // malformed entries here so nothing off the wire is dropped silently (never-swallow-errors).
+    if (skillRefs.invalid.length > 0) skillNote("skill-invalid-ref", { count: skillRefs.invalid.length });
     const mcpDir = opts.dataDir ?? tmpdir();
     const built = buildMcpConfig(agentSnapshot.mcp_servers, args.callbackCapable);
     const mcpConfigPath = built ? built.toFile(mcpDir) : undefined;
