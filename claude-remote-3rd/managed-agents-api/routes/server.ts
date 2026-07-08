@@ -621,6 +621,27 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const skillNote = (reason: string, detail?: object) => {
       emit(id, { ...sessionNotice("skill", detail ? { reason, detail } : { reason }), id: ids("sevt"), processed_at: now() });
     };
+    // Live-session-aware manifest sweep (W3 safety): when this dir is SHARED (an operator `config_dir` can be
+    // reused by concurrent sessions), collect the skill `<directory>` names that OTHER currently-LIVE sessions
+    // pointed at THIS SAME configDir have declared, and pass them as `protectedDirs`. materializeSkills then
+    // NEVER sweeps a dir a live peer is loading — so materializing this agent cannot delete a concurrent peer's
+    // live skill. Resolution mirrors materialize's own target-name derivation (anthropic=skill_id, custom=the
+    // store version's `directory`). `live` is small; the ma-derived per-session dir is never shared → empty set.
+    const customResolver = makeCustomResolver(store.skills);
+    const protectedDirs = new Set<string>();
+    if (configDir != null) {
+      for (const otherId of live.keys()) {
+        if (otherId === id) continue; // never protect against ourselves — our own targetNames cover us
+        const other = store.getSession(otherId);
+        if (!other || (readRuntime(other).config_dir ?? undefined) !== configDir) continue; // only peers SHARING this exact dir
+        const otherRefs = parseSkillRefs(other.agent.skills);
+        for (const r of otherRefs.anthropic) protectedDirs.add(r.skill_id);
+        for (const r of otherRefs.custom) {
+          const resolved = customResolver(r.skill_id, r.version);
+          if (resolved) protectedDirs.add(resolved.directory);
+        }
+      }
+    }
     materializeSkills({
       configDir,
       refs: skillRefs,
@@ -628,7 +649,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // Task 2.3 — the store-backed custom resolver: a `{type:"custom",skill_id,version?}` ref materializes the
       // resolved version's stored tree into <configDir>/skills/<directory>/ (same dedicated-dir + guard regime
       // as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
-      resolveCustom: makeCustomResolver(store.skills),
+      resolveCustom: customResolver,
+      protectedDirs,
       onNote: skillNote,
     });
     // refs.invalid is deliberately NOT handled by the writer (it focuses on resolvable refs) — surface the

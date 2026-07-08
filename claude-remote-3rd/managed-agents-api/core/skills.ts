@@ -87,6 +87,9 @@ export const MA_SKILL_MAX_BYTES_DEFAULT = 25 * 1024 * 1024; // 25 MiB
  *  dotfile ⇒ the skills loader (scans `<dir>/SKILL.md`) ignores it; never a materializable skill itself. */
 export const MA_SKILLS_MANIFEST = ".ma-managed.json";
 
+/** A shared empty set for the `protectedDirs` default (avoids minting one per call). */
+const EMPTY_PROTECTED: ReadonlySet<string> = new Set();
+
 function intEnv(v: string | undefined, def: number): number {
   if (v === undefined) return def;
   const n = Number.parseInt(v, 10);
@@ -187,6 +190,13 @@ export type MaterializeSkillsOpts = {
   resolveCustom?: ((skill_id: string, version?: string) => ResolvedCustomSkill | undefined) | undefined;
   /** The honest-defer surface — called for every not-materialized / skipped ref (`never-swallow-errors`). */
   onNote: (reason: string, detail?: object) => void;
+  /** `<directory>` names that a concurrent LIVE peer sharing THIS `configDir` currently needs (resolved by
+   *  the caller from the other live sessions' declared skills). The manifest sweep NEVER rm's a dir in this
+   *  set — so materializing agent B into a dir shared with a still-live agent A cannot delete A's live skill
+   *  (the destructive hazard W3 would otherwise introduce for a shared operator `config_dir`). Only truly
+   *  ABANDONED ma-managed dirs (no live peer needs them, not re-declared this pass) are swept. Optional;
+   *  omitted/empty = no extra protection (the ma-derived per-session dir is never shared, so it passes none). */
+  protectedDirs?: ReadonlySet<string>;
   /** Copy-bound overrides (default: env `MA_SKILL_MAX_FILES` / `MA_SKILL_MAX_BYTES`, else the constants). */
   maxFiles?: number;
   maxBytes?: number;
@@ -238,6 +248,9 @@ function writeSkillsManifest(manifestPath: string, names: string[], note: (reaso
     renameSync(tmp, manifestPath);
   } catch (e) {
     note("skill-manifest-write-failed", { error: String(e) });
+    // Best-effort temp cleanup. If BOTH the rename and this rm fail (e.g. skills/ became unwritable), a
+    // `.ma-managed.json.tmp-*` dotfile may linger — harmless (the loader ignores non-SKILL.md dotfiles; a
+    // later successful write mints a fresh temp) and never a skill, so it is left rather than retried.
     try { rmSync(tmp, { force: true }); } catch { /* best-effort temp cleanup */ }
   }
 }
@@ -376,15 +389,20 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
     items.push({ directory: resolved.directory, content: { kind: "tree", files: resolved.files }, ref });
   }
   const targetNames = new Set(items.map((it) => it.directory));
+  const protectedDirs = opts.protectedDirs ?? EMPTY_PROTECTED;
 
   // ── ma-managed manifest, step 1 — read the dirs ma previously wrote here (absent/corrupt → [], never throw).
   const prevManaged = readSkillsManifest(manifestPath, note);
 
-  // ── step 2 — sweep any prior ma-written dir NOT re-declared this pass (a stale/foreign skill from a prior or
-  // DIFFERENT agent that shared this dir). Re-sanitize each name (never rm outside `<configDir>/skills/`); a
-  // dir NOT in the manifest (the operator's OWN skill) is never listed here → never touched. Never-throw per rm.
+  // ── step 2 — sweep any prior ma-written dir NOT re-declared this pass AND NOT needed by a concurrent LIVE
+  // peer sharing this dir (a genuinely-abandoned skill from a no-longer-live / different agent). `protectedDirs`
+  // makes the sweep LIVE-SESSION-AWARE: it NEVER rm's a dir a still-live peer is loading — so materializing
+  // agent B into a shared operator `config_dir` cannot delete a live agent A's skill (the destructive hazard).
+  // Re-sanitize each name (never rm outside `<configDir>/skills/`); a dir NOT in the manifest (the operator's
+  // OWN skill) is never listed here → never touched. Never-throw per rm.
   for (const name of prevManaged) {
     if (targetNames.has(name)) continue;                // still declared → its own clear-before-write refreshes it
+    if (protectedDirs.has(name)) continue;              // a concurrent LIVE peer needs it → NEVER delete (W3 safety)
     if (sanitizeSkillDir(name) === undefined) continue; // a corrupt/hostile manifest entry → refuse to rm it
     try {
       rmSync(join(skillsDir, name), { recursive: true, force: true });
@@ -399,6 +417,14 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
   // ── step 4 — rewrite the manifest = the dirs ma wrote this pass, ATOMICALLY. Skip the write entirely when
   // nothing was written AND nothing was previously managed (a fresh dir stays untouched → byte-equivalent
   // no-op for the never-materialized case, e.g. all-unresolved / Phase-1 custom defer).
+  //
+  // RESIDUAL (non-destructive, documented — see ADR-040): the manifest records ONLY this pass's materialized
+  // set, so a protected live-peer dir that survived the sweep drops out of the manifest → it becomes untracked
+  // (leaks like an operator's own dir, never later swept). This is a LEAK, never a delete. Two agents writing
+  // the manifest at the exact same instant likewise race last-writer-wins → at worst a dropped entry (a leak),
+  // never a destructive rm (the sweep is live-aware + sanitized). A future refinement could persist the union
+  // of `materialized` + surviving-protected-prevManaged to keep tracking them; deferred as it is not needed for
+  // correctness (the residual is a bounded leak on a dir the operator explicitly chose to share).
   if (materialized.length > 0 || prevManaged.length > 0) {
     writeSkillsManifest(manifestPath, materialized, note);
   }

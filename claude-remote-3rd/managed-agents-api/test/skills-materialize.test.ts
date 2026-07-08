@@ -282,7 +282,7 @@ test("manifest safety: a traversal / control-char manifest entry is sanitize-ski
   mkdirSync(join(cfg, "skills", "staleSkill"), { recursive: true });
   writeFileSync(join(cfg, "skills", "staleSkill", "SKILL.md"), "STALE");
   // a poisoned manifest: a traversal name + a control-char name + the legit stale name
-  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["../evil-canary.txt", "ctrlx", "staleSkill"]));
+  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["../evil-canary.txt", "ctrl" + String.fromCharCode(1) + "x", "staleSkill"]));
   const { notes, onNote } = noteSink();
 
   let summary: any;
@@ -300,6 +300,37 @@ test("manifest safety: a traversal / control-char manifest entry is sanitize-ski
   expect(existsSync(join(cfg, "skills", "staleSkill"))).toBe(false);
   expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["skillY"]);
   void notes;
+});
+
+// ─────────────────────────── W3 — live-session-aware sweep (never delete a concurrent peer's live skill) ───────────────────────────
+// The destructive hazard W3 would introduce for a SHARED operator config_dir: agent B's manifest sweep must
+// NOT rm a skill dir a concurrently-LIVE agent A is loading. `protectedDirs` (the caller passes the dirs OTHER
+// live sessions sharing this dir declared) is skipped by the sweep, so only truly-abandoned dirs are swept.
+
+test("live-aware sweep: a protectedDirs entry is NEVER swept (a live peer needs it); a genuinely-stale ma dir IS still swept", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "skillQ", { body: "Q-NEW" });
+  const cfg = tmp("ma-op-"); // a SHARED operator config_dir
+  // prior ma-managed state: skillP (a LIVE peer still needs it) + deadSkill (a no-longer-live session's)
+  mkdirSync(join(cfg, "skills", "skillP"), { recursive: true });
+  writeFileSync(join(cfg, "skills", "skillP", "SKILL.md"), "P-LIVE-ONDISK");
+  mkdirSync(join(cfg, "skills", "deadSkill"), { recursive: true });
+  writeFileSync(join(cfg, "skills", "deadSkill", "SKILL.md"), "DEAD");
+  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["skillP", "deadSkill"]));
+  const { onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, refs: anthro("skillQ"),
+    resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined,
+    protectedDirs: new Set(["skillP"]), // a CONCURRENT live peer declared skillP
+    onNote,
+  });
+
+  expect(summary.materialized).toEqual(["skillQ"]);
+  expect(existsSync(join(cfg, "skills", "skillQ", "SKILL.md"))).toBe(true); // the new skill landed
+  expect(readFileSync(join(cfg, "skills", "skillP", "SKILL.md"), "utf8")).toBe("P-LIVE-ONDISK"); // PROTECTED — never rm'd
+  expect(existsSync(join(cfg, "skills", "deadSkill"))).toBe(false); // genuinely-stale (no live peer) → SWEPT
+  expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["skillQ"]);
 });
 
 // ─────────────────────────── SK6-ish — empty skills → byte-equivalent no-op ───────────────────────────

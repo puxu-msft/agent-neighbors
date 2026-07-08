@@ -135,7 +135,34 @@ test("SK5 operator config_dir: agent skills ARE materialized there + an ma-manag
   }
 });
 
-// ── SK6: empty skills → no skills dir, no note-of-substance (byte-equivalent spawn) ──
+// ── W3 safety: two CONCURRENTLY-live sessions sharing ONE operator config_dir — B's spawn must NOT delete
+//    A's LIVE skill (the destructive hazard the live-aware manifest sweep / protectedDirs closes). ──
+test("W3 concurrent-live: session B into agent A's SAME operator config_dir keeps A's live skill (protectedDirs) + writes B's", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  // one lib carrying BOTH skills (A wants skillP, B wants skillQ)
+  const lib = seedAnthropicLib("skillP", "---\nname: skillP\ndescription: x\n---\n# skillP\n");
+  { const dir = join(lib, "skillQ"); mkdirSync(join(dir, "scripts"), { recursive: true }); writeFileSync(join(dir, "SKILL.md"), "---\nname: skillQ\ndescription: x\n---\n# skillQ\n"); writeFileSync(join(dir, "scripts", "helper.py"), "print('q')\n"); }
+  process.env.MA_ANTHROPIC_SKILLS_DIR = lib;
+  const operatorDir = mkdtempSync(join(tmpdir(), "w3conc-op-"));
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "w3conc", dataDir: mkdtempSync(join(tmpdir(), "w3conc-")) });
+    // session A → skillP into operatorDir; A stays LIVE (idle, default idle window)
+    const a = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "skillP" }] }, { claude_session_id: "W3CONCA" }, { type: "cloud", config_dir: operatorDir });
+    expect(a.status).toBe("idle");
+    expect(existsSync(join(operatorDir, "skills", "skillP", "SKILL.md"))).toBe(true); // A materialized skillP + manifest [skillP]
+
+    // session B → skillQ into the SAME operatorDir WHILE A is still live. Pre-W3-fix this would rm skillP.
+    const b = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "skillQ" }] }, { claude_session_id: "W3CONCB" }, { type: "cloud", config_dir: operatorDir });
+    expect(b.status).toBe("idle");
+
+    expect(existsSync(join(operatorDir, "skills", "skillP", "SKILL.md"))).toBe(true); // A's LIVE skill SURVIVES (protectedDirs)
+    expect(existsSync(join(operatorDir, "skills", "skillQ", "SKILL.md"))).toBe(true); // B's skill materialized
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+    delete process.env.MA_ANTHROPIC_SKILLS_DIR;
+  }
+});
 test("SK6: an agent with EMPTY skills spawns with no skills dir and no note", async () => {
   process.env.MA_WORKER_CONFIG_MODE = "isolated";
   try {
