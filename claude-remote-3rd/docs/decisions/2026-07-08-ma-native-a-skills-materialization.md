@@ -55,3 +55,21 @@ This record captures **module A**: making the Managed Agents cloud backend HONOR
 3. **~~Operator-supplied `config_dir` skills materialization deferred (foreign-skill leak + concurrent-spawn race).~~** **RESOLVED by plan W (W3, 2026-07-08).** *(Original:)* an operator-supplied `cfg.config_dir` is a shared, un-swept dir, so ma skipped materializing skills there. **Resolution:** ma now materializes into any dedicated dir (`configDir != null`), leak-free via an ma-managed manifest `<configDir>/skills/.ma-managed.json` — each spawn clears ONLY ma's own previously-written stale dirs (each `sanitizeSkillDir`-checked; the operator's own non-manifest dirs are never touched), then atomically rewrites the manifest. **Concurrent-share safety:** when ANY other live session shares the same (canonicalized) `configDir`, the stale-sweep is SKIPPED ENTIRELY (`sharedByLivePeer` gate) so a concurrent peer's live skill is NEVER deleted — even under custom-`"latest"` version-drift (where a naive re-resolution would miss the peer's old on-disk dir). **Residual (non-destructive, documented):** a share-protected survivor drops from the rewritten manifest → becomes an untracked leak, swept on a later UNSHARED pass — bounded to the shared window, never a delete. True per-session skill isolation WITHIN one shared operator dir remains impossible (the loader only scans `<configDir>/skills/`); recommend the ma-derived default or a per-agent `config_dir` for isolation (spec §8.a).
 
 4. **Deferred within module A (recorded, not silently cut):** the per-skill (not cumulative) size bound (spec §8.e — 20 skills × 25 MiB ≈ 500 MiB worst case, a deliberate choice); non-array `skills` type-shape validation at create (analogous to the already-unvalidated `tools`/`mcp_servers` shape — a broader fidelity gap, spec SK8 note).
+
+---
+
+### §wire-reference (plan W as-built, for integrators)
+
+**`session.error` `retry_status` per driver/site** (all via the `sessionError()`/`sessionNotice()` helpers in `core/events.ts`):
+
+| Site | Event | `retry_status` | Rationale |
+|---|---|---|---|
+| cloud result-error (`cloud-driver/translate.ts`) | `session.error{unknown_error}` | `terminal` | paired with `session.status_terminated` |
+| cloud worker-fail (`cloud-driver/session.ts`) | `session.error{unknown_error}` | `terminal` | paired with `session.status_terminated` |
+| codex `EVENT.ERROR` (`codex-driver/translate.ts`) | `session.error{unknown_error}` | `retrying` (codex `willRetry`) / `exhausted` (else) | per-turn error, thread NOT torn down → never a false `terminal` |
+| codex gate-expired (`codex-driver/index.ts`) | **`session.notice`** | — | session CONTINUES (`status_running` next) → informational, not an error |
+| skills notes (materialize/manifest) (`routes/server.ts`) | **`session.notice`** `{notice:"skill", reason, …}` | — | informational; session spawns regardless |
+
+**`session.notice` is an ma-specific event** (NOT in the SDK `BetaManagedAgentsSessionEvent` union), like the existing `session.reawaken_fresh`. An SDK client tolerates it because the SDK's SSE/events decoder is non-validating (JSON-parse + cast) — asserted by precedent + the `events.list` deserialization test in `test/sdk.e2e.test.ts` (no explicit `events.stream()`-mid-turn tolerance oracle; a still-open W1 minor). Integrators should expect `session.notice` alongside `session.reawaken_fresh` and filter genuine errors by `type:"session.error"`.
+
+**List pagination caveat (W2):** the 5 GET list routes are **offset**-paginated — `next_page` is a page-index string (echoed as `?page=`), NOT an opaque stable cursor. Concurrent insert/delete between page fetches can skip or duplicate a row (an inherent offset-pagination property shared with the pre-existing routes, not introduced by W2).
