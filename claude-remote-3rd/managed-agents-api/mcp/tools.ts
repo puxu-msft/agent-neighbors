@@ -197,6 +197,7 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
         name: STR("Human-readable agent name (default: 'agent')."),
         mcp_servers: ARR("MCP server configs the agent's worker should load."),
         tools: ARR("Tool toolset entries ({ name, enabled }) — enabled/disabled built-ins."),
+        skills: ARR("Skill references the agent declares (max 20): { type:'anthropic', skill_id } or { type:'custom', skill_id, version? }."),
       },
       handler: async (a = {}) => {
         try {

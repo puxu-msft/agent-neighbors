@@ -7,6 +7,8 @@ import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
+import { MAX_SKILLS } from "../core/skills";
+import { ApiError } from "../core/errors";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -708,6 +710,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const model = typeof rawModel === "string"
       ? { id: rawModel, speed: "standard" as const }
       : { id: rawModel.id, speed: rawModel.speed ?? "standard" };
+    // Max-20 skills fidelity (spec A §5 SK8). Enforced HERE — the SHARED mint path — so BOTH the /v1/agents
+    // route AND the MCP create_agent/spawn_peer tools reject uniformly (a route-only check would let an MCP
+    // peer declaring 25 skills bypass it — review J2). Throw a typed ApiError the /v1 route maps to ERR(400)
+    // and the MCP tool's try/catch surfaces as tool-error text. Only counts a real array (a non-array `skills`
+    // has no length to bound; it falls through to the `?? []` default below).
+    const skills = b?.skills ?? [];
+    if (Array.isArray(skills) && skills.length > MAX_SKILLS) {
+      throw new ApiError(400, "invalid_request_error", `skills exceeds the maximum of ${MAX_SKILLS} (got ${skills.length})`);
+    }
     const obj: AgentObj = {
       type: "agent",
       id: ids("agent"),
@@ -717,7 +728,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       description: b?.description ?? null,
       system: b?.system ?? null,
       tools: b?.tools ?? [],
-      skills: b?.skills ?? [],
+      skills,
       mcp_servers: b?.mcp_servers ?? [],
       metadata: b?.metadata ?? {},
       multiagent: b?.multiagent ?? null,
@@ -1143,7 +1154,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       const b = await readJson(req);
       if (!b?.name || !b?.model) return ERR(400, "invalid_request_error", "name and model are required");
       // The client may send `model` as a bare string OR as a `{ id, speed }` object; mintAgent normalizes.
-      return Response.json(mintAgent(b));
+      // mintAgent throws a typed ApiError on a validation breach (e.g. >20 skills — the SHARED check, review
+      // J2); map it to the same ERR envelope. A non-ApiError propagates to the top-level 500 handler.
+      try {
+        return Response.json(mintAgent(b));
+      } catch (e) {
+        if (e instanceof ApiError) return ERR(e.status, e.type, e.message);
+        throw e;
+      }
     }
 
     let mm = p.match(/^\/v1\/agents\/([^/]+)$/);
