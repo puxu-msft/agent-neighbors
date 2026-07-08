@@ -7,8 +7,8 @@ Executes the Accepted spec [`../specs/2026-07-08-ma-native-b-rc-bridge-peer.md`]
 Per the root pkg layering (`rc-bridge → ccr-ingress`; ma-api injects the engine), build **bottom-up** so each layer's contract is green before the layer above depends on it: **Phase 1 = ccr-ingress spawn contract** (the leaf both `spawnWorker`s share) → **Phase 2 = rc-bridge handoff** (work-item → `/work/poll` → orchestrator) → **Phase 3 = ma-api dispatch + identity** (the gate widen, `ma:runtime`, reconciliation) → **Phase 4 = billed live E2E** (BP5/BP6). A `$0` snapshot/behaviour test gates every non-live task; the two billed tasks are `CCM_LIVE`/`RC_E2E_BILL` gated (pre-approved).
 
 ## Settled facts the plan builds on (do NOT re-derive — from the spike + reviewed spec)
-- The `--allowedTools mcp__ma-peers__* --strict-mcp-config` bridge argv alone suppresses the data-plane `can_use_tool` gate (billed-proven, FINDINGS.md; NO data-plane auto-approve needed).
-- A callback-capable bridge peer runs in **`allowlist`** config-mode (= isolated dir + allowlist in one; `inherit` is a create-time error for a bridge peer). §4.1a.
+- `--permission-mode bypassPermissions` in the bridge spawn argv suppresses the data-plane `can_use_tool` gate for BOTH the peer's own built-ins AND `mcp__ma-peers__*` (billed-proven `SPIKE_BYPASS`, FINDINGS.md; NO allowlist, NO data-plane auto-approve). This REVERSED an earlier `--allowedTools` probe, which crippled a default peer's own tools (M1 subset bug).
+- A callback-capable bridge peer runs in **`isolated`** config-mode (persistent dir for the mesh, NO allowlist flags) + **`bypassPermissions`** (the gate); the two are orthogonal. NOT `allowlist` mode. `inherit` is a create-time error for a bridge peer. §4.1a.
 - The queue backends carry the work item opaquely, but `/work/poll` (`spawnFieldsFor`) AND the orchestrator's `spawnWorker` currently TRUNCATE — both must be widened (§2 gaps 4/5).
 - `spawnArgsFor`/`spawnEnvFor` in `ccr-ingress/src/spawn.mjs` are the SHARED source of truth (the orchestrator imports them); the two `spawnWorker` WRAPPERS only differ in what they thread — do NOT duplicate arg-building (§4.4).
 - Bridge reclaim never reaches ma-api's in-proc re-mint; token freshness is the honest two-case model (§4.6), NOT a re-mint fiction.
@@ -90,14 +90,14 @@ Write the failing test FIRST — a behaviour/wire/filesystem oracle, never a sel
 - **Impl:** none beyond wiring; composition glue as needed.
 - **Commit:** `test(ma-api): billed BP6 — real bridge peer joins intercom mesh + reachable by name` — pathspec the new test.
 
-**Phase 4 gate:** both billed tests PASS with real claude (auto-approve OFF — the allowlist carries tool permission); BP5/BP6/BP10 proven; the cross-agent redis oracle confirms un-fakeable identity + mesh. Task-reviewer sign-off.
+**Phase 4 gate:** both billed tests PASS with real claude (auto-approve OFF — `--permission-mode bypassPermissions` in the argv carries tool permission); BP5/BP6/BP10 proven; the cross-agent redis oracle confirms un-fakeable identity + mesh. Task-reviewer sign-off.
 
 ---
 
 ## Closeout (after all phases green)
 
 1. **Whole-branch adversarial review** (merged state, ALL three components): cross-cutting sweep — grep every identity-field surface across ma-api/rc-bridge/ccr-ingress (the payload field names must agree end-to-end), both `spawnWorker`s stay in sync, integration seams, commit-claims-vs-code, bare-bridge byte-invariance, the `intercom-sweep` skill. Two-sided closure with the reviewer.
-2. **ADR-041** (`docs/decisions/2026-07-08-ma-native-b-rc-bridge-peer.md`): the bridge-worker-as-peer decision + the cross-component handoff + the allowlist-mode pin + the honest token-freshness/restart posture (Q5 follow-up) + the secret-in-redis stance.
+2. **ADR-041** (`docs/decisions/2026-07-08-ma-native-b-rc-bridge-peer.md`): the bridge-worker-as-peer decision + the cross-component handoff + the `isolated`+`bypassPermissions` permission model (and why the allowlist approach was reversed) + the honest token-freshness/restart posture (Q5 follow-up) + the secret-in-redis stance + the config-dir-leak note (bridge peer never hibernates → its id-keyed isolated dir is never swept, same posture cloud has for never-hibernated sessions).
 3. **Living docs:** flip the spec to fully Accepted-implemented; update [`rc-bridge/README.md:63`](../../rc-bridge/README.md) (the "does NOT register as a neighbors peer" note → "bridge workers CAN now be peers when spawned callback-capable via ma-api"); update `managed-agents-api/README.md`; the S0 index + the handover roadmap ([`2026-07-07-ma-native-handover.md`](2026-07-07-ma-native-handover.md) §8 "B" row → done, "C2" → subsumed/done).
 
 ## Risks / open (carried from spec §7/§8)
