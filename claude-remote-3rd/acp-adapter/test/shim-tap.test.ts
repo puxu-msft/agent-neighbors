@@ -1,9 +1,10 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { PassThrough, Writable } from "node:stream";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tapStream } from "../src/shim/tap.ts";
+import { FrameSplitter } from "../src/shim/decode.ts";
 import { createMemorySink } from "../src/shim/sink.ts";
 import type { ShimFrameRecord } from "../src/shim/record.ts";
 import type { ShimFrameSink } from "../src/shim/sink.ts";
@@ -156,6 +157,41 @@ describe("tapStream — fail-open (F4): a decoration throw never corrupts the fo
     expect(seqs).toContain(THROW_ON - 1);
     expect(seqs).toContain(THROW_ON + 1);
     expect(seqs).not.toContain(THROW_ON); // only the throwing frame was dropped
+  });
+
+  it("keeps dst byte-identical when the FRAMING layer (splitter.push) throws", async () => {
+    // The framing throw is OUTSIDE the per-frame loop — it can only be caught by the tap's
+    // TOP-LEVEL guard. If the forward were coupled to decode (decorate before cb), this
+    // throw would tear down the pipeline and TRUNCATE the wire. Because the tap forwards
+    // FIRST, the bytes reach dst regardless.
+    const spy = spyOn(FrameSplitter.prototype, "push").mockImplementation(() => {
+      throw new Error("framing boom");
+    });
+    try {
+      const src = new PassThrough();
+      const dst = collector();
+      const sink = createMemorySink();
+      const tap = tapStream(src, dst, "out", sink, {
+        captureRaw: false,
+        seq: seqSource(),
+      });
+      // Feed in two chunks so "keeps flowing" is observable: BOTH must forward despite the
+      // framing layer throwing on every chunk.
+      const cut = Math.floor(OUT_BYTES.length / 2);
+      src.write(OUT_BYTES.subarray(0, cut));
+      src.write(OUT_BYTES.subarray(cut));
+      src.end();
+      await once(dst, "finish");
+
+      // (1) forward is STILL byte-identical — a framing throw never reached the wire.
+      expect(dst.buf().equals(OUT_BYTES)).toBe(true);
+      // (2) every chunk's framing throw was caught + counted by the top-level guard.
+      expect(tap.errorCount).toBeGreaterThanOrEqual(2);
+      // (3) no records emitted (decode never ran) — but the wire was unaffected.
+      expect(sink.records.length).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

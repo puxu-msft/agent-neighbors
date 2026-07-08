@@ -1,9 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Form-B standalone shim bin — the `CLAUDE_CODE_EXECUTABLE` entry point. The claude-agent-
  * SDK launches THIS in place of `claude`; it taps the stream-json wire and forwards to the
- * real `claude` (see {@link file://../src/shim/main.ts}). Runtime-agnostic (node + bun): the
- * SDK runs it under its own runtime and the shebang is advisory only (§11).
+ * real `claude` (see {@link file://../src/shim/main.ts}). It `import`s the TypeScript core
+ * directly, so it runs under Bun (matching the repo's `src/index.ts` bin and the project's
+ * "Runs on Bun" posture). A node-runnable bundled `.mjs` is a roadmap follow-up if a
+ * node-only foreign adapter ever needs one (design §11).
  *
  * It is a razor-thin adapter: hand the SDK argv and the process env to `runStandalone`,
  * then exit with the child's code. All logic lives in `main.ts` (tested there).

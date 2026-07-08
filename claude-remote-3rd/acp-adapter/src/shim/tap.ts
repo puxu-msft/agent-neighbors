@@ -73,24 +73,35 @@ export function tapStream(
 
   const tap = new Transform({
     transform(chunk: Buffer, _enc, cb) {
-      // DECORATION off a defensive COPY — fully synchronous and PER-FRAME fail-open (§8):
-      // each frame's decode/build/emit is caught+counted individually, so `decorate` itself
-      // NEVER throws. It therefore can neither block nor prevent the forward below, and a
-      // failure on one frame never stalls decoration of the rest of the SAME chunk.
-      decorate(Buffer.from(chunk));
-      // BYTE-EXACT FORWARD via the callback's canonical idiom: the Transform pushes the
-      // ORIGINAL `chunk` verbatim AND honors backpressure — if that push saturates the
-      // readable side, the next `_transform` (hence `src`) is stalled until `dst` drains
-      // (Arch-6, no flowing-mode `on('data')` tee). The forward is synchronous (no await
-      // gates it) and independent of `decorate`'s copy, so decode work can never reach or
-      // corrupt the wire.
+      // Snapshot a defensive COPY for decoration BEFORE anything else — the forwarded
+      // buffer and the decode buffer are now fully independent.
+      const copy = Buffer.from(chunk);
+      // (1) BYTE-EXACT FORWARD FIRST — synchronously, before ANY decode work. `cb(null,
+      //     chunk)` is the canonical Transform idiom: it pushes the ORIGINAL `chunk`
+      //     verbatim AND honors backpressure — if that push saturates the readable side the
+      //     next `_transform` (hence `src`) stalls until `dst` drains (Arch-6, no flowing-
+      //     mode tee). Forwarding first means the wire never waits on decode/emit — not on a
+      //     blocking `fs.writeSync` in the JSONL sink, and not on a decode/framing throw.
       cb(null, chunk);
+      // (2) DECORATION off the copy, AFTER the forward, under a TOP-LEVEL fail-open guard
+      //     (§8): ANY throw — a per-frame decode/build/emit failure (also caught in-loop so
+      //     the rest of the chunk still decorates) OR a framing-layer throw from
+      //     `splitter.push` — is caught + counted here and can NEVER stall or corrupt the
+      //     already-forwarded wire.
+      try {
+        decorate(copy);
+      } catch {
+        tap.errorCount++;
+      }
     },
   }) as Transform & TapStream;
   tap.errorCount = 0;
 
   /** Decorate every complete frame carved from `copy` (never the forwarded buffer). Each
-   *  frame is independently fail-open: a throw is caught+counted, never rethrown. */
+   *  FRAME is independently fail-open (a per-frame decode/build/emit throw is caught in-loop
+   *  and counted, so the rest of the chunk still decorates); a FRAMING-layer throw from
+   *  `splitter.push` propagates to the caller's top-level guard (which also counts it). The
+   *  forward has already happened, so neither path can touch the wire. */
   function decorate(copy: Buffer): void {
     for (const { line, obj } of splitter.push(copy)) {
       void line; // carved boundary only; content is never rebuilt/emitted from it (§9.1)
