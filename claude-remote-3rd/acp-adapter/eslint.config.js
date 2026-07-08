@@ -45,5 +45,17 @@ export default [
       curly: ["error", "all"],
     },
   },
+  {
+    // Plain-JS test support helpers (e.g. subprocess crash oracles) — ESM with node
+    // globals, but no TypeScript project (they are not in tsconfig's include).
+    files: ["test/**/*.mjs"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
   prettierConfig,
 ];
