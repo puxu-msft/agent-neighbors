@@ -39,17 +39,6 @@ const fixture =
 // --- start-up records (written synchronously so a fast kill can't race them) ---
 if (envdump) fs.writeFileSync(envdump, JSON.stringify(process.env), { mode: 0o600 });
 
-// --- OPTIONAL stderr flood (regression fixture for the hybrid stderr-deadlock bug) ---
-// If FAKE_CLAUDE_STDERR_BYTES>0, blast that many bytes to fd 2 BEFORE the stdout replay.
-// A `pipe`d stderr with NO reader (the pre-fix hybrid) blocks `writeSync(2)` once the
-// ~64KB OS pipe fills → the child wedges HERE and never reaches the stdout replay below,
-// deadlocking the turn. With stderr `inherit`ed (the fix), fd 2 drains → this returns →
-// the replay proceeds. Off by default, so every other test is unaffected.
-const stderrBytes = Number(process.env.FAKE_CLAUDE_STDERR_BYTES || 0);
-if (Number.isFinite(stderrBytes) && stderrBytes > 0) {
-  fs.writeSync(2, Buffer.alloc(stderrBytes, 0x2e /* '.' */));
-}
-
 // --- replay: emit the recorded out-frames as raw bytes so a tap sees real, ---
 // --- byte-identical stream-json frames. writeSync(fd=1) guarantees the bytes ---
 // --- reach the stdout pipe before we ever reach an exit path. ---

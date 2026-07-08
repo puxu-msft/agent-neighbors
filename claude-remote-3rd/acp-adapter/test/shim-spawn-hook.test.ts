@@ -303,42 +303,22 @@ describe("makeSpawnHook — graceful oracle via the real fake-claude subprocess"
     expect(marker).toBe("killed");
     expect(marker).not.toBe("graceful");
   });
+});
 
-  it(
-    "stderr flood >128KB → hybrid turn STILL completes (stderr inherited, no deadlock B1)",
-    async () => {
-      // The real regression: the SDK-omitted --debug-file routes claude's debug to stderr;
-      // a `pipe`d stderr with NO reader deadlocks the child once it writes >~64KB. The fix
-      // inherits stderr (fd 2 drains). Uses the DEFAULT spawnImpl (real subprocess) so the
-      // actual OS pipe is exercised — a fake child would not reproduce it.
-      const hook = makeSpawnHook(createMemorySink(), cfg(), () => {});
-      const proc = hook(
-        spawnOpts({
-          command: process.execPath,
-          args: [FAKE],
-          env: { ...envFor(), FAKE_CLAUDE_STDERR_BYTES: "200000" },
-        }),
-      );
-      const gotAll = collect(proc.stdout as PassThrough); // resolves on 'end' with full bytes
-      (proc.stdin as PassThrough).end(); // graceful EOF
-
-      const HANG = Symbol("hang");
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timed = new Promise<typeof HANG>((r) => {
-        timer = setTimeout(() => r(HANG), 4000);
-      });
-      try {
-        // Without the fix the child wedges on writeSync(2) and never replays stdout → HANG.
-        // With the fix the full recorded fixture flows to the end.
-        const result = await Promise.race([gotAll, timed]);
-        expect(result).not.toBe(HANG);
-        const fixtureBytes = fs.readFileSync(FIXTURE);
-        expect((result as Buffer).equals(fixtureBytes)).toBe(true);
-      } finally {
-        if (timer) clearTimeout(timer);
-        if (proc.exitCode === null) proc.kill("SIGKILL"); // never leak a wedged child
-      }
-    },
-    10000,
-  );
+describe("makeSpawnHook — B1: child stderr is inherited (deterministic white-box fence)", () => {
+  it("spawns the child with stdio ['pipe','pipe','inherit'] (stdio[2]==='inherit')", () => {
+    // Runtime-independent fence for B1. The flood/deadlock is NOT observable on this runtime
+    // (libuv/bun auto-pump an unread stderr pipe), so we assert the stdio POLICY directly via
+    // the DI seam: makeSpawnHook must ask for stderr 'inherit'. Revert that line → stdio[2]
+    // is undefined → this goes RED, independent of pipe-buffering behavior.
+    let captured: unknown;
+    const spawnImpl: SpawnImpl = (_c, _a, options) => {
+      captured = options.stdio;
+      return new FakeChild();
+    };
+    const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, spawnImpl);
+    hook(spawnOpts());
+    expect(captured).toEqual(["pipe", "pipe", "inherit"]);
+    expect((captured as unknown[])[2]).toBe("inherit"); // child stderr → engine stderr, not the ACP wire
+  });
 });

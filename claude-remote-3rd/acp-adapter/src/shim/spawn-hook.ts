@@ -55,17 +55,18 @@ export interface SpawnedChild {
 export type SpawnImpl = (
   command: string,
   args: string[],
-  options: { cwd?: string; env: SpawnOptions["env"]; signal?: AbortSignal },
+  options: {
+    cwd?: string;
+    env: SpawnOptions["env"];
+    signal?: AbortSignal;
+    stdio?: Array<"pipe" | "inherit" | "ignore">;
+  },
 ) => SpawnedChild;
 
-/** Default spawn: the real `node:child_process.spawn`, wrapped so its overloads resolve
- *  cleanly against {@link SpawnImpl}. stdin/stdout are `pipe` (the taps bridge them); stderr
- *  is `inherit` so the real `claude`'s stderr flows to the ENGINE's stderr (never the ACP
- *  wire). Inheriting stderr is load-bearing: a `pipe`d stderr with NO reader deadlocks the
- *  turn once `claude` writes >~64KB to it (the SDK omits `--debug-file` when
- *  `spawnClaudeCodeProcess` is set, so under debug ALL debug output routes to stderr). */
-const defaultSpawn: SpawnImpl = (command, args, options) =>
-  nodeSpawn(command, args, { ...options, stdio: ["pipe", "pipe", "inherit"] });
+/** Default spawn: a thin forwarder to the real `node:child_process.spawn` (wrapped so its
+ *  overloads resolve cleanly against {@link SpawnImpl}). The stdio POLICY is decided by
+ *  {@link makeSpawnHook} and passed in `options.stdio`, so the DI seam observes it. */
+const defaultSpawn: SpawnImpl = (command, args, options) => nodeSpawn(command, args, options);
 
 /**
  * Sanitize the environment handed to the spawned child (§9.4): drop
@@ -133,8 +134,15 @@ export function makeSpawnHook(
       cwd: opts.cwd,
       env: sanitizeChildEnv(opts.env),
       signal: opts.signal,
+      // stdin/stdout are `pipe` (the taps bridge them); stderr is `inherit` so the real
+      // `claude`'s stderr flows to the ENGINE's stderr (never the ACP wire), matching the
+      // standalone bin host. Properties (NOT an on-target deadlock — libuv/bun auto-pump an
+      // unread stderr pipe on Linux): (1) diagnostics parity with the standalone host;
+      // (2) no unbounded parent-heap buffering of a flooding child stderr; (3) a portability
+      // guard on any runtime where an unread stderr pipe WOULD block the child.
+      stdio: ["pipe", "pipe", "inherit"],
     });
-    // With default `pipe` stdio the pipes are always present; a custom spawnImpl that
+    // With `pipe` stdin/stdout the pipes are always present; a custom spawnImpl that
     // returns detached streams is a programming error, surfaced (not swallowed).
     if (!child.stdin || !child.stdout) {
       throw new Error("makeSpawnHook: spawned child lacks piped stdin/stdout");
