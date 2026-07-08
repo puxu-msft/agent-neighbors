@@ -302,34 +302,56 @@ test("manifest safety: a traversal / control-char manifest entry is sanitize-ski
   void notes;
 });
 
-// ─────────────────────────── W3 — live-session-aware sweep (never delete a concurrent peer's live skill) ───────────────────────────
+// ─────────────────────────── W3 — live-peer-aware sweep (never delete a concurrent peer's live skill) ───────────────────────────
 // The destructive hazard W3 would introduce for a SHARED operator config_dir: agent B's manifest sweep must
-// NOT rm a skill dir a concurrently-LIVE agent A is loading. `protectedDirs` (the caller passes the dirs OTHER
-// live sessions sharing this dir declared) is skipped by the sweep, so only truly-abandoned dirs are swept.
+// NOT rm a skill dir a concurrently-LIVE agent A is loading. The guard is COARSE (`sharedByLivePeer`): while a
+// live peer shares this dir, the WHOLE stale-sweep is skipped (over-protect → bounded leak, never a delete),
+// because a peer's actual on-disk dir can't be reliably re-derived (custom `"latest"` drift). Not shared → sweep.
 
-test("live-aware sweep: a protectedDirs entry is NEVER swept (a live peer needs it); a genuinely-stale ma dir IS still swept", () => {
+test("live-peer sweep guard: sharedByLivePeer=true → NO prior ma dir is swept (over-protect); the new skill still lands", () => {
   const lib = tmp("ma-lib-");
   fakeSkill(lib, "skillQ", { body: "Q-NEW" });
   const cfg = tmp("ma-op-"); // a SHARED operator config_dir
-  // prior ma-managed state: skillP (a LIVE peer still needs it) + deadSkill (a no-longer-live session's)
+  // prior ma-managed state: skillP (a live peer's) + oldDrift (a dir whose name a peer's "latest" has drifted from)
   mkdirSync(join(cfg, "skills", "skillP"), { recursive: true });
   writeFileSync(join(cfg, "skills", "skillP", "SKILL.md"), "P-LIVE-ONDISK");
-  mkdirSync(join(cfg, "skills", "deadSkill"), { recursive: true });
-  writeFileSync(join(cfg, "skills", "deadSkill", "SKILL.md"), "DEAD");
-  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["skillP", "deadSkill"]));
+  mkdirSync(join(cfg, "skills", "oldDrift"), { recursive: true });
+  writeFileSync(join(cfg, "skills", "oldDrift", "SKILL.md"), "OLD-DRIFT-LIVE");
+  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["skillP", "oldDrift"]));
   const { onNote } = noteSink();
 
   const summary = materializeSkills({
     configDir: cfg, refs: anthro("skillQ"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined,
-    protectedDirs: new Set(["skillP"]), // a CONCURRENT live peer declared skillP
+    sharedByLivePeer: true, // a concurrent live peer shares this dir → protect ALL prior ma dirs
     onNote,
   });
 
   expect(summary.materialized).toEqual(["skillQ"]);
   expect(existsSync(join(cfg, "skills", "skillQ", "SKILL.md"))).toBe(true); // the new skill landed
-  expect(readFileSync(join(cfg, "skills", "skillP", "SKILL.md"), "utf8")).toBe("P-LIVE-ONDISK"); // PROTECTED — never rm'd
-  expect(existsSync(join(cfg, "skills", "deadSkill"))).toBe(false); // genuinely-stale (no live peer) → SWEPT
+  // NEITHER prior dir is swept while shared — even one not re-declared and not name-derivable survives (no delete)
+  expect(readFileSync(join(cfg, "skills", "skillP", "SKILL.md"), "utf8")).toBe("P-LIVE-ONDISK");
+  expect(readFileSync(join(cfg, "skills", "oldDrift", "SKILL.md"), "utf8")).toBe("OLD-DRIFT-LIVE");
+});
+
+test("live-peer sweep guard: sharedByLivePeer false/omitted → a genuinely-stale ma dir IS swept (leak-free cleanup unchanged)", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "skillQ", { body: "Q-NEW" });
+  const cfg = tmp("ma-op-");
+  mkdirSync(join(cfg, "skills", "deadSkill"), { recursive: true });
+  writeFileSync(join(cfg, "skills", "deadSkill", "SKILL.md"), "DEAD");
+  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["deadSkill"]));
+  const { onNote } = noteSink();
+
+  const summary = materializeSkills({
+    configDir: cfg, refs: anthro("skillQ"),
+    resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined,
+    // sharedByLivePeer omitted → false → normal sweep
+    onNote,
+  });
+
+  expect(summary.materialized).toEqual(["skillQ"]);
+  expect(existsSync(join(cfg, "skills", "deadSkill"))).toBe(false); // no live peer → SWEPT
   expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["skillQ"]);
 });
 

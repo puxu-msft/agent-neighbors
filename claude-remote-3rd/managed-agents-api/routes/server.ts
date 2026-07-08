@@ -15,8 +15,8 @@ import { zipSync } from "fflate";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, accessSync, constants, unlinkSync, mkdirSync, readdirSync, rmSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createLogger, newRequestId } from "../../shared/log.mjs";
 import { maRedisEnabled, closeRedis } from "../../shared/redis/conn.mjs";
@@ -61,6 +61,14 @@ const SSE_BACKFILL_CAP = 10000;
 // The single mount path for the co-mounted HTTP MCP face (used by the content-length cap branch + the
 // dispatch branch in route()). A shared const so the literal isn't duplicated across those call sites.
 const MCP_PATH = "/mcp";
+
+// Canonicalize a config_dir path for a stable equality compare (W3 shared-peer detection): resolve symlinks +
+// normalize (`realpathSync`) when the path exists, else fall back to `resolve` (absolutize + drop trailing
+// slash / `.`). So `/foo`, `/foo/`, `./foo` from cwd, and a symlink to the same target all compare equal —
+// two live sessions pointing at the same operator dir written differently aren't missed. Never throws.
+function canonicalizeDir(p: string): string {
+  try { return realpathSync(p); } catch { return resolve(p); }
+}
 
 // Resolve the reconnect cursor: EventSource sends the last `id:` line back as the Last-Event-ID header;
 // also accept a ?last-event-id / ?lastEventId query param for non-EventSource clients and tests. Returns
@@ -621,25 +629,27 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const skillNote = (reason: string, detail?: object) => {
       emit(id, { ...sessionNotice("skill", detail ? { reason, detail } : { reason }), id: ids("sevt"), processed_at: now() });
     };
-    // Live-session-aware manifest sweep (W3 safety): when this dir is SHARED (an operator `config_dir` can be
-    // reused by concurrent sessions), collect the skill `<directory>` names that OTHER currently-LIVE sessions
-    // pointed at THIS SAME configDir have declared, and pass them as `protectedDirs`. materializeSkills then
-    // NEVER sweeps a dir a live peer is loading — so materializing this agent cannot delete a concurrent peer's
-    // live skill. Resolution mirrors materialize's own target-name derivation (anthropic=skill_id, custom=the
-    // store version's `directory`). `live` is small; the ma-derived per-session dir is never shared → empty set.
+    // Live-peer-aware manifest sweep (W3 safety). INVARIANT: this whole region — this shared-peer scan AND the
+    // materializeSkills call below — MUST stay AWAIT-FREE (it runs before session.start(), the double-spawn
+    // guard). No `await` may be introduced between the `live`-map read and materialize, else another spawn
+    // could register/deregister a peer mid-scan (TOCTOU) and the "is the dir shared?" answer would go stale.
+    //
+    // When this dir is SHARED (an operator `config_dir` can be reused by concurrent sessions), materializeSkills
+    // must NOT sweep prior ma dirs — a concurrent live peer may be loading one whose name we can't reliably
+    // re-derive (its custom `"latest"` ref may have drifted to a new <directory> after it materialized the old
+    // one). So we pass a COARSE `sharedByLivePeer` flag, NOT a re-resolved name set: does ANY other live session
+    // point at THIS SAME configDir? config_dir is canonicalized (realpath if it exists, else resolve) so a
+    // trailing slash / `.` / symlink can't miss a shared peer. `live` is small; the ma-derived per-session dir
+    // is never shared → false → normal leak-free sweep.
     const customResolver = makeCustomResolver(store.skills);
-    const protectedDirs = new Set<string>();
+    let sharedByLivePeer = false;
     if (configDir != null) {
+      const thisDir = canonicalizeDir(configDir);
       for (const otherId of live.keys()) {
-        if (otherId === id) continue; // never protect against ourselves — our own targetNames cover us
+        if (otherId === id) continue; // ourselves doesn't count as a sharing peer
         const other = store.getSession(otherId);
-        if (!other || (readRuntime(other).config_dir ?? undefined) !== configDir) continue; // only peers SHARING this exact dir
-        const otherRefs = parseSkillRefs(other.agent.skills);
-        for (const r of otherRefs.anthropic) protectedDirs.add(r.skill_id);
-        for (const r of otherRefs.custom) {
-          const resolved = customResolver(r.skill_id, r.version);
-          if (resolved) protectedDirs.add(resolved.directory);
-        }
+        const otherDir = other ? (readRuntime(other).config_dir ?? undefined) : undefined;
+        if (otherDir != null && canonicalizeDir(otherDir) === thisDir) { sharedByLivePeer = true; break; }
       }
     }
     materializeSkills({
@@ -650,7 +660,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       // resolved version's stored tree into <configDir>/skills/<directory>/ (same dedicated-dir + guard regime
       // as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
       resolveCustom: customResolver,
-      protectedDirs,
+      sharedByLivePeer,
       onNote: skillNote,
     });
     // refs.invalid is deliberately NOT handled by the writer (it focuses on resolvable refs) — surface the

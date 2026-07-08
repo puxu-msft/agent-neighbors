@@ -136,8 +136,8 @@ test("SK5 operator config_dir: agent skills ARE materialized there + an ma-manag
 });
 
 // ── W3 safety: two CONCURRENTLY-live sessions sharing ONE operator config_dir — B's spawn must NOT delete
-//    A's LIVE skill (the destructive hazard the live-aware manifest sweep / protectedDirs closes). ──
-test("W3 concurrent-live: session B into agent A's SAME operator config_dir keeps A's live skill (protectedDirs) + writes B's", async () => {
+//    A's LIVE skill (the destructive hazard the coarse `sharedByLivePeer` share-gate closes). ──
+test("W3 concurrent-live: session B into agent A's SAME operator config_dir keeps A's live skill (share-gate) + writes B's", async () => {
   process.env.MA_WORKER_CONFIG_MODE = "isolated";
   // one lib carrying BOTH skills (A wants skillP, B wants skillQ)
   const lib = seedAnthropicLib("skillP", "---\nname: skillP\ndescription: x\n---\n# skillP\n");
@@ -155,7 +155,7 @@ test("W3 concurrent-live: session B into agent A's SAME operator config_dir keep
     const b = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "skillQ" }] }, { claude_session_id: "W3CONCB" }, { type: "cloud", config_dir: operatorDir });
     expect(b.status).toBe("idle");
 
-    expect(existsSync(join(operatorDir, "skills", "skillP", "SKILL.md"))).toBe(true); // A's LIVE skill SURVIVES (protectedDirs)
+    expect(existsSync(join(operatorDir, "skills", "skillP", "SKILL.md"))).toBe(true); // A's LIVE skill SURVIVES (share-gate)
     expect(existsSync(join(operatorDir, "skills", "skillQ", "SKILL.md"))).toBe(true); // B's skill materialized
     await app.shutdown();
   } finally {
@@ -163,6 +163,45 @@ test("W3 concurrent-live: session B into agent A's SAME operator config_dir keep
     delete process.env.MA_ANTHROPIC_SKILLS_DIR;
   }
 });
+
+// ── W3 safety (custom "latest" version drift): the destructive crack the COARSE share-gate closes. A peer's
+//    live dir can't be re-derived from its current skills (its "latest" may have drifted to a NEW directory
+//    after it materialized the OLD one) — so while a live peer shares the dir, NO prior dir is swept. ──
+test("W3 concurrent-live custom-latest drift: B into A's SAME operator config_dir keeps A's live OLD-version dir", async () => {
+  process.env.MA_WORKER_CONFIG_MODE = "isolated";
+  const operatorDir = mkdtempSync(join(tmpdir(), "w3drift-op-"));
+  try {
+    const app = buildServer({ claudeArgv: FAKE, salt: "w3drift", dataDir: mkdtempSync(join(tmpdir(), "w3drift-")) });
+    // V1 of a custom skill → directory "docwriter" (latest → V1)
+    const skill = await uploadSkill(app, [{ path: "docwriter/SKILL.md", body: "---\nname: docwriter\ndescription: d\n---\n# V1\n" }]);
+    expect(skill.id).toBeTruthy();
+
+    // session A references the custom skill @ latest (=V1) into operatorDir; A stays LIVE, loading "docwriter"
+    const a = await mkSession(app, { skills: [{ type: "custom", skill_id: skill.id, version: "latest" }] }, { claude_session_id: "W3DRIFTA" }, { type: "cloud", config_dir: operatorDir });
+    expect(a.status).toBe("idle");
+    expect(existsSync(join(operatorDir, "skills", "docwriter", "SKILL.md"))).toBe(true); // A materialized V1's dir
+
+    // Upload V2 with a DIFFERENT directory "doc-writer" → the skill's latest drifts to V2. A's LIVE dir stays "docwriter".
+    const form = new FormData();
+    form.append("files[]", new File(["---\nname: doc-writer\ndescription: d\n---\n# V2\n"], "doc-writer/SKILL.md"));
+    const v2 = await jsonOf(await app.fetch(new Request(`http://x/v1/skills/${skill.id}/versions`, { method: "POST", body: form })));
+    expect(v2.version ?? v2.id ?? v2).toBeTruthy();
+
+    // session B references the SAME custom skill @ latest (=V2 → "doc-writer") into the SAME operatorDir while A is live.
+    // A NAIVE re-resolution of A's "latest" would now yield "doc-writer" → the OLD "docwriter" would be swept (A's
+    // live dir DELETED). The coarse share-gate skips the sweep entirely while A shares the dir → "docwriter" survives.
+    const b = await mkSession(app, { skills: [{ type: "custom", skill_id: skill.id, version: "latest" }] }, { claude_session_id: "W3DRIFTB" }, { type: "cloud", config_dir: operatorDir });
+    expect(b.status).toBe("idle");
+
+    expect(existsSync(join(operatorDir, "skills", "docwriter", "SKILL.md"))).toBe(true);  // A's LIVE old-version dir SURVIVES
+    expect(existsSync(join(operatorDir, "skills", "doc-writer", "SKILL.md"))).toBe(true); // B's new-version dir materialized
+    await app.shutdown();
+  } finally {
+    delete process.env.MA_WORKER_CONFIG_MODE;
+  }
+});
+
+// ── SK6: empty skills → no skills dir, no note-of-substance (byte-equivalent spawn) ──
 test("SK6: an agent with EMPTY skills spawns with no skills dir and no note", async () => {
   process.env.MA_WORKER_CONFIG_MODE = "isolated";
   try {
