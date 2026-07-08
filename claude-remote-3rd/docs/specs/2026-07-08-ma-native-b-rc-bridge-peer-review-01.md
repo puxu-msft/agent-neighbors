@@ -30,5 +30,18 @@ Per `record-not-adopted`: every finding is listed with its disposition. All were
 - **MINOR-10** `spawnEnvFor` unconditional `ccr-poc-test` namespace footgun → §4.4 + Q4.
 - **MINOR-11** Q1 carry-channel couples to remote posture → Q1 note not to foreclose remote.
 
-## Re-review closure (2026-07-08)
-Returned to the SAME reviewer with the revised spec. Outcome recorded below after the re-review.
+## Re-review closure (2026-07-08) — AGREED-RESOLVED
+Returned to the SAME reviewer with the revised spec. **Verdict: "the wire is NOW sound enough to write an implementation plan against."** Every prior finding marked AGREED-RESOLVED after code re-verification:
+- **BLOCKER-2** — probe has no hole (`spike.mjs` `caps=[]` in the allowlist branch = genuinely no auto-approve); §4.4 doesn't overclaim (token→worker still gated to BP5).
+- **BLOCKER-1** — §4.6 two-case rewrite is honest; the reviewer added a strengthening observation (reclaim only happens pre-terminal, so `onSessionTerminal`→`revoke` hasn't run — that's WHY the token survives in case-1; the interaction is more robust than §4.6 spelled out).
+- **MAJOR-3/4** — verified against `resolveWorkerConfigDir` (isolated/allowlist → persistent dir) + the allowlist-mode flag gate: `allowlist` genuinely yields both.
+- **MAJOR-5** — the `handleWorkerEvent` seam is real (raw payload in hand pre-translate).
+- **Gaps 4/5, MINORs 7-11** — all confirmed addressed.
+
+**Four NEW minor items the reviewer raised (all non-blocking; disposition):**
+1. §4.2a overclaimed the spike's `system/init` evidence (the spike recovered the sid from the MESH, not a captured init line) → **FIXED**: §4.2a reworded to "protocol invariant; confirmed at plan/BP9, not asserted from the spike."
+2. §4.4 could mislead into DUPLICATING arg-building into the orchestrator → **FIXED**: §4.4 reworded to name `spawnArgsFor`/`spawnEnvFor` as the shared source of truth; wrappers only thread inputs.
+3. §4.7 "already handles ack/stop/lease-expiry" overstated → **FIXED**: retargeted to the orchestrator's real `child.on('exit')` + `ack` hooks.
+4. Stale `server.ts` line numbers (~20-35 low) → **FIXED**: §4 gains a line-number note (anchor by symbol; plan re-anchors), §4.1/§4.1a refs switched to symbol names.
+
+Closure reached; spec flipped to **Accepted (spec-level)**. Proceeding to the plan.
