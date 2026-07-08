@@ -1,7 +1,13 @@
 # Kickoff — EXECUTE plan B: rc-bridge worker as a first-class peer
 # 开工(执行)—— 计划 B:rc-bridge worker 成为一等 peer
 
-Copy into a fresh session to EXECUTE the (spike+spec+plan reviewed, two-sided closure reached) rc-bridge-worker-as-peer module, subagent-driven. The spike (3 billed probes) + spec + plan are DONE and on `main`; this is pure execution.
+> **START HERE (2026-07-08 handover): Phase 1 + Phase 2 are DONE, verified, and on `main`. Begin at PHASE 3.** See the plan's "Implementation progress" section. Landed: Task 1.1 `802dfa5` (ccr-ingress shared builders, reviewed CLOSED), Task 2.1 `51e0a02` + Task 2.2 `468b24b` (rc-bridge handoff + orchestrator, selfcheck 19/19 + spawn-contract 6/6 clean). **Phase 2's formal task-review is deferred to the whole-branch closeout review.** Remaining: **Phase 3 (ma-api dispatch)** → Phase 4 (billed BP5/BP6/BP10) → closeout.
+>
+> **Phase 3 GATE — coordinate with the active ma-api peer FIRST.** A peer is actively committing to `managed-agents-api/routes/server.ts` (skills/pagination/session.error, last touch ~2026-07-08 mid-session). ALL 4 Phase-3 tasks edit `createSessionInternal` in that file. Before starting: use the intercom `list`/`send` tools to check the peer's status, announce the exact regions B will touch (`createSessionInternal` identity block + the bridge dispatch branch + `mcp/tools.ts` `spawn_peer`), confirm zero hunk-overlap (`expects_reply:true`), and use the `avoiding-shared-worktree-conflicts` filtered-patch recipe if they collide. Do NOT clobber the peer's in-flight work.
+>
+> **rc-bridge selfcheck footgun:** `test-selfcheck.mjs` + scenarios spawn `api/bin.mjs` on FIXED ports 8799/8801 that can OUTLIVE the harness and strand the port → phantom Tier-3 failures on the next run. Before trusting a verdict: `ss -tlnp | grep -E '8799|8801'`, kill any leaked `api/bin.mjs`, re-run. Kill any server your own runs leak.
+
+Copy into a fresh session to EXECUTE the (spike+spec+plan reviewed, two-sided closure reached) rc-bridge-worker-as-peer module, subagent-driven. The spike (3 billed probes) + spec + plan are DONE and on `main`.
 
 ## Read first
 - **Plan (the how):** [`2026-07-08-ma-native-b-rc-bridge-peer-plan.md`](2026-07-08-ma-native-b-rc-bridge-peer-plan.md) — 4 phases (bottom-up: ccr-ingress → rc-bridge → ma-api → billed live), each task a TDD test + a pathspec commit, mapped to BP1–BP10. Follow it task-by-task.
