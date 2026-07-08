@@ -60,6 +60,7 @@ export async function handleControlPlane(req, res, ctx) {
       sdkUrl: `${DATAPLANE_WSS}/v2/session_ingress/ws/${work.sessionId}`,
       sessionIngressToken,
       epoch: 1, // sessions start at epoch 1; ccr-ingress owns worker-epoch progression (ADR-016), engine has no session epoch
+      identity: work, // forward the FULL ma-peers identity payload ma-api rode on the item (spec §4.3, gap 4 — no truncation)
     })
     log('in', `WORK POLL env=${mm[1]} → dispatch work ${work.id} session=${work.sessionId} sdkUrl=${spawn.sdkUrl}`)
     json(res, 200, { id: work.id, data: { type: 'session', id: work.sessionId }, secret, spawn })
