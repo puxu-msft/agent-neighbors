@@ -148,3 +148,25 @@ test("session_id is reconciled from ANY message, not only system:init (stock par
   await q.next(); // result — carries session_id
   expect(reconciled).toBe("sdk-from-result");
 });
+
+test("CLAUDE_CODE_EXECUTABLE escape hatch → options.pathToClaudeCodeExecutable (set), omitted when unset", async () => {
+  // The SDK finds its native `claude` ONLY via require.resolve of its platform optional dep;
+  // it never reads CLAUDE_CODE_EXECUTABLE. This escape hatch bridges the env var into
+  // pathToClaudeCodeExecutable so a copied bundle (no node_modules) can reach a real claude.
+  const saved = process.env.CLAUDE_CODE_EXECUTABLE;
+  try {
+    process.env.CLAUDE_CODE_EXECUTABLE = "/opt/claude/bin/claude";
+    const set = fakeSdk();
+    await createLocalQueryFactory(set.sdk)(baseParams());
+    expect(set.calls[0].options.pathToClaudeCodeExecutable).toBe("/opt/claude/bin/claude");
+
+    delete process.env.CLAUDE_CODE_EXECUTABLE;
+    const unset = fakeSdk();
+    await createLocalQueryFactory(unset.sdk)(baseParams());
+    // omitted, not pathToClaudeCodeExecutable:undefined — SDK's require.resolve default stays intact
+    expect("pathToClaudeCodeExecutable" in unset.calls[0].options).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_EXECUTABLE;
+    else process.env.CLAUDE_CODE_EXECUTABLE = saved;
+  }
+});

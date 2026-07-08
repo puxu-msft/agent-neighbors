@@ -106,6 +106,18 @@ export function createLocalQueryFactory(
   // cost, and config is not even parsed so a stale capture env can't fail-close an off run).
   const shim = resolveShimContext();
   return async (params: CreateQueryParams): Promise<LongLivedQuery> => {
+    // Escape hatch: honor CLAUDE_CODE_EXECUTABLE by threading it into
+    // `pathToClaudeCodeExecutable`. The SDK resolves its native `claude` binary ONLY via
+    // `require.resolve(import.meta.url)` of its own `@anthropic-ai/claude-agent-sdk-<platform>`
+    // optional dep — it never reads CLAUDE_CODE_EXECUTABLE or PATH. Unset ⇒ that default
+    // resolution is untouched (zero behavior change where the platform pkg is installed);
+    // set ⇒ the SDK's `if(!pathToClaudeCodeExecutable)` guard is skipped and our path wins.
+    // This is what makes a copied single-file bundle (no node_modules) reach a real claude.
+    // Orthogonal to the hybrid tap: when CLAUDE_ACP_SHIM=on, `shimQueryOptions` installs
+    // `spawnClaudeCodeProcess` (D7 seam) and composes with — does not delete — this field;
+    // the shim's own child-env sanitize strips CLAUDE_CODE_EXECUTABLE in the SPAWNED child
+    // (§9.4, recursion guard), a different process from this agent, so no conflict here.
+    const claudeExe = process.env.CLAUDE_CODE_EXECUTABLE;
     const base: Options = {
       cwd: params.cwd,
       ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
@@ -113,6 +125,7 @@ export function createLocalQueryFactory(
         ? { resumeSessionAt: params.resumeSessionAt }
         : {}),
       ...(params.model !== undefined ? { model: params.model } : {}),
+      ...(claudeExe ? { pathToClaudeCodeExecutable: claudeExe } : {}),
       includePartialMessages: true,
       canUseTool: params.canUseTool as unknown as CanUseTool,
       abortController: params.abort,
