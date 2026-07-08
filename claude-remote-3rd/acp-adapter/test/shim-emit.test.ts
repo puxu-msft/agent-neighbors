@@ -66,6 +66,27 @@ describe("createJsonlSink — secure open (§9.6)", () => {
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   });
+
+  it("refuses a hardlinked target (target integrity, nlink > 1)", () => {
+    const victim = path.join(dir, "victim.jsonl");
+    fs.writeFileSync(victim, "", { mode: 0o600 });
+    const out = path.join(dir, "tap.jsonl");
+    fs.linkSync(victim, out); // out and victim now share one 0600 inode
+    expect(() => createJsonlSink({ out, rotateBytes: BIG_ROTATE, retain: 8 })).toThrow(
+      ShimConfigError,
+    );
+    expect(fs.readFileSync(victim, "utf8")).toBe(""); // nothing written into the shared inode
+  });
+
+  it("refuses a group/other-writable parent dir (relink attack surface)", () => {
+    const looseDir = path.join(dir, "loose");
+    fs.mkdirSync(looseDir, { mode: 0o777 });
+    fs.chmodSync(looseDir, 0o777); // defeat umask
+    const out = path.join(looseDir, "tap.jsonl");
+    expect(() => createJsonlSink({ out, rotateBytes: BIG_ROTATE, retain: 8 })).toThrow(
+      ShimConfigError,
+    );
+  });
 });
 
 describe("createJsonlSink — JSONL egress + independent read-back oracle", () => {
@@ -135,6 +156,24 @@ describe("createJsonlSink — bounded rotation ring (drop-oldest, successors 060
     const active = JSON.parse(activeLines[activeLines.length - 1] ?? "");
     expect(active.seq).toBe(M - 1);
   });
+
+  it("fail-open: a rotation/reopen failure does not throw and does not spin", () => {
+    const rotDir = path.join(dir, "rot");
+    fs.mkdirSync(rotDir, { mode: 0o700 });
+    const out = path.join(rotDir, "tap.jsonl");
+    const sink = createJsonlSink({ out, rotateBytes: 1, retain: 3 });
+    sink.emit(rec(0)); // active file now non-empty → next emit wants to rotate
+    fs.chmodSync(rotDir, 0o500); // read-only dir → rename/unlink in rotate() will EACCES
+    try {
+      // these emits hit the failing rotation; sink must swallow it and go quietly dead
+      expect(() => {
+        sink.emit(rec(1));
+        sink.emit(rec(2));
+      }).not.toThrow();
+    } finally {
+      fs.chmodSync(rotDir, 0o700); // restore so afterEach can clean up
+    }
+  });
 });
 
 describe("createJsonlSink — REAL crash oracle (writer atomicity, plan-review T2b)", () => {
@@ -158,14 +197,16 @@ describe("createJsonlSink — REAL crash oracle (writer atomicity, plan-review T
 
     const bytes = fs.readFileSync(out, "utf8");
     const parts = bytes.split("\n");
-    const trailing = parts.pop(); // "" if clean, else the single truncated partial line
+    const trailing = parts.pop() ?? ""; // "" if clean, else the single truncated partial line
     const complete = parts; // every element here is a complete line
     expect(complete.length).toBeGreaterThan(0); // caught mid-run: real data present
-    // every COMPLETE line parses without throwing — proves writer line-atomicity
+    // every COMPLETE line parses without throwing — proves writer line-atomicity (no
+    // interior truncation/interleave, which a short-write bug would produce)
     for (const l of complete) {
       expect(() => JSON.parse(l)).not.toThrow();
     }
-    // at most one truncated trailing line (it may fail to parse; that's allowed)
-    expect(typeof trailing).toBe("string");
+    // structural: file == an integer number of complete records + at most ONE trailing
+    // remainder (the only place a real crash may truncate)
+    expect([...complete, trailing].join("\n")).toBe(bytes);
   });
 });

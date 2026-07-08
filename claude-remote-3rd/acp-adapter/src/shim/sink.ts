@@ -34,7 +34,12 @@ const DEFAULT_MEMORY_CAP = 1024;
 export function createMemorySink(opts?: { cap?: number }): ShimFrameSink & {
   records: ShimFrameRecord[];
 } {
-  const cap = opts?.cap !== undefined && opts.cap > 0 ? opts.cap : DEFAULT_MEMORY_CAP;
+  // A non-positive/non-integer/non-finite `cap` falls back to the default rather than
+  // silently mis-bounding the ring.
+  const cap =
+    opts?.cap !== undefined && Number.isFinite(opts.cap) && opts.cap > 0
+      ? Math.floor(opts.cap)
+      : DEFAULT_MEMORY_CAP;
   const records: ShimFrameRecord[] = [];
   return {
     records,
