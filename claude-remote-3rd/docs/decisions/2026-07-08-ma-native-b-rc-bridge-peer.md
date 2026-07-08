@@ -76,3 +76,9 @@ B ships with (b) documented (this ADR + the spec §4.5/Q3 + the BP6 test header)
 - **The inherit-error config-mode gate (spec §4.1a original)** — reversed to unconditional `isolated` (decision 4).
 - **A merged `--allowedTools` allowlist for the bridge peer** — reversed to `bypassPermissions` (decision 3); the allowlist crippled a default peer's own tools (M1 subset bug).
 - **A separate `MA_BRIDGE_CONFIG_MODE` knob** — YAGNI (the bridge peer has one legal mode).
+
+---
+
+### Follow-up (adjacent, shipped 2026-07-09) — skills-for-bridge
+
+The bridge peer's isolated config-dir is minted empty; now that cloud workers honor agent `skills` (ADR-040 / module A+W), the bridge path materializes them too — implemented per [`../specs/2026-07-09-skills-for-bridge.md`](../specs/2026-07-09-skills-for-bridge.md) (commits `7884200`+`33c8ef2`). Because `materializeSkills` runs in the ma-api process while the bridge worker's `CLAUDE_CONFIG_DIR` is set on the data-plane host, the decisive discriminator is **filesystem visibility** (not "same host"): a shared, operator-asserted `MA_BRIDGE_SHARED_FS` gates materialization into the id-keyed isolated dir (via a `materializeSessionSkills` helper shared with the cloud path — no drift); otherwise an honest `session.notice` reports "not materialized" (declared-skills-only; empty-skills stays byte-equivalent) and shipping trees to a NOT-shared-fs (remote) data plane is a deferred Phase-2 (which MUST reuse the same guarded tree-writer). This inherits the bridge config-dir's never-swept bounded-leak posture (decision above).
