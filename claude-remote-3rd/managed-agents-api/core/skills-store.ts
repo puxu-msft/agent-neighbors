@@ -20,8 +20,9 @@
 //                               source:"custom", latest_version:null, created_at, updated_at }) then
 //                               addSkillVersion(id, { directory, name, description, files }); the minted
 //                               version's id becomes the skill's latest_version (addSkillVersion advances it).
-//                               Project SkillObj → SkillCreateResponse (drop `files`); the mint's return →
-//                               VersionCreateResponse.
+//                               Project SkillObj → SkillCreateResponse (a 1:1 metadata map — SkillObj is
+//                               already content-free); the mint's return → VersionCreateResponse (drop the
+//                               stored `files` tree — that lives only on the version, not the wire shape).
 //   POST /v1/skills/{id}/versions → parseSkillUpload → addSkillVersion(id, …).
 //   GET  …                     → getSkill/listSkills/getSkillVersion/listSkillVersions.
 //   DELETE …                   → deleteSkill (cascades its versions) / deleteSkillVersion (recomputes
@@ -292,7 +293,12 @@ export function parseSkillUpload(files: UploadFile[]): ParsedSkillUpload {
     const norm = normalizePath(f.path ?? "");
     if (norm.length === 0) bad("a file has an empty path");
     const segs = norm.split("/");
-    if (segs.some((s) => s === "" || s === "." || s === "..")) bad(`illegal path segment in "${f.path}"`);
+    // EVERY segment (top-level dir AND nested) must be a single safe path component — `sanitizeSkillDir`
+    // rejects empty / `.` / `..` (traversal) AND NUL/C0 control chars. The control-char check is
+    // load-bearing: a nested `scripts/foo\0.py` passes the traversal guard but throws ERR_INVALID_ARG_VALUE
+    // deep inside writeFile/join at Task 2.3 materialization — the synchronous pre-session.start() spawn
+    // region — so it MUST be rejected loudly here, not accepted-then-detonated-later.
+    if (segs.some((s) => sanitizeSkillDir(s) === undefined)) bad(`illegal path segment in "${f.path}"`);
     if (segs.length < 2) {
       bad(`file "${norm}" is not inside a top-level directory (the SDK requires one top-level dir with a root SKILL.md)`);
     }
@@ -301,8 +307,7 @@ export function parseSkillUpload(files: UploadFile[]): ParsedSkillUpload {
   }
 
   if (tops.size > 1) bad(`multiple top-level directories: ${[...tops].sort().join(", ")} (the SDK requires exactly one)`);
-  const directory = [...tops][0]!;
-  if (sanitizeSkillDir(directory) === undefined) bad(`unsafe top-level directory name "${directory}"`);
+  const directory = [...tops][0]!; // already validated as a safe segment in the per-segment loop above
 
   const skillMd = staged.find((p) => p.relPath === "SKILL.md");
   if (!skillMd) bad(`missing SKILL.md at the root of "${directory}"`);

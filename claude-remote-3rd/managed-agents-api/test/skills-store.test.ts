@@ -229,3 +229,24 @@ test("parseSkillUpload rejects path traversal segments", () => {
     { path: "myskill/../evil.sh", content: "rm -rf" },
   ]));
 });
+
+test("parseSkillUpload rejects NUL/control chars in a NESTED segment (loud at parse, not throw-at-materialize)", () => {
+  // A nested segment carrying a NUL byte passes the traversal checks but detonates ERR_INVALID_ARG_VALUE
+  // deep inside writeFile/join when Task 2.3 materializes — inside the synchronous pre-session.start() spawn
+  // region (the throw-in-double-spawn-guard vector). parseSkillUpload must reject it LOUDLY here.
+  expect400(() => parseSkillUpload([
+    { path: "myskill/SKILL.md", content: "---\nname: x\n---" },
+    { path: "myskill/scripts/foo\0.py", content: "print(1)" },
+  ]));
+  // a \x01 control char in a nested segment is rejected the same way
+  expect400(() => parseSkillUpload([
+    { path: "myskill/SKILL.md", content: "---\nname: x\n---" },
+    { path: "myskill/scripts/ba\x01r.py", content: "print(1)" },
+  ]));
+  // a normal nested segment is still accepted
+  const p = parseSkillUpload([
+    { path: "myskill/SKILL.md", content: "---\nname: x\n---" },
+    { path: "myskill/scripts/x.py", content: "print(1)" },
+  ]);
+  expect(p.files.map((f) => f.relPath).sort()).toEqual(["SKILL.md", "scripts/x.py"]);
+});
