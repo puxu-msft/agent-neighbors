@@ -319,6 +319,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     createEnvironment: (b) => mintEnvironment(b),
     createSession: (b, sopts) => createSessionInternal(b, sopts),
     serverCwd: process.cwd(),
+    // S5 B (§4.0) — gate spawn_peer's `backend:"bridge"` opt-in on an actually-injected rc-bridge engine
+    // (absent → a clean denial, never a minted bridge env that would 400 for want of an engine).
+    engineAvailable: !!opts.engine,
     // S5 P3 — the per-tree drive-scope oracle: a session's tree_id from its persisted ma:runtime (undefined
     // for a /v1 operator session with no tree, or an absent session). A worker caller may drive/observe a
     // target S ⟺ treeIdOf(S) === caller.treeId. Resolved at REQUEST time (reads the store live).
@@ -905,6 +908,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // effect (no id-counter bump, no persisted stub).
     const cfg = (env.config ?? {}) as EnvConfig;
     const isCloud = cfg.type !== "bridge" && cfg.type !== "codex";
+    // S5 B (§4.1) — a CALLBACK-CAPABLE bridge peer (spawn_peer backend:"bridge" → trusted sopts.callbackCapable)
+    // mints identity through THIS SAME chokepoint as cloud. A /v1 bridge create (no sopts) stays non-callback.
+    // Do NOT flip `isCloud`: it drives THREE distinct concerns (§4.1). claude-child-only concerns (the
+    // claudeIdBySession collision guard + the in-proc --resume reawaken) stay cloud-only below; identity +
+    // config-dir EXTEND to `callbackCapableBridge`.
+    const callbackCapableBridge = cfg.type === "bridge" && sopts?.callbackCapable === true;
     // S5 P3 (F1) — DEPTH AT THE CHOKEPOINT. Derive the peer's own depth from the TRUSTED `callerIdentity`
     // (supplied ONLY by the MCP tool handler via sopts; the /v1 route OMITS it → operator). A client-supplied
     // `b.spawn_depth` is STRIPPED/IGNORED entirely — an untrusted /v1 body can NEVER forge its depth. An
@@ -933,6 +942,21 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     // Both referential-integrity checks have passed; only now mint the session id.
     const id = ids("session");
+    // S5 B (§4.1a) — a callback-capable bridge peer runs ISOLATED config-mode: a persistent per-session
+    // CLAUDE_CONFIG_DIR (for intercom-mesh membership + no permissive-inherit wedge), NO allowlist flags (the
+    // data-plane gate is handled by bypassPermissions, not an allowlist). Keyed on the ma `id` — the bridge
+    // worker self-assigns its own claude sid data-plane-side, so there is no claude sid to key on at create.
+    // `inherit` is INCOMPATIBLE (no isolated dir to seed the mesh into) → a LOUD create-time error, never a
+    // silent wedge-prone inherit peer; `allowlist` coerces to `isolated` (the bridge peer is permissive via
+    // bypass, not allowlist-restricted — §4.4). Resolved AFTER id-mint (cloud's dir was keyed pre-id above).
+    if (callbackCapableBridge) {
+      const resolved = resolveWorkerConfigMode();
+      if (resolved === "inherit") {
+        return { ok: false, status: 400, type: "invalid_request_error", message: "callback-capable bridge peer requires an isolated config-dir (set MA_WORKER_CONFIG_MODE=isolated); 'inherit' has no isolated dir to seed the intercom mesh into" };
+      }
+      workerMode = "isolated"; // pin isolated (never allowlist for a bridge peer — bypass handles the gate)
+      workerConfigDir = resolveWorkerConfigDir(workerMode, cfg, id); // id-keyed (bridge has no claude sid yet)
+    }
     // S5 P2/P3 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer
     // for which a worker token is minted = a /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
     // via the TRUSTED `sopts`, never the wire body — a /v1 create omits it → NOT callback-capable, F3). When
@@ -941,7 +965,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // tree_id} tuple in ma:runtime (the token NEVER lands there — Role-4). S5 P3 tree_id INHERITANCE: a worker
     // caller INHERITS its tree_id (same tree); an operator caller mints a FRESH tree_id (a new tree root =
     // this session). parent = the honest spawning worker's id, or the `operator` marker (A7h).
-    const callbackCapable = isCloud && sopts?.callbackCapable === true;
+    const callbackCapable = callbackCapableBridge || (isCloud && sopts?.callbackCapable === true);
     let workerToken: string | undefined;
     let treeId: string | undefined;
     let parent: string | undefined;
@@ -983,9 +1007,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       usage: {},
       vault_ids: b.vault_ids ?? [],
       // Cloud sessions persist per-session runtime facts under the reserved ma:runtime key (a JSON STRING
-      // so the wire stays SDK-faithful; server value wins over caller metadata). Non-cloud → caller metadata.
-      metadata: isCloud
-        ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode,
+      // so the wire stays SDK-faithful; server value wins over caller metadata). A callback-capable BRIDGE
+      // peer persists the SAME tuple (§4.2), with claude_session_id null at create (reconciled later, §4.2a).
+      // Non-cloud + non-callback-bridge (a /v1 bridge/codex create) → caller metadata verbatim (no tuple).
+      metadata: isCloud || callbackCapableBridge
+        ? { ...(b.metadata ?? {}), "ma:runtime": JSON.stringify({ claude_session_id: claudeSessionId ?? null, cwd: cfg.cwd ?? null, spawn_mode: cfg.spawn_mode ?? null, config_dir: workerConfigDir ?? null, mode: workerMode,
+            // S5 B (§4.2) — the peer's spawn permission_mode (a bridge peer's bypassPermissions rides here so
+            // the dispatch can thread it onto the work item; a cloud peer records its own mode too).
+            permission_mode: cfg.permission_mode ?? null,
             // S5 P3 (F1) — the peer's OWN derived depth, persisted for EVERY cloud session (client spawn_depth
             // stripped). A /v1 operator create → depth 0. Load-bearing for the next-hop chokepoint on reawaken.
             depth: peerDepth,

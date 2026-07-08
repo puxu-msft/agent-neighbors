@@ -65,6 +65,10 @@ export type MaEngineCtx = {
   // OMITS `opts` → operator + not callback-capable (F3).
   createSession: (body: Record<string, unknown>, opts?: { callbackCapable?: boolean; callerIdentity?: Caller }) => Promise<CreateSessionResult>;
   serverCwd: string;
+  // S5 B (§4.0) — whether an rc-bridge engine is injected into this backend. spawn_peer's `backend:"bridge"`
+  // opt-in is GATED on it: absent → a clean `[spawn_peer denied]` (never mint a bridge env that would 400 for
+  // want of an engine). The /v1 route + a cloud spawn never read it. buildMcpFace's real ctx wires `!!opts.engine`.
+  engineAvailable?: boolean;
   // S5 P3 — the per-tree drive-scope oracle: the tree_id a session belongs to (reads ma:runtime), or
   // undefined for a session with no tree (a /v1 operator session) / an absent session. A worker caller may
   // drive/observe a target session S ⟺ `treeIdOf(S) === caller.treeId`. Optional so $0 tool tests can omit
@@ -228,9 +232,12 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
     {
       name: "spawn_peer",
       description:
-        "Spawn a new cloud peer session in one call: auto-mint a throwaway agent + environment (permissive defaults) and start a cloud worker. Returns the ma `session_id` (JSON) — drive it via the session lifecycle tools/endpoints. Defaults to permission_mode 'bypassPermissions' so the peer runs its tools without wedging on a gate (override explicitly to restrict).",
+        "Spawn a new peer session in one call: auto-mint a throwaway agent + environment (permissive defaults) and start a worker. Returns the ma `session_id` (JSON) — drive it via the session lifecycle tools/endpoints. Defaults to permission_mode 'bypassPermissions' so the peer runs its tools without wedging on a gate (override explicitly to restrict). Defaults to the 'cloud' backend (an in-process claude child); pass backend:'bridge' to run the peer out-of-process via the rc-bridge engine (requires an injected engine — else a clean denial).",
       params: {
         cwd: STR("Working directory for the peer's worker (default: the server's cwd)."),
+        backend: STR("Execution backend for the peer: 'cloud' (in-process claude child, default) or 'bridge' (out-of-process via the rc-bridge engine; requires an injected engine).", {
+          enum: ["cloud", "bridge"],
+        }),
         spawn_mode: STR("Worker spawn mode.", { enum: ["same-dir", "worktree"] }),
         model: STR("Model id the peer runs (default: the backend's permissive default)."),
         system_prompt: STR("System prompt for the peer (--append-system-prompt)."),
@@ -243,6 +250,14 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
       },
       handler: async (a = {}, callCtx) => {
         const mcpSid = callCtx?.mcpSessionId;
+        // S5 B (§4.0) — the DELIBERATE bridge opt-in. `backend:"bridge"` runs the peer out-of-process via the
+        // rc-bridge engine; it is GATED on an injected engine and checked BEFORE any quota reservation (a pure
+        // denial mints nothing, so there is no reservation to roll back). The implicit `config.type` passthrough
+        // stays IGNORED (ADV-5) — only this explicit param opts in. Default "cloud" (an unknown value → cloud).
+        const backend = a.backend === "bridge" ? "bridge" : "cloud";
+        if (backend === "bridge" && !ctx.engineAvailable) {
+          return text(`[spawn_peer denied] bridge backend requires an injected rc-bridge engine`);
+        }
         // F4 + A6q: reserve a quota slot SYNCHRONOUSLY, before any await — so a concurrent spawn can't slip
         // past the cap between the check and the mint, and so the accounting can't leak. P4 ENFORCES the
         // layered caps here: a rejection surfaces WHICH cap (global backend ceiling vs this connection's
@@ -269,8 +284,8 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
           if (Array.isArray(a.allowed_tools)) agentBody.tools = a.allowed_tools.map((name) => ({ name, enabled: true }));
           const agent = ctx.createAgent(agentBody);
 
-          // 2) Auto-mint a throwaway cloud environment carrying cwd/spawn_mode/config_dir + a permissive
-          //    permission_mode (bypassPermissions by default; an explicit permission_mode overrides).
+          // 2) Auto-mint a throwaway environment (cloud OR bridge per `backend`) carrying cwd/spawn_mode/
+          //    config_dir + a permissive permission_mode (bypassPermissions by default; an explicit override wins).
           const extraCfg = (a.config && typeof a.config === "object" ? (a.config as Record<string, unknown>) : {});
           const permission_mode = typeof a.permission_mode === "string" ? a.permission_mode : "bypassPermissions";
           const cwd = (typeof a.cwd === "string" ? a.cwd : undefined) ?? (typeof extraCfg.cwd === "string" ? extraCfg.cwd : undefined) ?? ctx.serverCwd;
@@ -279,7 +294,9 @@ export function maTools(ctx: MaToolCtx): MaTool[] {
             networking: { type: "unrestricted" },
             packages: {},
             ...extraCfg,
-            type: "cloud", // PINNED LAST: spawn_peer always mints a CLOUD peer — a caller's config.type (e.g. "bridge") must not override it (ADV-5)
+            // PINNED LAST: the EXPLICIT `backend` param is the only opt-in — a caller's implicit config.type
+            // (e.g. "bridge" buried in the `config` passthrough) is still ignored (ADV-5). Default "cloud".
+            type: backend === "bridge" ? "bridge" : "cloud",
             cwd,
             permission_mode,
             ...(spawn_mode ? { spawn_mode } : {}),

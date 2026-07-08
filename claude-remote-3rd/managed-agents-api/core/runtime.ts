@@ -22,6 +22,11 @@ export type Runtime = {
   parent?: string | null;
   depth?: number;
   tree_id?: string;
+  // S5 B (§4.2) — the peer's spawn permission_mode (e.g. "bypassPermissions"), persisted for a
+  // callback-capable peer. Load-bearing for a bridge peer: the bridge dispatch reads it onto the work item
+  // so the out-of-process worker's spawn argv carries the same permission posture (§4.4). Absent for a
+  // pre-B session or a /v1 create with no permission_mode.
+  permission_mode?: string | null;
 };
 
 /** Parse a SessionObj's metadata["ma:runtime"] string into a Runtime. Tolerant: an absent key, a
