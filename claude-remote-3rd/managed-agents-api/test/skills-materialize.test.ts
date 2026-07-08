@@ -105,7 +105,7 @@ test("anthropic ref materializes the WHOLE tree (SKILL.md + supporting scripts/f
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("xlsx"),
+    configDir: cfg, refs: anthro("xlsx"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
@@ -125,7 +125,7 @@ test("SK7: two refs resolving to the SAME <directory> → first-wins + a skill-c
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("xlsx", "xlsx"), // duplicate → same directory
+    configDir: cfg, refs: anthro("xlsx", "xlsx"), // duplicate → same directory
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
@@ -146,7 +146,7 @@ test("SK3: an unresolvable id → skill-unresolved note + skip; OTHER valid skil
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("ghost", "pdf"), // ghost has no source
+    configDir: cfg, refs: anthro("ghost", "pdf"), // ghost has no source
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
@@ -158,24 +158,24 @@ test("SK3: an unresolvable id → skill-unresolved note + skip; OTHER valid skil
   expect((unresolved[0].detail as any)?.ref?.skill_id).toBe("ghost");
 });
 
-// ─────────────────────────── SK5-ish — not the ma-derived dir → no writes ───────────────────────────
+// ─────────────────────────── W3 — a dedicated dir (ma-derived OR operator) materializes ───────────────────────────
 
-test("!isMaDerived → NO writes, a single skills-not-materialized note (operator-supplied config_dir)", () => {
+test("operator-supplied config_dir (≠ the ma-derived path) NOW materializes the agent's skills + writes an ma-managed manifest", () => {
   const lib = tmp("ma-lib-");
-  fakeSkill(lib, "xlsx");
-  const cfg = tmp("ma-cfg-");
+  fakeSkill(lib, "xlsx", { body: "OP-XLSX" });
+  const cfg = tmp("ma-op-"); // an operator-supplied dedicated dir (not the ma-derived per-session path)
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: false, refs: anthro("xlsx"),
+    configDir: cfg, refs: anthro("xlsx"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
-  expect(existsSync(join(cfg, "skills"))).toBe(false); // never touched the operator dir
-  expect(summary.materialized).toEqual([]);
-  expect(notes.length).toBe(1);
-  expect(notes[0].reason).toBe("skills-not-materialized");
-  expect(notes[0].detail).toMatchObject({ reason: "operator-config-dir", count: 1 });
+  // W3: the operator dir arm FLIPPED from "not written" to "written" (leak-free via the manifest).
+  expect(readFileSync(join(cfg, "skills", "xlsx", "SKILL.md"), "utf8")).toContain("OP-XLSX");
+  expect(summary.materialized).toEqual(["xlsx"]);
+  expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["xlsx"]);
+  expect(notes).toEqual([]); // no operator-config-dir skip note anymore — a dedicated dir gets its skills
 });
 
 test("inherit (configDir undefined) → NO writes, a skills-not-materialized note with reason 'inherit'", () => {
@@ -184,12 +184,122 @@ test("inherit (configDir undefined) → NO writes, a skills-not-materialized not
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: undefined, isMaDerived: false, refs: anthro("xlsx", "pdf"),
+    configDir: undefined, refs: anthro("xlsx", "pdf"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
   expect(summary.materialized).toEqual([]);
   expect(notes).toEqual([{ reason: "skills-not-materialized", detail: { reason: "inherit", count: 2 } }]);
+});
+
+// ─────────────────────────── W3 — leak-free reuse of a SHARED dir via the ma-managed manifest ───────────────────────────
+// The keystone: an operator `config_dir` is SHARED across agents + never TTL-swept. Agent A's skills must NOT
+// leak to agent B. The manifest tracks ma-written dirs so a re-used dir is swept of prior ma skills NOT
+// re-declared — while the operator's OWN (never-manifest-listed) skills survive untouched.
+
+test("leak-free reuse: agent B into agent A's SAME dir sweeps A's ma-written skill; the operator's OWN dir survives", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "skillX", { body: "X-BODY" });
+  fakeSkill(lib, "skillY", { body: "Y-BODY" });
+  const cfg = tmp("ma-op-"); // ONE shared operator config_dir reused by both agents
+  // the operator's OWN pre-existing skill (never ma-managed) — must SURVIVE both passes
+  mkdirSync(join(cfg, "skills", "operator-own"), { recursive: true });
+  writeFileSync(join(cfg, "skills", "operator-own", "SKILL.md"), "OPERATOR-OWN");
+  const resolve = (id: string) => resolveAnthropic(id, [lib]);
+
+  // agent A → skillX
+  materializeSkills({ configDir: cfg, refs: anthro("skillX"), resolveAnthropic: resolve, resolveCustom: undefined, onNote: noteSink().onNote });
+  expect(existsSync(join(cfg, "skills", "skillX", "SKILL.md"))).toBe(true);
+  expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["skillX"]);
+
+  // agent B → skillY into the SAME dir
+  const summary = materializeSkills({ configDir: cfg, refs: anthro("skillY"), resolveAnthropic: resolve, resolveCustom: undefined, onNote: noteSink().onNote });
+
+  expect(summary.materialized).toEqual(["skillY"]);
+  expect(existsSync(join(cfg, "skills", "skillY", "SKILL.md"))).toBe(true);
+  expect(existsSync(join(cfg, "skills", "skillX"))).toBe(false); // A's skill SWEPT (ma-managed, not in B's set)
+  expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["skillY"]);
+  // the operator's OWN dir survives — never manifest-listed → never rm'd
+  expect(readFileSync(join(cfg, "skills", "operator-own", "SKILL.md"), "utf8")).toBe("OPERATOR-OWN");
+});
+
+// ─────────────────────────── W3 — manifest never-throw (corrupt read + write failure) ───────────────────────────
+
+test("corrupt .ma-managed.json → treated as empty, no throw, materialization proceeds + an honest read-failed note; manifest recovered", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "xlsx");
+  const cfg = tmp("ma-cfg-");
+  mkdirSync(join(cfg, "skills"), { recursive: true });
+  writeFileSync(join(cfg, "skills", ".ma-managed.json"), "{ not json [["); // corrupt body
+  const { notes, onNote } = noteSink();
+
+  let summary: any;
+  expect(() => {
+    summary = materializeSkills({
+      configDir: cfg, refs: anthro("xlsx"),
+      resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
+    });
+  }).not.toThrow(); // a corrupt manifest must NOT bubble a throw out of the pre-session.start() region
+
+  expect(summary.materialized).toEqual(["xlsx"]); // proceeded despite the corrupt manifest
+  expect(existsSync(join(cfg, "skills", "xlsx", "SKILL.md"))).toBe(true);
+  expect(notes.some((n) => n.reason === "skill-manifest-read-failed")).toBe(true); // surfaced, not swallowed
+  expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["xlsx"]); // recovered
+});
+
+test("manifest write failure → skill-manifest-write-failed note, spawn continues (the skill still materializes)", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "xlsx");
+  const cfg = tmp("ma-cfg-");
+  // Force the atomic rewrite's renameSync to throw: make the manifest PATH a NON-EMPTY directory.
+  mkdirSync(join(cfg, "skills", ".ma-managed.json"), { recursive: true });
+  writeFileSync(join(cfg, "skills", ".ma-managed.json", "block.txt"), "x");
+  const { notes, onNote } = noteSink();
+
+  let summary: any;
+  expect(() => {
+    summary = materializeSkills({
+      configDir: cfg, refs: anthro("xlsx"),
+      resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
+    });
+  }).not.toThrow(); // a manifest-write throw must NOT abort the spawn
+
+  expect(summary.materialized).toEqual(["xlsx"]); // the skill still landed
+  expect(existsSync(join(cfg, "skills", "xlsx", "SKILL.md"))).toBe(true);
+  expect(notes.some((n) => n.reason === "skill-manifest-write-failed")).toBe(true);
+});
+
+// ─────────────────────────── W3 — manifest entry path-safety (never rm outside <configDir>/skills/) ───────────────────────────
+
+test("manifest safety: a traversal / control-char manifest entry is sanitize-skipped (never rm'd); a legit stale entry IS swept; nothing outside touched", () => {
+  const lib = tmp("ma-lib-");
+  fakeSkill(lib, "skillY");
+  const cfg = tmp("ma-cfg-");
+  mkdirSync(join(cfg, "skills"), { recursive: true });
+  // a canary OUTSIDE skills/ that a naive rm(join(skillsDir, "../evil")) would destroy
+  writeFileSync(join(cfg, "evil-canary.txt"), "OUTSIDE");
+  // a legit stale ma-managed skill (safe single segment) that SHOULD be swept
+  mkdirSync(join(cfg, "skills", "staleSkill"), { recursive: true });
+  writeFileSync(join(cfg, "skills", "staleSkill", "SKILL.md"), "STALE");
+  // a poisoned manifest: a traversal name + a control-char name + the legit stale name
+  writeFileSync(join(cfg, "skills", ".ma-managed.json"), JSON.stringify(["../evil-canary.txt", "ctrlx", "staleSkill"]));
+  const { notes, onNote } = noteSink();
+
+  let summary: any;
+  expect(() => {
+    summary = materializeSkills({
+      configDir: cfg, refs: anthro("skillY"),
+      resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
+    });
+  }).not.toThrow();
+
+  expect(summary.materialized).toEqual(["skillY"]);
+  // the traversal manifest entry was sanitize-skipped → the outside canary SURVIVES (rm never escaped skills/)
+  expect(readFileSync(join(cfg, "evil-canary.txt"), "utf8")).toBe("OUTSIDE");
+  // the legit stale skill (safe segment, ma-managed, not re-declared) WAS swept
+  expect(existsSync(join(cfg, "skills", "staleSkill"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(cfg, "skills", ".ma-managed.json"), "utf8"))).toEqual(["skillY"]);
+  void notes;
 });
 
 // ─────────────────────────── SK6-ish — empty skills → byte-equivalent no-op ───────────────────────────
@@ -199,7 +309,7 @@ test("empty skills → no dir, no note-of-substance (byte-equivalent spawn)", ()
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: parseSkillRefs([]),
+    configDir: cfg, refs: parseSkillRefs([]),
     resolveAnthropic: () => undefined, resolveCustom: undefined, onNote,
   });
 
@@ -217,7 +327,7 @@ test("pre-scan file-count breach → skill-too-large note + skip (no partial cop
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("xlsx"),
+    configDir: cfg, refs: anthro("xlsx"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
     maxFiles: 1, // 2 > 1 → breach
   });
@@ -236,7 +346,7 @@ test("pre-scan byte-size breach → skill-too-large note + skip", () => {
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("big"),
+    configDir: cfg, refs: anthro("big"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
     maxBytes: 100, // 1000 > 100 → breach
   });
@@ -256,7 +366,7 @@ test("clear-before-write: re-materializing a SHRUNK source leaves NO stale files
 
   // pass 1 — source has stale.txt
   materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("xlsx"),
+    configDir: cfg, refs: anthro("xlsx"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
   expect(existsSync(join(cfg, "skills", "xlsx", "stale.txt"))).toBe(true);
@@ -264,7 +374,7 @@ test("clear-before-write: re-materializing a SHRUNK source leaves NO stale files
   // shrink the source, then re-materialize (mirrors SK2 reawaken finding the dir present)
   rmSync(join(lib, "xlsx", "stale.txt"));
   materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("xlsx"),
+    configDir: cfg, refs: anthro("xlsx"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
@@ -279,7 +389,7 @@ test("custom ref with no resolveCustom (Phase 1) → custom-skill-deferred-phase
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: parseSkillRefs([{ type: "custom", skill_id: "skill_abc", version: "latest" }]),
     resolveAnthropic: () => undefined, resolveCustom: undefined, onNote,
   });
@@ -314,7 +424,7 @@ test("path-traversal / non-segment skill directory names are rejected (skill-inv
     const { notes, onNote } = noteSink();
 
     const summary = materializeSkills({
-      configDir: cfg, isMaDerived: true,
+      configDir: cfg,
       refs: { anthropic: [{ skill_id: name }], custom: [], invalid: [] },
       resolveAnthropic: () => join(lib, "src"), resolveCustom: undefined, onNote,
     });
@@ -333,7 +443,7 @@ test("custom arm: a stored version whose `directory` is '..' is rejected by sani
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: { anthropic: [], custom: [{ skill_id: "x" }], invalid: [] },
     resolveAnthropic: () => undefined,
     // A pre-parser-fix stored record whose top-level `directory` is `..` — must be re-rejected on materialize.
@@ -353,7 +463,7 @@ test("a normal single-segment skill_id still materializes after the sanitize gat
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("xlsx"),
+    configDir: cfg, refs: anthro("xlsx"),
     resolveAnthropic: (id) => resolveAnthropic(id, [lib]), resolveCustom: undefined, onNote,
   });
 
@@ -384,7 +494,7 @@ test("control-char / null-byte skill names are rejected (skill-invalid-name), no
   let summary: any;
   expect(() => {
     summary = materializeSkills({
-      configDir: cfg, isMaDerived: true, refs,
+      configDir: cfg, refs,
       resolveAnthropic: (id) => (id === "good" ? join(lib, "good") : join(lib, "src")),
       resolveCustom: undefined, onNote,
     });
@@ -410,7 +520,7 @@ test("a residual fs throw inside writeOne → skill-write-failed note, pass cont
   writeFileSync(join(cfg, "skills"), "i am a file, not a dir");
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: anthro("boom"),
+    configDir: cfg, refs: anthro("boom"),
     resolveAnthropic: (id) => join(lib, id), resolveCustom: undefined, onNote,
   });
 
@@ -484,7 +594,7 @@ test("custom ref → the stored version's WHOLE tree materializes at <configDir>
   });
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: customRefs("skill_x", "latest"),
     resolveAnthropic: () => undefined,
     resolveCustom: () => ({ directory: "my-notes", files }),
@@ -508,7 +618,7 @@ test("custom ref that resolveCustom can't resolve (unknown skill/version) → sk
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: parseSkillRefs([
       { type: "anthropic", skill_id: "pdf" },
       { type: "custom", skill_id: "ghost", version: "latest" },
@@ -530,7 +640,7 @@ test("custom tree lacking a root SKILL.md → skill-unresolved note + skip (belt
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: customRefs("c"),
     resolveAnthropic: () => undefined,
     resolveCustom: () => ({ directory: "nomd", files: treeFiles({ "notes.txt": "no skill md here" }) }),
@@ -558,7 +668,7 @@ test("SECURITY: a stored version with a traversal / control-char relPath is reje
     let summary: any;
     expect(() => {
       summary = materializeSkills({
-        configDir: cfg, isMaDerived: true,
+        configDir: cfg,
         refs: customRefs("s"),
         resolveAnthropic: () => undefined,
         resolveCustom: () => ({ directory: "safe", files: treeFiles({ "SKILL.md": "ok", [badRel]: "PWN" }) }),
@@ -580,7 +690,7 @@ test("SECURITY: a bad relPath does NOT clobber a previously-materialized good tr
   const { onNote } = noteSink();
   // pass 1 — a clean tree lands
   materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: customRefs("c"),
+    configDir: cfg, refs: customRefs("c"),
     resolveAnthropic: () => undefined,
     resolveCustom: () => ({ directory: "keep", files: treeFiles({ "SKILL.md": "GOOD-V1" }) }),
     onNote,
@@ -588,7 +698,7 @@ test("SECURITY: a bad relPath does NOT clobber a previously-materialized good tr
   expect(readFileSync(join(cfg, "skills", "keep", "SKILL.md"), "utf8")).toBe("GOOD-V1");
   // pass 2 — same directory but a poisoned relPath → skipped; the existing good tree must be untouched.
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true, refs: customRefs("c"),
+    configDir: cfg, refs: customRefs("c"),
     resolveAnthropic: () => undefined,
     resolveCustom: () => ({ directory: "keep", files: treeFiles({ "SKILL.md": "ok", "../evil": "PWN" }) }),
     onNote,
@@ -604,7 +714,7 @@ test("custom pre-scan byte breach → skill-too-large note + skip (no partial wr
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: customRefs("c"),
     resolveAnthropic: () => undefined,
     resolveCustom: () => ({ directory: "big", files: treeFiles({ "SKILL.md": "x".repeat(1000) }) }),
@@ -621,7 +731,7 @@ test("custom pre-scan file-count breach → skill-too-large note + skip", () => 
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: customRefs("c"),
     resolveAnthropic: () => undefined,
     resolveCustom: () => ({ directory: "many", files: treeFiles({ "SKILL.md": "a", "b.txt": "b", "c.txt": "c" }) }),
@@ -640,7 +750,7 @@ test("collision: an anthropic skill and a custom skill resolving to the SAME <di
   const { notes, onNote } = noteSink();
 
   const summary = materializeSkills({
-    configDir: cfg, isMaDerived: true,
+    configDir: cfg,
     refs: parseSkillRefs([
       { type: "anthropic", skill_id: "dup" },
       { type: "custom", skill_id: "c" },
@@ -662,7 +772,7 @@ test("clear-before-write (custom): re-materializing a SHRUNK custom tree leaves 
   const { onNote } = noteSink();
   const pass = (files: { relPath: string; base64: string }[]) =>
     materializeSkills({
-      configDir: cfg, isMaDerived: true, refs: customRefs("c"),
+      configDir: cfg, refs: customRefs("c"),
       resolveAnthropic: () => undefined,
       resolveCustom: () => ({ directory: "cust", files }),
       onNote,

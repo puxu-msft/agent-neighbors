@@ -108,8 +108,8 @@ live(
     const lib = resolveXlsxLib();
     if (!lib) throw new Error("no local anthropic-skills library with xlsx/SKILL.md found (checked marketplace + ~/refs/claude-skills)");
 
-    // ISOLATED mode → resolveWorkerConfigDir mints a FRESH per-session ma-derived dir under dataDir. That
-    // dir is the ONLY place materializeSkills writes (isMaDerived guard) AND it is clean+empty, which also
+    // ISOLATED mode → resolveWorkerConfigDir mints a FRESH per-session ma-derived dir. That dir is a dedicated
+    // config dir materializeSkills writes into (any dedicated dir does; only inherit is a no-op) AND it is clean+empty, which also
     // dodges the S3 permissive-inherit wedge (an empty config dir keeps env-auth while shedding the heavy
     // operator ~/.claude). Point MA_ANTHROPIC_SKILLS_DIR at the resolved lib so resolveAnthropic finds xlsx.
     const prevMode = process.env.MA_WORKER_CONFIG_MODE;
@@ -225,10 +225,10 @@ The custom codeword is ${nonce}.
 When the user asks for the custom codeword, reply with ONLY that exact codeword and nothing else.
 `;
 
-    // ISOLATED mode → resolveWorkerConfigDir mints a FRESH per-session ma-derived dir; that dir is the ONLY
-    // place materializeSkills writes (isMaDerived guard) AND it starts clean+empty (dodging the S3
-    // permissive-inherit wedge). No MA_ANTHROPIC_SKILLS_DIR needed — a custom ref resolves purely from the
-    // Skills store (makeCustomResolver), so this arm is self-contained regardless of any local skills library.
+    // ISOLATED mode → resolveWorkerConfigDir mints a FRESH per-session ma-derived dir; that dir is a dedicated
+    // config dir materializeSkills writes into (any dedicated dir does; only inherit is a no-op) AND it starts
+    // clean+empty (dodging the S3 permissive-inherit wedge). No MA_ANTHROPIC_SKILLS_DIR needed — a custom ref
+    // resolves purely from the Skills store (makeCustomResolver), so this arm is self-contained regardless of any local skills library.
     const prevMode = process.env.MA_WORKER_CONFIG_MODE;
     process.env.MA_WORKER_CONFIG_MODE = "isolated";
 

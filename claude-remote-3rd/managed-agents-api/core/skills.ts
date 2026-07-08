@@ -11,7 +11,7 @@
 // is tolerated into `invalid`); `materializeSkills` + `resolveAnthropic` (Task 1.2) layer the SYNCHRONOUS
 // filesystem writer on top.
 
-import { existsSync, mkdirSync, rmSync, cpSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, cpSync, readdirSync, statSync, writeFileSync, readFileSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 
@@ -79,6 +79,13 @@ export function parseSkillRefs(raw: unknown[]): ParsedSkillRefs {
 /** Copy-bound defaults guarding against a runaway skill tree (spec §8.e). Overridable via env / opts. */
 export const MA_SKILL_MAX_FILES_DEFAULT = 500;
 export const MA_SKILL_MAX_BYTES_DEFAULT = 25 * 1024 * 1024; // 25 MiB
+
+/** The ma-managed manifest filename inside `<configDir>/skills/`: a JSON array of the `<directory>` names ma
+ *  has written into this dir. It makes a SHARED config_dir (any dedicated dir — ma-derived OR an operator's,
+ *  the latter never TTL-swept) leak-free across sequential agents: on each pass, a prior ma-written skill NOT
+ *  re-declared is swept, while the operator's OWN skill dirs (never manifest-listed) are left untouched. A
+ *  dotfile ⇒ the skills loader (scans `<dir>/SKILL.md`) ignores it; never a materializable skill itself. */
+export const MA_SKILLS_MANIFEST = ".ma-managed.json";
 
 function intEnv(v: string | undefined, def: number): number {
   if (v === undefined) return def;
@@ -167,10 +174,10 @@ export type ResolvedCustomSkill = { directory: string; files: SkillTreeFile[] };
 
 /** Options for {@link materializeSkills}. */
 export type MaterializeSkillsOpts = {
-  /** The worker's `CLAUDE_CONFIG_DIR` (undefined in inherit mode). */
+  /** The worker's `CLAUDE_CONFIG_DIR` (undefined in inherit mode). When set (a dedicated isolated/allowlist
+   *  dir — ma-derived OR operator-supplied), skills materialize here, leak-free via the ma-managed manifest;
+   *  undefined (inherit) never materializes (the operator's global `~/.claude/skills` is never mutated). */
   configDir: string | undefined;
-  /** True iff `configDir === maDerivedConfigDir(claude_session_id)` — the ONLY dir ma may write into. */
-  isMaDerived: boolean;
   /** The classified refs (from {@link parseSkillRefs}). */
   refs: ParsedSkillRefs;
   /** anthropic `skill_id` → source dir (or undefined). */
@@ -193,18 +200,68 @@ export type MaterializeSkillsSummary = {
   notes: number;
 };
 
+/** Read the ma-managed manifest at `manifestPath` → the list of `<directory>` names ma previously wrote into
+ *  this `<configDir>/skills/`. NEVER throws: an absent file (the normal first-spawn case) → `[]` SILENTLY (no
+ *  note spam every spawn); any other read error OR a corrupt/non-array body → `[]` + an honest
+ *  `skill-manifest-read-failed` note (`never-swallow-errors`). Only string elements survive. */
+function readSkillsManifest(manifestPath: string, note: (reason: string, detail?: object) => void): string[] {
+  let raw: string;
+  try {
+    raw = readFileSync(manifestPath, "utf8");
+  } catch (e) {
+    // ENOENT = the manifest simply isn't there yet (fresh dir / never ma-written) → normal, not an error.
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    note("skill-manifest-read-failed", { error: String(e) });
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === "string");
+    note("skill-manifest-read-failed", { error: "manifest is not a JSON array" });
+    return [];
+  } catch (e) {
+    note("skill-manifest-read-failed", { error: String(e) });
+    return [];
+  }
+}
+
+/** ATOMICALLY rewrite the ma-managed manifest = `names` (the `<directory>` set ma wrote this pass). Writes a
+ *  temp sibling then `renameSync`s it over the real path (rename is atomic on a POSIX fs — a torn/concurrent
+ *  write can't leave a half-written manifest). NEVER throws: any fs failure → an honest
+ *  `skill-manifest-write-failed` note + best-effort temp cleanup + continue (the spawn must not abort). */
+function writeSkillsManifest(manifestPath: string, names: string[], note: (reason: string, detail?: object) => void): void {
+  const dir = dirname(manifestPath);
+  const tmp = join(dir, `${MA_SKILLS_MANIFEST}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(tmp, JSON.stringify(names));
+    renameSync(tmp, manifestPath);
+  } catch (e) {
+    note("skill-manifest-write-failed", { error: String(e) });
+    try { rmSync(tmp, { force: true }); } catch { /* best-effort temp cleanup */ }
+  }
+}
+
 /** SYNCHRONOUSLY materialize the agent's declared skills into `<configDir>/skills/<directory>/`.
  *
- *  - Materializes ONLY into the ma-derived per-session dir; inherit / operator-supplied `config_dir` emit a
- *    single blanket `skills-not-materialized` note and write nothing (the operator owns that dir).
- *  - Per ref (anthropic first, then custom — a deterministic order; the buckets lose the interleaved
- *    declared order but each bucket is processed in declared order): resolve → target → collision → pre-scan
- *    bound → clear-before-write → `cpSync`. Every skip surfaces an `onNote` reason; nothing is faked.
+ *  - Materializes into ANY dedicated `configDir` (isolated/allowlist — ma-derived OR operator-supplied);
+ *    ONLY inherit mode (`configDir` undefined) writes nothing (a single blanket `skills-not-materialized`
+ *    note — the operator's global `~/.claude/skills` is never mutated).
+ *  - Leak-free reuse of a SHARED dir (an operator `config_dir` is shared across agents + never TTL-swept) via
+ *    the ma-managed manifest (`<configDir>/skills/.ma-managed.json`): BEFORE materializing, any prior
+ *    ma-written dir NOT re-declared this pass is swept (re-sanitized first, so nothing outside `skills/` is
+ *    ever rm'd; a NON-manifest dir = the operator's own skill is never touched); AFTER, the manifest is
+ *    rewritten to the set materialized this pass. The manifest read + each stale rm + the atomic rewrite are
+ *    EACH never-throw (materialize runs BEFORE any await — the double-spawn guard; a bubbled fs throw would
+ *    abort the whole spawn).
+ *  - Per ref (anthropic first, then custom — a deterministic order; the buckets lose the interleaved declared
+ *    order but each bucket is processed in declared order): resolve → target → collision → pre-scan bound →
+ *    clear-before-write → `cpSync`/per-file write. Every skip surfaces an `onNote` reason; nothing is faked.
  *  - Malformed `refs.invalid` entries are NOT handled here — the caller (spawn wiring) surfaces those from
  *    the `parseSkillRefs` result, keeping this writer focused on resolvable refs.
  */
 export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkillsSummary {
-  const { configDir, isMaDerived, refs, resolveAnthropic, resolveCustom } = opts;
+  const { configDir, refs, resolveAnthropic, resolveCustom } = opts;
   const maxFiles = opts.maxFiles ?? intEnv(process.env.MA_SKILL_MAX_FILES, MA_SKILL_MAX_FILES_DEFAULT);
   const maxBytes = opts.maxBytes ?? intEnv(process.env.MA_SKILL_MAX_BYTES, MA_SKILL_MAX_BYTES_DEFAULT);
 
@@ -215,13 +272,15 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
   const declared = refs.anthropic.length + refs.custom.length;
   if (declared === 0) return { materialized: [], notes: 0 }; // empty skills → byte-equivalent no-op (SK6)
 
-  // Materialize ONLY into the ma-derived per-session dir. inherit (`!configDir`) or an operator-supplied
-  // `config_dir` (`!isMaDerived`) → do NOT mutate that dir; emit ONE honest blanket note (SK5).
-  if (!configDir || !isMaDerived) {
-    const reason = !configDir ? "inherit" : "operator-config-dir";
-    note("skills-not-materialized", { reason, count: declared });
+  // inherit (`!configDir`) → do NOT mutate the operator's global `~/.claude/skills`; emit ONE honest note.
+  // A dedicated dir (ma-derived OR operator-supplied) DOES materialize (W3 un-defers the operator-dir case).
+  if (!configDir) {
+    note("skills-not-materialized", { reason: "inherit", count: declared });
     return { materialized: [], notes: noteCount };
   }
+
+  const skillsDir = join(configDir, "skills");
+  const manifestPath = join(skillsDir, MA_SKILLS_MANIFEST);
 
   const materialized: string[] = [];
   const claimed = new Set<string>(); // `<directory>` names successfully written THIS pass (first-wins)
@@ -296,12 +355,17 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
     }
   };
 
+  // Resolve every ref to its target `<directory>` + content FIRST (anthropic first, then custom — a
+  // deterministic order; each bucket in declared order). Precomputing the write-list lets us know the set of
+  // target `<directory>` names BEFORE the manifest stale-sweep, so a re-declared skill is left in place (its
+  // own clear-before-write refreshes it) rather than swept-then-rewritten.
+  type WriteItem = { directory: string; content: ResolvedContent | undefined; ref: unknown };
+  const items: WriteItem[] = [];
   // anthropic arm — `<directory>` = `skill_id`; content = the resolved source dir (undefined → honest-defer).
   for (const ref of refs.anthropic) {
     const source = resolveAnthropic(ref.skill_id);
-    writeContent(ref.skill_id, source ? { kind: "dir", source } : undefined, ref);
+    items.push({ directory: ref.skill_id, content: source ? { kind: "dir", source } : undefined, ref });
   }
-
   // custom arm — Phase 1 has no `resolveCustom` → honest interim defer; Phase 2 wires a store-backed resolver
   // (see {@link makeCustomResolver}) returning the version's tree; `<directory>` = the stored (re-sanitized)
   // `directory`. A store miss (unknown skill / version / null latest) → skill-unresolved (never a faked dir).
@@ -309,7 +373,34 @@ export function materializeSkills(opts: MaterializeSkillsOpts): MaterializeSkill
     if (!resolveCustom) { note("custom-skill-deferred-phase-2", { skill_id: ref.skill_id }); continue; }
     const resolved = resolveCustom(ref.skill_id, ref.version);
     if (!resolved) { note("skill-unresolved", { ref }); continue; }
-    writeContent(resolved.directory, { kind: "tree", files: resolved.files }, ref);
+    items.push({ directory: resolved.directory, content: { kind: "tree", files: resolved.files }, ref });
+  }
+  const targetNames = new Set(items.map((it) => it.directory));
+
+  // ── ma-managed manifest, step 1 — read the dirs ma previously wrote here (absent/corrupt → [], never throw).
+  const prevManaged = readSkillsManifest(manifestPath, note);
+
+  // ── step 2 — sweep any prior ma-written dir NOT re-declared this pass (a stale/foreign skill from a prior or
+  // DIFFERENT agent that shared this dir). Re-sanitize each name (never rm outside `<configDir>/skills/`); a
+  // dir NOT in the manifest (the operator's OWN skill) is never listed here → never touched. Never-throw per rm.
+  for (const name of prevManaged) {
+    if (targetNames.has(name)) continue;                // still declared → its own clear-before-write refreshes it
+    if (sanitizeSkillDir(name) === undefined) continue; // a corrupt/hostile manifest entry → refuse to rm it
+    try {
+      rmSync(join(skillsDir, name), { recursive: true, force: true });
+    } catch (e) {
+      note("skill-manifest-clean-failed", { directory: name, error: String(e) });
+    }
+  }
+
+  // ── step 3 — materialize the current set (every existing guard lives in writeContent).
+  for (const it of items) writeContent(it.directory, it.content, it.ref);
+
+  // ── step 4 — rewrite the manifest = the dirs ma wrote this pass, ATOMICALLY. Skip the write entirely when
+  // nothing was written AND nothing was previously managed (a fresh dir stays untouched → byte-equivalent
+  // no-op for the never-materialized case, e.g. all-unresolved / Phase-1 custom defer).
+  if (materialized.length > 0 || prevManaged.length > 0) {
+    writeSkillsManifest(manifestPath, materialized, note);
   }
 
   return { materialized, notes: noteCount };

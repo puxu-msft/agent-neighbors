@@ -111,8 +111,8 @@ test("SK5 inherit: no dedicated dir + a skills-not-materialized note on the arch
   }
 });
 
-// ── SK5: operator-supplied config_dir (not the ma-derived path) → NO write + an operator-config-dir note ──
-test("SK5 operator config_dir: agent skills NOT written there + an operator-config-dir note", async () => {
+// ── SK5 (W3 un-defers): operator-supplied config_dir (≠ the ma-derived path) NOW materializes there ──
+test("SK5 operator config_dir: agent skills ARE materialized there + an ma-managed manifest lists them", async () => {
   process.env.MA_WORKER_CONFIG_MODE = "isolated";
   const lib = seedAnthropicLib("xlsx", "---\nname: xlsx\ndescription: x\n---\n# xlsx\n");
   process.env.MA_ANTHROPIC_SKILLS_DIR = lib;
@@ -122,9 +122,12 @@ test("SK5 operator config_dir: agent skills NOT written there + an operator-conf
     const session = await mkSession(app, { skills: [{ type: "anthropic", skill_id: "xlsx" }] }, { claude_session_id: "SK5OSESS" }, { type: "cloud", config_dir: operatorDir });
     expect(rtOf(session).config_dir).toBe(operatorDir); // operator's dir, NOT the ma-derived path
 
-    expect(existsSync(join(operatorDir, "skills", "xlsx"))).toBe(false); // never written into the operator dir
+    // W3: materialized INTO the operator dir now (was skipped + noted pre-W3), leak-free via the manifest.
+    expect(existsSync(join(operatorDir, "skills", "xlsx", "SKILL.md"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(operatorDir, "skills", ".ma-managed.json"), "utf8"))).toEqual(["xlsx"]);
+    // no not-materialized skip note anymore
     const notes = await skillNotes(app, session.id);
-    expect(notes.some((m) => m.includes("skills-not-materialized") && m.includes("operator-config-dir"))).toBe(true);
+    expect(notes.some((m) => m.includes("skills-not-materialized"))).toBe(false);
     await app.shutdown();
   } finally {
     delete process.env.MA_WORKER_CONFIG_MODE;

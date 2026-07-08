@@ -607,28 +607,27 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // SYNCHRONOUSLY, at the TOP of the spawn (this whole region runs to session.start() BEFORE any await —
     // the double-spawn guard — so materializeSkills is mkdirSync/cpSync only, never async). This single seam
     // covers ALL THREE spawn sites (create :921, --resume reawaken :689, A3f fresh-fallback :682), so a
-    // reawaken that finds `<configDir>/skills/` purged re-creates it idempotently (SK2). Materializes ONLY
-    // into the ma-derived per-session dir (the discriminator mirrors the TTL sweep guard: configDir ===
-    // maDerivedConfigDir(claudeSessionId)); inherit (configDir==undefined) / operator-supplied cfg.config_dir
-    // (configDir !== ma-derived) write nothing and emit a single honest not-materialized note (SK5). Every
-    // skip — unresolved ref, collision, oversize, AND malformed refs.invalid — surfaces on the durable event
-    // log via emit(). Skills notes are INFORMATIONAL (the session LIVES) → the ma-specific `session.notice`
-    // event (notice="skill", reason=category, detail=payload), NEVER a `session.error` (which now carries the
-    // SDK unknown_error+retry_status wrapper reserved for GENUINE, session-affecting failures). Nothing is
-    // faked or swallowed (SK3/SK7; never-swallow-errors). Empty `skills` → no writes, no note → byte-equiv (SK6).
-    const isMaDerived = configDir != null && configDir === maDerivedConfigDir(claudeSessionId);
+    // reawaken that finds `<configDir>/skills/` purged re-creates it idempotently (SK2). Materializes into ANY
+    // dedicated `configDir` — the ma-derived per-session dir OR an operator-supplied `cfg.config_dir` (W3
+    // un-defers the operator case, kept leak-free by an ma-managed manifest inside materializeSkills); ONLY
+    // inherit (configDir==undefined) writes nothing + a single honest not-materialized note (SK5), never
+    // mutating the operator's global ~/.claude/skills. Every skip — unresolved ref, collision, oversize,
+    // manifest-fs failure, AND malformed refs.invalid — surfaces on the durable event log via emit(). Skills
+    // notes are INFORMATIONAL (the session LIVES) → the ma-specific `session.notice` event (notice="skill",
+    // reason=category, detail=payload), NEVER a `session.error` (which now carries the SDK
+    // unknown_error+retry_status wrapper reserved for GENUINE, session-affecting failures). Nothing is faked
+    // or swallowed (SK3/SK7; never-swallow-errors). Empty `skills` → no writes, no note → byte-equiv (SK6).
     const skillRefs = parseSkillRefs(agentSnapshot.skills);
     const skillNote = (reason: string, detail?: object) => {
       emit(id, { ...sessionNotice("skill", detail ? { reason, detail } : { reason }), id: ids("sevt"), processed_at: now() });
     };
     materializeSkills({
       configDir,
-      isMaDerived,
       refs: skillRefs,
       resolveAnthropic,
       // Task 2.3 — the store-backed custom resolver: a `{type:"custom",skill_id,version?}` ref materializes the
-      // resolved version's stored tree into <configDir>/skills/<directory>/ (same ma-derived-dir-only + guard
-      // regime as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
+      // resolved version's stored tree into <configDir>/skills/<directory>/ (same dedicated-dir + guard regime
+      // as anthropic). A store miss (unknown skill/version/null latest) → skill-unresolved honest-defer.
       resolveCustom: makeCustomResolver(store.skills),
       onNote: skillNote,
     });
