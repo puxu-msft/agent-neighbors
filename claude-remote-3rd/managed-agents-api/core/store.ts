@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentObj, EnvObj, SessionObj, MaEvent } from "./types";
+import { SkillsStore } from "./skills-store";
 import { createLogger } from "../../shared/log.mjs";
 
 const log = createLogger("managed-agents-api.store");
@@ -25,6 +26,11 @@ export class Store {
   private envs = new Map<string, EnvObj>();
   private sessions = new Map<string, SessionObj>();
   private readonly db: Database;
+
+  /** The Skills-API catalog (spec A / ADR-040): a sibling table-family sharing THIS Store's single db handle
+   *  (so it inherits the WAL durability + corrupt-recovery). Reached as `store.skills.putSkill(…)` etc. by the
+   *  Task 2.2 `/v1/skills` routes and the Task 2.3 custom-ref materializer. */
+  readonly skills = new SkillsStore();
 
   constructor(dataDir?: string) {
     this.db = this.open(dataDir);
@@ -67,13 +73,16 @@ export class Store {
 
   private setup(db: Database): void {
     this.migrate(db);
+    this.skills.migrate(db); // create the skills/skill_versions tables on the same handle
     this.load(db);
+    this.skills.load(db); // prime the skills caches (a malformed page throws here → open()'s recovery)
   }
 
   private reset(): void {
     this.agents.clear();
     this.envs.clear();
     this.sessions.clear();
+    this.skills.reset();
   }
 
   private migrate(db: Database): void {
