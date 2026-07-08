@@ -57,14 +57,26 @@ export function createJsonlSink(
   let bytes = fs.fstatSync(fd).size;
   let closed = false;
 
-  /** Rotate the current file into the drop-oldest ring, then reopen a fresh `out` (0600). */
+  /** Rotate the current file into the drop-oldest ring, then reopen a fresh `out` (0600).
+   *  The ring holds at most `retain` files TOTAL (the active file + up to `retain-1`
+   *  successors `out.1`…`out.{retain-1}`, newest = lowest index). */
   function rotate(): void {
     fs.closeSync(fd);
-    // Shift the ring: the newest allowed successor index is `retain - 1`. Anything that
-    // would land beyond it is dropped (drop-oldest); everything else moves up by one.
+    if (retain <= 1) {
+      // No successors are kept — the active file IS the whole ring. Drop its history by
+      // recreating it fresh (0600) so the ring stays at exactly one file.
+      fs.rmSync(resolved, { force: true });
+      fd = openSecure(resolved);
+      bytes = 0;
+      return;
+    }
+    // Shift the successors: the newest allowed successor index is `retain - 1`. Anything
+    // that would land beyond it is dropped (drop-oldest); everything else moves up by one.
     for (let i = retain - 1; i >= 1; i--) {
       const older = `${resolved}.${i}`;
-      if (!fs.existsSync(older)) continue;
+      if (!fs.existsSync(older)) {
+        continue;
+      }
       if (i === retain - 1) {
         fs.rmSync(older, { force: true }); // drop the oldest to stay within the ring
       } else {

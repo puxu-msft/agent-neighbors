@@ -115,6 +115,26 @@ describe("createJsonlSink — bounded rotation ring (drop-oldest, successors 060
     const allBytes = files.map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join("");
     expect(allBytes).not.toContain('"seq":0,');
   });
+
+  it.each([1, 2, 4])("never exceeds `retain`=%i files across many rotations", async (retain) => {
+    const out = path.join(dir, "tap.jsonl");
+    const sink = createJsonlSink({ out, rotateBytes: 1, retain });
+    const M = retain + 5; // force more rotations than the ring can hold
+    for (let i = 0; i < M; i++) sink.emit(rec(i));
+    await sink.close();
+
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f === "tap.jsonl" || f.startsWith("tap.jsonl."));
+    expect(files.length).toBe(retain); // hard bound, incl. the retain=1 edge (no orphan out.1)
+    for (const f of files) {
+      expect(fs.statSync(path.join(dir, f)).mode & 0o077).toBe(0);
+    }
+    // newest record always survives in the active file
+    const activeLines = fs.readFileSync(out, "utf8").trim().split("\n");
+    const active = JSON.parse(activeLines[activeLines.length - 1] ?? "");
+    expect(active.seq).toBe(M - 1);
+  });
 });
 
 describe("createJsonlSink — REAL crash oracle (writer atomicity, plan-review T2b)", () => {
