@@ -107,12 +107,13 @@ export function createLocalQueryFactory(
   const shim = resolveShimContext();
   return async (params: CreateQueryParams): Promise<LongLivedQuery> => {
     // Escape hatch: honor CLAUDE_CODE_EXECUTABLE by threading it into
-    // `pathToClaudeCodeExecutable`. The SDK resolves its native `claude` binary ONLY via
-    // `require.resolve(import.meta.url)` of its own `@anthropic-ai/claude-agent-sdk-<platform>`
-    // optional dep — it never reads CLAUDE_CODE_EXECUTABLE or PATH. Unset ⇒ that default
-    // resolution is untouched (zero behavior change where the platform pkg is installed);
-    // set ⇒ the SDK's `if(!pathToClaudeCodeExecutable)` guard is skipped and our path wins.
-    // This is what makes a copied single-file bundle (no node_modules) reach a real claude.
+    // `pathToClaudeCodeExecutable`. The SDK never reads CLAUDE_CODE_EXECUTABLE or PATH itself; it
+    // resolves its native `claude` via `require.resolve(import.meta.url)` of its own
+    // `@anthropic-ai/claude-agent-sdk-<platform>` optional dep (under bun that also consults bun's
+    // global install cache / auto-install, so a copied bundle usually resolves claude on its own).
+    // Unset ⇒ that default resolution is untouched (zero behavior change); set ⇒ the SDK's
+    // `if(!pathToClaudeCodeExecutable)` guard is skipped and our path wins — an override to pin a
+    // specific claude, run offline, or serve a plain-node run that lacks the bun-cache fallback.
     // Orthogonal to the hybrid tap: when CLAUDE_ACP_SHIM=on, `shimQueryOptions` installs
     // `spawnClaudeCodeProcess` (D7 seam) and composes with — does not delete — this field;
     // the shim's own child-env sanitize strips CLAUDE_CODE_EXECUTABLE in the SPAWNED child
@@ -121,9 +122,7 @@ export function createLocalQueryFactory(
     const base: Options = {
       cwd: params.cwd,
       ...(params.firstCreate ? { sessionId: params.sessionId } : { resume: params.resume }),
-      ...(params.resumeSessionAt !== undefined
-        ? { resumeSessionAt: params.resumeSessionAt }
-        : {}),
+      ...(params.resumeSessionAt !== undefined ? { resumeSessionAt: params.resumeSessionAt } : {}),
       ...(params.model !== undefined ? { model: params.model } : {}),
       ...(claudeExe ? { pathToClaudeCodeExecutable: claudeExe } : {}),
       includePartialMessages: true,
@@ -137,9 +136,7 @@ export function createLocalQueryFactory(
     // spawnClaudeCodeProcess, leaves base.env intact). Off ⇒ `base` unchanged by identity.
     // No client-supplied options surface exists in this path today, so `clientMeta` is
     // undefined; the operator-lock is present and tested for when one is wired.
-    const options = shim
-      ? shimQueryOptions(base, shim.cfg, undefined, shim.sink, shim.log)
-      : base;
+    const options = shim ? shimQueryOptions(base, shim.cfg, undefined, shim.sink, shim.log) : base;
     const q = sdk.query({
       prompt: params.input as never,
       options,

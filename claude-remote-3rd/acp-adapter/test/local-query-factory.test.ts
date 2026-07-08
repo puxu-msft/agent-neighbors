@@ -9,7 +9,9 @@ import type { SdkMessage } from "../src/reducer/types.ts";
 // includePartialMessages), map resume-not-found to resourceNotFound, and tap the
 // first system:init for the drift warning + session_id reconciliation.
 
-const noopPermission: ResolvePermission = (async () => ({ behavior: "allow" })) as unknown as ResolvePermission;
+const noopPermission: ResolvePermission = (async () => ({
+  behavior: "allow",
+})) as unknown as ResolvePermission;
 
 /** A fake SDK Query: records the args, and yields a scripted stream. */
 function fakeSdk(opts: { initThrows?: Error; stream?: SdkMessage[] } = {}): {
@@ -18,8 +20,19 @@ function fakeSdk(opts: { initThrows?: Error; stream?: SdkMessage[] } = {}): {
 } {
   const calls: any[] = [];
   const stream = opts.stream ?? [
-    { type: "system", subtype: "init", session_id: "sdk-xyz", claude_code_version: "9.9.9" } as unknown as SdkMessage,
-    { type: "result", subtype: "success", uuid: "u", usage: {}, stop_reason: "end_turn" } as unknown as SdkMessage,
+    {
+      type: "system",
+      subtype: "init",
+      session_id: "sdk-xyz",
+      claude_code_version: "9.9.9",
+    } as unknown as SdkMessage,
+    {
+      type: "result",
+      subtype: "success",
+      uuid: "u",
+      usage: {},
+      stop_reason: "end_turn",
+    } as unknown as SdkMessage,
   ];
   const sdk: AgentSdk = {
     query: ((args: any) => {
@@ -126,7 +139,13 @@ test("next() taps the first system:init and forwards session_id via onSessionId"
   const { sdk } = fakeSdk();
   const factory = createLocalQueryFactory(sdk);
   let reconciled: string | undefined;
-  const q = await factory(baseParams({ onSessionId: (id) => { reconciled = id; } }));
+  const q = await factory(
+    baseParams({
+      onSessionId: (id) => {
+        reconciled = id;
+      },
+    }),
+  );
   const first = await q.next();
   expect((first.value as any).type).toBe("system");
   expect(reconciled).toBe("sdk-xyz");
@@ -137,12 +156,25 @@ test("session_id is reconciled from ANY message, not only system:init (stock par
   // consumed it); a later message carries it. The tap must still reconcile.
   const stream = [
     { type: "system", subtype: "init", claude_code_version: "9.9.9" } as unknown as SdkMessage,
-    { type: "result", subtype: "success", uuid: "u", session_id: "sdk-from-result", usage: {}, stop_reason: "end_turn" } as unknown as SdkMessage,
+    {
+      type: "result",
+      subtype: "success",
+      uuid: "u",
+      session_id: "sdk-from-result",
+      usage: {},
+      stop_reason: "end_turn",
+    } as unknown as SdkMessage,
   ];
   const { sdk } = fakeSdk({ stream });
   const factory = createLocalQueryFactory(sdk);
   let reconciled: string | undefined;
-  const q = await factory(baseParams({ onSessionId: (id) => { reconciled = id; } }));
+  const q = await factory(
+    baseParams({
+      onSessionId: (id) => {
+        reconciled = id;
+      },
+    }),
+  );
   await q.next(); // init — no session_id
   expect(reconciled).toBeUndefined();
   await q.next(); // result — carries session_id
@@ -150,9 +182,11 @@ test("session_id is reconciled from ANY message, not only system:init (stock par
 });
 
 test("CLAUDE_CODE_EXECUTABLE escape hatch → options.pathToClaudeCodeExecutable (set), omitted when unset", async () => {
-  // The SDK finds its native `claude` ONLY via require.resolve of its platform optional dep;
-  // it never reads CLAUDE_CODE_EXECUTABLE. This escape hatch bridges the env var into
-  // pathToClaudeCodeExecutable so a copied bundle (no node_modules) can reach a real claude.
+  // The SDK never reads CLAUDE_CODE_EXECUTABLE itself — it resolves its native `claude` via
+  // require.resolve of its platform optional dep (which under bun also consults bun's global
+  // install cache). This escape hatch bridges the env var into pathToClaudeCodeExecutable so
+  // claude can be pinned/overridden (offline, a specific build, or a plain-node run that has
+  // no bun-cache fallback).
   const saved = process.env.CLAUDE_CODE_EXECUTABLE;
   try {
     process.env.CLAUDE_CODE_EXECUTABLE = "/opt/claude/bin/claude";

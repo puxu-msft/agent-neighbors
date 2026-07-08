@@ -71,7 +71,10 @@ describe("dist bundle — CLAUDE_CODE_EXECUTABLE overrides the SDK's claude reso
       command: process.execPath, // bun (ship runtime); the copied bundle is --target=bun
       args: [copied],
       cwd: clean, // run entirely outside the repo tree
-      env: { CLAUDE_CODE_EXECUTABLE: claudeExe, CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "test-dist" },
+      env: {
+        CLAUDE_CODE_EXECUTABLE: claudeExe,
+        CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "test-dist",
+      },
     });
     c.start();
     client = c;
