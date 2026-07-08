@@ -30,9 +30,20 @@ export function codexNeutralToMa(e: { kind: string } & Record<string, any>): Par
       return [{ type: "session.status_running" }];
     case EVENT.TURN_COMPLETED:
       return [{ type: "session.status_idle", stop_reason: { type: "end_turn" } }];
-    case EVENT.ERROR:
-      // A codex hard error → a GENUINE, SDK-faithful session.error (unknown_error + terminal).
-      return [sessionError(String(e.message ?? "codex error"))];
+    case EVENT.ERROR: {
+      // A codex ERROR is a per-TURN error, NOT a thread/session teardown: session.mjs onNotification
+      // handles EVENT.ERROR by only re-emitting it — it does NOT clear activeTurnId, resolve idle
+      // waiters, or close the thread (and the broker's own delegate loop pushes it to errors[] and keeps
+      // driving to turn/completed). So `retry_status:{type:"terminal"}` — which asserts the session ENDED —
+      // would LIE (the driver emits no paired session.status_terminated and does not tear down; the cloud
+      // path IS terminal because it pairs the error with status_terminated). The honest retry posture is
+      // codex's OWN `willRetry` flag (ErrorNotification.willRetry, carried through on `e.raw`): true → codex
+      // is retrying the turn → "retrying" (session lives on); false/absent → codex will NOT retry this error
+      // → "exhausted" (retry-blocked, but the thread is NOT force-terminated — MA mirrors codex's
+      // non-teardown rather than fabricating a terminal transition codex never sent).
+      const willRetry = (e.raw as any)?.willRetry === true;
+      return [sessionError(String(e.message ?? "codex error"), willRetry ? "retrying" : "exhausted")];
+    }
     case EVENT.ITEM: {
       // v1: surface a structured item as an agent.tool_use (no tool_result
       // correlation — the claude toolMap machinery is claude-specific). Drop

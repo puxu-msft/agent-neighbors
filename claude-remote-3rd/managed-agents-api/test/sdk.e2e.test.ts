@@ -153,3 +153,38 @@ test("official SDK drives a requires_action permission turn end-to-end", async (
     server.stop(true);
   }
 }, 15000);
+
+// Role-4 tolerance oracle: the ma-specific `session.notice` (NOT in the SDK event union) must NOT break
+// the official SDK's event decoder. An inherit-mode skills-declaring agent emits a `session.notice`
+// (notice="skill", reason="skills-not-materialized") at spawn; reading the archived log through the real
+// SDK `beta.sessions.events.list(...)` must deserialize it without throwing and surface it verbatim.
+test("official SDK tolerates the ma-specific session.notice in the event log (Role-4 unknown-event)", async () => {
+  const H = { "content-type": "application/json", "x-api-key": "sk-test", "anthropic-beta": "managed-agents-2026-04-01" };
+  const app = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`], salt: "sdknotice" });
+  const server = Bun.serve({ port: 0, fetch: app.fetch });
+  const client = new Anthropic({ apiKey: "sk-test", baseURL: `http://localhost:${server.port}` });
+  const jsonOf = (r: Response) => r.json() as Promise<any>;
+  const base = `http://localhost:${server.port}`;
+  try {
+    // inherit mode (default, no MA_WORKER_CONFIG_MODE) → a skills-declaring agent emits the not-materialized
+    // session.notice at spawn. Create via direct fetch (the SDK agent-create doesn't carry `skills`).
+    const agent = await jsonOf(await app.fetch(new Request(`${base}/v1/agents`, { method: "POST", headers: H, body: JSON.stringify({ name: "t", model: "claude-opus-4-8", skills: [{ type: "anthropic", skill_id: "x" }] }) })));
+    const env = await jsonOf(await app.fetch(new Request(`${base}/v1/environments`, { method: "POST", headers: H, body: JSON.stringify({ config: { type: "cloud" } }) })));
+    const session = await jsonOf(await app.fetch(new Request(`${base}/v1/sessions`, { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id }) })));
+    expect(session.status).toBe("idle");
+
+    // Read the archived event log through the REAL SDK decoder — must not throw on the unknown type.
+    const seen: string[] = [];
+    let noticeEv: any = null;
+    for await (const ev of client.beta.sessions.events.list(session.id)) {
+      const e = ev as any;
+      seen.push(e.type);
+      if (e.type === "session.notice") noticeEv = e;
+    }
+    expect(noticeEv).toBeTruthy();          // the SDK yielded it (didn't drop/throw on the unknown type)
+    expect(noticeEv.notice).toBe("skill");  // ma-specific fields survive the decoder verbatim
+    expect(typeof noticeEv.reason).toBe("string");
+  } finally {
+    server.stop(true);
+  }
+}, 15000);

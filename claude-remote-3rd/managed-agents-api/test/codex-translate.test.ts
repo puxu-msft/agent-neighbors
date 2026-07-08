@@ -16,9 +16,19 @@ test("codexNeutralToMa maps turn lifecycle to status events", () => {
   ]);
 });
 
-test("codexNeutralToMa maps ERROR to a genuine session.error with the SDK error{} wrapper", () => {
+test("codexNeutralToMa maps ERROR to session.error with retry_status keyed on codex willRetry (NOT terminal)", () => {
+  // Codex ERROR is a per-turn error that does NOT terminate the thread (session.mjs onNotification does
+  // not clear activeTurnId / close the thread), so `terminal` would falsely assert the session ended.
+  // willRetry:true → codex is retrying → "retrying"; willRetry:false/absent → "exhausted".
+  expect(codexNeutralToMa({ kind: EVENT.ERROR, message: "boom", raw: { willRetry: true } })).toEqual([
+    { type: "session.error", error: { type: "unknown_error", message: "boom", retry_status: { type: "retrying" } } },
+  ]);
+  expect(codexNeutralToMa({ kind: EVENT.ERROR, message: "boom", raw: { willRetry: false } })).toEqual([
+    { type: "session.error", error: { type: "unknown_error", message: "boom", retry_status: { type: "exhausted" } } },
+  ]);
+  // absent willRetry (older codex / no raw) → conservative "exhausted" (never the false "terminal").
   expect(codexNeutralToMa({ kind: EVENT.ERROR, message: "boom" })).toEqual([
-    { type: "session.error", error: { type: "unknown_error", message: "boom", retry_status: { type: "terminal" } } },
+    { type: "session.error", error: { type: "unknown_error", message: "boom", retry_status: { type: "exhausted" } } },
   ]);
 });
 
