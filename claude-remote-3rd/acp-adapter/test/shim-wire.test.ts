@@ -255,4 +255,19 @@ describe("createLocalQueryFactory — Form-B threading", () => {
       CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "ns",
     });
   });
+
+  it("SHIM=on installs a SINGLE process 'exit' close hook across many factories (A2, no leak)", () => {
+    // No OUT ⇒ in-memory sink, so the registered exit-close is a harmless no-op at real exit.
+    setEnv({ CLAUDE_ACP_SHIM: "on" });
+    const before = process.listenerCount("exit");
+    createLocalQueryFactory(fakeSdk().sdk);
+    const afterFirst = process.listenerCount("exit");
+    createLocalQueryFactory(fakeSdk().sdk);
+    createLocalQueryFactory(fakeSdk().sdk);
+    const afterMany = process.listenerCount("exit");
+    // At most ONE new 'exit' listener total (0 if a prior test already installed it), and it
+    // never grows with additional factories — no per-factory listener accumulation.
+    expect(afterFirst - before).toBeLessThanOrEqual(1);
+    expect(afterMany).toBe(afterFirst);
+  });
 });

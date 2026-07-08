@@ -34,6 +34,26 @@ interface ShimContext {
   log: (m: string) => void;
 }
 
+/** Open Form-B capture sinks awaiting a final flush/close at process exit (A2, durability).
+ *  A single `exit` listener drains ALL of them (regardless of how many factories were
+ *  built), so we never accumulate one listener per factory. `createJsonlSink.close()` does
+ *  its `fsyncSync`+`closeSync` synchronously, so it is safe to invoke from the sync-only
+ *  `exit` handler; the returned promise is intentionally not awaited there. */
+const openShimSinks = new Set<ShimFrameSink>();
+let shimExitHookInstalled = false;
+function closeSinkAtExit(sink: ShimFrameSink): void {
+  openShimSinks.add(sink);
+  if (shimExitHookInstalled) {
+    return;
+  }
+  shimExitHookInstalled = true;
+  process.once("exit", () => {
+    for (const s of openShimSinks) {
+      void s.close(); // sync fsync+close under the hood — final durability at teardown
+    }
+  });
+}
+
 /**
  * Resolve the Form-B hybrid tap context from the process env — but ONLY when the master
  * switch is on. This gate is load-bearing: `readShimConfig` FAIL-CLOSES on a stale
@@ -54,6 +74,10 @@ function resolveShimContext(): ShimContext | undefined {
     cfg.out !== undefined
       ? createJsonlSink({ out: cfg.out, rotateBytes: cfg.rotateBytes, retain: cfg.retain })
       : createMemorySink();
+  // The sink is factory-lifetime (shared across this factory's sessions); nothing else
+  // closes it, so register the final flush/close at process exit (A2 — the capture file's
+  // last fsync would otherwise never run in the long-lived hybrid daemon).
+  closeSinkAtExit(sink);
   return { cfg, sink, log };
 }
 
