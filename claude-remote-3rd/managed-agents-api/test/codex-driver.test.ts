@@ -96,7 +96,7 @@ test("gate round-trip: REQUIRES_ACTION → requires_action idle → tool_confirm
   expect(s.resolved).toEqual([{ gateId: 42, result: { decision: "accept" } }]);
 });
 
-test("C1: a confirmation for an already-timed-out gate emits error+resume, not silent drop", async () => {
+test("C1: a confirmation for an already-timed-out gate emits an informational session.notice + resume, not silent drop", async () => {
   const { connection, sessions } = makeFakeConnection();
   const { driver, events } = makeDriver(connection);
   await driver.start({ sessionId: "sess_1" });
@@ -108,8 +108,13 @@ test("C1: a confirmation for an already-timed-out gate emits error+resume, not s
   const before = events.length;
   await driver.send("sess_1", { type: "user.tool_confirmation", tool_use_id: maEventId, result: "allow" } as any);
   const after = events.slice(before);
-  expect(after.some((e) => e.type === "session.error")).toBe(true);
-  expect(after.some((e) => e.type === "session.status_running")).toBe(true);
+  // The session LIVES (status_running follows) → an informational session.notice, NOT a session.error.
+  const noticeIdx = after.findIndex((e) => e.type === "session.notice");
+  const runningIdx = after.findIndex((e) => e.type === "session.status_running");
+  expect(noticeIdx).toBeGreaterThanOrEqual(0);
+  expect((after[noticeIdx] as any).notice).toBe("codex-gate-expired");
+  expect(runningIdx).toBeGreaterThan(noticeIdx); // notice THEN status_running (session continues)
+  expect(after.some((e) => e.type === "session.error")).toBe(false); // never a genuine error for a living session
 });
 
 test("interrupt maps to session.interrupt", async () => {

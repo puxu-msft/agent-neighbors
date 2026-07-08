@@ -9,6 +9,7 @@
 // descriptor the driver applies to a CodexSession.
 import { EVENT } from "../../codex-broker/src/codex/events.mjs";
 import type { PartialMaEvent, InboundEvent } from "../core/types";
+import { sessionError } from "../core/events";
 
 /** Flatten MA content (a bare string or a block array) to plain text. */
 export function textOfContent(content: unknown): string {
@@ -30,7 +31,8 @@ export function codexNeutralToMa(e: { kind: string } & Record<string, any>): Par
     case EVENT.TURN_COMPLETED:
       return [{ type: "session.status_idle", stop_reason: { type: "end_turn" } }];
     case EVENT.ERROR:
-      return [{ type: "session.error", message: String(e.message ?? "codex error") }];
+      // A codex hard error → a GENUINE, SDK-faithful session.error (unknown_error + terminal).
+      return [sessionError(String(e.message ?? "codex error"))];
     case EVENT.ITEM: {
       // v1: surface a structured item as an agent.tool_use (no tool_result
       // correlation — the claude toolMap machinery is claude-specific). Drop

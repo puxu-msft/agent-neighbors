@@ -16,8 +16,10 @@ test("codexNeutralToMa maps turn lifecycle to status events", () => {
   ]);
 });
 
-test("codexNeutralToMa maps ERROR to session.error", () => {
-  expect(codexNeutralToMa({ kind: EVENT.ERROR, message: "boom" })).toEqual([{ type: "session.error", message: "boom" }]);
+test("codexNeutralToMa maps ERROR to a genuine session.error with the SDK error{} wrapper", () => {
+  expect(codexNeutralToMa({ kind: EVENT.ERROR, message: "boom" })).toEqual([
+    { type: "session.error", error: { type: "unknown_error", message: "boom", retry_status: { type: "terminal" } } },
+  ]);
 });
 
 test("codexNeutralToMa surfaces structured items as agent.tool_use, drops the rest", () => {

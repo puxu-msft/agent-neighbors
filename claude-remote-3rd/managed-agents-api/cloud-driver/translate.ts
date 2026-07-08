@@ -1,4 +1,5 @@
 import type { ClaudeLine, PartialMaEvent, InboundEvent } from "../core/types";
+import { sessionError } from "../core/events";
 
 /** Map one claude stream-json line to zero+ MA events (pre-stamp). Pure. */
 export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
@@ -32,8 +33,9 @@ export function claudeToMa(line: ClaudeLine): PartialMaEvent[] {
     }
     case "result": {
       if (line.is_error)
+        // The session TERMINATES next → a GENUINE, SDK-faithful session.error (unknown_error + terminal).
         return [
-          { type: "session.error", message: String(line.result ?? "error") },
+          sessionError(String(line.result ?? "error")),
           { type: "session.status_terminated" },
         ];
       return [{ type: "session.status_idle", stop_reason: { type: "end_turn" } }];

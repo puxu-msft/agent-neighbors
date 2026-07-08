@@ -7,7 +7,7 @@ import { buildServer } from "../routes/server";
 // Spec A / ADR-040 Task 1.3 — `materializeSkills` wired into `spawnCloudWorker` (the SINGLE seam covering
 // create + BOTH reawaken spawn paths). Server-level tests: drive the real create/reawaken handlers through
 // the fake claude and observe (a) the materialized filesystem under the ma-derived <configDir>/skills/<dir>/
-// and (b) the honest-defer `session.error` notes on the DURABLE event log. `emit` archives but does NOT fan
+// and (b) the honest-defer `session.notice` notes on the DURABLE event log. `emit` archives but does NOT fan
 // out at create-time (no subscribers yet), so notes are asserted via GET events, never a live SSE push.
 // (The materialize UNIT — resolver/writer/collision/bound/sanitize — is covered in skills-materialize.test.ts;
 // this file proves the WIRING: all three spawn paths, the note shape, refs.invalid surfacing.)
@@ -20,11 +20,13 @@ const getSession = async (app: ReturnType<typeof buildServer>, id: string) => js
 const getEvents = async (app: ReturnType<typeof buildServer>, id: string) => (await jsonOf(await app.fetch(new Request(`http://x/v1/sessions/${id}/events`, { headers: H })))).data;
 const rtOf = (s: any) => JSON.parse(s.metadata["ma:runtime"]);
 
-// The `skills:`-prefixed session.error notes emitted by the materialize wire (see spawnCloudWorker).
+// The `skill`-category session.notice notes emitted by the materialize wire (see spawnCloudWorker).
+// Skills notes are INFORMATIONAL (the session lives) → a ma-specific session.notice, NOT session.error.
+// Flatten each to a "<reason> <detail-json>" string so the substring assertions below stay stable.
 async function skillNotes(app: ReturnType<typeof buildServer>, id: string): Promise<string[]> {
   return (await getEvents(app, id))
-    .filter((e: any) => e.type === "session.error" && typeof e.message === "string" && e.message.startsWith("skills:"))
-    .map((e: any) => e.message as string);
+    .filter((e: any) => e.type === "session.notice" && e.notice === "skill")
+    .map((e: any) => `${e.reason}${e.detail ? " " + JSON.stringify(e.detail) : ""}`);
 }
 
 // Seed a fake anthropic-skills library: <lib>/<skill_id>/SKILL.md (+ a supporting file, proving the WHOLE

@@ -1,5 +1,6 @@
 import { claudeToMa, maToClaudeStdin } from "./translate";
 import type { MaEvent, PartialMaEvent, InboundEvent } from "../core/types";
+import { sessionError } from "../core/events";
 
 /** A client-implemented (custom) tool declaration, registered with claude as an sdk-type MCP server. */
 export type CustomToolDecl = { name: string; description?: string; inputSchema?: unknown };
@@ -388,7 +389,8 @@ export class Session {
 
   private fail(message: string) {
     if (this.terminated || this.stopped) return;
-    this.emit({ type: "session.error", message });
+    // A worker hard-failure → terminate() follows → a GENUINE, SDK-faithful session.error (terminal).
+    this.emit(sessionError(message));
     this.terminate();
   }
 

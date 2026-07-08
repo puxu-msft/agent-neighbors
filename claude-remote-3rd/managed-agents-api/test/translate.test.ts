@@ -19,9 +19,11 @@ test("result success -> status_idle with synthesized stop_reason OBJECT (not cla
   expect((out[0] as any).stop_reason).not.toBe("end_turn");
 });
 
-test("result error -> session.error then status_terminated", () => {
+test("result error -> genuine session.error (SDK error{} wrapper) then status_terminated", () => {
   const out = claudeToMa({ type: "result", is_error: true, result: "boom" } as any);
   expect(out.map((e) => e.type)).toEqual(["session.error", "session.status_terminated"]);
+  // The session TERMINATES → a genuine SDK-faithful session.error (unknown_error + terminal), not a bare .message.
+  expect(out[0]).toEqual({ type: "session.error", error: { type: "unknown_error", message: "boom", retry_status: { type: "terminal" } } });
 });
 
 test("system lines are structural -> no MA events", () => {

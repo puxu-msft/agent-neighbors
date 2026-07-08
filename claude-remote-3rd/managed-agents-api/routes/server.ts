@@ -10,6 +10,7 @@ import { readRuntime, markHibernated, markAwake } from "../core/runtime";
 import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic, makeCustomResolver, MA_SKILL_MAX_BYTES_DEFAULT } from "../core/skills";
 import { parseSkillUpload, type UploadFile, type SkillVersionObj } from "../core/skills-store";
 import { ApiError } from "../core/errors";
+import { sessionNotice } from "../core/events";
 import { zipSync } from "fflate";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
@@ -600,13 +601,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // maDerivedConfigDir(claudeSessionId)); inherit (configDir==undefined) / operator-supplied cfg.config_dir
     // (configDir !== ma-derived) write nothing and emit a single honest not-materialized note (SK5). Every
     // skip — unresolved ref, collision, oversize, AND malformed refs.invalid — surfaces on the durable event
-    // log via emit(), using the codebase-consistent bare {id,type:"session.error",message,processed_at} shape
-    // (matching the four existing session.error emitters), never a bespoke event type. Nothing is faked or
-    // swallowed (SK3/SK7; never-swallow-errors). Empty `skills` → no writes, no note → byte-equivalent (SK6).
+    // log via emit(). Skills notes are INFORMATIONAL (the session LIVES) → the ma-specific `session.notice`
+    // event (notice="skill", reason=category, detail=payload), NEVER a `session.error` (which now carries the
+    // SDK unknown_error+retry_status wrapper reserved for GENUINE, session-affecting failures). Nothing is
+    // faked or swallowed (SK3/SK7; never-swallow-errors). Empty `skills` → no writes, no note → byte-equiv (SK6).
     const isMaDerived = configDir != null && configDir === maDerivedConfigDir(claudeSessionId);
     const skillRefs = parseSkillRefs(agentSnapshot.skills);
     const skillNote = (reason: string, detail?: object) => {
-      emit(id, { id: ids("sevt"), type: "session.error", message: `skills: ${reason}${detail ? " " + JSON.stringify(detail) : ""}`, processed_at: now() });
+      emit(id, { ...sessionNotice("skill", detail ? { reason, detail } : { reason }), id: ids("sevt"), processed_at: now() });
     };
     materializeSkills({
       configDir,

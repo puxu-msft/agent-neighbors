@@ -66,6 +66,53 @@ test("official SDK drives a full turn against the local backend", async () => {
   }
 }, 15000);
 
+// Fidelity oracle for the genuine `session.error` event (W1): a real backend error must deserialize
+// through the official SDK's SSE decoder as BetaManagedAgentsSessionErrorEvent — i.e. carry the
+// `error:{ type:"unknown_error", message, retry_status:{type} }` wrapper, NOT a bare `.message`.
+// Driven by the fake-claude-error stub (emits an error result line → session.error + terminated).
+test("official SDK deserializes a genuine session.error with the error{} wrapper (unknown_error + retry_status)", async () => {
+  const app = buildServer({ claudeArgv: ["node", `${import.meta.dir}/fixtures/fake-claude-error.mjs`], salt: "sdkerr" });
+  const server = Bun.serve({ port: 0, fetch: app.fetch });
+  const client = new Anthropic({ apiKey: "sk-test", baseURL: `http://localhost:${server.port}` });
+
+  try {
+    const agent = await client.beta.agents.create({ name: "t", model: "claude-opus-4-8" } as any);
+    const env = await client.beta.environments.create({ name: "e", config: { type: "cloud", networking: { type: "unrestricted" }, packages: {} } } as any);
+    const session = await client.beta.sessions.create({ agent: agent.id, environment_id: env.id } as any);
+
+    // stream-first (no replay), then send a turn the fake answers with an error result.
+    const stream = await client.beta.sessions.events.stream(session.id);
+    const collector = (async () => {
+      let errEv: any = null;
+      for await (const ev of stream) {
+        if ((ev as any).type === "session.error") { errEv = ev; break; }
+      }
+      return errEv;
+    })();
+
+    await client.beta.sessions.events.send(session.id, { events: [{ type: "user.message", content: [{ type: "text", text: "hi" }] }] } as any);
+
+    const errEv = await Promise.race([
+      collector,
+      new Promise<any>((_, rej) => setTimeout(() => rej(new Error("SDK session.error timeout")), 8000)),
+    ]);
+
+    // The SDK yields the typed BetaManagedAgentsSessionErrorEvent — assert the SDK-faithful wrapper.
+    expect(errEv).toBeTruthy();
+    expect(errEv.type).toBe("session.error");
+    expect(errEv.error).toBeDefined();
+    expect(errEv.error.type).toBe("unknown_error");
+    expect(typeof errEv.error.message).toBe("string");
+    expect(errEv.error.message.length).toBeGreaterThan(0);
+    expect(["terminal", "exhausted", "retrying"]).toContain(errEv.error.retry_status.type);
+    expect(errEv.error.retry_status.type).toBe("terminal"); // a hard backend failure defaults to terminal
+    // No stray bare `.message` on the event (the pre-W1 shape) — it lives under `.error.message` now.
+    expect((errEv as any).message).toBeUndefined();
+  } finally {
+    server.stop(true);
+  }
+}, 15000);
+
 // Type/shape oracle for the permission gate: the official SDK's SSE decoder must accept our
 // requires_action stop_reason and agent.tool_use shape, and accept a user.tool_confirmation send.
 test("official SDK drives a requires_action permission turn end-to-end", async () => {

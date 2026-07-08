@@ -150,9 +150,10 @@ live(
       if (!skillFired) {
         // Aid debugging: dump the tool_use names + any session.error notes actually seen.
         const toolUses = events.filter((e) => e.type === "agent.tool_use").map((e) => ({ name: e.name, input: e.input }));
-        const errs = events.filter((e) => e.type === "session.error").map((e) => e.message);
+        const errs = events.filter((e) => e.type === "session.error").map((e) => (e as any).error?.message);
+        const notes = events.filter((e) => e.type === "session.notice" && (e as any).notice === "skill").map((e) => `${(e as any).reason}${(e as any).detail ? " " + JSON.stringify((e as any).detail) : ""}`);
         // eslint-disable-next-line no-console
-        console.log(`[SK1-anthropic][debug] tool_uses=${JSON.stringify(toolUses)} session.errors=${JSON.stringify(errs)}`);
+        console.log(`[SK1-anthropic][debug] tool_uses=${JSON.stringify(toolUses)} session.errors=${JSON.stringify(errs)} skill.notices=${JSON.stringify(notes)}`);
       }
       // KEYSTONE (un-fakeable, runtime-independent): the Skill tool fired for xlsx → the skill was
       // materialized into the isolated ma-derived config dir, discovered at load, and invoked by the model.
@@ -277,9 +278,10 @@ When the user asks for the custom codeword, reply with ONLY that exact codeword 
       console.log(`[SK1-custom] nonce=${nonce} surfaced=${nonceSurfaced} Skill(spike-custom) fired=${!!skillFired}${skillFired ? ` :: ${JSON.stringify({ type: skillFired.type, name: skillFired.name, input: skillFired.input })}` : ""}`);
       if (!nonceSurfaced || !skillFired) {
         const toolUses = events.filter((e) => e.type === "agent.tool_use").map((e) => ({ name: e.name, input: e.input }));
-        const errs = events.filter((e) => e.type === "session.error").map((e) => e.message);
+        const errs = events.filter((e) => e.type === "session.error").map((e) => (e as any).error?.message);
+        const notes = events.filter((e) => e.type === "session.notice" && (e as any).notice === "skill").map((e) => `${(e as any).reason}${(e as any).detail ? " " + JSON.stringify((e as any).detail) : ""}`);
         // eslint-disable-next-line no-console
-        console.log(`[SK1-custom][debug] turnText=${JSON.stringify(text)} tool_uses=${JSON.stringify(toolUses)} session.errors=${JSON.stringify(errs)}`);
+        console.log(`[SK1-custom][debug] turnText=${JSON.stringify(text)} tool_uses=${JSON.stringify(toolUses)} session.errors=${JSON.stringify(errs)} skill.notices=${JSON.stringify(notes)}`);
       }
 
       // PRIMARY KEYSTONE (un-fakeable, runtime-independent): the per-run nonce — present ONLY in the uploaded

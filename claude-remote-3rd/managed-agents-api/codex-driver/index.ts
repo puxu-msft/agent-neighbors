@@ -10,6 +10,7 @@ import { EVENT, ACTION } from "../../codex-broker/src/codex/events.mjs";
 import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../../codex-broker/src/codex/protocol.mjs";
 import { codexNeutralToMa, maInboundToCodex } from "./translate";
 import type { MaEvent, PartialMaEvent, InboundEvent } from "../core/types";
+import { sessionNotice } from "../core/events";
 
 // Keep the Codex gate open long enough that a human answering an MA
 // tool_confirmation wins the race against Codex's built-in self-decline. MA's
@@ -85,7 +86,9 @@ export function createCodexDriver(opts: {
           // C1: the codex gate may have self-resolved (timeout) — resolveGate
           // returns false. Don't silently drop; tell the client the turn moved on.
           if (ok === false) {
-            emit(sessionId, { type: "session.error", message: "gate expired before confirmation; codex applied a safe default" });
+            // The session LIVES (status_running follows) → an INFORMATIONAL session.notice, NOT a
+            // session.error: every retry_status value would falsely signal impairment for a living session.
+            emit(sessionId, sessionNotice("codex-gate-expired", { message: "gate expired before confirmation; codex applied a safe default" }));
             emit(sessionId, { type: "session.status_running" });
           }
           return;
