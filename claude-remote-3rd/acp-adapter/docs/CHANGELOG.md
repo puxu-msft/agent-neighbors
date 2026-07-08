@@ -10,6 +10,16 @@ Dates are commit dates (`%cs`). Where a milestone predates the `acp-adapter/` di
 
 ---
 
+## 2026-07-08 — Form-B `CLAUDE_CODE_EXECUTABLE` stream-json shim (Stage 6) / Form-B stream-json shim
+
+A below-SDK tap that sits on the stream-json wire *between* the claude-agent-SDK and the real `claude`, observing every frame (control-plane handshake, `system:init`, tool IO, assistant deltas) the ACP/SDK layer never surfaces — for capture, audit, and (later, via enforce-ready seams) governance. Byte-exact passthrough is decoupled from decode (the wire is forwarded verbatim before any decode work; a decode/capture fault is caught + counted, never reaching the wire). Two wirings share one tap. Design: [`form-b-shim-design.md`](form-b-shim-design.md) (with as-built banner); plan: [`form-b-shim-plan.md`](form-b-shim-plan.md).
+
+一个 below-SDK 抓取，坐在 claude-agent-SDK 与真实 `claude` 之间的 stream-json 线上，观察 ACP/SDK 层从不露面的每一帧（控制面握手、`system:init`、工具 IO、助手增量）——用于抓取、审计，以及（其后经 enforce-ready 接缝的）治理。字节级透传与解码解耦（线上字节在任何解码之前原样转发；解码/抓取故障被捕获并计数，绝不触及线上）。两种接线共用一套抓取。设计见 [`form-b-shim-design.md`](form-b-shim-design.md)（带 as-built banner）；计划见 [`form-b-shim-plan.md`](form-b-shim-plan.md)。
+
+- **Two wirings:** hybrid in-process tap (`CLAUDE_ACP_SHIM=on` installs it as the SDK's `spawnClaudeCodeProcess` seam — no extra process) + standalone bin (`bin/claude-acp-shim` via `CLAUDE_CODE_EXECUTABLE`, out-of-process). `off` (default) = byte-identical to today, zero cost.
+- **Security:** content capture default-OFF (metadata-only until the exact `CLAUDE_ACP_SHIM_CAPTURE=frames` token + a loud warning); JSONL files `0600` unconditionally, `O_NOFOLLOW` + symlink/hardlink/group-writable refusal, bounded drop-oldest rotation ring; operator-locked config (client-options strip present as a forward contract); diagnostics never carry frame `raw`.
+- commits: pure core `f3017c8`..`7555cde` · sinks `dac49f8`..`cc46bb4` · fake-claude `58af9b4` · tap+bin `85643db` `9e6448f` `3ffc53b` · Phase-0 teardown probe `e6f298f` · hybrid `be65dc0` `054cb28` · real-claude E2E gate `4f298dc`.
+
 ## 2026-07-08 — Built-in web search / 内置联网搜索
 
 An in-process `web_search` tool (and an `external` MCP-passthrough mode), so the model gets real web search WITHOUT provisioning Anthropic's first-party (Anthropic-billed) server tool. Works in both `agent`/stdio and `server` modes; `off` by default. Results delivered as markdown text. Design: [`web-search-tool-design.md`](web-search-tool-design.md).

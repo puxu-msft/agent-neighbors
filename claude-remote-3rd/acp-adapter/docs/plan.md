@@ -111,10 +111,22 @@ Legend: **D**=deliverable · **A**=approach · **X**=exit criteria · **R**=risk
   `interrupt` + typed deny); redaction/DLP. Must not deadlock the permission round-trip; preserve
   `cancelled` outcome. (Requires the tool-using fixtures from Stage 1.)
 
-## Stage 6 — Form-B shim integration
+## Stage 6 — Form-B shim integration — SHIPPED (2026-07-08)
 - **D/A/X/R**: ship the `CLAUDE_CODE_EXECUTABLE` stream-json tap (productized `proto-sniff`,
   `CLAUDE_ACP_SHIM=on`) for below-SDK depth + governing a *stock* adapter. Version-gated; fail-open
   passthrough on unknown frames (needs the Stage-8 build-version detector).
+- **SHIPPED (2026-07-08)** — both wirings land: the **hybrid** in-process tap (`CLAUDE_ACP_SHIM=on`
+  installs it as the SDK's `spawnClaudeCodeProcess` seam — no extra process) and the **standalone bin**
+  (`bin/claude-acp-shim` via `CLAUDE_CODE_EXECUTABLE`, taps out-of-process). Byte-exact passthrough
+  decoupled from decode (fail-open, tested); content capture default-OFF with a loud opt-in
+  (`CLAUDE_ACP_SHIM_CAPTURE=frames`); secure `0600` JSONL sink + bounded rotation ring + in-memory
+  ring; operator-locked config (strip present as a forward contract); orphan-reaping + graceful
+  stdin-EOF teardown. Enforce-ready seams (`intercept.ts`) left for Stage 5. Representative commits:
+  pure core `f3017c8`..`7555cde` · sinks `dac49f8`..`cc46bb4` · fake-claude `58af9b4` · tap+bin
+  `85643db` `9e6448f` `3ffc53b` · Phase-0 teardown probe `e6f298f` · hybrid `be65dc0` `054cb28` ·
+  E2E gate `4f298dc`. Design-of-record: [`form-b-shim-design.md`](form-b-shim-design.md) (with
+  as-built banner); phased plan + as-built: [`form-b-shim-plan.md`](form-b-shim-plan.md). Live-proven:
+  [`../scenarios/shim-e2e.mjs`](../scenarios/shim-e2e.mjs) (wiring + fidelity gates green on real claude).
 
 ## Stage 7 — server mode (ACP-over-WebSocket) — SHIPPED (2026-07-07)
 - **D/A/X/R**: `CLAUDE_ACP_MODE=server`; ACP over WS/HTTP, session pool, auth/tenancy, isolation.

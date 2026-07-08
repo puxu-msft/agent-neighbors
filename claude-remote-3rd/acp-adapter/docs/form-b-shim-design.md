@@ -1,5 +1,17 @@
 # Design — Form-B `CLAUDE_CODE_EXECUTABLE` stream-json shim (v2 Stage 6)
 
+> **AS-BUILT (2026-07-08) — SHIPPED.** Both wirings landed and are live-proven end-to-end
+> ([`../scenarios/shim-e2e.mjs`](../scenarios/shim-e2e.mjs); wiring + fidelity gates green on real
+> `claude`). This doc is the **design of record**; it is kept as-written EXCEPT for three reconciled
+> spots where the shipped code refined the design (marked **[as-built]** inline): **§9.6** — the OUT
+> parent dir refuses only a group/other-*writable* dir (a legit `0755` is allowed; it is not forced to
+> `0700`), while capture *files* are `0600` unconditionally; **§11** — the shim bin ships with a `bun`
+> shebang (the project runs on Bun), so a node-runnable bundled `.mjs` is a roadmap follow-up, not
+> shipped; **D5** — the egress shipped exactly as described (in-process JSONL sink + bounded in-memory
+> ring). One forward-contract note is added under **§9.2**. Authoritative current state: the
+> [`README`](../README.md) "Below-SDK stream-json tap" section + [`plan.md`](plan.md#stage-6--form-b-shim-integration--shipped-2026-07-08);
+> phased as-built: [`form-b-shim-plan.md`](form-b-shim-plan.md).
+
 Status: draft v0.2 (2026-07-08; folds two adversarial reviews — see §14). Audience: implementers.
 Builds on [`design.md`](design.md) (§ "Form B"), [`spec.md`](spec.md) (§2, §6, §9), [`plan.md`](plan.md#stage-6--form-b-shim-integration),
 and productizes the validated lineage in
@@ -27,7 +39,7 @@ hosted two ways: an **in-process spawn hook** (our engine, hybrid) and a **stand
 | D2 | **Two wirings serve two real use cases** | Standalone bin = govern a *stock* adapter we don't control. Hybrid = below-SDK depth for our *own* fork. |
 | D3 | **Method C sink**: emit versioned **JSONL**; the shim/tap carries **no** network exporter | Standalone is a separate process that can't share the in-memory pipeline; a per-subprocess HTTP/OTEL exporter duplicates Stage 4 in the wrong layer. Unification is host-side. |
 | D4 | **JSONL is the emission/at-rest format** | Streaming append+flush, crash-partial-tolerance, tail-while-writing, zero serialization deps, `jq`-inspectable; the wire is already ndjson. Columnar/binary are downstream **compaction** targets (§10), strictly worse for a live append+tail stream. |
-| D5 | **Unification built this iteration** — hybrid's production egress is the **JSONL sink written in-process** (via `emit.ts`, when `OUT` is set) — *no cross-process file-tail round-trip* (the win vs the rejected "engine tails the shim file" approach) — plus an optional **bounded** in-memory ring for future in-process consumers/tests; standalone writes the same JSONL as a subprocess | Closes the loop this cycle with a real, bounded egress. **Revised (Arch-4):** target is a *new* `ShimFrameSink`, NOT the content-free `TurnRecord` sink (§5, §7). **Revised (plan-review F3):** the in-memory sink is bounded (drop-oldest) — an unbounded record buffer with no consumer would leak on a long session. |
+| D5 | **Unification built this iteration** — hybrid's production egress is the **JSONL sink written in-process** (via `emit.ts`, when `OUT` is set) — *no cross-process file-tail round-trip* (the win vs the rejected "engine tails the shim file" approach) — plus an optional **bounded** in-memory ring for future in-process consumers/tests; standalone writes the same JSONL as a subprocess | Closes the loop this cycle with a real, bounded egress. **Revised (Arch-4):** target is a *new* `ShimFrameSink`, NOT the content-free `TurnRecord` sink (§5, §7). **Revised (plan-review F3):** the in-memory sink is bounded (drop-oldest) — an unbounded record buffer with no consumer would leak on a long session. **[as-built]** Shipped exactly so: `createJsonlSink` (in-process, when `OUT` is set) is the egress; `createMemorySink` is the bounded (default 1024, drop-oldest) in-memory ring for the no-`OUT` / in-process-consumer path. |
 | D6 | **Content-bearing capture is default-OFF, loud opt-in** | `raw` frames carry plaintext prompts / tool args / outputs / secrets; redaction (Stage 5) is not active. Explicit `CLAUDE_ACP_SHIM_CAPTURE=frames` + a warning gate it (§8). |
 | **D7** | **Hybrid uses the SDK's `spawnClaudeCodeProcess` seam (in-process tap); the bin is for standalone only** | **Adopted from review (Arch-2).** The seam hands us the SDK's already-resolved `{command,args,cwd,env,signal}` — dissolving real-claude resolution (Arch-1), env-replace (Arch-3), and orphan reaping (Arch-5) for hybrid in one move. The env-var+bin mechanism is kept **only** where it's unavoidable: the foreign wiring. |
 
@@ -193,6 +205,13 @@ client `options.env` cannot flip `CAPTURE`/`SHIM` or move `OUT`, **and** that a 
 (`spec.md §6` already flags that the stock path lets a whole SDK `Options` through per session — this is
 the lock for the shim-relevant subset.)
 
+> **[as-built]** The operator-lock strip (`stripClientOptions` in `wire.ts`) shipped and is unit-tested,
+> but it is a **forward contract**: the production local path (`local-sdk.ts`) has no client-supplied
+> options surface today, so `clientMeta` is `undefined` and the strip is inert (a no-op on `undefined`).
+> When a client-options surface IS wired, it MUST route the client `_meta.claudeCode.options` through
+> `stripClientOptions` → merge → set the operator's `spawnClaudeCodeProcess` **last** (operator-last),
+> so the lock is enforced at the moment it becomes reachable — not retrofitted.
+
 **9.3 Env is REPLACED not merged (Arch-3).** `sdk.mjs` uses `env:c={...process.env}` as a destructuring
 *default* — supplying `options.env` replaces the environment. `wire.ts`/`spawn-hook.ts` MUST compose
 into the merged map (`{...process.env, ...shimVars}`, as [`src/frontend/server.ts:86`](../src/frontend/server.ts)
@@ -213,6 +232,15 @@ the existing subprocess reaper; guards the WSL orphan-accumulation failure mode)
 **9.6 `CLAUDE_ACP_SHIM_OUT` file safety (Sec-F3).** `emit.ts` opens the JSONL with mode `0600` (dirs
 `0700`), refuses (fail-closed) a target that is group/other-readable or a symlink escaping the intended
 dir (`O_NOFOLLOW` / realpath check); rotation successors are never world-readable.
+
+> **[as-built]** The shipped `emit.ts` refines this: capture **files are `0600` unconditionally**
+> (`O_NOFOLLOW`, plus fail-closed refusal of a group/other-*accessible* target, a hardlinked target
+> `nlink>1`, or any symlink), and rotation successors inherit `0600` via `rename`. The **parent dir** is
+> NOT forced to literal `0700`: a fresh dir is created `0700`, but an *existing* dir is left as the
+> operator set it and refused ONLY if it is group/other-**writable** (`mode & 0o022`) — so a legitimate
+> `0755` capture dir is accepted, while a writable dir (which would let another user relink the file out
+> from under `O_NOFOLLOW` between opens) is a fail-closed config error. The check is on *writability*,
+> not the exact `0700` bits.
 
 **9.7 Bounded retention + trust-model honesty (Sec-F6, F7).** Rotation keeps a **bounded ring**
 (max count / total bytes, drop-oldest) — captured files are secrets under the operator's retention
@@ -255,6 +283,13 @@ operator-locked (§9.2, §9.7).
   (fail-closed-for-audit); this iteration writes local JSONL under explicit opt-in only.
 
 ## 11. Cross-platform / runtime (review Arch-8)
+
+> **[as-built]** The shipped `bin/claude-acp-shim` is an **extensionless bin with a `#!/usr/bin/env bun`
+> shebang** — the project ships and runs on **Bun** (`bunx claude-acp`, no build step), so the bun
+> shebang suffices for the wirings that exist. A **node-runnable bundled `.mjs`** (for pointing
+> `CLAUDE_CODE_EXECUTABLE` at a `.js/.mjs` so the SDK prepends its own runtime cross-platform, per the
+> bullets below) is a **roadmap follow-up, not shipped this iteration**. The hybrid wiring
+> (`CLAUDE_ACP_SHIM=on`, in-process) sidesteps the bin entirely and is the recommended default.
 
 - Point `pathToClaudeCodeExecutable`/`CLAUDE_CODE_EXECUTABLE` at the **`.mjs`**, not an extensionless
   bin: the SDK's `CB(path)` treats non-`.js/.mjs/...` paths as native binaries and execs them directly

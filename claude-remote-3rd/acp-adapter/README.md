@@ -4,9 +4,9 @@ A fully-featured **Agent Client Protocol** agent that drives Claude Code, built 
 
 一个功能完备的 **Agent Client Protocol（ACP）** 智能体，驱动 Claude Code，力求比官方那个有损适配器**更丰富、更忠实**——把官方 `@agentclientprotocol/claude-agent-acp` 丢弃的 Claude 专有信息（成本、缓存 token、按模型用量、被丢弃的 `system` 子类型、钩子生命周期、子智能体推理……）重新呈现出来，同时通过 `_meta` 对中立客户端保持 ACP 兼容。
 
-> **Status:** the faithful **v1 adapter** is feature-complete, and the **v2** surfaces — the multi-connection WS/HTTP server and governance telemetry — are in. Everything it does (the `_meta` enrichment, the transports, the execution backends, turn control, web search) is described section by section below. The remaining v2 work is the Form-B `CLAUDE_CODE_EXECUTABLE` shim and the deeper governance tiers (permission policy / budget / redaction). Stage roadmap: [`docs/plan.md`](docs/plan.md); dated delivery history: [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
+> **Status:** the faithful **v1 adapter** is feature-complete, and the **v2** surfaces — the multi-connection WS/HTTP server, governance telemetry, and the Form-B `CLAUDE_CODE_EXECUTABLE` stream-json shim — are in. Everything it does (the `_meta` enrichment, the transports, the execution backends, turn control, web search, the below-SDK tap) is described section by section below. The remaining v2 work is the deeper governance tiers (permission policy / budget / redaction — the Form-B capture ships with enforce-ready seams those later fill). Stage roadmap: [`docs/plan.md`](docs/plan.md); dated delivery history: [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
 
-> **状态：** 忠实的 **v1 适配器**功能完备，**v2** 的两个面——多连接 WS/HTTP 服务器与治理遥测——也已具备。它所做的一切（`_meta` 增强信息、各种传输、执行后端、轮次控制、联网搜索）都由下文逐节描述。v2 尚余的是 Form-B 的 `CLAUDE_CODE_EXECUTABLE` shim 与更深的治理层（权限策略/预算/脱敏）。阶段路线图见 [`docs/plan.md`](docs/plan.md)；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
+> **状态：** 忠实的 **v1 适配器**功能完备，**v2** 的三个面——多连接 WS/HTTP 服务器、治理遥测，以及 Form-B 的 `CLAUDE_CODE_EXECUTABLE` stream-json shim——也已具备。它所做的一切（`_meta` 增强信息、各种传输、执行后端、轮次控制、联网搜索、below-SDK 抓取）都由下文逐节描述。v2 尚余的是更深的治理层（权限策略/预算/脱敏——Form-B 抓取已带 enforce-ready 接缝，供其后续填充）。阶段路线图见 [`docs/plan.md`](docs/plan.md)；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
 ## Why / 为什么
 
@@ -145,6 +145,32 @@ Give the model a real web-search capability WITHOUT provisioning Anthropic's fir
 **Provider reliability:** the keyless **DuckDuckGo** default is reliable from residential/local IPs (the adapter's primary stdio/Zed-on-a-dev-machine use) but is frequently rate-limited/blocked from **datacenter IPs** — a server/cloud deployment should set `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily` or `brave` with a key. A blocked/failed search surfaces a clear "unavailable" message (never a silent empty). The tool call still flows through the client's normal `canUseTool` approval like any other tool.
 
 **服务商可靠性：** 无密钥的 **DuckDuckGo** 默认项从住宅/本地 IP（适配器的主用场景：stdio/开发机上的 Zed）访问是可靠的，但从**数据中心 IP** 常被限流/封锁——服务器/云端部署应设 `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily` 或 `brave` 并配密钥。被封锁/失败的搜索会给出清晰的「unavailable」提示（绝不是静默的空结果）。该工具调用仍像其它工具一样走客户端正常的 `canUseTool` 批准流程。
+
+### Below-SDK stream-json tap (Form-B shim) / SDK 之下的 stream-json 抓取（Form-B shim）
+
+Sit on the stream-json wire *between* the claude-agent-SDK and the real `claude`, observing every below-SDK frame (the control-plane handshake, `system:init`, tool IO, assistant deltas) that never surfaces at the ACP/SDK layer — for capture, audit, and (later, via enforce-ready seams) governance. Byte-exact passthrough is decoupled from decode: the wire is forwarded verbatim *before* any decode work, and a decode/capture fault is caught + counted, **never** reaching the wire. Two wirings, same tap:
+
+坐在 claude-agent-SDK 与真实 `claude` 之间的 stream-json 线上，观察每一个 below-SDK 帧（控制面握手、`system:init`、工具 IO、助手增量）——这些帧在 ACP/SDK 层从不露面——用于抓取、审计，以及（其后经 enforce-ready 接缝的）治理。字节级透传与解码解耦：线上字节在任何解码工作**之前**就原样转发，解码/抓取故障会被捕获并计数，**绝不**触及线上。两种接线，同一套抓取：
+
+- **Hybrid (in-process, recommended):** set `CLAUDE_ACP_SHIM=on` and the engine installs the tap as the SDK's `spawnClaudeCodeProcess` seam — no extra process, the engine sees every frame in-process. `off` (the default) returns the query options by identity → zero cost, byte-identical to today.
+- **Standalone bin (`bin/claude-acp-shim`):** point `CLAUDE_CODE_EXECUTABLE` at the shim bin and it taps the same wire out-of-process (for governing a *stock* adapter, or any SDK-driven `claude`). It resolves the real `claude` via `CLAUDE_ACP_SHIM_REAL_EXECUTABLE` → a trailing `-- <real>` → PATH; sanitizes the child env (drops `CLAUDE_CODE_EXECUTABLE`, forces `CLAUDE_ACP_SHIM=off`) so the child never re-launches the shim; and reaps orphans (SIGTERM/SIGINT/SIGHUP forwarded, exit-on-child-exit, stdin-EOF = shutdown).
+
+- **混合（进程内，推荐）：** 设 `CLAUDE_ACP_SHIM=on`，引擎把抓取装进 SDK 的 `spawnClaudeCodeProcess` 接缝——不起额外进程，引擎在进程内看到每一帧。默认 `off` 时按 identity 返回查询选项 → 零成本、与今日字节一致。
+- **独立 bin（`bin/claude-acp-shim`）：** 把 `CLAUDE_CODE_EXECUTABLE` 指向 shim bin，它在进程外抓取同一条线（用于治理**官方**适配器或任意 SDK 驱动的 `claude`）。它经 `CLAUDE_ACP_SHIM_REAL_EXECUTABLE` → 尾随 `-- <real>` → PATH 解析真实 `claude`；净化子进程环境（删 `CLAUDE_CODE_EXECUTABLE`、强制 `CLAUDE_ACP_SHIM=off`）使子进程永不再拉起 shim；并回收孤儿（转发 SIGTERM/SIGINT/SIGHUP、随子进程退出而退出、stdin-EOF = 关停）。
+
+| env | default | meaning |
+|---|---|---|
+| `CLAUDE_ACP_SHIM` | `off` | `on` = the engine auto-wires the in-process (hybrid) tap; `off` is byte-identical to today, zero cost |
+| `CLAUDE_ACP_SHIM_REAL_EXECUTABLE` | — | real `claude` path — **standalone bin only** (the hybrid gets it from the SDK seam) |
+| `CLAUDE_ACP_SHIM_OUT` | — | file/dir for the JSONL tap. Absent → no JSONL (an in-memory bounded ring only). Files written **`0600` unconditionally**; a group/other-writable parent dir is refused (fail-closed) |
+| `CLAUDE_ACP_SHIM_CAPTURE` | `off` | **content capture, default-OFF.** `frames` includes the content-bearing `raw` (prompts, tool IO, assistant text) in each record — a loud opt-in warning fires. No loose truthiness: only the exact token `frames`. Requires `CLAUDE_ACP_SHIM_OUT` (else fail-closed) |
+| `CLAUDE_ACP_SHIM_TRACE` | `off` | `on` = classification-only trace (`dir seq type[:subtype]`) — never frame content |
+| `CLAUDE_ACP_SHIM_ROTATE_BYTES` | `104857600` (100 MiB) | JSONL rotation threshold in bytes |
+| `CLAUDE_ACP_SHIM_RETAIN` | `8` | max files in the bounded drop-oldest rotation ring |
+
+**Security posture:** content capture is **default-OFF** (metadata-only until the operator sets the exact `CLAUDE_ACP_SHIM_CAPTURE=frames` token, which fires a loud warning) — the JSONL otherwise carries only routing metadata (`dir`/`seq`/`frameType`/…), never prompts/tool-args/assistant text. Capture files are **`0600` unconditionally**, opened `O_NOFOLLOW` (a symlinked/hardlinked/group-or-other-accessible target is refused fail-closed), rotated into a **bounded** ring (never world-readable). The config is **operator-locked**: `CLAUDE_ACP_SHIM*` are the operator's values — a client's `_meta.claudeCode.options` can neither flip capture/output nor displace the tap (the strip is present + tested as a forward contract, inert until a client-options surface is wired). Diagnostics/error logs **never** contain frame `raw`. Design + rationale: [`docs/form-b-shim-design.md`](docs/form-b-shim-design.md); phased plan + as-built: [`docs/form-b-shim-plan.md`](docs/form-b-shim-plan.md). Live-proven end-to-end by [`scenarios/shim-e2e.mjs`](scenarios/shim-e2e.mjs) (`RC_E2E_BILL=1` for a real-claude run).
+
+**安全态势：** 内容抓取**默认关闭**（在 operator 设定精确的 `CLAUDE_ACP_SHIM_CAPTURE=frames` 令牌——它会触发一条大声警告——之前只保留元数据）——否则 JSONL 只承载路由元数据（`dir`/`seq`/`frameType`/……），绝不含提示词/工具入参/助手文本。抓取文件**无条件 `0600`**，以 `O_NOFOLLOW` 打开（软链/硬链/组或其他可访问的目标一律 fail-closed 拒绝），滚动进**有界**环（永不 world-readable）。配置**由 operator 锁定**：`CLAUDE_ACP_SHIM*` 是 operator 的值——客户端的 `_meta.claudeCode.options` 既不能翻转抓取/输出，也不能顶替抓取（该剥离作为前向契约已就位并有测试，在客户端选项面接线之前处于惰性）。诊断/错误日志**绝不**含帧 `raw`。设计 + 原理：[`docs/form-b-shim-design.md`](docs/form-b-shim-design.md)；分阶段计划 + as-built：[`docs/form-b-shim-plan.md`](docs/form-b-shim-plan.md)。由 [`scenarios/shim-e2e.mjs`](scenarios/shim-e2e.mjs) 端到端实证（`RC_E2E_BILL=1` 触发真 claude 运行）。
 
 ### Running against a Managed-Agents backend (Form C) / 对接 Managed-Agents 后端运行（Form C）
 
