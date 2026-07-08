@@ -188,12 +188,18 @@ export class Store {
   // insertion == id order (a re-put keeps position; durable load is ORDER BY rowid), and ids are ULID-backed
   // (lexicographically time-sortable), so the lexicographic filter is a stable value-cursor — immune to the
   // index shift that made the old offset skip/dup under concurrent insert/delete. Absent cursor → from start.
+  // INVARIANT (load-bearing, shared by all 4 non-event list fns): `id > afterId` string-compare == insertion
+  // order ONLY while minted ids stay FIXED-LENGTH + lexicographically-monotonic (prod ULID = 26 Crockford
+  // chars / salt = padStart(8); see core/ids.ts + core/ulid.ts). An unpadded/variable-length id refactor would
+  // SILENTLY break prod pagination here — the events route self-defends via seq-resolution instead (its ids
+  // may be unpadded synthetic). Pinned by the W4 cursor-invariant guard in test/ids.test.ts.
   listAgents({ limit, afterId }: { limit: number; afterId?: string }): AgentObj[] {
     const arr = [...this.agents.values()];
     const from = afterId !== undefined ? arr.filter((a) => a.id > afterId) : arr;
     return from.slice(0, Math.max(0, limit));
   }
 
+  // See listAgents' INVARIANT: the `id > afterId` cursor assumes fixed-length lexicographically-monotonic ids.
   listSessions({ limit, afterId }: { limit: number; afterId?: string }): SessionObj[] {
     const arr = [...this.sessions.values()];
     const from = afterId !== undefined ? arr.filter((s) => s.id > afterId) : arr;

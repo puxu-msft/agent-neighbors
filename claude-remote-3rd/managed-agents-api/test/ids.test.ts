@@ -39,3 +39,30 @@ test("no id collision across a restart boundary (fresh no-salt generators)", () 
   const g2 = makeIdGen(); // simulate a process restart: brand-new generator
   for (let i = 0; i < 1000; i++) expect(before.has(g2("session"))).toBe(false);
 });
+
+// W4 GUARD — the id-cursor pagination in Store.listAgents/listSessions + SkillsStore.listSkills/
+// listSkillVersions compares ids as STRINGS (`id > afterId`) and relies on that matching INSERTION order.
+// That holds ONLY while minted ids are FIXED-LENGTH + lexicographically-monotonic. A future makeIdGen
+// refactor to an unpadded/variable-length id (e.g. a plain counter where "9" > "10" as a string) would
+// SILENTLY break prod pagination with no ROUTE test catching it (only the events route self-defends via
+// seq-resolution). These guards pin the invariant at its source so such a refactor trips HERE.
+test("W4 cursor invariant: prod ULID ids are fixed-length + strictly ascending in mint order", () => {
+  const gen = makeIdGen(); // prod path (no salt) — the real ULID generator the catalog cursor depends on
+  const ids = Array.from({ length: 50 }, () => gen("skill"));
+  // (a) FIXED length — every id is the same length (prefix + 26 Crockford chars). A variable-length refactor trips.
+  const len = ids[0]!.length;
+  for (const id of ids) expect(id.length).toBe(len);
+  // (b) strictly ASCENDING as STRINGS in mint (== insertion) order — the exact property `id > afterId` needs.
+  for (let i = 1; i < ids.length; i++) expect(ids[i]! > ids[i - 1]!).toBe(true);
+  // (c) a lexicographic sort is identical to mint order (no reordering) — the cursor's core assumption.
+  expect([...ids].sort()).toEqual(ids);
+});
+
+test("W4 cursor invariant: salt-path ids (test catalogs) are also fixed-length + strictly ascending", () => {
+  const gen = makeIdGen("inv"); // salt path = deterministic counter, base36 zero-padded to 8 (padStart(8))
+  const ids = Array.from({ length: 50 }, () => gen("skill")); // crosses the 1-digit→2-digit boundary (n=35→36)
+  const len = ids[0]!.length;
+  for (const id of ids) expect(id.length).toBe(len);
+  for (let i = 1; i < ids.length; i++) expect(ids[i]! > ids[i - 1]!).toBe(true);
+  expect([...ids].sort()).toEqual(ids);
+});

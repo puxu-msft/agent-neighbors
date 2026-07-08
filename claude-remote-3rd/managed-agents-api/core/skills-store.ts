@@ -173,9 +173,10 @@ export class SkillsStore {
   getSkill(id: string): SkillObj | undefined {
     return this.skills.get(id);
   }
-  // Stable id-cursor page (W4 — see Store.listAgents). `afterId` = the last skill id a prior page returned
-  // (the opaque `?page=`); return the id-ordered skills with `id > afterId`, take `limit`. Insertion order
-  // (== id order, ULID-backed) makes it a shift-immune value-cursor. Absent cursor → from the start.
+  // Stable id-cursor page (W4 — see Store.listAgents' INVARIANT: `id > afterId` assumes fixed-length
+  // lexicographically-monotonic ids, here ULID-backed skill ids). `afterId` = the last skill id a prior page
+  // returned (the opaque `?page=`); return the id-ordered skills with `id > afterId`, take `limit`. Insertion
+  // order (== id order) makes it a shift-immune value-cursor. Absent cursor → from the start.
   listSkills({ limit, afterId }: { limit: number; afterId?: string }): SkillObj[] {
     const arr = [...this.skills.values()];
     const from = afterId !== undefined ? arr.filter((s) => s.id > afterId) : arr;
@@ -223,8 +224,9 @@ export class SkillsStore {
   }
   // A skill's versions, newest last. `opts` OPTIONAL: omitted → ALL versions unpaged (internal/materialize
   // callers). Supplied → a stable id-cursor page (W4): the version array is already in insertion == monotonic
-  // version-id order (`skv_<epoch-µs>`, equal-length ⇒ lexicographic == numeric), so filtering `id > afterId`
-  // then taking `limit` is a shift-immune value-cursor, uniform with the catalog routes. Absent cursor → start.
+  // version-id order (`skv_<epoch-µs>`, equal-length ⇒ lexicographic == numeric — the fixed-length-monotonic
+  // INVARIANT from Store.listAgents, pinned by test/ids.test.ts), so filtering `id > afterId` then taking
+  // `limit` is a shift-immune value-cursor, uniform with the catalog routes. Absent cursor → start.
   listSkillVersions(skillId: string, opts?: { limit: number; afterId?: string }): SkillVersionObj[] {
     const arr = [...(this.versions.get(skillId) ?? [])];
     if (!opts) return arr;
