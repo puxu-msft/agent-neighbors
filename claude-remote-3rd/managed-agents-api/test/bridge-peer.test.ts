@@ -7,6 +7,12 @@ import { buildServer } from "../routes/server";
 // for the bridge work-item identity field names lives in rc-bridge. Importing it here ties the two packages
 // together so a rename on EITHER side breaks this test (guards the §7 cross-component drift risk — MINOR-1).
 import { IDENTITY_FIELDS } from "../../rc-bridge/engine/work.mjs";
+import { resolveCaller } from "../mcp/auth";
+import { createWorkerTokenRegistry } from "../mcp/worker-tokens";
+
+/** A /mcp Request bearing (or not) an Authorization Bearer — the resolveCaller identity harness. */
+const reqWith = (bearer?: string) =>
+  new Request("http://localhost/mcp", { method: "POST", headers: bearer ? { authorization: `Bearer ${bearer}` } : {} });
 
 // Phase 3 (spec B, BP1/BP2/BP7) — a CALLBACK-CAPABLE bridge peer minted through the REAL `spawn_peer
 // {backend:"bridge"}` operator entry point (§4.0) mints identity through the SAME createSessionInternal
@@ -310,6 +316,57 @@ test("a callback-capable bridge peer pins isolated even under MA_WORKER_CONFIG_M
       expect(rt.mode).toBe("isolated");
       expect(existsSync(rt.config_dir)).toBe(true);
     } finally {
+      await client.close();
+      await app.shutdown();
+      server.stop(true);
+    }
+  });
+}, 15000);
+
+test("BP8: a bridge peer's worker token resolves to worker while live, is REVOKED on terminal, and never re-mints on reclaim (honest freshness)", async () => {
+  await withConfigMode("inherit", async () => {
+    const engine = spyEngine();
+    const { app, server, base } = await startBackend("b-bp8", { engine });
+    // Spy on mint BEFORE the spawn so we can assert the reclaim path never re-mints (BLOCKER-1). app.mcp is the
+    // SAME mcpFace createSessionInternal mints through, so patching .mint here intercepts the spawn's mint.
+    const reg = app.mcp.workerTokens;
+    const origMint = reg.mint.bind(reg);
+    let mintCalls = 0;
+    (reg as any).mint = (...args: unknown[]) => { mintCalls++; return (origMint as any)(...args); };
+    const { client } = await connect(base, "spawner");
+    try {
+      const out = await callJson(client, "spawn_peer", { backend: "bridge" });
+      const id = out.session_id as string;
+      const token = engine.items[0]!.workerToken as string;
+      expect(typeof token).toBe("string");
+      expect(mintCalls).toBe(1); // minted exactly once at spawn
+      const treeId = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string).tree_id as string;
+
+      // The load-bearing token->worker proof at $0 (BP5's $0 arm): the minted token resolves to THIS worker's
+      // identity {sessionId, depth, treeId}, NOT operator — the unforgeable server-side attribution.
+      expect(resolveCaller(reqWith(token), reg)).toEqual({ kind: "worker", sessionId: id, depth: 0, treeId });
+
+      // Reclaim is rc-bridge-INTERNAL (re-dispatches the SAME work item bearing the SAME token). While ma-api
+      // lives, the in-memory token stays valid — re-presenting it resolves worker AGAIN with NO re-mint
+      // (§4.6 common case; BLOCKER-1: ma-api's mint is never reached on the reclaim path).
+      expect(resolveCaller(reqWith(token), reg)).toEqual({ kind: "worker", sessionId: id, depth: 0, treeId });
+      expect(mintCalls).toBe(1); // STILL 1 — resolve never mints; there is no re-mint code to reach
+
+      // Terminal via the BRIDGE-WORKER-EVENT path (§4.6): a result{is_error} batch drives
+      // session.status_terminated → the shared sinkFor's terminal branch fires onSessionTerminal → the worker
+      // token is REVOKED. NO new wiring — this works the moment Task 3.1 minted the token.
+      app.ingestWorkerEvent(id, { events: [{ payload: { type: "result", is_error: true, result: "boom" } }] });
+      expect(reg.size).toBe(0); // the token is dropped from the registry on terminal
+      // A revoked token resolves IDENTICALLY to an unknown one → operator (no existence oracle, no fake identity).
+      expect(resolveCaller(reqWith(token), reg)).toEqual({ kind: "operator" });
+
+      // Post-restart downgrade — the HONEST, documented limitation (§4.6 case 2 / Q5 follow-up). A bridge worker
+      // OUTLIVES ma-api, but the token registry is IN-MEMORY. Simulate a restart with a FRESH empty registry:
+      // the SAME token no longer resolves → operator (a SILENT identity downgrade, NOT a fabricated continued
+      // identity). The live observeToolCalls arm of this is BP5 (Phase 4, billed).
+      expect(resolveCaller(reqWith(token), createWorkerTokenRegistry())).toEqual({ kind: "operator" });
+    } finally {
+      (reg as any).mint = origMint; // restore the spied method
       await client.close();
       await app.shutdown();
       server.stop(true);
