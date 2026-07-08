@@ -180,3 +180,34 @@ test("malformed uploads 400 with the ApiError envelope (never swallowed)", async
   r = await fetch(`${base}/v1/skills`, { method: "POST", body: new FormData() });
   expect(r.status).toBe(400);
 });
+
+// ─────────────────────── skills-specific body cap + malformed-multipart 400 ───────────────────────
+
+test("a >1 MiB skill upload succeeds (skills-specific body cap, not the 1 MiB /v1 default)", async () => {
+  // A 1.5 MiB binary asset would 413 under the 1 MiB /v1 default; the skills cap (25 MiB) admits it.
+  const big = new Uint8Array(1_500_000);
+  for (let i = 0; i < big.length; i++) big[i] = i & 0xff;
+  const skill = await c.beta.skills.create({
+    files: [
+      await toFile(Buffer.from(SKILL_MD_V1), "bigskill/SKILL.md"),
+      await toFile(Buffer.from(big), "bigskill/assets/blob.bin"),
+    ],
+  });
+  expect(skill.latest_version).toBeTruthy();
+  // and the big asset round-trips through the ZIP download unchanged
+  const dl = await c.beta.skills.versions.download(skill.latest_version!, { skill_id: skill.id });
+  const unzipped = unzipSync(new Uint8Array(await dl.arrayBuffer()));
+  expect(unzipped["bigskill/assets/blob.bin"]!.length).toBe(big.length);
+});
+
+test("a malformed multipart body → 400 (ApiError), not a 500", async () => {
+  const r = await fetch(`${base}/v1/skills`, {
+    method: "POST",
+    headers: { "content-type": "multipart/form-data; boundary=----bad" },
+    body: "this is not a valid multipart body\r\n",
+  });
+  expect(r.status).toBe(400);
+  const body = (await r.json()) as { type: string; error: { type: string } };
+  expect(body.type).toBe("error");
+  expect(body.error.type).toBe("invalid_request_error");
+});

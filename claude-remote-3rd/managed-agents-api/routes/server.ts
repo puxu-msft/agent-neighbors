@@ -7,7 +7,7 @@ import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
 import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
-import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic } from "../core/skills";
+import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic, MA_SKILL_MAX_BYTES_DEFAULT } from "../core/skills";
 import { parseSkillUpload, type UploadFile, type SkillVersionObj } from "../core/skills-store";
 import { ApiError } from "../core/errors";
 import { zipSync } from "fflate";
@@ -90,7 +90,15 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
 // (e.g. "myskill/scripts/x.py") — exactly what `parseSkillUpload` re-derives `directory`/relPaths from.
 // `display_title` (a scalar string field) rides alongside the files. String parts under `files[]` are ignored.
 async function readSkillUpload(req: Request): Promise<{ files: UploadFile[]; displayTitle: string | null }> {
-  const form = await req.formData();
+  // A malformed multipart body makes `req.formData()` throw — map it to a loud 400 (the route's try/catch
+  // turns this ApiError into ERR) rather than letting it bubble to the top-level 500 (the SDK always sends a
+  // well-formed body, but a raw client must not get a 500 for a bad upload). never-swallow-errors.
+  let form;
+  try {
+    form = await req.formData();
+  } catch {
+    throw new ApiError(400, "invalid_request_error", "skills upload: malformed multipart body");
+  }
   const files: UploadFile[] = [];
   for (const entry of form.getAll("files[]")) {
     if (typeof entry === "string") continue;
@@ -252,6 +260,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // /mcp gets a LARGER body cap than /v1: a later-phase spawn_peer tool carries a big
     // system_prompt/config in its JSON-RPC params. Default 4 MiB, override MA_MCP_MAX_BODY_BYTES.
     mcpBodyBytes: lim(process.env.MA_MCP_MAX_BODY_BYTES, 4 * 1_048_576),
+    // The /v1/skills upload POSTs carry a whole skill tree (SKILL.md + binary scripts/assets), so the 1 MiB
+    // /v1 default 413s a real skill. Give them their own cap, defaulted to the materialize copy-bound
+    // (MA_SKILL_MAX_BYTES) so "accepted at upload" ⇒ "materializable at spawn"; override MA_SKILLS_BODY_BYTES.
+    skillsBodyBytes: lim(process.env.MA_SKILLS_BODY_BYTES, MA_SKILL_MAX_BYTES_DEFAULT),
     eventBatch: lim(process.env.MA_MAX_EVENT_BATCH, 256),
     maxSessions: lim(process.env.MA_MAX_SESSIONS, 1000),
     maxSse: lim(process.env.MA_MAX_SSE, 1000),
@@ -1191,10 +1203,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Body-size guard: reject oversized payloads up front (cheap, by content-length) so a hostile
     // body never gets buffered into memory. A guard, not a guarantee — an absent or chunked
     // content-length intentionally falls through to normal buffering. Bodyless methods are exempt.
-    // /mcp uses its own larger cap (a later-phase spawn_peer carries a big config).
+    // /mcp uses its own larger cap (a later-phase spawn_peer carries a big config); the /v1/skills upload
+    // POSTs (create + add-version) use the skills cap (a real skill tree with binary assets exceeds 1 MiB).
     if (m !== "GET" && m !== "HEAD") {
       const cl = Number(req.headers.get("content-length"));
-      const cap = p === MCP_PATH ? LIMITS.mcpBodyBytes : LIMITS.bodyBytes;
+      const isSkillUpload = p === "/v1/skills" || /^\/v1\/skills\/[^/]+\/versions$/.test(p);
+      const cap = p === MCP_PATH ? LIMITS.mcpBodyBytes : isSkillUpload ? LIMITS.skillsBodyBytes : LIMITS.bodyBytes;
       if (Number.isFinite(cl) && cl > cap) return ERR(413, "invalid_request_error", `request body exceeds ${cap} bytes`);
     }
 
