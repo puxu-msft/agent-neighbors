@@ -1612,7 +1612,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         const obj = store.getSession(sessionId);
         if (obj) {
           const reconciled = reconcileClaudeSessionId(obj, p.session_id);
-          if (reconciled !== obj) { obj.metadata = reconciled.metadata; store.putSession(obj); } // in-place on the shared ref
+          if (reconciled !== obj) {
+            obj.metadata = reconciled.metadata; store.putSession(obj); // in-place on the shared ref
+            // A load-bearing identity event (BP6's mesh cross-check reads this sid) — log the first-write so a
+            // later cross-check failure is diagnosable (did reconcile fire, with what sid?). Fires once (guarded).
+            log.info("session.reconcile_sid", { sessionId, claude_session_id: p.session_id });
+          }
         }
         break; // first init in the batch wins
       }

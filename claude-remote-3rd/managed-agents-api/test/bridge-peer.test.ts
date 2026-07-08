@@ -194,7 +194,7 @@ test("BP9: a bridge worker's system/init session_id reconciles into ma:runtime.c
   });
 }, 15000);
 
-test("a bridge session whose worker never emits system/init keeps claude_session_id null", async () => {
+test("a bridge session never invents a claude_session_id from a non-init / malformed worker batch (keeps null)", async () => {
   await withConfigMode("inherit", async () => {
     const engine = spyEngine();
     const { app, server, base } = await startBackend("b-noinit", { engine });
@@ -202,10 +202,17 @@ test("a bridge session whose worker never emits system/init keeps claude_session
     try {
       const out = await callJson(client, "spawn_peer", { backend: "bridge" });
       const id = out.session_id as string;
-      // A non-init worker batch (e.g. an assistant chunk) must NOT invent a claude sid.
+      const readSid = () => JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string).claude_session_id;
+      // (a) a non-system line (assistant chunk) — the `type==="system"` conjunct is false.
       app.ingestWorkerEvent(id, { events: [{ payload: { type: "assistant", message: { content: [] } } as any }] });
-      const rt = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string);
-      expect(rt.claude_session_id).toBeNull();
+      expect(readSid()).toBeNull();
+      // (b) a `system` line with a NON-init subtype — the `subtype==="init"` conjunct is false.
+      app.ingestWorkerEvent(id, { events: [{ payload: { type: "system", subtype: "compact_boundary", session_id: "x" } as any }] });
+      expect(readSid()).toBeNull();
+      // (c) a `system/init` with a NON-string session_id — the `typeof session_id==="string"` conjunct is false;
+      //     it must be IGNORED (not crash, not write a bogus sid).
+      app.ingestWorkerEvent(id, { events: [{ payload: { type: "system", subtype: "init", session_id: 42 } as any }] });
+      expect(readSid()).toBeNull();
     } finally {
       await client.close();
       await app.shutdown();
