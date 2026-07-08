@@ -77,8 +77,9 @@ describe("fake-claude.mjs — graceful path (stdin EOF)", () => {
     const dumped = JSON.parse(fs.readFileSync(env.FAKE_CLAUDE_ENVDUMP, "utf8"));
     expect(dumped.FAKE_CLAUDE_TEST_SENTINEL).toBe("sentinel-value");
     // (5) pidfile == the actual child pid (for OS-level liveness probes later)
+    expect(child.pid).toBeDefined();
     const pid = Number(fs.readFileSync(env.FAKE_CLAUDE_PIDFILE, "utf8").trim());
-    expect(pid).toBe(child.pid);
+    expect(pid).toBe(child.pid!);
   });
 });
 
