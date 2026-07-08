@@ -12,6 +12,9 @@
 //       RC_HEARTBEAT_MS (default 10000 — must be shorter than the engine's lease/reclaim window)
 
 import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { spawnArgsFor, spawnEnvFor } from '../../ccr-ingress/src/spawn.mjs'
 
 const CONTROL = (process.env.RC_CONTROL_BASE || 'http://127.0.0.1:8787').replace(/\/$/, '')
@@ -28,15 +31,71 @@ function ingressBaseFromSdkUrl(sdkUrl) {
   }
 }
 
-export function spawnWorker(spawnFields) {
-  const { sessionId, sdkUrl, session_ingress_token, workerEpoch } = spawnFields
-  const args = spawnArgsFor({ sessionId, sdkUrl }) // ccr-ingress contract — flags only, no bin
-  const env = spawnEnvFor({ caPath: CA, token: session_ingress_token, epoch: workerEpoch, ingressBaseUrl: ingressBaseFromSdkUrl(sdkUrl) })
-  console.log(`[orchestrator] spawn worker session=${sessionId}: ${CLAUDE} ${args.join(' ')}`)
+// buildSpawnInvocation — the PURE builder that turns a `/work/poll` spawn descriptor into the exact
+// {bin, args, options:{cwd,env}, mcpConfigPath} we hand to spawn(). Splitting it out lets the argv/env/
+// options be asserted without launching a real `claude` (BP4/BP7 drift guard).
+//
+// A bridge PEER carries the ma-peers identity payload (spec §4.3: workerToken/mcpUrl/parent/treeId/
+// depth/cwd/configDir/permissionMode/mcpConfig); a BARE work item ({sessionId,sdkUrl,session_ingress_
+// token,workerEpoch,useCcrV2}) carries none. `workerToken` — the per-worker callback token — is the
+// load-bearing peer signal. Every identity-derived addition is gated on it, so a bare item produces the
+// byte-identical argv/env/options as before B (BP7). All arg/env building DELEGATES to the shared
+// ccr-ingress builders (no duplicated flag list — §4.4 drift guard).
+export function buildSpawnInvocation(spawnFields) {
+  const {
+    sessionId, sdkUrl, session_ingress_token, workerEpoch,
+    // identity payload (present only for a callback-capable bridge peer). treeId rides the item for
+    // ma-api-side ownership; it is NOT part of the worker's spawn env, so it is destructured but unused here.
+    workerToken, mcpUrl, parent, treeId, depth, cwd, configDir, permissionMode, mcpConfig,
+  } = spawnFields
+  const isPeer = workerToken !== undefined
+  void treeId
+
+  let identity, mcpConfigPath
+  if (isPeer) {
+    identity = { remoteSessionId: sessionId, mcpUrl, workerToken, parent, spawnDepth: depth }
+    if (mcpConfig !== undefined) {
+      // The ma-peers config rides on the item as CONTENT (JSON with ${VAR} placeholders — the token
+      // itself rides in the env, not the file). Materialize it to a per-spawn scratch file on the
+      // worker's host; cleanupSpawnInvocation unlinks it when the child exits (MINOR-8, no leak).
+      const dir = mkdtempSync(join(tmpdir(), 'rc-orch-mcp-'))
+      mcpConfigPath = join(dir, 'ma-peers.json')
+      writeFileSync(mcpConfigPath, typeof mcpConfig === 'string' ? mcpConfig : JSON.stringify(mcpConfig))
+    }
+  }
+
+  const args = spawnArgsFor({ sessionId, sdkUrl, mcpConfigPath, permissionMode: isPeer ? permissionMode : undefined }) // ccr-ingress contract — flags only, no bin
+  const env = spawnEnvFor({
+    caPath: CA,
+    token: session_ingress_token,
+    epoch: workerEpoch,
+    ingressBaseUrl: ingressBaseFromSdkUrl(sdkUrl),
+    configDir: isPeer ? configDir : undefined, // isolated CLAUDE_CONFIG_DIR for the peer (§4.1a)
+    identity, // undefined for a bare item → no S5 identity env, keeps ccr-poc-test default (BP7)
+  })
+  return { bin: CLAUDE, args, options: { cwd: isPeer ? cwd : undefined, env }, mcpConfigPath } // cwd = C2's landing (undefined for bare → inherit, byte-unchanged)
+}
+
+// cleanupSpawnInvocation — unlink the per-spawn ma-peers scratch file (+ its temp dir). Wired into the
+// child's 'exit'/'error' handlers so no per-peer temp file leaks. No-op + safe for a bare invocation.
+export function cleanupSpawnInvocation({ mcpConfigPath }) {
+  if (!mcpConfigPath) return
+  try { rmSync(dirname(mcpConfigPath), { recursive: true, force: true }) } catch {}
+}
+
+// spawnWorker — build the invocation, launch it, and own the scratch-file cleanup on exit. `spawnFn` is
+// injectable (defaults to the real node:child_process spawn) so the wiring is testable without a real child.
+export function spawnWorker(spawnFields, { spawnFn = spawn } = {}) {
+  const { sessionId } = spawnFields
+  const inv = buildSpawnInvocation(spawnFields)
+  const { bin, args, options, mcpConfigPath } = inv
+  console.log(`[orchestrator] spawn worker session=${sessionId}: ${bin} ${args.join(' ')}`)
+  if (options.cwd) console.log(`[orchestrator]   cwd=${options.cwd}`)
+  if (mcpConfigPath) console.log(`[orchestrator]   --mcp-config scratch=${mcpConfigPath}`)
   if (CA) console.log(`[orchestrator]   NODE_EXTRA_CA_CERTS=${CA}`)
-  const child = spawn(CLAUDE, args, { env, stdio: ['pipe', 'inherit', 'inherit'] })
-  child.on('exit', (code) => console.log(`[orchestrator] worker session=${sessionId} exited code=${code}`))
-  child.on('error', (e) => console.error(`[orchestrator] worker spawn error: ${e.message}`))
+  const child = spawnFn(bin, args, { ...options, stdio: ['pipe', 'inherit', 'inherit'] })
+  child.on('exit', (code) => { console.log(`[orchestrator] worker session=${sessionId} exited code=${code}`); cleanupSpawnInvocation(inv) })
+  child.on('error', (e) => { console.error(`[orchestrator] worker spawn error: ${e.message}`); cleanupSpawnInvocation(inv) })
   return child
 }
 
