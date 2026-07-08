@@ -94,6 +94,49 @@ test("BP1/BP2: spawn_peer {backend:'bridge'} with an injected engine mints a cal
   });
 }, 15000);
 
+test("BP3: a callback-capable bridge dispatch enqueues the FULL ma-peers identity payload (token + mcpUrl + isolated configDir + bypass + placeholder mcp-config)", async () => {
+  await withConfigMode("inherit", async () => {
+    const engine = spyEngine();
+    const { app, server, base } = await startBackend("b-bridge-payload", { engine });
+    const { client } = await connect(base, "spawner");
+    try {
+      const out = await callJson(client, "spawn_peer", { backend: "bridge", cwd: "/tmp/ma-bridge-payload" });
+      const id = out.session_id as string;
+
+      // The fake engine captured the enqueued work item — the U2 handoff payload (BP3), field names matching
+      // rc-bridge's IDENTITY_FIELDS (engine/work.mjs) end-to-end.
+      expect(engine.items.length).toBe(1);
+      const item = engine.items[0]!;
+      expect(item.sessionId).toBe(id);
+      expect(typeof item.workerToken).toBe("string");
+      expect((item.workerToken as string).length).toBeGreaterThan(20); // a real >=128-bit token
+      expect(typeof item.mcpUrl).toBe("string");
+      expect(item.mcpUrl).toContain("http"); // the ma-api loopback /mcp base url
+      expect(item.parent).toBe("operator");
+      expect(typeof item.treeId).toBe("string");
+      expect(item.depth).toBe(0);
+      expect(item.cwd).toBe("/tmp/ma-bridge-payload");
+      expect(typeof item.configDir).toBe("string");
+      expect(item.configDir).toContain(id); // the id-keyed isolated dir
+      expect(item.permissionMode).toBe("bypassPermissions"); // NO allowlist CSV (bypass, not restrict — §4.4)
+      expect((item as any).allowedTools).toBeUndefined();
+
+      // mcpConfig = the ma-peers config CONTENT (JSON) with LITERAL placeholders — claude interpolates them
+      // from the child env; NO real token in the config (Role-4 / §4.3 Q1).
+      const mcpConfig = item.mcpConfig as any;
+      expect(mcpConfig.mcpServers["ma-peers"]).toBeDefined();
+      const cfgStr = JSON.stringify(mcpConfig);
+      expect(cfgStr).toContain("MA_MCP_URL");
+      expect(cfgStr).toContain("MA_MCP_WORKER_TOKEN");
+      expect(cfgStr).not.toContain(item.workerToken as string); // the real token never rides the config
+    } finally {
+      await client.close();
+      await app.shutdown();
+      server.stop(true);
+    }
+  });
+}, 15000);
+
 test("spawn_peer {backend:'bridge'} with NO injected engine is a clean denial — no session, no quota leak", async () => {
   const { app, server, base } = await startBackend("b-bridge-noengine"); // no engine
   const { client } = await connect(base, "spawner");
@@ -155,6 +198,14 @@ test("BP7: a /v1 bridge create (no sopts) is NON-callback — mints no worker to
     // no metadata → sess.metadata is {} → no "ma:runtime" key). Asserted DIRECTLY (not inside a guard).
     expect(app.mcp.workerTokens.size).toBe(0);
     expect(sess.metadata?.["ma:runtime"]).toBeUndefined();
+    // BP7 — the enqueued work item is BARE {id, sessionId}: no identity payload rides a non-callback bridge.
+    expect(engine.items.length).toBe(1);
+    const item = engine.items[0]!;
+    expect(item.sessionId).toBe(sess.id);
+    expect(item.workerToken).toBeUndefined();
+    expect(item.mcpConfig).toBeUndefined();
+    expect(item.configDir).toBeUndefined();
+    expect(item.permissionMode).toBeUndefined();
   } finally {
     await app.shutdown();
     server.stop(true);

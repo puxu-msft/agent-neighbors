@@ -1,6 +1,6 @@
 import { Store } from "../core/store";
 import { Session, type CustomToolDecl } from "../cloud-driver/session";
-import { createBridgeDriver } from "../bridge-driver";
+import { createBridgeDriver, type BridgeWorkItem } from "../bridge-driver";
 import { createCodexDriver, type CodexConnectionLike } from "../codex-driver";
 import { makeIdGen } from "../core/ids";
 import { buildClaudeArgv, type ClaudeConfig } from "../core/argv";
@@ -196,7 +196,7 @@ function resolveToolFlags(tools: unknown): { disallowedTools?: string[]; allowed
   return out;
 }
 
-export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; mcpBaseUrl?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: { id: string; sessionId: string }) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean; makePump?: (deps: { subscribersFor: (sid: string) => Set<Subscriber> | undefined; isRelay: (sid: string) => boolean }) => ReturnType<typeof makeReplicaPump> }) {
+export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir?: string; mcpBaseUrl?: string; customTools?: CustomToolDecl[]; engine?: { enqueueWork: (w: BridgeWorkItem) => unknown }; sendToWorker?: (sessionId: string, event: InboundEvent) => void | Promise<void>; codexConnection?: CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }; codexConnect?: () => Promise<CodexConnectionLike & { client?: { exitPromise?: Promise<unknown> }; close?: () => Promise<void> }>; redisEnabled?: boolean; makePump?: (deps: { subscribersFor: (sid: string) => Set<Subscriber> | undefined; isRelay: (sid: string) => boolean }) => ReturnType<typeof makeReplicaPump> }) {
   // `engine` is the rc-bridge engine consumed by the bridge-driver dispatch path (ADR-004);
   // when a session's environment is `bridge`-type, work is enqueued on it instead of spawning
   // an in-proc cloud-driver Session.
@@ -1037,12 +1037,32 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     if (envType === "bridge") {
       if (!opts.engine) return { ok: false, status: 400, type: "invalid_request_error", message: "bridge environment requires an injected rc-bridge engine" };
       const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
+      // S5 B (§4.3) — a CALLBACK-CAPABLE bridge peer rides the full ma-peers identity payload on its work item
+      // so rc-bridge's /work/poll (spawnFieldsFor) + the orchestrator thread it into the out-of-process
+      // worker's spawn (token + loopback mcp url + isolated config-dir + bypass + the ma-peers --mcp-config).
+      // Field names MUST match rc-bridge's IDENTITY_FIELDS end-to-end. `mcpConfig` is the CONTENT (JSON with
+      // literal ${VAR} placeholders — the orchestrator writes+unlinks a scratch file, §4.7); the real token
+      // NEVER rides the config (Role-4 — it's interpolated from MA_MCP_WORKER_TOKEN in the child env). A /v1
+      // non-callback bridge create passes NO identity → a bare {id, sessionId} item (BP7).
+      const identity = callbackCapable
+        ? {
+            workerToken,
+            mcpUrl: mcpBaseUrl,
+            parent,
+            treeId,
+            depth: peerDepth,
+            cwd: cfg.cwd,
+            configDir: workerConfigDir,
+            permissionMode: cfg.permission_mode ?? "bypassPermissions",
+            mcpConfig: buildMcpConfig(agentSnapshot.mcp_servers, true)?.json,
+          }
+        : undefined;
       // If the enqueue throws (e.g. a redis RPUSH failure) BEFORE the session goes live, revoke the just-
       // minted callback token so it can't orphan in the registry with no session to ever hit onSessionTerminal
       // (a bridge peer has no in-proc Session teardown to revoke it). Then rethrow — spawn_peer's catch rolls
       // back the quota reservation. No-op when no token was minted (a /v1 non-callback bridge create).
       try {
-        await driver.start({ sessionId: id }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
+        await driver.start({ sessionId: id, identity }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
       } catch (e) {
         if (workerToken) mcpFace.workerTokens.revoke(id);
         throw e;

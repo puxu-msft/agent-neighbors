@@ -12,9 +12,28 @@
 import type { MaEvent, PartialMaEvent, ClaudeLine, InboundEvent } from "../core/types";
 import { claudeToMa } from "../cloud-driver/translate";
 
+// The canonical ma-peers identity payload a CALLBACK-CAPABLE bridge peer rides on its work item (spec §4.3).
+// Field names MUST match rc-bridge's IDENTITY_FIELDS (engine/work.mjs) EXACTLY — they travel opaquely through
+// the work queue and are lifted whole at /work/poll → orchestrator (gap 4: no truncation). `mcpConfig` is the
+// ma-peers config CONTENT (JSON with literal ${VAR} placeholders — the orchestrator writes+unlinks a scratch
+// file; §4.7); `workerToken` is the ma-peers callback Bearer (orthogonal to the data-plane ingress token the
+// control plane self-mints). Absent for a /v1 non-callback bridge create (→ a bare {id, sessionId} item, BP7).
+export type BridgeWorkIdentity = {
+  workerToken?: string;
+  mcpUrl?: string;
+  parent?: string;
+  treeId?: string;
+  depth?: number;
+  cwd?: string;
+  configDir?: string;
+  permissionMode?: string;
+  mcpConfig?: unknown;
+};
+export type BridgeWorkItem = { id: string; sessionId: string } & BridgeWorkIdentity;
+
 // enqueueWork may be sync (memory backend) or async (redis backend); the return value (item id) is
 // unused here. start() awaits it so a redis enqueue completes before status_running is emitted.
-type Engine = { enqueueWork: (w: { id: string; sessionId: string }) => unknown };
+type Engine = { enqueueWork: (w: BridgeWorkItem) => unknown };
 type WorkerBatch = { events?: Array<{ payload?: ClaudeLine }> };
 
 export function createBridgeDriver(opts: {
@@ -31,8 +50,13 @@ export function createBridgeDriver(opts: {
     opts.onEvent({ id: opts.idGen ? opts.idGen("sevt") : "sevt_0", processed_at: opts.now ? opts.now() : null, ...partial });
   };
   return {
-    async start({ sessionId }: { sessionId: string }): Promise<void> {
-      await opts.engine.enqueueWork({ id: `work_${sessionId}`, sessionId });
+    async start({ sessionId, identity }: { sessionId: string; identity?: BridgeWorkIdentity }): Promise<void> {
+      // A callback-capable bridge peer rides the full ma-peers identity payload on its work item (§4.3); a
+      // /v1 non-callback create passes no identity → a bare {id, sessionId} item (BP7). Spread only DEFINED
+      // fields so a bare item stays byte-identical (undefined keys are dropped by the spread of a filtered obj).
+      const extra: BridgeWorkIdentity = {};
+      if (identity) for (const [k, v] of Object.entries(identity)) if (v !== undefined) (extra as Record<string, unknown>)[k] = v;
+      await opts.engine.enqueueWork({ id: `work_${sessionId}`, sessionId, ...extra });
       emit({ type: "session.status_running" });
     },
     // The "send" side, symmetric to handleWorkerEvent's receive: forward an inbound MA event to the
