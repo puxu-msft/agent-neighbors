@@ -55,7 +55,7 @@ The north star forbids shipping *a* subset silently. This ledger enumerates **ev
 | agent `model` → `--model`, `--fallback-model` | **WIRE** | S3 |
 | agent `system` → `--append-system-prompt` | **WIRE** | S3 |
 | agent `mcp_servers` → `--mcp-config` (stdio·http·sse), `--strict-mcp-config` | **WIRE** | S3 |
-| agent `skills` | **WIRE** | S3 |
+| agent `skills` | **DONE** ([ADR-040](../decisions/2026-07-08-ma-native-a-skills-materialization.md)) | A (config-dir materialization + `/v1/skills` Skills API; was deferred by S3/ADR-036) |
 | plugins (`CLAUDE_CONFIG_DIR` inheritance + explicit) | **WIRE** | S3 |
 | **agent `tools`** (carried at [`server.ts:377`](../../managed-agents-api/routes/server.ts#L377), ignored today) → `--allowedTools` / `--disallowedTools` | **WIRE** | **S3** (was missing — same "carried-but-ignored" class as model/system) |
 | `--permission-mode` / `--dangerously-skip-permissions` | **WIRE** | **S3** (permissive-default posture makes this natural; today only `--permission-prompt-tool stdio` gate wire exists) |
