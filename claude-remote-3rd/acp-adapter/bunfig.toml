@@ -19,5 +19,11 @@ coverageThreshold = 0.8
 # exporters) — same subprocess/socket nature as listen.ts; validated by the fake-
 # collector integration test, not in-process line coverage. The testable telemetry
 # logic (buffer, whitelist, config, record-build, pipeline, assembly) stays covered.
-coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts", "src/pipeline/otel-sink.ts", "src/pipeline/http-sink.ts"]
+# src/shim/main.ts is the Form-B standalone bin host: its bulk (spawn, stdin/stdout
+# taps, signal forwarding, child reaping) runs IN THE SPAWNED BIN — out-of-process,
+# invisible to in-process coverage — and is validated end-to-end by the 3-layer
+# subprocess integration test (test → built bin → fake-claude: passthrough, env
+# sanitize, CAPTURE warning, PATH resolution, both orphan-reap paths). Its pure
+# helpers (resolveReal/sanitizeChildEnv) are unit-tested in-process.
+coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts", "src/pipeline/otel-sink.ts", "src/pipeline/http-sink.ts", "src/shim/main.ts"]
 coverageReporter = ["text"]

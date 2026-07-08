@@ -4,12 +4,14 @@
   "description": "A forked, more-faithful Agent Client Protocol (ACP) agent for Claude — surfaces cost/usage/events the stock adapter drops, while staying neutral-client compatible via _meta.claudeCode. Runs on Bun.",
   "type": "module",
   "bin": {
-    "claude-acp": "src/index.ts"
+    "claude-acp": "src/index.ts",
+    "claude-acp-shim": "bin/claude-acp-shim"
   },
   "main": "src/lib.ts",
   "types": "src/lib.ts",
   "files": [
     "src/",
+    "bin/",
     "README.md",
     "LICENSE",
     "NOTICE"

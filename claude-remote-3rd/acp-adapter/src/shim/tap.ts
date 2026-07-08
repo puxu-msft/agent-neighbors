@@ -28,10 +28,14 @@ import { intercept } from "./intercept.ts";
 import { buildRecord } from "./record.ts";
 import type { ShimFrameSink } from "./sink.ts";
 
-/** The passive tap stream, exposing a running count of caught decoration failures (§8). */
+/** The passive tap stream, exposing a running count of caught decoration failures (§8)
+ *  and a `done` promise that settles when the underlying pipeline has fully drained
+ *  (both ends finished/closed or errored) — the host awaits it to flush before exit. */
 export interface TapStream extends Readable {
   /** Number of frames whose decoration threw and was swallowed (fail-open, §8). */
   errorCount: number;
+  /** Resolves when `pipeline(src, tap, dst)` completes (drain fence for the host). */
+  done: Promise<void>;
 }
 
 /** Per-direction tap options. `seq` is the caller-owned monotonic sequence source so both
@@ -125,9 +129,12 @@ export function tapStream(
 
   // `pipeline(src, tap, dst)` forwards data with backpressure AND ends `dst` when `src`
   // ends (the §6b EOF linchpin) while wiring error-propagation/teardown across all three.
-  // Errors are swallowed here: a broken pipe must not throw an unhandled rejection; the
-  // host owns process-level exit on child death (§9.5).
-  pipeline(src, tap, dst, () => {});
+  // Errors are swallowed into `done` (resolved, never rejected): a broken pipe must not
+  // throw an unhandled rejection; the host owns process-level exit on child death (§9.5) and
+  // awaits `done` only as a drain fence (e.g. to flush stdout before exit).
+  tap.done = new Promise<void>((resolve) => {
+    pipeline(src, tap, dst, () => resolve());
+  });
 
   return tap;
 }

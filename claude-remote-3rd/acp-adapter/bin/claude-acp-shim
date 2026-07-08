@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+/**
+ * Form-B standalone shim bin — the `CLAUDE_CODE_EXECUTABLE` entry point. The claude-agent-
+ * SDK launches THIS in place of `claude`; it taps the stream-json wire and forwards to the
+ * real `claude` (see {@link file://../src/shim/main.ts}). Runtime-agnostic (node + bun): the
+ * SDK runs it under its own runtime and the shebang is advisory only (§11).
+ *
+ * It is a razor-thin adapter: hand the SDK argv and the process env to `runStandalone`,
+ * then exit with the child's code. All logic lives in `main.ts` (tested there).
+ */
+import { runStandalone } from "../src/shim/main.ts";
+
+runStandalone(process.argv.slice(2), process.env).then(
+  (code) => process.exit(code),
+  (err) => {
+    process.stderr.write(`[claude-acp-shim] FATAL: ${String(err)}\n`);
+    process.exit(1);
+  },
+);
