@@ -3,6 +3,14 @@
 
 **Status:** Accepted (2026-07-08, two review rounds + closure — [review-01](2026-07-08-ma-native-b-rc-bridge-peer-plan-review-01.md); exec kickoff: [exec-kickoff](2026-07-08-ma-native-b-rc-bridge-peer-exec-kickoff.md)).
 
+## Implementation progress (2026-07-08) / 实施进度
+- **Phase 1 — DONE + reviewed CLOSED.** Task 1.1 `802dfa5` (ccr-ingress shared builders carry identity env + `--mcp-config` + `--permission-mode`, guarded). Task-reviewer empirically verified byte-invariance, depth-0 safety, spec-compliance (no allowlist).
+- **Phase 2 — DONE (formal review folded into closeout).** Task 2.1 `51e0a02` (`spawnFieldsFor` + `/work/poll` forward the full 9-field identity payload via an `IDENTITY_FIELDS` allowlist; selfcheck 19/19 self-verified clean after killing a leaked port-8799 server). Task 2.2 `468b24b` (orchestrator `spawnWorker` → `buildSpawnInvocation` delegates to the shared builders, writes+unlinks the ma-peers scratch config on exit/error, lands C2's cwd; BP7 bare-invariance asserted through the real `spawnWorker`; selfcheck 19/19 + spawn-contract 6/6 clean). Both Phase-2 tasks' formal task-review is deferred to the **whole-branch closeout review** (Task 2.1 was independently selfcheck-verified clean by the driver).
+- **Phase 3 — NEXT.** ma-api dispatch (Tasks 3.0+3.1, 3.2, 3.3, 3.4). ⚠️ Coordinate `routes/server.ts` with peer A (skills) before starting — the A-coordination gate below.
+- **Phase 4 — pending** (billed BP5/BP6/BP10). **Closeout — pending.**
+
+> **Footgun learned (record for Phase 3-4 implementers):** `rc-bridge`'s `test-selfcheck.mjs` + scenarios spawn `api/bin.mjs` http servers on FIXED ports 8799/8801 that can OUTLIVE the harness (SIGTERM race) and strand the port → the NEXT selfcheck run shows phantom Tier-3 failures. Before trusting a selfcheck verdict: `ss -tlnp | grep -E '8799|8801'`, kill any leaked `api/bin.mjs`, re-run. Don't dismiss failures as "flaky" without a genuinely clean run (verifying-authoritative-claims).
+
 Executes the Accepted spec [`../specs/2026-07-08-ma-native-b-rc-bridge-peer.md`](../specs/2026-07-08-ma-native-b-rc-bridge-peer.md) (BP1–BP10) subagent-driven. Paths span THREE components: [`ccr-ingress/`](../../ccr-ingress/), [`rc-bridge/`](../../rc-bridge/), [`managed-agents-api/`](../../managed-agents-api/). Shared-worktree git: **pathspec-only** commits (`git add -- <paths>`, `-m` before `--`), never `-A`/`-am`/`reset --hard`/`clean`/`restore`/bare `stash -u`; verify each commit's staged set with `git diff --cached --name-status`.
 
 ## Ordering principle — test the lower member first
