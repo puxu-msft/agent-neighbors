@@ -70,6 +70,10 @@ exp/                             preserved PoCs (re-runnable; not shipped) — e
 
 ## Usage / 用法
 
+> **Full usage guide → [`docs/guide/`](docs/guide/README.md)** — categorized how-to for every deployment shape (agent/server), backend (Local-SDK/Managed-Agents), feature (web search, below-SDK tap, telemetry, steering/rewind), plus a complete [`CLAUDE_ACP_*` configuration reference](docs/guide/configuration.md). This section is the quickstart; the guide is the depth.
+>
+> **完整用法指南 → [`docs/guide/`](docs/guide/README.md)** — 按类别介绍每种部署形态、后端、特性,以及完整的[`CLAUDE_ACP_*` 配置参考](docs/guide/configuration.md)。本节是快速上手,指南是细节。
+
 Run the agent (a stdio ACP agent over Bun):
 
 运行智能体（一个跑在 Bun 上的 stdio ACP 智能体）：
@@ -107,7 +111,7 @@ Clients connect with the SDK's own transports — `createWebSocketStream("ws://�
 | `CLAUDE_ACP_PORT` | — | TCP port (required in server mode) |
 | `CLAUDE_ACP_AUTH_TOKEN` | — | bearer token required on every connection; checked at the entry **before** the SDK. Server mode **fails closed** without it |
 | `CLAUDE_ACP_ALLOW_NO_AUTH` | `0` | set `1` to run with NO token on a trusted loopback network (escape hatch; an unauthenticated port drives real `claude` tool execution) |
-| `CLAUDE_ACP_ALLOWED_ORIGINS` | — | comma-separated `Origin`/`Host` allowlist (defeats DNS-rebinding / a malicious web page POSTing to `localhost`) |
+| `CLAUDE_ACP_ALLOWED_ORIGINS` | — | comma-separated `Origin` allowlist — Host is captured but **not yet enforced** (defeats DNS-rebinding / a malicious web page POSTing to `localhost`) |
 | `CLAUDE_ACP_MAX_SESSIONS` | `8` | global ceiling on concurrent `claude` subprocesses across all connections; at capacity an idle session is LRU-evicted |
 | `CLAUDE_ACP_SESSION_IDLE_TTL_MS` | `1800000` (30 min) | tear down a session idle this long, reclaiming its subprocess (`0` disables). A reconnecting client re-materialises state via `session/load` |
 | `CLAUDE_ACP_SESSION_CONFIG_DIR_BASE` | — | per-session `CLAUDE_CONFIG_DIR` isolation: `<base>/<sessionId>` (history/auth/transcripts isolated between sessions) |
@@ -119,7 +123,7 @@ Clients connect with the SDK's own transports — `createWebSocketStream("ws://�
 | `CLAUDE_ACP_TELEMETRY_ALLOW_INSECURE` | `0` | set `1` to permit a cleartext `http://` sink endpoint on a trusted network |
 | `CLAUDE_ACP_TELEMETRY_BUFFER_MAX` | `1000` | ring-buffer cap; on overflow the oldest record is dropped + counted (fail-open — a dead collector never blocks a turn) |
 
-**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin`/`Host` allowlist · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server-design.md`](docs/ws-http-server-design.md); phased plan + as-built: [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars above): [`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md).
+**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin` allowlist (Host captured but not yet enforced) · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server-design.md`](docs/ws-http-server-design.md); phased plan + as-built: [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars above): [`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md).
 
 **安全态势：** 默认绑定回环 · 强制 bearer（fail-closed） · `Origin`/`Host` 白名单 · TLS 交给反向代理（唯因默认回环才安全） · 客户端设置的 `_meta.claudeCode.options` 特权字段（`env`/`hooks`/`mcpServers`）在服务器模式下被忽略。**生命周期：** 每条连接拥有自己的会话（连接关闭即销毁）；全局子进程上限配合空闲驱逐限制进程数；按 `sessionId` 的单属主锁防止两条连接把同一份 transcript 恢复成两个子进程；**重连** = 一条新连接 + `session/load`（状态从磁盘上的 transcript 回放）。设计 + 原理：[`docs/ws-http-server-design.md`](docs/ws-http-server-design.md)；分阶段计划 + as-built：[`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md)。治理遥测（上表的 `CLAUDE_ACP_TELEMETRY*` 变量）：[`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md)。
 
