@@ -81,27 +81,31 @@ function parseLastEventId(req: Request, url: URL): number | undefined {
 }
 
 
-// Parse ?limit/?page defensively: a malformed/negative value falls back to a sane default
-// instead of NaN (which would slice to an empty page). limit is also capped.
+// Parse ?limit/?page defensively. `?limit` is a number (malformed/negative → the route default; capped at
+// MAX_LIMIT). `?page` is now the OPAQUE id CURSOR (W4 — was a numeric offset): the id of the last item the
+// prior page returned, echoed back by the SDK's PageCursor. Absent/empty → undefined (from the start). Any
+// non-empty string is a valid cursor (an unknown id simply matches nothing after it) — no numeric coercion.
 const MAX_LIMIT = 1000;
-function paging(url: URL, defLimit: number): { limit: number; page: number } {
+function paging(url: URL, defLimit: number): { limit: number; afterId?: string } {
   const limit = Math.floor(Number(url.searchParams.get("limit")));
-  const page = Math.floor(Number(url.searchParams.get("page")));
+  const page = url.searchParams.get("page");
   return {
     limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, MAX_LIMIT) : defLimit,
-    page: Number.isFinite(page) && page > 0 ? page : 0,
+    afterId: page != null && page !== "" ? page : undefined,
   };
 }
 
 // Wrap a paged slice into the SDK `PageCursor` envelope `{ data, next_page }` (core/pagination.d.ts
-// `PageCursorResponse`). `next_page` is the OPAQUE cursor the SDK echoes back as `?page=` — we encode it as
-// the NEXT page index (the `paging()` helper parses `?page` as that same numeric offset, so it round-trips).
-// Emit a cursor iff the slice FILLED the page (length === limit ⇒ maybe more); a short/empty slice ⇒ null
-// (last page). Infinite-loop-proof: the SDK `PageCursor` stops on `next_page===null` OR an empty page
+// `PageCursorResponse`). `next_page` is the OPAQUE cursor the SDK echoes back as `?page=` — W4 encodes it as
+// the LAST returned item's `id` (a stable VALUE cursor; the store returns items with `id > ?page`), retiring
+// the prior NEXT-PAGE-INDEX encoding that skipped/duplicated rows under concurrent insert/delete. Emit a
+// cursor iff the slice FILLED the page (length === limit ⇒ maybe more); a short/empty slice ⇒ null (last
+// page). Infinite-loop-proof: the SDK `PageCursor` stops on `next_page===null` OR an empty page
 // (`pagination.mjs` hasNextPage() is false on `!items.length`), so an over-emitted cursor at an exact-multiple
-// boundary costs at most one wasted fetch. Applied identically at all five GET list routes.
-function listEnvelope<T>(items: T[], page: number, limit: number): { data: T[]; next_page: string | null } {
-  return { data: items, next_page: items.length === limit ? String(page + 1) : null };
+// boundary costs at most one wasted fetch. Applied identically at all five GET list routes (every item type
+// carries an `id`: agents/sessions/events/skills all have one, versionWire projects one).
+function listEnvelope<T extends { id: string }>(items: T[], limit: number): { data: T[]; next_page: string | null } {
+  return { data: items, next_page: items.length === limit ? items[items.length - 1]!.id : null };
 }
 
 // Normalize a multipart skills upload (Bun `req.formData()`) into `parseSkillUpload`'s `UploadFile[]` shape.
@@ -300,7 +304,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // `limit` rows) — a caller's owned session past store-row 1000 stays listable.
   const mcpFace = buildMcpFace({
     listSessions: ({ status, limit, page, filter }) => {
-      const all = store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 });
+      const all = store.listSessions({ limit: Number.MAX_SAFE_INTEGER });
       const filtered = status ? all.filter((s) => s.status === status) : all;
       const scoped = filter ? filtered.filter(filter) : filtered;
       const l = Number.isFinite(limit) && (limit as number) > 0 ? Math.min(limit as number, MAX_LIMIT) : 100;
@@ -464,7 +468,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   const sweepHibernated = (): void => {
     const ttl = hibernateTtlMs();
     const nowMs = Date.now();
-    for (const s of store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 })) {
+    for (const s of store.listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
       if (s.status === "terminated") continue;
       const rt = readRuntime(s);
       if (!rt.hibernated || !rt.hibernated_at) continue; // only hibernated sessions are TTL-swept
@@ -1288,7 +1292,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     if (m === "GET" && p === "/v1/agents") {
       const pg = paging(url, 100);
-      return Response.json(listEnvelope(store.listAgents(pg), pg.page, pg.limit));
+      return Response.json(listEnvelope(store.listAgents(pg), pg.limit));
     }
 
     if (m === "POST" && p === "/v1/environments") {
@@ -1318,7 +1322,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     if (m === "GET" && p === "/v1/sessions") {
       const pg = paging(url, 100);
-      return Response.json(listEnvelope(store.listSessions(pg), pg.page, pg.limit));
+      return Response.json(listEnvelope(store.listSessions(pg), pg.limit));
     }
 
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/archive$/);
@@ -1436,7 +1440,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "GET" && mm) {
       const pg = paging(url, 1000);
-      return Response.json(listEnvelope(store.listEvents(mm[1], pg), pg.page, pg.limit));
+      return Response.json(listEnvelope(store.listEvents(mm[1], pg), pg.limit));
     }
 
     // ─────────────── Skills API (SDK `skills-2025-10-02`) — Task 2.2 ───────────────
@@ -1463,7 +1467,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
 
     if (m === "GET" && p === "/v1/skills") {
       const pg = paging(url, 100);
-      return Response.json(listEnvelope(store.skills.listSkills(pg), pg.page, pg.limit));
+      return Response.json(listEnvelope(store.skills.listSkills(pg), pg.limit));
     }
 
     // Version DOWNLOAD (the SDK's `versions.download` — a distinct `/content` path, NOT the metadata route):
@@ -1505,12 +1509,12 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     }
     if (m === "GET" && mm) {
       if (!store.skills.getSkill(mm[1])) return ERR(404, "not_found_error", "skill not found");
-      // Was: returned ALL versions unpaged. W2 adds `paging()` + slice (same LIMIT/OFFSET semantics as the
-      // store lists) so this route pages identically and returns the SDK PageCursor `{ data, next_page }`.
+      // W4: id-cursor page (was a W2 offset slice). The store filters `version.id > ?page` in id order and
+      // takes `limit`; versionWire preserves the id so next_page = the last version's id — same PageCursor
+      // envelope as the other four routes, now stable under concurrent version add/delete.
       const pg = paging(url, 100);
-      const all = store.skills.listSkillVersions(mm[1]).map(versionWire);
-      const slice = all.slice(pg.page * pg.limit, pg.page * pg.limit + pg.limit);
-      return Response.json(listEnvelope(slice, pg.page, pg.limit));
+      const items = store.skills.listSkillVersions(mm[1], pg).map(versionWire);
+      return Response.json(listEnvelope(items, pg.limit));
     }
 
     // Skill retrieve / delete: /v1/skills/{id}

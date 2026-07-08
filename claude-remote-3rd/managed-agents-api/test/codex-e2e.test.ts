@@ -32,12 +32,12 @@ test.if(BILLED)("real codex turn through MA HTTP surfaces an agent.message", asy
     let got = "";
     for (let i = 0; i < 300; i++) {
       await new Promise((r) => setTimeout(r, 500));
-      const evs = app.store.listEvents(session.id, { limit: 200, page: 0 });
+      const evs = app.store.listEvents(session.id, { limit: 200 });
       const msg = evs.find((e: any) => e.type === "agent.message");
       if (msg) { got = (msg as any).content?.map((b: any) => b.text ?? "").join("") ?? ""; break; }
       const idle = evs.some((e: any) => e.type === "session.status_idle" && e.stop_reason?.type === "end_turn");
       if (idle) { // turn ended; grab any message that landed with it
-        const m2 = app.store.listEvents(session.id, { limit: 200, page: 0 }).find((e: any) => e.type === "agent.message");
+        const m2 = app.store.listEvents(session.id, { limit: 200 }).find((e: any) => e.type === "agent.message");
         got = (m2 as any)?.content?.map((b: any) => b.text ?? "").join("") ?? "";
         break;
       }

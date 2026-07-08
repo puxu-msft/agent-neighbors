@@ -105,13 +105,13 @@ test("deleteSkill cascades its versions", () => {
   expect(s.skills.deleteSkill("skill_1")).toBe(false); // idempotent — already gone
 });
 
-test("listSkills paginates in insertion order", () => {
+test("listSkills paginates by the id cursor in insertion order", () => {
   const s = new Store();
   s.skills.putSkill(mkSkill("skill_a"));
   s.skills.putSkill(mkSkill("skill_b"));
   s.skills.putSkill(mkSkill("skill_c"));
-  expect(s.skills.listSkills({ limit: 10, page: 0 }).map((x) => x.id)).toEqual(["skill_a", "skill_b", "skill_c"]);
-  expect(s.skills.listSkills({ limit: 2, page: 1 }).map((x) => x.id)).toEqual(["skill_c"]);
+  expect(s.skills.listSkills({ limit: 10 }).map((x) => x.id)).toEqual(["skill_a", "skill_b", "skill_c"]);
+  expect(s.skills.listSkills({ limit: 2, afterId: "skill_b" }).map((x) => x.id)).toEqual(["skill_c"]);
 });
 
 // ─────────────────────────── durable round-trip (real dataDir) ───────────────────────────

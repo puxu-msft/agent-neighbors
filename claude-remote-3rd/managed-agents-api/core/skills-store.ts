@@ -173,8 +173,13 @@ export class SkillsStore {
   getSkill(id: string): SkillObj | undefined {
     return this.skills.get(id);
   }
-  listSkills({ limit, page }: { limit: number; page: number }): SkillObj[] {
-    return [...this.skills.values()].slice(page * limit, page * limit + limit);
+  // Stable id-cursor page (W4 — see Store.listAgents). `afterId` = the last skill id a prior page returned
+  // (the opaque `?page=`); return the id-ordered skills with `id > afterId`, take `limit`. Insertion order
+  // (== id order, ULID-backed) makes it a shift-immune value-cursor. Absent cursor → from the start.
+  listSkills({ limit, afterId }: { limit: number; afterId?: string }): SkillObj[] {
+    const arr = [...this.skills.values()];
+    const from = afterId !== undefined ? arr.filter((s) => s.id > afterId) : arr;
+    return from.slice(0, Math.max(0, limit));
   }
   /** Delete a skill AND cascade its versions (both cache + durable). Returns whether the skill existed. */
   deleteSkill(id: string): boolean {
@@ -216,8 +221,15 @@ export class SkillsStore {
   getSkillVersion(skillId: string, version: string): SkillVersionObj | undefined {
     return (this.versions.get(skillId) ?? []).find((v) => v.version === version);
   }
-  listSkillVersions(skillId: string): SkillVersionObj[] {
-    return [...(this.versions.get(skillId) ?? [])];
+  // A skill's versions, newest last. `opts` OPTIONAL: omitted → ALL versions unpaged (internal/materialize
+  // callers). Supplied → a stable id-cursor page (W4): the version array is already in insertion == monotonic
+  // version-id order (`skv_<epoch-µs>`, equal-length ⇒ lexicographic == numeric), so filtering `id > afterId`
+  // then taking `limit` is a shift-immune value-cursor, uniform with the catalog routes. Absent cursor → start.
+  listSkillVersions(skillId: string, opts?: { limit: number; afterId?: string }): SkillVersionObj[] {
+    const arr = [...(this.versions.get(skillId) ?? [])];
+    if (!opts) return arr;
+    const from = opts.afterId !== undefined ? arr.filter((v) => v.id > opts.afterId!) : arr;
+    return from.slice(0, Math.max(0, opts.limit));
   }
   /** Delete one version. If it was the skill's `latest_version`, recompute it to the now-newest remaining
    *  version (or null when none remain). Returns whether the version existed. */

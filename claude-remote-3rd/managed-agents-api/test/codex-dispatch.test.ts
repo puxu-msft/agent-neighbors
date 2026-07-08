@@ -50,7 +50,7 @@ test("codex env dispatches to the codex driver, opens a thread, emits status_run
   const app = buildServer({ claudeArgv: [], codexConnection: connection });
   const { session } = await seed(app, { type: "codex" });
   expect(connection.threads.length).toBe(1);
-  const types = app.store.listEvents(session.id, { limit: 100, page: 0 }).map((e: any) => e.type);
+  const types = app.store.listEvents(session.id, { limit: 100 }).map((e: any) => e.type);
   expect(types).toContain("session.status_running");
 });
 
@@ -71,7 +71,7 @@ test("user.message → inject; assistant output → agent.message event", async 
   expect(connection.threads[0].lastInject).toBe("do it");
 
   connection.threads[0].emit({ kind: EVENT.MESSAGE, text: "done" });
-  const msgs = app.store.listEvents(session.id, { limit: 100, page: 0 }).filter((e: any) => e.type === "agent.message");
+  const msgs = app.store.listEvents(session.id, { limit: 100 }).filter((e: any) => e.type === "agent.message");
   expect(msgs.some((e: any) => e.content?.[0]?.text === "done")).toBe(true);
 });
 
@@ -83,7 +83,7 @@ test("gate round-trip over HTTP: REQUIRES_ACTION → requires_action idle → to
   s.gateAlive.add(42);
   s.emit({ kind: EVENT.REQUIRES_ACTION, gateId: 42, actionType: ACTION.APPROVAL, prompt: "?", raw: {} });
 
-  const evs = app.store.listEvents(session.id, { limit: 100, page: 0 });
+  const evs = app.store.listEvents(session.id, { limit: 100 });
   const idle = evs.find((e: any) => e.type === "session.status_idle" && e.stop_reason?.type === "requires_action");
   expect(idle).toBeTruthy();
   const maEventId = (idle as any).stop_reason.event_ids[0];
@@ -131,7 +131,7 @@ test("auto-restart: a session whose openThread resolves during a respawn does NO
 
   // the session must NOT be registered live on the dead conn — it 503s instead.
   expect(res.status).toBe(503);
-  const codexLive = [...(app as any).store.listSessions?.({ limit: 100, page: 0 }) ?? []];
+  const codexLive = [...(app as any).store.listSessions?.({ limit: 100 }) ?? []];
   void codexLive; // (store listing shape varies; the 503 + no-throw is the load-bearing assertion)
   await app.shutdown();
 });

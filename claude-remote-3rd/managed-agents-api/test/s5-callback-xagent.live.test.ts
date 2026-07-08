@@ -88,7 +88,7 @@ live(
       // AND tree_id inherited == workerTree. Its mere existence proves the worker's native MCP client actually
       // called back mcp__ma-peers__spawn_peer over /mcp (createSessionInternal recorded it under the worker's
       // resolved identity) — un-fakeable from the worker's side.
-      const all = app.store.listSessions({ limit: 1000, page: 0 });
+      const all = app.store.listSessions({ limit: 1000 });
       const subPeers = all.filter((s) => {
         const rt = readRuntime(s);
         return s.id !== workerId && rt.parent === workerId && rt.tree_id === workerTree;
@@ -110,7 +110,7 @@ live(
       }
     } finally {
       // Terminate the whole tree so no real claude child leaks (worker + any callback sub-peers).
-      for (const s of app.store.listSessions({ limit: 1000, page: 0 })) {
+      for (const s of app.store.listSessions({ limit: 1000 })) {
         try { await app.fetch(new Request(`${base}/v1/sessions/${s.id}/archive`, { method: "POST" })); } catch { /* best-effort */ }
       }
       try { await client.close(); } catch { /* best-effort */ }

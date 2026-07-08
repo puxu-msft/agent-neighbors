@@ -21,7 +21,7 @@ test("a bridge worker `result` ingested via ingestWorkerEvent surfaces as sessio
   // Feed the worker's terminal `result` batch back in (as the composition's ccr-ingress would).
   app.ingestWorkerEvent(session.id, { events: [{ payload: { type: "result", subtype: "success" } }] });
 
-  const types = app.store.listEvents(session.id, { limit: 1000, page: 0 }).map((e) => e.type);
+  const types = app.store.listEvents(session.id, { limit: 1000 }).map((e) => e.type);
   expect(types).toContain("session.status_running"); // emitted at start()
   expect(types).toContain("session.status_idle"); // surfaced from the worker result
   expect(app.store.getSession(session.id)?.status).toBe("idle"); // status transition recorded

@@ -76,7 +76,7 @@ test("Store persists envs, sessions, and events across a fresh instance", () => 
   const b = new Store(dir); // restart
   expect(b.getEnv("env_1")?.name).toBe("e");
   expect(b.getSession("session_1")?.environment_id).toBe("env_1");
-  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual(["sevt_0"]);
+  expect(b.listEvents("session_1", { limit: 1000 }).map((e) => e.id)).toEqual(["sevt_0"]);
 });
 
 test("buildServer with dataDir persists an agent across an API restart", async () => {

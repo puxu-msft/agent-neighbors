@@ -6,8 +6,9 @@ import type { SessionObj, SessionStatus } from "../core/types";
 // W2 — the FIVE GET list routes return the SDK `PageCursor` envelope `{ data, next_page: string|null }`
 // (core/pagination.d.ts `PageCursorResponse`). The KEYSTONE oracle stands up a real `@anthropic-ai/sdk`
 // client over loopback and auto-paginates `client.beta.skills.list({ limit })` / `.sessions.list({ limit })`:
-// the SDK's OWN `PageCursor` reads `next_page`, echoes it back as `?page=<n>`, and stops on null OR an empty
-// page. If ALL created items are yielded across MULTIPLE pages, the `next_page`→`?page` cursor genuinely
+// the SDK's OWN `PageCursor` reads `next_page`, echoes it back as `?page=<cursor>`, and stops on null OR an
+// empty page. `next_page` is now the last item's id (W4 stable id-cursor); the SDK treats it as opaque, so
+// the round-trip is unchanged. If ALL created items are yielded across MULTIPLE pages, the `next_page`→`?page`
 // round-trips through the real SDK paginator — a true independent oracle, not a self-consistent hand-rolled
 // encode↔decode. `/v1/agents` has NO SDK `.list()` (stub resource), so it's exercised by raw fetch for
 // INTERNAL-CONSISTENCY only (documented ma-only list; not SDK-verified).
@@ -67,7 +68,7 @@ test("W2 skills — the real SDK PageCursor auto-paginates ALL items across mult
   // exhaustion proves the cursor round-trips — if next_page didn't advance, we'd loop or miss items.
   for await (const skill of c.beta.skills.list({ limit: 2 })) seen.push((skill as any).id);
 
-  // ALL 3 created ids are yielded (crossing the 2-item page boundary ⇒ page1 was fetched via ?page=1).
+  // ALL 3 created ids are yielded (crossing the 2-item page boundary ⇒ page 2 was fetched via ?page=<id cursor>).
   for (const id of created) expect(seen).toContain(id);
   expect(seen.length).toBeGreaterThanOrEqual(3);
 });
@@ -101,13 +102,14 @@ test("W2 versions — /v1/skills/{id}/versions now pages + returns the PageCurso
     await c.beta.skills.versions.create(skill.id, { files: [await toFile(Buffer.from(SKILL_MD("ver-skill")), "ver-skill/SKILL.md")] });
   }
 
-  // Raw-fetch the envelope directly: page0 full (2 ⇒ next_page:'1'), page1 full (2 ⇒ next_page:'2'), page2 empty.
-  const p0 = await (await app.fetch(new Request(`http://x/v1/skills/${skill.id}/versions?limit=2&page=0`))).json();
+  // Raw-fetch the envelope directly: page0 full (2 ⇒ next_page = 2nd version's id), then page1 via that
+  // opaque id cursor (id > cursor ⇒ the next 2 ⇒ next_page = 4th version's id).
+  const p0 = await (await app.fetch(new Request(`http://x/v1/skills/${skill.id}/versions?limit=2`))).json();
   expect(p0.data.length).toBe(2);
-  expect(p0.next_page).toBe("1");
-  const p1 = await (await app.fetch(new Request(`http://x/v1/skills/${skill.id}/versions?limit=2&page=1`))).json();
+  expect(p0.next_page).toBe(p0.data[1].id); // last returned version id (not a page index)
+  const p1 = await (await app.fetch(new Request(`http://x/v1/skills/${skill.id}/versions?limit=2&page=${p0.next_page}`))).json();
   expect(p1.data.length).toBe(2);
-  expect(p1.next_page).toBe("2");
+  expect(p1.next_page).toBe(p1.data[1].id);
 
   // And through the real SDK paginator: ALL 4 versions yielded across pages.
   const seen: number[] = [];

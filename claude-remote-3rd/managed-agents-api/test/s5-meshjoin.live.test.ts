@@ -285,7 +285,7 @@ live(
     } finally {
       // Terminate the whole tree so no real claude child leaks.
       if (app) {
-        for (const s of app.store.listSessions({ limit: 1000, page: 0 })) {
+        for (const s of app.store.listSessions({ limit: 1000 })) {
           try {
             await app.fetch(new Request(`http://127.0.0.1:${server?.port}/v1/sessions/${s.id}/archive`, { method: "POST" }));
           } catch { /* best-effort */ }

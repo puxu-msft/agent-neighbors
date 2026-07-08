@@ -29,7 +29,7 @@ test("reconcile terminates an orphaned cloud session and records a terminal even
   reconcileOnBoot(s, recOpts);
   expect(s.getSession("session_1")?.status).toBe("terminated");
   expect(s.getSession("session_1")?.archived_at).not.toBeNull();
-  expect(s.listEvents("session_1", { limit: 10, page: 0 }).map((e) => e.type)).toContain("session.status_terminated");
+  expect(s.listEvents("session_1", { limit: 10 }).map((e) => e.type)).toContain("session.status_terminated");
 });
 
 test("reconcile leaves a bridge session untouched (lease-reclaim owns it)", () => {
@@ -38,7 +38,7 @@ test("reconcile leaves a bridge session untouched (lease-reclaim owns it)", () =
   seedSession(s, "session_b", "env_b", "running");
   reconcileOnBoot(s, recOpts);
   expect(s.getSession("session_b")?.status).toBe("running");
-  expect(s.listEvents("session_b", { limit: 10, page: 0 }).length).toBe(0);
+  expect(s.listEvents("session_b", { limit: 10 }).length).toBe(0);
 });
 
 test("reconcile terminates a session whose env is missing (safe default), never throws", () => {
@@ -53,7 +53,7 @@ test("reconcile skips already-terminated sessions (no duplicate terminal event)"
   seedEnv(s, "env_1", "cloud");
   seedSession(s, "session_t", "env_1", "terminated");
   reconcileOnBoot(s, recOpts);
-  expect(s.listEvents("session_t", { limit: 10, page: 0 }).length).toBe(0);
+  expect(s.listEvents("session_t", { limit: 10 }).length).toBe(0);
 });
 
 const jsonOf = (r: Response) => r.json() as Promise<any>;

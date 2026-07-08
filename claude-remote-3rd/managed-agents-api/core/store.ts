@@ -144,16 +144,31 @@ export class Store {
     return m;
   }
 
-  listEvents(sid: string, opts: { limit: number; page: number }): MaEvent[] {
-    // Paged straight from SQLite (events are append-only, never mutated), so the full history is
-    // never held in RAM. Same slice semantics as before: LIMIT/OFFSET == arr.slice(page*limit, …).
-    // Clamp non-positive limit/offset: SQLite treats a negative LIMIT as *unlimited* (a footgun for a
-    // direct caller that bypasses paging()), whereas arr.slice(…) returns empty — match slice.
-    const limit = Math.max(0, opts.limit | 0);
-    const offset = Math.max(0, opts.page | 0) * limit;
+  // Stable id-cursor page of a session's events (W4 — retires the prior offset LIMIT/OFFSET, which
+  // skipped/duplicated under concurrent mutation; harmless for append-only events but kept uniform with
+  // the catalog routes, which DO mutate). `afterId` is the OPAQUE cursor the SDK echoes back as `?page=`
+  // — the id of the last event a prior page returned. Events are append-only and each id (`sevt_<ULID>`)
+  // is minted in seq order, so id order == seq order; we RESOLVE the cursor id to its durable `seq` and
+  // read strictly-later events by that indexed column. Resolving-then-seq (rather than a lexicographic
+  // `id > ?`) makes paging robust to id FORMAT — a synthetic/non-lexicographic id still pages by true
+  // insertion order. Absent/empty cursor → from the start (afterSeq -1 ⇒ seq > -1 ⇒ from seq 0). An
+  // unresolvable cursor id — which never happens for a real, previously-returned event (events are
+  // immutable + never deleted) — yields nothing after it (a bogus cursor is not silently reset to start).
+  // Negative/zero limit clamps to an empty page (SQLite treats a negative LIMIT as *unlimited* — a footgun).
+  listEvents(sid: string, opts: { limit: number; afterId?: string }): MaEvent[] {
+    const limit = Math.max(0, Math.floor(opts.limit));
+    if (limit === 0) return [];
+    let afterSeq = -1;
+    if (opts.afterId !== undefined) {
+      const row = this.db
+        .query("SELECT seq FROM events WHERE sid = ? AND json_extract(json, '$.id') = ?")
+        .get(sid, opts.afterId) as { seq: number } | null;
+      if (!row) return []; // cursor id not in this session's log → nothing after it
+      afterSeq = row.seq;
+    }
     const rows = this.db
-      .query("SELECT json FROM events WHERE sid = ? ORDER BY seq LIMIT ? OFFSET ?")
-      .all(sid, limit, offset) as { json: string }[];
+      .query("SELECT json FROM events WHERE sid = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(sid, afterSeq, limit) as { json: string }[];
     return rows.map((r) => JSON.parse(r.json) as MaEvent);
   }
 
@@ -168,11 +183,20 @@ export class Store {
     return rows.map((r) => ({ seq: r.seq, event: JSON.parse(r.json) as MaEvent }));
   }
 
-  listAgents({ limit, page }: { limit: number; page: number }): AgentObj[] {
-    return [...this.agents.values()].slice(page * limit, page * limit + limit);
+  // Stable id-cursor pages (W4). `afterId` = the last id a prior page returned (the opaque `?page=` cursor);
+  // return the id-ordered values with `id > afterId`, then take `limit`. `[...map.values()]` is already in
+  // insertion == id order (a re-put keeps position; durable load is ORDER BY rowid), and ids are ULID-backed
+  // (lexicographically time-sortable), so the lexicographic filter is a stable value-cursor — immune to the
+  // index shift that made the old offset skip/dup under concurrent insert/delete. Absent cursor → from start.
+  listAgents({ limit, afterId }: { limit: number; afterId?: string }): AgentObj[] {
+    const arr = [...this.agents.values()];
+    const from = afterId !== undefined ? arr.filter((a) => a.id > afterId) : arr;
+    return from.slice(0, Math.max(0, limit));
   }
 
-  listSessions({ limit, page }: { limit: number; page: number }): SessionObj[] {
-    return [...this.sessions.values()].slice(page * limit, page * limit + limit);
+  listSessions({ limit, afterId }: { limit: number; afterId?: string }): SessionObj[] {
+    const arr = [...this.sessions.values()];
+    const from = afterId !== undefined ? arr.filter((s) => s.id > afterId) : arr;
+    return from.slice(0, Math.max(0, limit));
   }
 }

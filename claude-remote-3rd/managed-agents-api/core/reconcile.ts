@@ -26,8 +26,8 @@ export function reconcileOnBoot(
   opts: { now: () => string; idGen: (p: "sevt") => string; hibernateEnabled?: boolean },
 ): string[] {
   const terminated: string[] = [];
-  // page 0 with an unbounded limit → every persisted session.
-  for (const s of store.listSessions({ limit: Number.MAX_SAFE_INTEGER, page: 0 })) {
+  // an unbounded limit, no cursor → every persisted session.
+  for (const s of store.listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
     if (s.status === "terminated") continue; // already closed — don't re-append a terminal event
     const env = store.getEnv(s.environment_id);
     const envType = (env?.config as { type?: string } | null)?.type;

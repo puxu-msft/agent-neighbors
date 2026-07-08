@@ -18,7 +18,7 @@ test("appending events is durable, ordered, and does not disturb catalog entitie
   // The catalog entity is untouched by the event stream (event appends do not rewrite/relock it)...
   expect(b.getAgent("agent_1")?.name).toBe("x");
   // ...and all 50 events replay in order.
-  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual(
+  expect(b.listEvents("session_1", { limit: 1000 }).map((e) => e.id)).toEqual(
     Array.from({ length: 50 }, (_, i) => `sevt_${i}`),
   );
 });
@@ -29,7 +29,7 @@ test("events replay across a restart, in order", () => {
   for (let i = 0; i < 5; i++) a.appendEvent("session_1", ev(i));
 
   const b = new Store(dir); // restart
-  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual(
+  expect(b.listEvents("session_1", { limit: 1000 }).map((e) => e.id)).toEqual(
     ["sevt_0", "sevt_1", "sevt_2", "sevt_3", "sevt_4"],
   );
 });
@@ -43,32 +43,33 @@ test("events are durable on write without a clean close (crash-safe)", () => {
   a.appendEvent("session_1", ev(1));
   // No explicit close of `a` — simulate an abrupt process exit (WAL not checkpointed).
   const b = new Store(dir); // must not throw; committed events survive
-  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).map((e) => e.id)).toEqual(["sevt_0", "sevt_1"]);
+  expect(b.listEvents("session_1", { limit: 1000 }).map((e) => e.id)).toEqual(["sevt_0", "sevt_1"]);
 });
 
 test("no dataDir: events stay in memory, nothing written to disk", () => {
   const s = new Store(); // pure in-memory
   s.appendEvent("session_1", ev(0));
-  expect(s.listEvents("session_1", { limit: 10, page: 0 }).length).toBe(1);
+  expect(s.listEvents("session_1", { limit: 10 }).length).toBe(1);
 });
 
 test("events page correctly from SQLite across many entries (P2-10: no full in-RAM array)", () => {
   const dir = mkdtempSync(join(tmpdir(), "ev-"));
   const a = new Store(dir);
   for (let i = 0; i < 250; i++) a.appendEvent("session_1", ev(i));
-  // Pages served by LIMIT/OFFSET must match the old arr.slice(page*limit, …) semantics exactly.
-  expect(a.listEvents("session_1", { limit: 100, page: 0 }).map((e) => e.id)[0]).toBe("sevt_0");
-  expect(a.listEvents("session_1", { limit: 100, page: 1 }).map((e) => e.id)).toEqual(
+  // The W4 id cursor resolves the given id to its durable seq (id string format is irrelevant), then reads
+  // strictly-later events — a stable page even under concurrent mutation elsewhere.
+  expect(a.listEvents("session_1", { limit: 100 }).map((e) => e.id)[0]).toBe("sevt_0");
+  expect(a.listEvents("session_1", { limit: 100, afterId: "sevt_99" }).map((e) => e.id)).toEqual(
     Array.from({ length: 100 }, (_, i) => `sevt_${100 + i}`),
   );
-  expect(a.listEvents("session_1", { limit: 100, page: 2 }).map((e) => e.id)).toEqual(
+  expect(a.listEvents("session_1", { limit: 100, afterId: "sevt_199" }).map((e) => e.id)).toEqual(
     Array.from({ length: 50 }, (_, i) => `sevt_${200 + i}`),
   ); // last partial page
-  expect(a.listEvents("session_1", { limit: 100, page: 3 })).toEqual([]); // past the end
-  expect(a.listEvents("unknown", { limit: 10, page: 0 })).toEqual([]); // unknown sid
+  expect(a.listEvents("session_1", { limit: 100, afterId: "sevt_249" })).toEqual([]); // past the end
+  expect(a.listEvents("unknown", { limit: 10 })).toEqual([]); // unknown sid
   // Survives a restart, still paged from SQLite.
   const b = new Store(dir);
-  expect(b.listEvents("session_1", { limit: 1000, page: 0 }).length).toBe(250);
+  expect(b.listEvents("session_1", { limit: 1000 }).length).toBe(250);
 });
 
 test("appendEvent returns the assigned per-session seq (0-based, monotonic)", () => {
