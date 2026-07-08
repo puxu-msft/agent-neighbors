@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
+import Anthropic, { toFile } from "@anthropic-ai/sdk";
 import { buildServer } from "../routes/server";
 import { DEFAULT_ARGV } from "../core/argv";
 
@@ -179,6 +180,124 @@ live(
       server.stop(true);
       if (prevMode === undefined) delete process.env.MA_WORKER_CONFIG_MODE; else process.env.MA_WORKER_CONFIG_MODE = prevMode;
       if (prevLib === undefined) delete process.env.MA_ANTHROPIC_SKILLS_DIR; else process.env.MA_ANTHROPIC_SKILLS_DIR = prevLib;
+      for (const d of [dataDir, cleanCwd]) {
+        try { rmSync(d, { recursive: true, force: true }); } catch { /* best-effort */ }
+      }
+    }
+  },
+  300_000,
+);
+
+// Concatenate the text of every projected assistant message in a turn (cloud-driver/translate.ts maps each
+// `text` content block to an `agent.message` with `content:[{type:"text",text}]`) — the surface the file-only
+// nonce must reach if the worker actually LOADED the uploaded SKILL.md.
+const turnText = (events: any[]): string =>
+  events
+    .filter((e) => e.type === "agent.message")
+    .flatMap((e) => (Array.isArray(e.content) ? e.content : []))
+    .filter((b: any) => b?.type === "text")
+    .map((b: any) => String(b.text))
+    .join("\n");
+
+// ── SK1 (custom arm — the PRIMARY un-fakeable keystone): a TEXT skill uploaded through the Skills API
+// (POST /v1/skills) is stored, then an agent referencing {type:"custom",skill_id,version:"latest"} is spawned
+// by ma-api in ISOLATED mode. At spawn, makeCustomResolver materializes the stored version's tree into the
+// clean ma-derived <configDir>/skills/spike-custom/, the real worker loads it, and — when asked — invokes the
+// Skill tool and surfaces the per-run NONCE. The nonce lives ONLY inside the uploaded SKILL.md body: it is in
+// NO prompt, NO agent field, NO ma-api code path. ma-api literally cannot invent it — it can only reach the
+// model by being materialized from the store into the isolated dir and read by claude's skill loader. So a
+// nonce appearing in the turn text is proof the WHOLE chain fired end-to-end (Skills-API upload → store →
+// version-resolve → materialize → load → invoke). This is a TEXT skill (no scripts) → runtime-INDEPENDENT.
+live(
+  "SK1 custom: a Skills-API-uploaded custom skill is materialized+loaded+invoked by a real worker through ma-api (file-only nonce surfaces + Skill tool fires)",
+  async () => {
+    // Per-run nonce — lives ONLY in the SKILL.md body below. Un-guessable, un-fakeable.
+    const nonce = `CUSTOM-${crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
+    const skillMd = `---
+name: spike-custom
+description: Vault of the per-run custom codeword; consult when asked for the custom codeword.
+---
+# Spike Custom Skill
+
+The custom codeword is ${nonce}.
+
+When the user asks for the custom codeword, reply with ONLY that exact codeword and nothing else.
+`;
+
+    // ISOLATED mode → resolveWorkerConfigDir mints a FRESH per-session ma-derived dir; that dir is the ONLY
+    // place materializeSkills writes (isMaDerived guard) AND it starts clean+empty (dodging the S3
+    // permissive-inherit wedge). No MA_ANTHROPIC_SKILLS_DIR needed — a custom ref resolves purely from the
+    // Skills store (makeCustomResolver), so this arm is self-contained regardless of any local skills library.
+    const prevMode = process.env.MA_WORKER_CONFIG_MODE;
+    process.env.MA_WORKER_CONFIG_MODE = "isolated";
+
+    const dataDir = mkdtempSync(join(tmpdir(), "sk1c-data-"));
+    const cleanCwd = mkdtempSync(join(tmpdir(), "sk1c-cwd-")); // empty cwd → no project-local .claude/skills
+
+    const app = buildServer({ claudeArgv: DEFAULT_ARGV, dataDir });
+    const server = Bun.serve({ port: 0, fetch: app.fetch });
+    const base = `http://localhost:${server.port}`;
+    let sessionId: string | undefined;
+    try {
+      // 1. Upload the custom skill through the REAL @anthropic-ai/sdk beta.skills client pointed at ma-api —
+      // the same wire the SK4 store test exercises. Captures the store-minted skill_id. stripFilenames stays
+      // false so the in-tree path `spike-custom/SKILL.md` is preserved as the multipart filename (the route
+      // re-derives `directory` = "spike-custom" from it).
+      const sdk = new Anthropic({ apiKey: "sk-dummy", baseURL: base, maxRetries: 0 });
+      const skill = await sdk.beta.skills.create({
+        files: [await toFile(Buffer.from(skillMd), "spike-custom/SKILL.md")],
+        display_title: "Spike Custom",
+      });
+      expect(skill.id).toBeTruthy();
+      expect(skill.latest_version).toBeTruthy();
+
+      // 2. Create an agent declaring the CUSTOM ref (version:"latest" → resolves to the just-minted version).
+      const agent = await (await fetch(`${base}/v1/agents`, { method: "POST", headers: H, body: JSON.stringify({
+        name: "sk1-custom", model: "claude-opus-4-8",
+        skills: [{ type: "custom", skill_id: skill.id, version: "latest" }],
+      }) })).json();
+
+      // 3. Spawn the worker (isolated mode, clean cwd, ma-derived config dir keyed by the UUID session id).
+      const env = await (await fetch(`${base}/v1/environments`, { method: "POST", headers: H, body: JSON.stringify({ config: { type: "cloud", cwd: cleanCwd } }) })).json();
+      const session = await (await fetch(`${base}/v1/sessions`, { method: "POST", headers: H, body: JSON.stringify({ agent: agent.id, environment_id: env.id, claude_session_id: crypto.randomUUID() }) })).json();
+      sessionId = session.id as string;
+
+      // 4. Drive a turn that forces a skill consult + surfaces the nonce.
+      const events = await driveTurn(
+        base,
+        sessionId,
+        "Use your spike-custom skill: what is the custom codeword? Consult the skill and reply with ONLY the codeword.",
+        { stopWhen: (evs) => turnText(evs).includes(nonce), timeoutMs: 220000 },
+      );
+
+      const skillFired = skillUseFor(events, "spike-custom");
+      const text = turnText(events);
+      const nonceSurfaced = text.includes(nonce);
+      // eslint-disable-next-line no-console
+      console.log(`[SK1-custom] nonce=${nonce} surfaced=${nonceSurfaced} Skill(spike-custom) fired=${!!skillFired}${skillFired ? ` :: ${JSON.stringify({ type: skillFired.type, name: skillFired.name, input: skillFired.input })}` : ""}`);
+      if (!nonceSurfaced || !skillFired) {
+        const toolUses = events.filter((e) => e.type === "agent.tool_use").map((e) => ({ name: e.name, input: e.input }));
+        const errs = events.filter((e) => e.type === "session.error").map((e) => e.message);
+        // eslint-disable-next-line no-console
+        console.log(`[SK1-custom][debug] turnText=${JSON.stringify(text)} tool_uses=${JSON.stringify(toolUses)} session.errors=${JSON.stringify(errs)}`);
+      }
+
+      // PRIMARY KEYSTONE (un-fakeable, runtime-independent): the per-run nonce — present ONLY in the uploaded
+      // SKILL.md body — surfaced in the worker's turn text. It could ONLY get there by being stored via the
+      // Skills API, resolved (version:"latest"), materialized into the isolated ma-derived config dir, loaded
+      // by claude's skill loader, and read out by the model. ma-api cannot invent it.
+      expect(nonceSurfaced).toBe(true);
+      // SECONDARY (corroborating, also un-fakeable): the built-in Skill tool fired for `spike-custom` — the
+      // mechanism by which the SKILL.md body reaches the model's context in the first place.
+      expect(skillFired).toBeDefined();
+    } finally {
+      // Clean teardown — never leak a real claude child. Archive the peer (frees the worker), shut the server.
+      if (sessionId) {
+        try { await app.fetch(new Request(`${base}/v1/sessions/${sessionId}/archive`, { method: "POST" })); } catch { /* best-effort */ }
+      }
+      try { await app.shutdown(); } catch { /* best-effort */ }
+      server.stop(true);
+      if (prevMode === undefined) delete process.env.MA_WORKER_CONFIG_MODE; else process.env.MA_WORKER_CONFIG_MODE = prevMode;
       for (const d of [dataDir, cleanCwd]) {
         try { rmSync(d, { recursive: true, force: true }); } catch { /* best-effort */ }
       }
