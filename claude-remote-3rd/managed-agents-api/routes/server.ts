@@ -8,7 +8,9 @@ import { buildMcpConfig } from "../core/mcp-config";
 import { reconcileOnBoot } from "../core/reconcile";
 import { readRuntime, markHibernated, markAwake } from "../core/runtime";
 import { MAX_SKILLS, parseSkillRefs, materializeSkills, resolveAnthropic } from "../core/skills";
+import { parseSkillUpload, type UploadFile, type SkillVersionObj } from "../core/skills-store";
 import { ApiError } from "../core/errors";
+import { zipSync } from "fflate";
 import { formatSse, heartbeat } from "../core/sse";
 import type { MaEvent, SessionObj, AgentObj, EnvObj, SessionAgentSnapshot, InboundEvent, EnvConfig, WorkerConfigMode, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -79,6 +81,31 @@ function paging(url: URL, defLimit: number): { limit: number; page: number } {
   return {
     limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, MAX_LIMIT) : defLimit,
     page: Number.isFinite(page) && page > 0 ? page : 0,
+  };
+}
+
+// Normalize a multipart skills upload (Bun `req.formData()`) into `parseSkillUpload`'s `UploadFile[]` shape.
+// The SDK's `beta.skills` client appends each Uploadable under the `files[]` field with stripFilenames=false
+// (see the SDK `multipartFormRequestOptions(..., false)`), so each File's `.name` carries the in-tree path
+// (e.g. "myskill/scripts/x.py") — exactly what `parseSkillUpload` re-derives `directory`/relPaths from.
+// `display_title` (a scalar string field) rides alongside the files. String parts under `files[]` are ignored.
+async function readSkillUpload(req: Request): Promise<{ files: UploadFile[]; displayTitle: string | null }> {
+  const form = await req.formData();
+  const files: UploadFile[] = [];
+  for (const entry of form.getAll("files[]")) {
+    if (typeof entry === "string") continue;
+    files.push({ path: entry.name, content: await entry.arrayBuffer() });
+  }
+  const dt = form.get("display_title");
+  return { files, displayTitle: typeof dt === "string" ? dt : null };
+}
+
+// Project a stored version to the SDK `VersionCreateResponse`/`VersionRetrieveResponse` wire shape — DROP the
+// `files` tree (content lives only on the download route, never on the metadata wire; matches the SDK oracle).
+function versionWire(v: SkillVersionObj) {
+  return {
+    id: v.id, type: v.type, skill_id: v.skill_id, version: v.version,
+    directory: v.directory, name: v.name, description: v.description, created_at: v.created_at,
   };
 }
 
@@ -1346,6 +1373,86 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "GET" && mm) {
       return Response.json({ data: store.listEvents(mm[1], paging(url, 1000)) });
+    }
+
+    // ─────────────── Skills API (SDK `skills-2025-10-02`) — Task 2.2 ───────────────
+    // A content-free skill object + its versions (the file tree lives on a version, downloaded as a ZIP).
+    // Wire shapes match the SDK `.d.ts` exactly (the SK4 test drives the real client as an independent oracle).
+    // Multipart uploads (`req.formData()`) flow through `parseSkillUpload` → `store.skills`; every `ApiError`
+    // (parse 400 / unknown-skill 404) maps to `ERR(...)` (the Task 1.1 try/catch pattern), never swallowed.
+
+    // Create a skill = mint the skill metadata + its version 1 from the uploaded tree.
+    if (m === "POST" && p === "/v1/skills") {
+      try {
+        const { files, displayTitle } = await readSkillUpload(req);
+        const parsed = parseSkillUpload(files);
+        const id = ids("skill");
+        const ts = now();
+        store.skills.putSkill({ type: "skill", id, display_title: displayTitle, source: "custom", latest_version: null, created_at: ts, updated_at: ts });
+        store.skills.addSkillVersion(id, { created_at: ts, directory: parsed.directory, name: parsed.name, description: parsed.description, files: parsed.files });
+        return Response.json(store.skills.getSkill(id)!); // latest_version now advanced to the minted version
+      } catch (e) {
+        if (e instanceof ApiError) return ERR(e.status, e.type, e.message);
+        throw e;
+      }
+    }
+
+    if (m === "GET" && p === "/v1/skills") {
+      return Response.json({ data: store.skills.listSkills(paging(url, 100)) });
+    }
+
+    // Version DOWNLOAD (the SDK's `versions.download` — a distinct `/content` path, NOT the metadata route):
+    // rebuild the ZIP from the stored tree (directory prefix re-applied so it round-trips the upload) via fflate.
+    mm = p.match(/^\/v1\/skills\/([^/]+)\/versions\/([^/]+)\/content$/);
+    if (m === "GET" && mm) {
+      const v = store.skills.getSkillVersion(mm[1], mm[2]);
+      if (!v) return ERR(404, "not_found_error", "skill version not found");
+      const zipInput: Record<string, Uint8Array> = {};
+      for (const f of v.files) zipInput[`${v.directory}/${f.relPath}`] = new Uint8Array(Buffer.from(f.base64, "base64"));
+      return new Response(zipSync(zipInput), { headers: { "content-type": "application/zip" } });
+    }
+
+    // Version retrieve / delete: /v1/skills/{id}/versions/{version}
+    mm = p.match(/^\/v1\/skills\/([^/]+)\/versions\/([^/]+)$/);
+    if (m === "GET" && mm) {
+      const v = store.skills.getSkillVersion(mm[1], mm[2]);
+      return v ? Response.json(versionWire(v)) : ERR(404, "not_found_error", "skill version not found");
+    }
+    if (m === "DELETE" && mm) {
+      return store.skills.deleteSkillVersion(mm[1], mm[2])
+        ? Response.json({ id: mm[2], type: "skill_version_deleted" })
+        : ERR(404, "not_found_error", "skill version not found");
+    }
+
+    // Version create / list: /v1/skills/{id}/versions
+    mm = p.match(/^\/v1\/skills\/([^/]+)\/versions$/);
+    if (m === "POST" && mm) {
+      try {
+        const { files } = await readSkillUpload(req);
+        const parsed = parseSkillUpload(files);
+        // addSkillVersion throws ApiError(404) when the skill is unknown → mapped below (never a silent no-op).
+        const v = store.skills.addSkillVersion(mm[1], { created_at: now(), directory: parsed.directory, name: parsed.name, description: parsed.description, files: parsed.files });
+        return Response.json(versionWire(v));
+      } catch (e) {
+        if (e instanceof ApiError) return ERR(e.status, e.type, e.message);
+        throw e;
+      }
+    }
+    if (m === "GET" && mm) {
+      if (!store.skills.getSkill(mm[1])) return ERR(404, "not_found_error", "skill not found");
+      return Response.json({ data: store.skills.listSkillVersions(mm[1]).map(versionWire) });
+    }
+
+    // Skill retrieve / delete: /v1/skills/{id}
+    mm = p.match(/^\/v1\/skills\/([^/]+)$/);
+    if (m === "GET" && mm) {
+      const s = store.skills.getSkill(mm[1]);
+      return s ? Response.json(s) : ERR(404, "not_found_error", "skill not found");
+    }
+    if (m === "DELETE" && mm) {
+      return store.skills.deleteSkill(mm[1])
+        ? Response.json({ id: mm[1], type: "skill_deleted" })
+        : ERR(404, "not_found_error", "skill not found");
     }
 
     return ERR(404, "not_found_error", "unknown route");
