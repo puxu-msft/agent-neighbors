@@ -144,32 +144,42 @@ export class Store {
     return m;
   }
 
-  // Stable id-cursor page of a session's events (W4 — retires the prior offset LIMIT/OFFSET, which
-  // skipped/duplicated under concurrent mutation; harmless for append-only events but kept uniform with
-  // the catalog routes, which DO mutate). `afterId` is the OPAQUE cursor the SDK echoes back as `?page=`
-  // — the id of the last event a prior page returned. Events are append-only and each id (`sevt_<ULID>`)
-  // is minted in seq order, so id order == seq order; we RESOLVE the cursor id to its durable `seq` and
-  // read strictly-later events by that indexed column. Resolving-then-seq (rather than a lexicographic
-  // `id > ?`) makes paging robust to id FORMAT — a synthetic/non-lexicographic id still pages by true
-  // insertion order. Absent/empty cursor → from the start (afterSeq -1 ⇒ seq > -1 ⇒ from seq 0). An
-  // unresolvable cursor id — which never happens for a real, previously-returned event (events are
-  // immutable + never deleted) — yields nothing after it (a bogus cursor is not silently reset to start).
-  // Negative/zero limit clamps to an empty page (SQLite treats a negative LIMIT as *unlimited* — a footgun).
-  listEvents(sid: string, opts: { limit: number; afterId?: string }): MaEvent[] {
+  // Seq-cursored page of a session's events (W4 pagination + the O(log n) perf fix). The events LIST route's
+  // OPAQUE `?page=` cursor is the last event's durable `seq` (NOT its id) — `seq` IS the ORDER BY key and the
+  // second column of PRIMARY KEY(sid, seq), so `WHERE sid = ? AND seq > ? ORDER BY seq LIMIT ?` is a single
+  // indexed range-seek (O(log n) seek + O(limit) read). The prior W4 impl resolved the cursor *id* → seq via
+  // `json_extract(json,'$.id') = ?`, an UNINDEXED per-page scan of the session's whole log (O(events-in-
+  // session) per page ⇒ O(n²) to fully paginate a long log); encoding the cursor as the seq removes that
+  // json_extract lookup entirely. `nextCursor` = the last event's seq as a string when the page FILLED
+  // (`length === limit` ⇒ maybe more), else null (short/empty page ⇒ last page) — the SDK `PageCursor` stop
+  // semantics, byte-for-byte the wire behaviour `listEnvelope` gives the 4 non-event routes (which keep their
+  // id-cursor). The cursor stays OPAQUE to the SDK, so an integer-string is as valid as the old id-string.
+  // `afterId` = the opaque cursor the SDK echoes; absent/empty → from the start (afterSeq -1 ⇒ seq > -1 ⇒ from
+  // seq 0). A NON-INTEGER cursor — never minted by this route; only a stale pre-fix id-cursor echoed across a
+  // deploy — yields an empty page (a bogus cursor is not silently reset to start), matching the prior
+  // unresolvable-id behaviour. Negative/zero limit clamps to empty (SQLite treats a negative LIMIT as
+  // *unlimited* — a footgun). `listEventsSince` (the SSE-reconnect seq cursor) is deliberately UNTOUCHED.
+  listEventsPage(sid: string, opts: { limit: number; afterId?: string }): { events: MaEvent[]; nextCursor: string | null } {
     const limit = Math.max(0, Math.floor(opts.limit));
-    if (limit === 0) return [];
+    if (limit === 0) return { events: [], nextCursor: null };
     let afterSeq = -1;
     if (opts.afterId !== undefined) {
-      const row = this.db
-        .query("SELECT seq FROM events WHERE sid = ? AND json_extract(json, '$.id') = ?")
-        .get(sid, opts.afterId) as { seq: number } | null;
-      if (!row) return []; // cursor id not in this session's log → nothing after it
-      afterSeq = row.seq;
+      const n = Number(opts.afterId);
+      if (!Number.isInteger(n)) return { events: [], nextCursor: null }; // bogus/stale cursor → nothing after it
+      afterSeq = n;
     }
     const rows = this.db
-      .query("SELECT json FROM events WHERE sid = ? AND seq > ? ORDER BY seq LIMIT ?")
-      .all(sid, afterSeq, limit) as { json: string }[];
-    return rows.map((r) => JSON.parse(r.json) as MaEvent);
+      .query("SELECT seq, json FROM events WHERE sid = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(sid, afterSeq, limit) as { seq: number; json: string }[];
+    const events = rows.map((r) => JSON.parse(r.json) as MaEvent);
+    const nextCursor = rows.length === limit ? String(rows[rows.length - 1]!.seq) : null;
+    return { events, nextCursor };
+  }
+
+  // Array-only view over `listEventsPage` (drops the cursor) for internal/test callers that just want the
+  // events; same seq-cursor semantics (`afterId` is the opaque seq cursor, not an event id).
+  listEvents(sid: string, opts: { limit: number; afterId?: string }): MaEvent[] {
+    return this.listEventsPage(sid, opts).events;
   }
 
   // Seq-cursored read for SSE reconnect backfill: events with seq > afterSeq, in order, each with its

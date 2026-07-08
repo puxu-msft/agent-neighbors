@@ -74,14 +74,15 @@ test("W4 next_page: real id string on a full page, null on a short/empty page", 
   expect(short.next_page).toBeNull(); // 2 < 5 ⇒ short ⇒ null
 });
 
-test("W4 events route: id-cursor pages events with no skip (cursor ordered by durable seq)", async () => {
-  // Events are append-only; the cursor is the event id but the store resolves it to the durable seq, so
-  // paging is by insertion (seq) order regardless of id string format.
+test("W4 events route: seq-cursor pages events with no skip (O(log n), ordered by durable seq)", async () => {
+  // Events are append-only; the route's opaque `?page=` cursor is the last event's durable seq (the indexed
+  // ORDER BY key — no per-page json_extract id-resolve scan). Round-trip the cursor and assert no skip/dup;
+  // treat next_page opaquely (never assert its literal value, so the test is not brittle to the encoding).
   for (let i = 1; i <= 3; i++) app.store.appendEvent("sess-ev", { id: `sevt_e${i}`, type: "agent.message", processed_at: "t" });
 
   const p0 = await (await app.fetch(new Request("http://x/v1/sessions/sess-ev/events?limit=2"))).json();
   expect(p0.data.map((e: { id: string }) => e.id)).toEqual(["sevt_e1", "sevt_e2"]);
-  expect(p0.next_page).toBe("sevt_e2"); // last event id, full page
+  expect(p0.next_page).not.toBeNull(); // full page ⇒ an opaque cursor (its value is the last event's seq)
 
   const p1 = await (await app.fetch(new Request(`http://x/v1/sessions/sess-ev/events?limit=2&page=${p0.next_page}`))).json();
   expect(p1.data.map((e: { id: string }) => e.id)).toEqual(["sevt_e3"]);

@@ -82,9 +82,11 @@ function parseLastEventId(req: Request, url: URL): number | undefined {
 
 
 // Parse ?limit/?page defensively. `?limit` is a number (malformed/negative → the route default; capped at
-// MAX_LIMIT). `?page` is now the OPAQUE id CURSOR (W4 — was a numeric offset): the id of the last item the
-// prior page returned, echoed back by the SDK's PageCursor. Absent/empty → undefined (from the start). Any
-// non-empty string is a valid cursor (an unknown id simply matches nothing after it) — no numeric coercion.
+// MAX_LIMIT). `?page` is now the OPAQUE CURSOR (W4 — was a numeric offset): the last item the prior page
+// returned, echoed back by the SDK's PageCursor. For the 4 non-event routes it is that item's id; for the
+// events route it is the last event's `seq` (Store.listEventsPage) — both opaque to the SDK. Absent/empty →
+// undefined (from the start). Any non-empty string is a valid cursor (an unknown value simply matches nothing
+// after it) — no numeric coercion here; the events route parses its seq cursor in listEventsPage.
 const MAX_LIMIT = 1000;
 function paging(url: URL, defLimit: number): { limit: number; afterId?: string } {
   const limit = Math.floor(Number(url.searchParams.get("limit")));
@@ -102,8 +104,10 @@ function paging(url: URL, defLimit: number): { limit: number; afterId?: string }
 // cursor iff the slice FILLED the page (length === limit ⇒ maybe more); a short/empty slice ⇒ null (last
 // page). Infinite-loop-proof: the SDK `PageCursor` stops on `next_page===null` OR an empty page
 // (`pagination.mjs` hasNextPage() is false on `!items.length`), so an over-emitted cursor at an exact-multiple
-// boundary costs at most one wasted fetch. Applied identically at all five GET list routes (every item type
-// carries an `id`: agents/sessions/events/skills all have one, versionWire projects one).
+// boundary costs at most one wasted fetch. Applied at the 4 non-event GET list routes (agents/sessions/skills/
+// skill-versions — every item carries an `id`; versionWire projects one). The events route does NOT use this:
+// it pages by the indexed durable `seq` and encodes next_page as the last event's seq (see Store.listEventsPage,
+// the W4 O(log n) perf fix) — an id-cursor there would need an unindexed json_extract resolve per page.
 function listEnvelope<T extends { id: string }>(items: T[], limit: number): { data: T[]; next_page: string | null } {
   return { data: items, next_page: items.length === limit ? items[items.length - 1]!.id : null };
 }
@@ -1440,7 +1444,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     mm = p.match(/^\/v1\/sessions\/([^/]+)\/events$/);
     if (m === "GET" && mm) {
       const pg = paging(url, 1000);
-      return Response.json(listEnvelope(store.listEvents(mm[1], pg), pg.limit));
+      // Events use a SEQ cursor, not the id cursor `listEnvelope` builds: `listEventsPage` pages by the indexed
+      // `seq` column (O(log n), no json_extract scan) and emits the opaque next_page (last event's seq, or null
+      // on a short/empty page) itself — same `{ data, next_page }` wire shape, same PageCursor stop semantics.
+      const { events, nextCursor } = store.listEventsPage(mm[1], pg);
+      return Response.json({ data: events, next_page: nextCursor });
     }
 
     // ─────────────── Skills API (SDK `skills-2025-10-02`) — Task 2.2 ───────────────
