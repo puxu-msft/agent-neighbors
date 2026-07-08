@@ -38,5 +38,7 @@ Returned to the SAME reviewer with the revised spec + plan. It confirmed the BLO
 
 All resolved via a third billed probe + targeted revisions. Second closure re-review recorded below.
 
-## Second closure re-review (2026-07-08)
-Outcome recorded after the reviewer re-checks the bypass-based revisions.
+## Second closure re-review (2026-07-08) — ARCHITECTURE CLEAN, sweep gap → swept → AGREED-RESOLVED
+Round 3: the reviewer confirmed the `isolated`+`bypassPermissions` architecture is **clean + code-verified** (all four sub-questions checked: bypass branch genuinely runs no auto-approve; bypass is spawn_peer's cloud default at tools.ts:275/284; `isolated` gives the config-dir without allowlist flags per types.ts:45-49; genuinely more correct/non-subset), M2 field-set + 3.0/3.1 merge AGREED-RESOLVED — BUT flagged ONE NEW-ISSUE: the allowlist→bypass reversal wasn't swept to ALL surfaces (6 residual allowlist-era statements: spec §4.4 recipe / §6 / §7 / §4.3-intro / §4.5; plan "Settled facts" line 10-11 / Phase-4 gate / ADR line). → **ADOPTED + SWEPT (commit ac4e9da).** All 6 + the whole-doc grep swept to bypass; a final re-review (round 3.5) confirmed grep-level completeness: every remaining `allowlist` hit is either historical-reversal-narration or explicit-negation, NONE asserts the allowlist as the current mechanism; the 9-field canonical payload is byte-identical at all 5 sites. Plus two OPTIONAL polish items applied (spike-note reversal pointer; `permission_mode` added to §4.2's `ma:runtime` tuple to align with plan Task 3.1).
+
+**FINAL: the plan is executable — proceed to implementation, no round-4.**

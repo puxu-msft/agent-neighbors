@@ -1,7 +1,9 @@
 # Plan — B: rc-bridge worker as a first-class peer
 # 计划 —— B:rc-bridge worker 成为一等 peer
 
-Executes the Accepted spec [`../specs/2026-07-08-ma-native-b-rc-bridge-peer.md`](../specs/2026-07-08-ma-native-b-rc-bridge-peer.md) (BP1–BP9) subagent-driven. Paths span THREE components: [`ccr-ingress/`](../../ccr-ingress/), [`rc-bridge/`](../../rc-bridge/), [`managed-agents-api/`](../../managed-agents-api/). Shared-worktree git: **pathspec-only** commits (`git add -- <paths>`, `-m` before `--`), never `-A`/`-am`/`reset --hard`/`clean`/`restore`/bare `stash -u`; verify each commit's staged set with `git diff --cached --name-status`.
+**Status:** Accepted (2026-07-08, two review rounds + closure — [review-01](2026-07-08-ma-native-b-rc-bridge-peer-plan-review-01.md); exec kickoff: [exec-kickoff](2026-07-08-ma-native-b-rc-bridge-peer-exec-kickoff.md)).
+
+Executes the Accepted spec [`../specs/2026-07-08-ma-native-b-rc-bridge-peer.md`](../specs/2026-07-08-ma-native-b-rc-bridge-peer.md) (BP1–BP10) subagent-driven. Paths span THREE components: [`ccr-ingress/`](../../ccr-ingress/), [`rc-bridge/`](../../rc-bridge/), [`managed-agents-api/`](../../managed-agents-api/). Shared-worktree git: **pathspec-only** commits (`git add -- <paths>`, `-m` before `--`), never `-A`/`-am`/`reset --hard`/`clean`/`restore`/bare `stash -u`; verify each commit's staged set with `git diff --cached --name-status`.
 
 ## Ordering principle — test the lower member first
 Per the root pkg layering (`rc-bridge → ccr-ingress`; ma-api injects the engine), build **bottom-up** so each layer's contract is green before the layer above depends on it: **Phase 1 = ccr-ingress spawn contract** (the leaf both `spawnWorker`s share) → **Phase 2 = rc-bridge handoff** (work-item → `/work/poll` → orchestrator) → **Phase 3 = ma-api dispatch + identity** (the gate widen, `ma:runtime`, reconciliation) → **Phase 4 = billed live E2E** (BP5/BP6). A `$0` snapshot/behaviour test gates every non-live task; the two billed tasks are `CCM_LIVE`/`RC_E2E_BILL` gated (pre-approved).
