@@ -378,6 +378,39 @@ async function run() {
     check("watchdog scans handles when the connection is live", ticks === 1);
   }
 
+  // ---- push per-handle opt-in: schema exposure (M-1) + manager passthrough (nullish-safe) ----
+  {
+    const { connectFn } = fakeConnector();
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const tools = codexTools(mgr);
+    const startTool = tools.find((t) => t.name === "codex_start");
+    const resumeTool = tools.find((t) => t.name === "codex_resume");
+    // schema: codex_start / codex_resume expose an OPTIONAL boolean `push` (the model-
+    // facing per-handle nudge switch — was an internal-only seam, zod-stripped before).
+    check("codex_start schema exposes push (boolean, not required)",
+      startTool.params.push?.type === "boolean" && startTool.params.push.required !== true);
+    check("codex_resume schema exposes push (boolean, not required)",
+      resumeTool.params.push?.type === "boolean" && resumeTool.params.push.required !== true);
+    // passthrough: start honors per-handle push over the manager default; false must NOT
+    // fall back to the (truthy) default — the `??` in the manager keeps false as false.
+    const s0 = await mgr.start({ push: false });
+    check("start({push:false}) -> handle emitPush false (false not coerced to the default)",
+      mgr.handles.get(s0.handle).emitPush === false);
+    const s1 = await mgr.start({ push: true });
+    check("start({push:true}) -> handle emitPush true", mgr.handles.get(s1.handle).emitPush === true);
+    const s2 = await mgr.start({});
+    check("start({}) -> handle emitPush takes the manager pushNudges default",
+      mgr.handles.get(s2.handle).emitPush === mgr.pushNudges);
+    // resume honors push too (symmetry — a resumed handle is also inline direct-drivable).
+    const r0 = await mgr.resume({ thread_id: "thr_r0", push: false });
+    check("resume({push:false}) -> handle emitPush false", mgr.handles.get(r0.handle).emitPush === false);
+    const r1 = await mgr.resume({ thread_id: "thr_r1", push: true });
+    check("resume({push:true}) -> handle emitPush true", mgr.handles.get(r1.handle).emitPush === true);
+    const r2 = await mgr.resume({ thread_id: "thr_r2" });
+    check("resume({}) -> handle emitPush takes the manager pushNudges default",
+      mgr.handles.get(r2.handle).emitPush === mgr.pushNudges);
+  }
+
   // ---- tools.mjs: 9 tools registered; a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();

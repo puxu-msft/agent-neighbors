@@ -38,6 +38,7 @@ export function codexTools(manager) {
         config: OBJ("Optional codex config overrides (free-form map, e.g. reasoning effort)."),
         thread_options: OBJ("Escape hatch: extra native thread/start fields (e.g. runtimeWorkspaceRoots, environments, approvalsReviewer). First-class params override these; internal/test fields are dropped."),
         keep_alive: BOOL("Keep this handle alive: exempt it from the watchdog's idle auto-reap and unattended-turn interrupt (for a handle you intend to detach and re-dispatch later, or a blocking delegate). Default false."),
+        push: BOOL("Per-handle switch for server-initiated push NUDGES: when this handle hits a gate or completes a turn, the server fires a `notifications/claude/channel` wake-nudge (a short 'go codex_poll' prompt, never the codex body) so you don't have to poll blindly. Defaults to the PUSH_NUDGES plugin option. Only effective for a handle driven INLINE in the main session — a driver subagent / codex_delegate shares the top-level stdout and can't receive its own push (codex_delegate forces it off)."),
         label: STR("Optional stable handle id to assign yourself (for abort recovery / deterministic re-dispatch of a kept handle); defaults to an auto-minted codex_N. Must be unique among open handles.")
       },
       handler: async (a = {}) => {
@@ -152,7 +153,8 @@ export function codexTools(manager) {
         thread_id: STR("The codex thread_id to resume (from a prior codex_start/codex_list). Optional — supply thread_id OR label (at least one)."),
         label: STR("A durable label to resume by (assigned on a prior codex_start/codex_resume). Resolved via the label->thread registry (own session first, then across sessions; ambiguous across sessions -> error). Also becomes the resumed handle's id. Supply thread_id OR label (at least one)."),
         owner_sid: STR("Optional session id that owns the label — resolves the label strictly from that session's registry (disambiguates a label used in multiple sessions)."),
-        keep_alive: BOOL("Keep the resumed handle alive (exempt from the watchdog's idle-reap / unattended interrupt).")
+        keep_alive: BOOL("Keep the resumed handle alive (exempt from the watchdog's idle-reap / unattended interrupt)."),
+        push: BOOL("Per-handle switch for server-initiated push NUDGES on the resumed handle (a `notifications/claude/channel` wake-nudge on gate / turn-completion telling you to codex_poll — never the codex body). Defaults to the PUSH_NUDGES plugin option. Only effective inline in the main session (a driver subagent can't receive its own push).")
       },
       handler: async (a = {}) => {
         try {

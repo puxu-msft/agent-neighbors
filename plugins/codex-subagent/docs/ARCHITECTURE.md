@@ -18,7 +18,7 @@
 
 | 工具 | 意图 |
 |---|---|
-| `codex_start` | 为一个任务开线程,返回 handle + thread_id。透传 worker 身份(`base_instructions`/`developer_instructions`/`personality`/`permissions`/`model`/`sandbox`/`approval_policy`/…)+ 可选 `label`(稳定 handle id)、`keep_alive`。 |
+| `codex_start` | 为一个任务开线程,返回 handle + thread_id。透传 worker 身份(`base_instructions`/`developer_instructions`/`personality`/`permissions`/`model`/`sandbox`/`approval_policy`/…)+ 可选 `label`(稳定 handle id)、`keep_alive`、`push`(per-handle 唤醒-nudge 开关,见 §4)。 |
 | `codex_send` | 注入文本:idle→`turn/start`,running→mid-turn `turn/steer`。 |
 | `codex_poll` | 抽干助手输出、token 压力、requires-action gate(结构化 schema);near-cap / stale / dropped 通知。**PULL 基线。** |
 | `codex_answer` | 结构化应答一个 held gate(approve/decline + user-input 逐问答案)。 |
@@ -38,7 +38,7 @@
 `codex_poll` 是纯 PULL。push 是一个 **best-effort 加速层**:当一个 `emitPush` 打开的 handle 撞 gate 待答 / turn 完成时,server 经 `notifications/claude/channel`(capability 在 [`mcp/_build-server.mjs`](../mcp/_build-server.mjs) 声明)直发一条**紧凑 nudge**(`[codex nudge] handle=… reason=… — codex_poll it`),提示驱动方去 poll。
 
 - **nudge ≠ payload:** push 只推信号、**不搬 codex 正文**;内容仍由 `codex_poll` 结构化交付一次 → 天然规避 channel at-most-once 丢失(内容留 ring buffer 直到被 poll)、不双投、不污染上下文。
-- **适用面:仅主会话内联直驱。** server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理共享同进程无独立传输 → nudge 必落顶层会话。故 `codex-driver` 子代理(在子代理里 poll)与 `codex_delegate`(阻塞不 poll)**不受益**。模型面开关是**全局 `PUSH_NUDGES`**(默认 on,惠及所有内联直驱 handle);`codex_delegate` 内部**强制关**(`push:false`,阻塞不 poll、nudge 无意义)。per-handle 的 `emitPush` 是**内部 seam**(当前未在 `codex_start` 工具 schema 暴露——模型级 per-handle opt-out 是一个 follow-up,见 [ROADMAP](../ROADMAP.md);现由全局配置 + delegate 内部关控制)。
+- **适用面:仅主会话内联直驱。** server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理共享同进程无独立传输 → nudge 必落顶层会话。故 `codex-driver` 子代理(在子代理里 poll)与 `codex_delegate`(阻塞不 poll)**不受益**。开关分两层:**全局默认 `PUSH_NUDGES` 插件选项**(默认 on)+ **模型面 per-handle opt-in `push` 参**(`codex_start` / `codex_resume` 的可选 boolean,覆盖全局默认;nullish 语义 `opts.push ?? pushNudges`,显式 `false` 不回落默认)。`codex_delegate` 内部**强制关**(`push:false`,阻塞不 poll、nudge 无意义)。已从「仅全局 `PUSH_NUDGES`、per-handle 只是内部 seam(被 zod strip)」升级为已暴露的模型面开关(M-1,2026-07-10)。
 - **notify seam:** post-connect 可写(`manager.notify = makeNotify(server)`,在 `runStdio` 里 connect 后设;未设时全链 no-op)。best-effort:notify 抛错(CC 无补丁静默丢弃 / 断连)绝不阻断 buffer/poll/gate。debounce 按 gate 身份(一 turn 内第二个不同 gate 仍推)。
 - **前置 + 脆弱性:** 需 CC 以 `--dangerously-load-development-channels server:codex` 启动,否则 push 静默 no-op(退化纯 poll)。CC 自更会悄悄抹掉该 flag(实证 2.1.181/2.1.205),故 push 永远是加速层、非可靠通道。
 - **待验收(P-D0):** 「nudge 真机归属」(落顶层会话 vs 子代理)需一个带 flag 的活会话实测钉死;当前收窄(仅内联直驱)是从「一进程一 stdout」代码事实推出的保守正确姿态。
