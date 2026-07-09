@@ -70,7 +70,7 @@ export function buildFixture({ outDir } = {}) {
     execFileSync('bun', ['build', '--compile', '--outfile', miniPath, join(work, 'entry.js')], {
       stdio: ['ignore', 'inherit', 'inherit'],
     })
-    // tiny.txt 也留一份在 fixtures/ 作记录（committed），与嵌入内容一致。
+    // 写一份 tiny.txt 到 fixtures/ 供 build 引用 / 本地对照（gitignored，不入库）。
     copyFileSync(join(work, 'tiny.txt'), tinyPath)
     console.error(`[fixture] wrote ${tinyPath}`)
   } finally {

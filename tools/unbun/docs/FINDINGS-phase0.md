@@ -145,7 +145,9 @@ decodeGraph(buf, trailerStart):
     name     = str(graph_base + u32(r+0),  u32(r+4))
     contents = slice(graph_base + u32(r+8), u32(r+12))               # 权威长度
     loader   = LOADER[buf[r+49]]                                     # js=1/file=5/napi=10
-  # 自证：每条 name 可打印且含 "$bunfs"；contents 头 ∈ {@bun-cjs, \x7fELF, "use strict", #!}
+  # 自证：每条 name 可打印且含 "$bunfs"；contents 头 ∈ {// @bun, @bun-cjs, \x7fELF, "use strict", #!}
+  #   （`// @bun` 是 bun --compile 对 ESM 入口发的通用 bundle banner；claude 预打包 CJS 用 `@bun-cjs`。
+  #    收录 `// @bun` 使解析对任意 bun SFX 通用，不只认 claude 那种预打包形态。）
   # 若自证失败（未来版本改布局）→ 报错停下，别静默产出错误切片
 ```
 
