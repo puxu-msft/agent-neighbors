@@ -33,3 +33,58 @@ test('discovers exactly the two real helper families; excludes body-local lookal
     expect(() => Parser.parse(app.slice(m.start, m.end), { ecmaVersion: 'latest' })).not.toThrow()
   }
 })
+
+// M2 判别式（评审 Important 1）：直接兜「高频 body-local memoizer lookalike 绝不被当 helper」，
+// 独立于 helpers≤5 护栏（那道要两族全崩才红）、也**不依赖频率巧合**。用**独立 oracle** 从 AST
+// 复刻识别池：找所有满足 naive「name(单个 fn callback)」签名、全深度**高频（>50）**被调、却**从不**
+// 在外层顶层作 `var X=name(cb)` 的 identifier —— 这些正是「频率不排、唯有顶层作用域才排」的
+// lookalike（205 实测 Se×749、Ve×189、ar×164…共 6 个，频率远高于任何绝对阈值）。断言：① 确有此类
+// lookalike 存在（非空测，否则本用例空转）；② 它们无一落入 helpers。若把 split 的「只扫顶层」退化成
+// 全深度扫，这些高频 lookalike 立刻被认成 helper → 本用例转红（revert-red 证其非空）。
+test('M2 discriminant: high-frequency body-local memoizer lookalikes are never treated as helpers', () => {
+  const { helpers } = splitModules(app)
+  const helperNames = new Set([...helpers.esm, ...helpers.cjs])
+
+  const ast = Parser.parse(app, { ecmaVersion: 'latest', ranges: true })
+  // 独立找外层 IIFE（不复用 split 的内部函数）
+  let outer
+  for (const stmt of ast.body) {
+    if (stmt.type !== 'ExpressionStatement') continue
+    let n = stmt.expression
+    while (n && n.type === 'CallExpression') n = n.callee
+    if (n && n.type === 'FunctionExpression' && n.params[0]?.name === 'exports') { outer = n; break }
+  }
+  expect(outer).toBeDefined()
+
+  // 外层顶层出现集（真 helper 只在此）
+  const topLevel = new Set()
+  for (const stmt of outer.body.body) {
+    if (stmt.type !== 'VariableDeclaration') continue
+    for (const d of stmt.declarations) {
+      const c = d.init
+      if (c?.type === 'CallExpression' && c.callee.type === 'Identifier' && c.arguments.length === 1) {
+        const cb = c.arguments[0]
+        if (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression') topLevel.add(c.callee.name)
+      }
+    }
+  }
+  // 全深度 `name(单个 fn callback)` 频率
+  const freq = new Map()
+  ;(function walk(node) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) { for (const x of node) walk(x); return }
+    if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.arguments.length === 1) {
+      const cb = node.arguments[0]
+      if (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression') {
+        freq.set(node.callee.name, (freq.get(node.callee.name) ?? 0) + 1)
+      }
+    }
+    for (const k in node) { if (k === 'start' || k === 'end' || k === 'range' || k === 'loc') continue; walk(node[k]) }
+  })(outer.body)
+
+  const lookalikes = [...freq].filter(([name, f]) => f > 50 && !topLevel.has(name)).map(([n]) => n)
+  expect(lookalikes.length).toBeGreaterThan(0) // 非空测：binary 里确有高频体内 memoizer，本判别式不空转
+  for (const name of lookalikes) {
+    expect(helperNames.has(name)).toBe(false) // 高频 ≠ helper：唯顶层作用域才是判别器
+  }
+}, 30000) // 二次解析 ~19MB app + 全深度 walk，放宽超时（默认 5s 不够）

@@ -6,15 +6,19 @@
 //   - `__commonJS`（双参回调）：       `var X=<cjsHelper>((exports,module)=>…)`
 // helper 局部名由 minifier 分配、**跨版本必漂移**（205 是 b/K、191 是 E/Q），绝不硬编码。
 //
-// 识别地基（评审 M2：naive「arrow 返回 arrow」签名会误捞 ~45 个模块体内 memoizer lookalike，
-// 如 ve）：真族 helper 在**外层 body 顶层**以 `var X=name(单个 callback)` 形式**高频**出现
-// （实测量级 esm≈4277、cjs≈1583）；lookalike 从不在外层顶层作 `var X=name(...)`（只在模块体内
-// 被调）。故先统计外层顶层 `var X=<Ident>(<单参 cb>)` 的 callee 频率，取频率显著（≥50）者为候选
-// helper，再按 callback 参数数二分：零参 thunk `()=>…`→esm、含参 `(exports[,module])=>…`→cjs。
-// 低频 lookalike 因不满足「外层顶层高频」而天然排除。
+// 识别地基（评审 M2）：naive「arrow 返回 arrow」签名会误捞模块**体内**的 memoizer lookalike
+// （实测 205 有 6 个满足该签名且高频：Se×749、Ve×189、ar×164…，频率远**高于**任何绝对阈值）。
+// 真正把它们与真 helper 分开的**不是频率**，而是**外层 IIFE 顶层作用域 + callback arity** 两条：
+//   1. 真族只在外层 body **顶层**以 `var X=name(callback)` 出现；lookalike 从不在外层顶层作
+//      `var X=name(...)`（只在各模块体内被调）——故只扫「外层顶层 var-decl」即天然排除全部 lookalike，
+//      与它们被调多少次无关。
+//   2. 候选再按 callback arity 二分：零参 thunk `()=>…`→esm、含参 `(exports[,module])=>…`→cjs。
+// 唯一保留的是**相对**安全网：候选须在外层顶层出现 **>1 次**（真 helper 每模块调一次 → 数千次；
+// 一次性 stray `var x=f(()=>…)` 排除）。不设绝对下限——spec 定位工具服务任意 bun SFX、split 是
+// 通用 best-effort 命令，一个 ~30 模块小 SFX 的 helper 只用 ~30 次也须成立。
 import { Parser } from 'acorn'
 
-const FREQ_THRESHOLD = 50 // 候选 helper 的外层顶层调用频率下限（真族数千，lookalike 远低于此）
+const MIN_TOPLEVEL_HITS = 1 // 候选 helper 须在外层顶层出现 > 此值（相对安全网，排一次性 stray；非绝对频率）
 
 export function splitModules(app) {
   const ast = Parser.parse(app, { ecmaVersion: 'latest', ranges: true })
@@ -30,7 +34,9 @@ export function splitModules(app) {
       if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') continue
       const name = call.callee.name
       const kind = helpers.esm.has(name) ? 'esm' : helpers.cjs.has(name) ? 'cjs' : null
-      if (!kind) continue // 've' 等体内 memoizer lookalike 自动排除
+      if (!kind) continue // 've'/'Se' 等体内 memoizer lookalike 因非外层顶层 helper 自动排除
+      // start/end = 该 declarator 的字节边界（d.start/d.end），多声明符 `var A=…,B=…` 下也精确到
+      // 单个 declarator；切片是 `X=<helper>(…)`（不含前导 `var`、声明符间 `,`、末尾 `;`）。
       modules.push({ seq: seq++, handle: d.id.name, kind, start: d.start, end: d.end })
     }
   }
@@ -57,8 +63,11 @@ function unwrapToFunction(node) {
   return null
 }
 
-// 统计外层 body 顶层 `var X=<Ident>(<单个 callback>)` 的 callee 频率与其 callback 参数数，
-// 取频率 ≥ FREQ_THRESHOLD 者为候选 helper，按 callback 参数数二分为 esm（零参）/ cjs（含参）。
+// 只统计**外层 body 顶层** `var X=<Ident>(<单个 callback>)` 的 callee 频率与 callback arity。
+// 「只看顶层」这一步就排除了全部体内 memoizer lookalike（它们从不在此出现），与其调用次数无关。
+// 候选须顶层出现 > MIN_TOPLEVEL_HITS（相对安全网，排一次性 stray）；按 arity 二分 esm/cjs。
+// 返回可能为空集（wrapper-less / 未来布局变动的 SFX）——这是 spec 规定的 best-effort 结果、非错误；
+// claude 消费者的 helper 非空性由 test/split.test.mjs 正向断言兜底（非静默吞错）。
 function discoverHelpers(body) {
   const stats = new Map() // name -> { count, zero, nonzero }
   for (const stmt of body) {
@@ -80,12 +89,9 @@ function discoverHelpers(body) {
   const esm = new Set()
   const cjs = new Set()
   for (const [name, s] of stats) {
-    if (s.count < FREQ_THRESHOLD) continue // 低频 lookalike 排除
+    if (s.count <= MIN_TOPLEVEL_HITS) continue // 一次性 stray 排除（相对，非绝对频率下限）
     if (s.zero >= s.nonzero) esm.add(name) // 零参 thunk 占多数 → __esm
     else cjs.add(name) // 含参回调 → __commonJS
-  }
-  if (!esm.size || !cjs.size) {
-    throw new Error(`splitModules: helper discovery incomplete (esm=${esm.size}, cjs=${cjs.size})`)
   }
   return { esm, cjs }
 }
