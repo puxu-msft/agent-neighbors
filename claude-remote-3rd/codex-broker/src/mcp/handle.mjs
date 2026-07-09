@@ -61,9 +61,9 @@ const BUFFERED_KINDS = new Set([
 export class McpCodexHandle {
   /**
    * @param {import("../codex/session.mjs").CodexSession} session
-   * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive }
+   * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, emitPush = false, pushFn = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -74,6 +74,13 @@ export class McpCodexHandle {
     // it for being idle (idle-GC) NOR interrupt its long turn for being unattended
     // (tier-2). It still gets notices; correctness tiers (gate) still apply.
     this.keepAlive = keepAlive === true;
+    // Push nudges (P-D): when emitPush is on, a gate / turn-completed fires a best-effort
+    // wake-nudge via pushFn (the manager's notify seam) — AFTER the buffer write, never
+    // blocking it. Debounce by gate identity (raw jsonrpc gateId), NOT by handle, so a
+    // 2nd distinct gate in one turn still nudges; the set is cleared at each turn start.
+    this.emitPush = emitPush === true;
+    this.pushFn = pushFn ?? null;
+    this._pushedGateKeys = new Set();
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -162,6 +169,16 @@ export class McpCodexHandle {
         raw: event.raw
       });
       this._push({ kind: "requires-action", gate_id: stableId, action_type: event.actionType, prompt: event.prompt, schema });
+      // Push AFTER the buffer write, best-effort — a nudge must never block/strand the
+      // gate. Debounce by raw gate identity so the SAME gate re-emitted nudges once,
+      // but a distinct 2nd gate in the same turn still nudges (per-gate, not per-handle).
+      if (this.emitPush) {
+        const key = event.gateId ?? stableId;
+        if (!this._pushedGateKeys.has(key)) {
+          this._pushedGateKeys.add(key);
+          this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "gate", gate_id: stableId, action_type: event.actionType, prompt: event.prompt });
+        }
+      }
       return;
     }
     // Track turn lifetime for the watchdog. TURN_STARTED/COMPLETED are also in
@@ -169,12 +186,33 @@ export class McpCodexHandle {
     if (event.kind === EVENT.TURN_STARTED) {
       this.turnStartedAt = this._now();
       this._turnStalledFlag = false; // new turn -> allow a fresh turn-stalled notice
+      this._pushedGateKeys.clear(); // new turn -> gate-nudge debounce resets (also bounds the set)
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
     }
     if (!BUFFERED_KINDS.has(event.kind)) return;
     this._push(event);
+    // turn-completed nudge: fired AFTER the buffer write, once per real completion
+    // (TURN_COMPLETED fires once per turn, so no extra debounce is needed).
+    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush) {
+      this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
+    }
+  }
+
+  /**
+   * Best-effort push of a wake-nudge payload via the manager's pushFn seam (P-D). Wrapped
+   * so a synchronous throw (formatNudge / a mis-wired seam) can NEVER escape into the
+   * event dispatch and stall buffer/poll/gate — the whole push path is a courtesy, not
+   * load-bearing. pushFn null (no seam) is a silent no-op.
+   */
+  _emitNudge(payload) {
+    if (!this.pushFn) return;
+    try {
+      this.pushFn(payload);
+    } catch (error) {
+      this.logger?.warn?.("push nudge failed (best-effort, ignored)", { handleId: this.handleId, error: String(error?.message ?? error) });
+    }
   }
 
   _push(bufEvent) {

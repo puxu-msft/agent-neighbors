@@ -29,12 +29,41 @@ export function buildServer(manager) {
   return _buildServer(manager, { McpServer, z });
 }
 
+/**
+ * A post-connect notify seam (P-D). Returns a best-effort `(content, meta) => void`
+ * that fires a `notifications/claude/channel` frame at the top-level session stdout.
+ * This is a POST-connect writable seam — NOT constructor injection — because the
+ * manager is built BEFORE the server (chicken/egg), so runStdio sets
+ * `manager.notify = makeNotify(server)` only AFTER `server.connect(transport)`.
+ *
+ * Best-effort by design: `server.server.notification()` resolves as soon as the frame
+ * is written to stdout (CC silently drops it when the channel isn't enabled — no patch
+ * flag), and rejects ONLY on a true transport failure (a broken pipe = CC disconnect,
+ * which is already tearing us down). We swallow both so a push never blocks the
+ * caller's poll/gate path; `notification()` may return a promise, so we detach it via
+ * Promise.resolve(...).catch() (fire-and-forget, never awaited).
+ */
+export function makeNotify(server) {
+  return (content, meta) => {
+    try {
+      Promise.resolve(
+        server.server.notification({ method: "notifications/claude/channel", params: { content, meta } })
+      ).catch(() => {
+        /* best-effort: CC-not-patched silently drops; only a real disconnect rejects */
+      });
+    } catch {
+      /* synchronous throw (e.g. not connected) — best-effort, never block poll/gate */
+    }
+  };
+}
+
 /** Connect over stdio; reap on disconnect (which reaps the app-server child). */
 export async function runStdio() {
   const manager = new McpCodexManager({ cwd: process.env.CODEX_MCP_CWD || process.cwd() });
   const { server } = buildServer(manager);
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  manager.notify = makeNotify(server); // post-connect push seam (P-D); no-op until set
   exitOnDisconnect(transport, manager); // async teardown -> reaps the app-server child
 }
 

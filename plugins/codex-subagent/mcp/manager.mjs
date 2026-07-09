@@ -34,6 +34,13 @@ function envPosInt(name, fallback) {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
 }
+// Boolean env parse (P-D). Same truthy vocabulary as the idle-reap flag; a default is
+// returned when the var is unset/blank so an absent flag keeps the safe default.
+function envBool(name, fallback) {
+  const raw = process.env[name];
+  if (raw == null || raw === "") return fallback;
+  return /^(1|true|yes|on)$/i.test(String(raw));
+}
 const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
 const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 8);
 // Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
@@ -61,6 +68,13 @@ const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 
 // let an ancient label silently re-attach or perpetually stir ambiguity). Wide by
 // default (a durable resume across days is the whole point); env-configurable.
 const DEFAULT_REGISTRY_AGE_CAP_MS = envPosInt("CODEX_REGISTRY_AGE_CAP_MS", 7 * 24 * 60 * 60_000);
+// Server-initiated push NUDGES (P-D). Default ON: a nudge is a best-effort wake ("go
+// codex_poll"), never the codex body, and is a NO-OP whenever the notify seam is unset
+// (broker daemon / MA reuse) OR the push channel isn't enabled (CC unpatched), so
+// on-by-default is safe. codex_delegate forces it OFF (it blocks, never polls); it is
+// per-handle opt-in everywhere else (only inline direct-drive benefits — a driver
+// subagent shares the top-level stdout with no independent transport).
+const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
 
 // Default fs seam for the registry — the real node:fs functions it touches. A test
 // injects a temp-dir-backed fs (or the real one against a tmpdir) for $0 coverage.
@@ -265,7 +279,7 @@ export class McpCodexManager {
    *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
    *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushNudges = DEFAULT_PUSH_NUDGES, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
@@ -277,6 +291,12 @@ export class McpCodexManager {
     this.watchdogIntervalMs = watchdogIntervalMs;
     this.idleStaleMs = idleStaleMs;
     this.reapIdle = reapIdle;
+    // Push nudges (P-D). `pushNudges` is the per-manager default for a handle's
+    // emitPush (a start may override per call); `notify` is the POST-connect seam
+    // (set by runStdio after server.connect — null here so the whole chain no-ops
+    // until wired, keeping broker/MA reuse unaffected).
+    this.pushNudges = pushNudges;
+    this.notify = null;
     // Durable label->thread registry (P-C). Own-sid file + in-memory authority; a
     // test injects { dataDir, sid } (temp dir + fake sid); prod reads the plugin env.
     this.registryAgeCapMs = registryAgeCapMs;
@@ -406,6 +426,19 @@ export class McpCodexManager {
 
   // ---- the 9 tool operations -------------------------------------------------
 
+  /**
+   * Deliver a handle's push payload as a wake-nudge (P-D). Renders the structured
+   * payload to a compact one-liner (never the codex body) and hands it to the
+   * post-connect `notify` seam, tagged { from:'codex', id:handle } so the client can
+   * route it. A no-op until `notify` is wired (broker/MA reuse never sets it). Reads
+   * `this.notify` LAZILY at call time — the seam is set AFTER handles may exist, so a
+   * handle must never capture it at construction (review M1). `notify` is itself
+   * best-effort (swallows a CC-unpatched drop / disconnect), so no guard needed here.
+   */
+  _pushNudge(payload) {
+    this.notify?.(formatNudge(payload), { from: "codex", id: payload.handle });
+  }
+
   async start(opts = {}) {
     // Client-supplied handle label: a caller may pre-choose the handle id so it is
     // PREDICTABLE — needed for abort recovery (a driver subagent that dies without
@@ -422,7 +455,12 @@ export class McpCodexManager {
     }
     const session = await connection.openThread({ threadOptions });
     const handleId = this._claimHandleId(opts.label, session, connection);
-    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true }));
+    // Push nudges (P-D): opt-in per handle. `opts.push` overrides the manager default
+    // (codex_delegate passes push:false — it blocks, never polls, so a nudge is noise
+    // and would pollute the top-level session). emitPush is inert until manager.notify
+    // is wired (post-connect) AND the CC channel is enabled.
+    const emitPush = opts.push ?? this.pushNudges;
+    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true, emitPush, pushFn: (payload) => this._pushNudge(payload) }));
     // Durable registry: a client-labeled start is re-attachable by that label across
     // an app-server restart / new session (P-C). Keyed by the caller's label only.
     this._registerLabel(opts.label, session);
@@ -448,7 +486,7 @@ export class McpCodexManager {
    * prunes that dead entry (write-through); a cross-sid stale entry is left for its
    * owning session / the age-cap (single-writer: never write another sid's file).
    */
-  async resume({ thread_id, label, owner_sid, keep_alive } = {}) {
+  async resume({ thread_id, label, owner_sid, keep_alive, push } = {}) {
     const resolved = this._resolveResumeThreadId({ thread_id, label, owner_sid });
     const realThreadId = resolved.thread_id;
     this._validateLabelEarly(label);
@@ -476,7 +514,8 @@ export class McpCodexManager {
       throw error;
     }
     const handleId = this._claimHandleId(label, session, connection);
-    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: keep_alive === true }));
+    const emitPush = push ?? this.pushNudges; // P-D: a resumed handle is also inline direct-drivable
+    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: keep_alive === true, emitPush, pushFn: (payload) => this._pushNudge(payload) }));
     this._registerLabel(label, session);
     return { handle: handleId, thread_id: session.threadId };
   }
@@ -624,7 +663,9 @@ export class McpCodexManager {
     const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
     // keepAlive: the blocking wait doesn't _touch, so exempt the handle from the
     // watchdog (else tier-2 would interrupt the delegate's own long turn).
-    const { handle: handleId } = await this.start({ ...startOpts, keep_alive: true });
+    // push:false — a delegate BLOCKS on the turn and never polls, so a wake-nudge is
+    // pointless AND would pollute the top-level session's context (P-D, review M2).
+    const { handle: handleId } = await this.start({ ...startOpts, keep_alive: true, push: false });
     const handle = this.handles.get(handleId);
     const session = handle.session;
     const threadId = session.threadId;
@@ -702,6 +743,22 @@ export class McpCodexManager {
 // forward (hygiene, not a security boundary — see buildThreadOptions).
 const THREAD_OPTIONS_DENYLIST = new Set(["experimentalRawEvents", "mockExperimentalField"]);
 const VALID_PERSONALITIES = new Set(["none", "friendly", "pragmatic"]);
+
+/**
+ * Render a push payload into a compact one-line wake-nudge (P-D) — the WHOLE point is
+ * it carries NO codex body: just enough (handle + reason [+ gate/action]) to tell the
+ * driver to `codex_poll`, where the structured payload still lands once. Two shapes:
+ *   - gate:            `[codex nudge] handle=<h> reason=gate gate=<g> (<action>) — codex_poll it`
+ *   - turn-completed:  `[codex nudge] handle=<h> reason=turn-completed — codex_poll for the result`
+ */
+export function formatNudge(payload = {}) {
+  const { handle, reason, gate_id, action_type } = payload;
+  if (reason === "gate") {
+    const at = action_type ? ` (${action_type})` : "";
+    return `[codex nudge] handle=${handle} reason=gate gate=${gate_id}${at} — codex_poll it`;
+  }
+  return `[codex nudge] handle=${handle} reason=${reason} — codex_poll for the result`;
+}
 
 /**
  * Map neutral codex_start params into thread/start options (session.mjs sends this

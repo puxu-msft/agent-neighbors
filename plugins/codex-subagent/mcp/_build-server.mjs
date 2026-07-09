@@ -41,6 +41,13 @@ export function buildServer(manager, { McpServer, z }) {
   const server = new McpServer(
     { name: "codex", version: "0.1.0" },
     {
+      // Declare the experimental `claude/channel` capability so the client negotiates
+      // the server-initiated push channel (P-D). Tools capability is still declared
+      // automatically by registerTool (SDK registerCapabilities MERGES, not replaces),
+      // so both coexist. Single point in this vendored file -> both shells stay in
+      // lock-step + drift-guarded (avoids a two-sided capability drift). See the
+      // intercom precedent (channel-server capabilities:{experimental:{'claude/channel':{}}}).
+      capabilities: { experimental: { "claude/channel": {} } },
       instructions:
         "Drive a private, task-scoped, steerable codex subagent: codex_start opens it, codex_send steers it (mid-turn), codex_poll drains output/gates, codex_answer answers gates, codex_interrupt cancels a turn, codex_stop ends it. Requires `codex login`."
     }

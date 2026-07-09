@@ -250,6 +250,14 @@ process.stdout.write(indent(labelRegScen.stdout ?? ""));
 if (labelRegScen.stderr) process.stderr.write(labelRegScen.stderr);
 check("label-registry-contract scenario passes", labelRegScen.status === 0);
 
+// ---- Tier 19: server-initiated push nudges (capability + wire + opt-in + debounce) --
+
+console.log("\nTier 19 — MCP push nudges (real McpServer capability + capturing transport, opt-in, best-effort, debounce)");
+const pushScen = spawnSync("bun", ["scenarios/push-nudge-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(pushScen.stdout ?? ""));
+if (pushScen.stderr) process.stderr.write(pushScen.stderr);
+check("push-nudge-contract scenario passes", pushScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
