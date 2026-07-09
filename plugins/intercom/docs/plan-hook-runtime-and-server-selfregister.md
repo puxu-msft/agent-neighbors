@@ -2,6 +2,8 @@
 
 状态:**定稿并已实施合入**(2 轮 plan 对抗复审 + verify 阶段代码复审全 AGREED、无 BLOCKER)。commit `23b6554`/`6eb330d`/`0205302`;全量 661 pass。作者:coral-hawk。日期:2026-07-10。
 
+> **后续(commit `bd56170`)**:override env 已从 `INTERCOM_RUNTIME` 迁为**跨插件共享约定 `CC_PLUGIN_RUNTIME`**(本文已随之更新命名),run.sh 做成 plugin-agnostic 并逐字节拷贝到姊妹插件 codex-subagent(同款 bug),仓库级 `tests/runsh-sync.test.mjs` 守拷贝不漂移。本文下方代码片段是原始单插件实现留档(诊断标签 `[intercom]` 为当时值);现行 canonical run.sh 见 `scripts/run.sh` 与 cc-plugin-hook-runtime skill。
+
 ## 背景 / 根因(为什么做)
 
 一次真机排查(会话 `bd87426b`)发现:该会话在 intercom 里完全隐身、收不到 channel-ready。逐层排除 patch/channel 后,root cause 是**插件钩子层集体瘫痪**:
@@ -41,7 +43,7 @@
 ```sh
 #!/bin/sh
 # 选 JS runtime 并 exec 传入的入口脚本。exec 保 fd0/1/2(MCP stdio 不断)、PID 不变、透传退出码/env。
-for cand in "$INTERCOM_RUNTIME" "$CLAUDE_PLUGIN_OPTION_RUNTIME"; do
+for cand in "$CC_PLUGIN_RUNTIME" "$CLAUDE_PLUGIN_OPTION_RUNTIME"; do
   [ -n "$cand" ] && command -v "$cand" >/dev/null 2>&1 && exec "$cand" "$@"
 done
 command -v bun  >/dev/null 2>&1 && exec bun  "$@"
@@ -51,7 +53,7 @@ exit 0   # 找不到 runtime 是环境问题,重试无益,绝不阻塞会话
 ```
 一条 `[ -n ] && command -v` 规则同时挡住:空串、CC 透传的未展开字面量 `${user_config.RUNTIME}`、拼错/不存在的 runtime(如误设 `deno`)——任一非法都静默落回 probe,绝不 `exec ""`/`exec '${…}'` 崩。
 
-优先级:① `$INTERCOM_RUNTIME`(**唯一可靠的统一覆盖**:settings.json `env` 里设一次,hooks 与 mcp 进程都继承,不依赖 CC 是否/如何注入 user_config)→ ② `$CLAUDE_PLUGIN_OPTION_RUNTIME`(CC 注入 user_config 的约定名 `CLAUDE_PLUGIN_OPTION_<KEY>` 无中缀;**仅当用户显式设了 RUNTIME、CC 才导出非空值**→命中;mcp 侧还需 .mcp.json env 段显式映射见下)→ ③ probe bun → ④ probe node → ⑤ 无 → `exit 0`。
+优先级:① `$CC_PLUGIN_RUNTIME`(**唯一可靠的统一覆盖**:settings.json `env` 里设一次,hooks 与 mcp 进程都继承,不依赖 CC 是否/如何注入 user_config)→ ② `$CLAUDE_PLUGIN_OPTION_RUNTIME`(CC 注入 user_config 的约定名 `CLAUDE_PLUGIN_OPTION_<KEY>` 无中缀;**仅当用户显式设了 RUNTIME、CC 才导出非空值**→命中;mcp 侧还需 .mcp.json env 段显式映射见下)→ ③ probe bun → ④ probe node → ⑤ 无 → `exit 0`。
 
 **hooks.json** 四个 command(SessionStart 两条 + UserPromptSubmit + PostToolUse + Stop)改为:
 ```
@@ -95,12 +97,12 @@ resolveAlias(sessionId(), aliasResolveBudget())
   **窗口评估(改正宽慰措辞)**:change 2 把 server 侧从「懒触发(首次工具调用,远晚于钩子→钩子稳赢)」改成「connect 时主动」,与钩子并发概率**确实上升**(不再沿用「现状本就有」的宽慰)。但用 `resolveAlias`(先短轮询等钩子 2s→仍无才自愈)缓解:① **本次修复的目标失败场景**(RUNTIME 未设、钩子全挂)**没有钩子并发**,server 独自注册,零竞态;② 正常场景钩子几乎总在 2s 内注册,server readSelf 命中复用、不挑新名。真竞态仅「钩子异常慢(>2s)且 server 恰同时」,极罕见。
   **根治(转 follow-up,不塞进本次)**:`withKeyLock` 是**进程内**互斥(mutex.mjs:2 module 级 Map),挡不住跨进程。真正消除需 redis 层 per-sid 注册哨兵(`SET register:<sid> NX EX` 抢到才挑名、没抢到短等后 readSelf 复用)。此竞态**与 change 2 正交**(现状 SessionStart 钩子 + 首次工具自愈本就可能并发双认领,change 2 只升高概率、未引入新性质),故拆为独立 backlog 条目,不阻塞本次主诉修复。见 `docs/deferred-backlog.md`(收尾登记)。
 - **V2**:selfprobe 重复 push → 收两次 channel-ready?**已按 S1 消除**:server 仅在 `readSelfProbe(sid)==null` 时才写标记(钩子已 arm 则复用,不重写)。残余极窄 TOCTOU(钩子与 server 同时读到 null 各写一次)→ 最多两条 channel-ready,幂等正向自检、无害,可接受。
-- **V5**(B1 命名实证结论):claude-code-guide 查官方文档确认 userConfig 注入进程 env 用 `CLAUDE_PLUGIN_OPTION_<KEY>`(**无插件中缀**);但**未设置(仅 default)的选项不导出**——实测佐证:mcp server 791310 env 里无 `CLAUDE_PLUGIN_OPTION_RUNTIME`(因 RUNTIME 未设)。故:① run.sh 优先级 2 用正确名 `CLAUDE_PLUGIN_OPTION_RUNTIME`;② 用户**显式设** RUNTIME 时 CC 才导出该 env→命中,不退化;未设则 env 缺失→probe 选 bun(=default),一致;③ 对「CC 未导出」完全免疫的可靠覆盖是 `INTERCOM_RUNTIME`(settings env)。**B1 退化担忧化解**:显式-node 用户经 CC 注入的 `CLAUDE_PLUGIN_OPTION_RUNTIME=node` 命中、或用 `INTERCOM_RUNTIME` 覆盖,不回退到 bun。
+- **V5**(B1 命名实证结论):claude-code-guide 查官方文档确认 userConfig 注入进程 env 用 `CLAUDE_PLUGIN_OPTION_<KEY>`(**无插件中缀**);但**未设置(仅 default)的选项不导出**——实测佐证:mcp server 791310 env 里无 `CLAUDE_PLUGIN_OPTION_RUNTIME`(因 RUNTIME 未设)。故:① run.sh 优先级 2 用正确名 `CLAUDE_PLUGIN_OPTION_RUNTIME`;② 用户**显式设** RUNTIME 时 CC 才导出该 env→命中,不退化;未设则 env 缺失→probe 选 bun(=default),一致;③ 对「CC 未导出」完全免疫的可靠覆盖是 `CC_PLUGIN_RUNTIME`(settings env)。**B1 退化担忧化解**:显式-node 用户经 CC 注入的 `CLAUDE_PLUGIN_OPTION_RUNTIME=node` 命中、或用 `CC_PLUGIN_RUNTIME` 覆盖,不回退到 bun。
   实测差异(mcp 侧 `${user_config.RUNTIME}` 回落 default、hooks command 侧报 `isn't set` 不回落)属 CC 未文档化行为/疑似 bug——本方案改探测包装后**不再依赖该行为**,天然规避。
 
 ## 测试计划(TDD,先写测试)
 
-- **run.sh(shell 测试,`tests/run-sh.test.mjs` 或 sh 脚本)**:① probe 顺序 bun→node(PATH stub);② `INTERCOM_RUNTIME` override 生效、优先于 probe;③ `CLAUDE_PLUGIN_OPTION_RUNTIME` 命中;④ 退出码透传(stub 一个 `exit 7` 的 .mjs,验 exec 保码 7);⑤ 无任何 runtime 时 `exit 0`(不阻塞会话);⑥ **stdin 透传**(喂 JSON,验目标 .mjs 读到 session_id——护 on-session-start 读 stdin 不被包装吞);⑦(NI1)`CLAUDE_PLUGIN_OPTION_RUNTIME`/`INTERCOM_RUNTIME` **设为空串** → 落回 probe、**绝不 `exec ""`**;⑧(NI1)设为 `command -v` 找不到的值(如 `deno`)→ 落回 probe、不崩。
+- **run.sh(shell 测试,`tests/run-sh.test.mjs` 或 sh 脚本)**:① probe 顺序 bun→node(PATH stub);② `CC_PLUGIN_RUNTIME` override 生效、优先于 probe;③ `CLAUDE_PLUGIN_OPTION_RUNTIME` 命中;④ 退出码透传(stub 一个 `exit 7` 的 .mjs,验 exec 保码 7);⑤ 无任何 runtime 时 `exit 0`(不阻塞会话);⑥ **stdin 透传**(喂 JSON,验目标 .mjs 读到 session_id——护 on-session-start 读 stdin 不被包装吞);⑦(NI1)`CLAUDE_PLUGIN_OPTION_RUNTIME`/`CC_PLUGIN_RUNTIME` **设为空串** → 落回 probe、**绝不 `exec ""`**;⑧(NI1)设为 `command -v` 找不到的值(如 `deno`)→ 落回 probe、不崩。
 - **server 自注册(AC3,干净临时 namespace)**:不经钩子、直接驱动 runStdio 的自注册分支,断言 `session:self` 出现 + 别名可解析 + `list`/listWithStatus 中可见——**独立 oracle**(直接读 store,非 self-consistent)。
 - **V1 竞态(把 I3 真实行为钉死)**:并发两次 `ensureSessionRegistered` 同 sid(两个 store 客户端模拟跨进程),断言最终 self 一致、names 别名数量符合「可能 2 个」的实测结论(既证「不崩、都路由本会话」,也把「不自愈」如实固化,防未来误以为已修)。
 - **selfprobe 去重(S1)**:钩子先 `requestSelfProbe` 后,server 分支 `readSelfProbe!=null` → 不重写(断言标记 ts 未变)。
@@ -151,6 +153,6 @@ resolveAlias(sessionId(), aliasResolveBudget())
 ## 复审 round2 处置记录
 
 round2 判定:round1 findings 全部 **AGREED**;V4(mcp exec stdio 完整性)经复审员独立核实**成立**(exec 保 fd0/1/2、PID 不变、退出码/env/argv 透传)。唯一 NEW-ISSUE:
-- **NI1(条件性 BLOCKER)**:采纳。复审员核实 mcp env 位置展开未设的 `${user_config.X}` **不报错但取空串**(非 default bun)——原 plan「#2 命中 default」机制描述错。已改:① run.sh 两个 env 候选加「非空 + `command -v` 校验」守卫(否则落回 probe,绝不 `exec ""`/未展开字面量崩);② 改正 .mcp.json env 机制措辞(未设→空串→#3 probe 交付 bun);③ 补两条测试(空串/无效值落回 probe);④ 文档明说:**hooks 侧 user_config 是否被 CC 注入进程 env 仍未验证,唯一可靠的统一覆盖是 `INTERCOM_RUNTIME`(settings env,两侧都继承)**——`/plugin manage` 设 RUNTIME 不保证作用于 hooks。
+- **NI1(条件性 BLOCKER)**:采纳。复审员核实 mcp env 位置展开未设的 `${user_config.X}` **不报错但取空串**(非 default bun)——原 plan「#2 命中 default」机制描述错。已改:① run.sh 两个 env 候选加「非空 + `command -v` 校验」守卫(否则落回 probe,绝不 `exec ""`/未展开字面量崩);② 改正 .mcp.json env 机制措辞(未设→空串→#3 probe 交付 bun);③ 补两条测试(空串/无效值落回 probe);④ 文档明说:**hooks 侧 user_config 是否被 CC 注入进程 env 仍未验证,唯一可靠的统一覆盖是 `CC_PLUGIN_RUNTIME`(settings env,两侧都继承)**——`/plugin manage` 设 RUNTIME 不保证作用于 hooks。
 
 round2 总判「改掉 NI1 即可实施」,NI1 已纳入 → plan 达成共识,进入实施。verify 阶段再由复审员验**代码结果**(尤其 run.sh 守卫、mcp exec 冒烟、并发测试)。

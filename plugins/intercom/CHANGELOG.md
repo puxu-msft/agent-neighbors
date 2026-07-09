@@ -415,11 +415,14 @@
 > 修复一次真机根因：会话在 intercom 里完全隐身 + 收不到 channel-ready，逐层排除 patch/channel 后定位为**插件钩子层集体瘫痪**——`hooks.json` 四钩子 command 自 `fc8d9a0`（06-17）改用 `${user_config.RUNTIME}`，而 **CC 展开 hooks command 里的 `${user_config.RUNTIME}` 时不回落 userConfig `default`**，未显式设 RUNTIME 时 command 报 `"RUNTIME" isn't set`、四钩子全废（transcript 铁证）。插件重装重置 userConfig 后即触发。机制/设计见 [ARCHITECTURE §6/§14](docs/ARCHITECTURE.md)、[`docs/plan-hook-runtime-and-server-selfregister.md`](docs/plan-hook-runtime-and-server-selfregister.md)。
 
 ### Fixed
-- **runtime 选择解耦 CC 变量展开**：新增统一包装 `scripts/run.sh`，**hooks 四钩子 + `.mcp.json` mcp server 都经它**选 runtime——`$INTERCOM_RUNTIME` → `$CLAUDE_PLUGIN_OPTION_RUNTIME`（均须**非空 + `command -v` 可解析**才采纳，挡住空串/未展开字面量/无效值，绝不 `exec ""`）→ 探测 `bun` → `node` → `exec`（保 fd0/1/2、PID 不变、透传退出码/env/argv）。**探测是 default 唯一真源、env 是校验过的可选覆盖**。不再裸用 `${user_config.RUNTIME}`。顺带修 **node-only 机器 mcp server 启动**（原 mcp.json default=bun 会挂）。
-- **可靠的统一 runtime 覆盖**：`INTERCOM_RUNTIME`（settings.json `env`，hooks 与 mcp 进程都继承，对「CC 是否注入 user_config 到 hook env」免疫）。`.mcp.json` env 段补 `CLAUDE_PLUGIN_OPTION_RUNTIME: ${user_config.RUNTIME}`，让显式设的 RUNTIME 对 mcp 生效。
+- **runtime 选择解耦 CC 变量展开**：新增统一包装 `scripts/run.sh`，**hooks 四钩子 + `.mcp.json` mcp server 都经它**选 runtime——`$CC_PLUGIN_RUNTIME` → `$CLAUDE_PLUGIN_OPTION_RUNTIME`（均须**非空 + `command -v` 可解析**才采纳，挡住空串/未展开字面量/无效值，绝不 `exec ""`）→ 探测 `bun` → `node` → `exec`（保 fd0/1/2、PID 不变、透传退出码/env/argv）。**探测是 default 唯一真源、env 是校验过的可选覆盖**。不再裸用 `${user_config.RUNTIME}`。顺带修 **node-only 机器 mcp server 启动**（原 mcp.json default=bun 会挂）。
+- **可靠的统一 runtime 覆盖**：`CC_PLUGIN_RUNTIME`（settings.json `env`，hooks 与 mcp 进程都继承，对「CC 是否注入 user_config 到 hook env」免疫）。`.mcp.json` env 段补 `CLAUDE_PLUGIN_OPTION_RUNTIME: ${user_config.RUNTIME}`，让显式设的 RUNTIME 对 mcp 生效。
 
 ### Added
 - **MCP server 启动自注册兜底（第二道防线）**：`runStdio` connect 后 fire-and-forget `ensureRegisteredAndProbe(sid)`——寿命≈会话、必启动、已注入 sid 的 MCP server **主动确保注册**（`resolveAlias` 先等在途 SessionStart 2s→自愈复用别名、single-flight 去重），再仅当 selfprobe 标记为空才 arm channel-ready（S1 去重）。补上「从不调工具的被动会话 + 钩子挂了」这个原本二触发点（SessionStart 钩子 / 首次需别名工具调用）皆不发生的隐身洞。
+
+### Changed
+- **run.sh 做成跨插件共享包装（byte-identical）**：override env 从 `INTERCOM_RUNTIME` 迁为**共享约定 `CC_PLUGIN_RUNTIME`**（一次设定管本仓库所有采纳约定的插件的 hooks+server；per-plugin 细粒度仍走各自 `CLAUDE_PLUGIN_OPTION_RUNTIME`），run.sh 做成完全 plugin-agnostic（通用诊断标签）。同款包装已同步到姊妹插件 **codex-subagent**（原裸 `${user_config.RUNTIME}`、同款 bug）。marketplace 插件自包含、不能引用共享副本，故各带一份**拷贝**；新增 `tests/runsh-sync.test.mjs` 断言所有 `plugins/*/scripts/run.sh` byte-identical（改一处忘同步即红）。
 
 ### 已知 / follow-up
 - server 自注册与 SessionStart 钩子跨进程并发时可能各认领一别名（留 2 合法次名、self 指其一、reaffirm 不清理、消息不丢——良性）。根治（per-sid redis 注册哨兵）+ 跨进程双认领非空测试见 [`docs/deferred-backlog.md`](docs/deferred-backlog.md)。Windows 原生 CC 下 `sh` 包装可用性亦为 backlog。
