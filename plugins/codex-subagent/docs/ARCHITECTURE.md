@@ -41,7 +41,7 @@
 - **适用面:仅主会话内联直驱。** server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理共享同进程无独立传输 → nudge 必落顶层会话。故 `codex-driver` 子代理(在子代理里 poll)与 `codex_delegate`(阻塞不 poll)**不受益**。开关分两层:**全局默认 `PUSH_NUDGES` 插件选项**(默认 on)+ **模型面 per-handle opt-in `push` 参**(`codex_start` / `codex_resume` 的可选 boolean,覆盖全局默认;nullish 语义 `opts.push ?? pushNudges`,显式 `false` 不回落默认)。`codex_delegate` 内部**强制关**(`push:false`,阻塞不 poll、nudge 无意义)。已从「仅全局 `PUSH_NUDGES`、per-handle 只是内部 seam(被 zod strip)」升级为已暴露的模型面开关(M-1,2026-07-10)。
 - **notify seam:** post-connect 可写(`manager.notify = makeNotify(server)`,在 `runStdio` 里 connect 后设;未设时全链 no-op)。best-effort:notify 抛错(CC 无补丁静默丢弃 / 断连)绝不阻断 buffer/poll/gate。debounce 按 gate 身份(一 turn 内第二个不同 gate 仍推)。
 - **前置 + 脆弱性:** 需 CC 以 `--dangerously-load-development-channels server:codex` 启动,否则 push 静默 no-op(退化纯 poll)。CC 自更会悄悄抹掉该 flag(实证 2.1.181/2.1.205),故 push 永远是加速层、非可靠通道。
-- **待验收(P-D0):** 「nudge 真机归属」(落顶层会话 vs 子代理)需一个带 flag 的活会话实测钉死;当前收窄(仅内联直驱)是从「一进程一 stdout」代码事实推出的保守正确姿态。
+- **真机验收 LIVE-CONFIRMED(P-D0,2026-07-10):** 「nudge 真机归属」已在真插件 + channel-patched claude 上端到端确认——① **主会话内联直驱**:真 turn 完成 nudge 渲染进驱动会话上下文;② **子代理归属**:一个 codex-driver 子代理驱动的 handle(`codex_3`)其 turn-completed nudge 落进**顶层主会话**上下文、子代理自己**收不到**(`saw_nudge_in_my_subagent_context=no`)。这坐实了「一进程一 stdout 绑顶层 → push 仅内联直驱有效」的收窄,也是 driver 需能 `push:false` 关掉无用 nudge 的实证依据。
 
 ## 5. 生命周期与耐久性
 
