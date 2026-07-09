@@ -118,6 +118,8 @@ hook 与 server 跨进程,用一个**独立、耐久的 probe 标记键**（如 
 - **B1 — `/clear` 的进程语义**：`/clear` 是"同进程保留 stdio MCP server、仅清模型上下文",还是"重启会话 = 新进程 = server 重连重新 arm"?（实测法：真 CC 会话记 MCP server pid → `/clear` → 比对 pid 是否变。）结果只决定 hook 标记是载重还是双保险（§5.1 已使设计对两种答案都正确）,但须记录实测结论、据以标注 §5.1/§6。
 - **keyspace 在目标 Redis 是否启用**：影响 `/clear` 重探延迟（启用=即时、禁用=下一拍轮询）;轮询兜底（§5.3）保证正确性、此项只关延迟。
 
+> **2026-07-09 真机尝试结论（headless 未过，AC1-3/B1 仍待交互验）**：用 `claude 2.1.205 --plugin-dir <repo> --dangerously-load-development-channels server:chat -p …` headless 跑 AC1 **未触发探针**——redis 全库无本次运行的 `session:self:*`/`selfprobe:*`、transcript 无 persona 注入，即 **`-p` headless + `--plugin-dir` 未运行 intercom 的 SessionStart 钩子体**（harness 限制、非代码缺陷；代码由 645 确定性测试证实）。另两发现：① `--dangerously-load-development-channels` 在 2.1.205 已从 `--help` 隐藏但**仍被接受**（补丁 channel 仍可开、但非文档化 flag）；② 当前*启用*的 intercom 是旧缓存副本 `intercom@intercom-marketplace`（commit c74fb862、无本特性），须 `/plugin install/update` 拉活仓库新码。→ **AC1-3/B1 需一次交互式真机会话人工核验**（见 [ACCEPTANCE §8](../ACCEPTANCE.md)）；确定性层已完成。
+
 ## 11. 归属与 roadmap
 
 本特性是对 ARCHITECTURE §8/§10.1 已述"channel 落地不可被动检测"天花板的**正向侧补强**:不追求被动确定性检测(已证不可行),而给运行中的会话一条主动的、自证式的正向能力确认。实现落地后:更新 ARCHITECTURE §8(新增"channel 自检探针"小节)、CHANGELOG(Added),并把本 spec 移入 `docs/archive/specs/` 加现状注解(遵插件归档纪律)。

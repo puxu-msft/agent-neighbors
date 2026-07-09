@@ -55,6 +55,26 @@ skill `skills/intercom-coordination/SKILL.md` 的 `allowed-tools` 现为 7 工�
 
 - [ ] CI（GitHub Actions）在 push/PR 上跑 `test-node`（Node 22/24）+ `test-bun` + `npm audit` 全绿。
 
+## 8. channel 自检探针（feature 2026-07-09，见 [spec](specs/2026-07-09-channel-self-probe-design.md)）
+
+**确定性层：完成。** 单元/集成测试 645 pass/0 fail（bun），覆盖 hook 写标记 → server `makeSelfProbeChecker` arm-read/轮询感知 → `pushSelfProbe` 发通知 全链的每一环（`tests/{selfprobe,channel-selfprobe,hook-session-start}.test.mjs`）。唯一确定性测试兜不到的是 **CC 是否把该 `<channel>` 通知渲染进模型上下文**——这必须真机验（spec §7 oracle 铁律）。
+
+- [x] **AC5 零回归**：全套 645 绿；`pump`/游标/`claim`/self-skip/`subscribeKeyspace` 未改；探针不落 store。
+- [ ] **AC1 正例（真机·未过）**：CC 带 channel 补丁启动 → 模型 transcript 出现 `⟦intercom:channel-ready⟧`。
+- [ ] **AC2 负例（真机·未过，须与 AC1 配对）**：不带补丁 → 不出现该标记；send/钩子投递照常。
+- [ ] **AC3 `/clear` 重放（真机·未过）**：带补丁下 `/clear` → 重新出现。
+- [ ] **B1 `/clear` 进程语义（真机·未测）**：记 MCP server pid → `/clear` → 比对 pid 是否变。
+
+### 2026-07-09 真机验收尝试的环境发现（billed，headless 无法驱动，故 AC1-3 仍待人工/交互验）
+
+用 `claude 2.1.205` + `--plugin-dir <repo>/plugins/intercom` + `--dangerously-load-development-channels server:chat` + `-p` 尝试 headless 跑 AC1，**未能执行到探针**，根因为**harness/环境限制、非本特性代码缺陷**（代码由确定性测试证实正确）：
+
+1. **`--dangerously-load-development-channels` 在 2.1.205 已从 `--help` 隐藏，但仍被接受**（`--version` 探针 exit 0、非 "unknown option"）——补丁式 channel 仍可开，但已非文档化 flag（印证记忆 `channels-always-available-patched`：CC 自更会悄悄改动 channel 门控）。
+2. **当前 *启用* 的 intercom 是旧缓存副本** `intercom@intercom-marketplace`（`~/.claude/plugins/cache/.../c74fb862`，旧 marketplace 名、无本特性）；活仓库经 `xps-marketplace`（directory 源指向 repo）需 `/plugin install`/`update` 或 `--plugin-dir` 才载入新码。
+3. **`-p` headless + `--plugin-dir` 未运行 intercom 的 SessionStart 钩子体**：redis 全库无任何本次运行的 `session:self:*` 与 `selfprobe:*` 键、transcript 无 persona 注入（「你是同伴 X」）——即 `on-session-start.mjs` 未执行到 `requestSelfProbe`。故 headless harness 根本没触发探针，无从观测 render。
+
+**结论**：AC1–3/B1 需一次**交互式**真机会话（`/plugin install intercom@xps-marketplace` 拉新码 + 交互启动带 channel 补丁 + `/clear`）人工核验；确定性层已完成、可先合入。runbook 见 spec §7/§10。
+
 ---
 
 发现与预期不符时：回到对应模块（hooks=`scripts/`、工具=`mcp/`、作用域/发现=`lib/{paths,sessions}.mjs`），先对照当前架构 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)；逐特性的时点设计见 [`docs/archive/`](archive/)。
