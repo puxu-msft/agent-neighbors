@@ -26,8 +26,10 @@ export function repoRoot() {
   return process.cwd()
 }
 
-// 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。
-const PLACEHOLDER = new Set(['layout', 'diff', 'rebuild', 'cc'])
+// 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。dispatch 与 cli-extract 烟测的
+// **单一真相源**——实现一个命令就从这里删名，烟测（`import { PLACEHOLDER }` 迭代）自动同步，
+// 不再硬编码命令字面量、不再每 task 手动改测试。
+export const PLACEHOLDER = new Set(['layout', 'diff', 'rebuild', 'cc'])
 
 // extract 核心：纯读 bin → 权威切 app bundle → esbuild 美化 → 写盘四产物。
 // 返回 { outdir, manifest } 便于测试断言与后续子命令消费。stderr 打印进度，不污染 stdout。

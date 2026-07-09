@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, statSync } from 'node:fs
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runExtract, dispatch } from '../cli.mjs'
+import { runExtract, dispatch, PLACEHOLDER } from '../cli.mjs'
 
 const created = []
 function tmp() {
@@ -50,10 +50,12 @@ test('extract 写四产物；app.js 可重解析；manifest 字段合理', () =>
 }, 30_000) // 真二进制读 257MB + esbuild 美化 19MB + strings + node --check ≈ 5-6s，放宽默认 5s 超时。
 
 test('dispatch：占位子命令不崩溃', () => {
-  // 'split' 已实现（见 cli-split.test.mjs），从占位烟测移除——否则此处会触发一次真·全量 split
-  // （读 257MB + 写 6000+ 文件到真 refs/），既慢又污染工作树。
-  for (const c of ['assets', 'layout', 'diff', 'rebuild', 'cc']) {
+  // 迭代 cli.mjs 导出的真实占位集 PLACEHOLDER（单一真相源），不硬编码命令字面量：某命令一旦
+  // 实现就从 PLACEHOLDER 删名，本烟测自动同步、不再触发对已实现命令的真·全量重活（读 257MB /
+  // 写盘），也再不用每 task 回来手改本文件。
+  for (const c of PLACEHOLDER) {
     expect(() => dispatch(['bun', 'cli.mjs', c])).not.toThrow()
   }
+  // 裸参（无子命令）→ usage 提示、不崩溃。
   expect(() => dispatch(['bun', 'cli.mjs'])).not.toThrow()
 })
