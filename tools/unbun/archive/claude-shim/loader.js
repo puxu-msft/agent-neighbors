@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+// ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 //
 // claude 加载器
 //

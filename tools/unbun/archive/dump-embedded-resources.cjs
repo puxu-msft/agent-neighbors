@@ -1,3 +1,4 @@
+// ARCHIVED — 已迁入 tools/unbun/lib/probes/dump-assets.cjs + cli.mjs cc introspect。勿运行。
 // dump-embedded-resources.cjs —  让 claude 自己吐出内置原生资产。
 //
 // 前置条件：claude binary 经 patch-loader-hook 注入，支持用 CC_EXT 指向外部入口

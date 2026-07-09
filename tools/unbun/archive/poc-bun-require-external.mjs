@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 // poc-bun-require-external.mjs — 基石 PoC。
 //
 // 问:Bun 单文件编译产物(`bun build --compile`),能否在运行时从磁盘 require 一份

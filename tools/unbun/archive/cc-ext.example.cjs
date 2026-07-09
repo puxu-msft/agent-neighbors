@@ -1,3 +1,4 @@
+// ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 // cc-ext.example.cjs — 示例外部 bundle。patch-loader-hook 注入后,
 // 二进制在 main 之前 require 它(由环境变量 CC_EXT 指向)。
 // 这里随便放点东西证明「二进制执行了它自身不包含的代码」;真实用途里可在此

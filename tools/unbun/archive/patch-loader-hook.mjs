@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ARCHIVED — 已迁入 tools/unbun/lib/hook.mjs + cli.mjs cc patch-loader-hook。勿运行。
 // patch-loader-hook.mjs — 给 claude(Bun standalone)打一次「等长 loader-hook」,
 // 之后它会在 main 之前 require 环境变量 CC_EXT 指向的外部 bundle。
 //

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+// ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 //
 // 找到一个 loader.js 模块并 require 它。真正加载 app.js + 资源重定向的逻辑都在外部 loader.js 里。
 //

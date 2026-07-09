@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ARCHIVED — 逻辑已迁入 tools/unbun/lib/{extract,module-graph,beautify}.mjs + cli.mjs extract。勿运行。见 tools/unbun/docs/spec.md
 // extract-bundle.mjs — faithfully extract + beautify the Claude Code app bundle.
 //
 // Supersedes the printable-run-scatter approach in ../../cc-internals/tools/extract.mjs.

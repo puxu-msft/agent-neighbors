@@ -1,6 +1,6 @@
 // lib/hook.mjs — 等长 loader-hook 打桩器（纯字节 + 守卫）。
 //
-// 思路（并入 exp/patch-the-claude-binary/patch-loader-hook.mjs，详见其 FINDINGS.md）：
+// 思路（并入 tools/unbun/archive/patch-loader-hook.mjs，详见其 FINDINGS.md）：
 //   claude（Bun --compile standalone）bundle 顶部有一行纯注释锚
 //   `// Claude Code is a Beta product per Anthropic's Commercial Terms of Service.`（77 字节，
 //   二进制里出现多处）。注释字节本不执行；把它**等长**覆盖成一段可执行 payload + 空格填充，

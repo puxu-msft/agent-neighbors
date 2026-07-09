@@ -9,7 +9,7 @@
 
 ## 摘要（一句话结论）
 
-Bun `bun build --compile` 产物的模块/资产表位于 **`.bun` section 内、`\n---- Bun! ----\n` trailer 之前**（不是 EOF、不是「最后 48 字节自指针」——那是 ELF section header table，旧 `exp/patch-the-claude-binary/README.md` 的模型已证伪）。表由一个 **32 字节 `Offsets` 头** + 一串 **52 字节定长记录**组成，每条记录带 **`name`（模块名，`/$bunfs/root/...`）** 与 **`contents`（blob 字节）** 两个 `StringPointer`。**按记录切片能无损切出全部 6 个（205）/ 5 个（201/195）blob，且模块名内嵌 → 资产可具名输出。**
+Bun `bun build --compile` 产物的模块/资产表位于 **`.bun` section 内、`\n---- Bun! ----\n` trailer 之前**（不是 EOF、不是「最后 48 字节自指针」——那是 ELF section header table，旧 `tools/unbun/archive/README.md` 的模型已证伪）。表由一个 **32 字节 `Offsets` 头** + 一串 **52 字节定长记录**组成，每条记录带 **`name`（模块名，`/$bunfs/root/...`）** 与 **`contents`（blob 字节）** 两个 `StringPointer`。**按记录切片能无损切出全部 6 个（205）/ 5 个（201/195）blob，且模块名内嵌 → 资产可具名输出。**
 
 ---
 

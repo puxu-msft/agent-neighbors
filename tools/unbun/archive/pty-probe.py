@@ -1,3 +1,4 @@
+# ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 import os, pty, select, time, sys, subprocess, tempfile, shutil
 cfg = tempfile.mkdtemp()
 env = dict(os.environ, CLAUDE_CONFIG_DIR=cfg, TERM="xterm-256color")

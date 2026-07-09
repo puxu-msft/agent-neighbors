@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ARCHIVED — PoC/实验 provenance，勿运行。见 tools/unbun/
 # exp-bytecode-source-protection.sh — bun `--bytecode` 能不能「只装字节码」从而保护源码?
 # 结论(bun 1.3.14 实测):不能。源码始终内嵌,且 load-bearing(嵌套函数运行时从源码惰性解析)。
 #

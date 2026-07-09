@@ -3,7 +3,7 @@
 // 前置：目标二进制已被 `unbun cc patch-loader-hook` 等长打桩，模块顶层、main 之前
 //       `require(process.env.CC_EXT)` 本文件。此时 `Bun.embeddedFiles` 已填充。
 //
-// 职责（并入 exp/patch-the-claude-binary/dump-embedded-resources.cjs 的遍历写盘逻辑）：
+// 职责（并入 tools/unbun/archive/dump-embedded-resources.cjs 的遍历写盘逻辑）：
 //   遍历 `Bun.embeddedFiles`，把每个 `with { type: 'file' }` 嵌入的原生件写盘到
 //   `process.env.DUMP_DIR`，并向 stdout 打一行机器可读的 `UNBUN_PROBE_JSON {...}`（名/尺寸清单），
 //   然后 process.exit(0)（在 main 真正跑起来之前收口）。
