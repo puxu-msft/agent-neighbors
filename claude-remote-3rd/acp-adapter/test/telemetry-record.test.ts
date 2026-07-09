@@ -28,9 +28,21 @@ describe("serializeTurnRecord — key whitelist (content-free at runtime, §9)",
   it("emits exactly the known keys for a full record", () => {
     const out = serializeTurnRecord(fullRecord());
     expect(Object.keys(out).sort()).toEqual(
-      ["model", "numTurns", "retries", "schemaVersion", "sessionId", "stopReason", "timing", "tools", "transport", "ts", "usage"].sort(),
+      [
+        "model",
+        "numTurns",
+        "retries",
+        "schemaVersion",
+        "sessionId",
+        "stopReason",
+        "timing",
+        "tools",
+        "transport",
+        "ts",
+        "usage",
+      ].sort(),
     );
-    expect((out.usage as Record<string, unknown>)).toEqual({
+    expect(out.usage as Record<string, unknown>).toEqual({
       inputTokens: 10,
       outputTokens: 5,
       cacheReadTokens: 2,
@@ -43,7 +55,11 @@ describe("serializeTurnRecord — key whitelist (content-free at runtime, §9)",
   });
 
   it("DROPS an accidental content-bearing extra key (the runtime half of content-free)", () => {
-    const contaminated = { ...fullRecord(), promptText: "SECRET USER PROMPT", assistantText: "SECRET REPLY" } as unknown as TurnRecord;
+    const contaminated = {
+      ...fullRecord(),
+      promptText: "SECRET USER PROMPT",
+      assistantText: "SECRET REPLY",
+    } as unknown as TurnRecord;
     const out = serializeTurnRecord(contaminated);
     expect(out.promptText).toBeUndefined();
     expect(out.assistantText).toBeUndefined();
@@ -102,9 +118,8 @@ describe("TurnRecord — content-free by construction (compile-time NEGATIVE gua
       // @ts-expect-error — TurnRecord is a closed set of metadata primitives; no content.
       promptText: "SECRET",
     };
-    // The property is not part of the type; assert it via a widened read (runtime it exists
-    // on the literal, but the serializer drops it — proven above).
-    expect((rec as unknown as Record<string, unknown>).promptText).toBe("SECRET");
+    // Runtime half: even if a literal smuggles a content field past review, serialization must
+    // strip it (independent of the compile-time guard above — not a tautological read-back).
+    expect(JSON.stringify(serializeTurnRecord(rec))).not.toContain("SECRET");
   });
 });
-

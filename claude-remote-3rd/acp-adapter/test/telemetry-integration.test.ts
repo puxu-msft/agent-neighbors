@@ -23,7 +23,10 @@ function noopConnection(): TurnConnection {
 /** A long-lived fake SDK that self-drives one turn: echo + assistant (with a tool_call) +
  *  a terminal result carrying cost/model/num_turns. `failInit` husks the query. */
 function fakeSdk(opts: { cost?: number; numTurns?: number; failInit?: boolean } = {}): AgentSdk {
-  const query = ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+  const query = ((args: {
+    prompt: AsyncIterable<{ uuid?: string }>;
+    options?: Record<string, unknown>;
+  }) => {
     const out: SdkMessage[] = [];
     let done = false;
     const waiters: Array<(r: IteratorResult<SdkMessage, void>) => void> = [];
@@ -35,9 +38,35 @@ function fakeSdk(opts: { cost?: number; numTurns?: number; failInit?: boolean } 
     (async () => {
       for await (const u of args.prompt) {
         const uuid = (u as { uuid?: string }).uuid ?? "u";
-        push({ type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage);
-        push({ type: "assistant", parent_tool_use_id: null, uuid: "a_" + uuid, message: { id: "msg_" + uuid, role: "assistant", model: "claude-opus-4-8", content: [{ type: "tool_use", id: "tool_" + uuid, name: "Read", input: { file_path: "/x" } }] } } as unknown as SdkMessage);
-        push({ type: "result", subtype: "success", uuid: "r_" + uuid, usage: { input_tokens: 3, output_tokens: 2 }, total_cost_usd: opts.cost ?? 0.004, ...(opts.numTurns !== undefined ? { num_turns: opts.numTurns } : {}), stop_reason: "end_turn" } as unknown as SdkMessage);
+        push({
+          type: "user",
+          message: { role: "user", content: "hi" },
+          parent_tool_use_id: null,
+          uuid,
+          isReplay: true,
+        } as unknown as SdkMessage);
+        push({
+          type: "assistant",
+          parent_tool_use_id: null,
+          uuid: "a_" + uuid,
+          message: {
+            id: "msg_" + uuid,
+            role: "assistant",
+            model: "claude-opus-4-8",
+            content: [
+              { type: "tool_use", id: "tool_" + uuid, name: "Read", input: { file_path: "/x" } },
+            ],
+          },
+        } as unknown as SdkMessage);
+        push({
+          type: "result",
+          subtype: "success",
+          uuid: "r_" + uuid,
+          usage: { input_tokens: 3, output_tokens: 2 },
+          total_cost_usd: opts.cost ?? 0.004,
+          ...(opts.numTurns !== undefined ? { num_turns: opts.numTurns } : {}),
+          stop_reason: "end_turn",
+        } as unknown as SdkMessage);
       }
     })();
     return {
@@ -59,7 +88,11 @@ function fakeSdk(opts: { cost?: number; numTurns?: number; failInit?: boolean } 
       },
     };
   }) as unknown as AgentSdk["query"];
-  return { query, getSessionMessages: async () => [], forkSession: async () => ({ sessionId: "f" }) } as unknown as AgentSdk;
+  return {
+    query,
+    getSessionMessages: async () => [],
+    forkSession: async () => ({ sessionId: "f" }),
+  } as unknown as AgentSdk;
 }
 
 interface FakeCollector {
@@ -116,7 +149,10 @@ function httpPipeline(endpoint: string, mode: "all" | "server" = "all") {
 describe("telemetry integration — records reach the collector", () => {
   it("a normal turn produces ONE content-free NDJSON record at the collector", async () => {
     const built = httpPipeline(collector.url);
-    const mgr = createSessionManager(noopConnection(), fakeSdk({ cost: 0.004, numTurns: 2 }), { pipeline: built.pipeline, transport: "ws" });
+    const mgr = createSessionManager(noopConnection(), fakeSdk({ cost: 0.004, numTurns: 2 }), {
+      pipeline: built.pipeline,
+      transport: "ws",
+    });
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
     await built.flush();
@@ -137,12 +173,19 @@ describe("telemetry integration — records reach the collector", () => {
     await built.dispose();
   });
 
-  it("a cancelled turn still produces a record (stopReason cancelled, no usage)", async () => {
+  it("an errored turn (init failure) still produces a record (stopReason error, no usage)", async () => {
     const built = httpPipeline(collector.url);
-    const mgr = createSessionManager(noopConnection(), fakeSdk({ failInit: true }), { pipeline: built.pipeline, transport: "ws" });
+    const mgr = createSessionManager(noopConnection(), fakeSdk({ failInit: true }), {
+      pipeline: built.pipeline,
+      transport: "ws",
+    });
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
-    // failInit husks the runtime → the prompt throws → an error record is emitted.
-    await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never).catch(() => {});
+    // failInit husks the runtime → the prompt throws → an error record is emitted. (Cancelled-turn
+    // record production is covered at the stage layer, telemetry-stage.test.ts; the manager fake has
+    // no cancel hook, so integration-layer cancellation is intentionally not exercised here.)
+    await mgr
+      .prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never)
+      .catch(() => {});
     await built.flush();
     const records = collector.records();
     expect(records.length).toBe(1);
@@ -168,7 +211,10 @@ describe("telemetry integration — fail-open", () => {
     // Point at a closed port (collector stopped) so every export rejects.
     collector.stop();
     const built = httpPipeline("http://127.0.0.1:1/ingest"); // unreachable
-    const mgr = createSessionManager(noopConnection(), fakeSdk({ cost: 0.004 }), { pipeline: built.pipeline, transport: "ws" });
+    const mgr = createSessionManager(noopConnection(), fakeSdk({ cost: 0.004 }), {
+      pipeline: built.pipeline,
+      transport: "ws",
+    });
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     // The turn MUST settle despite the dead collector (fail-open).
     const res = await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
@@ -181,7 +227,10 @@ describe("telemetry integration — fail-open", () => {
 describe("telemetry integration — flush-on-shutdown", () => {
   it("dispose() flushes buffered records to the collector before resolving", async () => {
     const built = httpPipeline(collector.url);
-    const mgr = createSessionManager(noopConnection(), fakeSdk({ cost: 0.004 }), { pipeline: built.pipeline, transport: "ws" });
+    const mgr = createSessionManager(noopConnection(), fakeSdk({ cost: 0.004 }), {
+      pipeline: built.pipeline,
+      transport: "ws",
+    });
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
     // Do NOT call flush() explicitly — dispose (the shutdown path) must drain the buffer.

@@ -22,7 +22,9 @@ describe("claude build-version detector", () => {
   });
 
   it("flags drift only when a known build differs from the fixture build", () => {
-    expect(isBuildDrift(FIXTURE_CLAUDE_BUILD)).toBe(false);
+    // Pin the anchor with a LITERAL (not FIXTURE_CLAUDE_BUILD itself — feeding the function
+    // its own reference constant is `x !== x` = false by construction, an untestable tautology).
+    expect(isBuildDrift("2.1.175")).toBe(false); // == the fixture build → no drift
     expect(isBuildDrift("9.9.9")).toBe(true);
     expect(isBuildDrift(undefined)).toBe(false); // unknown build → don't cry wolf
   });

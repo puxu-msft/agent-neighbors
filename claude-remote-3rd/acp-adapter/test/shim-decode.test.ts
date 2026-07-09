@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { classifyFrame, FrameSplitter, type DecodedFrame } from "../src/shim/decode.ts";
+import { classifyFrame, FrameSplitter } from "../src/shim/decode.ts";
 
 describe("classifyFrame — metadata-only frame classification (§8)", () => {
   it("classifies a system:init frame and extracts the build via version.ts", () => {
@@ -98,12 +98,5 @@ describe("FrameSplitter — partial-line-safe ndjson framing FOR DECORATION ONLY
     const s = new FrameSplitter();
     const out = s.push(Buffer.from('{"z":1}\r\n'));
     expect(out).toEqual([{ line: '{"z":1}', obj: { z: 1 } }]);
-  });
-});
-
-describe("DecodedFrame type", () => {
-  it("is structurally the documented shape", () => {
-    const f: DecodedFrame = { type: "unknown" };
-    expect(f.type).toBe("unknown");
   });
 });

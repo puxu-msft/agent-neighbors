@@ -26,6 +26,9 @@ describe("reducer golden — simple-turn", () => {
   it("settles with the stock stopReason and neutral usage", () => {
     const run = runReducer("simple-turn");
     const stock = loadStock("simple-turn");
+    // This single toEqual pins the whole settle incl. the §4 telemetry fields (costUsd/model/
+    // numTurns). NB: model is the last TOP-LEVEL assistant message's model, NOT "[1m]" (that
+    // string appears only on message_start/modelUsage) — verified from the fixture.
     expect(run.settle).toEqual({
       stopReason: stock.response.stopReason,
       usage: stock.response.usage as never,
@@ -33,15 +36,6 @@ describe("reducer golden — simple-turn", () => {
       model: "claude-opus-4-8",
       numTurns: 1,
     });
-  });
-
-  it("settle carries cost/model/numTurns for telemetry (§4)", () => {
-    const run = runReducer("simple-turn");
-    // NB: model is the last TOP-LEVEL assistant message's model, NOT "[1m]" (that
-    // string appears only on message_start/modelUsage) — verified from the fixture.
-    expect(run.settle?.costUsd).toBe(0.021598);
-    expect(run.settle?.model).toBe("claude-opus-4-8");
-    expect(run.settle?.numTurns).toBe(1);
   });
 });
 
@@ -93,8 +87,11 @@ describe("reducer golden — fetch-turn (WebFetch)", () => {
       completed!.content as Array<{ content: { resource: Record<string, unknown> } }>
     )[0]!.content.resource;
     // Sourced from the structured tool_use_result {url, result}.
-    const structured = (completed!._meta as { claudeCode?: { content?: { result?: { url?: string; result?: string } } } })
-      .claudeCode?.content?.result;
+    const structured = (
+      completed!._meta as {
+        claudeCode?: { content?: { result?: { url?: string; result?: string } } };
+      }
+    ).claudeCode?.content?.result;
     expect(resource.uri).toBe(structured?.url);
     expect(resource.text).toBe(structured?.result);
     expect(resource.mimeType).toBe("text/markdown");
@@ -177,9 +174,9 @@ describe("reducer golden — read-image (Read image: result-block parity)", () =
           f.sessionUpdate === "tool_call_update" &&
           f.status === "completed" &&
           Array.isArray(f.content) &&
-          (f.content as Array<{ content?: { type?: string; text?: string } }>)[0]?.content?.text?.startsWith(
-            "```console",
-          ),
+          (
+            f.content as Array<{ content?: { type?: string; text?: string } }>
+          )[0]?.content?.text?.startsWith("```console"),
       );
     const actual = bashCompleted(run.frames);
     expect(actual).toBeDefined();
@@ -190,9 +187,9 @@ describe("reducer golden — read-image (Read image: result-block parity)", () =
           p.sessionUpdate === "tool_call_update" &&
           p.status === "completed" &&
           Array.isArray(p.content) &&
-          (p.content as Array<{ content?: { type?: string; text?: string } }>)[0]?.content?.text?.startsWith(
-            "```console",
-          ),
+          (
+            p.content as Array<{ content?: { type?: string; text?: string } }>
+          )[0]?.content?.text?.startsWith("```console"),
       );
     expect(actual!.content).toEqual(stockBash!.content);
     expect(actual!.rawOutput).toEqual(stockBash!.rawOutput); // raw, unfenced
@@ -219,7 +216,8 @@ describe("reducer golden — subagent-turn (Task subagent: tagging + transparenc
   // (stock "Task" vs fork generic-fallback "Agent") — a pre-existing Stage-1 delta.
   const TASK_TOOL_ID = "toolu_01RZJrhMdKSkZpfroscUABe8";
   const bashName = (f: Record<string, unknown>) =>
-    (f._meta as { claudeCode?: { toolName?: string } } | undefined)?.claudeCode?.toolName === "Bash";
+    (f._meta as { claudeCode?: { toolName?: string } } | undefined)?.claudeCode?.toolName ===
+    "Bash";
 
   it("reproduces the inner subagent Bash result frame at stock parity (native fields)", () => {
     const run = runReducer("subagent-turn");
@@ -237,7 +235,9 @@ describe("reducer golden — subagent-turn (Task subagent: tagging + transparenc
 
     // pending tool_call: parity on every native field except the `content` delta.
     const forkPending = run.frames.find((f) => bashName(f) && f.sessionUpdate === "tool_call");
-    const stockPending = stock.updates.map((u) => u.params).find((p) => bashName(p) && p.status === "pending");
+    const stockPending = stock.updates
+      .map((u) => u.params)
+      .find((p) => bashName(p) && p.status === "pending");
     const { content: _fc, ...forkRest } = project(forkPending!);
     const { content: _sc, ...stockRest } = project(stockPending!);
     void _fc;

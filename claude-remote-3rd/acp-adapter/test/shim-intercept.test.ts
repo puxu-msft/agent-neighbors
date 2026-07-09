@@ -37,11 +37,4 @@ describe("intercept — all-seams-off identity tap (Stage-5 regression fence)", 
       });
     }
   }
-
-  it("forward is ALWAYS true — the stub never denies", () => {
-    for (const { obj } of frames) {
-      expect(intercept(obj, "in").forward).toBe(true);
-      expect(intercept(obj, "out").forward).toBe(true);
-    }
-  });
 });

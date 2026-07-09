@@ -10,8 +10,6 @@ import type { TurnConnection } from "../src/turn.ts";
 // TurnOutcome (cost/model), fires from the FINALLY on a thrown turn (synthesized error
 // outcome), and never masks the turn error / wedges the session when it rejects.
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
-
 function noopConnection(): TurnConnection {
   return {
     async sessionUpdate() {},
@@ -25,7 +23,10 @@ function noopConnection(): TurnConnection {
 // A long-lived fake SDK that self-drives a turn: drains the pushed input, echoes it,
 // emits an assistant + a terminal result carrying cost/model/num_turns.
 function fakeSdk(opts: { cost?: number; numTurns?: number; failInit?: boolean } = {}): AgentSdk {
-  const query = ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+  const query = ((args: {
+    prompt: AsyncIterable<{ uuid?: string }>;
+    options?: Record<string, unknown>;
+  }) => {
     const out: SdkMessage[] = [];
     let done = false;
     const waiters: Array<(r: IteratorResult<SdkMessage, void>) => void> = [];
@@ -37,9 +38,33 @@ function fakeSdk(opts: { cost?: number; numTurns?: number; failInit?: boolean } 
     (async () => {
       for await (const u of args.prompt) {
         const uuid = (u as { uuid?: string }).uuid ?? "u";
-        push({ type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage);
-        push({ type: "assistant", parent_tool_use_id: null, uuid: "a_" + uuid, message: { id: "msg_" + uuid, role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text: "hi" }] } } as unknown as SdkMessage);
-        push({ type: "result", subtype: "success", uuid: "r_" + uuid, usage: { input_tokens: 3, output_tokens: 2 }, total_cost_usd: opts.cost ?? 0, ...(opts.numTurns !== undefined ? { num_turns: opts.numTurns } : {}), stop_reason: "end_turn" } as unknown as SdkMessage);
+        push({
+          type: "user",
+          message: { role: "user", content: "hi" },
+          parent_tool_use_id: null,
+          uuid,
+          isReplay: true,
+        } as unknown as SdkMessage);
+        push({
+          type: "assistant",
+          parent_tool_use_id: null,
+          uuid: "a_" + uuid,
+          message: {
+            id: "msg_" + uuid,
+            role: "assistant",
+            model: "claude-opus-4-8[1m]",
+            content: [{ type: "text", text: "hi" }],
+          },
+        } as unknown as SdkMessage);
+        push({
+          type: "result",
+          subtype: "success",
+          uuid: "r_" + uuid,
+          usage: { input_tokens: 3, output_tokens: 2 },
+          total_cost_usd: opts.cost ?? 0,
+          ...(opts.numTurns !== undefined ? { num_turns: opts.numTurns } : {}),
+          stop_reason: "end_turn",
+        } as unknown as SdkMessage);
       }
     })();
     return {
@@ -78,7 +103,13 @@ function fakePipeline(opts: { settleThrows?: boolean; startThrows?: boolean } = 
   const settles: Array<{ ctx: TurnContext; outcome: TurnOutcome }> = [];
   const pipeline: Pipeline = {
     hasStages: true,
-    makeContext: (input) => ({ sessionId: input.sessionId, transport: input.transport, startedAt: Date.now(), toolCalls: new Map(), scratch: new Map() }),
+    makeContext: (input) => ({
+      sessionId: input.sessionId,
+      transport: input.transport,
+      startedAt: Date.now(),
+      toolCalls: new Map(),
+      scratch: new Map(),
+    }),
     async onTurnStart(ctx) {
       starts.push(ctx);
       if (opts.startThrows) throw new Error("start boom");
@@ -168,7 +199,10 @@ describe("Seam-B — lifecycle emit", () => {
     const { pipeline: p2 } = fakePipeline();
     const mgr2 = createSessionManager(noopConnection(), fakeSdk({ cost: 0.005 }), { pipeline: p2 });
     const s2 = mgr2.newSession({ cwd: "/tmp" } as never).sessionId;
-    const res = await mgr2.prompt({ sessionId: s2, prompt: [{ type: "text", text: "ok" }] } as never);
+    const res = await mgr2.prompt({
+      sessionId: s2,
+      prompt: [{ type: "text", text: "ok" }],
+    } as never);
     expect(res.stopReason).toBe("end_turn");
     // And the ORIGINAL session accepts a subsequent control op (gate was released).
     // A resume is a control op — it must not reject "session busy".
@@ -212,9 +246,15 @@ describe("Seam-B — zero behaviour change when absent", () => {
   it("an empty pipeline (hasStages:false) also makes no emit", async () => {
     const emptyLike: Pipeline = {
       hasStages: false,
-      makeContext: () => { throw new Error("should not be called"); },
-      onTurnStart: async () => { throw new Error("should not be called"); },
-      onTurnSettle: async () => { throw new Error("should not be called"); },
+      makeContext: () => {
+        throw new Error("should not be called");
+      },
+      onTurnStart: async () => {
+        throw new Error("should not be called");
+      },
+      onTurnSettle: async () => {
+        throw new Error("should not be called");
+      },
       onFrame: async (_c, f) => f,
       onPermissionRequest: async () => undefined,
     };
@@ -224,6 +264,3 @@ describe("Seam-B — zero behaviour change when absent", () => {
     expect(res.stopReason).toBe("end_turn"); // no throw → makeContext/onTurnStart never called
   });
 });
-
-// Silence unused-import lint for tick if not referenced.
-void tick;

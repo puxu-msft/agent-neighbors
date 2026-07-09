@@ -72,7 +72,7 @@ describe("system events — Tier 3 (_claude/event notification; neutral NOT spam
 });
 
 describe("system events — none (no spurious events)", () => {
-  it("status / session_state_changed produce no events", () => {
+  it("status / session_state_changed / compact_boundary produce no events", () => {
     for (const subtype of ["status", "session_state_changed", "compact_boundary"]) {
       const out = reduce(createInitialState(), sys(subtype, { state: "idle" }));
       expect(out.events ?? []).toEqual([]);
