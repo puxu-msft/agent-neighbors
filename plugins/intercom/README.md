@@ -15,7 +15,7 @@
 
 > **须有 Redis**：域数据全在 Redis（跨机主路径）。默认连本地 `redis://127.0.0.1:6379`，可经 `STORAGE_BACKEND` 指定地址。配了却连不上时 MCP server 启动即 fail-fast 终止、钩子快速退出（不带病运行）。端到端配置见 [docs/redis-backend-config.md](docs/redis-backend-config.md)。
 
-**运行时：默认 bun、兼容 node（经 `scripts/run.sh` 探测）**。MCP server 与钩子脚本经统一包装 `scripts/run.sh` 选 runtime：`$CC_PLUGIN_RUNTIME` → `$CLAUDE_PLUGIN_OPTION_RUNTIME`（均须非空 + PATH 可解析）→ 探测 **bun**（默认，启动更快）→ **node**。零配置即 bun、无 bun 的机器自动落 node；要强制某 runtime 用 `CC_PLUGIN_RUNTIME`（settings.json `env`）。依赖安装始终走 npm，运行时只决定 JS 怎么执行。
+**运行时：默认 bun、兼容 node（经 `scripts/run-js.sh` 探测）**。MCP server 与钩子脚本经统一包装 `scripts/run-js.sh` 选 runtime：`$CC_PLUGIN_RUNTIME` → `$CLAUDE_PLUGIN_OPTION_RUNTIME`（均须非空 + PATH 可解析）→ 探测 **bun**（默认，启动更快）→ **node**。零配置即 bun、无 bun 的机器自动落 node；要强制某 runtime 用 `CC_PLUGIN_RUNTIME`（settings.json `env`）。依赖安装始终走 npm，运行时只决定 JS 怎么执行。
 
 贡献者：见 [CONTRIBUTING.md](CONTRIBUTING.md)（构建、测试、依赖范式、发布）。
 
@@ -93,7 +93,7 @@
 
 | 键 | 类型 | 默认 | 作用 |
 |---|---|---|---|
-| `RUNTIME` | 字符串 | `bun` | JS 运行时偏好。**注意**：runtime 现由 `scripts/run.sh` 探测选定（`bun`→`node`），此 userConfig 仅当 CC 把它注入进程 env（`CLAUDE_PLUGIN_OPTION_RUNTIME`，显式设才注入）时被 run.sh 采纳；**可靠的强制途径是 `CC_PLUGIN_RUNTIME`（settings.json `env`，hooks 与 mcp 都继承）**。须在 PATH 中可用。依赖安装始终走 npm，与此无关。 |
+| `RUNTIME` | 字符串 | `bun` | JS 运行时偏好。**注意**：runtime 现由 `scripts/run-js.sh` 探测选定（`bun`→`node`），此 userConfig 仅当 CC 把它注入进程 env（`CLAUDE_PLUGIN_OPTION_RUNTIME`，显式设才注入）时被 run-js.sh 采纳；**可靠的强制途径是 `CC_PLUGIN_RUNTIME`（settings.json `env`，hooks 与 mcp 都继承）**。须在 PATH 中可用。依赖安装始终走 npm，与此无关。 |
 | `CONTINUATION_CAP` | 数字 | `0`=不限 | 无用户介入时 Stop 连续自动续跑上限。N>0 则每 N 跳停下交还用户，防 ping-pong 烧 token；未读留待下次活动投递（不丢）。 |
 | `SCOPE` | 字符串 | `repo` | `repo`（默认）让同一 git 仓库的所有 worktree/克隆/机器共享一个 intercom 空间（跨机协作主路径）；`worktree`（opt-in）按当前工作树顶层路径本地隔离。 |
 | `BROADCAST_MIN_INTERVAL` | 数字秒 | `0`=不限 | 同一会话两次广播的最小间隔。N>0 时过频广播被拒（提示等待），防刷屏；**点对点不受此限**。 |

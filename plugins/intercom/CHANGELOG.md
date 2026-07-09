@@ -422,7 +422,8 @@
 - **MCP server 启动自注册兜底（第二道防线）**：`runStdio` connect 后 fire-and-forget `ensureRegisteredAndProbe(sid)`——寿命≈会话、必启动、已注入 sid 的 MCP server **主动确保注册**（`resolveAlias` 先等在途 SessionStart 2s→自愈复用别名、single-flight 去重），再仅当 selfprobe 标记为空才 arm channel-ready（S1 去重）。补上「从不调工具的被动会话 + 钩子挂了」这个原本二触发点（SessionStart 钩子 / 首次需别名工具调用）皆不发生的隐身洞。
 
 ### Changed
-- **run.sh 做成跨插件共享包装（byte-identical）**：override env 从 `INTERCOM_RUNTIME` 迁为**共享约定 `CC_PLUGIN_RUNTIME`**（一次设定管本仓库所有采纳约定的插件的 hooks+server；per-plugin 细粒度仍走各自 `CLAUDE_PLUGIN_OPTION_RUNTIME`），run.sh 做成完全 plugin-agnostic（通用诊断标签）。同款包装已同步到姊妹插件 **codex-subagent**（原裸 `${user_config.RUNTIME}`、同款 bug）。marketplace 插件自包含、不能引用共享副本，故各带一份**拷贝**；新增 `tests/runsh-sync.test.mjs` 断言所有 `plugins/*/scripts/run.sh` byte-identical（改一处忘同步即红）。
+- **run.sh 做成跨插件共享包装（byte-identical）**：override env 从 `INTERCOM_RUNTIME` 迁为**共享约定 `CC_PLUGIN_RUNTIME`**（一次设定管本仓库所有采纳约定的插件的 hooks+server；per-plugin 细粒度仍走各自 `CLAUDE_PLUGIN_OPTION_RUNTIME`），run.sh 做成完全 plugin-agnostic（通用诊断标签）。同款包装已同步到姊妹插件 **codex-subagent**（原裸 `${user_config.RUNTIME}`、同款 bug）。marketplace 插件自包含、不能引用共享副本，故各带一份**拷贝**；新增 drift 测试断言所有 `plugins/*/scripts/` 包装 byte-identical（改一处忘同步即红）。
+- **包装升级 `run.sh`(sh) → `run-js.sh`(bash)**：改用 `bash` + `shopt -s execfail`——`command -v` 命中却 present-but-**unrunnable** 的 runtime（损坏/错架构 ENOEXEC）时,execfail 令失败的 `exec bun` **穿透**到 node 而非杀壳（POSIX sh 无此、会死;实测 sh exit 127 vs bash 落 node），加无入口实参守卫（`exit 0` 防裸 REPL 挂死）+ `set -u`。仓库根 `scripts/canonical-run-js.sh` 为唯一真源,两插件各带 byte-identical 拷贝;`tests/run-js-sync.test.mjs` 比对 canonical（缺失 OR 漂移即红），`tests/run-js.test.mjs` 行为测试覆盖 execfail 穿透 + entry-guard。命名 `run-js.sh` 更达意（选 JS runtime）。
 
 ### 已知 / follow-up
 - server 自注册与 SessionStart 钩子跨进程并发时可能各认领一别名（留 2 合法次名、self 指其一、reaffirm 不清理、消息不丢——良性）。根治（per-sid redis 注册哨兵）+ 跨进程双认领非空测试见 [`docs/deferred-backlog.md`](docs/deferred-backlog.md)。Windows 原生 CC 下 `sh` 包装可用性亦为 backlog。

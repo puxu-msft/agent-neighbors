@@ -2,7 +2,7 @@
 
 状态:**定稿并已实施合入**(2 轮 plan 对抗复审 + verify 阶段代码复审全 AGREED、无 BLOCKER)。commit `23b6554`/`6eb330d`/`0205302`;全量 661 pass。作者:coral-hawk。日期:2026-07-10。
 
-> **后续(commit `bd56170`)**:override env 已从 `INTERCOM_RUNTIME` 迁为**跨插件共享约定 `CC_PLUGIN_RUNTIME`**(本文已随之更新命名),run.sh 做成 plugin-agnostic 并逐字节拷贝到姊妹插件 codex-subagent(同款 bug),仓库级 `tests/runsh-sync.test.mjs` 守拷贝不漂移。本文下方代码片段是原始单插件实现留档(诊断标签 `[intercom]` 为当时值);现行 canonical run.sh 见 `scripts/run.sh` 与 cc-plugin-hook-runtime skill。
+> **后续（两次演进）**:① `bd56170`——override env 从 `INTERCOM_RUNTIME` 迁为**跨插件共享约定 `CC_PLUGIN_RUNTIME`**,包装做成 plugin-agnostic 并逐字节拷贝到姊妹插件 codex-subagent(同款 bug),drift 测试守拷贝不漂移。② `da1bb51`——包装从 `run.sh`(POSIX sh)升级为 **`run-js.sh`(bash + `shopt -s execfail`)**:present-but-unrunnable 的 runtime 会穿透 bun→node、加无入口守卫,更健壮;仓库根 `scripts/canonical-run-js.sh` 为唯一真源,`tests/run-js-sync.test.mjs` 比对 canonical。**本文下方代码片段是原始单插件 sh 实现留档**(env 名已随之更新为 CC_PLUGIN_RUNTIME、诊断标签 `[intercom]` 为当时值);现行 canonical 见 `scripts/canonical-run-js.sh` 与 cc-plugin-hook-runtime skill。
 
 ## 背景 / 根因(为什么做)
 

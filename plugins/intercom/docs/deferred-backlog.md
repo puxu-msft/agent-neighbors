@@ -18,11 +18,11 @@
 
 ---
 
-## 2. Windows 原生 CC 下 `sh` 包装可用性
+## 2. Windows 原生 CC 下 `bash` 包装可用性
 
-**背景**:本次把 hooks.json 四钩子 + .mcp.json mcp server 的 command 统一改为 `sh "…/scripts/run.sh" …`。当前上下文 WSL/Linux,`sh` 恒可用。
+**背景**:本次把 hooks.json 四钩子 + .mcp.json mcp server 的 command 统一改为 `bash "…/scripts/run-js.sh" …`。当前上下文 WSL/Linux,`bash` 恒可用。
 
-**风险**:原生 Windows CC(非 WSL)下若 `sh` 不在 PATH,四钩子 + mcp server 会**全废**(回到本次修复前的同款症状)。
+**风险**:原生 Windows CC(非 WSL)下若 `bash` 不在 PATH,四钩子 + mcp server 会**全废**(回到本次修复前的同款症状)。
 
 **触发条件**:未来需支持原生 Windows CC 时。
 
