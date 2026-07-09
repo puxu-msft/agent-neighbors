@@ -86,16 +86,20 @@ const REGISTRY_FILE_RE = /^codex-thread-registry-(.+)\.json$/;
  * is exactly the durable data a cross-session resume needs. Staleness is bounded only
  * by resume-miss prune (own sid), explicit prune, and the cross-sid scan age-cap.
  *
- * DI seam: { dataDir, sid, fs?, now? } — dataDir/sid default to env, fs to node:fs,
- * now to Date.now. Disabled (a no-op) unless BOTH dataDir and sid are present
- * (dev/broker/MA runtimes have no plugin data dir).
+ * DI seam: { dataDir, sid, fs?, now?, logger? } — dataDir/sid default to env, fs to
+ * node:fs, now to Date.now, logger to null. Disabled (a no-op) unless BOTH dataDir
+ * and sid are present (dev/broker/MA runtimes have no plugin data dir). The logger
+ * is an OBSERVABILITY seam only: a best-effort load/flush failure stays best-effort
+ * (never throws, never load-bearing for a live handle) but emits a one-line warn so
+ * a silently-dropped durable-resume convenience isn't invisible (never-swallow-errors).
  */
 export class ThreadRegistry {
-  constructor({ dataDir, sid, fs = DEFAULT_REGISTRY_FS, now = () => Date.now() } = {}) {
+  constructor({ dataDir, sid, fs = DEFAULT_REGISTRY_FS, now = () => Date.now(), logger = null } = {}) {
     this.dataDir = dataDir ?? null;
     this.sid = sid ?? null;
     this.fs = fs;
     this.now = now;
+    this.logger = logger;
     this.enabled = !!(this.dataDir && this.sid);
     /** label -> { thread_id, session_id, rollout_path, updated_at } */
     this.map = new Map();
@@ -125,6 +129,7 @@ export class ThreadRegistry {
       }
     } catch {
       /* corrupt JSON: start empty rather than crash — the file is a cache, not the source of truth */
+      this.logger?.warn?.("thread-registry load failed (corrupt JSON); starting empty", { sid: this.sid });
     }
   }
 
@@ -136,8 +141,9 @@ export class ThreadRegistry {
     try {
       this.fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.map)));
       this.fs.renameSync(tmp, final);
-    } catch {
+    } catch (error) {
       /* best-effort — a durable-resume convenience, not load-bearing for a live handle */
+      this.logger?.warn?.("thread-registry flush failed (best-effort)", { sid: this.sid, error: String(error?.message ?? error) });
     }
   }
 
@@ -277,7 +283,8 @@ export class McpCodexManager {
       dataDir: dataDir ?? process.env.CLAUDE_PLUGIN_DATA,
       sid: sid ?? process.env.CLAUDE_CODE_SESSION_ID,
       fs: registryFs ?? DEFAULT_REGISTRY_FS,
-      now: now ?? (() => Date.now())
+      now: now ?? (() => Date.now()),
+      logger: this.logger
     });
 
     this.connection = null;
@@ -503,11 +510,18 @@ export class McpCodexManager {
     if (hits.length === 0) {
       throw new Error(`codex_resume: no thread found for label "${label}".`);
     }
-    if (hits.length > 1) {
-      throw new Error(`codex_resume: label "${label}" is ambiguous across ${hits.length} sessions; pass thread_id or owner_sid.`);
+    // Dedup by DISTINCT thread_id, not by session count: a successful cross-sid
+    // resume writes the label back into its OWN sid (_registerLabel), so a single
+    // thread's label scatters across multiple sid files. Multiple hits that all
+    // point at the SAME thread are NOT ambiguous — only genuinely distinct threads
+    // are (spec: never silently cross threads). Prefer an own-sid hit to preserve
+    // own-first prune semantics.
+    const distinctThreadIds = new Set(hits.map((h) => h.entry.thread_id));
+    if (distinctThreadIds.size > 1) {
+      throw new Error(`codex_resume: label "${label}" is ambiguous across ${distinctThreadIds.size} distinct threads; pass thread_id or owner_sid.`);
     }
-    const only = hits[0];
-    return { thread_id: only.entry.thread_id, ownLabel: only.sid === ownSid ? label : null };
+    const chosen = hits.find((h) => h.sid === ownSid) ?? hits[0];
+    return { thread_id: chosen.entry.thread_id, ownLabel: chosen.sid === ownSid ? label : null };
   }
 
   /** Upsert a successful start/resume's label into the durable registry (own sid). */
