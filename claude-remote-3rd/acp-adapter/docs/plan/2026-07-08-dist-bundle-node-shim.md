@@ -50,7 +50,7 @@ const claudeExe = process.env.CLAUDE_CODE_EXECUTABLE;
 - **node shim passthrough（真 node）**：`spawn` 用显式 `node`（非 `process.execPath`，bun test 下它是 bun），并 `isRealNode` 判别式（`node -e process.versions.bun` == "NODE"）证非 bun。REAL 指 [test/support/fake-claude.mjs](../../test/support/fake-claude.mjs)、断言 stdout==passthrough。无 node 显式 skip。
 - 单元 [test/local-query-factory.test.ts](../../test/local-query-factory.test.ts)：设 env → `base.pathToClaudeCodeExecutable`==该值、未设不含该键。
 - **import-guard**：grep-guard 断言全 src/bin 无文件 import `standalone-entry`。
-- **真 turn E2E** 留账单闸门（`scenarios/`）：可新增 `CLAUDE_CODE_EXECUTABLE` 指真 claude、拷干净目录、跑完整 turn 的 billed 场景（follow-up，本次未落地）。
+- **真 turn E2E** —— **考虑后不做（redundant）**：一度加了 `scenarios/dist-copy-run-e2e.mjs`（拷 dist 到 /tmp、真 claude 跑一轮），但它无增量覆盖——「bundle==源」由 `test/dist-smoke.test.ts` 跑真产物确定性覆盖，「真 claude 一轮」由 `ma-e2e.mjs --live` 覆盖；claude 经 bun 缓存解析是 SDK+runtime 属性，与 bundle-vs-源无关。除非不信任打包机制（已被 dist-smoke 建立），billed 拷贝跑纯属重复。已移除。
 
 ### 4. 活文档回写
 - [docs/guide/getting-started.md](../guide/getting-started.md)：加「拷贝 + Bun 快捷运行」，**诚实写明** bundle 不自足、需 claude 二进制、bun 经缓存/auto-install 解析（`CLAUDE_CODE_EXECUTABLE` 为 override）；加安全句（`CLAUDE_CODE_EXECUTABLE` 是 exec sink、operator-trusted）。
@@ -67,7 +67,7 @@ const claudeExe = process.env.CLAUDE_CODE_EXECUTABLE;
 ## 阶段划分（落绿即提交，pathspec 精确暂存）
 - **阶段 1**：驱动逃生阀 + 单元测试 → `feat(driver): honor CLAUDE_CODE_EXECUTABLE via pathToClaudeCodeExecutable`。
 - **阶段 2**：build 脚本 + package.json + standalone-entry.ts → `build:check` 手验 → `feat(build): single-file bun bundle + node .mjs shim`。
-- **阶段 3**：`test/dist-smoke.test.ts` + import-guard + 可选 billed 场景 → `test(build): non-vacuous dist smoke (turn-reaching + node-real)`。
+- **阶段 3**：`test/dist-smoke.test.ts` + import-guard → `test(build): non-vacuous dist smoke (turn-reaching + node-real)`。（billed 场景考虑后移除，见 §3。）
 - **阶段 4**：活文档回写 → `docs(build): copy-and-run needs external claude; node shim limits`。
 
 ## 复审 provenance

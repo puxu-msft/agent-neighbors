@@ -37,5 +37,4 @@ rm -rf "$ISO"   # 用完即删——里面有凭证副本
 |---|---|
 | `websearch-smoke.ts` | 内置 `web_search` MCP 工具在真线路注册 + 被调用 + 结果到达帧（拆分断言；provider 从被封 IP 允许为空） |
 | `enrichment-smoke.ts` | `is_error` → ``` 围栏（真线路已验）；`web_search_result → resource_link` 因不 provision Anthropic SERVER 工具而 dormant |
-| `dist-copy-run-e2e.mjs` | **copy-and-run 真机证明**：build → 把 `dist/claude-acp.js` 拷到 repo 树外裸 `/tmp` → 用 COPIED bundle 驱动真 claude 跑完整一轮到 `end_turn`，**不设 `CLAUDE_CODE_EXECUTABLE`**（证 bun 经全局缓存/auto-install 自解析 claude、bundle 不 stranded）。补 `test/dist-smoke.test.ts`（后者只用 stub 证 override 接线、无真推理）。`RC_E2E_BILL=1` |
 | `dc-smoke.ts` / `steer-*.ts` / `ma-e2e.mjs` | 见各脚本头注 |
