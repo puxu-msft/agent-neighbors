@@ -83,6 +83,8 @@ function wrap(client, url) {
     // Bun 对 EXISTS 做了 →boolean 特殊处理,故须转回数字以对齐 node-redis oracle。
     async exists(k) { const r = await client.send('EXISTS', Array.isArray(k) ? k : [k]); return typeof r === 'boolean' ? (r ? 1 : 0) : Number(r) },
     async expire(k, s) { return asBool(await client.send('EXPIRE', [k, String(s)])) },
+    // node-redis v4 ttl() 返回剩余秒数(数字):>=0 剩余秒、-1 无过期、-2 键不存在。RESP TTL 即整数,包一层 Number 对齐。
+    async ttl(k) { return Number(await client.send('TTL', [k])) },
     async flushDb() { return client.send('FLUSHDB', []) },
     async configSet(param, value) { return client.send('CONFIG', ['SET', param, value]) },
 
