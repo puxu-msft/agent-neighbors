@@ -14,7 +14,7 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 | `codex_interrupt` | `turn/interrupt` 取消活跃 turn，不拆线程。 |
 | `codex_stop` | 关闭该任务线程（`closeThread` 本地 detach；app-server 子进程存活给后续 handle）。 |
 | `codex_list` | 列出打开的 handle（id、thread_id、状态 idle/running/gated、turn 年龄、open gates、空闲时长）——找回丢失的 handle id（如 driver 子代理死掉后）以便 `codex_stop`。 |
-| `codex_resume` | 按 thread_id 重挂一个已持久化的 codex 线程为新 handle——跨 app-server 重启 / 跨会话续长任务（恢复上下文、非在途 turn；须同一 CODEX_HOME）。 |
+| `codex_resume` | 按 `thread_id` **或** `label`(caller 自定,可选 `owner_sid` 消歧）重挂一个已持久化的 codex 线程为新 handle——跨 app-server 重启 / 跨会话续长任务（恢复上下文、非在途 turn；须同一 CODEX_HOME）。durable label→thread registry 见下。 |
 | `codex_delegate` | **一次性阻塞委派**：开 worker、跑 prompt 到完成、只回 codex 终帖（中间 reasoning/gate 不入你的上下文）。非交互，须预授权（`approval_policy:"never"`+紧 sandbox）否则 gate 自动 decline。 |
 
 ## 三张委派面 / Three delegation faces
@@ -24,7 +24,12 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 - **`codex-driver` 子代理**([agents/codex-driver.md](agents/codex-driver.md)):薄操作员,内部跑完整循环、**只回蒸馏结论**——买到**上下文隔离**;支持 one-shot(收尾 `codex_stop`)/ keep-alive(quiesce 后 detach-idle 留 handle 供续派发)。worker 灵魂由派发经 `base_instructions`/`personality`/`permissions` 透传。
 - **`codex_delegate` 工具**:最轻,server 侧阻塞、只回 codex 终帖、**无需 Claude 子代理**;预授权非交互委派。
 
-Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) + [§5 spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md).
+Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) + [§5 spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md). Current architecture view: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); change history: [CHANGELOG.md](CHANGELOG.md).
+
+## Server push + durable resume / 主动推送与耐久续命
+
+- **Server-initiated push(唤醒-nudge).** `codex_poll` 是 PULL 基线;push 是 best-effort 加速层。一个 `push`-opt-in 的**主会话内联直驱** handle 撞 gate / turn 完成时,server 经 `notifications/claude/channel` 发一条**紧凑 nudge**(提示去 `codex_poll`,**不搬 codex 正文**——payload 仍由 poll 交付一次)。需 CC 以 `--dangerously-load-development-channels server:codex` 启动,否则静默 no-op(退化纯 poll)。**仅内联直驱有效**:`codex-driver` 子代理(在子代理里 poll)、`codex_delegate`(阻塞不 poll)不受益,故 push per-handle opt-in、delegate 强制关。`PUSH_NUDGES` userConfig(默认 on)。真机 nudge 归属为待验收项(见 [ROADMAP](ROADMAP.md))。
+- **Durable label→thread registry.** `codex_resume(label)` 按 caller 自定 label 重挂,免记 thread_id、跨会话续命。per-sid 文件(`${CLAUDE_PLUGIN_DATA}/codex-thread-registry-<sid>.json`,零跨进程写竞争、无锁);跨会话扫描 + 歧义按 distinct thread 判;保留期与 host 存活解耦(不进 orphan sweep)。详见 [docs/ARCHITECTURE.md §5](docs/ARCHITECTURE.md)。
 
 ## Vendored — edit in codex-broker, not here / 源在 codex-broker，勿在此改
 
@@ -81,7 +86,9 @@ plugins/codex-subagent/
 
 ## Configuration & lifecycle / 配置与生命周期
 
-**userConfig knobs** (`.claude-plugin/plugin.json`, passed to the server as env): `RUNTIME` (bun|node), `MAX_HANDLES` (concurrent task threads, default 8), `GATE_TIMEOUT_MS` (gate self-decline timeout, default 30 min), `MAX_BUFFERED` (per-handle event ring, default 1000), `STALE_HANDLE_MS`/`TURN_STALLED_MS` (watchdog thresholds), `IDLE_STALE_MS` (idle-handle notice threshold, default 60 min) + `IDLE_REAP` (auto-stop idle handles, default off). `codex_poll` emits a `near-cap` heads-up before the ring starts dropping.
+**userConfig knobs** (`.claude-plugin/plugin.json`, passed to the server as env): `RUNTIME` (bun|node), `MAX_HANDLES` (concurrent task threads, default 8), `GATE_TIMEOUT_MS` (gate self-decline timeout, default 30 min), `MAX_BUFFERED` (per-handle event ring, default 1000), `STALE_HANDLE_MS`/`TURN_STALLED_MS` (watchdog thresholds), `IDLE_STALE_MS` (idle-handle notice threshold, default 60 min) + `IDLE_REAP` (auto-stop idle handles, default off), `PUSH_NUDGES` (server-initiated push nudges, default on — no-op without the dev-channels flag). `codex_poll` emits a `near-cap` heads-up before the ring starts dropping.
+
+> **Tests live in the source repo, by design.** Behavioral / contract / billed-E2E tests are in [`claude-remote-3rd/codex-broker/scenarios/`](../../claude-remote-3rd/codex-broker/scenarios/) (the source of truth); this plugin's `test-selfcheck.mjs` is the **$0** drift-guard + boot smoke + orphan-sweep. That split is inherent to the vendored architecture (a marketplace copy has no source `scenarios/`), not a gap — see [docs/ARCHITECTURE.md §8](docs/ARCHITECTURE.md).
 
 **No-orphan teardown.** The one app-server per session is spawned `detached` (its own process group) and reaped whole — grandchildren (tool shell/exec) included — on `codex_stop`/disconnect via `kill(-pid)` + SIGTERM→SIGKILL escalation. If the MCP host is SIGKILL'd (uncatchable), a `{hostPid,appServerPid}` pidfile under `${CLAUDE_PLUGIN_DATA}` lets the next session's SessionStart `sweep-orphans` reap the leaked app-server (host-dead + `/proc`-verified codex → group-kill; a live host is skipped).
 

@@ -1,0 +1,29 @@
+# CHANGELOG — codex-subagent
+
+本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),推迟项见 [ROADMAP](ROADMAP.md)。
+
+## 2026-07-10 — server push + durable registry + 收口
+
+设计经 3 轮对抗复审闭环([spec](../../claude-remote-3rd/docs/spec/2026-07-10-codex-subagent-push-registry.md) / [plan](../../claude-remote-3rd/docs/plans/2026-07-10-codex-subagent-push-registry-plan.md)),subagent-driven 实现,每阶段独立对抗任务复审。
+
+- **feat: server-initiated push nudges**(仅主会话内联直驱、per-handle opt-in、`codex_delegate` 强制关)。撞 gate / turn 完成时经 `notifications/claude/channel` 发**唤醒-nudge**(不搬 codex 正文,payload 仍由 poll 交付);best-effort,无 `--dangerously-load-development-channels server:codex` flag 时静默 no-op、退化纯 poll。notify 是 post-connect 可写 seam;debounce 按 gate 身份。$0 独立 oracle(真 McpServer + 捕获帧,Tier 19)。真机 nudge 归属(P-D0)为待验收项。`PUSH_NUDGES` userConfig(默认 on)。
+- **feat: durable label→thread registry**。`codex_resume(label)` 按 caller 自定 label 重挂,免记 thread_id、跨会话续命。per-sid 文件(`codex-thread-registry-<sid>.json`,内存 Map 权威 + temp+rename 原子写)→ 零跨进程写竞争、无锁;跨 sid 扫描 + 歧义按 distinct thread 判(同一 thread 多引用不算歧义);保留期与 host 存活解耦(不进 orphan sweep)。`codex_resume` param 增 `label`/`owner_sid`,`thread_id` 变可选(两者至少其一)。
+- **refactor: 抽 `mcp/_build-server.mjs`**(DI sdk/zod)纳入 drift-guard(vendored 9→10),消除 server 构造层双改漂移面。
+- **test: billed 探针 `probe-resume-edges.mjs`**。实测:unknown/malformed thread_id → fail-loud;`session_id`+`rollout_path` 真机均填(`session_id===thread_id`);gate-replay-on-resume inconclusive。
+- **收口:** driver tool-scope 收窄前缀已记录(`mcp__plugin_codex-subagent_codex__codex_*`,真机验收 pending)+ 回退条款;Windows 姿态改「按需可加」;REVIEW.md 归档 `docs/archive/` + banner(findings 全交付);新建 ARCHITECTURE.md + 本 CHANGELOG。
+
+## 2026-07-07 — §5:身份感知直驱 + 三张委派面
+
+- **feat: `codex_start` 身份/能力面**(`base_instructions`/`developer_instructions`/`personality`/`permissions`/`model_provider`/`service_tier`/`config` + `thread_options` 逃生舱 + 合并态校验)。修一个 shipped 的 `sandbox` no-op(thread 级 `sandbox` 枚举,非 turn 级 `sandboxPolicy`)。
+- **feat: `codex_list`**(观测 + abort 恢复)、`codex_delegate`(server 侧阻塞一次性)、`codex_resume`(按 thread_id 耐久 reattach)、`codex-driver` 子代理(上下文隔离)。工具 6→9。
+- **feat: 阻塞/keep-alive 原语**(`waitForIdle`、watchdog 豁免、idle-GC)。
+- billed E2E 验证(identity 透传 / delegate / resume 保上下文)。
+
+## 2026-07-06 — 外部审查加固
+
+- **P1** 进程组回收(`detached` + `kill(-pid)`,连孙进程)。**P2** SIGKILL 窗口 pidfile + SessionStart `sweep-orphans`。**P3/P6** stale-handle 看门狗(四层)+ auth precheck TTL + codex-not-on-PATH 清晰错误。**P4** 容量旋钮 userConfig + `near-cap` 事前提示。审查意见见 [`docs/archive/REVIEW.md`](docs/archive/REVIEW.md)(已全部兑现)。
+
+## 2026-07-04 — 第四张面 + marketplace 打包
+
+- **feat: MCP-server 面**(ADR-034):Claude Code 按会话 spawn,`codex_start/send/poll/answer/interrupt/stop` 驱动私有 task-scoped 可 steer 的 codex subagent。直驱 CodexSession(非 bus/relationship 轴)。
+- **chore: 打包为 marketplace 插件**(vendored 拷贝 + drift-guard + $0 selfcheck)。

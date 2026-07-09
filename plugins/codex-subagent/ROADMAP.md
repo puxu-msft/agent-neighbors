@@ -27,9 +27,13 @@ Direction for the `codex-subagent` plugin (codex-broker's 4th face, packaged for
 
 ## Near-term / follow-ups / 近期与后续
 
-- **`codex-driver.md` tool scope (record-not-adopted).** spec P1-1 asked for a `tools: mcp__…__codex_*` least-privilege list; the agent currently OMITS `tools:` (inherits all) because the exact plugin MCP prefix (`mcp__plugin_codex-subagent_codex__…`?) isn't confirmable until the plugin is loaded live — a wrong scope would leave the agent with NO codex tools (worse than a broad scope). Once confirmed in a live session, narrow it.
-- **codex_resume edge semantics (billed probe).** ✅ The happy path is **billed-validated** (detach→reattach→context retained, e2e-mcp-faces). Still unprobed edges: unknown-`thread_id` behavior on a real app-server, and whether a gate raised mid-turn is replayed on resume (spec P1-8).
-- **Durable label→thread registry** — lets `codex_resume` work by a caller's own label without tracking `thread_id`. Ergonomic follow-up on top of the thread_id-passthrough cut.
+- **`codex-driver.md` tool scope — prefix confirmed, narrowing gated on a live check.** The empirical plugin-mode prefix is `mcp__plugin_codex-subagent_codex__codex_*` (recorded in the agent, with the ready-to-paste `tools:` block + a fallback clause). Still kept as inherit-all until a **live-session acceptance** confirms a driver subagent really sees all nine tools under that prefix (a wrong scope leaves it tool-less). Once verified live, apply the recorded narrowing.
+- **codex_resume edge semantics — ✅ billed-probed (2026-07-10).** [`scenarios/probe-resume-edges.mjs`](../../claude-remote-3rd/codex-broker/scenarios/probe-resume-edges.mjs): unknown/malformed `thread_id` → **fail-loud** (`invalid session id`), not hang/silent; `session_id` + `rollout_path` are **populated** on the real wire (`session_id === thread_id` in this codex version) — so the durable registry stores them reliably. **gate-replay-on-resume** stayed **inconclusive** (a tiny prompt didn't induce a gate); a reliable gate-inducing billed re-probe remains a standing follow-up (spec P1-8).
+- **`PUSH_NUDGES` real-machine routing (P-D0) — pending live acceptance.** The server-side push wire is $0-proven (Tier 19 independent oracle) + scoped to inline direct-drive by code analysis; **where a nudge actually lands** (top-level session vs a running Task subagent) needs a session launched with `--dangerously-load-development-channels server:codex` to confirm. NO-GO (channel dead in the running CC) leaves the emit as a dormant no-op.
+
+## Shipped (continued) / 已交付（续）
+
+- **server push + durable registry + 收口 (2026-07-10).** See [CHANGELOG](CHANGELOG.md). Server-initiated push nudges (inline-direct-drive only, opt-in, best-effort), durable label→thread registry (per-sid files, lock-free), `_build-server.mjs` extraction into the drift-guard (9→10), billed resume-edge probe, driver-prefix recording + Windows posture softening + REVIEW.md archival + new ARCHITECTURE/CHANGELOG. 3-round adversarially-reviewed design + subagent-driven impl with per-phase review. ([spec](../../claude-remote-3rd/docs/spec/2026-07-10-codex-subagent-push-registry.md) / [plan](../../claude-remote-3rd/docs/plans/2026-07-10-codex-subagent-push-registry-plan.md))
 
 ## Not planned / out of scope / 不做
 

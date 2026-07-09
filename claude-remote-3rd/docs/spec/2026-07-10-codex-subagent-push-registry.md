@@ -1,6 +1,6 @@
 # Spec — codex-subagent:server-initiated push + durable label→thread registry
 
-- 状态:**Draft**(2026-07-10)。设计经 3 轮对抗复审闭环(见 [plan](../plans/2026-07-10-codex-subagent-push-registry-plan.md) 的「复审轨迹」)。
+- 状态:**Implemented(2026-07-10)** — 全部特性落地 + 各阶段独立对抗任务复审。两个待验收项:① `codex-driver` tool-scope 收窄的真机验(前缀已确认记录)② push nudge 真机归属(P-D0,需带 dev-channels flag 的活会话)。gate-replay-on-resume 探测 inconclusive(standing follow-up)。里程碑见 [CHANGELOG](../../../plugins/codex-subagent/CHANGELOG.md)。
 - 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)、[§5 spec](2026-07-07-codex-driver-face.md)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。
 
