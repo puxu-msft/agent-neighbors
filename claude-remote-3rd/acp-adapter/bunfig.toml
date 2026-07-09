@@ -25,5 +25,15 @@ coverageThreshold = 0.8
 # subprocess integration test (test → built bin → fake-claude: passthrough, env
 # sanitize, CAPTURE warning, PATH resolution, both orphan-reap paths). Its pure
 # helpers (resolveReal/sanitizeChildEnv) are unit-tested in-process.
-coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts", "src/pipeline/otel-sink.ts", "src/pipeline/http-sink.ts", "src/shim/main.ts"]
+# managed-agents-api and its transitive siblings (shared/**, codex-broker/**, …) are
+# SEPARATE packages, not acp-adapter product code: the Gate B Form C test
+# (test/ma-e2e.test.ts) boots the real managed-agents-api in-process to drive the 3-deep
+# stack end-to-end, which pulls that foreign source into this process. Each sibling has
+# its own suite/coverage in its own package; counting it against acp-adapter's src
+# threshold is wrong (it would crater the aggregate on unrelated packages). ALL of
+# acp-adapter's own product code lives under src/ (inside cwd), so any path OUTSIDE the
+# tree (reported with a `../` prefix) is a foreign package — excluded via `../**` so the
+# free MA integration can run under `bun test` without dragging foreign code into
+# acp-adapter's coverage denominator.
+coveragePathIgnorePatterns = ["test/**", "src/index.ts", "src/agent.ts", "src/frontend/**", "src/server/listen.ts", "src/pipeline/otel-sink.ts", "src/pipeline/http-sink.ts", "src/shim/main.ts", "../**"]
 coverageReporter = ["text"]
