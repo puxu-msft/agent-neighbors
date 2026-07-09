@@ -158,26 +158,23 @@ CLAUDE_ACP_SHIM_CAPTURE=frames requires CLAUDE_ACP_SHIM_OUT (nowhere to write ca
 
 Background on this WSL failure lineage: [Security & operations](security-and-operations.md) + [Server mode](server-mode.md) (session pool). / 此 WSL 失败谱系的背景：[Security & operations](security-and-operations.md) 与 [Server mode](server-mode.md)（会话池）。
 
-## 8. Real-claude scenario gates ("SKIP is not a failure") / 真机场景门（"SKIP 不是失败"）
+## 8. Real-claude billed gates ("a skip is not a failure") / 真机 billed 门（"跳过不是失败"）
 
-**Symptom:** running a `scenarios/*.mjs` script prints a SKIP and exits 0, e.g.: / **症状：** 跑 `scenarios/*.mjs` 脚本打印 SKIP 并以 0 退出，如：
+**Symptom:** a billed real-`claude` gate does not actually run yet the run exits 0 — e.g. the **billed stage** of Gate A/B is reported *skipped* (`bun test` shows `Gate A / stage 3 — real claude turn (billed, RC_E2E_BILL=1)` as skipped when `RC_E2E_BILL` is unset), or a `scenarios/*.ts` gate you never opted into. / **症状：** 一个 billed 真 `claude` 门实际没跑，但退出码却是 0——例如 Gate A/B 的 **billed 阶段**被报告为*跳过*（未设 `RC_E2E_BILL` 时 `bun test` 会把 `Gate A / stage 3 — real claude turn (billed, RC_E2E_BILL=1)` 标为 skipped），或一个你没主动选择的 `scenarios/*.ts` 门。
 
-```text
-SHIM-E2E-SKIP — billed real-claude gate; re-run with --live or RC_E2E_BILL=1 (needs a logged-in claude).
-```
+**Cause:** billed coverage is **opt-in**. The deterministic/free E2E lives in `bun test` (Gate A [`test/smoke.test.ts`](../../test/smoke.test.ts), Gate B [`test/ma-e2e.test.ts`](../../test/ma-e2e.test.ts)); their **real-claude tails** are `it.skipIf(!BILL)` and run only under `RC_E2E_BILL=1` (they spend money + spawn a real `claude`). The manual `scenarios/*.ts` gates are billed too and **NOT in CI** (see [`scenarios/README.md`](../../scenarios/README.md)). So **exit code alone is NOT a pass signal**: a skipped billed stage also exits 0. A pass shows the billed stage actually executed (its assertions ran), not just exit 0. / **原因：** billed 覆盖**需主动选择**。确定性/免费的 E2E 在 `bun test` 中（Gate A [`test/smoke.test.ts`](../../test/smoke.test.ts)、Gate B [`test/ma-e2e.test.ts`](../../test/ma-e2e.test.ts)）；它们的**真 claude 尾**是 `it.skipIf(!BILL)`，只在 `RC_E2E_BILL=1` 下跑（花钱 + 起真 `claude`）。手动的 `scenarios/*.ts` 门同样 billed 且**不进 CI**（见 [`scenarios/README.md`](../../scenarios/README.md)）。所以**光看退出码不是通过信号**：被跳过的 billed 阶段也退出 0。通过意味着 billed 阶段真的执行了（断言跑了），而非仅退出 0。
 
-**Cause:** the `scenarios/` scripts are **manual, billed** real-machine smoke gates — they spend money, spawn a real `claude` (or a real backend), and are **NOT in CI** (see [`scenarios/README.md`](../../scenarios/README.md)). To avoid billing you by accident, they SKIP unless you opt in: `LIVE = process.argv.includes("--live") || process.env.RC_E2E_BILL === "1"`. Without the flag they exit 0 **but print a SKIP line** — so, per the scripts' own CI-gating contract, **exit code alone is NOT a pass signal**: a SKIP also exits 0. A pass prints its own success marker (e.g. all-checks-passed), not just exit 0. / **原因：** `scenarios/` 脚本是**手动、billed** 的真机冒烟门——花钱、起真 `claude`（或真后端）、**不进 CI**（见 [`scenarios/README.md`](../../scenarios/README.md)）。为免误扣费，它们默认 SKIP，除非你显式选择：`LIVE = process.argv.includes("--live") || process.env.RC_E2E_BILL === "1"`。无 flag 时退出 0 **但打印 SKIP 行**——所以按脚本自身的 CI-gating 契约，**光看退出码不是通过信号**：SKIP 也退出 0。通过会打印自己的成功标记（如 all-checks-passed），而非仅退出 0。
-
-**A SKIP is not a failure** — it means "you didn't opt into a billed run", nothing is broken. **Fix (to actually run it):** / **SKIP 不是失败**——它表示「你没选择 billed 运行」，没坏任何东西。**修复（真的要跑）：**
+**A skip is not a failure** — it means "you didn't opt into a billed run", nothing is broken. **Fix (to actually run the billed tails):** / **跳过不是失败**——它表示「你没选择 billed 运行」，没坏任何东西。**修复（真的要跑 billed 尾）：**
 
 ```sh
 # isolated config dir with credentials (never pollute your real session store)
-ISO=/tmp/shim-e2e-cfg; mkdir -p "$ISO"; cp ~/.claude/.credentials.json "$ISO/"
-CLAUDE_CONFIG_DIR="$ISO" RC_E2E_BILL=1 timeout 240 bun scenarios/shim-e2e.mjs
+ISO=/tmp/rc-e2e-cfg; mkdir -p "$ISO"; cp ~/.claude/.credentials.json "$ISO/"
+CLAUDE_CONFIG_DIR="$ISO" RC_E2E_BILL=1 timeout 240 bun test test/smoke.test.ts   # Gate A stage 3
+CLAUDE_CONFIG_DIR="$ISO" RC_E2E_BILL=1 timeout 240 bun test test/ma-e2e.test.ts  # Gate B stage 2
 rm -rf "$ISO"   # delete after — it holds a credentials copy
 ```
 
-`ma-e2e.mjs` uses the same `--live` / `RC_E2E_BILL=1` gate (deterministic fake-claude by default). / `ma-e2e.mjs` 用同样的 `--live` / `RC_E2E_BILL=1` 门（默认确定性的 fake-claude）。
+The remaining manual `scenarios/*.ts` gates run the same way (`CLAUDE_CONFIG_DIR="$ISO" … bun scenarios/<gate>.ts`). / 剩余的手动 `scenarios/*.ts` 门用同样方式跑（`CLAUDE_CONFIG_DIR="$ISO" … bun scenarios/<gate>.ts`）。
 
 ## See also / 另见
 

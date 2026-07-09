@@ -92,5 +92,5 @@ This tap can touch plaintext prompts, tool arguments, tool outputs, and secrets,
 ## See also / 参见
 
 - **Design (authoritative):** [`../form-b-shim/design.md`](../form-b-shim/design.md) — the two-wirings architecture, the `SpawnedProcess` wrapper contract (§6b), the full security invariants (§9), and the config table (§9b).
-- **Runnable example:** [`../../scenarios/shim-e2e.mjs`](../../scenarios/shim-e2e.mjs) — the manual real-`claude` hybrid-tap gate (wiring + fidelity, billed, `RC_E2E_BILL=1`).
+- **Gate (deterministic / free):** the `CLAUDE_ACP_SHIM=on` hybrid-tap stage in [`../../test/smoke.test.ts`](../../test/smoke.test.ts) (Gate A) — the tap is claude-agnostic byte flow, so a faked turn asserts the below-SDK anchor frame in the JSONL sink + `end_turn`; run `bun test test/smoke.test.ts`. The passthrough tap itself is separately covered by [`../../test/dist-smoke.test.ts`](../../test/dist-smoke.test.ts) + [`../../test/shim-main.test.ts`](../../test/shim-main.test.ts).
 - **Sibling pages:** [Capabilities](capabilities.md) · [Telemetry](telemetry.md) · [Security & operations](security-and-operations.md) · [Configuration reference](configuration.md).

@@ -58,7 +58,7 @@ Exact scope for all four: [Configuration reference](configuration.md) (Backend f
 
 ## Parity notes + remaining seams / parity 说明与遗留接缝
 
-Tool permissions (`session/request_permission`) and the editor's **fs** capability (surfaced as curated `editor_read_file` / `editor_write_file` custom tools) work over the MA backend. The full stack — editor → ACP → adapter → managed-agents-api → real `claude` — is exercised by [`scenarios/ma-e2e.mjs`](../../scenarios/ma-e2e.mjs) (`--live` for a real-claude run). / 工具权限与编辑器 **fs** 能力在 MA 后端上都能工作；整条栈由 [`scenarios/ma-e2e.mjs`](../../scenarios/ma-e2e.mjs) 走通（`--live` 触发真 claude 运行）。
+Tool permissions (`session/request_permission`) and the editor's **fs** capability (surfaced as curated `editor_read_file` / `editor_write_file` custom tools) work over the MA backend. The full stack — editor → ACP → adapter → managed-agents-api → real `claude` — is exercised by **Gate B** [`test/ma-e2e.test.ts`](../../test/ma-e2e.test.ts) (`bun test test/ma-e2e.test.ts` free; `RC_E2E_BILL=1 bun test test/ma-e2e.test.ts` for a real-claude run). / 工具权限与编辑器 **fs** 能力在 MA 后端上都能工作；整条栈由 **Gate B** [`test/ma-e2e.test.ts`](../../test/ma-e2e.test.ts) 走通（`bun test test/ma-e2e.test.ts` 免费；`RC_E2E_BILL=1 bun test test/ma-e2e.test.ts` 触发真 claude 运行）。
 
 **Not reproduced on the MA backend** (deltas vs Local-SDK): / **MA 后端上不复现**（相对 Local-SDK 的差异）：
 
@@ -69,6 +69,6 @@ Tool permissions (`session/request_permission`) and the editor's **fs** capabili
 ## See also / 另见
 
 - Design + the 3-layer stack + ADRs: [`../managed-agents-and-acp.md`](../managed-agents-and-acp.md).
-- E2E: [`scenarios/ma-e2e.mjs`](../../scenarios/ma-e2e.mjs).
+- E2E: **Gate B** [`test/ma-e2e.test.ts`](../../test/ma-e2e.test.ts).
 - [Configuration reference](configuration.md) — Backend family.
 - [Server mode](server-mode.md) · [Security & operations](security-and-operations.md).
