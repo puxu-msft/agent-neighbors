@@ -1,8 +1,23 @@
 # Docs — claude-acp / 文档说明与约定
 
-How this `docs/` tree is organized, and the naming conventions that let you tell **current living docs** from **historical per-round snapshots** at a glance. Read this before adding docs for a new feature or a new iteration of an existing one.
+The index + conventions for this `docs/` tree: where to start, how it's organized, and the naming that lets you tell **current living docs** from **historical per-round snapshots** at a glance. Read this before adding docs for a new feature or a new iteration of an existing one.
 
-本 `docs/` 目录如何组织，以及一眼区分**当前活文档**与**历史每轮快照**的命名约定。给某个新特性、或既有特性的新一轮迭代加文档前，先读本文。
+本 `docs/` 目录的索引 + 约定：从哪读起、如何组织、以及一眼区分**当前活文档**与**历史每轮快照**的命名。给某个新特性、或既有特性的新一轮迭代加文档前，先读本文。
+
+## Start here / 从这里开始
+
+**[`guide/`](guide/README.md) is this project's primary, user-facing documentation** — the best doc surface; start there to *use* the adapter. The rest is engineering-facing.
+
+**[`guide/`](guide/README.md) 是本项目首要的、面向用户的文档**——最佳文档面；想*使用*适配器就从它读起。其余是面向工程的。
+
+| Want to… / 想要… | Go to / 去 |
+|---|---|
+| Use the adapter (deploy, config, features) | [`guide/`](guide/README.md) — incl. [`guide/architecture.md`](guide/architecture.md) |
+| See what shipped / what's next | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`deferred-backlog.md`](deferred-backlog.md) |
+| Understand the whole product | [`overview-spec.md`](overview-spec.md) (what/why) · [`overview-design.md`](overview-design.md) (forms) · [`overview-plan.md`](overview-plan.md) (how) |
+| The `_meta` contract | [`meta-schema-reference.md`](meta-schema-reference.md) · [`enrichment-encoding.md`](enrichment-encoding.md) |
+| A feature's full story | `docs/<feature>/` (e.g. [`ws-http-server/`](ws-http-server/design.md), [`governance/`](governance/design.md)) |
+| Why a decision was made | [`adr/`](adr/0001-fork-mapping-core.md) |
 
 ## Layout / 目录结构
 
@@ -30,7 +45,7 @@ A feature built over several rounds accumulates plans, kickoffs, and reviews. Ke
 |---|---|---|---|
 | **Living authority** / 活文档（当前权威） | stable, **un-dated** name at the feature root — `design.md` · `spec.md` · `as-built.md` · `plan.md` | **updated in place** each round to reflect current truth | `steering-setmodel/as-built.md`, `ws-http-server/design.md` |
 | **Per-round snapshot** / 每轮快照（历史） | **dated / phased / round-numbered** name — `*-review-<date>.md` · `review-adversarial-<n>.md` · `phase-<x>-*.md` · `*-draft.md` | **frozen** — never edited after that round | `steering-setmodel/spec-review-2026-07-07.md`, `long-lived-query/review-consensus-3.md` |
-| **Superseded / archived** / 被取代（封存） | moved to `<feature>/archive/` with a top banner | archived, not deleted | (per the repo's archive convention) |
+| **Superseded / archived** / 被取代（封存） | moved to `<feature>/archive/` (or `<feature>/archive-<date>/` for a dated snapshot) with a top banner | archived, not deleted | (per the repo's archive convention) |
 
 **Rule of thumb / 一眼辨认铁律:** an **un-dated stable name** (`design.md`, `as-built.md`, `spec.md`, `plan.md`) is the **living** doc — read it for current truth. Anything with a **date**, a `-r<n>`/`-adversarial-<n>`/`-consensus-<n>`, a `-draft`, a `phase-<x>-` prefix, or living under `archive/` is a **historical** snapshot — read it only to trace how you got here.
 
@@ -38,7 +53,7 @@ A feature built over several rounds accumulates plans, kickoffs, and reviews. Ke
 
 **Language / 语言:** **living docs are kept bilingual** — an English paragraph immediately followed by its Chinese translation, English first (code blocks / tables / commands stay untranslated). Frozen per-round snapshots may stay in whatever language they were written; the un-dated living authority is the one held to the bilingual bar. See the project convention in the [root CLAUDE.md](../../../CLAUDE.md).
 
-**语言:** **活文档保持中英双语**——一段英文，紧跟其中文译段，英文在先（代码块／表格／命令不译）。冻结的每轮快照可保持其撰写时的语言；受双语标准约束的是无日期的活文档权威。项目约定见[仓库根 CLAUDE.md](../../../CLAUDE.md)。
+**语言:** **活文档保持中英双语**——一段英文，紧跟其中文译段，英文在先（代码块/表格/命令不译）。冻结的每轮快照可保持其撰写时的语言；受双语标准约束的是无日期的活文档权威。项目约定见[仓库根 CLAUDE.md](../../../CLAUDE.md)。
 
 ## The ledger header / 台账头
 
@@ -54,7 +69,7 @@ Aligned with the repo's *completion-updates-docs* + *archive-not-delete* discipl
 
 1. **Update the living docs in place** — fold this round's outcome into `design.md`/`as-built.md`/`spec.md` (don't spawn a `design-v2.md`); refresh the ledger header. / **就地更新活文档**——把本轮结果并入 `design.md`/`as-built.md`/`spec.md`（别新开 `design-v2.md`）；刷新台账头。
 2. **Freeze this round's process artifacts** — leave `kickoff` / `plan` / `review` snapshots as-written with their dated/round names; never retro-edit them. / **冻结本轮过程产物**——`kickoff` / `plan` / `review` 快照保持原样、带日期/轮次名，绝不回改。
-3. **Archive whatever a full rewrite supersedes** — move the old living doc into `<feature>/archive/` with a banner pointing forward, rather than deleting it. / **整份重写取代的旧活文档**——移进 `<feature>/archive/` 加 banner 指向新版，而非删除。
+3. **Archive whatever a full rewrite supersedes** — move the old living doc into `<feature>/archive/` (or `archive-<date>/`) with a banner pointing forward, rather than deleting it. / **整份重写取代的旧活文档**——移进 `<feature>/archive/`（或 `archive-<date>/`）加 banner 指向新版，而非删除。
 
 For the workflow that produces these artifacts (spec → plan → kickoff → impl → review), see [`overview-plan.md`](overview-plan.md) and the repo's `spec-plan-exec-workflow` skill.
 
