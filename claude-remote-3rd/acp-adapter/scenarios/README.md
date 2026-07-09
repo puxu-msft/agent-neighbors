@@ -41,4 +41,6 @@ rm -rf "$ISO"   # 用完即删——里面有凭证副本
 | `enrichment-smoke.ts` | **fixture-capture 工具**(非常跑门):`is_error` → ``` 围栏的真线路捕获(已产出 `test/fixtures/is-error.sdk.jsonl`);`web_search_result → resource_link` 因不 provision Anthropic SERVER 工具而 dormant。需要重采样 fixture 时跑。 |
 | `steer-poc*.ts` | 早期 steering PoC(见各脚本头注);steering 的门已迁入 Gate A `test/smoke.test.ts` stage 3(真 claude,接受 steered/FIFO 双分支)。 |
 
-**已退役(被吸收,见 git 历史)**:`dc-smoke.ts`→Gate A(cancel 确定性 stage 2 + 真 turn/usage/reconcile stage 3);`shim-e2e.mjs`→Gate A shim-on stage 2(确定性,tap 与 claude 无关);`ma-e2e.mjs`→Gate B `test/ma-e2e.test.ts`(确定性 stage 1 + billed stage 2);`steer-de-gate.ts`→Gate A steering stage 3(分支 A;分支 B/C 的 FIFO/interleave 由 `test/consumer.test.ts` 确定性覆盖)。
+**已退役(被吸收,见 git 历史)**:`dc-smoke.ts`→Gate A(cancel 的**适配器接线**确定性 stage 2 + 真 turn/usage/reconcile stage 3);`shim-e2e.mjs`→Gate A shim-on stage 2(确定性;tap 是与 claude 无关的字节流,另有 shim-decode/shim-tap 单测字节级覆盖);`ma-e2e.mjs`→Gate B `test/ma-e2e.test.ts`(确定性 stage 1 + billed stage 2);`steer-de-gate.ts`→Gate A steering stage 3(分支 A)。
+
+> **诚实说明——退役时未 billed 重跑的三个 real-claude n=1 证明**(适配器逻辑均已确定性覆盖,残余低风险,见 [`../docs/deferred-backlog.md`](../docs/deferred-backlog.md)):① dc-smoke 的**真 claude 兑现 `interrupt()`**(Gate A cancel 只证适配器接线,非真 claude 交付);② tap **在真 claude 流上**(Gate A shim-on 用 fake;字节流与 claude 无关且有单测);③ steer-de-gate **分支 B 的真·原子 FIFO 行为**(`test/consumer.test.ts` 覆盖的是 consumer 的交织/结算**逻辑**——turn-2 在 turn-1 结算**后**推入,非原子回合中途;billed steering 接受 FIFO 分支但不专门驱动非工具原子情形)。这三者是「适配器逻辑已确定性证」而非「真 claude 行为仍被 billed 门证」——刻意不加回低价值 billed 测试,如需可从 backlog 提取。

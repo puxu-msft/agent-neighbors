@@ -1,6 +1,7 @@
 // A minimal in-process Managed-Agents backend stub for driver unit tests. Kept dependency-free (no
 // import of managed-agents-api) so acp-adapter stays self-contained and tsc-clean; the real 3-deep
-// integration against the actual backend lives in scenarios/ma-e2e.mjs (C1).
+// integration against the actual backend lives in test/ma-e2e.test.ts (Gate B — free fake-claude
+// full-stack stage + RC_E2E_BILL=1 real-claude tail).
 
 type Emit = (event: Record<string, unknown> & { type: string }) => void;
 /** Called for each inbound event the driver POSTs; use `emit` to push SSE events back. */

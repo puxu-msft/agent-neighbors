@@ -67,3 +67,13 @@ An opt-in mode that makes the agent's wire output **maximally compatible with th
 Open questions: per-divergence granularity vs one master toggle; whether to keep `rawOutput`/usage fidelity (pure-additive, harmless) even in compat mode; how it interacts with `enhanced.*` capability advertisement (likely advertise nothing when on). Needs its own design pass + a parity test asserting the compat output matches the stock golden frames byte-for-projection.
 
 开放问题：逐偏离粒度 vs 一个总开关；compat 模式下是否保留 `rawOutput`/用量保真（纯加性、无害）；它与 `enhanced.*` 能力通告如何交互（开启时很可能什么都不通告）。需要自己的设计 pass + 一个断言 compat 输出按投影匹配官方 golden 帧（byte-for-projection）的对齐测试。
+
+## E2E — deferred real-claude n=1 proofs (from the Gate A/B consolidation) / E2E — 退役场景时未 billed 重跑的 real-claude n=1 证明
+
+When `scenarios/{dc-smoke,shim-e2e,steer-de-gate}` were absorbed into the staged `bun test` gates, their ADAPTER LOGIC moved to deterministic coverage (Gate A/B free stages + unit tests), but three narrow real-`claude` behavioral proofs were **not** re-run as billed gates — a conscious trade-off (deterministic coverage is sufficient; re-adding them would be low-value billed tests of the kind this consolidation removed). Recorded here so they are deferred, not silently dropped; extract if a real regression ever suggests one is needed:
+
+- **Real claude honoring `interrupt()`** — Gate A's cancel stage proves the adapter's `session/cancel → interrupt → cancelled` wiring deterministically (HANG oracle); it does not prove a real `claude` actually delivers/settles on interrupt (dc-smoke's turn-2 did, billed).
+- **The below-SDK tap on a real `claude` stream** — Gate A's shim-on stage taps the deterministic oracle; the byte flow is claude-agnostic and byte-exact-unit-covered (shim-decode/shim-tap), so the residual (real claude's actual framing through the tap) is small (shim-e2e's billed "pong" did it).
+- **steer-de-gate branch B — real atomic-turn FIFO behavior** — `consumer.test.ts` covers the consumer's interleave/settlement LOGIC deterministically (turn-2 pushed after turn-1 settled), and billed steering accepts a FIFO branch, but nothing specifically drives the real-claude fact that an atomic mid-turn 2nd (non-tool) prompt sequences FIFO instead of merging.
+
+以上三项是「适配器逻辑已确定性覆盖」而非「真 claude 行为仍被 billed 门证」；刻意不加回低价值 billed 测试，如需再从此提取。

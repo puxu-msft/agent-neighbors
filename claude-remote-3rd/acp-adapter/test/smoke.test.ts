@@ -16,13 +16,19 @@ import { TestAcpClient } from "./acp-client.ts";
 //                                 with test/support/fake-claude-query.mjs standing in for claude
 //                                 (a deterministic stream-json oracle pointed at via the
 //                                 CLAUDE_CODE_EXECUTABLE escape hatch): a text turn, a tool turn,
-//                                 a mid-turn CANCEL (absorbs dc-smoke's cancel), and the
-//                                 CLAUDE_ACP_SHIM=on hybrid tap over a faked turn (absorbs
-//                                 shim-e2e's unique "the tap doesn't corrupt a real query() turn"
-//                                 value for free). This closes the gap that smoke (init-only),
-//                                 dc-smoke (no wire), and transport-parity (fake SDK) each left
-//                                 open: no single test drove a turn through a real spawned index.ts
-//                                 over the real stdio wire.
+//                                 a mid-turn CANCEL, and the CLAUDE_ACP_SHIM=on hybrid tap over a
+//                                 faked turn. These close the gap that smoke (init-only), dc-smoke
+//                                 (no wire), and transport-parity (fake SDK) each left open: no
+//                                 single test drove a turn through a real spawned index.ts over the
+//                                 real stdio wire. NOTE on what these absorb vs what stayed billed:
+//                                 they cover the ADAPTER LOGIC deterministically (cancel wiring;
+//                                 the tap's byte flow — which is claude-agnostic, also byte-exact-
+//                                 unit-covered by shim-decode/shim-tap.test.ts). The narrow real-
+//                                 claude proofs the retired scenarios also carried — real claude
+//                                 honoring interrupt(), and the tap on a real claude stream — are
+//                                 NOT re-run billed here (low-risk residual; see docs/deferred-
+//                                 backlog.md). So this is deterministic coverage, not full billed
+//                                 equivalence to dc-smoke/shim-e2e.
 //   Stage 3 (BILLED, opt-in)    — real-claude turns for inference realism: a text turn (end_turn +
 //                                 usage + session_id RECONCILE via a post-turn fork, absorbing
 //                                 dc-smoke's F2), and real STEERING (tool-steer → steered OR FIFO,

@@ -72,5 +72,5 @@ When a new echo activates a turn while a DIFFERENT turn is active, `activateTurn
 ## Verification / 验证
 
 - **Contract tests** (`test/consumer.test.ts`, `test/session.test.ts`): the programmable fake replays the real steer framing (PoC #2 shape: assistant + tool_use + tool_result → steer echo → one result); steer/FIFO/cancel×steer/process-death-mid-steer/forced-interrupt/recreation interleavings; setModel + gate-split contract.
-- **D-E real-`claude` gate** (`scenarios/steer-de-gate.ts`, NOT in CI): a tool-turn steer + an atomic-turn FIFO + a cancel×redirect observation. **PASSED** against claude 2.1.186 (result recorded in [`plan.md`](plan.md)).
+- **D-E real-`claude` gate** (`scenarios/steer-de-gate.ts`, NOT in CI): a tool-turn steer + an atomic-turn FIFO + a cancel×redirect observation. **PASSED** against claude 2.1.186 (result recorded in [`plan.md`](plan.md)). *(That scenario has since been retired: its tool-steer branch A is now Gate A's billed steering stage in `test/smoke.test.ts`; branch B/C interleave logic is covered deterministically by `test/consumer.test.ts` — see [`../../scenarios/README.md`](../../scenarios/README.md) + the E2E entry in [`../deferred-backlog.md`](../deferred-backlog.md).)*
 - Gates: `bun test` exit 0 (per-file coverage ≥80%), `bun run typecheck`, `bun run lint`; `src/reducer/reduce.ts` verbatim.
