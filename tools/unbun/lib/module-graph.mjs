@@ -79,8 +79,16 @@ function decodeRecords(buf, trailerOffset, bun) {
   }
   const n = mpLen / RECORD_SIZE
   const recordsArrayStart = graphBase + mpOff // 记录数组绝对起点
-  if (recordsArrayStart < graphBase || recordsArrayStart + mpLen > buf.length) {
+  // mpOff 是 readUInt32LE（无符号恒 ≥0），故 recordsArrayStart ≥ graphBase 恒成立——不做
+  // `recordsArrayStart < graphBase` 的死检查（learn-by-analogy：与 nameOff<0 同类死守卫）；
+  // 真正有风险的是上界越界。
+  if (recordsArrayStart + mpLen > buf.length) {
     throw new Error(`decodeRecords: records array [${recordsArrayStart}, ${recordsArrayStart + mpLen}) out of bounds (file ${buf.length})`)
+  }
+
+  // entry_point_id 边界前置：n 已知即可校验，fail-fast at source（越界值别先进记录循环再暴露）。
+  if (entryPointId >= n) {
+    throw new Error(`decodeRecords: entry_point_id ${entryPointId} out of range (N=${n})`)
   }
 
   const blobs = []
@@ -95,11 +103,12 @@ function decodeRecords(buf, trailerOffset, bun) {
 
     const nameAbs = graphBase + nameOff
     const offset = graphBase + cOff // blob 字节的文件内绝对偏移
-    // 边界：name 与 contents 都必须落在文件内。
-    if (nameOff < 0 || nameAbs + nameLen > buf.length) {
+    // 边界：name 与 contents 都必须落在文件内。nameOff/cOff 是 readUInt32LE（无符号恒 ≥0），
+    // 故不做 `< 0` 检查——真正的下界（nameAbs≥graphBase≥bun.off）已由 graphBase 校验传递覆盖。
+    if (nameAbs + nameLen > buf.length) {
       throw new Error(`decodeRecords: record #${i} name [${nameAbs}, ${nameAbs + nameLen}) out of bounds`)
     }
-    if (cOff < 0 || offset + cLen > buf.length) {
+    if (offset + cLen > buf.length) {
       throw new Error(`decodeRecords: record #${i} contents [${offset}, ${offset + cLen}) out of bounds`)
     }
     const name = buf.toString('latin1', nameAbs, nameAbs + nameLen)
@@ -110,10 +119,6 @@ function decodeRecords(buf, trailerOffset, bun) {
       loader: LOADER[loaderByte] ?? loaderByte,
       isEntry: i === entryPointId,
     })
-  }
-
-  if (entryPointId >= n) {
-    throw new Error(`decodeRecords: entry_point_id ${entryPointId} out of range (N=${n})`)
   }
 
   // ── fail-loud 自证：结构常量若被未来 Bun 改动，坏切片会在此暴露、显式报错 ────────
