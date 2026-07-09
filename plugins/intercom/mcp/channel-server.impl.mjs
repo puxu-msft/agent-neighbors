@@ -43,6 +43,20 @@ export async function pushSelfProbe(server) {
   })
 }
 
+// 去重探测器（spec §5.3）：返回带进程内 lastProbeTs 的 check()。arm-read 与 2s 轮询都调它——
+// 仅当标记 ts 比上次处理的更大才发（防 arm-read 与轮询双发）。抽出便于测（注入 fake server + 直接驱动标记）。
+// 跨进程无需 CAS：一会话一 server 进程（记忆 subagent-shares-session-mcp-server），去重是纯进程内比较。
+export function makeSelfProbeChecker(server, sid) {
+  let lastProbeTs = 0
+  return async function check() {
+    const ts = await readSelfProbe(sid)
+    if (ts != null && ts > lastProbeTs) {
+      lastProbeTs = ts
+      try { await pushSelfProbe(server) } catch { /* best-effort≈断连；不崩泵 */ }
+    }
+  }
+}
+
 // channel 健康探针：server→client `ping` 请求，证「stdout 管道在排空、CC 传输层在读 = 推送送得到」。
 // 与 pushOne 走**同一条** server-stdout→CC-stdin 管道：通则推送也通；CC 停读致背压 → ping 在 timeoutMs 准时
 // reject（-32001；SDK 的 timeout timer 在 transport.send 之前 armed，dist/esm/shared/protocol.js）→ false。
@@ -168,6 +182,12 @@ export async function armChannelPump(server, sid) {
   process.once('SIGINT', cleanup)
   // 短轮询兜底（~2s）：keyspace best-effort、不可靠（§17 平台3 托管 Redis 可能禁通知），
   // 轮询是正确性兜底，并兜住「武装与首推之间的 TOCTOU 间隙」。
-  setInterval(() => { pump(server, sid).catch(() => {}) }, 2000).unref?.()
+  // 2s 轮询同时驱动 pump 与探针 check（探针 poll-only：keyspace 非必需，轮询保正确性、覆盖 /clear 同进程重探）。
+  const selfProbeCheck = makeSelfProbeChecker(server, sid)
+  setInterval(() => {
+    pump(server, sid).catch(() => {})
+    selfProbeCheck().catch(() => {})
+  }, 2000).unref?.()
   pump(server, sid).catch(() => {})
+  selfProbeCheck().catch(() => {}) // arm-read：startup 立即探一次（不依赖 keyspace）
 }
