@@ -61,6 +61,8 @@ server 感知到自探请求后，用一条**独立的诊断推送**（形同 `p
 
 ### 5.3 信道：独立 probe 标记 + 扩展订阅 + 轮询兜底 + 进程内去重（否决 self-skip 豁免）
 
+> plan 决定（已实现）：探针取 poll-only（arm-read + 2s 轮询），不为它扩展 subscribeKeyspace——keyspace 仅延迟优化、轮询保正确性；消解复审 M2/M3。
+
 hook 与 server 跨进程,用一个**独立、耐久的 probe 标记键**（如 `intercom:{ns}:selfprobe:<sid>`，具体 schema 留给 plan）通信,**而非 Redis fire-and-forget pub/sub**——耐久标记消除"hook 先 publish、server 后订阅"的丢失竞态。server 侧感知的正确性由**轮询兜底**保证、keyspace 通知只作低延迟优化（与 pump 同范式）：
 
 - **武装期(startup)**：server 在 `armChannelPump` 时读一次该标记 → 有新请求即发自检（arm-read 是直接 GET,不依赖 keyspace,覆盖 startup 无竞态）。

@@ -399,3 +399,13 @@
 
 ### Security
 - takeover 授予发起者对该离线别名所有**未来** p2p 私信的重路由+截获（intercept-future，区别于 `query(as=)` 读旧信的 read-past）——信任仓库模型下接受，以版本族谱（`by` + version→sid）审计兜底；`from`/`by` 恒服务器注入真实 sid、不可冒充。
+
+## channel 自检探针：会话静默自知实时接收能力（07-09）
+
+> 对 §10.1「channel 落地不可被动检测」天花板的**正向侧补强**——不追求被动确定性检测（已证不可行），而给运行中的会话一条主动、自证式的正向能力确认。设计见 [`docs/specs/2026-07-09-channel-self-probe-design.md`](docs/specs/2026-07-09-channel-self-probe-design.md)、机制见 [ARCHITECTURE §8.1](docs/ARCHITECTURE.md)。
+
+### Added
+- **channel 自检探针**：SessionStart 请求 server 朝本会话发一条纯正向 `<channel>` 自检（`⟦intercom:channel-ready⟧`），让会话静默自知实时接收是否就绪；收到即自证、没收到不推论；不落 store、不改投递路径。
+- **触发链（跨进程）**：SessionStart 钩子 `requestSelfProbe(sid)` 落耐久 Redis 标记 `selfprobe:<sid>`（`SET ts EX 3600`，自过期、无 death-GC 项）→ 常驻 `chat` server 在 `armChannelPump` **arm-read 一次 + 搭 2s 轮询兜底**（`makeSelfProbeChecker`）感知 → `pushSelfProbe` 发纯 `notifications/claude/channel` 诊断通知（content `selfProbeReady()`）。
+- **poll-only + 进程内去重**：探针**不扩展 `subscribeKeyspace`**（正确性靠 2s 轮询，keyspace 仅延迟优化、刻意未接线）；去重是进程内 `lastProbeTs` 严格 `>` 比较（一会话一 server 进程），防 arm-read 与轮询双发，无需 Redis CAS。
+- **正向-only + 诚实边界**：无 SessionStart 上下文注入 → 收不到的会话天然不做负向推断；正向信念 sticky（会话中途不可撤销），「保守默认」保证仅适用 never-received 情形。零投递路径交互（不碰 pump/游标/claim/self-skip、不占 `query`/`list` 未读）。

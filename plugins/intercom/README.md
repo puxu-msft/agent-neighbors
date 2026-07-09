@@ -59,6 +59,7 @@
 - **wake 正交投递（无去重层）**：`channel` 投**一切 `wake:true`**、钩子投**一切 `wake:false`**——按 wake 轴**互斥分轨、零重叠、无去重**（旧 `DELIVERY_MODE`/`chancursor`/`channelmark` 去重子系统已删除）。channel 推送即提交其 `wake:true` 轨（房间推进 per-(会话,房间) 的 `chan` 水位、私信 `claim`），钩子提交 `wake:false` 轨（`hook` 水位 / `claim`）；两水位独立、各自单调推过一切（投自己那类、跳过另一类、跳过自己发的）→ 无双显、无 stranding。
 - **唤醒 idle**：钩子只在会话**活动时**触发，故纯等用户的空闲会话靠 `channel` 推送被唤醒（**唯一 ambient 唤醒通道**）。**wake 默认按目标**：私信默认唤醒（定向单收件人，经 `channel` 实时推送）、广播/房间默认不唤醒（惊群守卫，由钩子在对方活动时投递、不丢）；显式 `wake`（含 `false`）覆盖。投递按 wake 轴互斥分轨——私信默认就唤醒对方，故 `expects_reply` 的私信对方会被唤醒看到。
 - **门控**：CC channels 仅 Anthropic 鉴权、自定义插件默认不在白名单，故**只有当 Claude Code 以 `--dangerously-load-development-channels plugin:intercom@xps-marketplace`（或 `server:chat`，或等效补丁）启动时推送才生效**（合并后能力由 `chat` server 声明，故 server 粒度白名单用 `server:chat`）。**不带该标志时服务器仍会连接、工具仍可用，但推送被静默丢弃**（best-effort；`wake:false` 始终由钩子兜底投递，不受影响）。
+- **自检探针**：每会话启动会自投一条 `⟦intercom:channel-ready⟧` 正向自检，模型据此**静默自知**实时唤醒能力——**收到＝实时接收就绪**；**没收到不代表** send/接收不可用（那两条不依赖 channel、各有回执），只是没启用这条空闲实时唤醒增益。
 
 ## 唤醒与存活
 - **唤醒（channel 中心）**：一切 `wake:true` 由 channel 推送泵 推送给在线收件人触发回合（§8）；本地无其它 ambient 唤醒通道。**整个旧 idle-rewake / asyncRewake / watcher-run / transient-wait 子系统已删除**。
