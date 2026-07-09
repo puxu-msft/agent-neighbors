@@ -19,7 +19,7 @@ export const PLUGIN_ROOT = join(SCRIPTS_DIR, "..");
 const REPO_ROOT = join(PLUGIN_ROOT, "..", "..");
 export const SRC = join(REPO_ROOT, "claude-remote-3rd", "codex-broker", "src");
 
-/** The 9 vendored files: 5 codex core + 4 mcp face (all sdk/zod-free). */
+/** The 10 vendored files: 5 codex core + 5 mcp face (all sdk/zod-free). */
 export const VENDORED = [
   "codex/protocol.mjs",
   "codex/events.mjs",
@@ -29,6 +29,7 @@ export const VENDORED = [
   "mcp/manager.mjs",
   "mcp/handle.mjs",
   "mcp/tools.mjs",
+  "mcp/_build-server.mjs",
   "mcp/_exit-on-disconnect.mjs"
 ];
 

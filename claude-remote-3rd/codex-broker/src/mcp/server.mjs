@@ -13,30 +13,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { McpCodexManager } from "./manager.mjs";
-import { codexTools } from "./tools.mjs";
+import { buildServer as _buildServer, paramsToZodShape as _paramsToZodShape } from "./_build-server.mjs";
 import { exitOnDisconnect } from "./_exit-on-disconnect.mjs";
 
 /** Map a tool's plain param descriptor into a zod raw-shape inputSchema. */
 export function paramsToZodShape(params = {}) {
-  const shape = {};
-  for (const [name, spec] of Object.entries(params)) {
-    let field;
-    if (Array.isArray(spec.enum) && spec.enum.length > 0) {
-      field = z.enum(spec.enum);
-    } else if (spec.type === "object") {
-      field = z.record(z.string(), z.any());
-    } else if (spec.type === "boolean") {
-      field = z.boolean();
-    } else if (spec.type === "number") {
-      field = z.number();
-    } else {
-      field = z.string();
-    }
-    if (spec.description) field = field.describe(spec.description);
-    if (!spec.required) field = field.optional();
-    shape[name] = field;
-  }
-  return shape;
+  return _paramsToZodShape(params, { z });
 }
 
 /**
@@ -44,22 +26,7 @@ export function paramsToZodShape(params = {}) {
  * Returns { server, toolNames } so callers/tests can assert registration.
  */
 export function buildServer(manager) {
-  const server = new McpServer(
-    { name: "codex", version: "0.1.0" },
-    {
-      instructions:
-        "Drive a private, task-scoped, steerable codex subagent: codex_start opens it, codex_send steers it (mid-turn), codex_poll drains output/gates, codex_answer answers gates, codex_interrupt cancels a turn, codex_stop ends it. Requires `codex login`."
-    }
-  );
-  const tools = codexTools(manager);
-  for (const tool of tools) {
-    server.registerTool(
-      tool.name,
-      { description: tool.description, inputSchema: paramsToZodShape(tool.params) },
-      async (args) => tool.handler(args ?? {})
-    );
-  }
-  return { server, toolNames: tools.map((t) => t.name) };
+  return _buildServer(manager, { McpServer, z });
 }
 
 /** Connect over stdio; reap on disconnect (which reaps the app-server child). */
