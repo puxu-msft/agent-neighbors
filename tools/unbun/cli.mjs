@@ -7,7 +7,8 @@ import { writeFileSync, readFileSync, mkdirSync, existsSync, openSync, closeSync
 import { execFileSync } from 'node:child_process'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultBinary } from './lib/bun-binary.mjs'
+import { defaultBinary, readBinary } from './lib/bun-binary.mjs'
+import { parseModuleGraph } from './lib/module-graph.mjs'
 import { extractApp } from './lib/extract.mjs'
 import { splitModules } from './lib/split.mjs'
 import { beautify } from './lib/beautify.mjs'
@@ -26,7 +27,7 @@ export function repoRoot() {
 }
 
 // 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。
-const PLACEHOLDER = new Set(['assets', 'layout', 'diff', 'rebuild', 'cc'])
+const PLACEHOLDER = new Set(['layout', 'diff', 'rebuild', 'cc'])
 
 // extract 核心：纯读 bin → 权威切 app bundle → esbuild 美化 → 写盘四产物。
 // 返回 { outdir, manifest } 便于测试断言与后续子命令消费。stderr 打印进度，不污染 stdout。
@@ -133,6 +134,36 @@ export function runSplit({ input, outdir, app, version } = {}) {
   return { outdir, index }
 }
 
+// assets 核心：纯读 bin → 静态解 module-graph → 切「非入口」资产 blob（除 app cli.js 本体外的
+// 所有 blob：2 个 .node napi 原生模块、辅助 js、mermaid 等 file-loader 资产）逐个写盘。绝不执行目标
+// 二进制、不启发式扫描 —— offset/length 全取 module-graph 权威值。文件名用 blob.name 的 basename
+// （内联 `/$bunfs/root/image-processor.node` → `image-processor.node`）；name 为 null/空时回落
+// `blob-<offset>.bin`（评审 m1：name 来源由 P0-a 确证，可能无内联名）。注：活二进制无内嵌 sourcemap
+// （FINDINGS P0-e），资产集即 graph 里的非入口 blob，不硬造 sourcemap.json。默认落共享 gitignored
+// `refs/claude-code-<name>/assets/`（不写进被 git 追踪处）。stderr 打印进度，不污染 stdout。
+// 返回 { outdir, assets:[{name,file,offset,length,loader}] } 便于测试断言与后续子命令消费。
+export function runAssets({ bin, outdir } = {}) {
+  bin = bin || defaultBinary()
+  console.error(`[assets] reading ${bin}`)
+  const { buf } = readBinary(bin)
+  const { blobs } = parseModuleGraph(bin)
+
+  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${basename(bin)}`, 'assets')).replace(/\/$/, '')
+  mkdirSync(outdir, { recursive: true })
+
+  const assets = []
+  for (const b of blobs) {
+    if (b.isEntry) continue // app cli.js 本体归 extract/split，不作资产
+    // 文件名 = blob.name 的 basename；name 为 null/空 → 回落 blob-<offset>.bin（评审 m1）。
+    const file = b.name ? basename(b.name) : `blob-${b.offset}.bin`
+    writeFileSync(join(outdir, file), buf.subarray(b.offset, b.offset + b.length))
+    assets.push({ name: b.name || null, file, offset: b.offset, length: b.length, loader: b.loader })
+  }
+
+  console.error(`[assets] wrote ${assets.length} assets → ${outdir}`)
+  return { outdir, assets }
+}
+
 // 子命令分发：switch(argv[2])。未知命令 → 用法提示 + 非零退出码；占位命令 → 尚未实现提示（退出 0）。
 export function dispatch(argv) {
   const cmd = argv[2]
@@ -144,6 +175,10 @@ export function dispatch(argv) {
     case 'split':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary 二进制 / refs/<name>/modules）。
       runSplit({ input: argv[3] || undefined, outdir: argv[4] || undefined })
+      return
+    case 'assets':
+      // 空串 argv[3]/argv[4] → 回落默认（defaultBinary / refs/<name>/assets）。
+      runAssets({ bin: argv[3] || undefined, outdir: argv[4] || undefined })
       return
     default:
       if (PLACEHOLDER.has(cmd)) {
