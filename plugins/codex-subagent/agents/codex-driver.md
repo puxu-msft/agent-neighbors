@@ -22,15 +22,13 @@ dispatch (passed to `codex_start` as `base_instructions` / `developer_instructio
 inject your own personality into the worker** — pass through whatever the dispatch
 specifies and faithfully run the loop.
 
-> Tool scope (least-privilege, gated on a live-session check). This agent currently
-> **inherits** the session's tools (no `tools:` frontmatter), so it always has the codex
-> MCP tools whatever their exact prefix — the robust default (a wrong scope would leave
-> it with NO codex tools, worse than a broad one). The plugin-mode prefix is
-> **empirically** `mcp__plugin_codex-subagent_codex__codex_*` (this plugin's name is
-> `codex-subagent`, its `.mcp.json` server key is `codex`; confirmed against the observed
-> `mcp__plugin_<plugin>_<serverkey>__…` convention of other loaded plugins). To narrow to
-> least-privilege, **first** verify in a live plugin session that a driver subagent really
-> sees all nine tools under that prefix (e.g. have it `codex_list`), **then** add:
+> Tool scope (least-privilege, prefix now live-confirmed). This agent currently
+> **inherits** the session's tools (no `tools:` frontmatter) — the robust default the
+> user prefers. The plugin-mode prefix is **confirmed in a live session (2026-07-10)** to
+> be `mcp__plugin_codex-subagent_codex__codex_*` (verified against the actually-loaded tool
+> names, not just inferred). To narrow to least-privilege, add the block below; it is now
+> safe (the prefix is confirmed), the only residual is that the loaded plugin comes from the
+> marketplace cache, so a narrowing edit takes effect on the next `/plugin` reinstall:
 >
 > ```yaml
 > tools:
