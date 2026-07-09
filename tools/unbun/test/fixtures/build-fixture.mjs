@@ -37,34 +37,50 @@ if (FIXTURE_ANCHOR.length < CC_PAYLOAD.length) {
 // 该资产 blob 头无 marker 而 fail-loud）。是真·文件资产，会进 Bun.embeddedFiles。
 export const TINY_TXT = '#!unbun-fixture\nhello embedded asset payload\n'
 
+// double-magic 消歧 fixture（Task 4.3）用的注入哨兵：正文里嵌一个**字面量** `---- Bun! ----`，
+// 前后包 DECOY 边界词以便测试反向定位「这是我们注入的假 magic、非真 trailer」。
+// 赋给 globalThis 是**有副作用的顶层语句** → bun bundler 不会 DCE/tree-shake 掉，字符串字面量
+// （含 magic 14 字节）原样落进 app bundle blob → 位于 `.bun` 窗口内、**真 trailer 之前**。
+// 这正是 `module-graph.mjs` 用 `lastIndexOf` 而非 `indexOf` 定位真 trailer 的鲁棒性所要防的场景。
+export const DECOY_MAGIC_SENTINEL = 'UNBUN_DECOY_START ---- Bun! ---- UNBUN_DECOY_END'
+
 // entry.js 源：见文件头「不对称」说明。三要点：① `//!` 等长锚（存活 bundler、打桩后执行）
 // ② `import ... with {type:'file'}` 嵌 tiny.txt（填充 embeddedFiles）③ `globalThis.require = createRequire`
 // 让裸 `require` payload 生效。锚放在 require 建立**之后**、main 之前（打桩后 require(CC_EXT) 在此触发）。
-function entrySource() {
-  return [
+// opts.doubleMagic：额外注入 DECOY_MAGIC_SENTINEL（含字面量 magic）到正文（Task 4.3 消歧测试用）。
+function entrySource({ doubleMagic = false } = {}) {
+  const lines = [
     "import asset from './tiny.txt' with { type: 'file' }",
     "import { createRequire } from 'node:module'",
     '// 顶层无 require 绑定 → 建全局 require，供打桩后 payload 的裸 require(CC_EXT) 走全局查找命中。',
     'globalThis.require = createRequire(import.meta.url)',
     '// 引用一次防 bun tree-shake 掉 require 建立（赋值本身有副作用、通常已足够，这里再加保险）。',
     'if (globalThis.__unbun_never_true) globalThis.require(\'node:fs\')',
-    FIXTURE_ANCHOR,
-    "console.log('unbun fixture mini: asset=' + asset)",
-    '',
-  ].join('\n')
+  ]
+  if (doubleMagic) {
+    // 有副作用的顶层赋值 → bundler 保留；字面量含 magic 14 字节，落进 .bun 内的 app bundle。
+    lines.push(`globalThis.__unbun_decoy_magic = ${JSON.stringify(DECOY_MAGIC_SENTINEL)}`)
+    lines.push('console.log(globalThis.__unbun_decoy_magic.length)')
+  }
+  lines.push(FIXTURE_ANCHOR)
+  lines.push("console.log('unbun fixture mini: asset=' + asset)")
+  lines.push('')
+  return lines.join('\n')
 }
 
 // 构建：临时目录写 entry.js + tiny.txt → bun build --compile → 产物落 outDir（默认 test/fixtures/）。
 // 返回 { miniPath, tinyPath }。stderr 打印进度，不污染 stdout。
-export function buildFixture({ outDir } = {}) {
+// opts.doubleMagic：注入正文 magic 字面量（Task 4.3）；opts.name：产物文件名（默认 'mini'，
+// double-magic 变体用 'mini-doublemagic' 以免与常规 fixture 撞名/串用）。
+export function buildFixture({ outDir, doubleMagic = false, name } = {}) {
   const here = dirname(fileURLToPath(import.meta.url))
   outDir = outDir || here
-  const miniPath = join(outDir, 'mini')
+  const miniPath = join(outDir, name || (doubleMagic ? 'mini-doublemagic' : 'mini'))
   const tinyPath = join(outDir, 'tiny.txt')
 
   const work = mkdtempSync(join(tmpdir(), 'unbun-fixture-'))
   try {
-    writeFileSync(join(work, 'entry.js'), entrySource())
+    writeFileSync(join(work, 'entry.js'), entrySource({ doubleMagic }))
     writeFileSync(join(work, 'tiny.txt'), TINY_TXT)
     console.error(`[fixture] bun build --compile → ${miniPath}`)
     execFileSync('bun', ['build', '--compile', '--outfile', miniPath, join(work, 'entry.js')], {
