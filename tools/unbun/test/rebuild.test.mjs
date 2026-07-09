@@ -27,15 +27,15 @@ afterAll(() => {
   for (const d of created) rmSync(d, { recursive: true, force: true })
 })
 
-test('ROUND-TRIP: build→extract→rebuild→run 输出无损（extract 切对了 app bundle）', () => {
+test('ROUND-TRIP: build→extract→rebuild→run 输出无损（extract 切对了 app bundle）', async () => {
   const d = tmp('unbun-rt-')
   // 1) 造源 SFX A（纯 app entry，无资产 / 无外部原生依赖 → 可无损 round-trip）
   const { binPath: A, expected } = buildRoundTripFixture({ outDir: d })
   const aOut = execFileSync(A, { encoding: 'utf8' }).trim()
   expect(aOut).toBe(expected) // sanity：源二进制输出符合预期
 
-  // 2) extract A → app.js（权威切 app bundle）
-  const { outdir } = runExtract({ bin: A, outdir: join(d, 'out') })
+  // 2) extract A → app.js（权威切 app bundle）。runExtract 现为 async（P3 并行）：必须 await。
+  const { outdir } = await runExtract({ bin: A, outdir: join(d, 'out') })
   const appJs = join(outdir, 'app.js')
   expect(existsSync(appJs)).toBe(true)
   expect(statSync(appJs).size).toBeGreaterThan(0)
@@ -54,10 +54,10 @@ test('ROUND-TRIP: build→extract→rebuild→run 输出无损（extract 切对�
   expect(rebuiltOut).toBe(aOut)
 }, 120_000)
 
-test('rebuild 输入解析：吃 appdir（自动补 app.js）与缺省 out=<appdir>/rebuilt', () => {
+test('rebuild 输入解析：吃 appdir（自动补 app.js）与缺省 out=<appdir>/rebuilt', async () => {
   const d = tmp('unbun-rt2-')
   const { binPath: A, expected } = buildRoundTripFixture({ outDir: d })
-  const { outdir } = runExtract({ bin: A, outdir: join(d, 'out') })
+  const { outdir } = await runExtract({ bin: A, outdir: join(d, 'out') })
 
   // 吃目录 → 自动补 <dir>/app.js；缺省 out → <appdir>/rebuilt。
   const r = runRebuild({ input: outdir })

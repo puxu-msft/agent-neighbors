@@ -19,9 +19,11 @@ afterAll(() => {
   for (const d of created) rmSync(d, { recursive: true, force: true })
 })
 
-test('extract 写四产物；app.js 可重解析；manifest 字段合理', () => {
+test('extract 写四产物；app.js 可重解析；manifest 字段合理', async () => {
   const out = tmp()
-  const { outdir, manifest } = runExtract({ outdir: out })
+  // runExtract 现为 async（P3：strings 子进程与 beautify 并行提速）：必须 await，否则拿到 Promise、
+  // strings 可能未写完就断言 strings-n6.txt = 假绿/竞态。
+  const { outdir, manifest } = await runExtract({ outdir: out })
   expect(outdir).toBe(out)
 
   const appPath = join(out, 'app.js')

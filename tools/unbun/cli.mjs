@@ -8,7 +8,7 @@ import {
   statSync, chmodSync, rmSync, mkdtempSync,
 } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -49,34 +49,62 @@ function probeScript(name) {
 
 // extract 核心：纯读 bin → 权威切 app bundle → esbuild 美化 → 写盘四产物。
 // 返回 { outdir, manifest } 便于测试断言与后续子命令消费。stderr 打印进度，不污染 stdout。
-export function runExtract({ bin, outdir } = {}) {
+//
+// P3 并行提速：`strings` 是**外部子进程**（OS 进程），与 beautify（同步 CPU、阻塞 JS 事件循环 ~3s）无
+// 数据依赖。用 `spawn`（异步、无 shell 数组参数，保持现有无注入特性）**在 beautify 之前**启动 strings，
+// 让 OS 在 beautify 阻塞事件循环期间照样调度 strings 子进程 → 二者 CPU/IO 真并行；beautify 返回后再
+// `await` strings 完成。净耗时 ≈ max(beautify, strings) ≈ 3s，而非串行 ~4.9s（提速 ~36%）。
+// runExtract 因此为 async，所有调用点（dispatch case 'extract' / 顶层入口链 / 测试）须 await（漏 await →
+// strings 可能未写完就断言 strings-n6.txt = 假绿/竞态）。strings 非零退出 / spawn error → reject 传播（fail-loud，不吞）。
+export async function runExtract({ bin, outdir } = {}) {
   bin = bin || defaultBinary()
   console.error(`[extract] reading ${bin}`)
   const { app, version, blob } = extractApp(bin)
-  const pretty = beautify(app)
   outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, version))).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })
 
-  const appPath = join(outdir, 'app.js')
-  writeFileSync(appPath, app)
-  console.error(`[extract] wrote ${appPath} (${app.length} bytes)`)
-
-  const prettyPath = join(outdir, 'app.pretty.js')
-  writeFileSync(prettyPath, pretty)
-  const prettyLines = pretty.split('\n').length
-  console.error(`[extract] wrote ${prettyPath} (${prettyLines} lines)`)
-
-  // strings 走无 shell 的 execFileSync + fd 直写：不起 shell → bin 路径不经 shell quoting，
+  // strings 走无 shell 的 spawn（数组参数）+ fd 直写：不起 shell → bin 路径不经 shell quoting，
   // 含 `$(...)` / 反引号 / `$VAR` 的路径不会被求值（注入面消失，根治契约 JSON.stringify(bin) 缺陷）；
-  // stdout 直接重定向到打开的 fd，绕过 execSync 默认 1MB maxBuffer（strings 输出 ~34MB 本会溢出）。
+  // stdout 直接重定向到打开的 fd，绕过 maxBuffer（strings 输出 ~34MB 本会溢出）。
+  // **在 beautify 之前** spawn：strings 对 257MB 第 3 趟扫（~1.9s）与下方 beautify（~3s CPU）真并行跑。
   const stringsPath = join(outdir, 'strings-n6.txt')
   const fd = openSync(stringsPath, 'w')
+  const child = spawn('strings', ['-a', '-n', '6', bin], { stdio: ['ignore', fd, 'inherit'] })
+  const stringsDone = new Promise((res, rej) => {
+    child.on('close', (code) => (code === 0 ? res() : rej(new Error(`strings exit ${code}`))))
+    child.on('error', rej) // spawn 失败（strings 不存在等）→ 传播，不吞
+  })
+  console.error(`[extract] spawned strings → ${stringsPath} (runs in parallel with beautify)`)
+
+  // beautify（同步阻塞事件循环 ~3s，此间 OS 后台并行跑 strings 子进程）+ 写盘 + await strings 全包进
+  // try：**任一同步步骤（beautify / writeFileSync）在 await 之前抛**（esbuild 崩、磁盘满 / EACCES）时，
+  // catch 也保证不遗留 strings 子进程 / fd、且 stringsDone 的迟到 reject 不逃逸成 unhandled rejection；
+  // finally 无论成败都关 fd（关早了会截断 strings 写，故必在 await/kill 之后）。fail-loud：主错误照原样 rethrow。
+  let prettyLines
   try {
-    execFileSync('strings', ['-a', '-n', '6', bin], { stdio: ['ignore', fd, 'inherit'] })
+    const pretty = beautify(app)
+
+    const appPath = join(outdir, 'app.js')
+    writeFileSync(appPath, app)
+    console.error(`[extract] wrote ${appPath} (${app.length} bytes)`)
+
+    const prettyPath = join(outdir, 'app.pretty.js')
+    writeFileSync(prettyPath, pretty)
+    prettyLines = pretty.split('\n').length
+    console.error(`[extract] wrote ${prettyPath} (${prettyLines} lines)`)
+
+    // beautify 完后 await strings 结束。非零退出 / error → 上面的 Promise reject 在此传播（fail-loud）。
+    await stringsDone
+    console.error(`[extract] wrote ${stringsPath}`)
+  } catch (err) {
+    // beautify/write 在 await 前抛：stringsDone 可能仍 pending 或稍后 reject → 挂 noop catch 标记「已处理」，
+    // 避免 unhandled rejection 打崩进程 / bun:test runner（await stringsDone 若已 reject，此处冗余无害）。
+    stringsDone.catch(() => {})
+    try { child.kill() } catch { /* 已退出：kill 无操作 */ } // 别把 strings 子进程孤儿留在后台扫 257MB
+    throw err // 主错误照原样传播，不吞（never-swallow-errors）
   } finally {
-    closeSync(fd)
+    closeSync(fd) // 成败都关父侧 fd（child stdout 是其 dup，已随 await/kill 后不再写）
   }
-  console.error(`[extract] wrote ${stringsPath}`)
 
   const manifest = {
     version,
@@ -482,7 +510,9 @@ export async function dispatch(argv) {
   switch (cmd) {
     case 'extract':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary / refs/<name>）。
-      runExtract({ bin: argv[3] || undefined, outdir: argv[4] || undefined })
+      // runExtract 现为 async（P3：strings 子进程与 beautify 并行）：await 传播其 Promise
+      // （strings 非零/spawn error 向上抛，fail-loud；漏 await → strings 未写完的竞态/未处理 rejection）。
+      await runExtract({ bin: argv[3] || undefined, outdir: argv[4] || undefined })
       return
     case 'split':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary 二进制 / refs/<name>/modules）。
