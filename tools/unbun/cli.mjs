@@ -12,6 +12,7 @@ import { parseModuleGraph } from './lib/module-graph.mjs'
 import { extractApp } from './lib/extract.mjs'
 import { splitModules } from './lib/split.mjs'
 import { beautify } from './lib/beautify.mjs'
+import { computeLayout, formatLayout } from './lib/layout.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
 // 回落 process.cwd()（脱离仓库运行时的 best-effort）。照旧 extract-bundle.mjs。
@@ -29,7 +30,7 @@ export function repoRoot() {
 // 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。dispatch 与 cli-extract 烟测的
 // **单一真相源**——实现一个命令就从这里删名，烟测（`import { PLACEHOLDER }` 迭代）自动同步，
 // 不再硬编码命令字面量、不再每 task 手动改测试。
-export const PLACEHOLDER = new Set(['layout', 'diff', 'rebuild', 'cc'])
+export const PLACEHOLDER = new Set(['diff', 'rebuild', 'cc'])
 
 // extract 核心：纯读 bin → 权威切 app bundle → esbuild 美化 → 写盘四产物。
 // 返回 { outdir, manifest } 便于测试断言与后续子命令消费。stderr 打印进度，不污染 stdout。
@@ -166,6 +167,25 @@ export function runAssets({ bin, outdir } = {}) {
   return { outdir, assets }
 }
 
+// layout 核心：纯读 bin → 静态解 module-graph + ELF section → 分账体积构成（引擎 / app cli.js /
+// 资产 / JSC 字节码+元数据 / 其余段），打人类可读表到 stderr + 写结构化 layout.json 到 outdir。绝不执行
+// 目标二进制、边界全来自 module-graph + ELF，**绝不启发式 latin1 扫可打印 run**（Global Constraints）。
+// 默认落共享 gitignored `refs/claude-code-<name>/layout.json`。返回 { outdir, layout } 便于测试与下游消费。
+export function runLayout({ bin, outdir } = {}) {
+  bin = bin || defaultBinary()
+  console.error(`[layout] reading ${bin}`)
+  const layout = computeLayout(bin)
+  console.error(formatLayout(layout))
+
+  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${basename(bin)}`)).replace(/\/$/, '')
+  mkdirSync(outdir, { recursive: true })
+  const layoutPath = join(outdir, 'layout.json')
+  writeFileSync(layoutPath, JSON.stringify(layout, null, 2) + '\n')
+  console.error(`[layout] wrote ${layoutPath}`)
+
+  return { outdir, layout }
+}
+
 // 子命令分发：switch(argv[2])。未知命令 → 用法提示 + 非零退出码；占位命令 → 尚未实现提示（退出 0）。
 export function dispatch(argv) {
   const cmd = argv[2]
@@ -181,6 +201,10 @@ export function dispatch(argv) {
     case 'assets':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary / refs/<name>/assets）。
       runAssets({ bin: argv[3] || undefined, outdir: argv[4] || undefined })
+      return
+    case 'layout':
+      // 空串 argv[3]/argv[4] → 回落默认（defaultBinary / refs/<name>）。
+      runLayout({ bin: argv[3] || undefined, outdir: argv[4] || undefined })
       return
     default:
       if (PLACEHOLDER.has(cmd)) {
