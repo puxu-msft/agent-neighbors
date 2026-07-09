@@ -3,8 +3,8 @@
 //
 // 只解剖 Claude Code 的 Bun --compile SFX，全程纯读 + esbuild + strings，**绝不执行目标二进制**。
 // 本任务实现 extract；其余子命令（assets/split/layout/diff/rebuild/cc）留占位提示，后续 task 填。
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
-import { execSync } from 'node:child_process'
+import { writeFileSync, mkdirSync, existsSync, openSync, closeSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultBinary } from './lib/bun-binary.mjs'
@@ -46,10 +46,16 @@ export function runExtract({ bin, outdir } = {}) {
   const prettyLines = pretty.split('\n').length
   console.error(`[extract] wrote ${prettyPath} (${prettyLines} lines)`)
 
-  // strings 走 shell 重定向到文件，不经 execSync stdout 捕获：257MB 二进制的 strings 输出远超
-  // execSync 默认 1MB maxBuffer，捕获必炸；重定向落盘是 extract-bundle.mjs 验证过的正确路径。
+  // strings 走无 shell 的 execFileSync + fd 直写：不起 shell → bin 路径不经 shell quoting，
+  // 含 `$(...)` / 反引号 / `$VAR` 的路径不会被求值（注入面消失，根治契约 JSON.stringify(bin) 缺陷）；
+  // stdout 直接重定向到打开的 fd，绕过 execSync 默认 1MB maxBuffer（strings 输出 ~34MB 本会溢出）。
   const stringsPath = join(outdir, 'strings-n6.txt')
-  execSync(`strings -a -n 6 ${JSON.stringify(bin)} > ${JSON.stringify(stringsPath)}`)
+  const fd = openSync(stringsPath, 'w')
+  try {
+    execFileSync('strings', ['-a', '-n', '6', bin], { stdio: ['ignore', fd, 'inherit'] })
+  } finally {
+    closeSync(fd)
+  }
   console.error(`[extract] wrote ${stringsPath}`)
 
   const manifest = {
