@@ -33,6 +33,18 @@ intercom 的"身份 + 投递 + 在线发现 + idle 唤醒"四件套全部架在*
 
 **边界一句话:subagent 不是一个可寻址的独立通信方。** 它至多是宿主会话的一只"代发口"(单向播报、回路经宿主闭合),当不了能收能发的独立同伴。
 
+### 2.1 底层机制:为什么 channel push 到不了 subagent(claude channels 必要知识)
+
+上面「收不进」的根因是 **claude channels 机制本身的一条硬约束**,对**任何**用 `notifications/claude/channel` 做 server→session 推送的插件都成立(intercom `chat`、codex-subagent `codex`、以及未来任何 channel 消费者):
+
+> **一个 MCP server 进程只有一条 stdout。** `server.connect(transport)` 把它绑给**会话顶层**的 Claude Code 传输。因此该 server 经 `notifications/claude/channel` 推出的任何内容,只能被 CC 渲染进**会话顶层**的上下文(`<channel source=…>` 事件)。
+>
+> **Task 子代理与宿主主会话共享同一个 session 级 MCP server 进程**(非 worktree 隔离时,同 pid、同 stdio 连接),**子代理没有自己的 MCP 传输**。所以即便 push 是由子代理内部的工具调用触发的,那条 channel 通知也只能落进**顶层主会话**、子代理自己**收不到**。
+
+**含义(设计任何 server-push / channel-唤醒 特性时必须据此收窄):** server-initiated push 只对**会话顶层直接驱动**有效;子代理拿不到属于自己的 push,要给子代理用得另设计(如方案 B 的 poll 式 team 工具,或让子代理主动 poll)。
+
+**真机实证(codex-subagent,2026-07-10 B1):** codex-subagent 给自己的 `codex` server 加了 turn-completed push nudge。一个 codex-driver **子代理**驱动 codex、其 handle 的 turn-completed nudge **落进了顶层主会话**上下文,而子代理自己的 poll 输出里**全程没有它**(子代理如实报 `saw_nudge_in_my_subagent_context=no`,顶层主会话收到了 `<channel source="plugin:codex-subagent:codex">…</channel>`)。这正是上面机制的直接证据——也是为什么 codex-subagent 的 push 显式收窄为「仅主会话内联直驱有效、driver 子代理/delegate 不受益」。
+
 ## 3. 可行方案与取舍
 
 若将来要让 subagent 以某种方式参与协作,存在四条路径。按推荐度排列;每条注明优缺点与适用场景。
