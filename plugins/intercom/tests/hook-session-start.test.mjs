@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 const readRoomWatermark = (sid, rid) => getRoomStore().readWatermark(sid, rid)
 import { PROJECT_RID } from '../lib/room.mjs'
 import { readSelf } from '../lib/identity.mjs'
+import { readSelfProbe } from '../lib/selfprobe.mjs'
 import { getStatus } from '../lib/status.mjs'
 import { getSessionStore, getMessageStore, __resetStores, getRoomStore } from '../lib/storage/index.mjs'
 import { __flushRedisNamespace, __closeRedis, getRedisClient } from '../lib/storage/redis/conn.mjs'
@@ -101,4 +102,10 @@ t('persona 工具清单含别名、不教填 from、附尾锚点（行为，不�
   assert.ok(!ctx.includes('lock_list'), 'persona 不再宣传已移除的 lock_list 工具（活动锁查看并入 list）')
   assert.ok(!ctx.includes('from 必须填') && !/\bfrom=/.test(ctx), 'persona 不再教模型填 from（服务器自动解析）')
   assert.ok(/）$/.test(ctx.trimEnd()), 'persona 以括号锚点收尾（结构，措辞不钉死）')
+})
+
+t('SessionStart 钩子注册后写下探针标记', async () => {
+  runHook('on-session-start.mjs', { session_id: 'sidProbe', source: 'startup' })
+  const ts = await readSelfProbe('sidProbe') // 测试进程与钩子子进程同 NS/PROJECT_DIR → 同 redisPrefix
+  assert.ok(ts != null && Number.isFinite(ts), '钩子应写下可读的探针标记')
 })

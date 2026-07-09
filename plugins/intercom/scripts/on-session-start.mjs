@@ -4,6 +4,7 @@ import { gc } from '../lib/gc.mjs'
 import { gcLocks, gcLockSubs } from '../lib/locks.mjs'
 import { personaBlock, personaReplyNote, personaStartAnchor } from '../lib/messages.mjs'
 import { assertBackendOrExit } from '../lib/backend-guard.mjs'
+import { requestSelfProbe } from '../lib/selfprobe.mjs'
 
 // 主体全程 try/catch 兜底 exit 0（四投递钩子统一健壮性契约，见 on-post-tool-use 注释）：注册/注入任何环节抛错
 // → stderr 记一行 + exit 0。注册失败安全——§6「首次工具调用经 ensureSessionRegistered 自愈」会补上、不丢注册。
@@ -19,6 +20,10 @@ try {
   // 这个 writeSelf 的 beat_ts 即 §10.1 的「SessionStart 冷启播种」:合并 MCP server 冷启可能 >30s(首次 npm ci),
   // 期间无 MCP-beat;此处先播种 beat 使会话在 server 起来前也可寻址,server 起后由其周期 beat 续命。
   const alias = await ensureSessionRegistered(sid)
+
+  // channel 自检探针（spec §5）：请求 server 朝本会话发一条"实时接收就绪"自检。best-effort——
+  // 写失败不阻塞会话启动（同 gc 的容错）。server 侧由 arm-read + 2s 轮询感知此标记后发探针。
+  try { await requestSelfProbe(sid) } catch {}
 
   try { await gc(Date.now(), sid) } catch {}
   try { await gcLocks() } catch {}
