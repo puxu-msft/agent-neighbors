@@ -3,6 +3,7 @@
 // lookalike 全认成 helper）；esm/cjs 计数落量级带（跨小版本稳、不 pin 精确数）；总模块数不因
 // 误捞 body-local memoizer（其调用点 ~600 量级）而暴涨；跨区间抽样模块可 acorn 独立重解析。
 import { test, expect, beforeAll } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { extractApp } from '../lib/extract.mjs'
 import { splitModules } from '../lib/split.mjs'
 import { defaultBinary } from '../lib/bun-binary.mjs'
@@ -88,3 +89,20 @@ test('M2 discriminant: high-frequency body-local memoizer lookalikes are never t
     expect(helperNames.has(name)).toBe(false) // 高频 ≠ helper：唯顶层作用域才是判别器
   }
 }, 30000) // 二次解析 ~19MB app + 全深度 walk，放宽超时（默认 5s 不够）
+
+// E5 = A6：每模块带**内容哈希**（sha256 前 16 hex），作 diff 的精确身份。断言：① 每模块 hash 是
+// 16 位小写 hex；② 稳定（同输入同 hash）；③ 是真·内容哈希（独立 oracle 重算 sha256(app.slice) 一致）。
+test('E5：每模块有稳定内容哈希（16 hex、同输入同 hash、== 独立 sha256 重算）', () => {
+  const a = splitModules(app)
+  const b = splitModules(app)
+  expect(a.modules.length).toBe(b.modules.length)
+  // 抽样跨区间若干模块（全量重算 sha256 慢；抽样足以证契约）。
+  for (const i of [0, a.modules.length >> 1, a.modules.length - 1]) {
+    const m = a.modules[i]
+    expect(m.hash).toMatch(/^[0-9a-f]{16}$/) // 16 位小写 hex
+    expect(m.hash).toBe(b.modules[i].hash) // 稳定：同输入同 hash
+    // 独立 oracle：hash 确为模块源字节 app.slice(start,end) 的 sha256 前 16 hex（非某派生量）。
+    const oracle = createHash('sha256').update(app.slice(m.start, m.end)).digest('hex').slice(0, 16)
+    expect(m.hash).toBe(oracle)
+  }
+}, 30000)

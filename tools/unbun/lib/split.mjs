@@ -17,6 +17,7 @@
 // 一次性 stray `var x=f(()=>…)` 排除）。不设绝对下限——spec 定位工具服务任意 bun SFX、split 是
 // 通用 best-effort 命令，一个 ~30 模块小 SFX 的 helper 只用 ~30 次也须成立。
 import { Parser } from 'acorn'
+import { createHash } from 'node:crypto'
 
 const MIN_TOPLEVEL_HITS = 1 // 候选 helper 须在外层顶层出现 > 此值（相对安全网，排一次性 stray；非绝对频率）
 
@@ -37,7 +38,12 @@ export function splitModules(app) {
       if (!kind) continue // 've'/'Se' 等体内 memoizer lookalike 因非外层顶层 helper 自动排除
       // start/end = 该 declarator 的字节边界（d.start/d.end），多声明符 `var A=…,B=…` 下也精确到
       // 单个 declarator；切片是 `X=<helper>(…)`（不含前导 `var`、声明符间 `,`、末尾 `;`）。
-      modules.push({ seq: seq++, handle: d.id.name, kind, start: d.start, end: d.end })
+      // hash = 该模块源字节 app.slice(start,end) 的 sha256 前 16 hex：作 diff 的**精确内容身份**，
+      // 替代 (kind,bytes) 近似指纹——两个不同模块恰好同 (kind,bytes) 不会再撞（16 hex=64 bit 足够辨识
+      // 6000+ 模块）。E5=A6：richest-context，split 侧算好放进 index，diff 侧直接消费做精确配对。
+      const src = app.slice(d.start, d.end)
+      const hash = createHash('sha256').update(src).digest('hex').slice(0, 16)
+      modules.push({ seq: seq++, handle: d.id.name, kind, start: d.start, end: d.end, hash })
     }
   }
   return { modules, helpers: { esm: [...helpers.esm], cjs: [...helpers.cjs] } }

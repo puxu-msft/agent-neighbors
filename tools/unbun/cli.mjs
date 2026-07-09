@@ -137,6 +137,7 @@ export function runSplit({ input, outdir, app, version } = {}) {
       start: m.start,
       end: m.end,
       bytes: m.end - m.start,
+      hash: m.hash, // E5=A6：内容哈希（sha256 前 16 hex），diff 用作精确身份消除 (kind,bytes) 误配
       file,
     })
   }

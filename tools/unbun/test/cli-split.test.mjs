@@ -57,6 +57,7 @@ test('split：写 per-module 文件 + index.json（count 自洽、文件都在�
     expect(m.bytes).toBe(m.end - m.start)
     expect(m.file).toMatch(/^\d{5,}-.*\.js$/) // seq 补零 ≥5 位（Claude 恒 5；大 SFX 按 count 加宽）
     expect(['esm', 'cjs']).toContain(m.kind)
+    expect(m.hash).toMatch(/^[0-9a-f]{16}$/) // E5：内容哈希落进 index.json（diff 精确身份）
   }
 
   // esm 与 cjs 两 kind 都出现（brief 要求）
