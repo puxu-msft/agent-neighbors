@@ -1,8 +1,8 @@
 // lib/diff.mjs — 两个 split index.json 之间的**结构 diff**，归一 minifier 改名噪音。
 //
 // 背景：`unbun split` 为一个二进制产出 modules/index.json（{version,helpers,count,modules:[{seq,handle,
-// kind,bytes,start,end,file}]}）。跨版本对比时，同一模块的 minified handle 名会变（如 205 的 `b` vs
-// 191 的 `E`）——若只按 handle 判定，会因改名把「其实没变的模块」误报成「全变了」。diff 的核心价值就是
+// kind,bytes,start,end,file}]}）。跨版本对比时，同一模块的 minified handle 名会变（如 esm 的 205=`b` vs
+// 201=`E`）——若只按 handle 判定，会因改名把「其实没变的模块」误报成「全变了」。diff 的核心价值就是
 // **归一这种改名噪音**：改名（handle 变、内容同）归 renamed，不算 changed。
 //
 // 身份/配对策略（两趟，借鉴 git rename detection：先精确路径匹配、再对残余做相似度匹配）：

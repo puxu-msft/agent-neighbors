@@ -8,3 +8,8 @@ node_modules/
 
 # 逆向研究的原始二进制提取片段（Anthropic 专有，仅本地；分析结论见 exp/*/findings/*.md）
 exp/*/findings/*.txt
+
+# unbun 静态提取产物（Anthropic 专有二进制派生物，200MB+，仅本地）。
+# 默认落**仓库根** refs/（tools/unbun/cli.mjs 的 repoRoot() 定位、与 cwd 无关）；
+# unanchored 规则顺带覆盖 tools/unbun/refs/ 等任意层级的防御场景。
+refs/

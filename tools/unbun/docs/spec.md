@@ -51,8 +51,8 @@
 
 - **P0-a Bun `StandaloneModuleGraph` / trailer 格式**：定位 `.bun` 内真 trailer（用 `lastIndexOf('---- Bun! ----')`，排除 `.rodata` 那 2 处），逆出 magic 之前的偏移表记录布局（字段宽度、条目数来源、各 blob 名字从哪来），验证按其 offset/length 能切出 `cli.js` / `sourcemap.json` / 2 个 `.node` / `mermaid.min.js`。
 - **P0-b app-bundle 定位与消歧**：确立在 3 个 `@bun-cjs` 里取 `cli.js` 的稳定判据（entry 名 / 最大块 / module-graph 指认）。
-- **P0-c helper 动态识别**：从 app.js 里按定义签名认出 `__esm`/`__commonJS` 的实际局部名，跨 2.1.191 与 2.1.205 两版验证识别稳定。
-- **P0-d 版本锚点**：找一个**唯一稳定**的版本串锚（`"2.1.191"` 裸串实测出现 197 次、无唯一锚），如 entry `cli.js` 附近的 package 元数据字段；找不到则明确 version 解析降级为 best-effort + 回落。
+- **P0-c helper 动态识别**：从 app.js 里按定义签名认出 `__esm`/`__commonJS` 的实际局部名，跨 195/201/205 三版实测识别稳定（见 FINDINGS-phase0.md）。
+- **P0-d 版本锚点**：找一个**唯一稳定**的版本串锚（裸串 `2.1.x` 实测出现 200+ 次、205 为 224 处、201 为 227 处，值分散无唯一锚），如 entry `cli.js` 附近的 package 元数据字段；找不到则明确 version 解析降级为 best-effort + 回落。
 - **P0-e sourcemap 内容**：真解 `sourcemap.json`，判定是否可用于真名还原。
 
 Phase 0 结论回填本 spec 的对应「待实证」处，并作为 plan 的输入。
@@ -174,7 +174,7 @@ cc introspect：binary → 副本 → hook 打桩 → bun 跑 probe → 收集 �
 ## 未决 / 风险
 
 - **Bun module-graph 精确格式未定**（P0-a）——最大风险，Phase 0 先解。已知：trailer 在 `.bun` 内、magic 之前是变长偏移记录，footer-自指针模型作废。
-- **helper 名跨版本漂移**（P0-c）——靠定义签名动态识别兜；须跨 2.1.191/2.1.205 双版验证。
+- **helper 名跨版本漂移**（P0-c）——靠定义签名动态识别兜；须跨 195/201/205 三版实测验证。
 - **version 唯一锚未定**（P0-d）——找不到就降级 best-effort。
 - **module-graph 探针深度**（顶层 require 还是递归全图）——plan 阶段定。
 - **rebuild 边界**：略偏 build 而非 analysis，但兼作 round-trip oracle，价值明确，保留。

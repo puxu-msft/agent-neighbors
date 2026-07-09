@@ -6,7 +6,7 @@
 
 ## 命令一览
 
-工具通过 `bun cli.mjs <command>`（或装为 `unbun` bin）调用。缺省 `<bin>` 回落到 `readlink -f "$(command -v claude)"` 定位的 live claude；纯静态命令的产物缺省落共享 gitignored 的 `refs/claude-code-<version>/`。
+工具通过 `bun cli.mjs <command>`（或装为 `unbun` bin）调用。缺省 `<bin>` 回落到 `readlink -f "$(command -v claude)"` 定位的 live claude；纯静态命令的产物缺省落**仓库根** `refs/claude-code-<version>/`（由 `repoRoot()` 定位、与 cwd 无关，**不是** `tools/unbun/refs/`；已由仓库根 committed `.gitignore` 的 `refs/` 规则忽略）。
 
 ### 通用命令（任意 bun SFX）
 
@@ -30,10 +30,12 @@
 ## 快速上手
 
 ```bash
+# 纯静态命令的产物由 repoRoot() 定位，恒落**仓库根** refs/claude-code-<version>/
+# （与 cwd 无关，不是 tools/unbun/refs/）；从哪个目录跑都一样。
 cd tools/unbun
 bun install                     # 装 acorn（esbuild 用仓库根的）
 
-# 静态提取 live claude 的 app bundle（缺省切 refs/claude-code-<version>/）
+# 静态提取 live claude 的 app bundle（缺省切**仓库根** refs/claude-code-<version>/）
 bun cli.mjs extract
 
 # 按模块切分（6000+ per-module 文件 + index.json）
@@ -48,11 +50,12 @@ bun cli.mjs assets
 # 运行时内省：dump Bun.embeddedFiles（只读探针，跑二进制副本）
 bun cli.mjs cc introspect "$(readlink -f "$(command -v claude)")" --probe assets
 
-# round-trip 完整性 oracle：extract 产物反向重打包成可运行二进制
-bun cli.mjs rebuild refs/claude-code-2.1.205
+# round-trip 完整性 oracle：extract 产物反向重打包成可运行二进制。
+# 产物在**仓库根** refs/，从 tools/unbun 用 ../../ 指过去（换成上面 extract 出的真实版本号）。
+bun cli.mjs rebuild ../../refs/claude-code-2.1.205
 ```
 
-产物缺省落 gitignored 的 `refs/`；测试用 `test/fixtures/build-fixture.mjs` 即时 `bun build --compile` 出的小型 SFX（非专有、不入库，同样 gitignored），不依赖 live claude。
+产物缺省落**仓库根** `refs/`（已由仓库根 committed `.gitignore` 的 `refs/` 规则忽略）；测试用 `test/fixtures/build-fixture.mjs` 即时 `bun build --compile` 出的小型 SFX（非专有、不入库，同样落被忽略处），不依赖 live claude。
 
 ## 文档
 

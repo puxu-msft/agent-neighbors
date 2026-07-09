@@ -4,7 +4,7 @@
 // 把每个原始模块包成懒初始化 wrapper（FINDINGS-phase0.md P0-c）：
 //   - `__esm`（ESM 懒初始化，零参 thunk）：`var X=<esmHelper>(()=>…)`
 //   - `__commonJS`（双参回调）：       `var X=<cjsHelper>((exports,module)=>…)`
-// helper 局部名由 minifier 分配、**跨版本必漂移**（205 是 b/K、191 是 E/Q），绝不硬编码。
+// helper 局部名由 minifier 分配、**跨版本必漂移**（实测 esm=b/cjs=K@205、esm=E/cjs=J@201），绝不硬编码。
 //
 // 识别地基（评审 M2）：naive「arrow 返回 arrow」签名会误捞模块**体内**的 memoizer lookalike
 // （实测 205 有 6 个满足该签名且高频：Se×749、Ve×189、ar×164…，频率远**高于**任何绝对阈值）。
