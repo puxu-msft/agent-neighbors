@@ -95,4 +95,37 @@ export function buildFixture({ outDir, doubleMagic = false, name } = {}) {
   return { miniPath, tinyPath }
 }
 
+// buildRoundTripFixture — 造一个**纯 app**（无文件资产、无外部原生依赖、无打桩锚）的小 bun --compile
+// SFX，专供 rebuild 的 round-trip oracle 测试：它能被 extract→rebuild 无损重打包并跑出同样输出。
+// 为什么不复用上面 asset-laden 的 `mini`：`mini` 的 `import ... with {type:'file'}` 资产在第一次
+// --compile 时被内联成 `/$bunfs/root/tiny.txt` 路径引用，rebuild 时该嵌入路径不复现 → 纯 round-trip
+// 会失败（这正是「app.js 直接引用外部资产/原生路径」局限的缩影）。故 round-trip fixture 走**零外部
+// 依赖**的 entry：只做一次真计算并 console.log 一个确定性 marker。返回 { binPath, expected }
+// （expected = 期望 stdout，已 trim）。产物默认 gitignored（见 fixtures/.gitignore 的 rt-src）。
+export function buildRoundTripFixture({ outDir, name = 'rt-src' } = {}) {
+  const here = dirname(fileURLToPath(import.meta.url))
+  outDir = outDir || here
+  const binPath = join(outDir, name)
+  const expected = 'unbun-roundtrip value=42'
+  // 真计算（6*7=42）落进 marker：证明的是「源码语义」经 extract→rebuild 存活，而非常量透传。
+  const src = [
+    '// plain round-trip fixture entry（无资产 / 无原生依赖 → 可无损 extract→rebuild→run）',
+    'const value = 6 * 7',
+    "console.log('unbun-roundtrip value=' + value)",
+    '',
+  ].join('\n')
+
+  const work = mkdtempSync(join(tmpdir(), 'unbun-rt-fixture-'))
+  try {
+    writeFileSync(join(work, 'entry.js'), src)
+    console.error(`[fixture] bun build --compile → ${binPath}`)
+    execFileSync('bun', ['build', '--compile', '--outfile', binPath, join(work, 'entry.js')], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+  return { binPath, expected }
+}
+
 if (import.meta.main) buildFixture()

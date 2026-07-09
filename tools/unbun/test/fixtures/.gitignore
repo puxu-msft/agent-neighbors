@@ -5,3 +5,7 @@ mini
 mini-doublemagic
 tiny.txt
 *.hooked
+# `rt-src` 是 Task 5.1 round-trip fixture（纯 app SFX，~94MB），`rebuilt` 是其 rebuild 产物——
+# 均即时重建、不入库（测试通常写进临时目录，这里兜底默认目录误建）。
+rt-src
+rebuilt

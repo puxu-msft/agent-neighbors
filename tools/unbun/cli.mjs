@@ -36,7 +36,7 @@ export function repoRoot() {
 // 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。dispatch 与 cli-extract 烟测的
 // **单一真相源**——实现一个命令就从这里删名，烟测（`import { PLACEHOLDER }` 迭代）自动同步，
 // 不再硬编码命令字面量、不再每 task 手动改测试。
-export const PLACEHOLDER = new Set(['rebuild'])
+export const PLACEHOLDER = new Set()
 
 // cc probe 名 → lib/probes/ 下的脚本文件（跑在真 Bun 运行时里，经 CC_EXT 注入）。
 export const CC_PROBES = { assets: 'dump-assets.cjs', graph: 'module-graph.cjs', facts: 'runtime-facts.cjs' }
@@ -250,6 +250,40 @@ export function runDiff({ a, b, outdir } = {}) {
   return { outdir, outPath, diff }
 }
 
+// rebuild 核心：吃 extract 产物目录（含 app.js）或直接 app.js 路径 → `bun build --compile` 反向重打包
+// 成自包含二进制。**核心价值是 round-trip 完整性 oracle**：extract→rebuild→run 若跑得起来 ⇒ 抽取无损
+// （app bundle 切对了）。out 缺省 `<appdir>/rebuilt`（input 是 app.js 时 appdir=其所在目录）。stderr 打
+// 印进度，不污染 stdout。返回 { out, appJs } 便于测试断言与后续消费。
+//
+// 用 execFileSync 数组参数（**无 shell**）跑 bun：appJs/out 路径含 `$(...)` / 反引号 / `$VAR` 等 shell
+// 元字符也不被求值（注入面消失；同 extract 的 strings 教训，绝不拼 shell 字符串）。
+//
+// 已知局限（原生依赖）：纯 app.js（无外部原生依赖）可无损 round-trip；`bun --compile` 会内联
+// `with {type:'file'}` 资产，但**不处理 app.js 直接 require 的外部 `.node` 路径**。真 claude 的 app.js
+// 引用 2 个 napi 原生模块（image-processor.node 等），其 round-trip 需连带原生资产、属 gitignored smoke，
+// 不在本命令的纯 app.js round-trip 契约内（见 unbun docs / task 5.1 report 局限）。
+export function runRebuild({ input, out } = {}) {
+  if (!input) throw new Error('rebuild: missing input (appdir or app.js path)')
+  // 输入判别：以 `.js` 结尾 → 直接当 app.js；否则视作 extract 产物目录、补 `<dir>/app.js`。
+  let appJs, appdir
+  if (input.endsWith('.js')) {
+    appJs = input
+    appdir = dirname(input)
+  } else {
+    appdir = input
+    appJs = join(input, 'app.js')
+  }
+  if (!existsSync(appJs)) throw new Error(`rebuild: app.js not found: ${appJs}`)
+  out = (out || join(appdir, 'rebuilt')).replace(/\/$/, '')
+  mkdirSync(dirname(out), { recursive: true }) // out 父目录可能不存在（写到新位置）
+  console.error(`[rebuild] bun build --compile ${appJs} → ${out}`)
+  // execFileSync 数组参数、无 shell：路径不经 shell quoting（注入面消失，见函数头说明）。
+  execFileSync('bun', ['build', '--compile', appJs, '--outfile', out], { stdio: ['ignore', 'inherit', 'inherit'] })
+  chmodSync(out, 0o755) // 保执行位（round-trip 要能被 spawn 跑）
+  console.error(`[rebuild] rebuilt ${out}（提示：启动较慢；round-trip oracle：跑得起来 ⇒ 抽取无损）`)
+  return { out, appJs }
+}
+
 // ── cc: 运行时内省（唯一会**跑目标**的命令族；只对副本打桩+跑，对 live 二进制只读）──────────
 //
 // cc patch-loader-hook <bin> [--out <path>] [--force]
@@ -440,6 +474,16 @@ export function dispatch(argv) {
     case 'cc':
       // cc <patch-loader-hook|run|introspect> <bin> [flags]。唯一会跑目标的命令族（只对副本）。
       runCc(argv.slice(3))
+      return
+    case 'rebuild':
+      // rebuild <appdir|app.js> [out]。round-trip 完整性 oracle：bun build --compile 反向重打包。
+      // 缺输入 → 用法提示 + 非零退出。
+      if (!argv[3]) {
+        console.error('usage: unbun rebuild <appdir|app.js> [out]')
+        process.exitCode = 1
+        return
+      }
+      runRebuild({ input: argv[3], out: argv[4] || undefined })
       return
     default:
       if (PLACEHOLDER.has(cmd)) {
