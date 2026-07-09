@@ -1,0 +1,72 @@
+# unbun
+
+**Bun 单文件产物（`bun build --compile` SFX）的静态提取 / 分析 + 运行时内省工具。** 通用于任意 `bun build --compile` 产物（纯静态命令零 Bun 格式硬编码、版本无关），并保留一组针对 Claude Code 二进制的专用能力（`cc` 子命名空间）。
+
+`claude` 本身是 Bun 单文件编译产物：整个 app 作为一段连续的 CommonJS bundle 内嵌在 ELF 的 `.bun` section，尾部有 `---- Bun! ----` trailer + Bun `StandaloneModuleGraph`（模块 / 资产偏移表）。unbun 把这套结构逆向解成一层共享解析 `lib/`，在其上提供统一 CLI。**纯静态命令绝不执行目标二进制**（纯读 + acorn + esbuild + strings）；`cc` 命令族只对二进制的**副本**打等长桩后跑只读探针，对 live 二进制只读。
+
+## 命令一览
+
+工具通过 `bun cli.mjs <command>`（或装为 `unbun` bin）调用。缺省 `<bin>` 回落到 `readlink -f "$(command -v claude)"` 定位的 live claude；纯静态命令的产物缺省落共享 gitignored 的 `refs/claude-code-<version>/`。
+
+### 通用命令（任意 bun SFX）
+
+| 命令 | 用法 | 简述 |
+|---|---|---|
+| `extract` | `unbun extract [bin] [outdir]` | 权威切出 app 入口 bundle → `app.js` / `app.pretty.js`（esbuild 美化）/ `strings-n6.txt` / `manifest.json` |
+| `assets` | `unbun assets [bin] [outdir]` | 静态按 module-graph 切出全部非入口内嵌 blob（2 个 `.node` napi 原生模块、mermaid 等 file-loader 资产）→ `assets/*` |
+| `split` | `unbun split [bin\|app.js] [outdir]` | acorn 下钻外层 IIFE，按 helper 签名动态识别 `__esm`/`__commonJS` 模块，逐模块写 `modules/NNNNN-<handle>.js` + `index.json` |
+| `layout` | `unbun layout [bin] [outdir]` | 用 module-graph 精确边界 + ELF section 元数据做体积分账（engine / app js / 资产 / 字节码+元数据 / 其余段）→ 打表 + `layout.json` |
+| `diff` | `unbun diff <dirA\|indexA.json> <dirB\|indexB.json> [outdir]` | 吃两个 split 产物，归一 minifier 改名噪音后比对模块集合（增 / 删 / 改 / 改名 / 不变）→ `diff.json` |
+| `rebuild` | `unbun rebuild <appdir\|app.js> [out]` | `bun build --compile` 反向重打包；**兼作 round-trip 完整性 oracle**：extract→rebuild→run 跑得起来 ⇒ 抽取无损 |
+
+### Claude 专用命令（`cc` 子命名空间，依赖 claude 注释锚点）
+
+| 命令 | 用法 | 简述 |
+|---|---|---|
+| `cc patch-loader-hook` | `unbun cc patch-loader-hook <bin> [--out <path>] [--force]` | 把 claude bundle 顶部的等长注释锚替换成只读 loader-hook payload，写**副本**（size 分毫不变，TOC-safe）。守卫：锚点零命中即报错；拒写 `versions/` live 安装区除非 `--force`；有 `.bak` 校验尺寸 |
+| `cc run` | `unbun cc run <bin> --ext <script> [args...]` | 拷贝→打桩→spawn 起进程（`CC_EXT=<script>`）→收集输出→删临时副本。对 live 二进制只读。跑任意外部只读脚本的逃生口 |
+| `cc introspect` | `unbun cc introspect <bin> --probe <assets\|graph\|facts> [--out <dir>]` | `cc run` + 内置探针：`assets`（`Bun.embeddedFiles`→dump）、`graph`（instrument require→加载序 + 调用图）、`facts`（version / Bun.version / process.versions / env→JSON） |
+
+## 快速上手
+
+```bash
+cd tools/unbun
+bun install                     # 装 acorn（esbuild 用仓库根的）
+
+# 静态提取 live claude 的 app bundle（缺省切 refs/claude-code-<version>/）
+bun cli.mjs extract
+
+# 按模块切分（6000+ per-module 文件 + index.json）
+bun cli.mjs split
+
+# 体积分账（打表到 stderr + 写 layout.json）
+bun cli.mjs layout
+
+# 静态解出内嵌资产（.node / mermaid …）
+bun cli.mjs assets
+
+# 运行时内省：dump Bun.embeddedFiles（只读探针，跑二进制副本）
+bun cli.mjs cc introspect "$(readlink -f "$(command -v claude)")" --probe assets
+
+# round-trip 完整性 oracle：extract 产物反向重打包成可运行二进制
+bun cli.mjs rebuild refs/claude-code-2.1.205
+```
+
+产物缺省落 gitignored 的 `refs/`；测试用 `test/fixtures/build-fixture.mjs` 即时 `bun build --compile` 出的小型 SFX（非专有、不入库，同样 gitignored），不依赖 live claude。
+
+## 文档
+
+| 文档 | 回答 |
+|---|---|
+| [`docs/spec.md`](docs/spec.md) | **做什么 / 为什么**：三支柱能力、通用 vs Claude 专用界定、命令契约、验收标准 |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | **怎么做的 / 在哪里**：lib 分层、数据流、seam 说明、关键机制点睛 |
+| [`docs/FINDINGS-phase0.md`](docs/FINDINGS-phase0.md) | **二进制格式事实**：逆向确证并跨版本核验的 Bun `StandaloneModuleGraph` 字节级布局（下游解码器的地基） |
+| [`archive/README.md`](archive/README.md) | **provenance**：`exp/patch-the-claude-binary/` 的原始探索脚本（`git mv` 保历史，加 `ARCHIVED` banner），含被证伪的旧结构模型注解 |
+
+## 依赖
+
+- **acorn**（`tools/unbun/package.json` 本地 dep）— 稳健的顶层语句切分（split）。
+- **esbuild**（仓库根已有）— AST 重印美化（beautify）。
+- **bun**（≥1.3.14）— 工具本体运行时 + `bun test`。
+</content>
+</invoke>

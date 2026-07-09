@@ -1,7 +1,7 @@
 # unbun — spec（规格说明）
 
-> 状态：草稿 v2，已吸收两轮对抗评审（架构 + 可行性）+ 作者对真二进制的独立核验。本文回答**做什么 / 为什么**；**怎么做**见配套 `plan.md`。
-> 日期：2026-07-09。
+> 状态：**已实现**（Stage 0-5 完成，9 命令，35 tests green，commit 链见 git log；架构落地视图见配套 `ARCHITECTURE.md`）。本文回答**做什么 / 为什么**；**怎么做**见配套 `plan.md` / `ARCHITECTURE.md`。
+> 日期：2026-07-09（v2 定稿）／2026-07-10（实现收尾）。
 >
 > ⚠️ **重要前提**：`tools/unbun/archive/README.md`（原 `exp/patch-the-claude-binary/README.md`，已 `git mv` 归档）里的若干二进制结构断言经实测被证伪（见 §结构事实核验）。本 spec 以核验后的事实为准，并把仍未确定的格式细节**降级为 Phase 0 探针闸门**，不臆断写死。
 
@@ -44,6 +44,8 @@
 - **保证还原原始源码树**：拆分树命名以**合成 ID（序号 + 动态识别的 minified 句柄）**为主。真名还原是 best-effort——**但不在此刻武断否定**：Phase 0 要先真解 `$bunfs/root/sourcemap.json`（确认它是否 `SourceMapTooLarge` 空桩）再定论，不凭陈旧证据提前砍能力。
 
 ## Phase 0 — 格式探针闸门（进 plan 前必须完成）
+
+> ✅ **已由 Stage 0 探针实证**：P0-a..e 全部确证并跨 195/201/205 三版核验，结论落 [`FINDINGS-phase0.md`](FINDINGS-phase0.md)，下游 `module-graph.mjs` 等解码器建立其上。以下小节保留原始意图描述。
 
 以下二进制格式细节**当前未确定**，实施计划不得建立在臆断之上。Phase 0 做一个 PoC（产物存 `tools/unbun/exp/` 或 archive），用真二进制确立事实后，才写对应 lib 的 plan：
 

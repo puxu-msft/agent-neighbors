@@ -67,7 +67,7 @@ tools/unbun/
 **Interfaces:**
 - Produces: `readBinary(path) → { buf: Buffer, sections: Record<string,{off:number,size:number}>, elf: {shoff:number, shentsize:number, shnum:number} }`。`sections` 键含 `.bun`/`.text`/`.rodata`/`.shstrtab`；`off`/`size` 是文件内偏移与字节长度。
 
-- [ ] **Step 1: 写 package.json**
+- [x] **Step 1: 写 package.json**
 
 ```json
 {
@@ -81,12 +81,12 @@ tools/unbun/
 }
 ```
 
-- [ ] **Step 2: `cd tools/unbun && bun install`**
+- [x] **Step 2: `cd tools/unbun && bun install`**
 
 Run: `cd tools/unbun && bun install`
 Expected: acorn 装入 `tools/unbun/node_modules`；无错误。
 
-- [ ] **Step 3: 写失败测试**（用真二进制的 ELF 元数据做 oracle——section 表铺到 EOF）
+- [x] **Step 3: 写失败测试**（用真二进制的 ELF 元数据做 oracle——section 表铺到 EOF）
 
 ```js
 // test/bun-binary.test.mjs
@@ -106,12 +106,12 @@ test('reads ELF sections incl .bun and locates section header table at EOF', () 
 })
 ```
 
-- [ ] **Step 4: 跑测试验证失败**
+- [x] **Step 4: 跑测试验证失败**
 
 Run: `cd tools/unbun && bun test bun-binary`
 Expected: FAIL（`readBinary is not a function` / 模块不存在）。
 
-- [ ] **Step 5: 实现 bun-binary.mjs**
+- [x] **Step 5: 实现 bun-binary.mjs**
 
 ```js
 // lib/bun-binary.mjs — 纯 ELF 层：给出 .bun 字节窗口 + section 元数据，对 Bun 格式零知识。
@@ -146,12 +146,12 @@ export function defaultBinary() {
 }
 ```
 
-- [ ] **Step 6: 跑测试验证通过**
+- [x] **Step 6: 跑测试验证通过**
 
 Run: `cd tools/unbun && bun test bun-binary`
 Expected: PASS。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add -- tools/unbun/package.json tools/unbun/bun.lock tools/unbun/lib/bun-binary.mjs tools/unbun/test/bun-binary.test.mjs
@@ -167,7 +167,7 @@ git commit -m "feat(unbun): ELF-layer bun-binary reader (Stage 0)" -- tools/unbu
 **Interfaces:**
 - Produces: FINDINGS-phase0.md 记录 P0-a 的记录布局（字段宽度、条目数来源、blob 名字来源）、P0-b 消歧判据、P0-c helper 签名、P0-d version 锚、P0-e sourcemap 结论。
 
-- [ ] **Step 1: 写探针脚本**（定位 `.bun` 内真 trailer，dump magic 前的字节结构）
+- [x] **Step 1: 写探针脚本**（定位 `.bun` 内真 trailer，dump magic 前的字节结构）
 
 ```js
 // exp/probe-module-graph.mjs — 逆 Bun StandaloneModuleGraph。仅投研，结论写入 FINDINGS。
@@ -192,12 +192,12 @@ for (const s of ['@bun @source__', '\x7fELF', 'sourcemap.json', 'mermaid']) {
 }
 ```
 
-- [ ] **Step 2: 跑探针，记录真实结构**
+- [x] **Step 2: 跑探针，记录真实结构**
 
 Run: `cd tools/unbun && bun exp/probe-module-graph.mjs`
 Expected: 打印 trailer 偏移 + 前 256 字节的 u32/u64 视图 + 各 blob 锚点偏移。**人工比对**：magic 前的 `(offset,length)` 记录里的 offset 是否命中 `@bun`/`ELF`/`sourcemap` 锚点。记录字段宽度（u32 vs u64）、条目数从哪来。
 
-- [ ] **Step 3: 交叉版本核验**（P0-c helper + P0-d version）
+- [x] **Step 3: 交叉版本核验**（P0-c helper + P0-d version）
 
 Run:
 ```bash
@@ -208,11 +208,11 @@ bun exp/probe-module-graph.mjs   # 2.1.205
 ```
 Expected: 确认 `__esm` 定义签名 `(x,y)=>()=>(x&&(y=x(x=0)),y)`、`__commonJS` 双参签名跨版本稳定（名字变、签名不变）。找 version 唯一锚（entry cli.js 附近 package 元数据）。
 
-- [ ] **Step 4: 写 FINDINGS-phase0.md**
+- [x] **Step 4: 写 FINDINGS-phase0.md**
 
 记录 P0-a（记录布局，如「magic 前是 N 条 `(u32 offset, u32 length)`，条目数=…，**blob 名字来源**=内联记录/单独名表/无名」——name 来源是 assets 具名输出的前提，必须确证）、P0-b（「取 entry cli.js blob；判据=名字/最大/图指认」）、P0-c（两族签名 + 外层顶层频率判据）、P0-d（version 锚或「无唯一锚→best-effort」）、P0-e（sourcemap.json 是否 `SourceMapTooLarge` 空桩）。**若某项探针无法确证，明确写「未确证，实现按 X 回落」**（如 name 无来源→assets 回落 `blob-<offset>.bin`）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add -- tools/unbun/exp/probe-module-graph.mjs tools/unbun/docs/FINDINGS-phase0.md
@@ -229,7 +229,7 @@ git commit -m "docs(unbun): Phase-0 findings — real Bun module-graph format (S
 - Consumes: `readBinary` from bun-binary。
 - Produces: `parseModuleGraph(bin) → { trailerOffset:number, blobs: Array<{name:string|null, offset:number, length:number}> }`。offset/length 是文件内绝对偏移与长度，slice 出的字节是该 blob 原始内容。
 
-- [ ] **Step 1: 写失败测试**（**长度敏感**正确性 oracle——整块解析/自证，非只看头 magic）
+- [x] **Step 1: 写失败测试**（**长度敏感**正确性 oracle——整块解析/自证，非只看头 magic）
 
 ```js
 // test/module-graph.test.mjs
@@ -269,12 +269,12 @@ test('parses module graph; blobs validate by FULL-slice parse (length-sensitive)
 })
 ```
 
-- [ ] **Step 2: 跑测试验证失败**
+- [x] **Step 2: 跑测试验证失败**
 
 Run: `cd tools/unbun && bun test module-graph`
 Expected: FAIL（`parseModuleGraph` 未定义）。
 
-- [ ] **Step 3: 实现 module-graph.mjs**（按 Task 0.2 FINDINGS 的真实布局；下方是骨架，字段偏移/宽度按 FINDINGS 填）
+- [x] **Step 3: 实现 module-graph.mjs**（按 Task 0.2 FINDINGS 的真实布局；下方是骨架，字段偏移/宽度按 FINDINGS 填）
 
 ```js
 // lib/module-graph.mjs — 定位 .bun 内真 trailer + 解码 StandaloneModuleGraph（含 Bun 格式知识）。
@@ -301,12 +301,12 @@ function decodeRecords(buf, trailerOffset) {
 }
 ```
 
-- [ ] **Step 4: 跑测试验证通过**
+- [x] **Step 4: 跑测试验证通过**
 
 Run: `cd tools/unbun && bun test module-graph`
 Expected: PASS（切出的 app blob 含 `@bun-cjs`、≥2 个 ELF magic 资产）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add -- tools/unbun/lib/module-graph.mjs tools/unbun/test/module-graph.test.mjs
@@ -329,7 +329,7 @@ git commit -m "feat(unbun): decode Bun StandaloneModuleGraph (Stage 0 gate)" -- 
 - Consumes: `parseModuleGraph`（Stage 0）、`readBinary`。
 - Produces: `extractApp(bin) → { app: string, version: string|null, blob: {offset,length} }`；`beautify(app) → string`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```js
 import { test, expect } from 'bun:test'
@@ -348,9 +348,9 @@ test('extracts app bundle that re-parses; version best-effort', () => {
 })
 ```
 
-- [ ] **Step 2: 跑测试验证失败** — Run `bun test extract`；Expected FAIL。
+- [x] **Step 2: 跑测试验证失败** — Run `bun test extract`；Expected FAIL。
 
-- [ ] **Step 3: 实现 extract.mjs + beautify.mjs**
+- [x] **Step 3: 实现 extract.mjs + beautify.mjs**
 
 ```js
 // lib/extract.mjs
@@ -386,9 +386,9 @@ export function beautify(app) {
 }
 ```
 
-- [ ] **Step 4: 跑测试验证通过** — Run `bun test extract`；Expected PASS。
+- [x] **Step 4: 跑测试验证通过** — Run `bun test extract`；Expected PASS。
 
-- [ ] **Step 5: 提交** — `git add -- lib/extract.mjs lib/beautify.mjs test/extract.test.mjs` 然后 `git commit -m "feat(unbun): static app-bundle extraction + beautify" -- <同 paths>`。
+- [x] **Step 5: 提交** — `git add -- lib/extract.mjs lib/beautify.mjs test/extract.test.mjs` 然后 `git commit -m "feat(unbun): static app-bundle extraction + beautify" -- <同 paths>`。
 
 ### Task 1.2: cli.mjs extract 子命令 + manifest/strings 输出
 
@@ -396,7 +396,7 @@ export function beautify(app) {
 
 **Interfaces:** Produces: `unbun extract <bin> [outdir]` 写 `app.js`/`app.pretty.js`/`strings-n6.txt`/`manifest.json` 到 `refs/<name>/`。
 
-- [ ] Step 1-5: 写 CLI 分发骨架（`switch(argv[2])`）；extract 分支调 `extractApp`+`beautify`+写盘+`strings -a -n 6`；测试 `outdir/app.js` 存在且 `node --check` 过。提交同上模式。
+- [x] Step 1-5: 写 CLI 分发骨架（`switch(argv[2])`）；extract 分支调 `extractApp`+`beautify`+写盘+`strings -a -n 6`；测试 `outdir/app.js` 存在且 `node --check` 过。提交同上模式。
 
 ---
 
@@ -412,7 +412,7 @@ export function beautify(app) {
 
 > **helper 识别策略（评审 M2：签名 naive 匹配误捞 47 个 memoizer lookalike）**：真模块 helper 的判据不是「定义体是 arrow-返回-arrow」（`__esm`/`__commonJS` 与 45 个体内 memoizer 形状高度相似），而是**外层顶层调用频率 + callback 参数数**——真族在外层 body 顶层以 `var X=name(cb)` 形式**高频**出现（实测 E:4277、Q:1583），lookalike（如 `ve`）**从不**在外层顶层作 `var X=name(...)`（只在模块体内被调）。故 `discoverHelpers`：统计外层 body 顶层 `var X=<Ident>(<单参>)` 的 callee 频率，取**频率显著（如 ≥50 次）**者为候选 helper；再按 callback 参数数二分——**零参 thunk `()=>…`→esm**、**双参 `(exports,module)=>…`→cjs**。这样天然排除低频 lookalike。
 
-- [ ] **Step 1: 写失败测试**（正向 + 反向断言，非只验非空——评审 M2）
+- [x] **Step 1: 写失败测试**（正向 + 反向断言，非只验非空——评审 M2）
 
 ```js
 import { test, expect } from 'bun:test'
@@ -443,9 +443,9 @@ test('discovers exactly the two real helper families; excludes body-local lookal
 })
 ```
 
-- [ ] **Step 2: 跑验证失败** — `bun test split`。
+- [x] **Step 2: 跑验证失败** — `bun test split`。
 
-- [ ] **Step 3: 实现 split.mjs**
+- [x] **Step 3: 实现 split.mjs**
 
 ```js
 // lib/split.mjs — 下钻外层 IIFE → 遍历 body 顶层 var-decl → 按 helper 定义签名识别 __esm/__commonJS。
@@ -480,13 +480,13 @@ export function splitModules(app) {
 //   低频 body-local memoizer（ve/xtn/… 45 个 lookalike）因不在外层顶层高频出现而自动排除。
 ```
 
-- [ ] **Step 4: 跑验证通过** — `bun test split`；Expected PASS。
+- [x] **Step 4: 跑验证通过** — `bun test split`；Expected PASS。
 
-- [ ] **Step 5: 提交** — `feat(unbun): dynamic helper discovery + module split`。
+- [x] **Step 5: 提交** — `feat(unbun): dynamic helper discovery + module split`。
 
 ### Task 2.2: split 子命令 + index.json
 
-- [ ] Step 1-5: CLI `split` 分支写 `modules/NNNNN-<handle>.js` + `index.json`（{seq,handle,kind,start,end,行数,真名提示}）；测试 index 条目数=modules 数、文件都存在。提交。
+- [x] Step 1-5: CLI `split` 分支写 `modules/NNNNN-<handle>.js` + `index.json`（{seq,handle,kind,start,end,行数,真名提示}）；测试 index 条目数=modules 数、文件都存在。提交。
 
 ---
 
@@ -495,17 +495,17 @@ export function splitModules(app) {
 ### Task 3.1: assets 子命令
 
 **Interfaces:** Consumes `parseModuleGraph`；`unbun assets <bin> [outdir]` 写非入口 blob 到 `assets/`。
-- [ ] TDD：测试 `assets/` 下有 ≥2 个 `.node`（ELF magic）+ 若 P0-e 确认则 `sourcemap.json`；断言资产 blob 用 magic 头自证。**具名输出**用 graph 的 `name` 字段，`name` 为 null 时**回落 `blob-<offset>.bin`**（评审 m1：name 来源由 P0-a 确证，可能无内联名）。提交 `feat(unbun): static asset extraction via module-graph`。
+- [x] TDD：测试 `assets/` 下有 ≥2 个 `.node`（ELF magic）+ 若 P0-e 确认则 `sourcemap.json`；断言资产 blob 用 magic 头自证。**具名输出**用 graph 的 `name` 字段，`name` 为 null 时**回落 `blob-<offset>.bin`**（评审 m1：name 来源由 P0-a 确证，可能无内联名）。提交 `feat(unbun): static asset extraction via module-graph`。
 
 ### Task 3.2: layout 子命令（并入 analyze-binary-layout）
 
 **Interfaces:** Consumes `readBinary` + `parseModuleGraph`；`unbun layout <bin>` → `layout.json`。
-- [ ] TDD：用 module-graph 的**精确 blob 边界**把 `.bun` 分解成 {app JS, sourcemap, 各 .node, 其余=JSC 字节码}，engine=`.text+.rodata`；断言各项 >0、和 ≈ 文件大小（±段对齐余量）；复现 exp 结论量级。**绝不对启发式可打印 run 做 latin1**（Global Constraints）——边界全来自 module-graph。提交。
+- [x] TDD：用 module-graph 的**精确 blob 边界**把 `.bun` 分解成 {app JS, sourcemap, 各 .node, 其余=JSC 字节码}，engine=`.text+.rodata`；断言各项 >0、和 ≈ 文件大小（±段对齐余量）；复现 exp 结论量级。**绝不对启发式可打印 run 做 latin1**（Global Constraints）——边界全来自 module-graph。提交。
 
 ### Task 3.3: diff 子命令
 
 **Interfaces:** `unbun diff <dirA> <dirB>` 吃两 split index，归一 handle 改名后比对模块集合。
-- [ ] TDD：造两个 index fixture（一增一删一改名），断言 diff 正确分类增/删/改；改名（handle 变、内容同）归一后不算变更。提交。
+- [x] TDD：造两个 index fixture（一增一删一改名），断言 diff 正确分类增/删/改；改名（handle 变、内容同）归一后不算变更。提交。
 
 ---
 
@@ -517,7 +517,7 @@ export function splitModules(app) {
 
 **Interfaces:** Produces: `patchLoaderHook(buf, {force, anchor, payload}) → {patched:Buffer, sites:number[]}`；`CC_ANCHOR`（真 claude 锚，默认）/`CC_PAYLOAD` 常量导出。`anchor`/`payload` 可覆盖（fixture 用自己的等长锚，见 Task 4.2 不对称说明）。
 
-- [ ] **Step 1: 写失败测试**（合成含锚点的 buffer；验等长 + 守卫）
+- [x] **Step 1: 写失败测试**（合成含锚点的 buffer；验等长 + 守卫）
 
 ```js
 import { test, expect } from 'bun:test'
@@ -534,10 +534,10 @@ test('equal-length patch preserves size; rejects when payload too long', () => {
 })
 ```
 
-- [ ] Step 2: 验证失败。
-- [ ] **Step 3: 实现 hook.mjs**（并入 `patch-loader-hook.mjs` 逻辑：锚点 indexOf、`\n` 校验、padEnd 填充、size 不变断言；`versions/` live 守卫留给 CLI 层）。
-- [ ] Step 4: 验证通过。
-- [ ] Step 5: 提交 `feat(unbun): equal-length loader-hook patcher + guards`。
+- [x] Step 2: 验证失败。
+- [x] **Step 3: 实现 hook.mjs**（并入 `patch-loader-hook.mjs` 逻辑：锚点 indexOf、`\n` 校验、padEnd 填充、size 不变断言；`versions/` live 守卫留给 CLI 层）。
+- [x] Step 4: 验证通过。
+- [x] Step 5: 提交 `feat(unbun): equal-length loader-hook patcher + guards`。
 
 ### Task 4.2: probes + cc run/introspect + 可打桩 fixture
 
@@ -545,7 +545,7 @@ test('equal-length patch preserves size; rejects when payload too long', () => {
 
 **Interfaces:** Produces: `unbun cc patch-loader-hook`/`cc run --ext`/`cc introspect --probe`。
 
-- [ ] **Step 1: 写 fixture 构建器**（自建可打桩 SFX）
+- [x] **Step 1: 写 fixture 构建器**（自建可打桩 SFX）
 
 > **锚点不对称（评审 M2，已实测）**：真 claude 是把**预打包好的 app.js 原样嵌入** SFX，其明文 `//` 注释锚点得以存活；而自建 fixture 走 `bun build --compile` 的 bundler，**明文 `//` 注释会被剥除**（实测 grep=0）。存活形式实测有两种：**string 字面量**（grep=1）与 **`//!` 法律注释**（grep=2）。fixture 用 **`//!` 等长法律注释锚**——它不仅存活，还是**真注释**，打桩替换成代码后**真作为代码执行**（复刻真 claude「注释锚→替换后执行」的核心语义；string 字面量锚只在字符串内、改了不执行，会漏掉这一语义）。`cc run/introspect` 对 fixture 传 `{anchor: <fixture //! 锚>}`（Task 4.1 已参数化），真 claude 路径用默认 `CC_ANCHOR`。
 
@@ -558,7 +558,7 @@ test('equal-length patch preserves size; rejects when payload too long', () => {
 //     打桩后该行成为 `if(process.env.CC_EXT)require(process.env.CC_EXT)…` 代码并执行 → cc introspect/run 真走「注释→执行」路径。
 ```
 
-- [ ] **Step 2: 写失败测试**（子集 oracle——Global Constraints）
+- [x] **Step 2: 写失败测试**（子集 oracle——Global Constraints）
 
 ```js
 import { test, expect } from 'bun:test'
@@ -571,13 +571,13 @@ test('embeddedFiles ⊆ static assets (subset, not equal)', () => {
 })
 ```
 
-- [ ] Step 3: 实现 probes（`Bun.embeddedFiles` 遍历写盘等）+ CLI `cc` 分发（拷副本→`patchLoaderHook`→`bun` 跑 `CC_EXT=probe`→收集→删副本；`versions/` live 守卫）。
-- [ ] Step 4: 验证通过（子集断言 + fixture round 通）。
-- [ ] Step 5: 提交 `feat(unbun): cc runtime introspection + patchable fixture + subset oracle`。
+- [x] Step 3: 实现 probes（`Bun.embeddedFiles` 遍历写盘等）+ CLI `cc` 分发（拷副本→`patchLoaderHook`→`bun` 跑 `CC_EXT=probe`→收集→删副本；`versions/` live 守卫）。
+- [x] Step 4: 验证通过（子集断言 + fixture round 通）。
+- [x] Step 5: 提交 `feat(unbun): cc runtime introspection + patchable fixture + subset oracle`。
 
 ### Task 4.3: double-magic 消歧 fixture（评审 G2）
 
-- [ ] TDD：造正文含 `---- Bun! ----` 字面量的 fixture（**实测可造**：源码嵌 `const _M="…---- Bun! ----…"`，编译后 magic 落 `.bun` 内、真 trailer 之前），验 `module-graph` 的 `lastIndexOf`/段内定位仍取到真 trailer（非那个注入的假 magic）。做成真测，不 skip。提交。
+- [x] TDD：造正文含 `---- Bun! ----` 字面量的 fixture（**实测可造**：源码嵌 `const _M="…---- Bun! ----…"`，编译后 magic 落 `.bun` 内、真 trailer 之前），验 `module-graph` 的 `lastIndexOf`/段内定位仍取到真 trailer（非那个注入的假 magic）。做成真测，不 skip。提交。
 
 ---
 
@@ -586,19 +586,19 @@ test('embeddedFiles ⊆ static assets (subset, not equal)', () => {
 ### Task 5.1: rebuild 子命令（round-trip oracle）
 
 **Interfaces:** `unbun rebuild <appdir> [out]` → `bun build --compile`。
-- [ ] TDD：对 fixture 做 extract→rebuild→run，断言重建二进制 `--version`（或等价）跑通（round-trip 无损）。对活 claude 的 rebuild 走 gitignored smoke。提交 `feat(unbun): rebuild (round-trip completeness oracle)`。
+- [x] TDD：对 fixture 做 extract→rebuild→run，断言重建二进制 `--version`（或等价）跑通（round-trip 无损）。对活 claude 的 rebuild 走 gitignored smoke。提交 `feat(unbun): rebuild (round-trip completeness oracle)`。
 
 ### Task 5.2: exp `git mv` 并入 + archive banner
 
-- [ ] **Step 1**: `git mv exp/patch-the-claude-binary/<各脚本> tools/unbun/archive/`（保 history；核心逻辑已被 lib 取代的脚本进 archive）。逐个 `git mv` 用精确 pathspec。
-- [ ] **Step 2**: 给每个 archive 脚本加头部 banner：`// ARCHIVED — 逻辑已迁入 lib/<x>，勿运行。见 docs/spec.md`。
-- [ ] **Step 3**: 给 archive 的 README 里被证伪的 TOC footer 断言加删除线 + 注解指向 FINDINGS-phase0.md（B1 核验）。
-- [ ] **Step 4**: 确认 `tools/unbun/` 的 test/lint glob 排除 `archive/**`。
-- [ ] **Step 5**: 提交 `refactor(unbun): absorb exp/patch-the-claude-binary into archive/ with banners`（精确 pathspec）。
+- [x] **Step 1**: `git mv exp/patch-the-claude-binary/<各脚本> tools/unbun/archive/`（保 history；核心逻辑已被 lib 取代的脚本进 archive）。逐个 `git mv` 用精确 pathspec。
+- [x] **Step 2**: 给每个 archive 脚本加头部 banner：`// ARCHIVED — 逻辑已迁入 lib/<x>，勿运行。见 docs/spec.md`。
+- [x] **Step 3**: 给 archive 的 README 里被证伪的 TOC footer 断言加删除线 + 注解指向 FINDINGS-phase0.md（B1 核验）。
+- [x] **Step 4**: 确认 `tools/unbun/` 的 test/lint glob 排除 `archive/**`。
+- [x] **Step 5**: 提交 `refactor(unbun): absorb exp/patch-the-claude-binary into archive/ with banners`（精确 pathspec）。
 
 ### Task 5.3: README + ARCHITECTURE + 活文档收尾
 
-- [ ] 写 `tools/unbun/README.md`（命令表 + 用法 + 指向 docs/）；`docs/ARCHITECTURE.md`（lib 分层 + 数据流 + seam 说明）。更新 spec 状态为「已实现」。若涉及仓库根 tools 索引则同步。提交 `docs(unbun): README + ARCHITECTURE`。
+- [x] 写 `tools/unbun/README.md`（命令表 + 用法 + 指向 docs/）；`docs/ARCHITECTURE.md`（lib 分层 + 数据流 + seam 说明）。更新 spec 状态为「已实现」。若涉及仓库根 tools 索引则同步。提交 `docs(unbun): README + ARCHITECTURE`。
 
 ---
 
