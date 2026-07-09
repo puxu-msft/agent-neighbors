@@ -32,9 +32,21 @@ function selectEntryBlob(buf, blobs) {
   return cand.sort((x, y) => y.b.length - x.b.length)[0].b
 }
 
+// versionFromBlobs(buf, blobs) — 从**已解析的 module-graph blobs** 里拿 claude version，供 assets /
+// layout 复用：它们跑到此处时已 readBinary + parseModuleGraph，不必重读整块二进制（活 claude 257MB）。
+// 选入口 blob（selectEntryBlob，与 extract 同一判据）→ toString 其 app 源（~18MB，实测 ~5ms）→
+// parseVersion。无锚（通用 SFX）→ null（下游 outdirName 回落 basename）。这样 assets/layout 与 extract
+// 对同一二进制解出**同一个 version**、命出**同一个** `claude-code-<version>` 目录（E3 = A4）。
+export function versionFromBlobs(buf, blobs) {
+  const b = selectEntryBlob(buf, blobs)
+  const app = buf.toString('utf8', b.offset, b.offset + b.length) // 权威长度界定，非启发式 run
+  return parseVersion(app)
+}
+
 // FINDINGS-phase0.md P0-d 真锚：完整 PACKAGE_URL 元数据对象里的 VERSION。minifier 内联多份、
 // 值一致，取首个即可。命中即取，否则 null（通用 SFX / 未来布局变动 → best-effort，不阻塞）。
-function parseVersion(app) {
+// export：assets/layout（经 versionFromBlobs）与测试复用同一正则，绝不重复实现 P0-d 锚（单一真相源）。
+export function parseVersion(app) {
   const m = app.match(/PACKAGE_URL:"@anthropic-ai\/claude-code",README_URL:"[^"]*",VERSION:"([^"]+)"/)
   return m ? m[1] : null
 }

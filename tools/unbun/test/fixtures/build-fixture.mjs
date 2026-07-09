@@ -129,3 +129,38 @@ export function buildRoundTripFixture({ outDir, name = 'rt-src' } = {}) {
 }
 
 if (import.meta.main) buildFixture()
+
+// buildVersionAnchorFixture — 造一个**含 claude version 锚**的小 bun --compile SFX，产物文件名可任意
+// （默认 basename≠version），专供 E3 = A4 的 outdir 命名一致性测试：证明 extract/assets/layout 都从
+// **入口 blob 解析 version**（parseVersion 的 P0-d 锚）命名，而非文件 basename，故对同一二进制产出同一
+// `claude-code-<version>` 目录，即便 basename≠version（换名副本 / SFX）。
+//
+// 关键：入口正文内联 parseVersion 的**真锚**（`{PACKAGE_URL:"@anthropic-ai/claude-code",README_URL:…,
+// VERSION:"<v>"}` 对象字面量、有副作用赋值防 tree-shake）；且必须 `--minify-whitespace` —— 否则 bun
+// bundler 会在 `:` 后加空格（`PACKAGE_URL: "…"`），破坏 parseVersion 的 minified 形态锚（实测已证）。
+// 返回 { binPath, version }。产物落临时 outDir（测试自建、afterAll 清），不入库。
+export function buildVersionAnchorFixture({ outDir, name = 'renamed-copy', version = '9.9.9' } = {}) {
+  const here = dirname(fileURLToPath(import.meta.url))
+  outDir = outDir || here
+  const binPath = join(outDir, name)
+  // 对象字面量形态锚（非字符串字面量 —— 字符串里内层 `"` 会被转义成 `\"`、打不中 parseVersion 正则）。
+  const anchorObj = `{PACKAGE_URL:"@anthropic-ai/claude-code",README_URL:"https://x",VERSION:"${version}"}`
+  const src = [
+    '// version-anchor fixture entry（内联 claude version 真锚 P0-d，供 E3 命名一致性测试）',
+    `globalThis.__unbun_meta = ${anchorObj}`,
+    'console.log(globalThis.__unbun_meta.VERSION.length)',
+    '',
+  ].join('\n')
+
+  const work = mkdtempSync(join(tmpdir(), 'unbun-va-fixture-'))
+  try {
+    writeFileSync(join(work, 'entry.js'), src)
+    console.error(`[fixture] bun build --compile --minify-whitespace → ${binPath}`)
+    execFileSync('bun', ['build', '--compile', '--minify-whitespace', '--outfile', binPath, join(work, 'entry.js')], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+  return { binPath, version }
+}

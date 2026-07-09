@@ -13,7 +13,8 @@ import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultBinary, readBinary } from './lib/bun-binary.mjs'
 import { parseModuleGraph } from './lib/module-graph.mjs'
-import { extractApp } from './lib/extract.mjs'
+import { extractApp, versionFromBlobs } from './lib/extract.mjs'
+import { outdirName } from './lib/naming.mjs'
 import { splitModules } from './lib/split.mjs'
 import { beautify } from './lib/beautify.mjs'
 import { computeLayout, formatLayout } from './lib/layout.mjs'
@@ -52,7 +53,7 @@ export function runExtract({ bin, outdir } = {}) {
   console.error(`[extract] reading ${bin}`)
   const { app, version, blob } = extractApp(bin)
   const pretty = beautify(app)
-  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${version || basename(bin)}`)).replace(/\/$/, '')
+  outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, version))).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })
 
   const appPath = join(outdir, 'app.js')
@@ -113,10 +114,11 @@ export function runSplit({ input, outdir, app, version } = {}) {
       version = version ?? ex.version
     }
   }
-  version = version || 'app'
-
+  // E3 = A4：默认 outdir 统一走 outdirName（version || basename），不再自造字面 'app' 回落。version
+  // 已在上面从权威锚（二进制）或 basename(app.js) 推出；仍为空时 outdirName 回落 basename(input)（app.js /
+  // 二进制路径均合理），纯内存 app（无 input、无 version）才落到字面 'app'（无路径可 basename）。
   const { modules, helpers } = splitModules(app)
-  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${version}`, 'modules')).replace(/\/$/, '')
+  outdir = (outdir || join(repoRoot(), 'refs', outdirName(input || 'app', version), 'modules')).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })
 
   // seq 前缀补零宽度：≥5 位（Claude ~6000 模块恒 5 位），任意大 SFX 按 count 加宽，保 lexical 排序不塌。
@@ -139,7 +141,7 @@ export function runSplit({ input, outdir, app, version } = {}) {
     })
   }
 
-  const index = { version, helpers, count: modules.length, modules: indexModules }
+  const index = { version: version || 'app', helpers, count: modules.length, modules: indexModules }
   const indexPath = join(outdir, 'index.json')
   writeFileSync(indexPath, JSON.stringify(index, null, 2) + '\n')
 
@@ -165,7 +167,10 @@ export function runAssets({ bin, outdir } = {}) {
   const { buf } = pre
   const { blobs } = parseModuleGraph(bin, pre)
 
-  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${basename(bin)}`, 'assets')).replace(/\/$/, '')
+  // E3 = A4：从入口 blob 解 version（复用 pre.buf + blobs，不重读二进制）→ outdirName 统一命名
+  // `claude-code-<version>`（旧版只用 basename(bin)，与 extract 的 version 命名在换名副本下分裂）。
+  const version = versionFromBlobs(buf, blobs)
+  outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, version), 'assets')).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })
 
   const assets = []
@@ -191,7 +196,9 @@ export function runLayout({ bin, outdir } = {}) {
   const layout = computeLayout(bin)
   console.error(formatLayout(layout))
 
-  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${basename(bin)}`)).replace(/\/$/, '')
+  // E3 = A4：用 computeLayout 已从入口 blob 解出的 layout.version（不重读二进制）→ outdirName 统一命名
+  // `claude-code-<version>`（旧版只用 basename(bin)，与 extract/assets 的 version 命名在换名副本下分裂）。
+  outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, layout.version))).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })
   const layoutPath = join(outdir, 'layout.json')
   writeFileSync(layoutPath, JSON.stringify(layout, null, 2) + '\n')

@@ -9,6 +9,7 @@
 // 全程静态纯读，绝不执行目标 binary。下游 cli `layout` 子命令消费 computeLayout 打表 + 写 layout.json。
 import { readBinary } from './bun-binary.mjs'
 import { parseModuleGraph } from './module-graph.mjs'
+import { versionFromBlobs } from './extract.mjs'
 
 // blob 归类：入口 app cli.js → 'app'；.node napi 原生模块 → 'native'；其余（mermaid file-loader
 // 资产、辅助 js）→ 'asset'。app 单独成 breakdown.bunAppJs，native+asset 汇成 breakdown.bunAssets。
@@ -39,6 +40,9 @@ export function computeLayout(bin) {
 
   const { blobs: rawBlobs, entryPointId } = parseModuleGraph(bin, pre)
   const blobs = rawBlobs.map((b) => ({ ...b, category: classifyBlob(b) }))
+  // version：从入口 blob 解出（复用 pre.buf + blobs，不重读二进制）。供 cli `layout` 命令用 outdirName
+  // 统一命名 `claude-code-<version>`（E3 = A4），并顺带写进 layout.json（richest-context）。无锚 → null。
+  const version = versionFromBlobs(buf, rawBlobs)
 
   // 精确边界分账：app = 入口 blob；assets = 非入口 blob 之和；bytecodeAndMeta = .bun 内 blob 覆盖不到
   // 的余量（≈ JSC 预编译字节码 + StandaloneModuleGraph 序列化元数据）。
@@ -60,7 +64,7 @@ export function computeLayout(bin) {
     otherSections: item(otherSections),
   }
 
-  return { fileSize, engine, entryPointId, sections, blobs, breakdown }
+  return { fileSize, engine, version, entryPointId, sections, blobs, breakdown }
 }
 
 // 人类可读一行：右对齐字节（MB）+ 占比。
