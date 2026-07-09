@@ -1,16 +1,16 @@
 # Spec — enhanced ACP agent/server for Claude
 
 Status: draft v0.1 (post-PoC). Audience: implementers. Builds on
-[`design.md`](design.md), [`official-adapter-analysis.md`](official-adapter-analysis.md), the
+[`overview-design.md`](overview-design.md), [`official-adapter-analysis.md`](official-adapter-analysis.md), the
 validated [`../poc/RESULTS.md`](../poc/RESULTS.md), and the protocol foundations in
-[`../../../exp/cc-internals/reports/`](../../../exp/cc-internals/reports/).
+[`../../../exp/cc-internals/reports/`](../../../exp/cc-internals/reports).
 
 ## 1. Goals / non-goals
 
 > **Scope (decided):** **v1 = "the faithful adapter"** — a *forked* stdio agent with fidelity
 > (rich usage/cost + low-risk gaps) + a reference helper. Governance, telemetry/audit, the shim,
 > server mode, and the Managed-Agents/Local-MA drivers are **v2** (a separate operator product). See
-> [`plan.md`](plan.md#mvp-cut-decided). This spec describes the full system; each section is tagged
+> [`overview-plan.md`](overview-plan.md#mvp-cut-decided). This spec describes the full system; each section is tagged
 > **[v1]** / **[v2]**.
 
 **Goals**
@@ -56,11 +56,11 @@ ACP client →│ front-end:  agent (stdio NDJSON)  |  server (WS/HTTP, multi-se
 - **Pluggable `Driver`**: the turn backend is one swappable module — **Local-SDK** (default, →binary,
   optional shim), **Managed-Agents** cloud (Form C), or **Local-MA** (`claude-remote-3rd/sessions`). Everything
   above the driver (mapping, middleware, sinks) is driver-agnostic. See
-  [`design.md`](design.md#backend-drivers-pluggable--and-where-managed-agents-fits).
+  [`overview-design.md`](overview-design.md#backend-drivers-pluggable--and-where-managed-agents-fits).
 - **Modularity is a requirement, not a nicety** — `Frontend`/`Driver`/`Mapper`/`Middleware`/`Sink`
   are interfaces; one mapping handler per message type (no mega-switch); a pure deterministic mapping
   core replayable against `proto-sniff --jsonl` captures; built-in structured tracing. Rationale:
-  correctness-checking, debugging, observability, extensibility (see `design.md` §Modularity).
+  correctness-checking, debugging, observability, extensibility (see `overview-design.md` §Modularity).
 
 ### 2a. Cross-cutting concerns (named, because they don't fit the linear pipe)
 - **Cancellation/interrupt** — one model spanning Frontend (`session/cancel`), Middleware (budget

@@ -1,8 +1,8 @@
 # Multi-stage implementation plan — enhanced ACP agent (v1) → server/governance (v2) / 多阶段实施计划：增强版 ACP agent（v1）→ 服务端/治理（v2）
 
-Drives [`spec.md`](spec.md). TDD throughout (tests/fixtures first; ≥80% coverage), conventional commits, **per-stage commit** (pathspec-scoped — shared repo). Golden fixtures from real captures (`proto-sniff --jsonl`).
+Drives [`overview-spec.md`](overview-spec.md). TDD throughout (tests/fixtures first; ≥80% coverage), conventional commits, **per-stage commit** (pathspec-scoped — shared repo). Golden fixtures from real captures (`proto-sniff --jsonl`).
 
-驱动 [`spec.md`](spec.md)。全程 TDD（先写测试/fixture；覆盖率 ≥80%），conventional commits，**每阶段提交**（pathspec 限定——共享仓库）。Golden fixture 来自真实捕获（`proto-sniff --jsonl`）。
+驱动 [`overview-spec.md`](overview-spec.md)。全程 TDD（先写测试/fixture；覆盖率 ≥80%），conventional commits，**每阶段提交**（pathspec 限定——共享仓库）。Golden fixture 来自真实捕获（`proto-sniff --jsonl`）。
 
 This document is the **per-stage implementation plan (the "how")**. For milestone status see [`ROADMAP.md`](ROADMAP.md); for dated history see [`CHANGELOG.md`](CHANGELOG.md); for optional follow-ups / future features see [`deferred-backlog.md`](deferred-backlog.md).
 

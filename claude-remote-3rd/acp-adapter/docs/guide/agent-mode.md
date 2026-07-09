@@ -54,4 +54,4 @@ Agent mode reads essentially **no** required config — an unset environment is 
 - [Getting started](getting-started.md) — install + wire an editor + first turn.
 - [Server mode (WS/HTTP)](server-mode.md) — the listening, multi-connection sibling.
 - [Capabilities](capabilities.md) — the `_meta.claudeCode` enrichment, setModel, steering.
-- Design: two delivery forms & the recommended architecture — [`../design.md`](../design.md).
+- Design: two delivery forms & the recommended architecture — [`../overview-design.md`](../overview-design.md).

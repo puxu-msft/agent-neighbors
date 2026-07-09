@@ -248,7 +248,7 @@ export function shimQueryOptions(base: Options, cfg: ShimConfig, clientMeta: unk
 
 ## Phase 5 — E2E real-claude gate + live docs
 
-**Files:** Create `scenarios/shim-e2e.mjs`; Modify [`docs/plan.md`](../plan.md) (Stage 6 → SHIPPED + SHAs),
+**Files:** Create `scenarios/shim-e2e.mjs`; Modify [`docs/overview-plan.md`](../overview-plan.md) (Stage 6 → SHIPPED + SHAs),
 [`README.md`](../../README.md) (Form-B section + `CLAUDE_ACP_SHIM*` table), [`docs/CHANGELOG.md`](../CHANGELOG.md),
 [`design.md`](design.md) (as-built note).
 

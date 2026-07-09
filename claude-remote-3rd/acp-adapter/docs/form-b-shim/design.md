@@ -9,11 +9,11 @@
 > shebang (the project runs on Bun), so a node-runnable bundled `.mjs` is a roadmap follow-up, not
 > shipped; **D5** — the egress shipped exactly as described (in-process JSONL sink + bounded in-memory
 > ring). One forward-contract note is added under **§9.2**. Authoritative current state: the
-> [`README`](../../README.md) "Below-SDK stream-json tap" section + [`../plan.md`](../plan.md#stage-6--form-b-shim-integration--shipped-2026-07-08);
+> [`README`](../../README.md) "Below-SDK stream-json tap" section + [`../overview-plan.md`](../overview-plan.md#stage-6--form-b-shim-integration--shipped-2026-07-08);
 > phased as-built: [`plan.md`](plan.md).
 
 Status: draft v0.2 (2026-07-08; folds two adversarial reviews — see §14). Audience: implementers.
-Builds on [`../design.md`](../design.md) (§ "Form B"), [`../spec.md`](../spec.md) (§2, §6, §9), [`../plan.md`](../plan.md#stage-6--form-b-shim-integration),
+Builds on [`../overview-design.md`](../overview-design.md) (§ "Form B"), [`../overview-spec.md`](../overview-spec.md) (§2, §6, §9), [`../overview-plan.md`](../overview-plan.md#stage-6--form-b-shim-integration),
 and productizes the validated lineage in
 [`../../../exp/cc-internals/tools/proto-sniff.mjs`](../../../../exp/cc-internals/tools/proto-sniff.mjs) +
 [`../../../exp/cc-internals/tools/cli-proxy.mjs`](../../../../exp/cc-internals/tools/cli-proxy.mjs).

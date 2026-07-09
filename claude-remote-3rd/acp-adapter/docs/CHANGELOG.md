@@ -1,8 +1,8 @@
 # Changelog — claude-acp / 变更日志
 
-The dated delivery timeline for the enhanced ACP adapter. This file carries the **history** (which milestone / phase landed when, with commit anchors); the [`README`](../README.md) describes the **current state** in present tense, [`ROADMAP.md`](ROADMAP.md) tracks the **milestone status**, and [`plan.md`](plan.md) is the **per-stage implementation plan**. For finer granularity, `git log -- acp-adapter/` and the per-feature design docs (linked below) are authoritative.
+The dated delivery timeline for the enhanced ACP adapter. This file carries the **history** (which milestone / phase landed when, with commit anchors); the [`README`](../README.md) describes the **current state** in present tense, [`ROADMAP.md`](ROADMAP.md) tracks the **milestone status**, and [`overview-plan.md`](overview-plan.md) is the **per-stage implementation plan**. For finer granularity, `git log -- acp-adapter/` and the per-feature design docs (linked below) are authoritative.
 
-本文件是增强型 ACP 适配器带日期的交付时间线，承接**历史**（哪个里程碑/阶段何时落地，附 commit 锚点）；[`README`](../README.md) 用现在时描述**当前状态**，[`ROADMAP.md`](ROADMAP.md) 追踪**里程碑状态**，[`plan.md`](plan.md) 是 **per-stage 实现计划**。更细的粒度以 `git log -- acp-adapter/` 与各特性设计文档（下文链接）为准。
+本文件是增强型 ACP 适配器带日期的交付时间线，承接**历史**（哪个里程碑/阶段何时落地，附 commit 锚点）；[`README`](../README.md) 用现在时描述**当前状态**，[`ROADMAP.md`](ROADMAP.md) 追踪**里程碑状态**，[`overview-plan.md`](overview-plan.md) 是 **per-stage 实现计划**。更细的粒度以 `git log -- acp-adapter/` 与各特性设计文档（下文链接）为准。
 
 Dates are commit dates (`%cs`). Where a milestone predates the `acp-adapter/` directory rename (2026-06-27) and carries no precise commit anchor, it is dated to its month and cross-referenced to its design doc rather than invented.
 
@@ -83,9 +83,9 @@ ACP 客户端可 `session/fork`（整会话）或经 `_meta.claudeCode.rewind.{m
 
 ## 2026-06 — v1: the faithful adapter / v1 忠实适配器
 
-The initial milestone (Stages 0–3 + 8; roadmap in [`ROADMAP.md`](ROADMAP.md), per-stage plan in [`plan.md`](plan.md)). A forked, deterministic SDK-message→ACP reducer that reproduces the stock adapter's ACP behavior on the golden fixtures, plus the Claude-specific enrichment the stock adapter drops, all under `_meta` so neutral clients stay compatible. Shipped with a typed reference client helper and `bunx` packaging.
+The initial milestone (Stages 0–3 + 8; roadmap in [`ROADMAP.md`](ROADMAP.md), per-stage plan in [`overview-plan.md`](overview-plan.md)). A forked, deterministic SDK-message→ACP reducer that reproduces the stock adapter's ACP behavior on the golden fixtures, plus the Claude-specific enrichment the stock adapter drops, all under `_meta` so neutral clients stay compatible. Shipped with a typed reference client helper and `bunx` packaging.
 
-首个里程碑（Stages 0–3 + 8；里程碑见 [`ROADMAP.md`](ROADMAP.md)，per-stage 计划见 [`plan.md`](plan.md)）。一个 fork 出来的、确定性的 SDK-message→ACP reducer，在 golden fixtures 上复现官方适配器的 ACP 行为，外加官方丢弃的 Claude 专有增强信息，全部置于 `_meta` 之下以保持中立客户端兼容。随附一个带类型的参考客户端辅助库与 `bunx` 打包。
+首个里程碑（Stages 0–3 + 8；里程碑见 [`ROADMAP.md`](ROADMAP.md)，per-stage 计划见 [`overview-plan.md`](overview-plan.md)）。一个 fork 出来的、确定性的 SDK-message→ACP reducer，在 golden fixtures 上复现官方适配器的 ACP 行为，外加官方丢弃的 Claude 专有增强信息，全部置于 `_meta` 之下以保持中立客户端兼容。随附一个带类型的参考客户端辅助库与 `bunx` 打包。
 
 - **Stage 0** — scaffold + test harness.
 - **Stage 1** — fork the mapping core + baseline parity.

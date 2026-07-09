@@ -1,8 +1,8 @@
 # Design — WS/HTTP server transport for claude-acp
 
-> 文档约定:英文一段 + 中文一段交叉双语(用户母语中文);代码标识符保持英文半角。本文是 [`../spec.md`](../spec.md) §8(Server mode)的展开设计,与 [`../long-lived-query/plan.md`](../long-lived-query/plan.md) 互为姊妹(同属 "v2 server-mode foundation")。
+> 文档约定:英文一段 + 中文一段交叉双语(用户母语中文);代码标识符保持英文半角。本文是 [`../overview-spec.md`](../overview-spec.md) §8(Server mode)的展开设计,与 [`../long-lived-query/plan.md`](../long-lived-query/plan.md) 互为姊妹(同属 "v2 server-mode foundation")。
 >
-> This is the展开 design for [`../spec.md`](../spec.md) §8 (Server mode). It is the sibling of [`../long-lived-query/plan.md`](../long-lived-query/plan.md) — both are the "v2 server-mode foundation".
+> This is the展开 design for [`../overview-spec.md`](../overview-spec.md) §8 (Server mode). It is the sibling of [`../long-lived-query/plan.md`](../long-lived-query/plan.md) — both are the "v2 server-mode foundation".
 
 ## Status / 状态
 

@@ -34,14 +34,14 @@ Each shipped feature landed with a documented tail; detail lives in the linked d
 
 - **Rewind: file-state rewind (`rewindFiles`) — gap-8 Phase 4.** Needs `enableFileCheckpointing` + a live `Query` + a user-message uuid the assistant-keyed map doesn't hold. Conversation rewind shipped; file-state rewind did not. See [`rewind-fork/as-built.md`](rewind-fork/as-built.md) *Deferred*.
 - **Rewind: stock-parity load-replay golden.** Our `reduce` vs stock `toAcpNotifications` on a load-replay — a gated/maintainer capture, not in CI. See [`rewind-fork/as-built.md`](rewind-fork/as-built.md).
-- **Managed-Agents remaining seams.** Full `loadSession` history replay over MA, `agent.thinking` carrier, and live-verifying the deny-resume path. Detail lives in [`plan.md`](plan.md) *Drivers* + [`managed-agents-and-acp.md`](managed-agents-and-acp.md).
+- **Managed-Agents remaining seams.** Full `loadSession` history replay over MA, `agent.thinking` carrier, and live-verifying the deny-resume path. Detail lives in [`overview-plan.md`](overview-plan.md) *Drivers* + [`managed-agents-and-acp.md`](managed-agents-and-acp.md).
 - **Governance telemetry deferred slices.** Multi-tenant RBAC · in-process aggregation · dashboard · gRPC OTLP. See [`governance/design.md`](governance/design.md) *Deferred*.
 - **Form-B shim deferred follow-ups.** See [`form-b-shim/plan.md`](form-b-shim/plan.md) *Deferred follow-ups*.
 - **Server mode deferred (goal-internal, not this feature).** See [`ws-http-server/design.md`](ws-http-server/design.md) *Deferred*.
 
 - **rewind：文件状态 rewind（`rewindFiles`）——gap-8 Phase 4。** 需 `enableFileCheckpointing` + 一个活的 `Query` + 一个 assistant-keyed map 不持有的用户消息 uuid。对话 rewind 已交付、文件状态 rewind 未。见 [`rewind-fork/as-built.md`](rewind-fork/as-built.md) 的*Deferred*。
 - **rewind：stock-parity load-replay golden。** 我们的 `reduce` 对比官方 `toAcpNotifications` 在一次 load-replay 上——门控/维护者捕获，不进 CI。见 [`rewind-fork/as-built.md`](rewind-fork/as-built.md)。
-- **Managed-Agents 余留接缝。** MA 上完整 `loadSession` 历史回放、`agent.thinking` 载体、以及 deny-resume 路径的线上验证。细节在 [`plan.md`](plan.md) 的*Drivers* + [`managed-agents-and-acp.md`](managed-agents-and-acp.md)。
+- **Managed-Agents 余留接缝。** MA 上完整 `loadSession` 历史回放、`agent.thinking` 载体、以及 deny-resume 路径的线上验证。细节在 [`overview-plan.md`](overview-plan.md) 的*Drivers* + [`managed-agents-and-acp.md`](managed-agents-and-acp.md)。
 - **治理遥测推迟切片。** 多租户 RBAC · 进程内聚合 · 仪表盘 · gRPC OTLP。见 [`governance/design.md`](governance/design.md) 的*Deferred*。
 - **Form-B shim 推迟跟进项。** 见 [`form-b-shim/plan.md`](form-b-shim/plan.md) 的*Deferred follow-ups*。
 - **服务器模式推迟项（目标内、本次不做）。** 见 [`ws-http-server/design.md`](ws-http-server/design.md) 的*Deferred*。

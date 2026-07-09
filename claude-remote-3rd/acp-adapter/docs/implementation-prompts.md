@@ -1,6 +1,6 @@
 # Implementation prompts — claude-acp (paste into fresh sessions)
 
-Ready-to-paste prompts to implement [`plan.md`](plan.md) stage by stage in **new** Claude Code
+Ready-to-paste prompts to implement [`overview-plan.md`](overview-plan.md) stage by stage in **new** Claude Code
 sessions (each session starts context-free). **One stage per session, sequential** (v1: 0 → 1 → 2 →
 3 → 8; v2 later).
 
@@ -16,9 +16,9 @@ rules; the stage block is the task. Copy the fenced blocks verbatim.
 You are implementing the `claude-acp` subproject in /home/xp/src/neighbors (a SHARED, multi-session
 git repo — other Claude sessions work here concurrently). Before doing anything, READ these, in order:
 
-  1. claude-remote-3rd/acp-adapter/README.md, claude-remote-3rd/acp-adapter/docs/plan.md  (the staged plan + the MVP cut)
-  2. claude-remote-3rd/acp-adapter/docs/spec.md                         (the spec; sections tagged [v1]/[v2])
-  3. claude-remote-3rd/acp-adapter/docs/design.md                       (architecture, forms, modularity, reducer)
+  1. claude-remote-3rd/acp-adapter/README.md, claude-remote-3rd/acp-adapter/docs/overview-plan.md  (the staged plan + the MVP cut)
+  2. claude-remote-3rd/acp-adapter/docs/overview-spec.md                         (the spec; sections tagged [v1]/[v2])
+  3. claude-remote-3rd/acp-adapter/docs/overview-design.md                       (architecture, forms, modularity, reducer)
   4. claude-remote-3rd/acp-adapter/docs/enrichment-encoding.md          (how rich info maps onto ACP + _meta; the 6-tier rule)
   5. claude-remote-3rd/acp-adapter/docs/official-adapter-analysis.md    (the stock adapter we FORK; its dropped classes + seams)
   6. claude-remote-3rd/acp-adapter/poc/RESULTS.md                        (validated PoC; note its control-plane caveat)

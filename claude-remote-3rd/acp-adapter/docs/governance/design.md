@@ -1,6 +1,6 @@
 # Design — governance middleware pipeline + telemetry (v2 Stage 4, slice 1)
 
-> 文档约定:英文一段 + 中文一段交叉双语(用户母语中文);代码标识符保持英文半角。本文是 [`../plan.md`](../plan.md) Stage 4/5(治理网关)第一个切片的设计依据,遵循 [`../spec.md`](../spec.md) §6 的治理约束(operator-locked vs client-overridable、redaction-before-sink)。已过一轮独立对抗复审(§10),动代码前再复审。
+> 文档约定:英文一段 + 中文一段交叉双语(用户母语中文);代码标识符保持英文半角。本文是 [`../overview-plan.md`](../overview-plan.md) Stage 4/5(治理网关)第一个切片的设计依据,遵循 [`../overview-spec.md`](../overview-spec.md) §6 的治理约束(operator-locked vs client-overridable、redaction-before-sink)。已过一轮独立对抗复审(§10),动代码前再复审。
 >
 > Design-of-record for the FIRST v2 governance slice: the **middleware-pipeline foundation** + a **telemetry stage** + an **OTEL/HTTP sink**. **Rewritten after adversarial review round 1** (§10) overturned the original "pure `TurnConnection` decorator, engine-core-unaware" premise — the settle is a return value, not a send, and cost isn't in the settle.
 

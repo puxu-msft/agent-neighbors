@@ -2,9 +2,9 @@
 
 One-line purpose: a digestible "how the pieces fit" map of claude-acp for contributors and advanced operators — the transport-agnostic engine, its swappable driver, the deterministic mapping core, the ordered middleware pipeline, and the cross-cutting concerns that don't fit a straight line — with each concept pointed at where it lives in `src/`. / 一句话目的:面向贡献者与进阶运维的 claude-acp「各部件如何拼合」导览图——传输无关的引擎、可换的 driver、确定性的映射核心、有序的中间件流水线,以及不落在直线上的横切关注点——每个概念都指向它在 `src/` 中的落点。
 
-This page is **conceptual and navigational**, not a code walkthrough: read it to know *which module owns what* before diving in. The authoritative design is [`../design.md`](../design.md) (§Engine shape, §Modularity & observability) and [`../spec.md`](../spec.md) (§2 Architecture, §2a Cross-cutting concerns); this page just makes them navigable against the shipped tree.
+This page is **conceptual and navigational**, not a code walkthrough: read it to know *which module owns what* before diving in. The authoritative design is [`../overview-design.md`](../overview-design.md) (§Engine shape, §Modularity & observability) and [`../overview-spec.md`](../overview-spec.md) (§2 Architecture, §2a Cross-cutting concerns); this page just makes them navigable against the shipped tree.
 
-本页是**概念性、导航性**的,不是代码走读:读它是为了在深入前知道*哪个模块管什么*。权威设计见 [`../design.md`](../design.md)(§Engine shape、§Modularity & observability)与 [`../spec.md`](../spec.md)(§2 Architecture、§2a Cross-cutting concerns);本页只是把它们对照到已交付的目录树、便于导航。
+本页是**概念性、导航性**的,不是代码走读:读它是为了在深入前知道*哪个模块管什么*。权威设计见 [`../overview-design.md`](../overview-design.md)(§Engine shape、§Modularity & observability)与 [`../overview-spec.md`](../overview-spec.md)(§2 Architecture、§2a Cross-cutting concerns);本页只是把它们对照到已交付的目录树、便于导航。
 
 ## The shape in one picture / 一图概览
 
@@ -117,6 +117,6 @@ Two concerns span every layer and so are defined **once and threaded**, not re-i
 
 ## See also / 参见
 
-- **Design docs (authoritative):** [`../design.md`](../design.md) (§Engine shape, §Modularity & observability) · [`../spec.md`](../spec.md) (§2 Architecture, §2a Cross-cutting concerns).
+- **Design docs (authoritative):** [`../overview-design.md`](../overview-design.md) (§Engine shape, §Modularity & observability) · [`../overview-spec.md`](../overview-spec.md) (§2 Architecture, §2a Cross-cutting concerns).
 - **Sibling guide pages:** [Backends](backends.md) (which driver, parity deltas) · [Capabilities](capabilities.md) (what the mapping recovers, client-side) · [Permissions & tools](permissions-and-tools.md) (the permission + tool-use surface) · [Below-SDK tap](below-sdk-tap.md) (the shim's mutate/deny seam) · [Telemetry](telemetry.md) (the shipped `observe` stage).
 - **Deployment shapes:** [Agent mode](agent-mode.md) · [Server mode](server-mode.md) · [Security & operations](security-and-operations.md).

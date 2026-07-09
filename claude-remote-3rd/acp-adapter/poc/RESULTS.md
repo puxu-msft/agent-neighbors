@@ -1,6 +1,6 @@
 # PoC results — validating the enhanced-ACP design
 
-Goal: de-risk the [design](../docs/design.md) before speccing. Run the **stock** adapter
+Goal: de-risk the [design](../docs/overview-design.md) before speccing. Run the **stock** adapter
 (`refs/claude-agent-acp`, built) as an ACP agent, driven by a minimal hand-rolled ACP client
 ([`acp-client.mjs`](acp-client.mjs)), capturing **three views of one turn** ("Say hi in 3 words"):
 

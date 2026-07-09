@@ -1,8 +1,8 @@
 # Roadmap — claude-acp / 路线图
 
-Where the product is and what's next, in present tense. This is the **milestone view**: what has shipped, what's in flight, what's deferred. The three sibling docs carry the other axes — [`CHANGELOG.md`](CHANGELOG.md) is the **dated history** (when each landed, with commit anchors), [`plan.md`](plan.md) is the **per-stage implementation plan** (how each is built), and [`deferred-backlog.md`](deferred-backlog.md) is the **registry of optional follow-ups + future features**.
+Where the product is and what's next, in present tense. This is the **milestone view**: what has shipped, what's in flight, what's deferred. The three sibling docs carry the other axes — [`CHANGELOG.md`](CHANGELOG.md) is the **dated history** (when each landed, with commit anchors), [`overview-plan.md`](overview-plan.md) is the **per-stage implementation plan** (how each is built), and [`deferred-backlog.md`](deferred-backlog.md) is the **registry of optional follow-ups + future features**.
 
-产品当前处于哪里、下一步做什么，用现在时描述。这是**里程碑视图**：什么已交付、什么在途、什么被推迟。三份姊妹文档承载其它维度——[`CHANGELOG.md`](CHANGELOG.md) 是**带日期的历史**（各项何时落地，附 commit 锚点），[`plan.md`](plan.md) 是**per-stage 实现计划**（各项怎么造），[`deferred-backlog.md`](deferred-backlog.md) 是**可选跟进项 + 未来特性的登记处**。
+产品当前处于哪里、下一步做什么，用现在时描述。这是**里程碑视图**：什么已交付、什么在途、什么被推迟。三份姊妹文档承载其它维度——[`CHANGELOG.md`](CHANGELOG.md) 是**带日期的历史**（各项何时落地，附 commit 锚点），[`overview-plan.md`](overview-plan.md) 是**per-stage 实现计划**（各项怎么造），[`deferred-backlog.md`](deferred-backlog.md) 是**可选跟进项 + 未来特性的登记处**。
 
 ## Shipped / 已交付
 
@@ -16,7 +16,7 @@ Where the product is and what's next, in present tense. This is the **milestone 
 
 | Milestone | What it delivers | Stage | Since | Detail |
 |---|---|---|---|---|
-| Faithful adapter (v1) | forked reducer + `_meta` enrichment + reference helper + drift guard + `bunx` | 0–3, 8 | 2026-06 | [`plan.md`](plan.md), [`enrichment-encoding.md`](enrichment-encoding.md) |
+| Faithful adapter (v1) | forked reducer + `_meta` enrichment + reference helper + drift guard + `bunx` | 0–3, 8 | 2026-06 | [`overview-plan.md`](overview-plan.md), [`enrichment-encoding.md`](enrichment-encoding.md) |
 | Structured content | per-tool `tool_use_result` under `_meta` + native ACP ContentBlocks (image/resource/console) | 3.1/3.2 | 2026-06→07 | [`structured-content/as-built.md`](structured-content/as-built.md) |
 | Subagent transparency | Task subagent inner-call tagging + `task_notification` | gap-5 | 2026-06 | [`CHANGELOG.md`](CHANGELOG.md) |
 | Rewind / fork-by-message | `session/fork`, fork-at-message, `session/load` replay, in-place rewind | gap-8 | 2026-06-26 | [`rewind-fork/as-built.md`](rewind-fork/as-built.md) |

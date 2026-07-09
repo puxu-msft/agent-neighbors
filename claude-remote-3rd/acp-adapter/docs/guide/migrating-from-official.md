@@ -4,7 +4,7 @@
 
 ## It's a drop-in fork over the same ACP contract / 它是同一 ACP 契约上的即插即用 fork
 
-This adapter is a **fork of the stock mapping core**, not a wrapper — it re-maps from the SDK message stream itself (wrapping can't fix native fields like the gated cost; see [`docs/design.md`](../design.md) Form A + [ADR-0001](../adr/0001-fork-mapping-core.md) "fork the mapping core"). Crucially it speaks the **same stdio ACP contract** as the official adapter: a `claude-agent-acp`-compatible executable the editor configures as its Claude agent. / 本适配器是**官方映射内核的 fork**、不是包装器——它直接从 SDK 消息流重新映射（包装修不了被门控的成本这类原生字段；见 [`docs/design.md`](../design.md) 的 Form A 与 [ADR-0001](../adr/)「fork the mapping core」）。关键是它说的是与官方适配器**相同的 stdio ACP 契约**：一个 `claude-agent-acp`-兼容的可执行文件，编辑器把它配成 Claude agent。
+This adapter is a **fork of the stock mapping core**, not a wrapper — it re-maps from the SDK message stream itself (wrapping can't fix native fields like the gated cost; see [`docs/overview-design.md`](../overview-design.md) Form A + [ADR-0001](../adr/0001-fork-mapping-core.md) "fork the mapping core"). Crucially it speaks the **same stdio ACP contract** as the official adapter: a `claude-agent-acp`-compatible executable the editor configures as its Claude agent. / 本适配器是**官方映射内核的 fork**、不是包装器——它直接从 SDK 消息流重新映射（包装修不了被门控的成本这类原生字段；见 [`docs/overview-design.md`](../overview-design.md) 的 Form A 与 [ADR-0001](../adr/)「fork the mapping core」）。关键是它说的是与官方适配器**相同的 stdio ACP 契约**：一个 `claude-agent-acp`-兼容的可执行文件，编辑器把它配成 Claude agent。
 
 **A neutral ACP client needs zero changes.** Every standard ACP field is correct on its own; all Claude-specific extras live only under `_meta.claudeCode` and the `_claude/event` notification. A client that strips all `_meta` still gets coherent, complete ACP — this is a hard invariant, proven by `test/neutral-compat.test.ts` (every fixture frame stays valid standard ACP with `_meta` removed). So migrating is just pointing your editor at a different command. / **中立 ACP 客户端零改动。** 每个标准 ACP 字段自身都是对的；所有 Claude 专有额外信息只存放在 `_meta.claudeCode` 与 `_claude/event` 通知之下。把所有 `_meta` 剥光的客户端仍得到自洽、完整的 ACP——这是硬不变量，由 `test/neutral-compat.test.ts` 证明。所以迁移只是把编辑器指向另一条命令。
 
@@ -79,7 +79,7 @@ The official adapter is **Apache-2.0**, so forking/extending it is clean — res
 
 ## See also / 另见
 
-- **Authoritative:** [`docs/official-adapter-analysis.md`](../official-adapter-analysis.md) (what the stock adapter maps & drops, per-class) + [`docs/design.md`](../design.md) (Form A — the fork rationale). / **权威：** 官方适配器分析（逐类映射与丢弃）+ design.md（Form A——fork 原理）。
+- **Authoritative:** [`docs/official-adapter-analysis.md`](../official-adapter-analysis.md) (what the stock adapter maps & drops, per-class) + [`docs/overview-design.md`](../overview-design.md) (Form A — the fork rationale). / **权威：** 官方适配器分析（逐类映射与丢弃）+ design.md（Form A——fork 原理）。
 - [Capabilities](capabilities.md) — the `_meta.claudeCode` extras + the reference helper. / `_meta.claudeCode` 扩展 + 参考辅助库。
 - [Getting started](getting-started.md) — install + wire an editor + first turn. / 安装 + 接编辑器 + 第一轮。
 - [Configuration reference](configuration.md) — every `CLAUDE_ACP_*` var. / 每个 `CLAUDE_ACP_*` 变量。

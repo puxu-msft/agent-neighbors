@@ -1,5 +1,9 @@
 # claude-acp — gap-8: session rewind / fork-by-message
 
+> **Docs in this feature / 本特性文档台账:** this `as-built.md` is the current authority. Frozen review snapshots (historical): [`review-adversarial-1.md`](review-adversarial-1.md) · [`review-adversarial-2.md`](review-adversarial-2.md) · [`review-consensus-3.md`](review-consensus-3.md). Role convention: [`../README.md`](../README.md).
+>
+> **本特性文档台账：** 本 `as-built.md` 是当前权威。冻结的复审快照（历史）：[`review-adversarial-1.md`](review-adversarial-1.md) · [`review-adversarial-2.md`](review-adversarial-2.md) · [`review-consensus-3.md`](review-consensus-3.md)。角色约定见 [`../README.md`](../README.md)。
+
 > 文档约定：本文「英文一段 + 中文一段」交叉双语撰写(用户母语为中文)。代码标识符、类型名、方法名保持英文半角原样。
 
 > **Status: SHIPPED** (v1.1 gap 8) — fork-to-new (whole + by-message), loadSession history replay,

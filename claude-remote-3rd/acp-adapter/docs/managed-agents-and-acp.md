@@ -110,7 +110,7 @@ lands exactly on ACP's `end_turn`.)
 ## Why this matters for `claude-acp` — a third backend, and the full local stack
 
 This project's value prop is **fidelity + operator-grade enrichment** over the lossy official adapter
-(see [`design.md`](design.md), [`official-adapter-analysis.md`](official-adapter-analysis.md)). Managed
+(see [`overview-design.md`](overview-design.md), [`official-adapter-analysis.md`](official-adapter-analysis.md)). Managed
 Agents opens two new directions:
 
 ### Form C — MA-backed ACP agent (hosted execution)
@@ -173,7 +173,7 @@ Agents; last-mile Claude-internal depth → stream-json.** Permission-gating is 
 - [`../../managed-agents-api/`](../../managed-agents-api/) — working local MA backend (official-SDK
   validated) + [`reverse-engineering/managed-agents-third-party-server.md`](../../managed-agents-api/reverse-engineering/managed-agents-third-party-server.md)
   (the four third-party-server roles; MA endpoints/events/auth).
-- [`design.md`](design.md) — the Form A / Form B / hybrid framing this extends with Form C.
+- [`overview-design.md`](overview-design.md) — the Form A / Form B / hybrid framing this extends with Form C.
 - MA wire source of truth: `refs/claude-code-2.1.175/managed-agents-docs/MA-*.md` (local-only).
 
 > Both moving targets: ACP is `protocol/v1`; the MA wire is beta and version-drifting. Re-verify

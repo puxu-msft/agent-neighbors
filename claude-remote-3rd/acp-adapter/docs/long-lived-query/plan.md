@@ -1,5 +1,9 @@
 # claude-acp — long-lived per-session query + rich id index
 
+> **Docs in this feature / 本特性文档台账:** current authority = [`phase-c-cutover.md`](phase-c-cutover.md) (as-built cutover: design + as-built + review log) and this `plan.md` (plan-of-record). Frozen snapshots (historical): [`plan-draft.md`](plan-draft.md) (superseded original draft), the three review rounds [`review-adversarial-1.md`](review-adversarial-1.md) · [`review-adversarial-2.md`](review-adversarial-2.md) · [`review-consensus-3.md`](review-consensus-3.md), and [`kickoff.md`](kickoff.md). Role convention: [`../README.md`](../README.md).
+>
+> **本特性文档台账：** 当前权威 = [`phase-c-cutover.md`](phase-c-cutover.md)（as-built 切换：设计 + 竣工 + 复审日志）与本 `plan.md`（plan-of-record）。冻结快照（历史）：[`plan-draft.md`](plan-draft.md)（被取代的原始草稿）、三轮复审 [`review-adversarial-1.md`](review-adversarial-1.md) · [`review-adversarial-2.md`](review-adversarial-2.md) · [`review-consensus-3.md`](review-consensus-3.md)、以及 [`kickoff.md`](kickoff.md)。角色约定见 [`../README.md`](../README.md)。
+
 > 文档约定：英文一段 + 中文一段交叉双语(用户母语中文)。代码标识符、类型名、方法名保持英文半角。
 
 ## Context / 背景

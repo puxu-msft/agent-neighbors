@@ -20,9 +20,9 @@ The official adapter is a *lowest-common-denominator* translator (see [`docs/off
 - 它经 `pathToClaudeCodeExecutable: $CLAUDE_CODE_EXECUTABLE ?? claudeCliPath()` 拉起二进制 → 一个 **stream-json shim** 可以垫在它下面；
 - 它把内部件当库导出（`runAcp`、`ClaudeAcpAgent`、`toAcpNotifications`），还有 `emitRawSDKMessages` 逃生口 + `_meta.claudeCode.options` 透传 → 一条 **fork/扩展** 路径很干净。
 
-See [`docs/design.md`](docs/design.md) for the two delivery forms (A: drop-in enriched agent / B: invisible `CLAUDE_CODE_EXECUTABLE` shim) and the recommended hybrid.
+See [`docs/overview-design.md`](docs/overview-design.md) for the two delivery forms (A: drop-in enriched agent / B: invisible `CLAUDE_CODE_EXECUTABLE` shim) and the recommended hybrid.
 
-两种交付形态（A：即插即用的增强智能体/B：隐形的 `CLAUDE_CODE_EXECUTABLE` shim）以及推荐的混合方案见 [`docs/design.md`](docs/design.md)。
+两种交付形态（A：即插即用的增强智能体/B：隐形的 `CLAUDE_CODE_EXECUTABLE` shim）以及推荐的混合方案见 [`docs/overview-design.md`](docs/overview-design.md)。
 
 ## Foundations (referenced, not duplicated) / 基础素材（引用，不重复）
 
@@ -48,14 +48,15 @@ Reference material (local-only, git-ignored): the official adapter source in `..
 docs/                            cross-cutting living docs (present tense):
   ROADMAP.md                     milestone status — what shipped, what's next
   CHANGELOG.md                   dated delivery timeline (which milestone/phase landed when, + commits)
-  plan.md                        multi-stage implementation plan — the per-stage "how"
+  overview-plan.md               overall multi-stage implementation plan — the per-stage "how"
   deferred-backlog.md            optional follow-ups + future features + deferred sub-items
-  spec.md · design.md            overall spec + the A/B/C delivery-forms design
+  overview-spec.md               overall product spec (what/why); overview-design.md = A/B/C forms design
   official-adapter-analysis.md   what the stock adapter maps & drops (the baseline we beat)
   enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
   meta-schema-reference.md       the _meta.claudeCode payload contract
   managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend, Form C) analysis
   implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
+  README.md                      docs conventions (roles · naming · ledger · archive)
   adr/                           architecture decision records (0001 = fork the mapping core)
   guide/                         categorized user guide (agent/server · backends · features · config)
   <feature>/                     per-feature cluster — design · plan · kickoff · spec · as-built · review:
@@ -293,9 +294,9 @@ bun run lint
 bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
 ```
 
-What the adapter implements is described section by section above; the milestone status is in [`docs/ROADMAP.md`](docs/ROADMAP.md), the dated delivery history in [`docs/CHANGELOG.md`](docs/CHANGELOG.md), and the per-stage implementation plan in [`docs/plan.md`](docs/plan.md). The mapping core is a deterministic SDK-message→ACP reducer, pinned to a `claude` build and covered by the golden-fixture suite (see *Neutral-client compatibility & drift* above).
+What the adapter implements is described section by section above; the milestone status is in [`docs/ROADMAP.md`](docs/ROADMAP.md), the dated delivery history in [`docs/CHANGELOG.md`](docs/CHANGELOG.md), and the per-stage implementation plan in [`docs/overview-plan.md`](docs/overview-plan.md). The mapping core is a deterministic SDK-message→ACP reducer, pinned to a `claude` build and covered by the golden-fixture suite (see *Neutral-client compatibility & drift* above).
 
-适配器实现了什么由上文逐节描述；里程碑状态见 [`docs/ROADMAP.md`](docs/ROADMAP.md)，带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)，per-stage 实现计划见 [`docs/plan.md`](docs/plan.md)。映射内核是一个确定性的 SDK-message→ACP reducer，钉在某个 `claude` 构建上、由 golden-fixture 套件覆盖（见上文*中立客户端兼容性与漂移*）。
+适配器实现了什么由上文逐节描述；里程碑状态见 [`docs/ROADMAP.md`](docs/ROADMAP.md)，带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)，per-stage 实现计划见 [`docs/overview-plan.md`](docs/overview-plan.md)。映射内核是一个确定性的 SDK-message→ACP reducer，钉在某个 `claude` 构建上、由 golden-fixture 套件覆盖（见上文*中立客户端兼容性与漂移*）。
 
 ### Known limitations & parity deltas / 已知限制与 parity 差异
 
