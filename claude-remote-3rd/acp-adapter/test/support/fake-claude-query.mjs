@@ -15,8 +15,14 @@
 // Prompt directives (the driving test picks behavior by prompt text):
 //   "USE_TOOL"  → declare one Write tool_use + ask permission; on the control_response, emit the
 //                 tool_result (echoing allow/deny) then result end_turn.
+//   "HANG"      → stream one assistant chunk then STAY OPEN (never self-settle) — a deterministic
+//                 in-flight window whose ONLY exit is an interrupt. Lets a test drive a real
+//                 mid-turn cancel over the wire without racing a permission gate (absorbs
+//                 dc-smoke's cancel deterministically).
 //   anything    → plain assistant text (default "READY") + result end_turn.
-// An inbound `control_request{subtype:interrupt}` → result stop_reason "cancelled".
+// An inbound `control_request{subtype:interrupt}` → result stop_reason "cancelled" PLUS a trailing
+// `system:session_state_changed{state:idle}` — the real SDK emits both after an interrupt, and the
+// consumer settles the cancelled turn at that idle (else it waits out the 30s force-cancel backstop).
 //
 // Env knobs (optional, for assertions): FAKE_QUERY_TEXT (assistant text, default "READY"),
 // FAKE_QUERY_MODEL (default "claude-opus-4-8").
@@ -35,7 +41,12 @@ function assistantText(uuid, text) {
     type: "assistant",
     parent_tool_use_id: null,
     uuid: "a_" + uuid,
-    message: { id: "msg_" + uuid, role: "assistant", model: MODEL, content: [{ type: "text", text }] },
+    message: {
+      id: "msg_" + uuid,
+      role: "assistant",
+      model: MODEL,
+      content: [{ type: "text", text }],
+    },
   });
 }
 function settle(uuid, result) {
@@ -64,14 +75,41 @@ rl.on("line", (line) => {
     // Unblock initializationResult() — request_id MUST match the one the SDK sent.
     W({
       type: "control_response",
-      response: { subtype: "success", request_id: msg.request_id, response: { commands: [], output_style: "default", models: [] } },
+      response: {
+        subtype: "success",
+        request_id: msg.request_id,
+        response: { commands: [], output_style: "default", models: [] },
+      },
     });
-    W({ type: "system", subtype: "init", session_id: "fake-query-sess", cwd: process.cwd(), tools: [], claude_code_version: "9.9.9" });
+    W({
+      type: "system",
+      subtype: "init",
+      session_id: "fake-query-sess",
+      cwd: process.cwd(),
+      tools: [],
+      claude_code_version: "9.9.9",
+    });
     return;
   }
 
   if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
-    W({ type: "result", subtype: "success", is_error: false, result: "interrupted", stop_reason: "cancelled", usage: {} });
+    W({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "interrupted",
+      stop_reason: "cancelled",
+      usage: {},
+    });
+    // The real SDK emits a trailing idle after the interrupt's terminal result; the consumer
+    // settles the cancelled turn AT that idle (its own result is dropped at the settle gate).
+    // Without it a HANG turn would settle only via the 30s force-cancel backstop.
+    W({
+      type: "system",
+      subtype: "session_state_changed",
+      state: "idle",
+      session_id: "fake-query-sess",
+    });
     return;
   }
 
@@ -84,7 +122,17 @@ rl.on("line", (line) => {
     const behavior = msg?.response?.response?.behavior ?? "allow";
     W({
       type: "user",
-      message: { role: "user", content: [{ type: "tool_result", tool_use_id: a.toolUseId, content: [{ type: "text", text: `confirmed:${behavior}` }], is_error: behavior === "deny" }] },
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: a.toolUseId,
+            content: [{ type: "text", text: `confirmed:${behavior}` }],
+            is_error: behavior === "deny",
+          },
+        ],
+      },
     });
     settle(a.uuid, `tool:${behavior}`);
     return;
@@ -100,9 +148,31 @@ rl.on("line", (line) => {
       const toolUseId = "tool_" + uuid;
       const requestId = "req_" + uuid;
       const input = { file_path: "/tmp/fake.txt", content: "ok" };
-      W({ type: "assistant", parent_tool_use_id: null, uuid: "a_" + uuid, message: { id: "msg_" + uuid, role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolUseId, name: "Write", input }] } });
-      W({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", tool_name: "Write", input, tool_use_id: toolUseId } });
+      W({
+        type: "assistant",
+        parent_tool_use_id: null,
+        uuid: "a_" + uuid,
+        message: {
+          id: "msg_" + uuid,
+          role: "assistant",
+          model: MODEL,
+          content: [{ type: "tool_use", id: toolUseId, name: "Write", input }],
+        },
+      });
+      W({
+        type: "control_request",
+        request_id: requestId,
+        request: { subtype: "can_use_tool", tool_name: "Write", input, tool_use_id: toolUseId },
+      });
       awaiting.set(requestId, { toolUseId, uuid }); // block until the host answers
+      return;
+    }
+
+    if (text.includes("HANG")) {
+      // Stream one assistant chunk so the turn is visibly in-flight, then STAY OPEN — no
+      // settle. The only exit is the interrupt branch above, which is what makes a cancel
+      // over the wire a non-vacuous, deterministic proof (a HANG turn NEVER self-settles).
+      assistantText(uuid, TEXT);
       return;
     }
 
@@ -114,6 +184,7 @@ rl.on("line", (line) => {
 function extractText(message) {
   const c = message?.content;
   if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((b) => (typeof b === "string" ? b : (b?.text ?? ""))).join(" ");
+  if (Array.isArray(c))
+    return c.map((b) => (typeof b === "string" ? b : (b?.text ?? ""))).join(" ");
   return "";
 }

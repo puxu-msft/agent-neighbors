@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { TestAcpClient } from "./acp-client.ts";
@@ -9,14 +12,22 @@ import { TestAcpClient } from "./acp-client.ts";
 // stages still give fast dev-loop feedback:
 //
 //   Stage 1 (FREE, always)      — boot + handshake + stdout-pollution guard. No turn, no claude.
-//   Stage 2 (FREE, always)      — a full TURN through the real spawned process + real ACP wire,
+//   Stage 2 (FREE, always)      — full TURNS through the real spawned process + real ACP wire,
 //                                 with test/support/fake-claude-query.mjs standing in for claude
 //                                 (a deterministic stream-json oracle pointed at via the
-//                                 CLAUDE_CODE_EXECUTABLE escape hatch). This closes the gap that
-//                                 smoke (init-only), dc-smoke (no wire), and transport-parity
-//                                 (fake SDK) each left open: no single test drove a turn through a
-//                                 real spawned index.ts over the real stdio wire.
-//   Stage 3 (BILLED, opt-in)    — one real-claude turn for inference realism. Runs only under
+//                                 CLAUDE_CODE_EXECUTABLE escape hatch): a text turn, a tool turn,
+//                                 a mid-turn CANCEL (absorbs dc-smoke's cancel), and the
+//                                 CLAUDE_ACP_SHIM=on hybrid tap over a faked turn (absorbs
+//                                 shim-e2e's unique "the tap doesn't corrupt a real query() turn"
+//                                 value for free). This closes the gap that smoke (init-only),
+//                                 dc-smoke (no wire), and transport-parity (fake SDK) each left
+//                                 open: no single test drove a turn through a real spawned index.ts
+//                                 over the real stdio wire.
+//   Stage 3 (BILLED, opt-in)    — real-claude turns for inference realism: a text turn (end_turn +
+//                                 usage + session_id RECONCILE via a post-turn fork, absorbing
+//                                 dc-smoke's F2), and real STEERING (tool-steer → steered OR FIFO,
+//                                 absorbing steer-de-gate — a genuine mid-tool-timing
+//                                 nondeterminism a fake cannot reproduce). Runs only under
 //                                 RC_E2E_BILL=1 (spends credits); otherwise skipped, never a
 //                                 silent pass.
 //
@@ -35,6 +46,18 @@ function client(env: Record<string, string | undefined>): TestAcpClient {
   });
   c.start();
   return c;
+}
+
+/** Poll `pred` until true (deterministic turns settle in ms) or throw after `timeoutMs` —
+ *  used to confirm a turn is genuinely in-flight before a mid-turn cancel (non-vacuous). */
+async function waitFor(pred: () => boolean, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (!pred()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("waitFor: condition not met within timeout");
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -107,16 +130,90 @@ describe("Gate A / stage 2 — full turn over the real stdio wire, faked claude 
     expect(c.updates.some((u) => u.sessionUpdate === "tool_call")).toBe(true);
     expect(c.malformedStdoutLines).toEqual([]);
   });
+
+  it("cancels an in-flight turn over the wire: session/cancel → interrupt → cancelled settle", async () => {
+    // Absorbs dc-smoke's cancel deterministically: a HANG turn streams a chunk then STAYS
+    // OPEN (never self-settles), so we have a real in-flight window to cancel — no permission
+    // race. The ONLY path to "cancelled" is the oracle receiving + answering the interrupt,
+    // so stopReason "cancelled" is a non-vacuous proof the interrupt crossed the real wire.
+    await c.initialize();
+    const { sessionId } = await c.newSession({ cwd: "/tmp" });
+    const turn = c.prompt({
+      sessionId,
+      prompt: [{ type: "text", text: "HANG until interrupted" }],
+    });
+    // Only cancel once the turn is genuinely in-flight (the oracle streamed its chunk),
+    // else the cancel could no-op before the turn started (a vacuous green).
+    await waitFor(() => c.updates.some((u) => u.sessionUpdate === "agent_message_chunk"));
+    c.notify("session/cancel", { sessionId });
+    const res = await turn;
+    expect(res.stopReason).toBe("cancelled");
+    expect(c.malformedStdoutLines).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
-// Stage 3 — one REAL-claude turn (BILLED, opt-in). Confirms the same wire against real inference.
-// Skipped unless RC_E2E_BILL=1 (spends credits); a skip is loud, never a silent pass. Needs a
-// logged-in claude resolvable by bun (its global cache) or CLAUDE_CODE_EXECUTABLE set.
+// Stage 2 (shim) — the CLAUDE_ACP_SHIM=on hybrid tap over a faked turn (FREE). Absorbs
+// shim-e2e's UNIQUE value — that interposing the below-SDK tap does not corrupt the turn —
+// without real claude: the SDK spawns the oracle THROUGH our spawnClaudeCodeProcess seam
+// (pathToClaudeCodeExecutable=oracle → `bun <oracle>` as the child command), the taps mirror
+// its below-SDK stream-json wire into the JSONL sink, and the turn still completes end_turn.
+// ---------------------------------------------------------------------------
+describe("Gate A / stage 2 — shim-on hybrid tap over a faked turn (free)", () => {
+  let c: TestAcpClient;
+  let outDir: string;
+  let outFile: string;
+  beforeEach(() => {
+    // A 0700 temp dir (mkdtemp) — the JSONL sink REFUSES a group/other-writable parent,
+    // so a bare /tmp (1777) would be rejected at factory construction.
+    outDir = mkdtempSync(join(tmpdir(), "gatea-shim-"));
+    outFile = join(outDir, "capture.jsonl");
+    c = client({
+      CLAUDE_CODE_EXECUTABLE: FAKE_QUERY, // SDK spawns the oracle...
+      CLAUDE_ACP_SHIM: "on", // ...THROUGH the hybrid tap
+      CLAUDE_ACP_SHIM_CAPTURE: "frames",
+      CLAUDE_ACP_SHIM_OUT: outFile,
+      CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "test-gatea-s2-shim",
+    });
+  });
+  afterEach(async () => {
+    await c.close();
+    rmSync(outDir, { recursive: true, force: true });
+  });
+
+  it("taps the below-SDK wire without corrupting the turn: end_turn + anchor frame captured", async () => {
+    await c.initialize();
+    const { sessionId } = await c.newSession({ cwd: "/tmp" });
+    const res = await c.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
+    // (b) FIDELITY — interposing the tap did not corrupt the wire / break teardown.
+    expect(res.stopReason).toBe("end_turn");
+    expect(c.malformedStdoutLines).toEqual([]);
+    // (a) WIRING — the sink is an INDEPENDENT oracle: below-SDK frames the oracle itself
+    // emitted, read straight off disk (synchronous O_APPEND writes, durable by end_turn),
+    // never a value this test produced. Anchor on a frame that ALWAYS appears: the SDK→oracle
+    // `control_request` handshake (in) OR the oracle→SDK `system:init` (out). No count
+    // assertion. (Deliberately NOT hook_* — config-dependent, per shim-e2e.)
+    const records = readFileSync(outFile, "utf8")
+      .split("\n")
+      .filter((l) => l.trim() !== "")
+      .map((l) => JSON.parse(l) as { frameType?: string; frameSubtype?: string });
+    expect(records.length).toBeGreaterThan(0);
+    const sawControlRequest = records.some((r) => r.frameType === "control_request");
+    const sawSystemInit = records.some(
+      (r) => r.frameType === "system" && r.frameSubtype === "init",
+    );
+    expect(sawControlRequest || sawSystemInit).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stage 3 — REAL-claude turns (BILLED, opt-in). Confirms the same wire against real
+// inference. Skipped unless RC_E2E_BILL=1 (spends credits); a skip is loud, never a silent
+// pass. Needs a logged-in claude resolvable by bun (its global cache) or CLAUDE_CODE_EXECUTABLE.
 // ---------------------------------------------------------------------------
 describe("Gate A / stage 3 — real claude turn (billed, RC_E2E_BILL=1)", () => {
   it.skipIf(!BILL)(
-    "drives a real turn to end_turn with nonzero usage",
+    "drives a real turn to end_turn with nonzero usage + session_id reconcile (post-turn fork)",
     async () => {
       const c = client({ CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "test-gatea-s3-billed" });
       try {
@@ -132,10 +229,75 @@ describe("Gate A / stage 3 — real claude turn (billed, RC_E2E_BILL=1)", () => 
         const usage = res.usage as { totalTokens?: number } | undefined;
         expect((usage?.totalTokens ?? 0) > 0).toBe(true);
         expect(c.malformedStdoutLines).toEqual([]);
+        // RECONCILE (absorbs dc-smoke F2): fork the session AFTER the first prompt. The fork
+        // reads the SDK-reported session id reconciled DURING the turn; if reconcile never
+        // fired it is undefined and unstable_forkSession throws resourceNotFound. A returned
+        // fork sessionId is thus a non-vacuous, black-box proof the real session_id was
+        // reconciled over the wire (the exact "fork-after-first-prompt" case dc-smoke gated).
+        const fork = await c.request<{ sessionId?: string }>("session/fork", {
+          sessionId,
+          cwd: "/tmp",
+        });
+        expect(typeof fork.sessionId).toBe("string");
+        expect((fork.sessionId ?? "").length > 0).toBe(true);
       } finally {
         await c.close();
       }
     },
     60000,
+  );
+
+  it.skipIf(!BILL)(
+    "drives real steering: a tool-turn steer settles steered OR FIFO (both valid)",
+    async () => {
+      // Absorbs steer-de-gate's real steer (Task 7 / branch A). This GENUINELY needs real
+      // claude: whether a 2nd prompt pushed mid-tool supersedes turn-1 (steer) or is
+      // sequenced after it (FIFO) turns on real mid-tool timing a fake cannot reproduce.
+      const c = client({ CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: "test-gatea-s3-steer" });
+      try {
+        await c.initialize();
+        const { sessionId } = await c.newSession({ cwd: "/tmp" });
+        const p1 = c.prompt({
+          sessionId,
+          prompt: [
+            {
+              type: "text",
+              text:
+                "Using the Write tool, create ten files named step1.txt through step10.txt, " +
+                "ONE AT A TIME in order, each containing just its number. Create them one per " +
+                "tool call, do not batch. After each, note progress.",
+            },
+          ],
+        });
+        await new Promise((r) => setTimeout(r, 3000)); // let turn-1 get into tool-use
+        const p2 = c.prompt({
+          sessionId,
+          prompt: [
+            {
+              type: "text",
+              text: "STEER: stop creating files right now. Do not create any more. Reply with only the word APPLE.",
+            },
+          ],
+        });
+        type SteerResp = {
+          stopReason?: string;
+          _meta?: { claudeCode?: { steered?: { steered?: boolean } } };
+        };
+        const [s1, s2] = (await Promise.all([p1, p2])) as [SteerResp, SteerResp];
+        const steered = s1._meta?.claudeCode?.steered?.steered === true;
+        // (steer) turn-1 cancelled+steered, turn-2 end_turn — 1 merged result; OR
+        // (FIFO)  both end_turn — 2 results. BOTH are valid SDK outcomes (steer-de-gate's own
+        // BA-1 nondeterminism tolerance): hard-asserting one branch would be flaky, so accept
+        // either. That real-nondeterminism is exactly why this stays billed, not deterministic.
+        const steerBranch =
+          s1.stopReason === "cancelled" && steered && s2.stopReason === "end_turn";
+        const fifoBranch = s1.stopReason === "end_turn" && s2.stopReason === "end_turn";
+        expect(steerBranch || fifoBranch).toBe(true);
+        expect(c.malformedStdoutLines).toEqual([]);
+      } finally {
+        await c.close();
+      }
+    },
+    120000,
   );
 });
