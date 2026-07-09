@@ -4,9 +4,13 @@
 // 扫描**（Global Constraints / B1 教训）。断言结构 / 量级，不 byte-pin：复现 exp 结论量级（engine 大、
 // .bun 是大头、cli.js ~18MB、字节码是最大单块）。独立 oracle 复核 sum ≈ fileSize（不靠被测 breakdown 自证）。
 import { test, expect } from 'bun:test'
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { readBinary, defaultBinary } from '../lib/bun-binary.mjs'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { computeLayout } from '../lib/layout.mjs'
+import { runLayout } from '../cli.mjs'
 
 const MB = 1024 * 1024
 
@@ -69,4 +73,40 @@ test('computeLayout：module-graph 精确边界分解 .bun + ELF section，各�
   // 占比之和 ≈ 100%
   const pctSum = Object.values(bd).reduce((a, v) => a + v.pct, 0)
   expect(Math.abs(pctSum - 100)).toBeLessThan(1)
+}, 30_000)
+
+// A7 — runLayout CLI 层烟测：上面测的是纯函数 computeLayout；runLayout 是薄 wrapper（computeLayout +
+// outdirName 命名 + 写盘 layout.json），无烟测则「computeLayout 对但 runLayout 接线/写盘坏了」不被发现。
+// 跑 runLayout 到临时 outdir（mkdtempSync），断言 layout.json 写出、可解析、含 breakdown/engine/fileSize
+// 等关键字段、breakdown 各项之和 ≈ fileSize。用真活二进制（纯读取，绝不执行）。afterAll 自清临时目录。
+test('runLayout：写 layout.json 到 outdir、可解析、含关键字段、breakdown 各项和 ≈ fileSize', () => {
+  const bin = defaultBinary()
+  const out = mkdtempSync(join(tmpdir(), 'unbun-layout-out-'))
+  try {
+    const { outdir, layout } = runLayout({ bin, outdir: out })
+    expect(outdir).toBe(out)
+
+    // layout.json 落盘、可解析、内容 === 返回值（写盘接线自洽）
+    const layoutPath = join(out, 'layout.json')
+    expect(existsSync(layoutPath)).toBe(true)
+    const onDisk = JSON.parse(readFileSync(layoutPath, 'utf8'))
+    expect(onDisk).toEqual(layout)
+
+    // 关键字段齐全、类型合理
+    expect(typeof onDisk.fileSize).toBe('number')
+    expect(onDisk.fileSize).toBeGreaterThan(100 * MB)
+    expect(typeof onDisk.engine).toBe('number')
+    expect(onDisk.engine).toBeGreaterThan(0)
+    expect(onDisk.breakdown).toBeTruthy()
+    for (const k of ['engine', 'bunAppJs', 'bunAssets', 'bunBytecodeAndMeta', 'otherSections']) {
+      expect(typeof onDisk.breakdown[k].bytes).toBe('number')
+      expect(typeof onDisk.breakdown[k].pct).toBe('number')
+    }
+
+    // breakdown 各项之和 ≈ fileSize（±段对齐余量，容 5%）
+    const sum = Object.values(onDisk.breakdown).reduce((a, v) => a + v.bytes, 0)
+    expect(Math.abs(sum - onDisk.fileSize)).toBeLessThan(onDisk.fileSize * 0.05)
+  } finally {
+    rmSync(out, { recursive: true, force: true }) // 只清自建临时目录，绝不碰共享 refs/
+  }
 }, 30_000)

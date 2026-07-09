@@ -28,14 +28,15 @@ beforeAll(() => {
   app = extractApp(defaultBinary()).app
 })
 
-test('split：写 per-module 文件 + index.json（count 自洽、文件都在、可重解析、esm+cjs 皆有）', () => {
+test('split：写 per-module 文件 + index.json（count 自洽、文件都在、可重解析、esm+cjs 皆有）', async () => {
   // 走「已提取 app.js 输入」分支：把缓存 app 写进临时 app.js，split 直接读它（免二进制再读 257MB）。
   const srcDir = tmp('unbun-split-src-')
   const appJs = join(srcDir, 'app.js')
   writeFileSync(appJs, app)
   const out = tmp('unbun-split-out-')
 
-  const { outdir, index } = runSplit({ input: appJs, outdir: out })
+  // runSplit 现为 async（P5 并发写盘）：必须 await，否则拿到 Promise、断言假绿/竞态。
+  const { outdir, index } = await runSplit({ input: appJs, outdir: out })
   expect(outdir).toBe(out)
 
   // index.json 落盘内容 === 返回值（自洽）

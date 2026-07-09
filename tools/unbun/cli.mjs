@@ -7,6 +7,7 @@ import {
   writeFileSync, readFileSync, mkdirSync, existsSync, openSync, closeSync,
   statSync, chmodSync, rmSync, mkdtempSync,
 } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, basename } from 'node:path'
@@ -95,10 +96,13 @@ export function runExtract({ bin, outdir } = {}) {
 // split 核心：拿 app bundle（二进制走 extractApp，或直接读已提取的 app.js）→ 按模块 wrapper 切分
 // → 逐模块写 `NNNNN-<handle>.js`（seq 左补零 5 位，文件名带 seq 前缀天然唯一）+ 汇总 `index.json`。
 // 输入判别：argv[3] 缺省 → defaultBinary()（二进制）；以 `.js` 结尾 → readFileSync 当 app.js 直接读。
-// 6000+ 文件同步写盘，默认落共享 gitignored `refs/<name>/modules/`（不写进被 git 追踪处）。
+// 6000+ 文件写盘走**分批并发异步写**（P5）：逐个同步 writeFileSync 串行 ~256ms，改 fs.promises.writeFile
+// + Promise.all 后 IO 重叠、显著更快。分批（每批 512）避免 6000+ 并发 open 撞系统 fd 上限（ulimit -n 常
+// 1024）。任一批任一写失败 → Promise.all reject → 传播出去（fail-loud，不吞）。runSplit 因此为 async，
+// 调用点（dispatch case 'split' / 测试）须 await（否则漏 await 竞态、假绿）。
 // 测试可传 { app, version } 复用缓存、免重复读 257MB 二进制。stderr 打印进度，不污染 stdout。
 // 返回 { outdir, index } 便于测试断言与后续子命令消费。
-export function runSplit({ input, outdir, app, version } = {}) {
+export async function runSplit({ input, outdir, app, version } = {}) {
   if (app == null) {
     input = input || defaultBinary()
     if (input.endsWith('.js')) {
@@ -124,12 +128,13 @@ export function runSplit({ input, outdir, app, version } = {}) {
   // seq 前缀补零宽度：≥5 位（Claude ~6000 模块恒 5 位），任意大 SFX 按 count 加宽，保 lexical 排序不塌。
   const pad = Math.max(5, String(Math.max(0, modules.length - 1)).length)
   const indexModules = []
+  const writes = [] // [path, data] 对：先全量算出，再分批并发写盘（IO 与元数据构建解耦）
   for (const m of modules) {
     // 文件名 = NNNNN-<handle>.js。seq 前缀已天然唯一（不同 seq 同 minified 名不撞）；
     // handle 罕见含文件系统非法字符 → sanitize 成 `_`（仅影响文件名，index.handle 仍存原名）。
     const safeHandle = m.handle.replace(/[^A-Za-z0-9._$-]/g, '_')
     const file = `${String(m.seq).padStart(pad, '0')}-${safeHandle}.js`
-    writeFileSync(join(outdir, file), app.slice(m.start, m.end)) // 该模块源 `X=<helper>(…)`
+    writes.push([join(outdir, file), app.slice(m.start, m.end)]) // 该模块源 `X=<helper>(…)`
     indexModules.push({
       seq: m.seq,
       handle: m.handle,
@@ -142,9 +147,16 @@ export function runSplit({ input, outdir, app, version } = {}) {
     })
   }
 
+  // 分批并发写：每批 ≤512 个并发 writeFile，批间串行 await，控住并发 fd 数、防 EMFILE。
+  const BATCH = 512
+  for (let i = 0; i < writes.length; i += BATCH) {
+    const batch = writes.slice(i, i + BATCH)
+    await Promise.all(batch.map(([p, data]) => writeFile(p, data)))
+  }
+
   const index = { version: version || 'app', helpers, count: modules.length, modules: indexModules }
   const indexPath = join(outdir, 'index.json')
-  writeFileSync(indexPath, JSON.stringify(index, null, 2) + '\n')
+  await writeFile(indexPath, JSON.stringify(index, null, 2) + '\n')
 
   const esm = modules.filter((m) => m.kind === 'esm').length
   const cjs = modules.filter((m) => m.kind === 'cjs').length
@@ -464,7 +476,8 @@ export function runCc(args) {
 }
 
 // 子命令分发：switch(argv[2])。未知命令 → 用法提示 + 非零退出码；占位命令 → 尚未实现提示（退出 0）。
-export function dispatch(argv) {
+// async：split 走并发异步写盘（P5），必须 await 传播其 Promise（漏 await → 竞态/未处理 rejection 假绿）。
+export async function dispatch(argv) {
   const cmd = argv[2]
   switch (cmd) {
     case 'extract':
@@ -473,7 +486,8 @@ export function dispatch(argv) {
       return
     case 'split':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary 二进制 / refs/<name>/modules）。
-      runSplit({ input: argv[3] || undefined, outdir: argv[4] || undefined })
+      // 并发异步写盘（P5）：await 传播 Promise，任一写失败向上抛（fail-loud）。
+      await runSplit({ input: argv[3] || undefined, outdir: argv[4] || undefined })
       return
     case 'assets':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary / refs/<name>/assets）。
@@ -519,4 +533,10 @@ export function dispatch(argv) {
   }
 }
 
-if (import.meta.main) dispatch(process.argv)
+// dispatch 现为 async（split 并发写盘）。顶层 await 其 Promise：任一子命令抛错 → 打印 + 非零退出（fail-loud）。
+if (import.meta.main) {
+  dispatch(process.argv).catch((err) => {
+    console.error(err?.stack || String(err))
+    process.exit(1)
+  })
+}
