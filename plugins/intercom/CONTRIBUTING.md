@@ -28,7 +28,8 @@ npm run test:node        # 兼容：node --test（含覆盖率）
 - TDD：先写失败用例（RED）→ 最小实现（GREEN）→ 重构。
 - 纯逻辑抽成可注入参数的纯函数（如 `formatAge`/`broadcastWaitSeconds`/`shortRef`），便于确定性测试。
 - 每个会话/进程态用临时目录隔离（见 `tests/helpers.mjs`、各 `beforeEach`）。
-- **改全局 env 的测试务必恢复基线**（不只是 `delete`）：`STORAGE_BACKEND`/`INTERCOM_PROJECT_DIR`/`CLAUDE_CONFIG_DIR` 等改动须在 `after`/`finally` 恢复到**确定基线**（如 `STORAGE_BACKEND = 'fs'`），**不能只 `delete`**——`delete` 后落到的是代码默认值，而默认值一旦翻转（如 fs→redis）会让后续用例连错后端。原因见下「两 runner 的隔离模型」。
+- **`aliveState`/liveness 类测试须设干净临时 `CLAUDE_CONFIG_DIR` + `INTERCOM_PROJECT_DIR`**：`tests/helpers.mjs` 的 `registerActive`/`localPidLiveness` 在 `CLAUDE_CONFIG_DIR` 未设时会读真实 `~/.claude/sessions` → 误读宿主真实会话、活性判定不确定。任何用 `aliveState` 的测试须先隔离这两个 env。
+- **改全局 env 的测试务必恢复基线**（不只是 `delete`）：`STORAGE_BACKEND`/`INTERCOM_PROJECT_DIR`/`CLAUDE_CONFIG_DIR` 等改动须在 `after`/`finally` 恢复到**确定基线**（如 `STORAGE_BACKEND = 'redis'`——Redis 单后端下的唯一值，`tests/_setup.mjs` 已全局强制），**不能只 `delete`**——`delete` 后落到的是代码默认值，默认值一旦翻转会让后续用例连错后端。原因见下「两 runner 的隔离模型」。
 - **两 runner 的隔离模型（都要会、都要绿）**：`node --test` 默认 `--test-isolation=process`，**每测试文件独立子进程** → 跨文件 `process.env` 天然隔离，文件内 `test()` 顺序执行，改 env 不会踩别的文件；`bun test` **单进程**跑所有文件 → 跨文件 `process.env` **共享**，故上一条「恢复基线」纪律**主要为 bun 而立**（node 的进程隔离会掩盖 env 残留，bun 会暴露）。CI 双 runner 矩阵（`test-node` + `test-bun`）都必须绿——两个 runner 都用、都跑，不存在「只用某一个」。
 
 ## 发布

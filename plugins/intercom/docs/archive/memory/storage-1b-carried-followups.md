@@ -7,6 +7,8 @@ metadata:
   originSessionId: e3d32aad-0d8c-4288-90f0-700751906181
 ---
 
+> **【已归档 2026-07-09】现状：landed + 内核已入活文档，故移出活跃召回。** storage 抽象重构（Plan 1B+2/Redis）早已合入 main、follow-up 清空；本记忆仅存的「活内核」（`aliveState` 测试须隔离 `CLAUDE_CONFIG_DIR`、`bun test` 非 `node --test` 的双 runner 隔离模型）**已整合进权威活文档** [`../../../CONTRIBUTING.md` §测试约定](../../../CONTRIBUTING.md)（更完整）。里程碑/STATUS/SHA 仍见下方 roadmap 指针（`../plans/`）。保留正文供溯源；勿据此当作待办。
+
 `neighbors` storage 抽象重构（Plan 1B + Plan 2/Redis，含 Redis 生产收尾）**已完成并合入 main，全部代码 follow-up 已清空**。这是一条**指针**：完整里程碑 / STATUS / 已完成项 / 交付明细（含各 commit SHA）一律见权威 roadmap，不在记忆里复述（按四面路由 [[knowledge-routing-docs-vs-memory]]，项目状态归 docs）：
 - **Plan 2/Redis + 生产收尾（A/B/C/D）**：`plugins/intercom/docs/archive/plans/2026-06-16-storage-abstraction-phase2-redis-roadmap.md`。
 - **Plan 1B**：`plugins/intercom/docs/archive/plans/2026-06-16-storage-abstraction-phase1b-roadmap.md` 的 STATUS 段。

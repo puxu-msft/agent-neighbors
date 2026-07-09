@@ -10,6 +10,7 @@
 - [`messages-centralization-followups.md`](messages-centralization-followups.md) —— 文案集中化（messages.mjs）的历史进度记录（**已完成**；含旧路径 `common/lib/` 与旧工具名 `DESC_LOCK_LIST` 等，当前文案目录真值是 `messages.mjs` 本身）。
 - [`specs/`](specs/) —— 各特性的设计规范（已评审修订）。
 - [`plans/`](plans/) —— 对应的实现计划（TDD 步骤）。
+- [`memory/`](memory/) —— 从跨插件记忆库（`docs/memory/`）归档进来的、**intercom 专属的 landed/过时项目记忆**（其活内核已迁入活文档，仅存溯源；如 [`memory/storage-1b-carried-followups.md`](memory/storage-1b-carried-followups.md) storage 抽象重构，测试隔离内核已入 [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) §测试约定）。
 - **近期重大架构设计 / 决策记录**（顶层 `*.md`）：
   - [`channel-centric-architecture-design.md`](channel-centric-architecture-design.md) —— channel 中心架构完整设计（**已实现**，见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §7a/§8/§10）：三层消息、Redis 单后端、删 idle-rewake/wait/去重/FS、lock 同步等待、reply 消解。
   - [`storage-ports-refactor-design.md`](storage-ports-refactor-design.md) —— 存储层 6 端口重构设计（**已实现**，见 ARCHITECTURE §5）。

@@ -30,4 +30,4 @@ CLAUDE.md 是**权威指令、override 默认行为、每轮常载**——它保
 
 **Why:** 四个面各有所长——docs 是项目事实的真相源、CLAUDE.md 是必守规则的执行力、memory 是经验的召回入口、hook 是屡犯的兜底。错配就失效：硬规则塞进记忆 → 被当「可能不相关」的背景、动手时不 fire；项目状态塞进记忆 → 与文档重复漂移；经验压成 CLAUDE.md 一行指令 → 丢了召回时最值钱的来龙去脉。指针化解「单点定居」与「多处可发现」的张力。
 
-**How to apply:** 保存前先判性质——**是本项目的细节吗？**→ docs（记忆最多留指针）。**是必须始终照做的硬规则吗？**→ CLAUDE.md（跨项目→用户级且需授权，仅本仓库→项目级），记忆留经验背书 + 指针。**是有故事的经验 / 参考事实 / 在途状态吗？**→ 记忆。**这条规则我已反复违反吗？**→ 升级 hook。同一份完整事实绝不两处都写全文，但指针越多越好。例子：纯经验原则 [[review-on-completion]]、[[fix-all-comparison-sites]]；项目状态指针 [[storage-1b-carried-followups]]；写法标准 [[memory-writing-rich-body-terse-index]]。
+**How to apply:** 保存前先判性质——**是本项目的细节吗？**→ docs（记忆最多留指针）。**是必须始终照做的硬规则吗？**→ CLAUDE.md（跨项目→用户级且需授权，仅本仓库→项目级），记忆留经验背书 + 指针。**是有故事的经验 / 参考事实 / 在途状态吗？**→ 记忆。**这条规则我已反复违反吗？**→ 升级 hook。同一份完整事实绝不两处都写全文，但指针越多越好。例子：纯经验原则 [[review-on-completion]]、[[fix-all-comparison-sites]]；项目状态指针 [[channel-self-probe-pending-acceptance]]（landed 的 [[storage-1b-carried-followups]] 已按归属归档进 `plugins/intercom/docs/archive/memory/`）；写法标准 [[memory-writing-rich-body-terse-index]]。

@@ -6,6 +6,7 @@
 - [只认长远正确不认 ROI](long-term-correctness-over-roi.md) — 永远不拿成本/工作量/ROI 劝阻长远正确方向；可读性/一致性是独立目标轴；内部 ROI 更难自查；subagent 默认 ROI 裁定须主动推翻
 - [方向明确就别停下来问](dont-stop-when-direction-clear.md) — 方向明确后别停下来问「做哪个 A/B/C」；只有破坏性操作/真 either-or/上下文不足才停，否则直接做下一项
 - [无冲突就别无效等待](act-when-no-conflict.md) — 核实零重叠/无并发损坏风险=没有冲突=立即行动；别把邻居礼貌性「等我信号」当硬锁；git 有 index.lock 并发 fail-safe；反转先前「我 hold」承诺也没关系
+- [真实后端 billed 已预批准](billed-real-backend-preapproved.md) — 用户长期总是允许用真上游/真后端跑 billed E2E/探针；直接跑不要问，judicious 即可；把已授权动作降级成确认题=错（2026-07-09 SB2 被纠正）
 - [实现在主线+随时核验](main-thread-impl-subagent-verify.md) — 实现自己在主线做（紧控制）+随时拉 subagent 核验（密集独立层）；不必把实现外包；大阶段主线继续，上下文预算自己管
 - [验脚本语法用 node --check 别 await import](syntax-check-not-await-import.md) — await import() 会执行模块顶层副作用（起 server/spawn/写文件）；纯语法校验用 node --check；跑任何脚本前先确认其副作用=共享树里等于动共享资源、跑前必协调；闯祸了精确剔污染+留备份+主动坦白请邻居独立核
 - [JS/TS 尽量用 async/await](prefer-async-await.md) — JS/TS 优先 async/await 语法（非 .then/回调/为避异步而同步 createRequire）；有硬约束迫不可行时显式交用户裁定，别默默用同步替身
@@ -18,6 +19,9 @@
 - [通过/空/干净不自证](pass-null-clean-not-self-validating.md) — 下「失败/通过/无残留」结论前先确认检查真执行到目标（工具真跑没/oracle 验真属性没/扫全域没），否则绿灯是假象
 - [self-consistent 需独立 oracle](self-consistent-needs-independent-oracle.md) — 自己两端共享的假设不能当判据（自测自洽也照绿）；wire/格式判据用独立 oracle；reviewer 修复建议照搬前自验；完整版→skill `intercom-test-discipline`
 - [测行为不测模板文本](tests-behavior-not-template-text.md) — 测试断言行为/结构/接线，绝不对模板文案做全量字节不变断言；真·契约串与「派生产物==源」例外；示例→skill `intercom-test-discipline`
+- [无 redis 验 redis-only 分支：DI-seam 注入 fake pump](test-redis-only-path-without-redis-di-seam.md) — 给工厂加 `opts.makePump` DI seam + 设 `redisEnabled:true` 让 redisOn() 真为 true→fake pump 成唯一交付通道、判别式验 fix；只证接线，RESP3 真 wire 仍需 redis-up CI（ADR-038 standing follow-up）
+- [回退修复验测试非空](revert-fix-to-prove-test-non-vacuous.md) — 验回归/修复测试真兜 bug：把修复回退再跑，仍绿=空测（false confidence）；平台相关时序测试尤其常空；要 revert-red/restore-green 证据，优先确定性白盒 oracle；注释别夸大不复现的失败模式
+- [BLOCKER 也要在真 runtime 验](verify-blocker-on-real-runtime-not-code-reading.md) — 对抗复审 BLOCKER 代码事实全对≠runtime 行为对；acp-adapter 战例：非空「built≠runs」冒烟翻了「裸拷 bundle 必抛 Native-not-found」假前提，因 bun createRequire.resolve 查全局缓存+auto-install（node 不会）；采纳决定架构的 subagent BLOCKER 前用真产物真 runtime 验一遍
 
 ## 记忆 / 文档元纪律
 
@@ -40,7 +44,7 @@
 - [CC 插件运行时依赖加载](cc-plugin-runtime-deps.md) — 裸 ESM import 不走 NODE_PATH(须 createRequire.resolve+import(fileURL) shim)；bun 连 createRequire.resolve 也不认 NODE_PATH→双 runtime 改锚定 PLUGIN_DATA(探测+回落)；CLAUDE_PLUGIN_DATA 到达钩子且按插件共享；MCP 与 SessionStart 并发启动(竞态真,bootstrap 改主动确保者 ensureDepsReady 缺哨兵自己装、不赌钩子赢竞态)；${user_config.RUNTIME} 可用于 command 字段选运行时；bun test 兼容 node:test；钩子零第三方靠 vendor+懒加载
 - [Bun 内置 Redis 客户端削启动](bun-native-redis-client.md) — 短命高频进程(钩子)启动真凶是加载 redis 客户端包(~78-160ms)非 connect(~18ms);Bun 内置 Bun.RedisClient 加载 0ms→每进程 ~96ms→~1ms、PostToolUse ~150-200ms→~40ms;唯一拦路 Bun pub/sub 无 pSubscribe(需者用 @redis/client、仅 server 侧 pump)；RESP3-vs-RESP2 形状以 node-redis 为 oracle 逐一归一(EXISTS 是数字别过度归一);无现成 shim、薄 shim 自写成零内部依赖 vendored 子目录待抽包
 - [MCP 工具改完要重载才生效](mcp-tool-fix-needs-reload.md) — MCP server/钩子在会话启动时载入代码,同会话改了工具代码、运行中调用仍跑旧代码:既无法 dogfood 自己的修复,用「刚修的工具」去协调时用的也是旧逻辑(战例:修完 lock stranding 后用 lock 交接协调,邻居反被旧代码 strand);需可靠唤醒 idle 邻居别赌刚改的机制、用独立已验证的 send(wake:true)
-- [channel「恒落地」是脆弱前提（已被自更打脸）](channels-always-available-patched.md) — CC 自动更新会抹掉补丁；2026-06-25 实证 2.1.181 无 flag→channel wake 失效、wake:true 私信被 pump claim 进 cur 后双轨都补投不到；依赖前先核验 ps+redis+看 peer 真醒没
+- [channel「恒落地」是脆弱前提（已被自更打脸）](channels-always-available-patched.md) — CC 自动更新会抹掉补丁；2026-06-25 实证 2.1.181 无 flag→channel wake 失效、wake:true 私信被 pump claim 进 cur 后双轨都补投不到；2026-07-09 追加(2.1.205)：flag 已从 --help 隐藏但仍被接受、`-p` headless 不跑 SessionStart 钩子体(channel render 的 E2E 脚本化跑不了)；依赖前先核验 ps+redis+看 peer 真醒没
 
 ## 项目知识 / 状态
 
@@ -52,4 +56,8 @@
 
 - [http daemon 模式不成立(硬证据)](channel-over-http-and-ownership-modes.md) — CC 不给 HTTP MCP server 发会话身份(in-session 实测:只有传输层 mcp-session-id、无 CLAUDE_CODE_SESSION_ID),而 neighbors 身份全靠 process.env.CLAUDE_CODE_SESSION_ID(spawn-time 注入、一进程一身份)→ 共享 daemon 认不出连接归属、channel 推送无法路由;加 idle-wake 经 HTTP 也 NO → http daemon 架构上免谈。stdio per-session + 断开自退(挂 stdin end/close/error+transport.onclose→exit,防 WSL/init 孤儿累积)是唯一可行且正确架构
 
-- [storage 重构（已完成·指针）](storage-1b-carried-followups.md) — Plan 1B+2（含 Redis 生产收尾）已完成合入 main、全部 follow-up 清空；里程碑/STATUS/SHA 见 roadmap 文档(本条只是指针)；记忆留两条未文档化测试暗坑:① aliveState 测试须设干净临时 CLAUDE_CONFIG_DIR+NEIGHBORS_PROJECT_DIR ② 用 `bun test`(在 plugins/neighbors 下)非 `node --test`(并发踩 env 假失败)
+- [channel 自检探针（已实现·真机验收在途）](channel-self-probe-pending-acceptance.md) — 会话静默自知「channel 实时接收就绪」(SessionStart 落 selfprobe 标记→server arm-read+2s 轮询→pushSelfProbe 发正向 ⟦intercom:channel-ready⟧)已合入 main+645 测试全绿；**在途 TODO**:真机 render 验收 AC1-3+B1(/clear 进程语义)仍待交互式会话核验(headless -p 跑不了)；设计/机制见 spec/plan/ARCHITECTURE §8.1/ACCEPTANCE §8
+
+- **已归档记忆**：landed/过时的短期项目记忆按归属归档、移出活跃召回（保留正文供溯源）——**intercom 专属的**入该插件 [plugins/intercom/docs/archive/memory/](../../plugins/intercom/docs/archive/memory/)（如 storage 抽象重构 landed，测试隔离内核已迁 intercom CONTRIBUTING §测试约定）；跨插件/仓库级的入 docs/archive/。
+
+- [Task 子代理共享会话级 MCP server 进程](subagent-shares-session-mcp-server.md) — 实测:主会话与 Task 派生 subagent 同 instanceId/pid、共享进程内存 Map(subagent 读到主写入、整会话 1 个 server 进程,2/2 可复现)；含义:per-session 内存态可被 subagent 续用(codex-subagent §5 driver 面前提 YES、近零成本);不同 claude 会话间仍不共享；详见 exp/mcp-shared-instance-probe/
