@@ -40,11 +40,11 @@ The runtime is a **vendored copy** of codex-broker's MCP face + Codex core. code
 **To change behavior:** edit `claude-remote-3rd/codex-broker/src/{codex,mcp}/…`, then regenerate the vendored copy:
 
 ```bash
-bun plugins/codex-subagent/scripts/sync-core.mjs   # re-vendor the 9 files from codex-broker
+bun plugins/codex-subagent/scripts/sync-core.mjs   # re-vendor the 10 files from codex-broker
 bun plugins/codex-subagent/test-selfcheck.mjs       # $0 — drift-guard (vendored ≡ source) + boot smoke
 ```
 
-The 9 drift-guarded files carry a provenance banner (`// ==VENDORED … ==END==`); the drift-guard fails if they diverge from codex-broker. Plugin-native files (the deps bootstrap, the `codex-server` split, this selfcheck) are maintained here.
+The 10 drift-guarded files carry a provenance banner (`// ==VENDORED … ==END==`); the drift-guard fails if they diverge from codex-broker. Plugin-native files (the deps bootstrap, the `codex-server` split/shell, this selfcheck) are maintained here.
 
 ## Run & verify / 运行与验证
 
@@ -77,7 +77,7 @@ plugins/codex-subagent/
 ├── mcp/
 │   ├── codex-server.mjs           [plugin] bootstrap: ensureDepsReady → import impl
 │   ├── codex-server.impl.mjs      [plugin] buildServer/runStdio; sdk/zod via ./_deps.mjs
-│   ├── manager|handle|tools|_exit-on-disconnect.mjs   [VENDORED from codex-broker/src/mcp]
+│   ├── _build-server|manager|handle|tools|_exit-on-disconnect.mjs   [VENDORED from codex-broker/src/mcp]
 │   └── _bootstrap|_deps|_ensure-deps-core.mjs         [plugin] deps bootstrap (from intercom)
 ├── codex/  connection|transport|session|events|protocol.mjs   [VENDORED from codex-broker/src/codex]
 ├── lib/depskey.mjs              [plugin] lockfile-hash sentinel key
