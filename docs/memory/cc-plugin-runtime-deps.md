@@ -1,6 +1,6 @@
 ---
 name: cc-plugin-runtime-deps
-description: CC 插件运行时依赖加载的几条非显然事实(裸 ESM import 不走 NODE_PATH 且 bun 连 createRequire.resolve 也不认→改锚定 PLUGIN_DATA、CLAUDE_PLUGIN_DATA 到达钩子且按插件共享、MCP 与 SessionStart 并发、${user_config.RUNTIME} 可选运行时、bun test 兼容 node:test);均经独立 oracle/真机实证
+description: CC 插件运行时依赖加载的几条非显然事实(裸 ESM import 不走 NODE_PATH 且 bun 连 createRequire.resolve 也不认→改锚定 PLUGIN_DATA、CLAUDE_PLUGIN_DATA 到达钩子且按插件共享、MCP 与 SessionStart 并发、bun test 兼容 node:test;**hooks command 里 ${user_config.X} 不回落 default 会致钩子全废、未设选项不导出进程 env→runtime 选择须用 run.sh 探测包装而非 CC 变量展开**);均经独立 oracle/真机实证
 metadata: 
   node_type: memory
   type: reference
@@ -19,7 +19,7 @@ metadata:
 
 - **bun 双 runtime(默认 bun、兼容 node)**(neighbors 后续改造,提交 fc8d9a0,真机实证):
   - **bun 连 `createRequire().resolve` 都不认 `NODE_PATH`**(node 认、bun 不认;裸 ESM import 两 runtime 都不认)。故上面那个靠 NODE_PATH 的 shim 是 **node-only**。**双 runtime 通用解**:把 `createRequire` **锚在依赖目录**(`createRequire(pathToFileURL(join(CLAUDE_PLUGIN_DATA,'x')).href)`)走**标准 node_modules 树查找**解析——不靠 NODE_PATH,node+bun 双通,且对进程启动后才出现的目录也命中。`.mcp.json` 可删 `NODE_PATH`。加**探测+回落**(resolve 探针包失败→回落 `createRequire(import.meta.url)`)防 CLAUDE_PLUGIN_DATA 被设为他用(别插件 data / shell 继承值)时误锚,dev/test 安全。
-  - **`${user_config.KEY}` 可用于 `.mcp.json` 的 `command` 字段与 hook command**(官方 plugins-reference + 真机 /proc cmdline 实证 CC 真替换并 spawn)。故运行时可选:userConfig `RUNTIME` 默认 `"bun"`,`command:"${user_config.RUNTIME}"`,设 `node` 即整体切回。
+  - **`${user_config.KEY}` 可用于 `.mcp.json` 的 `command` 字段与 hook command**(官方 plugins-reference + 真机 /proc cmdline 实证 CC 真替换并 spawn)。**但 2026-07-10 实证两个致命陷阱(把 `command:"${user_config.RUNTIME}"` 当稳定 runtime 选择的前提打脸)**:① **CC 展开 hooks command 里的 `${user_config.X}` 时不回落 userConfig `default`**——未显式设该选项时 command 报 `Plugin option "X" isn't set` 直接失败(mcp.json 的 command 侧却回落 default,两侧不一致、CC 未文档化);故 `hooks.json` 用 `${user_config.RUNTIME}` 时,插件重装/未设 RUNTIME → **四钩子全废、会话隐身**(本仓库真机根因)。② **未设置(仅 default)的 userConfig 不导出进程 env**(实测:RUNTIME 未设时 mcp server `/proc/<pid>/environ` **无** `CLAUDE_PLUGIN_OPTION_RUNTIME`;文档说「导出到子进程/钩子」但只导出**显式设**的值)。**双通解**:别把 runtime 选择押在 CC 变量展开——用一个 `scripts/run.sh`(POSIX sh)包装,`command:"sh run.sh 入口.mjs"`,脚本内按 `$INTERCOM_RUNTIME`→`$CLAUDE_PLUGIN_OPTION_RUNTIME`(均须**非空 + `command -v` 可解析**才采纳,挡空串/未展开字面量/无效值)→探测 `bun`→`node`→`exec`。**探测是 default 唯一真源、env 只是校验后的可选覆盖**(呼应 config.mjs「不信 env 默认导出」)。可靠的统一覆盖=`INTERCOM_RUNTIME`(settings.json `env`,对「CC 是否注入 user_config 到进程 env」免疫)。`exec` 保 fd0/1/2(MCP stdio 不断)+PID 不变(不留孤儿、不破坏 exitOnDisconnect)+透传退出码/env/argv,故务必 `exec`、绝不 `&`/子 shell。修复全录见 [[channels-always-available-patched]] 的 07-10 纠偏 + `plugins/intercom/docs/plan-hook-runtime-and-server-selfregister.md`。
   - **`bun test` 完整跑现有 `node:test` 套件**(零重写;须 `bun test`,非 `bun --test`)。测试里 spawn 子进程用 `process.execPath`(node-test→node、bun-test→bun)实现各 runtime 自测钩子。依赖装仍用 `npm ci`(单一 lockfile,两 runtime 的 node_modules 解析一致;运行时只决定 JS 怎么执行,不决定包管理器)。
 
 
