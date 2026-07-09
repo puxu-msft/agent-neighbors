@@ -39,7 +39,7 @@ Direction for the `codex-subagent` plugin (codex-broker's 4th face, packaged for
 ## Not planned / out of scope / 不做
 
 - **Windows — not supported now, addable on request.** The module's ADR posture defaults to POSIX: `kill(-pid)` group semantics are POSIX-only, and on a non-Linux host the sweep's `/proc` verify returns false so group-kill degrades to a direct kill. This is **not a hard exclusion** — the possibility is left open; if a user needs Windows, the group-reap + `/proc`-verify seams can be adapted then (a Windows-native process-tree kill + a non-`/proc` liveness check). Left as a future, demand-driven line rather than built now.
-- **Server-initiated push into the conversation** — poll is the port's native PULL cadence; a hook-bridged push is a deferred seam (spec §4/§7).
+- **Hook-bridged push fallback for *idle* sessions** — the capability-declared self-emit push (server → its own host session's stdout via `notifications/claude/channel`) is **shipped** (see Shipped 2026-07-10 + ADR-034 amendment). What remains out of scope is a **hook-bridged** fallback that would reach a truly *idle* session when the dev-channels flag is absent (the server-emit no-ops then) — that needs a server↔hook bridge (intercom uses Redis; codex-subagent has none). Deferred seam (spec §4/§7).
 - **Multi-Claude-shared codex** — that's the intercom **peer** face's topology (N sessions, residency-scoped); this face is private per session, task-scoped.
 - **`RUNTIME`-not-on-PATH self-check (review P6, reconsidered).** Not doable: the `.mcp.json` command *and* the SessionStart hooks are both `${user_config.RUNTIME} …`, so if `RUNTIME` isn't on `PATH` the very process that would report it never spawns — Claude Code surfaces the transport spawn error. The detectable, actionable case is the *codex* binary (spawned by our running code), which the ENOENT branch now covers.
 - **Reject held gates on app-server death (review P6).** Deferred as harmless: the transport is already dead so no reply can be sent; a held gate self-defaults at `GATE_TIMEOUT_MS` or is cleared on the next `codex_start` reset. Pure interrupt/close parity, zero operational payoff.
@@ -47,7 +47,7 @@ Direction for the `codex-subagent` plugin (codex-broker's 4th face, packaged for
 
 ## Priority (review §6, adjusted) / 优先级
 
-1. ~~Verify the review §5 platform premise~~ ✅ verified YES (2026-07-07). ~~Phase 0~~ ✅ shipped. ~~Phase 1 (codex-driver agent + codex_delegate + codex_resume + contracts)~~ ✅ **shipped + reviewed** (see Shipped above). **§5 is complete.** Remaining: the near-term follow-ups above (driver tool-scope narrowing, codex_resume billed probe, durable label→thread registry) as low-priority polish.
+1. ~~Verify the review §5 platform premise~~ ✅ verified YES (2026-07-07). ~~Phase 0~~ ✅ shipped. ~~Phase 1 (codex-driver agent + codex_delegate + codex_resume + contracts)~~ ✅ **shipped + reviewed** (see Shipped above). **§5 is complete.** ~~codex_resume billed probe~~ ✅ done (2026-07-10). ~~durable label→thread registry~~ ✅ shipped (2026-07-10). Remaining low-priority polish: **driver tool-scope narrowing** (prefix recorded, live-check pending) + the push follow-ups above (P-D0 real-machine routing, `push`-schema exposure, capability real-CC negotiation).
 2. ~~P3 unattended-handle~~ ✅ shipped (stale-handle watchdog).
 3. ~~P6 leftovers (auth-precheck TTL, RUNTIME-availability error)~~ ✅ shipped (auth TTL + codex-PATH error; RUNTIME self-check ruled out as undetectable).
 4. ~~P5 token-pressure prompt guidance~~ ✅ shipped (in the codex-driver agent prompt).
