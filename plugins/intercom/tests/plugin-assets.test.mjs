@@ -87,6 +87,22 @@ test('hooks.json：A2b 已删 asyncRewake 武装（唤醒收口到 channel + loc
   }
 })
 
+test('runtime 经 run.sh 包装选择（不再裸用 ${user_config.RUNTIME} 作 command；防回改 fc8d9a0 脆弱耦合）', () => {
+  // 根因：CC 展开 hooks command 里的 ${user_config.RUNTIME} 时不回落 userConfig default,未设 RUNTIME 时
+  // command 报 "isn't set"、四钩子全废。修复=统一经 run.sh 探测 runtime。本护栏钉住修复,防未来有人改回。
+  assert.ok(existsSync(join(ROOT, 'scripts/run.sh')), 'scripts/run.sh 须存在（runtime 探测包装,hooks/mcp 共用）')
+  const hooks = readJson(`${CORE}/hooks/hooks.json`).hooks
+  const allCmds = Object.values(hooks).flat().flatMap((g) => g.hooks ?? []).map((c) => c.command || '')
+  assert.ok(allCmds.length >= 5, 'hooks.json 应有 ≥5 个钩子命令')
+  for (const cmd of allCmds) {
+    assert.doesNotMatch(cmd, /^\$\{user_config\.RUNTIME\}/, `钩子 command 不得以 \${user_config.RUNTIME} 开头（CC 不回落 default 会全废）：${cmd}`)
+    assert.match(cmd, /scripts\/run\.sh/, `钩子 command 须经 run.sh 选 runtime：${cmd}`)
+  }
+  const chat = readJson(`${CORE}/.mcp.json`).mcpServers.chat
+  assert.notEqual(chat.command, '${user_config.RUNTIME}', '.mcp.json command 不得裸用 ${user_config.RUNTIME}（node-only 机器会挂）')
+  assert.ok(chat.args.some((a) => a.includes('scripts/run.sh')), '.mcp.json 须经 run.sh 选 runtime')
+})
+
 // 裸层 install-by-copy 安全性：从每个钩子入口出发计算传递 import 闭包，闭包内每个 import 必须是 node:
 // 内建或解析后仍落在**插件根 plugins/intercom/ 内**的相对路径——不得逃出插件或为裸包。marketplace cache
 // 整拷 plugins/intercom/，故钩子 `../lib/X` 解析到插件内 lib/ 即安全；裸包则因 cache 无 node_modules 而

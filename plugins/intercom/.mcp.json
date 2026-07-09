@@ -1,12 +1,14 @@
 {
   "mcpServers": {
     "chat": {
-      "command": "${user_config.RUNTIME}",
+      "command": "sh",
       "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
         "${CLAUDE_PLUGIN_ROOT}/mcp/intercom-server.mjs"
       ],
       "env": {
         "INTERCOM_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}",
+        "CLAUDE_PLUGIN_OPTION_RUNTIME": "${user_config.RUNTIME}",
         "CLAUDE_PLUGIN_OPTION_SCOPE": "${user_config.SCOPE}",
         "CLAUDE_PLUGIN_OPTION_BROADCAST_MIN_INTERVAL": "${user_config.BROADCAST_MIN_INTERVAL}",
         "CLAUDE_PLUGIN_OPTION_MESSAGE_MAX_CHARS": "${user_config.MESSAGE_MAX_CHARS}",
