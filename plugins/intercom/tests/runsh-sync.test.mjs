@@ -43,3 +43,20 @@ test('run.sh 是 plugin-agnostic(不含任何具体插件名,才能跨插件 byt
     assert.match(text, /CC_PLUGIN_RUNTIME/, `${f.plugin}/scripts/run.sh 应用共享 override env CC_PLUGIN_RUNTIME`)
   }
 })
+
+// 完整性守卫(补 drift 盲区,复审 S1):若某插件的 hooks.json/.mcp.json **引用**了 run.sh,则该插件必须**带**一份 run.sh。
+// 防「新插件接线指向 run.sh 却忘拷贝」——drift 测试只比对已有副本,抓不到「缺失」;此测试补上。
+test('凡 hooks.json/.mcp.json 引用 run.sh 的插件都必须自带 scripts/run.sh', () => {
+  for (const name of readdirSync(PLUGINS_DIR)) {
+    const dir = join(PLUGINS_DIR, name)
+    let refsRunSh = false
+    for (const rel of ['hooks/hooks.json', '.mcp.json']) {
+      const p = join(dir, rel)
+      if (existsSync(p) && readFileSync(p, 'utf8').includes('/scripts/run.sh')) refsRunSh = true
+    }
+    if (refsRunSh) {
+      assert.ok(existsSync(join(dir, 'scripts', 'run.sh')),
+        `${name} 的 hooks/mcp 引用了 run.sh 但缺 scripts/run.sh——接线指向了不存在的包装`)
+    }
+  }
+})
