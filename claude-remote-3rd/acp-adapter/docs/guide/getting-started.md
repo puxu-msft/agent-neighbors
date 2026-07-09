@@ -39,7 +39,7 @@ CLAUDE_CODE_EXECUTABLE="$(command -v claude)" bun claude-acp.js
 
 > **Security / 安全**: `CLAUDE_CODE_EXECUTABLE` is an **exec sink** — the adapter spawns exactly the path it names. Set it only from operator-trusted config (the same trust boundary as the rest of the process environment); never from untrusted input. / `CLAUDE_CODE_EXECUTABLE` 是一个 **exec sink**——适配器会 spawn 它指向的确切路径。只从 operator 可信的配置里设置它（与进程环境其余部分同一信任边界），绝不要用不可信输入。
 
-The build also emits `dist/claude-acp-shim.mjs`, a **node-runnable** Form-B tap host for pointing `CLAUDE_CODE_EXECUTABLE` at a `.mjs` (needs `node` on the target's `PATH`) — see [Form-B shim design §11](../form-b-shim-design.md). / 构建还产出 `dist/claude-acp-shim.mjs`，一个 **node 可运行**的 Form-B tap host，用于把 `CLAUDE_CODE_EXECUTABLE` 指向 `.mjs`（目标机 `PATH` 需有 `node`）——见 [Form-B shim design §11](../form-b-shim-design.md)。
+The build also emits `dist/claude-acp-shim.mjs`, a **node-runnable** Form-B tap host for pointing `CLAUDE_CODE_EXECUTABLE` at a `.mjs` (needs `node` on the target's `PATH`) — see [Form-B shim design §11](../form-b-shim/design.md). / 构建还产出 `dist/claude-acp-shim.mjs`，一个 **node 可运行**的 Form-B tap host，用于把 `CLAUDE_CODE_EXECUTABLE` 指向 `.mjs`（目标机 `PATH` 需有 `node`）——见 [Form-B shim design §11](../form-b-shim/design.md)。
 
 ## Run the stdio agent / 运行 stdio 智能体
 
@@ -90,11 +90,12 @@ The adapter has **no config file of its own** — all options are `CLAUDE_ACP_*`
 
 ## Sanity check / 健康检查
 
-From a checkout, the handshake smoke test spawns the agent on Bun and drives a real ACP `initialize`: / 从检出目录，握手冒烟测试在 Bun 上派生智能体并驱动一次真实的 ACP `initialize`：
+From a checkout, the staged Gate-A E2E (`test/smoke.test.ts`) spawns the agent on Bun over real ACP stdio and — for free, no credits — drives a full turn to `end_turn` with a deterministic fake-claude oracle (`test/support/fake-claude-query.mjs`); `RC_E2E_BILL=1` adds one real-claude turn: / 从检出目录，分阶段 Gate-A E2E（`test/smoke.test.ts`）在 Bun 上经真 ACP stdio 派生智能体，并**免费、不花额度**地用确定性 fake-claude oracle（`test/support/fake-claude-query.mjs`）驱动一轮到 `end_turn`；`RC_E2E_BILL=1` 追加一轮真 claude：
 
 ```sh
-bun test             # handshake smoke test + in-process unit/connection tests
-bun run typecheck    # tsc --noEmit
+bun test                                # free: boot + full deterministic turn E2E + in-process suite
+RC_E2E_BILL=1 bun test test/smoke.test.ts   # + one real-claude turn (spends credits)
+bun run typecheck                       # tsc --noEmit
 ```
 
 ## See also / 另见
