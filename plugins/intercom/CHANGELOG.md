@@ -409,3 +409,17 @@
 - **触发链（跨进程）**：SessionStart 钩子 `requestSelfProbe(sid)` 落耐久 Redis 标记 `selfprobe:<sid>`（`SET ts EX 3600`，自过期、无 death-GC 项）→ 常驻 `chat` server 在 `armChannelPump` **arm-read 一次 + 搭 2s 轮询兜底**（`makeSelfProbeChecker`）感知 → `pushSelfProbe` 发纯 `notifications/claude/channel` 诊断通知（content `selfProbeReady()`）。
 - **poll-only + 进程内去重**：探针**不扩展 `subscribeKeyspace`**（正确性靠 2s 轮询，keyspace 仅延迟优化、刻意未接线）；去重是进程内 `lastProbeTs` 严格 `>` 比较（一会话一 server 进程），防 arm-read 与轮询双发，无需 Redis CAS。
 - **正向-only + 诚实边界**：无 SessionStart 上下文注入 → 收不到的会话天然不做负向推断；正向信念 sticky（会话中途不可撤销），「保守默认」保证仅适用 never-received 情形。零投递路径交互（不碰 pump/游标/claim/self-skip、不占 `query`/`list` 未读）。
+
+## 统一 runtime 探测包装 · MCP server 启动自注册兜底（07-10）
+
+> 修复一次真机根因：会话在 intercom 里完全隐身 + 收不到 channel-ready，逐层排除 patch/channel 后定位为**插件钩子层集体瘫痪**——`hooks.json` 四钩子 command 自 `fc8d9a0`（06-17）改用 `${user_config.RUNTIME}`，而 **CC 展开 hooks command 里的 `${user_config.RUNTIME}` 时不回落 userConfig `default`**，未显式设 RUNTIME 时 command 报 `"RUNTIME" isn't set`、四钩子全废（transcript 铁证）。插件重装重置 userConfig 后即触发。机制/设计见 [ARCHITECTURE §6/§14](docs/ARCHITECTURE.md)、[`docs/plan-hook-runtime-and-server-selfregister.md`](docs/plan-hook-runtime-and-server-selfregister.md)。
+
+### Fixed
+- **runtime 选择解耦 CC 变量展开**：新增统一包装 `scripts/run.sh`，**hooks 四钩子 + `.mcp.json` mcp server 都经它**选 runtime——`$INTERCOM_RUNTIME` → `$CLAUDE_PLUGIN_OPTION_RUNTIME`（均须**非空 + `command -v` 可解析**才采纳，挡住空串/未展开字面量/无效值，绝不 `exec ""`）→ 探测 `bun` → `node` → `exec`（保 fd0/1/2、PID 不变、透传退出码/env/argv）。**探测是 default 唯一真源、env 是校验过的可选覆盖**。不再裸用 `${user_config.RUNTIME}`。顺带修 **node-only 机器 mcp server 启动**（原 mcp.json default=bun 会挂）。
+- **可靠的统一 runtime 覆盖**：`INTERCOM_RUNTIME`（settings.json `env`，hooks 与 mcp 进程都继承，对「CC 是否注入 user_config 到 hook env」免疫）。`.mcp.json` env 段补 `CLAUDE_PLUGIN_OPTION_RUNTIME: ${user_config.RUNTIME}`，让显式设的 RUNTIME 对 mcp 生效。
+
+### Added
+- **MCP server 启动自注册兜底（第二道防线）**：`runStdio` connect 后 fire-and-forget `ensureRegisteredAndProbe(sid)`——寿命≈会话、必启动、已注入 sid 的 MCP server **主动确保注册**（`resolveAlias` 先等在途 SessionStart 2s→自愈复用别名、single-flight 去重），再仅当 selfprobe 标记为空才 arm channel-ready（S1 去重）。补上「从不调工具的被动会话 + 钩子挂了」这个原本二触发点（SessionStart 钩子 / 首次需别名工具调用）皆不发生的隐身洞。
+
+### 已知 / follow-up
+- server 自注册与 SessionStart 钩子跨进程并发时可能各认领一别名（留 2 合法次名、self 指其一、reaffirm 不清理、消息不丢——良性）。根治（per-sid redis 注册哨兵）+ 跨进程双认领非空测试见 [`docs/deferred-backlog.md`](docs/deferred-backlog.md)。Windows 原生 CC 下 `sh` 包装可用性亦为 backlog。

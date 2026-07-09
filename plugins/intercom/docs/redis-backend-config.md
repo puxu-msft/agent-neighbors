@@ -78,7 +78,7 @@ Redis 是唯一后端；这个旋钮**不切换后端**，只**内联 Redis 连�
 | 变量 | 作用 |
 |---|---|
 | `CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE` | 显式覆盖键前缀的 repoKey（部署级）。非 git 环境，或想强制多机/多仓共用一个 namespace 时，在各机设**相同**值。 |
-| `RUNTIME` | 跑 MCP server 与钩子的 JS 运行时：`bun`（默认）/ `node`。**特例 userConfig**：不经 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮，而是直接在 `.mcp.json`/`hooks.json` 的 `command` 字段以 `${user_config.RUNTIME}` 展开，非存储相关。 |
+| `RUNTIME` | 跑 MCP server 与钩子的 JS 运行时偏好：`bun`（默认）/ `node`。**特例 userConfig**：不经 `CLAUDE_PLUGIN_OPTION_*` 行为旋钮、非存储相关。runtime 现由 `scripts/run.sh` 探测选定（bun→node），此选项仅当 CC 注入 `CLAUDE_PLUGIN_OPTION_RUNTIME` env（显式设才注入）被 run.sh 采纳；可靠强制途径是 `INTERCOM_RUNTIME`（settings.json `env`）。 |
 
 **WatchPort 与 keyspace 通知**：Redis watch 适配器会**尽力** `CONFIG SET notify-keyspace-events KEA` 开启键空间事件以即时唤醒；若 Redis 禁止 `CONFIG`（如托管 Redis），自动**降级为轮询**（略有延迟，功能不受损）。要低延迟就放开 keyspace 通知。
 
