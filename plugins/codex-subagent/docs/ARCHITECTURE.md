@@ -33,6 +33,8 @@
 2. **`codex-driver` 子代理**([`agents/codex-driver.md`](../agents/codex-driver.md)):薄操作员,内部跑完整循环、只回蒸馏结论——买**上下文隔离**。worker 灵魂由派发经 `base_instructions`/`personality`/`permissions` 透传(L2),不烤进 driver。
 3. **`codex_delegate` 工具**:最轻,server 侧阻塞、只回终帖、无需 Claude 子代理。
 
+> **消费侧使用纪律**(怎么选面 / 怎么驱动 / 别踩哪些坑)见 skill [`driving-codex-subagent`](../skills/driving-codex-subagent/SKILL.md)——本节答「有哪些面」,skill 答「按『隔离 × 是否需要 live 操控』二维怎么选、直驱 poll 循环的 drain 坑、handle 计费/收尾、approval 安全」。
+
 ## 4. Server-initiated push(唤醒-nudge)
 
 `codex_poll` 是纯 PULL。push 是一个 **best-effort 加速层**:当一个 `emitPush` 打开的 handle 撞 gate 待答 / turn 完成时,server 经 `notifications/claude/channel`(capability 在 [`mcp/_build-server.mjs`](../mcp/_build-server.mjs) 声明)直发一条**紧凑 nudge**(`[codex nudge] handle=… reason=… — codex_poll it`),提示驱动方去 poll。

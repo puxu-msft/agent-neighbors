@@ -1,9 +1,9 @@
 # codex-subagent — a Claude session's private, task-scoped, steerable codex subagent
 # codex-subagent —— Claude 会话的私有、task-scoped、可 steer 的 codex subagent
 
-An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proactively launch** a private, **task-scoped**, mid-flight-steerable codex subagent. Claude Code spawns the stdio MCP server per session; the model drives it with six tools:
+An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proactively launch** a private, **task-scoped**, mid-flight-steerable codex subagent. Claude Code spawns the stdio MCP server per session; the model drives it with nine tools:
 
-一个 MCP-server 插件（与 `intercom` 平行），让 Claude 会话**主动发起**私有、**task-scoped**、运行中可 steer 的 codex subagent。Claude Code 按会话 spawn stdio MCP server；模型用六个工具驱动它：
+一个 MCP-server 插件（与 `intercom` 平行），让 Claude 会话**主动发起**私有、**task-scoped**、运行中可 steer 的 codex subagent。Claude Code 按会话 spawn stdio MCP server；模型用九个工具驱动它：
 
 | Tool | 意图 |
 |---|---|
@@ -23,6 +23,8 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 - **交互式直驱**(默认):主会话逐轮 `codex_send`/`codex_poll`,可 mid-flight steer、结构化答 gate。脏输出进主上下文。
 - **`codex-driver` 子代理**([agents/codex-driver.md](agents/codex-driver.md)):薄操作员,内部跑完整循环、**只回蒸馏结论**——买到**上下文隔离**;支持 one-shot(收尾 `codex_stop`)/ keep-alive(quiesce 后 detach-idle 留 handle 供续派发)。worker 灵魂由派发经 `base_instructions`/`personality`/`permissions` 透传。
 - **`codex_delegate` 工具**:最轻,server 侧阻塞、只回 codex 终帖、**无需 Claude 子代理**;预授权非交互委派。
+
+**选面 / 循环 / 坑的使用纪律见 skill [`driving-codex-subagent`](skills/driving-codex-subagent/SKILL.md)** ——「上下文隔离 × 是否需要 live 操控」二维选面决策表、直驱 poll 循环的 drain-after-completion 坑、handle 计费与收尾、approval 安全、跨会话 resume(消费侧使用指南,对称 intercom 的 `intercom-coordination`)。
 
 Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) + [§5 spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md). Current architecture view: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); change history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -80,6 +82,7 @@ plugins/codex-subagent/
 ├── codex/  connection|transport|session|events|protocol.mjs   [VENDORED from codex-broker/src/codex]
 ├── lib/depskey.mjs              [plugin] lockfile-hash sentinel key
 ├── scripts/{ensure-deps,sync-core,sweep-orphans}.mjs
+├── skills/driving-codex-subagent/  [plugin] 消费侧使用 skill(选面决策 + 直驱循环 + 坑清单)
 ├── test-selfcheck.mjs           $0: drift-guard + boot smoke + orphan-sweep tier
 └── ROADMAP.md                   shipped + deferred (review §5 driver-agent, P3/P5, …)
 ```
