@@ -5,7 +5,7 @@
     "RUNTIME": {
       "type": "string",
       "title": "运行时 (Runtime)",
-      "description": "JS 运行时偏好：\"bun\"（默认，启动更快）或 \"node\"。注意：runtime 现由 scripts/run.sh 探测选定（bun→node），此 userConfig 仅当显式设置、被 CC 注入进程 env 时被 run.sh 采纳；可靠的强制途径是 CC_PLUGIN_RUNTIME（settings.json env，跨插件共享）。代码两 runtime 通用；须在 PATH 中可用。",
+      "description": "JS 运行时偏好：\"bun\"（默认，启动更快）或 \"node\"。注意：runtime 现由 scripts/run-js.sh 探测选定（bun→node），此 userConfig 仅当显式设置、被 CC 注入进程 env 时被 run-js.sh 采纳；可靠的强制途径是 CC_PLUGIN_RUNTIME（settings.json env，跨插件共享）。代码两 runtime 通用；须在 PATH 中可用。",
       "default": "bun"
     },
     "MAX_HANDLES": {

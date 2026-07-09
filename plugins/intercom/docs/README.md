@@ -12,7 +12,7 @@
 | [`SUBAGENT.md`](SUBAGENT.md) | subagent 与 intercom 的边界：为何非同伴、探索发现、可行方案及取舍（决策：不加支持） |
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | 开发：依赖范式、测试、发布 |
 | [`deferred-backlog.md`](deferred-backlog.md) | 推迟的次要特性 / 非关键改进 / 已知残余（每条含背景+触发+建议做法） |
-| [`plan-hook-runtime-and-server-selfregister.md`](plan-hook-runtime-and-server-selfregister.md) | 定稿已实施：统一 runtime 探测包装 `run.sh` + MCP server 自注册兜底（07-10；待 follow-up 完成后移入 `archive/`） |
+| [`plan-hook-runtime-and-server-selfregister.md`](plan-hook-runtime-and-server-selfregister.md) | 定稿已实施：统一 runtime 探测包装 `run-js.sh` + MCP server 自注册兜底（07-10；待 follow-up 完成后移入 `archive/`） |
 
 ## 设计 / 决策记录（已归档 [`archive/`](archive/)，溯源用；与 ARCHITECTURE 冲突一律以后者为准）
 

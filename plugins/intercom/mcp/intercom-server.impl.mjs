@@ -588,7 +588,7 @@ export function startBeatLoop(server, sid, intervalMs = 15000) {
 }
 
 // server 自注册兜底（§6/§10.1，第二道防线）：即便 SessionStart 钩子层挂了（如 `${user_config.RUNTIME}` 未设致钩子
-// 全废，见 run.sh），寿命≈会话、必启动、已注入 sid 的 MCP server 也主动确保本会话注册——否则「从不调用工具的
+// 全废，见 run-js.sh），寿命≈会话、必启动、已注入 sid 的 MCP server 也主动确保本会话注册——否则「从不调用工具的
 // 被动会话」会永久隐身（注册原本只在 SessionStart 钩子 或 首次「需别名工具」调用的 resolveAlias 自愈触发；被动会话
 // 二者皆不发生）。用 `resolveAlias`（先短轮询等在途 SessionStart 2s→仍无才自愈）而非裸 `ensureSessionRegistered`：
 // 给钩子优先机会、命中即复用其别名（幂等，single-flight 去重同进程并发），把与钩子的并发双认领窗口压到最小。

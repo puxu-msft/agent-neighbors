@@ -59,3 +59,29 @@ test('run-js.sh(canonical + 各拷贝)是 plugin-agnostic(不含具体插件名,
       `${f} 含插件专属文本,会破坏跨插件 byte-identical`)
   }
 })
+
+// 跨插件防回改护栏(复审 I-2):**任何**插件的 hooks.json/.mcp.json command 都不得裸用 `${user_config.RUNTIME}`
+// 作 runtime——那正是致钩子全废的根因。intercom 由 plugin-assets 护栏钉住,但 codex-subagent 无 tests 目录、
+// CI 只跑 intercom;若有人把 codex 配置回退成裸 `${user_config.RUNTIME}`,drift 测试的 adoptsRunJs 门会让它
+// 静默移出检查。此处遍历**所有**插件、直接禁裸用,把回退面全仓钉死(covers 无自测的插件)。
+test('任何插件的 hooks/mcp command 都不得裸用 ${user_config.RUNTIME}(全仓防回改)', () => {
+  const BARE = '${user_config.RUNTIME}'
+  for (const name of readdirSync(PLUGINS_DIR)) {
+    const dir = join(PLUGINS_DIR, name)
+    const hooksPath = join(dir, 'hooks', 'hooks.json')
+    if (existsSync(hooksPath)) {
+      const hooks = JSON.parse(readFileSync(hooksPath, 'utf8')).hooks || {}
+      for (const cmd of Object.values(hooks).flat().flatMap((g) => g.hooks ?? []).map((c) => c.command || '')) {
+        assert.doesNotMatch(cmd, /^\$\{user_config\.RUNTIME\}/,
+          `${name} hooks command 裸用 ${BARE} 作 runtime——CC 不回落 default 会致钩子全废,须经 run-js.sh`)
+      }
+    }
+    const mcpPath = join(dir, '.mcp.json')
+    if (existsSync(mcpPath)) {
+      const servers = JSON.parse(readFileSync(mcpPath, 'utf8')).mcpServers || {}
+      for (const s of Object.values(servers)) {
+        assert.notEqual(s.command, BARE, `${name} .mcp.json command 裸用 ${BARE}——node-only 机器会挂,须经 run-js.sh`)
+      }
+    }
+  }
+})
