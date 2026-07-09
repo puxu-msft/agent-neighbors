@@ -1,0 +1,82 @@
+// test/fixtures/build-fixture.mjs — 构建一个**可打桩**的小 Bun --compile SFX（`mini`），
+// 供 cc run/introspect + 子集 oracle 测试在真 Bun 运行时里演练「注释锚 → 打桩 → 执行 → require CC_EXT」。
+//
+// 为什么要自建 fixture、且它与真 claude **不对称**（评审 M2，已实测，见下）：
+//   - 真 claude 是把**预打包好的 CJS app.js 原样嵌入** SFX，其明文 `//` 注释锚点得以存活，
+//     且 app.js 作为一个 `@bun-cjs` 模块加载 → 模块作用域里 `require` 天然可用。
+//   - 自建 fixture 走 `bun build --compile` 的 bundler：
+//       * 明文 `//` 注释会被**剥除**（实测 grep=0）→ 改用 **`//!` 法律注释锚**：它既存活 bundler，
+//         又是**真注释**，打桩等长覆盖成代码后**真作为代码执行**（复刻真 claude「注释锚→替换后执行」
+//         的核心语义；string 字面量锚只在字符串内、改了不执行，会漏掉这一语义）。
+//       * ESM 入口被 bundle 到顶层作用域，**没有** `require` 绑定（实测 bare `require` → ReferenceError；
+//         bun 还会把局部 `const require` 改名成 `require2` 避免撞名）。而 hook 注入的 payload 用的是
+//         **裸 `require`**（`CC_PAYLOAD`）。故 fixture 入口显式 `globalThis.require = createRequire(...)`：
+//         裸 `require` 在顶层无词法绑定时走全局属性查找 → 命中 `globalThis.require` → payload 生效。
+//   因此 fixture 的锚是**自己的等长 `//!` 锚**（`FIXTURE_ANCHOR`），cc run/introspect 对 fixture 传
+//   `{anchor: FIXTURE_ANCHOR}`（Task 4.1 已把 anchor 参数化）；真 claude 路径用默认 `CC_ANCHOR`。
+//
+// 产物（均落 test/fixtures/，小、非专有、可入库）：
+//   - `mini`      可打桩 bun SFX（ESM 入口 + 嵌入的 tiny.txt 文件资产 → 填充 Bun.embeddedFiles）
+//   - `tiny.txt`  被嵌入的文件资产（头含 `#!` marker，满足 module-graph 自证的 HEAD_MARKERS）
+// entry.js 由本脚本即时生成到临时目录（本脚本是其唯一真相源），不入库。
+
+import { mkdtempSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { CC_PAYLOAD } from '../../lib/hook.mjs'
+
+// fixture 专属等长 `//!` 锚：必须 ≥ CC_PAYLOAD 长度（打桩需等长覆盖，payload 超锚长会抛）。
+export const FIXTURE_ANCHOR = '//! unbun fixture equal-length loader-hook anchor legal comment pad here x.'
+if (FIXTURE_ANCHOR.length < CC_PAYLOAD.length) {
+  throw new Error(`FIXTURE_ANCHOR (${FIXTURE_ANCHOR.length}) shorter than CC_PAYLOAD (${CC_PAYLOAD.length}); cannot keep equal length`)
+}
+
+// tiny.txt 内容：首字节 `#!` → 命中 module-graph 自证 HEAD_MARKERS（否则 parseModuleGraph 会对
+// 该资产 blob 头无 marker 而 fail-loud）。是真·文件资产，会进 Bun.embeddedFiles。
+export const TINY_TXT = '#!unbun-fixture\nhello embedded asset payload\n'
+
+// entry.js 源：见文件头「不对称」说明。三要点：① `//!` 等长锚（存活 bundler、打桩后执行）
+// ② `import ... with {type:'file'}` 嵌 tiny.txt（填充 embeddedFiles）③ `globalThis.require = createRequire`
+// 让裸 `require` payload 生效。锚放在 require 建立**之后**、main 之前（打桩后 require(CC_EXT) 在此触发）。
+function entrySource() {
+  return [
+    "import asset from './tiny.txt' with { type: 'file' }",
+    "import { createRequire } from 'node:module'",
+    '// 顶层无 require 绑定 → 建全局 require，供打桩后 payload 的裸 require(CC_EXT) 走全局查找命中。',
+    'globalThis.require = createRequire(import.meta.url)',
+    '// 引用一次防 bun tree-shake 掉 require 建立（赋值本身有副作用、通常已足够，这里再加保险）。',
+    'if (globalThis.__unbun_never_true) globalThis.require(\'node:fs\')',
+    FIXTURE_ANCHOR,
+    "console.log('unbun fixture mini: asset=' + asset)",
+    '',
+  ].join('\n')
+}
+
+// 构建：临时目录写 entry.js + tiny.txt → bun build --compile → 产物落 outDir（默认 test/fixtures/）。
+// 返回 { miniPath, tinyPath }。stderr 打印进度，不污染 stdout。
+export function buildFixture({ outDir } = {}) {
+  const here = dirname(fileURLToPath(import.meta.url))
+  outDir = outDir || here
+  const miniPath = join(outDir, 'mini')
+  const tinyPath = join(outDir, 'tiny.txt')
+
+  const work = mkdtempSync(join(tmpdir(), 'unbun-fixture-'))
+  try {
+    writeFileSync(join(work, 'entry.js'), entrySource())
+    writeFileSync(join(work, 'tiny.txt'), TINY_TXT)
+    console.error(`[fixture] bun build --compile → ${miniPath}`)
+    execFileSync('bun', ['build', '--compile', '--outfile', miniPath, join(work, 'entry.js')], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    // tiny.txt 也留一份在 fixtures/ 作记录（committed），与嵌入内容一致。
+    copyFileSync(join(work, 'tiny.txt'), tinyPath)
+    console.error(`[fixture] wrote ${tinyPath}`)
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+  return { miniPath, tinyPath }
+}
+
+if (import.meta.main) buildFixture()

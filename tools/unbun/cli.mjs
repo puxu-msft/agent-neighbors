@@ -3,8 +3,12 @@
 //
 // 只解剖 Claude Code 的 Bun --compile SFX，全程纯读 + esbuild + strings，**绝不执行目标二进制**。
 // 本任务实现 extract；其余子命令（assets/split/layout/diff/rebuild/cc）留占位提示，后续 task 填。
-import { writeFileSync, readFileSync, mkdirSync, existsSync, openSync, closeSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import {
+  writeFileSync, readFileSync, mkdirSync, existsSync, openSync, closeSync,
+  statSync, chmodSync, rmSync, mkdtempSync,
+} from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultBinary, readBinary } from './lib/bun-binary.mjs'
@@ -14,6 +18,7 @@ import { splitModules } from './lib/split.mjs'
 import { beautify } from './lib/beautify.mjs'
 import { computeLayout, formatLayout } from './lib/layout.mjs'
 import { diffModuleSets } from './lib/diff.mjs'
+import { patchLoaderHook } from './lib/hook.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
 // 回落 process.cwd()（脱离仓库运行时的 best-effort）。照旧 extract-bundle.mjs。
@@ -31,7 +36,14 @@ export function repoRoot() {
 // 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。dispatch 与 cli-extract 烟测的
 // **单一真相源**——实现一个命令就从这里删名，烟测（`import { PLACEHOLDER }` 迭代）自动同步，
 // 不再硬编码命令字面量、不再每 task 手动改测试。
-export const PLACEHOLDER = new Set(['rebuild', 'cc'])
+export const PLACEHOLDER = new Set(['rebuild'])
+
+// cc probe 名 → lib/probes/ 下的脚本文件（跑在真 Bun 运行时里，经 CC_EXT 注入）。
+export const CC_PROBES = { assets: 'dump-assets.cjs', graph: 'module-graph.cjs', facts: 'runtime-facts.cjs' }
+
+function probeScript(name) {
+  return join(dirname(fileURLToPath(import.meta.url)), 'lib', 'probes', name)
+}
 
 // extract 核心：纯读 bin → 权威切 app bundle → esbuild 美化 → 写盘四产物。
 // 返回 { outdir, manifest } 便于测试断言与后续子命令消费。stderr 打印进度，不污染 stdout。
@@ -238,6 +250,164 @@ export function runDiff({ a, b, outdir } = {}) {
   return { outdir, outPath, diff }
 }
 
+// ── cc: 运行时内省（唯一会**跑目标**的命令族；只对副本打桩+跑，对 live 二进制只读）──────────
+//
+// cc patch-loader-hook <bin> [--out <path>] [--force]
+//   读 bin → patchLoaderHook 等长打桩 → 写**副本**（默认 `<bin>.hooked`）。三守卫（4.1 评审）：
+//     ① 锚点零命中 → 报错退出 1（对齐 exp）；② out 落在 `versions/` 下（live 安装区）→ 拒绝除非
+//     --force（--force 时真写副本、非 no-op）；③ 有 `<bin>.bak` 时校验尺寸一致（防打到已变形文件）。
+//   等长断言：打桩后 patched.length === 原 size（TOC 偏移不动前提），否则拒写。
+export function runCcPatch({ bin, out, force = false, anchor, payload } = {}) {
+  if (!bin) throw new Error('cc patch-loader-hook: missing binary path')
+  const buf = readFileSync(bin)
+  const origSize = buf.length
+  out = out || `${bin}.hooked`
+  // 守卫②：拒绝把打桩产物写进 versions/ 下的 live 安装区（含默认 `<live>.hooked`），除非 --force。
+  if (/[\\/]versions[\\/]/.test(out) && !force) {
+    console.error(`[cc] refusing to write a hooked artifact under versions/ (live install): ${out}`)
+    console.error('[cc] patch a COPY elsewhere (--out <path outside versions/>), or pass --force to override.')
+    process.exitCode = 1
+    return { patched: false, reason: 'versions-guard', out }
+  }
+  // 守卫③：同目录 <bin>.bak 尺寸 sanity（不一致 → 目标可能已被改动，警告但不阻断）。
+  const bak = `${bin}.bak`
+  if (existsSync(bak) && statSync(bak).size !== origSize) {
+    console.error(`[cc] WARNING: ${bin} size != ${bak} size; target may already be modified.`)
+  }
+  const { patched, sites } = patchLoaderHook(buf, { force, anchor, payload })
+  // 守卫①：锚点零命中 → 错误退出（错的二进制、或前导注释已变的构建）。
+  if (sites.length === 0) {
+    console.error('[cc] anchor not found — wrong binary or a build whose leading comment changed.')
+    process.exitCode = 1
+    return { patched: false, sites, reason: 'no-sites', out }
+  }
+  if (patched.length !== origSize) {
+    throw new Error(`cc patch-loader-hook: patched size ${patched.length} != original ${origSize}; refusing to write inconsistent binary`)
+  }
+  mkdirSync(dirname(out), { recursive: true }) // out 父目录可能不存在（写副本到新位置）
+  writeFileSync(out, patched)
+  chmodSync(out, 0o755) // 保执行位（写出的副本要能被 spawn）
+  console.error(`[cc] patched ${sites.length} site(s): ${sites.join(', ')}`)
+  console.error(`[cc] wrote ${out} (size ${origSize}, unchanged) — run: CC_EXT=/abs/probe.cjs ${out} --version`)
+  return { patched: true, out, sites, size: origSize }
+}
+
+// cc run <bin> --ext <script> [args...]
+//   拷贝 bin 到临时副本 → patchLoaderHook 打桩 → spawn 起进程（CC_EXT=<script>）→ 收集 stdout/stderr
+//   → 删临时副本。对 live 二进制**只读**（只读它、只写临时副本）。返回 { status, stdout, stderr, sites }。
+export function runCcRun({ bin, ext, anchor, payload, env = {}, args = ['--version'] } = {}) {
+  if (!bin) throw new Error('cc run: missing binary path')
+  if (!ext) throw new Error('cc run: missing --ext script')
+  const work = mkdtempSync(join(tmpdir(), 'unbun-cc-run-'))
+  const tmpBin = join(work, 'target')
+  try {
+    const buf = readFileSync(bin) // live 二进制只读
+    const { patched, sites } = patchLoaderHook(buf, { anchor, payload })
+    if (sites.length === 0) {
+      throw new Error(`cc run: loader-hook anchor not found in ${bin}; cannot inject CC_EXT (wrong anchor/binary?)`)
+    }
+    if (patched.length !== buf.length) {
+      throw new Error(`cc run: patched size ${patched.length} != original ${buf.length}`)
+    }
+    writeFileSync(tmpBin, patched)
+    chmodSync(tmpBin, 0o755)
+    const res = spawnSync(tmpBin, args, {
+      encoding: 'utf8',
+      env: { ...process.env, CC_EXT: ext, ...env },
+      maxBuffer: 128 * 1024 * 1024, // probe 可能吐大清单/资产日志
+    })
+    return { status: res.status, signal: res.signal, stdout: res.stdout || '', stderr: res.stderr || '', sites }
+  } finally {
+    rmSync(work, { recursive: true, force: true }) // 只删自建临时副本目录
+  }
+}
+
+// probe 向 stdout 打的机器可读单行 `UNBUN_PROBE_JSON {...}`。从末尾往前找最后一条可解析的（app main
+// 可能在其后又打了别的东西）。找不到 → null（交调用方判断）。
+export function parseProbeJson(stdout) {
+  if (!stdout) return null
+  const lines = stdout.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^UNBUN_PROBE_JSON (.+)$/)
+    if (m) {
+      try { return JSON.parse(m[1]) } catch { /* 继续往前找 */ }
+    }
+  }
+  return null
+}
+
+// cc introspect <bin> --probe assets|graph|facts [--out <dir>]
+//   = cc run + 内置 probe（lib/probes/<probe>.cjs）。probe 落盘到 outdir（DUMP_DIR/FACTS_OUT/GRAPH_OUT）
+//   并向 stdout 吐 UNBUN_PROBE_JSON。返回 { outdir, probe, result, status, stdout, stderr }。
+export function runCcIntrospect({ bin, probe, outdir, anchor, payload, args } = {}) {
+  const rel = CC_PROBES[probe]
+  if (!rel) throw new Error(`cc introspect: unknown probe '${probe}' (use: ${Object.keys(CC_PROBES).join('|')})`)
+  const script = probeScript(rel)
+  if (!existsSync(script)) throw new Error(`cc introspect: probe script missing: ${script}`)
+  outdir = (outdir || mkdtempSync(join(tmpdir(), `unbun-probe-${probe}-`))).replace(/\/$/, '')
+  mkdirSync(outdir, { recursive: true })
+  const env = {}
+  if (probe === 'assets') env.DUMP_DIR = outdir
+  if (probe === 'facts') env.FACTS_OUT = join(outdir, 'facts.json')
+  if (probe === 'graph') env.GRAPH_OUT = join(outdir, 'module-graph.json')
+  console.error(`[cc] introspect ${probe} on ${bin}`)
+  const res = runCcRun({ bin, ext: script, anchor, payload, env, args })
+  const result = parseProbeJson(res.stdout)
+  console.error(`[cc] introspect ${probe} → ${outdir}${result ? ` (${(result.files || result.embeddedFiles || []).length} embedded)` : ' (no probe json parsed)'}`)
+  return { outdir, probe, result, status: res.status, stdout: res.stdout, stderr: res.stderr }
+}
+
+// cc 子分发：cc <patch-loader-hook|run|introspect> <bin> [flags]。小 flag 解析（--out/--ext/--probe/--force）。
+function parseCcFlags(args) {
+  const positional = []
+  const flags = {}
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--force') flags.force = true
+    else if (a.startsWith('--')) flags[a.slice(2)] = args[++i]
+    else positional.push(a)
+  }
+  return { positional, flags }
+}
+
+export function runCc(args) {
+  const sub = args[0]
+  const { positional, flags } = parseCcFlags(args.slice(1))
+  const bin = positional[0]
+  switch (sub) {
+    case 'patch-loader-hook':
+      if (!bin) {
+        console.error('usage: unbun cc patch-loader-hook <bin> [--out <path>] [--force]')
+        process.exitCode = 1
+        return
+      }
+      return runCcPatch({ bin, out: flags.out, force: !!flags.force })
+    case 'run': {
+      if (!bin || !flags.ext) {
+        console.error('usage: unbun cc run <bin> --ext <script> [args...]')
+        process.exitCode = 1
+        return
+      }
+      const res = runCcRun({ bin, ext: flags.ext, args: positional.slice(1).length ? positional.slice(1) : undefined })
+      if (res.stdout) process.stdout.write(res.stdout)
+      if (res.stderr) process.stderr.write(res.stderr)
+      if (res.status) process.exitCode = res.status
+      return res
+    }
+    case 'introspect': {
+      if (!bin || !flags.probe) {
+        console.error(`usage: unbun cc introspect <bin> --probe <${Object.keys(CC_PROBES).join('|')}> [--out <dir>]`)
+        process.exitCode = 1
+        return
+      }
+      return runCcIntrospect({ bin, probe: flags.probe, outdir: flags.out })
+    }
+    default:
+      console.error('usage: unbun cc <patch-loader-hook|run|introspect> <bin> [...]')
+      process.exitCode = 1
+  }
+}
+
 // 子命令分发：switch(argv[2])。未知命令 → 用法提示 + 非零退出码；占位命令 → 尚未实现提示（退出 0）。
 export function dispatch(argv) {
   const cmd = argv[2]
@@ -266,6 +436,10 @@ export function dispatch(argv) {
         return
       }
       runDiff({ a: argv[3], b: argv[4], outdir: argv[5] || undefined })
+      return
+    case 'cc':
+      // cc <patch-loader-hook|run|introspect> <bin> [flags]。唯一会跑目标的命令族（只对副本）。
+      runCc(argv.slice(3))
       return
     default:
       if (PLACEHOLDER.has(cmd)) {

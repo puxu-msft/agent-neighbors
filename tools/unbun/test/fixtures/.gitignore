@@ -1,0 +1,5 @@
+# fixture 构建产物（非源码，勿入库）——由 build-fixture.mjs 即时重建。
+# `mini` 是 bun --compile SFX（内含整个 bun 运行时，~94MB），tiny.txt 是被嵌入资产的副本记录。
+mini
+tiny.txt
+*.hooked

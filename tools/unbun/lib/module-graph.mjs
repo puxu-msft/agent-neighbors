@@ -25,7 +25,10 @@ const LOADER = {
 // contents 头字节白名单（latin1，取每个 blob 前 64 字节判存在）。
 // cli.js/*.js 走 `@bun-cjs`（在首行注释里，非 byte0）；.node 是 `\x7fELF`（byte0）；
 // mermaid 这类 file-loader 资产是 `"use strict"`；脚本资产可能是 `#!`。
-const HEAD_MARKERS = ['@bun-cjs', '\x7fELF', '"use strict"', '#!']
+// `// @bun` 是 bun `--compile` 通用 bundle banner——claude 的入口是**预打包 CJS**（含 `@bun-cjs`），
+// 而一个直接 `bun build --compile` 的 ESM 入口（如自建 fixture）头是 `// @bun\n…`，无 `@bun-cjs`；
+// 收录该 banner 使解析对任意 bun SFX 通用（版本/构建无关），不只认 claude 那种预打包形态。
+const HEAD_MARKERS = ['// @bun', '@bun-cjs', '\x7fELF', '"use strict"', '#!']
 
 export function parseModuleGraph(bin) {
   const { buf, sections } = readBinary(bin)
