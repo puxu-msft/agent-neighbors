@@ -17,7 +17,7 @@ test('selfProbeReady 含唯一自检标记且为纯正向（结构，非字节�
   assert.match(s, /⟦intercom:channel-ready⟧/, '须含唯一标记供模型辨认')
   assert.match(s, /就绪|ready/i, '须表达"就绪"正向语义')
   // 窄口径：不得出现暗示"无此条则收发失败"的负向措辞
-  assert.doesNotMatch(s, /无法收发|收不到.*同伴|发不出/, '不得含负向推断措辞')
+  assert.doesNotMatch(s, /否则|无法|失败|错过|收不到.*同伴|发不出/, '不得含负向推断措辞')
 })
 
 test('pushSelfProbe 发一条 claude/channel 通知，content 含自检标记', async () => {
@@ -27,6 +27,8 @@ test('pushSelfProbe 发一条 claude/channel 通知，content 含自检标记', 
   assert.equal(sent.length, 1)
   assert.equal(sent[0].method, 'notifications/claude/channel')
   assert.match(sent[0].params.content, /⟦intercom:channel-ready⟧/)
+  assert.equal(sent[0].params.meta.from, 'intercom') // meta.from 区分探针与同伴消息
+  assert.equal(sent[0].params.meta.id, 'channel-ready')
 })
 
 const NS = 'test-channel-selfprobe'

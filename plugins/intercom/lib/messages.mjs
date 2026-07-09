@@ -84,7 +84,7 @@ export const channelInstructions = () => L({ zh: '本服务把同项目其他同
 // channel 自检探针内容（纯正向、窄口径）：模型收到即自证"channel 实时接收就绪"；没收到不推任何结论
 // （见 docs/specs/2026-07-09-channel-self-probe-design.md §3）。唯一标记 ⟦intercom:channel-ready⟧ 便于辨认非同伴消息。
 export const selfProbeReady = () => L({
-  zh: '⟦intercom:channel-ready⟧ channel 实时接收就绪：本会话已启用 intercom 实时推送，同伴的唤醒消息可在你空闲时实时送达。这是一次性正向自检，供你静默自知能力、无需向用户汇报。',
+  zh: '⟦intercom:channel-ready⟧ channel 实时接收就绪：本会话已启用 intercom 实时推送，同伴的唤醒消息可在你空闲时实时送达。这是一次性正向自检，供你静默自知此能力、无需向用户汇报。',
   en: null,
 })
 
