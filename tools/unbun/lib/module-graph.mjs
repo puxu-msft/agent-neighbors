@@ -30,8 +30,10 @@ const LOADER = {
 // 收录该 banner 使解析对任意 bun SFX 通用（版本/构建无关），不只认 claude 那种预打包形态。
 const HEAD_MARKERS = ['// @bun', '@bun-cjs', '\x7fELF', '"use strict"', '#!']
 
-export function parseModuleGraph(bin) {
-  const { buf, sections } = readBinary(bin)
+// preRead（可选）：上游若已 readBinary(bin) 过，把 { buf, sections } 透传进来复用，避免隐藏重复读
+// 整块二进制（活 claude 257MB）。未传则照旧自读（保持既有单参调用不变、向后兼容）。
+export function parseModuleGraph(bin, preRead = null) {
+  const { buf, sections } = preRead ?? readBinary(bin)
   const bun = sections['.bun']
   if (!bun) throw new Error('parseModuleGraph: no .bun section (not a Bun --compile SFX?)')
   const winEnd = bun.off + bun.size

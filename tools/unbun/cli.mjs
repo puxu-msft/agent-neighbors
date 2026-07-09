@@ -161,8 +161,9 @@ export function runSplit({ input, outdir, app, version } = {}) {
 export function runAssets({ bin, outdir } = {}) {
   bin = bin || defaultBinary()
   console.error(`[assets] reading ${bin}`)
-  const { buf } = readBinary(bin)
-  const { blobs } = parseModuleGraph(bin)
+  const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
+  const { buf } = pre
+  const { blobs } = parseModuleGraph(bin, pre)
 
   outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${basename(bin)}`, 'assets')).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })

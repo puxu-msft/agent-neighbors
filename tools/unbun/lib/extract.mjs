@@ -12,8 +12,9 @@ import { readBinary } from './bun-binary.mjs'
 import { parseModuleGraph } from './module-graph.mjs'
 
 export function extractApp(bin) {
-  const { buf } = readBinary(bin)
-  const { blobs } = parseModuleGraph(bin)
+  const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
+  const { buf } = pre
+  const { blobs } = parseModuleGraph(bin, pre)
   const b = selectEntryBlob(buf, blobs)
   const app = buf.toString('utf8', b.offset, b.offset + b.length) // 权威长度界定，非启发式 run
   return { app, version: parseVersion(app), blob: { offset: b.offset, length: b.length } }

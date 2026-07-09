@@ -26,7 +26,8 @@ function classifyBlob(b) {
 //              各项 { bytes, pct }（pct = bytes/fileSize×100，两位小数）。五项之和 === fileSize（精确，
 //              otherSections 与 bunBytecodeAndMeta 都是余项、把账做平；exp 的启发式版只能 ≈）。
 export function computeLayout(bin) {
-  const { buf, sections } = readBinary(bin)
+  const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
+  const { buf, sections } = pre
   const fileSize = buf.length
 
   const textSize = sections['.text']?.size ?? 0
@@ -36,7 +37,7 @@ export function computeLayout(bin) {
   const bunSection = sections['.bun']
   if (!bunSection) throw new Error('computeLayout: no .bun section (not a Bun --compile SFX?)')
 
-  const { blobs: rawBlobs, entryPointId } = parseModuleGraph(bin)
+  const { blobs: rawBlobs, entryPointId } = parseModuleGraph(bin, pre)
   const blobs = rawBlobs.map((b) => ({ ...b, category: classifyBlob(b) }))
 
   // 精确边界分账：app = 入口 blob；assets = 非入口 blob 之和；bytecodeAndMeta = .bun 内 blob 覆盖不到
