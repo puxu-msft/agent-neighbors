@@ -21,6 +21,7 @@ import { getWatchPort } from '../lib/storage/index.mjs'
 import { redisPrefix } from '../lib/storage/redis/conn.mjs'
 import { lockWaitTimeout } from '../lib/config.mjs'
 import { beat } from '../lib/heartbeat.mjs'
+import { requestSelfProbe, readSelfProbe } from '../lib/selfprobe.mjs'
 import { armChannelPump, channelHealthy } from './channel-server.impl.mjs'
 import { descSend, descList, descStatus, descQuery, queryLine, queryBlock, queryPageFooter, queryCursorConflict, queryRefNotFound, queryRefAmbiguous, queryTimeInvalid, queryTimeRange, descLock, lockHeld, lockNotHeld, lockRetryHint, lockHandedToYou, lockWaitTimedOut, lockReleased, lockNotFound, lockNotYours, noPeers, registryStale, listBlock, channelAliasNotReady, illegalResource, statusTooLong, statusUpdated, noMessages, broadcastLabel, unknownLockAction, unknownIdentity, lockSubscribed, lockUnsubscribed, lockHandedTo, lockHandoffWakeBody, lockReleaseWakeBody, lockWaitAborted, descListRooms, descManageRoom, roomsBlock, roomsExpandTruncated, noRooms, noRoomsMatch, roomMembersBlock, noRoomMembers, noOnlineRoomMembers, roomNotFound, roomManaged, roomMemberOffline, descTakeover, sentTakeover, takeoverToOffline, takeoverHolderActive, takeoverRace, takeoverNotice, takeoverCapExceeded, sendFromNotOwned, statusPrimaryNotOwned, descRelease, sentReleased, releaseNotOwned, channelInstructions } from '../lib/messages.mjs'
 import { diag } from '../lib/diag.mjs'
@@ -586,6 +587,20 @@ export function startBeatLoop(server, sid, intervalMs = 15000) {
   return setInterval(() => { tick().catch(() => {}) }, intervalMs) // 不 unref：随会话常驻
 }
 
+// server 自注册兜底（§6/§10.1，第二道防线）：即便 SessionStart 钩子层挂了（如 `${user_config.RUNTIME}` 未设致钩子
+// 全废，见 run.sh），寿命≈会话、必启动、已注入 sid 的 MCP server 也主动确保本会话注册——否则「从不调用工具的
+// 被动会话」会永久隐身（注册原本只在 SessionStart 钩子 或 首次「需别名工具」调用的 resolveAlias 自愈触发；被动会话
+// 二者皆不发生）。用 `resolveAlias`（先短轮询等在途 SessionStart 2s→仍无才自愈）而非裸 `ensureSessionRegistered`：
+// 给钩子优先机会、命中即复用其别名（幂等，single-flight 去重同进程并发），把与钩子的并发双认领窗口压到最小。
+// selfprobe 去重（S1）：仅当标记不存在才 arm——钩子若已 requestSelfProbe 则复用其 ts，避免两次不同 ts 触发
+// makeSelfProbeChecker 两次 push（用户收两条 channel-ready）。抽出为可测函数（同 startBeatLoop）；sid 缺失 → no-op。
+// 失败路径（钩子全挂）下 resolveAlias 会先空转满预算（≈2s）才自愈——异常路径可接受的一次性冷启延迟。
+export async function ensureRegisteredAndProbe(sid) {
+  if (!sid) return
+  await resolveAlias(sid, aliasResolveBudget()) // 确保注册（等钩子→自愈）：写 self+挑别名+joinProjectRoom+播种 beat
+  if ((await readSelfProbe(sid)) == null) await requestSelfProbe(sid) // 兜底 arm channel-ready 自检（去重）
+}
+
 // 由 bootstrap(intercom-server.mjs)在依赖就绪后调用：连 stdio 启动统一 MCP server（工具 + channel 推送泵 + beat）。
 export async function runStdio() {
   // 启动期 fail-fast：配为 redis 但不可达时打印清晰原因并非零退出（终止 server，避免带病运行/无效调用）。
@@ -599,6 +614,9 @@ export async function runStdio() {
   const server = buildServer()
   await server.connect(transport)
   exitOnDisconnect(transport) // 客户端断开即自退(stdio client-owned；防 WSL/init 下孤儿累积)
+  // server 自注册兜底：fire-and-forget，不阻塞工具面；确保被动会话（从不调工具 + 钩子挂了）也注册、不隐身，
+  // 并 arm channel-ready 自检。先于 beat loop——注册播种 self 后，startBeatLoop 的 beat 才非 no-op（beat 未播种则空转）。
+  ensureRegisteredAndProbe(sessionId()).catch(() => {})
   startBeatLoop(server, sessionId()) // MCP-beat：唯一存活源（§10.1）——每拍先 server.ping() 证 channel 健康才打，online 诚实反映「可收推送」
   // 武装 channel 推送泵：fire-and-forget，工具面在 connect 后即可用、不被别名解析阻塞。
   armChannelPump(server, sessionId()).catch(() => {})
