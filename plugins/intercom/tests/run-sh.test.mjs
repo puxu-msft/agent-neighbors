@@ -48,8 +48,8 @@ test('probe:仅 node → 落到 node', () => {
   assert.match(r.stdout, /PICKED=node/)
 })
 
-test('INTERCOM_RUNTIME 覆盖 probe(优先于 bun)', () => {
-  const r = runWrap({ path: `${fakeBoth}:${coreDirs}`, env: { INTERCOM_RUNTIME: 'node' } })
+test('CC_PLUGIN_RUNTIME 覆盖 probe(优先于 bun)', () => {
+  const r = runWrap({ path: `${fakeBoth}:${coreDirs}`, env: { CC_PLUGIN_RUNTIME: 'node' } })
   assert.match(r.stdout, /PICKED=node/)
 })
 
@@ -87,8 +87,8 @@ test('NI1:CLAUDE_PLUGIN_OPTION_RUNTIME 空串 → 落回 probe(bun),不 exec ""'
   assert.match(r.stdout, /PICKED=bun/)
 })
 
-test('NI1:INTERCOM_RUNTIME 空串 → 落回 probe(bun)', () => {
-  const r = runWrap({ path: `${fakeBoth}:${coreDirs}`, env: { INTERCOM_RUNTIME: '' } })
+test('NI1:CC_PLUGIN_RUNTIME 空串 → 落回 probe(bun)', () => {
+  const r = runWrap({ path: `${fakeBoth}:${coreDirs}`, env: { CC_PLUGIN_RUNTIME: '' } })
   assert.match(r.stdout, /PICKED=bun/)
 })
 
