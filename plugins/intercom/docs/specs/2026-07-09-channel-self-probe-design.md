@@ -1,6 +1,6 @@
 # Channel 自检探针（channel self-probe）设计
 
-> 状态：**设计中（未实现）**。本文是 spec = **做什么 & 为什么**（问题、意图、语义、验收），实现的 how（键 schema、逐步骤、测试骨架）留给配套 plan。
+> 状态：**已实现（代码 + 645 确定性测试全绿）；真机 render 验收（AC1-3/B1）待交互核验**（见 [ACCEPTANCE §8](../ACCEPTANCE.md)、§10）。本文是 spec = **做什么 & 为什么**（问题、意图、语义、验收）；实现 how 见配套 plan [`../plans/2026-07-09-channel-self-probe.md`](../plans/2026-07-09-channel-self-probe.md)。AC1-3 真机核验通过后按 §11 归档。
 > 关联：ARCHITECTURE [§8 channel 推送泵](../ARCHITECTURE.md)（含 §10.1 存活天花板）、记忆 `channels-always-available-patched`、前人调查 [`capability-investigation.md`](../../../exp/channel-dedup-poc/capability-investigation.md)。
 
 ## 1. 背景与问题
