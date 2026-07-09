@@ -2,6 +2,8 @@
 // 本模块仅由 intercom-server.impl.mjs（统一 server 的 runStdio）在依赖就绪后动态 import，故顶层 import 必成功。
 import { z } from './_deps.mjs'
 import { formatMessages, scanPending } from '../lib/deliver.mjs'
+import { selfProbeReady } from '../lib/messages.mjs'
+import { readSelfProbe } from '../lib/selfprobe.mjs'
 import { getMessageStore, getRoomStore } from '../lib/storage/index.mjs'
 import { withKeyLock } from '../lib/storage/mutex.mjs'
 import { getRedisClient, getKeyspaceSubscriber, redisPrefix, keyspaceChannelPrefix } from '../lib/storage/redis/conn.mjs'
@@ -28,6 +30,16 @@ async function pushOne(server, m) {
   await server.server.notification({
     method: 'notifications/claude/channel',
     params: { content: formatMessages([m]), meta: { from: String(m.from), id: String(m.id) } },
+  })
+}
+
+// channel 自检探针发射（spec §5.2）：朝自己的 client 发一条纯正向"实时接收就绪"通知。
+// 纯 server→client 通知——不经消息流/游标/claim、不落任何 store（不污染 query/list 未读）。
+// best-effort：reject（≈断连）由调用方吞。CC 未启用 channel 时通知照写、静默丢弃（只有模型看得到落地）。
+export async function pushSelfProbe(server) {
+  await server.server.notification({
+    method: 'notifications/claude/channel',
+    params: { content: selfProbeReady(), meta: { from: 'intercom', id: 'channel-ready' } },
   })
 }
 
