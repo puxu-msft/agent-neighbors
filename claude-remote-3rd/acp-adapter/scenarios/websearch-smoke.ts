@@ -1,5 +1,5 @@
 // WEB_SEARCH GATE — a MANUAL real-`claude` smoke for the built-in web_search tool
-// (方案 2, design docs/web-search-tool-design.md). Drives the REAL Agent SDK with
+// (方案 2, design docs/web-search/design.md). Drives the REAL Agent SDK with
 // CLAUDE_ACP_WEB_SEARCH=builtin (DuckDuckGo) so a green run confirms the model calls
 // `mcp__websearch__web_search` and its markdown result reaches the ACP frames.
 //

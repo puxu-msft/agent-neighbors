@@ -20,7 +20,7 @@
 // adapter enables the web_search SERVER tool (option C — Anthropic-billed).
 //
 // SUPERSEDED for the general capability: the built-in web_search tool now ships (方案 2,
-// docs/web-search-tool-design.md) — it delivers results as markdown TEXT via an in-process
+// docs/web-search/design.md) — it delivers results as markdown TEXT via an in-process
 // MCP tool (the MCP bridge flattens result blocks to text, so it does NOT use the dormant
 // resource_link path above; that path stays reserved for option C). Its own real-claude
 // gate is scenarios/websearch-smoke.ts. Re-run THIS smoke only to capture the resource_link

@@ -207,7 +207,7 @@ slices the fork at that point.
 ```
 
 Full as-built reference (capabilities, loadSession replay, R1 id unification, deferred in-place/file
-rewind): [`gap-8-rewind-fork.md`](../gap-8-rewind-fork.md). Decode the client-side request type as
+rewind): [`gap-8-rewind-fork.md`](../rewind-fork/as-built.md). Decode the client-side request type as
 `ClaudeRequestMeta` / `ClaudeRewindRequest`.
 
 ## Raw passthrough (Tier 0)

@@ -91,6 +91,6 @@ This tap can touch plaintext prompts, tool arguments, tool outputs, and secrets,
 
 ## See also / 参见
 
-- **Design (authoritative):** [`../form-b-shim-design.md`](../form-b-shim-design.md) — the two-wirings architecture, the `SpawnedProcess` wrapper contract (§6b), the full security invariants (§9), and the config table (§9b).
+- **Design (authoritative):** [`../form-b-shim/design.md`](../form-b-shim/design.md) — the two-wirings architecture, the `SpawnedProcess` wrapper contract (§6b), the full security invariants (§9), and the config table (§9b).
 - **Runnable example:** [`../../scenarios/shim-e2e.mjs`](../../scenarios/shim-e2e.mjs) — the manual real-`claude` hybrid-tap gate (wiring + fidelity, billed, `RC_E2E_BILL=1`).
 - **Sibling pages:** [Capabilities](capabilities.md) · [Telemetry](telemetry.md) · [Security & operations](security-and-operations.md) · [Configuration reference](configuration.md).

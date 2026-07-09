@@ -111,5 +111,5 @@ These are read by the `claude` CLI / the standalone shim bin, not by the adapter
 
 ## See also / 另见
 
-- Design docs per family: server [`../ws-http-server-design.md`](../ws-http-server-design.md) · telemetry [`../governance-pipeline-telemetry-design.md`](../governance-pipeline-telemetry-design.md) · shim [`../form-b-shim-design.md`](../form-b-shim-design.md) · web search [`../web-search-tool-design.md`](../web-search-tool-design.md) · backends [`../managed-agents-and-acp.md`](../managed-agents-and-acp.md).
+- Design docs per family: server [`../ws-http-server/design.md`](../ws-http-server/design.md) · telemetry [`../governance/design.md`](../governance/design.md) · shim [`../form-b-shim/design.md`](../form-b-shim/design.md) · web search [`../web-search/design.md`](../web-search/design.md) · backends [`../managed-agents-and-acp.md`](../managed-agents-and-acp.md).
 - Governance / config-safety rationale: [`../spec.md`](../spec.md) §6–7.

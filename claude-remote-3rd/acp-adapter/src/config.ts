@@ -2,7 +2,7 @@
  * Layered runtime configuration (env < flag) for the two front-ends: the stdio
  * `agent` (default) and the `server` (WS/HTTP). Pure + unit-tested — the front-ends
  * read it and wire transports; nothing here touches I/O. See
- * docs/ws-http-server-plan.md §6.
+ * docs/ws-http-server/plan.md §6.
  */
 
 export type Mode = "agent" | "server";

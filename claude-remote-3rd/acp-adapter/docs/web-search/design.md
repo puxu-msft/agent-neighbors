@@ -2,7 +2,7 @@
 
 Status: SHIPPED (2026-07-08) — implemented TDD + independent adversarial code-review to consensus (AGREED, no blocker/major; two advisories folded). Commits: `1681e10` (dep) · `cce5a99` (providers) · `76b1eee` (tool+timeout) · `3bda69c` (config) · `8eca734` (wiring, both modes) · `87ab43c` (real-claude gate + docs) · `f007dc3` (review folds). Real-claude gate: `scenarios/websearch-smoke.ts` (billed, NOT CI). Full suite 434 pass / 0 fail.
 Date: 2026-07-08
-Sibling of: `docs/governance-pipeline-telemetry-design.md`
+Sibling of: `docs/governance/design.md`
 Supersedes the deferred "web_search server tool" follow-up recorded in `scenarios/enrichment-smoke.ts`.
 
 ## 1. Goal / Non-goals / Acceptance

@@ -86,5 +86,5 @@ Telemetry config is **operator-locked + env-only** — never client-overridable 
 
 ## See also / 参见
 
-- **Design (authoritative):** [`../governance-pipeline-telemetry-design.md`](../governance-pipeline-telemetry-design.md) — the two-seam pipeline, the `TurnRecord` contract, the OTEL-vs-HTTP sink, and the config semantics (§6/§12).
+- **Design (authoritative):** [`../governance/design.md`](../governance/design.md) — the two-seam pipeline, the `TurnRecord` contract, the OTEL-vs-HTTP sink, and the config semantics (§6/§12).
 - **Sibling pages:** [Server mode](server-mode.md) · [Below-SDK tap](below-sdk-tap.md) · [Security & operations](security-and-operations.md) · [Configuration reference](configuration.md).

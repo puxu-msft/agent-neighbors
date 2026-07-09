@@ -1,6 +1,6 @@
 # 长命 per-session query 已交付(acp-adapter)+ R1/session-id 实证
 
-acp-adapter 的 LOCAL 后端已从 per-prompt `query()` 切到 **一个长命 per-session `query()` + 流式 consumer**(Phase B/C/D,commit `bbb5e92`/`dcb2912`)。Managed-Agents 保留 per-turn `runTurn`,二者经 `session.ts` 的 `ExecutionBackend` 判别式(`{mode:"long-lived",createQuery}` vs `{mode:"per-turn",runTurn}`)共存;`getSessionMessages`/`forkSession` 后端共享。设计 + as-built + 四轮复审 + D-C 结果见 [`long-lived-query-phase-c-cutover.md`](../../acp-adapter/docs/long-lived-query-phase-c-cutover.md)(plan-of-record 见 `../../acp-adapter/docs/long-lived-query-plan.md`)。Phase E(FIFO 排队 / `setModel`/`interrupt`/`rewindFiles` 面 / checkpointing)推迟。
+acp-adapter 的 LOCAL 后端已从 per-prompt `query()` 切到 **一个长命 per-session `query()` + 流式 consumer**(Phase B/C/D,commit `bbb5e92`/`dcb2912`)。Managed-Agents 保留 per-turn `runTurn`,二者经 `session.ts` 的 `ExecutionBackend` 判别式(`{mode:"long-lived",createQuery}` vs `{mode:"per-turn",runTurn}`)共存;`getSessionMessages`/`forkSession` 后端共享。设计 + as-built + 四轮复审 + D-C 结果见 [`long-lived-query-phase-c-cutover.md`](../../acp-adapter/docs/long-lived-query/phase-c-cutover.md)(plan-of-record 见 `../../acp-adapter/docs/long-lived-query/plan.md`)。Phase E(FIFO 排队 / `setModel`/`interrupt`/`rewindFiles` 面 / checkpointing)推迟。
 
 The acp-adapter LOCAL backend now runs ONE long-lived per-session `query()` + a streaming consumer (Phases B/C/D). Managed-Agents keeps per-turn `runTurn`; they coexist via an `ExecutionBackend` discriminant. As-built + reviews + the D-C gate result in the cutover doc above.
 

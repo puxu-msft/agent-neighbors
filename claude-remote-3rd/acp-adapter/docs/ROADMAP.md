@@ -17,16 +17,16 @@ Where the product is and what's next, in present tense. This is the **milestone 
 | Milestone | What it delivers | Stage | Since | Detail |
 |---|---|---|---|---|
 | Faithful adapter (v1) | forked reducer + `_meta` enrichment + reference helper + drift guard + `bunx` | 0–3, 8 | 2026-06 | [`plan.md`](plan.md), [`enrichment-encoding.md`](enrichment-encoding.md) |
-| Structured content | per-tool `tool_use_result` under `_meta` + native ACP ContentBlocks (image/resource/console) | 3.1/3.2 | 2026-06→07 | [`stage-3.2-structured-content.md`](stage-3.2-structured-content.md) |
+| Structured content | per-tool `tool_use_result` under `_meta` + native ACP ContentBlocks (image/resource/console) | 3.1/3.2 | 2026-06→07 | [`structured-content/as-built.md`](structured-content/as-built.md) |
 | Subagent transparency | Task subagent inner-call tagging + `task_notification` | gap-5 | 2026-06 | [`CHANGELOG.md`](CHANGELOG.md) |
-| Rewind / fork-by-message | `session/fork`, fork-at-message, `session/load` replay, in-place rewind | gap-8 | 2026-06-26 | [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md) |
+| Rewind / fork-by-message | `session/fork`, fork-at-message, `session/load` replay, in-place rewind | gap-8 | 2026-06-26 | [`rewind-fork/as-built.md`](rewind-fork/as-built.md) |
 | Managed-Agents backend (Form C) | execute via self-hosted `/v1/sessions` behind a `Driver` seam | drivers | 2026-06-30 | [`managed-agents-and-acp.md`](managed-agents-and-acp.md) |
-| Long-lived per-session query | one long-lived `query()` per session (the v2 server foundation) | — | 2026-06→07 | [`long-lived-query-plan.md`](long-lived-query-plan.md) |
-| Steering / setModel / interrupt | in-flight steer/queue, mid-session model switch, forced interrupt | Phase E | 2026-07-07 | [`steering-setmodel-as-built.md`](steering-setmodel-as-built.md) |
-| Server mode (WS / HTTP) | multi-connection listener at transport parity + bearer auth + isolation | 7 | 2026-07-07 | [`ws-http-server-plan.md`](ws-http-server-plan.md) §7 |
-| Governance telemetry (slice 1) | async capability-tiered pipeline + content-free per-turn telemetry sink | 4 (slice) | 2026-07-07 | [`governance-pipeline-telemetry-design.md`](governance-pipeline-telemetry-design.md) |
-| Built-in web search | in-process `web_search` tool + `external` MCP passthrough | — | 2026-07-08 | [`web-search-tool-design.md`](web-search-tool-design.md) |
-| Form-B stream-json shim | below-SDK tap (`CLAUDE_CODE_EXECUTABLE` + in-process), enforce-ready seams | 6 | 2026-07-08 | [`form-b-shim-design.md`](form-b-shim-design.md) |
+| Long-lived per-session query | one long-lived `query()` per session (the v2 server foundation) | — | 2026-06→07 | [`long-lived-query/plan.md`](long-lived-query/plan.md) |
+| Steering / setModel / interrupt | in-flight steer/queue, mid-session model switch, forced interrupt | Phase E | 2026-07-07 | [`steering-setmodel/as-built.md`](steering-setmodel/as-built.md) |
+| Server mode (WS / HTTP) | multi-connection listener at transport parity + bearer auth + isolation | 7 | 2026-07-07 | [`ws-http-server/plan.md`](ws-http-server/plan.md) §7 |
+| Governance telemetry (slice 1) | async capability-tiered pipeline + content-free per-turn telemetry sink | 4 (slice) | 2026-07-07 | [`governance/design.md`](governance/design.md) |
+| Built-in web search | in-process `web_search` tool + `external` MCP passthrough | — | 2026-07-08 | [`web-search/design.md`](web-search/design.md) |
+| Form-B stream-json shim | below-SDK tap (`CLAUDE_CODE_EXECUTABLE` + in-process), enforce-ready seams | 6 | 2026-07-08 | [`form-b-shim/design.md`](form-b-shim/design.md) |
 
 ## Next / 下一步
 

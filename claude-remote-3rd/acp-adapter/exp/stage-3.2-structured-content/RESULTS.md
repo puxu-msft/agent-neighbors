@@ -3,7 +3,7 @@
 Goal: de-risk Stage 3.2 (emitting native ACP structured ContentBlocks for tool
 results) **before** writing its design, per this project's PoC-before-spec method
 (cf. [`../../poc/RESULTS.md`](../../poc/RESULTS.md)). The design that came out of
-this is [`../../docs/stage-3.2-structured-content.md`](../../docs/stage-3.2-structured-content.md).
+this is [`../../docs/structured-content/as-built.md`](../../docs/structured-content/as-built.md).
 
 Re-runnable demonstration: `bun exp/stage-3.2-structured-content/poc.ts` (it uses
 the committed reducer + the real `fetch-turn` / `read-image` captures; it does NOT
@@ -71,7 +71,7 @@ modify production code).
 > the RAW `tool_result.content` passed through (the old array-join was a Stage-1
 > defect), and (2) the `read-image` fixture's Bash result FORCES ```console fencing
 > + makes read-image a TARGETED (not full-frame) parity test. See
-> [`../../docs/stage-3.2-structured-content.md`](../../docs/stage-3.2-structured-content.md)
+> [`../../docs/structured-content/as-built.md`](../../docs/structured-content/as-built.md)
 > "What shipped".
 
 Captures used: [`../../test/fixtures/fetch-turn.*`](../../test/fixtures),

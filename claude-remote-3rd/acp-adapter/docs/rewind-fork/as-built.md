@@ -43,8 +43,8 @@ standard request can't carry the point, it rides in `_meta.claudeCode.rewind` on
   messageId to the assistant uuid and arms a one-shot `Options.resumeSessionAt` on the next prompt,
   which TRUNCATES the conversation at that point (discarding the later turns) — same session, no new
   branch. The truncation behaviour was confirmed by experiment
-  ([`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/)).
-  **In-place rewind**(`session/resume` + `_meta.claudeCode.rewind.{messageId}`):把引用的 messageId 解析成 assistant uuid,在下一个 prompt 上武装一次性 `Options.resumeSessionAt`,**截断**该点之后的对话(丢弃后续轮次)—— 同一会话、不开新分支。截断行为已由实验确认([`../exp/gap-8-in-place-rewind/`](../exp/gap-8-in-place-rewind/))。
+  ([`../exp/gap-8-in-place-rewind/`](../../exp/gap-8-in-place-rewind)).
+  **In-place rewind**(`session/resume` + `_meta.claudeCode.rewind.{messageId}`):把引用的 messageId 解析成 assistant uuid,在下一个 prompt 上武装一次性 `Options.resumeSessionAt`,**截断**该点之后的对话(丢弃后续轮次)—— 同一会话、不开新分支。截断行为已由实验确认([`../exp/gap-8-in-place-rewind/`](../../exp/gap-8-in-place-rewind))。
 - **R1 — id unification:** the ACP sessionId IS the SDK session id (the first prompt passes
   `options.sessionId`, omits `resume`; thereafter resumes), so a client persists one id and reconnects
   cross-process.
@@ -112,8 +112,8 @@ mutation probes in the adversarial review. loadSession replay is contract-tested
   tests above.
   **stock-parity 的 load-replay golden:** 我们的回放走 `reduce`,stock 走 `toAcpNotifications`——两个引擎,故逐投影 parity golden 是 gated/维护者任务(需新 capture-harness 代码 + 登录的 `claude`)。行为由上述契约测试覆盖。
 - **Neutral-client reconnect — POC DONE, DECISION: accept (no guard).**
-  [`../exp/gap-8-neutral-reconnect/`](../exp/gap-8-neutral-reconnect/) showed (in-process over a real
+  [`../exp/gap-8-neutral-reconnect/`](../../exp/gap-8-neutral-reconnect) showed (in-process over a real
   ACP connection) that `session/load` is client-initiated: a neutral client that never calls it
   receives ZERO notifications (unaffected), while a reconnecting client that does call it gets the
   replay. Advertising `loadSession:true` is a pure opt-in offer — nothing to guard.
-  **Neutral 客户端重连 —— POC 已做,决策:接受(无需护栏)。** [`../exp/gap-8-neutral-reconnect/`](../exp/gap-8-neutral-reconnect/) 在真实 ACP 连接上证明 `session/load` 是客户端发起的:不调它的 neutral 客户端收到**零**通知(不受影响),而调它的重连客户端拿到回放。广告 `loadSession:true` 纯属 opt-in 邀约 —— 无可护栏。
+  **Neutral 客户端重连 —— POC 已做,决策:接受(无需护栏)。** [`../exp/gap-8-neutral-reconnect/`](../../exp/gap-8-neutral-reconnect) 在真实 ACP 连接上证明 `session/load` 是客户端发起的:不调它的 neutral 客户端收到**零**通知(不受影响),而调它的重连客户端拿到回放。广告 `loadSession:true` 纯属 opt-in 邀约 —— 无可护栏。

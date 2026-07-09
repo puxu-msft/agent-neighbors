@@ -9,9 +9,9 @@ You are implementing **Form-B**, the `CLAUDE_CODE_EXECUTABLE` stream-json shim f
 adapter, in `/home/xp/src/neighbors/claude-remote-3rd/acp-adapter`.
 
 **Read first (in order):**
-1. `docs/form-b-shim-design.md` — the spec/design of record (v0.2; both adversarial reviews closed).
+1. `docs/form-b-shim/design.md` — the spec/design of record (v0.2; both adversarial reviews closed).
    Internalize the Global Constraints and the security invariants §9.1–§9.8.
-2. `docs/form-b-shim-plan.md` — the phased TDD plan you will execute (Phases 0, 1, 2, **3.0**, 3, 4, 5,
+2. `docs/form-b-shim/plan.md` — the phased TDD plan you will execute (Phases 0, 1, 2, **3.0**, 3, 4, 5,
    Closeout). Read the "Plan review record" — two adversarial reviews shaped it; the fixes there are
    load-bearing, not optional.
 3. Skim `src/pipeline/record.ts` (the content-free `TurnRecord` pattern your `ShimFrameRecord` mirrors

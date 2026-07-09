@@ -66,7 +66,7 @@ In server mode, client-set `_meta.claudeCode.options` privilege fields (`env` / 
 
 ## See also / 另见
 
-- Design + rationale: [`../ws-http-server-design.md`](../ws-http-server-design.md); phased plan + as-built (§7): [`../ws-http-server-plan.md`](../ws-http-server-plan.md).
+- Design + rationale: [`../ws-http-server/design.md`](../ws-http-server/design.md); phased plan + as-built (§7): [`../ws-http-server/plan.md`](../ws-http-server/plan.md).
 - [Security & operations](security-and-operations.md) — posture, session isolation, production checklist.
 - [Agent mode (stdio)](agent-mode.md) — the single-connection sibling.
 - [Configuration reference](configuration.md) — every `CLAUDE_ACP_*` var.

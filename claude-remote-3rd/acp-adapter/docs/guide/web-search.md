@@ -100,6 +100,6 @@ Web-search config is **operator-locked + env-only** — never client-overridable
 
 ## See also / 参见
 
-- **Design (authoritative):** [`../web-search-tool-design.md`](../web-search-tool-design.md) — the PoC finding (MCP→text flattening), provider details, the block-vs-empty rule, and the full review record.
+- **Design (authoritative):** [`../web-search/design.md`](../web-search/design.md) — the PoC finding (MCP→text flattening), provider details, the block-vs-empty rule, and the full review record.
 - **Runnable example:** [`../../scenarios/websearch-smoke.ts`](../../scenarios/websearch-smoke.ts) — the manual real-`claude` gate (billed, not CI).
 - **Sibling pages:** [Capabilities](capabilities.md) · [Server mode](server-mode.md) · [Configuration reference](configuration.md).

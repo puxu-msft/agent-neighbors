@@ -1,10 +1,10 @@
 # Governance middleware pipeline + telemetry — Implementation Plan
 
-> **STATUS: SHIPPED (2026-07-07).** All 4 phases implemented, each with an independent adversarial code review to consensus before commit; full suite 379 green. As-built file-by-file + the §6 config-semantics decision + known limitations are recorded in the design's [§12 As-built](../governance-pipeline-telemetry-design.md#12-as-built--what-shipped--已实现现状). This doc is retained as the implementation record.
+> **STATUS: SHIPPED (2026-07-07).** All 4 phases implemented, each with an independent adversarial code review to consensus before commit; full suite 379 green. As-built file-by-file + the §6 config-semantics decision + known limitations are recorded in the design's [§12 As-built](design.md#12-as-built--what-shipped--已实现现状). This doc is retained as the implementation record.
 >
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> **Design-of-record:** [`../governance-pipeline-telemetry-design.md`](../governance-pipeline-telemetry-design.md) (consensus at `fe2201d`, 2 adversarial rounds; §10/§11 = the review records). That doc is the spec; this plan is the *how*. Section refs below (§2/§4/§5…) point into it.
+> **Design-of-record:** [`design.md`](design.md) (consensus at `fe2201d`, 2 adversarial rounds; §10/§11 = the review records). That doc is the spec; this plan is the *how*. Section refs below (§2/§4/§5…) point into it.
 
 **Goal:** Add a general, async, capability-tiered middleware pipeline to the ACP adapter, with a telemetry stage that emits one content-free per-turn record to an OTEL-metrics + OTLP-log sink (and an HTTP/NDJSON sink), fail-open, flush-on-shutdown, operator-locked config — with ZERO behaviour change when telemetry is off.
 

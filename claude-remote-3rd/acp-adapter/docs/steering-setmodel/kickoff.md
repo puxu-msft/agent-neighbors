@@ -10,10 +10,10 @@
 **Phase E 在「spec 完成 / plan 未开始」门。** long-lived-query(B/C/D)已交付;WS/HTTP server 前端由**另一会话并行**开发(Phase 1-3 已提交、可能仍在途——共享文件须协调)。
 
 **Read, in order:**
-1. [`steering-setmodel-spec.md`](steering-setmodel-spec.md) — the SPEC (what & why + acceptance + DE-1..DE-5 + the "Review corrections — round 2" section RC-1..RC-7 + "Open decisions for planning"). **This is your spec.**
-2. [`steering-setmodel-spec-review-2026-07-07.md`](steering-setmodel-spec-review-2026-07-07.md) — the round-1 author self-review (context on how the spec evolved).
+1. [`spec.md`](spec.md) — the SPEC (what & why + acceptance + DE-1..DE-5 + the "Review corrections — round 2" section RC-1..RC-7 + "Open decisions for planning"). **This is your spec.**
+2. [`spec-review-2026-07-07.md`](spec-review-2026-07-07.md) — the round-1 author self-review (context on how the spec evolved).
 3. `scenarios/steer-poc*.ts` — the 3 real-`claude` PoCs the behavioral claims rest on (steer/FIFO/ordering). Re-runnable under `CLAUDE_CONFIG_DIR=<isolated>` for the D-E gate.
-4. The long-lived-query as-built ([`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md)) + the consumer (`src/consumer.ts`) + `src/session.ts` — the code you extend.
+4. The long-lived-query as-built ([`../long-lived-query/phase-c-cutover.md`](../long-lived-query/phase-c-cutover.md)) + the consumer (`src/consumer.ts`) + `src/session.ts` — the code you extend.
 
 ## The 5 PLAN MUST-FIXES (from the round-2 adversarial review — the plan MUST encode these, not leave them to the implementer) / 5 个计划 must-fix
 
@@ -64,11 +64,11 @@ The spec is DONE + adversarially reviewed to consensus. Your job: SPEC → PLAN 
 writing-plans skill) → EXEC, TDD, suite-green per phase, per-phase independent adversarial review.
 
 READ IN ORDER:
-  1. docs/steering-setmodel-spec.md — THE SPEC (DE-1..DE-5 + "Review corrections — round 2"
+  1. docs/steering-setmodel/spec.md — THE SPEC (DE-1..DE-5 + "Review corrections — round 2"
      RC-1..RC-7 + "Open decisions for planning"). Follow it.
-  2. docs/steering-setmodel-spec-review-2026-07-07.md — the author self-review (context).
+  2. docs/steering-setmodel/spec-review-2026-07-07.md — the author self-review (context).
   3. scenarios/steer-poc{,2,3}.ts — the 3 real-claude PoCs (behavioral facts + D-E seeds).
-  4. src/consumer.ts + src/session.ts + docs/long-lived-query-phase-c-cutover.md — the code/as-built.
+  4. src/consumer.ts + src/session.ts + docs/long-lived-query/phase-c-cutover.md — the code/as-built.
 
 THE 5 PLAN MUST-FIXES (encode in the PLAN, do not leave to the implementer):
   RC-1 the real reject is session.ts enter() (not the shadowed consumer D3) — relax it for

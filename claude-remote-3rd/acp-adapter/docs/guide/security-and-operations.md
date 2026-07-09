@@ -58,5 +58,5 @@ Before exposing the server beyond a single trusted machine: / 在把服务器暴
 ## See also / 另见
 
 - Governance / config-safety / security rationale: [`../spec.md`](../spec.md) §6–7.
-- Server design: [`../ws-http-server-design.md`](../ws-http-server-design.md).
+- Server design: [`../ws-http-server/design.md`](../ws-http-server/design.md).
 - [Server mode](server-mode.md) · [Configuration reference](configuration.md) · [Telemetry](telemetry.md) · [Below-SDK tap](below-sdk-tap.md).

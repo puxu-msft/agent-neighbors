@@ -324,7 +324,7 @@ type TextContentBlock = { type: "content"; content: { type: "text"; text: string
  * it fires ONLY for the first-party Anthropic `web_search` SERVER tool (which emits
  * `web_search_result` blocks that bypass the MCP bridge), which the adapter does not
  * provision (option C — Anthropic-billed). The shipped built-in web_search tool (方案 2,
- * docs/web-search-tool-design.md) does NOT use this path: a PoC proved Claude Code's MCP
+ * docs/web-search/design.md) does NOT use this path: a PoC proved Claude Code's MCP
  * bridge FLATTENS every MCP result block to text (exp/websearch-poc/), so that tool
  * delivers markdown TEXT, not `resource_link`. This mapping therefore stays reserved for
  * the future server-tool path. Shape is from WebSearchResultBlock + reviewed.

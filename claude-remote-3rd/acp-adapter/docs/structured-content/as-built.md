@@ -3,9 +3,9 @@
 Status: **IMPLEMENTED** (shipped on `main`). Grounded in a PoC + two real captures
 (`fetch-turn`, `read-image`) — per the project's "PoC before spec" method — and the
 PoC then graduated into the implementation. The runnable PoC is preserved at
-[`../exp/stage-3.2-structured-content/`](../exp/stage-3.2-structured-content/)
+[`../exp/stage-3.2-structured-content/`](../../exp/stage-3.2-structured-content)
 (`bun exp/stage-3.2-structured-content/poc.ts`). The shipped contract lives in
-[`meta-schema-reference.md` → "Native structured ContentBlocks"](meta-schema-reference.md).
+[`../meta-schema-reference.md` → "Native structured ContentBlocks"](../meta-schema-reference.md).
 
 **What shipped (and where it deviated from the original plan below):**
 - **image** native ACP block — parity fix, as planned.
@@ -36,7 +36,7 @@ ContentBlock** so NEUTRAL clients render them structurally.
 ## Kick-off prompt — paste into a fresh, context-free session
 
 This block bootstraps everything a new session needs to implement Stage 3.2
-seamlessly (the convention mirrors [`implementation-prompts.md`](implementation-prompts.md)).
+seamlessly (the convention mirrors [`../implementation-prompts.md`](../implementation-prompts.md)).
 Paste it verbatim; the design detail it refers to is the rest of THIS doc.
 
 ```text
@@ -49,7 +49,7 @@ are written relative to the neighbors repo ROOT — i.e. `claude-remote-3rd/acp-
 but bare `exp/...` / `test/...` / `refs/...` resolve from INSIDE `claude-remote-3rd/acp-adapter/`. Before
 doing anything, READ, in order:
 
-  1. claude-remote-3rd/acp-adapter/docs/stage-3.2-structured-content.md  (THIS doc: the two-natures reframe,
+  1. claude-remote-3rd/acp-adapter/docs/structured-content/as-built.md  (THIS doc: the two-natures reframe,
      the per-kind decision table, the golden-test strategy, the DECIDED choices, the
      file-by-file implementation plan + exit criteria, AND the "Unresolved items" section —
      items 1–2 there affect correctness/the test harness and are NOT yet pinned)

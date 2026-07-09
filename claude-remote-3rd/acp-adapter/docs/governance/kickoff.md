@@ -1,6 +1,6 @@
 # Kick-off — implement the governance pipeline + telemetry plan (P1→P4)
 
-> **Purpose:** paste the fenced block below into a FRESH Claude Code session to EXECUTE the phased TDD plan at [`2026-07-07-governance-pipeline-telemetry.md`](2026-07-07-governance-pipeline-telemetry.md). The design + plan are DONE + reviewed; this session implements, phase by phase, TDD, per-phase adversarial review → pathspec commit.
+> **Purpose:** paste the fenced block below into a FRESH Claude Code session to EXECUTE the phased TDD plan at [`plan.md`](plan.md). The design + plan are DONE + reviewed; this session implements, phase by phase, TDD, per-phase adversarial review → pathspec commit.
 
 ---
 
@@ -12,10 +12,10 @@ multi-session, Bun-native git worktree (other Claude sessions edit here concurre
 CWD: run all bun/git/tsc from claude-remote-3rd/acp-adapter/.
 
 READ FIRST, IN ORDER:
-  1. docs/plan/2026-07-07-governance-pipeline-telemetry.md — THE PLAN. Execute it
+  1. docs/governance/plan.md — THE PLAN. Execute it
      phase by phase (P1→P4), task by task, step by step. It is bite-sized TDD with
      real code, exact paths, exact commands.
-  2. docs/governance-pipeline-telemetry-design.md — the design-of-record (the WHY;
+  2. docs/governance/design.md — the design-of-record (the WHY;
      §-refs in the plan point here). Round-2 subtleties are called out in both docs.
 
 EXECUTION RULES:

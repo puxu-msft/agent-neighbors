@@ -2,7 +2,7 @@
 
 > 文档约定：英文一段 + 中文一段交叉双语。代码标识符、类型名、方法名保持英文半角。
 >
-> This is a **spec** (what & why + acceptance criteria), not an implementation plan. It builds on the shipped long-lived per-session query ([`long-lived-query-plan.md`](long-lived-query-plan.md), [`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md), `dcb2912`) and coexists with the server front-end ([`ws-http-server-plan.md`](ws-http-server-plan.md)). 本文是**规格**(做什么/为什么 + 验收),非实施计划;建立在已交付的长命 query 之上,并与 server 前端共存。
+> This is a **spec** (what & why + acceptance criteria), not an implementation plan. It builds on the shipped long-lived per-session query ([`../long-lived-query/plan.md`](../long-lived-query/plan.md), [`../long-lived-query/phase-c-cutover.md`](../long-lived-query/phase-c-cutover.md), `dcb2912`) and coexists with the server front-end ([`../ws-http-server/plan.md`](../ws-http-server/plan.md)). 本文是**规格**(做什么/为什么 + 验收),非实施计划;建立在已交付的长命 query 之上,并与 server 前端共存。
 
 ## Context & scope / 背景与范围
 
@@ -53,7 +53,7 @@ A mid-turn push yields **2 echoes but sometimes only 1 `result`** (steer/merge) 
 
 ## Consumer changes / consumer 改动
 
-The Phase-B consumer already has the substrate (a `turnQueue`, echo-driven `activateTurn`, `settleActive`); it was deliberately gated to one turn by D3, with cross-turn handoff called out as Phase E ([`long-lived-query-kickoff.md`](long-lived-query-kickoff.md)). Phase E:
+The Phase-B consumer already has the substrate (a `turnQueue`, echo-driven `activateTurn`, `settleActive`); it was deliberately gated to one turn by D3, with cross-turn handoff called out as Phase E ([`../long-lived-query/kickoff.md`](../long-lived-query/kickoff.md)). Phase E:
 Phase-B consumer 已有底座(`turnQueue`、echo 驱动 `activateTurn`、`settleActive`);D3 有意闸到单轮,跨轮 handoff 标为 Phase E。Phase E:
 
 1. **`submit` while busy → push, don't reject** (within the owning connection). Enqueue a Turn; push its stamped user message onto the live `input`. Remove/relax the `if (activeTurn || turnQueue.some(!settled)) throw busy` gate.

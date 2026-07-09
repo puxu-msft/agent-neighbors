@@ -7,8 +7,8 @@ Paste this into a fresh session at repo root (`/home/xp/src/neighbors`). Work in
 You are implementing a new feature for the ACP adapter: a built-in `web_search` tool. Everything is designed + reviewed to consensus + approved. Do NOT re-brainstorm; follow the plan.
 
 **Read first (in order):**
-1. `claude-remote-3rd/acp-adapter/docs/web-search-tool-design.md` — the design of record (approved). Note §3 (the PoC finding: MCP results flatten to text → delivery is markdown text), §8 (the exact wiring call-graph + the stdio-hooks gotcha), §13 (the review record).
-2. `claude-remote-3rd/acp-adapter/docs/web-search-tool-plan.md` — the TDD phase plan you will execute (Phase 0→5).
+1. `claude-remote-3rd/acp-adapter/docs/web-search/design.md` — the design of record (approved). Note §3 (the PoC finding: MCP results flatten to text → delivery is markdown text), §8 (the exact wiring call-graph + the stdio-hooks gotcha), §13 (the review record).
+2. `claude-remote-3rd/acp-adapter/docs/web-search/plan.md` — the TDD phase plan you will execute (Phase 0→5).
 3. `claude-remote-3rd/acp-adapter/exp/websearch-poc/probe.ts` — the PoC that grounds the design (why text, not resource_link).
 
 **Absolute constraints (this repo shares one git worktree with other live sessions):**
@@ -28,6 +28,6 @@ You are implementing a new feature for the ACP adapter: a built-in `web_search` 
 **Verify/closeout (do NOT skip — this repo enforces it):**
 - Full `bun test` green.
 - Dispatch an independent adversarial **code-review** subagent over the merged feature; specify the judging axis (long-term correctness, feasibility, security-as-advisory, NOT ROI/YAGNI-cutting); close the loop (return to the same reviewer until AGREED), then a holistic merged-state pass.
-- Update `docs/web-search-tool-design.md` Status → SHIPPED with commit SHAs; update the design/plan roadmap; mark 方案 1 external passthrough shipped.
+- Update `docs/web-search/design.md` Status → SHIPPED with commit SHAs; update the design/plan roadmap; mark 方案 1 external passthrough shipped.
 
 If you hit a hard fork / new situation not covered by the design, STOP and ask the user; otherwise proceed through the phases without pausing between clear steps.

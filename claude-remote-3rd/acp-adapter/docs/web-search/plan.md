@@ -1,7 +1,7 @@
 # Web Search Tool — Implementation Plan (TDD)
 
-Design of record: `docs/web-search-tool-design.md` (reviewed to consensus, approved 2026-07-08).
-Delivery: subagent-driven in a fresh session — kickoff in `docs/web-search-tool-kickoff.md`.
+Design of record: `docs/web-search/design.md` (reviewed to consensus, approved 2026-07-08).
+Delivery: subagent-driven in a fresh session — kickoff in `docs/web-search/kickoff.md`.
 
 TDD throughout: write the test first, watch it fail, implement, green, commit with a precise pathspec (`git add -- <paths>` / `git commit -- <paths>` — shared worktree, NEVER `-A`/`-am`). One conventional commit per green phase. Run the suite from `acp-adapter/` with `bun test` (NOT `node --test`).
 

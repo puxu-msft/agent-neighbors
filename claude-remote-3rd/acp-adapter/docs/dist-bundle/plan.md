@@ -55,7 +55,7 @@ const claudeExe = process.env.CLAUDE_CODE_EXECUTABLE;
 ### 4. 活文档回写
 - [docs/guide/getting-started.md](../guide/getting-started.md)：加「拷贝 + Bun 快捷运行」，**诚实写明** bundle 不自足、需 claude 二进制、bun 经缓存/auto-install 解析（`CLAUDE_CODE_EXECUTABLE` 为 override）；加安全句（`CLAUDE_CODE_EXECUTABLE` 是 exec sink、operator-trusted）。
 - [README.md](../../README.md)：分发章节补 dist + override + node `.mjs` shim 接线；写明 `.mjs` 需目标机 PATH 有 `node`。
-- [docs/form-b-shim-design.md](../form-b-shim-design.md) §11：**不宣称整体 as-built**。记 node-可加载 host 已交付，但裸 `spawn`（[main.ts:133](../../src/shim/main.ts)）不复制 SDK prepend-runtime、JS-real-cli 仍失败；修正 §11「`.mjs`→SDK runs node|bun」为「SDK 直接 spawn、shebang+x 必需」（`execPath` 计数 0）。
+- [docs/form-b-shim/design.md](../form-b-shim/design.md) §11：**不宣称整体 as-built**。记 node-可加载 host 已交付，但裸 `spawn`（[main.ts:133](../../src/shim/main.ts)）不复制 SDK prepend-runtime、JS-real-cli 仍失败；修正 §11「`.mjs`→SDK runs node|bun」为「SDK 直接 spawn、shebang+x 必需」（`execPath` 计数 0）。
 
 ## Verification
 1. `bun run build:check` → 产 dist 双文件、单行 node-shebang、node --check 过。

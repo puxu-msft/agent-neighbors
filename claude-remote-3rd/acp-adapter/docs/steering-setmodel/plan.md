@@ -1,6 +1,6 @@
 # Phase E — steering + setModel 实施计划
 
-> **✅ SHIPPED（2026-07-07，commits `f8335eb`..`8c6c441`，T1-T8 全部落地）。** 本计划已完成实施;下方 checkbox 保留为历史实施记录(未逐一勾选,完成态以此 banner + git 历史为准)。**当前如何/为什么的权威活文档是 [`steering-setmodel-as-built.md`](steering-setmodel-as-built.md)** —— 读那份看最终架构(A1 状态机、gate 拆分、setModel 真相源、orphan 四路径、wire 契约)。D-E 真门结果见本文末「D-E 门结果」节(claude 2.1.186 PASSED)。5 个 must-fix(RC-1/2/4/5/6)+ 4 个待决项(RC-1 gate split / A2 / B3 / B4)均按计划落地,每任务独立对抗复审至双边闭环 + 合并态全面收尾审(无阻塞)。
+> **✅ SHIPPED（2026-07-07，commits `f8335eb`..`8c6c441`，T1-T8 全部落地）。** 本计划已完成实施;下方 checkbox 保留为历史实施记录(未逐一勾选,完成态以此 banner + git 历史为准)。**当前如何/为什么的权威活文档是 [`as-built.md`](as-built.md)** —— 读那份看最终架构(A1 状态机、gate 拆分、setModel 真相源、orphan 四路径、wire 契约)。D-E 真门结果见本文末「D-E 门结果」节(claude 2.1.186 PASSED)。5 个 must-fix(RC-1/2/4/5/6)+ 4 个待决项(RC-1 gate split / A2 / B3 / B4)均按计划落地,每任务独立对抗复审至双边闭环 + 合并态全面收尾审(无阻塞)。
 >
 > **For agentic workers:** REQUIRED SUB-SKILL: 用 superpowers:subagent-driven-development(推荐)或 superpowers:executing-plans 逐任务实施。步骤用 checkbox(`- [ ]`)跟踪。
 >
@@ -108,7 +108,7 @@
 - **`test/session.test.ts`**（修改，热文件）：R4(:409) 保持 fork-while-busy 拒绝绿；新增 prompt-vs-prompt-不拒（steer 路由）+ control-op-while-turn-in-flight 拒 + markActive 跨 steer 保持 + setSessionConfigOption 往返 + 晚广告通知测试。
 - **`test/connection.test.ts`**（修改，可选）：端到端一条 steer + 一条 setModel 经 `serve()` + `ClientSideConnection`。
 - **`scenarios/steer-de-gate.ts`**（创建）：D-E 真-`claude` 门脚本（steer + FIFO），种子 `steer-poc*.ts`。
-- **`docs/steering-setmodel-plan.md`**（创建，最终从 `~/.claude/plans/` 移入）：本计划落项目。
+- **`docs/steering-setmodel/plan.md`**（创建，最终从 `~/.claude/plans/` 移入）：本计划落项目。
 - **`plugins/.../docs` 活文档**（收尾修改）：`docs/long-lived-query-*` 或新建 `docs/ARCHITECTURE`-类，回写 steer/setModel 机制。
 
 ---
@@ -512,7 +512,7 @@ it("manager: _meta.claudeCode.interrupt:true on a prompt threads through to runt
 - [ ] **全绿总门** — `bun test`（exit 0，每文件 ≥80%）+ `bun run typecheck` + `bun run lint`；`git diff src/reducer/reduce.ts` 为空（逐字不动）。
 - [ ] **合并态全面收尾 subagent** — 8 任务全落地后派一道独立「全面收尾」审：跨任务遗漏（orphan 记账在 steer/cancel/interrupt/recreation 四路径是否自洽）、集成接缝、死代码、commit 声称与代码相符、docs/记忆对账。
 - [ ] **D-E 真门复跑确认**（若中途 fake 改动）。
-- [ ] **活文档回写** — steer/setModel/forced-interrupt 机制写入常驻活文档：更新 `docs/long-lived-query-phase-c-cutover.md` 的后继或新建 `docs/steering-setmodel-as-built.md`（A1 状态机 + orphan 四路径 + setModel 面 + 客户端指引 B1/B2/RC-7），并把本计划从 `~/.claude/plans/abundant-juggling-hinton.md` 移入 `docs/steering-setmodel-plan.md`（`git mv` 式：先提交计划、再引指针）。README 加 steer/setModel 客户端指引（B1 prompt-1 settle 不可预测、B2 合并 usage 归取代者、RC-7 usage 显示非单调）。
+- [ ] **活文档回写** — steer/setModel/forced-interrupt 机制写入常驻活文档：更新 `docs/long-lived-query/phase-c-cutover.md` 的后继或新建 `docs/steering-setmodel/as-built.md`（A1 状态机 + orphan 四路径 + setModel 面 + 客户端指引 B1/B2/RC-7），并把本计划从 `~/.claude/plans/abundant-juggling-hinton.md` 移入 `docs/steering-setmodel/plan.md`（`git mv` 式：先提交计划、再引指针）。README 加 steer/setModel 客户端指引（B1 prompt-1 settle 不可预测、B2 合并 usage 归取代者、RC-7 usage 显示非单调）。
 - [ ] **记忆/索引对账** — 若产出跨会话可复用经验（如 steer orphan 记账坑），写 `docs/memory/` + `MEMORY.md` 指针。
 
 ## 客户端指引（README，收尾写入 — 来自 spec B1/B2/RC-7）

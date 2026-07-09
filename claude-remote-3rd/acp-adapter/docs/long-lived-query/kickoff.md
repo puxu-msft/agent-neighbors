@@ -4,8 +4,8 @@
 >
 > **Purpose / 用途:** paste the fenced block below into a FRESH, context-free Claude Code session to
 > continue this refactor seamlessly. The design is fully specified in the plan-of-record:
-> [`long-lived-query-plan.md`](long-lived-query-plan.md) (read it first).
-> **用途:** 把下面 fenced 块原样粘进一个**全新、无上下文**的会话即可无缝继续本次重构。设计已在 plan-of-record 完整规格化:[`long-lived-query-plan.md`](long-lived-query-plan.md)(先读它)。
+> [`plan.md`](plan.md) (read it first).
+> **用途:** 把下面 fenced 块原样粘进一个**全新、无上下文**的会话即可无缝继续本次重构。设计已在 plan-of-record 完整规格化:[`plan.md`](plan.md)(先读它)。
 
 ## Current state / 当前状态
 
@@ -17,7 +17,7 @@
 > `connection.closed`. `bun test` green (190 pass, per-file coverage ≥80%), typecheck + lint clean,
 > `reduce.ts` verbatim; verified by the D-C real-`claude` gate (`scenarios/dc-smoke.ts`). The concrete
 > cutover design + two adversarial-review rounds + the D-C result live in
-> [`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md) (the as-built record).
+> [`phase-c-cutover.md`](phase-c-cutover.md) (the as-built record).
 > **Only Phase E remains deferred** (full FIFO prompt-queueing + orphan-handling +
 > `setModel`/`interrupt`/`rewindFiles` surface + checkpointing opt-in). The paste-ready block below is
 > now HISTORICAL (it targeted the C-start hand-off).
@@ -28,7 +28,7 @@
 > rewind 是已交付特性);`dispose()`→teardown 全部 接在 `connection.closed`。`bun test` 绿(190 pass、每文件
 > 覆盖率 ≥80%)、typecheck + lint 净、`reduce.ts` 逐字未动;经 D-C 真-`claude` 门(`scenarios/dc-smoke.ts`)
 > 核验。切换设计 + 两轮对抗复审 + D-C 结果见
-> [`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md)(as-built 记录)。**仅
+> [`phase-c-cutover.md`](phase-c-cutover.md)(as-built 记录)。**仅
 > Phase E 推迟**。下面 paste-ready 块现为**历史**(它面向 C-起点交接)。
 
 **Phase A is DONE and on `main`** (commit `2810205`): the rich per-session `MessageIndex` (records
@@ -73,11 +73,11 @@ relative to the neighbors repo ROOT (i.e. `claude-remote-3rd/acp-adapter/...` fr
 `test/...`/`refs/...` from INSIDE `claude-remote-3rd/acp-adapter/`).
 
 READ, IN ORDER, BEFORE TOUCHING CODE:
-  1. claude-remote-3rd/acp-adapter/docs/long-lived-query-plan.md  — THE PLAN-OF-RECORD (4-round-adversarially-
+  1. claude-remote-3rd/acp-adapter/docs/long-lived-query/plan.md  — THE PLAN-OF-RECORD (4-round-adversarially-
      reviewed, bilingual). The four conflicts C1–C4, the "Consumer correctness" load-bearing
      invariants, the File-by-file, the Phasing A–E, the Test seam, the settled Decisions
      (D1/D2/D3/D-C/D-D/D6), the Scope-honesty. This is your spec — follow it.
-  2. claude-remote-3rd/acp-adapter/docs/long-lived-query-kickoff.md — this kick-off (current state).
+  2. claude-remote-3rd/acp-adapter/docs/long-lived-query/kickoff.md — this kick-off (current state).
   3. The code you change: claude-remote-3rd/acp-adapter/src/session.ts (createSessionManager — the per-prompt
      model you are rewriting; Phase A already added `index: MessageIndex` + `indexTranscript`),
      src/turn.ts (driveTurn → becomes the shared `applyReduceResult` + the consumer body),

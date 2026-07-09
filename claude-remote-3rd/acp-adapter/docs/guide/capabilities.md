@@ -84,7 +84,7 @@ import { decodeSteered, isSteeredResponse } from "claude-acp";
 const steered = decodeSteered(promptResponse); // { steered: true; byPromptUuid?; … } | undefined
 ```
 
-**See also / 参见:** the as-built turn-state machine, gate split, orphan bookkeeping, wire contract — [`../steering-setmodel-as-built.md`](../steering-setmodel-as-built.md).
+**See also / 参见:** the as-built turn-state machine, gate split, orphan bookkeeping, wire contract — [`../steering-setmodel/as-built.md`](../steering-setmodel/as-built.md).
 
 ## 4. Rewind / fork-by-message (gap 8) / 按消息回退与分叉
 
@@ -109,7 +109,7 @@ Capabilities advertised in `initialize`: `loadSession: true`, `sessionCapabiliti
 
 `initialize` 广告的能力:`loadSession: true`、`sessionCapabilities: { fork: {}, resume: {} }`、`_meta.claudeCode.enhanced.rewind: true`。客户端请求类型用 `ClaudeRequestMeta` / `ClaudeRewindRequest`(包已导出)解码。文件状态 rewind(`rewindFiles: true`)推迟。
 
-**See also / 参见:** the as-built reference (loadSession replay, R1 id unification, deferred file rewind) — [`../gap-8-rewind-fork.md`](../gap-8-rewind-fork.md); the request-side `_meta` schema — [`meta-schema.md`](meta-schema.md) (§ Session rewind).
+**See also / 参见:** the as-built reference (loadSession replay, R1 id unification, deferred file rewind) — [`../rewind-fork/as-built.md`](../rewind-fork/as-built.md); the request-side `_meta` schema — [`meta-schema.md`](meta-schema.md) (§ Session rewind).
 
 ## 5. `_meta.claudeCode` extras, the reference helper & neutral compatibility / `_meta` 扩展、参考辅助库与中立兼容性
 
@@ -140,5 +140,5 @@ import {
 ## See also / 参见
 
 - **Sibling feature pages:** [Web search](web-search.md) · [Below-SDK tap (Form-B shim)](below-sdk-tap.md) · [Telemetry](telemetry.md)
-- **Design docs (authoritative):** [`meta-schema.md`](meta-schema.md) · [`../enrichment-encoding.md`](../enrichment-encoding.md) · [`../steering-setmodel-as-built.md`](../steering-setmodel-as-built.md) · [`../gap-8-rewind-fork.md`](../gap-8-rewind-fork.md)
+- **Design docs (authoritative):** [`meta-schema.md`](meta-schema.md) · [`../enrichment-encoding.md`](../enrichment-encoding.md) · [`../steering-setmodel/as-built.md`](../steering-setmodel/as-built.md) · [`../rewind-fork/as-built.md`](../rewind-fork/as-built.md)
 - **Env reference:** [Configuration reference](configuration.md) — the complete grouped `CLAUDE_ACP_*` table.

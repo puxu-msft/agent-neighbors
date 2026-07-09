@@ -1,6 +1,6 @@
 # Phase E steering + setModel 已交付（as-built 指针）
 
-acp-adapter 的 Phase E（steering + setModel + forced-interrupt）已交付合入 main（T1-T8，commits `f8335eb`..`8c6c441`，2026-07-07）。**权威活文档 = [`docs/steering-setmodel-as-built.md`](../steering-setmodel-as-built.md)**（A1 turn 状态机、settleSteered、orphan 四路径、gate 拆分、setModel 真相源、wire 契约）；D-E 真门结果记在 [`docs/steering-setmodel-plan.md`](../steering-setmodel-plan.md)。本条只留跨会话的**非显然教训**（不重复 as-built 细节）：
+acp-adapter 的 Phase E（steering + setModel + forced-interrupt）已交付合入 main（T1-T8，commits `f8335eb`..`8c6c441`，2026-07-07）。**权威活文档 = [`docs/steering-setmodel/as-built.md`](../../acp-adapter/docs/steering-setmodel/as-built.md)**（A1 turn 状态机、settleSteered、orphan 四路径、gate 拆分、setModel 真相源、wire 契约）；D-E 真门结果记在 [`docs/steering-setmodel/plan.md`](../../acp-adapter/docs/steering-setmodel/plan.md)。本条只留跨会话的**非显然教训**（不重复 as-built 细节）：
 
 - **steer 判别子对真 claude 已实证。** 「后一轮 echo 在前一轮 result 前到达 ⟺ steer;严格晚于 ⟺ FIFO」不只是 PoC——D-E 真门（`scenarios/steer-de-gate.ts`，claude 2.1.186 PASSED）确认:tool 轮 steer → turn-1 `cancelled`+`_meta.claudeCode.steered` + turn-2 `end_turn` 单合并 result;原子轮 → 2 个 `end_turn`（FIFO）。依赖 SDK 单条有序流(RC-3)。
 

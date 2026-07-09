@@ -10,7 +10,7 @@
 
 **含义**:reducer 对任何 MCP 工具**只会看到文本**。native ACP `resource_link`(或其他富块)**经 MCP 够不到** —— 唯一能吐 native `web_search_result` 的是 Anthropic 第一方的 `web_search` **SERVER tool**(不走 MCP 桥,但 Agent SDK `query()` 默认不 provision 它、且 Anthropic 计费)。
 
-**据此的决策**:web_search 工具特性(设计见 `acp-adapter/docs/web-search-tool-design.md` §3)交付 **markdown 文本**(客户端渲染可点链接),而非追 resource_link;reducer 里既有的 `web_search_result → resource_link` mapping **保持 dormant**,留给将来真 provision Anthropic server tool 的路径。
+**据此的决策**:web_search 工具特性(设计见 `acp-adapter/docs/web-search/design.md` §3)交付 **markdown 文本**(客户端渲染可点链接),而非追 resource_link;reducer 里既有的 `web_search_result → resource_link` mapping **保持 dormant**,留给将来真 provision Anthropic server tool 的路径。
 
 **校验刻度**:观察于 CC build 2.1.186;拍平是该桥的属性、非永恒不变,CC 大版本跳动时重验(但我们发文本,天然抗漂移)。golden 见 `acp-adapter/exp/websearch-poc/probe.sdk.jsonl`。
 

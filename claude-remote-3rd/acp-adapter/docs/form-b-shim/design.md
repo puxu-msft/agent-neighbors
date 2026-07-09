@@ -1,7 +1,7 @@
 # Design — Form-B `CLAUDE_CODE_EXECUTABLE` stream-json shim (v2 Stage 6)
 
 > **AS-BUILT (2026-07-08) — SHIPPED.** Both wirings landed and are live-proven end-to-end
-> ([`../scenarios/shim-e2e.mjs`](../scenarios/shim-e2e.mjs); wiring + fidelity gates green on real
+> ([`../scenarios/shim-e2e.mjs`](../../scenarios/shim-e2e.mjs); wiring + fidelity gates green on real
 > `claude`). This doc is the **design of record**; it is kept as-written EXCEPT for three reconciled
 > spots where the shipped code refined the design (marked **[as-built]** inline): **§9.6** — the OUT
 > parent dir refuses only a group/other-*writable* dir (a legit `0755` is allowed; it is not forced to
@@ -9,17 +9,17 @@
 > shebang (the project runs on Bun), so a node-runnable bundled `.mjs` is a roadmap follow-up, not
 > shipped; **D5** — the egress shipped exactly as described (in-process JSONL sink + bounded in-memory
 > ring). One forward-contract note is added under **§9.2**. Authoritative current state: the
-> [`README`](../README.md) "Below-SDK stream-json tap" section + [`plan.md`](plan.md#stage-6--form-b-shim-integration--shipped-2026-07-08);
-> phased as-built: [`form-b-shim-plan.md`](form-b-shim-plan.md).
+> [`README`](../../README.md) "Below-SDK stream-json tap" section + [`../plan.md`](../plan.md#stage-6--form-b-shim-integration--shipped-2026-07-08);
+> phased as-built: [`plan.md`](plan.md).
 
 Status: draft v0.2 (2026-07-08; folds two adversarial reviews — see §14). Audience: implementers.
-Builds on [`design.md`](design.md) (§ "Form B"), [`spec.md`](spec.md) (§2, §6, §9), [`plan.md`](plan.md#stage-6--form-b-shim-integration),
+Builds on [`../design.md`](../design.md) (§ "Form B"), [`../spec.md`](../spec.md) (§2, §6, §9), [`../plan.md`](../plan.md#stage-6--form-b-shim-integration),
 and productizes the validated lineage in
-[`../../../exp/cc-internals/tools/proto-sniff.mjs`](../../../exp/cc-internals/tools/proto-sniff.mjs) +
-[`../../../exp/cc-internals/tools/cli-proxy.mjs`](../../../exp/cc-internals/tools/cli-proxy.mjs).
+[`../../../exp/cc-internals/tools/proto-sniff.mjs`](../../../../exp/cc-internals/tools/proto-sniff.mjs) +
+[`../../../exp/cc-internals/tools/cli-proxy.mjs`](../../../../exp/cc-internals/tools/cli-proxy.mjs).
 
 > **Roadmap placement:** v2 "governance gateway" track, Stage 6. Follows Stage 4 (telemetry
-> pipeline, shipped: [`src/pipeline/`](../src/pipeline/)) and precedes/parallels Stage 5 (governance
+> pipeline, shipped: [`src/pipeline/`](../../src/pipeline)) and precedes/parallels Stage 5 (governance
 > enforcement, **not built**). This iteration ships **capture with enforce-ready seams** — Stage 5
 > later fills the seams without a rewrite.
 
@@ -69,7 +69,7 @@ hosted two ways: an **in-process spawn hook** (our engine, hybrid) and a **stand
   backpressure (pause/resume or `stream.pipeline` with a passive tap) — the prototypes ignore it and
   would buffer unboundedly under a slow consumer.
 - **Hybrid tap is in-process** (D7): the SDK's `spawnClaudeCodeProcess(opts): SpawnedProcess`
-  ([sdk.d.ts:1965](../node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts)) gives us `opts.command`
+  ([sdk.d.ts:1965](../../node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts)) gives us `opts.command`
   (the SDK-resolved native claude — musl/glibc/bunfs already handled by the SDK), `opts.args` (the
   full stream-json argv), `opts.env` (already merged), and `opts.signal` (a *graceful* forwarded
   abort: fires only after stdin-EOF + ~2 s). We spawn the real child and return a `SpawnedProcess`
@@ -91,7 +91,7 @@ hosted two ways: an **in-process spawn hook** (our engine, hybrid) and a **stand
 | `src/shim/config.ts` | Parse `CLAUDE_ACP_SHIM*` → validated `ShimConfig`; fail-closed on contradictions. | shared |
 | `src/shim/main.ts` | **Standalone host.** argv/env parse, resolve real claude (§7), run the tap, JSONL out, signal/orphan handling (§9.5). Built to `bin/claude-acp-shim` (ship the `.mjs` too, §9.6). | bin |
 | `src/shim/spawn-hook.ts` | **Hybrid host.** Build the `spawnClaudeCodeProcess` hook; spawn real child; return a tap-wrapped `SpawnedProcess`; feed the in-memory `ShimFrameSink`. | engine |
-| `src/shim/wire.ts` | **Engine glue.** When `CLAUDE_ACP_SHIM=on`, inject the hook into LocalSdkDriver query options ([`src/driver/local-sdk.ts`](../src/driver/local-sdk.ts)); enforce the operator-lock strip (§9.2); surface shim stderr/diagnostics via engine logs (§9.7). | engine |
+| `src/shim/wire.ts` | **Engine glue.** When `CLAUDE_ACP_SHIM=on`, inject the hook into LocalSdkDriver query options ([`src/driver/local-sdk.ts`](../../src/driver/local-sdk.ts)); enforce the operator-lock strip (§9.2); surface shim stderr/diagnostics via engine logs (§9.7). | engine |
 
 ## 5. Frame-record envelope (contract + enforce-ready seam)
 
@@ -111,7 +111,7 @@ interface ShimFrameRecord {
 }
 ```
 
-- **Distinct stream from `TurnRecord`** ([`src/pipeline/record.ts`](../src/pipeline/record.ts), which
+- **Distinct stream from `TurnRecord`** ([`src/pipeline/record.ts`](../../src/pipeline/record.ts), which
   is *content-free by construction*: closed type + runtime key-whitelist). `ShimFrameRecord` is
   per-frame and content-bearing. The two are **separate streams with separate sinks**.
 - **Why hybrid does NOT feed the `TurnRecord` sink** (review Arch-4 + Sec-§5): our engine *already*
@@ -133,7 +133,7 @@ LocalSdkDriver query options. The tap runs in-process; below-SDK frames flow to 
 ## 6b. Hybrid `SpawnedProcess` wrapper contract (review Arch round-2, MAJOR — load-bearing)
 
 The `spawnClaudeCodeProcess` hook returns an object the SDK's `ProcessTransport` fully exercises
-([`SpawnedProcess` sdk.d.ts:6105](../node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts)). A
+([`SpawnedProcess` sdk.d.ts:6105](../../node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts)). A
 tap-wrapped process satisfies the contract, **but the graceful stdin-EOF→~2 s teardown works only if
 these are wired** — omit them and every hybrid turn silently degrades to the SDK's 2 s hard-kill:
 
@@ -198,8 +198,8 @@ composed, **strip/reject** client-supplied `_meta.claudeCode.options` that could
     policy without touching an env var.
 
 The operator-injected shim env **and** `spawnClaudeCodeProcess` hook are applied **last (highest
-precedence)**, mirroring the env-only pattern in [`src/websearch/config.ts`](../src/websearch/config.ts) /
-[`src/pipeline/config.ts`](../src/pipeline/config.ts). Required: a fail-closed validator + tests that a
+precedence)**, mirroring the env-only pattern in [`src/websearch/config.ts`](../../src/websearch/config.ts) /
+[`src/pipeline/config.ts`](../../src/pipeline/config.ts). Required: a fail-closed validator + tests that a
 client `options.env` cannot flip `CAPTURE`/`SHIM` or move `OUT`, **and** that a client
 `options.spawnClaudeCodeProcess`/`options.pathToClaudeCodeExecutable` cannot displace the tap.
 (`spec.md §6` already flags that the stock path lets a whole SDK `Options` through per session — this is
@@ -214,7 +214,7 @@ the lock for the shim-relevant subset.)
 
 **9.3 Env is REPLACED not merged (Arch-3).** `sdk.mjs` uses `env:c={...process.env}` as a destructuring
 *default* — supplying `options.env` replaces the environment. `wire.ts`/`spawn-hook.ts` MUST compose
-into the merged map (`{...process.env, ...shimVars}`, as [`src/frontend/server.ts:86`](../src/frontend/server.ts)
+into the merged map (`{...process.env, ...shimVars}`, as [`src/frontend/server.ts:86`](../../src/frontend/server.ts)
 and `envForSession` already do), else the child loses PATH/HOME/ANTHROPIC_API_KEY. In hybrid via the
 seam, `opts.env` is already correct — only the standalone bin composes.
 
@@ -322,7 +322,7 @@ operator-locked (§9.2, §9.7).
   `options.spawnClaudeCodeProcess`/`pathToClaudeCodeExecutable`/`stderr` cannot displace the tap, 9.2/N1);
   **env compose** (child keeps
   PATH/API key, 9.3); **child-env sanitize** (CLAUDE_CODE_EXECUTABLE deleted, SHIM=off, 9.4).
-- **Integration (both hosts):** feed recorded stream-json fixtures ([`test/fixtures/`](../test/fixtures/))
+- **Integration (both hosts):** feed recorded stream-json fixtures ([`test/fixtures/`](../../test/fixtures))
   through (a) the bin and (b) the spawn-hook; assert **stdout bytes == stdin passthrough bytes**
   (independent oracle) AND records produced; **crash-partial** (kill mid-stream → JSONL parses to last
   complete record); **backpressure** (slow consumer → bounded memory, 3/§Arch-6); **orphan** (kill the
@@ -332,7 +332,7 @@ operator-locked (§9.2, §9.7).
   forwarding are actually wired; **file perms** `0600`/`0700` (9.6).
 - **E2E (real-claude gate, opt-in):** `CLAUDE_ACP_SHIM=on` end-to-end turn under the hybrid hook; assert
   the turn completes AND the `ShimFrameSink` sees below-SDK frames. Behind the scenarios real-claude gate
-  ([`scenarios/README`](../scenarios/)).
+  ([`scenarios/README`](../../scenarios)).
 
 ## 13. Not-adopted alternatives (recorded)
 

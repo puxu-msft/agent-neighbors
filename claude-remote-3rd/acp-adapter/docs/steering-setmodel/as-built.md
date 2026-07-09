@@ -1,6 +1,6 @@
 # Phase E — steering + setModel (as-built)
 
-> 文档约定：英文一段 + 中文一段交叉双语。这是 Phase E 的**常驻活文档**（当前如何/为什么），非一次性 spec/plan。设计与规划见 [`steering-setmodel-spec.md`](steering-setmodel-spec.md)（spec）、[`steering-setmodel-plan.md`](steering-setmodel-plan.md)（含 D-E 真门结果）;本文档反映最终实现（8 个任务 T1-T8，commits `f8335eb`..`8c6c441`），随代码演进更新。
+> 文档约定：英文一段 + 中文一段交叉双语。这是 Phase E 的**常驻活文档**（当前如何/为什么），非一次性 spec/plan。设计与规划见 [`spec.md`](spec.md)（spec）、[`plan.md`](plan.md)（含 D-E 真门结果）;本文档反映最终实现（8 个任务 T1-T8，commits `f8335eb`..`8c6c441`），随代码演进更新。
 >
 > This is the LIVING doc for Phase E (current how/why). Spec + plan (with the D-E gate result) are the design/planning records; this reflects the shipped implementation (T1-T8) and evolves with the code.
 
@@ -18,7 +18,7 @@ Phase E 把长命 `Query` 句柄解锁的两项能力变成用户可见特性:
 
 ## The multi-turn turn-state machine (A1) / 多轮 turn 状态机
 
-The consumer ([`src/consumer.ts`](../src/consumer.ts)) drives an explicit turn-state machine. Each `Turn` has `state: "queued" | "active" | "settled"`:
+The consumer ([`src/consumer.ts`](../../src/consumer.ts)) drives an explicit turn-state machine. Each `Turn` has `state: "queued" | "active" | "settled"`:
 - **queued** — pushed onto the live input, echo not yet seen (or seen while another turn is active).
 - **active** — its `--replay-user-messages` echo arrived; it owns the output. **At most one active turn.**
 - **settled** — its deferred resolved/rejected; removed from `turnQueue`.
@@ -72,5 +72,5 @@ When a new echo activates a turn while a DIFFERENT turn is active, `activateTurn
 ## Verification / 验证
 
 - **Contract tests** (`test/consumer.test.ts`, `test/session.test.ts`): the programmable fake replays the real steer framing (PoC #2 shape: assistant + tool_use + tool_result → steer echo → one result); steer/FIFO/cancel×steer/process-death-mid-steer/forced-interrupt/recreation interleavings; setModel + gate-split contract.
-- **D-E real-`claude` gate** (`scenarios/steer-de-gate.ts`, NOT in CI): a tool-turn steer + an atomic-turn FIFO + a cancel×redirect observation. **PASSED** against claude 2.1.186 (result recorded in [`steering-setmodel-plan.md`](steering-setmodel-plan.md)).
+- **D-E real-`claude` gate** (`scenarios/steer-de-gate.ts`, NOT in CI): a tool-turn steer + an atomic-turn FIFO + a cancel×redirect observation. **PASSED** against claude 2.1.186 (result recorded in [`plan.md`](plan.md)).
 - Gates: `bun test` exit 0 (per-file coverage ≥80%), `bun run typecheck`, `bun run lint`; `src/reducer/reduce.ts` verbatim.

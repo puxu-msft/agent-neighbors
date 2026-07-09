@@ -1,6 +1,6 @@
 # Kick-off — governance pipeline + telemetry (v2 Stage 4, slice 1): plan + implement
 
-> **Purpose / 用途:** paste the fenced block below into a FRESH, context-free Claude Code session to take the **design-of-record** ([`governance-pipeline-telemetry-design.md`](governance-pipeline-telemetry-design.md), consensus at commit `fe2201d`, 2 adversarial-review rounds) into an implementation plan and then implement it. The design is DONE + reviewed; this session does `writing-plans` → TDD implementation.
+> **Purpose / 用途:** paste the fenced block below into a FRESH, context-free Claude Code session to take the **design-of-record** ([`design.md`](design.md), consensus at commit `fe2201d`, 2 adversarial-review rounds) into an implementation plan and then implement it. The design is DONE + reviewed; this session does `writing-plans` → TDD implementation.
 >
 > 用途:把下面 fenced 块粘进一个**全新、无上下文**的会话,把已定稿 + 已复审的设计推进为实施计划并实现。设计已完成;本会话做 `writing-plans` → TDD 实现。
 
@@ -25,7 +25,7 @@ CWD: run all bun/git/tsc from claude-remote-3rd/acp-adapter/. Paths below are re
 to that dir unless prefixed.
 
 READ FIRST, IN ORDER:
-  1. docs/governance-pipeline-telemetry-design.md — THE DESIGN-OF-RECORD (consensus at
+  1. docs/governance/design.md — THE DESIGN-OF-RECORD (consensus at
      fe2201d, 2 adversarial rounds; §10/§11 = the review records). This is your spec —
      follow it. Pay special attention to the round-2 gating fixes (they are subtle):
      - The delivery channel is a TurnOutcome, NOT the ACP PromptResponse. "Extend

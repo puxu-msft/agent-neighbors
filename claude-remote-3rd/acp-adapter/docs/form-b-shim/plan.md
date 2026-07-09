@@ -3,10 +3,10 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: use `superpowers:subagent-driven-development` (recommended)
 > or `superpowers:executing-plans` to implement this task-by-task. Steps use `- [ ]` for tracking.
 
-Spec/design of record: [`form-b-shim-design.md`](form-b-shim-design.md) (v0.2, both design reviews closed:
+Spec/design of record: [`design.md`](design.md) (v0.2, both design reviews closed:
 security SECURE-DEFAULTS-OK, architecture FINAL SIGN-OFF). This plan folds **two plan reviews** (see
 "Plan review record"). Delivery: subagent-driven in a fresh session — kickoff in
-[`form-b-shim-kickoff.md`](form-b-shim-kickoff.md).
+[`kickoff.md`](kickoff.md).
 
 **Goal:** Ship Form-B (v2 Stage 6) — a stream-json tap over the SDK↔`claude` channel, byte-exact
 passthrough + versioned JSONL frame records, capture live with mutate/deny stubbed as enforce-ready seams.
@@ -35,7 +35,7 @@ SDK's `spawnClaudeCodeProcess`, JSONL egress + bounded memory ring), wired by `w
   `CLAUDE_ACP_SHIM*`/`CLAUDE_CODE_EXECUTABLE` **and** the options `spawnClaudeCodeProcess`/
   `pathToClaudeCodeExecutable`/`stderr`; operator values last (§9.2/N1).
 - **Hybrid must NOT rewrite `options.env`** — `params.env` carries shipped per-session isolation
-  (`CLAUDE_CONFIG_DIR/<sid>` + intercom namespace, [`src/frontend/server.ts:86`](../src/frontend/server.ts)
+  (`CLAUDE_CONFIG_DIR/<sid>` + intercom namespace, [`src/frontend/server.ts:86`](../../src/frontend/server.ts)
   `makeEnvForSession`). `shimQueryOptions` sets ONLY `spawnClaudeCodeProcess` + strip; leaves `options.env`
   intact (plan-review F1). **Only the standalone bin composes `{...process.env, ...}`** (§9.3).
 - **Child-env sanitize before spawn** — delete `CLAUDE_CODE_EXECUTABLE`, set `CLAUDE_ACP_SHIM=off`, keep
@@ -98,7 +98,7 @@ export function intercept(obj: unknown, dir:"in"|"out"): Verdict;  // stub: { fr
 ```
 
 **TDD (failing test → `bun test test/shim-<m>.test.ts` see fail → implement → pass → commit):**
-- `decode`: `classifyFrame({type:"system",subtype:"init",claude_code_version:"2.1.9"})`→`{type:"system",subtype:"init",build:"2.1.9"}`; `{type:"control_request",request_id:"r1"}`→`correlationId:"r1"`; `{foo:1}`→`{type:"unknown"}`; `"garbage"`→`{type:"unknown"}`. `FrameSplitter.push` reassembles a frame split mid-line across two `push()`; a non-JSON line → `{line,obj:undefined}` (no throw). Reuse `parseClaudeVersion`/`claudeBuildFromInit` from [`../src/version.ts`](../src/version.ts) for build extraction only (§8).
+- `decode`: `classifyFrame({type:"system",subtype:"init",claude_code_version:"2.1.9"})`→`{type:"system",subtype:"init",build:"2.1.9"}`; `{type:"control_request",request_id:"r1"}`→`correlationId:"r1"`; `{foo:1}`→`{type:"unknown"}`; `"garbage"`→`{type:"unknown"}`. `FrameSplitter.push` reassembles a frame split mid-line across two `push()`; a non-JSON line → `{line,obj:undefined}` (no throw). Reuse `parseClaudeVersion`/`claudeBuildFromInit` from [`../src/version.ts`](../../src/version.ts) for build extraction only (§8).
 - `record`: `captureRaw:false` omits `raw`; `true` includes it. `serializeRecord` round-trips via `JSON.parse`, keys ⊆ whitelist, an injected extra field is dropped (whitelist at serializer). `redactForLog` output contains none of `raw` and only the five metadata keys (N2 unit).
 - `config` (**table-driven property, not one sample — plan-review T5**): a table of adversarial env maps — `{}`, `{CAPTURE:"FRAMES"}`, `{CAPTURE:"1"}`, `{CAPTURE:"true"}`, `{TRACE:"frames"}`, `{CAPTURE:"garbage"}` — each asserts `capture==="off"` AND `trace===false` UNLESS the exact documented token (`CAPTURE==="frames"`, `TRACE==="on"`). Defaults (`on:false`, `rotateBytes:104857600`, `retain:8`). `CAPTURE=frames` with no `OUT` → **throws** `ShimConfigError` (fail-closed, not "capture on with nowhere to write").
 - `intercept`: a table of frame types → each returns `{frame:<deep-equal input>, forward:true}` (**deep-equal, not reference — plan-review MINOR**), locking "all-seams-off == identity" as the Stage-5 regression fence.
@@ -205,8 +205,8 @@ export function runStandalone(argv: string[], env: Record<string,string|undefine
 ## Phase 4 — hybrid spawn-hook + engine wire → ships hybrid A∘B
 
 **Files:** Create `src/shim/spawn-hook.ts`, `src/shim/wire.ts`; Modify
-[`src/driver/local-sdk.ts`](../src/driver/local-sdk.ts) — inject at the **production** factory
-`createLocalQueryFactory` (lines ~46-64, used by [`src/session.ts:202`](../src/session.ts)); NOT the legacy
+[`src/driver/local-sdk.ts`](../../src/driver/local-sdk.ts) — inject at the **production** factory
+`createLocalQueryFactory` (lines ~46-64, used by [`src/session.ts:202`](../../src/session.ts)); NOT the legacy
 test-only `createLocalSdkDriver` at ~137 (plan-review F6). Test `test/shim-spawn-hook.test.ts`,
 `test/shim-wire.test.ts`. **Two commit boundaries: `spawn-hook` then `wire`.**
 
@@ -248,11 +248,11 @@ export function shimQueryOptions(base: Options, cfg: ShimConfig, clientMeta: unk
 
 ## Phase 5 — E2E real-claude gate + live docs
 
-**Files:** Create `scenarios/shim-e2e.mjs`; Modify [`docs/plan.md`](plan.md) (Stage 6 → SHIPPED + SHAs),
-[`README.md`](../README.md) (Form-B section + `CLAUDE_ACP_SHIM*` table), [`docs/CHANGELOG.md`](CHANGELOG.md),
-[`form-b-shim-design.md`](form-b-shim-design.md) (as-built note).
+**Files:** Create `scenarios/shim-e2e.mjs`; Modify [`docs/plan.md`](../plan.md) (Stage 6 → SHIPPED + SHAs),
+[`README.md`](../../README.md) (Form-B section + `CLAUDE_ACP_SHIM*` table), [`docs/CHANGELOG.md`](../CHANGELOG.md),
+[`design.md`](design.md) (as-built note).
 
-- [ ] `scenarios/shim-e2e.mjs` (opt-in, behind the real-claude gate like [`scenarios/README`](../scenarios/)):
+- [ ] `scenarios/shim-e2e.mjs` (opt-in, behind the real-claude gate like [`scenarios/README`](../../scenarios)):
   one real turn with `CLAUDE_ACP_SHIM=on` + `CLAUDE_ACP_SHIM_CAPTURE=frames` + temp `OUT`; two gates: (a)
   **wiring** — the sink/JSONL saw a below-SDK frame that ALWAYS appears (`control_request:initialize` handshake
   or `system:init` — NOT `hook_*`, which is config-dependent/flaky, plan-review MINOR); (b) **fidelity** — the

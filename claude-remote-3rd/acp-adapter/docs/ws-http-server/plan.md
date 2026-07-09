@@ -2,9 +2,9 @@
 
 > 文档约定：英文一段 + 中文一段交叉双语。代码标识符保持英文半角。
 >
-> This is the concrete implementation plan for [`ws-http-server-design.md`](ws-http-server-design.md) (the adversarially-reviewed design-of-record). The long-lived-query prerequisite (Phases B/C/D — `dispose()`, husk-guard, process-death reaping, live `Query` interrupt) has **shipped** (`dcb2912`), so server mode is now unblocked. This plan translates the design into ordered, suite-green increments and pins the **verified** SDK API.
+> This is the concrete implementation plan for [`design.md`](design.md) (the adversarially-reviewed design-of-record). The long-lived-query prerequisite (Phases B/C/D — `dispose()`, husk-guard, process-death reaping, live `Query` interrupt) has **shipped** (`dcb2912`), so server mode is now unblocked. This plan translates the design into ordered, suite-green increments and pins the **verified** SDK API.
 >
-> 这是 [`ws-http-server-design.md`](ws-http-server-design.md) 的具体实施计划。硬前置 long-lived-query B/C/D 已交付(`dcb2912`),server 模式解锁。本计划把设计落成有序、套件绿的增量,并钉住**已核验**的 SDK 接口。
+> 这是 [`design.md`](design.md) 的具体实施计划。硬前置 long-lived-query B/C/D 已交付(`dcb2912`),server 模式解锁。本计划把设计落成有序、套件绿的增量,并钉住**已核验**的 SDK 接口。
 
 ## 0. Verified SDK API (installed `@agentclientprotocol/sdk` v1.0.0) / 已核验 SDK 接口
 
@@ -188,4 +188,4 @@ Bun's `ServerWebSocket` does not exist at upgrade time. Correct flow (the SDK te
 
 Bun 1.3.14's `coverageThreshold=0.8` is aggregate. Two consequences: (1) the subprocess-only shells (`frontend/stdio.ts` done; add `server/listen.ts` + `frontend/server.ts` bootstrap) go in `coveragePathIgnorePatterns`; (2) but the SAFETY logic (dispose wiring, adopt-lock, maxSessions, env injection) must NOT hide inside an ignored I/O shell — extract it into TESTABLE units: `server/registry.ts` (the `ServerRegistry` impl — unit-tested: ceiling, claim/conflict, LRU) + `server/auth.ts` (done in plan) + the manager-side wiring (covered by the session-manager tests with a fake registry). `frontend/server.ts`/`server/listen.ts` stay thin Bun-bootstrap shells (ignored); the logic they wire is tested elsewhere.
 
-**Phase 2 is UNBLOCKED once Amendments A + B are folded in (env seam retarget + the injected `ServerRegistry`), C1's defer + test are in the Phase-2 checklist, and M1's accept-in-`open` + real-upgrade integration test are specified.** The design-of-record (`ws-http-server-design.md` §5/§8) should get a one-line pointer to these amendments.
+**Phase 2 is UNBLOCKED once Amendments A + B are folded in (env seam retarget + the injected `ServerRegistry`), C1's defer + test are in the Phase-2 checklist, and M1's accept-in-`open` + real-upgrade integration test are specified.** The design-of-record (`design.md` §5/§8) should get a one-line pointer to these amendments.

@@ -220,18 +220,18 @@ Stage 3.1 (structured tool content via `_meta.claudeCode.content`, design A) is 
 Stage 3.2 (native ACP ContentBlocks — image parity + web-fetch `resource` + Bash fencing) is
 **shipped** too; its design doc records the as-built result + where it deviated from the original plan:
 
-> [`stage-3.2-structured-content.md`](stage-3.2-structured-content.md) — see the "What shipped"
+> [`structured-content/as-built.md`](structured-content/as-built.md) — see the "What shipped"
 > banner (PoC-grounded; the PoC is preserved + re-runnable under `../exp/stage-3.2-structured-content/`).
 
 **v1.1 gaps:** gap-5 (subagent transparency) + gap-8 (rewind/fork-by-message, incl. in-place rewind)
-are **shipped** — as-built reference [`gap-8-rewind-fork.md`](gap-8-rewind-fork.md). The **long-lived
+are **shipped** — as-built reference [`rewind-fork/as-built.md`](rewind-fork/as-built.md). The **long-lived
 per-session query refactor** (extend `query()` to session granularity + record all ids; the v2
 server-mode foundation) is **shipped through Phase D** (commit `dcb2912`): the local backend runs one
 long-lived `query()` + streaming consumer, Managed-Agents keeps a per-turn model behind an
 `ExecutionBackend` seam, in-place rewind via quiesce+recreation, `dispose()`→teardown-all. Only
 **Phase E** (FIFO prompt-queueing + `setModel`/`interrupt`/`rewindFiles` surface + checkpointing)
-remains deferred. Plan-of-record [`long-lived-query-plan.md`](long-lived-query-plan.md); as-built
-[`long-lived-query-phase-c-cutover.md`](long-lived-query-phase-c-cutover.md).
+remains deferred. Plan-of-record [`long-lived-query/plan.md`](long-lived-query/plan.md); as-built
+[`long-lived-query/phase-c-cutover.md`](long-lived-query/phase-c-cutover.md).
 
 ---
 

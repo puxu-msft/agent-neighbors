@@ -2,7 +2,7 @@
 
 > 文档约定：英文一段 + 中文一段交叉双语。代码标识符、类型名、方法名保持英文半角。
 >
-> This is the concrete Phase-C design the plan-of-record ([`long-lived-query-plan.md`](long-lived-query-plan.md)) left open: how the long-lived local consumer and the per-turn Managed-Agents (MA) backend coexist. It is an ADR-style addendum, reviewed adversarially before any code.
+> This is the concrete Phase-C design the plan-of-record ([`plan.md`](plan.md)) left open: how the long-lived local consumer and the per-turn Managed-Agents (MA) backend coexist. It is an ADR-style addendum, reviewed adversarially before any code.
 > 这是 plan-of-record 留白的 Phase-C 具体设计：长命 local consumer 与 per-turn Managed-Agents(MA) 后端如何共存。它是 ADR 式补遗，动代码前先对抗复审。
 
 ## Context / 背景

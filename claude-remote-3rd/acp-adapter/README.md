@@ -45,17 +45,22 @@ Reference material (local-only, git-ignored): the official adapter source in `..
 ## Layout / 目录结构
 
 ```
-docs/
-  official-adapter-analysis.md   what the stock adapter maps & drops (the baseline we beat)
-  design.md                      forms A/B + recommended architecture
-  managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend) + the 3-layer stack (Form C)
-  enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
-  spec.md                        detailed spec of the enhanced agent/server
-  ROADMAP.md                     milestone status — what shipped, what's next (present tense)
+docs/                            cross-cutting living docs (present tense):
+  ROADMAP.md                     milestone status — what shipped, what's next
+  CHANGELOG.md                   dated delivery timeline (which milestone/phase landed when, + commits)
   plan.md                        multi-stage implementation plan — the per-stage "how"
   deferred-backlog.md            optional follow-ups + future features + deferred sub-items
-  CHANGELOG.md                   dated delivery timeline (which milestone/phase landed when, + commits)
+  spec.md · design.md            overall spec + the A/B/C delivery-forms design
+  official-adapter-analysis.md   what the stock adapter maps & drops (the baseline we beat)
+  enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
+  meta-schema-reference.md       the _meta.claudeCode payload contract
+  managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend, Form C) analysis
   implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
+  adr/                           architecture decision records (0001 = fork the mapping core)
+  guide/                         categorized user guide (agent/server · backends · features · config)
+  <feature>/                     per-feature cluster — design · plan · kickoff · spec · as-built · review:
+    form-b-shim/  long-lived-query/  steering-setmodel/  web-search/  ws-http-server/
+    governance/  rewind-fork/  structured-content/  dist-bundle/
 poc/                             validating experiment (run stock adapter via ACP + shim)
 src/                             implementation: index.ts (stdio entry) · serve.ts (ACP wiring) ·
                                  agent.ts (drives the SDK query() through the reducer) ·
@@ -66,7 +71,6 @@ src/                             implementation: index.ts (stdio entry) · serve
                                  reference client helper that decodes/renders the _meta) ·
                                  lib.ts (library barrel)
 test/                            bun:test suite + the reusable TestAcpClient; test/fixtures/ golden corpus
-docs/adr/                        architecture decision records (0001 = fork the mapping core)
 exp/                             preserved PoCs (re-runnable; not shipped) — e.g. stage-3.2 native blocks
 ```
 
@@ -133,9 +137,9 @@ Clients connect with the SDK's own transports — `createWebSocketStream("ws://�
 | `CLAUDE_ACP_TELEMETRY_ALLOW_INSECURE` | `0` | set `1` to permit a cleartext `http://` sink endpoint on a trusted network |
 | `CLAUDE_ACP_TELEMETRY_BUFFER_MAX` | `1000` | ring-buffer cap; on overflow the oldest record is dropped + counted (fail-open — a dead collector never blocks a turn) |
 
-**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin` allowlist (Host captured but not yet enforced) · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server-design.md`](docs/ws-http-server-design.md); phased plan + as-built: [`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars above): [`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md).
+**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin` allowlist (Host captured but not yet enforced) · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server/design.md`](docs/ws-http-server/design.md); phased plan + as-built: [`docs/ws-http-server/plan.md`](docs/ws-http-server/plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars above): [`docs/governance/design.md`](docs/governance/design.md).
 
-**安全态势：** 默认绑定回环 · 强制 bearer（fail-closed） · `Origin`/`Host` 白名单 · TLS 交给反向代理（唯因默认回环才安全） · 客户端设置的 `_meta.claudeCode.options` 特权字段（`env`/`hooks`/`mcpServers`）在服务器模式下被忽略。**生命周期：** 每条连接拥有自己的会话（连接关闭即销毁）；全局子进程上限配合空闲驱逐限制进程数；按 `sessionId` 的单属主锁防止两条连接把同一份 transcript 恢复成两个子进程；**重连** = 一条新连接 + `session/load`（状态从磁盘上的 transcript 回放）。设计 + 原理：[`docs/ws-http-server-design.md`](docs/ws-http-server-design.md)；分阶段计划 + as-built：[`docs/ws-http-server-plan.md`](docs/ws-http-server-plan.md)。治理遥测（上表的 `CLAUDE_ACP_TELEMETRY*` 变量）：[`docs/governance-pipeline-telemetry-design.md`](docs/governance-pipeline-telemetry-design.md)。
+**安全态势：** 默认绑定回环 · 强制 bearer（fail-closed） · `Origin`/`Host` 白名单 · TLS 交给反向代理（唯因默认回环才安全） · 客户端设置的 `_meta.claudeCode.options` 特权字段（`env`/`hooks`/`mcpServers`）在服务器模式下被忽略。**生命周期：** 每条连接拥有自己的会话（连接关闭即销毁）；全局子进程上限配合空闲驱逐限制进程数；按 `sessionId` 的单属主锁防止两条连接把同一份 transcript 恢复成两个子进程；**重连** = 一条新连接 + `session/load`（状态从磁盘上的 transcript 回放）。设计 + 原理：[`docs/ws-http-server/design.md`](docs/ws-http-server/design.md)；分阶段计划 + as-built：[`docs/ws-http-server/plan.md`](docs/ws-http-server/plan.md)。治理遥测（上表的 `CLAUDE_ACP_TELEMETRY*` 变量）：[`docs/governance/design.md`](docs/governance/design.md)。
 
 By default the agent drives a **local** `claude` (the Agent SDK in-process). No backend config is needed for normal use.
 
@@ -143,9 +147,9 @@ By default the agent drives a **local** `claude` (the Agent SDK in-process). No 
 
 ### Web search (built-in `web_search` tool) / 联网搜索（内置 `web_search` 工具）
 
-Give the model a real web-search capability WITHOUT provisioning Anthropic's first-party (Anthropic-billed) `web_search` server tool. Opt-in via env (works in **both** `agent`/stdio and `server` modes; `off` by default → zero behavior change). Results are delivered as **markdown text** — a markdown-capable ACP client typically renders `[title](url)` as a clickable link. Design + rationale: [`docs/web-search-tool-design.md`](docs/web-search-tool-design.md).
+Give the model a real web-search capability WITHOUT provisioning Anthropic's first-party (Anthropic-billed) `web_search` server tool. Opt-in via env (works in **both** `agent`/stdio and `server` modes; `off` by default → zero behavior change). Results are delivered as **markdown text** — a markdown-capable ACP client typically renders `[title](url)` as a clickable link. Design + rationale: [`docs/web-search/design.md`](docs/web-search/design.md).
 
-在**不**开通 Anthropic 第一方（Anthropic 计费）`web_search` 服务器工具的前提下，给模型一个真正的联网搜索能力。经环境变量选择启用（在 `agent`/stdio 与 `server` 两种模式下**都**有效；默认 `off` → 零行为变化）。结果以 **markdown 文本**交付——支持 markdown 的 ACP 客户端通常会把 `[title](url)` 渲染成可点击链接。设计 + 原理：[`docs/web-search-tool-design.md`](docs/web-search-tool-design.md)。
+在**不**开通 Anthropic 第一方（Anthropic 计费）`web_search` 服务器工具的前提下，给模型一个真正的联网搜索能力。经环境变量选择启用（在 `agent`/stdio 与 `server` 两种模式下**都**有效；默认 `off` → 零行为变化）。结果以 **markdown 文本**交付——支持 markdown 的 ACP 客户端通常会把 `[title](url)` 渲染成可点击链接。设计 + 原理：[`docs/web-search/design.md`](docs/web-search/design.md)。
 
 | env | default | meaning |
 |---|---|---|
@@ -182,9 +186,9 @@ Sit on the stream-json wire *between* the claude-agent-SDK and the real `claude`
 | `CLAUDE_ACP_SHIM_ROTATE_BYTES` | `104857600` (100 MiB) | JSONL rotation threshold in bytes |
 | `CLAUDE_ACP_SHIM_RETAIN` | `8` | max files in the bounded drop-oldest rotation ring |
 
-**Security posture:** content capture is **default-OFF** (metadata-only until the operator sets the exact `CLAUDE_ACP_SHIM_CAPTURE=frames` token, which fires a loud warning) — the JSONL otherwise carries only routing metadata (`dir`/`seq`/`frameType`/…), never prompts/tool-args/assistant text. Capture files are **`0600` unconditionally**, opened `O_NOFOLLOW` (a symlinked/hardlinked/group-or-other-accessible target is refused fail-closed), rotated into a **bounded** ring (never world-readable). The config is **operator-locked**: `CLAUDE_ACP_SHIM*` are the operator's values — a client's `_meta.claudeCode.options` can neither flip capture/output nor displace the tap (the strip is present + tested as a forward contract, inert until a client-options surface is wired). Diagnostics/error logs **never** contain frame `raw`. Design + rationale: [`docs/form-b-shim-design.md`](docs/form-b-shim-design.md); phased plan + as-built: [`docs/form-b-shim-plan.md`](docs/form-b-shim-plan.md). Live-proven end-to-end by [`scenarios/shim-e2e.mjs`](scenarios/shim-e2e.mjs) (`RC_E2E_BILL=1` for a real-claude run).
+**Security posture:** content capture is **default-OFF** (metadata-only until the operator sets the exact `CLAUDE_ACP_SHIM_CAPTURE=frames` token, which fires a loud warning) — the JSONL otherwise carries only routing metadata (`dir`/`seq`/`frameType`/…), never prompts/tool-args/assistant text. Capture files are **`0600` unconditionally**, opened `O_NOFOLLOW` (a symlinked/hardlinked/group-or-other-accessible target is refused fail-closed), rotated into a **bounded** ring (never world-readable). The config is **operator-locked**: `CLAUDE_ACP_SHIM*` are the operator's values — a client's `_meta.claudeCode.options` can neither flip capture/output nor displace the tap (the strip is present + tested as a forward contract, inert until a client-options surface is wired). Diagnostics/error logs **never** contain frame `raw`. Design + rationale: [`docs/form-b-shim/design.md`](docs/form-b-shim/design.md); phased plan + as-built: [`docs/form-b-shim/plan.md`](docs/form-b-shim/plan.md). Live-proven end-to-end by [`scenarios/shim-e2e.mjs`](scenarios/shim-e2e.mjs) (`RC_E2E_BILL=1` for a real-claude run).
 
-**安全态势：** 内容抓取**默认关闭**（在 operator 设定精确的 `CLAUDE_ACP_SHIM_CAPTURE=frames` 令牌——它会触发一条大声警告——之前只保留元数据）——否则 JSONL 只承载路由元数据（`dir`/`seq`/`frameType`/……），绝不含提示词/工具入参/助手文本。抓取文件**无条件 `0600`**，以 `O_NOFOLLOW` 打开（软链/硬链/组或其他可访问的目标一律 fail-closed 拒绝），滚动进**有界**环（永不 world-readable）。配置**由 operator 锁定**：`CLAUDE_ACP_SHIM*` 是 operator 的值——客户端的 `_meta.claudeCode.options` 既不能翻转抓取/输出，也不能顶替抓取（该剥离作为前向契约已就位并有测试，在客户端选项面接线之前处于惰性）。诊断/错误日志**绝不**含帧 `raw`。设计 + 原理：[`docs/form-b-shim-design.md`](docs/form-b-shim-design.md)；分阶段计划 + as-built：[`docs/form-b-shim-plan.md`](docs/form-b-shim-plan.md)。由 [`scenarios/shim-e2e.mjs`](scenarios/shim-e2e.mjs) 端到端实证（`RC_E2E_BILL=1` 触发真 claude 运行）。
+**安全态势：** 内容抓取**默认关闭**（在 operator 设定精确的 `CLAUDE_ACP_SHIM_CAPTURE=frames` 令牌——它会触发一条大声警告——之前只保留元数据）——否则 JSONL 只承载路由元数据（`dir`/`seq`/`frameType`/……），绝不含提示词/工具入参/助手文本。抓取文件**无条件 `0600`**，以 `O_NOFOLLOW` 打开（软链/硬链/组或其他可访问的目标一律 fail-closed 拒绝），滚动进**有界**环（永不 world-readable）。配置**由 operator 锁定**：`CLAUDE_ACP_SHIM*` 是 operator 的值——客户端的 `_meta.claudeCode.options` 既不能翻转抓取/输出，也不能顶替抓取（该剥离作为前向契约已就位并有测试，在客户端选项面接线之前处于惰性）。诊断/错误日志**绝不**含帧 `raw`。设计 + 原理：[`docs/form-b-shim/design.md`](docs/form-b-shim/design.md)；分阶段计划 + as-built：[`docs/form-b-shim/plan.md`](docs/form-b-shim/plan.md)。由 [`scenarios/shim-e2e.mjs`](scenarios/shim-e2e.mjs) 端到端实证（`RC_E2E_BILL=1` 触发真 claude 运行）。
 
 ### Running against a Managed-Agents backend (Form C) / 对接 Managed-Agents 后端运行（Form C）
 
@@ -263,9 +267,9 @@ const steered = decodeSteered(promptResponse); // { steered: true; byPromptUuid?
 - **setModel：** 经 ACP `session/set_config_option` 的「model」配置项在会话中途切换模型（若客户端声明了 `clientCapabilities.session.configOptions`，则在首个 prompt 之后经 `config_option_update` 通告）。在**下一轮**生效。
 - **强制中断并改向：** 给一个 prompt 附上 `_meta.claudeCode.interrupt: true`，可立即停止当前轮次（不等工具边界）再跑新 prompt——被中断的轮次结算为一个普通的 `cancelled`（**不是** steered）。
 
-As-built architecture (the turn-state machine, gate split, orphan bookkeeping, wire contract): [`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md).
+As-built architecture (the turn-state machine, gate split, orphan bookkeeping, wire contract): [`docs/steering-setmodel/as-built.md`](docs/steering-setmodel/as-built.md).
 
-as-built 架构（轮次状态机、gate 拆分、孤儿记账、线上契约）：[`docs/steering-setmodel-as-built.md`](docs/steering-setmodel-as-built.md)。
+as-built 架构（轮次状态机、gate 拆分、孤儿记账、线上契约）：[`docs/steering-setmodel/as-built.md`](docs/steering-setmodel/as-built.md)。
 
 ## Neutral-client compatibility & drift / 中立客户端兼容性与漂移
 

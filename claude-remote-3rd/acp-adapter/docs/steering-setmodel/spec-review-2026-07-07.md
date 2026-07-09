@@ -1,6 +1,6 @@
 # Phase E spec — open issues / self-review (2026-07-07)
 
-> 文档约定：英文一段 + 中文一段交叉双语。这是对 [`steering-setmodel-spec.md`](steering-setmodel-spec.md) 的**作者自审**:我认为下一步(planning/实现)前需要修改、决策或再核验的点。按「必须解决 / 待决契约 / 待验假设 / 待钉细节」分级。引用 spec 的小节 + 代码 file:line。
+> 文档约定：英文一段 + 中文一段交叉双语。这是对 [`spec.md`](spec.md) 的**作者自审**:我认为下一步(planning/实现)前需要修改、决策或再核验的点。按「必须解决 / 待决契约 / 待验假设 / 待钉细节」分级。引用 spec 的小节 + 代码 file:line。
 >
 > This is the author's self-review of the Phase E spec: the points I think need to be modified, decided, or re-verified before planning/implementation. Graded: must-resolve / contract-to-decide / assumption-to-verify / detail-to-pin. Cites the spec sections + code file:line. (An INDEPENDENT adversarial review should still run on the spec before it is finalized — this self-review does not replace it.)
 
