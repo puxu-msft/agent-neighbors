@@ -153,4 +153,4 @@ bun scenarios/control-commands.mjs    # 带外控制命令(get_settings/set_mode
 - 全程 localhost、dummy token;我们就是 ingress,不向 Anthropic 发任何东西(推理除外,且那走 worker 自己的账号/渠道、域外)。
 - worker 用独立 `CLAUDE_CONFIG_DIR` + 一次性 scratch cwd + 测试 intercom namespace(`ccr-poc-test`),**绝不**触碰真会话/真共享工作树/真 ns。
 - 性质:对**本机自有**二进制做互操作逆向;不绕过远程鉴权(鉴权本就在 ingress 侧 = 我们)。
-- **抽取法**:findings 基于 `extract-bundle.mjs`([`../../exp/patch-the-claude-binary/extract-bundle.mjs`](../../exp/patch-the-claude-binary/extract-bundle.mjs))抽出的带行号 `app.pretty.js`,存放在**机器级共享引用库** `~/refs/claude-code-<version>/app.pretty.js`(本档系 `2.1.181`,~409k 行)。该库在任何仓库之外、按约定不入版本控制(系闭源二进制派生物);某版本缺失时 `node extract-bundle.mjs <二进制> <outdir>` 对该版重跑即生成。勿用字节窗口 `dd`/`ctx.sh`(曾致 dispatcher 误判)。
+- **抽取法**:findings 基于 `extract-bundle.mjs`([`../../tools/unbun/archive/extract-bundle.mjs`](../../tools/unbun/archive/extract-bundle.mjs),原 `exp/patch-the-claude-binary/` 已 `git mv` 归档;新工具见 `unbun extract` CLI)抽出的带行号 `app.pretty.js`,存放在**机器级共享引用库** `~/refs/claude-code-<version>/app.pretty.js`(本档系 `2.1.181`,~409k 行)。该库在任何仓库之外、按约定不入版本控制(系闭源二进制派生物);某版本缺失时 `node extract-bundle.mjs <二进制> <outdir>` 对该版重跑即生成。勿用字节窗口 `dd`/`ctx.sh`(曾致 dispatcher 误判)。

@@ -41,6 +41,6 @@
 
 ## 方法论备注
 
-- **抽取法**:用 `extract-bundle.mjs`([`../../../exp/patch-the-claude-binary/extract-bundle.mjs`](../../../exp/patch-the-claude-binary/extract-bundle.mjs))把整段 CJS 抽成带行号 `app.pretty.js`,存于**机器级共享引用库** `~/refs/claude-code-<version>/app.pretty.js`(本目录各档系 `2.1.181`,~409k 行;该库在任何仓库之外、按约定不入版本控制,系闭源二进制派生物——某版本缺失时对该版二进制重跑 `extract-bundle.mjs` 即生成)。**勿用字节窗口 `ctx.sh`**(后者曾致一处 dispatcher 误判,见 findings/10)。
+- **抽取法**:用 `extract-bundle.mjs`([`../../../tools/unbun/archive/extract-bundle.mjs`](../../../tools/unbun/archive/extract-bundle.mjs),原 `exp/patch-the-claude-binary/` 已 `git mv` 归档;新工具见 `unbun extract` CLI)把整段 CJS 抽成带行号 `app.pretty.js`,存于**机器级共享引用库** `~/refs/claude-code-<version>/app.pretty.js`(本目录各档系 `2.1.181`,~409k 行;该库在任何仓库之外、按约定不入版本控制,系闭源二进制派生物——某版本缺失时对该版二进制重跑 `extract-bundle.mjs` 即生成)。**勿用字节窗口 `ctx.sh`**(后者曾致一处 dispatcher 误判,见 findings/10)。
 - **复核**:关键结论均派独立对抗 subagent(以「试图反驳」为默认)复核;承重结论附 `app.pretty.js` 行号。
 - **隔离**:实验用临时 `CLAUDE_CONFIG_DIR` + scratch cwd + 测试 namespace + dummy token + localhost,不污染真实环境。`/etc/hosts` 的 approved-host(`claude-staging.fedstart.com → 127.0.0.1`)已由用户**永久加入**。
