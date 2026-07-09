@@ -1,6 +1,6 @@
-# unbun 实施 — 续跑 kick-off（Stage 2-5）
+# unbun 实施 — 续跑 kick-off（Stage 4-5）
 
-> 给接手的新会话：`unbun` 工具（Bun 单文件二进制提取/分析/内省）的实施已完成 **Stage 0（格式探针闸门）+ Stage 1（extract 命令）**，全部经独立对抗评审。本文让你从 durable ledger 无损续跑 **Stage 2-5**。
+> 给接手的新会话：`unbun` 工具（Bun 单文件二进制提取/分析/内省）的实施已完成 **Stage 0-3**（6 个静态命令 `extract`/`split`/`assets`/`layout`/`diff` 全绿，全部经独立对抗评审、真二进制验证）。本文让你从 durable ledger 无损续跑 **Stage 4（cc 运行时内省）+ Stage 5（rebuild/exp 归档/docs）+ final whole-branch review**。截至 commit `1944ab4`，全套 `bun test` 14 pass。
 
 ## 起手（按顺序读）
 
@@ -34,8 +34,8 @@
 
 ## 剩余任务（照 plan.md 逐个）
 
-- **Stage 2**：2.1 `lib/split.mjs`（下钻外层 IIFE→外层顶层 `var X=name(cb)` 调用频率≥50 识别 helper + callback 参数数分 esm/cjs；正反断言 helpers≤5、计数区间、ve 类 lookalike 不混入）；2.2 CLI `split` 子命令 + `index.json`。
-- **Stage 3**：3.1 `assets`（module-graph 切非入口 blob，name 内联可具名、null 回落 `blob-<offset>.bin`；**FINDINGS 已证无内嵌 sourcemap，别断言 sourcemap.json 存在**）；3.2 `layout`（消费 module-graph 精确边界分解，绝不启发式 latin1）；3.3 `diff`（两提取目录归一 handle 改名后结构 diff）。
+- **Stage 2** ✅ 已完成（split + CLI split/index，commit 4aa17bd/f0535ba/7be1187）。
+- **Stage 3** ✅ 已完成（assets/layout/diff + PLACEHOLDER 单一真相源根因修复，commit 17aa30a/37db4b4/22f5bbf/bc38dff/1944ab4）。
 - **Stage 4**：4.1 `lib/hook.mjs`（等长 loader-hook，`patchLoaderHook(buf,{anchor,payload})`、`CC_ANCHOR/CC_PAYLOAD` 常量、守卫拒碰 versions/ live、合成 buffer 单测）；4.2 probes（`dump-assets/module-graph/runtime-facts.cjs`）+ CLI `cc run/introspect` + 可打桩 fixture（**`//!` 法律注释等长锚**——`//` 注释被 bun bundler 剥、string/`//!` 存活；`with{type:'file'}` 嵌小资产填充 `Bun.embeddedFiles`；子集 oracle）；4.3 double-magic fixture 消歧真测（去 skip）。
 - **Stage 5**：5.1 `rebuild`（`bun build --compile`，round-trip 无损 oracle）；5.2 `git mv exp/patch-the-claude-binary/*` → `tools/unbun/archive/` + 每脚本 `ARCHIVED` banner + 被证伪的 README「footer 自指针」断言加删除线注解指向 FINDINGS（B1 核验）+ archive/** 排除出 lint/test glob；5.3 `README.md` + `docs/ARCHITECTURE.md` + spec 状态改「已实现」。
 
@@ -47,4 +47,4 @@
 4. 活文档回写：spec 状态、ARCHITECTURE、README；本 kickoff 与 FINDINGS 归位。
 5. 归还 `.superpowers/sdd/task-*.md`、`review-*.diff`、`unbun-task-*-report.md` scratch（gitignored，可留可清）。
 
-当前 HEAD 的 unbun 工作止于 commit `9fb60e6`（Stage 1 末）。开跑 Stage 2 前记录 BASE。
+当前 HEAD 的 unbun 工作止于 commit `1944ab4`（Stage 3 末，全套 14 pass）。开跑 Stage 4 前记录 BASE。剩余仅 **Stage 4（cc）+ Stage 5（rebuild/归档/docs）+ final review**——详见 durable ledger `.superpowers/sdd/progress-unbun.md` 的「剩余」段与「Minor 累积清单」。
