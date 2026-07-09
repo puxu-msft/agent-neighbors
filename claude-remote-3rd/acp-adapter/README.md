@@ -4,9 +4,9 @@ A fully-featured **Agent Client Protocol** agent that drives Claude Code, built 
 
 一个功能完备的 **Agent Client Protocol（ACP）** 智能体，驱动 Claude Code，力求比官方那个有损适配器**更丰富、更忠实**——把官方 `@agentclientprotocol/claude-agent-acp` 丢弃的 Claude 专有信息（成本、缓存 token、按模型用量、被丢弃的 `system` 子类型、钩子生命周期、子智能体推理……）重新呈现出来，同时通过 `_meta` 对中立客户端保持 ACP 兼容。
 
-> **Status:** the faithful **v1 adapter** is feature-complete, and the **v2** surfaces — the multi-connection WS/HTTP server, governance telemetry, and the Form-B `CLAUDE_CODE_EXECUTABLE` stream-json shim — are in. Everything it does (the `_meta` enrichment, the transports, the execution backends, turn control, web search, the below-SDK tap) is described section by section below. The remaining v2 work is the deeper governance tiers (permission policy / budget / redaction — the Form-B capture ships with enforce-ready seams those later fill). Stage roadmap: [`docs/plan.md`](docs/plan.md); dated delivery history: [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
+> **Status:** the faithful **v1 adapter** is feature-complete, and the **v2** surfaces — the multi-connection WS/HTTP server, governance telemetry, and the Form-B `CLAUDE_CODE_EXECUTABLE` stream-json shim — are in. Everything it does (the `_meta` enrichment, the transports, the execution backends, turn control, web search, the below-SDK tap) is described section by section below. The remaining v2 work is the deeper governance tiers (permission policy / budget / redaction — the Form-B capture ships with enforce-ready seams those later fill). Stage roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md); dated delivery history: [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
 
-> **状态：** 忠实的 **v1 适配器**功能完备，**v2** 的三个面——多连接 WS/HTTP 服务器、治理遥测，以及 Form-B 的 `CLAUDE_CODE_EXECUTABLE` stream-json shim——也已具备。它所做的一切（`_meta` 增强信息、各种传输、执行后端、轮次控制、联网搜索、below-SDK 抓取）都由下文逐节描述。v2 尚余的是更深的治理层（权限策略/预算/脱敏——Form-B 抓取已带 enforce-ready 接缝，供其后续填充）。阶段路线图见 [`docs/plan.md`](docs/plan.md)；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
+> **状态：** 忠实的 **v1 适配器**功能完备，**v2** 的三个面——多连接 WS/HTTP 服务器、治理遥测，以及 Form-B 的 `CLAUDE_CODE_EXECUTABLE` stream-json shim——也已具备。它所做的一切（`_meta` 增强信息、各种传输、执行后端、轮次控制、联网搜索、below-SDK 抓取）都由下文逐节描述。v2 尚余的是更深的治理层（权限策略/预算/脱敏——Form-B 抓取已带 enforce-ready 接缝，供其后续填充）。阶段路线图见 [`docs/ROADMAP.md`](docs/ROADMAP.md)；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
 ## Why / 为什么
 
@@ -51,7 +51,9 @@ docs/
   managed-agents-and-acp.md      ACP ↔ Managed Agents (hosted backend) + the 3-layer stack (Form C)
   enrichment-encoding.md         how rich Claude info maps onto ACP + _meta (the scheme & its losses)
   spec.md                        detailed spec of the enhanced agent/server
-  plan.md                        multi-stage implementation plan (v1 = faithful adapter; v2 deferred)
+  ROADMAP.md                     milestone status — what shipped, what's next (present tense)
+  plan.md                        multi-stage implementation plan — the per-stage "how"
+  deferred-backlog.md            optional follow-ups + future features + deferred sub-items
   CHANGELOG.md                   dated delivery timeline (which milestone/phase landed when, + commits)
   implementation-prompts.md      paste-ready per-stage prompts for fresh sessions
 poc/                             validating experiment (run stock adapter via ACP + shim)
@@ -287,9 +289,9 @@ bun run lint
 bun test/fixtures/capture.ts   # regenerate the golden fixture corpus (needs a logged-in claude)
 ```
 
-What the adapter implements is described section by section above; the dated delivery history is in [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the stage roadmap in [`docs/plan.md`](docs/plan.md). The mapping core is a deterministic SDK-message→ACP reducer, pinned to a `claude` build and covered by the golden-fixture suite (see *Neutral-client compatibility & drift* above).
+What the adapter implements is described section by section above; the milestone status is in [`docs/ROADMAP.md`](docs/ROADMAP.md), the dated delivery history in [`docs/CHANGELOG.md`](docs/CHANGELOG.md), and the per-stage implementation plan in [`docs/plan.md`](docs/plan.md). The mapping core is a deterministic SDK-message→ACP reducer, pinned to a `claude` build and covered by the golden-fixture suite (see *Neutral-client compatibility & drift* above).
 
-适配器实现了什么由上文逐节描述；带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)，阶段路线图见 [`docs/plan.md`](docs/plan.md)。映射内核是一个确定性的 SDK-message→ACP reducer，钉在某个 `claude` 构建上、由 golden-fixture 套件覆盖（见上文*中立客户端兼容性与漂移*）。
+适配器实现了什么由上文逐节描述；里程碑状态见 [`docs/ROADMAP.md`](docs/ROADMAP.md)，带日期的交付历史见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)，per-stage 实现计划见 [`docs/plan.md`](docs/plan.md)。映射内核是一个确定性的 SDK-message→ACP reducer，钉在某个 `claude` 构建上、由 golden-fixture 套件覆盖（见上文*中立客户端兼容性与漂移*）。
 
 ### Known limitations & parity deltas / 已知限制与 parity 差异
 
@@ -304,6 +306,8 @@ What the adapter does **not** reproduce, or has deferred:
 - **Deferred turn control:** file-state rewind (`rewindFiles`) + checkpointing.
 - **Managed-Agents backend:** no `fork`, no full `loadSession` history replay, and raw `mcpServers` are intentionally not consumed (ADR-022).
 
+These are the caveats of the shipped product; the optional follow-ups, future features, and per-feature deferred sub-items behind them are tracked in [`docs/deferred-backlog.md`](docs/deferred-backlog.md).
+
 适配器**不**复现、或已推迟的部分：
 
 - 开头的 `available_commands_update`（一个其描述不在 SDK 线上的会话建立帧）与 PostToolUse 钩子差异的 `tool_call_update` 不被复现。
@@ -314,6 +318,8 @@ What the adapter does **not** reproduce, or has deferred:
 - **推迟的增强：** `document` 结构化数据 → 原生 ACP `resource`（尚缺 oracle/形状/fixture——目前仍藏在 `_meta` 之下）。
 - **推迟的轮次控制：** 文件状态 rewind（`rewindFiles`）+ 检查点。
 - **Managed-Agents 后端：** 不支持 `fork`、不支持完整 `loadSession` 历史回放，且原始 `mcpServers` 被有意不消费（ADR-022）。
+
+以上是已交付产品的告诫；其背后的可选跟进项、未来特性、以及各特性的推迟子项登记在 [`docs/deferred-backlog.md`](docs/deferred-backlog.md)。
 
 ## Legal / handling / 法务与素材处置
 
