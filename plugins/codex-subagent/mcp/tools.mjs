@@ -148,10 +148,11 @@ export function codexTools(manager) {
     {
       name: "codex_resume",
       description:
-        "Reattach a PERSISTED codex thread by its thread_id and drive it as a new handle — durable resume across an app-server restart or a new session (e.g. a driver subagent continuing a long thread). Returns a handle you drive with codex_send/poll. Note: restores the conversation CONTEXT, not an in-flight turn; the thread must be under the same CODEX_HOME its rollout was written to.",
+        "Reattach a PERSISTED codex thread and drive it as a new handle — durable resume across an app-server restart or a new session (e.g. a driver subagent continuing a long thread). Address the thread by its `thread_id`, OR by a durable `label` you assigned on a prior codex_start/codex_resume (the label->thread registry survives restarts / new sessions, so you needn't remember the thread_id). Labels are namespaced per session: a bare `label` resolves your own session first, then across sessions — if the same label exists in MULTIPLE sessions it fails with an ambiguity error (pass `owner_sid` or `thread_id` to disambiguate; it NEVER silently picks one). Returns a handle you drive with codex_send/poll. Note: restores the conversation CONTEXT, not an in-flight turn; the thread must be under the same CODEX_HOME its rollout was written to.",
       params: {
-        thread_id: STR("The codex thread_id to resume (from a prior codex_start/codex_list).", { required: true }),
-        label: STR("Optional stable handle id to assign the resumed handle (see codex_start)."),
+        thread_id: STR("The codex thread_id to resume (from a prior codex_start/codex_list). Optional — supply thread_id OR label (at least one)."),
+        label: STR("A durable label to resume by (assigned on a prior codex_start/codex_resume). Resolved via the label->thread registry (own session first, then across sessions; ambiguous across sessions -> error). Also becomes the resumed handle's id. Supply thread_id OR label (at least one)."),
+        owner_sid: STR("Optional session id that owns the label — resolves the label strictly from that session's registry (disambiguates a label used in multiple sessions)."),
         keep_alive: BOOL("Keep the resumed handle alive (exempt from the watchdog's idle-reap / unattended interrupt).")
       },
       handler: async (a = {}) => {

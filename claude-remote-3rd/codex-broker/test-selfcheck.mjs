@@ -242,6 +242,14 @@ process.stdout.write(indent(mcpServerScen.stdout ?? ""));
 if (mcpServerScen.stderr) process.stderr.write(mcpServerScen.stderr);
 check("mcp-server-smoke scenario passes", mcpServerScen.status === 0);
 
+// ---- Tier 18: durable label->thread registry (per-sid files, resolve, prune) --
+
+console.log("\nTier 18 — MCP label registry (per-sid files, resume-by-label resolve, ambiguity, prune, age-cap)");
+const labelRegScen = spawnSync("bun", ["scenarios/label-registry-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(labelRegScen.stdout ?? ""));
+if (labelRegScen.stderr) process.stderr.write(labelRegScen.stderr);
+check("label-registry-contract scenario passes", labelRegScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

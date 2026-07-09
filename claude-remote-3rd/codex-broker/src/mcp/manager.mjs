@@ -17,7 +17,7 @@
  * never relying on transport rejection.
  */
 import { spawnSync } from "node:child_process";
-import { writeFileSync, rmSync } from "node:fs";
+import { writeFileSync, rmSync, readFileSync, renameSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { CodexConnection } from "../codex/connection.mjs";
@@ -55,6 +55,166 @@ const DEFAULT_IDLE_REAP = /^(1|true|yes|on)$/i.test(String(process.env.CODEX_IDL
 // THIS timeout (never 0/unbounded — an app-server death doesn't propagate through the
 // session, so the timeout is the death backstop). Caller may override per call.
 const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 60_000);
+// Durable label->thread registry age-cap (P-C). A cross-sid scan skips entries
+// older than this (a dead session's rollout eventually goes stale on disk; don't
+// let an ancient label silently re-attach or perpetually stir ambiguity). Wide by
+// default (a durable resume across days is the whole point); env-configurable.
+const DEFAULT_REGISTRY_AGE_CAP_MS = envPosInt("CODEX_REGISTRY_AGE_CAP_MS", 7 * 24 * 60 * 60_000);
+
+// Default fs seam for the registry — the real node:fs functions it touches. A test
+// injects a temp-dir-backed fs (or the real one against a tmpdir) for $0 coverage.
+const DEFAULT_REGISTRY_FS = { readFileSync, writeFileSync, renameSync, readdirSync };
+
+const REGISTRY_FILE_RE = /^codex-thread-registry-(.+)\.json$/;
+
+/**
+ * ThreadRegistry — the durable label->thread map for ONE session (P-C, per-sid file
+ * + in-memory Map authority). Concurrency model (3 rounds of adversarial review):
+ *
+ *   - This process writes ONLY its own `codex-thread-registry-<sid>.json` (single
+ *     writer, NO lock). `sid = CLAUDE_CODE_SESSION_ID`; the file lives beside the
+ *     app-server pidfile under CLAUDE_PLUGIN_DATA. Zero cross-process write races.
+ *   - The in-memory Map is AUTHORITY. It is loaded from the own-sid file at
+ *     construction (missing file = empty Map; bad JSON never crashes) and, on every
+ *     mutation, serialized WHOLE and swapped in via temp+rename (writeFileSync(tmp)
+ *     + renameSync(tmp,final)) — single-threaded JS has no RMW interleave, and a
+ *     concurrent reader sees the old or new COMPLETE file, never a torn one.
+ *   - Reads of OTHER sids' files are best-effort snapshots (a cross-sid resume-by-
+ *     label scan); this process NEVER writes another sid's file.
+ *
+ * Deliberately NOT reaped by the app-server pidfile sweep: a dead session's registry
+ * is exactly the durable data a cross-session resume needs. Staleness is bounded only
+ * by resume-miss prune (own sid), explicit prune, and the cross-sid scan age-cap.
+ *
+ * DI seam: { dataDir, sid, fs?, now? } — dataDir/sid default to env, fs to node:fs,
+ * now to Date.now. Disabled (a no-op) unless BOTH dataDir and sid are present
+ * (dev/broker/MA runtimes have no plugin data dir).
+ */
+export class ThreadRegistry {
+  constructor({ dataDir, sid, fs = DEFAULT_REGISTRY_FS, now = () => Date.now() } = {}) {
+    this.dataDir = dataDir ?? null;
+    this.sid = sid ?? null;
+    this.fs = fs;
+    this.now = now;
+    this.enabled = !!(this.dataDir && this.sid);
+    /** label -> { thread_id, session_id, rollout_path, updated_at } */
+    this.map = new Map();
+    this._load();
+  }
+
+  _pathFor(sid) {
+    return join(this.dataDir, `codex-thread-registry-${sid}.json`);
+  }
+
+  _load() {
+    if (!this.enabled) return;
+    let raw;
+    try {
+      raw = this.fs.readFileSync(this._pathFor(this.sid), "utf8");
+    } catch {
+      return; // missing file = empty Map (best-effort)
+    }
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object") {
+        for (const [label, entry] of Object.entries(obj)) {
+          if (entry && typeof entry === "object" && typeof entry.thread_id === "string") {
+            this.map.set(label, entry);
+          }
+        }
+      }
+    } catch {
+      /* corrupt JSON: start empty rather than crash — the file is a cache, not the source of truth */
+    }
+  }
+
+  /** Serialize the WHOLE Map and swap it in atomically (temp+rename). Best-effort. */
+  _flush() {
+    if (!this.enabled) return;
+    const final = this._pathFor(this.sid);
+    const tmp = `${final}.tmp`;
+    try {
+      this.fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.map)));
+      this.fs.renameSync(tmp, final);
+    } catch {
+      /* best-effort — a durable-resume convenience, not load-bearing for a live handle */
+    }
+  }
+
+  /** Upsert a label -> thread mapping in the OWN sid Map + write-through. */
+  upsert(label, { thread_id, session_id = null, rollout_path = null }) {
+    if (!this.enabled || !label || !thread_id) return;
+    this.map.set(label, { thread_id, session_id, rollout_path, updated_at: this.now() });
+    this._flush();
+  }
+
+  /** The OWN sid's authoritative entry for a label, or null. */
+  get(label) {
+    return this.map.get(label) ?? null;
+  }
+
+  /** Delete a label from the OWN sid Map + write-through (resume-miss / explicit prune). */
+  prune(label) {
+    if (!this.enabled) return false;
+    if (this.map.delete(label)) {
+      this._flush();
+      return true;
+    }
+    return false;
+  }
+
+  /** Read a SPECIFIC sid's entry for a label (own sid via the authoritative Map). */
+  readSid(sid, label) {
+    if (!this.enabled) return null;
+    if (sid === this.sid) return this.get(label);
+    let raw;
+    try {
+      raw = this.fs.readFileSync(this._pathFor(sid), "utf8");
+    } catch {
+      return null;
+    }
+    try {
+      const entry = JSON.parse(raw)?.[label];
+      return entry && typeof entry.thread_id === "string" ? entry : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Scan ALL sibling registry files for a label, skipping entries older than
+   * ageCapMs. Returns [{ sid, entry }]. The own sid is served from the
+   * authoritative Map (kept in sync with its file by the single-writer invariant).
+   */
+  scanAll(label, { ageCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+    const hits = [];
+    if (!this.enabled) return hits;
+    const now = this.now();
+    const fresh = (entry) => ageCapMs == null || entry.updated_at == null || now - entry.updated_at <= ageCapMs;
+    let files;
+    try {
+      files = this.fs.readdirSync(this.dataDir);
+    } catch {
+      return hits;
+    }
+    for (const f of files) {
+      const m = REGISTRY_FILE_RE.exec(f);
+      if (!m) continue;
+      const sid = m[1];
+      const entry = sid === this.sid ? this.get(label) : this._readFileEntry(sid, label);
+      if (entry && typeof entry.thread_id === "string" && fresh(entry)) hits.push({ sid, entry });
+    }
+    return hits;
+  }
+
+  _readFileEntry(sid, label) {
+    try {
+      return JSON.parse(this.fs.readFileSync(this._pathFor(sid), "utf8"))?.[label] ?? null;
+    } catch {
+      return null;
+    }
+  }
+}
 
 /**
  * Build the default auth precheck — the ratified bin.mjs precedent, hardened with:
@@ -94,9 +254,11 @@ const defaultAuthCheck = makeAuthCheck();
 export class McpCodexManager {
   /**
    * @param {object} [opts]  { cwd, logger, connectFn, authCheck, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
-   *   connectFn/authCheck are injectable for $0 testing.
+   *   connectFn/authCheck are injectable for $0 testing. The durable label->thread
+   *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
+   *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
@@ -108,6 +270,15 @@ export class McpCodexManager {
     this.watchdogIntervalMs = watchdogIntervalMs;
     this.idleStaleMs = idleStaleMs;
     this.reapIdle = reapIdle;
+    // Durable label->thread registry (P-C). Own-sid file + in-memory authority; a
+    // test injects { dataDir, sid } (temp dir + fake sid); prod reads the plugin env.
+    this.registryAgeCapMs = registryAgeCapMs;
+    this.registry = registry ?? new ThreadRegistry({
+      dataDir: dataDir ?? process.env.CLAUDE_PLUGIN_DATA,
+      sid: sid ?? process.env.CLAUDE_CODE_SESSION_ID,
+      fs: registryFs ?? DEFAULT_REGISTRY_FS,
+      now: now ?? (() => Date.now())
+    });
 
     this.connection = null;
     this.connectionDead = false;
@@ -244,40 +415,109 @@ export class McpCodexManager {
     const session = await connection.openThread({ threadOptions });
     const handleId = this._claimHandleId(opts.label, session, connection);
     this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true }));
+    // Durable registry: a client-labeled start is re-attachable by that label across
+    // an app-server restart / new session (P-C). Keyed by the caller's label only.
+    this._registerLabel(opts.label, session);
     return { handle: handleId, thread_id: session.threadId };
   }
 
   /**
-   * Resume a persisted codex thread by threadId and attach it as a new handle
-   * (durable reattach — spec P1-8). Thin wrapper over the connection's tested
-   * resumeThread; a double-attach guard refuses a thread already live here (two
-   * clients driving one thread). NOTE: resume restores CONTEXT, not an in-flight
-   * turn (an app-server death loses the running turn); the thread must be under the
-   * same CODEX_HOME the rollout was written to.
+   * Resume a persisted codex thread and attach it as a new handle (durable reattach
+   * — spec P1-8, P-C). A thread is addressed by `thread_id` OR a durable `label`
+   * (the caller's stable name from a prior start/resume; resolved via the label
+   * registry). Thin wrapper over the connection's tested resumeThread; a double-
+   * attach guard refuses a thread already live here (two clients driving one thread).
+   * NOTE: resume restores CONTEXT, not an in-flight turn (an app-server death loses
+   * the running turn); the thread must be under the same CODEX_HOME the rollout was
+   * written to.
+   *
+   * Label resolution (design, per-sid namespace):
+   *   - `owner_sid` given -> resolve strictly from that sid's registry file.
+   *   - else own sid first (authoritative Map); on a miss, scan ALL sibling files
+   *     (age-cap filtered): exactly-1 wins, multi -> AMBIGUITY error (never silently
+   *     cross threads), 0 -> miss error.
+   * A resume that fails when the thread_id came from THIS session's OWN-sid label
+   * prunes that dead entry (write-through); a cross-sid stale entry is left for its
+   * owning session / the age-cap (single-writer: never write another sid's file).
    */
-  async resume({ thread_id, label, keep_alive } = {}) {
-    if (!thread_id || typeof thread_id !== "string") {
-      throw new Error("codex_resume: thread_id is required.");
-    }
+  async resume({ thread_id, label, owner_sid, keep_alive } = {}) {
+    const resolved = this._resolveResumeThreadId({ thread_id, label, owner_sid });
+    const realThreadId = resolved.thread_id;
     this._validateLabelEarly(label);
     // Double-attach guard: not if already attached as a handle here...
     for (const h of this.handles.values()) {
-      if (h.threadId === thread_id) {
-        throw new Error(`codex_resume: thread ${thread_id} is already attached (handle ${h.handleId}).`);
+      if (h.threadId === realThreadId) {
+        throw new Error(`codex_resume: thread ${realThreadId} is already attached (handle ${h.handleId}).`);
       }
     }
     const connection = await this._ensureConnection();
     // ...nor if already live on the connection (registered but not in our map).
-    if (connection.getSession(thread_id)) {
-      throw new Error(`codex_resume: thread ${thread_id} is already live on this connection.`);
+    if (connection.getSession(realThreadId)) {
+      throw new Error(`codex_resume: thread ${realThreadId} is already live on this connection.`);
     }
     if (this.handles.size >= this.maxHandles) {
       throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
     }
-    const session = await connection.resumeThread(thread_id);
+    let session;
+    try {
+      session = await connection.resumeThread(realThreadId);
+    } catch (error) {
+      // resume-miss (stale rollout / unknown thread). Prune ONLY when the thread_id
+      // came from this session's own-sid label — never mutate another sid's file.
+      if (resolved.ownLabel) this.registry.prune(resolved.ownLabel);
+      throw error;
+    }
     const handleId = this._claimHandleId(label, session, connection);
     this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: keep_alive === true }));
+    this._registerLabel(label, session);
     return { handle: handleId, thread_id: session.threadId };
+  }
+
+  /**
+   * Resolve a resume target to a concrete thread_id (design, per-sid label
+   * namespace). Returns { thread_id, ownLabel } where `ownLabel` is the label to
+   * prune on a resume-miss ONLY if it was resolved from THIS session's own registry
+   * (else null — an explicit thread_id or a cross-sid label is never pruned here).
+   */
+  _resolveResumeThreadId({ thread_id, label, owner_sid }) {
+    if (thread_id) {
+      if (typeof thread_id !== "string") throw new Error("codex_resume: thread_id must be a string.");
+      return { thread_id, ownLabel: null };
+    }
+    if (label == null) {
+      throw new Error("codex_resume: thread_id or label is required.");
+    }
+    if (typeof label !== "string" || !label.trim()) {
+      throw new Error("codex_resume: label must be a non-empty string.");
+    }
+    const ownSid = this.registry.sid;
+    if (owner_sid != null) {
+      const entry = this.registry.readSid(owner_sid, label);
+      if (!entry) throw new Error(`codex_resume: no thread found for label "${label}" in session ${owner_sid}.`);
+      return { thread_id: entry.thread_id, ownLabel: owner_sid === ownSid ? label : null };
+    }
+    // Own sid first (authoritative), then the cross-sid scan.
+    const own = this.registry.get(label);
+    if (own) return { thread_id: own.thread_id, ownLabel: label };
+    const hits = this.registry.scanAll(label, { ageCapMs: this.registryAgeCapMs });
+    if (hits.length === 0) {
+      throw new Error(`codex_resume: no thread found for label "${label}".`);
+    }
+    if (hits.length > 1) {
+      throw new Error(`codex_resume: label "${label}" is ambiguous across ${hits.length} sessions; pass thread_id or owner_sid.`);
+    }
+    const only = hits[0];
+    return { thread_id: only.entry.thread_id, ownLabel: only.sid === ownSid ? label : null };
+  }
+
+  /** Upsert a successful start/resume's label into the durable registry (own sid). */
+  _registerLabel(label, session) {
+    if (label == null) return;
+    this.registry.upsert(label, {
+      thread_id: session.threadId,
+      session_id: session.sessionId ?? null,
+      rollout_path: session.rolloutPath ?? null
+    });
   }
 
   /** Validate a client-supplied handle label BEFORE spawning (fail fast, no wasted thread). */
