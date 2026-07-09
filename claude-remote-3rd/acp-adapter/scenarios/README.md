@@ -1,6 +1,8 @@
 # scenarios/ — 手动真机冒烟门（billed，NOT CI）
 
-这里的每个脚本都是**手动运行**的真机冒烟门：驱动真实的 `claude`（Agent SDK）或真实后端，验证某条链路在真线路上确实工作。它们**花钱、起真子进程、不进 CI**——单元/集成测试在 `test/` 下（`bun test`）。
+> **大部分确定性、免费的 E2E 覆盖已迁入 `test/`（`bun test`）**：主 stdio-agent 路径见 **Gate A `test/smoke.test.ts`**（分阶段：免费确定性 boot/turn/tool/cancel/shim-on + 一个 `RC_E2E_BILL=1` 的真 claude 尾），Managed-Agents Form C 见 **Gate B `test/ma-e2e.test.ts`**（免费全栈集成 + billed 真 claude 尾），二者用确定性 oracle `test/support/fake-claude-query.mjs`。**本目录现只留：billed 的真·模型决策门 + fixture-capture 工具。** 已退役并被上述两门吸收的旧脚本（`dc-smoke.ts`/`shim-e2e.mjs`/`steer-de-gate.ts`/`ma-e2e.mjs`）见 git 历史。
+
+这里的每个脚本都是**手动运行**的真机冒烟门：驱动真实的 `claude`（Agent SDK）或真实后端，验证某条链路在真线路上确实工作。它们**花钱、起真子进程、不进 CI**——单元/集成/E2E 测试在 `test/` 下（`bun test`）。
 
 跑法（隔离配置目录 + cwd，避免污染真实会话库）：
 
@@ -35,6 +37,8 @@ rm -rf "$ISO"   # 用完即删——里面有凭证副本
 
 | 脚本 | 验证 |
 |---|---|
-| `websearch-smoke.ts` | 内置 `web_search` MCP 工具在真线路注册 + 被调用 + 结果到达帧（拆分断言；provider 从被封 IP 允许为空） |
-| `enrichment-smoke.ts` | `is_error` → ``` 围栏（真线路已验）；`web_search_result → resource_link` 因不 provision Anthropic SERVER 工具而 dormant |
-| `dc-smoke.ts` / `steer-*.ts` / `ma-e2e.mjs` | 见各脚本头注 |
+| `websearch-smoke.ts` | 内置 `web_search` MCP 工具在真线路注册 + 被调用 + 结果到达帧（拆分断言；provider 从被封 IP 允许为空）。真·模型决策(模型是否调用工具)需真 claude,故留 billed。 |
+| `enrichment-smoke.ts` | **fixture-capture 工具**(非常跑门):`is_error` → ``` 围栏的真线路捕获(已产出 `test/fixtures/is-error.sdk.jsonl`);`web_search_result → resource_link` 因不 provision Anthropic SERVER 工具而 dormant。需要重采样 fixture 时跑。 |
+| `steer-poc*.ts` | 早期 steering PoC(见各脚本头注);steering 的门已迁入 Gate A `test/smoke.test.ts` stage 3(真 claude,接受 steered/FIFO 双分支)。 |
+
+**已退役(被吸收,见 git 历史)**:`dc-smoke.ts`→Gate A(cancel 确定性 stage 2 + 真 turn/usage/reconcile stage 3);`shim-e2e.mjs`→Gate A shim-on stage 2(确定性,tap 与 claude 无关);`ma-e2e.mjs`→Gate B `test/ma-e2e.test.ts`(确定性 stage 1 + billed stage 2);`steer-de-gate.ts`→Gate A steering stage 3(分支 A;分支 B/C 的 FIFO/interleave 由 `test/consumer.test.ts` 确定性覆盖)。
