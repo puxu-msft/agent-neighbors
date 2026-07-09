@@ -3,12 +3,13 @@
 //
 // 只解剖 Claude Code 的 Bun --compile SFX，全程纯读 + esbuild + strings，**绝不执行目标二进制**。
 // 本任务实现 extract；其余子命令（assets/split/layout/diff/rebuild/cc）留占位提示，后续 task 填。
-import { writeFileSync, mkdirSync, existsSync, openSync, closeSync } from 'node:fs'
+import { writeFileSync, readFileSync, mkdirSync, existsSync, openSync, closeSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultBinary } from './lib/bun-binary.mjs'
 import { extractApp } from './lib/extract.mjs'
+import { splitModules } from './lib/split.mjs'
 import { beautify } from './lib/beautify.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
@@ -25,7 +26,7 @@ export function repoRoot() {
 }
 
 // 后续 task 认领的子命令名：命中 → 「尚未实现」提示而非崩溃。
-const PLACEHOLDER = new Set(['assets', 'split', 'layout', 'diff', 'rebuild', 'cc'])
+const PLACEHOLDER = new Set(['assets', 'layout', 'diff', 'rebuild', 'cc'])
 
 // extract 核心：纯读 bin → 权威切 app bundle → esbuild 美化 → 写盘四产物。
 // 返回 { outdir, manifest } 便于测试断言与后续子命令消费。stderr 打印进度，不污染 stdout。
@@ -73,6 +74,65 @@ export function runExtract({ bin, outdir } = {}) {
   return { outdir, manifest }
 }
 
+// split 核心：拿 app bundle（二进制走 extractApp，或直接读已提取的 app.js）→ 按模块 wrapper 切分
+// → 逐模块写 `NNNNN-<handle>.js`（seq 左补零 5 位，文件名带 seq 前缀天然唯一）+ 汇总 `index.json`。
+// 输入判别：argv[3] 缺省 → defaultBinary()（二进制）；以 `.js` 结尾 → readFileSync 当 app.js 直接读。
+// 6000+ 文件同步写盘，默认落共享 gitignored `refs/<name>/modules/`（不写进被 git 追踪处）。
+// 测试可传 { app, version } 复用缓存、免重复读 257MB 二进制。stderr 打印进度，不污染 stdout。
+// 返回 { outdir, index } 便于测试断言与后续子命令消费。
+export function runSplit({ input, outdir, app, version } = {}) {
+  if (app == null) {
+    input = input || defaultBinary()
+    if (input.endsWith('.js')) {
+      // 已提取的 app.js：直接读文件当 app。version 从 basename 推得（无权威锚 → best-effort）。
+      console.error(`[split] reading app.js ${input}`)
+      app = readFileSync(input, 'utf8')
+      version = version ?? basename(input).replace(/\.js$/, '')
+    } else {
+      // 二进制：走 extractApp 权威切 app bundle + 版本锚。
+      console.error(`[split] reading ${input}`)
+      const ex = extractApp(input)
+      app = ex.app
+      version = version ?? ex.version
+    }
+  }
+  version = version || 'app'
+
+  const { modules, helpers } = splitModules(app)
+  outdir = (outdir || join(repoRoot(), 'refs', `claude-code-${version}`, 'modules')).replace(/\/$/, '')
+  mkdirSync(outdir, { recursive: true })
+
+  // seq 前缀补零宽度：≥5 位（Claude ~6000 模块恒 5 位），任意大 SFX 按 count 加宽，保 lexical 排序不塌。
+  const pad = Math.max(5, String(Math.max(0, modules.length - 1)).length)
+  const indexModules = []
+  for (const m of modules) {
+    // 文件名 = NNNNN-<handle>.js。seq 前缀已天然唯一（不同 seq 同 minified 名不撞）；
+    // handle 罕见含文件系统非法字符 → sanitize 成 `_`（仅影响文件名，index.handle 仍存原名）。
+    const safeHandle = m.handle.replace(/[^A-Za-z0-9._$-]/g, '_')
+    const file = `${String(m.seq).padStart(pad, '0')}-${safeHandle}.js`
+    writeFileSync(join(outdir, file), app.slice(m.start, m.end)) // 该模块源 `X=<helper>(…)`
+    indexModules.push({
+      seq: m.seq,
+      handle: m.handle,
+      kind: m.kind,
+      start: m.start,
+      end: m.end,
+      bytes: m.end - m.start,
+      file,
+    })
+  }
+
+  const index = { version, helpers, count: modules.length, modules: indexModules }
+  const indexPath = join(outdir, 'index.json')
+  writeFileSync(indexPath, JSON.stringify(index, null, 2) + '\n')
+
+  const esm = modules.filter((m) => m.kind === 'esm').length
+  const cjs = modules.filter((m) => m.kind === 'cjs').length
+  console.error(`[split] ${modules.length} modules (${esm} esm / ${cjs} cjs) → ${outdir}`)
+
+  return { outdir, index }
+}
+
 // 子命令分发：switch(argv[2])。未知命令 → 用法提示 + 非零退出码；占位命令 → 尚未实现提示（退出 0）。
 export function dispatch(argv) {
   const cmd = argv[2]
@@ -80,6 +140,10 @@ export function dispatch(argv) {
     case 'extract':
       // 空串 argv[3]/argv[4] → 回落默认（defaultBinary / refs/<name>）。
       runExtract({ bin: argv[3] || undefined, outdir: argv[4] || undefined })
+      return
+    case 'split':
+      // 空串 argv[3]/argv[4] → 回落默认（defaultBinary 二进制 / refs/<name>/modules）。
+      runSplit({ input: argv[3] || undefined, outdir: argv[4] || undefined })
       return
     default:
       if (PLACEHOLDER.has(cmd)) {

@@ -50,7 +50,9 @@ test('extract 写四产物；app.js 可重解析；manifest 字段合理', () =>
 }, 30_000) // 真二进制读 257MB + esbuild 美化 19MB + strings + node --check ≈ 5-6s，放宽默认 5s 超时。
 
 test('dispatch：占位子命令不崩溃', () => {
-  for (const c of ['assets', 'split', 'layout', 'diff', 'rebuild', 'cc']) {
+  // 'split' 已实现（见 cli-split.test.mjs），从占位烟测移除——否则此处会触发一次真·全量 split
+  // （读 257MB + 写 6000+ 文件到真 refs/），既慢又污染工作树。
+  for (const c of ['assets', 'layout', 'diff', 'rebuild', 'cc']) {
     expect(() => dispatch(['bun', 'cli.mjs', c])).not.toThrow()
   }
   expect(() => dispatch(['bun', 'cli.mjs'])).not.toThrow()
