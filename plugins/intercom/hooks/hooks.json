@@ -1,13 +1,13 @@
 {
   "hooks": {
     "SessionStart": [{ "hooks": [
-      { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-deps.mjs\"" },
-      { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-session-start.mjs\"" }
+      { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-deps.mjs\"" },
+      { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-session-start.mjs\"" }
     ] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-user-prompt-submit.mjs\"" }] }],
-    "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-post-tool-use.mjs\"" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-user-prompt-submit.mjs\"" }] }],
+    "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-post-tool-use.mjs\"" }] }],
     "Stop": [{ "hooks": [
-      { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-stop.mjs\"" }
+      { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/on-stop.mjs\"" }
     ] }]
   }
 }

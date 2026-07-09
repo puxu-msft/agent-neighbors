@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "codex": {
-      "command": "sh",
+      "command": "bash",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh",
         "${CLAUDE_PLUGIN_ROOT}/mcp/codex-server.mjs"
       ],
       "env": {
