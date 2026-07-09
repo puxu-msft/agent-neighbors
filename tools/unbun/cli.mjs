@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { defaultBinary, readBinary } from './lib/bun-binary.mjs'
 import { parseModuleGraph } from './lib/module-graph.mjs'
 import { extractApp, versionFromBlobs } from './lib/extract.mjs'
-import { outdirName } from './lib/naming.mjs'
+import { outdirName, uniqueAssetName } from './lib/naming.mjs'
 import { splitModules } from './lib/split.mjs'
 import { beautify } from './lib/beautify.mjs'
 import { computeLayout, formatLayout } from './lib/layout.mjs'
@@ -156,28 +156,40 @@ export function runSplit({ input, outdir, app, version } = {}) {
 // 所有 blob：2 个 .node napi 原生模块、辅助 js、mermaid 等 file-loader 资产）逐个写盘。绝不执行目标
 // 二进制、不启发式扫描 —— offset/length 全取 module-graph 权威值。文件名用 blob.name 的 basename
 // （内联 `/$bunfs/root/image-processor.node` → `image-processor.node`）；name 为 null/空时回落
-// `blob-<offset>.bin`（评审 m1：name 来源由 P0-a 确证，可能无内联名）。注：活二进制无内嵌 sourcemap
-// （FINDINGS P0-e），资产集即 graph 里的非入口 blob，不硬造 sourcemap.json。默认落共享 gitignored
+// `blob-<offset>.bin`（评审 m1：name 来源由 P0-a 确证，可能无内联名）。同名 basename 碰撞（不同 $bunfs
+// 路径、同尾名）经 uniqueAssetName 用 offset 消歧，**绝不静默覆盖**（E4 = A5）。注：活二进制无内嵌
+// sourcemap（FINDINGS P0-e），资产集即 graph 里的非入口 blob，不硬造 sourcemap.json。默认落共享 gitignored
 // `refs/claude-code-<name>/assets/`（不写进被 git 追踪处）。stderr 打印进度，不污染 stdout。
 // 返回 { outdir, assets:[{name,file,offset,length,loader}] } 便于测试断言与后续子命令消费。
-export function runAssets({ bin, outdir } = {}) {
-  bin = bin || defaultBinary()
-  console.error(`[assets] reading ${bin}`)
-  const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
-  const { buf } = pre
-  const { blobs } = parseModuleGraph(bin, pre)
-
-  // E3 = A4：从入口 blob 解 version（复用 pre.buf + blobs，不重读二进制）→ outdirName 统一命名
-  // `claude-code-<version>`（旧版只用 basename(bin)，与 extract 的 version 命名在换名副本下分裂）。
-  const version = versionFromBlobs(buf, blobs)
+//
+// DI seam：测试可注入 { blobs, buf }（合成资产清单 + 字节源）跳过读真二进制 + 解 graph，直跑写盘逻辑
+// 验同名碰撞消歧 / null 回落（见 test/cli-assets-collision.test.mjs）；此时须显式给 outdir。
+export function runAssets({ bin, outdir, blobs: injBlobs, buf: injBuf } = {}) {
+  let buf, blobs, version
+  if (injBlobs) {
+    if (!outdir) throw new Error('runAssets: outdir required when injecting blobs (DI seam)')
+    buf = injBuf
+    blobs = injBlobs
+    version = 'test'
+  } else {
+    bin = bin || defaultBinary()
+    console.error(`[assets] reading ${bin}`)
+    const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
+    buf = pre.buf
+    ;({ blobs } = parseModuleGraph(bin, pre))
+    // E3 = A4：从入口 blob 解 version（复用 pre.buf + blobs，不重读二进制）→ outdirName 统一命名
+    // `claude-code-<version>`（旧版只用 basename(bin)，与 extract 的 version 命名在换名副本下分裂）。
+    version = versionFromBlobs(buf, blobs)
+  }
   outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, version), 'assets')).replace(/\/$/, '')
   mkdirSync(outdir, { recursive: true })
 
+  const used = new Set() // 已用文件名集：uniqueAssetName 用它消歧同名 basename，保每 blob 都写出、不覆盖
   const assets = []
   for (const b of blobs) {
     if (b.isEntry) continue // app cli.js 本体归 extract/split，不作资产
-    // 文件名 = blob.name 的 basename；name 为 null/空 → 回落 blob-<offset>.bin（评审 m1）。
-    const file = b.name ? basename(b.name) : `blob-${b.offset}.bin`
+    // 文件名 = blob.name 的 basename，同名碰撞用 offset 消歧、null/空回落 blob-<offset>.bin（E4 = A5）。
+    const file = uniqueAssetName(b.name, b.offset, used)
     writeFileSync(join(outdir, file), buf.subarray(b.offset, b.offset + b.length))
     assets.push({ name: b.name || null, file, offset: b.offset, length: b.length, loader: b.loader })
   }
