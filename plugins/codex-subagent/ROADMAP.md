@@ -33,7 +33,7 @@ Direction for the `codex-subagent` plugin (codex-broker's 4th face, packaged for
 
 ## Not planned / out of scope / 不做
 
-- **Windows** — the module's ADR posture (no Windows). `kill(-pid)` group semantics are POSIX-only; on a non-Linux host the sweep's `/proc` verify returns false and group-kill degrades to a direct kill.
+- **Windows — not supported now, addable on request.** The module's ADR posture defaults to POSIX: `kill(-pid)` group semantics are POSIX-only, and on a non-Linux host the sweep's `/proc` verify returns false so group-kill degrades to a direct kill. This is **not a hard exclusion** — the possibility is left open; if a user needs Windows, the group-reap + `/proc`-verify seams can be adapted then (a Windows-native process-tree kill + a non-`/proc` liveness check). Left as a future, demand-driven line rather than built now.
 - **Server-initiated push into the conversation** — poll is the port's native PULL cadence; a hook-bridged push is a deferred seam (spec §4/§7).
 - **Multi-Claude-shared codex** — that's the intercom **peer** face's topology (N sessions, residency-scoped); this face is private per session, task-scoped.
 - **`RUNTIME`-not-on-PATH self-check (review P6, reconsidered).** Not doable: the `.mcp.json` command *and* the SessionStart hooks are both `${user_config.RUNTIME} …`, so if `RUNTIME` isn't on `PATH` the very process that would report it never spawns — Claude Code surfaces the transport spawn error. The detectable, actionable case is the *codex* binary (spawned by our running code), which the ENOENT branch now covers.
