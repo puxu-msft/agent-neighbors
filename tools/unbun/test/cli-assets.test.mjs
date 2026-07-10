@@ -7,7 +7,7 @@ import { test, expect, afterAll } from 'bun:test'
 import { mkdtempSync, rmSync, existsSync, readFileSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
-import { readBinary, defaultBinary } from '../lib/bun-binary.mjs'
+import { defaultBinary } from '../lib/bun-binary.mjs'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { runAssets } from '../cli.mjs'
 
@@ -30,7 +30,8 @@ test('assets：切非入口 blob 落盘（≥2 文件、≥2 ELF、字节自证�
   expect(outdir).toBe(out)
 
   // 独立 oracle：直接解 graph，非入口 blob 集就是资产集（不依赖被测函数自证的 assets）。
-  const { buf } = readBinary(bin)
+  // P4 后 readBinary 是按需 pread 的 reader、不再全读；buf 用 readFileSync 自读作字节比对 oracle。
+  const buf = readFileSync(bin)
   const { blobs } = parseModuleGraph(bin)
   const nonEntry = blobs.filter((b) => !b.isEntry)
   expect(nonEntry.length).toBeGreaterThanOrEqual(2)

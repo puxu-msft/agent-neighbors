@@ -12,34 +12,37 @@ import { readBinary } from './bun-binary.mjs'
 import { parseModuleGraph } from './module-graph.mjs'
 
 export function extractApp(bin) {
-  const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
-  const { buf } = pre
-  const { blobs } = parseModuleGraph(bin, pre)
-  const b = selectEntryBlob(buf, blobs)
-  const app = buf.toString('utf8', b.offset, b.offset + b.length) // 权威长度界定，非启发式 run
-  return { app, version: parseVersion(app), blob: { offset: b.offset, length: b.length } }
+  const reader = readBinary(bin) // 开一个 fd，pread 建 sections；下方按需切字节，用完 close（fd 不泄漏）
+  try {
+    const { blobs } = parseModuleGraph(bin, reader) // 复用 reader，不重开 fd（E1 read-once）
+    const b = selectEntryBlob(reader, blobs)
+    const app = reader.slice(b.offset, b.length).toString('utf8') // 只 pread 入口 blob（~18MB），非整块 257MB
+    return { app, version: parseVersion(app), blob: { offset: b.offset, length: b.length } }
+  } finally {
+    reader.close() // 成败都关 fd（try/finally）
+  }
 }
 
 // 入口 blob 选择：优先 module-graph 的权威 isEntry 指认（entry_point_id 索引）；
 // 回落（非 claude 布局 / 无 entry_point_id）到「含 @bun-cjs 头且最大的 blob」（P0-b 三级判据）。
-function selectEntryBlob(buf, blobs) {
+function selectEntryBlob(reader, blobs) {
   const entry = blobs.find((b) => b.isEntry)
   if (entry) return entry
   const cand = blobs
-    .map((b) => ({ b, head: buf.toString('utf8', b.offset, b.offset + Math.min(b.length, 64)) }))
+    .map((b) => ({ b, head: reader.toString('utf8', b.offset, b.offset + Math.min(b.length, 64)) })) // 小 pread 头
     .filter((x) => x.head.includes('@bun-cjs'))
   if (!cand.length) throw new Error('extractApp: no @bun-cjs app blob in module graph')
   return cand.sort((x, y) => y.b.length - x.b.length)[0].b
 }
 
-// versionFromBlobs(buf, blobs) — 从**已解析的 module-graph blobs** 里拿 claude version，供 assets /
-// layout 复用：它们跑到此处时已 readBinary + parseModuleGraph，不必重读整块二进制（活 claude 257MB）。
-// 选入口 blob（selectEntryBlob，与 extract 同一判据）→ toString 其 app 源（~18MB，实测 ~5ms）→
-// parseVersion。无锚（通用 SFX）→ null（下游 outdirName 回落 basename）。这样 assets/layout 与 extract
-// 对同一二进制解出**同一个 version**、命出**同一个** `claude-code-<version>` 目录（E3 = A4）。
-export function versionFromBlobs(buf, blobs) {
-  const b = selectEntryBlob(buf, blobs)
-  const app = buf.toString('utf8', b.offset, b.offset + b.length) // 权威长度界定，非启发式 run
+// versionFromBlobs(reader, blobs) — 从**已解析的 module-graph blobs** 里拿 claude version，供 assets /
+// layout 复用：它们跑到此处时已 readBinary + parseModuleGraph，复用同一 reader、不重开 fd。
+// 选入口 blob（selectEntryBlob，与 extract 同一判据）→ pread 其 app 源（~18MB）→ parseVersion。
+// 无锚（通用 SFX）→ null（下游 outdirName 回落 basename）。这样 assets/layout 与 extract 对同一二进制
+// 解出**同一个** version、命出**同一个** `claude-code-<version>` 目录（E3 = A4）。
+export function versionFromBlobs(reader, blobs) {
+  const b = selectEntryBlob(reader, blobs)
+  const app = reader.slice(b.offset, b.length).toString('utf8') // 只 pread 入口 blob，非整块
   return parseVersion(app)
 }
 

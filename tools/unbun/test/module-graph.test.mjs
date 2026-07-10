@@ -1,12 +1,13 @@
 // test/module-graph.test.mjs — 长度敏感正确性 oracle：整块解析/自证，非只看头 magic。
 import { test, expect } from 'bun:test'
-import { readBinary, defaultBinary } from '../lib/bun-binary.mjs'
+import { readFileSync } from 'node:fs'
+import { defaultBinary } from '../lib/bun-binary.mjs'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { Parser } from 'acorn'
 
 test('parses module graph; blobs validate by FULL-slice parse (length-sensitive)', () => {
   const bin = defaultBinary()
-  const { buf } = readBinary(bin)
+  const buf = readFileSync(bin) // 独立 oracle：全读整块自行切片校验（P4 后 readBinary 不再全读，测试侧自读）
   const { blobs } = parseModuleGraph(bin)
   expect(blobs.length).toBeGreaterThan(2)
   const slice = (b) => buf.subarray(b.offset, b.offset + b.length)

@@ -16,12 +16,17 @@ function tmpFile(buf) {
 }
 
 test('reads ELF sections incl .bun and locates section header table at EOF', () => {
-  const { buf, sections, elf } = readBinary(LIVE)
-  expect(sections['.bun']).toBeDefined()
-  expect(sections['.bun'].size).toBeGreaterThan(50_000_000) // .bun 是体积大头
-  expect(sections['.shstrtab']).toBeDefined()
-  // ELF 不变量：section header 表尾正好铺到文件末（feasibility 评审实测 B1）
-  expect(elf.shoff + elf.shentsize * elf.shnum).toBe(buf.length)
+  const r = readBinary(LIVE)
+  try {
+    const { sections, elf } = r
+    expect(sections['.bun']).toBeDefined()
+    expect(sections['.bun'].size).toBeGreaterThan(50_000_000) // .bun 是体积大头
+    expect(sections['.shstrtab']).toBeDefined()
+    // ELF 不变量：section header 表尾正好铺到文件末（feasibility 评审实测 B1）
+    expect(elf.shoff + elf.shentsize * elf.shnum).toBe(r.size)
+  } finally {
+    r.close()
+  }
 })
 
 // A2 守卫①：非 ELF 输入 fail-loud（never-swallow-errors），不静默产垃圾 sections。

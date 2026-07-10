@@ -18,7 +18,7 @@
 // fixture `mini-doublemagic` 是 ~94MB 构建产物（bun --compile 打包整个 bun 运行时），**不入库**：
 //   本测试在临时目录即时 build，afterAll 清理。build-fixture.mjs 是其唯一真相源。
 import { test, expect, beforeAll, afterAll } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Parser } from 'acorn'
@@ -28,6 +28,18 @@ import { cachedMiniFixture, DECOY_MAGIC_SENTINEL } from './fixtures/build-fixtur
 
 // 独立 oracle：magic 常量在此重述（不 import module-graph 的私有 MAGIC），作为独立判据。
 const MAGIC = Buffer.from('---- Bun! ----')
+
+// P4：readBinary 现返回按需 pread 的 reader（不再全读 buf）。本套用**全读 buf** 作独立 oracle
+// （indexOf/lastIndexOf/toString 扫全窗验 magic 定位）+ readBinary 只取 .bun section 边界，各司其职。
+function bufAndSections(path) {
+  const buf = readFileSync(path)
+  const r = readBinary(path)
+  try {
+    return { buf, sections: r.sections }
+  } finally {
+    r.close()
+  }
+}
 
 const created = []
 function tmp(prefix) {
@@ -56,7 +68,7 @@ beforeAll(() => {
 })
 
 test('injected literal magic lands in .bun window before the real trailer (≥2 occurrences)', () => {
-  const { buf, sections } = readBinary(mini)
+  const { buf, sections } = bufAndSections(mini)
   const bun = sections['.bun']
   expect(bun).toBeTruthy()
   const winEnd = bun.off + bun.size
@@ -83,7 +95,7 @@ test('injected literal magic lands in .bun window before the real trailer (≥2 
 })
 
 test('parseModuleGraph picks the REAL trailer (lastIndexOf), not the injected decoy magic', () => {
-  const { buf, sections } = readBinary(mini)
+  const { buf, sections } = bufAndSections(mini)
   const bun = sections['.bun']
   const winEnd = bun.off + bun.size
   const realMagicPos = buf.lastIndexOf(MAGIC, winEnd)
@@ -123,7 +135,7 @@ test('parseModuleGraph picks the REAL trailer (lastIndexOf), not the injected de
 })
 
 test('non-vacuity: with the real trailer removed, only the decoy remains → parse THROWS (lastIndexOf is load-bearing)', () => {
-  const { buf, sections } = readBinary(mini)
+  const { buf, sections } = bufAndSections(mini)
   const bun = sections['.bun']
   const winEnd = bun.off + bun.size
   const realMagicPos = buf.lastIndexOf(MAGIC, winEnd)

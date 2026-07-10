@@ -8,7 +8,15 @@
 // 195/201/205 三版核验）。此处只固化两个实证结构常量：sizeof(Offsets)=32、记录
 // =52 字节。二者未来 Bun 版本可能变，故解码后 **fail-loud 自证**（名含 $bunfs +
 // contents 头字节白名单 + 边界不变式），自证失败即显式 throw，绝不静默产坏切片。
+//
+// P4：全程走 BinaryReader 的按需 pread（reader.slice/u32/toString/lastIndexOf），**从不**把整块
+// 二进制读进内存。trailer 恒在 .bun 尾，只 pread 一个宽裕尾窗搜 magic；Offsets 头/记录数组各 pread
+// 一次；名字与 64B 自证头逐 blob 小 pread。总读取量 ~几 MB，而非整块 257MB。
 import { readBinary } from './bun-binary.mjs'
+
+// trailer（真 magic）恒在 .bun 段**末尾** ~50KB 内。只 pread 这个宽裕尾窗（2MB）搜 lastIndexOf，
+// 避免把整块 .bun（活 claude ~245MB）读进来。极端情形（尾窗内没找到）回落全窗搜——宁可慢也不静默错。
+const TRAILER_WINDOW = 2 * 1024 * 1024
 
 const MAGIC = Buffer.from('---- Bun! ----') // 无换行 14 字节（真 trailer 是 "\n---- Bun! ----\n"）
 
@@ -30,31 +38,41 @@ const LOADER = {
 // 收录该 banner 使解析对任意 bun SFX 通用（版本/构建无关），不只认 claude 那种预打包形态。
 const HEAD_MARKERS = ['// @bun', '@bun-cjs', '\x7fELF', '"use strict"', '#!']
 
-// preRead（可选）：上游若已 readBinary(bin) 过，把 { buf, sections } 透传进来复用，避免隐藏重复读
-// 整块二进制（活 claude 257MB）。未传则照旧自读（保持既有单参调用不变、向后兼容）。
+// preRead（可选）：上游若已 readBinary(bin) 过，把 **reader** 透传进来复用，避免重复 openSync + 重复
+// pread（活 claude 257MB）。未传则照旧自开 reader（保持既有单参调用不变、向后兼容），并在返回前 close
+// 自己开的 fd（解码只在本函数内用 reader，blobs 是纯 offset/length/name 元数据、返回后不再需要 reader）。
 export function parseModuleGraph(bin, preRead = null) {
-  const { buf, sections } = preRead ?? readBinary(bin)
-  const bun = sections['.bun']
-  if (!bun) throw new Error('parseModuleGraph: no .bun section (not a Bun --compile SFX?)')
-  const winEnd = bun.off + bun.size
+  const reader = preRead ?? readBinary(bin)
+  const ownReader = !preRead // 自开的 fd 自己关；透传进来的由调用方持有、不在此关
+  try {
+    const bun = reader.sections['.bun']
+    if (!bun) throw new Error('parseModuleGraph: no .bun section (not a Bun --compile SFX?)')
+    const winEnd = bun.off + bun.size
 
-  // 真 trailer = .bun 窗口内 magic 最后一次出现（排除 .rodata 引擎区的 HMR 常量副本）。
-  const magicPos = buf.lastIndexOf(MAGIC, winEnd)
-  if (magicPos < bun.off) throw new Error('parseModuleGraph: Bun trailer not found in .bun window')
-  const trailerOffset = magicPos - 1 // 指向 trailer 前导 '\n'
+    // 真 trailer = .bun 窗口内 magic 最后一次出现（排除 .rodata 引擎区的 HMR 常量副本）。trailer 恒在
+    // .bun 尾，先只 pread 尾窗（2MB）搜；尾窗内没找到 → 回落全窗（罕见，结构上 trailer 必在尾）。
+    let from = Math.max(bun.off, winEnd - TRAILER_WINDOW)
+    let magicPos = reader.lastIndexOf(MAGIC, from, winEnd)
+    if (magicPos < 0 && from > bun.off) {
+      magicPos = reader.lastIndexOf(MAGIC, bun.off, winEnd) // fail-safe：扩到全 .bun 窗，宁慢不静默错
+    }
+    if (magicPos < bun.off) throw new Error('parseModuleGraph: Bun trailer not found in .bun window')
+    const trailerOffset = magicPos - 1 // 指向 trailer 前导 '\n'
 
-  const { entryPointId, blobs } = decodeRecords(buf, trailerOffset, bun)
-  return { trailerOffset, entryPointId, blobs }
+    const { entryPointId, blobs } = decodeRecords(reader, trailerOffset, bun)
+    return { trailerOffset, entryPointId, blobs }
+  } finally {
+    if (ownReader) reader.close()
+  }
 }
 
 // 按 FINDINGS-phase0.md 的实测记录布局逐条解码，返回 { entryPointId, blobs }。
 // blob = { name, offset, length, loader, isEntry }：offset/length 是文件内绝对偏移与长度，
-// buf.subarray(offset, offset+length) 即该 blob 原始字节。
-function decodeRecords(buf, trailerOffset, bun) {
-  const u32 = (o) => buf.readUInt32LE(o)
-  const u64 = (o) => Number(buf.readBigUInt64LE(o))
+// reader.slice(offset, length) 即该 blob 原始字节。全程走 reader 的按需 pread。
+function decodeRecords(reader, trailerOffset, bun) {
+  const fileSize = reader.size
 
-  // ── Offsets 头（trailer 前 32 字节，小端）──────────────────────────────────
+  // ── Offsets 头（trailer 前 32 字节，小端）：pread 一次 ─────────────────────────
   //   [-32] byte_count      u64  graph 序列化区总字节数（graph_base..offsets_start）
   //   [-24] modules_ptr.off u32  记录数组相对 graph_base 的偏移
   //   [-20] modules_ptr.len u32  记录数组字节数（= N × 52）
@@ -62,10 +80,11 @@ function decodeRecords(buf, trailerOffset, bun) {
   //   [-12..] 尾部 12 字节语义未确证 → 不读取（FINDINGS 降级项 #1）
   const os = trailerOffset - OFFSETS_SIZE
   if (os < bun.off) throw new Error(`decodeRecords: Offsets header @${os} precedes .bun window @${bun.off}`)
-  const byteCount = u64(os)
-  const mpOff = u32(os + 8)
-  const mpLen = u32(os + 12)
-  const entryPointId = u32(os + 16)
+  const oh = reader.slice(os, OFFSETS_SIZE)
+  const byteCount = Number(oh.readBigUInt64LE(0))
+  const mpOff = oh.readUInt32LE(8)
+  const mpLen = oh.readUInt32LE(12)
+  const entryPointId = oh.readUInt32LE(16)
 
   // graph_base = 所有 StringPointer 的绝对基址（权威推导，别靠 ".bun+8" 巧合）。
   const graphBase = os - byteCount
@@ -82,8 +101,8 @@ function decodeRecords(buf, trailerOffset, bun) {
   // mpOff 是 readUInt32LE（无符号恒 ≥0），故 recordsArrayStart ≥ graphBase 恒成立——不做
   // `recordsArrayStart < graphBase` 的死检查（learn-by-analogy：与 nameOff<0 同类死守卫）；
   // 真正有风险的是上界越界。
-  if (recordsArrayStart + mpLen > buf.length) {
-    throw new Error(`decodeRecords: records array [${recordsArrayStart}, ${recordsArrayStart + mpLen}) out of bounds (file ${buf.length})`)
+  if (recordsArrayStart + mpLen > fileSize) {
+    throw new Error(`decodeRecords: records array [${recordsArrayStart}, ${recordsArrayStart + mpLen}) out of bounds (file ${fileSize})`)
   }
 
   // entry_point_id 边界前置：n 已知即可校验，fail-fast at source（越界值别先进记录循环再暴露）。
@@ -91,27 +110,29 @@ function decodeRecords(buf, trailerOffset, bun) {
     throw new Error(`decodeRecords: entry_point_id ${entryPointId} out of range (N=${n})`)
   }
 
+  // 记录数组：pread 一次（~N×52 字节），逐条从本地 buffer 读字段（省 syscall、语义不变）。
+  const rec = reader.slice(recordsArrayStart, mpLen)
   const blobs = []
   for (let i = 0; i < n; i++) {
-    const r = recordsArrayStart + i * RECORD_SIZE
+    const r = i * RECORD_SIZE
     // 记录字段（相对 graph_base）：[0]name.off [4]name.len [8]contents.off [12]contents.len
-    const nameOff = u32(r)
-    const nameLen = u32(r + 4)
-    const cOff = u32(r + 8)
-    const cLen = u32(r + 12)
-    const loaderByte = buf[r + 49] // byte[49] = Loader enum
+    const nameOff = rec.readUInt32LE(r)
+    const nameLen = rec.readUInt32LE(r + 4)
+    const cOff = rec.readUInt32LE(r + 8)
+    const cLen = rec.readUInt32LE(r + 12)
+    const loaderByte = rec[r + 49] // byte[49] = Loader enum
 
     const nameAbs = graphBase + nameOff
     const offset = graphBase + cOff // blob 字节的文件内绝对偏移
     // 边界：name 与 contents 都必须落在文件内。nameOff/cOff 是 readUInt32LE（无符号恒 ≥0），
     // 故不做 `< 0` 检查——真正的下界（nameAbs≥graphBase≥bun.off）已由 graphBase 校验传递覆盖。
-    if (nameAbs + nameLen > buf.length) {
+    if (nameAbs + nameLen > fileSize) {
       throw new Error(`decodeRecords: record #${i} name [${nameAbs}, ${nameAbs + nameLen}) out of bounds`)
     }
-    if (offset + cLen > buf.length) {
+    if (offset + cLen > fileSize) {
       throw new Error(`decodeRecords: record #${i} contents [${offset}, ${offset + cLen}) out of bounds`)
     }
-    const name = buf.toString('latin1', nameAbs, nameAbs + nameLen)
+    const name = reader.toString('latin1', nameAbs, nameAbs + nameLen) // 小 pread
     blobs.push({
       name,
       offset,
@@ -122,12 +143,12 @@ function decodeRecords(buf, trailerOffset, bun) {
   }
 
   // ── fail-loud 自证：结构常量若被未来 Bun 改动，坏切片会在此暴露、显式报错 ────────
-  // (1) 每条：name 可打印且含 "$bunfs"；contents 头 64 字节含白名单 marker。
+  // (1) 每条：name 可打印且含 "$bunfs"；contents 头 64 字节含白名单 marker（逐 blob 小 pread）。
   for (const b of blobs) {
     if (!/^[\x20-\x7e]+$/.test(b.name) || !b.name.includes('$bunfs')) {
       throw new Error(`decodeRecords self-check: blob name not a printable $bunfs path: ${JSON.stringify(b.name.slice(0, 80))}`)
     }
-    const head = buf.toString('latin1', b.offset, b.offset + Math.min(b.length, 64))
+    const head = reader.toString('latin1', b.offset, b.offset + Math.min(b.length, 64))
     if (!HEAD_MARKERS.some((m) => head.includes(m))) {
       throw new Error(`decodeRecords self-check: blob "${b.name}" head has no known marker (${JSON.stringify(head.slice(0, 48))})`)
     }

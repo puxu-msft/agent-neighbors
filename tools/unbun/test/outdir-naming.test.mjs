@@ -44,7 +44,8 @@ test('真二进制：extract / assets·layout / layout 三条 version 解析路�
   // assets 的路径（runAssets 内部：readBinary → parseModuleGraph → versionFromBlobs）
   const pre = readBinary(bin)
   const { blobs } = parseModuleGraph(bin, pre)
-  const vAssets = versionFromBlobs(pre.buf, blobs)
+  const vAssets = versionFromBlobs(pre, blobs) // P4：versionFromBlobs 取 reader（非 buf），复用同一 fd
+  pre.close()
 
   // layout 的路径（computeLayout 内部解出 version 并透出）
   const vLayout = computeLayout(bin).version
@@ -71,7 +72,8 @@ test('核心非空：basename≠version 的换名副本 → 4 命令仍同名 `c
   const vExtract = extractApp(binPath).version                 // extract
   const pre = readBinary(binPath)
   const { blobs } = parseModuleGraph(binPath, pre)
-  const vAssets = versionFromBlobs(pre.buf, blobs)             // assets
+  const vAssets = versionFromBlobs(pre, blobs)                 // assets（P4：versionFromBlobs 取 reader）
+  pre.close()
   const vLayout = computeLayout(binPath).version              // layout
   const vSplit = extractApp(binPath).version                  // split（二进制输入分支走 extractApp）
 

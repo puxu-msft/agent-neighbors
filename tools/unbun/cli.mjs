@@ -12,7 +12,7 @@ import { execFileSync, spawnSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultBinary, readBinary } from './lib/bun-binary.mjs'
+import { defaultBinary, readBinary, bufferReader } from './lib/bun-binary.mjs'
 import { parseModuleGraph } from './lib/module-graph.mjs'
 import { extractApp, versionFromBlobs } from './lib/extract.mjs'
 import { outdirName, uniqueAssetName } from './lib/naming.mjs'
@@ -204,39 +204,44 @@ export async function runSplit({ input, outdir, app, version } = {}) {
 // 返回 { outdir, assets:[{name,file,offset,length,loader}] } 便于测试断言与后续子命令消费。
 //
 // DI seam：测试可注入 { blobs, buf }（合成资产清单 + 字节源）跳过读真二进制 + 解 graph，直跑写盘逻辑
-// 验同名碰撞消歧 / null 回落（见 test/cli-assets-collision.test.mjs）；此时须显式给 outdir。
+// 验同名碰撞消歧 / null 回落（见 test/cli-assets-collision.test.mjs）；此时须显式给 outdir。注入的 buf
+// 经 bufferReader 包成与真 reader 同接口，写盘循环对「真 pread reader / 注入 buf」走同一码路。
 export function runAssets({ bin, outdir, blobs: injBlobs, buf: injBuf } = {}) {
-  let buf, blobs, version
+  let reader, blobs, version, ownReader = false
   if (injBlobs) {
     if (!outdir) throw new Error('runAssets: outdir required when injecting blobs (DI seam)')
-    buf = injBuf
+    reader = bufferReader(injBuf) // 内存后端：reader.slice(off,len) → buf.subarray
     blobs = injBlobs
     version = 'test'
   } else {
     bin = bin || defaultBinary()
     console.error(`[assets] reading ${bin}`)
-    const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
-    buf = pre.buf
-    ;({ blobs } = parseModuleGraph(bin, pre))
-    // E3 = A4：从入口 blob 解 version（复用 pre.buf + blobs，不重读二进制）→ outdirName 统一命名
+    reader = readBinary(bin) // 开 fd + pread 建 sections，复用给 parseModuleGraph（E1），用完 close
+    ownReader = true
+    ;({ blobs } = parseModuleGraph(bin, reader))
+    // E3 = A4：从入口 blob 解 version（复用同一 reader，只 pread 入口 blob）→ outdirName 统一命名
     // `claude-code-<version>`（旧版只用 basename(bin)，与 extract 的 version 命名在换名副本下分裂）。
-    version = versionFromBlobs(buf, blobs)
+    version = versionFromBlobs(reader, blobs)
   }
-  outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, version), 'assets')).replace(/\/$/, '')
-  mkdirSync(outdir, { recursive: true })
+  try {
+    outdir = (outdir || join(repoRoot(), 'refs', outdirName(bin, version), 'assets')).replace(/\/$/, '')
+    mkdirSync(outdir, { recursive: true })
 
-  const used = new Set() // 已用文件名集：uniqueAssetName 用它消歧同名 basename，保每 blob 都写出、不覆盖
-  const assets = []
-  for (const b of blobs) {
-    if (b.isEntry) continue // app cli.js 本体归 extract/split，不作资产
-    // 文件名 = blob.name 的 basename，同名碰撞用 offset 消歧、null/空回落 blob-<offset>.bin（E4 = A5）。
-    const file = uniqueAssetName(b.name, b.offset, used)
-    writeFileSync(join(outdir, file), buf.subarray(b.offset, b.offset + b.length))
-    assets.push({ name: b.name || null, file, offset: b.offset, length: b.length, loader: b.loader })
+    const used = new Set() // 已用文件名集：uniqueAssetName 用它消歧同名 basename，保每 blob 都写出、不覆盖
+    const assets = []
+    for (const b of blobs) {
+      if (b.isEntry) continue // app cli.js 本体归 extract/split，不作资产
+      // 文件名 = blob.name 的 basename，同名碰撞用 offset 消歧、null/空回落 blob-<offset>.bin（E4 = A5）。
+      const file = uniqueAssetName(b.name, b.offset, used)
+      writeFileSync(join(outdir, file), reader.slice(b.offset, b.length)) // 只 pread 该资产字节（非整块）
+      assets.push({ name: b.name || null, file, offset: b.offset, length: b.length, loader: b.loader })
+    }
+
+    console.error(`[assets] wrote ${assets.length} assets → ${outdir}`)
+    return { outdir, assets }
+  } finally {
+    if (ownReader) reader.close() // 只关自己开的真 fd（注入 buf 的 bufferReader.close 是 no-op）
   }
-
-  console.error(`[assets] wrote ${assets.length} assets → ${outdir}`)
-  return { outdir, assets }
 }
 
 // layout 核心：纯读 bin → 静态解 module-graph + ELF section → 分账体积构成（引擎 / app cli.js /
@@ -354,6 +359,8 @@ export function runRebuild({ input, out } = {}) {
 //   等长断言：打桩后 patched.length === 原 size（TOC 偏移不动前提），否则拒写。
 export function runCcPatch({ bin, out, force = false, anchor, payload } = {}) {
   if (!bin) throw new Error('cc patch-loader-hook: missing binary path')
+  // 全量 readFileSync（非 pread）：本命令**产出一个逐字节等长的打桩副本**——patchLoaderHook 在整块
+  // buffer 上等长改写、再 writeFileSync 整块写出。这是真·全文件操作（不是「只取几十 MB」的读），故不 pread 化。
   const buf = readFileSync(bin)
   const origSize = buf.length
   out = out || `${bin}.hooked`
@@ -396,7 +403,7 @@ export function runCcRun({ bin, ext, anchor, payload, env = {}, args = ['--versi
   const work = mkdtempSync(join(tmpdir(), 'unbun-cc-run-'))
   const tmpBin = join(work, 'target')
   try {
-    const buf = readFileSync(bin) // live 二进制只读
+    const buf = readFileSync(bin) // live 二进制只读；全文件（打桩产出等长整块副本，非 pread 场景，见 runCcPatch 注）
     const { patched, sites } = patchLoaderHook(buf, { anchor, payload })
     if (sites.length === 0) {
       throw new Error(`cc run: loader-hook anchor not found in ${bin}; cannot inject CC_EXT (wrong anchor/binary?)`)

@@ -27,44 +27,48 @@ function classifyBlob(b) {
 //              各项 { bytes, pct }（pct = bytes/fileSize×100，两位小数）。五项之和 === fileSize（精确，
 //              otherSections 与 bunBytecodeAndMeta 都是余项、把账做平；exp 的启发式版只能 ≈）。
 export function computeLayout(bin) {
-  const pre = readBinary(bin) // 读一遍，复用给 parseModuleGraph（消除隐藏重复读，E1）
-  const { buf, sections } = pre
-  const fileSize = buf.length
+  const reader = readBinary(bin) // 开 fd + pread 建 sections；下方复用给 parseModuleGraph，用完 close
+  try {
+    const { sections } = reader
+    const fileSize = reader.size
 
-  const textSize = sections['.text']?.size ?? 0
-  const rodataSize = sections['.rodata']?.size ?? 0
-  const engine = textSize + rodataSize
+    const textSize = sections['.text']?.size ?? 0
+    const rodataSize = sections['.rodata']?.size ?? 0
+    const engine = textSize + rodataSize
 
-  const bunSection = sections['.bun']
-  if (!bunSection) throw new Error('computeLayout: no .bun section (not a Bun --compile SFX?)')
+    const bunSection = sections['.bun']
+    if (!bunSection) throw new Error('computeLayout: no .bun section (not a Bun --compile SFX?)')
 
-  const { blobs: rawBlobs, entryPointId } = parseModuleGraph(bin, pre)
-  const blobs = rawBlobs.map((b) => ({ ...b, category: classifyBlob(b) }))
-  // version：从入口 blob 解出（复用 pre.buf + blobs，不重读二进制）。供 cli `layout` 命令用 outdirName
-  // 统一命名 `claude-code-<version>`（E3 = A4），并顺带写进 layout.json（richest-context）。无锚 → null。
-  const version = versionFromBlobs(buf, rawBlobs)
+    const { blobs: rawBlobs, entryPointId } = parseModuleGraph(bin, reader) // 复用 reader，不重开 fd（E1）
+    const blobs = rawBlobs.map((b) => ({ ...b, category: classifyBlob(b) }))
+    // version：从入口 blob 解出（复用同一 reader，只 pread 入口 blob）。供 cli `layout` 命令用 outdirName
+    // 统一命名 `claude-code-<version>`（E3 = A4），并顺带写进 layout.json（richest-context）。无锚 → null。
+    const version = versionFromBlobs(reader, rawBlobs)
 
-  // 精确边界分账：app = 入口 blob；assets = 非入口 blob 之和；bytecodeAndMeta = .bun 内 blob 覆盖不到
-  // 的余量（≈ JSC 预编译字节码 + StandaloneModuleGraph 序列化元数据）。
-  const blobSum = blobs.reduce((a, b) => a + b.length, 0)
-  const appBlob = blobs.find((b) => b.isEntry)
-  const bunAppJs = appBlob ? appBlob.length : 0
-  const bunAssets = blobSum - bunAppJs
-  const bunBytecodeAndMeta = bunSection.size - blobSum
-  // otherSections = 文件里既非 engine（.text/.rodata）也非 .bun 的字节（ELF 头 / 符号表 / .data 等余量）。
-  const otherSections = fileSize - engine - bunSection.size
+    // 精确边界分账：app = 入口 blob；assets = 非入口 blob 之和；bytecodeAndMeta = .bun 内 blob 覆盖不到
+    // 的余量（≈ JSC 预编译字节码 + StandaloneModuleGraph 序列化元数据）。
+    const blobSum = blobs.reduce((a, b) => a + b.length, 0)
+    const appBlob = blobs.find((b) => b.isEntry)
+    const bunAppJs = appBlob ? appBlob.length : 0
+    const bunAssets = blobSum - bunAppJs
+    const bunBytecodeAndMeta = bunSection.size - blobSum
+    // otherSections = 文件里既非 engine（.text/.rodata）也非 .bun 的字节（ELF 头 / 符号表 / .data 等余量）。
+    const otherSections = fileSize - engine - bunSection.size
 
-  const pct = (n) => +((n / fileSize) * 100).toFixed(2)
-  const item = (bytes) => ({ bytes, pct: pct(bytes) })
-  const breakdown = {
-    engine: item(engine),
-    bunAppJs: item(bunAppJs),
-    bunAssets: item(bunAssets),
-    bunBytecodeAndMeta: item(bunBytecodeAndMeta),
-    otherSections: item(otherSections),
+    const pct = (n) => +((n / fileSize) * 100).toFixed(2)
+    const item = (bytes) => ({ bytes, pct: pct(bytes) })
+    const breakdown = {
+      engine: item(engine),
+      bunAppJs: item(bunAppJs),
+      bunAssets: item(bunAssets),
+      bunBytecodeAndMeta: item(bunBytecodeAndMeta),
+      otherSections: item(otherSections),
+    }
+
+    return { fileSize, engine, version, entryPointId, sections, blobs, breakdown }
+  } finally {
+    reader.close() // 成败都关 fd（try/finally）
   }
-
-  return { fileSize, engine, version, entryPointId, sections, blobs, breakdown }
 }
 
 // 人类可读一行：右对齐字节（MB）+ 占比。

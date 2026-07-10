@@ -11,7 +11,6 @@ import { readBinary, defaultBinary } from '../lib/bun-binary.mjs'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { computeLayout } from '../lib/layout.mjs'
 import { runLayout } from '../cli.mjs'
-
 const MB = 1024 * 1024
 
 test('computeLayout：module-graph 精确边界分解 .bun + ELF section，各项 >0、和 ≈ fileSize', () => {
@@ -25,8 +24,13 @@ test('computeLayout：module-graph 精确边界分解 .bun + ELF section，各�
   expect(Array.isArray(layout.blobs)).toBe(true)
   expect(layout.blobs.length).toBeGreaterThan(2)
 
-  // ── 独立 oracle：直接从 readBinary + parseModuleGraph 重算，不信被测 breakdown 自证 ──────
-  const { buf, sections } = readBinary(bin)
+  // ── 独立 oracle：直接从 readFileSync（全读整块）+ readBinary（section 边界）+ parseModuleGraph
+  //     重算，不信被测 breakdown 自证。P4 后 readBinary 是按需 pread 的 reader、不再全读 buf，故 buf
+  //     用 readFileSync 自读，sections 从 reader 取 ──────────────────────────────────
+  const buf = readFileSync(bin)
+  const r = readBinary(bin)
+  const sections = r.sections
+  r.close()
   const { blobs, entryPointId } = parseModuleGraph(bin)
   const engineOracle = sections['.text'].size + sections['.rodata'].size
   expect(layout.engine).toBe(engineOracle)
