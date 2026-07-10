@@ -16,7 +16,11 @@
 - **现状**：`readBinary` 用 `readFileSync` 把整块 257MB 二进制全读进 Buffer 常驻整个进程生命周期。但各命令真正需要触碰的字节远小于此：`layout` ~0（元数据全在文件末 ~50KB 的 trailer + section 头）、`assets` ~5MB（非入口 blob）、`extract`/`split` ~18MB（入口 blob）；222MB 引擎机器码 + 字节码从不被读到。当前把全量常驻在内存上纯属浪费，对内存吃紧环境（如 WSL、多并行会话）尤甚。
 - **方向**：给 `readBinary` 提供定点读路径——`pread` ELF header + section 头表 + `.bun` 尾窗定位 trailer + blob 各按 `offset`/`length` 各自 `pread`，只把真正要用的段拉进内存，常驻 257MB → 18/5/~0MB（按命令）。收益：内存普适下降，`layout`/`assets` 也顺带提速（省掉读 222MB 无关字节）。风险中：要把现有「整 buf + ELF/graph 全解析」重写成分段 `pread`，且必须保 fail-loud 自证（越界 / magic 校验照旧显式 throw，绝不因分段读而静默回退）。survey 建议 P1（已做=E1 单读贯穿）先行，P4 是其进阶——两者不冲突，P4 是把「单读」进一步收窄成「按需读」。
 
-## P6 — 换 acorn → 更快解析器（split 的不可约 CPU，perf spike，需用户决策）
+## P6 — 换 acorn → 更快解析器（split 的不可约 CPU，perf spike）— **已评估：保 acorn**
 
-- **现状**：`splitModules` 用 acorn 解析 19MB app 源耗 ~3-4s，是 `split` 命令绝对主导耗时，也是整个测试套件 ~28s 的真凶（E8=A8 已证：全解析不可约、非 I/O——共享 fixture 缓存削掉了重复读却削不掉这段 CPU）。acorn 是纯 JS 解析器，对这种体量的单文件解析先天慢。
-- **方向**：评估更快的解析器拿模块边界——`Bun.Transpiler`（`scan` 只取 imports/exports 边界，Bun 内置零加载成本）/ `oxc-parser` / swc（Rust 解析器，通常快数倍）。目标是拿到与 acorn 等价的顶层 var-decl 模块切片 + helper 签名信息。收益：`split` 3-4s → 可能 <1s、测试套件大幅提速。风险高：换核心解析器要重写 `split.mjs` 的 helper 识别层（外层 IIFE 顶层作用域扫描 + arity 二分），并重验 `split.test` 的 M2 lookalike 判别式与全 split 契约（不同解析器的 AST 节点形状 / 位置信息不同，识别逻辑要重接线）。survey 明确标注「独立 spike，别与其它性能项混做」——单独一轮、独立验证。
+- **现状**：`splitModules` 用 acorn 解析 19MB app 源耗 ~3s，是 `split` 命令绝对主导耗时，也是整个测试套件 ~29s 的真凶（E8=A8 已证：全解析不可约、非 I/O）。acorn 是纯 JS 解析器，对这种体量的单文件解析先天慢。
+- **评估结论（2026-07-10 spike，完整过程 + 复现 → [`../exp/p6-parser-eval/`](../exp/p6-parser-eval/README.md)）：没有更快的可行候选，保 acorn。** 反直觉根因：acorn 是**纯 JS**，一趟 ~3s 解析当场产出原生 JS 对象、零跨边界成本；Rust 解析器 via napi 端解析快（~1s）但 split 必须在 **JS 侧消费** AST——把 19MB 单文件 AST（≥30204 顶层节点）经 napi 边界物化进 JS 才是瓶颈（~3.5–4.5s），净额 **~1.5–2x 慢于 acorn**。对「大单文件 + 需 JS 侧消费整棵 AST」这类负载，纯 JS 解析器胜过 Rust-via-napi。
+  - `oxc-parser` 0.139：AST 与 acorn **逐模块字节完全一致**（0 mismatch / 6183 模块、同两族 helper、切片可重解析），但端到端 **~4.5s > acorn ~3s**（napi 惰性物化税）——正确但更慢，**不采纳**。
+  - `Bun.Transpiler.scan`：~1s 但只吐 imports/exports，**无 AST、无字节区间**——能力不足，**不可行**。
+  - `@swc/core` 1.15：19MB 文件 Rust 端 **panic** + serde-JSON 全量 AST 更重——**不可行**。
+  - 未决风险（若将来仍想换）：真 claude app 零非 ASCII 字节 → oxc 偏移的 **UTF-16 语义未被检验**（本输入上平凡成立）；换前须用合成非 ASCII 输入验证 oxc 偏移是码元语义（`app.slice` 是 UTF-16）。且 acorn 在测试中兼任独立重解析 oracle，换 split 解析器时这些 oracle 应保留一个不同解析器（self-consistent-needs-independent-oracle）。
