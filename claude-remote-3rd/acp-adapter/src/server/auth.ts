@@ -56,7 +56,9 @@ function checkBearer(authorization: string | null, cfg: Config): AuthDecision {
   if (!cfg.authToken) {
     // No token configured. The config layer (serverConfigError) only permits this
     // on a loopback bind with CLAUDE_ACP_ALLOW_NO_AUTH=1, so accept.
-    return cfg.allowNoAuth ? OK : { ok: false, status: 401, reason: "server misconfigured: no auth token" };
+    return cfg.allowNoAuth
+      ? OK
+      : { ok: false, status: 401, reason: "server misconfigured: no auth token" };
   }
   const prefix = "Bearer ";
   if (!authorization || !authorization.startsWith(prefix)) {

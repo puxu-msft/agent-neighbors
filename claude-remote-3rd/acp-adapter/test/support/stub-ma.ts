@@ -23,9 +23,12 @@ export function makeStubMa(onInbound: OnInbound): StubMa {
     async fetch(req) {
       const url = new URL(req.url);
       const m = url.pathname.match(/^\/v1\/sessions\/([^/]+)\/events(\/stream)?$/);
-      if (req.method === "POST" && url.pathname === "/v1/agents") return Response.json({ id: nextId("agent") });
-      if (req.method === "POST" && url.pathname === "/v1/environments") return Response.json({ id: nextId("env") });
-      if (req.method === "POST" && url.pathname === "/v1/sessions") return Response.json({ id: nextId("session"), status: "idle" });
+      if (req.method === "POST" && url.pathname === "/v1/agents")
+        return Response.json({ id: nextId("agent") });
+      if (req.method === "POST" && url.pathname === "/v1/environments")
+        return Response.json({ id: nextId("env") });
+      if (req.method === "POST" && url.pathname === "/v1/sessions")
+        return Response.json({ id: nextId("session"), status: "idle" });
 
       if (req.method === "GET" && m && m[2]) {
         const sid = m[1]!;
@@ -42,7 +45,8 @@ export function makeStubMa(onInbound: OnInbound): StubMa {
         const sid = m[1]!;
         const body = (await req.json()) as { events?: any[] };
         const ctrl = controllers.get(sid);
-        const emit: Emit = (event) => ctrl?.enqueue(enc.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`));
+        const emit: Emit = (event) =>
+          ctrl?.enqueue(enc.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`));
         for (const ev of body.events ?? []) onInbound(ev, emit, sid);
         return Response.json({ data: body.events ?? [] });
       }

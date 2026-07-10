@@ -9,9 +9,7 @@ import { fileURLToPath } from "node:url";
 // The double under test + the real fixture it replays. Spawned via process.execPath
 // (runtime-agnostic, §11) — never a literal "node".
 const FAKE = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url));
-const FIXTURE = fileURLToPath(
-  new URL("../fixtures/simple-turn.wire.out.jsonl", import.meta.url),
-);
+const FIXTURE = fileURLToPath(new URL("../fixtures/simple-turn.wire.out.jsonl", import.meta.url));
 
 let dir: string;
 beforeEach(() => {

@@ -83,7 +83,9 @@ describe("neutral-client compatibility (zero _meta awareness)", () => {
       (f) =>
         f.sessionUpdate === "tool_call_update" &&
         Array.isArray(f.content) &&
-        (f.content as Array<{ content?: { type?: string } }>).some((b) => b.content?.type === "image"),
+        (f.content as Array<{ content?: { type?: string } }>).some(
+          (b) => b.content?.type === "image",
+        ),
     );
     expect(imageFrame).toBeDefined();
     const strippedImage = stripMeta(imageFrame!);

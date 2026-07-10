@@ -1,7 +1,10 @@
 import { test, expect } from "bun:test";
 import { createAgent } from "../src/agent.ts";
 import { createClientToolRegistry } from "../src/driver/client-tools.ts";
-import { registerAcpClientTools, type FsCapableConnection } from "../src/driver/acp-client-tools.ts";
+import {
+  registerAcpClientTools,
+  type FsCapableConnection,
+} from "../src/driver/acp-client-tools.ts";
 import type { TurnConnection } from "../src/turn.ts";
 import { makeStubMa } from "./support/stub-ma.ts";
 
@@ -9,17 +12,32 @@ test("registerAcpClientTools registers read+write tools delegating to the ACP co
   const registry = createClientToolRegistry();
   const calls: any[] = [];
   const conn: Partial<FsCapableConnection> = {
-    readTextFile: async (p) => { calls.push(["read", p]); return { content: "R" }; },
-    writeTextFile: async (p) => { calls.push(["write", p]); return {}; },
+    readTextFile: async (p) => {
+      calls.push(["read", p]);
+      return { content: "R" };
+    },
+    writeTextFile: async (p) => {
+      calls.push(["write", p]);
+      return {};
+    },
   };
   registerAcpClientTools(registry, conn, { fs: { readTextFile: true, writeTextFile: true } });
-  expect(registry.list().map((t) => t.name).sort()).toEqual(["editor_read_file", "editor_write_file"]);
+  expect(
+    registry
+      .list()
+      .map((t) => t.name)
+      .sort(),
+  ).toEqual(["editor_read_file", "editor_write_file"]);
 
   const r = await registry.execute("editor_read_file", { path: "/a" }, { sessionId: "s1" });
   expect(r.content[0]?.text).toBe("R");
   expect(calls[0]).toEqual(["read", { sessionId: "s1", path: "/a" }]);
 
-  const w = await registry.execute("editor_write_file", { path: "/b", content: "X" }, { sessionId: "s1" });
+  const w = await registry.execute(
+    "editor_write_file",
+    { path: "/b", content: "X" },
+    { sessionId: "s1" },
+  );
   expect(w.content[0]?.text).toBe("wrote /b");
   expect(calls[1]).toEqual(["write", { sessionId: "s1", path: "/b", content: "X" }]);
 });
@@ -40,8 +58,16 @@ test("createAgent (managed-agents): client fs capability -> editor_read_file cus
   const ma = makeStubMa((ev, emit) => {
     inbound.push(ev);
     if (ev.type === "user.message") {
-      emit({ type: "agent.custom_tool_use", id: "sevt_c1", name: "editor_read_file", input: { path: "/notes.txt" } });
-      emit({ type: "session.status_idle", stop_reason: { type: "requires_action", event_ids: ["sevt_c1"] } });
+      emit({
+        type: "agent.custom_tool_use",
+        id: "sevt_c1",
+        name: "editor_read_file",
+        input: { path: "/notes.txt" },
+      });
+      emit({
+        type: "session.status_idle",
+        stop_reason: { type: "requires_action", event_ids: ["sevt_c1"] },
+      });
     } else if (ev.type === "user.custom_tool_result") {
       emit({ type: "agent.message", content: [{ type: "text", text: "done" }] });
       emit({ type: "session.status_idle", stop_reason: { type: "end_turn" } });
@@ -54,7 +80,10 @@ test("createAgent (managed-agents): client fs capability -> editor_read_file cus
     requestPermission: async () => ({ outcome: { outcome: "selected", optionId: "allow" } }),
     notify: async () => {},
     // The fs method the editor_read_file tool calls back over (subset of AgentSideConnection).
-    readTextFile: async (p: any) => { reads.push(p); return { content: "SECRET-CONTENTS" }; },
+    readTextFile: async (p: any) => {
+      reads.push(p);
+      return { content: "SECRET-CONTENTS" };
+    },
   } as unknown as TurnConnection;
 
   const prev = { b: process.env.CLAUDE_ACP_BACKEND, u: process.env.CLAUDE_ACP_MA_BASE_URL };
@@ -62,7 +91,10 @@ test("createAgent (managed-agents): client fs capability -> editor_read_file cus
   process.env.CLAUDE_ACP_MA_BASE_URL = ma.base;
   try {
     const agent = createAgent(connection);
-    agent.initialize({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: false } } } as any);
+    agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: true, writeTextFile: false } },
+    } as any);
     const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] } as any);
     const res = await agent.prompt({ sessionId, prompt: [{ type: "text", text: "go" }] } as any);
 
@@ -82,7 +114,12 @@ test("createAgent (managed-agents): client fs capability -> editor_read_file cus
 
 test("editor_read_file is only registered when the client advertises fs.readTextFile", async () => {
   const ma = makeStubMa(() => {});
-  const connection = { sessionUpdate: async () => {}, requestPermission: async () => ({}), notify: async () => {}, readTextFile: async () => ({ content: "" }) } as unknown as TurnConnection;
+  const connection = {
+    sessionUpdate: async () => {},
+    requestPermission: async () => ({}),
+    notify: async () => {},
+    readTextFile: async () => ({ content: "" }),
+  } as unknown as TurnConnection;
   const prev = { b: process.env.CLAUDE_ACP_BACKEND, u: process.env.CLAUDE_ACP_MA_BASE_URL };
   process.env.CLAUDE_ACP_BACKEND = "managed-agents";
   process.env.CLAUDE_ACP_MA_BASE_URL = ma.base;

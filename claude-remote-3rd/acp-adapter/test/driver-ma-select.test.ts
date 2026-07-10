@@ -14,7 +14,12 @@ test("backendFromEnv reads managed-agents config from env", () => {
     CLAUDE_ACP_API_KEY: "sk-x",
     CLAUDE_ACP_BETA: "beta-2",
   });
-  expect(cfg).toEqual({ kind: "managed-agents", maBaseUrl: "http://localhost:8787", apiKey: "sk-x", beta: "beta-2" });
+  expect(cfg).toEqual({
+    kind: "managed-agents",
+    maBaseUrl: "http://localhost:8787",
+    apiKey: "sk-x",
+    beta: "beta-2",
+  });
 });
 
 test("createManagedAgentsDriver requires a base URL", () => {
@@ -22,6 +27,9 @@ test("createManagedAgentsDriver requires a base URL", () => {
 });
 
 test("fork is not supported on the managed-agents backend", () => {
-  const driver = createManagedAgentsDriver({ kind: "managed-agents", maBaseUrl: "http://localhost:1" });
+  const driver = createManagedAgentsDriver({
+    kind: "managed-agents",
+    maBaseUrl: "http://localhost:1",
+  });
   expect(() => driver.forkSession("s", { dir: "/c" })).toThrow(/fork is not supported/);
 });

@@ -146,7 +146,12 @@ function handleStreamEvent(state: SessionState, msg: SdkStreamEvent): ReduceResu
       };
     }
     case "content_block_start":
-      return handleContentBlockStart(state, event.index, event.content_block, msg.parent_tool_use_id);
+      return handleContentBlockStart(
+        state,
+        event.index,
+        event.content_block,
+        msg.parent_tool_use_id,
+      );
     case "content_block_delta":
       return handleContentBlockDelta(state, event.index, event.delta, msg.parent_tool_use_id);
     case "message_delta": {
@@ -293,7 +298,10 @@ function rawOutputFromResult(content: unknown): unknown {
   return content;
 }
 
-type ImageContentBlock = { type: "content"; content: { type: "image"; data: string; mimeType: string } };
+type ImageContentBlock = {
+  type: "content";
+  content: { type: "image"; data: string; mimeType: string };
+};
 type ResourceContentBlock = {
   type: "content";
   content: { type: "resource"; resource: { uri: string; mimeType: string; text: string } };
@@ -329,7 +337,11 @@ type TextContentBlock = { type: "content"; content: { type: "text"; text: string
  * delivers markdown TEXT, not `resource_link`. This mapping therefore stays reserved for
  * the future server-tool path. Shape is from WebSearchResultBlock + reviewed.
  */
-function resultContentBlocks(toolName: string, content: unknown, isError: boolean): ResultContentBlock[] {
+function resultContentBlocks(
+  toolName: string,
+  content: unknown,
+  isError: boolean,
+): ResultContentBlock[] {
   if (toolName === "Write" || toolName === "Edit") {
     return [];
   }
@@ -419,7 +431,10 @@ function webFetchResource(
   }
   return {
     type: "content",
-    content: { type: "resource", resource: { uri: r.url, mimeType: "text/markdown", text: r.result } },
+    content: {
+      type: "resource",
+      resource: { uri: r.url, mimeType: "text/markdown", text: r.result },
+    },
   };
 }
 

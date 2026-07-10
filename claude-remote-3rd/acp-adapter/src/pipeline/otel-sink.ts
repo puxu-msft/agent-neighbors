@@ -25,7 +25,10 @@ export function createOtelExporter(cfg: TelemetryConfig): RecordExporter {
   const headers = cfg.headers;
 
   const metricExporter = new OTLPMetricExporter({ url, headers });
-  const metricReader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 10_000 });
+  const metricReader = new PeriodicExportingMetricReader({
+    exporter: metricExporter,
+    exportIntervalMillis: 10_000,
+  });
   const meterProvider = new MeterProvider({ readers: [metricReader] });
   const meter = meterProvider.getMeter("claude-acp-telemetry");
 

@@ -18,8 +18,11 @@ const DEFAULT_BETA = "managed-agents-2026-04-01";
  * CLAUDE_ACP_BACKEND=managed-agents (+ CLAUDE_ACP_MA_BASE_URL, CLAUDE_ACP_API_KEY) to drive a
  * Managed-Agents `/v1/sessions` backend instead. This is the adapter's first env read (B0/R7).
  */
-export function backendFromEnv(env: Record<string, string | undefined> = process.env): BackendConfig {
-  const kind: BackendKind = env.CLAUDE_ACP_BACKEND === "managed-agents" ? "managed-agents" : "local";
+export function backendFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): BackendConfig {
+  const kind: BackendKind =
+    env.CLAUDE_ACP_BACKEND === "managed-agents" ? "managed-agents" : "local";
   return {
     kind,
     maBaseUrl: env.CLAUDE_ACP_MA_BASE_URL,

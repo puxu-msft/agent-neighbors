@@ -49,7 +49,10 @@ export interface MiddlewareStage {
   onFrame?(ctx: TurnContext, frame: SessionUpdate): Promise<void | SessionUpdate | null>;
   /** Seam A — control round-trip. `decide` MAY short-circuit (auto-allow/deny) without the
    *  client, or rewrite the request; `observe`/`transform` only see it (return void). */
-  onPermissionRequest?(ctx: TurnContext, req: RequestPermissionRequest): Promise<void | PermissionDecision>;
+  onPermissionRequest?(
+    ctx: TurnContext,
+    req: RequestPermissionRequest,
+  ): Promise<void | PermissionDecision>;
 }
 
 /** The assembled pipeline the session-manager + connection decorator call. A
@@ -66,5 +69,8 @@ export interface Pipeline {
   onFrame(ctx: TurnContext, frame: SessionUpdate): Promise<SessionUpdate | null>;
   /** Run the `decide` stages; the first `shortCircuit` wins, else the first `rewrite`,
    *  else `undefined` (defer to the client). */
-  onPermissionRequest(ctx: TurnContext, req: RequestPermissionRequest): Promise<PermissionDecision | undefined>;
+  onPermissionRequest(
+    ctx: TurnContext,
+    req: RequestPermissionRequest,
+  ): Promise<PermissionDecision | undefined>;
 }

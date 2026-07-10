@@ -36,18 +36,36 @@ function initMsg(sid: string): SdkMessage {
   return { type: "system", subtype: "init", session_id: sid, uuid: "u0" } as unknown as SdkMessage;
 }
 function echoMsg(uuid: string): SdkMessage {
-  return { type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage;
+  return {
+    type: "user",
+    message: { role: "user", content: "hi" },
+    parent_tool_use_id: null,
+    uuid,
+    isReplay: true,
+  } as unknown as SdkMessage;
 }
 function assistantMsg(text: string): SdkMessage {
   return {
     type: "assistant",
     parent_tool_use_id: null,
     uuid: "uuid_1",
-    message: { id: "msg_1", role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text }] },
+    message: {
+      id: "msg_1",
+      role: "assistant",
+      model: "claude-opus-4-8[1m]",
+      content: [{ type: "text", text }],
+    },
   } as unknown as SdkMessage;
 }
 function resultMsg(): SdkMessage {
-  return { type: "result", subtype: "success", uuid: "u2", usage: { input_tokens: 3, output_tokens: 2 }, total_cost_usd: 0, stop_reason: "end_turn" } as unknown as SdkMessage;
+  return {
+    type: "result",
+    subtype: "success",
+    uuid: "u2",
+    usage: { input_tokens: 3, output_tokens: 2 },
+    total_cost_usd: 0,
+    stop_reason: "end_turn",
+  } as unknown as SdkMessage;
 }
 function idleMsg(): SdkMessage {
   return { type: "system", subtype: "status", state: "idle", uuid: "ui" } as unknown as SdkMessage;
@@ -58,7 +76,10 @@ function idleMsg(): SdkMessage {
  *  trailing idle (so a cancel settles the turn). */
 function fakeSdk(respondWithResult: boolean): AgentSdk {
   return {
-    query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+    query: ((args: {
+      prompt: AsyncIterable<{ uuid?: string }>;
+      options?: Record<string, unknown>;
+    }) => {
       const options = args.options ?? {};
       const sid = (options.sessionId as string) ?? (options.resume as string) ?? "sess";
       const out = new Pushable<SdkMessage>();
@@ -128,7 +149,9 @@ describe("agent <-> client over an in-memory ACP connection", () => {
   it("drives a prompt end-to-end through the long-lived consumer (fake query injected)", async () => {
     const { agentStream, clientStream } = linkedStreams();
     // Inject the fake SDK into the real agent/session/consumer stack via serve().
-    const { connection: agentConn } = serve(agentStream, (conn) => createAgent(conn, fakeSdk(true)));
+    const { connection: agentConn } = serve(agentStream, (conn) =>
+      createAgent(conn, fakeSdk(true)),
+    );
     const frames: string[] = [];
     const client = new ClientSideConnection(
       () => ({
@@ -136,7 +159,9 @@ describe("agent <-> client over an in-memory ACP connection", () => {
           return { outcome: { outcome: "cancelled" } };
         },
         async sessionUpdate(params) {
-          frames.push(String((params as { update: { sessionUpdate?: string } }).update.sessionUpdate));
+          frames.push(
+            String((params as { update: { sessionUpdate?: string } }).update.sessionUpdate),
+          );
         },
       }),
       clientStream,
@@ -145,7 +170,10 @@ describe("agent <-> client over an in-memory ACP connection", () => {
       await Promise.race([agentConn.closed, Promise.resolve()]);
     };
 
-    await client.initialize({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    await client.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
     const { sessionId } = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
     const res = await client.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
     // The whole ACP wire + the long-lived consumer ran: the turn settled end_turn
@@ -156,7 +184,9 @@ describe("agent <-> client over an in-memory ACP connection", () => {
 
   it("drives a cancel end-to-end: interrupt → trailing idle settles the turn cancelled", async () => {
     const { agentStream, clientStream } = linkedStreams();
-    const { connection: agentConn } = serve(agentStream, (conn) => createAgent(conn, fakeSdk(false)));
+    const { connection: agentConn } = serve(agentStream, (conn) =>
+      createAgent(conn, fakeSdk(false)),
+    );
     let sawAssistant!: () => void;
     const assistantSeen = new Promise<void>((r) => (sawAssistant = r));
     const client = new ClientSideConnection(
@@ -165,7 +195,10 @@ describe("agent <-> client over an in-memory ACP connection", () => {
           return { outcome: { outcome: "cancelled" } };
         },
         async sessionUpdate(params) {
-          if ((params as { update: { sessionUpdate?: string } }).update.sessionUpdate === "agent_message_chunk") {
+          if (
+            (params as { update: { sessionUpdate?: string } }).update.sessionUpdate ===
+            "agent_message_chunk"
+          ) {
             sawAssistant();
           }
         },
@@ -176,7 +209,10 @@ describe("agent <-> client over an in-memory ACP connection", () => {
       await Promise.race([agentConn.closed, Promise.resolve()]);
     };
 
-    await client.initialize({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    await client.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
     const { sessionId } = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
     const p = client.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
     await assistantSeen; // the turn is active (assistant streamed) but has no result yet

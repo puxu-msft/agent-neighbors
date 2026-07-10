@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { createSessionManager, createSessionManagerWithDriver, type AgentSdk } from "../src/session.ts";
+import {
+  createSessionManager,
+  createSessionManagerWithDriver,
+  type AgentSdk,
+} from "../src/session.ts";
 import { ServerRegistry, type SessionRegistry } from "../src/server/registry.ts";
 import { resolveRewindUuid } from "../src/reducer/rewind.ts";
 import { decodeSteered } from "../src/helper/steered.ts";
@@ -48,21 +52,45 @@ function recordingConnection(): {
 // ---- long-lived-query fake SDK ------------------------------------------------
 
 function initMsg(sid: string): SdkMessage {
-  return { type: "system", subtype: "init", session_id: sid, model: "claude-opus-4-8[1m]", uuid: "u0" } as unknown as SdkMessage;
+  return {
+    type: "system",
+    subtype: "init",
+    session_id: sid,
+    model: "claude-opus-4-8[1m]",
+    uuid: "u0",
+  } as unknown as SdkMessage;
 }
 function echoMsg(uuid: string): SdkMessage {
-  return { type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage;
+  return {
+    type: "user",
+    message: { role: "user", content: "hi" },
+    parent_tool_use_id: null,
+    uuid,
+    isReplay: true,
+  } as unknown as SdkMessage;
 }
 function assistantMsg(): SdkMessage {
   return {
     type: "assistant",
     parent_tool_use_id: null,
     uuid: "uuid_1",
-    message: { id: "msg_1", role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text: "hi" }] },
+    message: {
+      id: "msg_1",
+      role: "assistant",
+      model: "claude-opus-4-8[1m]",
+      content: [{ type: "text", text: "hi" }],
+    },
   } as unknown as SdkMessage;
 }
 function resultMsg(): SdkMessage {
-  return { type: "result", subtype: "success", uuid: "u2", usage: {}, total_cost_usd: 0, stop_reason: "end_turn" } as unknown as SdkMessage;
+  return {
+    type: "result",
+    subtype: "success",
+    uuid: "u2",
+    usage: {},
+    total_cost_usd: 0,
+    stop_reason: "end_turn",
+  } as unknown as SdkMessage;
 }
 
 /**
@@ -73,7 +101,12 @@ function resultMsg(): SdkMessage {
  * flight (R4 / busy). `queryCalls` records every createQuery's options (so recreation
  * / in-place-rewind is inspectable).
  */
-function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void>; models?: Array<{ value: string; displayName: string; description: string }> } = {}): {
+function fakeSdk(
+  overrides: Partial<AgentSdk> & {
+    gate?: Promise<void>;
+    models?: Array<{ value: string; displayName: string; description: string }>;
+  } = {},
+): {
   sdk: AgentSdk;
   forkCalls: Array<{ sessionId: string; options: Record<string, unknown> }>;
   getMessagesCalls: string[];
@@ -84,7 +117,10 @@ function fakeSdk(overrides: Partial<AgentSdk> & { gate?: Promise<void>; models?:
   const queryCalls: Array<Record<string, unknown>> = [];
   const { gate, models, ...sdkOverrides } = overrides;
   const sdk: AgentSdk = {
-    query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+    query: ((args: {
+      prompt: AsyncIterable<{ uuid?: string }>;
+      options?: Record<string, unknown>;
+    }) => {
       const options = args.options ?? {};
       queryCalls.push(options);
       const sid = (options.sessionId as string) ?? (options.resume as string) ?? "sess_unknown";
@@ -144,9 +180,9 @@ describe("session manager — cross-connection registry (server mode, Amendment 
     const mgrA = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "A" });
     const mgrB = createSessionManager(noopConnection(), fakeSdk().sdk, { registry, connId: "B" });
     const { sessionId } = mgrA.newSession({ cwd: "/tmp" } as never);
-    await expect(
-      mgrB.resumeSession({ sessionId, cwd: "/tmp" } as never),
-    ).rejects.toThrow(/in use on another connection/);
+    await expect(mgrB.resumeSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(
+      /in use on another connection/,
+    );
   });
 
   it("releases ownership on dispose so another connection can adopt the id", async () => {
@@ -174,7 +210,10 @@ describe("session manager — cross-connection registry (server mode, Amendment 
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const registry = new ServerRegistry({ maxSessions: 1 });
-    const mgr = createSessionManager(noopConnection(), fakeSdk({ gate }).sdk, { registry, connId: "A" });
+    const mgr = createSessionManager(noopConnection(), fakeSdk({ gate }).sdk, {
+      registry,
+      connId: "A",
+    });
     const s1 = mgr.newSession({ cwd: "/tmp" } as never).sessionId;
     const p1 = prompt(mgr, s1); // held in flight by the gate → s1 is active
     await tick();
@@ -218,7 +257,10 @@ describe("session manager — per-session env isolation (server mode, Amendment 
     const mgr = createSessionManager(noopConnection(), sdk, {
       envForSession: (sessionId) => {
         seen.push(sessionId);
-        return { CLAUDE_CONFIG_DIR: `/tmp/cfg/${sessionId}`, CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: `ns-${sessionId}` };
+        return {
+          CLAUDE_CONFIG_DIR: `/tmp/cfg/${sessionId}`,
+          CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE: `ns-${sessionId}`,
+        };
       },
     });
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
@@ -354,11 +396,20 @@ describe("session manager — gap-8 fork core (long-lived)", () => {
 
   it("loadSession replays history: a user_message_chunk for past prompts + assistant frames", async () => {
     const history = [
-      { type: "user", uuid: "u1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+      {
+        type: "user",
+        uuid: "u1",
+        message: { role: "user", content: [{ type: "text", text: "hello" }] },
+      },
       {
         type: "assistant",
         uuid: "uuid_a",
-        message: { id: "msg_a", role: "assistant", model: "m", content: [{ type: "text", text: "hi there" }] },
+        message: {
+          id: "msg_a",
+          role: "assistant",
+          model: "m",
+          content: [{ type: "text", text: "hi there" }],
+        },
       },
     ];
     const { connection, frames } = recordingConnection();
@@ -374,10 +425,12 @@ describe("session manager — gap-8 fork core (long-lived)", () => {
     expect(kinds).toContain("user_message_chunk");
     expect(kinds).toContain("agent_message_chunk");
     expect(
-      (frames.find((f) => f.sessionUpdate === "user_message_chunk")!.content as { text: string }).text,
+      (frames.find((f) => f.sessionUpdate === "user_message_chunk")!.content as { text: string })
+        .text,
     ).toBe("hello");
     expect(
-      (frames.find((f) => f.sessionUpdate === "agent_message_chunk")!.content as { text: string }).text,
+      (frames.find((f) => f.sessionUpdate === "agent_message_chunk")!.content as { text: string })
+        .text,
     ).toBe("hi there");
   });
 
@@ -386,7 +439,12 @@ describe("session manager — gap-8 fork core (long-lived)", () => {
       {
         type: "assistant",
         uuid: "uuid_a",
-        message: { id: "msg_a", role: "assistant", model: "m", content: [{ type: "text", text: "x" }] },
+        message: {
+          id: "msg_a",
+          role: "assistant",
+          model: "m",
+          content: [{ type: "text", text: "x" }],
+        },
       },
     ];
     const { connection } = recordingConnection();
@@ -460,7 +518,14 @@ describe("session manager — setModel config option (Phase E T3)", () => {
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
     await tick();
     const cfg = frames.find((f) => f.sessionUpdate === "config_option_update") as
-      | { configOptions: Array<{ id: string; type: string; currentValue: string; options: unknown }> }
+      | {
+          configOptions: Array<{
+            id: string;
+            type: string;
+            currentValue: string;
+            options: unknown;
+          }>;
+        }
       | undefined;
     expect(cfg).toBeDefined();
     expect(cfg!.configOptions[0]!.id).toBe("model");
@@ -486,7 +551,11 @@ describe("session manager — setModel config option (Phase E T3)", () => {
     mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
-    const res = await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m2" } as never);
+    const res = await mgr.setSessionConfigOption({
+      sessionId,
+      configId: "model",
+      value: "m2",
+    } as never);
     expect(res.configOptions[0]!.id).toBe("model");
     expect(res.configOptions[0]!.currentValue).toBe("m2");
   });
@@ -497,7 +566,11 @@ describe("session manager — setModel config option (Phase E T3)", () => {
     mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     // No prompt yet → runtime not spawned. Setting the model must not NPE; it is held.
-    const res = await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m2" } as never);
+    const res = await mgr.setSessionConfigOption({
+      sessionId,
+      configId: "model",
+      value: "m2",
+    } as never);
     expect(res.configOptions[0]!.currentValue).toBe("m2");
     // The first prompt then creates the query with options.model === "m2".
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
@@ -522,7 +595,10 @@ describe("session manager — setModel config option (Phase E T3)", () => {
     const mgr = createSessionManager(connection, sdk);
     mgr.noteClientCapabilities({ session: { configOptions: {} } } as never);
     await mgr.resumeSession({ sessionId: "adopted-sess", cwd: "/tmp" } as never);
-    await mgr.prompt({ sessionId: "adopted-sess", prompt: [{ type: "text", text: "hi" }] } as never);
+    await mgr.prompt({
+      sessionId: "adopted-sess",
+      prompt: [{ type: "text", text: "hi" }],
+    } as never);
     await tick();
     const cfg = frames.find((f) => f.sessionUpdate === "config_option_update");
     expect(cfg).toBeDefined();
@@ -589,7 +665,9 @@ describe("session manager — gate split (Phase E T4)", () => {
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     const inflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
     await tick(); // let the prompt reach the admitSpawn await
-    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(/busy/i);
+    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(
+      /busy/i,
+    );
     releaseAdmit();
     await inflight;
   });
@@ -615,7 +693,10 @@ describe("session manager — gate split (Phase E T4)", () => {
       _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
     } as never); // arms resumeAt → next prompt is classified "control"
     armed = true; // gate the rewind-prompt's turn so it stays in flight
-    const rewindInflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never);
+    const rewindInflight = mgr.prompt({
+      sessionId,
+      prompt: [{ type: "text", text: "two" }],
+    } as never);
     await tick();
     // A concurrent PLAIN prompt must reject busy (the rewind-prompt is an exclusive
     // control op — a plain 2nd prompt cannot steer onto a recreating query, RC-4).
@@ -635,7 +716,11 @@ describe("session manager — gate split (Phase E T4)", () => {
     const inflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] } as never);
     await tick(); // turn is in flight (gated, unsettled)
     // setModel must NOT reject busy (B3) — it uses its own configBusy gate, not the turn.
-    const res = await mgr.setSessionConfigOption({ sessionId, configId: "model", value: "m9" } as never);
+    const res = await mgr.setSessionConfigOption({
+      sessionId,
+      configId: "model",
+      value: "m9",
+    } as never);
     expect(res.configOptions[0]!.currentValue).toBe("m9");
     release();
     await inflight;
@@ -666,7 +751,9 @@ describe("session manager — gate split (Phase E T4)", () => {
         gateBox.resolve = r;
       });
     };
-    const { sdk, queryCalls } = fakeSdk({ gate: { then: (cb: () => void) => nextGate().then(cb) } as never });
+    const { sdk, queryCalls } = fakeSdk({
+      gate: { then: (cb: () => void) => nextGate().then(cb) } as never,
+    });
     const mgr = createSessionManager(noopConnection(), sdk);
     const { sessionId } = mgr.newSession({ cwd: "/tmp" } as never);
     await mgr.prompt({ sessionId, prompt: [{ type: "text", text: "one" }] } as never); // builds msg_1 (1 query)
@@ -676,7 +763,10 @@ describe("session manager — gate split (Phase E T4)", () => {
       _meta: { claudeCode: { rewind: { messageId: "msg_1" } } },
     } as never);
     armed = true;
-    const rewindInflight = mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never);
+    const rewindInflight = mgr.prompt({
+      sessionId,
+      prompt: [{ type: "text", text: "two" }],
+    } as never);
     await tick();
     // The concurrent plain prompt is busy-rejected; because resumeAt was only PEEKed
     // (not cleared) it did not consume the armed rewind, and it never ran a turn.
@@ -699,7 +789,13 @@ describe("session manager — gate split (Phase E T4)", () => {
       runTurn: (): AsyncIterable<SdkMessage> => ({
         async *[Symbol.asyncIterator]() {
           await gate; // hold the turn in flight
-          yield { type: "result", subtype: "success", uuid: "u", usage: {}, stop_reason: "end_turn" } as unknown as SdkMessage;
+          yield {
+            type: "result",
+            subtype: "success",
+            uuid: "u",
+            usage: {},
+            stop_reason: "end_turn",
+          } as unknown as SdkMessage;
         },
       }),
       forkSession: async () => ({ sessionId: "f" }),
@@ -712,7 +808,9 @@ describe("session manager — gate split (Phase E T4)", () => {
     await expect(
       mgr.prompt({ sessionId, prompt: [{ type: "text", text: "two" }] } as never),
     ).rejects.toThrow(/busy/i);
-    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(/busy/i);
+    await expect(mgr.unstable_forkSession({ sessionId, cwd: "/tmp" } as never)).rejects.toThrow(
+      /busy/i,
+    );
     release();
     await inflight;
   });
@@ -740,7 +838,10 @@ function steerFakeSdk(): {
       poll();
     });
   const sdk: AgentSdk = {
-    query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+    query: ((args: {
+      prompt: AsyncIterable<{ uuid?: string }>;
+      options?: Record<string, unknown>;
+    }) => {
       const iter = out[Symbol.asyncIterator]();
       out.push(initMsg("sess"));
       void (async () => {
@@ -771,14 +872,32 @@ function toolUseMsg(uuid: string): SdkMessage {
     type: "assistant",
     parent_tool_use_id: null,
     uuid,
-    message: { id: "m_" + uuid, role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "tool_use", id: "tu", name: "Write", input: {} }] },
+    message: {
+      id: "m_" + uuid,
+      role: "assistant",
+      model: "claude-opus-4-8[1m]",
+      content: [{ type: "tool_use", id: "tu", name: "Write", input: {} }],
+    },
   } as unknown as SdkMessage;
 }
 function echoReplay(uuid: string): SdkMessage {
-  return { type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid, isReplay: true } as unknown as SdkMessage;
+  return {
+    type: "user",
+    message: { role: "user", content: "hi" },
+    parent_tool_use_id: null,
+    uuid,
+    isReplay: true,
+  } as unknown as SdkMessage;
 }
 function resultOk(usage: Record<string, number> = {}): SdkMessage {
-  return { type: "result", subtype: "success", uuid: "r_" + Math.random().toString(36).slice(2), usage, total_cost_usd: 0, stop_reason: "end_turn" } as unknown as SdkMessage;
+  return {
+    type: "result",
+    subtype: "success",
+    uuid: "r_" + Math.random().toString(36).slice(2),
+    usage,
+    total_cost_usd: 0,
+    stop_reason: "end_turn",
+  } as unknown as SdkMessage;
 }
 
 describe("session manager — steer cutover (Phase E T7)", () => {
@@ -848,5 +967,10 @@ describe("session manager — forced interrupt (Phase E T8)", () => {
 });
 
 function idle(): SdkMessage {
-  return { type: "system", subtype: "status", state: "idle", uuid: "ui_" + Math.random().toString(36).slice(2) } as unknown as SdkMessage;
+  return {
+    type: "system",
+    subtype: "status",
+    state: "idle",
+    uuid: "ui_" + Math.random().toString(36).slice(2),
+  } as unknown as SdkMessage;
 }

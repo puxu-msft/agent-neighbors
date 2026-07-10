@@ -6,7 +6,11 @@ import {
   type QueryFactory,
 } from "../src/consumer.ts";
 import { createInitialState } from "../src/reducer/state.ts";
-import { resolveRewindUuid, userUuidForMessageId, type MessageIndex } from "../src/reducer/rewind.ts";
+import {
+  resolveRewindUuid,
+  userUuidForMessageId,
+  type MessageIndex,
+} from "../src/reducer/rewind.ts";
 import { decodeSteered } from "../src/helper/steered.ts";
 import type { SdkMessage, SdkUserMessage } from "../src/reducer/types.ts";
 import type { TurnConnection } from "../src/turn.ts";
@@ -141,7 +145,12 @@ function assistant(id: string, uuid: string, text = "hello"): SdkMessage {
     type: "assistant",
     parent_tool_use_id: null,
     uuid,
-    message: { id, role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text }] },
+    message: {
+      id,
+      role: "assistant",
+      model: "claude-opus-4-8[1m]",
+      content: [{ type: "text", text }],
+    },
   } as unknown as SdkMessage;
 }
 function result(
@@ -183,7 +192,10 @@ function toolResult(toolId: string, uuid: string): SdkMessage {
     type: "user",
     parent_tool_use_id: null,
     uuid,
-    message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: "ok" }] },
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: toolId, content: "ok" }],
+    },
   } as unknown as SdkMessage;
 }
 /** A stream_event message_start (opens a streamed message → seeds currentStreamMessageId). */
@@ -224,10 +236,16 @@ function recordingConnection(sessionUpdateDelayMs = 0): {
   return { connection, frames };
 }
 
-const noopPermission: ResolvePermission = (async () => ({ behavior: "allow" })) as unknown as ResolvePermission;
+const noopPermission: ResolvePermission = (async () => ({
+  behavior: "allow",
+})) as unknown as ResolvePermission;
 
 function makeRuntime(
-  overrides: { forceCancelGraceMs?: number; onEvicted?: () => void; sessionUpdateDelayMs?: number } = {},
+  overrides: {
+    forceCancelGraceMs?: number;
+    onEvicted?: () => void;
+    sessionUpdateDelayMs?: number;
+  } = {},
 ) {
   const { factory, firstQuery } = makeFactory();
   const { connection, frames } = recordingConnection(overrides.sessionUpdateDelayMs);
@@ -274,7 +292,9 @@ describe("consumer — TurnOutcome delivery (§4 P1.3)", () => {
     const u = await fq.takeInput();
     fq.emit(echo(u.uuid!));
     fq.emit(assistant("msg_1", "uuid_1")); // fake sets model "claude-opus-4-8[1m]"
-    fq.emit(result({ input_tokens: 10, output_tokens: 5 }, "end_turn", { cost: 0.0042, numTurns: 3 }));
+    fq.emit(
+      result({ input_tokens: 10, output_tokens: 5 }, "end_turn", { cost: 0.0042, numTurns: 3 }),
+    );
     const outcome = await p;
     expect(outcome.costUsd).toBe(0.0042);
     // NB: fake-message pin (assistant() helper sets "[1m]"), distinct from the
@@ -291,7 +311,9 @@ describe("consumer — TurnOutcome delivery (§4 P1.3)", () => {
     const u1 = await fq.takeInput();
     fq.emit(echo(u1.uuid!));
     fq.emit(assistant("msg_1", "uuid_1"));
-    fq.emit(result({ input_tokens: 10, output_tokens: 5 }, "end_turn", { cost: 0.0099, numTurns: 2 }));
+    fq.emit(
+      result({ input_tokens: 10, output_tokens: 5 }, "end_turn", { cost: 0.0099, numTurns: 2 }),
+    );
     const o1 = await p1;
     expect(o1.costUsd).toBe(0.0099);
 
@@ -479,7 +501,10 @@ describe("consumer — cancel", () => {
   it("backstop firing during a slow sessionUpdate still settles the turn (HIGH-2)", async () => {
     // sessionUpdate blocks 80ms; the backstop grace is 10ms — so the abort fires
     // while the consumer is parked in applyReduceResult (between abort races).
-    const { runtime, firstQuery } = makeRuntime({ forceCancelGraceMs: 10, sessionUpdateDelayMs: 80 });
+    const { runtime, firstQuery } = makeRuntime({
+      forceCancelGraceMs: 10,
+      sessionUpdateDelayMs: 80,
+    });
     const p = runtime.submit("hi");
     const fq = await firstQuery;
     const u = await fq.takeInput();
@@ -728,7 +753,9 @@ function makeRecordingFactory(): {
   return { factory, calls, queries };
 }
 
-function makeRecordingRuntime(overrides: { resume?: string; onSessionId?: (id: string) => void } = {}) {
+function makeRecordingRuntime(
+  overrides: { resume?: string; onSessionId?: (id: string) => void } = {},
+) {
   const { factory, calls, queries } = makeRecordingFactory();
   const { connection } = recordingConnection();
   const index: MessageIndex = { byAcpId: new Map(), order: [] };

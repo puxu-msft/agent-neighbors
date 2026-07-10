@@ -36,7 +36,10 @@ function initMsg(sid: string): SdkMessage {
 }
 function fakeSdk(onClose?: () => void): AgentSdk {
   return {
-    query: ((args: { prompt: AsyncIterable<{ uuid?: string }>; options?: Record<string, unknown> }) => {
+    query: ((args: {
+      prompt: AsyncIterable<{ uuid?: string }>;
+      options?: Record<string, unknown>;
+    }) => {
       const options = args.options ?? {};
       const sid = (options.sessionId as string) ?? (options.resume as string) ?? "sess";
       const out = new Pushable<SdkMessage>();
@@ -44,9 +47,32 @@ function fakeSdk(onClose?: () => void): AgentSdk {
       const iter = out[Symbol.asyncIterator]();
       void (async () => {
         for await (const um of args.prompt) {
-          out.push({ type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null, uuid: um.uuid ?? "u?", isReplay: true } as unknown as SdkMessage);
-          out.push({ type: "assistant", parent_tool_use_id: null, uuid: "uuid_1", message: { id: "msg_1", role: "assistant", model: "claude-opus-4-8[1m]", content: [{ type: "text", text: "hello ws" }] } } as unknown as SdkMessage);
-          out.push({ type: "result", subtype: "success", uuid: "u2", usage: { input_tokens: 3, output_tokens: 2 }, total_cost_usd: 0, stop_reason: "end_turn" } as unknown as SdkMessage);
+          out.push({
+            type: "user",
+            message: { role: "user", content: "hi" },
+            parent_tool_use_id: null,
+            uuid: um.uuid ?? "u?",
+            isReplay: true,
+          } as unknown as SdkMessage);
+          out.push({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: "uuid_1",
+            message: {
+              id: "msg_1",
+              role: "assistant",
+              model: "claude-opus-4-8[1m]",
+              content: [{ type: "text", text: "hello ws" }],
+            },
+          } as unknown as SdkMessage);
+          out.push({
+            type: "result",
+            subtype: "success",
+            uuid: "u2",
+            usage: { input_tokens: 3, output_tokens: 2 },
+            total_cost_usd: 0,
+            stop_reason: "end_turn",
+          } as unknown as SdkMessage);
         }
       })();
       return {
@@ -93,7 +119,9 @@ describe("WS transport — end-to-end through a real Bun.serve", () => {
           return { outcome: { outcome: "cancelled" } };
         },
         async sessionUpdate(params) {
-          frames.push(String((params as { update: { sessionUpdate?: string } }).update.sessionUpdate));
+          frames.push(
+            String((params as { update: { sessionUpdate?: string } }).update.sessionUpdate),
+          );
         },
       }),
       stream,
@@ -117,7 +145,9 @@ describe("WS transport — end-to-end through a real Bun.serve", () => {
   it("closing the WS connection disposes the connection's sessions — C1 (deferred dispose fires)", async () => {
     let closeCount = 0;
     handle = serve(cfg(), createAcpServer(cfg(), { sdk: fakeSdk(() => closeCount++) }));
-    const stream = createWebSocketStream(`ws://127.0.0.1:${handle.port}`, { WebSocket: WebSocket as never });
+    const stream = createWebSocketStream(`ws://127.0.0.1:${handle.port}`, {
+      WebSocket: WebSocket as never,
+    });
     const client = new ClientSideConnection(
       () => ({
         async requestPermission() {
@@ -127,7 +157,10 @@ describe("WS transport — end-to-end through a real Bun.serve", () => {
       }),
       stream,
     );
-    await client.initialize({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    await client.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
     const { sessionId } = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
     await client.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] }); // spawns the long-lived query
     expect(closeCount).toBe(0);
@@ -157,7 +190,11 @@ describe("WS transport — end-to-end through a real Bun.serve", () => {
   });
 
   it("rejects a disallowed browser Origin with 403", async () => {
-    const authed = cfg({ authToken: "s3cr3t", allowNoAuth: false, allowedOrigins: ["https://zed.dev"] });
+    const authed = cfg({
+      authToken: "s3cr3t",
+      allowNoAuth: false,
+      allowedOrigins: ["https://zed.dev"],
+    });
     handle = serve(authed, createAcpServer(authed, { sdk: fakeSdk() }));
     const res = await fetch(`http://127.0.0.1:${handle.port}`, {
       headers: { authorization: "Bearer s3cr3t", origin: "http://evil.example" },

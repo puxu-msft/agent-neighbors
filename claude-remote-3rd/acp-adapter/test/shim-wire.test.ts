@@ -37,14 +37,27 @@ class FakeChild extends EventEmitter implements SpawnedChild {
 }
 
 function spawnOpts(over: Partial<SpawnOptions> = {}): SpawnOptions {
-  return { command: "node", args: [], cwd: undefined, env: {}, signal: new AbortController().signal, ...over };
+  return {
+    command: "node",
+    args: [],
+    cwd: undefined,
+    env: {},
+    signal: new AbortController().signal,
+    ...over,
+  };
 }
 
 describe("shimQueryOptions — zero-cost off path (identity)", () => {
   it("cfg.on=false → returns base BY IDENTITY and runs nothing (no strip, no hook)", () => {
     const base: Options = { cwd: "/w", env: { X: "1" } };
     const clientMeta = { options: { spawnClaudeCodeProcess: () => ({}) as never } };
-    const out = shimQueryOptions(base, cfg({ on: false }), clientMeta, createMemorySink(), () => {});
+    const out = shimQueryOptions(
+      base,
+      cfg({ on: false }),
+      clientMeta,
+      createMemorySink(),
+      () => {},
+    );
     expect(out).toBe(base); // identity — byte-identical to today
     expect(base.spawnClaudeCodeProcess).toBeUndefined(); // no hook installed
     // off does nothing at all — the client options are NOT even stripped (zero cost).
@@ -120,8 +133,16 @@ describe("shimQueryOptions — N1 operator-lock (behavioral bypass)", () => {
 describe("shimQueryOptions — loud opt-in capture warning (content-free, no raw)", () => {
   it("capture:frames logs a warning naming the OUT and no frame content", () => {
     const logs: string[] = [];
-    shimQueryOptions({}, cfg({ capture: "frames", out: "/tmp/cap" }), undefined, createMemorySink(), (m) => logs.push(m));
-    expect(logs.some((l) => l.includes("CLAUDE_ACP_SHIM_CAPTURE=frames") && l.includes("/tmp/cap"))).toBe(true);
+    shimQueryOptions(
+      {},
+      cfg({ capture: "frames", out: "/tmp/cap" }),
+      undefined,
+      createMemorySink(),
+      (m) => logs.push(m),
+    );
+    expect(
+      logs.some((l) => l.includes("CLAUDE_ACP_SHIM_CAPTURE=frames") && l.includes("/tmp/cap")),
+    ).toBe(true);
   });
 });
 
@@ -138,10 +159,16 @@ describe("Form-B N2 — no raw in diagnostics at the REAL leak site (guarded sin
     };
     const fake = new FakeChild();
     // capture:frames ⇒ the record carries `raw` (the parsed frame, holding the sentinel).
-    const hook = makeSpawnHook(throwingSink, cfg({ capture: "frames", out: "/tmp/x" }), (m) => logs.push(m), () => fake);
+    const hook = makeSpawnHook(
+      throwingSink,
+      cfg({ capture: "frames", out: "/tmp/x" }),
+      (m) => logs.push(m),
+      () => fake,
+    );
     const proc = hook(spawnOpts());
 
-    const frame = JSON.stringify({ type: "user", message: { role: "user", content: SENTINEL } }) + "\n";
+    const frame =
+      JSON.stringify({ type: "user", message: { role: "user", content: SENTINEL } }) + "\n";
     (proc.stdin as PassThrough).write(frame);
     (proc.stdin as PassThrough).end();
     await once(fake.stdin, "finish"); // in-tap has decorated → emit threw → guarded logged
@@ -153,13 +180,15 @@ describe("Form-B N2 — no raw in diagnostics at the REAL leak site (guarded sin
       // (2) the logged record matches redactForLog shape: only the whitelisted metadata keys.
       const json = line.slice(line.indexOf("{"));
       const parsed = JSON.parse(json) as Record<string, unknown>;
-      const allowed = new Set(Object.keys(redactForLog({} as never)).concat([
-        "seq",
-        "dir",
-        "frameType",
-        "frameSubtype",
-        "correlationId",
-      ]));
+      const allowed = new Set(
+        Object.keys(redactForLog({} as never)).concat([
+          "seq",
+          "dir",
+          "frameType",
+          "frameSubtype",
+          "correlationId",
+        ]),
+      );
       for (const key of Object.keys(parsed)) {
         expect(allowed.has(key)).toBe(true);
       }
@@ -172,7 +201,9 @@ describe("Form-B N2 — no raw in diagnostics at the REAL leak site (guarded sin
 
 // --- createLocalQueryFactory integration ---------------------------------------------
 
-const noopPermission: ResolvePermission = (async () => ({ behavior: "allow" })) as unknown as ResolvePermission;
+const noopPermission: ResolvePermission = (async () => ({
+  behavior: "allow",
+})) as unknown as ResolvePermission;
 
 function fakeSdk(): { sdk: AgentSdk; calls: Array<{ options: Options }> } {
   const calls: Array<{ options: Options }> = [];

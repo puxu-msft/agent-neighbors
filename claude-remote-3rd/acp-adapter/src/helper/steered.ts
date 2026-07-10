@@ -12,16 +12,17 @@ import type { ClaudeSteeredMeta } from "../meta-schema.ts";
  * `===`/`toEqual` it cleanly.
  */
 export function decodeSteered(response: unknown): ClaudeSteeredMeta | undefined {
-  const s = (
-    response as { _meta?: { claudeCode?: { steered?: ClaudeSteeredMeta } } } | null
-  )?._meta?.claudeCode?.steered;
+  const s = (response as { _meta?: { claudeCode?: { steered?: ClaudeSteeredMeta } } } | null)?._meta
+    ?.claudeCode?.steered;
   if (!s || s.steered !== true) {
     return undefined;
   }
   return {
     steered: true,
     ...(typeof s.byPromptUuid === "string" ? { byPromptUuid: s.byPromptUuid } : {}),
-    ...(typeof s.bySessionMessageId === "string" ? { bySessionMessageId: s.bySessionMessageId } : {}),
+    ...(typeof s.bySessionMessageId === "string"
+      ? { bySessionMessageId: s.bySessionMessageId }
+      : {}),
   };
 }
 

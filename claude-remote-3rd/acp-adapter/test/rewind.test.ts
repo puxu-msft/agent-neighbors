@@ -29,7 +29,11 @@ describe("message index (gap-8 record all ids)", () => {
     expect(idx.order.map((e) => e.acpMessageId)).toEqual(["u1", "msg_a1", "u2"]); // system skipped
     expect(idx.order.map((e) => e.role)).toEqual(["user", "assistant", "user"]);
     // assistant keyed by the `msg_…` id → its SDK uuid; user keyed by uuid → uuid.
-    expect(idx.byAcpId.get("msg_a1")).toEqual({ acpMessageId: "msg_a1", uuid: "a1", role: "assistant" });
+    expect(idx.byAcpId.get("msg_a1")).toEqual({
+      acpMessageId: "msg_a1",
+      uuid: "a1",
+      role: "assistant",
+    });
     expect(idx.byAcpId.get("u1")).toEqual({ acpMessageId: "u1", uuid: "u1", role: "user" });
   });
 
@@ -41,7 +45,9 @@ describe("message index (gap-8 record all ids)", () => {
   });
 
   it("messageIdOf keys assistant by the msg_ id, everything else by the SDK uuid", () => {
-    expect(messageIdOf({ type: "assistant", uuid: "a1", message: { id: "msg_a1" } })).toBe("msg_a1");
+    expect(messageIdOf({ type: "assistant", uuid: "a1", message: { id: "msg_a1" } })).toBe(
+      "msg_a1",
+    );
     expect(messageIdOf({ type: "assistant", uuid: "a1", message: {} })).toBe("a1"); // no msg_ id → uuid
     expect(messageIdOf({ type: "user", uuid: "u1", message: {} })).toBe("u1");
   });
@@ -50,9 +56,18 @@ describe("message index (gap-8 record all ids)", () => {
     const u = (content: unknown): SessionMessage =>
       ({ type: "user", uuid: "u", message: { content } }) as unknown as SessionMessage;
     expect(userMessageText(u("hi"))).toBe("hi");
-    expect(userMessageText(u([{ type: "text", text: "a" }, { type: "text", text: "b" }]))).toBe("ab");
+    expect(
+      userMessageText(
+        u([
+          { type: "text", text: "a" },
+          { type: "text", text: "b" },
+        ]),
+      ),
+    ).toBe("ab");
     expect(userMessageText(u(""))).toBeUndefined(); // empty prompt → no chunk
     expect(userMessageText(u([{ type: "tool_result" }]))).toBeUndefined();
-    expect(userMessageText({ type: "assistant", uuid: "a", message: {} } as unknown as SessionMessage)).toBeUndefined();
+    expect(
+      userMessageText({ type: "assistant", uuid: "a", message: {} } as unknown as SessionMessage),
+    ).toBeUndefined();
   });
 });

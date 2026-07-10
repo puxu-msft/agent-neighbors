@@ -8,9 +8,8 @@ import type { ClaudeSubagentMeta } from "../meta-schema.ts";
  * `_meta.claudeCode.content` (decode with `decodeContentMeta`).
  */
 export function decodeSubagentMeta(frame: unknown): ClaudeSubagentMeta | undefined {
-  const subagent = (
-    frame as { _meta?: { claudeCode?: { subagent?: ClaudeSubagentMeta } } } | null
-  )?._meta?.claudeCode?.subagent;
+  const subagent = (frame as { _meta?: { claudeCode?: { subagent?: ClaudeSubagentMeta } } } | null)
+    ?._meta?.claudeCode?.subagent;
   return subagent && typeof subagent.parentToolUseId === "string" ? subagent : undefined;
 }
 

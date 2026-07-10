@@ -56,13 +56,18 @@ describe("authorize — Origin (DNS-rebinding defense)", () => {
     expect(authorize(hdr({ authorization: "Bearer s3cr3t" }), cfg()).ok).toBe(true);
   });
   it("rejects a present, non-allowlisted Origin with 403", () => {
-    const d = authorize(hdr({ authorization: "Bearer s3cr3t", origin: "http://evil.example" }), cfg());
+    const d = authorize(
+      hdr({ authorization: "Bearer s3cr3t", origin: "http://evil.example" }),
+      cfg(),
+    );
     expect(d.ok).toBe(false);
     expect(d.status).toBe(403);
   });
   it("allows an allowlisted Origin", () => {
     const c = cfg({ allowedOrigins: ["https://zed.dev"] });
-    expect(authorize(hdr({ authorization: "Bearer s3cr3t", origin: "https://zed.dev" }), c).ok).toBe(true);
+    expect(
+      authorize(hdr({ authorization: "Bearer s3cr3t", origin: "https://zed.dev" }), c).ok,
+    ).toBe(true);
   });
   it("checks bearer BEFORE origin (a bad token on an allowed origin still 401s)", () => {
     const c = cfg({ allowedOrigins: ["https://zed.dev"] });

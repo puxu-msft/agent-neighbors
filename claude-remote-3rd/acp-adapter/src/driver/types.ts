@@ -33,6 +33,9 @@ export interface RunTurnParams {
  *  `ManagedAgentsDriver` (B1) talks the Managed-Agents `/v1/sessions` wire. */
 export interface Driver {
   runTurn(params: RunTurnParams): AsyncIterable<SdkMessage>;
-  forkSession(sdkSessionId: string, opts: { dir: string; upToMessageId?: string }): Promise<{ sessionId: string }>;
+  forkSession(
+    sdkSessionId: string,
+    opts: { dir: string; upToMessageId?: string },
+  ): Promise<{ sessionId: string }>;
   getSessionMessages(sdkSessionId: string, opts: { dir: string }): Promise<unknown[]>;
 }

@@ -3,7 +3,12 @@ import { wrapConnection } from "../src/pipeline/connection.ts";
 import { createPipeline, emptyPipeline } from "../src/pipeline/pipeline.ts";
 import type { MiddlewareStage, TurnContext } from "../src/pipeline/types.ts";
 import type { TurnConnection } from "../src/turn.ts";
-import { toolCall, agentMessageChunk, agentThoughtChunk, eventChunk } from "../src/reducer/frames.ts";
+import {
+  toolCall,
+  agentMessageChunk,
+  agentThoughtChunk,
+  eventChunk,
+} from "../src/reducer/frames.ts";
 import { toolInfoFromToolUse } from "../src/reducer/tools.ts";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
@@ -29,7 +34,13 @@ function recordingConn(): {
 }
 
 function ctx(sessionId: string): TurnContext {
-  return { sessionId, transport: "stdio", startedAt: Date.now(), toolCalls: new Map(), scratch: new Map() };
+  return {
+    sessionId,
+    transport: "stdio",
+    startedAt: Date.now(),
+    toolCalls: new Map(),
+    scratch: new Map(),
+  };
 }
 
 /** A real reducer tool_call frame (independent oracle — NOT a hand-built {name}). */
@@ -42,7 +53,9 @@ describe("Seam-A decorator — frame transform + drop", () => {
   it("a transform stage's rewrite reaches the underlying connection", async () => {
     const { conn, updates } = recordingConn();
     const rewritten = agentMessageChunk("rewritten", undefined);
-    const p = createPipeline([{ name: "xf", capability: "transform", onFrame: async () => rewritten } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "xf", capability: "transform", onFrame: async () => rewritten } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, (sid) => (sid === "s1" ? c : undefined));
     await wrapped.sessionUpdate({ sessionId: "s1", update: agentMessageChunk("orig", undefined) });
@@ -52,7 +65,9 @@ describe("Seam-A decorator — frame transform + drop", () => {
 
   it("a transform returning null drops the frame (underlying not called)", async () => {
     const { conn, updates } = recordingConn();
-    const p = createPipeline([{ name: "xf", capability: "transform", onFrame: async () => null } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "xf", capability: "transform", onFrame: async () => null } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     await wrapped.sessionUpdate({ sessionId: "s1", update: agentMessageChunk("x", undefined) });
@@ -63,7 +78,9 @@ describe("Seam-A decorator — frame transform + drop", () => {
 describe("Seam-A decorator — tool tally (MEDIUM-2: _meta.claudeCode.toolName)", () => {
   it("tallies distinct tool_call frames by name from _meta", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     await wrapped.sessionUpdate({ sessionId: "s1", update: realToolCallFrame("t1", "Read") });
@@ -73,7 +90,9 @@ describe("Seam-A decorator — tool tally (MEDIUM-2: _meta.claudeCode.toolName)"
 
   it("does not double-count the same toolCallId", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     await wrapped.sessionUpdate({ sessionId: "s1", update: realToolCallFrame("t1", "Read") });
@@ -85,7 +104,9 @@ describe("Seam-A decorator — tool tally (MEDIUM-2: _meta.claudeCode.toolName)"
 describe("Seam-A decorator — ttft pinning (§4 LOW-2)", () => {
   it("first real assistant TEXT chunk sets firstChunkAt", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     await wrapped.sessionUpdate({ sessionId: "s1", update: agentMessageChunk("hi", "m1") });
@@ -94,7 +115,9 @@ describe("Seam-A decorator — ttft pinning (§4 LOW-2)", () => {
 
   it("a thought chunk does NOT set firstChunkAt", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     await wrapped.sessionUpdate({ sessionId: "s1", update: agentThoughtChunk("thinking", "m1") });
@@ -103,7 +126,9 @@ describe("Seam-A decorator — ttft pinning (§4 LOW-2)", () => {
 
   it("an event chunk (agent_message_chunk with _meta.claudeCode.event) does NOT set firstChunkAt", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     const ev = eventChunk("notice", { kind: "hook_started", data: {} } as never);
@@ -113,7 +138,9 @@ describe("Seam-A decorator — ttft pinning (§4 LOW-2)", () => {
 
   it("only the FIRST text chunk sets firstChunkAt (idempotent)", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(conn, p, () => c);
     await wrapped.sessionUpdate({ sessionId: "s1", update: agentMessageChunk("a", "m1") });
@@ -127,10 +154,14 @@ describe("Seam-A decorator — ttft pinning (§4 LOW-2)", () => {
 describe("Seam-A decorator — sessionId routing (HIGH-1)", () => {
   it("frames route to the ctx of their own sessionId, not another session's", async () => {
     const { conn } = recordingConn();
-    const p = createPipeline([{ name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage]);
+    const p = createPipeline([
+      { name: "o", capability: "observe", onFrame: async () => {} } as MiddlewareStage,
+    ]);
     const cA = ctx("A");
     const cB = ctx("B");
-    const wrapped = wrapConnection(conn, p, (sid) => (sid === "A" ? cA : sid === "B" ? cB : undefined));
+    const wrapped = wrapConnection(conn, p, (sid) =>
+      sid === "A" ? cA : sid === "B" ? cB : undefined,
+    );
     await wrapped.sessionUpdate({ sessionId: "A", update: realToolCallFrame("t1", "Read") });
     await wrapped.sessionUpdate({ sessionId: "B", update: realToolCallFrame("t2", "Bash") });
     expect(Object.fromEntries(cA.toolCalls)).toEqual({ Read: 1 });
@@ -140,7 +171,13 @@ describe("Seam-A decorator — sessionId routing (HIGH-1)", () => {
   it("a frame with NO active ctx is forwarded raw (no crash, no transform)", async () => {
     const { conn, updates } = recordingConn();
     // A transform stage that WOULD rewrite — but with no ctx it must be skipped.
-    const p = createPipeline([{ name: "xf", capability: "transform", onFrame: async () => agentMessageChunk("SHOULD-NOT", undefined) } as MiddlewareStage]);
+    const p = createPipeline([
+      {
+        name: "xf",
+        capability: "transform",
+        onFrame: async () => agentMessageChunk("SHOULD-NOT", undefined),
+      } as MiddlewareStage,
+    ]);
     const wrapped = wrapConnection(conn, p, () => undefined); // no active ctx for any session
     const orig = agentMessageChunk("orig", undefined);
     await wrapped.sessionUpdate({ sessionId: "loadSessionReplay", update: orig });
@@ -154,7 +191,11 @@ describe("Seam-A decorator — permission decide", () => {
     const rec = recordingConn();
     const sc = { outcome: { outcome: "cancelled" } } as never;
     const p = createPipeline([
-      { name: "d", capability: "decide", onPermissionRequest: async () => ({ shortCircuit: sc }) } as MiddlewareStage,
+      {
+        name: "d",
+        capability: "decide",
+        onPermissionRequest: async () => ({ shortCircuit: sc }),
+      } as MiddlewareStage,
     ]);
     const c = ctx("s1");
     const wrapped = wrapConnection(rec.conn, p, () => c);

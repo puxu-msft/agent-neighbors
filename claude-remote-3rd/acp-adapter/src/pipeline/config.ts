@@ -58,7 +58,10 @@ function endpointFor(cfg: TelemetryConfig): string | undefined {
  *  endpoint means "not configured" (off), NOT "misconfigured": a default `server` with no
  *  telemetry env simply runs telemetry-free, so a bare server/stdio always boots.
  *  A PRESENT-but-invalid endpoint is a misconfig caught by {@link telemetryConfigError}. */
-export function telemetryEnabledFor(cfg: TelemetryConfig, transport: "stdio" | "ws" | "http"): boolean {
+export function telemetryEnabledFor(
+  cfg: TelemetryConfig,
+  transport: "stdio" | "ws" | "http",
+): boolean {
   if (cfg.mode === "off" || endpointFor(cfg) === undefined) {
     return false;
   }
@@ -78,7 +81,9 @@ export function telemetryConfigError(cfg: TelemetryConfig): string | undefined {
   }
   const endpoint = endpointFor(cfg);
   const envName =
-    cfg.sink === "http" ? "CLAUDE_ACP_TELEMETRY_HTTP_ENDPOINT" : "CLAUDE_ACP_TELEMETRY_OTLP_ENDPOINT";
+    cfg.sink === "http"
+      ? "CLAUDE_ACP_TELEMETRY_HTTP_ENDPOINT"
+      : "CLAUDE_ACP_TELEMETRY_OTLP_ENDPOINT";
   if (!endpoint) {
     // No endpoint = telemetry not configured = off. NOT an error (a default `server` must
     // still boot). The operator opts in by SETTING an endpoint; only then is it validated.

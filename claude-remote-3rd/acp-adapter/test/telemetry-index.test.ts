@@ -9,7 +9,10 @@ import { readTelemetryConfig } from "../src/pipeline/config.ts";
 
 describe("buildTelemetryPipeline — assembly seam", () => {
   it("mode off → undefined (no pipeline, no flush)", () => {
-    const built = buildTelemetryPipeline(readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "off" }), "ws");
+    const built = buildTelemetryPipeline(
+      readTelemetryConfig({ CLAUDE_ACP_TELEMETRY: "off" }),
+      "ws",
+    );
     expect(built).toBeUndefined();
   });
 

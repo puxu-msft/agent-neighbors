@@ -12,22 +12,40 @@ function gatedMa() {
     inbound.push(ev);
     if (ev.type === "user.message") {
       emit({ type: "agent.tool_use", id: "sevt_t1", name: "Write", input: { p: 1 } });
-      emit({ type: "session.status_idle", stop_reason: { type: "requires_action", event_ids: ["sevt_t1"] } });
+      emit({
+        type: "session.status_idle",
+        stop_reason: { type: "requires_action", event_ids: ["sevt_t1"] },
+      });
     } else if (ev.type === "user.tool_confirmation") {
-      emit({ type: "agent.tool_result", tool_use_id: "sevt_t1", content: [{ type: "text", text: "done" }], is_error: ev.result === "deny" });
+      emit({
+        type: "agent.tool_result",
+        tool_use_id: "sevt_t1",
+        content: [{ type: "text", text: "done" }],
+        is_error: ev.result === "deny",
+      });
       emit({ type: "session.status_idle", stop_reason: { type: "end_turn" } });
     }
   });
   return { ma, inbound };
 }
 
-async function drain(driver: ReturnType<typeof createManagedAgentsDriver>, resolvePermission: ResolvePermission) {
+async function drain(
+  driver: ReturnType<typeof createManagedAgentsDriver>,
+  resolvePermission: ResolvePermission,
+) {
   const out: any[] = [];
   for await (const m of driver.runTurn({
-    prompt: "USE_TOOL", cwd: "/tmp", sessionId: "acp-1", firstPrompt: true,
-    sdkSessionId: undefined, resumeSessionAt: undefined, abort: new AbortController(),
-    resolvePermission, onSessionId: () => {},
-  })) out.push(m);
+    prompt: "USE_TOOL",
+    cwd: "/tmp",
+    sessionId: "acp-1",
+    firstPrompt: true,
+    sdkSessionId: undefined,
+    resumeSessionAt: undefined,
+    abort: new AbortController(),
+    resolvePermission,
+    onSessionId: () => {},
+  }))
+    out.push(m);
   return out;
 }
 
@@ -37,12 +55,22 @@ test("requires_action -> real createCanUseTool round-trip -> user.tool_confirmat
   const connection = {
     sessionUpdate: async () => {},
     notify: async () => {},
-    requestPermission: async (params: any) => { reqs.push(params); return { outcome: { outcome: "selected", optionId: "allow" } }; },
+    requestPermission: async (params: any) => {
+      reqs.push(params);
+      return { outcome: { outcome: "selected", optionId: "allow" } };
+    },
   } as unknown as TurnConnection;
-  const driver = createManagedAgentsDriver({ kind: "managed-agents", maBaseUrl: ma.base, apiKey: "sk" });
+  const driver = createManagedAgentsDriver({
+    kind: "managed-agents",
+    maBaseUrl: ma.base,
+    apiKey: "sk",
+  });
 
   try {
-    const out = await drain(driver, createCanUseTool(connection, "acp-1", "/tmp") as unknown as ResolvePermission);
+    const out = await drain(
+      driver,
+      createCanUseTool(connection, "acp-1", "/tmp") as unknown as ResolvePermission,
+    );
     // The ACP session/request_permission round-trip happened, keyed to the tool_use event id.
     expect(reqs).toHaveLength(1);
     expect(reqs[0].toolCall.toolCallId).toBe("sevt_t1");
@@ -57,8 +85,15 @@ test("requires_action -> real createCanUseTool round-trip -> user.tool_confirmat
 
 test("fail-closed: an allow that rewrites tool input is denied over MA (no updatedInput field)", async () => {
   const { ma, inbound } = gatedMa();
-  const rewrite = (async () => ({ behavior: "allow", updatedInput: { p: 999 } })) as unknown as ResolvePermission; // != input {p:1}
-  const driver = createManagedAgentsDriver({ kind: "managed-agents", maBaseUrl: ma.base, apiKey: "sk" });
+  const rewrite = (async () => ({
+    behavior: "allow",
+    updatedInput: { p: 999 },
+  })) as unknown as ResolvePermission; // != input {p:1}
+  const driver = createManagedAgentsDriver({
+    kind: "managed-agents",
+    maBaseUrl: ma.base,
+    apiKey: "sk",
+  });
   try {
     await drain(driver, rewrite);
     const confirm = inbound.find((e) => e.type === "user.tool_confirmation");
@@ -70,8 +105,14 @@ test("fail-closed: an allow that rewrites tool input is denied over MA (no updat
 
 test("cancel: resolvePermission throwing -> deny to unblock + cancelled result", async () => {
   const { ma, inbound } = gatedMa();
-  const cancel = (async () => { throw new Error("Tool use aborted"); }) as unknown as ResolvePermission;
-  const driver = createManagedAgentsDriver({ kind: "managed-agents", maBaseUrl: ma.base, apiKey: "sk" });
+  const cancel = (async () => {
+    throw new Error("Tool use aborted");
+  }) as unknown as ResolvePermission;
+  const driver = createManagedAgentsDriver({
+    kind: "managed-agents",
+    maBaseUrl: ma.base,
+    apiKey: "sk",
+  });
   try {
     const out = await drain(driver, cancel);
     const confirm = inbound.find((e) => e.type === "user.tool_confirmation");

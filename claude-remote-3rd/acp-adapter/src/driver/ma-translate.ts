@@ -9,13 +9,38 @@ export function maEventToSdk(ev: { type: string; data: any }): SdkMessage | null
   const d = ev.data ?? {};
   switch (ev.type) {
     case "agent.message":
-      return { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: textOf(d.content) }] } };
+      return {
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: textOf(d.content) }] },
+      };
     case "agent.thinking":
-      return { type: "assistant", message: { role: "assistant", content: [{ type: "thinking", thinking: d.thinking ?? "" }] } };
+      return {
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "thinking", thinking: d.thinking ?? "" }] },
+      };
     case "agent.tool_use":
-      return { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: d.id, name: d.name, input: d.input ?? {} }] } };
+      return {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: d.id, name: d.name, input: d.input ?? {} }],
+        },
+      };
     case "agent.tool_result":
-      return { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: d.tool_use_id, content: d.content, is_error: !!d.is_error }] } };
+      return {
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: d.tool_use_id,
+              content: d.content,
+              is_error: !!d.is_error,
+            },
+          ],
+        },
+      };
     default:
       return null;
   }
@@ -26,7 +51,12 @@ export function maEventToSdk(ev: { type: string; data: any }): SdkMessage | null
  *  emit ACP-valid values. The local MA backend carries no span usage (R9) → zero usage by design. */
 export function synthResult(stopReason: { type?: string } | undefined): SdkMessage {
   if (stopReason?.type === "retries_exhausted") {
-    return { type: "result", subtype: "error_max_turns", stop_reason: "max_turn_requests", usage: {} };
+    return {
+      type: "result",
+      subtype: "error_max_turns",
+      stop_reason: "max_turn_requests",
+      usage: {},
+    };
   }
   return { type: "result", subtype: "success", stop_reason: "end_turn", usage: {} };
 }
@@ -35,7 +65,14 @@ export function synthResult(stopReason: { type?: string } | undefined): SdkMessa
 export function synthErrorResult(message: string): SdkMessage {
   // Preserve the backend's error cause on the result (the reducer keys off stop_reason, but the
   // message is no longer silently dropped and a _meta consumer can surface it).
-  return { type: "result", subtype: "error_during_execution", is_error: true, stop_reason: "refusal", usage: {}, result: message } as SdkMessage;
+  return {
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    stop_reason: "refusal",
+    usage: {},
+    result: message,
+  } as SdkMessage;
 }
 
 /** Synthesize a cancelled result (B2 permission-cancel) — ACP `cancelled` stop. */
@@ -45,6 +82,10 @@ export function synthCancelledResult(): SdkMessage {
 
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.filter((b: any) => b?.type === "text").map((b: any) => b.text ?? "").join("");
+  if (Array.isArray(content))
+    return content
+      .filter((b: any) => b?.type === "text")
+      .map((b: any) => b.text ?? "")
+      .join("");
   return "";
 }

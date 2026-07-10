@@ -37,11 +37,20 @@ describe("telemetry stage — builds the TurnRecord at settle", () => {
     const ctx = ctxWith({
       startedAt,
       firstChunkAt: startedAt + 150,
-      toolCalls: new Map([["Read", 2], ["Bash", 1]]),
+      toolCalls: new Map([
+        ["Read", 2],
+        ["Bash", 1],
+      ]),
     });
     const outcome: TurnOutcome = {
       stopReason: "end_turn",
-      usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 2, cachedWriteTokens: 1, totalTokens: 18 },
+      usage: {
+        inputTokens: 10,
+        outputTokens: 5,
+        cachedReadTokens: 2,
+        cachedWriteTokens: 1,
+        totalTokens: 18,
+      },
       costUsd: 0.004,
       model: "claude-opus-4-8",
       numTurns: 3,
@@ -72,7 +81,9 @@ describe("telemetry stage — builds the TurnRecord at settle", () => {
   it("a cancelled turn → a record with stopReason + timing + tools, NO usage (R2-2)", async () => {
     const { sink, records } = recordingSink();
     const stage = createTelemetryStage(sink);
-    await stage.onTurnSettle!(ctxWith({ toolCalls: new Map([["Write", 1]]) }), { stopReason: "cancelled" });
+    await stage.onTurnSettle!(ctxWith({ toolCalls: new Map([["Write", 1]]) }), {
+      stopReason: "cancelled",
+    });
     const r = records[0]!;
     expect(r.stopReason).toBe("cancelled");
     expect(r.usage).toBeUndefined();

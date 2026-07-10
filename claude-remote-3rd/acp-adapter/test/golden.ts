@@ -204,7 +204,10 @@ export function expectedFrames(name: string): Record<string, unknown>[] {
  * pass the reducer's own divergent toolCallIds so the same frames are excused on
  * both the expected (stock) and actual (reducer) sides.
  */
-export function expectedFramesParity(name: string, divergent: Set<string>): Record<string, unknown>[] {
+export function expectedFramesParity(
+  name: string,
+  divergent: Set<string>,
+): Record<string, unknown>[] {
   return loadStock(name)
     .updates.filter(isReducerReproduced)
     .map((u) => projectParity(u.params, divergent));

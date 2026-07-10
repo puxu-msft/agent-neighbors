@@ -173,11 +173,29 @@ export class TestAcpClient {
       result = { outcome: this.onPermission(msg.params ?? {}) };
     } else if (msg.method === "fs/read_text_file") {
       // A genuinely fs-capable client: serve the file from disk (the editor's filesystem).
-      try { result = { content: readFileSync(String((msg.params ?? {}).path), "utf8") }; }
-      catch (e) { this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: e instanceof Error ? e.message : String(e) } }); return; }
+      try {
+        result = { content: readFileSync(String((msg.params ?? {}).path), "utf8") };
+      } catch (e) {
+        this.send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: e instanceof Error ? e.message : String(e) },
+        });
+        return;
+      }
     } else if (msg.method === "fs/write_text_file") {
-      try { const p = msg.params ?? {}; writeFileSync(String(p.path), String(p.content)); result = {}; }
-      catch (e) { this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: e instanceof Error ? e.message : String(e) } }); return; }
+      try {
+        const p = msg.params ?? {};
+        writeFileSync(String(p.path), String(p.content));
+        result = {};
+      } catch (e) {
+        this.send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: e instanceof Error ? e.message : String(e) },
+        });
+        return;
+      }
     }
     this.agentRequests.push({
       method: msg.method ?? "?",

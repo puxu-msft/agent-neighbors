@@ -7,7 +7,10 @@ import { decodeSteered, isSteeredResponse } from "../src/helper/steered.ts";
 // helper that reads it back defensively from a `PromptResponse`.
 describe("decodeSteered", () => {
   it("extracts a well-formed steered meta (byPromptUuid)", () => {
-    const res = { stopReason: "cancelled", _meta: { claudeCode: { steered: { steered: true, byPromptUuid: "u2" } } } };
+    const res = {
+      stopReason: "cancelled",
+      _meta: { claudeCode: { steered: { steered: true, byPromptUuid: "u2" } } },
+    };
     expect(decodeSteered(res)).toEqual({ steered: true, byPromptUuid: "u2" });
   });
 
@@ -18,7 +21,11 @@ describe("decodeSteered", () => {
 
   it("keeps only the known fields (drops extras + non-string link values, no undefined keys)", () => {
     const res = {
-      _meta: { claudeCode: { steered: { steered: true, byPromptUuid: "u2", bySessionMessageId: 5, extra: "x" } } },
+      _meta: {
+        claudeCode: {
+          steered: { steered: true, byPromptUuid: "u2", bySessionMessageId: 5, extra: "x" },
+        },
+      },
     };
     // bySessionMessageId is non-string → dropped; extra → dropped.
     expect(decodeSteered(res)).toEqual({ steered: true, byPromptUuid: "u2" });
@@ -31,8 +38,12 @@ describe("decodeSteered", () => {
     expect(decodeSteered({ _meta: null })).toBeUndefined();
     expect(decodeSteered({ _meta: { claudeCode: null } })).toBeUndefined();
     expect(decodeSteered({ _meta: { claudeCode: { steered: null } } })).toBeUndefined();
-    expect(decodeSteered({ _meta: { claudeCode: { steered: { steered: false } } } })).toBeUndefined();
-    expect(decodeSteered({ _meta: { claudeCode: { steered: { steered: "true" } } } })).toBeUndefined();
+    expect(
+      decodeSteered({ _meta: { claudeCode: { steered: { steered: false } } } }),
+    ).toBeUndefined();
+    expect(
+      decodeSteered({ _meta: { claudeCode: { steered: { steered: "true" } } } }),
+    ).toBeUndefined();
     expect(decodeSteered({ _meta: { claudeCode: { steered: {} } } })).toBeUndefined();
   });
 

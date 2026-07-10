@@ -32,7 +32,9 @@ function buildRecord(ctx: TurnContext, outcome: TurnOutcome): TurnRecord {
     stopReason: outcome.stopReason,
     timing: {
       durationMs: Math.max(0, now - ctx.startedAt),
-      ...(ctx.firstChunkAt !== undefined ? { ttftMs: Math.max(0, ctx.firstChunkAt - ctx.startedAt) } : {}),
+      ...(ctx.firstChunkAt !== undefined
+        ? { ttftMs: Math.max(0, ctx.firstChunkAt - ctx.startedAt) }
+        : {}),
     },
     tools: Object.fromEntries(ctx.toolCalls),
   };
@@ -53,7 +55,10 @@ function buildRecord(ctx: TurnContext, outcome: TurnOutcome): TurnRecord {
 
 /** Map the neutral {@link ResponseUsage} (cachedRead/WriteTokens) to the record's usage
  *  vector (cacheRead/WriteTokens) + the ungated cost. */
-function mapUsage(usage: NonNullable<TurnOutcome["usage"]>, costUsd: number | undefined): TurnRecordUsage {
+function mapUsage(
+  usage: NonNullable<TurnOutcome["usage"]>,
+  costUsd: number | undefined,
+): TurnRecordUsage {
   const out: TurnRecordUsage = {
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,

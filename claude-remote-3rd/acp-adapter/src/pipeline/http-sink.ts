@@ -20,7 +20,10 @@ export function createHttpExporter(cfg: TelemetryConfig): RecordExporter {
   if (!endpoint) {
     throw new Error("createHttpExporter requires CLAUDE_ACP_TELEMETRY_HTTP_ENDPOINT");
   }
-  const headers: Record<string, string> = { "content-type": "application/x-ndjson", ...cfg.headers };
+  const headers: Record<string, string> = {
+    "content-type": "application/x-ndjson",
+    ...cfg.headers,
+  };
   return {
     async export(batch: TurnRecord[]): Promise<void> {
       if (batch.length === 0) {

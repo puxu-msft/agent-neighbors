@@ -19,7 +19,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
-import { makeSpawnHook, sanitizeChildEnv, type SpawnImpl, type SpawnedChild } from "../src/shim/spawn-hook.ts";
+import {
+  makeSpawnHook,
+  sanitizeChildEnv,
+  type SpawnImpl,
+  type SpawnedChild,
+} from "../src/shim/spawn-hook.ts";
 import { createMemorySink } from "../src/shim/sink.ts";
 import type { ShimConfig } from "../src/shim/config.ts";
 
@@ -57,7 +62,10 @@ function collect(r: NodeJS.ReadableStream): Promise<Buffer> {
 
 /** Await a single event off the returned SpawnedProcess (which exposes on/once/off but is
  *  NOT a full EventEmitter — `events.once` would choke on the missing removeListener). */
-function procEvent(proc: { on(e: "exit" | "error", l: (...a: any[]) => void): void }, event: "exit" | "error"): Promise<any[]> {
+function procEvent(
+  proc: { on(e: "exit" | "error", l: (...a: any[]) => void): void },
+  event: "exit" | "error",
+): Promise<any[]> {
   return new Promise((resolve) => proc.on(event, (...a: any[]) => resolve(a)));
 }
 
@@ -115,7 +123,12 @@ describe("makeSpawnHook — SpawnedProcess shape + byte-exact bidirectional taps
 describe("makeSpawnHook — lifecycle delegation to the real child", () => {
   it(".kill(sig) forwards to child.kill; killed/exitCode getters mirror child", () => {
     const fake = new FakeChild();
-    const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, () => fake);
+    const hook = makeSpawnHook(
+      createMemorySink(),
+      cfg(),
+      () => {},
+      () => fake,
+    );
     const proc = hook(spawnOpts());
 
     expect(proc.kill("SIGTERM")).toBe(true);
@@ -128,18 +141,30 @@ describe("makeSpawnHook — lifecycle delegation to the real child", () => {
 
   it("on('exit') fires with the child's code/signal", async () => {
     const fake = new FakeChild();
-    const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, () => fake);
+    const hook = makeSpawnHook(
+      createMemorySink(),
+      cfg(),
+      () => {},
+      () => fake,
+    );
     const proc = hook(spawnOpts());
 
     const seen: Array<[number | null, NodeJS.Signals | null]> = [];
-    proc.on("exit", (code: number | null, signal: NodeJS.Signals | null) => seen.push([code, signal]));
+    proc.on("exit", (code: number | null, signal: NodeJS.Signals | null) =>
+      seen.push([code, signal]),
+    );
     fake.emit("exit", 0, null);
     expect(seen).toEqual([[0, null]]);
   });
 
   it("once('exit') fires once; off() removes an exit listener", () => {
     const fake = new FakeChild();
-    const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, () => fake);
+    const hook = makeSpawnHook(
+      createMemorySink(),
+      cfg(),
+      () => {},
+      () => fake,
+    );
     const proc = hook(spawnOpts());
 
     let onceCount = 0;
@@ -159,7 +184,12 @@ describe("makeSpawnHook — lifecycle delegation to the real child", () => {
   it("cfg.trace routes classification-only trace lines to log", async () => {
     const fake = new FakeChild();
     const lines: string[] = [];
-    const hook = makeSpawnHook(createMemorySink(), cfg({ trace: true }), (m) => lines.push(m), () => fake);
+    const hook = makeSpawnHook(
+      createMemorySink(),
+      cfg({ trace: true }),
+      (m) => lines.push(m),
+      () => fake,
+    );
     const proc = hook(spawnOpts());
 
     const outFrame = JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }) + "\n";
@@ -178,7 +208,12 @@ describe("makeSpawnHook — lifecycle delegation to the real child", () => {
     // a missing binary is racy under Bun, which destroys the child's stdio synchronously on
     // failure (production never hits this — `opts.command` is the SDK's bundled sidecar).
     const fake = new FakeChild();
-    const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, () => fake);
+    const hook = makeSpawnHook(
+      createMemorySink(),
+      cfg(),
+      () => {},
+      () => fake,
+    );
     const proc = hook(spawnOpts());
     const errP = procEvent(proc, "error");
     fake.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
@@ -210,7 +245,9 @@ describe("sanitizeChildEnv (§9.4)", () => {
       return new FakeChild();
     };
     const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, spawnImpl);
-    hook(spawnOpts({ env: { CLAUDE_CODE_EXECUTABLE: "/shim", PATH: "/p", ANTHROPIC_API_KEY: "k" } }));
+    hook(
+      spawnOpts({ env: { CLAUDE_CODE_EXECUTABLE: "/shim", PATH: "/p", ANTHROPIC_API_KEY: "k" } }),
+    );
     expect(captured!.env.CLAUDE_CODE_EXECUTABLE).toBeUndefined();
     expect(captured!.env.CLAUDE_ACP_SHIM).toBe("off");
     expect(captured!.env.PATH).toBe("/p");
@@ -227,7 +264,12 @@ describe("makeSpawnHook — white-box: .stdin.end() ends child.stdin (graceful l
       ended = true;
       return (realEnd as (...a: unknown[]) => unknown)(...args);
     };
-    const hook = makeSpawnHook(createMemorySink(), cfg(), () => {}, () => fake);
+    const hook = makeSpawnHook(
+      createMemorySink(),
+      cfg(),
+      () => {},
+      () => fake,
+    );
     const proc = hook(spawnOpts());
 
     (proc.stdin as PassThrough).end();
@@ -265,9 +307,7 @@ describe("makeSpawnHook — graceful oracle via the real fake-claude subprocess"
 
   it("normal .stdin.end() → marker 'graceful' (child self-closes on stdin EOF, no kill)", async () => {
     const hook = makeSpawnHook(createMemorySink(), cfg(), () => {});
-    const proc = hook(
-      spawnOpts({ command: process.execPath, args: [FAKE], env: envFor() }),
-    );
+    const proc = hook(spawnOpts({ command: process.execPath, args: [FAKE], env: envFor() }));
     // Drain the replayed out-frames so the out tap flows.
     void collect(proc.stdout as PassThrough);
 

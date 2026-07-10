@@ -45,7 +45,11 @@ export interface MessageIndex {
 /** The ACP messageId for a persisted message — the Anthropic `msg_…` for assistant
  *  turns (so it matches the live `agent_message_chunk.messageId`), else the SDK uuid.
  *  Mirrors the reducer's `messageIdForGrouping`. */
-export function messageIdOf(m: { type?: string; uuid?: string; message?: unknown }): string | undefined {
+export function messageIdOf(m: {
+  type?: string;
+  uuid?: string;
+  message?: unknown;
+}): string | undefined {
   if (m.type === "assistant") {
     const id = (m.message as { id?: unknown } | null | undefined)?.id;
     if (typeof id === "string" && id.length > 0) {

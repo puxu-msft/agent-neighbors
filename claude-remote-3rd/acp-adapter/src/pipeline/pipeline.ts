@@ -76,7 +76,10 @@ export const emptyPipeline: Pipeline = {
   onPermissionRequest: async () => undefined,
 };
 
-function makeContext(input: { sessionId: string; transport: TurnContext["transport"] }): TurnContext {
+function makeContext(input: {
+  sessionId: string;
+  transport: TurnContext["transport"];
+}): TurnContext {
   return {
     sessionId: input.sessionId,
     transport: input.transport,
@@ -137,7 +140,10 @@ export function createPipeline(stages: MiddlewareStage[], opts: PipelineOpts = {
     // transform tier first: may rewrite or DROP (null); a throw/timeout fails CLOSED (drop).
     for (const s of frameTransformers) {
       try {
-        const out = await withTimeout(() => s.onFrame!(ctx, current) as Promise<void | SessionUpdate | null>, timeoutMs);
+        const out = await withTimeout(
+          () => s.onFrame!(ctx, current) as Promise<void | SessionUpdate | null>,
+          timeoutMs,
+        );
         if (out === null) {
           return null; // explicit drop
         }

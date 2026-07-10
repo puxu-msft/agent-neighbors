@@ -31,7 +31,13 @@ describe("capabilities", () => {
   it("enhancedCapabilities is versioned with usage+events+subagent+rewind+steering on, the rest off", () => {
     const e = enhancedCapabilities();
     expect(e.version).toBe(4);
-    expect([e.usage, e.events, e.subagent, e.rewind, e.steering]).toEqual([true, true, true, true, true]);
+    expect([e.usage, e.events, e.subagent, e.rewind, e.steering]).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
     expect([e.governance, e.audit]).toEqual([false, false]);
   });
 });

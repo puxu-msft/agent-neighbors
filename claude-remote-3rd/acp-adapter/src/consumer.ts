@@ -141,7 +141,10 @@ export interface SessionRuntime {
    *  `opts.interrupt` (Phase E B4 forced interrupt-and-redirect): interrupt the current
    *  turn NOW (don't wait for a tool-use boundary) — it settles `cancelled` via the
    *  user-cancel path — then push this prompt as the next turn. */
-  submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<TurnOutcome>;
+  submit(
+    promptText: string,
+    opts?: { resumeAt?: string; interrupt?: boolean },
+  ): Promise<TurnOutcome>;
   cancel(): Promise<void>;
   /** Switch the model for subsequent turns (Phase E). Before the first query exists
    *  it is held pending (applied as `options.model` at the first create); with a live
@@ -464,7 +467,11 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         }
         // A cancelled turn settles at its trailing idle (its terminal `result` is
         // dropped at the settle gate below, marking it consumed), not at `result`.
-        if (message.type === "system" && (message as { state?: string }).state === "idle" && cancelled) {
+        if (
+          message.type === "system" &&
+          (message as { state?: string }).state === "idle" &&
+          cancelled
+        ) {
           if (activeTurn) {
             expectOrphanIfUnconsumed();
           }
@@ -659,7 +666,10 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   }
 
   return {
-    async submit(promptText: string, opts?: { resumeAt?: string; interrupt?: boolean }): Promise<TurnOutcome> {
+    async submit(
+      promptText: string,
+      opts?: { resumeAt?: string; interrupt?: boolean },
+    ): Promise<TurnOutcome> {
       if (queryClosed) {
         throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
       }
@@ -687,7 +697,12 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
             queued.resolve({ stopReason: "cancelled" });
           }
         }
-        if (activeTurn && cancelController && !cancelController.signal.aborted && !forceCancelTimer) {
+        if (
+          activeTurn &&
+          cancelController &&
+          !cancelController.signal.aborted &&
+          !forceCancelTimer
+        ) {
           const ctrl = cancelController;
           forceCancelTimer = setTimeout(() => ctrl.abort(), forceCancelGraceMs);
         }
@@ -715,7 +730,13 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         uuid: promptUuid,
       };
 
-      const turn: Turn = { promptUuid, state: "queued", settled: false, resolve: () => {}, reject: () => {} };
+      const turn: Turn = {
+        promptUuid,
+        state: "queued",
+        settled: false,
+        resolve: () => {},
+        reject: () => {},
+      };
       const response = new Promise<TurnOutcome>((resolve, reject) => {
         turn.resolve = resolve;
         turn.reject = reject;

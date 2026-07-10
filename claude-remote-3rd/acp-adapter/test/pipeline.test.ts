@@ -5,7 +5,10 @@ import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
 // A minimal frame builder (the runner only cares about identity/transform, not shape).
 function frame(text = "x"): SessionUpdate {
-  return { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } as unknown as SessionUpdate;
+  return {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+  } as unknown as SessionUpdate;
 }
 
 function makeCtx(): TurnContext {
@@ -19,7 +22,11 @@ function makeCtx(): TurnContext {
 }
 
 /** A recording stage with configurable hooks. */
-function stage(name: string, capability: Capability, hooks: Partial<MiddlewareStage> = {}): MiddlewareStage {
+function stage(
+  name: string,
+  capability: Capability,
+  hooks: Partial<MiddlewareStage> = {},
+): MiddlewareStage {
   return { name, capability, ...hooks };
 }
 
@@ -55,7 +62,12 @@ describe("pipeline — ordering by capability tier then registration", () => {
     const order: string[] = [];
     const p = createPipeline([
       stage("obs", "observe", { onFrame: async () => void order.push("observe") }),
-      stage("xf", "transform", { onFrame: async (_c, f) => { order.push("transform"); return f; } }),
+      stage("xf", "transform", {
+        onFrame: async (_c, f) => {
+          order.push("transform");
+          return f;
+        },
+      }),
     ]);
     await p.onFrame(makeCtx(), frame());
     expect(order).toEqual(["transform", "observe"]); // transform tier first despite later registration
@@ -92,14 +104,22 @@ describe("pipeline — fail-policy", () => {
   it("observe throw in onFrame fails OPEN (frame passes through unchanged)", async () => {
     const orig = frame("orig");
     const p = createPipeline([
-      stage("obs", "observe", { onFrame: async () => { throw new Error("boom"); } }),
+      stage("obs", "observe", {
+        onFrame: async () => {
+          throw new Error("boom");
+        },
+      }),
     ]);
     expect(await p.onFrame(makeCtx(), orig)).toBe(orig);
   });
 
   it("transform throw in onFrame fails CLOSED (frame dropped → null)", async () => {
     const p = createPipeline([
-      stage("xf", "transform", { onFrame: async () => { throw new Error("boom"); } }),
+      stage("xf", "transform", {
+        onFrame: async () => {
+          throw new Error("boom");
+        },
+      }),
     ]);
     expect(await p.onFrame(makeCtx(), frame())).toBeNull();
   });
@@ -107,7 +127,11 @@ describe("pipeline — fail-policy", () => {
   it("observe throw in onTurnSettle is swallowed (turn proceeds)", async () => {
     const order: string[] = [];
     const p = createPipeline([
-      stage("bad", "observe", { onTurnSettle: async () => { throw new Error("boom"); } }),
+      stage("bad", "observe", {
+        onTurnSettle: async () => {
+          throw new Error("boom");
+        },
+      }),
       stage("good", "observe", { onTurnSettle: async () => void order.push("good") }),
     ]);
     await p.onTurnSettle(makeCtx(), { stopReason: "end_turn" }); // must not throw
@@ -152,7 +176,11 @@ describe("pipeline — onPermissionRequest decide", () => {
 
   it("a decide throw fails CLOSED (deny) — surfaced as a shortCircuit deny", async () => {
     const p = createPipeline([
-      stage("d", "decide", { onPermissionRequest: async () => { throw new Error("boom"); } }),
+      stage("d", "decide", {
+        onPermissionRequest: async () => {
+          throw new Error("boom");
+        },
+      }),
     ]);
     const out = await p.onPermissionRequest(makeCtx(), {} as never);
     // fail-closed: a thrown decide denies rather than deferring to the client.
@@ -164,7 +192,9 @@ describe("pipeline — scratch isolation", () => {
   it("stages share the ctx.scratch map (documented coupling boundary)", async () => {
     const p = createPipeline([
       stage("w", "observe", { onTurnStart: async (ctx) => void ctx.scratch.set("k", 1) }),
-      stage("r", "observe", { onTurnStart: async (ctx) => void ctx.scratch.set("seen", ctx.scratch.get("k")) }),
+      stage("r", "observe", {
+        onTurnStart: async (ctx) => void ctx.scratch.set("seen", ctx.scratch.get("k")),
+      }),
     ]);
     const ctx = makeCtx();
     await p.onTurnStart(ctx);
