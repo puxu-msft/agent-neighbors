@@ -49,11 +49,20 @@
 
 ### 2.3 message tool 新原语(codex 主动调用发声)
 
-给 codex worker 注入一个自定义 MCP server,暴露一个 `message`(暂名)工具,codex 模型在自己 turn 内主动调用它向 Claude 发声。**技术已验证成立(零协议改动)**:
+给 codex worker 注入一个自定义 MCP server,暴露一个 `message`(暂名)工具,codex 模型在自己 turn 内主动调用它向 Claude 发声。**技术已验证成立(零协议改动)**。
 
-- **注入机制**:`codex_start` 经既有 `config` 透传(`buildThreadOptions` verbatim 透传 config,`manager.mjs:793`),用**点分键** `mcp_servers.<name>` **合并**注入(意图:不整表覆盖用户全局 servers),形如 `{ command, args, env, default_tools_approval_mode: "approve" }`。
+**relay 形态(用户 2026-07-11 决策):http 首选、stdio 后备,独立子目录承载。** relay 是一个**新角色、清晰独立单元**——插件**给 codex 当 MCP server**(codex 是 client),方向与 `mcp/`(给 CC 当 server)相反,故独立子目录(如 `codex-broker/src/relay/`,与 `bus/`/`codex/`/`mcp/`/`relationship/`/`state/` 并列),不散进 `mcp/`。transport 选型:
+- **http relay(P3 主实现)**:插件**主进程内**起 localhost MCP server(`{url}`)。决定性优势——handler 必须触达插件 manager 的 `notify` seam + handle ring buffer,**进程内零 IPC 直接摸到**;**一个 server 通吃所有 worker**(各连同一 url、消息带 handle 标识路由回正确 handle);**不产生孤儿子进程**(随插件进程生死);可对齐复用 ma-native S4/ADR-038 的 streamable-http MCP face(`WebStandardStreamableHTTPServerTransport`,battle-tested)。
+- **stdio relay(后续可选后备)**:codex spawn 的独立子进程(`{command,args}`),无端口无网络——但因隔在插件进程外,须自建「relay 子进程 → 插件主进程」的 IPC 回程把 message 送回 notify+buffer,且每 worker 一子进程、须纳入 orphan-sweep。留给「无端口/受限环境」后备,非 P3 必需。
+
+- **source/target 身份路由(http「一 server 通吃多 worker」的命门,用户 2026-07-11 提示)**:http relay 一个 server 服务 N 个 worker 连接,handler 收到一次 `message` 调用**必须解析出来源**(哪个 worker/handle 调的)**与目标**(推给哪个 handle 的 `notify` seam + ring buffer / 哪个 CC 会话顶层),否则多 worker 并发会串到错误 handle。
+  - **与 [[channel-over-http-and-ownership-modes]] 的死结无关**:那条是「**CC** 不给 http MCP server 发会话身份」;此处是 **codex→relay**,身份由**插件在 `codex_start` 时自己注入**(不依赖 CC 注入),故有解。
+  - **拟采方案**(待 relay-身份调研 agent 坐实每环代码支撑):`codex_start` 给每个 worker 注入**唯一 relay 令牌**——把 handle-id 编进该 worker 专属的 relay URL path 或 header(如 `http://127.0.0.1:<port>/relay/<handle-token>`)→ handler 从请求解析出 handle-id → 直接定位该 handle 的 notify+buffer。内联直驱下 **source→target 一对一**(解析出 source handle 即知 target 会话顶层)。
+  - 可对齐 ma-native S4/S5(ADR-038/039)的 http-MCP 自铸-token 身份路由(server 侧自管身份、不依赖 CC 注入 sid)。
+  - **AC-msg-4(新增,P3 gate)**:两个并发 worker 各调 `message`,handler 正确把各自内容路由到各自 handle 的 notify+buffer,不串。
+- **注入机制**:`codex_start` 经既有 `config` 透传(`buildThreadOptions` verbatim 透传 config,`manager.mjs:793`),用**点分键** `mcp_servers.<name>` **合并**注入(意图:不整表覆盖用户全局 servers)。http 形态注入 `{ <streamable-http url(含 per-worker handle 令牌,见上)>, default_tools_approval_mode: "approve" }`;stdio 后备形态注入 `{ command, args, env, default_tools_approval_mode: "approve" }`。
 - **免 gate(关键坑)**:必设 `default_tools_approval_mode: "approve"`,否则无 annotations 的自定义工具默认要审批(codex `mcp_tool_call.rs` open-world-hint 默认 true)。与 `approval_policy` 解耦,最干净的免 gate 路径。
-- **handler(主推送 + 落 buffer 供非内联消费者)**:插件起一个 stdio MCP server 子进程(或进程内 server)暴露 `message` 工具;codex 调用 = 标准 `tools/call` 打到该 server;handler 取 `arguments` → **(1) 经 push seam(`notify`)把内容送达 main(内联主交付路径,可靠 channel);(2) 合成一条 buffered event 落进对应 handle 的 ring buffer,供非内联消费者(poll 直驱 / driver 子代理 / 断连重连)取到**;→ 返回合法 MCP `CallToolResult`(`{content:[...]}`)回喂 codex。落 buffer 是为**统一存储**(与 turn body 一致,让 poll 消费者也能拿到 codex 主动说的话),**不是**「怕 push 丢的兜底」。
+- **handler(主推送 + 落 buffer 供非内联消费者)**:relay server(http 首选、进程内)暴露 `message` 工具;codex 调用 = 标准 `tools/call` 打到该 server;handler 从请求解析出 source handle(见 source/target 路由)→ **(1) 经该 handle 的 push seam(`notify`)把内容送达 main(内联主交付路径,可靠 channel);(2) 合成一条 buffered event 落进该 handle 的 ring buffer,供非内联消费者(poll 直驱 / driver 子代理 / 断连重连)取到**;→ 返回合法 MCP `CallToolResult`(`{content:[...]}`)回喂 codex。落 buffer 是为**统一存储**(与 turn body 一致,让 poll 消费者也能拿到 codex 主动说的话),**不是**「怕 push 丢的兜底」。
 - **PUSH_BODY / per-handle push 与 message tool**:message push 受 `PUSH_BODY` 与 per-handle `push` 约束(与 turn body push 同规则);其 buffer 写入不受旋钮约束(那是给非内联消费者的统一存储)。
 - **handler 永不因 relay 异常而 fail**(never-swallow 的显式例外,与可靠性无关):参数解析等异常时 handler 仍返回 ok 的 `CallToolResult`,绝不把 codex 的 turn 打错 derail codex;异常仅 warn(注释说明为何吞)。
 - **刷屏防护(防 context 灌爆,与可靠性无关)**:message tool 加 **per-turn 调用 cap + 单条 size 上限**(复用/对齐 §2.1 `PUSH_BODY_MAX`);超 cap 的调用仍落 buffer 但不再 push(**溢出行为留 plan 决策**),返回给 codex 一个「已收、勿刷」提示。
