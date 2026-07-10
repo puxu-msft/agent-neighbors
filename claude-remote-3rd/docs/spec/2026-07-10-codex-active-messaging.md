@@ -1,6 +1,6 @@
 # Spec — codex-subagent:codex→Claude 主动发声(inline 带正文 push + message tool)
 
-- 状态:**Draft v2(2026-07-10)** — brainstorming 定稿 + 一轮对抗复审(可行性 + 文档对账)已采纳(3 BLOCKER + MAJOR);待复审达成共识 + 用户复审。
+- 状态:**Draft v2(2026-07-10)** — brainstorming 定稿 + **两轮对抗复审(可行性 + 文档对账)双双达成共识「可定稿」**(3 BLOCKER + 全部 MAJOR 已采纳并经真 bundle/真 codex 源码独立实证);待用户复审。
 - 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)(**含 2026-07-10 amendment,本 spec 推翻其「push not the codex body」条款,见 §3**)、[§5 driver-face spec](2026-07-07-codex-driver-face.md)、[push+registry spec](2026-07-10-codex-subagent-push-registry.md)(**本 spec 修订其 §2.1/§3,见 §3**)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。改行为落上游、`sync-core.mjs` 再生成。
 - 调研依据:本轮 7 份 subagent 调研 + 2 份对抗复审(逆向 CC 2.1.206 subagent 消息路由 / channel 通知 schema+渲染、codex-channel 现状、codex-core 原生 IO、intercom 总线、SUBAGENT.md 萃取、delegate-vs-subagent 对比、message-tool 技术验证、ma-native ADR 对账)。
@@ -27,7 +27,7 @@
 
 - **push 默认携带 codex 正文**(`EVENT.MESSAGE` 的完整 assistant 文本),使内联 main 无需二次 poll 即见内容。**可经插件配置 `PUSH_BODY`(默认 `true`)切回 nudge-only**(`false` 退化为 push+registry 的 nudge 语义)。
 - **buffer+poll 权威不变**(§2.0):`EVENT.MESSAGE` 照常入 ring buffer,`codex_poll` 完整取到。push 带的正文是 best-effort 加速副本。
-- **push 不是去重、是对账(seq 语义,修正 BLOCKER-2)**:CC 2.1.206 收到 `notifications/claude/channel` 后**没有任何基于 meta 的去重**(bundle 实证:meta 仅用于遥测计数 + 渲染成 `<channel key="val">` XML 属性,`app.pretty.js` 通知 schema `Znr`=`params:{content:string, meta:record(string,string).optional}`)。因此:
+- **push 不是去重、是对账(seq 语义,修正 BLOCKER-2)**:CC 收到 `notifications/claude/channel` 后**没有任何基于 meta 的去重**(真 bundle 实证,CC 2.1.205/2.1.206 shape 稳定:meta 仅用于遥测计数 + 渲染成 `<channel key="val">` XML 属性;通知 params schema 形状 = `{content:string, meta:record(string,string).optional}`,在 `setNotificationHandler` 注册点处校验——以 shape + 注册点定位,不 pin build-specific 的 minified 标识符/版本号,防漂移)。因此:
   - push 正文与后续 poll 正文**都会进上下文——双投客观存在,无法在 CC 层机械消除**。本 spec 不宣称「消除双投」;而是让两者携**同一 handle 级 `seq`**(单调消息序号),使**驱动方(Claude 模型)在读自己上下文时能认知层面对账**「这条 seq 已由 push 见过、poll 的重复只是权威确认」。这套约定须在驱动 prompt/工具描述里**显式教给模型**,否则不自发对账。
   - **meta 一切值必须 string 化**(硬约束):`seq` 及任何 meta 字段发送前 `String(...)`。发数字 → CC zod `record(string,string)` parse 失败 → **整条通知连正文被静默丢弃**(通知无响应、发送侧 `.catch` 不触发)、只能靠 poll 兜回——这是会真机翻车的具体 bug,故设为发送侧不可违约束。
 - **push body 大小上限**(新增,防 context 炸弹):push 的 `content` 截断到 `PUSH_BODY_MAX`(插件选项,默认如 2KB)+ 尾注「…(truncated, codex_poll for full)」;poll 仍交付全量。nudge 本是紧凑设计,带 body 后须防一条几千 token 的 turn 直灌 main 上下文。
@@ -53,7 +53,7 @@
 - **handler(双写:buffer + push,修正 BLOCKER-1)**:插件起一个 stdio MCP server 子进程(或进程内 server)暴露 `message` 工具;codex 调用 = 标准 `tools/call` 打到该 server;handler 取 `arguments` → **(1) 合成一条 buffered event 写进对应 handle 的 ring buffer(poll 权威兜底,§2.0);(2) 经 push seam(`notify`)加速中继给 main(受 `PUSH_BODY`/flag 约束,失败即静默丢——poll 仍兜底)**;→ 返回合法 MCP `CallToolResult`(`{content:[...]}`)回喂 codex。**message tool 内容不再是无兜底特例。**
 - **PUSH_BODY / per-handle push 与 message tool 的关系(修正 MAJOR)**:message tool 的 payload **始终写 buffer**(不受任何旋钮约束——那是它的本职);其 **push 加速**受 `PUSH_BODY` 与 per-handle `push` 约束(与 turn body push 同规则)。即 `PUSH_BODY=false` 或 `push=false` 时,message 内容仍到达(经 poll),只是不走 push 加速。
 - **handler 永不因 relay-drop 而 fail**(never-swallow 的显式例外):relay/参数异常时 handler 仍返回 ok 的 `CallToolResult`(镜像 push best-effort),绝不把 codex 的 turn 打错 derail codex;异常仅 warn(注释说明为何吞)。
-- **刷屏防护**(新增,防 context 灌爆):message tool 加 **per-turn 调用 cap + 单条 size 上限**(复用/对齐 §2.1 `PUSH_BODY_MAX`);超 cap 的调用仍写 buffer 但不再 push 加速(或合并),返回给 codex 一个「已收、勿刷」提示。
+- **刷屏防护**(新增,防 context 灌爆):message tool 加 **per-turn 调用 cap + 单条 size 上限**(复用/对齐 §2.1 `PUSH_BODY_MAX`);超 cap 的调用仍写 buffer 但不再 push 加速(**溢出的 push 是丢弃还是合并成一条,留 plan 决策**),返回给 codex 一个「已收、勿刷」提示。
 - **工具命名**:codex 可能加 server 前缀(`prefix_mcp_tool_names`),模型看到的可能是 `<name>__message`,prompt/命名需据此。
 - **AC-msg-1(真机冒烟 gate,扩容)**:codex_start 注入 relay server 后,codex 模型调 `message` → 插件 handler 收到参数。真机须验:(i) server 被拉起、`tools/list` 到达插件进程、一次 `tools/call` 携参抵达 handler;**(ii) 注入的 relay server 与用户既有全局 `mcp_servers` 共存**(证「点分键合并」而非整表覆盖——否则静默抹掉用户全局 servers 是破坏性副作用);**(iii) `codex_stop`/断连后 relay server 被回收**(relay 是 ADR-034 进程模型的第三类进程,须纳入 process-group/orphan-sweep,不留孤儿)。
 - **AC-msg-2**:handler 收到的内容(a)进 ring buffer 可被 poll 取到;(b)`PUSH_BODY=true`+flag 时经 `notifications/claude/channel` 加速到达 main(与 §2.1 同 seam、同 string-meta/seq/截断规则)。
