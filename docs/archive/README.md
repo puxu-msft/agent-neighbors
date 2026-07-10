@@ -1,6 +1,6 @@
-# 仓库级归档（monorepo 层面的时点快照）
+# 仓库级归档（跨支柱 / 仓库层面的时点快照）
 
-本目录存放**仓库 / marketplace 层面**已完成或被取代的设计快照（仅供溯源）。**各插件自己的设计归档在该插件内**（如 [`plugins/intercom/docs/archive/`](../../plugins/intercom/docs/archive/)）。
+本目录存放**仓库 / 跨支柱层面**已完成或被取代的设计快照（仅供溯源）。**各插件 / 子项目自己的设计归档在其自己目录内**（如 [`plugins/intercom/docs/archive/`](../../plugins/intercom/docs/archive/)、[`claude-remote-3rd/docs/`](../../claude-remote-3rd/docs/)）。
 
 ## 内容
 

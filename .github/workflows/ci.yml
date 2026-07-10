@@ -13,7 +13,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 项目已自包含于 plugins/intercom/（package.json/lib/mcp/scripts/tests 全在其内）。
+# 本 workflow 覆盖 intercom 插件（package.json/lib/mcp/scripts/tests 全自包含于 plugins/intercom/）。
+# 其余支柱（codex-subagent、claude-remote-3rd）有各自独立的测试面，CI 覆盖待补。
 defaults:
   run:
     working-directory: plugins/intercom

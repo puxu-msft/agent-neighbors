@@ -1,5 +1,7 @@
 # 计划：落地 intercom 文档迁移 + marketplace 改名（含 CHANGELOG 迁入插件）
 
+> **【现状注解 · 2026-07-10】历史实施计划，已落地。** 本计划已于 2026-07-06 前后执行完毕（intercom 文档迁入 `plugins/intercom/`、marketplace 定名 `xps-marketplace`）。其把根「收敛为 marketplace/monorepo 面」的定位，**此后已被进一步拓宽**：仓库现定位为**三支柱**——① 插件 marketplace、② Claude 机制探索（`exp/`/`tools/`/`refs/`）、③ 私有云子项目（`claude-remote-3rd/`）。故正文中「根收敛为 marketplace 面」「整个仓库=my claude plugins 主基地」等表述已非当前权威。**当前定位以根 [README](../../README.md) / [CLAUDE](../../CLAUDE.md) / [CONTRIBUTING](../../CONTRIBUTING.md) 为准。** 正文保留原样，供溯源「当时怎么想的」。
+
 ## Context（为什么做这个）
 
 本仓库（`neighbors`）已从单插件仓库物理重构为**多插件 monorepo**：代码在 `plugins/intercom/`、`plugins/codex-subagent/`，`marketplace.json` 登记两个插件。但**顶层文档没跟随代码迁移**——根 `README.md`/`CHANGELOG.md`/`CONTRIBUTING.md`/`CLAUDE.md`/整个 `docs/`（除 `memory/`）仍是 intercom 专属，却盘踞 monorepo 根，把整个仓库误表述成「intercom 项目」。用户已决定全面复用本仓库作为「my claude plugins」主基地。
