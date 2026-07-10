@@ -118,6 +118,21 @@ test('close() drops the mmap reference (use-after-close throws)', () => {
   expect(() => r.slice(0, 4)).toThrow(/used after close/)
 })
 
+// ④a' 回落路径（PreadReader）close 后同样抛「used after close」——消息与 BufferBackedReader 统一
+// （否则 readSync(null,…) 抛 ERR_INVALID_ARG_TYPE，信息不一致）。mock mmap 抛 ETXTBSY 逼出 pread 后端。
+test('pread fallback reader also throws used-after-close (consistent message)', () => {
+  const spy = throwsEtxtbsy()
+  let r
+  try {
+    r = readBinary(mini) // mmap 抛 → PreadReader
+  } finally {
+    spy.mockRestore()
+  }
+  expect(r.u32(0)).toBe(0x464c457f)
+  r.close()
+  expect(() => r.slice(0, 4)).toThrow(/used after close/)
+})
+
 // ④b 无映射泄漏：多次 readBinary（触碰头+段头几页）+ close + GC 后常驻内存不累积（每次只触碰几页，
 // GC 回收；非 readFileSync 全读 → 不该线性涨）。宽松上界，只抓「每次全常驻/映射不释放」这种大泄漏。
 test('repeated readBinary+close does not accumulate resident memory', () => {

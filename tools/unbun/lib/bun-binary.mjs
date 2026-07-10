@@ -3,8 +3,11 @@
 // 读取策略（P4 → 现）：曾用 readFileSync 把整块二进制（活 claude ~257MB）常驻，各命令只用其中几十
 // MB（layout ~0、assets ~5MB、extract/split ~18MB 入口 blob），222MB 引擎+字节码从不触碰。P4 改为
 // **定点 pread**（openSync 一个 fd，只 pread 真正要的字节，常驻降到几十 MB）。现进一步用 **mmap 主
-// 路径**：`Bun.mmap(path)` 惰性分页映射整个文件，只有被触碰的页才常驻（触碰头+尾 4KB 仅常驻 ~1.8MB），
-// Max RSS 从 pread 的 ~82MB 再降到 ~37MB 级，且代码更简（所有 Buffer 方法直接可用，无 syscall 循环）。
+// 路径**：`Bun.mmap(path)` 惰性分页映射整个文件，只有被触碰的页才常驻。
+// **内存与 pread 持平**（都 on-demand：非全读、只常驻触碰的字节；实测 layout mmap ~86MB vs pread ~88MB，
+// 差在噪声内；相对原始全读 293MB 的大头收益 P4 的 pread 已同样拿到，mmap 不带来进一步省内存）。mmap
+// 相对 pread 的真实价值是**代码更简**：所有 Buffer 方法直接可用（零拷贝 subarray 视图），无短读 syscall
+// 循环、无每次 slice 的 allocUnsafe 双缓冲。
 //
 // **mmap 主 + pread 回落**：`Bun.mmap` 映射不了**运行中的可执行文件**（内核 ETXTBSY——活 claude 正被
 // 执行时映射会失败；空文件 EINVAL、权限等亦然）。故 mmap 获取失败即**回落到 pread reader**（openSync
@@ -45,6 +48,7 @@ class PreadReader {
 
   // pread [off, off+len) → Buffer。越界/负值即 throw（fail-loud，绝不静默产垃圾切片）。
   slice(off, len) {
+    if (this.fd == null) throw new Error(`reader used after close() — ${this._path}`) // 与 BufferBackedReader 统一清晰消息（否则 readSync(null,…) 抛 ERR_INVALID_ARG_TYPE，信息不一致）
     if (off < 0 || len < 0 || off + len > this.size) {
       throw new Error(`reader.slice out of bounds [${off}, ${off + len}) (size ${this.size}) — ${this._path}`)
     }
