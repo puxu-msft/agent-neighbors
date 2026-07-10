@@ -302,7 +302,7 @@ export class McpCodexHandle {
     if (backlog >= this.maxBuffered * NEAR_CAP_RATIO) {
       out.push({ kind: "near-cap", backlog, cap: this.maxBuffered });
     }
-    const fresh = this.buffer.filter((e) => e.seq > this.deliveredSeq);
+    const fresh = this.buffer.filter((e) => e.seq > this.deliveredSeq && !this.pushedFullSeqs.has(e.seq));
     const freshGateIds = new Set();
     for (const e of fresh) {
       const { seq, ...rest } = e;
@@ -310,6 +310,8 @@ export class McpCodexHandle {
       if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
     }
     this.deliveredSeq = this.seq;
+    // prune pushedFullSeqs entries now behind the cursor (moot; next poll's seq>deliveredSeq already excludes them)
+    for (const s of this.pushedFullSeqs) if (s <= this.deliveredSeq) this.pushedFullSeqs.delete(s);
     for (const [stableId, rec] of this.gates) {
       if (freshGateIds.has(stableId)) continue;
       out.push({ kind: "requires-action", gate_id: stableId, action_type: rec.actionType, prompt: rec.prompt, schema: rec.schema, open: true });

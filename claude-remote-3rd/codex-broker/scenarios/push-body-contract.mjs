@@ -59,5 +59,25 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
   await settle();
   check("a non-agentMessage item (compaction) triggers NO body push", !frames.some(f=>f.method===CH));
 }
+// MAJOR-1: a fully-pushed MESSAGE is NOT re-delivered by a later poll; a truncated one IS
+{
+  const { manager } = await makeOracle();
+  const { client, handle } = await makeHandle(manager);           // pushFilter:"all", pushBody default
+  client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
+  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:"short msg" } }); // full push
+  await settle();
+  const polled = handle.poll();
+  check("a fully body-pushed MESSAGE is NOT re-delivered by poll (no double-投)", !polled.some(e=>e.kind==="message" && e.text==="short msg"));
+  check("but a NON-message buffered event (turn-started) is still delivered by poll", polled.some(e=>e.kind==="turn-started"));
+}
+{
+  const { manager } = await makeOracle();
+  const { client, handle } = await makeHandle(manager, { pushBodyMax:4 });
+  client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
+  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:"truncateme" } }); // truncated push
+  await settle();
+  const polled = handle.poll();
+  check("a TRUNCATED body-pushed MESSAGE IS delivered in full by poll", polled.some(e=>e.kind==="message" && e.text==="truncateme"));
+}
 console.log(failures===0 ? "\nPASS" : `\nFAIL: ${failures}`);
 if (failures>0) process.exit(1);
