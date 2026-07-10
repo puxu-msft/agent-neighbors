@@ -3,7 +3,7 @@
 - 状态 / Status:**Accepted(2026-07-11)** — 用户显式决策。
 - 作用域 / Scope:**仓库级(跨支柱)** — 任何使用 `notifications/claude/channel` 推送的插件:`intercom`(顶层插件)、`codex-subagent`,及未来任何 channel-push 特性。
 - 关联 / Relates:
-  - 落地此决策的 spec:[claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md](../../claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md)(v3 依此翻转可靠性模型)。
+  - 落地此决策的 spec:[claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md](../../claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md)(依此翻转可靠性模型)。
   - 被此决策修订框架的旧文:[push+registry spec §2.1/§3](../../claude-remote-3rd/docs/spec/2026-07-10-codex-subagent-push-registry.md)、[ADR-034 amendment](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md)(其「channel 脆弱 / poll 才权威」表述需按本 ADR 对齐)。
   - 记忆召回钩子(权威定居于本 ADR,记忆留指针):`channels-always-available-patched`(机制事实)、`never-design-around-channel-unreliability`(铁律)。
 
@@ -33,10 +33,10 @@
 
 ## Consequences / 影响
 
-- **codex-subagent** 的 `codex-active-messaging` spec v3 依此:push 带正文直接可靠送达 main;buffer 只为非内联消费者存储,不作「怕丢」兜底;撤回 seq 双投对账。
-- **codex-subagent 活文档对齐(须改)**:`plugins/codex-subagent/docs/ARCHITECTURE.md` §push(约 lines 40-45)现有「push 是 best-effort 加速层」「规避 channel at-most-once 丢失」「CC 自更抹 flag 故 **push 永远是加速层、非可靠通道**」——**最后一句与本 ADR 标题正面冲突**(它把「自更抹 flag 的退化态」当常态,正是 §Context #3 否定的),须按本 ADR 改为「push 是可靠主通道;buffer/poll 服务非内联消费者与路由墙」。由 codex-active-messaging spec v3 的收尾交付物追踪(其 §5「更新 codex ARCHITECTURE/CHANGELOG/ROADMAP 中任何『channel 脆弱/poll 才权威』旧表述」)。
+- **codex-subagent** 的 `codex-active-messaging` spec 依此:push 带正文直接可靠送达 main;buffer 只为非 push 消费者存储,不作「怕丢」兜底;撤回 seq 双投对账。
+- **codex-subagent 活文档对齐(须改)**:`plugins/codex-subagent/docs/ARCHITECTURE.md` §push(约 lines 40-45)现有「push 是 best-effort 加速层」「规避 channel at-most-once 丢失」「CC 自更抹 flag 故 **push 永远是加速层、非可靠通道**」——**最后一句与本 ADR 标题正面冲突**(它把「自更抹 flag 的退化态」当常态,正是 §Context #3 否定的),须按本 ADR 改为「push 是可靠主通道;buffer/poll 服务非 push 消费者与路由墙」。由 codex-active-messaging spec 的收尾交付物追踪(其 §5「更新 codex ARCHITECTURE/CHANGELOG/ROADMAP 中任何『channel 脆弱/poll 才权威』旧表述」)。
 - **intercom**:channel push 是实时 wake 主通道;hook + cursor 补投是**非 push 消费者/架构墙**兜底(idle 会话、断连边缘),不是「channel 不可靠」的证据。任何「channel 脆弱」措辞按本 ADR 对齐。
-- **旧文对齐**:push+registry spec §2.1/§3、ADR-034 amendment 的动机表述是「push=nudge、poll=payload、best-effort accelerator NOT a replacement」——本 ADR 澄清该 best-effort 的正确理由不是「channel 会丢」,而是「push 是主通道 + buffer 服务非内联消费者」;物理机制(nudge vs body)由 spec v3 另行推翻。(「poll 才是唯一权威」是 codex-active-messaging **v2** 已撤回的措辞,不挂在这两份文档上。)其配套 [push-registry plan](../../claude-remote-3rd/docs/plans/2026-07-10-codex-subagent-push-registry-plan.md) 同类「at-most-once/sticky-positive 脆弱」表述随 spec 更新一并对齐。
+- **旧文对齐**:push+registry spec §2.1/§3、ADR-034 amendment 的动机表述是「push=nudge、poll=payload、best-effort accelerator NOT a replacement」——本 ADR 澄清该 best-effort 的正确理由不是「channel 会丢」,而是「push 是主通道 + buffer 服务非 push 消费者」;物理机制(nudge vs body)由 spec 另行推翻。(「poll 才是唯一权威」是 codex-active-messaging **v2** 已撤回的措辞,不挂在这两份文档上。)其配套 [push-registry plan](../../claude-remote-3rd/docs/plans/2026-07-10-codex-subagent-push-registry-plan.md) 同类「at-most-once/sticky-positive 脆弱」表述随 spec 更新一并对齐。
 - **真实残留的「push 到不了」**(与「不可靠」剥离清楚):① 未 patch/未过 allowlist(用户选择,非缺陷);② 断连终态边缘(会话正在退出,投递无意义);③ 子代理路由(一进程一 stdout 绑顶层,架构性,非丢失);④ idle 唤醒延迟(条目已 enqueue、留队列待下轮,是延迟非丢失)。四者都不是稳态内联直驱要防的风险。
 
 ## Evidence / 证据(真 bundle 实测,`refs/claude-code-2.1.206/app.pretty.js`;发送端为标准 MCP SDK 行为,以该 bundle 内的 SDK 副本作 oracle——插件 server 跑的是同一份 SDK)
