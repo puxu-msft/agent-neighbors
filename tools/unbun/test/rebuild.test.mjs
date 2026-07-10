@@ -75,9 +75,12 @@ test('rebuild 守卫：缺输入 throw；app.js 不存在 throw', () => {
   expect(() => runRebuild({ input: d })).toThrow(/app\.js not found/)
 })
 
-test('dispatch rebuild：缺输入 → usage + 非零退出码（不崩溃）', () => {
+test('dispatch rebuild：缺输入 → usage + 非零退出码（不崩溃）', async () => {
+  // dispatch 现为 async：真 await 其 Promise。旧版 `expect(() => dispatch(...)).not.toThrow()` 空转
+  // （async 函数永不同步抛）。真兜断言：dispatch 对缺输入的 rebuild **设 process.exitCode=1 并 resolves**
+  // （不 reject）——删掉 rebuild 分支的 `process.exitCode = 1` 行则下面 `toBe(1)` 变红（非空自证）。
   try {
-    expect(() => dispatch(['bun', 'cli.mjs', 'rebuild'])).not.toThrow()
+    await expect(dispatch(['bun', 'cli.mjs', 'rebuild'])).resolves.toBeUndefined()
     expect(process.exitCode).toBe(1)
   } finally {
     process.exitCode = 0 // 别污染 runner 退出码

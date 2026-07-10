@@ -43,3 +43,8 @@
 
 - **现状**：多个测试各自独立把 257MB live 二进制读一遍（或各自重跑昂贵的 extract），套件整体 ~32s，重复 I/O 是主要耗时。
 - **方向**：引入共享缓存 fixture（一次读 / 一次 extract，跨测试复用产物或缓冲），削掉重复全量读，缩短套件时长。
+
+## A9 — fixture 缓存无淘汰，`/tmp` 无界增长
+
+- **现状**：`build-fixture.mjs` 的内容寻址缓存（`$TMPDIR/unbun-test-fixtures/<variant>-<hash>/`）只增不删。缓存键 = sha256(本文件源 + Bun 版本 + 变体参数)：每次改 `build-fixture.mjs`（或升 Bun）就换键，旧键目录（每变体 ~94MB round-trip SFX，另有 mini / version-anchor 变体）滞留 `/tmp` 不回收，长期在活跃开发 / 多 worktree 下无界堆积。
+- **方向**：给缓存加淘汰策略——体积上限（LRU 逐出超限旧键）或按 mtime 淘汰（清理超 N 天未命中的键目录），或在 test-run 结束时清理非当前键的目录。注意保留并发安全（多 peer/进程同时命中/构建），淘汰不能删掉别的进程正在用的键。

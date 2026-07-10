@@ -136,8 +136,10 @@ export function buildRoundTripFixture({ outDir, name = 'rt-src' } = {}) {
 if (import.meta.main) buildFixture()
 
 // ──────────────────────────────────────────────────────────────────────────────────────────
-// 共享 fixture 缓存（E8 提速）：把 ~94MB 的 `bun build --compile` SFX **建一次、跨测试文件/跨 test-run
-// 复用**。bun test 每个测试文件是独立进程（模块级缓存不跨文件），故用**文件系统缓存**。
+// 共享 fixture 缓存（E8 提速）：把 ~94MB 的 `bun build --compile` SFX **建一次、跨 test-run / 跨独立
+// invocation / 跨 worktree/peer 复用**（内容寻址键）。注：bun test 实测**单进程**（模块级缓存本可跨
+// 同进程内测试文件），故文件系统缓存的真收益不在进程隔离，而在**跨多次 test-run、跨 CI/本地独立
+// invocation、跨并发 worktree/peer** 复用同一份昂贵 SFX——避免每次冷跑都重付 ~94MB compile。
 //
 // 新鲜性/正确性（绝不缓存出陈旧假绿）：缓存键 = sha256(本文件源 + Bun 版本 + 变体参数) 前 16 hex。
 // SFX 字节完全由「本文件的 entry 源 / 锚 / bun 运行时版本 / 变体参数」决定——三者任一变，键即变 →

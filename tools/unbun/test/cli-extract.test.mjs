@@ -51,13 +51,30 @@ test('extract 写四产物；app.js 可重解析；manifest 字段合理', async
   execFileSync('node', ['--check', appPath])
 }, 30_000) // 真二进制读 257MB + esbuild 美化 19MB + strings + node --check ≈ 5-6s，放宽默认 5s 超时。
 
-test('dispatch：占位子命令不崩溃', () => {
-  // 迭代 cli.mjs 导出的真实占位集 PLACEHOLDER（单一真相源），不硬编码命令字面量：某命令一旦
-  // 实现就从 PLACEHOLDER 删名，本烟测自动同步、不再触发对已实现命令的真·全量重活（读 257MB /
-  // 写盘），也再不用每 task 回来手改本文件。
+test('dispatch：占位子命令 resolves；裸参 / help usage；未知命令 → 非零退出码', async () => {
+  // dispatch 现为 async（split/extract 走并发/子进程）：所有断言真 await 其 Promise。旧版 `expect(() =>
+  // dispatch(...)).not.toThrow()` 空转——async 函数永不同步抛，`.not.toThrow()` 恒真、拦不住任何 rejection。
+  //
+  // 占位守卫：迭代 cli.mjs 导出的真实占位集 PLACEHOLDER（单一真相源）。当前 9 命令全实现、PLACEHOLDER
+  // 为空集 → 此循环体暂不执行；保留它作「未来新增占位命令」的预留守卫——某命令加进 PLACEHOLDER 就自动
+  // 纳入本烟测，某命令实现就从中删名、自动移出，不再硬编码命令字面量、不再每 task 手改本文件。
   for (const c of PLACEHOLDER) {
-    expect(() => dispatch(['bun', 'cli.mjs', c])).not.toThrow()
+    // 占位命令 → dispatch 打「not yet implemented」并 resolves（不抛、不设 exitCode）。
+    await expect(dispatch(['bun', 'cli.mjs', c])).resolves.toBeUndefined()
   }
-  // 裸参（无子命令）→ usage 提示、不崩溃。
-  expect(() => dispatch(['bun', 'cli.mjs'])).not.toThrow()
+
+  // 裸参（无子命令，cmd===undefined）→ 打 usage、resolves、不设 exitCode（default 分支 `cmd &&…` 短路）。
+  await expect(dispatch(['bun', 'cli.mjs'])).resolves.toBeUndefined()
+  // help → 同走 usage 分支但 `cmd!=='help'` 短路 → 不设 exitCode、resolves（正常返回、不当作错误）。
+  await expect(dispatch(['bun', 'cli.mjs', 'help'])).resolves.toBeUndefined()
+
+  // 未知命令 → dispatch 打 usage + `unknown command` 且**设 process.exitCode=1 并 resolves**（不 reject，
+  // 实测行为：default 分支 `process.exitCode = 1`）。真兜断言（非空自证）：删掉该 `process.exitCode = 1`
+  // 行，下面的 `toBe(1)` 即变红。finally 复位、别污染 runner 退出码。
+  try {
+    await expect(dispatch(['bun', 'cli.mjs', 'bogus-cmd'])).resolves.toBeUndefined()
+    expect(process.exitCode).toBe(1)
+  } finally {
+    process.exitCode = 0
+  }
 })
