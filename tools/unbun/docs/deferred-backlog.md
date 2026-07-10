@@ -4,12 +4,13 @@
 
 > 归档策略：这些是 durable 追踪项，故落常驻文档而非 gitignored ledger。做掉一条即从本表移除并回写对应活文档（ARCHITECTURE / CHANGELOG / 该 lib 注释）。
 >
-> **进度**：原表 A1–A9（E1–E8 增强批次：单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 + layout 烟测 / strings·beautify 并行 / fixture 缓存共享；A9：fixture 缓存 mtime 淘汰）**已全部实现合入**，机制已回写 [`ARCHITECTURE.md`](ARCHITECTURE.md)、从本表移除。下面剩两条需用户决策的 perf spike（P4 / P6）。
+> **进度**：原表 A1–A9（E1–E8 增强批次：单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 + layout 烟测 / strings·beautify 并行 / fixture 缓存共享；A9：fixture 缓存 mtime 淘汰）**已全部实现合入**，机制已回写 [`ARCHITECTURE.md`](ARCHITECTURE.md)、从本表移除。两条 perf spike 也已收口：**P4（按需读）已实现**（mmap 主 + pread 回落），**P6（换解析器）已评估**（保 acorn），二者作现状记录保留在下方（含实测结论与未决可选项）。
 
-## P4 — `pread` 定点读替代 257MB 全量常驻（perf spike，需用户决策）
+## P4 — 定点/按需读替代 257MB 全量常驻（perf spike）— **已实现：mmap 主 + pread 回落**
 
-- **现状**：`readBinary` 用 `readFileSync` 把整块 257MB 二进制全读进 Buffer 常驻整个进程生命周期。但各命令真正需要触碰的字节远小于此：`layout` ~0（元数据全在文件末 ~50KB 的 trailer + section 头）、`assets` ~5MB（非入口 blob）、`extract`/`split` ~18MB（入口 blob）；222MB 引擎机器码 + 字节码从不被读到。当前把全量常驻在内存上纯属浪费，对内存吃紧环境（如 WSL、多并行会话）尤甚。
-- **方向**：给 `readBinary` 提供定点读路径——`pread` ELF header + section 头表 + `.bun` 尾窗定位 trailer + blob 各按 `offset`/`length` 各自 `pread`，只把真正要用的段拉进内存，常驻 257MB → 18/5/~0MB（按命令）。收益：内存普适下降，`layout`/`assets` 也顺带提速（省掉读 222MB 无关字节）。风险中：要把现有「整 buf + ELF/graph 全解析」重写成分段 `pread`，且必须保 fail-loud 自证（越界 / magic 校验照旧显式 throw，绝不因分段读而静默回退）。survey 建议 P1（已做=E1 单读贯穿）先行，P4 是其进阶——两者不冲突，P4 是把「单读」进一步收窄成「按需读」。
+- **现状（已解决）**：`readBinary` 曾用 `readFileSync` 把整块 257MB 全读进 Buffer 常驻整个进程。现已改成 **on-demand `BinaryReader`**（commit `dc87011` pread → `4293e0c` mmap 混合）：默认 `Bun.mmap` 零拷贝 Buffer 视图（惰性分页、OS 按需换页），映射运行中可执行文件失败（`ETXTBSY`）时回落到 `pread`（`openSync` + 定点读）。两后端同接口、下游零改。fail-loud 自证全保（ELF magic/ELFCLASS64、strtab 越界、pread 越界硬 throw、close 后用抛 used-after-close）。
+- **实测结论（订正早前乐观估计）**：常驻内存 **~86MB**（`layout` 86 / `extract` 233MB，后者峰值由 esbuild beautify 18MB app 主导）vs 原始全读 **293MB**。**早前「→18/5/~0MB」是误读**：`layout` 仍需 pread `.bun` 尾窗 + 记录 + version 锚需 pread 整个 18MB 入口 blob（位置不定、无法只读头），故落在 ~86MB 而非 ~0。mmap 与 pread 内存**持平**——「不常驻 257MB」的大头收益 pread 与 mmap 都拿到了；mmap 相对 pread 的增量价值是**代码更简**（零拷贝视图、无短读 syscall 循环、无双缓冲），非进一步省内存。
+- **剩余可选项（backlog）**：`extract` 峰值仍由 esbuild beautify 全量物化 18MB app 主导，若要再压需流式/惰性 beautify（独立项，超出 reader 范畴）。
 
 ## P6 — 换 acorn → 更快解析器（split 的不可约 CPU，perf spike）— **已评估：保 acorn**
 
