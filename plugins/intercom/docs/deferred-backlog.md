@@ -4,17 +4,11 @@
 
 ---
 
-## 1. server 自注册与 SessionStart 钩子跨进程并发双认领(per-sid redis 注册哨兵)
+## 1. ✅ 已解决(commit `59e928c`)— per-sid redis 注册哨兵消除跨进程双认领
 
-**背景**:`ensureRegisteredAndProbe`(MCP server 启动自注册,见 [ARCHITECTURE §6](ARCHITECTURE.md))与 SessionStart 钩子若跨进程并发跑 `registerSession`(两进程都在 fresh session 无 self 时),各走 else 分支 `pickAndClaimAlias` 一个**不同**随机别名(`claimIfAbsent`=HSETNX,不同名各自成功),各 `setName` 进同一 names HASH,`writeSelf` 后写赢。结果:该会话 names HASH 合法持有 **2 个别名**、self 指向其一,另一个 `sidForAlias` 仍解析到本 sid——**合法次名、非无主孤儿**。下次 resume 的 `reaffirm` 两名皆己有、version 匹配 → **都保留、不清理**([identity.mjs:93-112](../lib/identity.mjs#L93))。
+**曾经的问题**:`registerSession` 被多进程并发跑同一 sid(MCP server 自注册 `ensureRegisteredAndProbe` vs SessionStart 钩子)时,同进程 single-flight 挡不到跨进程 → 两进程各走 else 分支 `pickAndClaimAlias` 一个**不同**随机别名 → 会话留 **2 个合法次名**(reaffirm 不清、永久占别名池 + 双 presence join)。危害轻微(两名都路由本会话、消息不丢)但不自愈。
 
-**危害**:轻微——两名都路由到本会话、消息不丢、功能正确;仅永久占别名池一格、可能触发两次 presence join。
-
-**为何推迟**:此竞态**与本次 server 自注册正交**——现状 SessionStart 钩子 + 首次「需别名工具」调用的 resolveAlias 自愈**本就可能并发**双认领,server 自注册只升高概率、未引入新性质。`ensureRegisteredAndProbe` 用 `resolveAlias`(先等钩子 2s→自愈复用别名)已把窗口压到最小:目标失败场景(钩子全挂)无钩子并发、零竞态;正常场景钩子几乎总在 2s 内注册、server readSelf 命中复用。且**同进程** single-flight(`inflightRegister` Map)已正确守卫同进程并发,双认领只存在于**跨进程**。
-
-**根治做法**:`registerSession` 开头加 redis 层 per-sid 注册哨兵——`SET register:<sid> NX EX <短>` 抢到才挑名注册,没抢到则短等后 `readSelf` 复用(`withKeyLock` 是**进程内** Map,挡不住跨进程,不能用)。
-
-**测试(与根治捆绑,复审建议)**:随哨兵修复一起补跨进程双认领测试(导出内部 `registerSession` 或用两 store 客户端绕过 single-flight)——「无哨兵=2 名 / 有哨兵=1 名」正好构成 `revert-fix-to-prove-test-non-vacuous` 的 revert-red/fix-green 非空证据。**现在单独 pin「2 名」会被此 follow-up 反churn,故推迟到捆绑时做**。
+**根治**:`registerSession` 开头加 redis per-sid 哨兵 `SET register:<sid> NX EX 10` 串行化——抢到者挑名注册,没抢到者短等 winner 的 `writeSelf`(~2s 预算)后 `readSelf` 复用其别名;哨兵 EX 兜底崩溃、winner finally del。与同进程 single-flight 正交叠加。见 [identity.mjs `registerSession`](../lib/identity.mjs) + ARCHITECTURE §6。**跨进程双认领非空测试**已捆绑落地(`tests/register-sentinel.test.mjs`:并发注册→1 别名;revert 哨兵→2,revert-red/fix-green 成立)。
 
 ---
 

@@ -426,4 +426,4 @@
 - **包装升级 `run.sh`(sh) → `run-js.sh`(bash)**：改用 `bash` + `shopt -s execfail`——`command -v` 命中却 present-but-**unrunnable** 的 runtime（损坏/错架构 ENOEXEC）时,execfail 令失败的 `exec bun` **穿透**到 node 而非杀壳（POSIX sh 无此、会死;实测 sh exit 127 vs bash 落 node），加无入口实参守卫（`exit 0` 防裸 REPL 挂死）+ `set -u`。仓库根 `scripts/canonical-run-js.sh` 为唯一真源,两插件各带 byte-identical 拷贝;`tests/run-js-sync.test.mjs` 比对 canonical（缺失 OR 漂移即红），`tests/run-js.test.mjs` 行为测试覆盖 execfail 穿透 + entry-guard。命名 `run-js.sh` 更达意（选 JS runtime）。
 
 ### 已知 / follow-up
-- server 自注册与 SessionStart 钩子跨进程并发时可能各认领一别名（留 2 合法次名、self 指其一、reaffirm 不清理、消息不丢——良性）。根治（per-sid redis 注册哨兵）+ 跨进程双认领非空测试见 [`docs/deferred-backlog.md`](docs/deferred-backlog.md)。Windows 原生 CC 下 `sh` 包装可用性亦为 backlog。
+- **跨进程双认领已根治（`59e928c`）**：`registerSession` 开头加 redis per-sid 哨兵 `SET register:<sid> NX EX 10`——抢到者挑名注册、没抢到者短等 winner `writeSelf` 后复用其别名（哨兵 EX 兜底崩溃、winner finally del），与同进程 single-flight 正交叠加,杜绝「server 自注册 vs SessionStart 钩子并发各挑一名→会话留 2 合法次名」。`tests/register-sentinel.test.mjs` 并发注册→1 别名（revert 哨兵→2,非空成立）。Windows 原生 CC 下 `bash` 包装可用性仍为 backlog（见 [`docs/deferred-backlog.md`](docs/deferred-backlog.md)）。
