@@ -439,6 +439,13 @@ export class McpCodexManager {
     this.notify?.(formatNudge(payload), { from: "codex", id: payload.handle });
   }
 
+  /** P1: server push carrying the codex BODY (not just a nudge). Same lazy notify seam
+   *  + best-effort posture as _pushNudge. All meta values MUST be strings (CC zod
+   *  record(string,string) — a number would drop the whole frame). */
+  _pushBody(payload) {
+    this.notify?.(formatBody(payload), { from: "codex", id: payload.handle, seq: String(payload.seq ?? "") });
+  }
+
   async start(opts = {}) {
     // Client-supplied handle label: a caller may pre-choose the handle id so it is
     // PREDICTABLE — needed for abort recovery (a driver subagent that dies without
@@ -758,6 +765,12 @@ export function formatNudge(payload = {}) {
     return `[codex nudge] handle=${handle} reason=gate gate=${gate_id}${at} — codex_poll it`;
   }
   return `[codex nudge] handle=${handle} reason=${reason} — codex_poll for the result`;
+}
+
+export function formatBody(payload = {}) {
+  const { handle, text, truncated } = payload;
+  const hint = truncated ? "\n…(truncated, codex_poll for full)" : "";
+  return `[codex ${handle}] ${text ?? ""}${hint}`;
 }
 
 /**
