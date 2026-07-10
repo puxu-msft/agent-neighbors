@@ -75,6 +75,13 @@
 - 机制:`codex_start` 的 `base_instructions`(现成一等参,`tools.mjs:35`/`manager.mjs:790`)约定「想明确对监督 Claude 说话时,该句以 `⟦to-claude⟧` 起头」;`push_filter=tagged` 时 push filter 只推带该标记的 `EVENT.MESSAGE`(`events.mjs:142` `extractText` 取文本判定)。
 - **性质诚实标注**:借用 agentMessage 这条**无向 wire**,定向性靠**软约定**合成——可靠性取决于 codex 遵守 base_instructions(依模型),不是硬结构化工具调用。这是砍掉 relay 硬工具后**唯一**降级点(反思 + 用户已接受此权衡)。fire-and-forget、不阻塞 codex turn(agentMessage 不暂停 turn)。
 - **AC-msg-c**:`push_filter=tagged` + base_instructions 含 sentinel 约定,codex 输出 `⟦to-claude⟧ X` → 只有该条被 push;无标记的 agentMessage 不 push(确定性白盒:合成两条 EVENT.MESSAGE 断言)。
+- **sentinel 匹配须健壮(审计建议)**:用 **trim 后 exact-prefix** 判定,别用可能被 codex 引用该标记时误触发的松散子串/正则。
+- **standing 待验**:真机核一次 agentMessage raw item 是否**真无**任何结构化 metadata/recipient 字段(从协议看是无——agentMessage 是无类型助手文本)。**若未来 codex 给 agentMessage 加了结构化 recipient 字段,应优先于文本 sentinel**(结构化硬字段 > 提示词软约定)。
+
+> **库借力 follow-up(battle-tested-over-hand-rolled 审计 2026-07-11,均条件触发、本轮不做,登记防丢)**:
+> - **`write-file-atomic`**(npm,补 fsync durability):durable registry(§2.1 引的 push-registry §2.2)现用手搓 `temp+rename` 无 fsync。因 registry 是 best-effort cache(内存 Map 权威、resume-miss 已 handled),durability 价值低——**仅当**未来文件升为权威或真机见 torn-file 再引入(届时纳入 vendored 拷贝 + drift-guard)。
+> - **`AbortSignal.timeout()`**(原生零依赖,收敛 promise-timeout 竞速):全仓约 4 处手搓 promise+超时竞速(handle/connection/transport);当前 5 行 idiom 够用,若继续增多再收敛一次。
+> - 审计总判断:v4 已充分践行 battle-tested-over-hand-rolled(砍 relay+crypto-token、复用 codex 原生原语、②复用 intercom 库);其余手搓(ring buffer/游标/watchdog 状态机/sentinel)是语义特化或平凡逻辑,无库能更优。**Redis 属推迟的②(codex 作 intercom peer,复用 codex-broker Redis daemon),非 v4 范围**(ADR-034 零-Redis 拓扑刻意排除;registry 用 Redis 是反简化——指针与 rollout 文件须同 CODEX_HOME 域)。
 
 ### 2.4 四旋钮组合
 
