@@ -26,24 +26,25 @@
 **1. channel push 在「内联直驱 + patched + 已连接」下,视为可靠的主交付通道。** 内联场景要把内容实时送达 main 上下文,就直接 push,这就是主路径。
 **In inline direct-drive on a patched, connected session, channel push is treated as a reliable primary delivery channel.**
 
-**2. 铁律:绝不基于「channel push 可能丢」设计功能或护栏。** 不加「怕丢」的兜底、降级、双投去重、「poll 才是唯一权威」之类护栏。**channel 的可靠性由用户通过 patch 承担并开启,不是设计要防的风险。**
-**Never design features or guardrails around "channel push might drop messages." Channel reliability is the user's responsibility (they always patch); it is not a risk this codebase guards against.**
+**2. 铁律:绝不基于「channel push 可能丢」设计功能或护栏。**(适用面 = Decision 1:内联直驱 + patched + 已连接;孤立引用本条时须回指该前提,勿泛化到未 patched / 非内联场景。)不加「怕丢」的兜底、降级、双投去重、「poll 才是唯一权威」之类护栏。**channel 的可靠性由用户通过 patch 承担并开启,不是设计要防的风险。**
+**Never design features or guardrails around "channel push might drop messages" (within Decision 1's scope: inline direct-drive, patched, connected). Channel reliability is the user's responsibility (they always patch); it is not a risk this codebase guards against.**
 
 **3. poll / ring-buffer / cursor / hook 的定位是「非 push 消费者的存储 + 架构墙兜底」,不是「因 push 会丢的权威兜底」。** 它们服务:(a) 本就不用 push 的消费者(`codex_poll` 直驱、`codex_delegate` 阻塞拉、子代理长轮询、intercom 的 hook 补投);(b) 架构墙(idle 唤醒延迟、子代理路由——push 落顶层子代理收不到);(c) 断连终态边缘与历史补取。端到端系统因这些兜底而是 **at-least-once**,但那**不**改变「push 是主、poll 是辅」的定位。
 
 ## Consequences / 影响
 
 - **codex-subagent** 的 `codex-active-messaging` spec v3 依此:push 带正文直接可靠送达 main;buffer 只为非内联消费者存储,不作「怕丢」兜底;撤回 seq 双投对账。
+- **codex-subagent 活文档对齐(须改)**:`plugins/codex-subagent/docs/ARCHITECTURE.md` §push(约 lines 40-45)现有「push 是 best-effort 加速层」「规避 channel at-most-once 丢失」「CC 自更抹 flag 故 **push 永远是加速层、非可靠通道**」——**最后一句与本 ADR 标题正面冲突**(它把「自更抹 flag 的退化态」当常态,正是 §Context #3 否定的),须按本 ADR 改为「push 是可靠主通道;buffer/poll 服务非内联消费者与路由墙」。由 codex-active-messaging spec v3 的收尾交付物追踪(其 §5「更新 codex ARCHITECTURE/CHANGELOG/ROADMAP 中任何『channel 脆弱/poll 才权威』旧表述」)。
 - **intercom**:channel push 是实时 wake 主通道;hook + cursor 补投是**非 push 消费者/架构墙**兜底(idle 会话、断连边缘),不是「channel 不可靠」的证据。任何「channel 脆弱」措辞按本 ADR 对齐。
-- **旧文对齐**:push+registry spec §2.1/§3、ADR-034 amendment 中「push not the codex body because at-most-once」「poll 才权威」的**动机表述**须更新——不是「因为会丢」,而是「push 是主通道 + buffer 服务非内联消费者」。物理机制(nudge vs body)由 spec v3 另行推翻。
+- **旧文对齐**:push+registry spec §2.1/§3、ADR-034 amendment 的动机表述是「push=nudge、poll=payload、best-effort accelerator NOT a replacement」——本 ADR 澄清该 best-effort 的正确理由不是「channel 会丢」,而是「push 是主通道 + buffer 服务非内联消费者」;物理机制(nudge vs body)由 spec v3 另行推翻。(「poll 才是唯一权威」是 codex-active-messaging **v2** 已撤回的措辞,不挂在这两份文档上。)其配套 [push-registry plan](../../claude-remote-3rd/docs/plans/2026-07-10-codex-subagent-push-registry-plan.md) 同类「at-most-once/sticky-positive 脆弱」表述随 spec 更新一并对齐。
 - **真实残留的「push 到不了」**(与「不可靠」剥离清楚):① 未 patch/未过 allowlist(用户选择,非缺陷);② 断连终态边缘(会话正在退出,投递无意义);③ 子代理路由(一进程一 stdout 绑顶层,架构性,非丢失);④ idle 唤醒延迟(条目已 enqueue、留队列待下轮,是延迟非丢失)。四者都不是稳态内联直驱要防的风险。
 
-## Evidence / 证据(真 bundle 实测,`refs/claude-code-2.1.206/app.pretty.js`)
+## Evidence / 证据(真 bundle 实测,`refs/claude-code-2.1.206/app.pretty.js`;发送端为标准 MCP SDK 行为,以该 bundle 内的 SDK 副本作 oracle——插件 server 跑的是同一份 SDK)
 
-- 传输:`ReadBuffer` 无界拼接绝不丢字节;server `send` 只在流 error(EPIPE)reject。
-- 接收派发 `_onnotification`:无 handler 则静默 `return`(未 patch 的唯一「丢」点,在接收端)。
-- 注册门 `tor`:server 未声明 `capabilities.experimental["claude/channel"]` → skip;声明且过 allowlist → register,连接时自动 `setNotificationHandler` + 恒渲染 `<channel>`。
-- 发送端 `assertNotificationCapability`:switch 无 default、对 `claude/channel` 不 throw → 没 patch 也不 reject,catch 只因断连触发。
+- 传输:`ReadBuffer`(`OAr.append`)无界 `Buffer.concat` 绝不丢字节(注:另有个 32MB 上限的 `wEr` 是**子进程输出**缓冲、与 MCP transport 无关,勿混)。StdioServerTransport `send` **无 reject 路径**(`write()` 返 true 即 resolve、否则等 `drain` resolve)。
+- 接收派发 `_onnotification`:无 handler 则静默 `return`(未 patch 的唯一「丢」点,在接收端 = 压根没投进上下文)。
+- 发送端 `notification()`:先 `if(!this._transport) throw "Not connected"`(同步抛),再 `assertNotificationCapability`——其 switch **无 default 分支、对 `claude/channel` 不 throw**,故没 patch 也不 reject。因此发送端 fire-and-forget 的 `.catch` **只因断连触发**(未连接 / 写入已断的流),与「有没有 patch」零关系。
+- 注册:**两道独立门都须过**才注册 handler——① capability 门 `tor`(server 未声明 `capabilities.experimental["claude/channel"]` → skip;声明 → 可注册);② 独立的 allowlist / `--channels` / dev-flag 门(不在 `tor` 内)。过门后连接时自动 `setNotificationHandler` + 恒渲染 `<channel>`。
 - dev flag `--dangerously-load-development-channels` 在 2.1.206 仍被接受(仅 `.hideHelp()`);用户补丁使能力常驻、与 flag 无关。
 
 ## Status note / 稳定性
