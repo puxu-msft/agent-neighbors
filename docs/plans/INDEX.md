@@ -65,6 +65,7 @@ Implementation plans for the top-level `neighbors` repo, moved in from the autho
 - **zipfs** (Rust FUSE transparent compression): `cheeky-hatching-clock`(+`-handoff`), `imperative-floating-gem`, `peppy-waddling-raven`, `sequential-juggling-leaf`, `shiny-crafting-thimble`, `rosy-puzzling-karp`, `polymorphic-wishing-shell`, `abundant-stargazing-mango`.
 - **nvme-oF / openvmm** (Rust): `deep-tumbling-comet`, `effervescent-swinging-starfish`, `misty-exploring-hejlsberg`, `serene-churning-flute`, `zany-launching-donut`.
 - **electrobun desktop app**: `soft-knitting-emerson`.
+- **`auto-vsc-bridge`** (separate repo `/home/xp/src/auto-vsc-bridge`; "neighbors" is only its vsix publisher, not this repo): `tender-dazzling-rain` (in-window RPC / lockDir / Plane C launcher ROADMAP).
 - **WSL-host monitoring / data-source**: `synchronous-napping-ritchie`(+`-agent-aea4d603a1a6dd940`).
 - **`ghc2api-go`** (separate repo `/home/xp/src/ghc2api-go`): `twinkly-napping-quail`; also the mis-filed `claude-remote-3rd/docs/plans/sprightly-inventing-neumann.md` (route-decision refactor — belongs to that repo, left in place, flagged).
 - **`~/.claude` config repo itself**: `compiled-gathering-aurora` (converge `~/.claude/rules/`), `enumerated-dreaming-biscuit` (add hook/script tests).
