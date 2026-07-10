@@ -17,7 +17,11 @@
 //
 // 产物（均落 test/fixtures/，小、非专有、可入库）：
 //   - `mini`      可打桩 bun SFX（ESM 入口 + 嵌入的 tiny.txt 文件资产 → 填充 Bun.embeddedFiles）
-//   - `tiny.txt`  被嵌入的文件资产（头含 `#!` marker，满足 module-graph 自证的 HEAD_MARKERS）
+//   - `tiny.txt`  被嵌入的文件资产（头是 `/*!` 法律注释 banner，**故意非 JS/ELF marker**——
+//                 file-loader 资产内容任意，module-graph 的 loader-aware 自证对 file 类**跳过** head sniff，
+//                 只靠结构不变式兜；此 fixture 遂成 loader-aware 的活见证：若自证误对 file 类做 head
+//                 sniff，凡用 `mini` 的测试都会 fail-loud 报「no marker」。复刻真 claude 2.1.206 起
+//                 新增的 chart.umd.min.js（Chart.js，file loader，头同为 `/*!`）场景。
 // entry.js 由本脚本即时生成到临时目录（本脚本是其唯一真相源），不入库。
 
 import { mkdtempSync, writeFileSync, copyFileSync, rmSync, readFileSync, existsSync, mkdirSync, renameSync, readdirSync, statSync, utimesSync } from 'node:fs'
@@ -34,9 +38,12 @@ if (FIXTURE_ANCHOR.length < CC_PAYLOAD.length) {
   throw new Error(`FIXTURE_ANCHOR (${FIXTURE_ANCHOR.length}) shorter than CC_PAYLOAD (${CC_PAYLOAD.length}); cannot keep equal length`)
 }
 
-// tiny.txt 内容：首字节 `#!` → 命中 module-graph 自证 HEAD_MARKERS（否则 parseModuleGraph 会对
-// 该资产 blob 头无 marker 而 fail-loud）。是真·文件资产，会进 Bun.embeddedFiles。
-export const TINY_TXT = '#!unbun-fixture\nhello embedded asset payload\n'
+// tiny.txt 内容：头是 `/*!` 法律注释 banner——**故意非** module-graph 自证的 JS/ELF marker。
+// tiny.txt 是 file-loader 资产（Bun Loader enum 5），loader-aware 自证对 file 类**跳过** head sniff
+// （内容任意，正确性靠结构不变式），故此 fixture 是「file 资产头非白名单也不该 throw」的活见证——
+// 复刻真 claude 2.1.206 的 chart.umd.min.js（Chart.js，file loader，头同为 `/*!`）。是真·文件资产，
+// 会进 Bun.embeddedFiles。
+export const TINY_TXT = '/*! unbun-fixture legal-comment banner — file-loader asset, arbitrary head */\nhello embedded asset payload\n'
 
 // double-magic 消歧 fixture（Task 4.3）用的注入哨兵：正文里嵌一个**字面量** `---- Bun! ----`，
 // 前后包 DECOY 边界词以便测试反向定位「这是我们注入的假 magic、非真 trailer」。

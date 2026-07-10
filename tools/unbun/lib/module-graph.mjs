@@ -7,7 +7,7 @@
 // 字节级布局权威见 tools/unbun/docs/FINDINGS-phase0.md（Task 0.2 已逆向确证、跨
 // 195/201/205 三版核验）。此处只固化两个实证结构常量：sizeof(Offsets)=32、记录
 // =52 字节。二者未来 Bun 版本可能变，故解码后 **fail-loud 自证**（名含 $bunfs +
-// contents 头字节白名单 + 边界不变式），自证失败即显式 throw，绝不静默产坏切片。
+// contents 头字节按 loader 分类 sniff + 边界不变式），自证失败即显式 throw，绝不静默产坏切片。
 //
 // P4：全程走 BinaryReader 的按需 pread（reader.slice/u32/toString/lastIndexOf），**从不**把整块
 // 二进制读进内存。trailer 恒在 .bun 尾，只 pread 一个宽裕尾窗搜 magic；Offsets 头/记录数组各 pread
@@ -30,13 +30,25 @@ const LOADER = {
   5: 'file', 6: 'json', 7: 'toml', 8: 'wasm', 9: 'napi', 10: 'napi/node',
 }
 
-// contents 头字节白名单（latin1，取每个 blob 前 64 字节判存在）。
-// cli.js/*.js 走 `@bun-cjs`（在首行注释里，非 byte0）；.node 是 `\x7fELF`（byte0）；
-// mermaid 这类 file-loader 资产是 `"use strict"`；脚本资产可能是 `#!`。
-// `// @bun` 是 bun `--compile` 通用 bundle banner——claude 的入口是**预打包 CJS**（含 `@bun-cjs`），
-// 而一个直接 `bun build --compile` 的 ESM 入口（如自建 fixture）头是 `// @bun\n…`，无 `@bun-cjs`；
-// 收录该 banner 使解析对任意 bun SFX 通用（版本/构建无关），不只认 claude 那种预打包形态。
-const HEAD_MARKERS = ['// @bun', '@bun-cjs', '\x7fELF', '"use strict"', '#!']
+// contents 头字节 sniff：**按 loader 分类**（latin1，取每个 blob 前 64 字节判存在）。
+// 这是**冗余末端 sniff**——真正钉死切片的是下面的**结构不变式**（graph_base+cOff 的 offset 数学、
+// 边界无重叠、末 blob 贴记录数组）。head sniff 只在「头类型已知」时有附加意义，故按 loader 分类：
+//
+//   • js 族（jsx/js/ts/tsx）+ 入口 blob：头**必**含 JS 类 marker。cli.js/*.js 走 `@bun-cjs`
+//     （在首行注释里，非 byte0）；`// @bun` 是 bun `--compile` 通用 bundle banner——claude 的入口是
+//     **预打包 CJS**（含 `@bun-cjs`），而一个直接 `bun build --compile` 的 ESM 入口（如自建 fixture）
+//     头是 `// @bun\n…`（无 `@bun-cjs`）；收录该 banner 使解析对任意 bun SFX 通用（版本/构建无关）。
+//     入口本体恒是 JS bundle → 无论其 loader 字节读成什么都强制此检查（多一道守卫）。
+//   • napi（napi/napi.node）：头**必** `\x7fELF`（byte0）。
+//   • file/json/css/toml/wasm/其它「任意-内容」loader（如 5=file）：**跳过** head sniff——
+//     file-loader 资产内容任意（mermaid 头是 `"use strict"`、chart.umd.min.js 头是 `/*!` 法律 banner、
+//     下个新内嵌 file 资产可能又是别的甚至非 JS 文件），用 JS/ELF 头字节 sniff 它天然脆弱、每加一个新
+//     file 资产就误报一次。这类 blob 的正确性仍由**结构不变式**（offset 落在文件内、边界无重叠、
+//     name 是 `$bunfs` 路径）照旧强制兜住——head sniff 对它们既无意义也不该做。
+const JS_HEAD_MARKERS = ['// @bun', '@bun-cjs', '"use strict"', '#!']
+const NAPI_HEAD_MARKER = '\x7fELF'
+const JS_LOADERS = new Set(['jsx', 'js', 'ts', 'tsx']) // Bun Loader enum 0/1/2/3
+const NAPI_LOADERS = new Set(['napi', 'napi/node']) // Bun Loader enum 9/10
 
 // preRead（可选）：上游若已 readBinary(bin) 过，把 **reader** 透传进来复用，避免重复 openSync + 重复
 // pread（活 claude 257MB）。未传则照旧自开 reader（保持既有单参调用不变、向后兼容），并在返回前 close
@@ -143,15 +155,26 @@ function decodeRecords(reader, trailerOffset, bun) {
   }
 
   // ── fail-loud 自证：结构常量若被未来 Bun 改动，坏切片会在此暴露、显式报错 ────────
-  // (1) 每条：name 可打印且含 "$bunfs"；contents 头 64 字节含白名单 marker（逐 blob 小 pread）。
+  // (1) 每条：name 可打印且含 "$bunfs"；contents 头 64 字节按 loader 分类 sniff（js/入口→JS marker、
+  //     napi→ELF、file 等任意-内容 loader→跳过 head sniff，靠下面的结构不变式兜）。逐 blob 小 pread。
   for (const b of blobs) {
     if (!/^[\x20-\x7e]+$/.test(b.name) || !b.name.includes('$bunfs')) {
       throw new Error(`decodeRecords self-check: blob name not a printable $bunfs path: ${JSON.stringify(b.name.slice(0, 80))}`)
     }
-    const head = reader.toString('latin1', b.offset, b.offset + Math.min(b.length, 64))
-    if (!HEAD_MARKERS.some((m) => head.includes(m))) {
-      throw new Error(`decodeRecords self-check: blob "${b.name}" head has no known marker (${JSON.stringify(head.slice(0, 48))})`)
+    if (JS_LOADERS.has(b.loader) || b.isEntry) {
+      // 入口/JS bundle 确实该有这些头——这个检查有意义、保留（入口无论 loader 字节如何都强制）。
+      const head = reader.toString('latin1', b.offset, b.offset + Math.min(b.length, 64))
+      if (!JS_HEAD_MARKERS.some((m) => head.includes(m))) {
+        throw new Error(`decodeRecords self-check: js/entry blob "${b.name}" head has no JS marker (${JSON.stringify(head.slice(0, 48))})`)
+      }
+    } else if (NAPI_LOADERS.has(b.loader)) {
+      const head = reader.toString('latin1', b.offset, b.offset + Math.min(b.length, 64))
+      if (!head.includes(NAPI_HEAD_MARKER)) {
+        throw new Error(`decodeRecords self-check: napi blob "${b.name}" head is not ELF (${JSON.stringify(head.slice(0, 48))})`)
+      }
     }
+    // else：file/json/css/toml/wasm/未知 loader —— 内容任意，**不做** head sniff（见上方注释）。
+    // 其正确性由下面的结构不变式（边界无重叠 + 末 blob 贴记录数组 + offset 越界守卫）照旧强制。
   }
   // (2) 边界不变式：按 offset 排序后相邻 blob 无重叠；全部 blob 位于记录数组之前
   //     （末 blob 结束贴到记录数组起点，205 实测差 1）。二者一起把 length 钉死。

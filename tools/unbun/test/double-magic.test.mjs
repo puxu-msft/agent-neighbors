@@ -120,7 +120,8 @@ test('parseModuleGraph picks the REAL trailer (lastIndexOf), not the injected de
   // 真 claude 入口是预打包 `@bun-cjs` CJS wrapper → script。按 banner 选，整块可解析 = 长度正确。
   const sourceType = entryHead.includes('@bun-cjs') ? 'script' : 'module'
   expect(() => Parser.parse(slice(entry).toString('utf8'), { ecmaVersion: 'latest', sourceType })).not.toThrow()
-  // 至少一个资产 blob（tiny.txt）合法：头含 `#!` marker（module-graph 自证已保证，此处显式复核）。
+  // 至少一个资产 blob（tiny.txt，file loader）：头是 `/*!`（**非** JS/ELF marker）——loader-aware
+  // 自证对 file 类跳过 head sniff，此处只复核头非空（切片长度正确、blob 确实切出来了）。
   const assets = blobs.filter((b) => !b.isEntry)
   expect(assets.length).toBeGreaterThanOrEqual(1)
   for (const a of assets) {

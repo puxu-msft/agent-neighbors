@@ -145,9 +145,17 @@ decodeGraph(buf, trailerStart):
     name     = str(graph_base + u32(r+0),  u32(r+4))
     contents = slice(graph_base + u32(r+8), u32(r+12))               # 权威长度
     loader   = LOADER[buf[r+49]]                                     # js=1/file=5/napi=10
-  # 自证：每条 name 可打印且含 "$bunfs"；contents 头 ∈ {// @bun, @bun-cjs, \x7fELF, "use strict", #!}
-  #   （`// @bun` 是 bun --compile 对 ESM 入口发的通用 bundle banner；claude 预打包 CJS 用 `@bun-cjs`。
-  #    收录 `// @bun` 使解析对任意 bun SFX 通用，不只认 claude 那种预打包形态。）
+  # 自证（**按 loader 分类** head sniff——head sniff 是冗余末端，真守卫是结构不变式）：
+  #   每条 name 可打印且含 "$bunfs"（对所有 blob）；然后按 loader 分头字节检查：
+  #     · js 族（jsx/js/ts/tsx）+ 入口 blob：头 ∈ {// @bun, @bun-cjs, "use strict", #!}
+  #       （`// @bun` 是 bun --compile 对 ESM 入口发的通用 bundle banner；claude 预打包 CJS 用 `@bun-cjs`。
+  #        收录 `// @bun` 使解析对任意 bun SFX 通用，不只认 claude 那种预打包形态。）
+  #     · napi（9/10）：头 == \x7fELF
+  #     · file/json/css/toml/wasm/未知 loader：**跳过** head sniff——这类资产内容任意（mermaid 头
+  #       `"use strict"`、chart.umd.min.js 头 `/*!` 法律 banner、下个新 file 资产又可能是别的），
+  #       用 JS/ELF 头 sniff 天然脆弱、每加一个新内嵌 file 资产就误报一次。其正确性仍由**结构不变式**
+  #       （offset 落在文件内、边界无重叠、末 blob 贴记录数组、name 是 `$bunfs` 路径）照旧强制兜。
+  # 结构不变式（对**所有** blob 照旧）：graph_base/offset 越界守卫 + 边界无重叠 + 末 blob 贴记录数组。
   # 若自证失败（未来版本改布局）→ 报错停下，别静默产出错误切片
 ```
 
@@ -155,6 +163,7 @@ decodeGraph(buf, trailerStart):
 1. `Offsets` 尾部 12 字节（`-12/-8/-4`）语义未完全确证 → 解码不读取，仅用 `byte_count`+`modules_ptr`+`entry_point_id`。
 2. 记录 aux 字段 `[24..44]` 语义未完全确证（入口专属、指向零填充/重复名）→ 抽取不依赖，仅切 `name`+`contents`。
 3. loader `byte[48]`/`byte[51]` 标志位未逐位确证 → 分类只用 `byte[49]`（Loader enum）。
-4. `sizeof(Offsets)=32`、记录 `=52 字节` 在 195/201/205 稳定，但**未来 Bun 版本可能改** → 解码器**必须带自证断言**（名可打印 + 头字节白名单），失败即显式报错、不静默产坏切片。
+4. `sizeof(Offsets)=32`、记录 `=52 字节` 在 195/201/205/206 稳定，但**未来 Bun 版本可能改** → 解码器**必须带自证断言**。自证的 head 字节检查**按 loader 分类**：js 族 + 入口要求 JS 类 marker、napi 要求 ELF、**file/json/其它任意-内容 loader 跳过 head sniff**（内容任意，靠结构不变式兜）。结构不变式（graph_base/offset 越界 + 边界无重叠 + 末 blob 贴记录数组）对**所有** blob 照旧强制，是真正钉死切片的守卫；head sniff 只是冗余末端。失败即显式报错、不静默产坏切片。
+   > **2.1.206 起新增内嵌资产 `chart.umd.min.js`（Chart.js v4.5.1，file loader，头 `/*!` 法律注释 banner）** → 记录数 N=7（205 为 6、201/195 为 5）。`/*!` 不是 JS/ELF marker——正是它触发了旧「所有 blob 都查 head 白名单」的误报，实证了 **file-loader 资产头任意、head sniff 必须按 loader 分类**（file 类跳过、靠结构不变式）。
 5. version 锚为 Claude 专属；通用 SFX best-effort + 文件名回落。
 6. 无内嵌 sourcemap → 真名还原 best-effort。
