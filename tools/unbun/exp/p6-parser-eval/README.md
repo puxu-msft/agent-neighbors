@@ -2,16 +2,23 @@
 
 `split` 的绝对主导耗时是 `splitModules` 用 acorn 全解析 19MB app 源（~3s），也是测试套件 ~29s 的真凶。本 spike 评估用更快的解析器（`Bun.Transpiler` / `oxc-parser` / `@swc/core`）替代 acorn 拿模块边界。
 
-**结论：没有可行候选更快——保 acorn。** 反直觉的根因见下。
+**结论：没有可行候选更快——保 acorn。** 真正理由不是「纯 JS 永胜 Rust」，而是两条对本工具的硬约束：oxc 默认 eager 路端到端比 acorn 更慢（访问 `.program` 触发整棵 ESTree 物化），而唯一能绕开它的 lazy/raw-transfer 剪枝路**在 Bun 上直接抛错不可用**、且即便在 node 上也暴露 native 非 ESTree AST（要重写整个识别层）。详见下。
 
 ## 复现
 
 ```bash
 bun dump-app.mjs      # 抽真 claude SFX 的入口 app → /tmp/unbun-app.js（19.2MB）
-bun eval.mjs          # 只跑 acorn 基线
-bun add oxc-parser    # （故意不加进项目 deps）
-bun eval.mjs          # 再跑：acorn vs oxc 的 byte-identical + 端到端测时
+bun eval.mjs          # 只跑 acorn 基线（oxc 未装则优雅跳过）
 ```
+
+要跑 oxc 对比数字，**别在本目录直接 `bun add oxc-parser`**——那会把 oxc 写进项目 `package.json`/`bun.lock`（评估结论是不换、故意保持项目 deps 无 oxc）。在**隔离临时目录**装了再跑，或用 `bun --no-install` / `bun add --no-save`：
+
+```bash
+mkdir -p /tmp/oxc-eval && cd /tmp/oxc-eval && bun add oxc-parser
+cp /home/xp/src/neighbors/tools/unbun/exp/p6-parser-eval/eval.mjs .   # acorn 经父级 node_modules 解析
+bun eval.mjs
+```
+
 
 ## 各候选评估（真 claude 2.1.205，app=19.2MB，Bun 1.3.14）
 
@@ -28,22 +35,28 @@ bun eval.mjs          # 再跑：acorn vs oxc 的 byte-identical + 端到端测�
 
 **1. oxc 的 AST 与 acorn 逐模块字节完全一致（0 mismatch / 6183 模块）。** 正确性无虞：同样识别到 6183 模块、同样两族 helper（esm=`b`/cjs=`K`），每个 declarator 的 `start`/`end` 逐字节相等，oxc 切出的模块能被 acorn 独立重解析。唯一 AST 差异是 oxc 默认 `preserveParens:true`（外层裸 `(function…)` 被包成 `ParenthesizedExpression` 节点，acorn 直接透明），`unwrap` 多认一层即可。
 
-**2. 但 oxc 端到端更慢（~4.5s vs ~3s），根因是 napi 边界的惰性 AST 物化税。** 逐段测时（见 `localize` 过程）：
+**2. oxc 默认（eager）路端到端更慢（~4.5s vs ~3s），根因是访问 `.program` 触发的整棵 ESTree eager 物化。** 逐段插桩测时（Bun 1.3.14）：
 
-- `oxc.parseSync(...)` **返回**：~0.9–1.2s（Rust 解析真的快）——但这是**惰性**的，AST 尚未物化进 JS。
-- **触碰外层 body 那个 30204 元素的顶层语句数组**（split 必做）：**~3.5–4.6s**——把这个大扁平数组经 napi 边界物化成 JS 对象是全部成本所在。
-- 之后遍历、读 `.start/.end`：~30ms（物化后极廉价）。
+- `oxc.parseSync(...)` **返回**：~0.8–1.1s（Rust 解析真的快，此时 AST 尚未物化进 JS）。
+- **访问 `result.program`**：**~3.3s**——这一步一次性 **eager 反序列化整棵 ESTree**（含数百万个深层 module body 节点，不是「触碰某个数组」），是全部成本所在。
+- 之后触碰顶层 30204 元素语句数组 + 读 split 需要的浅层字段（`start`/`end`/`id.name`/callee/arity）：合计仅 **~23–45ms**（物化后极廉价）。
 - 换 `range:false`（默认）省下 ~1s（不建 `range` 字段），仍 ~4.5s。
-- 换 raw-transfer `Visitor` 全树走查：~4.1s（它会下钻全部 74075 var-decl / 281937 call，更不划算）。
+- 用标准（非 raw-transfer）`Visitor` 走查已 eager 物化的 `.program`：~4.1s（含那 ~3.3s eager 物化 + 全树走查；**这不是 raw-transfer**，见发现 3）。
 
-**3. 这是「Rust 解析器 via napi」对本工作负载的普适劣势，不是 oxc 的偶然。** acorn 是**纯 JS**：一趟 ~3s 解析**当场产出原生 JS 对象**，零跨边界成本。Rust 解析器（oxc/swc）Rust 端解析快（~1s），但 split 必须在 **JS 侧消费** AST——把 19MB 单文件的 AST（至少 30204 顶层节点，深走则数百万）经 napi 边界物化/走查进 JS 才是瓶颈，~3.5–4.5s，净额 **~1.5–2x 慢于 acorn**。**对「大单文件 + 需在 JS 侧消费整棵 AST」这类负载，纯 JS 解析器胜过 Rust-via-napi，因为瓶颈是 AST 桥接而非裸解析。**
+**3. 唯一能绕开 eager 全量物化的 lazy/raw-transfer 剪枝路——`experimentalLazy`/`experimentalRawTransfer`/`experimentalGetLazyVisitor`——在 Bun 上根本不可用（直接抛错）。** 实测 Bun 1.3.14：`oxc.rawTransferSupported() === false`，上述三个入口一调即抛：
+
+  > `experimentalRawTransfer` and `experimentalLazy` options are not supported on 32-bit or big-endian systems, versions of NodeJS prior to v22.0.0, versions of Deno prior to v2.0.0, or **other runtimes**
+
+  Bun 属「other runtimes」。而 unbun 是 **Bun 运行时**的工具——这条路对它是死的。（注：split 其实**只需顶层骨架、从不消费 module body**，故「必须在 JS 侧消费整棵 AST」这个前提对 split 并不成立；理论上剪枝 lazy 走查能只碰顶层——但那条路在 Bun 上不可用，见下。）
+
+**4. 即便在 node 上 lazy 路可用（快），它暴露的是 oxc 原生 AST（非 ESTree），采用 = 按另一套 schema 重写 split 整个识别层。** 实测 node v24.16.0（`rawTransferSupported() === true`）：`parseSync({experimentalLazy:true})` 返回 ~0.66s、lazy 顶层遍历 ~4–47ms（确实快）——但拿到的外层函数节点是 oxc **native** 形状而非 ESTree：`params.type === 'FormalParameters'`（不是数组）、首参在 `.items[0].pattern.name`（不是 `.params[0].name`）、body/语句容器键也与 ESTree 不同。split 的识别层（`unwrap`/`findOuter`/`discover`/切模块）全按 ESTree 形状写；改用 native lazy schema = 把整层按另一套 AST 重写，远超「换个解析器」的范畴，且徒增一条 Bun-不可用的运行时依赖。
 
 ## 未采纳选项及原因（record-not-adopted）
 
 - **`Bun.Transpiler.scan`**：唯一「零加载成本、~1s」的候选，但只吐 imports/exports，拿不到顶层 var-decl 结构与字节区间——**能力不足**，无法切模块。
-- **`oxc-parser`**：AST 正确、byte-identical，但端到端更慢（napi 物化税）——**换了会让 split 更慢**，违背 spike 目标。
+- **`oxc-parser`（默认 eager 路）**：AST 正确、byte-identical，但访问 `.program` 触发整棵 ESTree eager 物化 ~3.3s，端到端 ~4.5s > acorn ~3s——**换了会让 split 更慢**，违背 spike 目标。
+- **`oxc-parser`（lazy/raw-transfer 剪枝路）**：本可只碰顶层、绕开 eager 物化，但 ① **在 Bun 上直接抛错不可用**（unbun 是 Bun 工具）；② 即便在 node 上也暴露 native 非 ESTree AST，采用要重写整个识别层——**双重不可行**。
 - **`@swc/core`**：19MB 文件 Rust 端 panic + serde-JSON 全量 AST 物化更重——**不可行**。
-- **hybrid（oxc 快解析 + 只取顶层）**：仍绕不开 30204 节点数组物化（~3.5s）——无 <acorn 的 oxc 路径。
 
 ## 顺带记录的未决风险（若将来仍想换）
 
