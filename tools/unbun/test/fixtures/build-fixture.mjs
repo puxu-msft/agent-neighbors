@@ -20,8 +20,9 @@
 //   - `tiny.txt`  被嵌入的文件资产（头含 `#!` marker，满足 module-graph 自证的 HEAD_MARKERS）
 // entry.js 由本脚本即时生成到临时目录（本脚本是其唯一真相源），不入库。
 
-import { mkdtempSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, copyFileSync, rmSync, readFileSync, existsSync, mkdirSync, renameSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -102,11 +103,15 @@ export function buildFixture({ outDir, doubleMagic = false, name } = {}) {
 // 会失败（这正是「app.js 直接引用外部资产/原生路径」局限的缩影）。故 round-trip fixture 走**零外部
 // 依赖**的 entry：只做一次真计算并 console.log 一个确定性 marker。返回 { binPath, expected }
 // （expected = 期望 stdout，已 trim）。产物默认 gitignored（见 fixtures/.gitignore 的 rt-src）。
+// round-trip fixture 的期望 stdout（已 trim）——被 buildRoundTripFixture 与 cachedRoundTripFixture 共用
+// 的单一真相源；须与 entry 的 `console.log('unbun-roundtrip value=' + 6*7)` 结果保持一致。
+export const ROUNDTRIP_EXPECTED = 'unbun-roundtrip value=42'
+
 export function buildRoundTripFixture({ outDir, name = 'rt-src' } = {}) {
   const here = dirname(fileURLToPath(import.meta.url))
   outDir = outDir || here
   const binPath = join(outDir, name)
-  const expected = 'unbun-roundtrip value=42'
+  const expected = ROUNDTRIP_EXPECTED
   // 真计算（6*7=42）落进 marker：证明的是「源码语义」经 extract→rebuild 存活，而非常量透传。
   const src = [
     '// plain round-trip fixture entry（无资产 / 无原生依赖 → 可无损 extract→rebuild→run）',
@@ -129,6 +134,79 @@ export function buildRoundTripFixture({ outDir, name = 'rt-src' } = {}) {
 }
 
 if (import.meta.main) buildFixture()
+
+// ──────────────────────────────────────────────────────────────────────────────────────────
+// 共享 fixture 缓存（E8 提速）：把 ~94MB 的 `bun build --compile` SFX **建一次、跨测试文件/跨 test-run
+// 复用**。bun test 每个测试文件是独立进程（模块级缓存不跨文件），故用**文件系统缓存**。
+//
+// 新鲜性/正确性（绝不缓存出陈旧假绿）：缓存键 = sha256(本文件源 + Bun 版本 + 变体参数) 前 16 hex。
+// SFX 字节完全由「本文件的 entry 源 / 锚 / bun 运行时版本 / 变体参数」决定——三者任一变，键即变 →
+// 自动重建，绝不复用旧 SFX。关键：**fixture 字节与被测 lib 代码（extract/module-graph/split/diff/
+// naming/layout/hook）完全正交**（建 fixture 只用外部 `bun build --compile`，不经这些 lib）——故本缓存
+// **不可能掩盖 lib 回归**：revert 任一被测源不改 fixture 键、测试照样对真 fixture 真跑 → 该红照红。
+//
+// 并发安全：每个缓存项落自己的 keyed 目录（binary 保留自然名，故 basename 语义不变）。构建先落临时
+// 目录、再**原子 rename** 整目录进缓存位；若竞态中被别的进程抢先建好（rename 撞 ENOTEMPTY）→ 用赢家的。
+const CACHE_ROOT = join(tmpdir(), 'unbun-test-fixtures')
+const SELF_SRC = readFileSync(fileURLToPath(import.meta.url))
+const BUN_VERSION = typeof Bun !== 'undefined' ? Bun.version : process.version
+
+function fixtureKey(variant, params) {
+  const h = createHash('sha256')
+  h.update(SELF_SRC)
+  h.update(`\0${BUN_VERSION}\0${variant}\0${JSON.stringify(params)}`)
+  return `${variant}-${h.digest('hex').slice(0, 16)}`
+}
+
+// 通用缓存包装：binName = 缓存目录内二进制的自然名（保 basename 语义）；builder(work) 把 fixture 建到
+// work 目录（产出 work/<binName>）。命中即复用；未命中则建到临时目录再原子 rename 进 keyed 缓存目录。
+function withCachedDir(variant, params, binName, builder) {
+  mkdirSync(CACHE_ROOT, { recursive: true })
+  const finalDir = join(CACHE_ROOT, fixtureKey(variant, params))
+  const finalBin = join(finalDir, binName)
+  if (existsSync(finalBin)) return finalBin // 新鲜命中：直接复用
+  const work = mkdtempSync(join(CACHE_ROOT, '.build-'))
+  try {
+    builder(work)
+    if (!existsSync(join(work, binName))) {
+      throw new Error(`cachedFixture: builder did not produce ${binName} in ${work}`)
+    }
+    try {
+      renameSync(work, finalDir) // 原子上架（同一文件系统）
+    } catch (e) {
+      // 竞态：别的进程先建好了（finalDir 非空 → ENOTEMPTY）→ 用赢家的；否则是真错、抛。
+      if (!existsSync(finalBin)) throw e
+      rmSync(work, { recursive: true, force: true })
+    }
+    return finalBin
+  } catch (e) {
+    rmSync(work, { recursive: true, force: true })
+    throw e
+  }
+}
+
+// cachedMiniFixture — 缓存版 buildFixture（plain 或 doubleMagic 变体）。返回 { miniPath }。
+export function cachedMiniFixture({ doubleMagic = false } = {}) {
+  const binName = doubleMagic ? 'mini-doublemagic' : 'mini'
+  const miniPath = withCachedDir(binName, { doubleMagic }, binName, (work) =>
+    buildFixture({ outDir: work, doubleMagic }))
+  return { miniPath }
+}
+
+// cachedRoundTripFixture — 缓存版 buildRoundTripFixture。返回 { binPath, expected }。
+export function cachedRoundTripFixture() {
+  const binPath = withCachedDir('rt-src', {}, 'rt-src', (work) =>
+    buildRoundTripFixture({ outDir: work }))
+  return { binPath, expected: ROUNDTRIP_EXPECTED }
+}
+
+// cachedVersionAnchorFixture — 缓存版 buildVersionAnchorFixture。返回 { binPath, version }。
+// binary 保留自然名（默认 `renamed-copy`）→ basename≠version 语义在缓存路径下仍成立。
+export function cachedVersionAnchorFixture({ name = 'renamed-copy', version = '9.9.9' } = {}) {
+  const binPath = withCachedDir('version-anchor', { name, version }, name, (work) =>
+    buildVersionAnchorFixture({ outDir: work, name, version }))
+  return { binPath, version }
+}
 
 // buildVersionAnchorFixture — 造一个**含 claude version 锚**的小 bun --compile SFX，产物文件名可任意
 // （默认 basename≠version），专供 E3 = A4 的 outdir 命名一致性测试：证明 extract/assets/layout 都从

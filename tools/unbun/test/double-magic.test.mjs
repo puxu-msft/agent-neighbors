@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { Parser } from 'acorn'
 import { readBinary } from '../lib/bun-binary.mjs'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
-import { buildFixture, DECOY_MAGIC_SENTINEL } from './fixtures/build-fixture.mjs'
+import { cachedMiniFixture, DECOY_MAGIC_SENTINEL } from './fixtures/build-fixture.mjs'
 
 // 独立 oracle：magic 常量在此重述（不 import module-graph 的私有 MAGIC），作为独立判据。
 const MAGIC = Buffer.from('---- Bun! ----')
@@ -50,10 +50,9 @@ function countOccurrences(buf, needle, start, end) {
   return n
 }
 
-let mini // 含注入 magic 的 fixture 路径（临时目录、gitignored/即时）
+let mini // 含注入 magic 的 fixture 路径（共享 FS 缓存、跨 test-run 复用）
 beforeAll(() => {
-  const out = tmp('unbun-doublemagic-build-')
-  mini = buildFixture({ outDir: out, doubleMagic: true }).miniPath
+  mini = cachedMiniFixture({ doubleMagic: true }).miniPath
 })
 
 test('injected literal magic lands in .bun window before the real trailer (≥2 occurrences)', () => {

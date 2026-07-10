@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runExtract, runRebuild, dispatch } from '../cli.mjs'
-import { buildRoundTripFixture } from './fixtures/build-fixture.mjs'
+import { cachedRoundTripFixture } from './fixtures/build-fixture.mjs'
 
 const created = []
 function tmp(prefix) {
@@ -29,8 +29,8 @@ afterAll(() => {
 
 test('ROUND-TRIP: build→extract→rebuild→run 输出无损（extract 切对了 app bundle）', async () => {
   const d = tmp('unbun-rt-')
-  // 1) 造源 SFX A（纯 app entry，无资产 / 无外部原生依赖 → 可无损 round-trip）
-  const { binPath: A, expected } = buildRoundTripFixture({ outDir: d })
+  // 1) 造源 SFX A（纯 app entry，无资产 / 无外部原生依赖 → 可无损 round-trip）——共享缓存复用（建一次）。
+  const { binPath: A, expected } = cachedRoundTripFixture()
   const aOut = execFileSync(A, { encoding: 'utf8' }).trim()
   expect(aOut).toBe(expected) // sanity：源二进制输出符合预期
 
@@ -56,7 +56,7 @@ test('ROUND-TRIP: build→extract→rebuild→run 输出无损（extract 切对�
 
 test('rebuild 输入解析：吃 appdir（自动补 app.js）与缺省 out=<appdir>/rebuilt', async () => {
   const d = tmp('unbun-rt2-')
-  const { binPath: A, expected } = buildRoundTripFixture({ outDir: d })
+  const { binPath: A, expected } = cachedRoundTripFixture()
   const { outdir } = await runExtract({ bin: A, outdir: join(d, 'out') })
 
   // 吃目录 → 自动补 <dir>/app.js；缺省 out → <appdir>/rebuilt。

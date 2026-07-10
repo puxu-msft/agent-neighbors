@@ -19,13 +19,13 @@ import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { extractApp } from '../lib/extract.mjs'
 import { computeLayout } from '../lib/layout.mjs'
 import { runAssets } from '../cli.mjs'
-import { buildFixture } from './fixtures/build-fixture.mjs'
+import { cachedMiniFixture } from './fixtures/build-fixture.mjs'
 
 const tmp = (p) => mkdtempSync(join(tmpdir(), p))
 
-let mini // 真 bun --compile SFX（临时目录、即时构建）
+let mini // 真 bun --compile SFX（共享 FS 缓存、跨文件复用）
 beforeAll(() => {
-  mini = buildFixture({ outDir: tmp('unbun-readonce-build-') }).miniPath
+  mini = cachedMiniFixture().miniPath
 })
 
 // 计数辅助：spy fs.readFileSync，只数「以 path 为第一参」的读（滤掉 buildFixture / esbuild 等无关读）。

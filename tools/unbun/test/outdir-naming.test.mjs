@@ -14,26 +14,14 @@
 //      `claude-code-9.9.9`（**非** `claude-code-renamed-copy`）。改前 assets/layout 用 basename 会命
 //      `claude-code-renamed-copy` → 与 extract 分裂；此例正是暴露改前分歧的判别式（basename==version
 //      的活二进制掩盖不了它）。
-import { test, expect, beforeAll, afterAll } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, basename } from 'node:path'
+import { test, expect } from 'bun:test'
+import { basename } from 'node:path'
 import { readBinary, defaultBinary } from '../lib/bun-binary.mjs'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { extractApp, versionFromBlobs } from '../lib/extract.mjs'
 import { computeLayout } from '../lib/layout.mjs'
 import { outdirName } from '../lib/naming.mjs'
-import { buildVersionAnchorFixture } from './fixtures/build-fixture.mjs'
-
-const created = []
-function tmp(prefix) {
-  const d = mkdtempSync(join(tmpdir(), prefix))
-  created.push(d)
-  return d
-}
-afterAll(() => {
-  for (const d of created) rmSync(d, { recursive: true, force: true })
-})
+import { cachedVersionAnchorFixture } from './fixtures/build-fixture.mjs'
 
 test('outdirName helper：version 优先、回落 basename（纯单测）', () => {
   // version 命中 → 按 version 命名（无视 basename）。
@@ -74,9 +62,8 @@ test('真二进制：extract / assets·layout / layout 三条 version 解析路�
 }, 30_000)
 
 test('核心非空：basename≠version 的换名副本 → 4 命令仍同名 `claude-code-<version>`（暴露改前分歧）', () => {
-  // 造含 version 锚（9.9.9）、文件名 `renamed-copy`（≠9.9.9）的 SFX：basename≠version 场景。
-  const d = tmp('unbun-va-')
-  const { binPath, version } = buildVersionAnchorFixture({ outDir: d, name: 'renamed-copy', version: '9.9.9' })
+  // 造含 version 锚（9.9.9）、文件名 `renamed-copy`（≠9.9.9）的 SFX：basename≠version 场景。共享缓存复用。
+  const { binPath, version } = cachedVersionAnchorFixture({ name: 'renamed-copy', version: '9.9.9' })
   expect(basename(binPath)).toBe('renamed-copy') // 前提：basename≠version（否则掩盖分歧）
   expect(version).toBe('9.9.9')
 

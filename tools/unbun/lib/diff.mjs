@@ -76,7 +76,7 @@ export function diffModuleSets(indexA, indexB) {
     const as = [...(bucketA.get(h) ?? [])]
     const bs = [...(bucketB.get(h) ?? [])]
 
-    // 桶内先配同指纹 (kind,bytes) → unchanged（把误报的 changed 压到最小）。
+    // 桶内先配同内容指纹（hash 或回落 (kind,bytes)）→ unchanged（把误报的 changed 压到最小）。
     const bByFp = bucketize(bs, fp)
     const restA = []
     for (const a of as) {
@@ -102,7 +102,7 @@ export function diffModuleSets(indexA, indexB) {
     for (let i = paired; i < restB.length; i++) leftoverB.push(restB[i])
   }
 
-  // ── Pass 2：对残余按内容指纹 (kind,bytes) 配对 → renamed；仍无配 → removed / added ──────
+  // ── Pass 2：对残余按内容指纹（hash 或回落 (kind,bytes)）配对 → renamed；仍无配 → removed / added ──────
   const renamed = []
   const removed = []
   const added = []

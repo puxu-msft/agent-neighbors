@@ -18,7 +18,7 @@ import { join, basename } from 'node:path'
 import { parseModuleGraph } from '../lib/module-graph.mjs'
 import { patchLoaderHook } from '../lib/hook.mjs'
 import { runCcIntrospect, runCcRun, runCcPatch } from '../cli.mjs'
-import { buildFixture, FIXTURE_ANCHOR } from './fixtures/build-fixture.mjs'
+import { cachedMiniFixture, FIXTURE_ANCHOR } from './fixtures/build-fixture.mjs'
 
 const created = []
 function tmp(prefix) {
@@ -30,10 +30,9 @@ afterAll(() => {
   for (const d of created) rmSync(d, { recursive: true, force: true })
 })
 
-let mini // path to the built fixture SFX (in a temp dir, gitignored/ephemeral)
+let mini // path to the built fixture SFX (shared FS cache, gitignored/ephemeral)
 beforeAll(() => {
-  const out = tmp('unbun-fixture-build-')
-  mini = buildFixture({ outDir: out }).miniPath
+  mini = cachedMiniFixture().miniPath
 })
 
 // 名归一：blob 名带 `/$bunfs/root/`，embeddedFiles 名已是 basename —— 双方都取 basename 比对。

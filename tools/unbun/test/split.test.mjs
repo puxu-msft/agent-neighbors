@@ -9,14 +9,19 @@ import { splitModules } from '../lib/split.mjs'
 import { defaultBinary } from '../lib/bun-binary.mjs'
 import { Parser } from 'acorn'
 
-// app 抽取要读 257MB binary + 权威切 ~19MB，缓存到 beforeAll 免每例重跑（不改 lib 接口）。
-let app
+// app 抽取要读 257MB binary + 权威切 ~19MB；splitModules 又 acorn 全解析 ~19MB（~3s/次）。二者都在
+// beforeAll 缓存一次：extractApp 一次得 app；splitModules 一次得 split，供多用例复用（不改 lib 接口）。
+// 复用红线：① M2 判别式的**独立 oracle**（自建 Parser.parse(app) 复刻识别池）绝不复用 split 的内部 AST；
+// ② E5 的确定性判据仍**独立重算**一次 splitModules 做 b（缓存的 split 作 a）——两次独立运行同 hash 才算
+// 确定性成立，绝不拿同一对象自比而空转。
+let app, split
 beforeAll(() => {
   app = extractApp(defaultBinary()).app
+  split = splitModules(app)
 })
 
 test('discovers exactly the two real helper families; excludes body-local lookalikes', () => {
-  const { modules, helpers } = splitModules(app)
+  const { modules, helpers } = split
   // 正向：两族均识别到，且 helper 集合规模有界（不该把 45 个 memoizer 全认成 helper）
   expect(helpers.esm.length).toBeGreaterThan(0)
   expect(helpers.cjs.length).toBeGreaterThan(0)
@@ -43,7 +48,7 @@ test('discovers exactly the two real helper families; excludes body-local lookal
 // lookalike 存在（非空测，否则本用例空转）；② 它们无一落入 helpers。若把 split 的「只扫顶层」退化成
 // 全深度扫，这些高频 lookalike 立刻被认成 helper → 本用例转红（revert-red 证其非空）。
 test('M2 discriminant: high-frequency body-local memoizer lookalikes are never treated as helpers', () => {
-  const { helpers } = splitModules(app)
+  const { helpers } = split
   const helperNames = new Set([...helpers.esm, ...helpers.cjs])
 
   const ast = Parser.parse(app, { ecmaVersion: 'latest', ranges: true })
@@ -93,8 +98,8 @@ test('M2 discriminant: high-frequency body-local memoizer lookalikes are never t
 // E5 = A6：每模块带**内容哈希**（sha256 前 16 hex），作 diff 的精确身份。断言：① 每模块 hash 是
 // 16 位小写 hex；② 稳定（同输入同 hash）；③ 是真·内容哈希（独立 oracle 重算 sha256(app.slice) 一致）。
 test('E5：每模块有稳定内容哈希（16 hex、同输入同 hash、== 独立 sha256 重算）', () => {
-  const a = splitModules(app)
-  const b = splitModules(app)
+  const a = split // 缓存的首次运行结果
+  const b = splitModules(app) // **独立**重算一次：与 a 比对才能非空地证「同输入同 hash」（确定性）
   expect(a.modules.length).toBe(b.modules.length)
   // 抽样跨区间若干模块（全量重算 sha256 慢；抽样足以证契约）。
   for (const i of [0, a.modules.length >> 1, a.modules.length - 1]) {
