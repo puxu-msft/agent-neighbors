@@ -10,6 +10,7 @@
 - [实现在主线+随时核验](main-thread-impl-subagent-verify.md) — 实现自己在主线做（紧控制）+随时拉 subagent 核验（密集独立层）；不必把实现外包；大阶段主线继续，上下文预算自己管
 - [验脚本语法用 node --check 别 await import](syntax-check-not-await-import.md) — await import() 会执行模块顶层副作用（起 server/spawn/写文件）；纯语法校验用 node --check；跑任何脚本前先确认其副作用=共享树里等于动共享资源、跑前必协调；闯祸了精确剔污染+留备份+主动坦白请邻居独立核
 - [JS/TS 尽量用 async/await](prefer-async-await.md) — JS/TS 优先 async/await 语法（非 .then/回调/为避异步而同步 createRequire）；有硬约束迫不可行时显式交用户裁定，别默默用同步替身
+- [TaskOutput block 超时会返回原始 transcript 淹没上下文](taskoutput-block-returns-raw-transcript-on-timeout.md) — 续起的后台/SendMessage subagent 别用短超时 TaskOutput(block)：超时返回截断的原始 JSONL transcript（几千 token 内部消息）淹没主控上下文；用足够长超时让它完成（返回干净 summary）或干脆等 <task-notification> 完成通知；同步 Agent(run_in_background:false) 不受此影响、首选
 
 ## 核验 / review 纪律
 
@@ -44,7 +45,8 @@
 - [CC 插件运行时依赖加载](cc-plugin-runtime-deps.md) — 裸 ESM import 不走 NODE_PATH(须 createRequire.resolve+import(fileURL) shim)；bun 连 createRequire.resolve 也不认 NODE_PATH→双 runtime 改锚定 PLUGIN_DATA(探测+回落)；CLAUDE_PLUGIN_DATA 到达钩子且按插件共享；MCP 与 SessionStart 并发启动(竞态真,bootstrap 改主动确保者 ensureDepsReady 缺哨兵自己装、不赌钩子赢竞态)；**hooks command 里 ${user_config.X} 不回落 default→未设选项时钩子全废+会话隐身(本仓库真机根因)、未设选项不导出进程 env→runtime 选择改用 run-js.sh 探测包装(env 经非空+command -v 校验作可选覆盖、probe 是 default 唯一真源)而非 CC 变量展开**；bun test 兼容 node:test；钩子零第三方靠 vendor+懒加载
 - [Bun 内置 Redis 客户端削启动](bun-native-redis-client.md) — 短命高频进程(钩子)启动真凶是加载 redis 客户端包(~78-160ms)非 connect(~18ms);Bun 内置 Bun.RedisClient 加载 0ms→每进程 ~96ms→~1ms、PostToolUse ~150-200ms→~40ms;唯一拦路 Bun pub/sub 无 pSubscribe(需者用 @redis/client、仅 server 侧 pump)；RESP3-vs-RESP2 形状以 node-redis 为 oracle 逐一归一(EXISTS 是数字别过度归一);无现成 shim、薄 shim 自写成零内部依赖 vendored 子目录待抽包
 - [MCP 工具改完要重载才生效](mcp-tool-fix-needs-reload.md) — MCP server/钩子在会话启动时载入代码,同会话改了工具代码、运行中调用仍跑旧代码:既无法 dogfood 自己的修复,用「刚修的工具」去协调时用的也是旧逻辑(战例:修完 lock stranding 后用 lock 交接协调,邻居反被旧代码 strand);需可靠唤醒 idle 邻居别赌刚改的机制、用独立已验证的 send(wake:true)
-- [channel「恒落地」是脆弱前提（已被自更打脸）](channels-always-available-patched.md) — CC 自动更新会抹掉补丁；2026-06-25 实证 2.1.181 无 flag→channel wake 失效、wake:true 私信被 pump claim 进 cur 后双轨都补投不到；2026-07-09 追加(2.1.205)：flag 已从 --help 隐藏但仍被接受、`-p` headless 不跑 SessionStart 钩子体(channel render 的 E2E 脚本化跑不了)；**2026-07-10 纠偏：同样症状「隐身+收不到 channel-ready」另有独立根因=钩子层死了(RUNTIME 未设)、这次 patch 完好 channel 端到端正常,别默认怀疑 channel——先看 transcript 会话启动是 hook_success 还是 hook_error+redis 有无 session:self**；依赖前先核验 ps+redis+看 peer 真醒没
+- [铁律:绝不基于 channel 不可靠设计](never-design-around-channel-unreliability.md) — **反复违反过、须机械自查**:永不以「channel push 会丢」为前提加兜底/降级/双投对账/「poll 唯一权威」护栏;channel 可靠性由用户 patch 承担并开启,当可靠主通道设计即可;要写「怕丢/兜底/at-most-once/双投」且理由涉及 channel 可靠性时停——本条否定它；配套 [[channels-always-available-patched]]
+- [channel 是可靠主通道（用户总是 patch）](channels-always-available-patched.md) — **2026-07-11 全面纠偏,旧框架整个倒置**:用户总是给 claude 打 channel 补丁→能力常驻、无需 flag、内联直驱下 push 几乎不丢(stdio pipe 可靠+能力已协商则确定性渲染)；`.catch()` 只因真断连触发(assertNotificationCapability 对 claude/channel 无 default 不 throw)、没 patch 时发送端照常 resolve→丢在**接收端** `_onnotification` 无 handler 静默 return(≠发了随机丢)；端到端 at-least-once(poll/cursor/hook 补投)；真正「push 到不了」只剩架构墙(idle 不唤醒/子代理路由)与自招瞬态(没重打补丁/钩子层死,查 transcript hook_success? + redis session:self)；历史 2026-06-25 事故真教训是 intercom 游标 bug(pump claim 进 cur 后 hook 只读 new 补投不到),非 channel 传输问题
 
 ## 项目知识 / 状态
 

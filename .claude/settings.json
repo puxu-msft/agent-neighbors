@@ -26,10 +26,16 @@
     ]
   },
   "enabledPlugins": {
+    "atomic-agents@claude-plugins-official": false,
     "claude-api@anthropic-agent-skills": true,
+    "codex-subagent@xps-marketplace": true,
     "ecc@ecc": true,
     "hookify@claude-plugins-official": true,
     "intercom@xps-marketplace": true,
+    "mcp-apps@claude-plugins-official": true,
+    "mcp-server-dev@claude-plugins-official": true,
+    "plugin-dev@claude-plugins-official": true,
+    "redis-development@claude-plugins-official": true,
     "serena@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
