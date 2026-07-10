@@ -1,6 +1,8 @@
 # Spec — codex-subagent:server-initiated push + durable label→thread registry
 
-- 状态:**Implemented(2026-07-10)** — 全部特性落地 + 各阶段独立对抗任务复审。两个待验收项:① `codex-driver` tool-scope 收窄的真机验(前缀已确认记录)② push nudge 真机归属(P-D0,需带 dev-channels flag 的活会话)。gate-replay-on-resume 探测 inconclusive(standing follow-up)。里程碑见 [CHANGELOG](../../../plugins/codex-subagent/CHANGELOG.md)。
+> **⚠️ 部分推翻 / amended-by(2026-07-11)。** 本 spec 的 **§2.1「push=nudge、无 codex 正文」** 与 **§3 line 42「push 搬运 codex 正文——否」** 已被 [codex-active-messaging spec](2026-07-10-codex-active-messaging.md) + [ADR-0001 channel-push-reliability](../../../docs/decisions/0001-channel-push-reliability.md) **推翻**:push 现**默认携带 codex 正文**、触发点下沉到 per-agentMessage(mid-turn),channel push 是**可靠主通道**(非「加速层 / at-most-once 会丢」)。当时「规避 at-most-once 丢失 / 双投 / 污染」的顾虑前提(channel 会丢)已被 ADR-0001 否定;双投由投递水位(`deliveredSeq`)去重,污染由 `PUSH_BODY=false` / `PUSH_BODY_MAX` 尊重。**durable label→thread registry(§2.2)与适用面收窄(仅内联直驱)仍有效、未被推翻。** 按仓库归档纪律:**保留正文不就地重写**,仅加本 banner + 就地删除线注解;现状活文档见 [ARCHITECTURE §4](../../../plugins/codex-subagent/docs/ARCHITECTURE.md)。
+
+- 状态:**Implemented(2026-07-10)** — 全部特性落地 + 各阶段独立对抗任务复审。~~两个待验收项:① `codex-driver` tool-scope 收窄的真机验(前缀已确认记录)② push nudge 真机归属(P-D0,需带 dev-channels flag 的活会话)~~ **true-up(2026-07-11):② P-D0 push 真机归属已 LIVE-CONFIRMED**(真插件 + channel-patched claude,内联落顶层 + 子代理归属,见 ROADMAP / ARCHITECTURE §4);① driver tool-scope 前缀亦已 live-confirmed。gate-replay-on-resume 探测 inconclusive(standing follow-up)。里程碑见 [CHANGELOG](../../../plugins/codex-subagent/CHANGELOG.md)。
 - 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)、[§5 spec](2026-07-07-codex-driver-face.md)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。
 
@@ -16,7 +18,9 @@ codex-subagent(第四张面)已成熟:§5 三张委派面(交互直驱 / codex-d
 
 ### 2.1 server-initiated push(nudge 语义)
 
-- **push = 唤醒-nudge,poll = payload。** push 只推紧凑信号(`{handle, thread_id, reason:gate|turn-completed, gate_id/action_type/prompt}`,**无 codex 正文**),提示驱动方去 `codex_poll`;payload 仍由 poll 结构化交付一次。这天然规避 channel at-most-once 丢失(内容留 ring buffer 直到被 poll)、不与 poll 双投、不污染上下文。
+> **推翻(2026-07-11,见顶部 banner):** 本 §2.1 的「push=nudge、无正文」已被 active-messaging spec 取代——push 现默认带正文、下沉到 per-agentMessage。以下正文保留存档。
+
+- ~~**push = 唤醒-nudge,poll = payload。** push 只推紧凑信号(`{handle, thread_id, reason:gate|turn-completed, gate_id/action_type/prompt}`,**无 codex 正文**),提示驱动方去 `codex_poll`;payload 仍由 poll 结构化交付一次。这天然规避 channel at-most-once 丢失(内容留 ring buffer 直到被 poll)、不与 poll 双投、不污染上下文。~~ (推翻:push 默认带正文;channel 可靠,ADR-0001;双投由 `deliveredSeq` 去重)
 - **best-effort、绝不阻断 pull 路径。** notify 经 try/catch(仿 intercom `pushOne`:写 stdout 即 resolve、CC 无补丁静默丢弃、仅断连 reject);失败只 warn;无 `--dangerously-load-development-channels server:codex` flag 时整体静默 no-op、退化纯 poll。
 - **适用面收窄(关键)**:MCP server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理与主会话共享同进程、无独立传输 → nudge 必落**会话顶层**。故 push **仅对「主会话内联直驱」有效**;`codex-driver` 子代理(在子代理里 poll,nudge 落顶层收不到)、`codex_delegate`(阻塞不 poll)**都不受益**。→ push 是 **per-handle 显式 opt-in**(`codex_start` 的 `push` 参数,默认 `PUSH_NUDGES` 配置),`codex_delegate` **强制关**,driver 派发默认关。最终适用面由真机判定实验(P-D0)钉死:落顶层→仅内联直驱;落子代理→driver 面也放开;落无处→channel 通道当前 CC 版本已失效、push 降级为纯文档记录。
 - **debounce**:按 `gate_id`/`reason` 粒度去重(不按 handle,否则吞掉一 turn 内连续第二个 gate)。
@@ -39,7 +43,7 @@ codex-subagent(第四张面)已成熟:§5 三张委派面(交互直驱 / codex-d
 
 ## 3. 未采纳 / 推迟(record-not-adopted)
 
-- **push 搬运 codex 正文**(而非 nudge)— 会与 poll 双投、污染上下文、踩 channel at-most-once 丢失;否。
+- ~~**push 搬运 codex 正文**(而非 nudge)— 会与 poll 双投、污染上下文、踩 channel at-most-once 丢失;否。~~ **(2026-07-11 推翻,见顶部 banner:push 现默认带正文;顾虑前提「channel at-most-once 会丢」已被 [ADR-0001] 否定,双投由 `deliveredSeq` 去重、污染由 `PUSH_BODY`/`PUSH_BODY_MAX` 尊重。见 [active-messaging spec §2.1](2026-07-10-codex-active-messaging.md)。)**
 - **push 经 intercom Redis pump 路由**(用户初始提案)— 推送目标是 server 自己的宿主会话,自发 `claude/channel` 更干净、保零 Redis;仅当目标是别的会话才需要,当前不需要。
 - **跨进程文件锁(O_EXCL / withKeyLock)做 registry 互斥** — per-sid 单写者文件绕开跨进程竞争、免 stranding,更优;withKeyLock 仅进程内(intercom `deliver.mjs:20` 自证跨进程无效)。
 - **registry 用 SQLite(state/store.mjs)** — 保 codex-subagent 零重依赖;轻量 JSON 足够。

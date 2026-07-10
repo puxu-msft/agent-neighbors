@@ -37,12 +37,13 @@ description: Use when handing a task to a private codex worker via the codex-sub
 ## 坑清单（每条都反直觉过 / baseline 会漏）
 
 - **别 strand handle。** 每个 `codex_start` 都要 `codex_stop` 收尾——**未 stop 的 handle 占 `MAX_HANDLES`（默认 8）槽位；若其上还有在途 / gated turn 则持续计费**。丢了 handle id：`codex_list` 找回再 stop（driver 子代理死掉后尤其要用它兜底）。
-- **poll 是 PULL 基线，别赌 push。** server-initiated nudge 只是 best-effort 加速层，需 CC 带 dev-channels flag、且**仅主会话内联直驱**有效（driver 子代理 / delegate 收不到自己的 push）；CC 自更会悄悄抹掉该 flag。**永远靠 poll 拿正文**。
+- **push 是内联可靠主通道，但只对主会话直驱有效。** 内联直驱时 server 经 `notifications/claude/channel` 把 codex 正文**实时**推进你的上下文（可靠——用户总是给 claude 打 channel 补丁，ADR-0001），你不必盲目 poll。默认 `push_filter=tagged`：只有 codex 输出以 `⟦to-claude⟧` 起头的 agentMessage 才推给你（约定写在 `base_instructions`，是**软约定**——靠 codex 遵守）；要旁观 codex 全程刷屏改 `push_filter:"all"`，要最安静用 `gated-only`。**关键约束：push 仅对主会话内联直驱有效**——`codex-driver` 子代理 / `codex_delegate` 收不到落顶层的 push（路由墙），它们**靠 poll 拿正文**；派 driver 子代理时用 `push:false` 关掉对己无用的 push。`PUSH_BODY=false` 时 push 退化为只推信号、正文走 poll。
+- **要 codex 主动问你（问答），开 feature。** codex 原生 `request_user_input`（结构化提问）默认只在 Plan 模式可用。`codex_start({config:{"features.default_mode_request_user_input":true}})` 开 `DefaultModeRequestUserInput` feature，让 codex 在 execute 场景（能改文件/跑命令）下也能主动问你——**零牺牲干活能力**。问题以 USER_INPUT gate 到达，用 `codex_answer` 结构化回；keep-alive handle 要保证有人及时答（gate 兜底不豁免 keep_alive）。
 - **approval 安全。** `approval_policy:"never"` + `danger-full-access` = **无人值守、全权 codex**，只在任务明确要求时用，并在报告里说明。默认取任务允许的**最紧姿态**（只读审查 → `read-only`；受控写 → `workspace-write` + `on-request` 逐个把关）。
 - **跨会话续命用 label。** 长任务给 `codex_start` 传稳定 `label` + `keep_alive:true`（豁免 watchdog idle-reap）；app-server 重启 / 新会话后 `codex_resume(label=…)` 重挂（恢复的是**对话上下文、不是在途 turn**，需重新 send 续跑；且须在写入该 rollout 时的**同一 `CODEX_HOME`** 下，否则找不到线程）。同名 label 跨会话歧义会**报错不静默串线程**，用 `owner_sid` / `thread_id` 消歧。
 
 ## 进阶（按需读权威文档，别塞满这里）
 
-- 三层生命周期、durable label→thread registry、push-nudge 机制、无孤儿拆除 → [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。
+- 三层生命周期、durable label→thread registry、push 机制（带正文 / push_filter / sentinel / 问答 feature）、无孤儿拆除 → [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。
 - driver 子代理的完整操作循环、approval posture、返回契约 → [agents/codex-driver.md](../../agents/codex-driver.md)。
 - 写 / 跑**驱动真实 codex 的 billed E2E** 测试（drain-after-completion、withTimeout 等 harness 坑）→ Skill `codex-billed-e2e`。

@@ -1,5 +1,7 @@
 # Plan — codex-subagent:server push + durable registry + 收口刷新(v2.1,两轮对抗复审已闭环)
 
+> **⚠️ 部分推翻 / amended-by(2026-07-11)。** 本 plan 的 push 部分基于「push=nudge、无正文、规避 channel at-most-once 丢失」的旧叙事,已被 [codex-active-messaging spec](../spec/2026-07-10-codex-active-messaging.md) + [ADR-0001](../../../docs/decisions/0001-channel-push-reliability.md) 推翻:push 现默认带正文、下沉到 per-agentMessage,channel push 是可靠主通道。durable registry 部分仍有效。按归档纪律**保留正文不重写**,仅加本 banner + 就地删除线;现状见 [ARCHITECTURE §4](../../../plugins/codex-subagent/docs/ARCHITECTURE.md)。
+
 ## Context / 为什么
 
 用户要求全面推进 codex-subagent 的 7 条方向。插件已成熟(§5 完整、selfcheck 三层绿、REVIEW 短板全交付),本轮是**巩固边界 + 拓展使用面 + 归位治理**:两个真实新特性(server-initiated push、durable label→thread registry)+ 一批收口。
@@ -12,7 +14,7 @@
 
 ## 核心设计(v2 定稿)
 
-- **push = 唤醒-nudge,poll = payload。** push 只推紧凑信号("handle X 有 gate 待答 / turn 完成,去 codex_poll"),不搬运 codex 正文 → 天然规避 channel at-most-once 丢失(内容留 ring buffer 直到被 poll)、不与 poll 双投、不污染主上下文。
+- ~~**push = 唤醒-nudge,poll = payload。** push 只推紧凑信号("handle X 有 gate 待答 / turn 完成,去 codex_poll"),不搬运 codex 正文 → 天然规避 channel at-most-once 丢失(内容留 ring buffer 直到被 poll)、不与 poll 双投、不污染主上下文。~~ **(2026-07-11 推翻,见顶部 banner:push 默认带正文;channel 可靠、非 at-most-once,ADR-0001;双投由 `deliveredSeq` 去重。)**
 - **push 适用范围收窄(B1)**:server 只有一条 stdout,绑会话顶层;子代理共享同进程无独立传输 → nudge 必落顶层会话。故 push **仅对"主会话内联直驱"有效**;driver 子代理(在子代理里 poll,nudge 落顶层=收不到)、`codex_delegate`(阻塞不 poll)**都不受益**。→ push 是**per-handle 显式 opt-in**,delegate 强制关,driver 派发默认关。final 适用面由真机判定实验(P-D0)钉死。
 - **notify = post-connect 可写 seam(M1)**:非构造注入(manager 先于 server 构造,鸡生蛋)。`buildServer`+`connect` 之后设 `manager.notify = makeNotify(server)`;未设时全链 no-op(broker daemon/MA 复用不受影响)。
 - **registry:原子写 + 文件锁 + label 命名空间(M3)**。轻量 JSON(不引 SQLite),但落盘用 temp+rename 原子写 + lockfile 互斥(仿 intercom `withKeyLock` 语义,`channel-server.impl.mjs:8`),多会话安全。label 按 sid 命名空间或显式跨会话冲突语义。字段真机口径由 P-B 先探。
@@ -63,7 +65,7 @@
 - **notify seam(M1)**:post-connect 设 `manager.notify=makeNotify(server)`(over `server.server.notification({method:'notifications/claude/channel',params:{content,meta}})`,best-effort try/catch,仿 intercom `pushOne`);manager 透传 handle;默认 no-op。handle 惰性读 `manager.notify` 或在 `start()`(必在 connect 后)时取,不更早捕获(复核 M1 提示)。
 - **per-handle opt-in(M2/m2)**:handle 加独立于 `keepAlive` 的 `emitPush` 标记(两轴正交:keepAlive 管看门狗豁免、emitPush 管推送)。`codex_start` 加 `push` param(默认取 `PUSH_NUDGES`);`start()` 接 `emitPush` 供内部传递;**`codex_delegate` 强制 `emitPush=false`**;driver 派发默认 false(除非 P-D0 判定落子代理)。
 - **push 时机 + 内容 + debounce**:`handle._onEvent` gated by `emitPush`,`REQUIRES_ACTION`+`TURN_COMPLETED` 各一条 nudge,内容=`{handle,thread_id,reason,gate_id/action_type/prompt}` 无正文;debounce 按 `gate_id`/`reason` 粒度(handle 已 mint 稳定 `g<n>`,天然不吞同 turn 第二个 gate)。
-- **配置/flag/边缘文档**:`PUSH_NUDGES` userConfig 默认 on(delegate 恒 no-op、无 flag 静默 no-op 故安全);启动需 `server:codex`;记录 B1 适用面 + CC 自更抹 flag 的 sticky-positive 脆弱。
+- **配置/flag/边缘文档**:`PUSH_NUDGES` userConfig 默认 on(delegate 恒 no-op、无 flag 静默 no-op 故安全);启动需 `server:codex`;记录 B1 适用面 ~~+ CC 自更抹 flag 的 sticky-positive 脆弱~~ **(2026-07-11 推翻:「channel 脆弱 / sticky-positive」叙事已被 ADR-0001 否定——用户总是给 claude 打 channel 补丁、能力常驻,不据自更退化态设计;适用面收窄是路由墙,非「push 会丢」)**。
 - **测试(M5 独立 oracle)**:真 McpServer(注册 capability)+ 捕获写出帧 fake transport,断言 JSON-RPC 帧 `method==='notifications/claude/channel'` 且**不抛** `assertNotificationCapability`(capability 缺失/方法名漂移被 $0 抓);`emitPush=false`(delegate)时零帧;notify 抛错不碰 buffer/poll;drift-guard 绿;broker 17 层+MA 保持绿。真机端到端已在 P-D0 会话验。
 
 ### P-E — 文档刷新 + 交叉审查 + 上下游同步(中,贯穿+收尾;#4 #5)

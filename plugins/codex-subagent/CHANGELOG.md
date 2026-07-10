@@ -2,6 +2,17 @@
 
 本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),推迟项见 [ROADMAP](ROADMAP.md)。
 
+## 2026-07-11 — codex 主动发声(带正文 push + 问答解锁)+ 可靠性翻转
+
+设计经多轮对抗 + 合并态复审 + 最优性反思收敛([ADR-0001](../../docs/decisions/0001-channel-push-reliability.md) + [active-messaging spec](../../claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md)),subagent-driven 实现,每阶段独立对抗复审。commit 549f804/b6144b8/3db2afb/eabbe6d/3c28c02/e93346b。
+
+- **可靠性模型翻转(ADR-0001,仓库级)**:channel push 在内联直驱 + patched + 已连接下是**可靠的主交付通道**(用户总是给 claude 打 channel 补丁、能力常驻;MCP notification 走 stdio pipe 背压不丢)。撤回旧叙事「push 永远是加速层 / 非可靠通道 / 规避 at-most-once 丢失 / 双投去重」——ring buffer / poll 的定位改为「服务非 push 消费者(delegate / driver 子代理 / 断连)+ 架构墙(子代理路由)」,不是「怕 push 丢」的权威兜底。
+- **feat: push 带正文 + 触发点下沉 per-agentMessage(mid-turn)**。push 触发从「仅 turn 完成 / gate」下沉到**每条 `agentMessage` 完成即 push**,codex 边干活边说的每句话实时进 main。`PUSH_BODY`(默认 on)控是否带正文、`PUSH_BODY_MAX`(默认 2048B)截断 + 尾注;meta 全 `String()` 化(wire 正确性,CC 通知 schema 要 record(string,string))。push 送达推进 handle `deliveredSeq`、随后 poll **不重投**(修正双投),截断者例外(留 poll 补全)。$0 独立 oracle(CC 真通知 zod schema)验 wire。
+- **feat: `push_filter` 谓词(per-handle)**:`all`(每条 agentMessage 都推,旁观全程)/ `tagged`(默认,只推带 sentinel `⟦to-claude⟧` 的,trim 后 exact-prefix)/ `gated-only`(仅 gate)。取代 v3「两模式」;默认 `tagged` 安静兜底,不让升级用户静默突变为狂刷。sentinel 约定写 `base_instructions`,是**软约定**(可靠性依模型遵守,砍掉 relay 硬工具的唯一降级点)。
+- **feat: request_user_input 零牺牲解锁问答**。经 `codex_start({config:{"features.default_mode_request_user_input":true}})` 开 `DefaultModeRequestUserInput` feature,使 **Default(execute)模式**直接支持 codex 主动结构化提问——**保留全部 execute 干活能力**(apply_patch/exec 在 Default/Plan 都无 mode 硬门)。纯 config 点分键透传,无需改插件代码。billed 真机坐实「问答与改文件/跑命令并存」。
+- **模型面新参**:`codex_start`/`codex_resume` 的 `push_body`/`push_filter`(既有 `push` 语义更新:不再是「never the codex body」,而是「push 带什么由 push_body/push_filter 控」)。
+- **砍掉 message-tool relay MCP server(v2/v3 曾设计)**:被「复用 codex 原生 agentMessage mid-turn push + request_user_input + sentinel」取代,零新增传输/路由/孤儿进程(反思 + 真码核验坐实)。完整设计上下文存档于 spec §3 供未来重估。
+
 ## 2026-07-10 — server push + durable registry + 收口
 
 设计经 3 轮对抗复审闭环([spec](../../claude-remote-3rd/docs/spec/2026-07-10-codex-subagent-push-registry.md) / [plan](../../claude-remote-3rd/docs/plans/2026-07-10-codex-subagent-push-registry-plan.md)),subagent-driven 实现,每阶段独立对抗任务复审。

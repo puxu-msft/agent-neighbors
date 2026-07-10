@@ -1,6 +1,6 @@
 # ARCHITECTURE — codex-subagent
 
-> 常驻活文档:codex-subagent 插件的当前架构视图(是什么 / 在哪里)。设计决策的「为什么」见 [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md);路线与推迟项见 [ROADMAP](../ROADMAP.md);变更史见 [CHANGELOG](../CHANGELOG.md)。**源在 codex-broker,本插件是 drift-guarded vendored 拷贝**(见 §7)。
+> 常驻活文档:codex-subagent 插件的当前架构视图(是什么 / 在哪里)。设计决策的「为什么」见 [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md);channel push 可靠性模型见 [ADR-0001](../../../docs/decisions/0001-channel-push-reliability.md);路线与推迟项见 [ROADMAP](../ROADMAP.md);变更史见 [CHANGELOG](../CHANGELOG.md)。**源在 codex-broker,本插件是 drift-guarded vendored 拷贝**(见 §7)。
 
 ## 1. 一句话
 
@@ -18,7 +18,7 @@
 
 | 工具 | 意图 |
 |---|---|
-| `codex_start` | 为一个任务开线程,返回 handle + thread_id。透传 worker 身份(`base_instructions`/`developer_instructions`/`personality`/`permissions`/`model`/`sandbox`/`approval_policy`/…)+ 可选 `label`(稳定 handle id)、`keep_alive`、`push`(per-handle 唤醒-nudge 开关,见 §4)。 |
+| `codex_start` | 为一个任务开线程,返回 handle + thread_id。透传 worker 身份(`base_instructions`/`developer_instructions`/`personality`/`permissions`/`model`/`sandbox`/`approval_policy`/…)+ 可选 `label`(稳定 handle id)、`keep_alive`、`push`(per-handle push 开关)/`push_body`/`push_filter`(见 §4)、`config`(点分键透传,如开 request_user_input feature)。 |
 | `codex_send` | 注入文本:idle→`turn/start`,running→mid-turn `turn/steer`。 |
 | `codex_poll` | 抽干助手输出、token 压力、requires-action gate(结构化 schema);near-cap / stale / dropped 通知。**PULL 基线。** |
 | `codex_answer` | 结构化应答一个 held gate(approve/decline + user-input 逐问答案)。 |
@@ -35,15 +35,26 @@
 
 > **消费侧使用纪律**(怎么选面 / 怎么驱动 / 别踩哪些坑)见 skill [`driving-codex-subagent`](../skills/driving-codex-subagent/SKILL.md)——本节答「有哪些面」,skill 答「按『隔离 × 是否需要 live 操控』二维怎么选、直驱 poll 循环的 drain 坑、handle 计费/收尾、approval 安全」。
 
-## 4. Server-initiated push(唤醒-nudge)
+## 4. Server-initiated push(可靠主通道 + 带正文)
 
-`codex_poll` 是纯 PULL。push 是一个 **best-effort 加速层**:当一个 `emitPush` 打开的 handle 撞 gate 待答 / turn 完成时,server 经 `notifications/claude/channel`(capability 在 [`mcp/_build-server.mjs`](../mcp/_build-server.mjs) 声明)直发一条**紧凑 nudge**(`[codex nudge] handle=… reason=… — codex_poll it`),提示驱动方去 poll。
+> **可靠性模型权威见 [ADR-0001 channel-push-reliability](../../../docs/decisions/0001-channel-push-reliability.md)。** 内联直驱 + patched + 已连接下,`notifications/claude/channel` push 是**可靠的主交付通道**(用户总是给 claude 打 channel 补丁、能力常驻;MCP notification 走 stdio pipe 背压不丢)。~~push 永远是加速层、非可靠通道~~(旧叙事,已被 ADR-0001 正面推翻:CC 自更抹 flag 是用户自招的退化态、非系统常态,不据此牺牲主通道设计)。
 
-- **nudge ≠ payload:** push 只推信号、**不搬 codex 正文**;内容仍由 `codex_poll` 结构化交付一次 → 天然规避 channel at-most-once 丢失(内容留 ring buffer 直到被 poll)、不双投、不污染上下文。
-- **适用面:仅主会话内联直驱。** server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理共享同进程无独立传输 → nudge 必落顶层会话。故 `codex-driver` 子代理(在子代理里 poll)与 `codex_delegate`(阻塞不 poll)**不受益**。开关分两层:**全局默认 `PUSH_NUDGES` 插件选项**(默认 on)+ **模型面 per-handle opt-in `push` 参**(`codex_start` / `codex_resume` 的可选 boolean,覆盖全局默认;nullish 语义 `opts.push ?? pushNudges`,显式 `false` 不回落默认)。`codex_delegate` 内部**强制关**(`push:false`,阻塞不 poll、nudge 无意义)。已从「仅全局 `PUSH_NUDGES`、per-handle 只是内部 seam(被 zod strip)」升级为已暴露的模型面开关(M-1,2026-07-10)。
-- **notify seam:** post-connect 可写(`manager.notify = makeNotify(server)`,在 `runStdio` 里 connect 后设;未设时全链 no-op)。best-effort:notify 抛错(CC 无补丁静默丢弃 / 断连)绝不阻断 buffer/poll/gate。debounce 按 gate 身份(一 turn 内第二个不同 gate 仍推)。
-- **前置 + 脆弱性:** 需 CC 以 `--dangerously-load-development-channels server:codex` 启动,否则 push 静默 no-op(退化纯 poll)。CC 自更会悄悄抹掉该 flag(实证 2.1.181/2.1.205),故 push 永远是加速层、非可靠通道。
-- **真机验收 LIVE-CONFIRMED(P-D0,2026-07-10):** 「nudge 真机归属」已在真插件 + channel-patched claude 上端到端确认——① **主会话内联直驱**:真 turn 完成 nudge 渲染进驱动会话上下文;② **子代理归属**:一个 codex-driver 子代理驱动的 handle(`codex_3`)其 turn-completed nudge 落进**顶层主会话**上下文、子代理自己**收不到**(`saw_nudge_in_my_subagent_context=no`)。这坐实了「一进程一 stdout 绑顶层 → push 仅内联直驱有效」的收窄,也是 driver 需能 `push:false` 关掉无用 nudge 的实证依据。
+`codex_poll` 是 PULL 基线。push 在内联直驱下**把 codex 正文实时送达 main 上下文**,是内联交互的主路径。当一个 `emitPush` 打开的 handle 在一个 turn **中途**吐出一条 agentMessage(或撞 gate / turn 完成)时,server 经 `notifications/claude/channel`(capability 在 [`mcp/_build-server.mjs`](../mcp/_build-server.mjs) 声明)直发一帧,携(截断后)正文。
+
+- **触发点下沉到 per-agentMessage(mid-turn):** push 触发从「仅 `TURN_COMPLETED` / gate」下沉到**每条 `EVENT.MESSAGE`(`item.type==="agentMessage"`)完成即 push**([`handle.mjs`](../mcp/handle.mjs) `_onEvent`)。codex 边干活边说的每句话实时进 main,而非攒到 turn 末。粒度是「每条完成态」(非逐 token delta);非-agentMessage item(review / compact turn 产物)不误触发正文 push。
+- **push 带正文(`PUSH_BODY`,默认 true):** push 默认携带 `EVENT.MESSAGE` 完整 assistant 文本。`PUSH_BODY=false` 切回 nudge-only(只推信号、正文走 poll)。正文经 `PUSH_BODY_MAX`(默认 2048 字节)截断 + 尾注「…(truncated, codex_poll for full)」。gate push 恒不带 body(gate 无 assistant 正文)。
+- **`push_filter` 谓词(哪些 agentMessage 触发 push,per-handle):**
+  - `all` — 每条 agentMessage 正文都 push(让 Claude 旁观全程,最吵,发起方主动选;N 条 → N 帧,不隐式合并/限流)。
+  - `tagged`(默认) — 只推带 sentinel `⟦to-claude⟧`(trim 后 exact-prefix)标记的 agentMessage(codex 自主干活、只在**有意对监督者说**时打扰;sentinel 约定写在 `base_instructions`,是软约定、可靠性依模型遵守);无 sentinel 约定时等价 `gated-only`。
+  - `gated-only` — agentMessage 不 push、只 gate 触发。
+- **投递水位去重(不双投):** 一条**未截断**的 MESSAGE 经 push **完整**送达内联消费者后,推进该 handle 的 `deliveredSeq` 越过它,使随后为答 gate / 取 lifecycle 而 `codex_poll` 时**不再重投**已 push 的正文(内联 handle 只有一个消费者=主会话,push 与 poll 共享同一投递水位)。**例外:被 `PUSH_BODY_MAX` 截断的 push 故意不推进水位**——留给后续 poll 补全整条。`push=false` 的 handle 水位只由 poll 推进。
+- **meta 全 string(wire 正确性):** 一切 `notifications/claude/channel` 的 meta 值发送前 `String(...)`——CC 通知 params schema 形状 `{content:string, meta:record(string,string).optional}`,发数字会致 CC zod parse 失败、整条通知非法。
+- **buffer/poll 的定位(非「怕丢」兜底):** codex 正文照常入 ring buffer,服务**非 push 消费者**:`codex_poll` 直驱、`codex_delegate` 阻塞拉、`codex-driver` 子代理长轮询、断连重连 / 历史补取。这是「非内联消费者的存储 + 架构墙兜底」,**不是**「因 push 会丢的权威兜底」(ADR-0001 §Decision 3)。
+- **适用面:仅主会话内联直驱(路由墙,非丢失)。** server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理共享同进程无独立传输 → push 必落顶层会话。故 `codex-driver` 子代理(在子代理里 poll)与 `codex_delegate`(阻塞不 poll)**不受益**——这是子代理到不了的**路由墙**,不是「push 会丢」。
+- **四旋钮组合:** 全局 `PUSH_NUDGES`(总开关,默认 on)· per-handle `push`(覆盖全局,`codex_delegate` 恒 false)· `PUSH_BODY`(push 时是否带 body)· per-handle `push_filter`(哪些 agentMessage 触发)。`codex_start`/`codex_resume` 暴露模型面 `push`/`push_body`/`push_filter`(nullish 语义,显式值覆盖插件默认);`codex_delegate` 内部强制 `push:false`。
+- **notify/body seam:** post-connect 可写(`manager.notify` 在 `runStdio` connect 后设;未设时全链 no-op)。notify 抛错(未 patch 静默丢弃 / 断连)绝不阻断 buffer/poll/gate。gate debounce 按 gate 身份(一 turn 内第二个不同 gate 仍推)。
+- **问答(request_user_input)零牺牲解锁:** codex 原生 `item/tool/requestUserInput`(模型主动结构化提问 + 超时)已完整接线(`protocol.mjs` → USER_INPUT gate → `codex_answer`),但原生仅 Plan 模式可用。经 `codex_start({config:{"features.default_mode_request_user_input":true}})` 开 `DefaultModeRequestUserInput` feature,使 **Default(execute)模式**直接支持问答——**零牺牲干活能力**(apply_patch/exec 在 Default/Plan 都无 mode 硬门;billed 真机坐实问答与改文件/跑命令并存)。无需改插件代码,纯 config 点分键透传。
+- **真机验收 LIVE-CONFIRMED(P-D0,2026-07-10):** push 真机归属已在真插件 + channel-patched claude 上端到端确认——① **主会话内联直驱**:真 turn 完成 push 渲染进驱动会话上下文;② **子代理归属**:一个 codex-driver 子代理驱动的 handle(`codex_3`)其 push 落进**顶层主会话**上下文、子代理自己**收不到**(`saw_nudge_in_my_subagent_context=no`)。坐实「一进程一 stdout 绑顶层 → push 仅内联直驱有效」的路由墙,也是 driver 需能 `push:false` 关掉无用 push 的实证依据。
 
 ## 5. 生命周期与耐久性
 
@@ -57,7 +68,7 @@
 
 ## 6. 配置(userConfig,经 [`.mcp.json`](../.mcp.json) 作 env 传给 server)
 
-`RUNTIME`(bun|node)、`MAX_HANDLES`(8)、`GATE_TIMEOUT_MS`(30min)、`MAX_BUFFERED`(1000)、`STALE_HANDLE_MS`/`TURN_STALLED_MS`(看门狗)、`IDLE_STALE_MS`(60min)+ `IDLE_REAP`(默认关)、`PUSH_NUDGES`(默认 on)。
+`RUNTIME`(bun|node)、`MAX_HANDLES`(8)、`GATE_TIMEOUT_MS`(30min)、`MAX_BUFFERED`(1000)、`STALE_HANDLE_MS`/`TURN_STALLED_MS`(看门狗)、`IDLE_STALE_MS`(60min)+ `IDLE_REAP`(默认关)、`PUSH_NUDGES`(默认 on)、`PUSH_BODY`(push 是否带正文,默认 on)、`PUSH_BODY_MAX`(正文截断字节,默认 2048)。push 的默认过滤 `push_filter=tagged`(per-handle,`codex_start`/`codex_resume` 覆盖)。
 
 ## 7. Vendored — 源在 codex-broker,勿在此改
 
