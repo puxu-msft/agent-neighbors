@@ -5,6 +5,7 @@ import { pickAndClaimAlias, sidForAlias } from './alias-claim.mjs'
 import { onlineAliases } from './sessions.mjs'
 import { joinProjectRoom } from './room.mjs'
 import { ulid } from './ulid.mjs'
+import { getRedisClient, redisPrefix } from './storage/redis/conn.mjs'
 
 // resume 对账「被夺名」通知文案：**就地内联**（不 import messages.mjs，保钩子裸层精简——identity.mjs 是钩子层
 // 可达 on-session-start→ensureSessionRegistered）。注：钩子裸层 import 扫描用朴素正则，凡 hook 可达文件的文本
@@ -71,7 +72,8 @@ export async function resolveIdentity(input) {
 //   ④ joinProjectRoom 自动加入项目室(幂等,失败吞掉不阻塞)。
 // 幂等：已注册(readSelf 有有效记录且 claim 仍属本 sid)→ 复用现别名,不重认领(只刷 beat_ts,与原 SessionStart 行为一致)。
 // redis 真不可达 → 内部 store 操作抛 → 让它抛(真失败被工具调用如实报),不吞成静默。
-async function registerSession(sid) {
+// **导出**：供跨进程双认领测试直调（绕过 ensureSessionRegistered 的同进程 single-flight，模拟两进程并发）。
+async function registerSessionImpl(sid) {
   const store = getSessionStore()
   const aliasStore = getAliasStore()
   const claimed_ts = new Date().toISOString()
@@ -131,6 +133,35 @@ async function registerSession(sid) {
 
   try { await joinProjectRoom({ sid, alias: primary }) } catch {} // 自动加入项目室 __project__（幂等；真新增才发 presence/写基线）。
   return primary
+}
+
+// 跨进程注册哨兵（deferred-backlog #1 根治）：registerSession 可能被多进程并发跑同一 sid——MCP server 自注册
+// （ensureRegisteredAndProbe）与 SessionStart 钩子。同进程并发已由下方 inflightRegister single-flight 去重,但**跨进程**
+// 无共享 Map → 两进程各走 else 分支 `pickAndClaimAlias` 一个**不同**随机名 → 会话留 2 个合法次名（reaffirm 不清、
+// 永久占别名池 + 双 presence join）。用 redis per-sid 哨兵串行化:`SET register:<sid> NX EX` 抢到者才挑名注册;没抢到者
+// 短轮询等 winner 的 `writeSelf` 落地、readSelf 复用其别名（不再自己挑名）。哨兵 EX 兜底——持有者崩溃则自过期、无死锁。
+// 与同进程 single-flight 正交叠加:single-flight 挡同进程、哨兵挡跨进程。best-effort:redis set/del 抛（≈断连）
+// 由 finally/上层如实传播（del 失败有 EX 兜底）。
+const REGISTER_SENTINEL_TTL_S = 10 // 够一次注册完成、又能从持有者崩溃自恢复（远大于 loser 等待预算）
+const REGISTER_WAIT_TRIES = 20, REGISTER_WAIT_GAP_MS = 100 // loser 等 winner writeSelf 落地的预算（~2s）
+export async function registerSession(sid) {
+  const c = await getRedisClient()
+  const sentinelKey = `${redisPrefix()}register:${sid}`
+  const won = (await c.set(sentinelKey, '1', { NX: true, EX: REGISTER_SENTINEL_TTL_S })) != null
+  if (!won) {
+    // 另一进程正注册本 sid:短等其 writeSelf 落地、复用其别名（避免各挑一名双认领）。
+    for (let i = 0; i < REGISTER_WAIT_TRIES; i++) {
+      const a = await aliasForSession(sid)
+      if (a) return a
+      await new Promise((r) => setTimeout(r, REGISTER_WAIT_GAP_MS))
+    }
+    // winner 崩溃/超慢（罕见,loser 预算内没等到）:自己注册,接受此崩溃边角的残余竞态（同原竞态、极罕见）。
+  }
+  try {
+    return await registerSessionImpl(sid)
+  } finally {
+    if (won) { try { await c.del(sentinelKey) } catch { /* EX 兜底,忽略 */ } }
+  }
 }
 
 // 进程内 single-flight：同一 MCP server 进程（stdio per-session、一进程一 sid）多个工具 handler 可能并发触发
