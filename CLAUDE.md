@@ -1,6 +1,6 @@
 # CLAUDE.md — my-claude-plugins monorepo 工作纪律
 
-本仓库是一个 Claude Code 插件 **marketplace（monorepo）**，集中托管多个自研插件（`plugins/<name>/`，如 `intercom`、`codex-subagent`）。**各插件自身的架构 / 用法 / 开发纪律见 `plugins/<name>/`**（如 [plugins/intercom/CLAUDE.md](plugins/intercom/CLAUDE.md)、各插件 `README.md` / `docs/`）。可复用的**跨插件**工作经验记忆库见 [docs/memory/MEMORY.md](docs/memory/MEMORY.md)（每轮自动载入，是背景召回）。本文件是**必须始终遵守的仓库级指令**，优先级高于背景记忆。
+本仓库是 xp 围绕 Claude Code 的自研基地，由**三支柱**构成：**① 插件 marketplace**（`plugins/<name>/`，如 `intercom`、`codex-subagent`）、**② Claude 机制探索**（`exp/` PoC / 逆向、`tools/` 工具、`refs/` 参考）、**③ 私有云子项目**（`claude-remote-3rd/`，第三方 session/bridge 栈，自带完整文档骨架）。**各插件 / 子项目自身的架构 / 用法 / 开发纪律见其自己的目录**（如 [plugins/intercom/CLAUDE.md](plugins/intercom/CLAUDE.md)、各 `README.md` / `docs/`）。可复用的**跨支柱**工作经验记忆库见 [docs/memory/MEMORY.md](docs/memory/MEMORY.md)（每轮自动载入，是背景召回）。本文件是**必须始终遵守的仓库级指令**，优先级高于背景记忆——下述纪律对三支柱通用。
 
 ## 核心约束：多会话共享同一个 git 工作树
 
@@ -30,4 +30,4 @@
 
 **陈旧文档归档而非删除或弃置。** 一份常驻文档（完成特性的设计 spec/plan、或被取代的顶层文档）不再是「当前如何/为什么」的权威时，**移进该插件的 `docs/archive/` 并加现状注解**（头部 banner：现状四分类 + 为何过时/被什么决策或证据取代 + 指向 ARCHITECTURE/CHANGELOG；关键误导句加删除线；**保留正文不重写**；修所有入站指针、登记索引）——既不留在原地误导、也不抹掉「当时怎么想的」历史。完整流程（何时 / 怎么 / 规模化派子代理）见对应插件的 `docs/archive/README.md`（如 [plugins/intercom/docs/archive/README.md](plugins/intercom/docs/archive/README.md) 的「归档流程」）。
 
-**新知识按性质选面**（详见 [docs/memory/knowledge-routing-docs-vs-memory.md](docs/memory/knowledge-routing-docs-vs-memory.md)）：某插件的项目细节（架构 / 用法 / 进度 / 尝试结论）→ 该插件 `plugins/<name>/docs/`；必守的硬规则 → 仓库级本 CLAUDE.md 或插件级 `plugins/<name>/CLAUDE.md`；有召回价值的**跨插件**经验 / 参考 → `docs/memory/`（同步更新 `MEMORY.md` 索引）；**触发式可复用流程纪律 → `.claude/skills/`**；屡犯的规则 → 机械 hook。每份完整内容只在一个面定居，其余面留指针。
+**新知识按性质选面**（详见 [docs/memory/knowledge-routing-docs-vs-memory.md](docs/memory/knowledge-routing-docs-vs-memory.md)）：某插件 / 子项目的项目细节（架构 / 用法 / 进度 / 尝试结论）→ 该插件 `plugins/<name>/docs/` 或子项目自己的 `docs/`；必守的硬规则 → 仓库级本 CLAUDE.md 或插件级 `plugins/<name>/CLAUDE.md`；有召回价值的**跨支柱**经验 / 参考 → `docs/memory/`（同步更新 `MEMORY.md` 索引）；**触发式可复用流程纪律 → `.claude/skills/`**；屡犯的规则 → 机械 hook。每份完整内容只在一个面定居，其余面留指针。
