@@ -1,7 +1,7 @@
 # unbun — ARCHITECTURE（当前架构视图）
 
 > 本文回答**当前是什么 / 在哪里**（骨架视图：lib 分层、数据流、seam、关键机制）。做什么 / 为什么见 [`spec.md`](spec.md)；二进制格式字节级事实见 [`FINDINGS-phase0.md`](FINDINGS-phase0.md)。
-> 状态：Stage 0-5 全部实现，9 命令，`bun test` 66 pass。E1–E8 增强批次已合入（单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 / strings·beautify 并行 / fixture 缓存共享），A9 fixture 缓存 mtime 淘汰（命中/构建后顺手清超龄键、并发安全不删在用键、防 `/tmp` 无界增长）已合入，本文已反映；剩余未做项见 [`deferred-backlog.md`](deferred-backlog.md)。
+> 状态：Stage 0-5 全部实现，9 命令，`bun test` 73 pass。E1–E8 增强批次已合入（单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 / strings·beautify 并行 / fixture 缓存共享），A9 fixture 缓存 mtime 淘汰（命中/构建后顺手清超龄键、并发安全不删在用键、防 `/tmp` 无界增长）已合入，P4 + mmap 读取重构（`readBinary` → BinaryReader：mmap 主 + pread 回落、on-demand 按需读，常驻内存从全读 ~293MB 降到 ~86MB）已合入，本文已反映；剩余未做项见 [`deferred-backlog.md`](deferred-backlog.md)。
 
 ## 分层：共享 `lib/` 解析层 + 单一 CLI 分发
 
@@ -9,9 +9,9 @@ Bun 运行时。`cli.mjs` 是唯一入口，`switch(argv[2])` 分发到 9 个命
 
 | 模块 | 职责 | 依赖 |
 |---|---|---|
-| `lib/bun-binary.mjs` | 纯 ELF 层：`readBinary(path)` → `{ buf, sections, elf }`，对 Bun 格式**零知识**。入口校验 ELF magic + `ELFCLASS64`（非 ELF / ELF32 尽早 fail-loud）、section 名扫描有 strtab 越界守卫。`defaultBinary()` 定位 live claude | 无 |
-| `lib/module-graph.mjs` | 定位 `.bun` 内真 trailer + 解码 `StandaloneModuleGraph` → blob 清单。`parseModuleGraph(bin, preRead?)` 收可选 `preRead`（上游已读的 `{buf,sections}`）复用、免重复读。**Bun 格式知识的唯一定居点** | bun-binary |
-| `lib/extract.mjs` | 选入口 blob（权威 `isEntry` 指认 + 回落）→ app 源；best-effort version 解析。`versionFromBlobs(buf,blobs)` 复用已解析 blobs 供 assets/layout 解 version（不重读二进制） | bun-binary, module-graph |
+| `lib/bun-binary.mjs` | 纯 ELF 层：`readBinary(path)` → **BinaryReader**（统一 reader 接口：`.slice(off,len)` / `.u16/u32/u64(o)` / `.toString(enc,s,e)` / `.lastIndexOf(needle,from,to)` / `.sections` / `.elf` / `.close()`），对 Bun 格式**零知识**。**mmap 主 + pread 回落**：优先 `Bun.mmap` 惰性映射整文件（零拷贝 Buffer 视图、按需分页），映射运行中的可执行文件失败（ETXTBSY，活 claude 正被执行）时回落 pread（openSync 定点读）；两后端同接口、下游零改动。**on-demand**：不再全量常驻，只读/映射真正要的字节（元数据尾窗 + blob 内容），常驻 ~86MB（vs 原始全读 293MB；mmap 与 pread 内存持平，mmap 优势在代码更简）。入口校验 ELF magic + `ELFCLASS64`（非 ELF / ELF32 尽早 fail-loud）、section 名扫描有 strtab 越界守卫、pread 越界硬 throw、close 后再用抛 used-after-close。`defaultBinary()` 定位 live claude | 无 |
+| `lib/module-graph.mjs` | 定位 `.bun` 内真 trailer + 解码 `StandaloneModuleGraph` → blob 清单。`parseModuleGraph(bin, preRead?)` 收可选 `preRead`（上游 `readBinary` 已得的 **BinaryReader**）透传复用、免重复 mmap/pread。**Bun 格式知识的唯一定居点** | bun-binary |
+| `lib/extract.mjs` | 选入口 blob（权威 `isEntry` 指认 + 回落）→ app 源；best-effort version 解析。`versionFromBlobs(reader,blobs)` 复用同一 reader + 已解析 blobs 供 assets/layout 解 version（不重开 reader、不重读二进制） | bun-binary, module-graph |
 | `lib/naming.mjs` | 4 命令共享的默认 outdir 命名单一真相源：`outdirName(bin,version)` → `claude-code-<version‖basename>`；`uniqueAssetName(name,offset,used)` 用 offset tiebreaker 消歧同名 basename（防静默覆盖） | node:path |
 | `lib/beautify.mjs` | esbuild `transformSync` AST 重印 → `app.pretty.js` | esbuild（仓库根） |
 | `lib/split.mjs` | acorn 下钻外层 IIFE → 遍历 body 顶层 var-decl → helper 签名动态识别 → 逐模块切片 + helper 集；每模块附内容 `hash`（源字节 sha256 前 16 hex）供 diff 精确身份 | acorn |
@@ -26,7 +26,7 @@ Bun 运行时。`cli.mjs` 是唯一入口，`switch(argv[2])` 分发到 9 个命
 
 spec 的 `parseModuleGraph → {blobs:[{name,offset,length}]}` 是最小契约；实际实现遵循 **richest-context-flow**，多透出下游有用的字段，下游据此免二次解码：
 
-- `parseModuleGraph(bin, preRead?)` → `{ trailerOffset, entryPointId, blobs }`，每个 blob 附 `{ name, offset, length, loader, isEntry }`——`loader`（Bun `Loader` enum 名，js/file/napi…）供 layout/assets 分类，`isEntry`（`i === entryPointId`）供 extract 权威指认入口，免下游重复推断。可选 `preRead`（上游 `readBinary` 已得的 `{buf,sections}`）**单读贯穿**：extract/assets/layout/split 各命令一次 `readBinary` 后透传，消除同进程对 257MB 的隐藏双读（E1）。
+- `parseModuleGraph(bin, preRead?)` → `{ trailerOffset, entryPointId, blobs }`，每个 blob 附 `{ name, offset, length, loader, isEntry }`——`loader`（Bun `Loader` enum 名，js/file/napi…）供 layout/assets 分类，`isEntry`（`i === entryPointId`）供 extract 权威指认入口，免下游重复推断。可选 `preRead`（上游 `readBinary` 已得的 **BinaryReader**）**单读贯穿**：extract/assets/layout/split 各命令一次 `readBinary` 后把 reader 透传给下游，消除同进程对 blob 内容的隐藏双读 / 双映射（E1）。
 - `splitModules(app)` 每模块记 `hash`（该模块源字节 `sha256[:16]`）写进 `index.json`——供 `diff` 做精确内容身份（E5），彻底消除「两个不同模块恰好同 `(kind,bytes)` 被误配成 renamed」的假阳性；两侧 index 任一缺 hash 时 `diff` 整体回落旧 `(kind,bytes)` 近似指纹，绝不对老产物崩。
 - `computeLayout(bin)` → `{ fileSize, engine, entryPointId, sections, blobs, breakdown }`——透出完整 `sections` 元数据与每 blob 的 `category`（app/native/asset），不预裁剪。
 
