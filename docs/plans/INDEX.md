@@ -47,7 +47,7 @@ Implementation plans for the top-level `neighbors` repo, moved in from the autho
 
 ## Already landed before this session — codename → existing file
 
-这些草稿的定稿早已归档在别处;此处只记代号映射,便于旧引用解析(草稿保留在 `~/.claude/plans/`,未重复搬入)。 / These scratch drafts were already finalized elsewhere; only the codename mapping is recorded so old references resolve (the scratch copies stay in `~/.claude/plans/`, not re-moved).
+这些草稿的定稿早已归档在别处;下表只记 **代号 → 现有落点** 供旧引用解析。原草稿是冗余副本、substance 已被定稿 + 已实现代码/测试 + 活文档保全,本会话**已从 `~/.claude/plans/` 删除**。 / These scratch drafts were already finalized elsewhere; the table records **codename → current location** for reference resolution only. The scratch copies were redundant (their substance is preserved by the finalized plan + the implemented code/tests + live docs) and were **deleted from `~/.claude/plans/`** this session.
 
 | Codename | Landed as |
 |---|---|
@@ -67,5 +67,5 @@ Implementation plans for the top-level `neighbors` repo, moved in from the autho
 - **electrobun desktop app**: `soft-knitting-emerson`.
 - **`auto-vsc-bridge`** (separate repo `/home/xp/src/auto-vsc-bridge`; "neighbors" is only its vsix publisher, not this repo): `tender-dazzling-rain` (in-window RPC / lockDir / Plane C launcher ROADMAP).
 - **WSL-host monitoring / data-source**: `synchronous-napping-ritchie`(+`-agent-aea4d603a1a6dd940`).
-- **`ghc2api-go`** (separate repo `/home/xp/src/ghc2api-go`): `twinkly-napping-quail`; also the mis-filed `claude-remote-3rd/docs/plans/sprightly-inventing-neumann.md` (route-decision refactor — belongs to that repo, left in place, flagged).
+- **`ghc2api-go`** (separate repo `/home/xp/src/ghc2api-go`): `twinkly-napping-quail`; also `sprightly-inventing-neumann` (route-decision refactor — was mis-filed into `claude-remote-3rd/docs/plans/`, moved back to `~/.claude/plans/` this session).
 - **`~/.claude` config repo itself**: `compiled-gathering-aurora` (converge `~/.claude/rules/`), `enumerated-dreaming-biscuit` (add hook/script tests).
