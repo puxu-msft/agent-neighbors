@@ -1,7 +1,7 @@
 # Spec — codex-subagent:codex→Claude 主动发声(inline 带正文 push + message tool)
 
 - 状态:**Draft v3(2026-07-11)** — brainstorming 定稿 + 两轮对抗复审。**v3 重大整改:翻转可靠性模型**——channel push 是**可靠主通道**(用户总是给 claude 打 channel 补丁、能力常驻),不再基于「channel 会丢」设计兜底/护栏(见 §2.0、§4;撤回 v2 的 BLOCKER-1 与 seq 双投对账,那套建在错误前提上)。待用户复审。
-- 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)(**含 2026-07-10 amendment,本 spec 推翻其「push not the codex body」条款,见 §3**)、[§5 driver-face spec](2026-07-07-codex-driver-face.md)、[push+registry spec](2026-07-10-codex-subagent-push-registry.md)(**本 spec 修订其 §2.1/§3,见 §3**)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
+- 关联:**[仓库级 ADR-0001 channel-push-reliability](../../../docs/decisions/0001-channel-push-reliability.md)(本 spec 可靠性模型的权威源——channel push 是可靠主通道,绝不基于其不可靠设计)**、[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)(**含 2026-07-10 amendment,本 spec 推翻其「push not the codex body」条款,见 §3**)、[§5 driver-face spec](2026-07-07-codex-driver-face.md)、[push+registry spec](2026-07-10-codex-subagent-push-registry.md)(**本 spec 修订其 §2.1/§3,见 §3**)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。改行为落上游、`sync-core.mjs` 再生成。
 - 调研依据:本轮 7 份 subagent 调研 + 2 份对抗复审(逆向 CC subagent 消息路由 / channel 通知 schema+渲染、codex-channel 现状、codex-core 原生 IO、intercom 总线、SUBAGENT.md 萃取、delegate-vs-subagent 对比、message-tool 技术验证、ma-native ADR 对账)。
 
