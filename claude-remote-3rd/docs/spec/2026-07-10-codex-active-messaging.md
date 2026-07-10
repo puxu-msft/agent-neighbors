@@ -1,6 +1,6 @@
 # Spec — codex-subagent:codex→Claude 主动发声(inline 带正文 push + 原生原语复用)
 
-- 状态:**Draft v4(2026-07-11)** — brainstorming 定稿 + 多轮对抗复审 + 最优性反思。**v4 重大简化:砍掉 message-tool relay MCP server**,改用 codex **原生原语**(agentMessage mid-turn push + request_user_input + sentinel 过滤),因二者已几乎填满问题空间、relay 属过度工程(反思 + 真码核验坐实,见 §3)。v3 的可靠性翻转(§2.0)保留。待用户终审。
+- 状态:**Draft v4(2026-07-11)** — brainstorming 定稿 + 多轮对抗复审(含 v4 合并态复审,3 MAJOR 已采纳:push×poll 双投游标修正、§5 回写补 model-facing 代码+叙事、default 改 `tagged` per-handle 可配)+ 最优性反思。**v4 重大简化:砍掉 message-tool relay MCP server**,改用 codex **原生原语**(agentMessage mid-turn push + request_user_input + sentinel 过滤),因二者已几乎填满问题空间、relay 属过度工程(反思 + 真码核验坐实,见 §3)。v3 的可靠性翻转(§2.0)保留。待用户终审。
 - 关联:**[仓库级 ADR-0001 channel-push-reliability](../../../docs/decisions/0001-channel-push-reliability.md)(本 spec 可靠性模型的权威源——channel push 是可靠主通道,绝不基于其不可靠设计)**、[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)(**含 2026-07-10 amendment,本 spec 推翻其「push not the codex body」条款,见 §3**)、[§5 driver-face spec](2026-07-07-codex-driver-face.md)、[push+registry spec](2026-07-10-codex-subagent-push-registry.md)(**本 spec 修订其 §2.1/§3,见 §3**)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。改行为落上游、`sync-core.mjs` 再生成。
 - 调研依据:本轮 11 份 subagent 调研/复审(逆向 CC channel schema+渲染、codex-channel 现状、codex-core 原生 IO、intercom 总线、SUBAGENT.md、delegate-vs-subagent、message-tool 技术验证、ma-native ADR 对账、channel 可靠性彻查、合并态对抗复审、最优性反思、原生原语核验)。
@@ -33,32 +33,34 @@
 ### 2.1 push 带正文 + 触发点下沉到 per-agentMessage(mid-turn)
 
 - **push 默认携带 codex 正文**(`EVENT.MESSAGE` 完整 assistant 文本)。**可经插件配置 `PUSH_BODY`(默认 `true`)切回 nudge-only**(`false` = 只推信号)。
-- **触发点下沉(核心,达成「途中实时发声」)**:push 触发从「仅 `TURN_COMPLETED` / gate」下沉到 **每条 `EVENT.MESSAGE`(agentMessage item)完成即 push**(`handle.mjs` `_onEvent` 一处改)。这样 codex 边干活边说的每句话都实时进 main,而非攒到 turn 末。粒度是「每句/每条完成态」(非 `MESSAGE_DELTA` 逐 token);compaction 走 `contextCompaction` 不误触;天然保序。
-- **codex 正文照常入 ring buffer**(既有行为):供**非内联消费者**(poll 直驱 / delegate / driver 子代理 / 断连重连)取到——push 与 buffer 服务**不同消费者**,内联用 push、非内联用 poll,非对同一消费者「双投」。
+- **触发点下沉(核心,达成「途中实时发声」)**:push 触发从「仅 `TURN_COMPLETED` / gate」下沉到 **每条 `EVENT.MESSAGE`(agentMessage item)完成即 push**(`handle.mjs` `_onEvent` 一处改)。这样 codex 边干活边说的每句话都实时进 main,而非攒到 turn 末。粒度是「每句/每条完成态」(非 `MESSAGE_DELTA` 逐 token);compaction 走 `contextCompaction` 不误触;天然保序。**触发条件严格限 `item.type==="agentMessage"` 的 `EVENT.MESSAGE`**(`events.mjs:57`),故 review / compact turn 产出的非-agentMessage item 不会误触发正文 push(AC-push-2 附带断言:喂一个含非-agentMessage item 的序列,该 item 不触发 body-push)。
+- **codex 正文照常入 ring buffer**(既有行为):供**非 push 消费者**(poll 直驱 / delegate / driver 子代理 / 断连重连)取到。**push 送达即推进该 inline handle 的投递水位(修正 MAJOR-1 双投)**:一条 MESSAGE 经 push **完整**送达内联消费者后,推进 handle 的 `deliveredSeq` 越过它,使随后为**答 gate / 取 lifecycle** 而 `codex_poll` 时**不再把已 push 的正文重投**给同一个内联消费者(内联 handle 只有一个消费者=主会话,它既收 push 又须 poll,故 push 与 poll 必须共享同一投递水位,否则双投污染上下文)。**例外:被 `PUSH_BODY_MAX` 截断的 push 故意不推进水位**——留给后续 poll 补全整条(截断时的重投是意图,非缺陷)。push=false 的 handle(delegate 等)水位只由 poll 推进,不变。
 - **meta 值必须 string 化(wire 正确性,非可靠性护栏)**:`notifications/claude/channel` 的 meta 字段发送前 `String(...)`。CC 通知 params schema 形状 = `{content:string, meta:record(string,string).optional}`(真 bundle 实证,以 shape + `setNotificationHandler` 注册点定位,不 pin build-specific minified 标识符/版本号);发数字 → CC zod parse 失败 → 整条通知格式非法。
-- **push body 大小上限(上下文预算,非可靠性)**:`content` 截断到 `PUSH_BODY_MAX`(插件选项,默认如 2KB)+ 尾注「…(truncated, codex_poll for full)」;非内联消费者仍 poll 全量。
+- **push body 大小上限(上下文预算,非可靠性)**:`content` 截断到 `PUSH_BODY_MAX`(插件选项,默认如 2KB)+ 尾注「…(truncated, codex_poll for full)」;截断的 MESSAGE 不推进 `deliveredSeq`(上一条),故 poll 能补全量。
 - **AC-push-1(独立 oracle)**:内联直驱、`emitPush=true`、`PUSH_BODY=true`,codex 在 turn **中途**产出一条 agentMessage 时即发一帧 `notifications/claude/channel`(不等 turn 完成),`content` 含(截断后)正文。断言用**独立 oracle**:发出帧喂 CC 真实通知 zod schema(从 ref bundle 提取、以注册点定位)校验通过(证 wire 格式合规,尤其 meta 全 string)。
 - **AC-push-2**:一个含 N 条 agentMessage 的 turn 触发 N 次 push(证下沉生效),而非 1 次;`PUSH_BODY=false` 时退化为 nudge(无正文,回归保护)。
-- **AC-push-3**:push 送达后同内容仍可由 `codex_poll` 从 buffer 取到(证非内联消费者不被 push 抢走);ring buffer 不因 push 提前清除。
+- **AC-push-3(双投修正,确定性白盒)**:一条**未截断**的 MESSAGE 经 push 送达内联 handle 后,随后 `codex_poll` **不再重投**该条给同一 handle(断言 push 推进了 `deliveredSeq`);而被 `PUSH_BODY_MAX` **截断**的 MESSAGE,poll 仍能取到其全量(断言截断者不推进水位)。push=false 的 handle 行为不变(poll 交付全部)。
 
 ### 2.2 push_filter 谓词(取代「两模式」)
 
-原 v3 的 every-turn / gate+message「两模式」本质只是「哪些 agentMessage 被 push」一个过滤维度,降格为 `codex_start` 的 `push_filter` 谓词(与既有 `PUSH_BODY`/per-handle `push` 连续,非独立模式):
+原 v3 的 every-turn / gate+message「两模式」本质只是「哪些 agentMessage 被 push」一个过滤维度,降格为 `codex_start` 的 `push_filter` 谓词(与既有 `PUSH_BODY`/per-handle `push` 连续,非独立模式)。**per-handle 可配置:发起方每次 `codex_start` 按当次意图显式选**(配置作用域 = per-action/per-handle,[[config-scope-request-vs-session-vs-plugin]]);不指定时用默认 `tagged`(安静兜底)。
 
 | `push_filter` | push 哪些 | 场景 |
 |---|---|---|
-| `all`(默认) | 每条 agentMessage 正文(§2.1 下沉)+ gate | 让 Claude 旁观 codex 全程、随时插话 |
-| `tagged` | 只推带 sentinel `⟦to-claude⟧` 标记的 agentMessage + gate | codex 自主干活、只在**有意对监督者说**时打扰(有向 fire-and-forget,见 §2.3(c)) |
+| `all` | 每条 agentMessage 正文(§2.1 下沉)+ gate | 让 Claude 旁观 codex 全程、随时插话(最吵,发起方主动选) |
+| `tagged`(默认) | 只推带 sentinel `⟦to-claude⟧` 标记的 agentMessage + gate | codex 自主干活、只在**有意对监督者说**时打扰(有向 fire-and-forget,见 §2.3(c));无 sentinel 约定时等价 `gated-only` |
 | `gated-only` | 只 gate 触发 push | 最安静;正文全走 poll |
 
 - gate 始终推 nudge(**gate push 恒不带 body**——gate 无 assistant 正文),不受 `push_filter` 影响。
-- **AC-filter-1**:`all` 时每条 agentMessage 触发 push;`tagged` 时只有带 `⟦to-claude⟧` 的触发;`gated-only` 时 agentMessage 不触发、仅 gate 触发。用确定性白盒(喂合成 EVENT.MESSAGE 序列断言 push 次数/内容),非仅真机。
+- **默认 `tagged`(而非 `all`)的理由(MAJOR-3)**:`all` + `PUSH_BODY=true` 会让 codex 每句 mid-turn 正文都刷进主上下文(context 预算 + 现有 push 用户升级后行为静默突变)。默认取安静的 `tagged`,把「旁观全程」的吵闹留给发起方**显式**选 `all`。**升级迁移**:现有开 `PUSH_NUDGES` 的 handle 缺省走 `tagged`≈原 gate/turn nudge 行为,不静默突变为狂刷。
+- **AC-filter-1**:`all` 时每条 agentMessage 触发 push;`tagged` 时只有带 `⟦to-claude⟧` 的触发;`gated-only`(及 `tagged` 无 sentinel 约定时)agentMessage 不触发、仅 gate 触发。用确定性白盒(喂合成 EVENT.MESSAGE 序列断言 push 次数/内容),非仅真机。
+- **AC-filter-2(`all` 高条数,MAJOR-3)**:`all` 模式下一个含大量 agentMessage 的 turn,push 条数 = agentMessage 条数(spec **不**加隐式条数上限/合并——`all` 的吵是发起方主动选的特性;若发起方要限流,选 `tagged`/`gated-only`)。断言 N 条 → N 次 push,不静默吞。
 
 ### 2.3 原生原语:问答(request_user_input)+ 有向通知(sentinel)
 
 **(b) 问 + 答 = 复用原生 `request_user_input`(核心必做,mode-unlock 待接线)**:
 - 现状:`item/tool/requestUserInput`(codex 模型主动问、结构化 questions/options + `auto_resolution_ms` 超时)已完整接线(`protocol.mjs:32` → `events.mjs` USER_INPUT gate → `handle.mjs` projectSchema → `codex_answer` resolveGate)。这就是「codex 主动问 Claude、Claude 结构化答」的规范原语,**无需新造**。
-- **门控约束**:仅 Plan 模式对模型可用(`config_types.rs:648` `allows_request_user_input()`=`matches!(Plan)`;`DefaultModeRequestUserInput` feature 默认关);普通 execute 模式运行时拒(`request_user_input.rs:65`)。且仅 root thread 可用。
+- **门控约束**:仅 Plan 模式对模型可用(`config_types.rs:648` `allows_request_user_input()`=`matches!(Plan)`;`DefaultModeRequestUserInput` feature 默认关);普通 execute 模式运行时拒(`request_user_input.rs:59` 两道门:root-thread + mode-in-available_modes)。且仅 root thread 可用。
 - **必做:解锁「既能干活(execute)又能主动问」——零牺牲路径已坐实**。问答是用户明确核心场景(2026-07-11)。解锁 = **开 `DefaultModeRequestUserInput` feature 让 Default(execute)模式直接支持 request_user_input**,**零牺牲 execute 能力**(codex 自测坐实 `request_user_input.rs:453` `..._round_trip_in_default_mode_with_feature`)。关键前提:Plan 模式的「只读」是**提示词软约束**(`plan.md` 劝阻),apply_patch/exec 工具在 Default/Plan 都注册无 mode 硬门(`spec_plan.rs:654,761`)——故 Default+feature 保留全部干活能力。
 - **接线(无需改插件代码)**:`codex_start` 已暴露的 `config` 参透传点分键即可,覆盖链路已验证(`config`→`config_manager.rs:233` cli_overrides→`[features]` flatten→`set_enabled`):
   ```json
@@ -66,7 +68,8 @@
   ```
   插件默认从不发 `collaboration_mode` → codex 用 `ModeKind::Default` 缺省;`tools.experimental_request_user_input.enabled` 缺省已 true 可不设。root-thread 门不挡(插件驱动的是外部根线程,`is_non_root_agent()`=false;codex 内部 SubAgent 才被挡)。
 - **不采纳**:per-turn 切 Plan 问答(Plan turn 软牺牲执行 + sticky 切回记账 + 行为切换,劣于 feature 路径);fork 改 `allows_request_user_input` 源码(需重编 codex)。
-- **AC-msg-b(P3 真机 gate)**:codex_start 带该 config 后,真机 billed 探针——codex 在**同一会话既能改文件/跑命令、又能主动触发 request_user_input** 且 `codex_answer` 结构化回得通(问答与干活并存)。这条同时坐实上一环唯一的 unproven(root-thread 门端到端)。
+- **AC-msg-b0(P3 $0 白盒)**:`codex_start({config:{"features.default_mode_request_user_input":true}})` 后,`buildThreadOptions` 产出的 `thread/start` 参数里 config 含该点分键(证插件透传落地,与 billed 真机解耦)。
+- **AC-msg-b(P3 真机 billed gate)**:codex_start 带该 config 后,真机 billed 探针——codex 在**同一会话既能改文件/跑命令、又能主动触发 request_user_input** 且 `codex_answer` 结构化回得通(问答与干活并存)。这条坐实唯一的 unproven(root-thread 门端到端)。
 
 **(c) 有向 fire-and-forget 通知 = prompt sentinel**:
 - 机制:`codex_start` 的 `base_instructions`(现成一等参,`tools.mjs:35`/`manager.mjs:790`)约定「想明确对监督 Claude 说话时,该句以 `⟦to-claude⟧` 起头」;`push_filter=tagged` 时 push filter 只推带该标记的 `EVENT.MESSAGE`(`events.mjs:142` `extractText` 取文本判定)。
@@ -125,7 +128,8 @@
 - **收尾回写(completion-updates-docs)**:
   - push+registry spec §2.1/§3 **+ 其配套 [push-registry plan](../plans/2026-07-10-codex-subagent-push-registry-plan.md) 的同类「at-most-once/脆弱」表述**(合并态复审 M2:ADR-0001 要求 plan 随 spec 一并对齐);**+ true-up 其 spec 状态行 item ②(P-D0 已 live-confirmed 却仍标待验收=stale)**;**样式为 annotate(superseded/amended-by banner 指向本 spec)、保留正文不就地重写**(遵仓库归档纪律)。
   - **ADR-034 amendment**「not the codex body」条款 amend。
-  - **codex-subagent `docs/ARCHITECTURE.md` §push(约 lines 40-45)**:「push 永远是加速层、非可靠通道」等旧表述按 ADR-0001 改为「push 是可靠主通道;buffer/poll 服务非内联消费者与路由墙」。
+  - **model-facing 代码描述(MAJOR-2,P1 后当场变假,必修)**:`tools.mjs` 两份(上游 `codex-broker/src/mcp/tools.mjs` + vendored `plugins/codex-subagent/mcp/tools.mjs`)里 `push` 参数描述写死的 "a short 'go codex_poll' prompt, **never the codex body**",P1 携正文后对模型变假、误导驱动姿态——须随 `push_filter`/`PUSH_BODY` 一并重写。
+  - **codex-subagent 活文档叙事对齐(MAJOR-2,非仅加选项)**:`docs/ARCHITECTURE.md` §push(约 lines 40-45)的「push 是 best-effort 加速层」「规避 channel at-most-once 丢失」「**push 永远是加速层、非可靠通道**」「不搬 codex 正文」+ `README.md`(约 line 33/92)的同类叙事,均是 ADR-0001 正面推翻的措辞,须按「push 是可靠主通道;buffer/poll 服务非 push 消费者与路由墙」重写,而非仅追加新选项。
   - **插件 `README.md`**(`codex_start` 的 `push_filter` + `PUSH_BODY`/`PUSH_BODY_MAX` 选项;若做 P3 则 `collaboration_mode`)。
   - **上游 `codex-broker/README.md`** + **`skills/driving-codex-subagent/SKILL.md`**(agentMessage 主动发声 + push_filter + sentinel 约定改变驱动姿态)。
   - **`CHANGELOG.md` / ROADMAP**。
