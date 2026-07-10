@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- **源在 `claude-remote-3rd/codex-broker/src/`**;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。**改 src 后必须在插件目录跑 `cd plugins/codex-subagent && bun scripts/sync-core.mjs` 再生成**,`bun test-selfcheck.mjs` 断言 vendored≡source。每个改 src 的 task 的 commit 前跑一次 sync-core + selfcheck。
+- **源在 `claude-remote-3rd/codex-broker/src/`**;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。**改 src 后必须从仓库根跑 `bun plugins/codex-subagent/scripts/sync-core.mjs` 再生成**(脚本靠 import.meta.url 定位、任意 cwd 可跑),`bun plugins/codex-subagent/test-selfcheck.mjs` 断言 vendored≡source。每个改 src 的 task 的 commit 前跑一次 sync-core + selfcheck。
 - **channel push 是可靠主通道(ADR-0001,`docs/decisions/0001-channel-push-reliability.md`)**:绝不基于「push 会丢」加兜底/双投/poll-唯一权威护栏。buffer+poll 服务**非 push 消费者**(delegate/子代理/断连),不是「怕丢兜底」。
 - **权威 spec**:`claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md`(Accepted)。术语与 AC 编号以 spec 为准。
 - **零新第三方依赖**(近零依赖面;库 follow-up 见 spec §2.3 尾,本轮不做)。
@@ -30,6 +30,8 @@
 - `scenarios/push-filter-contract.mjs` — P2:all/tagged/gated-only 三值 + sentinel。
 - `scenarios/qa-unlock-contract.mjs` — P3:codex_start config 透传 `features.default_mode_request_user_input` 落 thread/start 参数($0 白盒)。
 - `scenarios/e2e-qa-execute.mjs` — P3 billed 真机:改文件 + 主动问 并存(AC-msg-b,门控 `CODEX_BROKER_E2E_BILL=1`)。
+
+> **测试文件是累积拼装的**(同一 scenario 文件跨 task 追加断言块):**顶层 import 只在文件首次出现时写一次,后续 task 追加断言块时假定这些 import/helper(check/settle/makeOracle/makeHandle/STEER_OK/CH)已在文件顶部存在——切勿重复顶层 `import`/`const`,否则 `Identifier already declared` 解析报错**。把 Task 1/2/3 的 push-body-contract 片段合并成一份连贯文件(一套 import + helper + 各断言块);makeOracle 用**顶部静态** `import { buildServer, makeNotify }`,勿在函数内再 `await import(...)`。
 
 **文档回写(收尾 task):** push+registry spec §2.1/§3 + 其 plan + ADR-034 amendment(annotate banner);codex-subagent `docs/ARCHITECTURE.md` §push、`README.md`、上游 `README.md`、`skills/driving-codex-subagent/SKILL.md`、`CHANGELOG.md`、ROADMAP;`tools.mjs` 的 `push` 描述 "never the codex body" 重写。
 
@@ -92,13 +94,13 @@ _pushBody(payload) {
 
 - [ ] **Step 4: 跑测试确认通过**
 
-Run: `bun scenarios/push-body-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-body-contract.mjs`
 Expected: PASS(3 checks)。
 
 - [ ] **Step 5: sync-core + 提交**
 
 ```bash
-cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs
+bun plugins/codex-subagent/scripts/sync-core.mjs && bun plugins/codex-subagent/test-selfcheck.mjs
 git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs plugins/codex-subagent/mcp/manager.mjs claude-remote-3rd/codex-broker/scenarios/push-body-contract.mjs
 git commit -m "feat(codex-subagent): manager _pushBody seam + formatBody (P1)"
 ```
@@ -171,7 +173,7 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
 
 - [ ] **Step 2: 跑确认失败**
 
-Run: `bun scenarios/push-body-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-body-contract.mjs`
 Expected: FAIL(handle 不认 bodyFn/pushBody/pushFilter,MESSAGE 不 push body)。
 
 - [ ] **Step 3: 实现**(handle.mjs)
@@ -233,17 +235,21 @@ _emitBody(seq, text) {
 export const CLAUDE_SENTINEL = "⟦to-claude⟧";
 export function hasSentinel(text) { return String(text ?? "").trimStart().startsWith(CLAUDE_SENTINEL); }
 ```
-manager.mjs:常量区加 `const DEFAULT_PUSH_BODY = envBool("CODEX_PUSH_BODY", true);` + `const DEFAULT_PUSH_BODY_MAX = envPosInt("CODEX_PUSH_BODY_MAX", 2048);` + `const DEFAULT_PUSH_FILTER = process.env.CODEX_PUSH_FILTER || "tagged";`;constructor 解构加 `pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, pushFilter = DEFAULT_PUSH_FILTER` + `this.pushBody=pushBody; this.pushBodyMax=pushBodyMax; this.pushFilter=pushFilter;`;`start`(462)与 `resume`(517)的 `new McpCodexHandle(...)` 加 `pushBody: opts.push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)`。
+manager.mjs:常量区加 `const DEFAULT_PUSH_BODY = envBool("CODEX_PUSH_BODY", true);` + `const DEFAULT_PUSH_BODY_MAX = envPosInt("CODEX_PUSH_BODY_MAX", 2048);` + `const DEFAULT_PUSH_FILTER = process.env.CODEX_PUSH_FILTER || "tagged";`;constructor 解构加 `pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, pushFilter = DEFAULT_PUSH_FILTER` + `this.pushBody=pushBody; this.pushBodyMax=pushBodyMax; this.pushFilter=pushFilter;`。
+
+**start(462)** 的 `new McpCodexHandle(...)` 加 `pushBody: opts.push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)`(start 有 `opts` 变量,`opts.push_body` 成立)。
+
+**resume(488/517)** —— **注意 resume 是解构签名 `async resume({ thread_id, label, owner_sid, keep_alive, push } = {})`,函数体内没有 `opts` 变量**(BLOCKER,照抄 `opts.push_body` 会 ReferenceError)。正确做法:①把 `push_body, push_filter` **加进 resume 的解构参数**(与现有 `push` 并列):`async resume({ thread_id, label, owner_sid, keep_alive, push, push_body, push_filter } = {})`;②`new McpCodexHandle(...)` 用**裸名**(对齐 resume 现有 `push ?? this.pushNudges` 写法):`pushBody: push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)`。
 
 - [ ] **Step 4: 跑确认通过**
 
-Run: `bun scenarios/push-body-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-body-contract.mjs`
 Expected: PASS。
 
 - [ ] **Step 5: sync-core + 提交**
 
 ```bash
-cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs
+bun plugins/codex-subagent/scripts/sync-core.mjs && bun plugins/codex-subagent/test-selfcheck.mjs
 git add -- claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/src/mcp/manager.mjs plugins/codex-subagent/mcp/handle.mjs plugins/codex-subagent/mcp/manager.mjs claude-remote-3rd/codex-broker/scenarios/push-body-contract.mjs
 git commit -m "feat(codex-subagent): push codex body mid-turn per agentMessage + PUSH_BODY + truncation (P1)"
 ```
@@ -285,7 +291,7 @@ git commit -m "feat(codex-subagent): push codex body mid-turn per agentMessage +
 
 - [ ] **Step 2: 跑确认失败**
 
-Run: `bun scenarios/push-body-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-body-contract.mjs`
 Expected: FAIL(第一个断言:poll 仍重投了 "short msg")。
 
 - [ ] **Step 3: 实现**(handle.mjs `poll()`)
@@ -302,13 +308,13 @@ for (const s of this.pushedFullSeqs) if (s <= this.deliveredSeq) this.pushedFull
 
 - [ ] **Step 4: 跑确认通过**
 
-Run: `bun scenarios/push-body-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-body-contract.mjs`
 Expected: PASS(全部)。
 
 - [ ] **Step 5: sync-core + 提交**
 
 ```bash
-cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs
+bun plugins/codex-subagent/scripts/sync-core.mjs && bun plugins/codex-subagent/test-selfcheck.mjs
 git add -- claude-remote-3rd/codex-broker/src/mcp/handle.mjs plugins/codex-subagent/mcp/handle.mjs claude-remote-3rd/codex-broker/scenarios/push-body-contract.mjs
 git commit -m "fix(codex-subagent): poll skips fully body-pushed MESSAGE seqs, no double-deliver to inline consumer (P1 MAJOR-1)"
 ```
@@ -356,25 +362,27 @@ console.log(failures===0?"\nPASS":`\nFAIL: ${failures}`); if(failures>0)process.
 
 - [ ] **Step 2: 跑确认**(过滤逻辑已在 Task 2 落地,本测试应大体通过;若 tagged 判定/trim 有 bug 则失败)
 
-Run: `bun scenarios/push-filter-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-filter-contract.mjs`
 Expected: 若 Task 2 正确则 PASS;否则据失败修 `_filterAllows`/`hasSentinel`。
 
-- [ ] **Step 3: 暴露工具参数**(tools.mjs `codex_start` params,`push` 后加)
+- [ ] **Step 3: 暴露工具参数**(tools.mjs `codex_start` **和** `codex_resume` params,`push` 后加同样两参 —— resume 也是 inline direct-drivable、per-handle 对称)
 
 ```js
 push_body: BOOL("Whether server-initiated pushes carry the codex assistant body (default PUSH_BODY plugin option, true). false = wake-nudge only; the body is still available via codex_poll."),
 push_filter: STR("Which codex assistant messages trigger a push: 'all' (every mid-turn message — noisiest, watch codex live), 'tagged' (default; only messages codex prefixes with ⟦to-claude⟧ — directed fire-and-forget), 'gated-only' (only approval gates push; body via poll).", { enumValues: ["all", "tagged", "gated-only"] }),
 ```
 
+（`codex_resume` 的工具 handler 已把整个参数对象传给 `manager.resume(...)`,故 Task 2 已给 resume 解构加的 `push_body`/`push_filter` 在此被接住;两处 schema 加同样两行。）
+
 - [ ] **Step 4: 跑确认通过**
 
-Run: `bun scenarios/push-filter-contract.mjs && bun scenarios/mcp-tools-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/push-filter-contract.mjs && bun scenarios/mcp-tools-contract.mjs`
 Expected: PASS(过滤契约 + 工具契约仍绿)。
 
 - [ ] **Step 5: sync-core + 提交**
 
 ```bash
-cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs
+bun plugins/codex-subagent/scripts/sync-core.mjs && bun plugins/codex-subagent/test-selfcheck.mjs
 git add -- claude-remote-3rd/codex-broker/src/mcp/tools.mjs plugins/codex-subagent/mcp/tools.mjs claude-remote-3rd/codex-broker/scenarios/push-filter-contract.mjs
 git commit -m "feat(codex-subagent): push_filter all/tagged/gated-only + sentinel, expose codex_start params (P2)"
 ```
@@ -407,7 +415,7 @@ console.log(failures===0?"\nPASS":`\nFAIL: ${failures}`); if(failures>0)process.
 
 - [ ] **Step 2: 跑确认**
 
-Run: `bun scenarios/qa-unlock-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/qa-unlock-contract.mjs`
 Expected: 若 `buildThreadOptions` 已 export → PASS;若未 export → 崩溃 `not exported`。
 
 - [ ] **Step 3: 若需要则 export buildThreadOptions**(manager.mjs)
@@ -416,13 +424,13 @@ Expected: 若 `buildThreadOptions` 已 export → PASS;若未 export → 崩溃 
 
 - [ ] **Step 4: 跑确认通过**
 
-Run: `bun scenarios/qa-unlock-contract.mjs`
+Run: `cd claude-remote-3rd/codex-broker && bun scenarios/qa-unlock-contract.mjs`
 Expected: PASS。
 
 - [ ] **Step 5: sync-core + 提交**
 
 ```bash
-cd plugins/codex-subagent && bun scripts/sync-core.mjs && bun test-selfcheck.mjs
+bun plugins/codex-subagent/scripts/sync-core.mjs && bun plugins/codex-subagent/test-selfcheck.mjs
 git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs plugins/codex-subagent/mcp/manager.mjs claude-remote-3rd/codex-broker/scenarios/qa-unlock-contract.mjs
 git commit -m "test(codex-subagent): $0 white-box — codex_start config passes DefaultModeRequestUserInput feature key to thread/start (P3 AC-msg-b0)"
 ```
@@ -527,7 +535,8 @@ git commit -m "docs(codex-subagent): reconcile live docs to ADR-0001 + active-me
 
 ## Self-Review 结论(plan 作者自查)
 
-- **Spec 覆盖**:§2.0 可靠性(Global Constraints + Task 7)/§2.1 push 带正文+下沉+string-meta+截断(Task 1-2)/MAJOR-1 双投游标(Task 3)/§2.2 push_filter+AC-filter(Task 4)/§2.3b 问答零牺牲解锁+AC-msg-b0/b(Task 5-6)/§2.3c sentinel(Task 2 hasSentinel + Task 4)/§2.4 四旋钮(Task 2 opts + Task 4 参数)/§5 收尾回写(Task 7)。全部有 task。
+- **Spec 覆盖**:§2.0 可靠性(Global Constraints + Task 7)/§2.1 push 带正文+下沉+string-meta+截断(Task 1-2)/MAJOR-1 双投游标(Task 3)/§2.2 push_filter+AC-filter-1(Task 4)/**AC-filter-2(`all` 高条数 N→N 不吞:Task 4 的 push-filter-contract 加一个 N≥5 条 agentMessage 用例断言 push 次数==N)**/§2.3b 问答零牺牲解锁+AC-msg-b0/b(Task 5-6)/§2.3c sentinel(Task 2 hasSentinel + Task 4)/§2.4 四旋钮(Task 2 opts + Task 4 参数)/**AC-life-1(keep_alive 常驻不被 idle-reap)由既有 keepAlive 豁免满足(mcp-tools-contract.mjs 已测),无新代码,仅标注**/§5 收尾回写(Task 7)。全部有归属。
 - **类型一致**:`bodyFn`/`pushFn` 分离(nudge vs body seam)、`pushFilter`/`push_filter`(内部驼峰 vs 工具 snake)、`pushedFullSeqs`、`hasSentinel`/`CLAUDE_SENTINEL`、`formatBody` 跨 task 一致。
 - **无占位符**:每步含真实代码/命令/预期。
+- **复审已采纳(a871 对抗复审)**:BLOCKER — resume 用解构裸名 `push_body`/`push_filter` 非 `opts.*`(Task 2 已修);MAJOR — 提交块不 cd、从根跑 sync-core/git(全 7 块已改)+ resume schema 加两参(Task 4 Step 3);MINOR — 测试累积拼装去重顶层 import(File Structure 注)、scenarios run 补 cd、AC-life-1/filter-2 补齐(本节)。
 - **注意**:P3(Task 5-6)不依赖 P1/P2,可独立先行交付(问答);P1(Task 1-3)是 push 核心;P2(Task 4)依赖 P1 的 `_filterAllows`(Task 2 已随手落地以让 all 测试可跑)。
