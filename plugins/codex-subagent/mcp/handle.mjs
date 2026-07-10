@@ -64,7 +64,7 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, emitPush = false, pushFn = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -82,6 +82,14 @@ export class McpCodexHandle {
     this.emitPush = emitPush === true;
     this.pushFn = pushFn ?? null;
     this._pushedGateKeys = new Set();
+    // Body-push (P1): when emitPush is on, EACH completed agentMessage (subject to
+    // _filterAllows) fires a best-effort push carrying the codex body itself (not just
+    // a wake-nudge), truncated at pushBodyMax. pushBody=false downgrades to a nudge.
+    this.pushBody = pushBody !== false;
+    this.pushBodyMax = pushBodyMax;
+    this.pushFilter = pushFilter;
+    this.bodyFn = bodyFn ?? null;
+    this.pushedFullSeqs = new Set(); // seqs fully delivered via body-push (poll skips them)
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -194,6 +202,12 @@ export class McpCodexHandle {
     }
     if (!BUFFERED_KINDS.has(event.kind)) return;
     this._push(event);
+    // Body-push (P1): a completed agentMessage carries the codex body mid-turn (subject
+    // to the filter), fired AFTER the buffer write. this.seq is the seq _push just
+    // assigned to this event (_push pre-increments), so the push references it exactly.
+    if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
+      this._emitBody(this.seq, event.text);
+    }
     // turn-completed nudge: fired AFTER the buffer write, once per real completion
     // (TURN_COMPLETED fires once per turn, so no extra debounce is needed).
     if (event.kind === EVENT.TURN_COMPLETED && this.emitPush) {
@@ -213,6 +227,34 @@ export class McpCodexHandle {
       this.pushFn(payload);
     } catch (error) {
       this.logger?.warn?.("push nudge failed (best-effort, ignored)", { handleId: this.handleId, error: String(error?.message ?? error) });
+    }
+  }
+
+  /** P2: which agentMessages push. all -> every one; tagged -> only sentinel-prefixed;
+   *  gated-only -> none (gate still nudges). */
+  _filterAllows(text) {
+    if (this.pushFilter === "all") return true;
+    if (this.pushFilter === "tagged") return hasSentinel(text);
+    return false; // gated-only
+  }
+
+  /** P1: best-effort body push. On a FULL (untruncated) delivery, record the seq so a
+   *  later poll (e.g. to answer a gate) does not re-deliver it to the same inline
+   *  consumer (MAJOR-1). A truncated push does NOT record -> poll supplies the full body. */
+  _emitBody(seq, text) {
+    if (!this.bodyFn) return;
+    const full = String(text ?? "");
+    const truncated = this.pushBody && full.length > this.pushBodyMax;
+    const content = this.pushBody ? (truncated ? full.slice(0, this.pushBodyMax) : full) : "";
+    try {
+      if (this.pushBody) {
+        this.bodyFn({ handle: this.handleId, thread_id: this.threadId, reason: "message", seq, text: content, truncated });
+        if (!truncated) this.pushedFullSeqs.add(seq);
+      } else {
+        this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "message" });
+      }
+    } catch (error) {
+      this.logger?.warn?.("body push failed (best-effort, ignored)", { handleId: this.handleId, error: String(error?.message ?? error) });
     }
   }
 
@@ -452,6 +494,12 @@ function projectSchema(actionType, raw) {
   }
   return null;
 }
+
+// The tag a codex agentMessage prefixes to opt itself INTO a body-push under the
+// default `tagged` filter (P2). A message the codex worker means for the driver's
+// eyes leads with this sentinel; untagged chatter only nudges (poll for the rest).
+export const CLAUDE_SENTINEL = "⟦to-claude⟧";
+export function hasSentinel(text) { return String(text ?? "").trimStart().startsWith(CLAUDE_SENTINEL); }
 
 function isAffirmative(decision) {
   if (decision === true) return true;
