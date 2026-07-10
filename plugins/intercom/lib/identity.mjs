@@ -72,7 +72,8 @@ export async function resolveIdentity(input) {
 //   ④ joinProjectRoom 自动加入项目室(幂等,失败吞掉不阻塞)。
 // 幂等：已注册(readSelf 有有效记录且 claim 仍属本 sid)→ 复用现别名,不重认领(只刷 beat_ts,与原 SessionStart 行为一致)。
 // redis 真不可达 → 内部 store 操作抛 → 让它抛(真失败被工具调用如实报),不吞成静默。
-// **导出**：供跨进程双认领测试直调（绕过 ensureSessionRegistered 的同进程 single-flight，模拟两进程并发）。
+// 注册序列本体（内部；外层 `registerSession` 哨兵 wrapper 才导出、供跨进程双认领测试直调，绕过
+// ensureSessionRegistered 的同进程 single-flight 模拟两进程并发）。对已有 self 幂等（readSelf→reaffirm 复用、不挑新名）。
 async function registerSessionImpl(sid) {
   const store = getSessionStore()
   const aliasStore = getAliasStore()
@@ -144,23 +145,30 @@ async function registerSessionImpl(sid) {
 // 由 finally/上层如实传播（del 失败有 EX 兜底）。
 const REGISTER_SENTINEL_TTL_S = 10 // 够一次注册完成、又能从持有者崩溃自恢复（远大于 loser 等待预算）
 const REGISTER_WAIT_TRIES = 20, REGISTER_WAIT_GAP_MS = 100 // loser 等 winner writeSelf 落地的预算（~2s）
+// 释放哨兵用 compare-and-delete（fencing token，B-1）：只删「值等于自己 token」的键——防慢 winner（impl 超 TTL、
+// 哨兵 EX 过期后被下一代 winner 重抢）的 finally 误删下一代的哨兵、重开双认领（经典 Redlock 无-token 洞）。
+const SENTINEL_CAD_LUA = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
 export async function registerSession(sid) {
   const c = await getRedisClient()
   const sentinelKey = `${redisPrefix()}register:${sid}`
-  const won = (await c.set(sentinelKey, '1', { NX: true, EX: REGISTER_SENTINEL_TTL_S })) != null
+  const pre = (await readSelf(sid))?.alias ?? null // 快照（I-1）:loser 只接受 ≠pre 的 self（确证是 winner 新写,不返陈旧/被夺名）
+  const tok = ulid()
+  const won = (await c.set(sentinelKey, tok, { NX: true, EX: REGISTER_SENTINEL_TTL_S })) != null
   if (!won) {
-    // 另一进程正注册本 sid:短等其 writeSelf 落地、复用其别名（避免各挑一名双认领）。
+    // 另一进程正注册本 sid:短等其 writeSelf 落地、复用其**新**别名（≠pre 才确证是 winner 写的、非陈旧预存）。
     for (let i = 0; i < REGISTER_WAIT_TRIES; i++) {
       const a = await aliasForSession(sid)
-      if (a) return a
+      if (a && a !== pre) return a
       await new Promise((r) => setTimeout(r, REGISTER_WAIT_GAP_MS))
     }
-    // winner 崩溃/超慢（罕见,loser 预算内没等到）:自己注册,接受此崩溃边角的残余竞态（同原竞态、极罕见）。
+    // 预算内没等到 winner 新写（winner 崩溃/超慢,或 resume 中 winner 保留同名）→ 落到自己注册:
+    // registerSessionImpl 对已有 self 幂等（readSelf→reaffirm 复用、不挑新名），故 resume-loser 落此也不双认领;
+    // 仅「首注册 winner 在 writeSelf 前崩溃」的窄窗口有残余并发（见 deferred-backlog #1 残余）。
   }
   try {
     return await registerSessionImpl(sid)
   } finally {
-    if (won) { try { await c.del(sentinelKey) } catch { /* EX 兜底,忽略 */ } }
+    if (won) { try { await c.eval(SENTINEL_CAD_LUA, { keys: [sentinelKey], arguments: [tok] }) } catch { /* EX 兜底,忽略 */ } }
   }
 }
 

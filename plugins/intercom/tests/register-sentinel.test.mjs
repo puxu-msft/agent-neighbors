@@ -56,3 +56,13 @@ t('串行重复注册幂等:复用同别名、names 仍 1 个(哨兵不改幂等
   assert.equal(a2, a1, '串行重复注册复用同别名')
   assert.equal(Object.keys(await getSessionStore().getNames(sid)).length, 1, 'names 仍 1 个')
 })
+
+t('resume 并发(预存 self):loser 不返陈旧、两并发都复用现有别名、names 仍 1(I-1)', async () => {
+  const sid = 'race-sid-resume-0000-1111-2222-3333'
+  const existing = await registerSession(sid) // 先注册,留下 self(pre 非空)
+  __resetStores() // 清进程内 single-flight/缓存,模拟新一批进程 resume 同 sid
+  const [a1, a2] = await Promise.all([registerSession(sid), registerSession(sid)])
+  assert.equal(a1, existing, 'resume loser/winner 都复用现有别名(不挑新名、不返陈旧)')
+  assert.equal(a2, existing)
+  assert.equal(Object.keys(await getSessionStore().getNames(sid)).length, 1, 'resume 并发 names 仍 1 个(无双认领)')
+})
