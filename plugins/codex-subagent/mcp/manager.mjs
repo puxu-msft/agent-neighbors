@@ -799,7 +799,7 @@ export function formatBody(payload = {}) {
  * danger-full-access) — NOT the turn-level `sandboxPolicy` object (the old code sent
  * `sandboxPolicy` here, which thread/start ignores → sandbox was a silent no-op).
  */
-function buildThreadOptions(params = {}) {
+export function buildThreadOptions(params = {}) {
   const { cwd, model, model_provider, service_tier, sandbox, approval_policy, base_instructions, developer_instructions, personality, permissions, config, thread_options } = params;
   const o = {};
   if (thread_options && typeof thread_options === "object") {
