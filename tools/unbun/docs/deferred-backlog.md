@@ -4,12 +4,7 @@
 
 > 归档策略：这些是 durable 追踪项，故落常驻文档而非 gitignored ledger。做掉一条即从本表移除并回写对应活文档（ARCHITECTURE / CHANGELOG / 该 lib 注释）。
 >
-> **进度**：原表 A1–A8（E1–E8 增强批次：单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 + layout 烟测 / strings·beautify 并行 / fixture 缓存共享）**已全部实现合入**，机制已回写 [`ARCHITECTURE.md`](ARCHITECTURE.md)、从本表移除。下面剩 A9（未做）+ 两条需用户决策的 perf spike（P4 / P6）。
-
-## A9 — fixture 缓存无淘汰，`/tmp` 无界增长
-
-- **现状**：`build-fixture.mjs` 的内容寻址缓存（`$TMPDIR/unbun-test-fixtures/<variant>-<hash>/`）只增不删。缓存键 = sha256(本文件源 + Bun 版本 + 变体参数)：每次改 `build-fixture.mjs`（或升 Bun）就换键，旧键目录（每变体 ~94MB round-trip SFX，另有 mini / version-anchor 变体）滞留 `/tmp` 不回收，长期在活跃开发 / 多 worktree 下无界堆积。
-- **方向**：给缓存加淘汰策略——体积上限（LRU 逐出超限旧键）或按 mtime 淘汰（清理超 N 天未命中的键目录），或在 test-run 结束时清理非当前键的目录。注意保留并发安全（多 peer/进程同时命中/构建），淘汰不能删掉别的进程正在用的键。
+> **进度**：原表 A1–A9（E1–E8 增强批次：单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 + layout 烟测 / strings·beautify 并行 / fixture 缓存共享；A9：fixture 缓存 mtime 淘汰）**已全部实现合入**，机制已回写 [`ARCHITECTURE.md`](ARCHITECTURE.md)、从本表移除。下面剩两条需用户决策的 perf spike（P4 / P6）。
 
 ## P4 — `pread` 定点读替代 257MB 全量常驻（perf spike，需用户决策）
 

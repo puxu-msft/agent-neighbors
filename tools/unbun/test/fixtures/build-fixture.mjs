@@ -20,7 +20,7 @@
 //   - `tiny.txt`  被嵌入的文件资产（头含 `#!` marker，满足 module-graph 自证的 HEAD_MARKERS）
 // entry.js 由本脚本即时生成到临时目录（本脚本是其唯一真相源），不入库。
 
-import { mkdtempSync, writeFileSync, copyFileSync, rmSync, readFileSync, existsSync, mkdirSync, renameSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, copyFileSync, rmSync, readFileSync, existsSync, mkdirSync, renameSync, readdirSync, statSync, utimesSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -149,9 +149,20 @@ if (import.meta.main) buildFixture()
 //
 // 并发安全：每个缓存项落自己的 keyed 目录（binary 保留自然名，故 basename 语义不变）。构建先落临时
 // 目录、再**原子 rename** 整目录进缓存位；若竞态中被别的进程抢先建好（rename 撞 ENOTEMPTY）→ 用赢家的。
+//
+// 淘汰（A9，防 `/tmp` 无界增长）：内容寻址键只增不删——改本文件 / 升 Bun / 换变体参数即换键，旧键
+// （每变体 ~94MB SFX）滞留 `/tmp` 无界堆积。故每次命中/构建后 evictStale「用完顺手清」超龄（mtime > 7 天
+// 未访问）的键目录；命中时 touchCacheDir 刷新当前键 mtime（LRU）使活跃键永不超龄。淘汰**绝不删在用键**
+// （keepKey 豁免 + 只删 mtime 超阈值的明显陈旧键 + `.build-` 在建目录豁免），且是尽力而为、删失败吞错
+// 继续（缓存命中/构建路径的错仍 fail-loud，只此清理旁路吞错）——详见 evictStale。
 const CACHE_ROOT = join(tmpdir(), 'unbun-test-fixtures')
 const SELF_SRC = readFileSync(fileURLToPath(import.meta.url))
 const BUN_VERSION = typeof Bun !== 'undefined' ? Bun.version : process.version
+
+// 淘汰阈值（A9）：键目录 mtime 超过此年龄（默认 7 天）未被命中/构建即视为陈旧、可回收。内容寻址缓存
+// 只增不删——改 build-fixture.mjs / 升 Bun / 换变体参数即换键，旧键（每变体 ~94MB SFX）滞留 `/tmp`
+// 无界堆积。7 天足够跨「同一开发批次的多次 test-run / 多 worktree 并发」复用，又能回收真正废弃的旧键。
+const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
 function fixtureKey(variant, params) {
   const h = createHash('sha256')
@@ -160,13 +171,65 @@ function fixtureKey(variant, params) {
   return `${variant}-${h.digest('hex').slice(0, 16)}`
 }
 
+// touchCacheDir — 命中时刷新键目录 mtime（= LRU「最近访问时间」），使活跃使用的键始终「新鲜」、不被
+// 超龄淘汰逐出。touch 是**非关键**旁路：失败（并发中被别的进程 rename 走 / 权限）吞错，绝不影响命中返回。
+function touchCacheDir(dir) {
+  try {
+    const now = new Date()
+    utimesSync(dir, now, now)
+  } catch {
+    // 尽力而为：touch 失败不影响缓存命中的正确性（大不了该键 mtime 不刷新、下次可能被超龄逐出后重建）。
+  }
+}
+
+// evictStale — 「用完顺手清陈旧键」（A9）：扫 CACHE_ROOT 下的键目录，删掉 mtime 超龄（默认 7 天未访问）的。
+// 并发安全（关键红线，多 peer/进程可能同时命中/构建）：绝不删别的进程正在用的键——三重保障：
+//   ① keepKey（本次命中/构建的键）显式排除，纵使时钟异常/mtime 超龄也兜底不删；
+//   ② 只淘汰 mtime「明显陈旧」（超阈值）的键——活跃使用的键每次命中被 touchCacheDir 刷新 mtime → 永远
+//      新鲜、不被逐出；别的进程刚 rename 上架 / 刚 touch 的键其 mtime 也新 → 同样豁免（绝不误删在用键）；
+//   ③ 淘汰是**尽力而为的非关键清理**：单个键 stat/删除失败（被占用 / 权限 / 竞态中被别的进程 rename 走）→
+//      吞掉该错继续，绝不因淘汰失败让测试红（缓存构建/命中路径的错仍 fail-loud，只有这条清理旁路吞错）。
+// 只跳过 `.` 前缀项（含别的进程在建的 `.build-XXXX` 临时目录）——绝不碰在建目录。root/maxAgeMs/now
+// 参数化仅供测试注入（默认打到真 CACHE_ROOT）。
+// 诚实的残余窗口（已知、可接受）：②的「命中即 touch」保鲜发生在 withCachedDir 的 existsSync 命中之后，
+// 故存在一个 TOCTOU 微窗——若某键已冷却超 7 天，进程 B 正好首次命中它、而进程 A 在 B 的 existsSync 与
+// B 真正 exec 该二进制之间跑 evictStale，A 会视其仍陈旧而删之 → B 随后 exec 撞 ENOENT。触发条件极窄
+// （7 天冷键被两进程同一微秒窗口撞上），且：a) rebuild 自愈；b) Linux 上已 open/exec 的 fd（inode 保留至
+// 关闭）不受 unlink 影响，只有「尚未启动的 exec」会 ENOENT。故属**尽力而为清理**可接受的假 RED，而非
+// 数据损坏；「绝不删在用键」在此一微窗外成立、在窗内退化为「可能触发一次可自愈的重建」。
+export function evictStale(keepKey, { maxAgeMs = CACHE_MAX_AGE_MS, now = Date.now(), root = CACHE_ROOT } = {}) {
+  let entries
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return // 缓存根不存在 / 读不了 → 无可淘汰，尽力而为直接返回。
+  }
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue
+    if (ent.name.startsWith('.')) continue // `.build-XXXX` 等在建临时目录 → 绝不碰。
+    if (ent.name === keepKey) continue // 本次在用键 → 绝不淘汰。
+    const dir = join(root, ent.name)
+    try {
+      if (now - statSync(dir).mtimeMs <= maxAgeMs) continue // 新鲜（含别的进程刚建/刚 touch 的）→ 保留。
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // 淘汰尽力而为、非关键：stat/删除失败（被占用、权限、竞态中被 rename 走）→ 吞错继续下一个。
+    }
+  }
+}
+
 // 通用缓存包装：binName = 缓存目录内二进制的自然名（保 basename 语义）；builder(work) 把 fixture 建到
 // work 目录（产出 work/<binName>）。命中即复用；未命中则建到临时目录再原子 rename 进 keyed 缓存目录。
 function withCachedDir(variant, params, binName, builder) {
   mkdirSync(CACHE_ROOT, { recursive: true })
-  const finalDir = join(CACHE_ROOT, fixtureKey(variant, params))
+  const key = fixtureKey(variant, params)
+  const finalDir = join(CACHE_ROOT, key)
   const finalBin = join(finalDir, binName)
-  if (existsSync(finalBin)) return finalBin // 新鲜命中：直接复用
+  if (existsSync(finalBin)) {
+    touchCacheDir(finalDir) // 命中：刷新 mtime（LRU），使活跃键保持新鲜、不被超龄淘汰。
+    evictStale(key) // 用完顺手清陈旧键（当前键刚 touch、且被 keepKey 豁免 → 必然存活）。
+    return finalBin // 新鲜命中：直接复用
+  }
   const work = mkdtempSync(join(CACHE_ROOT, '.build-'))
   try {
     builder(work)
@@ -180,6 +243,7 @@ function withCachedDir(variant, params, binName, builder) {
       if (!existsSync(finalBin)) throw e
       rmSync(work, { recursive: true, force: true })
     }
+    evictStale(key) // 构建后顺手清陈旧键（当前键刚上架、mtime 新鲜、且被 keepKey 豁免 → 必然存活）。
     return finalBin
   } catch (e) {
     rmSync(work, { recursive: true, force: true })

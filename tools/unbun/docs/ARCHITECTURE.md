@@ -1,7 +1,7 @@
 # unbun — ARCHITECTURE（当前架构视图）
 
 > 本文回答**当前是什么 / 在哪里**（骨架视图：lib 分层、数据流、seam、关键机制）。做什么 / 为什么见 [`spec.md`](spec.md)；二进制格式字节级事实见 [`FINDINGS-phase0.md`](FINDINGS-phase0.md)。
-> 状态：Stage 0-5 全部实现，9 命令，`bun test` 60 pass。E1–E8 增强批次已合入（单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 / strings·beautify 并行 / fixture 缓存共享），本文已反映；剩余未做项见 [`deferred-backlog.md`](deferred-backlog.md)。
+> 状态：Stage 0-5 全部实现，9 命令，`bun test` 66 pass。E1–E8 增强批次已合入（单读贯穿 / ELF·strtab 守卫 / outdir 命名统一 / asset 去重 / 内容哈希身份 / 并发写 / strings·beautify 并行 / fixture 缓存共享），A9 fixture 缓存 mtime 淘汰（命中/构建后顺手清超龄键、并发安全不删在用键、防 `/tmp` 无界增长）已合入，本文已反映；剩余未做项见 [`deferred-backlog.md`](deferred-backlog.md)。
 
 ## 分层：共享 `lib/` 解析层 + 单一 CLI 分发
 
