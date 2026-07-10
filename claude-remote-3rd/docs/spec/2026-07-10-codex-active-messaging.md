@@ -56,11 +56,11 @@
 
 ### 2.3 原生原语:问答(request_user_input)+ 有向通知(sentinel)
 
-**(b) 问 + 答 = 复用原生 `request_user_input`(已 wired,mode-unlock 待接线)**:
+**(b) 问 + 答 = 复用原生 `request_user_input`(核心必做,mode-unlock 待接线)**:
 - 现状:`item/tool/requestUserInput`(codex 模型主动问、结构化 questions/options + `auto_resolution_ms` 超时)已完整接线(`protocol.mjs:32` → `events.mjs` USER_INPUT gate → `handle.mjs` projectSchema → `codex_answer` resolveGate)。这就是「codex 主动问 Claude、Claude 结构化答」的规范原语,**无需新造**。
 - **门控约束**:仅 Plan 模式对模型可用(`config_types.rs:648` `allows_request_user_input()`=`matches!(Plan)`;`DefaultModeRequestUserInput` feature 默认关);普通 execute 模式运行时拒(`request_user_input.rs:65`)。且仅 root thread 可用。
-- **解锁(可选增强,本轮 opt-in)**:codex `turn/start` / `thread/settings/update` 原生有 `collaboration_mode: Option<CollaborationMode>`(`v2/turn.rs:78`,experimental),可把某 turn 置 Plan 以启用问答;插件当前**未接线**。本轮**可选**在 `codex_start`/`codex_send` 加一个 `collaboration_mode` 透传参解锁——**代价**:把 turn 拖进 Plan 模式改变 codex 行为约束,非免费。**AC-msg-b(若做此增强,P3 gate)**:真机验 execute 场景下经 collaboration_mode=Plan 的 turn，codex 能触发 request_user_input 且 `codex_answer` 回得通。
-- **决策点(留用户/plan)**:问答能力是否本轮做 mode-unlock,还是仅文档化「Plan 模式下已可用」、unlock 推迟。见 §3。
+- **必做:解锁「既能干活(execute)又能主动问」**——问答是用户明确的核心场景(2026-07-11),**必做、非可选**。命门:解锁 request_user_input 不能牺牲 codex 的 execute(改文件/跑命令)能力。候选解锁路径(待「解锁代价」调研坐实,选零牺牲者):(a) 开 `DefaultModeRequestUserInput` feature 让 **Default 模式**直接支持问答且保留 execute(若可经 `thread/start` config 点分键翻 feature);(b) per-turn 切 `collaboration_mode`(`v2/turn.rs:78`)——干活 turn 用 Default、需问时某 turn 切 Plan、答完切回(若 Plan 不禁 execute 或切换开销可接受);(c) 其他。**AC-msg-b(P1 级 gate)**:真机验 codex 在**能改文件/跑命令的 execute 场景下**仍能触发 request_user_input 且 `codex_answer` 回得通——即问答与干活能力**并存**。
+- 插件接线:`codex_start`/`codex_send` 透传所选解锁参(`collaboration_mode` 或 config feature 覆盖),`codex/protocol.mjs` 的 turnStart/threadStart params 加透传。
 
 **(c) 有向 fire-and-forget 通知 = prompt sentinel**:
 - 机制:`codex_start` 的 `base_instructions`(现成一等参,`tools.mjs:35`/`manager.mjs:790`)约定「想明确对监督 Claude 说话时,该句以 `⟦to-claude⟧` 起头」;`push_filter=tagged` 时 push filter 只推带该标记的 `EVENT.MESSAGE`(`events.mjs:142` `extractText` 取文本判定)。
@@ -97,7 +97,7 @@
 - **message-tool relay MCP server(v2/v3 的 §2.3,本轮砍掉)** — **被「复用 codex 原生 agentMessage(mid-turn push)+ request_user_input + sentinel」取代**,因后者零新增传输/路由/孤儿进程。relay 曾设计的完整上下文(http 首选进程内 server、per-thread url-path routeKey 身份路由、source/target、orphan-sweep、刷屏 cap)保留存档于本条 + git 历史(spec 提交 05f1ba7/2a3240a),供**未来重估**:**仅当**真机证明 sentinel 软约定不可靠、且「硬工具级、定向、fire-and-forget、不阻塞 turn」的通知被证为高频刚需时,relay 才是有据补强(poc-first,不为「可能需要」预造重机器)。relay 唯一独占价值 = 硬 affordance(模型郑重调工具 vs 记得加前缀);但「要回答」的硬 affordance 已由原生 request_user_input 提供,纯通知的硬 affordance 需求弱。
 - **push 正文「总是带」(不可配置)** — 否;保留 `PUSH_BODY`。
 - **v3 的 seq 双投对账 / relay routeKey 身份路由** — 随 relay 一起撤回(动机不再存在)。
-- **request_user_input 的 mode-unlock 是否本轮做** — 留 §2.3(b) 决策点 / plan;不做则仅文档化「Plan 模式已可用」。
+- **request_user_input 的 mode-unlock** — **必做**(问答是用户明确核心场景,2026-07-11);唯一开放的是「哪条零牺牲解锁路径」(§2.3b 的 a/b/c,待代价调研定),不是「做不做」。
 - **通道 ②(codex 作独立 intercom peer)** — 推迟。大半已由 codex-broker 现存 intercom-peer 面实现(`src/bus/intercom.mjs` 合成 sid/别名/beat<45s/inbox);未来复用该 daemon、不往零-Redis MCP 面塞(ADR-034 拓扑边界)。**未来做时其 http 面身份路由应随 [[ma-api 用户备忘]] 的「透传真实可追踪 id」方向**(非照抄 ma S4/S5 自铸 token)。
 - **通道 ③(codex-driver 子代理增强)** — 推迟。子代理收 codex 只能长轮询(路由墙:外部进程写不进 subagent `pendingMessages`,逆向确证);driver↔main 经内置 `SendMessage` 双向;Task 默认后台使多 codex 并发可行。**反思提示**:③ 里「driver 用原生 request_user_input 作双向」半条零新增传输、比造新原语更该优先,未来做 ③ 时纳入。
 
@@ -115,7 +115,7 @@
 
 - **P1 — push 带正文 + 触发下沉 per-agentMessage(mid-turn)+ PUSH_BODY + string-meta + 截断**(§2.1):最贴现有 push 雏形。独立 oracle(CC 真 zod schema)验 wire。independent,先行、核心。
 - **P2 — push_filter 谓词(all/tagged/gated-only)+ sentinel 约定**(§2.2 + §2.3c):依赖 P1;sentinel 走 base_instructions,零传输。确定性白盒验过滤。
-- **P3(可选)— request_user_input mode-unlock**(§2.3b):`codex_start`/`codex_send` 透传 `collaboration_mode` 解锁 execute 场景问答。**若做**则 AC-msg-b 真机 gate。**决策点交用户/plan**——不做则问答仅 Plan 模式已可用、unlock 推迟。
+- **P3 — request_user_input mode-unlock(核心必做,问答)**(§2.3b):`codex_start`/`codex_send` 透传所选零牺牲解锁参(`collaboration_mode` 或 `DefaultModeRequestUserInput` config feature),使 codex 在 **execute 场景(能改文件/跑命令)下仍能主动问 Claude**。**AC-msg-b 真机 gate:问答与干活能力并存**。解锁路径由「解锁代价」调研定(§2.3b a/b/c 选零牺牲者)。P1/P2/P3 均本轮必做,非可选。
 - **收尾回写(completion-updates-docs)**:
   - push+registry spec §2.1/§3 **+ 其配套 [push-registry plan](../plans/2026-07-10-codex-subagent-push-registry-plan.md) 的同类「at-most-once/脆弱」表述**(合并态复审 M2:ADR-0001 要求 plan 随 spec 一并对齐);**+ true-up 其 spec 状态行 item ②(P-D0 已 live-confirmed 却仍标待验收=stale)**;**样式为 annotate(superseded/amended-by banner 指向本 spec)、保留正文不就地重写**(遵仓库归档纪律)。
   - **ADR-034 amendment**「not the codex body」条款 amend。
