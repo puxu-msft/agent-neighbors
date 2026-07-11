@@ -278,7 +278,7 @@ $0 manager/handle-level contract（`FakeCodexClient` + `delegatingConnector` + `
 ## 7. 不做 / Out of scope（record-not-adopted）
 
 - **`codex_spawn` 支持同步阻塞**：**已删除**（用户改造 §1.2）—— 纯发起、不阻塞；阻塞用 `codex_await`。破坏旧契约（不阻塞、不用后即 stop），pre-1.0 取更简一致模型。（工具亦由 `codex_delegate` 更名 `codex_spawn`。）
-- **`codex_resume` 并入 `codex_spawn`**：**未采纳**（用户 2026-07-11 提议评估后否）—— 二者分属两身份层（spawn 吃 ephemeral `handle`/必带 prompt/要求活句柄；resume 吃 durable `thread_id`/`label`/可不带 prompt/要求已回收线程）、两失败模式（busy-error vs resume-miss/跨-sid 歧义），且 resume 是**横跨 raw/distill 的正交生命周期动词**（复活后任一动词驱动），并入会把它降格成蒸馏专属 + 制造「一个入口兼两职」触发歧义（走查反复否掉的老路）。保持独立、与 send/await 并列；二者「组合」给闭环（回收→resume 复活→再 spawn/send）而非「合并」。**采纳了同问的另一半：更名 `codex_delegate`→`codex_spawn`**（§1.4）。
+- **`codex_resume` 并入 `codex_spawn`**：**未采纳**（用户 2026-07-11 提议评估后**勉强同意保留拆分** —— 认可「专一职能不是坏事」，非强共识）—— 二者分属两身份层（spawn 吃 ephemeral `handle`/必带 prompt/要求活句柄；resume 吃 durable `thread_id`/`label`/可不带 prompt/要求已回收线程）、两失败模式（busy-error vs resume-miss/跨-sid 歧义），且 resume 是**横跨 raw/distill 的正交生命周期动词**（复活后任一动词驱动），并入会把它降格成蒸馏专属 + 制造「一个入口兼两职」触发歧义（走查反复否掉的老路）。保持独立、与 send/await 并列；二者「组合」给闭环（回收→resume 复活→再 spawn/send）而非「合并」。**未来重估触发**：若实际使用中「回收→复活→再驱动」高频且 resume 独立成工具被证实为多余仪式，可重议合并（届时须解决 handle vs thread_id 双 key + 可选 prompt 的入口歧义）。**采纳了同问的另一半：更名 `codex_delegate`→`codex_spawn`**（§1.4）。
 - **`background` 参数**：**已删除**（spawn 永远异步，无前台/背景之分）。
 - **`codex_await` 在 idle 时阻塞**：**已删除**（用户改造 §2.2）—— idle 即返，只 running 才阻塞。
 - **插件层 auto-decline gate**：**已删除**（用户原则）—— 改 gate-yield（§2.4）。自主不 gate 只经 codex 原生 `approval_policy:never`。
