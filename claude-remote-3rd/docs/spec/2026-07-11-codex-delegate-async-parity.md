@@ -1,6 +1,6 @@
 # Spec — codex_delegate 异步能力 + Agent 家族对等 / codex_delegate async parity
 
-- **状态**: Draft v3（双轮复审共识 + 用户三处强化：恢复 handle 续期动词 / 优雅回收 / 离谱 MAX_HANDLES；待用户审）
+- **状态**: Draft v5（用户改造：delegate 纯 spawn 不阻塞 / codex_await idle 即返；承 v4 gate-yield + push 常态 + reap 落盘；待用户审）
 - **日期**: 2026-07-11
 - **面**: codex-broker MCP 面（source of truth）→ vendored 进 `plugins/codex-subagent`
 - **相关**: [ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md) · [§5 driver-face spec](2026-07-07-codex-driver-face.md) · [active-messaging spec](2026-07-10-codex-active-messaging.md) · [ADR-0001 channel-push-reliability](../../../docs/decisions/0001-channel-push-reliability.md)
@@ -15,44 +15,48 @@
 
 - `await session.waitForIdle(turnId, {timeoutMs})` 一路阻塞到 turn 完成或超时才返回。
 - 完成后 `finally` 里 `this.stop(handleId)` 丢弃线程 —— 连 handle 都不留，不可续期。
-- 内部强制 `push:false`（同步阻塞不需要 push）。
-- 用一个**局部闭包**攒 `messages/errors/tokens/gatesDeclined`（`onEvent` 订阅在函数作用域内）—— 脱离等待即丢，无法「事后接续」。
+- 内部强制 `push:false`；用**局部闭包**攒 messages（脱离等待即丢，无法接续）。
+- **撞 gate 时 auto-decline 到安全默认**（`rejectOpenGates()`）—— 预授权非交互面。
 
-它买到**上下文隔离**（只回 codex 终帖，屏蔽中间 reasoning/gate 噪声），代价是发起即须原地干等到底、中途无法脱离、事后无法接续。
+它买到**上下文隔离**（只回 codex 终帖，屏蔽中间 reasoning/delta 噪声），代价是：发起即须原地干等、中途无法脱离、事后无法接续，**且 codex 撞意外 gate 会被静默 decline、任务可能失败而无补救**。
 
-### 1.2 意图
+### 1.2 意图与顶层模型（用户改造）
 
-给 codex-subagent 补齐 **Claude Code 完整 Agent 家族对等**，**保留同步阻塞为默认、行为向后兼容**：
+补齐 **Claude Code 完整 Agent 家族对等**，并采用**「发起」与「等待」彻底分离**的模型 + **gate 让权**：
 
-| Claude Code | codex-subagent 现状 | 本 spec 交付 |
-|---|---|---|
-| `Agent(background=false)` 阻塞 | ✅ `codex_delegate` 阻塞 | 保留（默认不变） |
-| `Agent(background=true)` spawn | ❌ 无 | ✅ `codex_delegate({background:true})` |
-| `TaskOutput(id, block, timeout)` 有界重挂 | ❌ 无 | ✅ **新工具 `codex_await(handle, attach_timeout_ms)`** |
-| `SendMessage` 向已启动 agent 发消息 | 部分 | ✅ 留活 handle + `codex_delegate({handle})`（蒸馏续期）/ `codex_send`（原始续期） |
-| `SendMessage` **不唤醒**未启动会话 | ✅ `_live()` 已天然报错 | 仅澄清错误信息 |
+- **`codex_delegate` = 纯 spawn**：发起一个蒸馏 turn，**永远立即返回 handle、绝不阻塞**（用户改造：delegate 不支持同步阻塞）。
+- **`codex_await` = 阻塞/取结果**：要阻塞等蒸馏结果就用它；**codex idle（无在飞蒸馏 turn）时立即返回，不阻塞**（用户改造）。
+- **`codex_send` = 原始 turn / steer**：交互续期、给运行中 codex 插话。
+- **`codex_resume` = 复活持久线程**（已存在）。
 
-四项新异步能力：**① 异步 spawn · ② 同步转异步临时挂起 · ③ 事后重挂唤醒 · ④ 留活续期。**
+对等映射（注意：本设计不设「阻塞 delegate」，阻塞是独立动词）：
+
+| Claude Code | 本设计表达 |
+|---|---|
+| `Agent(background=true)` spawn | `codex_delegate({prompt})`（永远如此） |
+| `Agent(background=false)` 阻塞取结果 | `codex_delegate({prompt})` + `codex_await(handle, N)`（两步） |
+| `TaskOutput(id, block, timeout)` | `codex_await(handle, attach_timeout_ms)`（idle 即返、running 才阻塞） |
+| `SendMessage` 向已启动 agent 发消息 | `codex_delegate({handle})`（蒸馏续期）/ `codex_send`（原始/steer） |
+| `SendMessage` 不唤醒未启动会话 | `_live()` 已天然报错（仅澄清信息） |
+
+五项能力：**① spawn（delegate）· ② 有界阻塞/挂起（await）· ③ 事后重挂（await 可反复）· ④ 留活续期（delegate({handle}) / send）· ⑤ gate 让权（撞 gate 交还 Claude/用户，绝不插件 auto-decline）。**
+
+**这是对 delegate 旧契约的有意破坏性变更**（不再阻塞、不再用后即 stop）—— codex-subagent 是自研插件、pre-1.0，取更简一致的模型胜过向后兼容。旧「阻塞一次性」用例现表达为 `delegate({prompt}) + codex_await(handle)`，槽由 after-completion 优雅回收自动释放。
 
 ### 1.3 核心设计原则：turn 模式由动词定，handle 不锁类型
 
-**（用户 2026-07-11 强化，替代前稿 Option A 血统锁定）**。前稿把「一个 handle 恒为 raw 或恒为 distill」锁死，被用户否为「无聊的限制」。改为更强且更简的模型：
+- **handle 模式无关**；**每个 turn 的模式由发起动词决定**：
+  - `codex_delegate`（含 `{handle}` 续期）→ **蒸馏 turn**（arm 累积器、`codex_await` 读；gate 让权）。
+  - `codex_send` → **原始 turn**（ring buffer、`codex_poll`、`codex_answer`；gate 也让权）。
+- **一个 idle / 停下的 handle 可被任一动词、任一模式唤醒**；蒸馏/原始 turn 可在同一 handle 交错。
+- **动词就是模式声明** —— arm 与否在 `inject` 时刻由注入方法确定，零猜测。
+- 两模式**唯一差别是交付形态**（蒸馏快照 vs 原始 buffer），**gate 两模式都让权**（§2.4）。
 
-- **handle 是模式无关的**（mode-agnostic）；**每个 turn 的模式由发起它的动词决定**：
-  - `codex_delegate`（含 `codex_delegate({handle})` 续期）→ **蒸馏 turn**（arm 累积器、auto-decline gate、`codex_await` 读）。
-  - `codex_send` → **原始 turn**（ring buffer、`codex_poll`、`codex_answer` 交互答 gate）。
-- **一个 idle / 中途停下的 handle 可被任一动词、以任一模式唤醒重启**；蒸馏 turn 与原始 turn 可在同一 handle 上交错。
-- **这消解了双复审担心的 arm 歧义**：歧义源于前稿把蒸馏续期和原始续期都压进 `codex_send` 一个动词、send 时无法预知调用者接下来 `codex_await` 还是 `codex_poll`。现在**动词就是模式声明** —— arm 与否在 `inject` 时刻由「哪个 manager 方法注入」确定，零猜测。这正是对抗复审列过的合法出路「专用蒸馏续期动词」。
+### 1.4 工具面
 
-### 1.4 工具面（收缩 + 恢复 handle 续期动词）
-
-- **`codex_delegate` 增四参**：`background` / `keep_alive` / `label` / **`handle`**（续期到已有 handle 的蒸馏续期动词，用户强化恢复）。**不引入** `attach_timeout_ms`（无对等原语、归 `codex_await`）。
-- **「有界阻塞 + 蒸馏重读」归新工具 `codex_await`**（TaskOutput 对等）。
-- 四能力的用户面表达：
-  - ① spawn = `codex_delegate({background:true})`
-  - ② 挂起 = `codex_delegate({background:true})` + `codex_await(handle, N)`
-  - ③ 重挂 = `codex_await(handle, N)`（可反复）
-  - ④ 续期 = `codex_delegate({handle, prompt})`（蒸馏）**或** `codex_send(handle, prompt)`（原始）；停下后回收的 handle 用 `codex_resume(label)` 复活再续。
+- **`codex_delegate` 参数**：`prompt`（必）/ `keep_alive` / `label` / `handle`（蒸馏续期）/ `push_filter`（中间流透传）/ `timeout_ms` + 身份/沙箱透传（model/sandbox/approval_policy/base_instructions/…）。**无 `background`**（永远异步）、**无 `attach_timeout_ms`**（归 `codex_await`）。永远返回 `{handle, thread_id, status:"running"}`。
+- **新工具 `codex_await(handle, attach_timeout_ms?)`**：TaskOutput 对等。**idle 即返、running 才阻塞。**
+- 工具总数：**9 → 10**（+`codex_await`）。
 
 ---
 
@@ -60,210 +64,239 @@
 
 ### 2.1 蒸馏累积器上移到 handle，per-turn 由动词 arm（使能重构）
 
-**唯一实质重构，且被对抗复审确认非过度工程**（局部闭包无法跨背景存活，「从 turn 开始的完整终帖」重挂需要它）。要点：
+**唯一实质重构**（局部闭包无法跨异步存活，「从 turn 开始的完整终帖」重挂需要它）：
 
-- 蒸馏累积器（`messages` 全量无界 + `errors` + `tokens` + `gatesDeclined` 标量）挂到 **handle** 上，随 handle 存活、跨 attach/detach/多轮。
-- **单订阅者**：折进 handle 现有的 `_onEvent`（挨着 ring buffer 写），**不**新开第三个 `session.onEvent`；**删掉** `delegate()` 的局部闭包（否则又攒两份）。
-- **per-turn `distillTurn` 状态（非 handle 血统）**：`inject` 一个蒸馏 turn 时（`codex_delegate` / `codex_delegate({handle})` 路径）置 `distillTurn=true`（清空 `liveAccumulator`、订阅），`TURN_COMPLETED` 时把 `liveAccumulator` **拷贝进独立的 `lastFinalizedSnapshot` 槽**并复位 `distillTurn=false`。`codex_send` 起的原始 turn **不置** `distillTurn` → 累积器不收它、只进 ring buffer。**arm 由注入动词在 inject 时刻确定，无歧义（§1.3）。**
-- **两存储必须分离（DELTA-1c 修正，防数据丢失）**：`liveAccumulator`（arm 时清、仅当前蒸馏 turn 用）与 `lastFinalizedSnapshot`（仅 `TURN_COMPLETED` 替换、供 `codex_await` 读）是**两个槽**。故 arm 新蒸馏 turn B 时清 `liveAccumulator` **不摧毁**前一快照 S_A：B 定型前 `codex_await` 只会阻塞/返回 running（永不返回空），B 中途死则返回 partial + 死状态、绝不静默丢 S_A。
-- **两交付路径在同一 handle 上共存**（richest-context-flow，不人为互斥）：`lastFinalizedSnapshot` → `codex_await`（读最近一个定型蒸馏快照）；ring buffer → `codex_poll`（读原始输出）。蒸馏 turn 与原始 turn 交错时，各自落各自路径。快照带**来源 turn 标识**（DELTA-1a，供调用者判「刚定型 vs 其后跑过 N 个 raw turn 的陈旧快照」）。
-- `codex_await` 阻塞谓词**键于 `distillTurn===true`（在飞蒸馏 turn），绝不用 `session.activeTurnId`**（DELTA-1b）：否则原始 turn 在飞时 await 会被 raw turn 的 `TURN_COMPLETED` 误唤醒去抽空累积器。有定型快照且无在飞蒸馏 turn → 立即返回快照；从无蒸馏 turn（只被 `codex_send` 驱动过）→ 报清晰错误（指路 `codex_poll`）。**绝不阻塞在一个 raw turn 上。**
+- 累积器（`messages` 全量无界 + `errors` + `tokens`）挂 **handle** 上，跨 attach/detach/多轮存活。
+- **单订阅者**：折进 handle 现有 `_onEvent`（挨着 ring buffer 写），不新开第三个 `session.onEvent`；删掉 `delegate()` 局部闭包。
+- **两存储分离**：`liveAccumulator`（arm 清、仅当前蒸馏 turn）与 `lastFinalizedSnapshot`（仅 `TURN_COMPLETED` 拷贝替换、供 `codex_await` 读）。arm 新蒸馏 turn B 清 live **不毁**前一快照 S_A：B 定型前 await 返 running（永不返空），B 中途死返 partial、不丢 S_A。
+- **per-turn `distillTurn` 状态**：inject 蒸馏 turn 置 true（清 live、订阅），`TURN_COMPLETED` 拷贝进 snapshot + 复位 false。`codex_send` 原始 turn 不置 → 只进 ring buffer。
+- **ring buffer 对所有 turn（含蒸馏）持续喂入**：`codex_poll` 对蒸馏 turn 也能 peek 原始输出。实现**绝不按 `distillTurn` 门控 ring 写**。
+- **两交付路径共存**：`lastFinalizedSnapshot`→`codex_await`；ring buffer→`codex_poll`。快照带 `from_turn` 标识（判陈旧）。
 
-### 2.2 两个超时，归属分离（H1 修正 —— 私有监听器，绝不建 `_idleWaiter`）
+### 2.2 `codex_await` 的阻塞语义（idle 即返、running 才阻塞 —— 用户改造）
 
-- **`attach_timeout_ms`**（仅 `codex_await` 与 background 转换点用）：本次愿阻塞多久。到点 turn 未完成 → **不 interrupt**，返回 `status:"running"`。
-- **`timeout_ms`**（仅 `codex_delegate` 用）：turn 墙钟硬上界 / app-server-death 兜底。到点有界 interrupt + 推超时帧。
+**codex_await 只在「有在飞蒸馏 turn」时阻塞**（等它在 `attach_timeout_ms` 内完成）；**idle（无在飞蒸馏 turn）立即返回**：
 
-**H1 关键约束**：attach/background 的等待**一律用私有 `TURN_COMPLETED` 监听器**（`session.onEvent` + attach 计时器 race），**绝不调 `waitForIdle` 参与 race** —— 因为 `waitForIdle` 的 timer 非 unref、失败即 reject，被 race 放弃的 waiter 会滞留 `_idleWaiters`，`codex_stop`→`session.close()` reject 它时产生 unhandledRejection（源码 [session.mjs:149,381](../../codex-broker/src/codex/session.mjs) 已核）。私有监听器不建 `_idleWaiter`，无此泄漏。同步阻塞 delegate 仍可用 `waitForIdle`（它被真正 await，无泄漏）。
+- 有在飞蒸馏 turn → 私有 `TURN_COMPLETED` 监听器 race attach 窗口：窗口内完成→返快照；未完成→`{status:"running"}`；撞 gate→`{status:"gated"}`（§2.4）。
+- **idle 且有定型快照** → **立即返回快照**（`status:"completed"`, `from_turn`）。
+- **idle 且无快照**（从无蒸馏 turn / 只被 send 驱动过）→ **立即返回** `{status:"idle"}`（或清晰提示指路 `codex_poll`），**不阻塞**。
+- 连接死 → 容忍死亡：返回 partial 快照 + 死 status（不经 `_live()` 吞 partial）。
+- 阻塞谓词**键 `distillTurn===true`，绝不用 `session.activeTurnId`**：否则原始 turn 在飞时会被其 `TURN_COMPLETED` 误唤醒抽空累积器。**绝不阻塞在 raw turn 上。**
 
-### 2.3 背景交付：仅内联顶层可达，嵌套调用用 `codex_await`（H2 修正）
+**H1 约束**：阻塞用**私有 `TURN_COMPLETED` 监听器**（`onEvent` + attach 计时器 race），**绝不用 `waitForIdle` 参与 race**（其 timer 非 unref、失败即 reject、放弃的 waiter 滞留 `_idleWaiters`、`session.close()` reject 时 unhandledRejection，[session.mjs:149,381] 已核）。私有监听器不建 `_idleWaiter`。
 
-背景 handle 仍 `push:false`（不推流式中间噪声）。delegate 挂**私有 `TURN_COMPLETED` 监听器**，完成时经 `manager.notify` seam 推**一条蒸馏完成帧**：
+`timeout_ms`（delegate 参数）= 背景 turn 墙钟硬上界 / app-server-death 兜底（**gated-pinned turn 豁免**，§2.4）；`attach_timeout_ms`（await 参数）= 本次愿阻塞多久，到点未完成返 running、不 interrupt。二者归属分离。
 
-```
-[codex <handle> done] <合并终帖>
-[delegate] status=<s> thread=<tid> tokens=<t>/<cw> gates-auto-declined=<n>
-```
+### 2.3 三类 push 帧 + 交付：push 作常态、await 作例外（用户强化）
 
-**H2 硬约束（路由墙，ARCHITECTURE §4 LIVE-CONFIRMED + 记忆 subagent-shares-session-mcp-server）**：`codex_delegate` 是 subagent-callable 面。server 一进程一 stdout 绑会话顶层 → 背景完成 push 只落顶层会话，到不了发起它的 Task 子代理，还会污染无关主会话。故：
+**push 是常态主通道**（用户原则；channel 已 patch、能力常驻、内联直驱 stdio pipe 可靠，ADR-0001）。三类帧经 `manager.notify` seam（会话顶层 stdout）：
 
-- 背景完成 push **仅对内联顶层调用有效**。
-- **嵌套 / 子代理调用者** 应对背景 handle 用 `codex_await` **拉取**（可靠、任何位置可用）。工具描述明写此限。
-- 与原 `push:false`「勿污染顶层」决定调和：背景完成帧是**单帧蒸馏结果**（非流式噪声），仅顶层内联发起者受益；子代理场景走 `codex_await`，不发 push。
+| push 帧 | 默认 | 触发 | 内容 |
+|---|---|---|---|
+| **完成帧** | **开（常态）** | 蒸馏 turn `TURN_COMPLETED` | `[codex <h> done] <蒸馏终帖>` + status（`completed`/`completed-with-errors`）/tokens/`errors`/thread |
+| **gate 帧** | **开（常态）** | 任何 turn 撞 gate（§2.4） | `[codex <h> gate <g>] <action> <prompt>` → 引导 `codex_answer` |
+| **中间流帧** | **关（opt-in）** | 每条 agentMessage（`push_filter=all\|tagged`） | 逐条 reasoning/正文（旧噪声，默认屏蔽） |
 
-### 2.4 gate auto-decline 绑定当前 turn 的蒸馏模式（H4 修正）
+- **中间流 opt-in**：`push_filter` 默认 `gated-only`（只完成/gate 帧）；`tagged`/`all` 透传中间流。累积器与 body-push 本就共存（§2.1），故「live 看流」opt-in、默认关保隔离、**非武断禁止**。
+- **交付模型**：内联顶层 = push 常态直达；`codex_await` = 例外（显式取结果 / 子代理拉取）。既然 delegate 永远异步，**完成永远经 push（内联顶层）或 await（拉取）交付**。
+- **子代理路由墙（诚实平台边界，非可靠性问题）**：server 一进程一 stdout 绑顶层，push 到不了发起它的 Task 子代理（实测，记忆 subagent-shares-session-mcp-server）。故子代理**用 `codex_await`/`codex_poll` 拉取**；**诚实记录**：子代理发起的 job 其帧仍落顶层主会话（server 无法在 push 时刻分辨调用者），**不设怕丢兜底**（铁律 never-design-around-channel-unreliability）。
 
-看门狗 tier-1（`hasGate && unattended`）**不豁免 keepAlive**（仅 tier-2 runaway 豁免，源码 [handle.mjs:378,385](../../codex-broker/src/mcp/handle.mjs) 已核）。背景蒸馏 turn 天然无人照看，若 gate 期间无人 decline，`stalePollMs` 后 tier-1 会 `rejectOpenGates()+interrupt()` **杀掉背景 job**。故：
+### 2.4 gate 让权（yield）—— 删除插件层一切 auto-decline（用户原则性改造）
 
-- **gate auto-decline 绑定 `distillTurn` 状态**：一个蒸馏 turn 期间（含背景、含 `codex_delegate({handle})` 续期）auto-decline 活跃整个 turn；`codex_send` 起的原始 turn `distillTurn=false`，gate 正常走 `codex_answer`（交互）。
-- 因 turn 模式在 inject 时刻由动词确定（§1.3），此绑定**无歧义**：蒸馏 turn ⟹ decline 活跃 ⟹ tier-1 永不杀它；原始 turn ⟹ 交互答 gate。
-- 载荷不变量（§2.6）：`distillTurn ⟹ auto-decline ⟹ tier-1 不触发`。
+**用户原则：绝不 auto-decline，任何时候不让 codex 自缚手脚。** 删除插件层 gate auto-decline，把决策权让还 Claude/用户：
 
-### 2.5 留活 / 背景 handle 不自动 stop + 优雅回收 + 连接死兜底（H3 + 用户强化 + DELTA-3 修正）
+- **删除**现 `delegate()` 的 `REQUIRES_ACTION → rejectOpenGates()` 同步 decline，及看门狗 tier-1「无人照看 gate → reject+interrupt」这条 gate-kill 路径。
+- **任何 turn 撞 gate** →
+  1. **pin 住 handle**：豁免看门狗（tier-1 gate-kill 删除、tier-2 runaway 对 gated turn 不适用），**拉长/暂停 gate 心跳、绝不 self-default**（用户接受甚至无限 pin）；pinned gate **不受 `timeout_ms` 杀**。
+  2. **让权给 Claude/用户**：
+     - **既然 delegate 不阻塞**（永远 spawn），撞 gate 时它**早已返回** → gate 经 **push gate 帧**（内联顶层，常态）surface；子代理经 `codex_await`/`codex_poll` 拉取。
+     - **`codex_await` 遇被 pin 的 gate** → 返回 `{status:"gated", gate_id, action, prompt, handle}`（让权）。
+     - Claude 收到后 `codex_answer(approve/decline)` 或**问用户** → 再 `codex_await` 收尾。
+  - **注意：因 delegate 不阻塞，v4 的「阻塞 delegate + gate 死锁」彻底不存在** —— gate 永远经 push/await 异步 surface，Claude 从不被卡在同步调用里。
+- **唯一「codex 自主不抬 gate」= codex 原生 `approval_policy:"never"`（+ tight sandbox）** —— 用户显式预授权（common 快路径、直穿、零 gate）。非插件替它 decline。
+- **隔离性仍保留**：蒸馏屏蔽中间 reasoning/delta 噪声；**gate 不是噪声、是需决策节点，理应 surface**。
+- **standing follow-up（真机）**：codex app-server 是否对久未答 gate 有 native self-default（若有，pin 心跳需覆盖它）—— billed 探。
 
-- `background:true` 或 `keep_alive:true` → 返回 handle 后**不 stop**。
-- 默认（`background:false && keep_alive:false && !handle`）→ 阻塞返回终帖后 stop，**今日行为等价**。
-- **豁免概念拆分（DELTA-3 修正 —— 现 `keepAlive` 单 flag 超载了三义，必须拆）**。现状 `handle.keepAlive` 同时门控 tier-2 runaway 豁免（[handle.mjs:385](../../codex-broker/src/mcp/handle.mjs)）与 idle-GC reap 豁免（[manager.mjs:375](../../codex-broker/src/mcp/manager.mjs)）。拆成两个正交概念：
-  - **in-flight 豁免**（护 tier-2 runaway-interrupt）：绑 **`distillTurn` 在飞**，护住背景蒸馏 turn 不被看门狗杀，turn 一完就失效。
-  - **persistent idle-reap 豁免**：绑一个新的 **`reapMode` 位**区分两类留活 handle —— **显式 `keep_alive:true` = `reapMode:"until-stop"`（idle 永不自动回收，直到 `codex_stop`）**；**`background:true`（未显式 keep_alive）= `reapMode:"after-completion"`（完成后转 reap-eligible）**。故 §2.5「零新数据结构」旧断言**修正为：需一个 `reapMode` 位**（其余复用既有 idle-GC + registry）。
-- **背景完成 handle 优雅回收，默认生效、独立于交互 `IDLE_REAP` 开关（DELTA-3 修正 —— 兑现你已选的『宽限回收』）**：
-  - `IDLE_REAP`（默认关）是给**交互/显式留活** idle handle 的保守开关（用户可能想续用，默认不自动砍）。
-  - **背景 completed handle 不同**：结果已交付/可 `codex_await` 收取，长期空占槽无意义。故其回收走**独立的默认开路径**（`reapMode:"after-completion"` 的 handle 在 `TURN_COMPLETED` 后进 reap-eligible），**不受 `IDLE_REAP` 门控** —— 否则默认配置下宽限回收根本不发生（退化成只剩 1024 天花板单保险）。
-  - 触发时机：`TURN_COMPLETED` 后（结果已定型 + 已 push/可收取），经**宽限窗口 `IDLE_STALE_MS`** 或**被 `codex_await` 收取一次**（置 `collected` 位，该收取**不刷新 liveness**，避免 `_touch` 反把回收推迟）后，idle-GC 自动 `stop` 释槽。
-  - **保护未交付结果**：`isIdleStale` 要求 `activeTurnId==null`，completion 监听器（定型 + 推帧/置可收取）与 reap 判定同 JS 单线程串行、先于下一 watchdog tick，故不会 reap 掉结果未定型/未交付的 handle。
-- **回收后再驱动**：完成时 label 面包屑已在 durable registry（`label` 参数），`thread_id` 恒在返回/完成帧呈现（§2.7）→ `codex_resume(thread_id 或 label)` 随时复活成新 handle、再以任一动词驱动。
-- **背景 death-backstop timer**（H3）：`setTimeout(timeout_ms)` 到点 →（a）先查 `connectionDead`；（b）用 handle 的 **2s 有界 interrupt**（`_interruptWithTimeout`，死 transport 不挂起，[handle.mjs:449](../../codex-broker/src/mcp/handle.mjs) 已核）；（c）推死亡/超时完成帧，绝不搁浅调用者。
-- **连接死于背景期**（H3）：`TURN_COMPLETED` 永不到、私有监听器不触发 → 死检测路径（`connectionDead` 置位处）须主动收束背景监听器 + 推死亡帧。
-- `codex_stop` / `teardown`（M3）：背景 timer 与私有监听器**注册在 handle 上**，`stop()`/`teardown()` 清理它们（否则 timer later 对已删 handle interrupt、监听器闭包泄漏）。
+### 2.5 handle 不自动 stop + 优雅回收 + reap 前落盘快照 + 连接死兜底
+
+- delegate 永远留活 handle（异步）。**无「用后即 stop」**（旧阻塞一次性行为已删，§1.2）。
+- **豁免概念拆分**（现 `keepAlive` 单 flag 超载 tier-2 豁免 [handle.mjs:385] 与 idle-reap 豁免 [manager.mjs:375]）：
+  - **in-flight 豁免**（护 tier-2）：绑 **在飞状态**（`distillTurn` 在飞 **或** gated-pinned），护背景蒸馏 turn / 等 gate 的 turn 不被看门狗杀。**语义变更声明（SEAM-5）**：旧 `keepAlive` 单 flag 曾整体豁免 tier-2；新绑定后，一个 `keep_alive:true` handle 跑**长的、无人照看的原始（`codex_send`）turn** 不再受 tier-2 护、可能被 runaway-interrupt。这是**刻意收窄**（`keep_alive`=「别 idle-reap」，不是「护一个失控 raw turn」）—— 无人照看的 runaway raw 本就该被兜底 interrupt；需人看护的长 raw turn 请持续 `codex_poll`（poll 刷 liveness、算「有人照看」）。
+  - **idle-reap 豁免**：绑 **`reapMode` 位**：
+    ```
+    reapMode = keep_alive ? "until-stop" : "after-completion"
+    ```
+    （无 background 参数；delegate 永远异步，故非 keep_alive 的默认即 after-completion。）`keep_alive:true` = until-stop（留活迭代/交互 debug，不被完成即回收，直到 `codex_stop`）。
+- **`after-completion` handle 优雅回收，默认生效、独立于 `IDLE_REAP`**：`TURN_COMPLETED` 后进 reap-eligible，**不受 `IDLE_REAP` 门控**（否则默认配置回收不发生、只剩 1024 单保险）。`until-stop` 仍吃 `IDLE_REAP`（保守）。触发：`TURN_COMPLETED` 后经**宽限 `IDLE_STALE_MS`** 或**被 `codex_await` 返回定型快照收取一次**（置 `collected`、**仅 `completed` 返回置位**，SEAM-2；该收取**不刷新 liveness**），idle-GC 自动 `stop` 释槽。
+- **reap 前落盘蒸馏快照（用户强化 —— 未收取不丢）**：graceful-reap 一个**未被 await 收取过**的 `after-completion` handle 前，把 `lastFinalizedSnapshot`（+`from_turn`/status/tokens）**落 durable registry 该 thread 条目**（或旁置磁盘）。`codex_resume` / 专门读取拿回**蒸馏形态**，不必重跑重蒸。已 `collected` 的可省落盘。
+- **death-backstop timer**：`setTimeout(timeout_ms)` 到点 → 查 `connectionDead` → **2s 有界 interrupt**（`_interruptWithTimeout`，[handle.mjs:449]）→ 推死亡/超时帧。**正常完成时（监听器 fire）同步清此 timer**（否则完成后 timer 仍 fire、空 interrupt + 推第二帧）。
+- **单帧去重**：帧按 **(handle, turnId)** 去重（完成监听器 / death-timer / 看门狗 三源恰一帧）。
+- **connection-dead 于背景期**：`TURN_COMPLETED` 永不到 → 死检测路径主动收束监听器 + 推死亡帧。
+- **`codex_interrupt` 打在飞蒸馏 turn**：确保 `distillTurn` 复位、快照定型 partial、death timer 清、（可选）推 interrupted 帧 —— 不留 `distillTurn` 悬空（否则 await 卡 running）。
+- `codex_stop` / `teardown`：背景 timer 与私有监听器**注册在 handle 上**，清理它们。
+- **MAX_HANDLES 不对称**：`after-completion` 有优雅回收兜底；`until-stop`（`keep_alive`）**只有 1024 硬天花板**。§8 明写；大量长留活撑爆单 app-server child 是调用者责任。
 
 ### 2.6 不变量小结 / Invariants
 
-1. **turn 模式由注入动词定**：delegate→蒸馏 turn（arm + auto-decline + await 读）；send→原始 turn（buffer + poll + answer）。handle 不锁类型。
-2. **arm 在 inject 时刻确定**（无 send-时猜测歧义）。
-3. **蒸馏 turn ⟹ auto-decline ⟹ tier-1 看门狗不杀它**。
-4. **in-flight 豁免（护 tier-2）绑 `distillTurn` 在飞；persistent idle-reap 豁免绑 `reapMode`**：显式 `keep_alive`=until-stop（永不自动回收）、`background`=after-completion（完成后 reap-eligible、独立于 `IDLE_REAP` 默认生效）。
-5. **两交付路径共存**：await 读 `lastFinalizedSnapshot`、poll 读原始 buffer，同一 handle 可交错驱动；两存储分离（arm 清 live 不毁已定型快照）。
-6. **起新 turn 只在 idle 发生（mode 由动词定）；steer 是模式中立的**：`codex_delegate({handle})`（蒸馏起新 turn）**idle-only**，打到 busy handle → 报错或 `waitForIdle`，绝不把在飞 turn steer 成蒸馏 turn。而 `codex_send` **保留原生行为**（idle→起原始新 turn；running→`turn/steer` 中途插话）—— steer 只注入不起新 turn、**不改在飞 turn 的模式**（steer 一个后台蒸馏 turn 后它仍是蒸馏 turn，结果仍走 `codex_await`）。即：**给运行中的后台 codex 发消息 = `codex_send`（steer）**，不是 `codex_delegate`。
+1. **delegate 纯 spawn、永不阻塞**，永远返回 `{handle, status:"running"}`；阻塞取结果是 `codex_await` 的职责。
+2. **`codex_await` idle 即返、running 才阻塞**（谓词键 `distillTurn`，绝不阻塞 raw turn）。
+3. **turn 模式由注入动词定**：delegate→蒸馏（arm+await 读）；send→原始（buffer+poll）。handle 不锁类型；arm 在 inject 时刻确定。
+4. **gate 恒让权、绝不插件 auto-decline**：撞 gate → pin + surface（push gate 帧 / await 返 `gated`）→ Claude/用户 `codex_answer`。唯一自主不 gate = codex 原生 `approval_policy:"never"`。因 delegate 不阻塞，无 gate 死锁。
+5. **in-flight 豁免绑「`distillTurn` 在飞 或 gated-pinned」；idle-reap 豁免绑 `reapMode`**（`keep_alive`=until-stop，否则 after-completion 完成后回收、独立于 `IDLE_REAP`）。
+6. **两交付路径共存**：await 读 `lastFinalizedSnapshot`、poll 读 ring（对所有 turn 喂入）；两存储分离。
+7. **起新蒸馏 turn 只在 idle**：`codex_delegate({handle})` busy → **立即报错**（指路 send steer / await 等完）。`codex_send` 保留原生（idle→原始新 turn；running→steer，不改在飞 turn 模式）。**给运行中后台 codex 发消息 = `codex_send`**。
+8. **push 常态、await 例外**：完成/gate 帧默认推；中间流 opt-in；子代理走 pull、其帧仍落顶层（诚实记录、不设怕丢兜底）。
+9. **未收取的背景蒸馏快照 reap 前落盘**（不丢）。
 
-### 2.7 身份分层：UUID 主 + label 辅（用户强化 —— 回收后恒可 resume）
-
-对齐 Claude 的「durable id + ephemeral 驱动态」分离。三层身份，职责不重叠：
+### 2.7 身份分层：UUID 主 + label 辅（回收后恒可 resume）
 
 | 身份 | 角色 | 生命周期 | resume |
 |---|---|---|---|
-| **`thread_id`**（UUID） | **主身份 / durable identity**。codex 规范唯一 id（真机 `session_id === thread_id`，rollout 持久在磁盘 `CODEX_HOME`）。 | 回收**不销毁**（idle-GC 的 `stop()` 走 `closeThread` 本地 detach，不删 rollout / 不 prune registry）。 | `codex_resume(thread_id)` 恒可复活。 |
-| **`label`**（alias） | **可选人类别名**。免记 UUID 的找回入口。 | 进 per-sid registry，跨会话/重启存活；回收不 prune（仅 resume-miss / 显式 prune / age-cap）。 | `codex_resume(label)`（own-sid 优先，跨 sid distinct-thread 歧义报错）。 |
-| **`codex_N`**（handle） | **ephemeral 驱动句柄**。本会话正在驱动的活句柄，**不承担持久身份**。 | 回收即消失（不进 registry、不当 resume key）。 | 不可（回收后不存在）。 |
+| **`thread_id`**（UUID） | 主身份 / durable。codex 规范唯一 id（真机 `session_id===thread_id`，rollout 持久磁盘）。 | 回收**不销毁**（`stop()` 走 `closeThread` 本地 detach、不删 rollout / 不 prune registry）。 | `codex_resume(thread_id)` 恒可。 |
+| **`label`**（alias） | 可选人类别名、找回入口。 | per-sid registry、跨会话存活、回收不 prune。 | `codex_resume(label)`（own-sid 优先，跨 sid 歧义报错）。 |
+| **`codex_N`**（handle） | ephemeral 驱动句柄，不承担持久身份。 | 回收即消失。 | 不可。 |
 
-**契约**：`thread_id` 在**每个异步返回**（`{handle, thread_id, status}`）+ **背景完成帧**（§2.3 `thread=<tid>`）显著呈现 → 调用者始终握有 durable resume 主键；即便完成 push 落在 idle 会话未渲染，`label`（若传）是 registry 侧的找回入口。**未采纳「自动把 handle id 注册为 label」**（§7）—— `codex_N` 会话内复用会撞车，不宜当持久身份。
+**契约**：`thread_id` 在**每个异步返回 + 每类 push 帧**呈现。**强 nudge 传 `label`**（工具描述）—— 未传 + 已回收 + 上下文丢失时无 label 找回入口。`codex_list` 暴露 `reapMode`/`collected`/gated（让「即将回收 / 等 gate」可见）。
 
 ---
 
 ## 3. 工具面变更 / Tool surface
 
-### 3.1 `codex_delegate` — 新增四参
+### 3.1 `codex_delegate` — 纯 spawn（用户改造：不阻塞、无 background）
+
+工具描述改写：**「发起一个蒸馏 codex turn，立即返回 handle；撞 gate 让权给你；要结果用 codex_await」** —— 不再是「阻塞一次性 / 预授权 auto-decline」。
 
 | 参数 | 类型 | 语义 |
 |---|---|---|
-| `background` | bool，默认 false | true = 立即返回 `{handle, thread_id, status:"running"}`，挂私有完成监听器 + 装 `timeout_ms` death timer，完成时推蒸馏完成帧（仅内联顶层可达，§2.3）。隐含 keep_alive。 |
-| `keep_alive` | bool，默认 false | 阻塞模式下 true = 返回终帖后不 stop、留活 handle 供续期。 |
-| `label` | string，可选 | 透传 `start`，进 durable registry、可跨重启/回收后 `codex_resume`。 |
-| `handle` | string，可选 | 给定则在已有 idle handle 上跑**蒸馏续期 turn**（不新开、不 stop，除非默认模式）。SendMessage-with-isolation 对等。**handle 非 idle（有在飞 raw 或 distill turn）→ 报错或先 `waitForIdle`，绝不经 mid-turn steer 把在飞 turn「steer 成」蒸馏 turn**（DELTA-2，防模式跨界污染累积器/gate）。未知/已 stop handle → 报错指路 `codex_resume`。 |
+| `prompt` | string，必填 | 任务指令。 |
+| `keep_alive` | bool，默认 false | true = `reapMode:"until-stop"`（留活迭代/交互，直到 `codex_stop`）；false = `after-completion`（完成收取/grace 后优雅回收）。 |
+| `label` | string，可选 | 进 durable registry、可回收后 `codex_resume`。**强烈建议传**。 |
+| `handle` | string，可选 | 在已有 **idle** handle 上跑蒸馏续期 turn（不新开）。**busy → 立即报错**（指路 `codex_send` steer / `codex_await` 等完），绝不 steer-into-mode。未知/已 stop → 报错指路 `codex_resume`。 |
+| `push_filter` | enum，默认 `gated-only` | 中间流透传：`gated-only`=只完成/gate 帧；`tagged`/`all`=额外透传逐条 agentMessage（opt-in 看流，默认关保隔离）。 |
+| `timeout_ms` | number，可选 | 背景 turn 硬上界 / death 兜底（gated-pinned 豁免）。 |
 
-`timeout_ms` 语义收窄为 turn 硬上界 / death 兜底。**不加** `attach_timeout_ms`（归 `codex_await`）。
+外加 `model`/`sandbox`/`approval_policy`/`base_instructions`/`developer_instructions`/`personality`/`permissions`/`config`/`cwd`/`thread_options` 身份/沙箱透传（同 `codex_start`）。
 
-**返回形状**（`tools.mjs` handler 须分支渲染，L1）：
-- 阻塞跑完 → `{text, status:"completed"|"completed-with-errors"|"timeout"|"error", thread_id, tokens, gates_declined, errors, handle?}`（`handle` 仅 keep_alive/续期时带）。
-- background:true → `{handle, thread_id, status:"running"}`（handler 渲染 running 分支，不误显「no assistant message」）。
+**返回形状**：**永远** `{handle, thread_id, status:"running"}`（spawn，绝不阻塞、绝不返回 text/gated —— 结果与 gate 经 push/await 异步交付）。spawn 本身失败（auth/容量）→ 报错。
 
-### 3.2 `codex_await` — 新工具（TaskOutput 对等）
+### 3.2 `codex_await` — 新工具（TaskOutput 对等，idle 即返）
 
 ```
 codex_await(handle, attach_timeout_ms?)
 ```
 
-读 handle 上 `lastFinalizedSnapshot`，或阻塞等待**在飞蒸馏 turn**（私有监听器 race，§2.2）。**阻塞谓词键于 `distillTurn===true`，绝不用 `session.activeTurnId`**（DELTA-1b —— 否则会阻塞/误唤醒在一个 raw turn 上）：
+- 在飞蒸馏 turn，窗口内完成 → `{text, status:"completed"|"completed-with-errors", from_turn, tokens, errors}`（SEAM-4：`errors` 非空时 status=`completed-with-errors`、显式带 `errors` 数组，绝不吞进「…」）。
+- 在飞蒸馏 turn 撞 gate（被 pin）→ `{status:"gated", gate_id, action, prompt, handle}`（让权）。
+- 在飞蒸馏 turn，窗口内未完成 → `{handle, status:"running"}`，可反复。
+- **idle 有定型快照 → 立即返回快照**（`from_turn`）。**idle 无快照 → 立即返回 `{status:"idle"}`**（指路 `codex_poll`）。**绝不阻塞 idle 或 raw turn。**
+- 连接死 → partial 快照 + 死 status（不吞 partial）。
+- 未知 / 已 stop → 清晰错误指路 `codex_resume`（凭 thread_id/label，落盘快照可读回）。
+- **one-shot-collect（SEAM-2 —— 只在返回定型快照时置位）**：**仅当 await 返回 `status:"completed"` 的定型快照**才置 `collected` → 该 `after-completion` handle 转 reap-eligible。返回 `running` / `gated` / `idle`（无快照）**绝不**置 `collected`（否则子代理拉取路径拿到 `running` 后，handle 被误 reap + 省落盘 → 蒸馏结果永久丢）。
 
-- 有在飞蒸馏 turn，窗口内完成 → 抽 `lastFinalizedSnapshot` 蒸馏终帖返回 `{text, status:"completed", from_turn:<id>…}`。
-- 有在飞蒸馏 turn，窗口内未完成 → `{handle, status:"running"}`，可反复重挂。
-- **无在飞蒸馏 turn**（idle，或有在飞 raw turn）但有定型快照 → **立即返回该快照**（miss-the-edge；带 `from_turn` 供判陈旧，DELTA-1a）。**绝不阻塞在 raw turn 上。**
-- **连接死**（M4）→ 像 `poll()` 容忍死亡：返回**已攒 partial 快照** + `status` 标注死亡（不经 `_live()` 抛错吞掉 partial）。
-- handle 未知 / 已 stop / **从无蒸馏 turn**（只被 `codex_send` 驱动过、`lastFinalizedSnapshot` 空）→ 报清晰错误（后者指路 `codex_poll`）。
+### 3.3 `codex_send` — 澄清「不复活」+ 原始续期/steer
 
-### 3.3 `codex_send` — 澄清「不复活」（零逻辑改动）+ 原始续期
-
-**「不复活」是零逻辑改动**（纯错误信息）：`_live()` 已对死/未启动 handle 抛错，仅把信息写清：
+**「不复活」零逻辑改动**（纯错误信息）：`_live()` 已抛错，信息写清：
 
 > `codex_send: handle X 不是活动 handle（从未启动 / 已 stop / 已被回收）。codex_send 绝不启动会话 —— 用 codex_start 新开、codex_delegate 蒸馏委派，或 codex_resume 重挂持久线程。`
 
-`codex_send` 对活 handle **保留原生行为**（§1.3、零逻辑改动）：**idle → 起原始新 turn**（交互续期，走 `codex_poll`/`codex_answer`）；**running → `turn/steer` 中途插话**（给运行中的 turn 注入文本、不起新 turn）。**给运行中的后台 codex 发消息 / 纠偏 = `codex_send`（steer）**，非 `codex_delegate`（后者 idle-only 起新蒸馏 turn）。steer 模式中立：steer 一个在飞蒸馏 turn 后它仍是蒸馏 turn（结果走 `codex_await`）。职责：`codex_send`（原始续期 + steer，不复活） / `codex_delegate({handle})`（idle 时起蒸馏续期 turn，不复活） / `codex_resume`（显式持久复活）三者清晰分离。
-
-工具总数：**9 → 10**（+`codex_await`）。
+`codex_send` 对活 handle **保留原生**：idle→起原始新 turn（走 `codex_poll`/`codex_answer`）；running→`turn/steer` 插话。**给运行中后台 codex 发消息/纠偏 = `codex_send`（steer）**。steer 模式中立（steer 在飞蒸馏 turn 后仍蒸馏、走 `codex_await`）。原始 turn 撞 gate 同样让权（走 `codex_answer`）。统一 unknown-handle 错误文案指路 `codex_resume`。
 
 ---
 
-## 4. 代码分解与落点 / Decomposition & landing surface（B1 修正）
+## 4. 代码分解与落点 / Decomposition & landing surface
 
 ### 4.1 分解
 
-- **`handle.mjs`**：加 handle-side **两存储**（`liveAccumulator` arm 清 / `lastFinalizedSnapshot` 仅 `TURN_COMPLETED` 替换，DELTA-1c）+ **per-turn `distillTurn` 状态**（inject 时按动词置、`TURN_COMPLETED` 定型复位）+ 蒸馏 turn 期间 gate auto-decline + **拆分豁免**（in-flight 绑 `distillTurn` 护 tier-2 / `reapMode` 位绑 idle-reap，DELTA-3）+ `collected` 位（`codex_await` 收取置位、不刷 liveness）+ 注册背景 timer / 私有监听器句柄供 `stop` 清理 + 完成后按 `reapMode` 转 reap-eligible。
+- **`handle.mjs`**：两存储（`liveAccumulator`/`lastFinalizedSnapshot`）+ per-turn `distillTurn` + **gate-yield**（撞 gate 不 decline、pin + 经 seam surface + 拉长/暂停心跳）+ **拆分豁免**（in-flight=`distillTurn`∪gated-pinned 护 tier-2；`reapMode` 门 idle-reap）+ `collected` 位（await 收取、不刷 liveness）+ ring 对所有 turn 喂入 + interrupt-on-distill 定型 + 背景 timer/私有监听器句柄供 `stop` 清理。**删除** tier-1 gate-kill 与 `rejectOpenGates` 自动 decline 路径。
 - **`manager.mjs`**：
-  - `_runDistilledTurn(handle, prompt, {timeoutMs, background})` —— 置 `distillTurn` → **idle 校验（非 idle 报错/`waitForIdle`，绝不 steer-into-mode，DELTA-2）** → `inject` → 阻塞 `waitForIdle`（同步）或背景挂私有 `TURN_COMPLETED` 监听器 + death timer。
-  - `delegate(opts)`：`opts.handle` 给了 → `_live(handle)` idle 校验后续期蒸馏 turn（不 stop）；否则 `start({push:false, reapMode: background?"after-completion":(keep_alive?"until-stop":"default"), label})` → `_runDistilledTurn` → 仅默认模式（`!background && !keep_alive && !handle`）才 stop。
-  - `await(handle, attachTimeoutMs)`：私有监听器 race attach 窗口（谓词 `distillTurn`），返回终帖 / running / partial-on-death。
-  - idle-GC：`after-completion` handle 在 `TURN_COMPLETED` 后 reap-eligible，**独立于 `reapIdle` 开关**（DELTA-3，默认生效）；`until-stop` 仍受 `reapIdle` 门控（保守）。
-  - 连接死检测路径：收束背景监听器 + 推死亡帧。
-  - **`DEFAULT_MAX_HANDLES` 8 → 1024**（用户强化：离谱天花板）。
-- **`tools.mjs`**：`codex_await` 定义 + `codex_delegate` `handle`/`background`/running 返回分支渲染。
-- **`_build-server.mjs`**：注册 `codex_await`；改人读「nine tools」串 → 「ten tools」+ 补 `codex_await` 描述 + `codex_delegate` 续期/背景描述更新。
-- **`plugin.json`（DELTA-4，关键 —— 非仅文档 chore）**：`MAX_HANDLES.default` 8 → 1024 + description「默认 8」→「默认 1024」。**因 `.mcp.json` `CODEX_MAX_HANDLES=${user_config.MAX_HANDLES}` 会把 plugin.json 的 `default` 作 env 注入、压过代码常量** —— 不改则代码 1024 生产永不生效（empty-string 陷阱家族，见记忆 cc-plugin-runtime-deps）。
+  - `delegate(opts)`：`opts.handle` → `_live` **idle 校验（busy 立即报错）** 后续期蒸馏 turn；否则 `start({push:true, push_filter:pushFilter, reapMode: keep_alive?"until-stop":"after-completion", label, …透传})` → 置 `distillTurn` → `inject` → **挂私有 `TURN_COMPLETED`/gate 监听器 + death timer**（**不 `waitForIdle`、不阻塞**）→ **立即返回** `{handle, thread_id, status:"running"}`。**注意 `push:true`**（SEAM-3）：`start` 的 `push` 是 boolean `emitPush` 开关、`push_filter` 是独立 enum —— 旧 delegate 传 `push:false` 是因它阻塞不推；**新的非阻塞 delegate 必须 `push:true` 开推**（否则完成帧不推、破坏首结果交付），中间流由独立的 `push_filter` 控。
+  - `await(handle, attachTimeoutMs)`：有在飞蒸馏 turn → 私有监听器 race（终帖/running/**gated**/partial-on-death）；**idle → 立即返快照或 `idle`**；读置 `collected`。
+  - idle-GC：`after-completion` 完成后 reap-eligible **独立于 `reapIdle`**；reap 前对未 `collected` 落盘 `lastFinalizedSnapshot`。`until-stop` 仍吃 `reapIdle`。
+  - 完成监听器 fire 清 death timer；帧按 (handle,turnId) 去重；gate → push gate 帧。
+  - 连接死路径：收束监听器 + 死亡帧。**`DEFAULT_MAX_HANDLES` 8→1024**。**删除** `waitForIdle` 阻塞路径、`INJECT_DEFERRED` 同步返回分支（delegate 不再同步等）。
+- **`tools.mjs`**：`codex_await` 定义 + `codex_delegate` 恒 running 返回渲染（去掉 text/gated/blocking 分支）+ `handle`/`push_filter` 参数。
+- **`_build-server.mjs`**：注册 `codex_await`；「nine」→「ten tools」+ 描述；`codex_delegate` 描述改「spawn + gate 让权 + 用 codex_await 取结果」。
+- **`plugin.json`（关键）**：`MAX_HANDLES.default` 8→1024 + description（`.mcp.json` 把它作 env 注入压过代码常量，empty-string 陷阱家族，记忆 cc-plugin-runtime-deps）。
+- **`ThreadRegistry`**：条目扩展存 `lastFinalizedSnapshot`（reap 前落盘，§2.5）。
 
-### 4.2 drift-guard 落点面（B1 —— 照旧稿字面实现会构建失败）
+### 4.2 drift-guard 落点面（照旧稿字面实现会构建失败）
 
-`handle.mjs`、`tools.mjs`、`manager.mjs`、`_build-server.mjs` 均是 **byte-exact drift-guarded vendored 文件**（`test-selfcheck.mjs` 断言 vendored ≡ source）。改后必须 `bun plugins/codex-subagent/scripts/sync-core.mjs` re-vendor。**「9 工具」断言须同步改为 10**（已逐一 grep 核准，非计数而是**排序全名集字符串**，`codex_await` 排在最前）：
-1. `plugins/codex-subagent/test-selfcheck.mjs:56,60-61` —— boot-smoke 注释「9-tool」+ 硬断言 `toolNames.sort().join(",") === "codex_answer,codex_delegate,…,codex_stop"`（插 `codex_await,` 于串首 + 计数文案）。
-2. `claude-remote-3rd/codex-broker/scenarios/mcp-tools-contract.mjs:414,420` —— 注释「9 tools」+ 硬断言 `names.join(",") === "codex_answer,codex_delegate,…,codex_stop"`（同上插 `codex_await,`）。
-3. `_build-server.mjs` 人读「**nine tools**」散文串（`src/mcp/` 与 `plugins/codex-subagent/mcp/` **两侧 vendored 拷贝**）。
+`handle.mjs`、`tools.mjs`、`manager.mjs`、`_build-server.mjs` 是 **byte-exact drift-guarded vendored 文件**。改后 `bun plugins/codex-subagent/scripts/sync-core.mjs` re-vendor。**「9 工具」断言（排序全名集字符串，`codex_await` 排在 `codex_answer` 之后、第二位 —— 已 `node .sort()` 核验）三处改 10**：
+1. `plugins/codex-subagent/test-selfcheck.mjs:56,60-61`（`toolNames.sort().join(",")`）。
+2. `claude-remote-3rd/codex-broker/scenarios/mcp-tools-contract.mjs:414,420`（`names.join(",")`）。
+3. `_build-server.mjs` 人读「nine tools」串（两侧拷贝）。
 
-**另**：`DEFAULT_MAX_HANDLES` 改动的**操作性真源是 `plugin.json` 的 `MAX_HANDLES.default`**（见 §4.1，必改 1024），代码常量仅 env-unset 回落；并同步 ARCHITECTURE §6 / userConfig 文档的「8」口径（live-doc）。`plugin.json` 是插件原生文件（非 vendored），不走 drift-guard。
+**另**：`MAX_HANDLES` 生产真源是 `plugin.json.default`；同步 ARCHITECTURE §3/§4/§6（delegate 语义、push/gate、「8」口径，live-doc）。`plugin.json` 非 vendored。
 
 ---
 
 ## 5. 验收标准 / Acceptance criteria
 
-$0 manager/handle-level contract（住 `codex-broker/scenarios/`，`FakeCodexClient` + `delegatingConnector` + `simulateExit` + capturing-transport oracle；**时序类 AC 用可注入时钟 / 手动触发 timer，不用墙钟 sleep** —— 记忆 revert-fix-to-prove-test-non-vacuous）：
+$0 manager/handle-level contract（`FakeCodexClient` + `delegatingConnector` + `simulateExit` + capturing-transport oracle；时序 AC 用可注入时钟/手动触发 timer）：
 
-- **AC1 向后兼容（行为等价）**：`delegate({prompt})` 阻塞返回终帖且 handle 被 stop（不在 map）；断言返回形状 + gate-auto-decline 归属不变。
-- **AC2 背景 spawn**：`delegate({prompt, background:true})` 立即返回 `{handle, status:"running"}`；turn 完成 `manager.notify` 被调**一次**带蒸馏正文；handle 仍活。
-- **AC3 留活阻塞**：`delegate({prompt, keep_alive:true})` 阻塞返回后 handle 仍在 map、可再驱动。
-- **AC4 蒸馏续期动词**：`codex_delegate({handle:h, prompt2})`（h idle）起蒸馏续期 turn → `codex_await(h)` 返回**新**终帖；不 stop。
-- **AC4b 模式由动词定、handle 不锁类型**：同一 handle 上先 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到）、再 `codex_send` 原始 turn（`codex_poll` 读到、`codex_await` 仍返回上一蒸馏快照）、再 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到新快照）—— 交错驱动全部正确。
-- **AC4b 模式由动词定、handle 不锁类型**：同一 handle 上先 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到）、再 `codex_send` 原始 turn（`codex_poll` 读到、`codex_await` 仍返回上一蒸馏快照）、再 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到新快照）—— 交错驱动全部正确。
-- **AC4c 两存储不丢前一快照（DELTA-1c）**：定型快照 S_A 后 arm 蒸馏 turn B；B 定型前 `codex_await` 阻塞/返回 running（**永不返回空**）；B 中途 `simulateExit` → 返回 partial + 死状态、**S_A 不被静默丢**。
-- **AC4d busy handle：delegate idle-only、send 可 steer（DELTA-2 修正）**：`codex_delegate({handle})` 打到有在飞 turn 的 handle → 报错或 `waitForIdle`，**绝不** steer-into-mode（断言累积器/gate 归属不跨界）；而 `codex_send(handle, text)` 打到有在飞 turn 的 handle → **原生 `turn/steer` 成功注入**（不起新 turn、不改在飞 turn 模式），验「给运行中后台 codex 发消息」走 send。
-- **AC5 同步转异步挂起**：`codex_await(runningHandle, X)`（手动时钟未触发完成）→ 返回 `status:"running"`、turn 未 interrupt、累积器仍收集；**结尾 `codex_stop` 断言无 unhandledRejection**（兜 H1）。
-- **AC5b await 谓词键 distillTurn（DELTA-1b）**：一个在飞 **raw** turn（`codex_send`）+ 有旧蒸馏快照时 `codex_await` **立即返回旧快照**（不阻塞在 raw turn 上）；无旧快照则报错（不永久阻塞）。
-- **AC6 事后重挂完整性**：接 AC5，完成后 `codex_await` 返回**从 turn 开始的完整**蒸馏终帖（非从重挂时刻起算）；可反复。
-- **AC7 send 不复活**：`codex_send(unknownHandle)` 报错含指路串；`codex_send(liveHandle, text)` 起原始 turn 成功。
-- **AC8 背景超时单帧**：`delegate({background:true, timeout_ms:X})` turn 超 X（手动触发 death timer）→ 2s 有界 interrupt + 推**恰一帧** `status:"timeout"`（M2 去重）。
-- **AC9 await 边界**：`codex_await` 对有定型快照的 idle handle 立即返回；对从无蒸馏 turn 的 handle（只 `codex_send` 过）报清晰错误。
-- **AC10 连接死于背景（H3）**：`simulateExit` 后背景监听器被收束 + 推死亡帧；`codex_await` 返回 partial 快照 + 死亡 status（M4）；死 timer 不挂起。
-- **AC11 gate 绑定 turn 模式（H4）**：背景蒸馏 turn 期间的 gate 被 auto-decline、tier-1 不 interrupt；`codex_send` 原始 turn 的 gate 走 `codex_answer`（不被 auto-decline 吞）。
-- **AC12 优雅回收默认生效（用户强化 + DELTA-3）**：一个 `after-completion`（background）handle 在 `TURN_COMPLETED` 后、经 grace 窗口或被 `codex_await` 收取一次（置 `collected`、**该收取不刷新 liveness**）→ 被 idle-GC 自动 stop 释槽，**且 `reapIdle` 默认关时仍发生**（验独立于交互 `IDLE_REAP`）；反证：`until-stop`（显式 keep_alive）handle 在 `reapIdle` 关时**不**被回收。
-- **AC12b 回收后凭 thread_id resume（§2.7 身份契约）**：一个背景 handle 的 `thread_id` 在异步返回 + 完成帧中呈现；idle-GC `stop()` 回收后，`codex_resume(thread_id)` 仍复活成新 handle（验回收走 `closeThread` 不 prune registry；fake 面需合并 `delegatingConnector` auto-drive + `fakeConnector` resume+registry，rollout 磁盘存活留真机 follow-up）；`codex_N` 回收后不在 `codex_list`。
-- **AC13 stop 清理（M3）**：`codex_stop` 一个背景 handle 后，死 timer 不再 fire、私有监听器已解绑（无泄漏）。
-- **AC14 离谱 MAX_HANDLES 生产真源（用户强化 + DELTA-4）**：`DEFAULT_MAX_HANDLES===1024`（env-unset 回落）**且** `plugin.json` `MAX_HANDLES.default===1024`（生产经 `.mcp.json` 注入的操作性真值）—— 两处一致才使 1024 真生效；开 >8 handle 不撞旧上限。
+- **AC1 delegate 纯 spawn 不阻塞**：`delegate({prompt})` **立即返回** `{handle, thread_id, status:"running"}`（不 `waitForIdle`、不返 text/gated）；handle 留活；完成经完成帧 push 一次。
+- **AC2 delegate→await 取结果**：spawn 后 `codex_await(handle, N)`：turn 完成前调（时钟未触发）→ `running`；完成后调 → 返回蒸馏终帖。
+- **AC3 await idle 即返（用户改造）**：对一个 **idle** handle（无在飞蒸馏 turn）`codex_await` **立即返回**（有快照→快照；无快照→`{status:"idle"}`）—— **绝不阻塞**（断言不挂起、无 attach 计时器 fire）；**idle-无快照 / running / gated 返回均不置 `collected`**（SEAM-2，仅 `completed` 快照置位）。
+- **AC3b keep_alive**：`delegate({keep_alive:true})` → `reapMode==="until-stop"`；完成后**不**被 after-completion 回收（`reapIdle` 关时不回收）。默认（无 keep_alive）→ `after-completion`。
+- **AC4 蒸馏续期**：`codex_delegate({handle:h})`（h idle）起蒸馏续期 → `codex_await(h)` 返回**新**终帖；不 stop。
+- **AC4b 交错驱动**：同一 handle 先 delegate({handle}) 蒸馏（await 读到）、再 send 原始（poll 读到、await 仍返上一快照）、再 delegate({handle}) 蒸馏（await 读新快照）—— 全对。
+- **AC4c 两存储不丢前快照**：定型 S_A 后 arm B；B 定型前 await 返 running（不返空）；B 中途 `simulateExit` → partial、S_A 不丢。
+- **AC4d busy handle**：`delegate({handle})` 打 busy → **立即报错**（不阻塞/排队/steer-into-mode）；`codex_send` 打 busy → 原生 `turn/steer` 成功。
+- **AC5 挂起**：`codex_await(runningHandle, X)`（时钟未触发）→ `running`、turn 未 interrupt；结尾 `codex_stop` 断言无 unhandledRejection。
+- **AC5b await 谓词键 distillTurn**：在飞 raw turn + 旧蒸馏快照 → await **立即返旧快照**（不阻塞 raw）；无旧快照 → 立即 `idle`（不永久阻塞）。
+- **AC6 重挂完整性**：完成后 await 返回**从 turn 开始的完整**终帖；可反复。
+- **AC7 send 不复活**：`codex_send(unknownHandle)` 报错含指路串；`codex_send(liveHandle)` 起原始 turn 成功。
+- **AC8 背景超时单帧 + 清 timer**：`delegate({timeout_ms:X})` turn 超 X → 2s 有界 interrupt + 推**恰一帧** `timeout`；**正常完成的手动推进到 timeout 后无第二帧、无对已删 handle 的 interrupt**。
+- **AC10 连接死于背景**：`simulateExit` 后监听器收束 + 死亡帧；await 返 partial + 死 status；死 timer 不挂起。
+- **AC11 gate 让权、绝不 auto-decline**：(a) 背景 turn 撞 gate → push **gate 帧**、handle 被 pin（tier-1 不 reject/不 interrupt，即便无人照看超 `stalePollMs`、即便超 `timeout_ms`）。(b) `codex_await` 遇 pinned gate → 返回 `{status:"gated",…}`；随后 `codex_answer(approve)` → await 收到完成。(c) `codex_send` 原始 turn 撞 gate → 同样 surface 走 `codex_answer`。(d) `approval_policy:never` → 不抬 gate、直穿。**反证**：整套无任何 `rejectOpenGates` 自动调用路径。
+- **AC12 优雅回收 + reap 前落盘**：`after-completion` 完成后经 grace 或 await 返回定型快照收取一次（`collected`、**仅 `completed` 返回置位**、不刷 liveness）→ 自动 stop（`reapIdle` 关时仍发生）；**未收取即将 reap 的 `lastFinalizedSnapshot` 先落 registry**（reap 后 resume/读取仍拿到蒸馏形态）；反证 `until-stop` 在 `reapIdle` 关时不回收。**子代理拉取保护（SEAM-2）**：一个背景 job 完成后子代理 await 拿到 `running`（时钟未触发）→ 不置 `collected` → 落盘不被省 → 子代理下次 await/resume 仍拿得到蒸馏结果。
+- **AC12b 回收后 resume**：`thread_id` 在返回 + push 帧呈现；`stop()` 回收后 `codex_resume(thread_id)` 复活新 handle（`closeThread` 不 prune registry；fake 面合并 `delegatingConnector`+`fakeConnector`，rollout 磁盘存活留真机 follow-up）；`codex_N` 回收后不在 `codex_list`。
+- **AC13 stop 清理**：`codex_stop` 背景 handle 后死 timer 不 fire、监听器解绑。
+- **AC14 MAX_HANDLES 生产真源**：`DEFAULT_MAX_HANDLES===1024`（env-unset）**且** `plugin.json.MAX_HANDLES.default===1024`；开 >8 handle 不撞旧上限。
+- **AC15 interrupt-on-distill 定型**：`codex_interrupt` 在飞蒸馏 turn → `distillTurn` 复位、快照定型 partial、death timer 清、await 不再卡 running。
+- **AC16 中间流 opt-in**：`delegate({push_filter:"all"})` → 逐条 agentMessage 也 push；默认 `gated-only` → 只完成/gate 帧。
+- **AC17 ring 对蒸馏 turn 喂入**：背景蒸馏 turn 运行中 `codex_poll(handle)` 读到其原始输出。
 
-**standing follow-up（真机 billed，非 $0 门）**：背景完成 push 在真 channel-patched claude 顶层会话的端到端渲染归属，接入下次 billed E2E。
+**standing follow-up（真机 billed）**：① 完成/gate 帧在真 channel-patched claude 顶层渲染归属；② codex 原生 gate 是否 self-default（决定 pin 心跳上界）；③ reap 前落盘快照的真 rollout 存活。
 
 ---
 
-## 6. 保留正确、无需改动的判断（复审确认）
+## 6. 保留正确、无需改动的判断
 
-- 累积器上移**非过度工程**（局部闭包无法跨背景存活，AC6 需要）—— 对抗复审确认。
-- `codex_await` 独立成工具（不并入 delegate）—— 最优性复审确认：唯一阻塞式蒸馏重读（`codex_poll` 非阻塞、只回 raw）。
-- turn 模式由动词定（§1.3）是对抗复审列过的合法出路「专用蒸馏续期动词」，无 arm 歧义。
-- `codex_send`「不复活」澄清是纯错误信息编辑，无逻辑风险。
+- 累积器上移**非过度工程**（局部闭包无法跨异步存活，AC6 需要）。
+- `codex_await` 独立成工具 —— 唯一阻塞式蒸馏重读（`codex_poll` 非阻塞、只回 raw）。
+- turn 模式由动词定 —— 无 arm 歧义。verb-mode **溶解旧稿血统交互墙**（delegate 生的 handle 能被 `codex_send` 拉回原始交互面）。
+- `codex_send`「不复活」澄清纯错误信息编辑。
 
 ---
 
 ## 7. 不做 / Out of scope（record-not-adopted）
 
-- **`attach_timeout_ms` 留在 `codex_delegate`**：单次调用完成挂起，人体工学更便捷；**未采纳** —— 让 delegate 背两个反向 timeout + 两处重复软 race（over-engineering）。挂起走 `background+codex_await`。**未来重估触发**：若单调用便利被证实为高频痛点，可加作纯便利糖（不改底层机制）。
-- **handle 血统锁类型（前稿 Option A）**：一个 handle 恒 raw 或恒 distill；**未采纳**（用户 2026-07-11 否为「无聊限制」）—— 改 per-turn 动词定模式（§1.3），更强（可交错驱动、停下后任一模式唤醒）且同样无歧义。
-- **distill flag 撒进 `codex_start`/`codex_poll`**：会抹掉 raw/distill 语义缝、机制外溢；**未采纳**。模式由**注入动词**（delegate vs send）区分，不靠读端 flag。
-- **过载 `codex_delegate` 做纯重挂**（no-prompt delegate=只等）：契约模糊，重挂走专用 `codex_await`。
-- **主动「立即 detach」信号**（阻塞中途主动转背景）：模型在同步 MCP 调用中被挂起、发不出取消信号，只能靠 attach 窗口自然降级（TaskOutput 做法）。无法做。
-- **背景 handle 推流式中间输出**：刻意 `push:false` 保隔离；要看全程用 `codex_start`+`push` 原始面。
-- **自动把 handle id（`codex_N`）注册为 durable label**：让 spawn 拿到的句柄本身即 resume key；**未采纳**（用户 2026-07-11 采「UUID 主 + label 辅」，§2.7）—— `codex_N` 会话内复用会跨会话撞车、registry 胀，且把 ephemeral 驱动态错当持久身份。durable 主键用 `thread_id`（总呈现），alias 用可选 `label`。
+- **delegate 支持同步阻塞**：**已删除**（用户改造 §1.2）—— delegate 纯 spawn；阻塞用 `codex_await`。破坏旧契约（不阻塞、不用后即 stop），pre-1.0 取更简一致模型。
+- **`background` 参数**：**已删除**（delegate 永远异步，无前台/背景之分）。
+- **`codex_await` 在 idle 时阻塞**：**已删除**（用户改造 §2.2）—— idle 即返，只 running 才阻塞。
+- **插件层 auto-decline gate**：**已删除**（用户原则）—— 改 gate-yield（§2.4）。自主不 gate 只经 codex 原生 `approval_policy:never`。
+- **延迟-decline 宽限窗口**：**未采纳**（与「绝不 auto-decline」冲突 + 复活看门狗杀 job 风险）。改无限 pin + 让权。
+- **`attach_timeout_ms` 进 `codex_delegate`**：**未采纳**（delegate 不阻塞，attach 语义只属 `codex_await`）。
+- **handle 血统锁类型（前稿 Option A）**：**未采纳**（用户否为「无聊限制」）—— per-turn 动词定模式。
+- **distill flag 撒进 `codex_start`/`codex_poll`**：**未采纳**（抹缝、外溢）。
+- **过载 delegate 做纯重挂**（no-prompt=只等）：契约模糊，重挂走 `codex_await`。
+- **background 强制 push:false 无 live-stream**：**改 opt-in**（`push_filter`）—— 默认关保隔离、非武断禁止。
+- **自动把 handle id 注册为 durable label**：**未采纳**（`codex_N` 会话内复用撞车）—— durable 用 `thread_id`、alias 用 `label`。
+- **await-any/await-all 多路复用**：**未采纳**（与 `TaskOutput` 按-id 对等）。fan-out/fan-in 走「N×delegate(label) → 完成帧信号 → 逐 handle await」。
+- **子代理 push 隔离**：**做不到**（server 无法在 push 时刻分辨调用者，路由墙本质）—— 诚实记录 artifact、子代理用 pull。
 
 ---
 
 ## 8. 风险 / Risks
 
-- **累积器两存储 + per-turn arm**触及 `handle._onEvent` 核心路径 —— AC1 行为等价门 + AC4b 交错驱动 + AC4c 不丢快照 + gate-归属断言兜底。
-- **豁免拆分（`distillTurn` 护 tier-2 vs `reapMode` 门 idle-reap）**是 DELTA-3 载荷核心 —— 混用会误回收显式 keep_alive handle（AC12 反证）或漏回收 background handle；`collected` 收取不刷 liveness（否则回收反被推迟）。
-- **优雅回收默认生效独立于 `IDLE_REAP`**：否则默认配置下 leak 只剩 1024 单保险；`after-completion` 回收不吃 `reapIdle` 门（AC12），`until-stop` 仍吃（保守）。
-- **背景 timer vs 看门狗 vs 完成监听器 vs 优雅回收**多方交互 —— 单线程串行序保证不 reap 未交付结果；死 timer 2s 有界 interrupt；M2 单帧去重；AC8/AC10/AC12/AC13 覆盖。
-- **drift-guard 三断言 + 四 vendored 文件 + re-vendor**（B1）+ **`plugin.json` `MAX_HANDLES.default` 是 1024 的生产真源**（DELTA-4，非仅文档 chore，不改则代码常量被 userConfig 注入压过）—— §4.1/§4.2 枚举，plan 须逐一带到，否则构建失败 / 1024 静默失效 / 文档漂移。
-- **离谱 MAX_HANDLES=1024 的资源安全依赖优雅回收真生效**：1024 并发 thread 可撑爆单 app-server child 的 fd/内存 —— 故 §2.5 默认生效回收是 1024 安全的前提，二者叠加双保险、非替代。
+- **delegate 破坏性变更（纯 spawn 不阻塞）**：删 `waitForIdle` 阻塞 + `INJECT_DEFERRED` 同步分支 + 用后即 stop；旧一次性用例改 `delegate + codex_await`。AC1/AC2 兜底；文档/skill 须讲清「delegate 只发起、结果用 await」。
+- **gate-yield 原则性改造**触及 gate 生命周期 + 看门狗 —— 删 tier-1 gate-kill + `rejectOpenGates`，改 pin+surface；AC11 四分支 + 无 `rejectOpenGates` 反证。因 delegate 不阻塞、**无 gate 死锁**。
+- **await idle 即返语义**：谓词键 `distillTurn`、idle/raw 立即返（AC3/AC5b）；错键 `activeTurnId` 会阻塞/误唤醒。
+- **累积器两存储 + per-turn arm + ring 全喂入** —— AC4b/AC4c/AC17。
+- **豁免拆分（in-flight=distillTurn∪gated-pinned；reapMode 门 idle-reap，keep_alive 优先）** —— AC3b/AC11/AC12。
+- **优雅回收默认独立于 `IDLE_REAP` + reap 前落盘** —— AC12。
+- **背景 timer vs 看门狗 vs 监听器 vs 回收 vs gate-pin** —— 单线程串行 + 完成清 timer + (handle,turnId) 去重；AC8/AC10/AC13/AC15。
+- **drift-guard 三断言 + 四 vendored + re-vendor + `plugin.json.MAX_HANDLES.default` 真源** —— §4 枚举。
+- **1024 资源安全依赖回收**：`after-completion` 有兜底，`until-stop`/`keep_alive` 只有 1024 硬天花板（不对称）。
+- **codex 原生 gate self-default 未知**（§2.4 follow-up）。
