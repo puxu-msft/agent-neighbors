@@ -1,5 +1,7 @@
 # Plan — codex-subagent B 档加固(stale-handle 看门狗 + auth TTL + codex-PATH 错误)
 
+> **⚠️ 部分反转(2026-07-12):** 本计划交付的 **auth 预检**(`makeAuthCheck` 工厂 + `CODEX_AUTH_TTL_MS` 成功 TTL 缓存 + ENOENT 分支,下 §落点)已被**整体移除**——配置 codex 是使用者在插件外的职责,`codex login status` 与真实 endpoint 可用性正交、查了会误导。理由与范围见 [ADR-034 的 2026-07-12 dated 反转注解](../decisions/2026-07-04-codex-mcp-face.md)。本文档其余部分(看门狗、codex-PATH 错误经 transport 自然暴露)仍有效;下文对 auth 预检的描述仅作历史记录。
+>
 > **状态:已实施完成(2026-07-06)。** 实现 commit `01f6d3d`、测试 commit `899d48f`;活文档已回写(本插件 ROADMAP、codex-broker README 第四张面段落)。经**两轮独立对抗复审**(见文末),C1/C2/C3/S1/S2/S3/S4/S5 全 AGREED,NEW-ISSUE D/A + else-if 优先级已并入并有回归锁自证。
 >
 > 源在 `claude-remote-3rd/codex-broker/src`,`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝(改源→`bun scripts/sync-core.mjs`→`bun test-selfcheck.mjs`)。
