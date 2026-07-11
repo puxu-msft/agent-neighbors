@@ -56,8 +56,10 @@
 
 | 工具 | = 低层组合 | 暴露参数(精简) |
 |---|---|---|
-| `spawn` | `ll_start(reap_mode=after-completion\|until-stop, push=true) + inject` | `prompt`(必需)、`handle?`、`keep_alive?`、`label?`、`timeout_ms?`、身份透传、`sandbox?`、`approval_policy?`、`push_filter?`、`categories?` |
+| `spawn` | `ll_start(reap_mode=after-completion\|until-stop, push=true) + inject` | `prompt`(必需)、`handle?`、`keep_alive?`、`label?`、`timeout_ms?`、身份透传、`sandbox?`、`approval_policy?`、`push_filter?` |
 | `await` | `ll_await` | `handle`(必需)、`attach_timeout_ms?`、`categories?` |
+
+> `spawn` 不暴露出口 `categories`(它立即返回、结论经完成帧或 `await` 交付;按类别读结论用 `await(handle, {categories})`,见 §5.3)。
 
 高层**隐藏**的内部旋钮:`reap_mode`(内部按 `keep_alive` 定 after-completion/until-stop)、`ingest_categories`(高层默认全收进 ring)、`push_body` 细节、`push`(spawn 内部强制 true)。
 
@@ -97,12 +99,13 @@
 - 默认:**全收**(所有可选类别都进 ring)—— richest-context-flow,别在上游丢。
 - 强制核心永远写入,不受此参数影响。
 
-**⚠️ 顺序不变量(强制实现约束):** 入口 filter **只能 gate `_push`**(handle.mjs:355/414),必须严格排在以下三处**之后**——它们都在现状 `_onEvent` 里早于 `_push`,承载 filter 之外的机制,绝不可被入口 filter 提前吞掉:
+**⚠️ 顺序不变量(强制实现约束):** 入口 filter **只能 gate `_push`**(handle.mjs:355/414),必须严格排在以下四处**之后**——它们都在现状 `_onEvent` 里早于 `_push`,承载 filter 之外的机制,绝不可被入口 filter 的早 `return` 提前吞掉:
 - gate 分支(handle.mjs:298-327,提前 return + 存 gate map)
-- lifecycle 追踪(handle.mjs:331-339 的 `turnStartedAt` / `completedAt`,喂 watchdog 计时与 after-completion reap 判据)
-- 累积器 finalize(handle.mjs:349-354,喂 await 结论)
+- lifecycle 追踪(handle.mjs:330-338 的 `turnStartedAt` / `completedAt`,喂 watchdog 计时与 after-completion reap 判据)
+- 累积器无条件累积 + finalize(§5.1,喂 await 结论)
+- **turn-completed nudge 发射 + `suppressNudge` 复位**(handle.mjs:365-367):这两个动作现状在 `_push` 之后,但**必须移到入口 gate 的早 return 之前**——否则当 `ingest_categories` 排除 lifecycle 时,`TURN_COMPLETED` 被入口 gate 拒→早 return→①通用 nudge 不再发、②`suppressNudge` 不复位(粘到下一轮)。即:入口 filter 只影响「进不进 ring」,**绝不**影响推送轴与 per-turn 标记复位。
 
-即:关掉 `lifecycle` 入口类别只影响它**进不进 ring / 被不被 poll 读到**,**绝不**影响 `turnStartedAt`/`completedAt` 的内部追踪(那走 filter 之前的独立路径)。一个照直觉在 `_onEvent` 顶部加过滤的实现会静默打断计时/收敛/gate——明令禁止。
+即:关掉 `lifecycle` 入口类别只影响它**进不进 ring / 被不被 poll 读到**,**绝不**影响 `turnStartedAt`/`completedAt` 追踪、nudge 发射、`suppressNudge` 复位(它们都走 filter 之前的独立路径)。一个照直觉在 `_onEvent` 顶部加过滤的实现会静默打断计时/收敛/gate/推送——明令禁止。
 
 ### 4.3 出口 filter(consume)
 
@@ -111,6 +114,7 @@
 - **默认(不传 `categories`)= `[]` = 仅强制核心 `message + gate + error`**。直觉依据:委派 codex ≈ 派 subagent,默认拿「结论 / 审批门 / 错误」即可;turn 边界、token、推理、工具轨迹都是过程信号,想深挖再显式开。
 - `categories=["reasoning","command"]`:核心 + 这两类(**替换语义,非叠加**:要连 turn 边界一起看须传 `["lifecycle","reasoning","command"]`)。此 footgun 须在工具描述里显著标注。
 - 强制核心永远读出,不受此参数影响。
+- **⚠️ 无 category 的合成事件恒通过**:watchdog 注入 ring 的 `stale` / `turn-stalled` 运维告警、以及 `dropped` / `near-cap` 都**没有** `category` 字段。出口 filter 判定必须让「`category == null` 的合成事件」**恒放行**,绝不能因「不在 requested 集合」而把 runaway/turn-stalled 告警静默吞掉。即出口 gate 语义:`category == null`(合成)→ 通过;`category ∈ FORCED`(message/gate/error)→ 通过;富类别 → 仅当在 requested 集合。
 
 ### 4.4 与既有 push 机制的接缝(读 / 推 两轴解耦)
 
@@ -130,24 +134,30 @@
 
 ### 5.1 移除 `distillTurn` 的耦合改动(必须一并完成)
 
-现状 `handle.distillTurn` 布尔是**三重开关**,不是单纯蒸馏标记(handle.mjs:343-368、349-354;manager.mjs:718)。移除它必须同时定义以下三处替代,否则实施会出现**双推 + 空 snapshot**:
+现状 `handle.distillTurn` 布尔是**四重开关**,不是单纯蒸馏标记(handle.mjs:342/348、498、533;manager.mjs:717)。移除它必须同时定义以下替代,否则实施会出现**双推 / 空 snapshot / 误杀 billed turn**:
 
-1. **累积器折叠门 → 无条件累积**:现状仅 `if (this.distillTurn)` 才把 MESSAGE/ERROR/TOKEN_USAGE 折进 `liveAccumulator`(handle.mjs:349)。泛化后**删除此门**,对所有 turn 无条件累积。
-2. **累积器复位点 → 迁至 `TURN_STARTED`**:现状复位在 `armDistillTurn`(spawn 在 inject 时调,handle.mjs:226),raw `ll_send` turn 不经过 arm。泛化后复位必须迁到 `TURN_STARTED` 事件(handle.mjs:331),否则 raw turn 的 await snapshot **text 恒为空**(累积器从未被喂过)。旧的 arm 复位随 `armDistillTurn` 一并移除。
-3. **spawn-owned turn 的 nudge 抑制标记 → 换名保留(防双推)**:现状用 `distilledCompletion = TURN_COMPLETED && distillTurn`(handle.mjs:343)判别「此 TURN_COMPLETED 属 spawn turn(rich 完成帧已在路上,应抑制通用 turn-completed nudge)」。移除 `distillTurn` 后此判别失去信号源 → spawn turn 完成会**同时**推 `_pushCompletion` rich 帧(manager.mjs:752)**和**通用 nudge(handle.mjs:366)= 双推。必须为 spawn-owned turn 保留一个 **per-turn 判别标记**(换名如 `richFrameOwned` / `suppressNudge`,由 spawn 的 arm 路径置位,turn 完成后清),spec/实现显式定义,不可只说「移除 distill」。
-4. **spawn busy 判别简化**:`spawn` 续跑的 busy 检查(manager.mjs:718 `activeTurnId != null || distillTurn`)随概念移除简化为纯 `activeTurnId != null`(功能等价、更简洁)。
+**引入统一 per-turn 标记 `backgroundTurn`**(取代 `distillTurn` 的「本 turn 是 spawn 发起的后台 turn」语义):由 spawn 的注入路径置 `handle.backgroundTurn = true`,在 `TURN_COMPLETED`(和 `interrupt` 定型)后复位 `false`。它承接下述 (3)(5)(6) 三处 load-bearing 判别。同时 `suppressCompletionNudge` 改名 `suppressNudge`(与 `backgroundTurn` 同源、per-turn)。
+
+1. **累积器折叠门 → 无条件累积**:现状仅 `if (this.distillTurn)` 才把 MESSAGE/ERROR/TOKEN_USAGE 折进 `liveAccumulator`(handle.mjs:348)。泛化后**删除此门**,对所有 turn 无条件累积。
+2. **累积器复位点 → 迁至 `TURN_STARTED`**:现状复位在 `armDistillTurn`(spawn 在 inject 时调,handle.mjs:225),raw `ll_send` turn 不经过 arm。泛化后复位必须迁到 `TURN_STARTED` 事件(handle.mjs:330),否则 raw turn 的 await snapshot **text 恒为空**。旧的 `armDistillTurn` 一并移除。
+3. **nudge 抑制 → `suppressNudge`(防双推)**:现状 `distilledCompletion = TURN_COMPLETED && distillTurn`(handle.mjs:342)判别「此完成属 spawn turn(rich 帧已在路上,抑制通用 turn-completed nudge)」。改用 `suppressNudge`,否则 spawn turn 完成会 rich 帧 + 通用 nudge **双推**。
+4. **spawn busy 判别简化**:`spawn` 续跑 busy 检查(manager.mjs:717 `activeTurnId != null || distillTurn`)简化为纯 `activeTurnId != null`。
+5. **watchdog tier-2 豁免 → `backgroundTurn`(防误杀 billed turn)**:现状 `inFlightExempt = this.distillTurn || this.gatedPinned`(handle.mjs:533)——后台 spawn 长 turn 无人 attend 时豁免 runaway interrupt。移除 distillTurn 后**必须**改为 `inFlightExempt = this.backgroundTurn || this.gatedPinned`,否则无人照看的 billed spawn 长 turn 会被 watchdog **误杀**(违反 §5.3 spawn 编排保留)。
+6. **interrupt 定型 → 泛化到任意在飞 turn**:现状 `interrupt()` 里 `if (this.distillTurn) { finalizeDistillTurn(); completedAt=... }`(handle.mjs:497-500)。泛化后**任意在飞 turn**(累积器已泛化)在 interrupt 时都定型 partial 快照 + stamp completedAt,不再门控于标记。`reclaim-contract` AC15 测此路径。
 
 ### 5.2 await 泛化的防丢边(miss-the-edge)
 
 **行为变更**:`await` 现在会阻塞等 `ll_send` 起的 raw turn(旧:直接返回 idle)。这是正交化的预期结果。
 
-现状 `raceTurnCompletion`(handle.mjs:257-285)注册私有 TURN_COMPLETED 监听器后只复检 `openGate`,**不复检 `activeTurnId == null`**。现状能容忍是因 spawn 刚 inject 的 turn 几乎不可能在「manager.await 检查」与「监听器注册」之间的微任务窗口内完成。泛化为「有活跃 turn 就等」后,await 会**反应式**地打在**可能即将完成**的 raw turn 上,窗口显著变宽:若 TURN_COMPLETED 恰在监听器注册前触发,新监听器**丢边**,await 空等满 `attach_timeout_ms`。
+现状 `raceTurnCompletion`(handle.mjs:256-284)注册私有 TURN_COMPLETED 监听器后只复检 `openGate`,**不复检 `activeTurnId == null`**。泛化为「有活跃 turn 就等」后,await 反应式地打在**可能即将完成**的 raw turn 上,窗口显著变宽:若 TURN_COMPLETED 恰在监听器注册前触发,新监听器**丢边**,await 空等满 `attach_timeout_ms`。
 
-**要求**:`raceTurnCompletion` 注册监听器后**立即复检** `this.session.activeTurnId == null || this.lastFinalizedSnapshot`,命中即 `finish("completed")`。对齐 `session.waitForIdle` 的进门先查(session.mjs:141-144)。
+**要求**:`raceTurnCompletion` 注册监听器后**立即复检** `this.session.activeTurnId == null`,命中即 `finish("completed")`。**⚠️ 只复检 `activeTurnId == null`,绝不用 `|| this.lastFinalizedSnapshot`**——`lastFinalizedSnapshot` 跨 turn 存活(two-slot 语义,handle.mjs:101),若纳入 recheck,则「spawn turn1 完成→keep_alive→ll_send 起 turn2 在飞→await」会因 turn1 旧快照命中而**立即返回 turn1 陈旧结论**,而 turn2 还在跑(违反「有活跃 turn 就等」)。`activeTurnId` 是唯一正确的「本轮是否真在飞」判据。对齐 `session.waitForIdle` 进门先查(session.mjs:141-144)。
 
 ### 5.3 spawn 编排机制在两层下全保留
 
-spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是内部改调低层原语):death-backstop 定时器(manager.mjs:758-800)、one-shot TURN_COMPLETED 完成帧监听器 + `(handle,turnId)` 去重、`suppressNudge`(见 5.1.3)、reap-persist 快照落盘(见 §7 provenance 注)。
+spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是内部改调低层原语):death-backstop 定时器、one-shot TURN_COMPLETED 完成帧监听器 + `(handle,turnId)` 去重、`suppressNudge` + `backgroundTurn`(见 5.1)、reap-persist 快照落盘(见 §7.2 provenance)。
+
+**spawn 无出口 `categories` 参数**:spawn 立即返回、结论经完成帧(`formatCompletion`:text/tokens/errors)或后续 `await`(有自己的 `categories`)交付,故 spawn 本身**不暴露** `categories`——想按类别读结论用 `await(handle, {categories})`。避免悬空接口。
 
 ## 6. 归一化拓宽(events.mjs)
 
@@ -199,13 +209,20 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 
 ### 7.2 reap-persist 快照 provenance
 
-累积器改「每 turn finalize」后,spawn turn 之后若又跑 raw turn,`lastFinalizedSnapshot` 会被后者覆盖;reap 时点重读(manager.mjs:402)可能落非 spawn 结论。after-completion handle 通常已被 reap 故风险低,但实现应在 spawn 结论 `upsertSnapshot` 时用 **spawn turn 完成瞬间**的快照,而非 reap 时点重读。
+累积器改「每 turn finalize」后,spawn turn 之后若又跑 raw turn,`lastFinalizedSnapshot` 会被后者覆盖;reap 时点重读(manager.mjs:402)可能落非 spawn 结论。实现要求:spawn 的 one-shot 完成监听器在 spawn turn `TURN_COMPLETED` 瞬间把快照存入 `handle._backgroundSnapshot`(= 该 turn 的 finalized 快照);reap-persist 落盘时读 `handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot`。即用 **spawn turn 完成瞬间**的快照,而非 reap 时点重读。此写入点在实施计划里必须落到具体代码(不能只在散文提)。
+
+### 7.3 既有测试迁移(移除 distillTurn/armDistillTurn 的连带)
+
+移除 `armDistillTurn` / `distillTurn` / `suppressCompletionNudge` 会使**多个既有 scenario 硬崩**(直接 `TypeError`,非软红),它们全部接进 broker `test-selfcheck` 分层。实施**必须**用一个专门 Phase 重写这些测试到新模型(TURN_STARTED 复位 + `backgroundTurn` 标记 + 泛化 await 谓词),否则 `test-selfcheck` 全绿结构性不可达。受影响文件(scenarios/):`await-contract`、`spawn-accumulator-contract`、`spawn-async-contract`、`gate-yield-contract`、`reclaim-contract`、`mcp-handle-contract`。其中 `mcp-handle-contract` 的无参 `poll()` 断言 lifecycle 事件处,须随「出口默认 `[]`」改为 `poll(["lifecycle"])` 或调整断言。**迁移映射(旧写法→新等价)由实施计划逐条给出。**
 
 ## 8. 测试策略
 
 - **归一化单元测试**:各 `item.type` → 正确 `category` 标签 + payload 提取(按 §6 实际字段:reasoning 的 summary/content 数组、file-change 的 changes[].path、command 的 command 串);delta 被丢弃。
 - **双层 filter 测试**:入口 filter 决定 ring 内容(未纳入的永不可 poll);出口 filter 裁剪读出(替换非叠加语义);强制核心两层恒通过;默认 `[]` → 只出 message+gate+error。
-- **顺序不变量测试(M1)**:关掉 `lifecycle` 入口类别时,`turnStartedAt`/`completedAt` 仍更新(watchdog 计时/reap 判据不受影响);gate 与累积器 finalize 不被入口 filter 提前吞。
+- **顺序不变量测试(M1)**:关掉 `lifecycle` 入口类别时,`turnStartedAt`/`completedAt` 仍更新(watchdog 计时/reap 判据不受影响);gate 与累积器 finalize 不被入口 filter 提前吞;**turn-completed nudge 仍发、`suppressNudge` 仍复位**(推送轴不受入口 filter 影响)。
+- **合成事件放行测试(B2)**:出口 filter 下 `stale`/`turn-stalled`/`dropped`/`near-cap`(无 category)恒出现在 poll 输出,不被 `categories=[]` 吞掉。
+- **watchdog 豁免测试(B5)**:`backgroundTurn` 的长 turn 无人 attend 时不被 tier-2 runaway interrupt 误杀;raw 长 turn 无人 attend 仍被兜底 interrupt。
+- **既有测试迁移(§7.3)**:6 个受损 scenario 重写后全绿,覆盖同一行为契约(不丢测试价值)。
 - **await 泛化测试**:await 阻塞等 raw(send)turn 完成;空闲返回 snapshot/idle;多 turn 累积器每轮在 TURN_STARTED 重置;**防丢边**(§5.2):TURN_COMPLETED 恰在监听器注册前触发时 await 立即返回 completed 而非空等。
 - **双推回归(B1/§5.1.3)**:spawn turn 完成时只推 rich 完成帧,**不**同时推通用 turn-completed nudge;raw send turn 仍照常 nudge。
 - **累积器复位(§5.1.2)**:raw `ll_send` turn 的 await snapshot 非空(累积器在 TURN_STARTED 复位后被喂)。
