@@ -12,7 +12,7 @@
 
 ## Implementation status (2026-07-11)
 
-**Landed A1–F1** (`e2ffc8b..1b00dda`): A1 resolveCaller+runtimeOf+status gate · A2 credential token→ma id + reawaken no-remint · A3 cloud worker-caller test migration (seedWorker + X-MA-Peer-Session) · B1 loopback gate exemption · C1 bridge cross-repo callbackCapable · D1 delete secret face + retire MA_MCP_SPAWN_DEPTH · E1 honest-posture white-box tests · F1 ADR-040 + supersede notes + README. Green: ma-api 434 + 5 posture, rc-bridge 45, ccr-ingress 8. **Pending: G1** (billed real-`claude` acceptance + custom-header `${MA_MCP_SESSION}` interpolation probe).
+**Landed A1–F1** (`e2ffc8b..1b00dda`): A1 resolveCaller+runtimeOf+status gate · A2 credential token→ma id + reawaken no-remint · A3 cloud worker-caller test migration (seedWorker + X-MA-Peer-Session) · B1 loopback gate exemption · C1 bridge cross-repo callbackCapable · D1 delete secret face + retire MA_MCP_SPAWN_DEPTH · E1 honest-posture white-box tests · F1 ADR-040 + supersede notes + README. Green: ma-api 434 + 5 posture, rc-bridge 45, ccr-ingress 8. **G1 billed acceptance PASSED** (2026-07-11, real claude 2.1.206: `${MA_MCP_SESSION}` interpolates in the custom `X-MA-Peer-Session` header → server resolves the worker identity). Optional remaining: the out-of-process bridge billed E2E (identical header mechanism; `$0` dry-run green).
 
 **Deviations from the plan-as-written (all forced by seam locality; recorded per sync-plan-with-impl):**
 - The ma-api-side bridge payload (`routes/server.ts:1089` + `BridgeWorkIdentity`) was done in **A2**, not C1 — it lives in the same `createSessionInternal` function as the cloud var rename, so it had to move together. C1 did rc-bridge + ccr-ingress + `IDENTITY_FIELDS` + all bridge tests.
