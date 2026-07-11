@@ -14,7 +14,8 @@
 
 - **Vendored discipline:** edit ONLY `claude-remote-3rd/codex-broker/src/…`; NEVER hand-edit `plugins/codex-subagent/mcp|codex/…` (regenerated). After each source change run `bun plugins/codex-subagent/scripts/sync-core.mjs` then `bun plugins/codex-subagent/test-selfcheck.mjs` (drift-guard + tiers must pass). — spec §4.2
 - **10 drift-guarded files:** `codex/{events,connection,transport,session,protocol}.mjs` + `mcp/{_build-server,manager,handle,tools,_exit-on-disconnect}.mjs`. `plugin.json` is plugin-native (NOT vendored). — spec §4.2
-- **Tool-name-set assertion (recompute, not +1):** after rename+add, the sorted 10-tool string is EXACTLY `codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop` (verified `node .sort()`). Update all three sites: `plugins/codex-subagent/test-selfcheck.mjs:56,60-61`; `codex-broker/scenarios/mcp-tools-contract.mjs:414,420`; `_build-server.mjs` human "nine tools"→"ten tools" prose (both vendored copies). — spec §4.2
+- **Tool-name-set assertion (recompute, not +1) — FOUR sites (grep-verified, not three):** after rename+add, the sorted 10-tool string is EXACTLY `codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop` (verified `node .sort()`). Update ALL FOUR `$0` assertion sites: (1) `plugins/codex-subagent/test-selfcheck.mjs:61` (+ comment :56, :8); (2) `codex-broker/scenarios/mcp-tools-contract.mjs:420` (+ comment :414); (3) `codex-broker/scenarios/mcp-server-smoke.mjs:24` (+ comment :21) **← was missed in the first draft**; (4) `_build-server.mjs` human "nine tools"→"ten tools" prose (both vendored copies). — spec §4.2
+- **Full `codex_delegate`/`delegate(` rename surface (grep-verified — intercom-sweep discipline):** beyond the 4 assertion sites: method call sites `codex-broker/scenarios/mcp-tools-contract.mjs` (`mgr.delegate(` in Tier-16 block) + `codex-broker/scenarios/e2e-mcp-faces.mjs:73` (billed); **`plugins/codex-subagent/agents/codex-driver.md:43` allowed-tools whitelist `…codex_delegate` (FUNCTIONAL, not prose — must become `codex_spawn` or the driver can't call it)** + :10; prose in `README.md:18,25`, `ROADMAP.md:9`, `CHANGELOG.md:20,32`, `plugin.json:3,62` description, `ARCHITECTURE.md:29,34,52,53,54`, `SKILL.md:3,10,16,24,26,54`, `session.mjs:95,135,148,291,381` comments, `mcp-handle-contract.mjs:331` + `push-nudge-contract.mjs:22,135` comments, `test-selfcheck.mjs:239` Tier-17 label. Code/whitelist surfaces → Task 1; docs/comments → Task 8. Re-grep `codex_delegate` after Task 8 → zero (except spec/plan/archive historical).
 - **No plugin-layer gate auto-decline anywhere:** the codebase must contain NO automatic `rejectOpenGates()` call driven by a spawn/distill turn hitting a gate, and NO watchdog tier-1 gate-kill. Gates are pinned + surfaced. — spec §2.4, §2.6 inv4
 - **Timers/timeouts:** tests use injectable clock / manual timer firing, never wall-clock `sleep`. — spec §5 preamble
 - **`MAX_HANDLES` production source of truth is `plugin.json.default` (must be 1024), not just the code constant** (`.mcp.json` injects `${user_config.MAX_HANDLES}` which overrides the constant). — spec §4.1, §4.2
@@ -45,23 +46,20 @@
 - Modify: `codex-broker/src/mcp/tools.mjs` (rename `codex_delegate`→`codex_spawn`; add `codex_await` def)
 - Modify: `codex-broker/src/mcp/manager.mjs` (rename method `delegate()`→`spawn()`; add stub `await(handle, attachTimeoutMs)` throwing "not implemented" — replaced in Task 3)
 - Modify: `codex-broker/src/mcp/_build-server.mjs` (register `codex_await`; "nine tools"→"ten tools"; `codex_spawn` description)
-- Modify: `codex-broker/scenarios/mcp-tools-contract.mjs:414,420` (tool-name-set string)
+- Modify: `codex-broker/scenarios/mcp-tools-contract.mjs` (`:420` tool-set string; **all `mgr.delegate(`→`mgr.spawn(` call sites in the Tier-16 block ~:200-235**)
+- Modify: `codex-broker/scenarios/mcp-server-smoke.mjs:24` (**4th tool-set string — missed in draft**) + `:21` comment
+- Modify: `codex-broker/scenarios/e2e-mcp-faces.mjs:73` (`mgr.delegate(`→`mgr.spawn(`; billed — keep call compiling, semantics updated/flagged)
+- Modify: `plugins/codex-subagent/agents/codex-driver.md:43` (allowed-tools whitelist `codex_delegate`→`codex_spawn` — FUNCTIONAL)
 - Modify: `plugins/codex-subagent/test-selfcheck.mjs:56,60-61` (tool-name-set string)
 
 **Interfaces:**
 - Produces: MCP tool `codex_spawn` (was `codex_delegate`, same params for now), MCP tool `codex_await` (registered, handler delegates to `manager.await`), `manager.spawn(opts)` (renamed, still blocking until Task 5), `manager.await(handle, attachTimeoutMs)` (stub).
 
-- [ ] **Step 1: Update the tool-name-set assertion tests FIRST (they will fail → drives the rename)**
+> **Interim-green note (B1):** the `delegate`→`spawn` method rename breaks every scenario that calls `mgr.delegate(` and every one of the 4 sorted-string assertions AT ONCE. This task must rename ALL of them so Tier 15/16/17 stay green. Behavior of `spawn()` is unchanged here (still blocking, still returns text) — only the NAME changes — so the Tier-16 delegate *behavior* assertions still pass under the new name. The *behavior* inversions (return-shape → Task 5, gate-decline → Task 4, W1 watchdog → Task 4) happen in the task that changes that behavior, each keeping tests green.
 
-In `codex-broker/scenarios/mcp-tools-contract.mjs` line ~414 and ~420, change the expected sorted string to:
-```js
-check("exactly the 10 codex_* tools are exposed", names.join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop");
-```
-In `plugins/codex-subagent/test-selfcheck.mjs` line ~56 comment "9-tool"→"10-tool" and line ~60-61:
-```js
-"registers exactly the 10 codex_* tools",
-toolNames.slice().sort().join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop"
-```
+- [ ] **Step 1: Update ALL FOUR tool-name-set assertions + the `mgr.delegate(` call sites FIRST (drives the rename)**
+
+Change the sorted expected string to `codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop` in: `mcp-tools-contract.mjs:420`, `mcp-server-smoke.mjs:24`, `plugins/codex-subagent/test-selfcheck.mjs:61` (+ their "9-tool"/"nine" comments). Rename every `mgr.delegate(`→`mgr.spawn(` in `mcp-tools-contract.mjs` (Tier-16, ~lines 200-235) and `e2e-mcp-faces.mjs:73`. Change `codex-driver.md:43` whitelist entry `mcp__plugin_codex-subagent_codex__codex_delegate`→`…codex_spawn`.
 
 - [ ] **Step 2: Run to confirm failure**
 
@@ -108,8 +106,8 @@ Expected: PASS — 10-tool assertions green, drift-guard green. (`manager.await`
 - [ ] **Step 7: Commit**
 
 ```bash
-git add -- claude-remote-3rd/codex-broker/src/mcp/tools.mjs claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/src/mcp/_build-server.mjs claude-remote-3rd/codex-broker/scenarios/mcp-tools-contract.mjs plugins/codex-subagent/test-selfcheck.mjs plugins/codex-subagent/mcp/
-git commit -m "refactor(codex): rename codex_delegate→codex_spawn, register codex_await skeleton"
+git add -- claude-remote-3rd/codex-broker/src/mcp/tools.mjs claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/src/mcp/_build-server.mjs claude-remote-3rd/codex-broker/scenarios/mcp-tools-contract.mjs claude-remote-3rd/codex-broker/scenarios/mcp-server-smoke.mjs claude-remote-3rd/codex-broker/scenarios/e2e-mcp-faces.mjs plugins/codex-subagent/agents/codex-driver.md plugins/codex-subagent/test-selfcheck.mjs plugins/codex-subagent/mcp/
+git commit -m "refactor(codex): rename codex_delegate→codex_spawn (all 4 assert sites + call sites + driver whitelist), register codex_await skeleton"
 ```
 
 ---
@@ -145,9 +143,14 @@ Expected: FAIL — `armDistillTurn`/`lastFinalizedSnapshot` undefined.
 
 In the `McpCodexHandle` constructor add: `this.distillTurn = false; this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null }; this.lastFinalizedSnapshot = null;`. Add `armDistillTurn(turnId)` (reset `liveAccumulator`, set `from_turn=turnId`, `distillTurn=true`) and `finalizeDistillTurn()` (`lastFinalizedSnapshot = {text: this.liveAccumulator.messages.join("\n").trim(), from_turn, tokens, errors:[...]}`; `distillTurn=false`). In the existing `_onEvent(event)` (keep the ring-buffer write UNCHANGED, above/below), add: if `distillTurn`, accumulate `EVENT.MESSAGE`→messages, `EVENT.ERROR`→errors, `EVENT.TOKEN_USAGE`→tokens; on `EVENT.TURN_COMPLETED` call `finalizeDistillTurn()`. Do NOT gate the ring write on `distillTurn`.
 
-- [ ] **Step 4: Wire arm at inject in `manager.spawn()`; delete the local closure**
+- [ ] **Step 4: Wire arm at inject in `manager.spawn()`; delete the local closure + fix the return (B1/H2)**
 
-In `spawn()`, after obtaining the handle+turnId, replace the old `session.onEvent((e)=>{messages.push…})` closure with `handle.armDistillTurn(turnId)` before/at inject. (Blocking wait stays until Task 5.)
+In `spawn()`, after obtaining the handle+turnId, replace the old `session.onEvent((e)=>{messages.push…})` closure with `handle.armDistillTurn(turnId)` before/at inject. **The closure delete removes the locals `messages`/`errors`/`tokens`/`gatesDeclined` that the final `return {text: messages.join…}` read (`manager.mjs:729`)** — rewrite that return to read the handle after the (still-present, until Task 5) blocking `waitForIdle`:
+```js
+const snap = handle.lastFinalizedSnapshot ?? { text: "", from_turn: turnId, tokens: null, errors: [] };
+return { text: snap.text, thread_id: threadId, status: snap.errors.length ? "completed-with-errors" : "completed", tokens: snap.tokens, errors: snap.errors };
+```
+This keeps the renamed Tier-16 `spawn` assertions (which read `.text`/`.status`) green under the interim blocking `spawn()`; Task 5 replaces the whole blocking body.
 
 - [ ] **Step 5: Run test to verify pass + re-vendor + full selfcheck**
 
@@ -222,14 +225,25 @@ Add `handle.raceTurnCompletion(ms)` (private `session.onEvent` subscription + `s
 Run: `bun codex-broker/scenarios/await-contract.mjs && bun plugins/codex-subagent/scripts/sync-core.mjs && bun codex-broker/test-selfcheck.mjs`
 Expected: PASS (gated branch uses a hand-set `handle.openGate`; full gate wiring lands Task 4).
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: AC7 — codex_send "不复活" error-message edit (H1 coverage gap)**
+
+In `manager.mjs` `_live(handleId)` (~line 440), enrich the unknown-handle error string to the spec §3.3 wording: `unknown codex handle: ${handleId} — codex_send never starts a session; use codex_start to open one, codex_spawn to delegate, or codex_resume to revive a persisted/reclaimed thread.` Add to `await-contract.mjs` (or a small `send-error-contract.mjs`): `codex_send(unknownHandle)` → error contains "codex_resume"; `codex_send(liveHandle, text)` on an idle handle → starts a raw turn (poll sees it). Re-vendor + selfcheck.
+
+> **Timer-seam note (M1):** `raceTurnCompletion(ms)` and the Task-5/6 death `setTimeout` use real timers. The watchdog is clock-injectable (`handle.mjs` `now`), but these are not. For AC2/AC5/AC8, drive them with a **short real timeout** (precedent: `mcp-handle-contract.mjs:353` uses `waitForIdle(null,{timeoutMs:5})`) — NOT a "manual clock". Optionally add a `setTimeoutFn` injection seam to the manager for deterministic firing; if you don't, reword the AC test notes to "short real timeout" so the oracle expectation isn't false.
+
+- [ ] **Step 6: Run to verify pass + re-vendor + selfcheck**
+
+Run: `bun codex-broker/scenarios/await-contract.mjs && bun plugins/codex-subagent/scripts/sync-core.mjs && bun codex-broker/test-selfcheck.mjs`
+Expected: PASS.
+
+- [ ] **Step 7: Commit**
 
 ```bash
 git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/scenarios/await-contract.mjs plugins/codex-subagent/mcp/
-git commit -m "feat(codex): codex_await — idle-return, distillTurn predicate, gated/partial/collected"
+git commit -m "feat(codex): codex_await — idle-return, distillTurn predicate, gated/partial/collected; codex_send不复活 error"
 ```
 
-**Covers:** AC2, AC3, AC5, AC5b, AC6, AC9, AC10, SEAM-2 collected.
+**Covers:** AC2, AC3, AC5, AC5b, AC6, **AC7**, AC10, SEAM-2 collected. (There is no AC9 — earlier draft error.)
 
 ---
 
@@ -264,10 +278,13 @@ Expected: FAIL — current `spawn()`/handle still auto-declines (`rejectOpenGate
 
 In `manager.spawn()`: DELETE the `else if (e.kind === EVENT.REQUIRES_ACTION) { gatesDeclined += …; handle.rejectOpenGates(); }` block. In `handle.mjs` `_onEvent`: on `EVENT.REQUIRES_ACTION` set `this.openGate = {gate_id, action, prompt}` + pin (mark `this.gatedPinned=true`, extend/pause the gate heartbeat so it never self-defaults). In `handle.watchdogTick`: DELETE the tier-1 `hasGate && unattended → rejectOpenGates()+interrupt()` branch entirely; make the tier-2 in-flight exemption honor `distillTurn || gatedPinned` (not `keepAlive`). In `manager`, when a gate surfaces on a background handle, push a gate frame via the notify seam. Clear `openGate`/`gatedPinned` when the gate is answered (`answer()`/`resolveGate`).
 
-- [ ] **Step 4: Run to verify pass + re-vendor + selfcheck**
+- [ ] **Step 4: Run to verify pass + INVERT the existing decline-asserting tests (M4) + re-vendor + selfcheck**
 
+**Task 4 MUST rewrite (not "may update") these existing $0 tests that assert the OLD auto-decline/gate-kill behavior, or Tier 15/16 go red:**
+- `codex-broker/scenarios/mcp-handle-contract.mjs:196-207` (`W1`: currently asserts an unattended stale gate → `rejectOpenGates()`+interrupt). Rewrite to assert **pin+survive**: unattended gate past `stalePollMs` → NO reject, NO interrupt, `openGate` still set.
+- `codex-broker/scenarios/mcp-tools-contract.mjs:208-213` (delegate gate test asserting auto-decline). Rewrite to assert the gate surfaces (`openGate` set / gate frame), not declined.
 Run: `bun codex-broker/scenarios/gate-yield-contract.mjs && bun plugins/codex-subagent/scripts/sync-core.mjs && bun codex-broker/test-selfcheck.mjs`
-Expected: PASS. (Watch: existing gate/watchdog tests may need updating to the new no-auto-decline behavior — update them to assert pin+surface, not decline.)
+Expected: PASS (Tier 15 W1 now asserts pin+survive).
 
 - [ ] **Step 5: Commit**
 
@@ -308,7 +325,7 @@ Expected: FAIL — `spawn()` still blocks on `waitForIdle` and returns text.
 
 - [ ] **Step 3: Rewrite `spawn()` to pure-async**
 
-Remove the `await session.waitForIdle(...)` + `INJECT_DEFERRED` blocking branch + the `finally { await this.stop() }`. New flow: resolve/create handle (`opts.handle`→`_live` + idle check, busy→throw; else `start({push:true, push_filter:opts.push_filter, reapMode: opts.keep_alive?"until-stop":"after-completion", label, …passthrough})`), `handle.armDistillTurn(turnId)` at inject, attach a private `TURN_COMPLETED` listener (finalize already done in `_onEvent`; here push completion frame via notify + clear death timer — Task 6), arm a `setTimeout(timeout_ms)` death-backstop, **return `{handle, thread_id, status:"running"}` immediately**. In `tools.mjs` add `handle` + `push_filter` params to the `codex_spawn` def and render only the running shape.
+Remove the `await session.waitForIdle(...)` + `INJECT_DEFERRED` blocking branch + the `finally { await this.stop() }`. **Also remove the now-dead `import { INJECT_DEFERRED } from "../codex/session.mjs"` at `manager.mjs:26` (L1 — no longer referenced in manager after the branch delete).** New flow: resolve/create handle (`opts.handle`→`_live` + idle check, busy→throw; else `start({push:true, push_filter:opts.push_filter, reapMode: opts.keep_alive?"until-stop":"after-completion", label, …passthrough})`), `handle.armDistillTurn(turnId)` at inject, attach a private `TURN_COMPLETED` listener (finalize already done in `_onEvent`; here push completion frame via notify + clear death timer — Task 6), arm a `setTimeout(timeout_ms)` death-backstop, **return `{handle, thread_id, status:"running"}` immediately**. In `tools.mjs` add `handle` + `push_filter` params to the `codex_spawn` def and render only the running shape.
 
 - [ ] **Step 4: Run to verify pass + re-vendor + selfcheck**
 
@@ -345,8 +362,10 @@ git commit -m "feat(codex): codex_spawn is pure async — always returns handle,
 // AC3b spawn({keep_alive:true}) → reapMode "until-stop"; not reaped after completion with reapIdle off. default spawn → "after-completion".
 // AC12 after-completion handle: TURN_COMPLETED → reap-eligible; grace OR await-collect(once, completed-return sets collected, does NOT _touch) → idle-GC stops it with reapIdle OFF. Uncollected+about-to-reap → lastFinalizedSnapshot persisted to registry first. until-stop with reapIdle off → NOT reaped.
 // AC8  spawn({timeout_ms:X}) turn exceeds X (fire timer) → 2s bounded interrupt + EXACTLY ONE "timeout" frame. Normal completion then advance to timeout → NO second frame, NO interrupt on removed handle (death timer cleared on completion).
-// AC13 codex_stop a background handle → death timer no longer fires, private listener unsubscribed.
+//      M2 dedupe (non-vacuous): ALSO exercise the seen-set directly — make TWO sources observe the SAME completed turnId (completion listener + a watchdog tick) → still ONE frame; revert-prove by disabling clear-timer → assert dedupe (not clear-timer) still yields one frame.
 // AC15 codex_interrupt an in-flight distilled turn → distillTurn reset, snapshot finalized partial, death timer cleared, await no longer stuck on running.
+// AC12b resume-back leg (H1 gap) + M3 thread_id surfacing: assert thread_id present in spawn return AND in the completion/gate/death push frames; after an after-completion handle is reaped (stop()), codex_resume(thread_id) revives a NEW handle (registry not pruned; the persisted snapshot readable); codex_N gone from codex_list. NOTE: this needs the fake face to MERGE delegatingConnector (auto-drive) + fakeConnector (resume+registry) per spec §5 AC12b — build that merged connector in this test; real rollout survival is a billed follow-up.
+// AC13 codex_stop a background handle → death timer no longer fires, private listener unsubscribed.
 ```
 
 - [ ] **Step 2: Run to confirm failure**
@@ -370,7 +389,7 @@ git add -- claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/c
 git commit -m "feat(codex): graceful reclaim — reapMode, default-on after-completion reap, reap-persist snapshot, death-timer clear+dedupe"
 ```
 
-**Covers:** AC3b, AC8, AC12, AC13, AC15. — spec §2.5.
+**Covers:** AC3b, AC8, AC12, **AC12b**, AC13, AC15, **M2 dedupe (revert-proven)**, **M3 thread_id surfacing**. — spec §2.5, §2.7.
 
 ---
 
@@ -386,7 +405,7 @@ git commit -m "feat(codex): graceful reclaim — reapMode, default-on after-comp
 
 - [ ] **Step 1: Write failing tests (AC14)**
 
-In `max-handles-contract.mjs`: `envPosInt("CODEX_MAX_HANDLES", DEFAULT_MAX_HANDLES)` with env unset → 1024; opening >8 handles doesn't hit the old cap. In `plugins/codex-subagent/test-selfcheck.mjs` add: `JSON.parse(readFileSync(plugin.json)).configuration.MAX_HANDLES.default === 1024`.
+In `max-handles-contract.mjs`: `envPosInt("CODEX_MAX_HANDLES", DEFAULT_MAX_HANDLES)` with env unset → 1024; opening >8 handles doesn't hit the old cap. In `plugins/codex-subagent/test-selfcheck.mjs` add (**key is `userConfig`, NOT `configuration` — B2**): `JSON.parse(readFileSync(plugin.json)).userConfig.MAX_HANDLES.default === 1024`.
 
 - [ ] **Step 2: Run to confirm failure**
 
@@ -447,8 +466,11 @@ Add to `plugins/codex-subagent/docs/BACKLOG.md` (spec §5): ① completion/gate 
 
 ## Self-Review (run before handoff)
 
-- **Spec coverage:** AC1→T5, AC2/3/5/5b/6/9/10→T3, AC4/4b/4d→T5, AC4c/17→T2, AC8/13/15/3b/12→T6, AC11→T4, AC14→T7. Every AC mapped. ✅
-- **Rename completeness (intercom-sweep):** T1 covers tool name (both), method name, 3 tool-name-set assertion sites, _build-server prose (both copies). Grep `codex_delegate`/`delegate(` after T1 → only intentional (none in code). ✅
-- **Gate-yield 反证:** T4 Step 1 includes the "no automatic rejectOpenGates" regression assertion. ✅
-- **Type/name consistency:** `armDistillTurn`/`finalizeDistillTurn`/`lastFinalizedSnapshot`/`liveAccumulator`/`raceTurnCompletion`/`snapshotOrPartial`/`reapMode`/`collected`/`gatedPinned`/`openGate`/`isReapEligible`/`upsertSnapshot` used consistently across T2–T6. ✅
-- **Placeholder scan:** each task has concrete test intent + implementation code/signatures + exact commands. Where full method bodies are large, the signature + spec-section anchor + test oracle pin the behavior (subagent-driven). ✅
+- **Spec coverage (corrected after adversarial review — the first draft's map was FALSE):** the real AC ids are 1,2,3,3b,4,4b,4c,4d,5,5b,6,7,8,10,11,12,12b,13,14,15,16,17 (**there is NO AC9**). Mapping: AC1→T5; AC2/3/5/5b/6/7/10→T3; AC4/4b/4d/16→T5; AC4c/17→T2; AC8/3b/12/12b/13/15→T6; AC11→T4; AC14→T7. Every real AC now mapped (AC7, AC12b were the gaps; AC9 was fictional). ✅
+- **Rename completeness (intercom-sweep — grep-verified this time, not assumed):** T1 covers tool name + method name + ALL FOUR sorted-string sites (test-selfcheck plugin, mcp-tools-contract, **mcp-server-smoke** ← was missed, _build-server prose) + `mgr.delegate(` call sites (mcp-tools-contract, e2e-mcp-faces) + `codex-driver.md:43` allowed-tools whitelist. T8 sweeps the doc/comment surfaces (README/ROADMAP/CHANGELOG/plugin.json/ARCHITECTURE/SKILL/session.mjs comments). Re-grep `codex_delegate` after T8 → zero except historical (spec/plan/archive). ✅
+- **Gate-yield 反证 + test inversion:** T4 Step 1 has the behavioral no-interrupt oracle; Step 4 explicitly INVERTS the existing decline-asserting tests (`W1` mcp-handle-contract:196-207, delegate gate mcp-tools-contract:208-213) — not "may update". ✅
+- **Interim green (B1/H2):** T1 renames NAMES only (behavior unchanged → renamed assertions pass); T2 fixes `spawn()`'s return to read the handle snapshot; behavior inversions land in the task that changes the behavior (return→T5, gate→T4). Each task ends green. ✅
+- **Timer seams (M1):** new spawn/await/death timers use short REAL timeouts (precedent mcp-handle-contract:353), not "manual clock" — AC2/5/8 notes say so. Optional injection seam noted. ✅
+- **Dedupe non-vacuous (M2):** T6 AC8 exercises the seen-set with two sources on the same turnId + revert-proves (disable clear-timer → still one frame). ✅
+- **plugin.json key (B2):** `userConfig.MAX_HANDLES.default`, not `configuration`. ✅
+- **Placeholder scan:** each task has concrete test intent + implementation code/signatures + exact commands + spec-section anchors. ✅
