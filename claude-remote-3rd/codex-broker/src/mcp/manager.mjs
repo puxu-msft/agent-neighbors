@@ -44,7 +44,7 @@ export function envBool(name, fallback) {
   return /^(1|true|yes|on)$/i.test(String(raw));
 }
 const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
-const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 8);
+const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 1024);
 // Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
 // which an unattended handle's turn/gate is reaped (kept <= gate timeout so it fires
 // before the gate self-defaults). TURN_STALLED_MS: turn runtime past which a still-

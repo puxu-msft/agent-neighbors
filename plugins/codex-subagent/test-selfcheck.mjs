@@ -121,5 +121,14 @@ if (!existsSync("/proc")) {
   rmSync(data, { recursive: true, force: true });
 }
 
+// ---- Tier 4: plugin.json production config (MAX_HANDLES default = 1024, AC14) --------
+// The .mcp.json injects ${user_config.MAX_HANDLES} as CODEX_MAX_HANDLES, which OVERRIDES the
+// code constant — so plugin.json.userConfig.MAX_HANDLES.default is the production source of truth.
+console.log("\nTier 4 — plugin.json production config (MAX_HANDLES default)");
+{
+  const pj = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".claude-plugin", "plugin.json"), "utf8"));
+  check("plugin.json userConfig.MAX_HANDLES.default === 1024 (production source of truth)", pj.userConfig?.MAX_HANDLES?.default === 1024);
+}
+
 console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (plugin drift-guard + boot smoke)" : `\nFAIL: ${failures} check(s)`);
 process.exit(failures === 0 ? 0 : 1);

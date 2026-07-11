@@ -11,8 +11,8 @@
     "MAX_HANDLES": {
       "type": "number",
       "title": "并发 handle 上限 (Max handles)",
-      "description": "单会话可同时打开的 task-scoped codex 线程数上限；默认 8。超上限的 codex_start 报错，需先 codex_stop 一个。",
-      "default": 8,
+      "description": "单会话可同时打开的 task-scoped codex 线程数上限；默认 1024。超上限的 codex_start 报错，需先 codex_stop 一个。codex_spawn 的 after-completion 优雅回收会自动释放槽位；keep_alive 的句柄只受此硬上限约束。",
+      "default": 1024,
       "min": 1
     },
     "GATE_TIMEOUT_MS": {

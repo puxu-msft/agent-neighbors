@@ -322,6 +322,14 @@ process.stdout.write(indent(reclaimScen.stdout ?? ""));
 if (reclaimScen.stderr) process.stderr.write(reclaimScen.stderr);
 check("reclaim-contract scenario passes", reclaimScen.status === 0);
 
+// ---- Tier 28: MAX_HANDLES default 1024 (env-unset code fallback + >8 handles, AC14) --
+
+console.log("\nTier 28 — MAX_HANDLES default 1024 (env-unset code fallback; >8 handles no longer capped)");
+const maxHandlesScen = spawnSync("bun", ["scenarios/max-handles-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(maxHandlesScen.stdout ?? ""));
+if (maxHandlesScen.stderr) process.stderr.write(maxHandlesScen.stderr);
+check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
