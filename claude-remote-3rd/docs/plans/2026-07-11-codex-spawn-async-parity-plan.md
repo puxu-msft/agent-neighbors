@@ -1,5 +1,7 @@
 # codex_spawn Async Parity Implementation Plan
 
+> **✅ LANDED (2026-07-12).** All 8 tasks implemented via main-thread + dense subagent review, in an isolated worktree, merged to main. Commits `2ab61a8` (T1) · `baa2bf7` (T2) · `3b6a249` (T3) · `a71fb78` (T4) · `d9f0ebc` (T5) · `be5c156` (T6) · `2134f7a` (5+6 review fixes) · `1f981ca` (T7) · `cc3a0fa` (T8 docs) · `ee04481` (final-review fix: death-backstop honors gatedPinned). $0 contract Tiers 23–28 added; drift-guard vendored≡source green; every task adversarially reviewed (revert-proofs RED to prove non-vacuous). The 3 real-machine billed follow-ups are tracked in [plugins/codex-subagent/docs/BACKLOG.md §C](../../../plugins/codex-subagent/docs/BACKLOG.md). Live-doc changes in [CHANGELOG](../../../plugins/codex-subagent/CHANGELOG.md) + [ARCHITECTURE](../../../plugins/codex-subagent/docs/ARCHITECTURE.md). Step-level `- [ ]` boxes below are left as the historical plan-of-record.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn `codex_delegate` (blocking one-shot) into `codex_spawn` (pure async spawn) + add `codex_await` (bounded-block collect), give handles a distill accumulator, replace gate auto-decline with gate-yield, make push the normal delivery, and add graceful reclaim — delivering full Claude Agent + SendMessage + TaskOutput parity.
