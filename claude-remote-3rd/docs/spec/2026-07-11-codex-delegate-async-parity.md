@@ -123,7 +123,7 @@
 3. **蒸馏 turn ⟹ auto-decline ⟹ tier-1 看门狗不杀它**。
 4. **in-flight 豁免（护 tier-2）绑 `distillTurn` 在飞；persistent idle-reap 豁免绑 `reapMode`**：显式 `keep_alive`=until-stop（永不自动回收）、`background`=after-completion（完成后 reap-eligible、独立于 `IDLE_REAP` 默认生效）。
 5. **两交付路径共存**：await 读 `lastFinalizedSnapshot`、poll 读原始 buffer，同一 handle 可交错驱动；两存储分离（arm 清 live 不毁已定型快照）。
-6. **arm 只在 idle 发生**：跨模式绝不经 mid-turn steer（`codex_delegate({handle})`/`codex_send` 打到 busy handle → 报错或 `waitForIdle`，绝不 steer-into-mode）。
+6. **起新 turn 只在 idle 发生（mode 由动词定）；steer 是模式中立的**：`codex_delegate({handle})`（蒸馏起新 turn）**idle-only**，打到 busy handle → 报错或 `waitForIdle`，绝不把在飞 turn steer 成蒸馏 turn。而 `codex_send` **保留原生行为**（idle→起原始新 turn；running→`turn/steer` 中途插话）—— steer 只注入不起新 turn、**不改在飞 turn 的模式**（steer 一个后台蒸馏 turn 后它仍是蒸馏 turn，结果仍走 `codex_await`）。即：**给运行中的后台 codex 发消息 = `codex_send`（steer）**，不是 `codex_delegate`。
 
 ### 2.7 身份分层：UUID 主 + label 辅（用户强化 —— 回收后恒可 resume）
 
@@ -176,7 +176,7 @@ codex_await(handle, attach_timeout_ms?)
 
 > `codex_send: handle X 不是活动 handle（从未启动 / 已 stop / 已被回收）。codex_send 绝不启动会话 —— 用 codex_start 新开、codex_delegate 蒸馏委派，或 codex_resume 重挂持久线程。`
 
-`codex_send` 对活 handle 起**原始 turn**（§1.3，交互续期，走 `codex_poll`/`codex_answer`）。职责：`codex_send`（原始续期，不复活） / `codex_delegate({handle})`（蒸馏续期，不复活） / `codex_resume`（显式持久复活）三者清晰分离。
+`codex_send` 对活 handle **保留原生行为**（§1.3、零逻辑改动）：**idle → 起原始新 turn**（交互续期，走 `codex_poll`/`codex_answer`）；**running → `turn/steer` 中途插话**（给运行中的 turn 注入文本、不起新 turn）。**给运行中的后台 codex 发消息 / 纠偏 = `codex_send`（steer）**，非 `codex_delegate`（后者 idle-only 起新蒸馏 turn）。steer 模式中立：steer 一个在飞蒸馏 turn 后它仍是蒸馏 turn（结果走 `codex_await`）。职责：`codex_send`（原始续期 + steer，不复活） / `codex_delegate({handle})`（idle 时起蒸馏续期 turn，不复活） / `codex_resume`（显式持久复活）三者清晰分离。
 
 工具总数：**9 → 10**（+`codex_await`）。
 
@@ -220,7 +220,7 @@ $0 manager/handle-level contract（住 `codex-broker/scenarios/`，`FakeCodexCli
 - **AC4b 模式由动词定、handle 不锁类型**：同一 handle 上先 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到）、再 `codex_send` 原始 turn（`codex_poll` 读到、`codex_await` 仍返回上一蒸馏快照）、再 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到新快照）—— 交错驱动全部正确。
 - **AC4b 模式由动词定、handle 不锁类型**：同一 handle 上先 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到）、再 `codex_send` 原始 turn（`codex_poll` 读到、`codex_await` 仍返回上一蒸馏快照）、再 `codex_delegate({handle})` 蒸馏 turn（`codex_await` 读到新快照）—— 交错驱动全部正确。
 - **AC4c 两存储不丢前一快照（DELTA-1c）**：定型快照 S_A 后 arm 蒸馏 turn B；B 定型前 `codex_await` 阻塞/返回 running（**永不返回空**）；B 中途 `simulateExit` → 返回 partial + 死状态、**S_A 不被静默丢**。
-- **AC4d busy handle 不 steer-into-mode（DELTA-2）**：`codex_delegate({handle})` / `codex_send` 打到一个有在飞 turn 的 handle → 报错或 `waitForIdle`，**绝不**把在飞 turn steer 成另一模式（断言累积器/gate 归属不跨界）。
+- **AC4d busy handle：delegate idle-only、send 可 steer（DELTA-2 修正）**：`codex_delegate({handle})` 打到有在飞 turn 的 handle → 报错或 `waitForIdle`，**绝不** steer-into-mode（断言累积器/gate 归属不跨界）；而 `codex_send(handle, text)` 打到有在飞 turn 的 handle → **原生 `turn/steer` 成功注入**（不起新 turn、不改在飞 turn 模式），验「给运行中后台 codex 发消息」走 send。
 - **AC5 同步转异步挂起**：`codex_await(runningHandle, X)`（手动时钟未触发完成）→ 返回 `status:"running"`、turn 未 interrupt、累积器仍收集；**结尾 `codex_stop` 断言无 unhandledRejection**（兜 H1）。
 - **AC5b await 谓词键 distillTurn（DELTA-1b）**：一个在飞 **raw** turn（`codex_send`）+ 有旧蒸馏快照时 `codex_await` **立即返回旧快照**（不阻塞在 raw turn 上）；无旧快照则报错（不永久阻塞）。
 - **AC6 事后重挂完整性**：接 AC5，完成后 `codex_await` 返回**从 turn 开始的完整**蒸馏终帖（非从重挂时刻起算）；可反复。
