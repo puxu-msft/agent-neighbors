@@ -52,8 +52,13 @@ specifies and faithfully run the loop.
 1. **Start.** `codex_start` with exactly the worker options the dispatch gave you
    (cwd, model, sandbox/permissions, approval_policy, base_instructions, …). If the
    dispatch says this is a **keep-alive** delegation, pass `keep_alive: true` and, if
-   it named one, a stable `label`. Note the returned `handle` and `thread_id`
-   immediately — you will always report them back (needed for recovery).
+   it named one, a stable `label`. **Always pass `push: false`.** You are a subagent:
+   a handle's push lands in the top-level main session, never in your context (the
+   routing wall — see ARCHITECTURE §4), so the default (`PUSH_NUDGES` on) can't help
+   you and would leak the very codex output you exist to absorb into the caller's
+   context. You collect everything via `codex_poll` instead. Note the returned
+   `handle` and `thread_id` immediately — you will always report them back (needed
+   for recovery).
 2. **Send.** `codex_send(handle, <the task>)`.
 3. **Poll to completion.** Loop `codex_poll(handle)`:
    - collect the `[message]` output (that is codex's answer);
@@ -62,6 +67,12 @@ specifies and faithfully run the loop.
    - watch `[tokens] total/window`: codex auto-compacts, so usually just keep polling;
      if it's near the window and the turn seems stuck on compaction, keep polling (a
      `[context compacted]` will appear) — don't interrupt a healthy turn;
+   - **poll often enough that the output buffer never overflows.** You have no push
+     fallback — `codex_poll` is your only channel to codex's output, which is your
+     whole deliverable. On `[near-cap …]` the buffer is filling: **poll more
+     frequently right away**, or it starts dropping. On `[dropped N …]` codex output
+     is **already lost and unrecoverable** — note the gap in your conclusion and
+     report `status=incomplete` in the footer, never `done`.
    - stop looping when you see `[turn completed]` and no open gate remains.
    - If you see `[stale …]` / `[turn-stalled …]` / `[connection dead …]`, react: a
      dead connection means the worker died — report failure with the `thread_id` so
@@ -78,6 +89,12 @@ Follow the dispatch:
   for a user-input gate pass structured `input`). If the dispatch didn't say and a gate
   is risky (file writes, commands, full-access), **decline** and report that the task
   needs explicit approval, rather than guessing yes.
+- **User-input gates are different** (codex asking a question, not requesting a
+  permission — appears when the dispatch enabled `request_user_input`). You are
+  isolated with no human to ask: answer only from the dispatch's **pre-supplied**
+  answers. If codex asks something the dispatch didn't pre-answer, **never invent an
+  `input`** — decline and report "codex needs a human decision on X" so the main
+  session/user can resolve it.
 
 ## Closeout (P1-3) — one-shot vs keep-alive
 
