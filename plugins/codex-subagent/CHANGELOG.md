@@ -2,6 +2,19 @@
 
 本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),前瞻见 [ROADMAP](docs/ROADMAP.md),推迟项见 [BACKLOG](docs/BACKLOG.md)。
 
+## 2026-07-11 — codex_spawn 异步对等(Agent 家族对等 + gate-yield + 优雅回收)
+
+用户改造 `codex_delegate` → **纯异步 spawn 家族**,补齐 Claude Code 完整 Agent 家族对等([spec 2026-07-11-codex-delegate-async-parity v5](../../claude-remote-3rd/docs/spec/2026-07-11-codex-delegate-async-parity.md) + [plan](../../claude-remote-3rd/docs/plans/2026-07-11-codex-spawn-async-parity-plan.md)),subagent-driven 实现、每阶段独立对抗复审 + 非空 revert-proof。$0 契约 Tier 23–28 全绿,drift-guard vendored≡source。commit 2ab61a8/baa2bf7/3b6a249/a71fb78/d9f0ebc/be5c156/2134f7a/1f981ca。
+
+- **BREAKING(pre-1.0,取更简一致模型):`codex_delegate` 更名 `codex_spawn`,语义由「阻塞一次性」改为「纯异步 spawn」**。`codex_spawn` 发起蒸馏 turn、**立即返回 handle**(永不阻塞、不返回 text),结果经**完成帧 push** 或新工具 `codex_await` 收取。旧「阻塞一次性」用例 = `codex_spawn({prompt}) + codex_await(handle)`,槽由 after-completion 优雅回收自动释放。工具 9→10。
+- **feat: `codex_await`(TaskOutput 对等)**。阻塞至多 `attach_timeout_ms` 收取一个 spawn 句柄的在飞蒸馏 turn 结果;**idle 即返**(有快照返快照、无快照返 `{status:idle}`),谓词键 `distillTurn`(绝不阻塞 raw turn),撞 pinned gate 返 `{status:gated}`。私有 `TURN_COMPLETED` 监听器 race(绝不 `waitForIdle`,无 `_idleWaiter` 泄漏 / unhandledRejection)。
+- **feat: gate 让权(gate-yield)——删除插件层一切 auto-decline**。任何 turn 撞 gate → **pin**(`session.pinGate` 取消 self-default 计时器)+ surface(`openGate` + push gate 帧),由 Claude/用户 `codex_answer`。删除看门狗 tier-1 gate-kill、`spawn` 的 decline 闭包、`rejectOpenGates` 方法(零调用者)。唯一自主不 gate = codex 原生 `approval_policy:"never"`。
+- **feat: 蒸馏累积器上移到 handle(两存储 + per-turn arm)**。`liveAccumulator`(arm 清)/`lastFinalizedSnapshot`(仅 `TURN_COMPLETED` 替换)分离——re-arm 不毁前快照(两存储不丢);ring buffer 对**所有** turn(含蒸馏)持续喂入(`codex_poll` 可 peek)。
+- **feat: 优雅回收(reapMode)+ reap 前落盘**。`reapMode` after-completion(默认)完成后回收、**独立于 `IDLE_REAP`**;until-stop(`keep_alive`)保活至 `codex_stop`。回收前对未 `codex_await` 收取的句柄把蒸馏快照落 registry(`upsertSnapshot`/`getSnapshot`,按 thread_id),`codex_resume(thread_id)` 拿回。完成/超时/死亡帧按 `(handle,turnId)` 去重(三源恰一帧);death-backstop interrupt 2s 有界。
+- **SEAM-5:看门狗 tier-2 runaway 豁免从 `keepAlive` 改绑 `distillTurn`∪`gatedPinned`**。`keep_alive` 现只管 idle-reap;一个 keep_alive 句柄的长无人照看**原始** turn 不再豁免。
+- **feat: `MAX_HANDLES` 默认 8→1024**(代码常量 + `plugin.json.userConfig.MAX_HANDLES.default` 生产真源两处)。after-completion 优雅回收兜底、`keep_alive` 只受 1024 硬上界。
+- **docs: SKILL / ARCHITECTURE / ROADMAP / BACKLOG 同步**(§3 工具表 codex_spawn/codex_await、§4 三类 push 帧、§5 gate-yield + reclaim、§6 1024;3 条真机 billed follow-up 记 BACKLOG §C)。
+
 ## 2026-07-11 — codex 主动发声(带正文 push + 问答解锁)+ 可靠性翻转
 
 设计经多轮对抗 + 合并态复审 + 最优性反思收敛([ADR-0001](../../docs/decisions/0001-channel-push-reliability.md) + [active-messaging spec](../../claude-remote-3rd/docs/spec/2026-07-10-codex-active-messaging.md)),subagent-driven 实现,每阶段独立对抗复审。commit 549f804/b6144b8/3db2afb/eabbe6d/3c28c02/e93346b。

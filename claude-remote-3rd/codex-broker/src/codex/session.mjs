@@ -91,7 +91,7 @@ export class CodexSession {
     this.gates = new Map();
     /** subscribers of neutral events */
     this.listeners = new Set();
-    /** waiters for turn completion — codex_delegate's blocking wait (P0-7) */
+    /** waiters for turn completion — the session's blocking turn-completion primitive (P0-7; tests use it; codex_await uses a private listener) */
     this._idleWaiters = new Set();
 
     // NOTE: no transport handler self-registration. A CodexConnection owns the
@@ -131,7 +131,7 @@ export class CodexSession {
 
   /**
    * Resolve when the active turn (optionally a specific turnId) completes — the
-   * primitive codex_delegate blocks on (P0-7). Guards against miss-the-edge: if the
+   * blocking turn-completion primitive (P0-7; still tested; codex_await uses a private listener instead). Guards against miss-the-edge: if the
    * turn already completed (activeTurnId null) or a DIFFERENT turn is active (ours
    * ended), resolve immediately rather than hang. A `timeoutMs` bounds it so an
    * app-server death (TURN_COMPLETED never arrives) can't hang the waiter forever;
@@ -144,7 +144,7 @@ export class CodexSession {
     return new Promise((resolve, reject) => {
       const waiter = { turnId, resolve, reject, timer: null };
       if (timeoutMs > 0) {
-        // NOT unref'd: this timeout is actively awaited by a blocking codex_delegate
+        // NOT unref'd: this timeout is actively awaited by a blocking waitForIdle caller
         // and MUST fire (the app-server-death backstop). session.close() clears it.
         waiter.timer = setTimeout(() => {
           this._idleWaiters.delete(waiter);
@@ -287,7 +287,7 @@ export class CodexSession {
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       if (!event.turnId || event.turnId === this.activeTurnId) {
         this.activeTurnId = null;
-        // Wake any codex_delegate blocking on this turn's completion (P0-7).
+        // Wake any waitForIdle waiter blocking on this turn's completion (P0-7).
         this._resolveIdleWaiters(event.turnId);
         // A compact requested mid-turn can now run (thread is idle). Fire it
         // fire-and-forget — it only issues thread/compact/start, it does NOT
@@ -390,7 +390,7 @@ export class CodexSession {
     if (this.closed) return;
     this.closed = true;
     this._rejectAllGates("session closing");
-    // Reject any codex_delegate waiters — the thread is going away (P0-7).
+    // Reject any waitForIdle waiters — the thread is going away (P0-7).
     for (const w of this._idleWaiters) {
       if (w.timer) clearTimeout(w.timer);
       w.reject(new Error("session closed before the turn completed"));

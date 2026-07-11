@@ -19,7 +19,7 @@
  *      with method `notifications/claude/channel`, content carrying handle + reason
  *      (and NO codex body), meta { from:codex, id:handle }; the server declares the
  *      experimental capability (so the real client negotiates the push channel).
- *   2. OPT-IN: emitPush=false (the codex_delegate default) -> ZERO frames.
+ *   2. OPT-IN: emitPush=false -> ZERO frames.
  *   3. BEST-EFFORT: a notify that throws (transport.send throws) never breaks the
  *      buffer/poll/gate — the gate is still surfaced on poll and answerable.
  *   4. DEBOUNCE by gate identity (NOT by handle): the SAME gate replayed -> one frame;
@@ -132,7 +132,7 @@ async function run() {
       polled.some((e) => e.kind === "requires-action"));
   }
 
-  // ---- 2: OPT-IN — emitPush=false (the codex_delegate default) -> ZERO frames ----
+  // ---- 2: OPT-IN — emitPush=false -> ZERO frames ----
   {
     const { manager, frames } = await makeOracle();
     const { client } = await makeHandle(manager, { emitPush: false });

@@ -61,7 +61,7 @@ const DEFAULT_WATCHDOG_INTERVAL_MS = envPosInt("CODEX_WATCHDOG_INTERVAL_MS", 60_
 // app-server survives anyway, so auto-stopping a caller's kept handle is a bad trade.
 const DEFAULT_IDLE_STALE_MS = envPosInt("CODEX_IDLE_STALE_MS", 60 * 60_000);
 const DEFAULT_IDLE_REAP = /^(1|true|yes|on)$/i.test(String(process.env.CODEX_IDLE_REAP ?? ""));
-// codex_delegate wall-clock upper bound: a blocking delegate awaits waitForIdle with
+// codex_spawn background turn wall-clock upper bound / app-server-death backstop: the death
 // THIS timeout (never 0/unbounded — an app-server death doesn't propagate through the
 // session, so the timeout is the death backstop). Caller may override per call.
 const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 60_000);
@@ -73,7 +73,7 @@ const DEFAULT_REGISTRY_AGE_CAP_MS = envPosInt("CODEX_REGISTRY_AGE_CAP_MS", 7 * 2
 // Server-initiated push NUDGES (P-D). Default ON: a nudge is a best-effort wake ("go
 // codex_poll"), never the codex body, and is a NO-OP whenever the notify seam is unset
 // (broker daemon / MA reuse) OR the push channel isn't enabled (CC unpatched), so
-// on-by-default is safe. codex_delegate forces it OFF (it blocks, never polls); it is
+// on-by-default is safe. codex_spawn forces push ON (it delivers the result via a push frame); it is
 // per-handle opt-in everywhere else (only inline direct-drive benefits — a driver
 // subagent shares the top-level stdout with no independent transport).
 const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
@@ -528,7 +528,7 @@ export class McpCodexManager {
     const session = await connection.openThread({ threadOptions });
     const handleId = this._claimHandleId(opts.label, session, connection);
     // Push nudges (P-D): opt-in per handle. `opts.push` overrides the manager default
-    // (codex_delegate passes push:false — it blocks, never polls, so a nudge is noise
+    // (codex_spawn passes push:true — it delivers its result via a completion frame; a plain
     // and would pollute the top-level session). emitPush is inert until manager.notify
     // is wired (post-connect) AND the CC channel is enabled.
     const emitPush = opts.push ?? this.pushNudges;

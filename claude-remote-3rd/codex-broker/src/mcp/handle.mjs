@@ -70,7 +70,7 @@ export class McpCodexHandle {
     this.logger = logger ?? null;
     this._now = now; // injectable clock ($0 watchdog tests)
     // keepAlive: this handle is intentionally kept (a keep-alive detach for later
-    // re-dispatch, or a blocking codex_delegate) — the watchdog must NOT auto-reap
+    // re-dispatch, or a keep_alive codex_spawn) — the watchdog must NOT auto-reap
     // it for being idle (idle-GC) NOR interrupt its long turn for being unattended
     // (tier-2). It still gets notices; correctness tiers (gate) still apply.
     this.keepAlive = keepAlive === true;

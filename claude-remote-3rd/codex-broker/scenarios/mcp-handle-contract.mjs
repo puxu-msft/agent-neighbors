@@ -351,7 +351,7 @@ async function run() {
     check("W10 idle+untouched handle emits a stale:idle notice", handle.buffer.some((e) => e.kind === "stale" && e.reason === "idle"));
   }
 
-  // WI (S0-7): session.waitForIdle — the codex_delegate blocking primitive.
+  // WI (S0-7): session.waitForIdle — the session's blocking turn-completion primitive (codex_await uses a private listener instead).
   {
     const { session } = await makeHandle(STEER_OK); // idle
     let immediate = false;

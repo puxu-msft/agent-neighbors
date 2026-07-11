@@ -7,7 +7,7 @@ description: >-
   subagent runs the full codex_start→send→poll→answer→stop loop and returns only a
   distilled conclusion. For an interactive, steer-every-turn session, drive the
   codex_* tools yourself in the main conversation instead. For a pre-authorized,
-  non-interactive one-shot, `codex_delegate` is lighter (no subagent).
+  non-interactive one-shot, `codex_spawn` + `codex_await` are lighter (no subagent).
 model: sonnet
 ---
 
