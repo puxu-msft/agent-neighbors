@@ -214,7 +214,13 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 
 ### 7.3 既有测试迁移(移除 distillTurn/armDistillTurn 的连带)
 
-移除 `armDistillTurn` / `distillTurn` / `suppressCompletionNudge` 会使**多个既有 scenario 硬崩**(直接 `TypeError`,非软红),它们全部接进 broker `test-selfcheck` 分层。实施**必须**用一个专门 Phase 重写这些测试到新模型(TURN_STARTED 复位 + `backgroundTurn` 标记 + 泛化 await 谓词),否则 `test-selfcheck` 全绿结构性不可达。受影响文件(scenarios/):`await-contract`、`spawn-accumulator-contract`、`spawn-async-contract`、`gate-yield-contract`、`reclaim-contract`、`mcp-handle-contract`。其中 `mcp-handle-contract` 的无参 `poll()` 断言 lifecycle 事件处,须随「出口默认 `[]`」改为 `poll(["lifecycle"])` 或调整断言。**迁移映射(旧写法→新等价)由实施计划逐条给出。**
+移除 `armDistillTurn` / `distillTurn` / `suppressCompletionNudge` 会使**多个既有 scenario 硬崩**(直接 `TypeError`,非软红),它们全部接进 broker `test-selfcheck` 分层。实施**必须**用一个专门 Phase 重写这些测试到新模型(TURN_STARTED 复位 + `backgroundTurn` 标记 + 泛化 await 谓词),否则 `test-selfcheck` 全绿结构性不可达。受影响文件(scenarios/):`await-contract`、`spawn-accumulator-contract`、`spawn-async-contract`、`gate-yield-contract`、`reclaim-contract`、`mcp-handle-contract`。迁移映射(旧写法→新等价)由实施计划 Phase 2b 逐条给出。仅这 6 文件引用旧 API;内部名(`finalizeDistillTurn`/`_distillRaces`/`raceTurnCompletion`/`snapshotOrPartial`)零测试触及,可随实现去 distill 化重命名。
+
+**两处契约反转(旧不变量在新模型下必须删除,非机械替换):**
+1. **await 阻塞 raw turn(await-contract AC5b)**:旧「raw turn 在飞时 await 立即返回旧快照 / idle、不阻塞」**不再成立**——泛化后 await 认 `activeTurnId`,会 race 该 raw turn。迁移须重设计该断言:短 timeout 断言 `running`,或窗口内 emit completed 断言新 raw turn 的 completed 快照。
+2. **累积无两槽隔离(spawn-accumulator AC4c)**:旧「raw(unarmed)turn 不改动 distilled 快照」的隔离**消失**——所有 turn 无条件累积、完成即 finalize。迁移须改断言为「raw turn 完成也 finalize 覆盖快照」。two-slot no-loss 仅保留「在飞 turn 完成前上一快照存活」这一层,不再区分 distilled/raw。
+
+**`mcp-handle-contract` 出口默认无影响(已核实)**:其所有 `poll()` 断言只碰 message/gate(强制核心)+ poll 内部 notice(dropped/near-cap);watchdog 系列直读 `handle.buffer` 绕过出口 filter。故出口默认 `[]` 对该文件零影响,无需改 `poll(["lifecycle"])`。
 
 ## 8. 测试策略
 

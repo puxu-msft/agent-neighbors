@@ -424,6 +424,121 @@ git commit -m "refactor(codex): generalize accumulator, remove distillTurn tripl
 
 ---
 
+## Phase 2b — await 泛化 + 6 个既有测试迁移(消除跨阶段红)
+
+**目标:** 把 await 泛化(谓词认 `activeTurnId` + raceTurnCompletion 防丢边)与 6 个受损 scenario 的重写**放在一起**,使本 Phase 收尾时**所有既有 test-selfcheck scenario 全绿**——Phase 2 删了 `armDistillTurn`/`distillTurn` 后它们会硬崩(`TypeError`),必须在此承接,不能拖到 Phase 4。await 泛化前移到此(原计划在 Phase 4)是因为重写后的 await-contract 依赖泛化谓词才能绿。
+
+**Files:**
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/manager.mjs`(await 泛化谓词)
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/handle.mjs`(raceTurnCompletion 防丢边)
+- Rewrite: `scenarios/{await-contract,spawn-accumulator-contract,spawn-async-contract,gate-yield-contract,reclaim-contract,mcp-handle-contract}.mjs`
+
+**Interfaces:**
+- Consumes: `backgroundTurn`/`suppressNudge`/复位后累积器/无条件累积(Phase 2)。
+- Produces: `manager.await` 认 `activeTurnId`;`raceTurnCompletion` 注册后立即复检 `activeTurnId==null`。
+
+- [ ] **Step 1: 实现 await 泛化谓词(manager.await)**
+
+在 `src/mcp/manager.mjs` 的 `await`(现状 805-837),把 `if (!handle.distillTurn)` 谓词改为基于活跃 turn:
+
+```javascript
+    // idle(无活跃 turn)-> 立即:有 finalized snapshot 返之,否则 idle
+    if (handle.session.activeTurnId == null) {
+      const snap = handle.lastFinalizedSnapshot;
+      if (snap) {
+        handle.collected = true;
+        return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
+      }
+      return { status: "idle", handle: handleId };
+    }
+    if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
+    const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
+    const done = await handle.raceTurnCompletion(ms);
+    // ... 其余 completed/gated/running 分支不变 ...
+```
+
+- [ ] **Step 2: 实现 raceTurnCompletion 防丢边(handle.mjs)**
+
+在 `raceTurnCompletion`(现状 256-284)的 `this._distillRaces.add(race);` 之后:
+
+```javascript
+      this._distillRaces.add(race);
+      // 防丢边(spec §5.2):只认 activeTurnId==null,绝不加 `|| lastFinalizedSnapshot`(跨 turn 存活会误返陈旧结论,M1)
+      if (this.session.activeTurnId == null) { finish("completed"); return; }
+      if (this.openGate) finish("gated");
+```
+
+- [ ] **Step 3: 重写 6 个 scenario(逐条按下表迁移映射)**
+
+**通用替换规则:**
+- `handle.armDistillTurn("tN")` 且后续会 `emit(turnStarted("tN"))` → **删 arm 行**(复位由 TURN_STARTED 承接)。
+- `handle.armDistillTurn("tN")` 语义是「后台/spawn turn」 → 换 `handle.backgroundTurn = true`。
+- `assert(handle.distillTurn===true)` → `handle.backgroundTurn===true`(后台在飞)或 `handle.session.activeTurnId!=null`(泛指在飞)。
+- `assert(handle.distillTurn===false)` → `handle.backgroundTurn===false`。
+
+**a) `await-contract.mjs`(含契约反转,spec §7.3):**
+- L62 helper `armDistillTurn` → 删(留 emit turnStarted→message→completed)。
+- **L96-104 AC5b(raw 在飞+旧快照)契约反转**:旧「立即回旧快照 <100ms」不成立。改:短 `attach_timeout` 断言窗口耗尽返 `running`,或窗口内 emit `turnCompleted` 断言新 raw turn 的 `completed`。L99 `distillTurn===false`→`backgroundTurn===false`。
+- **L108-114 AC5b(raw 在飞+无快照)契约反转**:旧「立即 idle」不成立(有 activeTurnId 即 race)。改短 timeout 断言 `running`。
+- L120/136/162 `armDistillTurn("tN")` → 删(保留 turnStarted,置 activeTurnId 供 race)。
+- L148-149 gated 分支:删 arm,但**必须让 activeTurnId!=null**(否则先命中 idle 分支)——改 `await handle.send(...)` 置 activeTurnId 再设 openGate。
+- L177 AC10 连接死 → 删 arm(累积无条件,turnStarted+message 即喂累积器;connectionDead 回 snapshotOrPartial)。
+- L199 `distillTurn===false` → `backgroundTurn===false`。
+- **新增覆盖**:await 阻塞等 raw turn(§5.2 防丢边:TURN_COMPLETED 恰在监听注册前触发时立即返 completed)。
+
+**b) `spawn-accumulator-contract.mjs`(含契约反转):**
+- L43 `armDistillTurn("t1")` → 删(L46 turnStarted 承接复位)。
+- L44 `assert(distillTurn===true)` → 移到 turnStarted 后断言复位语义:`liveAccumulator.from_turn==="t1" && liveAccumulator.messages.length===0`。
+- L55 `assert(distillTurn===false)` → `handle.session.activeTurnId==null`(或删,L51 snapshot finalized 已覆盖)。
+- L63 `armDistillTurn("t2")` → 删(L64 turnStarted 承接)。
+- L68 `assert(distillTurn===true)` → `handle.session.activeTurnId==="t2"`。
+- **L79 契约反转**:旧「raw turn 不改 distilled 快照」删除。改断言 `lastFinalizedSnapshot.text==="raw-chatter" && from_turn==="t3-raw"`(raw 也 finalize)。
+- L84 `armDistillTurn("t4")` → 删(L85 turnStarted 承接;error 无条件折入)。
+
+**c) `spawn-async-contract.mjs`:**
+- L73 `assert(distillTurn===true)` → `handle.backgroundTurn===true`。
+- L96 `... && distillTurn===false` → `handle.session.activeTurnId==null && handle.backgroundTurn===false`。
+- L122 `mgr.poll().filter(kind==="message")` → **无需改**(message 强制核心,出口默认放行)。
+
+**d) `gate-yield-contract.mjs`:**
+- L92 `armDistillTurn("t1")` → `handle.backgroundTurn = true`(与 L115 raw gated turn 对照)。
+- L125 `assert(distillTurn===false && gatedPinned===true)` → `backgroundTurn===false && gatedPinned===true`(证 tier-0 独立 load-bearing)。
+- L135 `armDistillTurn("t2")` → 删(L137 turnStarted 承接)。
+- L162 `assert(distillTurn===false)` → `backgroundTurn===false`。
+- L169 `armDistillTurn("t4")` → 删(L171 turnStarted 承接)。
+
+**e) `reclaim-contract.mjs`:**
+- L133 `assert(distillTurn===true)` → `backgroundTurn===true`。
+- L135 `assert(distillTurn===false)` → `backgroundTurn===false`(interrupt 定型后清)。
+- L180 注释 `suppressCompletionNudge` → `suppressNudge`。
+- L188-194 frame 断言**不变**(查 frame 文本,不摸字段名)——但它们**现在正是 suppressNudge per-turn 复位的回归测试**(依赖后台 turn 完成后清 suppressNudge,否则 L194 raw turn 被误抑制)。
+
+**f) `mcp-handle-contract.mjs`:**
+- L326 注释 `distillTurn` → `backgroundTurn`。
+- L335 `armDistillTurn("turn_1")` → `handle.backgroundTurn = true`(W9b tier-2 豁免)。
+- 其余 `poll()` 断言**全部无需改**(只碰 message/gate 核心 + dropped/near-cap 内部 notice;watchdog 系列直读 `handle.buffer` 绕过出口 filter)。已核实零处需 `poll(["lifecycle"])`。
+
+- [ ] **Step 4: 跑全部 6 个重写测试 + 新 contract 全绿**
+
+Run:
+```bash
+cd claude-remote-3rd/codex-broker
+for f in await-contract spawn-accumulator-contract spawn-async-contract gate-yield-contract reclaim-contract mcp-handle-contract accumulator-generalized-contract; do node scenarios/$f.mjs || echo "FAIL: $f"; done
+```
+Expected: 全部 OK,无 FAIL。
+
+- [ ] **Step 5: 再生成 + 提交**
+
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
+cd /home/xp/src/neighbors
+git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/scenarios/await-contract.mjs claude-remote-3rd/codex-broker/scenarios/spawn-accumulator-contract.mjs claude-remote-3rd/codex-broker/scenarios/spawn-async-contract.mjs claude-remote-3rd/codex-broker/scenarios/gate-yield-contract.mjs claude-remote-3rd/codex-broker/scenarios/reclaim-contract.mjs claude-remote-3rd/codex-broker/scenarios/mcp-handle-contract.mjs plugins/codex-subagent/mcp/manager.mjs plugins/codex-subagent/mcp/handle.mjs
+git diff --cached --name-status
+git commit -m "test(codex): generalize await + migrate 6 scenarios off distillTurn (backgroundTurn model)"
+```
+
+---
+
 ## Phase 3 — 双层 ring filter(handle.mjs)
 
 **目标:** 入口 `ingest_categories`(顺序不变量:只 gate `_push`,排在 gate/lifecycle/累积器之后)、出口 `categories` 裁剪、`push_categories` 独立推送轴。强制核心两层恒通过。
@@ -601,110 +716,57 @@ git commit -m "feat(codex): dual-layer ring filter (ingest/consume) with forced 
 
 ---
 
-## Phase 4 — await 泛化 + 防丢边 + filter 参数透传(manager.mjs)
+## Phase 4 — filter 参数透传 + reap-persist provenance(manager.mjs)
 
-**目标:** `manager.await` 谓词从 `distillTurn` 泛化为「有活跃 turn 就等」;`raceTurnCompletion` 注册后立即复检防丢边(spec §5.2);manager 各方法透传 filter 参数;reap-persist 用 spawn turn 快照。
+**目标:** manager 各方法透传 filter 参数(`ingest_categories`/`push_categories`/`reap_mode`/出口 `categories`)到 handle;reap-persist 用 spawn turn 完成瞬间快照(`_backgroundSnapshot`)。await 泛化 + 防丢边**已在 Phase 2b 完成**,此处不重复。
 
 **Files:**
 - Modify: `claude-remote-3rd/codex-broker/src/mcp/manager.mjs`
-- Modify: `claude-remote-3rd/codex-broker/src/mcp/handle.mjs`(raceTurnCompletion 防丢边)
-- Test: `claude-remote-3rd/codex-broker/scenarios/await-generalized-contract.mjs`(新建)
+- Test: `claude-remote-3rd/codex-broker/scenarios/manager-filter-passthrough-contract.mjs`(新建)
 
 **Interfaces:**
-- Consumes: 复位后的累积器(Phase 2)、`poll(categories)`(Phase 3)。
+- Consumes: handle 的 `ingestCategories`/`pushCategories`(Phase 3)、`poll(categories)`(Phase 3)、泛化 await(Phase 2b)、spawn 的 `_backgroundSnapshot`。
 - Produces:
-  - `manager.await(handleId, attachTimeoutMs)` 对任意在飞 turn 阻塞(不再键 distillTurn)。
-  - `raceTurnCompletion(ms)` 注册后立即复检 `activeTurnId == null || lastFinalizedSnapshot`。
-  - `manager.start` 接 `ingest_categories`/`push_categories`/`reap_mode`;`manager.poll(handleId, categories)`;`manager.await(..., categories)`。
+  - `manager.start` 接 `ingest_categories`/`push_categories`/`reap_mode` → handle 构造。
+  - `manager.poll(handleId, categories)` / `manager.await(handleId, attachTimeoutMs, categories)` 透传出口 filter。
+  - reap-persist 读 `handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot`。
 
-- [ ] **Step 1: 写失败测试 — await 等 raw turn + 防丢边**
+- [ ] **Step 1: 写失败测试 — filter 参数透传 + provenance**
 
-新建 `scenarios/await-generalized-contract.mjs`:
+新建 `scenarios/manager-filter-passthrough-contract.mjs`:
 
 ```javascript
 import assert from "node:assert";
-import { McpCodexHandle } from "../src/mcp/handle.mjs";
-import { EVENT } from "../src/codex/events.mjs";
+import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { CATEGORY } from "../src/codex/events.mjs";
 
-function fakeSession() {
-  const listeners = new Set();
-  return {
-    threadId: "th1", activeTurnId: null,
-    onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    emit(e) { for (const fn of [...listeners]) fn(e); }, pinGate() {}
-  };
-}
-
-// (A) 防丢边:注册前 turn 已完成(activeTurnId=null + 有 snapshot)→ 立即 completed
+// 用 manager 的 fake 连接器注入(复用既有 spawn-async-contract 的 fake 连接模式);
+// 断言:start 传 ingest_categories → handle.ingestCategories 为对应 Set;
+//       poll 传 categories → 透传到 handle.poll;
+//       reap-persist 读 _backgroundSnapshot。
+// (具体 fake 连接器构造照 spawn-async-contract.mjs 顶部 helper 复用)
+// 断言 1:ingest_categories 透传
 {
-  const s = fakeSession();
-  const h = new McpCodexHandle(s, { handleId: "c1" });
-  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
-  h._onEvent({ kind: EVENT.MESSAGE, text: "done" });
-  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
-  s.activeTurnId = null; // 已完成
-  const start = Date.now();
-  const r = await h.raceTurnCompletion(5000);
-  assert.equal(r, "completed", "已完成的 turn 必须立即返回,不空等");
-  assert.ok(Date.now() - start < 500, "不得阻塞满窗口");
+  const mgr = makeManagerWithFakeConn(); // 见下方 helper 说明
+  const { handle: hid } = await mgr.start({ ingest_categories: [CATEGORY.REASONING] });
+  const h = mgr.handles.get(hid);
+  assert.ok(h.ingestCategories instanceof Set && h.ingestCategories.has(CATEGORY.REASONING));
+  assert.ok(!h.ingestCategories.has(CATEGORY.COMMAND));
+  await mgr.teardown();
 }
-
-// (B) 在飞 turn:先阻塞,后完成事件唤醒
-{
-  const s = fakeSession();
-  const h = new McpCodexHandle(s, { handleId: "c2" });
-  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
-  s.activeTurnId = "t1";
-  const p = h.raceTurnCompletion(5000);
-  setTimeout(() => { s.activeTurnId = null; s.emit({ kind: EVENT.TURN_COMPLETED, turnId: "t1" }); h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" }); }, 50);
-  assert.equal(await p, "completed");
-}
-console.log("await-generalized-contract: OK");
+console.log("manager-filter-passthrough-contract: OK");
 ```
 
-- [ ] **Step 2: 跑测试验证失败**
+> helper `makeManagerWithFakeConn`:照 `spawn-async-contract.mjs` / `reclaim-contract.mjs` 顶部已有的 fake 连接器构造(`connectFn` 注入),不重造。实施时复制该 helper。
 
-Run: `cd claude-remote-3rd/codex-broker && node scenarios/await-generalized-contract.mjs`
-Expected: FAIL —(A)阻塞满 5s(现状 raceTurnCompletion 注册后不复检 activeTurnId)。
+- [ ] **Step 2: 跑验证失败**
 
-- [ ] **Step 3: 实现 — raceTurnCompletion 防丢边**
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/manager-filter-passthrough-contract.mjs`
+Expected: FAIL — `handle.ingestCategories` undefined(manager.start 未透传)。
 
-在 `src/mcp/handle.mjs` 的 `raceTurnCompletion`(现状 256-284),在 `this._distillRaces.add(race);` 之后、`if (this.openGate) finish("gated");` 之前加立即复检:
+- [ ] **Step 3: 实现 — manager.start 透传 filter 参数**
 
-```javascript
-      this._distillRaces.add(race);
-      // 防丢边(spec §5.2):监听器注册后 turn 可能已完成 → 立即复检 activeTurnId,避免空等满窗口。
-      // ⚠️ 只认 activeTurnId==null,绝不加 `|| this.lastFinalizedSnapshot`——后者跨 turn 存活,
-      // 会让「上一轮完成、本轮 raw turn 在飞」的 await 误返上一轮陈旧结论(M1)。
-      if (this.session.activeTurnId == null) { finish("completed"); return; }
-      if (this.openGate) finish("gated");
-```
-
-> 与 (B) 测试的搭配:test(A) 的 `activeTurnId` 已 null → 立即 completed;test(B) 在飞时 `activeTurnId≠null` → 正常阻塞等 emit。若担心「陈旧快照」回归,可加 test(C):turn1 完成落 snapshot → 不清 lastFinalizedSnapshot → 手动置 `activeTurnId="t2"`(模拟 turn2 在飞)→ `raceTurnCompletion` 应阻塞(不因 turn1 快照立即返回),超时返 `running`。
-
-- [ ] **Step 4: 实现 — manager.await 泛化谓词**
-
-在 `src/mcp/manager.mjs` 的 `await`(现状 806-838),把 `if (!handle.distillTurn)` 的谓词改为基于活跃 turn:
-
-```javascript
-    // idle(无活跃 turn)-> 立即:有 finalized snapshot 返之,否则 idle
-    if (handle.session.activeTurnId == null) {
-      const snap = handle.lastFinalizedSnapshot;
-      if (snap) {
-        handle.collected = true;
-        return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
-      }
-      return { status: "idle", handle: handleId };
-    }
-    if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
-    const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
-    const done = await handle.raceTurnCompletion(ms);
-    // ... 其余分支不变 ...
-```
-
-- [ ] **Step 5: 实现 — filter 参数透传**
-
-`manager.start`(现状 512-513)把 `ingest_categories`/`push_categories`/`reap_mode` 传入 handle 构造:
+`manager.start`(现状 512-513)把 filter 参数传入 handle 构造:
 
 ```javascript
     this.handles.set(handleId, new McpCodexHandle(session, {
@@ -719,7 +781,9 @@ Expected: FAIL —(A)阻塞满 5s(现状 raceTurnCompletion 注册后不复检 a
 
 `manager.poll`(现状 674)与 `manager.await`(现状 805)签名加 `categories` 参数,透传给 `handle.poll(categories)`。
 
-**reap-persist provenance(M4,spec §7.2)——写入点必须落到代码:** 在 spawn 的 one-shot 完成监听器(现状 manager.mjs:747-754,`session.onEvent` 里 `TURN_COMPLETED` 分支)里,推 rich 完成帧的同时**捕获该 turn 的快照**:
+- [ ] **Step 4: 实现 — reap-persist provenance(M4)**
+
+**写入点必须落到代码:** 在 spawn 的 one-shot 完成监听器(现状 manager.mjs:747-754,`session.onEvent` 里 `TURN_COMPLETED` 分支)里,推 rich 完成帧的同时**捕获该 turn 的快照**:
 
 ```javascript
     const unsub = session.onEvent((e) => {
@@ -735,26 +799,26 @@ Expected: FAIL —(A)阻塞满 5s(现状 raceTurnCompletion 注册后不复检 a
 
 reap-persist 落盘处(现状 manager.mjs:402 附近的 `upsertSnapshot`)改读 `handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot`。
 
-- [ ] **Step 6: 跑测试验证通过 + 既有 await/spawn 回归**
+- [ ] **Step 5: 跑测试验证通过 + 既有回归全绿**
 
 Run:
 ```bash
 cd claude-remote-3rd/codex-broker
-node scenarios/await-generalized-contract.mjs
-node scenarios/await-contract.mjs
+node scenarios/manager-filter-passthrough-contract.mjs
 node scenarios/spawn-async-contract.mjs
 node scenarios/reclaim-contract.mjs
+node scenarios/await-contract.mjs
 ```
-Expected: 全 OK。
+Expected: 全 OK(Phase 2b 已让既有测试全绿,此处只加透传,不应回归)。
 
-- [ ] **Step 7: 再生成 + 提交**
+- [ ] **Step 6: 再生成 + 提交**
 
 ```bash
 cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
 cd /home/xp/src/neighbors
-git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/scenarios/await-generalized-contract.mjs plugins/codex-subagent/mcp/manager.mjs plugins/codex-subagent/mcp/handle.mjs
+git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/scenarios/manager-filter-passthrough-contract.mjs plugins/codex-subagent/mcp/manager.mjs
 git diff --cached --name-status
-git commit -m "feat(codex): generalize await to any turn + miss-the-edge recheck + filter passthrough"
+git commit -m "feat(codex): manager filter passthrough + reap-persist background snapshot provenance"
 ```
 
 ---
