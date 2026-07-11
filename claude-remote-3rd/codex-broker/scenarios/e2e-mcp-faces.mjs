@@ -1,13 +1,13 @@
 /**
  * e2e-mcp-faces — billed end-to-end for the §5 additions (identity passthrough,
- * codex_delegate, codex_resume). GATED: only runs real Codex turns when
+ * codex_spawn, codex_resume). GATED: only runs real Codex turns when
  * CODEX_BROKER_E2E_BILL=1 (turns cost money on your own channel); otherwise prints
  * how to run and exits 0 (so selfcheck stays $0). Prompts are tiny to bound cost.
  *
  * Proves against REAL codex:
  *   (1) identity passthrough — developer_instructions reach the worker (it obeys a
  *       distinctive marker instruction)
- *   (2) codex_delegate — autonomous one-shot (approval_policy=never) returns codex's
+ *   (2) codex_spawn — autonomous one-shot (approval_policy=never) returns codex's
  *       final answer and stops the handle
  *   (3) codex_resume — a thread detached by codex_stop is reattached by thread_id and
  *       its conversation CONTEXT is intact (the worker recalls an earlier secret)
@@ -69,12 +69,12 @@ async function run() {
     check("developer_instructions reached codex (marker present in reply)", /ZORP42/.test(t1));
     await mgr.stop(r1.handle);
 
-    // (2) codex_delegate — autonomous one-shot returns codex's final answer + stops
-    const d = await mgr.delegate({ prompt: "What is 7 times 6? Reply with only the number.", approval_policy: "never", timeout_ms: 90_000 });
+    // (2) codex_spawn — autonomous one-shot returns codex's final answer + stops
+    const d = await mgr.spawn({ prompt: "What is 7 times 6? Reply with only the number.", approval_policy: "never", timeout_ms: 90_000 });
     console.log("  delegate:", JSON.stringify(d));
-    check("codex_delegate returned codex's answer (contains 42)", /42/.test(d.text));
-    check("codex_delegate completed", d.status === "completed" || d.status === "completed-with-errors");
-    check("codex_delegate is one-shot (no lingering handle)", mgr.handles.size === 0);
+    check("codex_spawn returned codex's answer (contains 42)", /42/.test(d.text));
+    check("codex_spawn completed", d.status === "completed" || d.status === "completed-with-errors");
+    check("codex_spawn is one-shot (no lingering handle)", mgr.handles.size === 0);
 
     // (3) codex_resume — detach a thread, reattach by id, verify context intact
     const r3 = await mgr.start({});

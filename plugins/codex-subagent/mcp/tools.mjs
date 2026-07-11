@@ -1,6 +1,6 @@
 // ==VENDORED from claude-remote-3rd/codex-broker/src/mcp/tools.mjs; regenerate via plugins/codex-subagent/scripts/sync-core.mjs; edit the source, not this copy ==END==
 /**
- * tools.mjs — the 9 codex_* MCP tool definitions over an McpCodexManager.
+ * tools.mjs — the 10 codex_* MCP tool definitions over an McpCodexManager.
  *
  * Kept transport-free: each tool is { name, description, params, handler } where
  * `params` is a plain descriptor (server.mjs maps it to a zod inputSchema at
@@ -18,7 +18,7 @@ function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the 9 tools bound to a manager. */
+/** Build the 10 tools bound to a manager. */
 export function codexTools(manager) {
   return [
     {
@@ -171,7 +171,7 @@ export function codexTools(manager) {
       }
     },
     {
-      name: "codex_delegate",
+      name: "codex_spawn",
       description:
         "ONE-SHOT blocking delegation: open a codex worker, run `prompt` to completion, and return codex's final assistant output — WITHOUT the intermediate reasoning/gate noise reaching your context. Non-interactive (no mid-flight steer, no gate answering): PRE-AUTHORIZE it (e.g. approval_policy=\"never\" with a tight sandbox/permissions) or codex's approval gates are auto-declined. For an interactive or distilled delegation, drive codex_start/send/poll yourself (optionally from a subagent). Blocks up to timeout_ms.",
       params: {
@@ -190,12 +190,28 @@ export function codexTools(manager) {
       },
       handler: async (a = {}) => {
         try {
-          const r = await manager.delegate(a);
+          const r = await manager.spawn(a);
           const errs = r.errors && r.errors.length ? `\n[delegate errors] ${r.errors.join(" | ")}` : "";
           const foot = `\n\n[delegate] status=${r.status} thread=${r.thread_id ?? "?"}${r.gates_declined ? ` gates-auto-declined=${r.gates_declined}` : ""}${r.tokens ? ` tokens=${r.tokens.total ?? "?"}/${r.tokens.context_window ?? "?"}` : ""}`;
           return text((r.text || "(codex produced no assistant message)") + errs + foot);
         } catch (error) {
-          return text(`[codex_delegate failed] ${errMsg(error)}`);
+          return text(`[codex_spawn failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "codex_await",
+      description:
+        "Block up to attach_timeout_ms for a codex_spawn handle's in-flight distilled turn to finish, and return its distilled final message. Idle (no in-flight distilled turn) returns immediately (snapshot or {status:idle}); an open gate returns {status:'gated'} for you to codex_answer. TaskOutput-equivalent.",
+      params: {
+        handle: STR("The codex handle from codex_spawn.", { required: true }),
+        attach_timeout_ms: NUM("Max ms to block on an in-flight distilled turn (default 30000).")
+      },
+      handler: async (a = {}) => {
+        try {
+          return text(formatAwait(await manager.await(a.handle, a.attach_timeout_ms)));
+        } catch (error) {
+          return text(`[codex_await failed] ${errMsg(error)}`);
         }
       }
     }
@@ -216,6 +232,28 @@ function formatHandleRow(h) {
 function formatEvents(events) {
   if (!events || events.length === 0) return "(no new events)";
   return events.map(formatEvent).join("\n");
+}
+
+/**
+ * Render a codex_await result union: {status, text?, from_turn?, tokens?, errors?, gate_id?, action?, prompt?}.
+ * (manager.await returns the stub error until Task 3; this renders the eventual shapes.)
+ */
+function formatAwait(r) {
+  if (!r || typeof r !== "object") return "(no await result)";
+  const status = r.status ?? "unknown";
+  if (status === "gated") {
+    return `[codex_await gated] gate ${r.gate_id ?? "?"} ${r.action ?? ""}: ${r.prompt ?? ""}\n  -> codex_answer(handle="${r.handle ?? "?"}", gate_id="${r.gate_id ?? "?"}", decision="approve"|"decline") then codex_await again to collect.`;
+  }
+  if (status === "running") {
+    return `[codex_await running] the distilled turn is still in flight — call codex_await again to keep waiting.`;
+  }
+  if (status === "idle") {
+    return `[codex_await idle] no in-flight distilled turn and no finalized snapshot on this handle — use codex_poll for raw output, or codex_spawn to start a distilled turn.`;
+  }
+  // completed | completed-with-errors | connection-dead (partial snapshot)
+  const errs = r.errors && r.errors.length ? `\n[await errors] ${r.errors.join(" | ")}` : "";
+  const foot = `\n\n[codex_await] status=${status}${r.from_turn ? ` from_turn=${r.from_turn}` : ""}${r.tokens ? ` tokens=${r.tokens.total ?? "?"}/${r.tokens.context_window ?? "?"}` : ""}`;
+  return (r.text || "(codex produced no assistant message)") + errs + foot;
 }
 
 function formatEvent(e) {

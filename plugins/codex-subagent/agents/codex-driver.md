@@ -40,7 +40,8 @@ specifies and faithfully run the loop.
 >   - mcp__plugin_codex-subagent_codex__codex_stop
 >   - mcp__plugin_codex-subagent_codex__codex_list
 >   - mcp__plugin_codex-subagent_codex__codex_resume
->   - mcp__plugin_codex-subagent_codex__codex_delegate
+>   - mcp__plugin_codex-subagent_codex__codex_spawn
+>   - mcp__plugin_codex-subagent_codex__codex_await
 > ```
 >
 > **Fallback**: if a future Claude Code renames the plugin-prefix scheme (it has silently

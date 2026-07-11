@@ -4,7 +4,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This is the object the 9 codex_* tools sit on. See
+ * thread each). This is the object the 10 codex_* tools sit on. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -680,10 +680,10 @@ export class McpCodexManager {
    * codex-driver subagent's job) — this returns codex's raw final message(s) while
    * keeping the intermediate delta/reasoning/gate noise out of the caller's context.
    */
-  async delegate(opts = {}) {
+  async spawn(opts = {}) {
     const { prompt, timeout_ms, ...startOpts } = opts;
     if (!prompt || typeof prompt !== "string") {
-      throw new Error("codex_delegate: prompt is required.");
+      throw new Error("codex_spawn: prompt is required.");
     }
     const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
     // keepAlive: the blocking wait doesn't _touch, so exempt the handle from the
@@ -728,6 +728,14 @@ export class McpCodexManager {
     }
     if (errors.length && status === "completed") status = "completed-with-errors";
     return { text: messages.join("\n").trim(), thread_id: threadId, status, tokens, gates_declined: gatesDeclined, errors };
+  }
+
+  // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
+  // in-flight distilled turn. Stub until Task 3 wires the real idle-return / distillTurn
+  // race / gated / partial-on-death semantics (spec §3.2).
+  async await(handleId, attachTimeoutMs) {
+    void attachTimeoutMs;
+    throw new Error(`codex_await not yet implemented (Task 3) for handle ${handleId}`);
   }
 
   async interrupt(handleId) {
