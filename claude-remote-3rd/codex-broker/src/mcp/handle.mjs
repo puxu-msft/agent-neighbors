@@ -336,6 +336,10 @@ export class McpCodexHandle {
       this._turnStalledFlag = false;
       this.completedAt = this._now(); // stamp for the after-completion reap grace (spec §2.5)
     }
+    // Capture BEFORE finalize disarms distillTurn: only a DISTILLED turn's completion is
+    // delivered by the manager's rich frame, so only that one suppresses the generic nudge —
+    // a raw (codex_send) turn on the same handle still gets its turn-completed nudge.
+    const distilledCompletion = event.kind === EVENT.TURN_COMPLETED && this.distillTurn;
     // Distill accumulation (spec §2.1): while a distilled turn is in flight, fold
     // MESSAGE/ERROR/TOKEN_USAGE into the LIVE accumulator and finalize a snapshot on
     // TURN_COMPLETED. This is the single subscriber (folded into _onEvent beside the
@@ -355,10 +359,10 @@ export class McpCodexHandle {
     if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
       this._emitBody(this.seq, event.text);
     }
-    // turn-completed nudge: fired AFTER the buffer write, once per real completion
-    // (TURN_COMPLETED fires once per turn, so no extra debounce is needed). Suppressed for a
-    // codex_spawn handle whose manager listener pushes a richer completion frame instead.
-    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressCompletionNudge) {
+    // turn-completed nudge: fired AFTER the buffer write, once per real completion. Suppressed
+    // ONLY for the DISTILLED turn of a codex_spawn handle (the manager pushes a richer completion
+    // frame for it); a raw interleaved turn on the same handle still nudges.
+    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !(distilledCompletion && this.suppressCompletionNudge)) {
       this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
     }
   }

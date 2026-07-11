@@ -761,7 +761,12 @@ export class McpCodexManager {
     // re-fire this listener. (Task 6: dedupe + one-shot + reap via the watchdog.)
     let deathTimer = null;
     let unsubbed = false;
-    const cleanup = () => { if (!unsubbed) { unsubbed = true; unsub(); } if (deathTimer) { clearTimeout(deathTimer); deathTimer = null; } };
+    const cleanup = () => {
+      if (!unsubbed) { unsubbed = true; unsub(); }
+      if (deathTimer) { clearTimeout(deathTimer); deathTimer = null; }
+      const i = handle._bgCleanups.indexOf(cleanup); // self-remove so reused handles don't accumulate
+      if (i >= 0) handle._bgCleanups.splice(i, 1);
+    };
     const unsub = session.onEvent((e) => {
       if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === turnId)) {
         const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
@@ -771,7 +776,7 @@ export class McpCodexManager {
       }
     });
     // Death-backstop: if the turn never completes within timeout_ms (app-server death), bound it
-    // with a 2s interrupt and push a timeout frame (also (handle,turnId)-deduped).
+    // with a timeout-raced interrupt and push a timeout frame (also (handle,turnId)-deduped).
     deathTimer = setTimeout(() => {
       deathTimer = null;
       void this._spawnDeathBackstop(handleId, turnId, threadId);
@@ -797,7 +802,15 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     if (!handle || handle.closed) return;
     if (handle.session.activeTurnId == null) return; // already completed (listener fired + deduped)
-    try { await handle.interrupt(); } catch { /* dead transport — bounded by interrupt's own timeout */ }
+    // The very case this fires on (app-server death) is where session.interrupt() can HANG (the
+    // dead transport never rejects), so bound handle.interrupt() with a 2s race — the timeout frame
+    // must land regardless. handle.interrupt() also finalizes the in-flight distilled turn (partial).
+    try {
+      await Promise.race([
+        Promise.resolve(handle.interrupt()),
+        new Promise((_, reject) => { const t = setTimeout(() => reject(new Error("death-interrupt timed out")), 2000); t.unref?.(); })
+      ]);
+    } catch { /* bounded — a dead/hung transport must not stall the timeout frame */ }
     const snap = handle.snapshotOrPartial();
     this._pushCompletion(handleId, turnId, { thread_id: threadId, status: "timeout", text: snap.text, tokens: snap.tokens, errors: snap.errors });
   }
@@ -849,6 +862,9 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     if (!handle) return { ok: false, reason: "unknown-handle" };
     this.handles.delete(handleId);
+    // Drop this handle's completion-dedupe keys so the set can't grow unbounded over the server's
+    // lifetime (handle ids are monotonic + never reused, so a stopped handle's keys are dead).
+    for (const k of this._pushedCompletions) if (k.startsWith(`${handleId} `)) this._pushedCompletions.delete(k);
     const threadId = handle.threadId;
     // Skip the interrupt RPC when dead (it would hang); local cleanup only.
     await handle.stop({ interrupt: !this.connectionDead });

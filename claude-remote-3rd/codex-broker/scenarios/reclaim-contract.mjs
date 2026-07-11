@@ -177,6 +177,24 @@ async function run() {
     await mgr.stop(rr.handle);
   }
 
+  // ---- review-fix: suppressCompletionNudge is turn-scoped — a RAW codex_send turn on a spawn
+  //      handle still emits its turn-completed nudge (only the DISTILLED turn is push-silent) ----
+  {
+    const { mgr, emitFor, frames } = makeMgr();
+    const r = await mgr.spawn({ prompt: "distill" });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    await completeTurn(emit, handle, "D"); // distilled turn -> rich frame, NO generic nudge
+    const genericAfterDistill = frames.filter((f) => /reason=turn-completed/.test(f.msg)).length;
+    check("review-fix: distilled turn emits NO generic turn-completed nudge (rich frame instead)", genericAfterDistill === 0);
+    // now a RAW send turn on the same handle
+    await mgr.send(r.handle, "raw follow-up");
+    emit(...turnCompleted(handle.session.activeTurnId));
+    await settle(0);
+    check("review-fix: a RAW turn on a spawn handle DOES emit its turn-completed nudge", frames.some((f) => /reason=turn-completed/.test(f.msg)));
+    await mgr.stop(r.handle);
+  }
+
   if (failures) { console.log(`\nFAIL: ${failures} check(s)`); process.exit(1); }
   console.log("\nPASS");
 }
