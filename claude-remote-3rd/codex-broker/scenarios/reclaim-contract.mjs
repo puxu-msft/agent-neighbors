@@ -43,7 +43,7 @@ function reclaimConnector() {
 function makeMgr(opts = {}) {
   const { connectFn, clients } = reclaimConnector();
   const frames = [];
-  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, idleStaleMs: 1000, reapIdle: false, ...opts });
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, idleStaleMs: 1000, reapIdle: false, ...opts });
   mgr.notify = (msg, meta) => frames.push({ msg, meta });
   const emitFor = (handle) => {
     const tid = handle.threadId;

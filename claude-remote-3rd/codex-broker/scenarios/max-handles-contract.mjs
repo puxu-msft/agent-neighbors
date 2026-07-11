@@ -34,7 +34,7 @@ async function run() {
   // A default manager (no maxHandles override, CODEX_MAX_HANDLES unset) caps at 1024, not 8.
   if (process.env.CODEX_MAX_HANDLES == null) {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     check("a default manager's maxHandles is 1024 (not the old 8)", mgr.maxHandles === 1024);
     for (let i = 0; i < 9; i++) await mgr.start({});
     check("opening >8 handles does NOT hit the old cap of 8", mgr.handles.size === 9);

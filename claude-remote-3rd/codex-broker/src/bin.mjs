@@ -4,14 +4,17 @@
  *
  *   bun src/bin.mjs [--alias <name>] [--cwd <path>]
  *
- * Fail-fast prechecks (plan risk #2, #5, L3):
- *   - codex auth is present (else turn/start fails opaquely later)
+ * Fail-fast precheck (plan risk #5, L3):
  *   - intercom namespace is aligned (INTERCOM_PROJECT_DIR / cwd / explicit ns),
  *     else the Codex peer lands in a different keyspace than the Claude peers
  *     and messages silently never arrive.
+ *
+ * NO codex-auth precheck: configuring codex (login / model_provider / endpoint) is
+ * the operator's out-of-band job, and a `codex login status` probe is orthogonal to
+ * whether the configured endpoint works (it only reads default-openai creds from
+ * auth.json). The first real turn surfaces any authoritative error instead.
  */
 import process from "node:process";
-import { spawnSync } from "node:child_process";
 
 import { createLogger } from "../../shared/log.mjs";
 import { installLifecycle } from "../../shared/lifecycle.mjs";
@@ -31,17 +34,6 @@ function parseArgs(argv) {
     else if (a === "--help" || a === "-h") opts.help = true;
   }
   return opts;
-}
-
-function precheckAuth(logger) {
-  const res = spawnSync("codex", ["login", "status"], { encoding: "utf8" });
-  const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
-  if (res.status !== 0 || /not logged in|no credentials/i.test(out)) {
-    logger.error("codex is not authenticated — run `codex login` first", { detail: out.trim() });
-    return false;
-  }
-  logger.info("codex auth ok", { detail: out.trim().split("\n")[0] });
-  return true;
 }
 
 function precheckNamespace(cwd, logger) {
@@ -77,7 +69,6 @@ async function main() {
     process.exit(0);
   }
 
-  if (!precheckAuth(logger)) process.exit(1);
   precheckNamespace(opts.cwd, logger);
 
   const bus = new IntercomBus({ alias: opts.alias, logger });

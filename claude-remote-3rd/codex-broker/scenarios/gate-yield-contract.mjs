@@ -62,7 +62,7 @@ function fakeConnector() {
 }
 async function makeMgrRig() {
   const { connectFn, clients } = fakeConnector();
-  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
   const { handle: h } = await mgr.start({});
   const handle = mgr.handles.get(h);
   const client = clients[clients.length - 1];
@@ -76,7 +76,7 @@ async function makeMgrRig() {
 async function makeSpawnRig() {
   const { connectFn, clients } = fakeConnector();
   const frames = [];
-  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
   mgr.notify = (msg) => frames.push({ msg });
   const clientFor = (tid) => clients.find((c) => c.sent.some((s) => s.params?.threadId === tid)) ?? clients[clients.length - 1];
   return { mgr, clients, frames, clientFor };

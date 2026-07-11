@@ -4,7 +4,7 @@
  * CodexConnection over injected fake clients (so openThread/closeThread/close
  * are the real code paths) and asserts the load-bearing manager invariants at $0:
  *
- *   - codex_start lazily spawns the app-server ONCE (auth precheck first), opens
+ *   - codex_start lazily spawns the app-server ONCE, opens
  *     a task-scoped thread, returns a stable handle id
  *   - two concurrent handles are ISOLATED (no cross-handle events/gates)  [#4]
  *   - codex_stop closes ONLY that thread (closeThread) and does NOT touch the
@@ -13,11 +13,11 @@
  *   - app-server death -> connectionDead flag; send/answer/interrupt fail LOUD
  *     (never hang); poll still drains + notes death; next codex_start respawns
  *   - teardown (disconnect) reaps the app-server child (connection.close)  [#5]
- *   - auth precheck fails LOUD before any spawn
+ *   - NO auth precheck: codex_start spawns without probing codex auth/config
  *
  * Run: bun scenarios/mcp-tools-contract.mjs
  */
-import { McpCodexManager, makeAuthCheck } from "../src/mcp/manager.mjs";
+import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { codexTools } from "../src/mcp/tools.mjs";
 import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent } from "./_lib.mjs";
@@ -83,15 +83,13 @@ function delegatingConnector({ answer = "the answer", emitGate = false, emitErro
 }
 
 async function run() {
-  // ---- start: lazy single spawn + auth precheck + stable handle ----
+  // ---- start: lazy single spawn + stable handle (NO auth precheck) ----
   {
     const { connectFn, clients } = fakeConnector();
-    let authCalls = 0;
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => { authCalls++; } });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     check("no app-server spawned before first codex_start", clients.length === 0);
     const r1 = await mgr.start({});
     check("codex_start spawns exactly one app-server", clients.length === 1);
-    check("auth precheck ran before spawn", authCalls === 1);
     check("codex_start returns a stable handle id", typeof r1.handle === "string" && r1.handle.length > 0);
     const r2 = await mgr.start({});
     check("second codex_start reuses the SAME app-server child (lazy, no re-spawn)", clients.length === 1);
@@ -101,7 +99,7 @@ async function run() {
   // ---- isolation: two handles don't see each other's events/gates ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const a = await mgr.start({});
     const b = await mgr.start({});
     const client = clients[0];
@@ -119,7 +117,7 @@ async function run() {
   // ---- criterion #6: codex_stop detaches the thread; child survives; reuse ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const a = await mgr.start({});
     const client = clients[0];
     const connection = mgr.connection;
@@ -135,7 +133,7 @@ async function run() {
   // ---- death: fail LOUD (not hang) on send/answer/interrupt; poll notes it; respawn ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const a = await mgr.start({});
     clients[0].simulateExit(); // app-server child dies
     await Promise.resolve(); // let the exitPromise.then flip connectionDead
@@ -155,31 +153,28 @@ async function run() {
   // ---- teardown reaps the child (criterion #5 mechanism) ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     await mgr.start({});
     await mgr.teardown();
     check("teardown closes the app-server client (child reaped)", clients[0].closed === true);
     check("teardown clears handles", mgr.handles.size === 0);
   }
 
-  // ---- auth fails LOUD before any spawn ----
+  // ---- NO auth precheck: codex_start spawns regardless of codex auth/config ----
   {
+    // The manager no longer probes `codex login`; configuring codex is the operator's
+    // out-of-band job and any real error surfaces from codex itself on the first turn.
+    // So codex_start proceeds to spawn even when auth would (previously) have failed.
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({
-      cwd: "/repo",
-      connectFn,
-      authCheck: () => { throw new Error("codex is not authenticated — run `codex login` first."); }
-    });
-    let msg = "";
-    try { await mgr.start({}); } catch (e) { msg = String(e.message); }
-    check("unauth codex_start fails loud with a clear message", /not authenticated|codex login/i.test(msg));
-    check("unauth codex_start spawns nothing", clients.length === 0);
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
+    const r = await mgr.start({});
+    check("codex_start spawns without any auth precheck", clients.length === 1 && typeof r.handle === "string");
   }
 
   // ---- codex_list: enumerate handles with gate-first status (observability / abort recovery) ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const idle = await mgr.start({ label: "idle-one" });        // thr_1, no turn
     const running = await mgr.start({ label: "running-one" });  // thr_2
     await mgr.send(running.handle, "go");                       // running: activeTurnId set
@@ -200,7 +195,7 @@ async function run() {
   //       gate-yield-contract. Here: the manager-tier smoke that spawn no longer blocks/returns text/stops.)
   {
     const { connectFn } = delegatingConnector({ answer: "42 is the answer" });
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const r = await mgr.spawn({ prompt: "what is the answer" });
     check("codex_spawn returns status running (async, never blocks)", r.status === "running" && typeof r.handle === "string");
     check("codex_spawn does NOT return text and does NOT stop the handle (not one-shot)", r.text === undefined && mgr.handles.size === 1);
@@ -212,7 +207,7 @@ async function run() {
   {
     // codex emits an error mid-turn -> surfaced (not swallowed) in the distilled snapshot.
     const { connectFn } = delegatingConnector({ answer: "ok", emitError: true });
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const r = await mgr.spawn({ prompt: "risky" });
     await new Promise((res) => setTimeout(res, 0));
     const collected = await mgr.await(r.handle, 100);
@@ -222,7 +217,7 @@ async function run() {
   }
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     let missing = false;
     try { await mgr.spawn({}); } catch { missing = true; }
     check("codex_spawn requires a prompt", missing);
@@ -231,7 +226,7 @@ async function run() {
   // ---- codex_resume: durable reattach by thread_id + double-attach guard (S1-4) ----
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const r = await mgr.resume({ thread_id: "thr_persisted", label: "resumed" });
     check("codex_resume attaches a persisted thread as a handle", r.handle === "resumed" && r.thread_id === "thr_persisted");
     check("resumed thread is registered on the connection", mgr.connection.getSession("thr_persisted") != null);
@@ -247,7 +242,7 @@ async function run() {
   // ---- codex_start capability surface: sandbox wire fix + identity + thread_options + merged validation ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     // S0-1: sandbox goes on the wire as `sandbox` (SandboxMode enum), NOT `sandboxPolicy`.
     await mgr.start({ sandbox: "read-only" });
     const p1 = lastSent(clients[0], METHOD.THREAD_START).params;
@@ -278,7 +273,7 @@ async function run() {
   // ---- client-supplied handle label (predictable id for abort recovery / re-dispatch) ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const r = await mgr.start({ label: "my-task" });
     check("labeled start returns the client label as the handle id", r.handle === "my-task");
     check("labeled handle is drivable by its label", mgr.handles.has("my-task"));
@@ -296,7 +291,7 @@ async function run() {
     check("an unlabeled start still auto-mints codex_N", /^codex_\d+$/.test(auto.handle));
     // auto-mint must SKIP a client label that collides with the codex_N pattern
     const mgr2Ctx = fakeConnector();
-    const mgr2 = new McpCodexManager({ cwd: "/repo", connectFn: mgr2Ctx.connectFn, authCheck: () => {} });
+    const mgr2 = new McpCodexManager({ cwd: "/repo", connectFn: mgr2Ctx.connectFn });
     await mgr2.start({ label: "codex_1" });        // squat the first auto id
     const skipped = await mgr2.start({});           // auto-mint must skip codex_1
     check("auto-mint skips a client label that took the codex_N slot", skipped.handle === "codex_2");
@@ -305,7 +300,7 @@ async function run() {
   // ---- idle-GC reap (opt-in, keepAlive-exempt — S0-6) ----
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, reapIdle: true, idleStaleMs: 1000 });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, reapIdle: true, idleStaleMs: 1000 });
     const keep = await mgr.start({ label: "keep", keep_alive: true });
     const drop = await mgr.start({ label: "drop" });
     check("keep_alive flows to the handle", mgr.handles.get(keep.handle).keepAlive === true);
@@ -318,47 +313,17 @@ async function run() {
   {
     // reap OFF (default) — an idle handle is NOT auto-stopped.
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, idleStaleMs: 1000 });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, idleStaleMs: 1000 });
     await mgr.start({ label: "keep-default" });
     mgr._watchdogTick(Date.now() + 60_000);
     await new Promise((r) => setTimeout(r, 0));
     check("idle-reap OFF by default — idle handle survives (notice-only)", mgr.handles.has("keep-default"));
   }
 
-  // ---- makeAuthCheck: success-only TTL cache + codex-not-on-PATH (review P6) ----
-  {
-    // TTL: a success is cached; a reconnect within the window does NOT re-spawn.
-    let spawnCalls = 0;
-    const clock = { t: 0 };
-    const okSpawn = () => { spawnCalls++; return { status: 0, stdout: "Logged in" }; };
-    const authOk = makeAuthCheck({ spawn: okSpawn, now: () => clock.t, ttlMs: 1000 });
-    authOk();
-    authOk(); // within TTL
-    check("auth TTL: a cached success skips the re-spawn", spawnCalls === 1);
-    clock.t += 1500; // past TTL
-    authOk();
-    check("auth TTL: past the window it re-checks", spawnCalls === 2);
-
-    // ENOENT: codex not on PATH -> a clear PATH error, NOT the misleading "not authenticated".
-    const enoentSpawn = () => ({ error: { code: "ENOENT" }, status: null });
-    const authPath = makeAuthCheck({ spawn: enoentSpawn, now: () => 0 });
-    let pathMsg = "";
-    try { authPath(); } catch (e) { pathMsg = String(e.message); }
-    check("auth ENOENT: reports codex-not-on-PATH (not 'not authenticated')", /not found on PATH/i.test(pathMsg) && !/not authenticated/i.test(pathMsg));
-
-    // Failure is NEVER cached: a `codex login` between calls must take effect immediately.
-    let failSpawns = 0;
-    const failSpawn = () => { failSpawns++; return { status: 1, stdout: "not logged in" }; };
-    const authFail = makeAuthCheck({ spawn: failSpawn, now: () => 0, ttlMs: 10_000 });
-    try { authFail(); } catch { /* expected */ }
-    try { authFail(); } catch { /* expected */ }
-    check("auth failure is never cached (re-spawns every call until login succeeds)", failSpawns === 2);
-  }
-
   // ---- watchdog: _watchdogTick is a NO-OP on a dead connection (would-hang RPC skipped) ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const a = await mgr.start({});
     let ticks = 0;
     mgr.handles.get(a.handle).watchdogTick = () => { ticks++; }; // spy
@@ -373,7 +338,7 @@ async function run() {
   // ---- push per-handle opt-in: schema exposure (M-1) + manager passthrough (nullish-safe) ----
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
     const startTool = tools.find((t) => t.name === "codex_start");
     const resumeTool = tools.find((t) => t.name === "codex_resume");
@@ -406,7 +371,7 @@ async function run() {
   // ---- tools.mjs: 10 tools registered; a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
     check("exactly the 10 codex_* tools are exposed", names.join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop");

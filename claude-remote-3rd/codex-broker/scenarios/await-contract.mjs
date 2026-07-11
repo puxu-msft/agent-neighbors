@@ -43,7 +43,7 @@ function fakeConnector() {
 
 async function makeMgrHandle() {
   const { connectFn, clients } = fakeConnector();
-  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
   const { handle: h } = await mgr.start({});
   const handle = mgr.handles.get(h);
   const client = clients[clients.length - 1];

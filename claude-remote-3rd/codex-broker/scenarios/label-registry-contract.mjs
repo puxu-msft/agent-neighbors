@@ -62,7 +62,7 @@ function fakeConnector({ rejectResume = new Set(), idPrefix = "thr" } = {}) {
 
 function mgr(dir, sid, extra = {}) {
   const { connectFn } = fakeConnector(extra.connector ?? {});
-  return new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, dataDir: dir, sid, ...extra.opts });
+  return new McpCodexManager({ cwd: "/repo", connectFn, dataDir: dir, sid, ...extra.opts });
 }
 
 function regFile(dir, sid) {
@@ -96,7 +96,7 @@ async function run() {
         // A fresh manager (new session/restart) sharing the SAME sid + dataDir
         // loads the registry from file in its constructor.
         const { connectFn, clients } = fakeConnector();
-        const m2 = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, dataDir: dir2, sid: "sidR" });
+        const m2 = new McpCodexManager({ cwd: "/repo", connectFn, dataDir: dir2, sid: "sidR" });
         const r = await m2.resume({ label: "resume-me" });
         const sent = lastSent(clients[0], METHOD.THREAD_RESUME);
         check("resume-by-label issues thread/resume with the registry's thread_id",
@@ -144,7 +144,7 @@ async function run() {
           /ambiguous across 2 distinct threads/i.test(msg) && /owner_sid/.test(msg));
         // owner_sid disambiguates
         const { connectFn, clients } = fakeConnector();
-        const m2 = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, dataDir: dir4, sid: "reader2" });
+        const m2 = new McpCodexManager({ cwd: "/repo", connectFn, dataDir: dir4, sid: "reader2" });
         const expected = readReg(dir4, "a1")["amb"].thread_id;
         await m2.resume({ label: "amb", owner_sid: "a1" });
         check("owner_sid narrows an ambiguous label to that sid's thread_id",
@@ -170,7 +170,7 @@ async function run() {
         // sid "hop" resumes by label -> resolves to origin's thread, then writes the
         // SAME thread_id back into its OWN file: now 2 files reference one thread.
         const { connectFn: cfHop } = fakeConnector();
-        const hop = new McpCodexManager({ cwd: "/repo", connectFn: cfHop, authCheck: () => {}, dataDir: dir4b, sid: "hop" });
+        const hop = new McpCodexManager({ cwd: "/repo", connectFn: cfHop, dataDir: dir4b, sid: "hop" });
         await hop.resume({ label: "shared" });
         const regOrigin = readReg(dir4b, "origin");
         const regHop = readReg(dir4b, "hop");
@@ -179,7 +179,7 @@ async function run() {
         // a THIRD session bare-label resumes: 2 hits, ONE distinct thread -> resolves,
         // no false ambiguity (this is exactly the "2 hops and bare label dies" bug).
         const { connectFn, clients } = fakeConnector();
-        const reader = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, dataDir: dir4b, sid: "reader3" });
+        const reader = new McpCodexManager({ cwd: "/repo", connectFn, dataDir: dir4b, sid: "reader3" });
         let msg = "";
         let resolved = false;
         try { await reader.resume({ label: "shared" }); resolved = true; } catch (e) { msg = String(e.message); }
@@ -239,7 +239,7 @@ async function run() {
         const seed = mgr(dir7, "owner");
         const started = await seed.start({ label: "stale-own" });
         const { connectFn } = fakeConnector({ rejectResume: new Set([started.thread_id]) });
-        const owner2 = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {}, dataDir: dir7, sid: "owner" });
+        const owner2 = new McpCodexManager({ cwd: "/repo", connectFn, dataDir: dir7, sid: "owner" });
         let failed = false;
         try { await owner2.resume({ label: "stale-own" }); } catch { failed = true; }
         check("own-sid resume-miss surfaces the failure loudly", failed);
@@ -251,7 +251,7 @@ async function run() {
         const other = mgr(dir7, "other");
         const otherStarted = await other.start({ label: "stale-cross" });
         const { connectFn: cf2 } = fakeConnector({ rejectResume: new Set([otherStarted.thread_id]) });
-        const reader = new McpCodexManager({ cwd: "/repo", connectFn: cf2, authCheck: () => {}, dataDir: dir7, sid: "reader" });
+        const reader = new McpCodexManager({ cwd: "/repo", connectFn: cf2, dataDir: dir7, sid: "reader" });
         let xfailed = false;
         try { await reader.resume({ label: "stale-cross" }); } catch { xfailed = true; }
         check("cross-sid resume-miss surfaces the failure loudly", xfailed);
@@ -271,15 +271,15 @@ async function run() {
         // id prefixes => genuinely different threads, so without the age-cap the scan
         // WOULD be ambiguous (2 distinct threads) — the age-cap is what disambiguates.
         const { connectFn: cfOld } = fakeConnector({ idPrefix: "thrOld" });
-        const mOld = new McpCodexManager({ cwd: "/repo", connectFn: cfOld, authCheck: () => {}, dataDir: dir8, sid: "old", now: () => 1000 });
+        const mOld = new McpCodexManager({ cwd: "/repo", connectFn: cfOld, dataDir: dir8, sid: "old", now: () => 1000 });
         await mOld.start({ label: "aged" });
         const { connectFn: cfFresh } = fakeConnector({ idPrefix: "thrFresh" });
-        const mFresh = new McpCodexManager({ cwd: "/repo", connectFn: cfFresh, authCheck: () => {}, dataDir: dir8, sid: "fresh", now: () => 1_000_000_000 });
+        const mFresh = new McpCodexManager({ cwd: "/repo", connectFn: cfFresh, dataDir: dir8, sid: "fresh", now: () => 1_000_000_000 });
         const freshStarted = await mFresh.start({ label: "aged" });
         // scanning session: now=1e9, ageCap=1e6 -> old (age ~1e9) skipped, fresh kept.
         const { connectFn, clients } = fakeConnector();
         const scan = new McpCodexManager({
-          cwd: "/repo", connectFn, authCheck: () => {}, dataDir: dir8, sid: "scan",
+          cwd: "/repo", connectFn, dataDir: dir8, sid: "scan",
           now: () => 1_000_000_000, registryAgeCapMs: 1_000_000
         });
         await scan.resume({ label: "aged" }); // would be ambiguous if age-cap didn't skip the old one

@@ -16,7 +16,6 @@
  * the client's exitPromise and guard every RPC-issuing tool at the boundary —
  * never relying on transport rejection.
  */
-import { spawnSync } from "node:child_process";
 import { writeFileSync, rmSync, readFileSync, renameSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
@@ -278,53 +277,29 @@ export class ThreadRegistry {
   }
 }
 
-/**
- * Build the default auth precheck — the ratified bin.mjs precedent, hardened with:
- *   - a short SUCCESS-only TTL cache (review P6): skip the spawnSync on a reconnect
- *     within the window (a dead-connection reset re-runs _ensureConnection). Only
- *     success is cached; a failure is never cached, so `codex login` then retry works.
- *   - an explicit codex-not-on-PATH error (review P6, corrected): spawnSync returns
- *     res.error.code === "ENOENT" with res.status null(node)/undefined(bun) when the
- *     codex binary is absent — the old `res.status !== 0` mis-reported that as "not
- *     authenticated". Distinguish it so the operator fixes PATH, not login.
- * `spawn`/`now`/`ttlMs` are injectable for $0 testing.
- */
-export function makeAuthCheck({ spawn = spawnSync, now = () => Date.now(), ttlMs = envPosInt("CODEX_AUTH_TTL_MS", 60_000) } = {}) {
-  let okUntil = 0;
-  return function authCheck() {
-    if (now() < okUntil) return; // cached success within TTL — skip the spawn
-    const res = spawn("codex", ["login", "status"], { encoding: "utf8" });
-    if (res.error?.code === "ENOENT") {
-      throw new Error("codex CLI not found on PATH — install codex (or fix PATH) first.");
-    }
-    const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
-    if (res.status !== 0 || /not logged in|no credentials/i.test(out)) {
-      throw new Error(`codex is not authenticated — run \`codex login\` first.${out.trim() ? `\n${out.trim()}` : ""}`);
-    }
-    okUntil = now() + ttlMs; // cache success only
-  };
-}
-
-/**
- * Default auth precheck — a CLI check independent of the app-server initialize
- * handshake; catches unauth loudly BEFORE spawning (no billed turn). Runs against
- * the ambient CODEX_HOME (project convention: not reset per session — plan §1b),
- * the same home the child will use.
- */
-const defaultAuthCheck = makeAuthCheck();
+// NO auth precheck by design. Configuring codex (login, CODEX_HOME, model_provider /
+// endpoint, API key) is the operator's job, done OUT OF BAND — this plugin never
+// probes or gates it. A `codex login status` check would be actively misleading: it
+// only reports whether default openai/chatgpt credentials sit in auth.json, which is
+// ORTHOGONAL to whether the configured model_provider endpoint actually works. It
+// false-FAILS an env_key-only custom provider (no auth.json) and false-PASSES a dead
+// endpoint. The authoritative error can only come from codex itself on the first real
+// request, which IS bound to the real endpoint; if the request can't go out it simply
+// fails then. A spawned-but-wedged app-server is already bounded by the transport's
+// initialize timeout (see transport.mjs), so dropping the precheck never hangs boot.
+// (This reverses the review-P6 precheck; rationale recorded in ADR-034's dated note.)
 
 export class McpCodexManager {
   /**
-   * @param {object} [opts]  { cwd, logger, connectFn, authCheck, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
-   *   connectFn/authCheck are injectable for $0 testing. The durable label->thread
+   * @param {object} [opts]  { cwd, logger, connectFn, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
+   *   connectFn is injectable for $0 testing. The durable label->thread
    *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
    *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, authCheck = defaultAuthCheck, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushNudges = DEFAULT_PUSH_NUDGES, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, pushFilter = DEFAULT_PUSH_FILTER, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushNudges = DEFAULT_PUSH_NUDGES, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, pushFilter = DEFAULT_PUSH_FILTER, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
-    this.authCheck = authCheck;
     this.gateTimeoutMs = gateTimeoutMs;
     this.maxHandles = maxHandles;
     this.stalePollMs = stalePollMs;
@@ -369,7 +344,9 @@ export class McpCodexManager {
     // A dead connection means "respawn on next codex_start": tear down + reset.
     if (this.connectionDead) await this._resetDead();
     if (this.connection) return this.connection;
-    this.authCheck(); // fail loud BEFORE spawning
+    // No auth precheck — codex config is the operator's out-of-band job; the first
+    // real request surfaces any real error (see the note above this class). Spawn
+    // directly; a wedged child is bounded by the transport's initialize timeout.
     // detached: the MCP face spawns one app-server per session and owns its whole
     // teardown, so put it in its own process group — connection.close() then reaps
     // the group (incl. grandchildren) via kill(-pid) (review P1).

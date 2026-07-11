@@ -46,7 +46,7 @@ function manualConnector() {
 function makeMgr() {
   const { connectFn, clients } = manualConnector();
   const frames = [];
-  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
   mgr.notify = (msg, meta) => frames.push({ msg, meta }); // capture push frames
   const emitFor = (handle) => {
     const tid = handle.threadId;

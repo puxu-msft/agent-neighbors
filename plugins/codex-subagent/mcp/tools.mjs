@@ -24,7 +24,7 @@ export function codexTools(manager) {
     {
       name: "codex_start",
       description:
-        "Open a private, task-scoped codex subagent (a thread on this session's codex app-server; spawned lazily on the first call). Returns a handle you drive with codex_send/poll/answer/interrupt/stop. Requires `codex login`.",
+        "Open a private, task-scoped codex subagent (a thread on this session's codex app-server; spawned lazily on the first call). Returns a handle you drive with codex_send/poll/answer/interrupt/stop. Codex must be configured/usable out of band (login or a working model_provider); the plugin does not check — a misconfigured codex surfaces its own error on the first turn.",
       params: {
         cwd: STR("Working directory for the codex worker (defaults to the session cwd)."),
         model: STR("Optional model override."),
