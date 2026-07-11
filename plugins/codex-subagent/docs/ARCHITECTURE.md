@@ -31,7 +31,7 @@
 **三张 additive 委派面**(同一后端按需选面):
 1. **交互式直驱**(默认):主会话逐轮 `codex_send`/`codex_poll`,mid-flight steer、结构化答 gate。脏输出进主上下文。
 2. **`codex-driver` 子代理**([`agents/codex-driver.md`](../agents/codex-driver.md)):薄操作员,内部跑完整循环、只回蒸馏结论——买**上下文隔离**。worker 灵魂由派发经 `base_instructions`/`personality`/`permissions` 透传(L2),不烤进 driver。
-3. **`codex_delegate` 工具**:最轻,server 侧阻塞、只回终帖、无需 Claude 子代理。
+3. **`codex_delegate` 工具**:最轻,server 侧阻塞、只回终帖、无需 Claude 子代理。auto-decline gates 到安全默认(建议配 `approval_policy=never` 预授权)、由显式 `timeout_ms` 有界(app-server-death backstop)。decline 时**清该 handle 的 gate map**(no ghost gate → 看门狗不会自 interrupt)、并**surface codex 错误而非吞掉**。
 
 > **消费侧使用纪律**(怎么选面 / 怎么驱动 / 别踩哪些坑)见 skill [`driving-codex-subagent`](../skills/driving-codex-subagent/SKILL.md)——本节答「有哪些面」,skill 答「按『隔离 × 是否需要 live 操控』二维怎么选、直驱 poll 循环的 drain 坑、handle 计费/收尾、approval 安全」。
 
@@ -60,7 +60,8 @@
 
 - **无孤儿拆除:** app-server `detached` 进程组 + `kill(-pid)` 整组回收(含孙进程);`_exit-on-disconnect`(stdin end/close/error + transport onclose)+ SIGTERM/SIGINT/beforeExit 三重兜底;SIGKILL 窗口靠 `${CLAUDE_PLUGIN_DATA}/app-server-<sid>.pid` + SessionStart `sweep-orphans`(host 死 + `/proc` 验明是 codex → 组杀)。
 - **死连接:** transport 不拒 post-death 调用,故 manager 同步置 `connectionDead` 标志 + 每个发 RPC 工具边界 `_live()` 守卫;新 `codex_start` 重开。
-- **stale-handle 看门狗:** 四层策略(open gate 无人照看→安全默认 decline;runaway 长 turn→有界 interrupt;短 turn/attended→只提示),`keepAlive` 豁免;liveness=任何工具交互。
+- **auth precheck seam:** spawn app-server 前 precheck `codex login`。`makeAuthCheck` 缓存**成功**的 `codex login status` 一个短 TTL(`CODEX_AUTH_TTL_MS`,内部 env,默认 60s)——reconnect 不重复 `spawnSync`;**失败从不缓存**(故 `codex login` 后 retry 立即生效)。codex 二进制不在 PATH(ENOENT)时抛清晰的 "not found on PATH" 错误,而非误导性的 "not authenticated"。
+- **stale-handle 看门狗:** manager 跑一个 `unref()`'d 的定时 interval(`CODEX_WATCHDOG_INTERVAL_MS`,内部旋钮;`connectionDead` 时跳过),驱动每 handle 的四层策略——open gate + 无人照看→拒掉 held gates(安全默认 decline,独立于 `activeTurnId`)+ interrupt;running + 无人照看 + **长** turn→interrupt(runaway/wedged 上界);running + 无人照看 + 短 turn→只 notice(健康 turn 自完成,不丢 billed 成果);running + **有人照看** + 长 turn→只 `turn-stalled` 提示。**liveness = 任何工具交互**(poll/send/answer/interrupt,非仅 poll,故只 steer 的活跃 driver 不被误 reap)。interrupt **有界**(2s 竞态,死 transport 不能挂住它)且**仅成功才 debounce**——失败的 interrupt 下 tick 重试、绝不因此解除看门狗。`turn-stalled` **仅按 `turnStartedAt` 判**(绝不用 `isRunning`——它 eager 置位会误触发)。`keepAlive` 豁免 runaway-interrupt + idle-reap;`STALE_HANDLE_MS`/`TURN_STALLED_MS` 是 userConfig,interval 保持内部。
 - **durable label→thread registry:** `codex_resume(label)` 按 caller 自定 label 重挂,免记 thread_id,跨 app-server 重启 / 跨会话续命。
   - **per-sid 文件:** 每会话只写自己的 `${CLAUDE_PLUGIN_DATA}/codex-thread-registry-<sid>.json`(内存 Map 权威 + 整表 temp+rename 原子写)→ 零跨进程写竞争、无锁、免 stranding。
   - **解析:** 只给 label → 先查本 sid,未命中扫所有 `codex-thread-registry-*.json`(过 age-cap);多个**不同** thread_id 命中 → 报歧义错(caller 用 thread_id/owner_sid 消歧),绝不静默串线程;同一 thread 多引用不算歧义。
@@ -68,7 +69,7 @@
 
 ## 6. 配置(userConfig,经 [`.mcp.json`](../.mcp.json) 作 env 传给 server)
 
-`RUNTIME`(bun|node)、`MAX_HANDLES`(8)、`GATE_TIMEOUT_MS`(30min)、`MAX_BUFFERED`(1000)、`STALE_HANDLE_MS`/`TURN_STALLED_MS`(看门狗)、`IDLE_STALE_MS`(60min)+ `IDLE_REAP`(默认关)、`PUSH_NUDGES`(默认 on)、`PUSH_BODY`(push 是否带正文,默认 on)、`PUSH_BODY_MAX`(正文截断字节,默认 2048)。push 的默认过滤 `push_filter=tagged`(per-handle,`codex_start`/`codex_resume` 覆盖)。
+`RUNTIME`(bun|node)、`MAX_HANDLES`(8)、`GATE_TIMEOUT_MS`(30min)、`MAX_BUFFERED`(1000)、`STALE_HANDLE_MS`/`TURN_STALLED_MS`(看门狗)、`IDLE_STALE_MS`(60min)+ `IDLE_REAP`(默认关)、`PUSH_NUDGES`(默认 on)、`PUSH_BODY`(push 是否带正文,默认 on)、`PUSH_BODY_MAX`(正文截断字节,默认 2048)。push 的默认过滤 `push_filter=tagged`(per-handle,`codex_start`/`codex_resume` 覆盖)。`codex_poll` 在未投递 backlog 越过 `MAX_BUFFERED` 的 **90%** 时给 `near-cap` 事前提示(先于 ring buffer drop-oldest 丢弃)。另有两个内部 env(非 userConfig):`CODEX_WATCHDOG_INTERVAL_MS`(看门狗扫描节律,默认 60s)、`CODEX_AUTH_TTL_MS`(auth precheck 成功缓存 TTL,默认 60s)。
 
 ## 7. Vendored — 源在 codex-broker,勿在此改
 
