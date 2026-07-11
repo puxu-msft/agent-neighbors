@@ -24,7 +24,7 @@
 1. 把工具面**显式分两层**:低层原语(`ll_*`,完整内部参数面)+ 高层编排(裸名,精简参数面)。
 2. **正交化**:移除低层的 `distill` 概念;`codex_await` 泛化为「等任意 turn 出结论」;`spawn` 降格为低层原语的预设组合糖。
 3. **双层 ring filter**:入口(ingest)决定什么写进 ring,出口(consume)决定每次读出什么;拓宽归一化,让 codex 富内容(reasoning/tool/plan)可被纳入与读取。
-4. **默认行为 = 现状**(向后兼容语义,不含工具改名)。
+4. **一套符合直觉的默认配置**:结果导向、深挖 opt-in。**不追求向后兼容**——这是破坏性重构,默认值按「什么最符合委派直觉」重新设,而非还原现状。
 
 **非目标(YAGNI):**
 - delta 流(`*/textDelta`、`*/outputDelta`,逐 token)纳入 ring —— 明确不做,只处理完成态 `item/completed`。
@@ -80,13 +80,13 @@
 - `gate` — requires-action 审批门(本就走 gate map、不经 ring,任何 filter 都碰不到)
 - `error` — 错误(绝不静默吞,`never-swallow-errors`)
 
-**可选类别:**
-- `lifecycle` — turn-started/completed、token-usage、compacted(**默认开**:保持现状 poll 输出;await 判完成、watchdog 计时走 `_onEvent` 独立路径,不受 filter 影响)
-- `reasoning` — 推理/思考(**默认关**)
-- `command` — 命令执行轨迹(**默认关**)
-- `file-change` — 文件改动轨迹(**默认关**)
-- `mcp-tool` — MCP 工具调用轨迹(**默认关**)
-- `plan` — 计划更新(**默认关**)
+**可选类别(双层 filter 控制开关,默认全部关):**
+- `lifecycle` — turn-started/completed、token-usage、compacted(默认关;注意 await 判完成、watchdog 计时走 `_onEvent` 独立路径,**不受 filter 影响**——关掉它只是不读出/不写 ring,内部追踪照常)
+- `reasoning` — 推理/思考
+- `command` — 命令执行轨迹
+- `file-change` — 文件改动轨迹
+- `mcp-tool` — MCP 工具调用轨迹
+- `plan` — 计划更新
 
 **交互/通知二分(重要正交性):** 所有可选类别都是**纯通知**(单向、不需回复)。一切**要求交互**的都收敛在强制 `gate` 类别(codex 的 server request:command-approval / file-change-approval / permissions / user-input / mcp-elicitation)。**同一底层动作有两条独立 wire 消息**:通知帧 `item/completed`(轨迹,走 `normalizeNotification`)与审批请求帧 `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`(gate,走 `classifyServerRequest`→gate map)。「做了什么」(command/file-change 通知)与「准不准做」(gate)因此解耦——关掉 `command` 出口 filter 只是不看命令播报,该命令的审批门照样从强制 `gate` 送达。故双层 filter 作用域被干净限制在"只读通知面",**不可能影响交互正确性**。
 
@@ -108,9 +108,8 @@
 
 - 参数:`ll_poll` / `ll_await` / `spawn` / `await` 的 `categories`(每次调用)。
 - 语义:本次**读出**哪些可选类别。ring 里有的按调用意图裁剪。
-- 默认(不传 `categories`):`["lifecycle"]` —— 即读出核心 + lifecycle,**等于现状 poll 输出**,富类别不读。
-- `categories=[]`:仅强制核心(连 lifecycle 都不读)。
-- `categories=["reasoning","command"]`:核心 + 这两类(**替换语义,非叠加**:lifecycle 需显式列入才读;要 reasoning+lifecycle 须传 `["lifecycle","reasoning"]`)。此 footgun 须在工具描述里显著标注。
+- **默认(不传 `categories`)= `[]` = 仅强制核心 `message + gate + error`**。直觉依据:委派 codex ≈ 派 subagent,默认拿「结论 / 审批门 / 错误」即可;turn 边界、token、推理、工具轨迹都是过程信号,想深挖再显式开。
+- `categories=["reasoning","command"]`:核心 + 这两类(**替换语义,非叠加**:要连 turn 边界一起看须传 `["lifecycle","reasoning","command"]`)。此 footgun 须在工具描述里显著标注。
 - 强制核心永远读出,不受此参数影响。
 
 ### 4.4 与既有 push 机制的接缝(读 / 推 两轴解耦)
@@ -166,10 +165,12 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 
 **分类维度(M5,实现契约):** 现状 reasoning/command/fileChange/mcpToolCall 全塌成单一 `EVENT.ITEM` + `itemType`(events.mjs:68),而 ring 的 `BUFFERED_KINDS` 按 `EVENT.*` kind 键控。两层 filter 的类别判定**统一按 `category` 字段**(而非 EVENT.kind):归一化时给每个纳入 ring 的事件打一个稳定 `category` 标签,ring 事件、poll、filter 全链路读同一个 `category` 字段。`message`/`error` 保留各自 EVENT.kind 且映射到强制 category;lifecycle 类(turn-started/completed/token-usage/compacted)映射到 `lifecycle` category。**禁止**给每个富类别新增 EVENT.kind(避免 BUFFERED_KINDS 与 category 两套分类漂移)——单一 `category` 维度是唯一分类真源。
 
-## 7. 兼容性 / 迁移
+## 7. 迁移 / 破坏性变更
 
-- **默认语义向后兼容**:出口默认 `["lifecycle"]` → poll/await 默认输出 = 现状(message + lifecycle + error + gate)。入口默认全收,不改变可观测行为(只是 ring 里多了备用富数据)。
-- **工具改名是破坏性的**:所有 `codex_*` 名 → 高层裸名(`spawn`/`await`)/ 低层 `ll_*`,**无 alias**(用户决定)。**工具总数 10 → 11**(9 个 `ll_*` + `spawn` + `await`)。
+这是一次**破坏性重构,不提供向后兼容**(用户决定)。
+
+- **默认输出变了**:出口默认 `[]` → poll/await 默认只给 `message + gate + error`。相比旧 `codex_poll`(给 turn 边界 + token + message),默认更精简;想要旧那种全量过程视图须显式传 `categories`。这是有意的直觉化,不是回归。
+- **工具改名**:所有 `codex_*` 名 → 高层裸名(`spawn`/`await`)/ 低层 `ll_*`,**无 alias**。**工具总数 10 → 11**(9 个 `ll_*` + `spawn` + `await`)。
 - **`await` 语义变更需同步文档**:`await` 现在阻塞等 raw(`ll_send`)turn(旧:只收 spawn 结论)。除机械改名外,`codex-driver.md` / `driving-codex-subagent/SKILL.md` 里「await 只收 spawn 结论」的**叙述语义**也要改。
 
 ### 7.1 改名影响面完整清单(sweep 必须覆盖;用 `rg -uu` 或 `grep -a`——本仓库 grep 是 ugrep -I 包装会跳过含 NUL 的文件如 manager.mjs,见 [[grep-wrapper-skips-binaryish-files]])
@@ -203,7 +204,7 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 ## 8. 测试策略
 
 - **归一化单元测试**:各 `item.type` → 正确 `category` 标签 + payload 提取(按 §6 实际字段:reasoning 的 summary/content 数组、file-change 的 changes[].path、command 的 command 串);delta 被丢弃。
-- **双层 filter 测试**:入口 filter 决定 ring 内容(未纳入的永不可 poll);出口 filter 裁剪读出(替换非叠加语义);强制核心两层恒通过;默认值 = 现状输出。
+- **双层 filter 测试**:入口 filter 决定 ring 内容(未纳入的永不可 poll);出口 filter 裁剪读出(替换非叠加语义);强制核心两层恒通过;默认 `[]` → 只出 message+gate+error。
 - **顺序不变量测试(M1)**:关掉 `lifecycle` 入口类别时,`turnStartedAt`/`completedAt` 仍更新(watchdog 计时/reap 判据不受影响);gate 与累积器 finalize 不被入口 filter 提前吞。
 - **await 泛化测试**:await 阻塞等 raw(send)turn 完成;空闲返回 snapshot/idle;多 turn 累积器每轮在 TURN_STARTED 重置;**防丢边**(§5.2):TURN_COMPLETED 恰在监听器注册前触发时 await 立即返回 completed 而非空等。
 - **双推回归(B1/§5.1.3)**:spawn turn 完成时只推 rich 完成帧,**不**同时推通用 turn-completed nudge;raw send turn 仍照常 nudge。
@@ -218,4 +219,4 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 - **富类别真机 payload 形态**:`item/completed` 的 reasoning/command/fileChange/mcpToolCall 在真 codex 下的确切字段结构需 billed 探(`.generated/` TS 类型给出静态形状,真机核实提取逻辑)。
 - **改名影响面广**:破坏性改名 + 无 alias,sweep 遗漏会导致文档/skill 引用失效;须 `intercom-sweep` 全类型 grep 收尾。
 - **ring 内存**:入口默认全收使 ring 承载更多完成态事件(仍粗粒度、`MAX_BUFFERED` 上限保护);delta 已排除,量可控。
-- **lifecycle 默认开的边界**:token-usage 较频,默认读出保持现状但可能被视为噪音;消费者可 `categories=[]` 关掉。
+- **默认精简 vs 可发现性**:出口默认 `[]`(仅 message+gate+error)最符合委派直觉,但富数据默认不可见,依赖工具描述把可选类别讲清楚,否则消费者可能不知道能开 reasoning/command 深挖。缓解:工具描述显著列出可选类别 + footgun(替换非叠加)标注。
