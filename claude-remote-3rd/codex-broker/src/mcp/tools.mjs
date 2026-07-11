@@ -279,8 +279,6 @@ function formatEvent(e) {
       return `[near-cap] output backlog ${e.backlog}/${e.cap} — poll more often, or older events will start dropping`;
     case "stale": {
       const mins = (ms) => (ms == null ? "?" : Math.round(ms / 60000));
-      if (e.reason === "gate")
-        return `[stale] no poll for ~${mins(e.idle_ms)}m with a gate open — auto-declined it and interrupted the turn. An un-stopped handle keeps billing; codex_stop when done.`;
       if (e.reason === "runaway")
         return `[stale] no poll for ~${mins(e.idle_ms)}m on a turn running ~${mins(e.turn_ms)}m — interrupted it (unattended upper bound). codex_send to continue or codex_stop.`;
       if (e.reason === "idle")

@@ -358,6 +358,19 @@ export class CodexSession {
     this.gates.delete(gateId);
   }
 
+  /**
+   * Pin a held gate: cancel its self-default timer so it NEVER auto-resolves to the safe
+   * default — the MCP face surfaces it to Claude/user for an explicit codex_answer instead
+   * (gate-yield, spec §2.4). Idempotent; leaves the gate held (resolveGate still answers it).
+   */
+  pinGate(gateId) {
+    const gate = this.gates.get(gateId);
+    if (gate?.timer) {
+      clearTimeout(gate.timer);
+      gate.timer = null;
+    }
+  }
+
   _rejectAllGates(reason) {
     for (const [gateId, gate] of this.gates) {
       if (gate.timer) clearTimeout(gate.timer);

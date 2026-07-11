@@ -22,7 +22,6 @@ import { join } from "node:path";
 import process from "node:process";
 import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
-import { EVENT } from "../codex/events.mjs";
 import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { McpCodexHandle } from "./handle.mjs";
 
@@ -693,20 +692,11 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     const session = handle.session;
     const threadId = session.threadId;
-    // Message/error/token accumulation now lives on the handle's distill accumulator
-    // (armed below); this slim closure keeps ONLY the interim gate auto-decline.
-    // (Task 4 deletes this closure entirely and inverts the gate test to gate-yield.)
-    let gatesDeclined = 0;
-    const unsub = session.onEvent((e) => {
-      if (e.kind === EVENT.REQUIRES_ACTION) {
-        // pre-authorized: decline the gate to its safe default AND clear the handle's
-        // gate map (via rejectOpenGates), so no ghost gate lingers to trip the
-        // watchdog's tier-1 (gate is NOT keepAlive-exempt — a stale ghost gate could
-        // interrupt this delegate's own long turn).
-        gatesDeclined += handle.gates.size;
-        handle.rejectOpenGates();
-      }
-    });
+    // Gate-yield (spec §2.4): the plugin NEVER auto-declines. A gate hit during this turn is
+    // PINNED + surfaced by handle._onEvent (openGate); there is no decline closure here.
+    // (Interim: this spawn still blocks on waitForIdle until Task 5. The fake connector emits
+    // completion regardless of the gate, so a blocking test doesn't deadlock; a real pinned
+    // gate that suspends the turn only becomes reachable once Task 5 makes spawn non-blocking.)
     let status = "completed";
     let turnId = null;
     try {
@@ -724,7 +714,6 @@ export class McpCodexManager {
       status = /timed out/.test(String(error?.message ?? "")) ? "timeout" : "error";
       this.logger?.warn?.("codex_spawn wait failed", { handleId, error: String(error?.message ?? error) });
     } finally {
-      unsub();
       await this.stop(handleId); // one-shot: always stop (interrupts a still-running turn on timeout)
     }
     // Read the distilled result from the handle snapshot (finalized on TURN_COMPLETED).
@@ -732,7 +721,7 @@ export class McpCodexManager {
     const snap = handle.lastFinalizedSnapshot ?? { text: "", from_turn: turnId, tokens: null, errors: [] };
     const errors = snap.errors ?? [];
     if (errors.length && status === "completed") status = "completed-with-errors";
-    return { text: snap.text, thread_id: threadId, status, tokens: snap.tokens, gates_declined: gatesDeclined, errors };
+    return { text: snap.text, thread_id: threadId, status, tokens: snap.tokens, errors };
   }
 
   // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's

@@ -298,6 +298,14 @@ process.stdout.write(indent(awaitScen.stdout ?? ""));
 if (awaitScen.stderr) process.stderr.write(awaitScen.stderr);
 check("await-contract scenario passes", awaitScen.status === 0);
 
+// ---- Tier 25: gate-yield (delete auto-decline, pin + surface, answerable, 反证) --
+
+console.log("\nTier 25 — gate-yield (never auto-decline: pin + surface gate to Claude, watchdog does not kill, answerable)");
+const gateYieldScen = spawnSync("bun", ["scenarios/gate-yield-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(gateYieldScen.stdout ?? ""));
+if (gateYieldScen.stderr) process.stderr.write(gateYieldScen.stderr);
+check("gate-yield-contract scenario passes", gateYieldScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

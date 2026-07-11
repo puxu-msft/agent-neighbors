@@ -52,7 +52,7 @@ function fakeConnector() {
 
 // A connector whose TURN_START auto-drives the turn to completion: it emits an
 // assistant message (+ optional gate) then turn/completed, so codex_spawn's
-// blocking waitForIdle resolves. `emitGate` exercises the auto-decline path.
+// blocking waitForIdle resolves. `emitGate` exercises the gate-yield path (pin + surface).
 function delegatingConnector({ answer = "the answer", emitGate = false, emitError = false } = {}) {
   const clients = [];
   let threadSeq = 0;
@@ -195,7 +195,7 @@ async function run() {
     check("list rows carry thread_id", byId["idle-one"].thread_id === "thr_1");
   }
 
-  // ---- codex_spawn: blocking one-shot; returns final message; auto-declines gates; stops (S1-1) ----
+  // ---- codex_spawn (interim blocking): returns final message; gate-yield (never auto-declines); stops (S1-1) ----
   {
     const { connectFn } = delegatingConnector({ answer: "42 is the answer" });
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
@@ -205,11 +205,14 @@ async function run() {
     check("codex_spawn is one-shot (stops the handle)", mgr.handles.size === 0);
   }
   {
+    // Gate-yield (§2.4): codex_spawn NEVER auto-declines. The fake connector emits the gate
+    // then completion on the same turn, so the (interim) blocking spawn still returns — but the
+    // gate is PINNED + surfaced, never declined. (Full gate-yield behavior: gate-yield-contract.)
     const { connectFn } = delegatingConnector({ answer: "done", emitGate: true });
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     const r = await mgr.spawn({ prompt: "do it", approval_policy: "never" });
-    check("codex_spawn auto-declines a gate (pre-authorized/non-interactive)", r.gates_declined >= 1);
-    check("codex_spawn still completes + stops after a gate", (r.status === "completed" || r.status === "completed-with-errors") && mgr.handles.size === 0);
+    check("codex_spawn does NOT auto-decline a gate (gate-yield: never declined)", r.gates_declined === undefined);
+    check("codex_spawn still completes + stops (connector drives completion regardless of the pinned gate)", (r.status === "completed" || r.status === "completed-with-errors") && mgr.handles.size === 0);
   }
   {
     // codex emits an error mid-turn -> surfaced (not swallowed), turn still completes.

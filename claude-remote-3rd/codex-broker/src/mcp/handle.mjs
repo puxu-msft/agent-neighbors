@@ -103,9 +103,11 @@ export class McpCodexHandle {
     // a running/gated/idle return must NOT set it (else a subagent pull would let an
     // uncollected result get reaped + skip-persisted). Task 6 reads it for idle-GC.
     this.collected = false;
-    // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt}),
-    // or null. Wired by _onEvent in Task 4 (gate-yield); codex_await reads it.
+    // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt, schema}),
+    // or null. gatedPinned: this handle is holding a pinned (never-auto-declined) gate —
+    // exempts the watchdog (gate-yield, spec §2.4). Both cleared when the gate is answered.
     this.openGate = null;
+    this.gatedPinned = false;
     // Active codex_await races on this handle — a private TURN_COMPLETED listener + timer
     // per in-flight await (spec §2.2 H1: NEVER waitForIdle, so no _idleWaiter leak). stop()
     // resolves them to "running" so a pending await can never strand.
@@ -275,6 +277,14 @@ export class McpCodexHandle {
         schema,
         raw: event.raw
       });
+      // Gate-yield (spec §2.4): the plugin NEVER auto-declines. PIN the gate (cancel the
+      // session self-default timer so it never resolves to the safe default) and SURFACE it
+      // via openGate + gatedPinned. gatedPinned exempts the watchdog (tier-1 gate-kill is
+      // deleted; tier-2 skips a gated-pinned turn) so a background job waiting on a gate is
+      // never interrupted — Claude/user answer it with codex_answer. Newest gate wins openGate.
+      this.session.pinGate?.(event.gateId);
+      this.gatedPinned = true;
+      this.openGate = { gate_id: stableId, action: event.actionType, prompt: event.prompt, schema };
       this._push({ kind: "requires-action", gate_id: stableId, action_type: event.actionType, prompt: event.prompt, schema });
       // Push AFTER the buffer write, best-effort — a nudge must never block/strand the
       // gate. Debounce by raw gate identity so the SAME gate re-emitted nudges once,
@@ -435,6 +445,10 @@ export class McpCodexHandle {
     const rec = this.gates.get(gateId);
     if (!rec) return { ok: false, reason: "unknown-gate" };
     this.gates.delete(gateId);
+    // Gate-yield bookkeeping: if this was the surfaced/pinned gate, clear it. gatedPinned
+    // stays true only while some gate is still held (a distinct 2nd gate in the same turn).
+    if (this.openGate?.gate_id === gateId) this.openGate = null;
+    if (this.gates.size === 0) this.gatedPinned = false;
     const result = buildGateResult(rec.actionType, decision, input, rec.raw);
     const ok = this.session.resolveGate(rec.jsonrpcGateId, result);
     // resolveGate returns false if the gate already self-defaulted (timeout) or
@@ -450,29 +464,19 @@ export class McpCodexHandle {
   }
 
   /**
-   * Reject every held gate on THIS handle to its safe default (decline), without
-   * relying on session.interrupt() (which early-returns — leaving gates unresolved
-   * — when there is no active turn). Used by the watchdog to definitively close an
-   * unanswered gate that nobody is home to answer. Mirrors codex_answer's resolve
-   * path but applies the null->safeDefault reply for each open gate.
-   */
-  rejectOpenGates() {
-    for (const [stableId, rec] of this.gates) {
-      this.session.resolveGate(rec.jsonrpcGateId, null); // null -> safeDefaultResponse (decline)
-      this.gates.delete(stableId);
-    }
-  }
-
-  /**
    * Watchdog tick (review P3/P6): called by the manager on a fixed interval with
-   * the shared thresholds. Priority chain (gate first — do NOT use independent ifs,
-   * or a gate+running+long+unpolled handle double-fires):
-   *   tier-1  open gate + unattended            -> reject gates + interrupt (+ stale:gate)
-   *   tier-2  running + unattended + turn LONG   -> interrupt (+ stale:runaway)  [runaway/wedged upper bound; EXEMPT if keepAlive]
+   * the shared thresholds. Priority chain (gate-pin first — do NOT use independent ifs,
+   * or a running+long+unpolled handle double-fires):
+   *   tier-0  gated-pinned                       -> EXEMPT (gate-yield: never kill a job waiting on a gate; §2.4)
+   *   tier-2  running + unattended + turn LONG   -> interrupt (+ stale:runaway)  [runaway/wedged upper bound; EXEMPT if a distilled turn is in flight]
    *   tier-3  running + unattended + turn short  -> stale:unpolled notice only   [healthy turn self-completes]
    *   tier-4  running + attended  + turn LONG    -> turn-stalled notice only     [long turn is legit; driver decides]
    *   tier-5  idle + detached + un-touched long  -> stale:idle notice only       [idle-GC; manager does opt-in reap, exempts keepAlive]
    * "unattended" = idle past stalePollMs since the last tool interaction (_touch).
+   * SEAM-5: the in-flight tier-2 exemption is bound to `distillTurn || gatedPinned` (a
+   * background distilled turn / a pinned gate), NOT `keepAlive` — keepAlive now governs
+   * only idle-reap. A keep_alive handle running a long UNATTENDED RAW turn is no longer
+   * tier-2 exempt (an unattended runaway raw turn should still be bounded).
    * Purely local reads; the actual interrupt is fire-and-forget with a timeout and
    * only flips the interrupt debounce on success (so a failed interrupt retries).
    */
@@ -480,19 +484,15 @@ export class McpCodexHandle {
     if (this.closed) return;
     const idle = now - this.lastActivityAt;
     const unattended = idle >= stalePollMs;
-    const hasGate = this.gates.size > 0;
     const running = this.session.activeTurnId != null;
     const turnAge = this.turnStartedAt != null ? now - this.turnStartedAt : null;
     const turnLong = turnAge != null && turnAge >= turnStalledMs;
-
-    if (hasGate && unattended) {
-      if (!this._staleInterruptedFlag && !this._interruptInFlight) {
-        this.rejectOpenGates(); // definitive close, independent of activeTurnId (S3)
-        void this._watchdogInterrupt("gate", { idle_ms: idle, turn_ms: turnAge ?? undefined });
-      }
-      return;
-    }
-    if (running && unattended && turnLong && !this.keepAlive) {
+    // tier-0 gate-yield (spec §2.4): a pinned gate is NEVER auto-declined/interrupted by the
+    // watchdog — Claude/user answers it. The old tier-1 "unattended gate -> reject+interrupt"
+    // gate-kill is DELETED. A pinned handle is fully exempt from watchdog action.
+    if (this.gatedPinned) return;
+    const inFlightExempt = this.distillTurn || this.gatedPinned; // SEAM-5 (gatedPinned already returned)
+    if (running && unattended && turnLong && !inFlightExempt) {
       if (!this._staleInterruptedFlag && !this._interruptInFlight) {
         void this._watchdogInterrupt("runaway", { idle_ms: idle, turn_ms: turnAge });
       }
@@ -501,7 +501,7 @@ export class McpCodexHandle {
     if (running && unattended) {
       // Healthy but unpolled: notice only — the turn will complete on its own and
       // self-bound; auto-interrupting here would discard in-progress billed work.
-      // (Also the fall-through for a keepAlive long-unattended turn: notice, no kill.)
+      // (Also the fall-through for a distilled-turn long-unattended turn: notice, no kill.)
       if (!this._staleNotifiedFlag) {
         this._staleNotifiedFlag = true;
         this._push({ kind: "stale", reason: "unpolled", idle_ms: idle, turn_ms: turnAge ?? undefined });
