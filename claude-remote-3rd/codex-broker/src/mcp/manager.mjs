@@ -693,13 +693,12 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     const session = handle.session;
     const threadId = session.threadId;
-    const messages = [];
-    const errors = [];
-    let tokens = null;
+    // Message/error/token accumulation now lives on the handle's distill accumulator
+    // (armed below); this slim closure keeps ONLY the interim gate auto-decline.
+    // (Task 4 deletes this closure entirely and inverts the gate test to gate-yield.)
     let gatesDeclined = 0;
     const unsub = session.onEvent((e) => {
-      if (e.kind === EVENT.MESSAGE) messages.push(e.text);
-      else if (e.kind === EVENT.REQUIRES_ACTION) {
+      if (e.kind === EVENT.REQUIRES_ACTION) {
         // pre-authorized: decline the gate to its safe default AND clear the handle's
         // gate map (via rejectOpenGates), so no ghost gate lingers to trip the
         // watchdog's tier-1 (gate is NOT keepAlive-exempt — a stale ghost gate could
@@ -707,26 +706,33 @@ export class McpCodexManager {
         gatesDeclined += handle.gates.size;
         handle.rejectOpenGates();
       }
-      else if (e.kind === EVENT.ERROR) errors.push(e.message); // never swallow — surface in the result
-      else if (e.kind === EVENT.TOKEN_USAGE) tokens = { total: e.total ?? null, context_window: e.contextWindow ?? null };
     });
     let status = "completed";
+    let turnId = null;
     try {
-      const turnId = await session.inject(prompt);
+      turnId = await session.inject(prompt);
       if (turnId === INJECT_DEFERRED) {
         status = "deferred"; // codex was on a non-steerable turn (should not happen on a fresh thread)
       } else {
+        // Arm the distilled turn right after inject (turnId known) and BEFORE the turn's
+        // notifications land (they arrive on a later macrotask) so the handle accumulates
+        // this turn's MESSAGE/ERROR/TOKEN_USAGE. Interim blocking wait stays until Task 5.
+        handle.armDistillTurn(turnId);
         await session.waitForIdle(turnId, { timeoutMs });
       }
     } catch (error) {
       status = /timed out/.test(String(error?.message ?? "")) ? "timeout" : "error";
-      this.logger?.warn?.("codex_delegate wait failed", { handleId, error: String(error?.message ?? error) });
+      this.logger?.warn?.("codex_spawn wait failed", { handleId, error: String(error?.message ?? error) });
     } finally {
       unsub();
       await this.stop(handleId); // one-shot: always stop (interrupts a still-running turn on timeout)
     }
+    // Read the distilled result from the handle snapshot (finalized on TURN_COMPLETED).
+    // No snapshot (timeout / deferred / never completed) -> empty partial.
+    const snap = handle.lastFinalizedSnapshot ?? { text: "", from_turn: turnId, tokens: null, errors: [] };
+    const errors = snap.errors ?? [];
     if (errors.length && status === "completed") status = "completed-with-errors";
-    return { text: messages.join("\n").trim(), thread_id: threadId, status, tokens, gates_declined: gatesDeclined, errors };
+    return { text: snap.text, thread_id: threadId, status, tokens: snap.tokens, gates_declined: gatesDeclined, errors };
   }
 
   // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's

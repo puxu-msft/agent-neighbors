@@ -90,6 +90,16 @@ export class McpCodexHandle {
     this.bodyFn = bodyFn ?? null;
     this.pushedFullSeqs = new Set(); // seqs fully delivered via body-push (poll skips them)
 
+    // ---- distill accumulator (codex_spawn -> codex_await) --------------------
+    // Two storage slots so a re-armed turn never destroys the prior result:
+    //   liveAccumulator      — reset on each arm; collects ONLY the current distilled turn
+    //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; what codex_await reads
+    // distillTurn is armed by the injecting VERB (codex_spawn), NOT by any wire event
+    // (spec §2.1); a codex_send raw turn never arms it, so it only feeds the ring.
+    this.distillTurn = false;
+    this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null };
+    this.lastFinalizedSnapshot = null;
+
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
     this.seq = 0; // monotonic, assigned to every buffered event
@@ -163,6 +173,36 @@ export class McpCodexHandle {
     return this.session.activeTurnId == null && this.gates.size === 0 && (now - this.lastActivityAt) >= idleStaleMs;
   }
 
+  // ---- distill accumulator (codex_spawn -> codex_await) ----------------------
+
+  /**
+   * Arm a distilled turn (called by the injecting verb, codex_spawn, at inject).
+   * Resets the LIVE accumulator for the new turn and stamps its from_turn — but does
+   * NOT touch lastFinalizedSnapshot, so a prior result survives until this turn
+   * completes (two-slot no-loss, AC4c). While armed, _onEvent folds this turn's
+   * MESSAGE/ERROR/TOKEN_USAGE into liveAccumulator.
+   */
+  armDistillTurn(turnId) {
+    this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: turnId ?? null };
+    this.distillTurn = true;
+  }
+
+  /**
+   * Finalize the in-flight distilled turn (called from _onEvent on TURN_COMPLETED, and
+   * by codex_interrupt for a partial finalize in Task 6). Copies the LIVE accumulator
+   * into lastFinalizedSnapshot (replacing the prior one) and disarms distillTurn.
+   */
+  finalizeDistillTurn() {
+    const live = this.liveAccumulator;
+    this.lastFinalizedSnapshot = {
+      text: live.messages.join("\n").trim(),
+      from_turn: live.from_turn,
+      tokens: live.tokens,
+      errors: [...live.errors]
+    };
+    this.distillTurn = false;
+  }
+
   // ---- session -> buffer/gate map -------------------------------------------
 
   _onEvent(event) {
@@ -198,6 +238,17 @@ export class McpCodexHandle {
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
+    }
+    // Distill accumulation (spec §2.1): while a distilled turn is in flight, fold
+    // MESSAGE/ERROR/TOKEN_USAGE into the LIVE accumulator and finalize a snapshot on
+    // TURN_COMPLETED. This is the single subscriber (folded into _onEvent beside the
+    // ring write), NOT a separate session.onEvent. The ring buffer below is still fed
+    // for ALL turns — never gate the ring write on distillTurn (AC17).
+    if (this.distillTurn) {
+      if (event.kind === EVENT.MESSAGE) this.liveAccumulator.messages.push(event.text ?? "");
+      else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
+      else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
+      else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
     }
     if (!BUFFERED_KINDS.has(event.kind)) return;
     this._push(event);

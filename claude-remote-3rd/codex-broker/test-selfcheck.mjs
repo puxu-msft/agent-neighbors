@@ -236,7 +236,7 @@ check("mcp-tools-contract scenario passes", mcpToolsScen.status === 0);
 
 // ---- Tier 17: MCP server wiring (tool registration + async reaper) ---------
 
-console.log("\nTier 17 — MCP server wiring (9-tool registration, zod schema, teardown-before-exit)");
+console.log("\nTier 17 — MCP server wiring (10-tool registration, zod schema, teardown-before-exit)");
 const mcpServerScen = spawnSync("bun", ["scenarios/mcp-server-smoke.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(mcpServerScen.stdout ?? ""));
 if (mcpServerScen.stderr) process.stderr.write(mcpServerScen.stderr);
@@ -281,6 +281,14 @@ const qaUnlockScen = spawnSync("bun", ["scenarios/qa-unlock-contract.mjs"], { cw
 process.stdout.write(indent(qaUnlockScen.stdout ?? ""));
 if (qaUnlockScen.stderr) process.stderr.write(qaUnlockScen.stderr);
 check("qa-unlock-contract scenario passes", qaUnlockScen.status === 0);
+
+// ---- Tier 23: codex_spawn distill accumulator (two-slot no-loss + ring-feed-all) --
+
+console.log("\nTier 23 — codex_spawn distill accumulator (two-slot no-loss, ring fed for distilled turn, per-turn arm)");
+const spawnAccScen = spawnSync("bun", ["scenarios/spawn-accumulator-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(spawnAccScen.stdout ?? ""));
+if (spawnAccScen.stderr) process.stderr.write(spawnAccScen.stderr);
+check("spawn-accumulator-contract scenario passes", spawnAccScen.status === 0);
 
 function indent(text) {
   return text
