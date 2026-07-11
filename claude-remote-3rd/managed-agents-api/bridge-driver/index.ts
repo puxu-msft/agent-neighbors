@@ -16,10 +16,10 @@ import { claudeToMa } from "../cloud-driver/translate";
 // Field names MUST match rc-bridge's IDENTITY_FIELDS (engine/work.mjs) EXACTLY — they travel opaquely through
 // the work queue and are lifted whole at /work/poll → orchestrator (gap 4: no truncation). `mcpConfig` is the
 // ma-peers config CONTENT (JSON with literal ${VAR} placeholders — the orchestrator writes+unlinks a scratch
-// file; §4.7); `workerToken` is the ma-peers callback Bearer (orthogonal to the data-plane ingress token the
-// control plane self-mints). Absent for a /v1 non-callback bridge create (→ a bare {id, sessionId} item, BP7).
+// file; §4.7). Transparent-id: `callbackCapable` is the EXPLICIT peer discriminator (rc-bridge keys `isPeer`
+// off it); the callback credential is the base `sessionId` (this session's own ma id), NOT a secret token.
+// Absent for a /v1 non-callback bridge create (→ a bare {id, sessionId} item, BP7).
 export type BridgeWorkIdentity = {
-  workerToken?: string;
   mcpUrl?: string;
   parent?: string;
   treeId?: string;
@@ -28,6 +28,7 @@ export type BridgeWorkIdentity = {
   configDir?: string;
   permissionMode?: string;
   mcpConfig?: unknown;
+  callbackCapable?: boolean;
 };
 export type BridgeWorkItem = { id: string; sessionId: string } & BridgeWorkIdentity;
 

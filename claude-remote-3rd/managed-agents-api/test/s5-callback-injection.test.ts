@@ -4,10 +4,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
 
-// S5 P2 — the identity + callback INJECTION mechanics, driven through the REAL buildServer surface against
-// the $0 argv+env-echoing fake. The oracle is EXTERNAL: the config file claude was actually spawned with,
-// the child's real spawn env (echoed by the fake), the engine's own token registry (app.mcp.workerTokens),
-// and the persisted SessionObj — never a tool's own echo.
+// Transparent-id — the identity + callback INJECTION mechanics, driven through the REAL buildServer surface
+// against the $0 argv+env-echoing fake. The oracle is EXTERNAL: the config file claude was actually spawned
+// with, the child's real spawn env (echoed by the fake), and the persisted SessionObj — never a tool's own
+// echo. The callback credential is the worker's OWN ma id (MA_MCP_SESSION), a non-secret stable identifier —
+// no token registry, no re-mint.
 //
 // callback-capable peers are spawned via `spawn_peer` (the ONLY origin that flags callback-capability — it
 // rides in the TRUSTED sopts, never the wire body). A plain /v1 create is NOT callback-capable (F3).
@@ -69,7 +70,7 @@ function mcpConfigFromArgv(argv: string[]): any | undefined {
   return path ? JSON.parse(readFileSync(path, "utf8")) : undefined;
 }
 
-test("callback-capable peer: env carries token/url/parent/own-id; --mcp-config merges ma-peers (literal ${VAR}) + own servers; token resolves", async () => {
+test("callback-capable peer: env carries own-id (MA_MCP_SESSION==id)/url/parent; --mcp-config merges ma-peers (literal ${VAR}) + own servers", async () => {
   const { app, base } = startBackend("s5p2-cb");
   const { client } = await connect(base, "spawner");
   // Pass an own mcp_server so we can prove the MERGE (agent's own + ma-peers) — not a replace.
@@ -77,9 +78,8 @@ test("callback-capable peer: env carries token/url/parent/own-id; --mcp-config m
   const id = out.session_id as string;
   const facts = await driveLatestFacts(app, base, id);
 
-  // (1) the callback credential env is present at the REAL spawn point
-  expect(typeof facts.MA_MCP_WORKER_TOKEN).toBe("string");
-  expect(facts.MA_MCP_WORKER_TOKEN.length).toBeGreaterThanOrEqual(22);
+  // (1) the callback credential env is present at the REAL spawn point — the worker's OWN ma id (non-secret)
+  expect(facts.MA_MCP_SESSION).toBe(id); // transparent-id: the credential IS this session's own ma id
   expect(facts.MA_MCP_URL).toMatch(/^http:\/\/127\.0\.0\.1:/); // loopback callback base
   expect(facts.MA_PARENT_SESSION_ID).toBe("operator"); // operator-driven spawn (no worker caller)
   expect(facts.CLAUDE_CODE_REMOTE_SESSION_ID).toBe(id); // always-on OWN ma id
@@ -91,13 +91,15 @@ test("callback-capable peer: env carries token/url/parent/own-id; --mcp-config m
   const peers = cfg.mcpServers["ma-peers"];
   expect(peers.type).toBe("http");
   expect(peers.url).toBe("${MA_MCP_URL}/mcp"); // literal — claude interpolates from the child env
-  expect(peers.headers.Authorization).toBe("Bearer ${MA_MCP_WORKER_TOKEN}");
+  expect(peers.headers["X-MA-Peer-Session"]).toBe("${MA_MCP_SESSION}"); // non-secret identity header, no Authorization
+  expect(peers.headers.Authorization).toBeUndefined();
 
-  // (3) the token RESOLVES in the engine's registry to this session's identity (external oracle)
-  const ident = app.mcp.workerTokens.resolve(facts.MA_MCP_WORKER_TOKEN);
-  expect(ident).toBeDefined();
-  expect(ident!.sessionId).toBe(id);
-  expect(typeof ident!.treeId).toBe("string");
+  // (3) the injected id IS the session's own ma id — resolvable via the /v1 wire to a real callback session
+  //     carrying a tree_id (external oracle; the id is non-secret so it legitimately rides the /v1 wire).
+  const sess = await (await app.fetch(new Request(`${base}/v1/sessions/${id}`))).json();
+  const rt = JSON.parse(sess.metadata["ma:runtime"]);
+  expect(typeof rt.tree_id).toBe("string"); // a real callback session (only a callback spawn persists a tree_id)
+  expect(rt.parent).toBe("operator");
 
   await client.close();
 }, 15000);
@@ -124,7 +126,7 @@ test("F3 regression: a /v1-created (operator) cloud worker gets NO ma-peers + NO
   const facts = await driveLatestFacts(app, base, sess.id);
 
   // NO callback env injected
-  expect(facts.MA_MCP_WORKER_TOKEN).toBeNull();
+  expect(facts.MA_MCP_SESSION).toBeNull();
   expect(facts.MA_MCP_URL).toBeNull();
   expect(facts.MA_PARENT_SESSION_ID).toBeNull();
   expect(facts.CLAUDE_CODE_REMOTE_SESSION_ID).toBeNull();
@@ -167,19 +169,18 @@ test("allowlist mode: a callback-capable peer's --allowedTools includes mcp__ma-
   }
 }, 15000);
 
-test("Role-4: the worker token NEVER appears in the persisted SessionObj; ma:runtime carries {parent,depth,tree_id}", async () => {
+test("transparent-id: the callback credential is the NON-SECRET own ma id (MA_MCP_SESSION==id); ma:runtime carries {parent,depth,tree_id}", async () => {
   const { app, base } = startBackend("s5p2-role4");
   const { client } = await connect(base, "spawner");
   const out = await callJson(client, "spawn_peer");
   const id = out.session_id as string;
   const facts = await driveLatestFacts(app, base, id);
-  const token = facts.MA_MCP_WORKER_TOKEN as string;
+  // The callback credential is the session's OWN ma id — no secret token anywhere.
+  expect(facts.MA_MCP_SESSION).toBe(id);
   const sess = await (await app.fetch(new Request(`${base}/v1/sessions/${id}`))).json();
-  // The token is a live registry entry...
-  expect(app.mcp.workerTokens.resolve(token)).toBeDefined();
-  // ...but it is NOWHERE in the serialized session object (no leak on the /v1 wire).
-  expect(JSON.stringify(sess)).not.toContain(token);
-  // The NON-SECRET tuple IS persisted for reawaken.
+  // The id legitimately appears in the SessionObj (it IS the session id) — non-secret by design (no leak concern).
+  expect(sess.id).toBe(id);
+  // The NON-SECRET runtime tuple IS persisted for reawaken.
   const rt = JSON.parse(sess.metadata["ma:runtime"]);
   expect(rt.parent).toBe("operator");
   expect(typeof rt.depth).toBe("number");
@@ -187,7 +188,7 @@ test("Role-4: the worker token NEVER appears in the persisted SessionObj; ma:run
   await client.close();
 }, 15000);
 
-test("reawaken (--resume site): a hibernated callback-capable peer re-injects a FRESH token + re-writes the ma-peers config", async () => {
+test("reawaken (--resume site): a hibernated callback-capable peer re-injects the SAME stable id + re-writes the ma-peers config", async () => {
   const prevIdle = process.env.MA_IDLE_MS;
   process.env.MA_IDLE_MS = "250"; // hibernate promptly after the turn settles
   try {
@@ -196,8 +197,7 @@ test("reawaken (--resume site): a hibernated callback-capable peer re-injects a 
     const out = await callJson(client, "spawn_peer");
     const id = out.session_id as string;
     const facts1 = await driveLatestFacts(app, base, id);
-    const token1 = facts1.MA_MCP_WORKER_TOKEN as string;
-    expect(typeof token1).toBe("string");
+    expect(facts1.MA_MCP_SESSION).toBe(id);
 
     // Wait for hibernation (idle-reclaim hibernates the resumable session).
     const t0 = Date.now();
@@ -211,14 +211,10 @@ test("reawaken (--resume site): a hibernated callback-capable peer re-injects a 
     // Turn 2 reawakens via --resume → the fake echoes the reawaken spawn's argv + env.
     const facts2 = await driveLatestFacts(app, base, id);
     expect(facts2.argv).toContain("--resume"); // reawaken path
-    const token2 = facts2.MA_MCP_WORKER_TOKEN as string;
-    expect(typeof token2).toBe("string");
-    expect(token2).not.toBe(token1); // FRESH re-mint (F6) — the old token no longer resolves
-    expect(app.mcp.workerTokens.resolve(token1)).toBeUndefined();
-    expect(app.mcp.workerTokens.resolve(token2)!.sessionId).toBe(id);
-    // The ma-peers config was re-written for the reawakened worker.
+    expect(facts2.MA_MCP_SESSION).toBe(id); // STABLE across reawaken — no re-mint (it IS the session id)
+    // The ma-peers config was re-written for the reawakened worker (transparent-id header).
     const cfg = mcpConfigFromArgv(facts2.argv);
-    expect(cfg.mcpServers["ma-peers"].headers.Authorization).toBe("Bearer ${MA_MCP_WORKER_TOKEN}");
+    expect(cfg.mcpServers["ma-peers"].headers["X-MA-Peer-Session"]).toBe("${MA_MCP_SESSION}");
     expect(facts2.CLAUDE_CODE_REMOTE_SESSION_ID).toBe(id);
     await client.close();
   } finally {
@@ -227,7 +223,7 @@ test("reawaken (--resume site): a hibernated callback-capable peer re-injects a 
   }
 }, 20000);
 
-test("reawaken (A3f fresh-fallback site): a purged-transcript reawaken re-injects a fresh token + re-writes ma-peers on the fresh spawn", async () => {
+test("reawaken (A3f fresh-fallback site): a purged-transcript reawaken re-injects the SAME stable id + re-writes ma-peers on the fresh spawn", async () => {
   const prevIdle = process.env.MA_IDLE_MS;
   process.env.MA_IDLE_MS = "250";
   try {
@@ -238,7 +234,7 @@ test("reawaken (A3f fresh-fallback site): a purged-transcript reawaken re-inject
     const out = await callJson(client, "spawn_peer");
     const id = out.session_id as string;
     const facts1 = await driveLatestFacts(app, base, id);
-    const token1 = facts1.MA_MCP_WORKER_TOKEN as string;
+    expect(facts1.MA_MCP_SESSION).toBe(id);
 
     const t0 = Date.now();
     for (;;) {
@@ -262,10 +258,7 @@ test("reawaken (A3f fresh-fallback site): a purged-transcript reawaken re-inject
     const facts2 = await driveLatestFacts(app, base, id); // turn 3 → the fresh worker echoes its spawn
     expect(facts2.argv).toContain("--session-id"); // the FRESH fallback path (not --resume)
     expect(facts2.argv).not.toContain("--resume");
-    const token2 = facts2.MA_MCP_WORKER_TOKEN as string;
-    expect(typeof token2).toBe("string");
-    expect(token2).not.toBe(token1); // fresh mint on the fallback too
-    expect(app.mcp.workerTokens.resolve(token2)!.sessionId).toBe(id);
+    expect(facts2.MA_MCP_SESSION).toBe(id); // stable on the fallback too — the credential IS the session id
     const cfg = mcpConfigFromArgv(facts2.argv);
     expect(cfg.mcpServers["ma-peers"].url).toBe("${MA_MCP_URL}/mcp");
     expect(facts2.CLAUDE_CODE_REMOTE_SESSION_ID).toBe(id);

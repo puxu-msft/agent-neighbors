@@ -84,7 +84,9 @@ test("callbackCapable merges the ma-peers http entry with the LITERAL ${VAR} str
   expect(entry!.type).toBe("http");
   // Literal placeholders — claude interpolates them from the child env (NOT resolved here).
   expect(entry!.url).toBe("${MA_MCP_URL}/mcp");
-  expect((entry!.headers as Record<string, string>).Authorization).toBe("Bearer ${MA_MCP_WORKER_TOKEN}");
+  // Transparent-id: the NON-SECRET X-MA-Peer-Session identity header (the worker's own ma id), no Authorization.
+  expect(entry!.headers).toEqual({ "X-MA-Peer-Session": "${MA_MCP_SESSION}" });
+  expect((entry!.headers as Record<string, string>).Authorization).toBeUndefined();
 });
 
 test("callbackCapable MERGES ma-peers alongside the agent's own servers (both present)", () => {

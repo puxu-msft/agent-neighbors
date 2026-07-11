@@ -28,7 +28,7 @@ rl.on("line", (raw) => {
     argv: process.argv.slice(2),
     cwd: process.cwd(),
     configDir: process.env.CLAUDE_CONFIG_DIR ?? null,
-    MA_MCP_WORKER_TOKEN: process.env.MA_MCP_WORKER_TOKEN ?? null,
+    MA_MCP_SESSION: process.env.MA_MCP_SESSION ?? null,
     MA_MCP_URL: process.env.MA_MCP_URL ?? null,
     MA_PARENT_SESSION_ID: process.env.MA_PARENT_SESSION_ID ?? null,
     CLAUDE_CODE_REMOTE_SESSION_ID: process.env.CLAUDE_CODE_REMOTE_SESSION_ID ?? null,

@@ -19,9 +19,8 @@ rl.on("line", (raw) => {
     CLAUDE_CODE_REMOTE_SESSION_ID: process.env.CLAUDE_CODE_REMOTE_SESSION_ID,
     CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE: process.env.CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE,
     CLAUDE_CODE_REMOTE: process.env.CLAUDE_CODE_REMOTE,
-    MA_MCP_SPAWN_DEPTH: process.env.MA_MCP_SPAWN_DEPTH,
-    // S5 P2 — the callback-capable credential env (undefined -> absent key, so a non-callback spawn echoes null).
-    MA_MCP_WORKER_TOKEN: process.env.MA_MCP_WORKER_TOKEN,
+    // Transparent-id — the callback-capable credential env (undefined -> absent key, so a non-callback spawn echoes null).
+    MA_MCP_SESSION: process.env.MA_MCP_SESSION,
     MA_MCP_URL: process.env.MA_MCP_URL,
     MA_PARENT_SESSION_ID: process.env.MA_PARENT_SESSION_ID,
   });

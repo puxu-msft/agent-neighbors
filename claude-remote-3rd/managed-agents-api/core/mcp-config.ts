@@ -26,16 +26,17 @@ export type BuiltMcpConfig = {
   toFile: (dir: string) => string;
 };
 
-// S5 P2 (F3/#3) — the `ma-peers` callback server entry a CALLBACK-CAPABLE cloud peer gets MERGED into its
-// --mcp-config alongside the agent's own `mcp_servers`. The url + Bearer are LITERAL `${VAR}` strings:
-// claude interpolates them from the CHILD env (MA_MCP_URL / MA_MCP_WORKER_TOKEN injected in session.ts), so
-// buildMcpConfig needs no real URL/token — the atomic gate (session.ts injects the env ⟺ this entry is
-// present) means a non-callback peer gets NEITHER (no dangling `${VAR}` → its own servers still parse).
+// Transparent-id (spec §3.2) — the `ma-peers` callback server entry a CALLBACK-CAPABLE cloud peer gets MERGED
+// into its --mcp-config alongside the agent's own `mcp_servers`. The url + identity header are LITERAL `${VAR}`
+// strings: claude interpolates them from the CHILD env (MA_MCP_URL / MA_MCP_SESSION injected in session.ts), so
+// buildMcpConfig needs no real URL/id — the atomic gate (session.ts injects the env ⟺ this entry is present)
+// means a non-callback peer gets NEITHER (no dangling `${VAR}` → its own servers still parse). The identity is
+// the NON-SECRET X-MA-Peer-Session header (the worker's own ma id), NOT an Authorization Bearer secret.
 export const MA_PEERS_SERVER_NAME = "ma-peers";
 const maPeersEntry = (): Record<string, unknown> => ({
   type: "http",
   url: "${MA_MCP_URL}/mcp",
-  headers: { Authorization: "Bearer ${MA_MCP_WORKER_TOKEN}" },
+  headers: { "X-MA-Peer-Session": "${MA_MCP_SESSION}" },
 });
 
 // Map agent `mcp_servers` to claude's native --mcp-config document. Returns null for

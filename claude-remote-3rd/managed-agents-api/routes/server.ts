@@ -684,11 +684,11 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     resume: boolean;                  // false = create (--session-id), true = reawaken (--resume)
     captureStderr?: boolean;          // S2 A3f: only the reawaken spawn pipes stderr (to match a --resume miss)
     onResumeMiss?: () => void;        // S2 A3f: reawaken passes the fresh-fallback hook (see reawaken)
-    spawnDepth?: number;              // S4 P4 (F15): the child's MA_MCP_SPAWN_DEPTH env (set only on the spawn_peer path; inert in S4)
+    spawnDepth?: number;              // the peer's own derived depth (persisted in ma:runtime; no longer a child env)
     // S5 P2 — callback capability (F3, atomic). callbackCapable gates the `ma-peers` --mcp-config merge, the
     // allowlist `mcp__ma-peers__*` grant, the identity system-prompt line, AND the credential env below.
     callbackCapable?: boolean;
-    workerToken?: string;             // S5 P2: the freshly-minted per-worker Bearer → MA_MCP_WORKER_TOKEN (never persisted)
+    maPeerSession?: string;           // transparent-id: the worker's OWN ma id → MA_MCP_SESSION (non-secret, was workerToken)
     parent?: string;                  // S5 P2: the spawning caller's id or the `operator` marker → MA_PARENT_SESSION_ID
   }): void => {
     const { id, claudeSessionId, agentSnapshot, cfg, mode, configDir, customTools, obj, subscribers, makeSink, resume } = args;
@@ -743,7 +743,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const onTeardown = mcpConfigPath !== undefined
       ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
       : undefined;
-    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, spawnDepth: args.spawnDepth, callbackCapable: args.callbackCapable, workerToken: args.workerToken, mcpUrl: args.callbackCapable ? mcpBaseUrl : undefined, parent: args.parent });
+    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, spawnDepth: args.spawnDepth, callbackCapable: args.callbackCapable, maPeerSession: args.maPeerSession, mcpUrl: args.callbackCapable ? mcpBaseUrl : undefined, parent: args.parent });
     session.start();
     live.set(id, { kind: "cloud", session, subscribers });
     claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
@@ -797,19 +797,17 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const subscribers = hib?.subscribers ?? new Set<(e: MaEvent, seq: number) => void>(); // reuse the carried Set (SSE continuity)
     const awake = markAwake(obj); // clear the hibernate marker; the re-spawned sink persists from this obj
     // S5 P2 (F5/F6) — callback-capable reawaken. A callback-capable peer persisted the {parent, depth,
-    // tree_id} tuple (tree_id present ⟺ callback-capable). No worker survives an ma-api process (Bun.spawn
-    // children die with the parent), and even a hibernate→reawaken within one process needs a valid registry
-    // entry — so BOTH reawaken spawn sites (the --resume spawn AND the A3f fresh-fallback) RE-MINT a fresh
-    // token + re-inject token/depth/parent + re-write the `ma-peers` config (callbackCapable:true → the
-    // buildMcpConfig merge + the env). Each cbFields() call mints anew (mint supersedes the prior — no stale
-    // token lingers), so the resume spawn and a later fresh-fallback each carry their own valid token.
+    // tree_id} tuple (tree_id present ⟺ callback-capable). Transparent-id: the callback credential is the
+    // session's OWN ma id — inherently STABLE across a reawaken (no re-mint). BOTH reawaken spawn sites (the
+    // --resume spawn AND the A3f fresh-fallback) re-thread the SAME id + depth/parent + re-write the `ma-peers`
+    // config (callbackCapable:true → the buildMcpConfig merge + the env).
     const reawakenCallbackCapable = rt.tree_id != null;
     const cbFields = () => reawakenCallbackCapable
       ? {
           callbackCapable: true,
-          workerToken: mcpFace.workerTokens.mint(id, rt.depth ?? 0, rt.tree_id!),
+          maPeerSession: id, // stable across reawaken — it IS the session id (no re-mint)
           parent: rt.parent ?? "operator",
-          spawnDepth: rt.depth, // re-inject MA_MCP_SPAWN_DEPTH (else the ceiling resets across a restart)
+          spawnDepth: rt.depth, // the peer's own depth (persisted in ma:runtime)
         }
       : {};
     // A3f (#4b) fresh-fallback: if the `--resume` child dies with the "No conversation found" signature
@@ -982,23 +980,22 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // S5 P2/P3 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer
     // for which a worker token is minted = a /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
     // via the TRUSTED `sopts`, never the wire body — a /v1 create omits it → NOT callback-capable, F3). When
-    // callback-capable: mint a fresh per-worker token (F6/F10) bound to {id, peerDepth, tree_id}, thread it +
-    // MA_MCP_URL + parent into the spawn (env + `ma-peers` config), and persist the NON-SECRET {parent,
-    // tree_id} tuple in ma:runtime (the token NEVER lands there — Role-4). S5 P3 tree_id INHERITANCE: a worker
-    // caller INHERITS its tree_id (same tree); an operator caller mints a FRESH tree_id (a new tree root =
-    // this session). parent = the honest spawning worker's id, or the `operator` marker (A7h).
+    // callback-capable: the callback credential is the peer's OWN ma id (transparent-id, spec §3.1/§3.2 — NOT
+    // a minted secret token), threaded as MA_MCP_SESSION + MA_MCP_URL + parent into the spawn (env + `ma-peers`
+    // config), and persist the NON-SECRET {parent, tree_id} tuple in ma:runtime. S5 P3 tree_id INHERITANCE: a
+    // worker caller INHERITS its tree_id (same tree); an operator caller mints a FRESH tree_id (a new tree root
+    // = this session). parent = the honest spawning worker's id, or the `operator` marker (A7h).
     const callbackCapable = callbackCapableBridge || (isCloud && sopts?.callbackCapable === true);
-    let workerToken: string | undefined;
+    let maPeerSession: string | undefined;
     let treeId: string | undefined;
     let parent: string | undefined;
     if (callbackCapable) {
       treeId = callerIdentity?.kind === "worker" ? callerIdentity.treeId : crypto.randomUUID(); // inherit W's tree, or root a fresh one
       parent = callerIdentity?.kind === "worker" ? callerIdentity.sessionId : "operator"; // A7h: honest parent or the operator marker
-      workerToken = mcpFace.workerTokens.mint(id, peerDepth, treeId); // token bound to the derived depth + tree; NEVER persisted/logged (Role-4)
+      maPeerSession = id; // the callback credential IS this session's own ma id (non-secret, stable across reawaken)
     }
-    // The MA_MCP_SPAWN_DEPTH worker-env value: only a callback-capable peer can actually spawn (it carries the
-    // `ma-peers` MCP server), so only it needs its own depth injected for the next-hop chokepoint. A non-
-    // callback /v1 cloud worker never spawns → no env var (unchanged pre-S5 /v1 worker env).
+    // spawnDepth is the peer's own derived depth, persisted in ma:runtime + used at its next-hop chokepoint.
+    // (No longer injected as a child env — MA_MCP_SPAWN_DEPTH was write-only/never-read and is retired.)
     const spawnDepth = callbackCapable ? peerDepth : undefined;
     const agentSnapshot: SessionAgentSnapshot = {
       type: "agent",
@@ -1090,16 +1087,17 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
         }
       }
       const driver = createBridgeDriver({ engine: opts.engine, onEvent: makeSink(), idGen: ids, now, sendToWorker: opts.sendToWorker });
-      // S5 B (§4.3) — a CALLBACK-CAPABLE bridge peer rides the full ma-peers identity payload on its work item
-      // so rc-bridge's /work/poll (spawnFieldsFor) + the orchestrator thread it into the out-of-process
-      // worker's spawn (token + loopback mcp url + isolated config-dir + bypass + the ma-peers --mcp-config).
-      // Field names MUST match rc-bridge's IDENTITY_FIELDS end-to-end. `mcpConfig` is the CONTENT (JSON with
-      // literal ${VAR} placeholders — the orchestrator writes+unlinks a scratch file, §4.7); the real token
-      // NEVER rides the config (Role-4 — it's interpolated from MA_MCP_WORKER_TOKEN in the child env). A /v1
+      // S5 B (§4.3) — a CALLBACK-CAPABLE bridge peer rides the ma-peers identity payload on its work item so
+      // rc-bridge's /work/poll (spawnFieldsFor) + the orchestrator thread it into the out-of-process worker's
+      // spawn (loopback mcp url + isolated config-dir + bypass + the ma-peers --mcp-config). Transparent-id: the
+      // callback credential is the base `sessionId` (this session's own ma id, passed via driver.start below) —
+      // NOT a secret token; `callbackCapable:true` is the EXPLICIT peer discriminator (rc-bridge keys `isPeer`
+      // off it, replacing the retired workerToken-presence signal). Field names MUST match rc-bridge's
+      // IDENTITY_FIELDS end-to-end (migrated in the bridge cross-repo task). `mcpConfig` is the CONTENT (JSON
+      // with literal ${VAR} placeholders — the orchestrator writes+unlinks a scratch file, §4.7). A /v1
       // non-callback bridge create passes NO identity → a bare {id, sessionId} item (BP7).
       const identity = callbackCapable
         ? {
-            workerToken,
             mcpUrl: mcpBaseUrl,
             parent,
             treeId,
@@ -1108,16 +1106,15 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
             configDir: workerConfigDir,
             permissionMode: cfg.permission_mode ?? "bypassPermissions",
             mcpConfig: buildMcpConfig(agentSnapshot.mcp_servers, true)?.json,
+            callbackCapable: true, // explicit peer flag (was implicit via workerToken presence)
           }
         : undefined;
-      // If the enqueue throws (e.g. a redis RPUSH failure) BEFORE the session goes live, revoke the just-
-      // minted callback token so it can't orphan in the registry with no session to ever hit onSessionTerminal
-      // (a bridge peer has no in-proc Session teardown to revoke it). Then rethrow — spawn_peer's catch rolls
-      // back the quota reservation. No-op when no token was minted (a /v1 non-callback bridge create).
+      // If the enqueue throws (e.g. a redis RPUSH failure) BEFORE the session goes live, rethrow so spawn_peer's
+      // catch rolls back the quota reservation. Transparent-id: no token to revoke (the credential is the stable
+      // session id — nothing to orphan in a registry).
       try {
         await driver.start({ sessionId: id, identity }); // await: work must be enqueued (redis: RPUSH resolved) before create returns
       } catch (e) {
-        if (workerToken) mcpFace.workerTokens.revoke(id);
         throw e;
       }
       live.set(id, { kind: "bridge", subscribers, driver });
@@ -1149,7 +1146,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
     // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity), arm
     // idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above.
-    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, spawnDepth, callbackCapable, workerToken, parent });
+    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, spawnDepth, callbackCapable, maPeerSession, parent });
     return { ok: true, session: obj };
   };
 

@@ -48,16 +48,16 @@ export type SessionOpts = {
    *  `MA_PARENT_SESSION_ID`) AND the always-on `CLAUDE_CODE_REMOTE_SESSION_ID` = own MA id — matched by the
    *  `ma-peers` entry the caller merged into its --mcp-config (buildMcpConfig(_, true)). A NON-callback peer
    *  has this false → NONE of the four are injected (so no dangling `${VAR}` in its own mcp_servers). The
-   *  three below (`workerToken`/`mcpUrl`/`parent`) are threaded ONLY for a callback-capable spawn.
-   *  INVARIANT (welded in the constructor — see below): callbackCapable ⟹ `workerToken` AND `mcpUrl` are
+   *  three below (`maPeerSession`/`mcpUrl`/`parent`) are threaded ONLY for a callback-capable spawn.
+   *  INVARIANT (welded in the constructor — see below): callbackCapable ⟹ `maPeerSession` AND `mcpUrl` are
    *  BOTH present; constructing a callbackCapable Session without them THROWS (an atomic gate, not a
    *  per-call-site convention — a desync can never silently drop the env and leave a dangling `${VAR}`). */
   callbackCapable?: boolean;
-  /** S5 P2 — the freshly-minted per-worker callback Bearer (F6/F10). Injected as `MA_MCP_WORKER_TOKEN` when
-   *  callbackCapable (REQUIRED then — see the callbackCapable invariant); the `ma-peers` config's
-   *  `Authorization: Bearer ${MA_MCP_WORKER_TOKEN}` interpolates it from this env. Never persisted
-   *  (Role-4) — re-minted fresh on every (re)spawn. */
-  workerToken?: string;
+  /** Transparent-id (spec §3.2) — the worker's OWN ma session id (non-secret). Injected as `MA_MCP_SESSION`
+   *  when callbackCapable (REQUIRED then — see the callbackCapable invariant); the `ma-peers` config's
+   *  `X-MA-Peer-Session: ${MA_MCP_SESSION}` interpolates it. Stable across reawaken (no re-mint) — it IS the
+   *  session id. Replaces the retired per-worker `workerToken`. */
+  maPeerSession?: string;
   /** S5 P2 — the ma-api callback base URL (e.g. `http://127.0.0.1:8787`). Injected as `MA_MCP_URL` when
    *  callbackCapable (REQUIRED then — see the callbackCapable invariant); the `ma-peers` config's
    *  `${MA_MCP_URL}/mcp` interpolates it. */
@@ -115,10 +115,10 @@ export class Session {
     // `${VAR}` that makes claude fail to parse the WHOLE --mcp-config (the worker's own mcp_servers break
     // — the exact F3 failure this phase prevents). So the invalid combo is IMPOSSIBLE TO CONSTRUCT: fail
     // LOUD here rather than gate the env behind inner `if`s that would silently swallow a caller desync.
-    if (opts.callbackCapable && (!opts.workerToken || !opts.mcpUrl)) {
+    if (opts.callbackCapable && (!opts.maPeerSession || !opts.mcpUrl)) {
       throw new Error(
-        `Session ${opts.id}: callbackCapable requires both workerToken and mcpUrl (F3 atomic gate) — ` +
-        `got workerToken=${opts.workerToken ? "set" : "MISSING"}, mcpUrl=${opts.mcpUrl ? "set" : "MISSING"}`,
+        `Session ${opts.id}: callbackCapable requires both maPeerSession and mcpUrl (F3 atomic gate) — ` +
+        `got maPeerSession=${opts.maPeerSession ? "set" : "MISSING"}, mcpUrl=${opts.mcpUrl ? "set" : "MISSING"}`,
       );
     }
   }
@@ -136,22 +136,19 @@ export class Session {
     // CLAUDE_CONFIG_DIR override (isolated/allowlist modes, resolved by the server): thread it in only
     // when present so inherit mode leaves the child on the server's ~/.claude (or an inherited value).
     if (this.opts.configDir) env.CLAUDE_CONFIG_DIR = this.opts.configDir;
-    // S4 P4 (F15) spawn-depth: inject the child's depth so S5's in-worker spawn_peer callback can read it
-    // back + forward. Guarded like the above — set only when threaded. Inert in S4 (always 1, unread).
-    if (this.opts.spawnDepth != null) env.MA_MCP_SPAWN_DEPTH = String(this.opts.spawnDepth);
     // S5 P2 — callback-capable injection (F3, ATOMIC with the `ma-peers` --mcp-config entry the caller
     // merged). Independent of MA_INJECT_REMOTE_IDENTITY: a callback-capable peer ALWAYS gets the always-on
     // `CLAUDE_CODE_REMOTE_SESSION_ID` = its OWN MA id (`opts.id`, per plan §3 — the ma id, not the claude id)
-    // and the /mcp callback credential (`MA_MCP_URL`/`MA_MCP_WORKER_TOKEN`/`MA_PARENT_SESSION_ID`). Placed
+    // and the /mcp callback credential (`MA_MCP_URL`/`MA_MCP_SESSION`/`MA_PARENT_SESSION_ID`). Placed
     // AFTER the MA_INJECT block so the callback-capable remote-id (own ma id) WINS over the identity path's
     // claude-id value when both happen to be on. A NON-callback peer skips this entirely → no dangling
     // `${VAR}` matching the absent `ma-peers` entry.
     if (this.opts.callbackCapable) {
-      // The constructor welds the invariant (callbackCapable ⟹ workerToken && mcpUrl both present), so
+      // The constructor welds the invariant (callbackCapable ⟹ maPeerSession && mcpUrl both present), so
       // all four are injected ATOMICALLY here — no inner `if` that could silently drop a var and leave the
       // `ma-peers` config's `${VAR}` dangling. The non-null assertions are safe by that construction guard.
       env.CLAUDE_CODE_REMOTE_SESSION_ID = this.opts.id;
-      env.MA_MCP_WORKER_TOKEN = this.opts.workerToken!;
+      env.MA_MCP_SESSION = this.opts.maPeerSession!; // the worker's OWN ma id (non-secret; was MA_MCP_WORKER_TOKEN)
       env.MA_MCP_URL = this.opts.mcpUrl!;
       env.MA_PARENT_SESSION_ID = this.opts.parent ?? "operator";
     }

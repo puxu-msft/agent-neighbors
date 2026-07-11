@@ -221,8 +221,9 @@ test("opt-in but no identity provided: flag=1 without identity -> child env stay
 
 // --- S5 P2: callback-capable credential env (F3, atomic gate) ------------------------------------
 // A callback-capable cloud peer's spawn env carries the always-on own-MA-id remote id + the /mcp
-// callback credential (token/url/parent). Observed at a REAL spawn point via the env-echoing fake.
-function cbEnvSession(id: string, salt: string, events: any[], extra: Partial<{ callbackCapable: boolean; workerToken: string; mcpUrl: string; parent: string }>) {
+// callback credential (the worker's own ma id as MA_MCP_SESSION + url + parent). Observed at a REAL
+// spawn point via the env-echoing fake.
+function cbEnvSession(id: string, salt: string, events: any[], extra: Partial<{ callbackCapable: boolean; maPeerSession: string; mcpUrl: string; parent: string }>) {
   return new Session({
     id,
     argv: ["node", `${import.meta.dir}/fixtures/fake-claude-env.mjs`],
@@ -233,17 +234,17 @@ function cbEnvSession(id: string, salt: string, events: any[], extra: Partial<{ 
   });
 }
 
-test("callback-capable: spawn env carries own-MA-id remote id + token/url/parent (independent of MA_INJECT flag)", async () => {
+test("callback-capable: spawn env carries own-MA-id remote id + MA_MCP_SESSION/url/parent (independent of MA_INJECT flag)", async () => {
   const prev = process.env.MA_INJECT_REMOTE_IDENTITY;
   delete process.env.MA_INJECT_REMOTE_IDENTITY; // prove independence from the opt-in identity flag
   try {
     const events: any[] = [];
     const sess = cbEnvSession("session_cb_on", "cbon", events, {
-      callbackCapable: true, workerToken: "wt-secret-123", mcpUrl: "http://127.0.0.1:8787", parent: "operator",
+      callbackCapable: true, maPeerSession: "session_cb_on", mcpUrl: "http://127.0.0.1:8787", parent: "operator",
     });
     const env = await observedEnv(sess, events);
     expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBe("session_cb_on"); // the OWN MA id (opts.id), not a claude id
-    expect(env.MA_MCP_WORKER_TOKEN).toBe("wt-secret-123");
+    expect(env.MA_MCP_SESSION).toBe("session_cb_on"); // transparent-id: the worker's own ma id (non-secret), not a token
     expect(env.MA_MCP_URL).toBe("http://127.0.0.1:8787");
     expect(env.MA_PARENT_SESSION_ID).toBe("operator");
     sess.stop();
@@ -261,7 +262,7 @@ test("F3 regression: a NON-callback peer's env carries NONE of the callback vars
     const sess = cbEnvSession("session_cb_off", "cboff", events, {}); // callbackCapable falsy
     const env = await observedEnv(sess, events);
     expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBeUndefined();
-    expect(env.MA_MCP_WORKER_TOKEN).toBeUndefined();
+    expect(env.MA_MCP_SESSION).toBeUndefined();
     expect(env.MA_MCP_URL).toBeUndefined();
     expect(env.MA_PARENT_SESSION_ID).toBeUndefined();
     sess.stop();
@@ -274,7 +275,7 @@ test("F3 regression: a NON-callback peer's env carries NONE of the callback vars
 test("callback-capable: a worker parent (not operator) is threaded verbatim into MA_PARENT_SESSION_ID", async () => {
   const events: any[] = [];
   const sess = cbEnvSession("session_cb_parent", "cbparent", events, {
-    callbackCapable: true, workerToken: "wt-x", mcpUrl: "http://127.0.0.1:9999", parent: "ma-parent-42",
+    callbackCapable: true, maPeerSession: "session_cb_parent", mcpUrl: "http://127.0.0.1:9999", parent: "ma-parent-42",
   });
   const env = await observedEnv(sess, events);
   expect(env.MA_PARENT_SESSION_ID).toBe("ma-parent-42");
@@ -282,26 +283,26 @@ test("callback-capable: a worker parent (not operator) is threaded verbatim into
 });
 
 // --- S5 P2 (F3): the callback-credential invariant is STRUCTURALLY welded ------------------------
-// callbackCapable ⟹ workerToken && mcpUrl are BOTH present. The `ma-peers` --mcp-config entry (gated on
-// callbackCapable alone) emits literal `${MA_MCP_URL}`/`${MA_MCP_WORKER_TOKEN}`; if the env were dropped
+// callbackCapable ⟹ maPeerSession && mcpUrl are BOTH present. The `ma-peers` --mcp-config entry (gated on
+// callbackCapable alone) emits literal `${MA_MCP_URL}`/`${MA_MCP_SESSION}`; if the env were dropped
 // while callbackCapable stayed true, claude would see a dangling `${VAR}` and fail to parse the WHOLE
 // --mcp-config (breaking the worker's own mcp_servers — the exact F3 failure). So the invalid combo must
 // be IMPOSSIBLE TO CONSTRUCT, not a 3-call-site convention: the Session constructor throws loud.
 
-test("F3 weld: constructing a callbackCapable session with a MISSING workerToken throws (impossible to construct)", () => {
+test("F3 weld: constructing a callbackCapable session with a MISSING maPeerSession throws (impossible to construct)", () => {
   const events: any[] = [];
-  // A desync where a future caller flags callbackCapable:true but forgets the token must fail LOUD at
-  // construction — never silently drop the env and emit a dangling `${MA_MCP_WORKER_TOKEN}`.
+  // A desync where a future caller flags callbackCapable:true but forgets the id must fail LOUD at
+  // construction — never silently drop the env and emit a dangling `${MA_MCP_SESSION}`.
   expect(() => cbEnvSession("session_cb_no_token", "cbnotok", events, {
-    callbackCapable: true, mcpUrl: "http://127.0.0.1:8787", parent: "operator", // workerToken MISSING
-  })).toThrow(/callbackCapable requires both workerToken and mcpUrl/);
+    callbackCapable: true, mcpUrl: "http://127.0.0.1:8787", parent: "operator", // maPeerSession MISSING
+  })).toThrow(/callbackCapable requires both maPeerSession and mcpUrl/);
 });
 
 test("F3 weld: constructing a callbackCapable session with a MISSING mcpUrl throws (impossible to construct)", () => {
   const events: any[] = [];
   expect(() => cbEnvSession("session_cb_no_url", "cbnourl", events, {
-    callbackCapable: true, workerToken: "wt-secret", parent: "operator", // mcpUrl MISSING
-  })).toThrow(/callbackCapable requires both workerToken and mcpUrl/);
+    callbackCapable: true, maPeerSession: "session_cb_no_url", parent: "operator", // mcpUrl MISSING
+  })).toThrow(/callbackCapable requires both maPeerSession and mcpUrl/);
 });
 
 test("F3 weld: a NON-callback session with no token/url constructs fine (invariant only binds callback-capable)", () => {
