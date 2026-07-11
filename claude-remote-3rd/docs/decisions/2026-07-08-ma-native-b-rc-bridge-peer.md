@@ -2,6 +2,8 @@
 
 # ADR-041 —— rc-bridge worker 成为一等 peer
 
+> **⚠️ Identity mechanism SUPERSEDED IN PART (2026-07-11) by [ADR-040 — transparent peer identity](2026-07-11-ma-transparent-peer-identity.md).** This ADR's bridge callback identity was a per-worker `workerToken` (the ma-peers `Authorization: Bearer ${MA_MCP_WORKER_TOKEN}` credential + registry). Transparent-id retires it: the bridge peer discriminator is now an explicit `callbackCapable` wire field on the work item, and the callback credential is the peer's OWN ma id (the base `sessionId`, injected as `MA_MCP_SESSION` / `X-MA-Peer-Session`) — no token, no registry. Everything else here (isolated config-dir, bypass, mesh seed, the 3-repo handoff shape) is current. (`dont-lose-history`.)
+
 **Status:** Accepted-implemented (2026-07-09) · **Part of:** [S0 native-fidelity index](../specs/2026-07-05-ma-native-fidelity-index.md) · **Spec:** [B — rc-bridge worker as a first-class peer](../specs/2026-07-08-ma-native-b-rc-bridge-peer.md) · **Plan:** [B plan](../plans/2026-07-08-ma-native-b-rc-bridge-peer-plan.md) · **Builds on:** ADR-004 (bridge execution backend), ADR-039 (S5 worker identity & peer comms — the machinery B REUSES) · **Subsumes:** C2 (cwd/spawn_mode into the bridge orchestrator) · **Convention:** bilingual, English first.
 
 ## Context / 背景

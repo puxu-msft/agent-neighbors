@@ -1,7 +1,9 @@
 # Spec S5 — Worker identity & peer communication
 # 规格 S5 —— worker 身份与 peer 通信
 
-**Status:** **Accepted ✓ implemented** (flipped from Draft with [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md); plan [`../plans/2026-07-07-ma-native-s5-plan.md`](../plans/2026-07-07-ma-native-s5-plan.md) rev-2.1; implemented `649d243..e02b4a0`, both keystones proven live with real claude, suite green) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S4 (the `/mcp` face to call back into), S3 (worker loads project `.claude` incl. intercom), S1 (identity env) · **Blocks:** none (top of stack) · **Decision:** [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md) · **Convention:** bilingual, English first.
+> **⚠️ Identity mechanism SUPERSEDED IN PART (2026-07-11) by [ADR-040 / the transparent-id spec](2026-07-11-ma-transparent-peer-identity.md).** The **token-derived identity** (per-worker Bearer + `worker-tokens.ts` registry) is retired for the worker's own non-secret ma id (`X-MA-Peer-Session`). The **per-tree drive (D1), create-chokepoint depth, and mesh membership** below remain current.
+
+**Status:** **Accepted ✓ implemented** (D2 secret face superseded by ADR-040 2026-07-11; D1 current) (flipped from Draft with [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md); plan [`../plans/2026-07-07-ma-native-s5-plan.md`](../plans/2026-07-07-ma-native-s5-plan.md) rev-2.1; implemented `649d243..e02b4a0`, both keystones proven live with real claude, suite green) · **Part of:** [S0 native-fidelity index](2026-07-05-ma-native-fidelity-index.md) · **Depends on:** S4 (the `/mcp` face to call back into), S3 (worker loads project `.claude` incl. intercom), S1 (identity env) · **Blocks:** none (top of stack) · **Decision:** [ADR-039](../decisions/2026-07-08-ma-native-s5-worker-identity-peer-comms.md) · **Convention:** bilingual, English first.
 
 ## 1. Goal / 目标
 
