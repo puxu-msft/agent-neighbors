@@ -3,7 +3,7 @@
 > **⚠️ 部分推翻 / amended-by(2026-07-11)。** 本 spec 的 **§2.1「push=nudge、无 codex 正文」** 与 **§3 line 42「push 搬运 codex 正文——否」** 已被 [codex-active-messaging spec](2026-07-10-codex-active-messaging.md) + [ADR-0001 channel-push-reliability](../../../docs/decisions/0001-channel-push-reliability.md) **推翻**:push 现**默认携带 codex 正文**、触发点下沉到 per-agentMessage(mid-turn),channel push 是**可靠主通道**(非「加速层 / at-most-once 会丢」)。当时「规避 at-most-once 丢失 / 双投 / 污染」的顾虑前提(channel 会丢)已被 ADR-0001 否定;双投由投递水位(`deliveredSeq`)去重,污染由 `PUSH_BODY=false` / `PUSH_BODY_MAX` 尊重。**durable label→thread registry(§2.2)与适用面收窄(仅内联直驱)仍有效、未被推翻。** 按仓库归档纪律:**保留正文不就地重写**,仅加本 banner + 就地删除线注解;现状活文档见 [ARCHITECTURE §4](../../../plugins/codex-subagent/docs/ARCHITECTURE.md)。
 
 - 状态:**Implemented(2026-07-10)** — 全部特性落地 + 各阶段独立对抗任务复审。~~两个待验收项:① `codex-driver` tool-scope 收窄的真机验(前缀已确认记录)② push nudge 真机归属(P-D0,需带 dev-channels flag 的活会话)~~ **true-up(2026-07-11):② P-D0 push 真机归属已 LIVE-CONFIRMED**(真插件 + channel-patched claude,内联落顶层 + 子代理归属,见 ROADMAP / ARCHITECTURE §4);① driver tool-scope 前缀亦已 live-confirmed。gate-replay-on-resume 探测 inconclusive(standing follow-up)。里程碑见 [CHANGELOG](../../../plugins/codex-subagent/CHANGELOG.md)。
-- 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)、[§5 spec](2026-07-07-codex-driver-face.md)、[插件 ROADMAP](../../../plugins/codex-subagent/ROADMAP.md)。
+- 关联:[ADR-034 codex-mcp-face](../decisions/2026-07-04-codex-mcp-face.md)、[§5 spec](2026-07-07-codex-driver-face.md)、[插件 ROADMAP](../../../plugins/codex-subagent/docs/ROADMAP.md)。
 - 源在 `claude-remote-3rd/codex-broker/src`;`plugins/codex-subagent/` 是 drift-guarded vendored 拷贝。
 
 ## 1. Context / 为什么
