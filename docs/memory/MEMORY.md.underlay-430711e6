@@ -1,5 +1,0 @@
-# Memory index
-
-- [completed-todo-doc-cleanup](completed-todo-doc-cleanup.md) — on task completion, move/delete the tracking docs/todo/<item>.md out of todo/, update spec/plan + living docs, fix all inbound links (claude-remote-3rd; delete-not-archive here)
-- [improve-unprincipled-legacy-behavior](improve-unprincipled-legacy-behavior.md) — when a legacy behavior has no strong reason and no user decision, fix it toward the more intuitive/better design instead of preserving it verbatim; only verbatim-preserve load-bearing contracts
-- [codex-appserver-nonsteerable-wire](codex-appserver-nonsteerable-wire.md) — codex app-server steer-during-compact error is "cannot steer a compact turn" rpcCode -32600, marker at error.data.data.codexErrorInfo; tokenUsage fires w/ non-null contextWindow; thread/compacted does NOT fire

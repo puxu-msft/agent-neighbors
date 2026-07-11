@@ -1,6 +1,6 @@
 ---
 name: channel-self-probe-pending-acceptance
-description: intercom channel 自检探针已实现+645 确定性测试全绿并合入 main（会话静默自知实时接收就绪）；但真机 render 验收 AC1-3 + B1(/clear 进程语义)仍待一次交互式会话人工核验——headless -p 跑不了
+description: intercom channel 自检探针已实现+645 确定性测试全绿并合入 main（会话静默自知实时接收就绪）；但真机 render 验收 AC1-3 + B1（/clear 进程语义）仍待一次交互式会话人工核验——headless -p 跑不了
 metadata:
   node_type: memory
   type: project

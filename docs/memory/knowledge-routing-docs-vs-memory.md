@@ -1,6 +1,6 @@
 ---
 name: knowledge-routing-docs-vs-memory
-description: 知识按性质路由到四个面——项目细节(描述/用法/架构/进度/尝试结论)→docs；命令式必守规则→CLAUDE.md(指令层,override 默认、保证动手时 fire)；有召回价值的经验/参考/在途/指针→memory；屡犯的规则→机械 hook。不两处写全文，但 memory 可对其它面留「索引+简介」指针(指针≠重复)
+description: 知识按性质路由到四个面——项目细节（描述/用法/架构/进度/尝试结论）→docs；命令式必守规则→CLAUDE.md（指令层，override 默认、保证动手时 fire）；有召回价值的经验/参考/在途/指针→memory；屡犯的规则→机械 hook。不两处写全文，但 memory 可对其它面留「索引+简介」指针（指针≠重复）
 metadata:
   node_type: memory
   type: feedback

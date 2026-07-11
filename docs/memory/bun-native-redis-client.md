@@ -1,12 +1,12 @@
 ---
 name: bun-native-redis-client
-description: Bun 内置 Bun.RedisClient 加载 0ms vs node-redis npm 包 ~78-160ms → 短命进程(钩子高频)启动大杠杆(每进程 ~96ms→~1ms);唯一拦路是 Bun pub/sub 无模式订阅 pSubscribe(需者用 @redis/client);RESP3-vs-RESP2 返回形状须以 node-redis 为 oracle 逐一归一(EXISTS 是数字别过度归一);无现成 shim、薄 shim 自写
+description: Bun 内置 Bun.RedisClient 加载 0ms vs node-redis npm 包 ~78-160ms → 短命进程（钩子高频）启动大杠杆（每进程 ~96ms→~1ms）；唯一拦路是 Bun pub/sub 无模式订阅 pSubscribe（需者用 @redis/client）；RESP3-vs-RESP2 返回形状须以 node-redis 为 oracle 逐一归一（EXISTS 是数字别过度归一）；无现成 shim、薄 shim 自写
 metadata:
   node_type: memory
   type: reference
 ---
 
-为「intercom 启动速度优化」实证的 Bun 内置 Redis 客户端事实(均独立 oracle 验过、合入 main：`1e4f694`/`7b0cbc1`，权威说明在 ARCHITECTURE §5 + CHANGELOG「启动优化：Redis 客户端命令路径 Bun-native」；spike 记录在 `exp/bun-native-redis/`)：
+为「intercom 启动速度优化」实证的 Bun 内置 Redis 客户端事实（均独立 oracle 验过、合入 main：`1e4f694`/`7b0cbc1`，权威说明在 ARCHITECTURE §5 + CHANGELOG「启动优化：Redis 客户端命令路径 Bun-native」；spike 记录在 `exp/bun-native-redis/`）：
 
 - **启动成本的真凶是「加载 redis 客户端包」、不是 connect**：实测每钩子进程 ~150–200ms 里 ~78–160ms 纯粹是加载 npm 包（`redis` umbrella 还 eager-require 了 bloom/graph/json/search/time-series 五个无用子模块），真正的 connect+probe 只 ~18ms。**Bun 内置 `Bun.RedisClient`（`import { RedisClient } from 'bun'`）加载 0ms**（runtime 内建、原生 Zig），connect+首命令 ~0.6ms → 每进程 redis 成本 **~96ms→~1ms**，`on-post-tool-use` 端到端 ~150–200ms→~40ms。**对短命高频进程（CLI 钩子、每次工具调用都 spawn 的 PostToolUse），包加载成本压倒一切**，这是最大启动杠杆。
 
