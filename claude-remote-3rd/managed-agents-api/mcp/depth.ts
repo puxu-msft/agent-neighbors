@@ -8,11 +8,11 @@
  * MA_MCP_SPAWN_DEPTH env was write-only and is retired); a callback worker's own depth is re-derived
  * server-side from its transparent-id on the next hop.
  *
- * INERT IN S4: there is NO callback yet that threads a parent's depth into an external `spawn_peer` call,
- * so an external client's incoming depth is ALWAYS 0 → the check never rejects (0 < default 3) and the
- * injected value is always 1. This lands the enforcement point + the env seam now; S5 makes it live by
- * supplying a non-zero incoming depth from the in-worker callback. The depth rides ONLY in the worker ENV
- * (F15) — never a top-level SessionObj field.
+ * S5-LIVE + transparent-id: a callback worker's incoming depth is derived server-side from its identity's
+ * persisted `ma:runtime.depth` (the ceiling rejects childDepth > MA_MCP_MAX_DEPTH). The derived depth is
+ * persisted in the peer's `ma:runtime` — never a child env (the old MA_MCP_SPAWN_DEPTH is retired) and never
+ * a top-level SessionObj field. Per ADR-040 the ceiling is caller-selectable against a malicious worker
+ * (present a shallower same-tree sid → reset derived depth); the hard fork bound is quota, not depth.
  */
 export function resolveMaxDepth(): number {
   const n = Number(process.env.MA_MCP_MAX_DEPTH);

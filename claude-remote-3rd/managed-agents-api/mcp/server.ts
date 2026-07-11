@@ -267,9 +267,9 @@ export function buildMcpFace(ctx: MaEngineCtx) {
         tool.name,
         { description: tool.description, inputSchema: paramsToZodShape(tool.params) },
         // Thread the calling connection's mcp-session-id (SDK RequestHandlerExtra.sessionId) AND the
-        // token-derived Caller (from RequestHandlerExtra.authInfo, set per-request by handleMcpRequest) into
-        // the handler. The Caller keys off the Bearer, re-resolved EVERY request — NEVER the mcp-session-id
-        // (F2 hijack fix). mcpSessionId stays for the operator per-connection ownership model (S4).
+        // resolved Caller (from RequestHandlerExtra.authInfo, set per-request by handleMcpRequest) into the
+        // handler. Transparent-id: the Caller keys off the X-MA-Peer-Session id, re-resolved EVERY request —
+        // NEVER the mcp-session-id (F2). mcpSessionId stays for the operator per-connection ownership model (S4).
         async (args: Record<string, unknown>, extra: { sessionId?: string; authInfo?: AuthInfo }) => {
           const caller = (extra?.authInfo?.extra as { caller?: Caller } | undefined)?.caller;
           // Fire the observer AFTER the handler so the forensic outcome is known (success vs denied/error);

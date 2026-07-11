@@ -33,7 +33,7 @@ export type ToolResult = { content: Array<{ type: "text"; text: string }> };
 
 // Per-call context the transport threads in: the calling connection's mcp-session-id (from the
 // SDK's RequestHandlerExtra.sessionId), so `spawn_peer` can record spawn ownership; and (S5 P1) the
-// token-derived resolved `caller` identity (from RequestHandlerExtra.authInfo, re-resolved every request —
+// transparent-id resolved `caller` identity (from RequestHandlerExtra.authInfo, re-resolved every request —
 // never mcp-session-id-derived, F2). Both optional — a $0 direct-call test may omit them, and a stateless
 // call has no session id. P1 threads `caller` through; P3 consumes it for per-tree ownership + depth.
 export type ToolCallCtx = { mcpSessionId?: string; caller?: Caller };
@@ -58,11 +58,11 @@ export type MaEngineCtx = {
   createAgent: (body: Record<string, unknown>) => AgentObj;
   createEnvironment: (body: Record<string, unknown>) => EnvObj;
   // S5 P2 — `opts` is the TRUSTED (never-wire) create-side switch the MCP tool supplies: `callbackCapable`
-  // flags a /mcp-spawn_peer-origin cloud peer (→ mint token + `ma-peers` config + credential env), and
-  // `callerIdentity` is the P1-resolved caller (a worker's {sessionId,depth,treeId}, or the operator marker)
-  // — createSessionInternal derives the peer's tree_id (worker → inherit; operator → fresh root) + depth
-  // (worker → caller.depth+1; operator → 0) from it, and NEVER trusts a client `spawn_depth`. The /v1 route
-  // OMITS `opts` → operator + not callback-capable (F3).
+  // flags a /mcp-spawn_peer-origin cloud peer (→ inject the peer's own ma id as MA_MCP_SESSION + `ma-peers`
+  // config + credential env), and `callerIdentity` is the P1-resolved caller (a worker's {sessionId,depth,
+  // treeId}, or the operator marker) — createSessionInternal derives the peer's tree_id (worker → inherit;
+  // operator → fresh root) + depth (worker → caller.depth+1; operator → 0) from it, and NEVER trusts a client
+  // `spawn_depth`. The /v1 route OMITS `opts` → operator + not callback-capable (F3).
   createSession: (body: Record<string, unknown>, opts?: { callbackCapable?: boolean; callerIdentity?: Caller }) => Promise<CreateSessionResult>;
   serverCwd: string;
   // S5 B (§4.0) — whether an rc-bridge engine is injected into this backend. spawn_peer's `backend:"bridge"`

@@ -44,8 +44,8 @@ export function spawnArgsFor({ sessionId, sdkUrl, mcpConfigPath, permissionMode 
 //   ingressBaseUrl   → SESSION_INGRESS_URL(https://host:port)
 //   fakeInferenceUrl → 若设,ANTHROPIC_BASE_URL 指向它(推理桩,零计费;E2E 不设=真连模型上游)
 //   configDir/namespace → 隔离:临时 CLAUDE_CONFIG_DIR + 测试 namespace,不污染真实环境
-//   identity         → 若设(Spec B §4.4:{remoteSessionId,mcpUrl,workerToken,parent,spawnDepth}),
-//                      追加 S5 身份 env,让 bridge worker 成为一等 peer(token 派生身份 + ma-peers 回调)。
+//   identity         → 若设(透传身份 ADR-040:{remoteSessionId,mcpUrl,parent}),追加身份 env(MA_MCP_SESSION
+//                      = worker 自己的 ma id,非机密),让 bridge worker 成为一等 peer(透传 id + ma-peers 回调)。
 //                      guarded 加法:不设时 env 与今日字节一致(bare-bridge 契约,BP7)。
 //
 // intercom namespace 决策(review MINOR-10 / Q4 footgun 修复):

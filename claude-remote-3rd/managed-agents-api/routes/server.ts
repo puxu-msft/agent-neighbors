@@ -361,8 +361,9 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   });
 
   // A7 — the production audit-log consumer for the /mcp face. Every tool call fires observeToolCalls with
-  // the RESOLVED, NON-SECRET caller identity (the token-derived Caller — the raw Bearer never rides here,
-  // and the Caller type doesn't carry it). Emit ONE structured info line per call: a shared, authenticated,
+  // the RESOLVED, NON-SECRET caller identity (transparent-id: the X-MA-Peer-Session-derived Caller — no secret
+  // rides here; NOTE per ADR-040 attribution is the CLAIMED sid, forgeable, not non-repudiable). Emit ONE
+  // structured info line per call: a shared, authenticated,
   // multi-client, per-tree-drive /mcp face warrants an audit trail under the D2 posture (a compromised leaf
   // can drive its whole tree). Zero-cost at normal rates — a single log.info per tool call, and tool calls
   // are far rarer than the token-level events the model emits. The `reqId` correlates the audit line to
@@ -976,8 +977,8 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       workerMode = "isolated";
       workerConfigDir = resolveWorkerConfigDir(workerMode, cfg, id); // id-keyed (bridge has no claude sid yet)
     }
-    // S5 P2/P3 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a cloud peer
-    // for which a worker token is minted = a /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
+    // S5 P2/P3 — CALLBACK CAPABILITY (F3, single source of truth). A callback-capable spawn is a
+    // /mcp-spawn_peer-origin cloud peer (the tool passes callbackCapable
     // via the TRUSTED `sopts`, never the wire body — a /v1 create omits it → NOT callback-capable, F3). When
     // callback-capable: the callback credential is the peer's OWN ma id (transparent-id, spec §3.1/§3.2 — NOT
     // a minted secret token), threaded as MA_MCP_SESSION + MA_MCP_URL + parent into the spawn (env + `ma-peers`
@@ -1310,7 +1311,10 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // The request boundary: mint/propagate a correlation id, run the route inside its context, time
   // it, log one line per request, and convert any unexpected throw into a 500 envelope (so a
   // handler bug never crashes the listener or leaks a stack to the client).
-  async function handle(req: Request, server?: Bun.Server): Promise<Response> {
+  // The only bit of the Bun server we need: the real transport peer address (for the loopback gate
+  // exemption). A minimal structural type avoids coupling to @types/bun's generic Server<T>.
+  type PeerAddrSource = { requestIP(r: Request): { address: string } | null };
+  async function handle(req: Request, server?: PeerAddrSource): Promise<Response> {
     const reqId = req.headers.get("x-request-id") || newRequestId();
     return reqCtx.run({ reqId }, async () => {
       const url = new URL(req.url);
@@ -1334,7 +1338,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     });
   }
 
-  async function route(req: Request, server?: Bun.Server): Promise<Response> {
+  async function route(req: Request, server?: PeerAddrSource): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
     const m = req.method;

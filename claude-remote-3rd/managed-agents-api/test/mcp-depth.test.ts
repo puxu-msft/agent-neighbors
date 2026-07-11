@@ -6,10 +6,10 @@ import { seedWorker } from "./helpers/worker-caller";
 import { readRuntime } from "../core/runtime";
 import { depthCheck, resolveMaxDepth } from "../mcp/depth";
 
-// S4 P4 — spawn-depth scaffolding (F15). The check + the MA_MCP_SPAWN_DEPTH worker-env seam land now; they
-// are honestly INERT in S4 (an external client's incoming depth is always 0, and nothing in-worker reads
-// the injected value yet — S5 wires the in-worker callback). Depth rides in the ENV only, never a
-// SessionObj field.
+// spawn-depth enforcement. The depthCheck + server-side depth derivation (MA_MCP_SPAWN_DEPTH env retired):
+// a callback worker's incoming depth is derived server-side from its identity's persisted ma:runtime.depth,
+// rejected beyond MA_MCP_MAX_DEPTH; the derived depth is persisted in ma:runtime (never a child env, never a
+// top-level SessionObj field). Per ADR-040 the ceiling is caller-selectable against a malicious worker.
 
 const ENV_KEYS = ["MA_MCP_MAX_DEPTH"] as const;
 const saved: Record<string, string | undefined> = {};
