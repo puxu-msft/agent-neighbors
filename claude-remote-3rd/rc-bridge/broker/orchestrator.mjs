@@ -35,25 +35,27 @@ function ingressBaseFromSdkUrl(sdkUrl) {
 // {bin, args, options:{cwd,env}, mcpConfigPath} we hand to spawn(). Splitting it out lets the argv/env/
 // options be asserted without launching a real `claude` (BP4/BP7 drift guard).
 //
-// A bridge PEER carries the ma-peers identity payload (spec §4.3: workerToken/mcpUrl/parent/treeId/
-// depth/cwd/configDir/permissionMode/mcpConfig); a BARE work item ({sessionId,sdkUrl,session_ingress_
-// token,workerEpoch,useCcrV2}) carries none. `workerToken` — the per-worker callback token — is the
-// load-bearing peer signal. Every identity-derived addition is gated on it, so a bare item produces the
-// byte-identical argv/env/options as before B (BP7). All arg/env building DELEGATES to the shared
-// ccr-ingress builders (no duplicated flag list — §4.4 drift guard).
+// A bridge PEER carries the ma-peers identity payload (spec §4.3: mcpUrl/parent/treeId/depth/cwd/configDir/
+// permissionMode/mcpConfig/callbackCapable); a BARE work item ({sessionId,sdkUrl,session_ingress_token,
+// workerEpoch,useCcrV2}) carries none. Transparent-id: `callbackCapable` is the EXPLICIT load-bearing peer
+// signal (was the presence of `workerToken`); the callback credential is the base `sessionId` (the worker's
+// own ma id). Every identity-derived addition is gated on it, so a bare item produces the byte-identical
+// argv/env/options as before B (BP7). All arg/env building DELEGATES to the shared ccr-ingress builders.
 export function buildSpawnInvocation(spawnFields) {
   const {
     sessionId, sdkUrl, session_ingress_token, workerEpoch,
     // identity payload (present only for a callback-capable bridge peer). treeId rides the item for
     // ma-api-side ownership; it is NOT part of the worker's spawn env, so it is destructured but unused here.
-    workerToken, mcpUrl, parent, treeId, depth, cwd, configDir, permissionMode, mcpConfig,
+    mcpUrl, parent, treeId, depth, cwd, configDir, permissionMode, mcpConfig, callbackCapable,
   } = spawnFields
-  const isPeer = workerToken !== undefined
+  const isPeer = callbackCapable === true
   void treeId
 
   let identity, mcpConfigPath
   if (isPeer) {
-    identity = { remoteSessionId: sessionId, mcpUrl, workerToken, parent, spawnDepth: depth }
+    // Transparent-id: the callback identity is the worker's OWN ma id (the base sessionId), presented as
+    // MA_MCP_SESSION in the child env — no secret token.
+    identity = { remoteSessionId: sessionId, mcpUrl, parent, spawnDepth: depth }
     if (mcpConfig !== undefined) {
       // The ma-peers config rides on the item as CONTENT (JSON with ${VAR} placeholders — the token
       // itself rides in the env, not the file). Materialize it to a per-spawn scratch file on the

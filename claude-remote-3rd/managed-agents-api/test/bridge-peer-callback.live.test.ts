@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { buildServer } from "../routes/server";
 import { DEFAULT_ARGV } from "../core/argv";
 import { readRuntime } from "../core/runtime";
+import { resolveCaller } from "../mcp/auth";
 import { createEngine } from "../../rc-bridge/engine/index.mjs";
 import { spawnFieldsFor } from "../../rc-bridge/engine/work.mjs";
 import { startIngress } from "../../ccr-ingress/src/transport.mjs";
@@ -134,7 +135,7 @@ test("$0 wiring dry-run: spawn_peer{backend:'bridge'} → engine.claim → spawn
     const work: any = await engine.claimWork(60_000, Date.now());
     expect(work?.sessionId).toBe(workerId);
     // The full ma-peers identity payload rode the work item (BP3) — field names agree end-to-end.
-    expect(typeof work.workerToken).toBe("string");
+    expect(work.callbackCapable).toBe(true); // the explicit peer flag (transparent-id: replaces workerToken)
     expect(work.mcpUrl).toBe(base);
     expect(work.parent).toBe("operator");
     expect(work.depth).toBe(0);
@@ -142,14 +143,12 @@ test("$0 wiring dry-run: spawn_peer{backend:'bridge'} → engine.claim → spawn
     expect(work.configDir).toBe(rt.config_dir);
     expect(work.mcpConfig?.mcpServers?.["ma-peers"]).toBeDefined(); // ${VAR}-placeholder ma-peers entry, no literal token
 
-    // GROUND-TRUTH token→worker binding (the exact link BP5 proves live, here proven at the registry): the
-    // token on the work item resolves to THIS peer's identity. A real worker presenting it as its Bearer
-    // (interpolated from MA_MCP_WORKER_TOKEN below) is attributed to caller.kind==="worker" with this sessionId.
-    const resolved = app.mcp.workerTokens.resolve(work.workerToken);
-    expect(resolved).toBeDefined();
-    expect(resolved!.sessionId).toBe(workerId);
-    expect(resolved!.depth).toBe(0);
-    expect(resolved!.treeId).toBe(rt.tree_id);
+    // GROUND-TRUTH id→worker binding (transparent-id): the peer's OWN ma id (its sessionId, presented as
+    // X-MA-Peer-Session) resolves against the server's authoritative ma:runtime to caller.kind==="worker"
+    // with this sessionId — the same attribution the old registry gave, now from the store.
+    const runtimeOf = (sid: string) => { const s = app.store.getSession(sid); if (!s) return undefined; const r = readRuntime(s); return r.tree_id === undefined ? undefined : { depth: r.depth ?? 0, tree_id: r.tree_id, status: s.status, callbackCapable: true }; };
+    const resolved = resolveCaller(new Request("http://x/mcp", { method: "POST", headers: { "x-ma-peer-session": workerId! } }), runtimeOf);
+    expect(resolved).toEqual({ kind: "worker", sessionId: workerId, depth: 0, treeId: rt.tree_id });
 
     // ── The BROKER composition, EXACTLY as production: the /work/poll field-builder feeds the orchestrator's
     // buildSpawnInvocation. No hand-rolled arg list — both rc-bridge seams (spawnFieldsFor + orchestrator).
@@ -173,11 +172,12 @@ test("$0 wiring dry-run: spawn_peer{backend:'bridge'} → engine.claim → spawn
 
     // env: the S5 identity vars are threaded from the work item — the child interpolates ${VAR}s from these.
     const env = inv.options.env;
-    expect(env.MA_MCP_WORKER_TOKEN).toBe(work.workerToken);
+    expect(env.MA_MCP_SESSION).toBe(workerId); // transparent-id: the credential is the peer's own ma id
+    expect(env.MA_MCP_WORKER_TOKEN).toBeUndefined(); // the secret token is retired
     expect(env.MA_MCP_URL).toBe(base);
     expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBe(workerId);
     expect(env.MA_PARENT_SESSION_ID).toBe("operator");
-    expect(env.MA_MCP_SPAWN_DEPTH).toBe("0");
+    expect(env.MA_MCP_SPAWN_DEPTH).toBeUndefined(); // retired (depth is server-derived)
     expect(env.CLAUDE_CONFIG_DIR).toBe(work.configDir);
     expect(env.NODE_EXTRA_CA_CERTS).toBe(CERT); // trusts the ccr-ingress self-signed TLS
     expect(env.CLAUDE_CODE_ENVIRONMENT_KIND).toBe("bridge");
@@ -194,8 +194,9 @@ test("$0 wiring dry-run: spawn_peer{backend:'bridge'} → engine.claim → spawn
     expect(written).toEqual(work.mcpConfig);
     const rawFile = readFileSync(inv.mcpConfigPath, "utf8");
     expect(rawFile).toContain("${MA_MCP_URL}/mcp");
-    expect(rawFile).toContain("Bearer ${MA_MCP_WORKER_TOKEN}");
-    expect(rawFile).not.toContain(work.workerToken); // Role-4: the real token never lands in the config file
+    expect(rawFile).toContain("X-MA-Peer-Session"); // transparent-id identity header (was Authorization: Bearer)
+    expect(rawFile).toContain("${MA_MCP_SESSION}");
+    expect(rawFile).not.toContain("Authorization"); // no Bearer secret header
 
     // eslint-disable-next-line no-console
     console.log(`[BP5 $0] wiring verified: token→worker resolve OK, mcp-config ${inv.mcpConfigPath} == work.mcpConfig, env identity threaded, bypass argv, cwd=${inv.options.cwd}`);

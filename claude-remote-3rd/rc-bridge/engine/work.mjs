@@ -7,9 +7,10 @@ export function workSecretFor({ sessionIngressToken, apiBaseUrl }) {
 
 // The canonical ma-peers identity payload ma-api rides on a bridge-peer work item (spec §4.3). These
 // travel opaquely through the work queue and MUST be forwarded whole through /work/poll → orchestrator
-// (gap 4: no truncation). `workerToken` is the ma-peers callback token — orthogonal to the data-plane
-// `session_ingress_token` the control plane self-mints. A bare work item ({id, sessionId}) carries none.
-export const IDENTITY_FIELDS = ['workerToken', 'mcpUrl', 'parent', 'treeId', 'depth', 'cwd', 'configDir', 'permissionMode', 'mcpConfig']
+// (gap 4: no truncation). Transparent-id: `callbackCapable` is the EXPLICIT peer discriminator (the
+// orchestrator keys `isPeer` off it); the callback credential is the base `sessionId` (the worker's own
+// ma id), NOT a secret token. A bare work item ({id, sessionId}) carries none of these.
+export const IDENTITY_FIELDS = ['mcpUrl', 'parent', 'treeId', 'depth', 'cwd', 'configDir', 'permissionMode', 'mcpConfig', 'callbackCapable']
 
 // `identity` (optional) = the claimed work item (or any source object) to lift the identity fields off.
 // Present fields are SPREAD alongside the fixed bridge-worker contract keys; non-identity keys (id,

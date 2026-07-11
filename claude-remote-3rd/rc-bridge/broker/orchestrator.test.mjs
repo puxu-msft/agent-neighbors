@@ -20,7 +20,7 @@ const peerFields = () => ({
   session_ingress_token: 'sk-ant-si-fake-xyz',
   workerEpoch: 1,
   useCcrV2: true,
-  workerToken: 'wt_abc',
+  callbackCapable: true,
   mcpUrl: 'https://127.0.0.1:4000/mcp',
   parent: 'sess_parent',
   treeId: 'tree_1',
@@ -30,7 +30,7 @@ const peerFields = () => ({
   permissionMode: 'bypassPermissions',
   mcpConfig: {
     mcpServers: {
-      'ma-peers': { type: 'http', url: '${MA_MCP_URL}', headers: { Authorization: 'Bearer ${MA_MCP_WORKER_TOKEN}' } },
+      'ma-peers': { type: 'http', url: '${MA_MCP_URL}', headers: { 'X-MA-Peer-Session': '${MA_MCP_SESSION}' } },
     },
   },
 })
@@ -60,12 +60,13 @@ test('buildSpawnInvocation: PEER threads identity env + --mcp-config + --permiss
     expect(mcIdx).toBeGreaterThan(-1)
     expect(inv.args[mcIdx + 1]).toBe(inv.mcpConfigPath)
 
-    // env: the 5 S5 identity vars derived from the payload
+    // env: the S5 identity vars derived from the payload (transparent-id: MA_MCP_SESSION = the own ma id)
     expect(inv.options.env.CLAUDE_CODE_REMOTE_SESSION_ID).toBe(f.sessionId)
     expect(inv.options.env.MA_MCP_URL).toBe(f.mcpUrl)
-    expect(inv.options.env.MA_MCP_WORKER_TOKEN).toBe(f.workerToken)
+    expect(inv.options.env.MA_MCP_SESSION).toBe(f.sessionId)
     expect(inv.options.env.MA_PARENT_SESSION_ID).toBe(f.parent)
-    expect(inv.options.env.MA_MCP_SPAWN_DEPTH).toBe('2')
+    expect(inv.options.env.MA_MCP_WORKER_TOKEN).toBeUndefined()
+    expect(inv.options.env.MA_MCP_SPAWN_DEPTH).toBeUndefined()
     // configDir → CLAUDE_CONFIG_DIR (isolated dir, §4.1a)
     expect(inv.options.env.CLAUDE_CONFIG_DIR).toBe(f.configDir)
     // namespace footgun: OMIT ccr-poc-test for a real peer (repo-anchor default holds — Q4/MINOR-10)
@@ -103,7 +104,7 @@ test('buildSpawnInvocation: BARE item spawns byte-identically to today — no id
   expect(inv.options.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN).toBe(f.session_ingress_token)
   expect(inv.options.env.CLAUDE_CODE_REMOTE_SESSION_ID).toBeUndefined()
   expect(inv.options.env.MA_MCP_URL).toBeUndefined()
-  expect(inv.options.env.MA_MCP_WORKER_TOKEN).toBeUndefined()
+  expect(inv.options.env.MA_MCP_SESSION).toBeUndefined()
   expect(inv.options.env.CLAUDE_CONFIG_DIR).toBeUndefined()
   expect(inv.options.env.CLAUDE_PLUGIN_OPTION_INTERCOM_NAMESPACE).toBe('ccr-poc-test')
 
@@ -136,7 +137,7 @@ test('spawnWorker: feeds the computed invocation to spawn + unlinks the scratch 
 
   // spawnWorker actually fed buildSpawnInvocation's output to spawn (cwd + identity env + stdio)
   expect(captured.options.cwd).toBe(f.cwd)
-  expect(captured.options.env.MA_MCP_WORKER_TOKEN).toBe(f.workerToken)
+  expect(captured.options.env.MA_MCP_SESSION).toBe(f.sessionId)
   expect(captured.options.stdio).toEqual(['pipe', 'inherit', 'inherit'])
 
   const mcIdx = captured.args.indexOf('--mcp-config')

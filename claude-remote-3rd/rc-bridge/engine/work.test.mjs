@@ -16,7 +16,7 @@ test("spawnFieldsFor emits the exact bridge worker contract keys (bare item — 
 test("spawnFieldsFor spreads the FULL ma-peers identity payload when the work item carries it (no truncation)", () => {
   // The canonical 9 identity fields ma-api rides on a bridge-peer work item (spec §4.3).
   const identity = {
-    workerToken: "wt_abc",
+    callbackCapable: true,
     mcpUrl: "https://mcp.example/ma-peers",
     parent: "sess_parent",
     treeId: "tree_1",

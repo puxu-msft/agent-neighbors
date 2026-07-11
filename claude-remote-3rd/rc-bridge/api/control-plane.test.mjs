@@ -49,7 +49,6 @@ test('GET on an unknown session returns unknown without persisting a placeholder
 // The canonical 9 identity fields ma-api rides on a bridge-peer work item (spec §4.3). Independent
 // oracle: constructed here directly, NOT echoed from the impl.
 const IDENTITY = {
-  workerToken: 'wt_abc',
   mcpUrl: 'https://mcp.example/ma-peers',
   parent: 'sess_parent',
   treeId: 'tree_1',
@@ -58,6 +57,7 @@ const IDENTITY = {
   configDir: '/cfg/isolated',
   permissionMode: 'bypassPermissions',
   mcpConfig: { mcpServers: { 'ma-peers': {} } },
+  callbackCapable: true,
 }
 
 test('/work/poll forwards the FULL ma-peers identity payload off the claimed work item (no truncation)', async () => {
@@ -72,12 +72,12 @@ test('/work/poll forwards the FULL ma-peers identity payload off the claimed wor
   const poll = await a(`/v1/environments/${reg.environment_id}/work/poll`, 'GET')
   // every identity field survives into spawn, byte-equal to what ma-api put on the item
   for (const [k, v] of Object.entries(IDENTITY)) expect(poll.spawn[k]).toEqual(v)
-  // the orthogonal base fields are still there (self-minted ingress token is NOT the workerToken)
+  // the orthogonal base fields are still there (self-minted ingress token is its own data-plane credential)
   expect(poll.spawn.sessionId).toBe('sess_peer')
   expect(poll.spawn.useCcrV2).toBe(true)
   expect(poll.spawn.workerEpoch).toBe(1)
   expect(typeof poll.spawn.session_ingress_token).toBe('string')
-  expect(poll.spawn.session_ingress_token).not.toBe(IDENTITY.workerToken) // orthogonal tokens
+  expect(poll.spawn.session_ingress_token).not.toBe(poll.spawn.sessionId) // data-plane token orthogonal to the callback identity (the ma id)
 })
 
 test('/work/poll on a bare work item returns today shape (no identity keys leak)', async () => {

@@ -7,12 +7,23 @@ import { buildServer } from "../routes/server";
 // for the bridge work-item identity field names lives in rc-bridge. Importing it here ties the two packages
 // together so a rename on EITHER side breaks this test (guards the §7 cross-component drift risk — MINOR-1).
 import { IDENTITY_FIELDS } from "../../rc-bridge/engine/work.mjs";
-import { resolveCaller } from "../mcp/auth";
-import { createWorkerTokenRegistry } from "../mcp/worker-tokens";
+import { resolveCaller, type CallerRuntime } from "../mcp/auth";
+import { readRuntime } from "../core/runtime";
 
-/** A /mcp Request bearing (or not) an Authorization Bearer — the resolveCaller identity harness. */
-const reqWith = (bearer?: string) =>
-  new Request("http://localhost/mcp", { method: "POST", headers: bearer ? { authorization: `Bearer ${bearer}` } : {} });
+/** A /mcp Request presenting (or not) a worker identity via the X-MA-Peer-Session header — the transparent-id
+ *  resolveCaller harness (replaces the retired Authorization Bearer). */
+const reqWith = (peerSession?: string) =>
+  new Request("http://localhost/mcp", { method: "POST", headers: peerSession ? { "x-ma-peer-session": peerSession } : {} });
+
+/** A store-backed runtimeOf mirroring buildMcpFace's real seam (depth/tree_id from ma:runtime, status from the
+ *  top-level SessionObj; a tree_id present ⟺ callback-capable). The external oracle for resolveCaller tests. */
+const storeRuntimeOf = (app: { store: { getSession: (id: string) => any } }) => (sid: string): CallerRuntime | undefined => {
+  const s = app.store.getSession(sid);
+  if (!s) return undefined;
+  const rt = readRuntime(s);
+  if (rt.tree_id === undefined) return undefined;
+  return { depth: rt.depth ?? 0, tree_id: rt.tree_id, status: s.status, callbackCapable: true };
+};
 
 // Phase 3 (spec B, BP1/BP2/BP7) — a CALLBACK-CAPABLE bridge peer minted through the REAL `spawn_peer
 // {backend:"bridge"}` operator entry point (§4.0) mints identity through the SAME createSessionInternal
@@ -94,8 +105,10 @@ test("BP1/BP2: spawn_peer {backend:'bridge'} with an injected engine mints a cal
       expect(rt.config_dir).toContain(id);
       expect(existsSync(rt.config_dir)).toBe(true);
 
-      // BP1 — a per-worker callback token was minted into the registry (bound to this peer).
-      expect(app.mcp.workerTokens.size).toBe(1);
+      // BP1 — the enqueued work item is CALLBACK-CAPABLE (the explicit peer flag; transparent-id: the
+      // callback credential is the peer's own ma id = its sessionId, not a minted token).
+      expect(engine.items[0]!.callbackCapable).toBe(true);
+      expect(engine.items[0]!.sessionId).toBe(id);
     } finally {
       await client.close();
       await app.shutdown();
@@ -104,7 +117,7 @@ test("BP1/BP2: spawn_peer {backend:'bridge'} with an injected engine mints a cal
   });
 }, 15000);
 
-test("BP3: a callback-capable bridge dispatch enqueues the FULL ma-peers identity payload (token + mcpUrl + isolated configDir + bypass + placeholder mcp-config)", async () => {
+test("BP3: a callback-capable bridge dispatch enqueues the FULL ma-peers identity payload (callbackCapable + mcpUrl + isolated configDir + bypass + placeholder mcp-config)", async () => {
   await withConfigMode("inherit", async () => {
     const engine = spyEngine();
     const { app, server, base } = await startBackend("b-bridge-payload", { engine });
@@ -118,8 +131,7 @@ test("BP3: a callback-capable bridge dispatch enqueues the FULL ma-peers identit
       expect(engine.items.length).toBe(1);
       const item = engine.items[0]!;
       expect(item.sessionId).toBe(id);
-      expect(typeof item.workerToken).toBe("string");
-      expect((item.workerToken as string).length).toBeGreaterThan(20); // a real >=128-bit token
+      expect(item.callbackCapable).toBe(true); // the explicit peer flag (transparent-id: replaces workerToken presence)
       expect(typeof item.mcpUrl).toBe("string");
       expect(item.mcpUrl).toContain("http"); // the ma-api loopback /mcp base url
       expect(item.parent).toBe("operator");
@@ -132,13 +144,13 @@ test("BP3: a callback-capable bridge dispatch enqueues the FULL ma-peers identit
       expect((item as any).allowedTools).toBeUndefined();
 
       // mcpConfig = the ma-peers config CONTENT (JSON) with LITERAL placeholders — claude interpolates them
-      // from the child env; NO real token in the config (Role-4 / §4.3 Q1).
+      // from the child env. Transparent-id: the identity header is the non-secret X-MA-Peer-Session: ${MA_MCP_SESSION}.
       const mcpConfig = item.mcpConfig as any;
       expect(mcpConfig.mcpServers["ma-peers"]).toBeDefined();
       const cfgStr = JSON.stringify(mcpConfig);
       expect(cfgStr).toContain("MA_MCP_URL");
-      expect(cfgStr).toContain("MA_MCP_WORKER_TOKEN");
-      expect(cfgStr).not.toContain(item.workerToken as string); // the real token never rides the config
+      expect(cfgStr).toContain("MA_MCP_SESSION"); // the non-secret identity placeholder (was MA_MCP_WORKER_TOKEN)
+      expect(cfgStr).not.toContain("Authorization"); // no Bearer secret header
     } finally {
       await client.close();
       await app.shutdown();
@@ -237,7 +249,6 @@ test("spawn_peer {backend:'bridge'} with NO injected engine is a clean denial �
     // No session minted, no quota slot leaked.
     expect(app.store.listSessions({ limit: 100 }).length).toBe(0);
     expect(app.mcp.quota.count()).toBe(0);
-    expect(app.mcp.workerTokens.size).toBe(0);
   } finally {
     await client.close();
     await app.shutdown();
@@ -284,15 +295,14 @@ test("BP7: a /v1 bridge create (no sopts) is NON-callback — mints no worker to
     const env = await (await app.fetch(new Request(`${base}/v1/environments`, { method: "POST", body: JSON.stringify({ name: "e", config: { type: "bridge" } }) }))).json() as any;
     const agent = await (await app.fetch(new Request(`${base}/v1/agents`, { method: "POST", body: JSON.stringify({ name: "a", model: "claude-opus-4-8" }) }))).json() as any;
     const sess = await (await app.fetch(new Request(`${base}/v1/sessions`, { method: "POST", body: JSON.stringify({ agent: agent.id, environment_id: env.id }) }))).json() as any;
-    // Non-callback bridge: NO token minted; metadata carries no ma:runtime tuple at all (a /v1 create with
-    // no metadata → sess.metadata is {} → no "ma:runtime" key). Asserted DIRECTLY (not inside a guard).
-    expect(app.mcp.workerTokens.size).toBe(0);
+    // Non-callback bridge: NOT callback-capable; metadata carries no ma:runtime tuple at all (a /v1 create
+    // with no metadata → sess.metadata is {} → no "ma:runtime" key). Asserted DIRECTLY (not inside a guard).
     expect(sess.metadata?.["ma:runtime"]).toBeUndefined();
     // BP7 — the enqueued work item is BARE {id, sessionId}: no identity payload rides a non-callback bridge.
     expect(engine.items.length).toBe(1);
     const item = engine.items[0]!;
     expect(item.sessionId).toBe(sess.id);
-    expect(item.workerToken).toBeUndefined();
+    expect(item.callbackCapable).toBeUndefined();
     expect(item.mcpConfig).toBeUndefined();
     expect(item.configDir).toBeUndefined();
     expect(item.permissionMode).toBeUndefined();
@@ -323,50 +333,41 @@ test("a callback-capable bridge peer pins isolated even under MA_WORKER_CONFIG_M
   });
 }, 15000);
 
-test("BP8: a bridge peer's worker token resolves to worker while live, is REVOKED on terminal, and never re-mints on reclaim (honest freshness)", async () => {
+test("BP8: a bridge peer's callback identity (its own ma id) resolves to worker while live, and to operator after terminal (status gate)", async () => {
   await withConfigMode("inherit", async () => {
     const engine = spyEngine();
     const { app, server, base } = await startBackend("b-bp8", { engine });
-    // Spy on mint BEFORE the spawn so we can assert the reclaim path never re-mints (BLOCKER-1). app.mcp is the
-    // SAME mcpFace createSessionInternal mints through, so patching .mint here intercepts the spawn's mint.
-    const reg = app.mcp.workerTokens;
-    const origMint = reg.mint.bind(reg);
-    let mintCalls = 0;
-    (reg as any).mint = (...args: unknown[]) => { mintCalls++; return (origMint as any)(...args); };
     const { client } = await connect(base, "spawner");
     try {
       const out = await callJson(client, "spawn_peer", { backend: "bridge" });
       const id = out.session_id as string;
-      const token = engine.items[0]!.workerToken as string;
-      expect(typeof token).toBe("string");
-      expect(mintCalls).toBe(1); // minted exactly once at spawn
+      // Transparent-id: the bridge peer's callback credential IS its own ma id (the base sessionId on the
+      // work item) — no minted token. It is what the worker presents as X-MA-Peer-Session when calling back.
+      const item = engine.items[0]!;
+      expect(item.callbackCapable).toBe(true);
+      expect(item.sessionId).toBe(id);
+      expect((item as any).workerToken).toBeUndefined(); // the secret token is retired
       const treeId = JSON.parse(app.store.getSession(id)!.metadata!["ma:runtime"] as string).tree_id as string;
 
-      // The load-bearing token->worker proof at $0 (BP5's $0 arm): the minted token resolves to THIS worker's
-      // identity {sessionId, depth, treeId}, NOT operator — the unforgeable server-side attribution.
-      expect(resolveCaller(reqWith(token), reg)).toEqual({ kind: "worker", sessionId: id, depth: 0, treeId });
-
-      // Reclaim is rc-bridge-INTERNAL (re-dispatches the SAME work item bearing the SAME token). While ma-api
-      // lives, the in-memory token stays valid — re-presenting it resolves worker AGAIN with NO re-mint
-      // (§4.6 common case; BLOCKER-1: ma-api's mint is never reached on the reclaim path).
-      expect(resolveCaller(reqWith(token), reg)).toEqual({ kind: "worker", sessionId: id, depth: 0, treeId });
-      expect(mintCalls).toBe(1); // STILL 1 — resolve never mints; there is no re-mint code to reach
+      const runtimeOf = storeRuntimeOf(app);
+      // While LIVE: presenting the peer's own id resolves to THIS worker's identity {sessionId, depth, treeId},
+      // derived from the server's authoritative ma:runtime — NOT operator.
+      expect(resolveCaller(reqWith(id), runtimeOf)).toEqual({ kind: "worker", sessionId: id, depth: 0, treeId });
+      // Re-presenting it resolves worker AGAIN (idempotent, no re-mint — the id is stable).
+      expect(resolveCaller(reqWith(id), runtimeOf)).toEqual({ kind: "worker", sessionId: id, depth: 0, treeId });
 
       // Terminal via the BRIDGE-WORKER-EVENT path (§4.6): a result{is_error} batch drives
-      // session.status_terminated → the shared sinkFor's terminal branch fires onSessionTerminal → the worker
-      // token is REVOKED. NO new wiring — this works the moment Task 3.1 minted the token.
+      // session.status_terminated. The transparent-id equivalent of terminal-revoke is the STATUS GATE:
+      // resolveCaller now resolves the terminated peer's id to operator (a dead sid is no longer a worker).
       app.ingestWorkerEvent(id, { events: [{ payload: { type: "result", is_error: true, result: "boom" } }] });
-      expect(reg.size).toBe(0); // the token is dropped from the registry on terminal
-      // A revoked token resolves IDENTICALLY to an unknown one → operator (no existence oracle, no fake identity).
-      expect(resolveCaller(reqWith(token), reg)).toEqual({ kind: "operator" });
+      expect(app.store.getSession(id)!.status).toBe("terminated");
+      expect(resolveCaller(reqWith(id), runtimeOf)).toEqual({ kind: "operator" });
 
-      // Post-restart downgrade — the HONEST, documented limitation (§4.6 case 2 / Q5 follow-up). A bridge worker
-      // OUTLIVES ma-api, but the token registry is IN-MEMORY. Simulate a restart with a FRESH empty registry:
-      // the SAME token no longer resolves → operator (a SILENT identity downgrade, NOT a fabricated continued
-      // identity). The live observeToolCalls arm of this is BP5 (Phase 4, billed).
-      expect(resolveCaller(reqWith(token), createWorkerTokenRegistry())).toEqual({ kind: "operator" });
+      // Post-restart: a fresh empty store (no session) also resolves the id to operator — a silent identity
+      // downgrade (NOT a fabricated continued identity), the same honest limitation as before.
+      const emptyRuntimeOf = storeRuntimeOf({ store: { getSession: () => undefined } });
+      expect(resolveCaller(reqWith(id), emptyRuntimeOf)).toEqual({ kind: "operator" });
     } finally {
-      (reg as any).mint = origMint; // restore the spied method
       await client.close();
       await app.shutdown();
       server.stop(true);

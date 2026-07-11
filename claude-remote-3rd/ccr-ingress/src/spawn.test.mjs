@@ -29,9 +29,7 @@ const BARE_ENV_ARGS = {
 const IDENTITY = {
   remoteSessionId: "session_01KX",
   mcpUrl: "http://127.0.0.1:9099/mcp",
-  workerToken: "wt_abc123",
   parent: "operator",
-  spawnDepth: 2,
 };
 
 describe("spawnEnvFor — S5 identity env (guarded)", () => {
@@ -39,18 +37,18 @@ describe("spawnEnvFor — S5 identity env (guarded)", () => {
     const env = spawnEnvFor({ ...BARE_ENV_ARGS, identity: IDENTITY });
     expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBe("session_01KX");
     expect(env.MA_MCP_URL).toBe("http://127.0.0.1:9099/mcp");
-    expect(env.MA_MCP_WORKER_TOKEN).toBe("wt_abc123");
+    expect(env.MA_MCP_SESSION).toBe("session_01KX");
     expect(env.MA_PARENT_SESSION_ID).toBe("operator");
-    expect(env.MA_MCP_SPAWN_DEPTH).toBe("2"); // String(spawnDepth)
+    expect(env.MA_MCP_WORKER_TOKEN).toBeUndefined(); // retired
   });
 
   test("WITHOUT identity → none of the 5 identity vars present", () => {
     const env = spawnEnvFor(BARE_ENV_ARGS);
     expect(env.CLAUDE_CODE_REMOTE_SESSION_ID).toBeUndefined();
     expect(env.MA_MCP_URL).toBeUndefined();
-    expect(env.MA_MCP_WORKER_TOKEN).toBeUndefined();
+    expect(env.MA_MCP_SESSION).toBeUndefined();
     expect(env.MA_PARENT_SESSION_ID).toBeUndefined();
-    expect(env.MA_MCP_SPAWN_DEPTH).toBeUndefined();
+    expect(env.MA_MCP_WORKER_TOKEN).toBeUndefined();
   });
 });
 

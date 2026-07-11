@@ -71,12 +71,14 @@ export function spawnEnvFor({ caPath, token = "poc-token", epoch = 1, ingressBas
   if (fakeInferenceUrl) env.ANTHROPIC_BASE_URL = fakeInferenceUrl;
   if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
   if (identity) {
-    const { remoteSessionId, mcpUrl, workerToken, parent, spawnDepth } = identity;
+    // Transparent-id: the callback credential is the worker's OWN ma id (remoteSessionId), presented as the
+    // non-secret MA_MCP_SESSION env (was MA_MCP_WORKER_TOKEN). Depth is server-derived at the callback
+    // chokepoint — the retired MA_MCP_SPAWN_DEPTH child env is no longer injected.
+    const { remoteSessionId, mcpUrl, parent } = identity;
     env.CLAUDE_CODE_REMOTE_SESSION_ID = remoteSessionId;
     env.MA_MCP_URL = mcpUrl;
-    env.MA_MCP_WORKER_TOKEN = workerToken;
+    env.MA_MCP_SESSION = remoteSessionId;
     env.MA_PARENT_SESSION_ID = parent;
-    env.MA_MCP_SPAWN_DEPTH = String(spawnDepth);
   }
   return env;
 }
