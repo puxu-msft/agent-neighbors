@@ -331,6 +331,17 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // for a /v1 operator session with no tree, or an absent session). A worker caller may drive/observe a
     // target S ⟺ treeIdOf(S) === caller.treeId. Resolved at REQUEST time (reads the store live).
     treeIdOf: (sid) => { const s = store.getSession(sid); return s ? readRuntime(s).tree_id : undefined; },
+    // Transparent-id (spec §3.1) — the authoritative runtime a presented callback sid resolves to. A superset
+    // of treeIdOf: depth/tree_id from ma:runtime + status from the TOP-LEVEL SessionObj (archive forces
+    // status="terminated"). callbackCapable = the session carries a tree_id (only a callback-capable spawn
+    // persists one). Read live from the store at REQUEST time; resolveCaller uses it to classify the caller.
+    runtimeOf: (sid) => {
+      const s = store.getSession(sid);
+      if (!s) return undefined;
+      const rt = readRuntime(s);
+      if (rt.tree_id === undefined) return undefined;
+      return { depth: rt.depth ?? 0, tree_id: rt.tree_id, status: s.status, callbackCapable: true };
+    },
     // P3 drive seams — invoked at REQUEST time so they resolve the buildServer-scope fns defined below
     // (sendTurnInternal/awaitIdleText are `const`s hoisted TDZ-safe by request timing, like createSession).
     sendTurn: (sessionId, events) => sendTurnInternal(sessionId, events),

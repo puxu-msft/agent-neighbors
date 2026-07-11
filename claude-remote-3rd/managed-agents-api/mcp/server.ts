@@ -301,10 +301,11 @@ export function buildMcpFace(ctx: MaEngineCtx) {
     // missing/wrong token is still 401. Tokenless loopback → undefined → permissive (unchanged default).
     const denied = mcpAuthGuard(req);
     if (denied) return denied;
-    // S5 P1 (F2): resolve the caller's identity from the Bearer FRESH on EVERY request (never cached by
-    // mcp-session-id) and thread it to the tool handler via the sdk `authInfo` seam. Runs even in the
-    // tokenless-loopback default (decoupled from the access gate above) — a worker Bearer still resolves.
-    const authInfo = callerToAuthInfo(resolveCaller(req, workerTokens));
+    // Transparent-id (spec §3.1): resolve the caller's identity from the NON-SECRET X-MA-Peer-Session id
+    // FRESH on EVERY request (never cached by mcp-session-id — F2), against the server's OWN authoritative
+    // runtime (ctx.runtimeOf). Runs even in the tokenless-loopback default (decoupled from the access gate
+    // above). No worker resolves when runtimeOf is absent (a $0 tool test) — the guard falls back to operator.
+    const authInfo = callerToAuthInfo(resolveCaller(req, ctx.runtimeOf ?? (() => undefined)));
     evictIdle(); // lazy sweep on access (the eviction seam P4 extends)
     const sessionId = req.headers.get("mcp-session-id");
     if (sessionId) {

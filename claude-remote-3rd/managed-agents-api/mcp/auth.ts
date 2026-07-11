@@ -28,7 +28,6 @@
  *     Host match can't tolerate, so we don't force it — a hardened deploy that knows its host:port pins it.
  */
 import { timingSafeEqual } from "node:crypto";
-import type { WorkerTokenRegistry } from "./worker-tokens";
 
 /** The configured bind host (mirrors main.ts:63 — MA_BIND ?? "127.0.0.1"). Read at request time. */
 function bindHost(): string {
@@ -90,32 +89,42 @@ export function mcpAuthGuard(req: Request): Response | undefined {
 
 /**
  * Caller — the RESOLVED identity of a /mcp request, decoupled from the ACCESS gate (S5 P1, feasibility #1).
- * A `worker` carries its unforgeable, token-derived identity tuple; an `operator` is the shared-token or
- * anonymous-loopback caller (S4's per-connection model). NEVER derived from the transport `mcp-session-id`.
+ * A `worker` carries its identity tuple; an `operator` is the shared-token or anonymous-loopback caller
+ * (S4's per-connection model). NEVER derived from the transport `mcp-session-id`.
  */
 export type Caller =
   | { kind: "operator" }
   | { kind: "worker"; sessionId: string; depth: number; treeId: string };
 
 /**
- * resolveCaller — ALWAYS inspect the Authorization Bearer to classify the caller, independent of whether
- * MA_MCP_TOKEN (the access gate) is set. This is the fix for `mcpAuthGuard`'s `if(!token) return undefined`
- * short-circuit, under which a worker Bearer was never inspected in the permissive tokenless-loopback
- * default. Resolution order:
- *   (a) the Bearer matches a REGISTERED worker token → that worker's identity {sessionId, depth, treeId};
- *   (b) else it matches the shared MA_MCP_TOKEN (when set) → operator;
- *   (c) else (absent / unknown / revoked) → operator (anonymous loopback).
- * IDENTITY ONLY — resolveCaller never rejects; mcpAuthGuard independently owns the 401/403. A revoked or
- * unknown worker token resolves identically to `operator` (no existence oracle). The registry is consulted
- * FIRST so a worker token is a worker even when the shared operator token is also configured.
+ * CallerRuntime — the authoritative runtime facts a presented ma session id resolves to, read from the
+ * server's OWN store: depth/tree_id from `ma:runtime`, status from the top-level `SessionObj`. Undefined
+ * for an absent id. `callbackCapable` is true when the session carries a callback tree (only a
+ * callback-capable spawn persists a tree_id). Supplied via a `runtimeOf` seam (mirrors `treeIdOf`).
  */
-export function resolveCaller(req: Request, registry: WorkerTokenRegistry): Caller {
-  const presented = bearerOf(req);
-  if (presented) {
-    const worker = registry.resolve(presented);
-    if (worker) return { kind: "worker", sessionId: worker.sessionId, depth: worker.depth, treeId: worker.treeId };
-    const shared = process.env.MA_MCP_TOKEN;
-    if (shared && constantTimeEqual(presented, shared)) return { kind: "operator" };
+export type CallerRuntime = { depth: number; tree_id: string; status: string; callbackCapable: boolean };
+
+/** Extract the X-MA-Peer-Session identity header ("" when absent). Non-secret; distinct from the
+ *  Authorization access gate. This is the ONLY identity source — never the transport mcp-session-id (F2). */
+function peerSessionOf(req: Request): string {
+  return req.headers.get("x-ma-peer-session") ?? "";
+}
+
+/**
+ * resolveCaller — classify the caller by the NON-SECRET X-MA-Peer-Session id, resolved against the server's
+ * OWN authoritative runtime (the `runtimeOf` seam), independent of the access gate (mcpAuthGuard owns 401/403).
+ * Resolution: a LIVE (status !== "terminated" — archive forces terminated, so there is no separate "archived"
+ * status) callback-capable session carrying a tree_id → that worker's identity; absent / unknown / non-callback
+ * / terminated → operator (uniform, no existence oracle). depth/tree_id are the SERVER's, of the PRESENTED id
+ * (spec §3.3: server authority pins what a sid MEANS, the caller chooses which sid to present). Identity is
+ * NEVER derived from the transport mcp-session-id. The status gate rebuilds the old terminal-revoke semantics.
+ */
+export function resolveCaller(req: Request, runtimeOf: (id: string) => CallerRuntime | undefined): Caller {
+  const id = peerSessionOf(req);
+  if (!id) return { kind: "operator" };
+  const rt = runtimeOf(id);
+  if (rt && rt.callbackCapable && rt.tree_id && rt.status !== "terminated") {
+    return { kind: "worker", sessionId: id, depth: rt.depth, treeId: rt.tree_id };
   }
   return { kind: "operator" };
 }

@@ -18,7 +18,7 @@
 import type { SessionObj, AgentObj, EnvObj, MaEvent, InboundEvent, CreateSessionResult, SendTurnResult, IdleWaitResult } from "../core/types";
 import type { Ownership } from "./ownership";
 import type { Quota } from "./quota";
-import type { Caller } from "./auth";
+import type { Caller, CallerRuntime } from "./auth";
 
 // A plain param spec — server.ts's paramsToZodShape maps it to a zod field. `type` covers
 // string/number/object/array; an `enum` narrows a string field to a fixed set.
@@ -74,6 +74,11 @@ export type MaEngineCtx = {
   // drive/observe a target session S ⟺ `treeIdOf(S) === caller.treeId`. Optional so $0 tool tests can omit
   // it (a worker then owns nothing); buildMcpFace's real ctx (routes/server.ts) always wires it.
   treeIdOf?: (maSessionId: string) => string | undefined;
+  // Transparent-id (spec §3.1) — the authoritative runtime a presented callback sid resolves to: depth/tree_id
+  // from ma:runtime + status from the top-level SessionObj (a superset of treeIdOf). resolveCaller consumes it
+  // to classify a caller by its X-MA-Peer-Session id. Optional so $0 tool tests can omit it (→ no worker
+  // resolves); buildMcpFace's real ctx (routes/server.ts) always wires it.
+  runtimeOf?: (maSessionId: string) => CallerRuntime | undefined;
   // P3 drive seams (buildServer-scope engine fns): sendTurn is the shared turn-drive (F5, preserves the
   // synchronous reawaken guard); awaitIdle blocks a turn on status_idle{end_turn} via the race-free
   // subscribeWithBackfill (F2); maxSeq snapshots the send cursor BEFORE a send; tail drains the event log
