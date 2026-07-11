@@ -4,7 +4,7 @@
  * your own channel). Without the flag it prints how to run and exits 0 (so
  * selfcheck stays $0).
  *
- * Drives the REAL McpCodexManager (real connectCodex + real `codex login` auth)
+ * Drives the REAL McpCodexManager (real connectCodex + a configured/usable codex)
  * through the full tool loop and proves the load-bearing lifetime seam:
  *   (a) codex_start opens a real task-scoped thread on a real app-server child
  *   (b) codex_send starts a turn; a mid-turn codex_send steers it (best-effort)

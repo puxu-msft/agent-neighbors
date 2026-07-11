@@ -10,7 +10,7 @@
  * door for that unlock actually taking effect end-to-end).
  *
  * GATED: only runs a real (billed) codex turn when CODEX_BROKER_E2E_BILL=1; otherwise
- * prints how to run and exits 0 (selfcheck stays $0). Needs `codex login` + a scratch
+ * prints how to run and exits 0 (selfcheck stays $0). Needs a configured/usable codex + a scratch
  * cwd (mkdtemp — the file write never touches the repo).
  *
  * Run (billed): CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-qa-execute.mjs

@@ -48,7 +48,7 @@
 
 ### B-1. `RUNTIME`-not-on-PATH self-check(不可探测,已论证)
 
-`.mcp.json` command **与** SessionStart 钩子都是 `bash run-js.sh …`,若 runtime 全不可用,报告它的那个进程本身就不 spawn——Claude Code 直接暴露 transport spawn 错误。可探测、可行动的是 **codex** 二进制(由运行中的代码 spawn),ENOENT 分支已覆盖(见 [ARCHITECTURE.md §5](ARCHITECTURE.md) auth precheck)。
+`.mcp.json` command **与** SessionStart 钩子都是 `bash run-js.sh …`,若 runtime 全不可用,报告它的那个进程本身就不 spawn——Claude Code 直接暴露 transport spawn 错误。**codex** 二进制不在 PATH 时(ENOENT)同样由 transport spawn app-server 时自然报错暴露(无专门预检——[ARCHITECTURE.md §5](ARCHITECTURE.md) 记「无 auth precheck」的理由)。
 
 ### B-2. app-server death 时 reject held gates(deferred as harmless)
 

@@ -27,7 +27,7 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 
 **选面 / 循环 / 坑的使用纪律见 skill [`driving-codex-subagent`](skills/driving-codex-subagent/SKILL.md)** ——「上下文隔离 × 是否需要 live 操控」二维选面决策表、直驱 poll 循环的 drain-after-completion 坑、handle 计费与收尾、approval 安全、跨会话 resume(消费侧使用指南,对称 intercom 的 `intercom-coordination`)。
 
-Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). `codex login` is a prerequisite (prechecked before spawn). Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) + [§5 spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md). Current architecture view: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); change history: [CHANGELOG.md](CHANGELOG.md).
+Each `codex_start` opens a thread born for a task, steered throughout, gone at `codex_stop`/task-completion — it does **not** reside (unlike intercom's codex peer). Configuring codex (login or a working `model_provider`/endpoint) is the operator's out-of-band job; the plugin never probes it — a misconfigured codex surfaces its own error on the first turn. Full design: [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) + [§5 spec](../../claude-remote-3rd/docs/spec/2026-07-07-codex-driver-face.md). Current architecture view: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); change history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Server push + durable resume / 主动推送与耐久续命
 
@@ -61,11 +61,11 @@ bun plugins/codex-subagent/mcp/codex-server.mjs      # the stdio MCP server (Cla
 /plugin install codex-subagent@xps-marketplace
 ```
 
-Prerequisite: `codex login` (the server prechecks auth before spawning the app-server). Like intercom, this plugin **pins no `version`** — Claude Code resolves it to the commit SHA, so every commit is a new version (`/plugin marketplace update xps-marketplace` + `/plugin update codex-subagent`, then a fresh session picks up new hooks/MCP).
+Prerequisite: a configured, usable codex (login or a working `model_provider`) — the plugin does **not** check it; a misconfigured codex fails on the first turn, not at spawn. Like intercom, this plugin **pins no `version`** — Claude Code resolves it to the commit SHA, so every commit is a new version (`/plugin marketplace update xps-marketplace` + `/plugin update codex-subagent`, then a fresh session picks up new hooks/MCP).
 
 **Wiring.** The `.mcp.json` registers a `codex` stdio server (`mcp/codex-server.mjs`); deps (`@modelcontextprotocol/sdk` + `zod`, no Redis) are installed by the SessionStart `ensure-deps` hook into `${CLAUDE_PLUGIN_DATA}/node_modules` (marketplace) or resolved from the workspace `node_modules` (dev).
 
-**安装.** 已登记在仓库根 [`.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json)（与 intercom 平行）：安装用上面两条 `/plugin` 命令。前置 `codex login`（server spawn app-server 前会 precheck）。同 intercom，本插件**不固定 `version`**——Claude Code 回退到 commit SHA 当版本，每次提交即新版本（`/plugin marketplace update` + `/plugin update codex-subagent`，再新开会话生效）。`.mcp.json` 注册 `codex` stdio server；依赖（sdk + zod、无 Redis）由 SessionStart `ensure-deps` 钩子装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（marketplace）或从 workspace `node_modules` 解析（dev）。
+**安装.** 已登记在仓库根 [`.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json)（与 intercom 平行）：安装用上面两条 `/plugin` 命令。前置：codex 需已配置可用（登录或配好 `model_provider`）——插件**不检查**,配置不对会在第一个 turn 自然报错、而非 spawn 时。同 intercom，本插件**不固定 `version`**——Claude Code 回退到 commit SHA 当版本，每次提交即新版本（`/plugin marketplace update` + `/plugin update codex-subagent`，再新开会话生效）。`.mcp.json` 注册 `codex` stdio server；依赖（sdk + zod、无 Redis）由 SessionStart `ensure-deps` 钩子装进 `${CLAUDE_PLUGIN_DATA}/node_modules`（marketplace）或从 workspace `node_modules` 解析（dev）。
 
 ## Layout / 结构
 

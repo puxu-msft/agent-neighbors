@@ -2,6 +2,16 @@
 
 本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),前瞻见 [ROADMAP](docs/ROADMAP.md),推迟项见 [BACKLOG](docs/BACKLOG.md)。
 
+## 2026-07-12 — 移除 codex auth 预检(有意反转 review-P6)
+
+用户裁定:配置 codex 是使用者在插件外的职责,插件不该探测或设门。删掉 `codex login` 预检——它查的是默认 openai/chatgpt 凭据是否在 `auth.json`,与配好的 `model_provider` endpoint 能否用**正交**(对纯 `env_key` 的自定义 provider 假失败、对挂掉的 endpoint 假通过);权威错误只能来自 codex 发第一个真请求时。wedged 的 app-server 已由 transport initialize 超时兜住,去掉预检不挂 boot。$0 契约全绿、drift-guard vendored≡source。理由记于 [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) 的 dated 反转注解。commit 9e81476。
+
+- **删 `makeAuthCheck`/`defaultAuthCheck` + `authCheck` 构造器注入 seam + 未用的 `spawnSync` import(manager)**;`_ensureConnection` 无条件直接 spawn。
+- **删 `bin.mjs` 的 `precheckAuth` + 其 `process.exit(1)` 门**(codex-broker 守护进程面同样不再因未登录退出)。
+- **去掉工具/instructions 文案里的 "Requires `codex login`"**,改为「codex 需在插件外配置可用、插件不检查」。
+- **测试:** auth-precheck 断言改为「未登录也照常 spawn(无预检)」;各 scenario 里已失效的 `authCheck: () => {}` 注入清扫。
+- **内部 env `CODEX_AUTH_TTL_MS` 随之移除。**
+
 ## 2026-07-11 — codex_spawn 异步对等(Agent 家族对等 + gate-yield + 优雅回收)
 
 用户改造 `codex_delegate` → **纯异步 spawn 家族**,补齐 Claude Code 完整 Agent 家族对等([spec 2026-07-11-codex-delegate-async-parity v5](../../claude-remote-3rd/docs/spec/2026-07-11-codex-delegate-async-parity.md) + [plan](../../claude-remote-3rd/docs/plans/2026-07-11-codex-spawn-async-parity-plan.md)),subagent-driven 实现、每阶段独立对抗复审 + 非空 revert-proof。$0 契约 Tier 23–28 全绿,drift-guard vendored≡source。commit 2ab61a8/baa2bf7/3b6a249/a71fb78/d9f0ebc/be5c156/2134f7a/1f981ca。

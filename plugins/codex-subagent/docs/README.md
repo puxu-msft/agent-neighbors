@@ -36,7 +36,7 @@
 |---|---|
 | bootstrap → impl | `mcp/codex-server.mjs`(bootstrap)· `mcp/codex-server.impl.mjs`(buildServer/runStdio) |
 | 九工具 | `mcp/tools.mjs` |
-| manager(容量 / 看门狗 / auth precheck / registry / push) | `mcp/manager.mjs` |
+| manager(容量 / 看门狗 / registry / push) | `mcp/manager.mjs` |
 | handle(事件 / push 触发 / gate) | `mcp/handle.mjs` |
 | server 构造(DI sdk/zod,drift-guard) | `mcp/_build-server.mjs` |
 | codex core(spawn 的 JSONL stdio 客户端) | `codex/{session,connection,transport,events,protocol}.mjs` |
