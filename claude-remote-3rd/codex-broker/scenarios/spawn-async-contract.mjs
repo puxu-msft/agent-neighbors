@@ -27,11 +27,12 @@ const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 function manualConnector() {
   const clients = [];
   let ts = 0;
+  let turnSeq = 0;
   const connectFn = async () => {
     const client = new FakeCodexClient({
       responses: {
         [METHOD.THREAD_START]: () => ({ thread: { id: `thr_${++ts}` } }),
-        [METHOD.TURN_START]: () => ({ turn: { id: "turn_x", status: "inProgress" } }),
+        [METHOD.TURN_START]: () => ({ turn: { id: `turn_${++turnSeq}`, status: "inProgress" } }),
         [METHOD.TURN_STEER]: (p) => ({ turn: { id: p.expectedTurnId } }),
         [METHOD.TURN_INTERRUPT]: () => ({})
       }

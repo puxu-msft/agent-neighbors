@@ -63,7 +63,7 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -120,6 +120,12 @@ export class McpCodexHandle {
     // RICH completion frame (distilled result), so the handle must NOT also emit its generic
     // "turn-completed — codex_poll" nudge (would double-push). Set by manager.spawn.
     this.suppressCompletionNudge = false;
+    // reapMode governs idle-GC (spec §2.5, SEAM-5): "after-completion" (default codex_spawn) is
+    // reaped after its distilled turn completes INDEPENDENT of the IDLE_REAP option; "until-stop"
+    // (keep_alive) is kept until codex_stop. null = a plain codex_start handle (idle-reap via the
+    // legacy keepAlive/IDLE_REAP path only). completedAt stamps the last TURN_COMPLETED for the grace.
+    this.reapMode = reapMode;
+    this.completedAt = null;
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -192,6 +198,19 @@ export class McpCodexHandle {
   /** True when this handle has been idle (no turn, no gate) and un-touched past the threshold — the idle-GC judge (used by the manager). */
   isIdleStale(now, idleStaleMs) {
     return this.session.activeTurnId == null && this.gates.size === 0 && (now - this.lastActivityAt) >= idleStaleMs;
+  }
+
+  /**
+   * after-completion reap judge (spec §2.5): an "after-completion" handle whose distilled turn
+   * has completed (no active turn, not pinned on a gate) becomes reap-eligible once its result is
+   * either collected (codex_await returned the snapshot) OR the post-completion grace idleStaleMs
+   * has elapsed. INDEPENDENT of the IDLE_REAP option (else the default config never reclaims).
+   */
+  isReapEligible(now, idleStaleMs) {
+    if (this.reapMode !== "after-completion") return false;
+    if (this.session.activeTurnId != null || this.gatedPinned) return false;
+    if (this.completedAt == null) return false; // never ran a turn to completion yet
+    return this.collected || (now - this.completedAt) >= idleStaleMs;
   }
 
   // ---- distill accumulator (codex_spawn -> codex_await) ----------------------
@@ -315,6 +334,7 @@ export class McpCodexHandle {
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
+      this.completedAt = this._now(); // stamp for the after-completion reap grace (spec §2.5)
     }
     // Distill accumulation (spec §2.1): while a distilled turn is in flight, fold
     // MESSAGE/ERROR/TOKEN_USAGE into the LIVE accumulator and finalize a snapshot on
@@ -466,9 +486,15 @@ export class McpCodexHandle {
     return { ok: true };
   }
 
-  /** codex_interrupt: cancel the active turn, keep the thread. */
+  /** codex_interrupt: cancel the active turn, keep the thread. Finalizes an in-flight distilled
+   *  turn to a PARTIAL snapshot + stamps completedAt so codex_await isn't stuck on "running" and
+   *  an after-completion handle becomes reap-eligible (AC15). */
   interrupt() {
     this._touch();
+    if (this.distillTurn) {
+      this.finalizeDistillTurn(); // partial snapshot from what accumulated so far; disarms distillTurn
+      this.completedAt = this._now();
+    }
     return this.session.interrupt();
   }
 

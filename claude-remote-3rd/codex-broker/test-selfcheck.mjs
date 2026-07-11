@@ -314,6 +314,14 @@ process.stdout.write(indent(spawnAsyncScen.stdout ?? ""));
 if (spawnAsyncScen.stderr) process.stderr.write(spawnAsyncScen.stderr);
 check("spawn-async-contract scenario passes", spawnAsyncScen.status === 0);
 
+// ---- Tier 27: graceful reclaim (reapMode, after-completion reap, reap-persist, dedupe, interrupt-finalize) --
+
+console.log("\nTier 27 — reclaim (reapMode, default-on after-completion reap, reap-persist snapshot, death-timer clear + (handle,turnId) dedupe, interrupt-on-distill, resume-back)");
+const reclaimScen = spawnSync("bun", ["scenarios/reclaim-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(reclaimScen.stdout ?? ""));
+if (reclaimScen.stderr) process.stderr.write(reclaimScen.stderr);
+check("reclaim-contract scenario passes", reclaimScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
