@@ -64,14 +64,14 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
     this.logger = logger ?? null;
     this._now = now; // injectable clock ($0 watchdog tests)
     // keepAlive: this handle is intentionally kept (a keep-alive detach for later
-    // re-dispatch, or a blocking codex_delegate) — the watchdog must NOT auto-reap
+    // re-dispatch, or a keep_alive codex_spawn) — the watchdog must NOT auto-reap
     // it for being idle (idle-GC) NOR interrupt its long turn for being unattended
     // (tier-2). It still gets notices; correctness tiers (gate) still apply.
     this.keepAlive = keepAlive === true;
@@ -90,6 +90,43 @@ export class McpCodexHandle {
     this.pushFilter = pushFilter;
     this.bodyFn = bodyFn ?? null;
     this.pushedFullSeqs = new Set(); // seqs fully delivered via body-push (poll skips them)
+
+    // ---- distill accumulator (codex_spawn -> codex_await) --------------------
+    // Two storage slots so a re-armed turn never destroys the prior result:
+    //   liveAccumulator      — reset on each arm; collects ONLY the current distilled turn
+    //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; what codex_await reads
+    // distillTurn is armed by the injecting VERB (codex_spawn), NOT by any wire event
+    // (spec §2.1); a codex_send raw turn never arms it, so it only feeds the ring.
+    this.distillTurn = false;
+    this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null };
+    this.lastFinalizedSnapshot = null;
+    // collected: set true ONLY when codex_await returns a finalized snapshot (SEAM-2);
+    // a running/gated/idle return must NOT set it (else a subagent pull would let an
+    // uncollected result get reaped + skip-persisted). Task 6 reads it for idle-GC.
+    this.collected = false;
+    // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt, schema}),
+    // or null. gatedPinned: this handle is holding a pinned (never-auto-declined) gate —
+    // exempts the watchdog (gate-yield, spec §2.4). Both cleared when the gate is answered.
+    this.openGate = null;
+    this.gatedPinned = false;
+    // Active codex_await races on this handle — a private TURN_COMPLETED listener + timer
+    // per in-flight await (spec §2.2 H1: NEVER waitForIdle, so no _idleWaiter leak). stop()
+    // resolves them to "running" so a pending await can never strand.
+    this._distillRaces = new Set();
+    // Background spawn machinery cleanups (private TURN_COMPLETED listener + death-backstop
+    // timer, registered by manager.spawn). stop()/teardown runs them so a stopped handle
+    // leaves no dangling timer/listener.
+    this._bgCleanups = [];
+    // suppressCompletionNudge: a codex_spawn handle's completion is delivered by the manager's
+    // RICH completion frame (distilled result), so the handle must NOT also emit its generic
+    // "turn-completed — codex_poll" nudge (would double-push). Set by manager.spawn.
+    this.suppressCompletionNudge = false;
+    // reapMode governs idle-GC (spec §2.5, SEAM-5): "after-completion" (default codex_spawn) is
+    // reaped after its distilled turn completes INDEPENDENT of the IDLE_REAP option; "until-stop"
+    // (keep_alive) is kept until codex_stop. null = a plain codex_start handle (idle-reap via the
+    // legacy keepAlive/IDLE_REAP path only). completedAt stamps the last TURN_COMPLETED for the grace.
+    this.reapMode = reapMode;
+    this.completedAt = null;
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -164,6 +201,97 @@ export class McpCodexHandle {
     return this.session.activeTurnId == null && this.gates.size === 0 && (now - this.lastActivityAt) >= idleStaleMs;
   }
 
+  /**
+   * after-completion reap judge (spec §2.5): an "after-completion" handle whose distilled turn
+   * has completed (no active turn, not pinned on a gate) becomes reap-eligible once its result is
+   * either collected (codex_await returned the snapshot) OR the post-completion grace idleStaleMs
+   * has elapsed. INDEPENDENT of the IDLE_REAP option (else the default config never reclaims).
+   */
+  isReapEligible(now, idleStaleMs) {
+    if (this.reapMode !== "after-completion") return false;
+    if (this.session.activeTurnId != null || this.gatedPinned) return false;
+    if (this.completedAt == null) return false; // never ran a turn to completion yet
+    return this.collected || (now - this.completedAt) >= idleStaleMs;
+  }
+
+  // ---- distill accumulator (codex_spawn -> codex_await) ----------------------
+
+  /**
+   * Arm a distilled turn (called by the injecting verb, codex_spawn, at inject).
+   * Resets the LIVE accumulator for the new turn and stamps its from_turn — but does
+   * NOT touch lastFinalizedSnapshot, so a prior result survives until this turn
+   * completes (two-slot no-loss, AC4c). While armed, _onEvent folds this turn's
+   * MESSAGE/ERROR/TOKEN_USAGE into liveAccumulator.
+   */
+  armDistillTurn(turnId) {
+    this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: turnId ?? null };
+    this.distillTurn = true;
+  }
+
+  /**
+   * Finalize the in-flight distilled turn (called from _onEvent on TURN_COMPLETED, and
+   * by codex_interrupt for a partial finalize in Task 6). Copies the LIVE accumulator
+   * into lastFinalizedSnapshot (replacing the prior one) and disarms distillTurn.
+   */
+  finalizeDistillTurn() {
+    const live = this.liveAccumulator;
+    this.lastFinalizedSnapshot = {
+      text: live.messages.join("\n").trim(),
+      from_turn: live.from_turn,
+      tokens: live.tokens,
+      errors: [...live.errors]
+    };
+    this.distillTurn = false;
+  }
+
+  /**
+   * Race an in-flight distilled turn's completion against an attach window (codex_await,
+   * spec §2.2 H1). Resolves (NEVER rejects, so no unhandledRejection):
+   *   "completed" — TURN_COMPLETED landed (snapshot finalized by _onEvent);
+   *   "gated"     — a gate got pinned (openGate set) while waiting (Task 4 wiring);
+   *   "running"   — the window elapsed with the turn still in flight.
+   * Uses a PRIVATE session.onEvent subscription + a real setTimeout — deliberately NOT
+   * session.waitForIdle (whose non-unref timer + reject-on-close would strand/throw). The
+   * race is registered on the handle so stop()/teardown resolves it to "running".
+   */
+  raceTurnCompletion(ms) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      let unsub = null;
+      const race = { finish: null };
+      const finish = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        unsub?.();
+        this._distillRaces.delete(race);
+        resolve(outcome);
+      };
+      race.finish = finish;
+      timer = setTimeout(() => finish("running"), ms);
+      // NOT unref'd: codex_await is a DELIBERATELY blocking call — its window timer must
+      // keep the event loop alive to deliver the "running" result; it is always cleared
+      // on resolve (completion/gate/timeout) and by stop(). (Contrast the unref'd
+      // watchdog-interrupt timer, a background safety race.)
+      unsub = this.session.onEvent((e) => {
+        if (e.kind === EVENT.TURN_COMPLETED) finish("completed");
+        else if (this.openGate) finish("gated");
+      });
+      this._distillRaces.add(race);
+      // If a gate is ALREADY pinned when we start racing, yield immediately.
+      if (this.openGate) finish("gated");
+    });
+  }
+
+  /** The finalized distilled snapshot, else a partial built from the live accumulator
+   *  (for connection-death / interrupt tolerance — never lose the partial). */
+  snapshotOrPartial() {
+    if (this.lastFinalizedSnapshot) return { ...this.lastFinalizedSnapshot };
+    const live = this.liveAccumulator;
+    return { text: live.messages.join("\n").trim(), from_turn: live.from_turn, tokens: live.tokens, errors: [...live.errors] };
+  }
+
   // ---- session -> buffer/gate map -------------------------------------------
 
   _onEvent(event) {
@@ -177,6 +305,14 @@ export class McpCodexHandle {
         schema,
         raw: event.raw
       });
+      // Gate-yield (spec §2.4): the plugin NEVER auto-declines. PIN the gate (cancel the
+      // session self-default timer so it never resolves to the safe default) and SURFACE it
+      // via openGate + gatedPinned. gatedPinned exempts the watchdog (tier-1 gate-kill is
+      // deleted; tier-2 skips a gated-pinned turn) so a background job waiting on a gate is
+      // never interrupted — Claude/user answer it with codex_answer. Newest gate wins openGate.
+      this.session.pinGate?.(event.gateId);
+      this.gatedPinned = true;
+      this.openGate = { gate_id: stableId, action: event.actionType, prompt: event.prompt, schema };
       this._push({ kind: "requires-action", gate_id: stableId, action_type: event.actionType, prompt: event.prompt, schema });
       // Push AFTER the buffer write, best-effort — a nudge must never block/strand the
       // gate. Debounce by raw gate identity so the SAME gate re-emitted nudges once,
@@ -199,6 +335,22 @@ export class McpCodexHandle {
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
+      this.completedAt = this._now(); // stamp for the after-completion reap grace (spec §2.5)
+    }
+    // Capture BEFORE finalize disarms distillTurn: only a DISTILLED turn's completion is
+    // delivered by the manager's rich frame, so only that one suppresses the generic nudge —
+    // a raw (codex_send) turn on the same handle still gets its turn-completed nudge.
+    const distilledCompletion = event.kind === EVENT.TURN_COMPLETED && this.distillTurn;
+    // Distill accumulation (spec §2.1): while a distilled turn is in flight, fold
+    // MESSAGE/ERROR/TOKEN_USAGE into the LIVE accumulator and finalize a snapshot on
+    // TURN_COMPLETED. This is the single subscriber (folded into _onEvent beside the
+    // ring write), NOT a separate session.onEvent. The ring buffer below is still fed
+    // for ALL turns — never gate the ring write on distillTurn (AC17).
+    if (this.distillTurn) {
+      if (event.kind === EVENT.MESSAGE) this.liveAccumulator.messages.push(event.text ?? "");
+      else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
+      else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
+      else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
     }
     if (!BUFFERED_KINDS.has(event.kind)) return;
     this._push(event);
@@ -208,9 +360,10 @@ export class McpCodexHandle {
     if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
       this._emitBody(this.seq, event.text);
     }
-    // turn-completed nudge: fired AFTER the buffer write, once per real completion
-    // (TURN_COMPLETED fires once per turn, so no extra debounce is needed).
-    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush) {
+    // turn-completed nudge: fired AFTER the buffer write, once per real completion. Suppressed
+    // ONLY for the DISTILLED turn of a codex_spawn handle (the manager pushes a richer completion
+    // frame for it); a raw interleaved turn on the same handle still nudges.
+    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !(distilledCompletion && this.suppressCompletionNudge)) {
       this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
     }
   }
@@ -326,6 +479,10 @@ export class McpCodexHandle {
     const rec = this.gates.get(gateId);
     if (!rec) return { ok: false, reason: "unknown-gate" };
     this.gates.delete(gateId);
+    // Gate-yield bookkeeping: if this was the surfaced/pinned gate, clear it. gatedPinned
+    // stays true only while some gate is still held (a distinct 2nd gate in the same turn).
+    if (this.openGate?.gate_id === gateId) this.openGate = null;
+    if (this.gates.size === 0) this.gatedPinned = false;
     const result = buildGateResult(rec.actionType, decision, input, rec.raw);
     const ok = this.session.resolveGate(rec.jsonrpcGateId, result);
     // resolveGate returns false if the gate already self-defaulted (timeout) or
@@ -334,36 +491,32 @@ export class McpCodexHandle {
     return { ok: true };
   }
 
-  /** codex_interrupt: cancel the active turn, keep the thread. */
+  /** codex_interrupt: cancel the active turn, keep the thread. Finalizes an in-flight distilled
+   *  turn to a PARTIAL snapshot + stamps completedAt so codex_await isn't stuck on "running" and
+   *  an after-completion handle becomes reap-eligible (AC15). */
   interrupt() {
     this._touch();
+    if (this.distillTurn) {
+      this.finalizeDistillTurn(); // partial snapshot from what accumulated so far; disarms distillTurn
+      this.completedAt = this._now();
+    }
     return this.session.interrupt();
   }
 
   /**
-   * Reject every held gate on THIS handle to its safe default (decline), without
-   * relying on session.interrupt() (which early-returns — leaving gates unresolved
-   * — when there is no active turn). Used by the watchdog to definitively close an
-   * unanswered gate that nobody is home to answer. Mirrors codex_answer's resolve
-   * path but applies the null->safeDefault reply for each open gate.
-   */
-  rejectOpenGates() {
-    for (const [stableId, rec] of this.gates) {
-      this.session.resolveGate(rec.jsonrpcGateId, null); // null -> safeDefaultResponse (decline)
-      this.gates.delete(stableId);
-    }
-  }
-
-  /**
    * Watchdog tick (review P3/P6): called by the manager on a fixed interval with
-   * the shared thresholds. Priority chain (gate first — do NOT use independent ifs,
-   * or a gate+running+long+unpolled handle double-fires):
-   *   tier-1  open gate + unattended            -> reject gates + interrupt (+ stale:gate)
-   *   tier-2  running + unattended + turn LONG   -> interrupt (+ stale:runaway)  [runaway/wedged upper bound; EXEMPT if keepAlive]
+   * the shared thresholds. Priority chain (gate-pin first — do NOT use independent ifs,
+   * or a running+long+unpolled handle double-fires):
+   *   tier-0  gated-pinned                       -> EXEMPT (gate-yield: never kill a job waiting on a gate; §2.4)
+   *   tier-2  running + unattended + turn LONG   -> interrupt (+ stale:runaway)  [runaway/wedged upper bound; EXEMPT if a distilled turn is in flight]
    *   tier-3  running + unattended + turn short  -> stale:unpolled notice only   [healthy turn self-completes]
    *   tier-4  running + attended  + turn LONG    -> turn-stalled notice only     [long turn is legit; driver decides]
    *   tier-5  idle + detached + un-touched long  -> stale:idle notice only       [idle-GC; manager does opt-in reap, exempts keepAlive]
    * "unattended" = idle past stalePollMs since the last tool interaction (_touch).
+   * SEAM-5: the in-flight tier-2 exemption is bound to `distillTurn || gatedPinned` (a
+   * background distilled turn / a pinned gate), NOT `keepAlive` — keepAlive now governs
+   * only idle-reap. A keep_alive handle running a long UNATTENDED RAW turn is no longer
+   * tier-2 exempt (an unattended runaway raw turn should still be bounded).
    * Purely local reads; the actual interrupt is fire-and-forget with a timeout and
    * only flips the interrupt debounce on success (so a failed interrupt retries).
    */
@@ -371,19 +524,15 @@ export class McpCodexHandle {
     if (this.closed) return;
     const idle = now - this.lastActivityAt;
     const unattended = idle >= stalePollMs;
-    const hasGate = this.gates.size > 0;
     const running = this.session.activeTurnId != null;
     const turnAge = this.turnStartedAt != null ? now - this.turnStartedAt : null;
     const turnLong = turnAge != null && turnAge >= turnStalledMs;
-
-    if (hasGate && unattended) {
-      if (!this._staleInterruptedFlag && !this._interruptInFlight) {
-        this.rejectOpenGates(); // definitive close, independent of activeTurnId (S3)
-        void this._watchdogInterrupt("gate", { idle_ms: idle, turn_ms: turnAge ?? undefined });
-      }
-      return;
-    }
-    if (running && unattended && turnLong && !this.keepAlive) {
+    // tier-0 gate-yield (spec §2.4): a pinned gate is NEVER auto-declined/interrupted by the
+    // watchdog — Claude/user answers it. The old tier-1 "unattended gate -> reject+interrupt"
+    // gate-kill is DELETED. A pinned handle is fully exempt from watchdog action.
+    if (this.gatedPinned) return;
+    const inFlightExempt = this.distillTurn || this.gatedPinned; // SEAM-5 (gatedPinned already returned)
+    if (running && unattended && turnLong && !inFlightExempt) {
       if (!this._staleInterruptedFlag && !this._interruptInFlight) {
         void this._watchdogInterrupt("runaway", { idle_ms: idle, turn_ms: turnAge });
       }
@@ -392,7 +541,7 @@ export class McpCodexHandle {
     if (running && unattended) {
       // Healthy but unpolled: notice only — the turn will complete on its own and
       // self-bound; auto-interrupting here would discard in-progress billed work.
-      // (Also the fall-through for a keepAlive long-unattended turn: notice, no kill.)
+      // (Also the fall-through for a distilled-turn long-unattended turn: notice, no kill.)
       if (!this._staleNotifiedFlag) {
         this._staleNotifiedFlag = true;
         this._push({ kind: "stale", reason: "unpolled", idle_ms: idle, turn_ms: turnAge ?? undefined });
@@ -471,6 +620,11 @@ export class McpCodexHandle {
   async stop({ interrupt = true } = {}) {
     if (this.closed) return;
     this.closed = true;
+    // Resolve any in-flight codex_await race to "running" so a pending await never
+    // strands on a stopped handle (AC5 — private listener, no rejection).
+    for (const race of [...this._distillRaces]) race.finish("running");
+    // Run background spawn cleanups (private completion listener + death-backstop timer).
+    for (const fn of this._bgCleanups.splice(0)) { try { fn(); } catch { /* best-effort */ } }
     if (interrupt) {
       try {
         await this.session.interrupt();

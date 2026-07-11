@@ -7,7 +7,7 @@ description: >-
   subagent runs the full codex_start→send→poll→answer→stop loop and returns only a
   distilled conclusion. For an interactive, steer-every-turn session, drive the
   codex_* tools yourself in the main conversation instead. For a pre-authorized,
-  non-interactive one-shot, `codex_delegate` is lighter (no subagent).
+  non-interactive one-shot, `codex_spawn` + `codex_await` are lighter (no subagent).
 model: sonnet
 ---
 
@@ -40,7 +40,8 @@ specifies and faithfully run the loop.
 >   - mcp__plugin_codex-subagent_codex__codex_stop
 >   - mcp__plugin_codex-subagent_codex__codex_list
 >   - mcp__plugin_codex-subagent_codex__codex_resume
->   - mcp__plugin_codex-subagent_codex__codex_delegate
+>   - mcp__plugin_codex-subagent_codex__codex_spawn
+>   - mcp__plugin_codex-subagent_codex__codex_await
 > ```
 >
 > **Fallback**: if a future Claude Code renames the plugin-prefix scheme (it has silently

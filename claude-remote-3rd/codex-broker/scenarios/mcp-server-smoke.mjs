@@ -17,11 +17,11 @@ function check(label, cond) {
 }
 
 async function run() {
-  // ---- buildServer registers exactly the 9 codex_* tools ----
+  // ---- buildServer registers exactly the 10 codex_* tools ----
   const fakeManager = { teardown: async () => {} };
   const { server, toolNames } = buildServer(fakeManager);
   check("buildServer constructs a server", !!server && typeof server === "object");
-  check("registers exactly the 9 codex_* tools", toolNames.slice().sort().join(",") === "codex_answer,codex_delegate,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_start,codex_stop");
+  check("registers exactly the 10 codex_* tools", toolNames.slice().sort().join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop");
 
   // ---- paramsToZodShape: required / optional / enum mapping ----
   const sendShape = z.object(paramsToZodShape({ handle: { type: "string", required: true }, text: { type: "string", required: true } }));

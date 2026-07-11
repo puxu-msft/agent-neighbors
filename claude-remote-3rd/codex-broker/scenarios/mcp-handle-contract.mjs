@@ -193,17 +193,21 @@ async function run() {
     return { client, session, handle };
   };
 
-  // W1: open gate + unattended -> reject gates (decline) + interrupt + stale:gate
+  // W1 (gate-yield §2.4): open gate + unattended -> PIN + SURVIVE. The old tier-1 gate-kill
+  // (reject held gate + interrupt) is DELETED — Claude/user answers the gate; the plugin never
+  // auto-declines. The gate promise stays PENDING (not awaited here — awaiting it would hang).
   {
     const clock = { t: 1_000_000 };
     const { client, handle } = await startRunning(clock);
-    const gateP = client.emitServerRequest(200, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/a.ts" });
+    void client.emitServerRequest(200, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/a.ts" });
+    check("W1 gate arrival pins the handle + surfaces openGate", handle.gatedPinned === true && handle.openGate != null);
     clock.t += 5000; // idle 5s > stale
     handle.watchdogTick(clock.t, WD);
+    clock.t += 5000; // and again, well past stale — still must not kill
+    handle.watchdogTick(clock.t, WD);
     await settle();
-    check("W1 gate-stale rejects the held gate (decline)", (await gateP)?.decision === "decline");
-    check("W1 gate-stale interrupts the turn", !!lastSent(client, METHOD.TURN_INTERRUPT));
-    check("W1 gate-stale pushes stale(reason=gate)", handle.buffer.some((e) => e.kind === "stale" && e.reason === "gate"));
+    check("W1 gate-yield: watchdog does NOT interrupt a pinned gate", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("W1 gate-yield: the gate is NOT auto-declined (still held + openGate set)", handle.gates.size === 1 && handle.openGate != null);
   }
 
   // W2: running, unattended, LONG turn -> interrupt + stale:runaway
@@ -302,7 +306,8 @@ async function run() {
     check("W8 next tick retries the interrupt (a single failure never disarms the watchdog)", after > before);
   }
 
-  // W9 (S0-7): a keepAlive handle is EXEMPT from tier-2 runaway interrupt (blocking/kept).
+  // W9 (SEAM-5 §2.5): keepAlive ALONE no longer exempts tier-2. A keep_alive handle running a
+  // long UNATTENDED RAW turn IS interrupted now (keepAlive governs idle-reap only, not runaway).
   {
     const clock = { t: 1_000_000 };
     const client = new FakeCodexClient({ responses: STEER_OK });
@@ -310,12 +315,30 @@ async function run() {
     attachSession(client, session);
     await session.start();
     const handle = new McpCodexHandle(session, { handleId: "ka", now: () => clock.t, keepAlive: true });
-    await handle.send("go");
+    await handle.send("go"); // RAW turn (not distilled)
     client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
-    clock.t += 5000; // unattended + long -> tier-2 for a normal handle
+    clock.t += 5000; // unattended + long -> tier-2
     handle.watchdogTick(clock.t, WD);
     await settle();
-    check("W9 keepAlive handle is NOT interrupted (tier-2 exempt)", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("W9 SEAM-5: keepAlive does NOT exempt a long unattended RAW turn (interrupted)", !!lastSent(client, METHOD.TURN_INTERRUPT));
+  }
+
+  // W9b (SEAM-5): the tier-2 exemption is now bound to an IN-FLIGHT DISTILLED turn (distillTurn),
+  // not keepAlive — a background distilled turn is NOT interrupted while unattended + long.
+  {
+    const clock = { t: 1_000_000 };
+    const client = new FakeCodexClient({ responses: STEER_OK });
+    const session = new CodexSession(client, {});
+    attachSession(client, session);
+    await session.start();
+    const handle = new McpCodexHandle(session, { handleId: "dt", now: () => clock.t });
+    handle.armDistillTurn("turn_1"); // in-flight distilled turn
+    await handle.send("go");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
+    clock.t += 5000; // unattended + long...
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("W9b SEAM-5: an in-flight distilled turn IS tier-2 exempt (not interrupted)", !lastSent(client, METHOD.TURN_INTERRUPT));
   }
 
   // W10 (S0-6): an idle, untouched handle emits a stale:idle notice (notice-only).
@@ -328,7 +351,7 @@ async function run() {
     check("W10 idle+untouched handle emits a stale:idle notice", handle.buffer.some((e) => e.kind === "stale" && e.reason === "idle"));
   }
 
-  // WI (S0-7): session.waitForIdle — the codex_delegate blocking primitive.
+  // WI (S0-7): session.waitForIdle — the session's blocking turn-completion primitive (codex_await uses a private listener instead).
   {
     const { session } = await makeHandle(STEER_OK); // idle
     let immediate = false;

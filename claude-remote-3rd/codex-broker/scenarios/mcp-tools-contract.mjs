@@ -51,8 +51,8 @@ function fakeConnector() {
 }
 
 // A connector whose TURN_START auto-drives the turn to completion: it emits an
-// assistant message (+ optional gate) then turn/completed, so codex_delegate's
-// blocking waitForIdle resolves. `emitGate` exercises the auto-decline path.
+// assistant message (+ optional gate) then turn/completed, so codex_spawn's
+// blocking waitForIdle resolves. `emitGate` exercises the gate-yield path (pin + surface).
 function delegatingConnector({ answer = "the answer", emitGate = false, emitError = false } = {}) {
   const clients = [];
   let threadSeq = 0;
@@ -195,45 +195,37 @@ async function run() {
     check("list rows carry thread_id", byId["idle-one"].thread_id === "thr_1");
   }
 
-  // ---- codex_delegate: blocking one-shot; returns final message; auto-declines gates; stops (S1-1) ----
+  // ---- codex_spawn (async): returns {handle, running} immediately; handle stays; result via codex_await ----
+  //      (Full async/interleave/busy/push_filter behavior lives in spawn-async-contract; gate-yield in
+  //       gate-yield-contract. Here: the manager-tier smoke that spawn no longer blocks/returns text/stops.)
   {
     const { connectFn } = delegatingConnector({ answer: "42 is the answer" });
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
-    const r = await mgr.delegate({ prompt: "what is the answer" });
-    check("codex_delegate returns codex's assistant final message", r.text.includes("42 is the answer"));
-    check("codex_delegate reports completed status", r.status === "completed");
-    check("codex_delegate is one-shot (stops the handle)", mgr.handles.size === 0);
+    const r = await mgr.spawn({ prompt: "what is the answer" });
+    check("codex_spawn returns status running (async, never blocks)", r.status === "running" && typeof r.handle === "string");
+    check("codex_spawn does NOT return text and does NOT stop the handle (not one-shot)", r.text === undefined && mgr.handles.size === 1);
+    await new Promise((res) => setTimeout(res, 0)); // let the connector macrotask complete the turn
+    const collected = await mgr.await(r.handle, 100);
+    check("codex_spawn result is collected via codex_await", collected.text.includes("42 is the answer") && collected.status === "completed");
+    await mgr.stop(r.handle);
   }
   {
-    const { connectFn } = delegatingConnector({ answer: "done", emitGate: true });
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
-    const r = await mgr.delegate({ prompt: "do it", approval_policy: "never" });
-    check("codex_delegate auto-declines a gate (pre-authorized/non-interactive)", r.gates_declined >= 1);
-    check("codex_delegate still completes + stops after a gate", (r.status === "completed" || r.status === "completed-with-errors") && mgr.handles.size === 0);
-  }
-  {
-    // codex emits an error mid-turn -> surfaced (not swallowed), turn still completes.
+    // codex emits an error mid-turn -> surfaced (not swallowed) in the distilled snapshot.
     const { connectFn } = delegatingConnector({ answer: "ok", emitError: true });
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
-    const r = await mgr.delegate({ prompt: "risky" });
-    check("codex_delegate surfaces a codex error (never swallowed)", Array.isArray(r.errors) && r.errors.some((m) => /hiccup/.test(String(m))));
-    check("codex_delegate flags completed-with-errors", r.status === "completed-with-errors");
-  }
-  {
-    // no completion emitted -> waitForIdle times out -> status timeout, still stops.
-    const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
-    const r = await mgr.delegate({ prompt: "hang", timeout_ms: 5 });
-    check("codex_delegate times out cleanly (bounded, not a hang)", r.status === "timeout");
-    check("codex_delegate stops the handle even on timeout", mgr.handles.size === 0);
-    void clients;
+    const r = await mgr.spawn({ prompt: "risky" });
+    await new Promise((res) => setTimeout(res, 0));
+    const collected = await mgr.await(r.handle, 100);
+    check("codex_spawn surfaces a codex error via await (never swallowed)", Array.isArray(collected.errors) && collected.errors.some((m) => /hiccup/.test(String(m))));
+    check("codex_spawn flags completed-with-errors", collected.status === "completed-with-errors");
+    await mgr.stop(r.handle);
   }
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     let missing = false;
-    try { await mgr.delegate({}); } catch { missing = true; }
-    check("codex_delegate requires a prompt", missing);
+    try { await mgr.spawn({}); } catch { missing = true; }
+    check("codex_spawn requires a prompt", missing);
   }
 
   // ---- codex_resume: durable reattach by thread_id + double-attach guard (S1-4) ----
@@ -411,13 +403,13 @@ async function run() {
       mgr.handles.get(r2.handle).emitPush === mgr.pushNudges);
   }
 
-  // ---- tools.mjs: 9 tools registered; a handler formats manager output as text ----
+  // ---- tools.mjs: 10 tools registered; a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    check("exactly the 9 codex_* tools are exposed", names.join(",") === "codex_answer,codex_delegate,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_start,codex_stop");
+    check("exactly the 10 codex_* tools are exposed", names.join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop");
     const startTool = tools.find((t) => t.name === "codex_start");
     const res = await startTool.handler({});
     check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");

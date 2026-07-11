@@ -1,0 +1,201 @@
+/**
+ * gate-yield-contract — $0 contract for gate-yield (Task 4 of codex_spawn async parity).
+ * The plugin NEVER auto-declines a gate: any turn hitting a gate PINS the handle (exempt
+ * from the watchdog, session self-default timer cancelled) and SURFACES it (openGate +
+ * push frame) for Claude/user to codex_answer. Deletes the old tier-1 gate-kill + the
+ * spawn auto-decline (spec §2.4, invariant 4, AC11 a/b/c/d + 反证).
+ *
+ * Run: bun scenarios/gate-yield-contract.mjs
+ */
+import { CodexSession } from "../src/codex/session.mjs";
+import { McpCodexHandle } from "../src/mcp/handle.mjs";
+import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { METHOD, NOTIFY, SERVER_REQUEST } from "../src/codex/protocol.mjs";
+import { FakeCodexClient, lastSent, attachSession } from "./_lib.mjs";
+
+let failures = 0;
+function check(label, cond) {
+  const ok = !!cond;
+  console.log(`${ok ? "✓" : "✗"} ${label}`);
+  if (!ok) failures++;
+}
+const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+const STEER_OK = {
+  [METHOD.THREAD_START]: () => ({ thread: { id: "thr_1" } }),
+  [METHOD.TURN_START]: () => ({ turn: { id: "turn_1", status: "inProgress" } }),
+  [METHOD.TURN_STEER]: (p) => ({ turn: { id: p.expectedTurnId } }),
+  [METHOD.TURN_INTERRUPT]: () => ({})
+};
+
+// Direct session+handle rig with an injectable clock + captured push frames.
+async function makeHandleRig(clock, opts = {}) {
+  const client = new FakeCodexClient({ responses: STEER_OK });
+  const session = new CodexSession(client, { gateTimeoutMs: 50 }); // short so a self-default WOULD fire if not pinned
+  attachSession(client, session);
+  await session.start();
+  const pushed = [];
+  const handle = new McpCodexHandle(session, {
+    handleId: "gh", now: () => clock.t, emitPush: true,
+    pushFn: (payload) => pushed.push(payload), ...opts
+  });
+  return { client, session, handle, pushed };
+}
+
+// Manager rig for the await→answer→complete flow (default clock, no watchdog).
+function fakeConnector() {
+  const clients = [];
+  let ts = 0;
+  const connectFn = async () => {
+    const client = new FakeCodexClient({
+      responses: {
+        [METHOD.THREAD_START]: () => ({ thread: { id: `thr_${++ts}` } }),
+        [METHOD.TURN_START]: () => ({ turn: { id: "turn_x", status: "inProgress" } }),
+        [METHOD.TURN_STEER]: (p) => ({ turn: { id: p.expectedTurnId } }),
+        [METHOD.TURN_INTERRUPT]: () => ({})
+      }
+    });
+    clients.push(client);
+    return client;
+  };
+  return { connectFn, clients };
+}
+async function makeMgrRig() {
+  const { connectFn, clients } = fakeConnector();
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  const { handle: h } = await mgr.start({});
+  const handle = mgr.handles.get(h);
+  const client = clients[clients.length - 1];
+  const tid = handle.threadId;
+  const emit = (m, p) => client.emitNotification(m, { threadId: tid, ...p });
+  const gate = (id) => client.emitServerRequest(id, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: tid, path: "z.ts" });
+  return { mgr, h, handle, client, emit, gate };
+}
+// Spawn-path rig (real manager.spawn: registers the death-backstop timer + completion listener)
+// with captured push frames — for the gate-yield ∩ death-backstop integration seam.
+async function makeSpawnRig() {
+  const { connectFn, clients } = fakeConnector();
+  const frames = [];
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  mgr.notify = (msg) => frames.push({ msg });
+  const clientFor = (tid) => clients.find((c) => c.sent.some((s) => s.params?.threadId === tid)) ?? clients[clients.length - 1];
+  return { mgr, clients, frames, clientFor };
+}
+
+async function run() {
+  const WD = { stalePollMs: 1000, turnStalledMs: 2000 };
+
+  // ---- AC11(a): distilled turn hits gate -> pushed + pinned; watchdog does NOT kill --
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle, pushed } = await makeHandleRig(clock);
+    handle.armDistillTurn("t1");
+    await handle.send("go");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "t1" } });
+    const gateP = client.emitServerRequest(200, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/a.ts" });
+    check("AC11a gate is surfaced as openGate (not declined)", handle.openGate && handle.openGate.action === "approval");
+    check("AC11a a gate push frame is emitted (surface, not swallowed)", pushed.some((p) => p.reason === "gate"));
+    check("AC11a handle is pinned (gatedPinned)", handle.gatedPinned === true);
+    // advance the watchdog WELL past stalePollMs, several ticks, with the gate open:
+    clock.t += 10_000;
+    handle.watchdogTick(clock.t, WD);
+    clock.t += 10_000;
+    handle.watchdogTick(clock.t, WD);
+    await settle();
+    check("AC11a 反证: watchdog did NOT interrupt a pinned gate (tier-1 gate-kill deleted)", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("AC11a 反证: the gate is STILL open (never auto-declined)", handle.gates.size === 1 && handle.openGate != null);
+    // pin cancels the session self-default: wait > gateTimeoutMs and confirm no decline.
+    await settle(80);
+    let declined = false;
+    gateP.then((r) => { if (r?.decision === "decline") declined = true; }).catch(() => {});
+    await settle(0);
+    check("AC11a 反证: pinned gate did NOT self-default after gateTimeoutMs", declined === false && handle.gates.size === 1);
+  }
+
+  // ---- AC11 反证 (non-vacuous tier-0): a RAW (un-distilled) gated turn is watchdog-exempt via
+  //      gatedPinned ALONE. Isolates the tier-0 gate-yield exemption from the distillTurn one
+  //      (a distilled gated turn would be exempt anyway via distillTurn — this proves gatedPinned
+  //      is load-bearing on its own; deleting the tier-0 guard red-lines THIS check). --------
+  {
+    const clock = { t: 1_000_000 };
+    const { client, handle } = await makeHandleRig(clock);
+    await handle.send("raw work"); // RAW turn — distillTurn stays FALSE
+    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_raw" } });
+    void client.emitServerRequest(700, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "r.ts" });
+    check("反证 precondition: raw gated turn (distillTurn false, gatedPinned true)", handle.distillTurn === false && handle.gatedPinned === true);
+    clock.t += 10_000; // unattended + turnLong under WD (stale 1000, stalled 2000)
+    handle.watchdogTick(clock.t, { stalePollMs: 1000, turnStalledMs: 2000 });
+    await settle();
+    check("反证: a RAW gated turn is watchdog-exempt via gatedPinned ALONE (not interrupted)", !lastSent(client, METHOD.TURN_INTERRUPT));
+  }
+
+  // ---- AC11(b): await on pinned gate -> gated; answer(approve) -> turn resumes -> completed
+  {
+    const { mgr, h, handle, emit, gate } = await makeMgrRig();
+    handle.armDistillTurn("t2");
+    await handle.send("do a thing");
+    emit(NOTIFY.TURN_STARTED, { turn: { id: "t2" } });
+    gate(300);
+    const gatedId = handle.openGate?.gate_id;
+    const r1 = await mgr.await(h, 5000);
+    check("AC11b await on pinned gate returns gated", r1.status === "gated" && r1.gate_id === gatedId);
+    // answer approve -> clears the gate -> then codex completes the (distilled) turn.
+    const ans = mgr.answer(h, gatedId, "approve");
+    check("AC11b codex_answer(approve) resolves the gate", ans.ok === true);
+    check("AC11b answering clears openGate/gatedPinned", handle.openGate == null && handle.gatedPinned === false);
+    emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "resumed-and-done" } });
+    emit(NOTIFY.TURN_COMPLETED, { turn: { id: "t2" } });
+    const r2 = await mgr.await(h, 5000);
+    check("AC11b after answer the distilled turn completes; await returns completed", r2.status === "completed" && r2.text === "resumed-and-done");
+    await mgr.stop(h);
+  }
+
+  // ---- AC11(c): a RAW (codex_send) turn hits gate -> same surface, answerable ---------
+  {
+    const { mgr, h, handle, gate } = await makeMgrRig();
+    await handle.send("raw work"); // raw turn, NOT distilled
+    gate(400);
+    check("AC11c raw turn gate is surfaced (openGate set, not declined)", handle.openGate != null && handle.gatedPinned === true);
+    const gid = handle.openGate.gate_id;
+    const ans = mgr.answer(h, gid, "approve");
+    check("AC11c raw turn gate is answerable", ans.ok === true);
+    check("AC11c distillTurn stays false for the raw turn", handle.distillTurn === false);
+    await mgr.stop(h);
+  }
+
+  // ---- AC11(d): no gate raised (approval_policy:never pass-through) -> turn completes --
+  {
+    const { mgr, h, handle, emit } = await makeMgrRig();
+    handle.armDistillTurn("t4");
+    await handle.send("autonomous");
+    emit(NOTIFY.TURN_STARTED, { turn: { id: "t4" } });
+    emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "no-gate-needed" } });
+    emit(NOTIFY.TURN_COMPLETED, { turn: { id: "t4" } });
+    check("AC11d no gate raised -> no openGate, turn completed", handle.openGate == null);
+    const r = await mgr.await(h, 5000);
+    check("AC11d await returns completed (pass-through)", r.status === "completed" && r.text === "no-gate-needed");
+    await mgr.stop(h);
+  }
+
+  // ---- AC11a integration (gate-yield ∩ death-backstop): a REAL manager.spawn pinned on a gate
+  //      past timeout_ms is NOT interrupted and pushes NO spurious timeout frame (a gate does not
+  //      clear activeTurnId, so the death-backstop must honor gatedPinned). Seam T4 × T5/T6. -----
+  {
+    const { mgr, frames, clientFor } = await makeSpawnRig();
+    const r = await mgr.spawn({ prompt: "gated work", timeout_ms: 20 }); // short death-backstop
+    const handle = mgr.handles.get(r.handle);
+    const client = clientFor(r.thread_id);
+    client.emitServerRequest(500, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: r.thread_id, path: "z.ts" });
+    check("AC11a seam precondition: spawn is pinned on a gate (activeTurnId still set)", handle.gatedPinned === true && handle.session.activeTurnId != null);
+    await settle(50); // let the 20ms death-backstop timer fire
+    check("AC11a seam: pinned gate past timeout_ms is NOT interrupted (death-backstop honors gatedPinned)", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("AC11a seam: NO spurious timeout frame for a pinned gate", !frames.some((f) => /timeout/i.test(f.msg)));
+    check("AC11a seam: the gate is still open after timeout_ms", handle.gatedPinned === true && handle.openGate != null);
+    await mgr.stop(r.handle);
+  }
+
+  if (failures) { console.log(`\nFAIL: ${failures} check(s)`); process.exit(1); }
+  console.log("\nPASS");
+}
+
+run();

@@ -4,7 +4,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This is the object the 9 codex_* tools sit on. See
+ * thread each). This is the object the 10 codex_* tools sit on. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -24,7 +24,6 @@ import process from "node:process";
 import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
 import { EVENT } from "../codex/events.mjs";
-import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { McpCodexHandle } from "./handle.mjs";
 
 // Capacity knobs, env-configurable so the plugin can expose them as userConfig
@@ -46,7 +45,7 @@ export function envBool(name, fallback) {
   return /^(1|true|yes|on)$/i.test(String(raw));
 }
 const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
-const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 8);
+const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 1024);
 // Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
 // which an unattended handle's turn/gate is reaped (kept <= gate timeout so it fires
 // before the gate self-defaults). TURN_STALLED_MS: turn runtime past which a still-
@@ -63,7 +62,7 @@ const DEFAULT_WATCHDOG_INTERVAL_MS = envPosInt("CODEX_WATCHDOG_INTERVAL_MS", 60_
 // app-server survives anyway, so auto-stopping a caller's kept handle is a bad trade.
 const DEFAULT_IDLE_STALE_MS = envPosInt("CODEX_IDLE_STALE_MS", 60 * 60_000);
 const DEFAULT_IDLE_REAP = /^(1|true|yes|on)$/i.test(String(process.env.CODEX_IDLE_REAP ?? ""));
-// codex_delegate wall-clock upper bound: a blocking delegate awaits waitForIdle with
+// codex_spawn background turn wall-clock upper bound / app-server-death backstop: the death
 // THIS timeout (never 0/unbounded — an app-server death doesn't propagate through the
 // session, so the timeout is the death backstop). Caller may override per call.
 const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 60_000);
@@ -75,7 +74,7 @@ const DEFAULT_REGISTRY_AGE_CAP_MS = envPosInt("CODEX_REGISTRY_AGE_CAP_MS", 7 * 2
 // Server-initiated push NUDGES (P-D). Default ON: a nudge is a best-effort wake ("go
 // codex_poll"), never the codex body, and is a NO-OP whenever the notify seam is unset
 // (broker daemon / MA reuse) OR the push channel isn't enabled (CC unpatched), so
-// on-by-default is safe. codex_delegate forces it OFF (it blocks, never polls); it is
+// on-by-default is safe. codex_spawn forces push ON (it delivers the result via a push frame); it is
 // per-handle opt-in everywhere else (only inline direct-drive benefits — a driver
 // subagent shares the top-level stdout with no independent transport).
 const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
@@ -185,6 +184,36 @@ export class ThreadRegistry {
   /** The OWN sid's authoritative entry for a label, or null. */
   get(label) {
     return this.map.get(label) ?? null;
+  }
+
+  /**
+   * Persist a reaped handle's distilled snapshot keyed by thread_id (spec §2.5 reap-persist). If a
+   * label entry already points at this thread_id, attach the snapshot there; else create a
+   * self-keyed entry (label === thread_id). The in-memory Map is authoritative (so a $0 test can
+   * read it back without disk); flush is best-effort durability. Idempotent last-write-wins.
+   */
+  upsertSnapshot(thread_id, snapshot) {
+    if (!thread_id || !snapshot) return;
+    let target = null;
+    for (const [, entry] of this.map) {
+      if (entry?.thread_id === thread_id) { target = entry; break; }
+    }
+    if (target) {
+      target.snapshot = snapshot;
+      target.updated_at = this.now();
+    } else {
+      this.map.set(thread_id, { thread_id, session_id: null, rollout_path: null, snapshot, updated_at: this.now() });
+    }
+    this._flush();
+  }
+
+  /** Read a persisted distilled snapshot by thread_id (any keyed entry), or null. */
+  getSnapshot(thread_id) {
+    if (!thread_id) return null;
+    for (const [, entry] of this.map) {
+      if (entry?.thread_id === thread_id && entry.snapshot) return entry.snapshot;
+    }
+    return null;
   }
 
   /** Delete a label from the OWN sid Map + write-through (resume-miss / explicit prune). */
@@ -332,6 +361,9 @@ export class McpCodexManager {
     /** handleId -> McpCodexHandle */
     this.handles = new Map();
     this.handleSeq = 0;
+    // (handleId, turnId) completion/timeout/death frames already pushed — dedupe across the
+    // three sources (completion listener / death backstop / watchdog) so exactly one frame lands.
+    this._pushedCompletions = new Set();
   }
 
   async _ensureConnection(cwd) {
@@ -371,13 +403,29 @@ export class McpCodexManager {
     const toReap = [];
     for (const [handleId, handle] of this.handles) {
       handle.watchdogTick(now, { stalePollMs: this.stalePollMs, turnStalledMs: this.turnStalledMs, idleStaleMs: this.idleStaleMs });
+      // after-completion reap (spec §2.5): a codex_spawn handle whose distilled turn completed
+      // is reaped once collected / past the grace — INDEPENDENT of the IDLE_REAP option (else the
+      // default config never reclaims, leaving only the 1024 hard cap).
+      if (handle.isReapEligible(now, this.idleStaleMs)) {
+        toReap.push(handleId);
+        continue;
+      }
       // idle-GC (S0-6): opt-in reap of a truly idle detached handle to free a slot —
-      // NEVER a keepAlive handle (kept on purpose for re-dispatch / blocking delegate).
-      if (this.reapIdle && !handle.keepAlive && handle.isIdleStale(now, this.idleStaleMs)) {
+      // NEVER a keepAlive/until-stop handle (kept on purpose for re-dispatch / interactive debug).
+      const kept = handle.keepAlive || handle.reapMode === "until-stop";
+      if (this.reapIdle && !kept && handle.isIdleStale(now, this.idleStaleMs)) {
         toReap.push(handleId);
       }
     }
     for (const handleId of toReap) {
+      const handle = this.handles.get(handleId);
+      // reap-persist (spec §2.5): before reaping an UNCOLLECTED after-completion handle, persist its
+      // distilled snapshot to the durable registry so codex_resume / a later read still yields the
+      // distilled form (not a re-run). A collected one is already delivered — skip.
+      if (handle && handle.reapMode === "after-completion" && !handle.collected && handle.lastFinalizedSnapshot) {
+        try { this.registry.upsertSnapshot(handle.threadId, handle.lastFinalizedSnapshot); }
+        catch (error) { this.logger?.warn?.("reap-persist failed (best-effort)", { handleId, error: String(error?.message ?? error) }); }
+      }
       this.stop(handleId).catch((error) => this.logger?.warn?.("idle-reap stop failed", { handleId, error: String(error?.message ?? error) }));
     }
   }
@@ -438,11 +486,11 @@ export class McpCodexManager {
   _live(handleId) {
     if (this.connectionDead) throw new Error("codex app-server died; call codex_start to respawn.");
     const handle = this.handles.get(handleId);
-    if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
+    if (!handle) throw new Error(`unknown codex handle: ${handleId} — codex_send never starts a session; use codex_start to open one, codex_spawn to delegate, or codex_resume to revive a persisted/reclaimed thread.`);
     return handle;
   }
 
-  // ---- the 9 tool operations -------------------------------------------------
+  // ---- the 10 tool operations ------------------------------------------------
 
   /**
    * Deliver a handle's push payload as a wake-nudge (P-D). Renders the structured
@@ -481,11 +529,11 @@ export class McpCodexManager {
     const session = await connection.openThread({ threadOptions });
     const handleId = this._claimHandleId(opts.label, session, connection);
     // Push nudges (P-D): opt-in per handle. `opts.push` overrides the manager default
-    // (codex_delegate passes push:false — it blocks, never polls, so a nudge is noise
+    // (codex_spawn passes push:true — it delivers its result via a completion frame; a plain
     // and would pollute the top-level session). emitPush is inert until manager.notify
     // is wired (post-connect) AND the CC channel is enabled.
     const emitPush = opts.push ?? this.pushNudges;
-    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true, emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: opts.push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload) }));
+    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true, reapMode: opts.reapMode ?? null, emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: opts.push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload) }));
     // Durable registry: a client-labeled start is re-attachable by that label across
     // an app-server restart / new session (P-C). Keyed by the caller's label only.
     this._registerLabel(opts.label, session);
@@ -670,64 +718,146 @@ export class McpCodexManager {
   }
 
   /**
-   * codex_delegate — the server-side BLOCKING delegation face (spec P1-5). Opens a
-   * keepAlive handle (so the watchdog won't interrupt its own blocking turn), sends
-   * the prompt, auto-declines any requires-action gate to its safe default (this
-   * face is PRE-AUTHORIZED / non-interactive — pass approval_policy=never + a tight
-   * sandbox/permissions for autonomy), blocks on turn completion (bounded by
-   * timeoutMs — the app-server-death backstop), then returns codex's assistant
-   * output and stops the handle (one-shot). NO LLM distillation (that's the
-   * codex-driver subagent's job) — this returns codex's raw final message(s) while
-   * keeping the intermediate delta/reasoning/gate noise out of the caller's context.
+   * codex_spawn — PURE ASYNC spawn (spec §2.6 inv1). Opens (or reuses via opts.handle) a
+   * handle, arms a distilled turn, injects the prompt, and returns {handle, thread_id,
+   * status:"running"} IMMEDIATELY — never blocks on completion, never returns text/gated.
+   * The result is delivered later via a pushed completion frame (a private TURN_COMPLETED
+   * listener) or pulled with codex_await. A death-backstop timer bounds app-server death.
+   * push:true (SEAM-3): a non-blocking spawn MUST emit push so the completion frame lands
+   * (mid-turn body still gated by push_filter, default gated-only). opts.handle continues a
+   * distilled turn on an IDLE handle; a BUSY handle throws immediately (spec §2.6 inv7).
    */
-  async delegate(opts = {}) {
-    const { prompt, timeout_ms, ...startOpts } = opts;
+  async spawn(opts = {}) {
+    const { prompt, timeout_ms, handle: reuseHandle, keep_alive, ...startOpts } = opts;
     if (!prompt || typeof prompt !== "string") {
-      throw new Error("codex_delegate: prompt is required.");
+      throw new Error("codex_spawn: prompt is required.");
     }
     const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
-    // keepAlive: the blocking wait doesn't _touch, so exempt the handle from the
-    // watchdog (else tier-2 would interrupt the delegate's own long turn).
-    // push:false — a delegate BLOCKS on the turn and never polls, so a wake-nudge is
-    // pointless AND would pollute the top-level session's context (P-D, review M2).
-    const { handle: handleId } = await this.start({ ...startOpts, keep_alive: true, push: false });
+    let handleId;
+    if (reuseHandle != null) {
+      // Continuation: run a distilled turn on an existing IDLE handle. Busy -> immediate error
+      // (no block/queue/steer-into-mode, spec §2.6 inv7). Unknown/stopped -> _live points to resume.
+      const handle = this._live(reuseHandle);
+      if (handle.session.activeTurnId != null || handle.distillTurn) {
+        throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — codex_send to steer it, or codex_await to wait for it, before a new codex_spawn.`);
+      }
+      handleId = reuseHandle;
+    } else {
+      // Fresh spawn: push:true so the completion frame lands (SEAM-3). reapMode governs reclaim
+      // (spec §2.5): keep_alive -> until-stop (kept until codex_stop); else after-completion
+      // (reaped after the distilled turn completes, INDEPENDENT of the IDLE_REAP option).
+      ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion", push: true, push_filter: startOpts.push_filter ?? "gated-only" }));
+    }
     const handle = this.handles.get(handleId);
     const session = handle.session;
     const threadId = session.threadId;
-    const messages = [];
-    const errors = [];
-    let tokens = null;
-    let gatesDeclined = 0;
+    handle.suppressCompletionNudge = true; // our rich completion frame replaces the generic nudge
+
+    const turnId = await session.inject(prompt);
+    handle.armDistillTurn(turnId);
+
+    // Private TURN_COMPLETED listener, TURN-SCOPED + ONE-SHOT: fires only for THIS turn's
+    // completion, pushes the RICH distilled frame (deduped by (handle,turnId)), clears the death
+    // timer, then unsubscribes itself so a later continuation turn on the same handle doesn't
+    // re-fire this listener. (Task 6: dedupe + one-shot + reap via the watchdog.)
+    let deathTimer = null;
+    let unsubbed = false;
+    const cleanup = () => {
+      if (!unsubbed) { unsubbed = true; unsub(); }
+      if (deathTimer) { clearTimeout(deathTimer); deathTimer = null; }
+      const i = handle._bgCleanups.indexOf(cleanup); // self-remove so reused handles don't accumulate
+      if (i >= 0) handle._bgCleanups.splice(i, 1);
+    };
     const unsub = session.onEvent((e) => {
-      if (e.kind === EVENT.MESSAGE) messages.push(e.text);
-      else if (e.kind === EVENT.REQUIRES_ACTION) {
-        // pre-authorized: decline the gate to its safe default AND clear the handle's
-        // gate map (via rejectOpenGates), so no ghost gate lingers to trip the
-        // watchdog's tier-1 (gate is NOT keepAlive-exempt — a stale ghost gate could
-        // interrupt this delegate's own long turn).
-        gatesDeclined += handle.gates.size;
-        handle.rejectOpenGates();
+      if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === turnId)) {
+        const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
+        const status = snap.errors?.length ? "completed-with-errors" : "completed";
+        this._pushCompletion(handleId, turnId, { thread_id: threadId, status, text: snap.text, tokens: snap.tokens, errors: snap.errors });
+        cleanup();
       }
-      else if (e.kind === EVENT.ERROR) errors.push(e.message); // never swallow — surface in the result
-      else if (e.kind === EVENT.TOKEN_USAGE) tokens = { total: e.total ?? null, context_window: e.contextWindow ?? null };
     });
-    let status = "completed";
+    // Death-backstop: if the turn never completes within timeout_ms (app-server death), bound it
+    // with a timeout-raced interrupt and push a timeout frame (also (handle,turnId)-deduped).
+    deathTimer = setTimeout(() => {
+      deathTimer = null;
+      void this._spawnDeathBackstop(handleId, turnId, threadId);
+    }, timeoutMs);
+    deathTimer.unref?.();
+    handle._bgCleanups.push(cleanup);
+
+    return { handle: handleId, thread_id: threadId, status: "running" };
+  }
+
+  /** Push a completion/timeout frame for (handleId,turnId), deduped so the completion listener /
+   *  death backstop / watchdog never double-push the same turn's result (spec §2.5). */
+  _pushCompletion(handleId, turnId, { thread_id, status, text, tokens, errors } = {}) {
+    const key = `${handleId} ${turnId}`;
+    if (this._pushedCompletions.has(key)) return false;
+    this._pushedCompletions.add(key);
+    this.notify?.(formatCompletion({ handle: handleId, thread_id, status, text, tokens, errors }), { from: "codex", id: handleId });
+    return true;
+  }
+
+  /** Death-backstop for a background spawn turn that never completed (app-server death). */
+  async _spawnDeathBackstop(handleId, turnId, threadId) {
+    const handle = this.handles.get(handleId);
+    if (!handle || handle.closed) return;
+    if (handle.session.activeTurnId == null) return; // already completed (listener fired + deduped)
+    // Gate-yield exemption (spec §2.4 / AC11a): a turn PINNED on a gate is never killed by
+    // timeout_ms — a gate does NOT clear activeTurnId (session), so without this a spawn waiting
+    // on a gate past timeout_ms would be interrupted + push a spurious `timeout` frame. The pinned
+    // turn survives until Claude/user answers; the death-backstop only bounds a genuinely wedged/
+    // dead turn. (Seam between gate-yield [T4] and the death-backstop [T5/T6].)
+    if (handle.gatedPinned) return;
+    // The very case this fires on (app-server death) is where session.interrupt() can HANG (the
+    // dead transport never rejects), so bound handle.interrupt() with a 2s race — the timeout frame
+    // must land regardless. handle.interrupt() also finalizes the in-flight distilled turn (partial).
     try {
-      const turnId = await session.inject(prompt);
-      if (turnId === INJECT_DEFERRED) {
-        status = "deferred"; // codex was on a non-steerable turn (should not happen on a fresh thread)
-      } else {
-        await session.waitForIdle(turnId, { timeoutMs });
-      }
-    } catch (error) {
-      status = /timed out/.test(String(error?.message ?? "")) ? "timeout" : "error";
-      this.logger?.warn?.("codex_delegate wait failed", { handleId, error: String(error?.message ?? error) });
-    } finally {
-      unsub();
-      await this.stop(handleId); // one-shot: always stop (interrupts a still-running turn on timeout)
+      await Promise.race([
+        Promise.resolve(handle.interrupt()),
+        new Promise((_, reject) => { const t = setTimeout(() => reject(new Error("death-interrupt timed out")), 2000); t.unref?.(); })
+      ]);
+    } catch { /* bounded — a dead/hung transport must not stall the timeout frame */ }
+    const snap = handle.snapshotOrPartial();
+    this._pushCompletion(handleId, turnId, { thread_id: threadId, status: "timeout", text: snap.text, tokens: snap.tokens, errors: snap.errors });
+  }
+
+  // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
+  // in-flight distilled turn. Predicate keys handle.distillTurn — NEVER
+  // session.activeTurnId — so a raw (codex_send) turn in flight never blocks/mis-wakes
+  // it (spec §2.2). idle returns immediately; only an in-flight distilled turn blocks.
+  async await(handleId, attachTimeoutMs) {
+    const handle = this.handles.get(handleId);
+    if (!handle) {
+      throw new Error(`unknown codex handle: ${handleId} — codex_await never starts a session; use codex_resume(thread_id/label) to revive a persisted/reclaimed thread.`);
     }
-    if (errors.length && status === "completed") status = "completed-with-errors";
-    return { text: messages.join("\n").trim(), thread_id: threadId, status, tokens, gates_declined: gatesDeclined, errors };
+    // Death tolerance: return the partial snapshot + a death status WITHOUT routing
+    // through _live() (which would throw and swallow the partial).
+    if (this.connectionDead) {
+      return { ...handle.snapshotOrPartial(), status: "connection-dead", handle: handleId };
+    }
+    // idle or in-flight RAW turn -> immediate (predicate keys distillTurn, NEVER activeTurnId)
+    if (!handle.distillTurn) {
+      const snap = handle.lastFinalizedSnapshot;
+      if (snap) {
+        handle.collected = true; // SEAM-2: only a finalized-snapshot return sets collected
+        return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
+      }
+      return { status: "idle", handle: handleId };
+    }
+    // in-flight distilled turn already at a pinned gate -> yield immediately (Task 4 wiring)
+    if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
+    // in-flight distilled: race TURN_COMPLETED against the attach window (private
+    // listener, NO waitForIdle -> no _idleWaiter leak / unhandledRejection). M1: real timeout.
+    const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
+    const done = await handle.raceTurnCompletion(ms);
+    if (done === "completed") {
+      const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
+      handle.collected = true;
+      return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
+    }
+    if (done === "gated") return { status: "gated", ...handle.openGate, handle: handleId };
+    return { status: "running", handle: handleId };
   }
 
   async interrupt(handleId) {
@@ -739,6 +869,9 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     if (!handle) return { ok: false, reason: "unknown-handle" };
     this.handles.delete(handleId);
+    // Drop this handle's completion-dedupe keys so the set can't grow unbounded over the server's
+    // lifetime (handle ids are monotonic + never reused, so a stopped handle's keys are dead).
+    for (const k of this._pushedCompletions) if (k.startsWith(`${handleId} `)) this._pushedCompletions.delete(k);
     const threadId = handle.threadId;
     // Skip the interrupt RPC when dead (it would hang); local cleanup only.
     await handle.stop({ interrupt: !this.connectionDead });
@@ -789,6 +922,21 @@ export function formatBody(payload = {}) {
   const { handle, text, truncated } = payload;
   const hint = truncated ? "\n…(truncated, codex_poll for full)" : "";
   return `[codex ${handle}] ${text ?? ""}${hint}`;
+}
+
+/**
+ * Render a codex_spawn completion frame (spec §2.3) — the distilled final message pushed
+ * when a background spawn turn completes (or a timeout/death backstop fires). Carries the
+ * distilled body + status/tokens/errors + thread so the caller can codex_resume/attribute it.
+ */
+export function formatCompletion(payload = {}) {
+  const { handle, thread_id, status = "completed", text, tokens, errors } = payload;
+  const errStr = Array.isArray(errors) && errors.length ? ` errors=${errors.length}` : "";
+  const tokStr = tokens && tokens.total != null ? ` tokens=${tokens.total}` : "";
+  const head = `[codex ${handle} done] status=${status} thread=${thread_id ?? "?"}${tokStr}${errStr}`;
+  const body = text ? `\n${text}` : "";
+  const tail = "\n→ codex_await for the full result, or codex_resume the thread later.";
+  return `${head}${body}${tail}`;
 }
 
 /**

@@ -236,7 +236,7 @@ check("mcp-tools-contract scenario passes", mcpToolsScen.status === 0);
 
 // ---- Tier 17: MCP server wiring (tool registration + async reaper) ---------
 
-console.log("\nTier 17 — MCP server wiring (9-tool registration, zod schema, teardown-before-exit)");
+console.log("\nTier 17 — MCP server wiring (10-tool registration, zod schema, teardown-before-exit)");
 const mcpServerScen = spawnSync("bun", ["scenarios/mcp-server-smoke.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(mcpServerScen.stdout ?? ""));
 if (mcpServerScen.stderr) process.stderr.write(mcpServerScen.stderr);
@@ -281,6 +281,54 @@ const qaUnlockScen = spawnSync("bun", ["scenarios/qa-unlock-contract.mjs"], { cw
 process.stdout.write(indent(qaUnlockScen.stdout ?? ""));
 if (qaUnlockScen.stderr) process.stderr.write(qaUnlockScen.stderr);
 check("qa-unlock-contract scenario passes", qaUnlockScen.status === 0);
+
+// ---- Tier 23: codex_spawn distill accumulator (two-slot no-loss + ring-feed-all) --
+
+console.log("\nTier 23 — codex_spawn distill accumulator (two-slot no-loss, ring fed for distilled turn, per-turn arm)");
+const spawnAccScen = spawnSync("bun", ["scenarios/spawn-accumulator-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(spawnAccScen.stdout ?? ""));
+if (spawnAccScen.stderr) process.stderr.write(spawnAccScen.stderr);
+check("spawn-accumulator-contract scenario passes", spawnAccScen.status === 0);
+
+// ---- Tier 24: codex_await semantics (idle-return, distillTurn predicate, gated/partial/collected) --
+
+console.log("\nTier 24 — codex_await (idle-return, distillTurn predicate not activeTurnId, gated/partial-on-death, SEAM-2 collected, AC7 send-no-revive)");
+const awaitScen = spawnSync("bun", ["scenarios/await-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(awaitScen.stdout ?? ""));
+if (awaitScen.stderr) process.stderr.write(awaitScen.stderr);
+check("await-contract scenario passes", awaitScen.status === 0);
+
+// ---- Tier 25: gate-yield (delete auto-decline, pin + surface, answerable, 反证) --
+
+console.log("\nTier 25 — gate-yield (never auto-decline: pin + surface gate to Claude, watchdog does not kill, answerable)");
+const gateYieldScen = spawnSync("bun", ["scenarios/gate-yield-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(gateYieldScen.stdout ?? ""));
+if (gateYieldScen.stderr) process.stderr.write(gateYieldScen.stderr);
+check("gate-yield-contract scenario passes", gateYieldScen.status === 0);
+
+// ---- Tier 26: codex_spawn pure-async (immediate handle, no waitForIdle, push completion, interleave, busy) --
+
+console.log("\nTier 26 — codex_spawn async (immediate {handle,running}, non-blocking proof, completion frame, spawn({handle})/busy/push_filter)");
+const spawnAsyncScen = spawnSync("bun", ["scenarios/spawn-async-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(spawnAsyncScen.stdout ?? ""));
+if (spawnAsyncScen.stderr) process.stderr.write(spawnAsyncScen.stderr);
+check("spawn-async-contract scenario passes", spawnAsyncScen.status === 0);
+
+// ---- Tier 27: graceful reclaim (reapMode, after-completion reap, reap-persist, dedupe, interrupt-finalize) --
+
+console.log("\nTier 27 — reclaim (reapMode, default-on after-completion reap, reap-persist snapshot, death-timer clear + (handle,turnId) dedupe, interrupt-on-distill, resume-back)");
+const reclaimScen = spawnSync("bun", ["scenarios/reclaim-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(reclaimScen.stdout ?? ""));
+if (reclaimScen.stderr) process.stderr.write(reclaimScen.stderr);
+check("reclaim-contract scenario passes", reclaimScen.status === 0);
+
+// ---- Tier 28: MAX_HANDLES default 1024 (env-unset code fallback + >8 handles, AC14) --
+
+console.log("\nTier 28 — MAX_HANDLES default 1024 (env-unset code fallback; >8 handles no longer capped)");
+const maxHandlesScen = spawnSync("bun", ["scenarios/max-handles-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(maxHandlesScen.stdout ?? ""));
+if (maxHandlesScen.stderr) process.stderr.write(maxHandlesScen.stderr);
+check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 
 function indent(text) {
   return text

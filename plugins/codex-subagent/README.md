@@ -15,14 +15,15 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 | `codex_stop` | 关闭该任务线程（`closeThread` 本地 detach；app-server 子进程存活给后续 handle）。 |
 | `codex_list` | 列出打开的 handle（id、thread_id、状态 idle/running/gated、turn 年龄、open gates、空闲时长）——找回丢失的 handle id（如 driver 子代理死掉后）以便 `codex_stop`。 |
 | `codex_resume` | 按 `thread_id` **或** `label`(caller 自定,可选 `owner_sid` 消歧）重挂一个已持久化的 codex 线程为新 handle——跨 app-server 重启 / 跨会话续长任务（恢复上下文、非在途 turn；须同一 CODEX_HOME）。durable label→thread registry 见下。 |
-| `codex_delegate` | **一次性阻塞委派**：开 worker、跑 prompt 到完成、只回 codex 终帖（中间 reasoning/gate 不入你的上下文）。非交互，须预授权（`approval_policy:"never"`+紧 sandbox）否则 gate 自动 decline。 |
+| `codex_spawn` | **纯异步 spawn**：发起蒸馏 turn、**立即返回 handle**（永不阻塞、不返回 text），结果经完成帧 push 或 `codex_await` 收取。撞 gate 让权回你 `codex_answer`（绝不 auto-decline）。`{handle}` 在空闲句柄上跑蒸馏续期；`keep_alive` 保活，否则完成即优雅回收。（旧 `codex_delegate` 更名+改异步。） |
+| `codex_await` | **TaskOutput 对等**：阻塞至多 `attach_timeout_ms` 收取 spawn 句柄的在飞蒸馏 turn 结果；idle 即返（有快照/`{status:idle}`），撞 pinned gate 返 `{status:gated}`。谓词键 `distillTurn`（绝不阻塞 raw turn）。 |
 
 ## 三张委派面 / Three delegation faces
 
 同一套后端,按需选面(均 additive,直驱是默认):
 - **交互式直驱**(默认):主会话逐轮 `codex_send`/`codex_poll`,可 mid-flight steer、结构化答 gate。脏输出进主上下文。
 - **`codex-driver` 子代理**([agents/codex-driver.md](agents/codex-driver.md)):薄操作员,内部跑完整循环、**只回蒸馏结论**——买到**上下文隔离**;支持 one-shot(收尾 `codex_stop`)/ keep-alive(quiesce 后 detach-idle 留 handle 供续派发)。worker 灵魂由派发经 `base_instructions`/`personality`/`permissions` 透传。
-- **`codex_delegate` 工具**:最轻,server 侧阻塞、只回 codex 终帖、**无需 Claude 子代理**;预授权非交互委派。
+- **`codex_spawn` + `codex_await` 工具**:最轻,**无需 Claude 子代理**;`codex_spawn` 异步发起、立即返 handle,`codex_await` 取蒸馏终帖;撞 gate 让权回你答。
 
 **选面 / 循环 / 坑的使用纪律见 skill [`driving-codex-subagent`](skills/driving-codex-subagent/SKILL.md)** ——「上下文隔离 × 是否需要 live 操控」二维选面决策表、直驱 poll 循环的 drain-after-completion 坑、handle 计费与收尾、approval 安全、跨会话 resume(消费侧使用指南,对称 intercom 的 `intercom-coordination`)。
 
@@ -30,7 +31,7 @@ Each `codex_start` opens a thread born for a task, steered throughout, gone at `
 
 ## Server push + durable resume / 主动推送与耐久续命
 
-- **Server-initiated push(可靠主通道 + 带正文).** `codex_poll` 是 PULL 基线;**push 在内联直驱下把 codex 正文实时送达 main 上下文**,是内联交互的主路径(可靠性权威见 [ADR-0001](../../docs/decisions/0001-channel-push-reliability.md)——用户总是给 claude 打 channel 补丁、能力常驻,MCP notification 走 stdio pipe 背压不丢)。触发点下沉到**每条 agentMessage(mid-turn)完成即 push**,codex 边干活边说的每句话实时进 main。`PUSH_BODY`(默认 on)控是否带正文(`false`=nudge-only、正文走 poll)、`PUSH_BODY_MAX`(默认 2048B)截断;`push_filter`(per-handle,默认 `tagged`)控哪些 agentMessage 触发:`all`(旁观全程)/ `tagged`(只推带 sentinel `⟦to-claude⟧` 的,软约定写在 `base_instructions`)/ `gated-only`(仅 gate)。push 送达即推进投递水位、poll 不重投(截断者例外,留 poll 补全)。**仅内联直驱有效**:`codex-driver` 子代理 / `codex_delegate` 收不到落顶层的 push(路由墙,非丢失),故 push per-handle opt-in、delegate 强制关。ring buffer / poll 服务**非 push 消费者**(delegate / driver 子代理 / 断连重连),不是「怕 push 丢」的兜底。真机 P-D0 归属已 live-confirmed(见 [docs/ARCHITECTURE.md §4](docs/ARCHITECTURE.md))。**问答**:`codex_start({config:{"features.default_mode_request_user_input":true}})` 开 feature,让 execute 模式下 codex 也能主动 `request_user_input` 问 Claude(零牺牲干活能力)。
+- **Server-initiated push(可靠主通道 + 带正文).** `codex_poll` 是 PULL 基线;**push 在内联直驱下把 codex 正文实时送达 main 上下文**,是内联交互的主路径(可靠性权威见 [ADR-0001](../../docs/decisions/0001-channel-push-reliability.md)——用户总是给 claude 打 channel 补丁、能力常驻,MCP notification 走 stdio pipe 背压不丢)。触发点下沉到**每条 agentMessage(mid-turn)完成即 push**,codex 边干活边说的每句话实时进 main。`PUSH_BODY`(默认 on)控是否带正文(`false`=nudge-only、正文走 poll)、`PUSH_BODY_MAX`(默认 2048B)截断;`push_filter`(per-handle,默认 `tagged`)控哪些 agentMessage 触发:`all`(旁观全程)/ `tagged`(只推带 sentinel `⟦to-claude⟧` 的,软约定写在 `base_instructions`)/ `gated-only`(仅 gate)。push 送达即推进投递水位、poll 不重投(截断者例外,留 poll 补全)。**仅内联直驱有效**:`codex-driver` 子代理及子代理发起的 `codex_spawn` 收不到落顶层的 push(路由墙,非丢失),故 push per-handle;`codex_spawn` 恒开 push(靠完成帧交付结果)。ring buffer / poll 服务**非 push 消费者**(driver 子代理 / 断连重连),不是「怕 push 丢」的兜底。真机 P-D0 归属已 live-confirmed(见 [docs/ARCHITECTURE.md §4](docs/ARCHITECTURE.md))。**问答**:`codex_start({config:{"features.default_mode_request_user_input":true}})` 开 feature,让 execute 模式下 codex 也能主动 `request_user_input` 问 Claude(零牺牲干活能力)。
 - **Durable label→thread registry.** `codex_resume(label)` 按 caller 自定 label 重挂,免记 thread_id、跨会话续命。per-sid 文件(`${CLAUDE_PLUGIN_DATA}/codex-thread-registry-<sid>.json`,零跨进程写竞争、无锁);跨会话扫描 + 歧义按 distinct thread 判;保留期与 host 存活解耦(不进 orphan sweep)。详见 [docs/ARCHITECTURE.md §5](docs/ARCHITECTURE.md)。
 
 ## Vendored — edit in codex-broker, not here / 源在 codex-broker，勿在此改

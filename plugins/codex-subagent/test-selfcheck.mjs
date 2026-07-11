@@ -4,7 +4,7 @@
  *      codex-broker source (the source of truth). Catches "edited codex-broker
  *      without re-running scripts/sync-core.mjs". SKIPS when codex-broker is
  *      absent (a marketplace-installed copy has no source to diff against).
- *   2. boot smoke: the impl registers exactly the 9 codex_* tools, the zod
+ *   2. boot smoke: the impl registers exactly the 10 codex_* tools, the zod
  *      schema mapping works, and the async reaper tears down before exit.
  *
  * CRITICAL: import `z` from ./mcp/_deps.mjs (the SAME zod instance the impl builds
@@ -53,12 +53,12 @@ if (!srcPresent) {
 
 // ---- Tier 2: boot smoke (registration + zod mapping + async reaper) --------
 
-console.log("\nTier 2 — boot smoke (9-tool registration, zod schema, teardown-before-exit)");
+console.log("\nTier 2 — boot smoke (10-tool registration, zod schema, teardown-before-exit)");
 const { server, toolNames } = buildServer({ teardown: async () => {} });
 check("buildServer constructs a server", !!server && typeof server === "object");
 check(
-  "registers exactly the 9 codex_* tools",
-  toolNames.slice().sort().join(",") === "codex_answer,codex_delegate,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_start,codex_stop"
+  "registers exactly the 10 codex_* tools",
+  toolNames.slice().sort().join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop"
 );
 
 const sendShape = z.object(paramsToZodShape({ handle: { type: "string", required: true }, text: { type: "string", required: true } }));
@@ -119,6 +119,15 @@ if (!existsSync("/proc")) {
   try { process.kill(activeStub.pid, "SIGKILL"); } catch { /* cleanup */ }
   try { if (aliveP(orphan.pid)) process.kill(orphan.pid, "SIGKILL"); } catch { /* cleanup */ }
   rmSync(data, { recursive: true, force: true });
+}
+
+// ---- Tier 4: plugin.json production config (MAX_HANDLES default = 1024, AC14) --------
+// The .mcp.json injects ${user_config.MAX_HANDLES} as CODEX_MAX_HANDLES, which OVERRIDES the
+// code constant — so plugin.json.userConfig.MAX_HANDLES.default is the production source of truth.
+console.log("\nTier 4 — plugin.json production config (MAX_HANDLES default)");
+{
+  const pj = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".claude-plugin", "plugin.json"), "utf8"));
+  check("plugin.json userConfig.MAX_HANDLES.default === 1024 (production source of truth)", pj.userConfig?.MAX_HANDLES?.default === 1024);
 }
 
 console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (plugin drift-guard + boot smoke)" : `\nFAIL: ${failures} check(s)`);
