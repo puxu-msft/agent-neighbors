@@ -16,7 +16,7 @@ export const EVENT = Object.freeze({
   TURN_COMPLETED: "turn-completed", // { turnId, status }
   MESSAGE_DELTA: "message-delta", // { text }        — streaming assistant text
   MESSAGE: "message", // { text }                    — a completed assistant message
-  ITEM: "item", // { itemType, item }                — any structured item
+  ITEM: "item", // { itemType, category, payload, item } — any structured item
   TOKEN_USAGE: "token-usage", // { threadId, turnId, total, contextWindow } — context pressure
   COMPACTED: "compacted", // { threadId }            — context was compacted (from a contextCompaction item)
   REQUIRES_ACTION: "requires-action", // { gateId, actionType, prompt, raw }
@@ -30,6 +30,28 @@ export const ACTION = Object.freeze({
   PERMISSIONS: "permissions", // permission escalation -> { permissions, scope }
   USER_INPUT: "user-input", // request_user_input -> { answers:{ [qid]: {...} } }
   ELICITATION: "elicitation" // mcp elicitation -> { action }
+});
+
+/** 稳定内容类别标签(单一分类维度;filter 按此判定,不新增 EVENT kind)。 */
+export const CATEGORY = Object.freeze({
+  MESSAGE: "message", // 强制核心
+  ERROR: "error", // 强制核心
+  GATE: "gate", // 强制核心(走 gate map,不经 ring)
+  LIFECYCLE: "lifecycle", // turn/token/compacted
+  REASONING: "reasoning",
+  COMMAND: "command",
+  FILE_CHANGE: "file-change",
+  MCP_TOOL: "mcp-tool",
+  PLAN: "plan"
+});
+
+/** item.type(camelCase, ThreadItem.ts) → CATEGORY。 */
+const ITEM_TYPE_CATEGORY = Object.freeze({
+  reasoning: CATEGORY.REASONING,
+  commandExecution: CATEGORY.COMMAND,
+  fileChange: CATEGORY.FILE_CHANGE,
+  mcpToolCall: CATEGORY.MCP_TOOL,
+  plan: CATEGORY.PLAN
 });
 
 import { NOTIFY, SERVER_REQUEST } from "./protocol.mjs";
@@ -65,11 +87,13 @@ export function normalizeNotification(message) {
       if (item.type === "contextCompaction") {
         return { kind: EVENT.COMPACTED, threadId: params.threadId ?? null };
       }
-      return { kind: EVENT.ITEM, itemType: item.type ?? null, item };
+      const category = ITEM_TYPE_CATEGORY[item.type] ?? null;
+      return { kind: EVENT.ITEM, itemType: item.type ?? null, category, payload: extractItemPayload(item), item };
     }
     case NOTIFY.ITEM_STARTED: {
       const item = params.item ?? {};
-      return { kind: EVENT.ITEM, itemType: item.type ?? null, item };
+      const category = ITEM_TYPE_CATEGORY[item.type] ?? null;
+      return { kind: EVENT.ITEM, itemType: item.type ?? null, category, payload: extractItemPayload(item), item };
     }
     case NOTIFY.TOKEN_USAGE_UPDATED: {
       const u = params.tokenUsage ?? {};
@@ -145,4 +169,62 @@ function extractText(item) {
     return item.content.map((c) => c.text ?? "").join("");
   }
   return "";
+}
+
+/** 按 item.type 提取结构化 payload(据 v2/ThreadItem.ts 实际字段)。 */
+function extractItemPayload(item) {
+  switch (item.type) {
+    case "reasoning":
+      return {
+        summary: Array.isArray(item.summary) ? item.summary : [],
+        content: Array.isArray(item.content) ? item.content : []
+      };
+    case "commandExecution":
+      return {
+        command: item.command ?? "",
+        cwd: item.cwd ?? null,
+        status: item.status ?? null,
+        exitCode: item.exitCode ?? null,
+        aggregatedOutput: item.aggregatedOutput ?? null,
+        durationMs: item.durationMs ?? null
+      };
+    case "fileChange":
+      return {
+        changes: Array.isArray(item.changes) ? item.changes.map((c) => ({ path: c.path, kind: c.kind, diff: c.diff })) : []
+      };
+    case "mcpToolCall":
+      return {
+        server: item.server ?? null,
+        tool: item.tool ?? null,
+        arguments: item.arguments ?? null,
+        result: item.result ?? null,
+        error: item.error ?? null,
+        durationMs: item.durationMs ?? null
+      };
+    case "plan":
+      return { id: item.id ?? null, text: item.text ?? "" };
+    default:
+      return {};
+  }
+}
+
+/** 把一个 normalized event 映射到稳定 CATEGORY(强制核心 / lifecycle / 富类别)。 */
+export function categoryFor(event) {
+  switch (event.kind) {
+    case EVENT.MESSAGE:
+      return CATEGORY.MESSAGE;
+    case EVENT.ERROR:
+      return CATEGORY.ERROR;
+    case EVENT.REQUIRES_ACTION:
+      return CATEGORY.GATE;
+    case EVENT.TURN_STARTED:
+    case EVENT.TURN_COMPLETED:
+    case EVENT.TOKEN_USAGE:
+    case EVENT.COMPACTED:
+      return CATEGORY.LIFECYCLE;
+    case EVENT.ITEM:
+      return event.category ?? null;
+    default:
+      return null;
+  }
 }
