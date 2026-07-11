@@ -37,7 +37,7 @@ description: Use when handing a task to a private codex worker via the codex-sub
 | 放手让 codex 自主干，只在它主动打招呼（正文以 `⟦to-claude⟧` 起头）时听 | `tagged`（默认；sentinel 约定写在 `base_instructions`，软约定靠 codex 遵守） |
 | 最安静：不 push 正文、自己 poll 拿 | `gated-only` |
 
-> ⚠️ **push_filter 只对主会话内联直驱有效**（路由墙，见坑清单）；子代理 / delegate 收不到 push、全靠 poll。`all` 最吵（N 条正文 → N 帧），但让 codex 主动流式发声、你不必盲目 poll。
+> ⚠️ **push_filter 只对主会话内联直驱有效**（路由墙，见坑清单）；子代理 / delegate 收不到 push、全靠 poll。`all` 最吵（N 条正文 → N 帧），让 codex 主动流式发声，但 lifecycle 事件（gate/turn-completed/near-cap）仍走 buffer、**仍需 poll**（见坑清单「别据此停 poll」）。
 
 ## 主会话直驱循环
 

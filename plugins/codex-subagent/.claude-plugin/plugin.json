@@ -1,6 +1,6 @@
 {
   "name": "codex-subagent",
-  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server，与 intercom 平行的第四张面）。九工具 codex_start/send/poll/answer/interrupt/stop/list/resume/delegate；三张委派面（主会话直驱 / codex-driver 隔离子代理 / codex_delegate 一次性阻塞）；内联直驱下 codex 正文经 channel push 实时进上下文。",
+  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server，与 intercom 平行的第四张面）。九工具 codex_start/send/poll/answer/interrupt/stop/list/resume/delegate；三张委派面（主会话直驱 / codex-driver 隔离子代理 / codex_delegate 一次性阻塞）；内联直驱下 codex 正文（默认仅 `⟦to-claude⟧` 标记的）经 channel push 实时进上下文、其余走 poll。",
   "userConfig": {
     "RUNTIME": {
       "type": "string",
