@@ -69,12 +69,15 @@ async function run() {
     check("developer_instructions reached codex (marker present in reply)", /ZORP42/.test(t1));
     await mgr.stop(r1.handle);
 
-    // (2) codex_spawn — autonomous one-shot returns codex's final answer + stops
+    // (2) codex_spawn (async) — returns a handle immediately; collect the distilled result with codex_await
     const d = await mgr.spawn({ prompt: "What is 7 times 6? Reply with only the number.", approval_policy: "never", timeout_ms: 90_000 });
-    console.log("  delegate:", JSON.stringify(d));
-    check("codex_spawn returned codex's answer (contains 42)", /42/.test(d.text));
-    check("codex_spawn completed", d.status === "completed" || d.status === "completed-with-errors");
-    check("codex_spawn is one-shot (no lingering handle)", mgr.handles.size === 0);
+    console.log("  spawn:", JSON.stringify(d));
+    check("codex_spawn returns a handle + running (async, not blocking)", typeof d.handle === "string" && d.status === "running");
+    const dOut = await withTimeout(mgr.await(d.handle, 90_000), 120_000, "spawn await");
+    console.log("  await:", JSON.stringify(dOut));
+    check("codex_await returned codex's answer (contains 42)", /42/.test(dOut.text ?? ""));
+    check("codex_await completed", dOut.status === "completed" || dOut.status === "completed-with-errors");
+    await mgr.stop(d.handle);
 
     // (3) codex_resume — detach a thread, reattach by id, verify context intact
     const r3 = await mgr.start({});

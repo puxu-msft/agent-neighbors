@@ -173,10 +173,14 @@ export function codexTools(manager) {
     {
       name: "codex_spawn",
       description:
-        "ONE-SHOT blocking delegation: open a codex worker, run `prompt` to completion, and return codex's final assistant output — WITHOUT the intermediate reasoning/gate noise reaching your context. Non-interactive (no mid-flight steer, no gate answering): PRE-AUTHORIZE it (e.g. approval_policy=\"never\" with a tight sandbox/permissions) or codex's approval gates are auto-declined. For an interactive or distilled delegation, drive codex_start/send/poll yourself (optionally from a subagent). Blocks up to timeout_ms.",
+        "Spawn a DISTILLED codex turn and return a handle IMMEDIATELY (async — never blocks): run `prompt` in a private worker, keeping the intermediate reasoning/delta noise out of your context. Collect the distilled final result with codex_await(handle), or receive it via a pushed completion frame. If codex hits an approval gate it is PINNED and surfaced to you (never auto-declined) — answer it with codex_answer, then codex_await. Pass an existing idle `handle` to run a distilled CONTINUATION turn on it. For raw interactive steering use codex_send; for autonomous non-interactive work pass approval_policy=\"never\" + a tight sandbox.",
       params: {
         prompt: STR("The task/instruction for the codex worker.", { required: true }),
-        timeout_ms: NUM("Max wall-clock ms to block waiting for completion (default 600000)."),
+        handle: STR("Optional: run a distilled continuation turn on this EXISTING idle handle (from a prior codex_spawn/codex_start) instead of opening a new one. A busy handle -> immediate error (codex_send to steer, codex_await to wait)."),
+        keep_alive: BOOL("Keep the handle alive after completion (reapMode until-stop) for iteration/debug; default false = reaped after completion. Default false."),
+        label: STR("Optional durable label to assign (re-attachable via codex_resume after the handle is reaped). Strongly recommended."),
+        push_filter: STR("Which codex assistant messages push mid-turn: 'gated-only' (default; only completion/gate frames), 'tagged' (⟦to-claude⟧-prefixed), 'all' (every message).", { enumValues: ["all", "tagged", "gated-only"] }),
+        timeout_ms: NUM("Background turn hard upper bound / app-server-death backstop (default 600000; a pinned gate is exempt)."),
         cwd: STR("Working directory (defaults to the session cwd)."),
         model: STR("Optional model override."),
         sandbox: STR("Thread sandbox mode.", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
@@ -191,9 +195,7 @@ export function codexTools(manager) {
       handler: async (a = {}) => {
         try {
           const r = await manager.spawn(a);
-          const errs = r.errors && r.errors.length ? `\n[delegate errors] ${r.errors.join(" | ")}` : "";
-          const foot = `\n\n[delegate] status=${r.status} thread=${r.thread_id ?? "?"}${r.gates_declined ? ` gates-auto-declined=${r.gates_declined}` : ""}${r.tokens ? ` tokens=${r.tokens.total ?? "?"}/${r.tokens.context_window ?? "?"}` : ""}`;
-          return text((r.text || "(codex produced no assistant message)") + errs + foot);
+          return text(`codex handle ${r.handle} spawned (thread ${r.thread_id}); status=${r.status}. Collect the distilled result with codex_await("${r.handle}"), or watch for the pushed completion frame.`);
         } catch (error) {
           return text(`[codex_spawn failed] ${errMsg(error)}`);
         }

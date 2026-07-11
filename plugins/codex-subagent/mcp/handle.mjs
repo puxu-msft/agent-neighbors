@@ -113,6 +113,14 @@ export class McpCodexHandle {
     // per in-flight await (spec §2.2 H1: NEVER waitForIdle, so no _idleWaiter leak). stop()
     // resolves them to "running" so a pending await can never strand.
     this._distillRaces = new Set();
+    // Background spawn machinery cleanups (private TURN_COMPLETED listener + death-backstop
+    // timer, registered by manager.spawn). stop()/teardown runs them so a stopped handle
+    // leaves no dangling timer/listener.
+    this._bgCleanups = [];
+    // suppressCompletionNudge: a codex_spawn handle's completion is delivered by the manager's
+    // RICH completion frame (distilled result), so the handle must NOT also emit its generic
+    // "turn-completed — codex_poll" nudge (would double-push). Set by manager.spawn.
+    this.suppressCompletionNudge = false;
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -329,8 +337,9 @@ export class McpCodexHandle {
       this._emitBody(this.seq, event.text);
     }
     // turn-completed nudge: fired AFTER the buffer write, once per real completion
-    // (TURN_COMPLETED fires once per turn, so no extra debounce is needed).
-    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush) {
+    // (TURN_COMPLETED fires once per turn, so no extra debounce is needed). Suppressed for a
+    // codex_spawn handle whose manager listener pushes a richer completion frame instead.
+    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressCompletionNudge) {
       this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
     }
   }
@@ -584,6 +593,8 @@ export class McpCodexHandle {
     // Resolve any in-flight codex_await race to "running" so a pending await never
     // strands on a stopped handle (AC5 — private listener, no rejection).
     for (const race of [...this._distillRaces]) race.finish("running");
+    // Run background spawn cleanups (private completion listener + death-backstop timer).
+    for (const fn of this._bgCleanups.splice(0)) { try { fn(); } catch { /* best-effort */ } }
     if (interrupt) {
       try {
         await this.session.interrupt();

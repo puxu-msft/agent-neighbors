@@ -306,6 +306,14 @@ process.stdout.write(indent(gateYieldScen.stdout ?? ""));
 if (gateYieldScen.stderr) process.stderr.write(gateYieldScen.stderr);
 check("gate-yield-contract scenario passes", gateYieldScen.status === 0);
 
+// ---- Tier 26: codex_spawn pure-async (immediate handle, no waitForIdle, push completion, interleave, busy) --
+
+console.log("\nTier 26 — codex_spawn async (immediate {handle,running}, non-blocking proof, completion frame, spawn({handle})/busy/push_filter)");
+const spawnAsyncScen = spawnSync("bun", ["scenarios/spawn-async-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(spawnAsyncScen.stdout ?? ""));
+if (spawnAsyncScen.stderr) process.stderr.write(spawnAsyncScen.stderr);
+check("spawn-async-contract scenario passes", spawnAsyncScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")
