@@ -30,7 +30,7 @@ Each `codex_start` opens a thread born for a task, steered throughout, gone at `
 
 ## Server push + durable resume / 主动推送与耐久续命
 
-- **Server-initiated push(可靠主通道 + 带正文).** `codex_poll` 是 PULL 基线;**push 在内联直驱下把 codex 正文实时送达 main 上下文**,是内联交互的主路径(可靠性权威见 [ADR-0001](../../docs/decisions/0001-channel-push-reliability.md)——用户总是给 claude 打 channel 补丁、能力常驻,MCP notification 走 stdio pipe 背压不丢)。触发点下沉到**每条 agentMessage(mid-turn)完成即 push**,codex 边干活边说的每句话实时进 main。`PUSH_BODY`(默认 on)控是否带正文(`false`=nudge-only、正文走 poll)、`PUSH_BODY_MAX`(默认 2048B)截断;`push_filter`(per-handle,默认 `tagged`)控哪些 agentMessage 触发:`all`(旁观全程)/ `tagged`(只推带 sentinel `⟦to-claude⟧` 的,软约定写在 `base_instructions`)/ `gated-only`(仅 gate)。push 送达即推进投递水位、poll 不重投(截断者例外,留 poll 补全)。**仅内联直驱有效**:`codex-driver` 子代理 / `codex_delegate` 收不到落顶层的 push(路由墙,非丢失),故 push per-handle opt-in、delegate 强制关。ring buffer / poll 服务**非 push 消费者**(delegate / driver 子代理 / 断连重连),不是「怕 push 丢」的兜底。真机 P-D0 归属已 live-confirmed(见 [ROADMAP](ROADMAP.md))。**问答**:`codex_start({config:{"features.default_mode_request_user_input":true}})` 开 feature,让 execute 模式下 codex 也能主动 `request_user_input` 问 Claude(零牺牲干活能力)。
+- **Server-initiated push(可靠主通道 + 带正文).** `codex_poll` 是 PULL 基线;**push 在内联直驱下把 codex 正文实时送达 main 上下文**,是内联交互的主路径(可靠性权威见 [ADR-0001](../../docs/decisions/0001-channel-push-reliability.md)——用户总是给 claude 打 channel 补丁、能力常驻,MCP notification 走 stdio pipe 背压不丢)。触发点下沉到**每条 agentMessage(mid-turn)完成即 push**,codex 边干活边说的每句话实时进 main。`PUSH_BODY`(默认 on)控是否带正文(`false`=nudge-only、正文走 poll)、`PUSH_BODY_MAX`(默认 2048B)截断;`push_filter`(per-handle,默认 `tagged`)控哪些 agentMessage 触发:`all`(旁观全程)/ `tagged`(只推带 sentinel `⟦to-claude⟧` 的,软约定写在 `base_instructions`)/ `gated-only`(仅 gate)。push 送达即推进投递水位、poll 不重投(截断者例外,留 poll 补全)。**仅内联直驱有效**:`codex-driver` 子代理 / `codex_delegate` 收不到落顶层的 push(路由墙,非丢失),故 push per-handle opt-in、delegate 强制关。ring buffer / poll 服务**非 push 消费者**(delegate / driver 子代理 / 断连重连),不是「怕 push 丢」的兜底。真机 P-D0 归属已 live-confirmed(见 [docs/ARCHITECTURE.md §4](docs/ARCHITECTURE.md))。**问答**:`codex_start({config:{"features.default_mode_request_user_input":true}})` 开 feature,让 execute 模式下 codex 也能主动 `request_user_input` 问 Claude(零牺牲干活能力)。
 - **Durable label→thread registry.** `codex_resume(label)` 按 caller 自定 label 重挂,免记 thread_id、跨会话续命。per-sid 文件(`${CLAUDE_PLUGIN_DATA}/codex-thread-registry-<sid>.json`,零跨进程写竞争、无锁);跨会话扫描 + 歧义按 distinct thread 判;保留期与 host 存活解耦(不进 orphan sweep)。详见 [docs/ARCHITECTURE.md §5](docs/ARCHITECTURE.md)。
 
 ## Vendored — edit in codex-broker, not here / 源在 codex-broker，勿在此改
@@ -84,7 +84,8 @@ plugins/codex-subagent/
 ├── scripts/{ensure-deps,sync-core,sweep-orphans}.mjs
 ├── skills/driving-codex-subagent/  [plugin] 消费侧使用 skill(选面决策 + 直驱循环 + 坑清单)
 ├── test-selfcheck.mjs           $0: drift-guard + boot smoke + orphan-sweep tier
-└── ROADMAP.md                   shipped + deferred (review §5 driver-agent, P3/P5, …)
+├── CHANGELOG.md                 按里程碑归类的演进史(SHA 版本化)
+└── docs/                        README(文档索引) · ARCHITECTURE(现状权威) · ROADMAP(前瞻) · BACKLOG(推迟清单) · archive/
 ```
 
 ## Configuration & lifecycle / 配置与生命周期
@@ -97,4 +98,4 @@ plugins/codex-subagent/
 
 **userConfig 旋钮**（`.claude-plugin/plugin.json`、作为 env 传给 server）：`RUNTIME`（bun|node）、`MAX_HANDLES`（并发任务线程、默认 8）、`GATE_TIMEOUT_MS`（gate 自动 decline 超时、默认 30 分钟）、`MAX_BUFFERED`（每 handle 事件环、默认 1000）、`STALE_HANDLE_MS`/`TURN_STALLED_MS`（看门狗阈值）、`IDLE_STALE_MS`（空闲 handle 提示阈值、默认 60 分钟）+ `IDLE_REAP`（自动回收空闲 handle、默认关）、`PUSH_NUDGES`（server 主动 push 总开关、默认 on）、`PUSH_BODY`（push 是否带 codex 正文、默认 on）、`PUSH_BODY_MAX`（正文截断字节、默认 2048）；per-handle `push_filter`（默认 `tagged`）选哪些 agentMessage 触发 push。`codex_poll` 在环形缓冲开始丢弃前给 `near-cap` 提示。**无孤儿拆除：** 每会话一个 app-server 以 `detached`（自己的进程组）启动，`codex_stop`/断开时经 `kill(-pid)` + SIGTERM→SIGKILL 整组回收（含孙进程）；若 MCP host 被 SIGKILL（不可捕获），`${CLAUDE_PLUGIN_DATA}` 下的 `{hostPid,appServerPid}` pidfile 让下个会话的 SessionStart `sweep-orphans` 回收泄漏的 app-server（host 死 + `/proc` 验明是 codex → 组杀；活 host 跳过）。
 
-Future work + deferred items: [ROADMAP.md](ROADMAP.md). / 未来与推迟项见 [ROADMAP.md](ROADMAP.md)。
+Future work + deferred items: [docs/ROADMAP.md](docs/ROADMAP.md) (forward-looking) + [docs/BACKLOG.md](docs/BACKLOG.md) (deferred). / 未来与推迟项见 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/BACKLOG.md](docs/BACKLOG.md)。文档索引见 [docs/README.md](docs/README.md)。

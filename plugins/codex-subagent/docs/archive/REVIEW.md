@@ -1,6 +1,6 @@
 > **⚠️ ARCHIVED (2026-07-10) — 历史文档,已被完全兑现。**
-> 现状分类:**已兑现**。这份外部审查(对标官方 codex 插件)提出的 P1–P6 + §5 driver-face 建议**已全部实现并交付**——进程组回收、孤儿清扫、容量旋钮、stale-handle 看门狗、auth TTL、codex-PATH 错误、三张委派面(codex-driver 子代理 + codex_delegate + codex_resume),均已 shipped + 对抗复审(见 [ROADMAP](../../ROADMAP.md) 的「Shipped / 已交付」与 [ADR-034](../../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) 的加固节)。
-> **本文不再是「当前如何/为什么」的权威**——现状看 [ROADMAP](../../ROADMAP.md)、[ADR-034](../../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md)、以及 `docs/ARCHITECTURE.md`(常驻活文档)。正文原样保留,作「当时怎么审的」史料;文中「仍有短板/未覆盖」类判断按发表时点读,多数已不成立。归档流程见 [archive/README.md](README.md)。
+> 现状分类:**已兑现**。这份外部审查(对标官方 codex 插件)提出的 P1–P6 + §5 driver-face 建议**已全部实现并交付**——进程组回收、孤儿清扫、容量旋钮、stale-handle 看门狗、auth TTL、codex-PATH 错误、三张委派面(codex-driver 子代理 + codex_delegate + codex_resume),均已 shipped + 对抗复审(见 [CHANGELOG](../../CHANGELOG.md) 的对应里程碑与 [ADR-034](../../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) 的加固节)。
+> **本文不再是「当前如何/为什么」的权威**——现状看 [CHANGELOG](../../CHANGELOG.md)、[ADR-034](../../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md)、以及 [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md)(常驻活文档)。正文原样保留,作「当时怎么审的」史料;文中「仍有短板/未覆盖」类判断按发表时点读,多数已不成立。归档流程见 [archive/README.md](README.md)。
 
 ---
 

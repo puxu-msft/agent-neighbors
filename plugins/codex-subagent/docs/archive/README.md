@@ -11,4 +11,4 @@
 
 ## 已归档
 
-- [REVIEW.md](REVIEW.md) — 2026-07-06 外部审查(对标官方 codex 插件)。**已兑现**:P1–P6 + §5 driver-face 建议全部 shipped(见 ROADMAP / ADR-034)。归档于 2026-07-10。
+- [REVIEW.md](REVIEW.md) — 2026-07-06 外部审查(对标官方 codex 插件)。**已兑现**:P1–P6 + §5 driver-face 建议全部 shipped(见 [CHANGELOG](../../CHANGELOG.md) / [ADR-034](../../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md))。归档于 2026-07-10。

@@ -1,6 +1,6 @@
 # CHANGELOG — codex-subagent
 
-本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),推迟项见 [ROADMAP](ROADMAP.md)。
+本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),前瞻见 [ROADMAP](docs/ROADMAP.md),推迟项见 [BACKLOG](docs/BACKLOG.md)。
 
 ## 2026-07-11 — codex 主动发声(带正文 push + 问答解锁)+ 可靠性翻转
 

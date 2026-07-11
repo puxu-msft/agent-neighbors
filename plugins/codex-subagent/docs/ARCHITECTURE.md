@@ -1,6 +1,6 @@
 # ARCHITECTURE — codex-subagent
 
-> 常驻活文档:codex-subagent 插件的当前架构视图(是什么 / 在哪里)。设计决策的「为什么」见 [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md);channel push 可靠性模型见 [ADR-0001](../../../docs/decisions/0001-channel-push-reliability.md);路线与推迟项见 [ROADMAP](../ROADMAP.md);变更史见 [CHANGELOG](../CHANGELOG.md)。**源在 codex-broker,本插件是 drift-guarded vendored 拷贝**(见 §7)。
+> 常驻活文档:codex-subagent 插件的当前架构视图(是什么 / 在哪里)。设计决策的「为什么」见 [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md);channel push 可靠性模型见 [ADR-0001](../../../docs/decisions/0001-channel-push-reliability.md);路线与推迟项见 [ROADMAP](ROADMAP.md) / [BACKLOG](BACKLOG.md);变更史见 [CHANGELOG](../CHANGELOG.md)。**源在 codex-broker,本插件是 drift-guarded vendored 拷贝**(见 §7)。
 
 ## 1. 一句话
 
