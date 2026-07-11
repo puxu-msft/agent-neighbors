@@ -15,4 +15,4 @@ metadata:
 
 模块 wrapper 靠 helper 定义**签名**动态识别（名字跨版本漂移：205=esm `b`/cjs `K`，201=E/J，**绝不硬编码**）。docs 齐全：spec(what/why) / ARCHITECTURE(how) / FINDINGS(格式事实) / deferred-backlog(A1-A8 待办)。原始 exp 探索脚本归档在 `tools/unbun/archive/`（provenance）。
 
-行为修改（非只读内省）仍归 `tools/channels-patch/`——unbun 只做提取/分析/只读内省。相关：[[knowledge-routing-docs-vs-memory]]、[[main-thread-impl-subagent-verify]]。
+行为修改（非只读内省）仍归 `tools/channels-patch/`——unbun 只做提取/分析/只读内省。相关：[[knowledge-routing-docs-vs-memory]]；调研/逆向大 bundle 属 fan-out 应外包并发 agent、主线只做紧耦合实现(用户级规则 orchestrate-and-offload / parallelize-agents)。

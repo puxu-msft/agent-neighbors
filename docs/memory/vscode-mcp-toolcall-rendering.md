@@ -13,4 +13,4 @@ Claude VSCode 扩展(`~/.vscode-server/extensions/anthropic.claude-code-<ver>/we
 
 `_1e` 仅在 header 经 `PLt(入参)` 显示一条**行内摘要**:从入参里按白名单 `DLt=["query","message","channel","repo","url","path","title","search","text"]` 挑**第一个命中**的字符串(channel→`#x`、url→hostname、余者截 40 字)。**实用后果**:intercom 工具入参**命名落在该白名单里才会在 header 露内容**——`status` 的 `text`、`query` 的 `channel` 早已命中;`send` 原入参叫 `body`(不在表)故 header 一片空,**故 2026-06 把 send 公开入参 `body` 改名 `message`**(命中 → 卡片显示 `Chat [send] <消息…>`),内部记录字段仍 `m.body`、只在 handler 边界映射 `message`→`body`。**给后续工具设计者:新增 MCP 工具入参优先用 DLt 里的名字**。
 
-标识符(`dn`/`_1e`/`L1e`/`PLt`/`DLt`)是压缩产物、跨版本会变;结论(按 `mcp__` 前缀抹 IN、DLt header 摘要)预计稳定。完整机制 + 代码引用 + 复现命令见 [exp/claude-vsc-ext/reports/tool-call-rendering.md];接口理由记于 ARCHITECTURE §7。关联改名纪律 [[rename-grep-all-surfaces]]、知识路由 [[knowledge-routing-docs-vs-memory]]。
+标识符(`dn`/`_1e`/`L1e`/`PLt`/`DLt`)是压缩产物、跨版本会变;结论(按 `mcp__` 前缀抹 IN、DLt header 摘要)预计稳定。完整机制 + 代码引用 + 复现命令见 [exp/claude-vsc-ext/reports/tool-call-rendering.md];接口理由记于 ARCHITECTURE §7。关联改名纪律 skill `.claude/skills/intercom-sweep`（改名/删符号后全仓全类型 grep 逐 hit triage）、知识路由 [[knowledge-routing-docs-vs-memory]]。

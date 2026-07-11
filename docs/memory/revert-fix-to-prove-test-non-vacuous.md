@@ -15,4 +15,4 @@ metadata:
 - 派/审「修复+回归测试」时,要求报告里带 **revert-red / restore-green** 证据(回退修复→测试变红,恢复→变绿),否则视同未证。
 - 依赖时序/资源上限/竞态触发的失败,常在不表现该失败的运行时上把测试变成空测。优先用**确定性白盒 oracle**替代:本例把「无死锁」的时序测试换成「spy 注入的 spawnImpl,断言 child 以 `stdio[2]==='inherit'` 派生」——回退即红,与运行时管道行为无关。
 - 修复的注释/文案也别夸大失败模式(别写「deadlock/hang」当它在目标运行时不复现);写真实属性。
-- 这是 [[pass-null-clean-not-self-validating]]、[[self-consistent-needs-independent-oracle]]、[[review-on-completion]] 的姊妹:绿灯不自证,得确认检查真能区分「修好」与「没修」。
+- 这是 skill `verifying-authoritative-claims`（通过/空/干净不自证）、skill `.claude/skills/intercom-test-discipline`（独立 oracle）、skill `spec-plan-exec-workflow`（完成前对抗复审）的姊妹:绿灯不自证,得确认检查真能区分「修好」与「没修」。

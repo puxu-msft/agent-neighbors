@@ -23,4 +23,4 @@ metadata:
 
 **Why:** 召回价值在文件 body（要厚、有故事），索引价值在可扫描（要薄），迁移价值在教训陈述与 description（要普适且具体），即时触发价值在决策头（要 crisp），可读价值在用词有共识（自造简写让读者无法无歧义还原 = 召回时还得重新解码、等于把经验又压回电报码）。错配任何一个都让那条记忆在它本该发挥价值的场合失效。
 
-**How to apply:** 写 / 更新记忆时先分流：哪些是钩子（进 MEMORY.md 一行）、哪些是经验细节（进 body）、哪些是可迁移原则（进 description，去代号、求具体普适）。写 description 时自检两问：换个项目这句话还成立吗？它还能帮我判断相关性吗？配套 [[distill-lessons-at-boundaries]]（边界提炼并核验沉淀渠道）；语言规范见用户级 CLAUDE.md。
+**How to apply:** 写 / 更新记忆时先分流：哪些是钩子（进 MEMORY.md 一行）、哪些是经验细节（进 body）、哪些是可迁移原则（进 description，去代号、求具体普适）。写 description 时自检两问：换个项目这句话还成立吗？它还能帮我判断相关性吗？配套用户级规则 `distill-lessons-at-boundaries`（边界提炼并核验沉淀渠道）；语言规范见用户级 CLAUDE.md。

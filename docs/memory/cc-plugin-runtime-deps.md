@@ -23,4 +23,4 @@ metadata:
   - **`bun test` 完整跑现有 `node:test` 套件**(零重写;须 `bun test`,非 `bun --test`)。测试里 spawn 子进程用 `process.execPath`(node-test→node、bun-test→bun)实现各 runtime 自测钩子。依赖装仍用 `npm ci`(单一 lockfile,两 runtime 的 node_modules 解析一致;运行时只决定 JS 怎么执行,不决定包管理器)。
 
 
-worked example + 实施细节见仓库 `plugins/intercom/docs/archive/specs/2026-06-17-build-install-rework-v2-design.md` 实施记录 + `plugins/intercom/docs/ARCHITECTURE.md`。关联 [[self-consistent-needs-independent-oracle]]、[[pass-null-clean-not-self-validating]]。
+worked example + 实施细节见仓库 `plugins/intercom/docs/archive/specs/2026-06-17-build-install-rework-v2-design.md` 实施记录 + `plugins/intercom/docs/ARCHITECTURE.md`。关联 skill `.claude/skills/intercom-test-discipline`（自家两端共享的假设不当判据、独立 oracle）、skill `verifying-authoritative-claims`（通过/空/干净不自证）。

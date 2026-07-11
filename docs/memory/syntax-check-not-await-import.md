@@ -15,6 +15,6 @@ metadata:
 
 **两条教训**:
 1. 工具的副作用要先想清楚:`import`=执行;`node --check`=只验语法;`bun build --target=node x >/dev/null`=验可打包但不执行。
-2. **共享树里,「跑任何脚本」前先确认它会不会 spawn / 占端口 / 写共享文件**——会的话等于动共享资源,跑前必协调(`ss -ltn` + ping 邻居)。这是 [[act-when-no-conflict]] 的「核实零冲突再动手」在脚本执行面的具体化:别把「我只是快速验一下」当无副作用。
+2. **共享树里,「跑任何脚本」前先确认它会不会 spawn / 占端口 / 写共享文件**——会的话等于动共享资源,跑前必协调(`ss -ltn` + ping 邻居)。这是项目 CLAUDE.md「主工作树被多会话共享」纪律的「核实零冲突再动手」在脚本执行面的具体化:别把「我只是快速验一下」当无副作用。
 
-**收尾正道**(若已闯祸):进程全清→`ss` 确认端口释放→按 session/时间戳**精确剔除**自己追加的污染、恢复邻居证据→留备份→**主动坦白**邻居并请其独立核实(别只报「我修好了」)。见 [[multi-session-neighbors-coordination-loop]]、[[closeout-triage-by-ownership]]。
+**收尾正道**(若已闯祸):进程全清→`ss` 确认端口释放→按 session/时间戳**精确剔除**自己追加的污染、恢复邻居证据→留备份→**主动坦白**邻居并请其独立核实(别只报「我修好了」)。见 skill `git-preference:coordinating-a-shared-git-worktree`（共享树协调 + 按归属收尾 triage）。
