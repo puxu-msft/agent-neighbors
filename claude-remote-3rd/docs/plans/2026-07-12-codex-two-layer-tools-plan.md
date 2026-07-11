@@ -344,8 +344,8 @@ Expected: FAIL —(A)snapshot.text 为空(现状 raw turn 不 arm,折叠门挡�
 
 在 `src/mcp/handle.mjs`:
 
-1. 构造器加 `this.suppressNudge = false;`(与其它 per-turn 标记同处初始化)。
-2. `_onEvent` 的 `TURN_STARTED` 分支(现状 handle.mjs:331-334)加累积器复位:
+1. 构造器加 `this.suppressNudge = false;` 与 `this.backgroundTurn = false;`(与其它 per-turn 标记同处初始化,现状 handle.mjs:122 附近)。
+2. `_onEvent` 的 `TURN_STARTED` 分支(现状 handle.mjs:330-333)加累积器复位:
 
 ```javascript
     if (event.kind === EVENT.TURN_STARTED) {
@@ -357,7 +357,7 @@ Expected: FAIL —(A)snapshot.text 为空(现状 raw turn 不 arm,折叠门挡�
     } else if (event.kind === EVENT.TURN_COMPLETED) {
 ```
 
-3. 删除折叠门(现状 handle.mjs:343-354 的 `distilledCompletion` 与 `if (this.distillTurn)` 块),改为**无条件累积**:
+3. 删除折叠门(现状 handle.mjs:342 的 `distilledCompletion` const 与 348-353 的 `if (this.distillTurn)` 块),改为**无条件累积**:
 
 ```javascript
     // 无条件累积(所有 turn):喂 await 的结论快照。复位在 TURN_STARTED。
@@ -367,44 +367,50 @@ Expected: FAIL —(A)snapshot.text 为空(现状 raw turn 不 arm,折叠门挡�
     else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
 ```
 
-4. turn-completed nudge 抑制(现状 handle.mjs:366)改用 `suppressNudge`:
+4. turn-completed nudge 抑制(现状 handle.mjs:365-367)改用 `suppressNudge`,并复位两个 per-turn 标记:
 
 ```javascript
     if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressNudge) {
       this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
     }
-    // suppressNudge 是 per-turn:完成后清,下一 raw turn 恢复 nudge
-    if (event.kind === EVENT.TURN_COMPLETED) this.suppressNudge = false;
+    // per-turn 标记完成后复位(下一 raw turn 恢复 nudge、非后台)
+    if (event.kind === EVENT.TURN_COMPLETED) { this.suppressNudge = false; this.backgroundTurn = false; }
 ```
 
-5. 删除 `armDistillTurn` 方法(handle.mjs:226-229);`finalizeDistillTurn` 保留但去掉末尾 `this.distillTurn = false;`。删除构造器里 `this.distillTurn` 初始化与所有 `distillTurn` 引用(`snapshotOrPartial`/`describe` 等按需)。
+> ⚠️ M2(spec §4.2):此 nudge 块与标记复位现状在 `_push` 之后。Phase 3 加入口 gate(在 `_push` 前、可能早 return)后,**必须确保此 nudge 块仍在入口 gate 早 return 之前执行**——否则 ingest 排除 lifecycle 时 TURN_COMPLETED 被 gate 拒→nudge 不发、标记不复位。见 Phase 3 Step 3 的顺序约束。
 
-- [ ] **Step 4: 实现 — manager.mjs spawn 置 suppressNudge**
+5. **移除 distillTurn 的 load-bearing 替代(不是简单删引用)**:
+   - 删 `armDistillTurn` 方法(现状 handle.mjs:225-228)。
+   - `finalizeDistillTurn`(现状 236-245)保留,去掉末尾 `this.distillTurn = false;`。
+   - 删构造器 `this.distillTurn` 初始化。
+   - **watchdog tier-2 豁免(现状 handle.mjs:533)**:`inFlightExempt = this.distillTurn || this.gatedPinned` → 改为 `inFlightExempt = this.backgroundTurn || this.gatedPinned`(否则无人照看的 billed spawn 长 turn 被 runaway interrupt 误杀)。
+   - **interrupt() 定型(现状 handle.mjs:497-500)**:`if (this.distillTurn) { this.finalizeDistillTurn(); this.completedAt = this._now(); }` → 改为**无条件**对任意在飞 turn 定型:`if (this.session.activeTurnId != null) { this.finalizeDistillTurn(); this.completedAt = this._now(); }`(累积器已泛化,任意在飞 turn 都该定型 partial;reclaim-contract AC15 测此)。
 
-在 `src/mcp/manager.mjs` 的 `spawn`(现状 manager.mjs:731-734),把 `handle.suppressCompletionNudge = true; ... handle.armDistillTurn(turnId);` 替换为:
+- [ ] **Step 4: 实现 — manager.mjs spawn 置 suppressNudge + backgroundTurn**
+
+在 `src/mcp/manager.mjs` 的 `spawn`(现状 manager.mjs:730-733),把 `handle.suppressCompletionNudge = true; ... handle.armDistillTurn(turnId);` 替换为:
 
 ```javascript
-    handle.suppressNudge = true; // 本 turn 的通用 nudge 抑制,由 manager 的 rich 完成帧替代
+    handle.suppressNudge = true;    // 本 turn 通用 nudge 抑制(rich 完成帧替代)
+    handle.backgroundTurn = true;   // 承接 watchdog tier-2 豁免(SEAM-5)
     const turnId = await session.inject(prompt);
-    handle._spawnTurnId = turnId; // 记录 spawn turn(reap-persist provenance 用,Phase 4)
+    handle._spawnTurnId = turnId;    // reap-persist provenance(Phase 4 Step 5)
 ```
 
-busy 判别(现状 manager.mjs:718)简化:
+busy 判别(现状 manager.mjs:717 `activeTurnId != null || distillTurn`)简化:
 
 ```javascript
       if (handle.session.activeTurnId != null) {
 ```
 
-- [ ] **Step 5: 跑测试验证通过 + 跑既有累积器/spawn 测试无回归**
+> 同时全量把 `suppressCompletionNudge` 改名 `suppressNudge`(现状 handle.mjs:122、manager.mjs:730);`reclaim-contract.mjs` 有相关引用,随 Phase 2b 迁移(见下)。
 
-Run:
-```bash
-cd claude-remote-3rd/codex-broker
-node scenarios/accumulator-generalized-contract.mjs
-node scenarios/spawn-accumulator-contract.mjs
-node scenarios/await-contract.mjs
-```
-Expected: 三个都 OK(await-contract 可能需 Phase 4 才全绿——若此处红,记录为 Phase 4 待修,不阻塞本 Phase 提交)。
+- [ ] **Step 5: 跑新测试验证通过(既有 distill 测试此刻会崩——Phase 2b 重写)**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/accumulator-generalized-contract.mjs`
+Expected: `accumulator-generalized-contract: OK`
+
+> ⚠️ **不要**在此跑 `spawn-accumulator-contract` / `await-contract` / `spawn-async-contract` / `gate-yield-contract` / `reclaim-contract` / `mcp-handle-contract` —— 它们硬依赖已删的 `armDistillTurn`/`distillTurn`,现在会 `TypeError` 崩。**Phase 2b 专门重写它们**,重写后才纳入回归。本 Phase 只验新 contract。
 
 - [ ] **Step 6: 再生成 + 提交**
 
@@ -523,37 +529,60 @@ const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
     this._push({ ...event, category: cat });
 ```
 
-> 注意:`_onEvent` 前段的 gate 分支(298-327)、TURN_STARTED/COMPLETED 追踪(331-339)、无条件累积(Phase 2)必须仍在此 gate **之前**,不得移动。
+> ⚠️ **顺序不变量(spec §4.2,M1+M2)**:`_onEvent` 前段的以下动作**必须全部在此入口 gate 早 return 之前**,不得被它吞掉:gate 分支(现状 298-327)、TURN_STARTED/COMPLETED 追踪(330-338)、无条件累积 + finalize(Phase 2)、**turn-completed nudge 发射 + `suppressNudge`/`backgroundTurn` 复位(Phase 2 Step 3 item 4)**。即入口 gate 是 `_onEvent` 的**最后一步**(只决定 `_push` 与否)。把 nudge 块放在 `_push` 调用之后、入口 gate 之前——具体做法:入口 gate 的 `if (!this._ingestAllows(cat)) return;` 之后紧跟 `this._push(...)`,而 nudge 块在**这整段之前**已执行完(它不依赖 `_push`)。
 
 4. 加 gate 方法:
 
 ```javascript
   _ingestAllows(category) {
-    if (category == null) return false;
+    // category==null 到此仅可能是合成 push;富类别的 null 已在 item 3 提前 return。保守放行。
+    if (category == null) return true;
     if (FORCED.has(category)) return true;
     return this.ingestCategories == null || this.ingestCategories.has(category);
   }
   _consumeAllows(category, requested) {
-    if (category == null) return false;
+    // ⚠️ B2:无 category 的合成事件(stale/turn-stalled/dropped/near-cap)恒放行,绝不吞运维告警
+    if (category == null) return true;
     if (FORCED.has(category)) return true;
     return requested.has(category);
   }
 ```
 
-5. `poll(categories = [])` 出口裁剪。修改 `poll`(现状 handle.mjs:445+),对 ring 抽出的每个事件按 `_consumeAllows(e.category, new Set(categories))` 过滤(gate 从 gate map 复现的部分不变、恒通过):
+5. `poll(categories = [])` 出口裁剪。**必须保留现状 poll 的 `deliveredSeq` 游标 + `pushedFullSeqs` 跳过 + `freshGateIds` 去重**(现状 handle.mjs:444-474),只在 `fresh` 循环里**追加** `_consumeAllows` 判据。**绝不**用 `slice(deliveredIndex)`——无此字段,且 ring drop-oldest 使数组下标漂移,`slice` 必错、会重复投递整个 buffer。改写为:
 
 ```javascript
   poll(categories = []) {
     this._touch();
     const requested = new Set(categories);
     const out = [];
-    // ... dropped / near-cap 前缀不变 ...
-    for (const e of this.buffer.slice(this.deliveredIndex)) {
-      if (this._consumeAllows(e.category ?? categoryFor(e), requested)) out.push(e);
+    if (this.droppedCount > 0) {
+      out.push({ kind: "dropped", count: this.droppedCount });
+      this.droppedCount = 0;
     }
-    // ... open gate 从 gate map 复现(恒通过,不受 filter)不变 ...
+    const backlog = this.seq - this.deliveredSeq;
+    if (backlog >= this.maxBuffered * NEAR_CAP_RATIO) {
+      out.push({ kind: "near-cap", backlog, cap: this.maxBuffered });
+    }
+    const fresh = this.buffer.filter((e) => e.seq > this.deliveredSeq && !this.pushedFullSeqs.has(e.seq));
+    const freshGateIds = new Set();
+    for (const e of fresh) {
+      const { seq, ...rest } = e;
+      // 出口 filter:强制核心 + 合成事件(category==null)恒通过;富类别仅当 requested
+      if (!this._consumeAllows(rest.category ?? null, requested)) continue;
+      out.push(rest);
+      if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
+    }
+    this.deliveredSeq = this.seq; // 游标推进对所有 fresh(含被 filter 跳过的)——不重投
+    for (const s of this.pushedFullSeqs) if (s <= this.deliveredSeq) this.pushedFullSeqs.delete(s);
+    for (const [stableId, rec] of this.gates) {
+      if (freshGateIds.has(stableId)) continue;
+      out.push({ kind: "requires-action", gate_id: stableId, action_type: rec.actionType, prompt: rec.prompt, schema: rec.schema, open: true });
+    }
+    return out;
   }
 ```
+
+> **游标语义决策**:被出口 filter 跳过的 fresh 事件**仍推进 deliveredSeq**(不重投)——它们已在 ring,下次换 categories 也读不回(seq 已过游标)。这是「出口 filter 是每次调用的即时视图,不改投递进度」的取舍;要「未读类别下次仍可读」需 per-category 游标(YAGNI,列 backlog)。此决策记入 spec §4.3。
 
 - [ ] **Step 4: 跑测试验证通过**
 
@@ -640,14 +669,18 @@ Expected: FAIL —(A)阻塞满 5s(现状 raceTurnCompletion 注册后不复检 a
 
 - [ ] **Step 3: 实现 — raceTurnCompletion 防丢边**
 
-在 `src/mcp/handle.mjs` 的 `raceTurnCompletion`(现状 257-285),在 `this._distillRaces.add(race);` 之后、`if (this.openGate) finish("gated");` 之前加立即复检:
+在 `src/mcp/handle.mjs` 的 `raceTurnCompletion`(现状 256-284),在 `this._distillRaces.add(race);` 之后、`if (this.openGate) finish("gated");` 之前加立即复检:
 
 ```javascript
       this._distillRaces.add(race);
-      // 防丢边(spec §5.2):监听器注册后 turn 可能已完成 → 立即复检,避免空等满窗口
-      if (this.session.activeTurnId == null || this.lastFinalizedSnapshot) { finish("completed"); return; }
+      // 防丢边(spec §5.2):监听器注册后 turn 可能已完成 → 立即复检 activeTurnId,避免空等满窗口。
+      // ⚠️ 只认 activeTurnId==null,绝不加 `|| this.lastFinalizedSnapshot`——后者跨 turn 存活,
+      // 会让「上一轮完成、本轮 raw turn 在飞」的 await 误返上一轮陈旧结论(M1)。
+      if (this.session.activeTurnId == null) { finish("completed"); return; }
       if (this.openGate) finish("gated");
 ```
+
+> 与 (B) 测试的搭配:test(A) 的 `activeTurnId` 已 null → 立即 completed;test(B) 在飞时 `activeTurnId≠null` → 正常阻塞等 emit。若担心「陈旧快照」回归,可加 test(C):turn1 完成落 snapshot → 不清 lastFinalizedSnapshot → 手动置 `activeTurnId="t2"`(模拟 turn2 在飞)→ `raceTurnCompletion` 应阻塞(不因 turn1 快照立即返回),超时返 `running`。
 
 - [ ] **Step 4: 实现 — manager.await 泛化谓词**
 
@@ -684,7 +717,23 @@ Expected: FAIL —(A)阻塞满 5s(现状 raceTurnCompletion 注册后不复检 a
     }));
 ```
 
-`manager.poll`(675)与 `manager.await`(806)签名加 `categories` 透传给 `handle.poll(categories)`。reap-persist(现状 402)读 `handle._spawnSnapshot ?? handle.lastFinalizedSnapshot`(provenance:spawn turn 完成瞬间快照;在 spawn 完成监听器里 `handle._spawnSnapshot = handle.snapshotOrPartial()`)。
+`manager.poll`(现状 674)与 `manager.await`(现状 805)签名加 `categories` 参数,透传给 `handle.poll(categories)`。
+
+**reap-persist provenance(M4,spec §7.2)——写入点必须落到代码:** 在 spawn 的 one-shot 完成监听器(现状 manager.mjs:747-754,`session.onEvent` 里 `TURN_COMPLETED` 分支)里,推 rich 完成帧的同时**捕获该 turn 的快照**:
+
+```javascript
+    const unsub = session.onEvent((e) => {
+      if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === turnId)) {
+        const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
+        handle._backgroundSnapshot = snap; // M4:spawn turn 完成瞬间快照(reap-persist 读它,不被后续 raw turn 覆盖)
+        const status = snap.errors?.length ? "completed-with-errors" : "completed";
+        this._pushCompletion(handleId, turnId, { thread_id: threadId, status, text: snap.text, tokens: snap.tokens, errors: snap.errors });
+        cleanup();
+      }
+    });
+```
+
+reap-persist 落盘处(现状 manager.mjs:402 附近的 `upsertSnapshot`)改读 `handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot`。
 
 - [ ] **Step 6: 跑测试验证通过 + 既有 await/spawn 回归**
 
@@ -746,14 +795,13 @@ Expected: FAIL — 仍是旧 10 个 `codex_*` 名。
 ```javascript
     {
       name: "spawn",
-      description: "异步委派一个 codex turn,立即返回 handle(不阻塞)。默认只回结论(message)+ 门(gate)+ 错误(error);过程信号(reasoning/command/file-change/mcp-tool/plan/lifecycle)默认不读,传 categories 深挖。撞审批门 PIN 并 surface,绝不 auto-decline。用 await(handle) 收结论。",
+      description: "异步委派一个 codex turn,立即返回 handle(不阻塞)。结论经完成帧 push 或 await(handle) 收取——默认只回结论(message)+ 门(gate)+ 错误(error)。撞审批门 PIN 并 surface,绝不 auto-decline。用 await(handle) 收结论;要按类别深挖用 await(handle, {categories})。",
       params: {
         prompt: STR("任务/指令。", { required: true }),
         handle: STR("在已有 idle handle 上跑续期 turn。"),
         keep_alive: BOOL("完成后保活(until-stop);默认 false=完成即回收。"),
         label: STR("durable 标签(reap 后可 resume)。"),
         timeout_ms: NUM("后台 turn 硬上限 / app-server 死亡兜底(默认 600000)。"),
-        categories: STR_ARRAY("出口读取的可选类别(替换非叠加;默认仅 message+gate+error)。"),
         cwd: STR("工作目录。"), model: STR("模型覆盖。"),
         sandbox: STR("sandbox 模式。", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
         approval_policy: STR("审批策略(自治非交互用 never)。"),

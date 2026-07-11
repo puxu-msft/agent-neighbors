@@ -115,6 +115,7 @@
 - `categories=["reasoning","command"]`:核心 + 这两类(**替换语义,非叠加**:要连 turn 边界一起看须传 `["lifecycle","reasoning","command"]`)。此 footgun 须在工具描述里显著标注。
 - 强制核心永远读出,不受此参数影响。
 - **⚠️ 无 category 的合成事件恒通过**:watchdog 注入 ring 的 `stale` / `turn-stalled` 运维告警、以及 `dropped` / `near-cap` 都**没有** `category` 字段。出口 filter 判定必须让「`category == null` 的合成事件」**恒放行**,绝不能因「不在 requested 集合」而把 runaway/turn-stalled 告警静默吞掉。即出口 gate 语义:`category == null`(合成)→ 通过;`category ∈ FORCED`(message/gate/error)→ 通过;富类别 → 仅当在 requested 集合。
+- **游标语义**:出口 filter 是**每次调用的即时视图**,不改变投递进度——被 filter 跳过的 fresh 事件仍推进 `deliveredSeq`,下次换 `categories` 也读不回(它已过游标)。要「未读类别下次仍可读」需 per-category 游标(YAGNI,列 backlog)。
 
 ### 4.4 与既有 push 机制的接缝(读 / 推 两轴解耦)
 
