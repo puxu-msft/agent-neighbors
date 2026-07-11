@@ -39,6 +39,18 @@ function isLoopback(host: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
 }
 
+/** Whether a transport PEER address (the real socket remote, from Bun's server.requestIP) is loopback.
+ *  Covers IPv4 127.0.0.0/8, IPv6 (::1), and IPv6-mapped IPv4 (::ffff:127.0.0.1). DISTINCT from isLoopback()
+ *  above (which judges a configured BIND string — a different domain, and it misses ::ffff: forms). A
+ *  null/empty/unresolvable peer → false: FAIL-CLOSED, an unresolvable caller must not be trusted as local
+ *  (else an in-process/unix-socket caller would bypass the gate). */
+export function isLoopbackPeer(addr: string | null): boolean {
+  if (!addr) return false;
+  if (addr === "::1") return true;
+  if (addr.startsWith("::ffff:")) return isLoopbackPeer(addr.slice("::ffff:".length));
+  return addr.startsWith("127."); // 127.0.0.0/8 loopback range (covers 127.0.0.1)
+}
+
 /** Constant-time string equality: length-guard first (timingSafeEqual throws on unequal-length buffers),
  *  then a fixed-time byte compare so a wrong token leaks no timing signal about how many bytes matched. */
 export function constantTimeEqual(a: string, b: string): boolean {
@@ -67,19 +79,26 @@ function bearerOf(req: Request): string {
 /**
  * The /mcp auth + posture guard. Returns a Response to SEND (reject) or undefined to PASS. Enforced in
  * mcp/server.ts's handleMcpRequest BEFORE any transport work, on every request/method. Order: the
- * non-loopback-no-token refusal (posture) first, then the bearer check.
+ * non-loopback-no-token refusal (posture) first, then the LOOPBACK-ORIGIN exemption, then the bearer check.
+ *
+ * `peerIsLoopback` = whether the real transport peer is loopback (from Bun's server.requestIP → isLoopbackPeer;
+ * FAIL-CLOSED for a null/unresolvable peer). Transparent-id (spec §3.2 m4): a callback ALWAYS originates
+ * loopback (MA_MCP_URL is always 127.0.0.1), so a loopback-origin request is EXEMPT from the shared-token
+ * gate — the worker never needs to hold the admin token. A non-loopback (or unresolvable) peer still must
+ * present it.
  */
-export function mcpAuthGuard(req: Request): Response | undefined {
+export function mcpAuthGuard(req: Request, peerIsLoopback: boolean): Response | undefined {
   const token = process.env.MA_MCP_TOKEN;
-  // F12(b): non-loopback bind with no token → refuse /mcp entirely (deliberate opt-in to expose).
+  // F12(b): non-loopback BIND with no token → refuse /mcp entirely (deliberate opt-in to expose).
   if (!token && !isLoopback(bindHost())) {
     return authError(403, -32003, "/mcp is refused: MA_BIND is non-loopback but MA_MCP_TOKEN is unset. Set MA_MCP_TOKEN to expose /mcp to the network.");
   }
-  // Permissive loopback default: no token configured → allowed. (An empty MA_MCP_TOKEN counts as UNSET —
-  // `!token` is true for "" — so a blank value is permissive on loopback and, on a non-loopback bind, hits
-  // the F12b refusal above rather than accepting a blank bearer. Fail-safe on the exposed path.)
+  // Permissive loopback default: no token configured → allowed.
   if (!token) return undefined;
-  // Token configured → require a matching Bearer on EVERY request/method, independent of session state.
+  // Token configured. LOOPBACK-ORIGIN exemption (m4): a request from a loopback peer passes WITHOUT the token
+  // (transparent-id callbacks are always loopback). Fail-closed: a null/unresolvable peer is NOT loopback.
+  if (peerIsLoopback) return undefined;
+  // A non-loopback caller must present a matching Bearer on EVERY request/method, independent of session state.
   const presented = bearerOf(req);
   if (!constantTimeEqual(presented, token)) {
     return authError(401, -32001, "unauthorized: missing or invalid bearer token");

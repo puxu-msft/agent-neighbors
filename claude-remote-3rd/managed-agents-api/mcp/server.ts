@@ -295,11 +295,12 @@ export function buildMcpFace(ctx: MaEngineCtx) {
     return { transport, server, lastSeen: Date.now() };
   };
 
-  async function handleMcpRequest(req: Request): Promise<Response> {
+  async function handleMcpRequest(req: Request, peerIsLoopback: boolean): Promise<Response> {
     // A6a/F11/F12(b): auth + network-posture guard runs BEFORE any transport work, on EVERY request/method
-    // (POST/GET/DELETE), independent of session state — a request bearing a valid mcp-session-id but a
-    // missing/wrong token is still 401. Tokenless loopback → undefined → permissive (unchanged default).
-    const denied = mcpAuthGuard(req);
+    // (POST/GET/DELETE), independent of session state. Transparent-id (§3.2 m4): a loopback-origin request is
+    // EXEMPT from the shared-token gate (callbacks are always loopback), judged by the real transport peer
+    // (fail-closed for a null/unresolvable peer). Tokenless loopback → permissive (unchanged default).
+    const denied = mcpAuthGuard(req, peerIsLoopback);
     if (denied) return denied;
     // Transparent-id (spec §3.1): resolve the caller's identity from the NON-SECRET X-MA-Peer-Session id
     // FRESH on EVERY request (never cached by mcp-session-id — F2), against the server's OWN authoritative

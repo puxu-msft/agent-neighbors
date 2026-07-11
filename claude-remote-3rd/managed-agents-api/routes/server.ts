@@ -24,6 +24,7 @@ import { makeEmit, makeReplicaPump, startLiveMarkerBeat, markLive, unmarkLive, r
 import { buildMcpFace } from "../mcp/server";
 import { resolveMaxDepth, depthCheck } from "../mcp/depth";
 import type { Caller } from "../mcp/auth";
+import { isLoopbackPeer } from "../mcp/auth";
 
 // A per-session SSE subscriber sink: receives each emitted event + its durable seq. The `live` /
 // `hibernated` Sets hold these; subscribeWithBackfill attaches/detaches one, and sinkFor fans out to them.
@@ -1314,13 +1315,13 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
   // The request boundary: mint/propagate a correlation id, run the route inside its context, time
   // it, log one line per request, and convert any unexpected throw into a 500 envelope (so a
   // handler bug never crashes the listener or leaks a stack to the client).
-  async function handle(req: Request): Promise<Response> {
+  async function handle(req: Request, server?: Bun.Server): Promise<Response> {
     const reqId = req.headers.get("x-request-id") || newRequestId();
     return reqCtx.run({ reqId }, async () => {
       const url = new URL(req.url);
       const started = Date.now();
       try {
-        const res = await route(req);
+        const res = await route(req, server);
         log.info("request", { reqId, method: req.method, path: url.pathname, status: res.status, ms: Date.now() - started });
         // F9 (ADV-4): a STREAMING MCP Response (from the WebStandard transport) may carry IMMUTABLE headers,
         // so `res.headers.set(...)` throws → the old code dropped the stamp on ALL /mcp responses to avoid
@@ -1338,7 +1339,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     });
   }
 
-  async function route(req: Request): Promise<Response> {
+  async function route(req: Request, server?: Bun.Server): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
     const m = req.method;
@@ -1378,7 +1379,14 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // streaming MCP Response with immutable headers is left as-is while non-streaming /mcp errors
     // still carry the id. Handles all methods (POST initialize/calls, GET SSE, DELETE terminate) —
     // the transport dispatches internally.
-    if (p === MCP_PATH) return mcpFace.handleMcpRequest(req);
+    if (p === MCP_PATH) {
+      // Transparent-id (spec §3.2 m4): the /mcp gate exempts a LOOPBACK-ORIGIN request, judged by the REAL
+      // transport peer (Bun's server.requestIP — never a spoofable Host/Origin/X-Forwarded-For header).
+      // Fail-closed: a null/unresolvable peer (in-process app.fetch, unix socket) is treated non-loopback →
+      // still requires the token when the gate is set.
+      const peerIsLoopback = isLoopbackPeer(server?.requestIP(req)?.address ?? null);
+      return mcpFace.handleMcpRequest(req, peerIsLoopback);
+    }
 
     if (m === "POST" && p === "/v1/agents") {
       const b = await readJson(req);
