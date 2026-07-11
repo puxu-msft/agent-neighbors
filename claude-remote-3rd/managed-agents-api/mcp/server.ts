@@ -28,7 +28,6 @@ import { z, type ZodTypeAny } from "zod";
 import { maTools, type MaEngineCtx, type ToolParamSpec, type ToolResult } from "./tools";
 import { createOwnership } from "./ownership";
 import { createQuota } from "./quota";
-import { createWorkerTokenRegistry } from "./worker-tokens";
 import { mcpAuthGuard, resolveCaller, dnsRebindOptions, type Caller } from "./auth";
 
 /** Encode the resolved Caller into an sdk `AuthInfo` so it surfaces at the tool handler as
@@ -148,10 +147,6 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   // (onSessionTerminal, called from routes/server.ts's terminal sites) drains them when a session ends.
   const ownership = createOwnership();
   const quota = createQuota();
-  // S5 P1: the per-worker MCP callback-token registry. Minted (later phase) when a callback-capable peer
-  // is spawned; resolved on EVERY /mcp request (never cached by mcp-session-id — F2); revoked on genuine
-  // terminal via onSessionTerminal (below), matching the quota's hold-through-hibernate lifecycle.
-  const workerTokens = createWorkerTokenRegistry();
   // Observability seam: fired with the resolved Caller of every tool invocation, PLUS a forensic observation
   // ({ target sessionId, coarse outcome }) so an audit consumer can distinguish otherwise byte-identical calls
   // (D2: e.g. a worker's successful sibling archive vs a cross-tree DENIAL vs a root archive — same caller+tool,
@@ -331,17 +326,15 @@ export function buildMcpFace(ctx: MaEngineCtx) {
   const onSessionTerminal = (maSessionId: string): void => {
     quota.release(maSessionId);
     ownership.delete(maSessionId);
-    // S5 P1: revoke the worker's callback token on genuine terminal (survives hibernation — only terminal
-    // revokes, matching quota's hold-through-hibernate). No-op for a non-worker session (never minted one).
-    workerTokens.revoke(maSessionId);
+    // Transparent-id: no token to revoke on terminal. A dead sid stops resolving as a worker via the
+    // resolveCaller STATUS GATE (a terminated session's runtime → operator), not a registry revoke.
   };
 
   // `sessions` is exposed for lifecycle tests (assert eviction/close removes entries) and for the P4
   // peer-reap to iterate. `ownership`/`quota` are exposed for the accounting tests + P3/P4 enforcement.
-  // `workerTokens` (S5 P1) is exposed for the identity tests + P2/P3 mint-on-spawn + the live confirmation;
   // `observeToolCalls` is the resolved-Caller observability seam. `onSessionTerminal` is the hook the
-  // engine's terminal sites call (now also revokes the worker token). None are part of the request path.
-  return { handleMcpRequest, sessions, ownership, quota, workerTokens, observeToolCalls, onSessionTerminal };
+  // engine's terminal sites call (drops quota + ownership). None are part of the request path.
+  return { handleMcpRequest, sessions, ownership, quota, observeToolCalls, onSessionTerminal };
 }
 
 export type McpFace = ReturnType<typeof buildMcpFace>;

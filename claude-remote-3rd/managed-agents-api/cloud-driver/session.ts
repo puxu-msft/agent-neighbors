@@ -38,13 +38,8 @@ export type SessionOpts = {
    *  FRESH (`--session-id <same id>`) + emits an observable session.reawaken_fresh, NEVER silently
    *  pretending continuity. Any OTHER nonzero exit → normal fail(). Absent → all nonzero exits fail(). */
   onResumeMiss?: () => void;
-  /** S4 P4 (F15) spawn-depth env seam: when present, injected as `MA_MCP_SPAWN_DEPTH=<n>` into the child's
-   *  worker env (guarded like identity/configDir — set only when present). This is the value S5's in-worker
-   *  spawn_peer callback reads back + forwards as ITS incoming depth. Inert in S4 (external depth is always
-   *  0 → this is always 1, and nothing in-worker reads it yet). Rides in the ENV only — never a SessionObj field. */
-  spawnDepth?: number;
   /** S5 P2 — CALLBACK CAPABILITY (F3, atomic gate). When true, this worker is a callback-capable cloud peer:
-   *  its spawn env gains the `ma-peers` /mcp callback credential (`MA_MCP_WORKER_TOKEN` + `MA_MCP_URL` +
+   *  its spawn env gains the `ma-peers` /mcp callback credential (`MA_MCP_SESSION` + `MA_MCP_URL` +
    *  `MA_PARENT_SESSION_ID`) AND the always-on `CLAUDE_CODE_REMOTE_SESSION_ID` = own MA id — matched by the
    *  `ma-peers` entry the caller merged into its --mcp-config (buildMcpConfig(_, true)). A NON-callback peer
    *  has this false → NONE of the four are injected (so no dangling `${VAR}` in its own mcp_servers). The
@@ -109,8 +104,8 @@ export class Session {
   constructor(private opts: SessionOpts) {
     // S5 P2 (F3) — STRUCTURAL weld of the callback-credential invariant. A callback-capable spawn's
     // `ma-peers` --mcp-config entry (gated on callbackCapable ALONE, in core/mcp-config.ts) emits the
-    // literal `${MA_MCP_URL}` / `${MA_MCP_WORKER_TOKEN}` placeholders, which claude interpolates from the
-    // child env THIS class injects. If callbackCapable were ever true while workerToken/mcpUrl were
+    // literal `${MA_MCP_URL}` / `${MA_MCP_SESSION}` placeholders, which claude interpolates from the
+    // child env THIS class injects. If callbackCapable were ever true while maPeerSession/mcpUrl were
     // undefined, the env would be missing while the config still carried the placeholders → a dangling
     // `${VAR}` that makes claude fail to parse the WHOLE --mcp-config (the worker's own mcp_servers break
     // — the exact F3 failure this phase prevents). So the invalid combo is IMPOSSIBLE TO CONSTRUCT: fail

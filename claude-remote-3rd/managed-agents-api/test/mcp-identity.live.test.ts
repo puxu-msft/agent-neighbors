@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { buildServer } from "../routes/server";
+import { seedWorker } from "./helpers/worker-caller";
 import type { Caller } from "../mcp/auth";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,9 +10,9 @@ import { join } from "node:path";
 // $0 sdk-client test. Gated exactly like test/mcp-config.live.test.ts: SKIPS unless CCM_LIVE=1 so a plain
 // `bun test` never spawns claude or bills the API.
 //
-// A real `claude --mcp-config` declares the ma-api `/mcp` as an http MCP server carrying
-// `Authorization: Bearer ${MA_MCP_WORKER_TOKEN}`, with MA_MCP_WORKER_TOKEN in the child env = a token we
-// minted server-side for a worker identity with a DISTINGUISHING depth. claude calls `list_sessions`; the
+// A real `claude --mcp-config` declares the ma-api `/mcp` as an http MCP server carrying the NON-SECRET
+// `X-MA-Peer-Session: ${MA_MCP_SESSION}`, with MA_MCP_SESSION in the child env = the worker's own ma id
+// (a seeded session with a DISTINGUISHING depth). claude calls `list_sessions`; the
 // server-side observer asserts the resolved Caller is that WORKER (depth 2, its sessionId/treeId) — an
 // IDENTITY-DISCRIMINATING assertion (the header carried a worker identity, token-derived), NOT merely
 // "it connected". This proves the real header→identity path end-to-end with real claude.
@@ -22,18 +23,19 @@ live("P1 live: real claude calls back to /mcp with a worker Bearer → server re
   const server = Bun.serve({ port: 0, fetch: app.fetch });
   const port = server.port;
 
-  // Mint a worker token for a DISTINGUISHING identity (depth 2 — an operator would be depth-0/undefined).
+  // Seed a worker session with a DISTINGUISHING identity (depth 2 — an operator would be depth-0/undefined),
+  // so the server's runtimeOf resolves the presented X-MA-Peer-Session id to this worker.
   const WORKER_SID = "ma-live-worker-1";
   const WORKER_DEPTH = 2;
   const WORKER_TREE = "tree-live-1";
-  const token = app.mcp.workerTokens.mint(WORKER_SID, WORKER_DEPTH, WORKER_TREE);
+  seedWorker(app, WORKER_SID, WORKER_TREE, WORKER_DEPTH);
 
   const seen: Array<{ caller: Caller | undefined; tool: string }> = [];
   app.mcp.observeToolCalls((caller, tool) => seen.push({ caller, tool }));
 
-  // Write an --mcp-config declaring ma-api's /mcp with the per-worker Bearer via ${VAR} env interpolation
-  // (the exact shape a spawned worker's config will carry in P2). ${MA_MCP_WORKER_TOKEN} resolves from the
-  // child env below.
+  // Write an --mcp-config declaring ma-api's /mcp with the NON-SECRET X-MA-Peer-Session identity header via
+  // ${VAR} env interpolation (the exact shape a spawned worker's config carries). ${MA_MCP_SESSION} resolves
+  // from the child env below = the worker's own ma id.
   const dir = await mkdtemp(join(tmpdir(), "ma-p1-live-"));
   const cfgPath = join(dir, "mcp.json");
   await writeFile(
@@ -43,7 +45,7 @@ live("P1 live: real claude calls back to /mcp with a worker Bearer → server re
         "ma-peers": {
           type: "http",
           url: `http://127.0.0.1:${port}/mcp`,
-          headers: { Authorization: "Bearer ${MA_MCP_WORKER_TOKEN}" },
+          headers: { "X-MA-Peer-Session": "${MA_MCP_SESSION}" },
         },
       },
     }),
@@ -64,7 +66,7 @@ live("P1 live: real claude calls back to /mcp with a worker Bearer → server re
     {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, MA_MCP_WORKER_TOKEN: token },
+      env: { ...process.env, MA_MCP_SESSION: WORKER_SID },
     },
   );
 

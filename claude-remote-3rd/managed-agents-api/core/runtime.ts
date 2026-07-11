@@ -14,11 +14,12 @@ export type Runtime = {
   mode?: WorkerConfigMode | string;
   hibernated?: boolean;
   hibernated_at?: string | null;
-  // S5 P2 — the NON-SECRET callback-identity tuple, persisted ONLY for a callback-capable cloud peer (the
-  // token NEVER lands here — Role-4). `tree_id` present ⟺ the peer is callback-capable, so BOTH reawaken
-  // spawn sites re-mint a fresh token + re-inject on `tree_id != null`. `parent` is the spawning worker's id
-  // or the `operator` marker (A7h); `depth` reconstructs `MA_MCP_SPAWN_DEPTH` (else the ceiling resets on a
-  // cross-restart reawaken). `tree_id` is a per-peer uuid in P2 (P3 makes a worker-spawned peer INHERIT it).
+  // Transparent-id — the NON-SECRET callback-identity tuple, persisted for a callback-capable peer. The
+  // callback credential is the peer's OWN ma id (non-secret; resolved server-side via runtimeOf), so nothing
+  // secret lands here. `tree_id` present ⟺ the peer is callback-capable, so BOTH reawaken spawn sites re-inject
+  // on `tree_id != null` (no re-mint — the id is stable). `parent` is the spawning worker's id or the
+  // `operator` marker (A7h); `depth` is the peer's own derived depth (the authoritative source resolveCaller
+  // reads). `tree_id` is a per-peer uuid at the tree root (a worker-spawned peer INHERITS its caller's).
   parent?: string | null;
   depth?: number;
   tree_id?: string;

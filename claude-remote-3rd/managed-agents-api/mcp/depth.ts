@@ -3,9 +3,10 @@
  *
  * A peer spawned via `spawn_peer` may itself run `spawn_peer` (S5 wires the MCP server INTO the peer's
  * worker), so an unbounded chain could fork the backend to death. The bound is a max spawn DEPTH: each
- * spawn carries an incoming depth, rejects beyond MA_MCP_MAX_DEPTH, and injects `MA_MCP_SPAWN_DEPTH =
- * incoming+1` into the child's worker ENV — the value S5's in-worker callback will read back and forward
- * as ITS incoming depth.
+ * spawn carries an incoming depth (derived server-side from the caller's identity) and is rejected beyond
+ * MA_MCP_MAX_DEPTH. The derived depth is persisted in the peer's `ma:runtime` (NOT a child env — the old
+ * MA_MCP_SPAWN_DEPTH env was write-only and is retired); a callback worker's own depth is re-derived
+ * server-side from its transparent-id on the next hop.
  *
  * INERT IN S4: there is NO callback yet that threads a parent's depth into an external `spawn_peer` call,
  * so an external client's incoming depth is ALWAYS 0 → the check never rejects (0 < default 3) and the

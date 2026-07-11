@@ -685,7 +685,6 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     resume: boolean;                  // false = create (--session-id), true = reawaken (--resume)
     captureStderr?: boolean;          // S2 A3f: only the reawaken spawn pipes stderr (to match a --resume miss)
     onResumeMiss?: () => void;        // S2 A3f: reawaken passes the fresh-fallback hook (see reawaken)
-    spawnDepth?: number;              // the peer's own derived depth (persisted in ma:runtime; no longer a child env)
     // S5 P2 — callback capability (F3, atomic). callbackCapable gates the `ma-peers` --mcp-config merge, the
     // allowlist `mcp__ma-peers__*` grant, the identity system-prompt line, AND the credential env below.
     callbackCapable?: boolean;
@@ -744,7 +743,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     const onTeardown = mcpConfigPath !== undefined
       ? () => { try { unlinkSync(mcpConfigPath); } catch { /* already gone — no double-unlink crash */ } }
       : undefined;
-    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, spawnDepth: args.spawnDepth, callbackCapable: args.callbackCapable, maPeerSession: args.maPeerSession, mcpUrl: args.callbackCapable ? mcpBaseUrl : undefined, parent: args.parent });
+    const session = new Session({ id, argv, cwd: cfg.cwd, idGen: ids, now, onEvent: makeSink(), customTools, identity: { sessionId: claudeSessionId, environmentType: cfg.type ?? "cloud" }, configDir, onTeardown, captureStderr: args.captureStderr, onResumeMiss: args.onResumeMiss, callbackCapable: args.callbackCapable, maPeerSession: args.maPeerSession, mcpUrl: args.callbackCapable ? mcpBaseUrl : undefined, parent: args.parent });
     session.start();
     live.set(id, { kind: "cloud", session, subscribers });
     claudeIdBySession.set(id, claudeSessionId); // track the live claude id for the collision guard
@@ -808,7 +807,6 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
           callbackCapable: true,
           maPeerSession: id, // stable across reawaken — it IS the session id (no re-mint)
           parent: rt.parent ?? "operator",
-          spawnDepth: rt.depth, // the peer's own depth (persisted in ma:runtime)
         }
       : {};
     // A3f (#4b) fresh-fallback: if the `--resume` child dies with the "No conversation found" signature
@@ -995,9 +993,6 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
       parent = callerIdentity?.kind === "worker" ? callerIdentity.sessionId : "operator"; // A7h: honest parent or the operator marker
       maPeerSession = id; // the callback credential IS this session's own ma id (non-secret, stable across reawaken)
     }
-    // spawnDepth is the peer's own derived depth, persisted in ma:runtime + used at its next-hop chokepoint.
-    // (No longer injected as a child env — MA_MCP_SPAWN_DEPTH was write-only/never-read and is retired.)
-    const spawnDepth = callbackCapable ? peerDepth : undefined;
     const agentSnapshot: SessionAgentSnapshot = {
       type: "agent",
       id: found.id,
@@ -1147,7 +1142,7 @@ export function buildServer(opts: { claudeArgv: string[]; salt?: string; dataDir
     // Spawn the cloud worker (extracted so S2 reawaken reuses the identical spawn): assemble the native
     // config + argv, spawn claude, register live (reusing the SAME subscribers Set → SSE continuity), arm
     // idle-reclaim. Create passes resume:false (--session-id) + the mode/configDir resolved above.
-    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, spawnDepth, callbackCapable, maPeerSession, parent });
+    spawnCloudWorker({ id, claudeSessionId: claudeSessionId!, agentSnapshot, cfg, mode: workerMode!, configDir: workerConfigDir, customTools, obj, subscribers, makeSink, resume: false, callbackCapable, maPeerSession, parent });
     return { ok: true, session: obj };
   };
 
