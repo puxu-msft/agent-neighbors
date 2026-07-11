@@ -921,7 +921,7 @@ Expected: FAIL — 仍是旧 10 个 `codex_*` 名。
 ```javascript
     {
       name: "spawn",
-      description: "异步委派一个 codex turn,立即返回 handle(不阻塞)。结论经完成帧 push 或 await(handle) 收取——默认只回结论(message)+ 门(gate)+ 错误(error)。撞审批门 PIN 并 surface,绝不 auto-decline。用 await(handle) 收结论;要按类别深挖用 await(handle, {categories})。",
+      description: "异步委派一个 codex turn,立即返回 handle(不阻塞)。结论经完成帧 push 或 await(handle) 收取——默认只回结论(message)+ 门(gate)+ 错误(error)。撞审批门 PIN 并 surface,绝不 auto-decline。用 await(handle) 收结论;要按类别深挖过程事件用 ll_poll(handle, {categories})。",
       params: {
         prompt: STR("任务/指令。", { required: true }),
         handle: STR("在已有 idle handle 上跑续期 turn。"),

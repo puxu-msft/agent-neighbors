@@ -121,7 +121,7 @@
 
 三条正交轴,各管各的,互不破坏:
 - `push_filter`(all/tagged/gated-only)语义**不变**——专管「`message` 类别中哪些触发实时 push」(sentinel `⟦to-claude⟧` 逻辑)。
-- 出口 `categories`——纯粹的**读取轴**:决定哪些可选类别进入 poll/await 的**读出**。**不**连带触发 push。
+- 出口 `categories`——纯粹的**读取轴**:决定哪些可选类别进入 `ll_poll` 的**读出**。**不**连带触发 push。
 - 新增 `push_categories`(handle 级,默认空 = 仅 message 走既有 push_filter 路径)——独立的**推送轴**:决定哪些可选类别的完成态触发实时 push。
 
 **为何拆读/推两轴**:「我想在 poll 里读到 reasoning」(读意图)与「把每条 reasoning 实时推给我」(推意图)是两回事。若把二者绑定(开类别即连带每条完成态实时推),而类别 push 又无 `push_filter` 那样的节流开关,会造成**实时 push 洪泛**——push 是稀缺可靠资源(仅内联直驱有效、落顶层 stdout,见 push 路由墙)。故类别 push 走独立的 `push_categories`,默认不推,与「push_filter 只管 message」的现状对齐。
@@ -180,7 +180,7 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 
 这是一次**破坏性重构,不提供向后兼容**(用户决定)。
 
-- **默认输出变了**:出口默认 `[]` → poll/await 默认只给 `message + gate + error`。相比旧 `codex_poll`(给 turn 边界 + token + message),默认更精简;想要旧那种全量过程视图须显式传 `categories`。这是有意的直觉化,不是回归。
+- **默认输出变了**:`ll_poll` 出口默认 `[]` → 只给 `message + gate + error`。相比旧 `codex_poll`(给 turn 边界 + token + message),默认更精简;想要旧那种全量过程视图须显式传 `categories`。这是有意的直觉化,不是回归。(`await` 收蒸馏结论,不受出口 filter 影响。)
 - **工具改名**:所有 `codex_*` 名 → 高层裸名(`spawn`/`await`)/ 低层 `ll_*`,**无 alias**。**工具总数 10 → 11**(9 个 `ll_*` + `spawn` + `await`)。
 - **`await` 语义变更需同步文档**:`await` 现在阻塞等 raw(`ll_send`)turn(旧:只收 spawn 结论)。除机械改名外,`codex-driver.md` / `driving-codex-subagent/SKILL.md` 里「await 只收 spawn 结论」的**叙述语义**也要改。
 
