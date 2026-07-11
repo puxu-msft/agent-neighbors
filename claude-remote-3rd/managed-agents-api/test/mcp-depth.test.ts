@@ -2,8 +2,8 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
-import { Session } from "../cloud-driver/session";
-import { makeIdGen } from "../core/ids";
+import { seedWorker } from "./helpers/worker-caller";
+import { readRuntime } from "../core/runtime";
 import { depthCheck, resolveMaxDepth } from "../mcp/depth";
 
 // S4 P4 — spawn-depth scaffolding (F15). The check + the MA_MCP_SPAWN_DEPTH worker-env seam land now; they
@@ -42,29 +42,6 @@ test("resolveMaxDepth: default 3; a valid override wins; a malformed value falls
 
 // ─────────────────────────── env seam at a real spawn point ───────────────────────────
 
-test("Session injects MA_MCP_SPAWN_DEPTH into the child env when spawnDepth is set; absent otherwise", async () => {
-  const observe = async (spawnDepth?: number): Promise<string | undefined> => {
-    const events: any[] = [];
-    const sess = new Session({
-      id: `sess_depth_${spawnDepth ?? "none"}`,
-      argv: ["node", `${import.meta.dir}/fixtures/fake-claude-env.mjs`],
-      idGen: makeIdGen(`depth-${spawnDepth ?? "none"}`),
-      now: () => "2026-07-07T00:00:00.000Z",
-      onEvent: (e) => events.push(e),
-      spawnDepth,
-    });
-    sess.start();
-    await sess.send({ type: "user.message", content: "who" });
-    const deadline = Date.now() + 3000;
-    while (!events.some((e) => e.type === "agent.message") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
-    const msg = events.find((e) => e.type === "agent.message");
-    sess.stop();
-    return JSON.parse(msg.content[0].text).MA_MCP_SPAWN_DEPTH;
-  };
-  expect(await observe(1)).toBe("1"); // threaded → injected as a string
-  expect(await observe(undefined)).toBeUndefined(); // absent → not injected (byte-equivalent create env)
-}, 15000);
-
 // ─────────────────────────── e2e: spawn_peer through the real /mcp ───────────────────────────
 
 function startBackend(salt: string, argv: string[]) {
@@ -72,30 +49,26 @@ function startBackend(salt: string, argv: string[]) {
   const server = Bun.serve({ port: 0, fetch: app.fetch });
   return { app, server, base: `http://localhost:${server.port}` };
 }
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
 }
 
-test("spawn_peer injects MA_MCP_SPAWN_DEPTH=0 into an OPERATOR-spawned peer's worker env (S5 P3: operator roots a tree at depth 0)", async () => {
+test("spawn_peer derives depth 0 for an OPERATOR-spawned peer (S5 P3: operator roots a tree at depth 0), persisted in ma:runtime", async () => {
   delete process.env.MA_MCP_MAX_DEPTH;
-  // An operator (tokenless) spawn roots a NEW tree at depth 0 (S5 P3), so the peer's own depth is 0. The
-  // peer's worker runs the env-echo fixture, so driving it reveals the env it actually received.
+  // An operator (tokenless) spawn roots a NEW tree at depth 0 (S5 P3), so the peer's own depth is 0 —
+  // derived server-side at the chokepoint and persisted in ma:runtime (depth is no longer a child env var).
   const { app, server, base } = startBackend("p4depth-e2e", ["node", `${import.meta.dir}/fixtures/fake-claude-env.mjs`]);
   const { client } = await connect(base, "depther");
   try {
     const spawned = (await client.callTool({ name: "spawn_peer", arguments: {} })) as any;
     const id = JSON.parse(spawned.content[0].text).session_id as string;
-    // Drive the peer one turn; the env-echo worker replies with its env as JSON.
-    const replied = (await client.callTool({ name: "send_and_wait", arguments: { session_id: id, text: "who" } })) as any;
-    const out = JSON.parse(replied.content[0].text);
-    expect(out.status).toBe("idle");
-    expect(JSON.parse(out.text).MA_MCP_SPAWN_DEPTH).toBe("0"); // operator → tree root, depth 0
+    expect(readRuntime(app.store.getSession(id)!).depth).toBe(0); // operator → tree root, depth 0
   } finally {
     await client.close();
     await app.shutdown();
@@ -108,8 +81,8 @@ test("spawn_peer rejects at the chokepoint when a WORKER's child would exceed MA
   const { app, server, base } = startBackend("p4depth-deny", ["node", `${import.meta.dir}/fixtures/fake-claude.mjs`]);
   // Mint a worker token so the connection resolves to a WORKER at depth 0 (an operator would root depth 0
   // and never be rejected — the ceiling only bites a worker whose child depth would exceed the max).
-  const token = app.mcp.workerTokens.mint("w-deep", 0, "tree-deep");
-  const { client } = await connect(base, "too-deep", token);
+  seedWorker(app, "w-deep", "tree-deep", 0);
+  const { client } = await connect(base, "too-deep", "w-deep");
   try {
     const res = (await client.callTool({ name: "spawn_peer", arguments: {} })) as any;
     const t = res.content[0].text as string;

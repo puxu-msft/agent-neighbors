@@ -3,12 +3,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
 import type { Caller } from "../mcp/auth";
+import { seedWorker } from "./helpers/worker-caller";
 
 // S5 P1 Deliverable 3 — thread the RESOLVED identity to the tool handler via the sdk `authInfo` seam,
-// TOKEN-derived + re-resolved EVERY request, NEVER `mcp-session-id`-derived. The oracle is a server-side
-// observation of the Caller the handler actually saw (`app.mcp.observeToolCalls`), independent of any tool
-// output. Runs tokenless-loopback (MA_MCP_TOKEN unset) — the permissive default — so a worker Bearer both
-// passes the access gate AND resolves to its worker identity (the #1 decoupling fix, end-to-end).
+// re-resolved EVERY request from the NON-SECRET X-MA-Peer-Session id against the server's own runtime,
+// NEVER `mcp-session-id`-derived. The oracle is a server-side observation of the Caller the handler actually
+// saw (`app.mcp.observeToolCalls`), independent of any tool output. Runs tokenless-loopback (MA_MCP_TOKEN
+// unset) — the permissive default — so a worker's identity header both passes the access gate AND resolves
+// to its worker identity (the #1 decoupling fix, end-to-end).
 
 const ENV_KEYS = ["MA_MCP_TOKEN", "MA_BIND"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -28,24 +30,24 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-const connect = async (base: string, bearer?: string) => {
+const connect = async (base: string, peerSession?: string) => {
   const client = new Client({ name: "p1", version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
 };
 
-// ─────────── e2e: a worker Bearer → the handler observes the worker identity (authInfo channel) ───────────
+// ─────────── e2e: a worker identity header → the handler observes the worker identity (authInfo channel) ───────────
 
-test("$0 e2e: an sdk Client presenting a worker token → the tool handler observes the worker identity", async () => {
+test("$0 e2e: an sdk Client presenting its X-MA-Peer-Session id → the tool handler observes the worker identity", async () => {
   const { app, server, base } = startBackend("p1-e2e");
-  const token = app.mcp.workerTokens.mint("ma-worker-e2e", 2, "tree-E2E");
+  seedWorker(app, "ma-worker-e2e", "tree-E2E", 2);
   const seen: Array<{ caller: Caller | undefined; tool: string }> = [];
   app.mcp.observeToolCalls((caller, tool) => seen.push({ caller, tool }));
-  const { client } = await connect(base, token);
+  const { client } = await connect(base, "ma-worker-e2e");
   try {
     await client.callTool({ name: "list_sessions", arguments: {} });
     const call = seen.find((s) => s.tool === "list_sessions");
@@ -57,7 +59,7 @@ test("$0 e2e: an sdk Client presenting a worker token → the tool handler obser
   }
 }, 15000);
 
-test("$0 e2e: a tokenless (no-Bearer) sdk Client → the handler observes an operator caller", async () => {
+test("$0 e2e: a headerless (no X-MA-Peer-Session) sdk Client → the handler observes an operator caller", async () => {
   const { app, server, base } = startBackend("p1-e2e-op");
   const seen: Array<{ caller: Caller | undefined; tool: string }> = [];
   app.mcp.observeToolCalls((caller, tool) => seen.push({ caller, tool }));
@@ -73,34 +75,34 @@ test("$0 e2e: a tokenless (no-Bearer) sdk Client → the handler observes an ope
   }
 }, 15000);
 
-// ─────────── the F2 HIJACK test (POST-INIT): identity is token-derived, not mcp-session-id-derived ───────────
+// ─────────── the F2 HIJACK test (POST-INIT): identity is X-MA-Peer-Session-derived, not mcp-session-id-derived ───────────
 
-test("HIJACK (post-init): B presents A's mcp-session-id but B's own Bearer → the handler resolves to B, not A", async () => {
+test("HIJACK (post-init): B presents A's mcp-session-id but B's own X-MA-Peer-Session → the handler resolves to B, not A", async () => {
   const { app, server, base } = startBackend("p1-hijack");
-  const Ta = app.mcp.workerTokens.mint("worker-A", 1, "tree-A");
-  const Tb = app.mcp.workerTokens.mint("worker-B", 2, "tree-B");
+  seedWorker(app, "worker-A", "tree-A", 1);
+  seedWorker(app, "worker-B", "tree-B", 2);
   const seen: Array<{ caller: Caller | undefined; tool: string }> = [];
   app.mcp.observeToolCalls((caller, tool) => seen.push({ caller, tool }));
 
-  const a = await connect(base, Ta);
-  const b = await connect(base, Tb);
+  const a = await connect(base, "worker-A");
+  const b = await connect(base, "worker-B");
   const sidA = a.transport.sessionId as string;
   const sidB = b.transport.sessionId as string;
   expect(typeof sidA).toBe("string");
   expect(sidA).not.toBe(sidB);
 
   try {
-    // Sanity: A's own authed call resolves to worker-A.
+    // Sanity: A's own call resolves to worker-A.
     await a.client.callTool({ name: "list_sessions", arguments: {} });
-    // THE HIJACK: a hand-rolled POST-INIT tools/call bearing A's VALID mcp-session-id but B's OWN Bearer Tb.
-    // The request routes to A's transport (valid session id) but identity is re-resolved from the token → B.
+    // THE HIJACK: a hand-rolled POST-INIT tools/call bearing A's VALID mcp-session-id but B's OWN identity id.
+    // The request routes to A's transport (valid session id) but identity is re-resolved from the header → B.
     const res = await fetch(`${base}/mcp`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         "mcp-session-id": sidA, // A's session id …
-        authorization: `Bearer ${Tb}`, // … but B's own token
+        "x-ma-peer-session": "worker-B", // … but B's own identity id
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "list_sessions", arguments: {} } }),
     });
@@ -116,7 +118,7 @@ test("HIJACK (post-init): B presents A's mcp-session-id but B's own Bearer → t
     }
     const listCalls = seen.filter((s) => s.tool === "list_sessions");
     expect(listCalls.length).toBeGreaterThanOrEqual(2);
-    // The LAST list_sessions call (the hijack) resolved to worker-B — token-derived, NOT A (session-id-derived).
+    // The LAST list_sessions call (the hijack) resolved to worker-B — header-derived, NOT A (session-id-derived).
     expect(listCalls.at(-1)?.caller).toEqual({ kind: "worker", sessionId: "worker-B", depth: 2, treeId: "tree-B" });
   } finally {
     await a.client.close();
@@ -126,19 +128,26 @@ test("HIJACK (post-init): B presents A's mcp-session-id but B's own Bearer → t
   }
 }, 20000);
 
-// ─────────── revoke-on-terminal: onSessionTerminal drops the worker token (mirrors quota/ownership) ───────────
+// ─────────── status gate: a terminated session's id resolves to operator (rebuilds terminal-revoke) ───────────
 
-test("onSessionTerminal revokes the worker token — a subsequent callback resolves to operator, not the worker", async () => {
+test("status gate: after a callback session terminates, a request presenting its id resolves to operator, not the worker", async () => {
   const { app, server, base } = startBackend("p1-revoke");
-  const token = app.mcp.workerTokens.mint("ma-worker-rev", 1, "tree-R");
+  seedWorker(app, "ma-worker-rev", "tree-R", 1); // status "running" → resolves as worker
   const seen: Array<{ caller: Caller | undefined; tool: string }> = [];
   app.mcp.observeToolCalls((caller, tool) => seen.push({ caller, tool }));
   try {
-    // Terminal-release hook fires (as the engine's terminateLive / sinkFor terminal branch call it).
-    app.mcp.onSessionTerminal("ma-worker-rev");
-    expect(app.mcp.workerTokens.resolve(token)).toBeUndefined();
-    // A callback bearing the now-revoked token resolves to operator (no existence oracle).
-    const { client } = await connect(base, token);
+    // While running, its id resolves to the worker identity.
+    const live = await connect(base, "ma-worker-rev");
+    await live.client.callTool({ name: "list_sessions", arguments: {} });
+    expect(seen.find((s) => s.tool === "list_sessions")?.caller).toEqual({ kind: "worker", sessionId: "ma-worker-rev", depth: 1, treeId: "tree-R" });
+    await live.client.close();
+    seen.length = 0;
+
+    // Terminate it (archive forces status="terminated"). The status gate now resolves its id to operator —
+    // the transparent-id equivalent of the old terminal-revoke (a dead sid no longer resolves as a worker).
+    const dead = app.store.getSession("ma-worker-rev")!;
+    app.store.putSession({ ...dead, status: "terminated" });
+    const { client } = await connect(base, "ma-worker-rev");
     await client.callTool({ name: "list_sessions", arguments: {} });
     expect(seen.find((s) => s.tool === "list_sessions")?.caller).toEqual({ kind: "operator" });
     await client.close();

@@ -2,6 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+import { seedWorker } from "./helpers/worker-caller";
 import { readRuntime } from "../core/runtime";
 import { maTools } from "../mcp/tools";
 
@@ -113,11 +114,11 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
@@ -151,8 +152,8 @@ test("cross-tree sweep: a tree-T worker calling EVERY drive tool on a tree-U ses
     // ownershipDenied checks treeIdOf(C) === "tree-T-iso" → false for every drive tool.
     const T = "tree-T-iso";
     expect(T).not.toBe(U);
-    const tokenA = app.mcp.workerTokens.mint("worker-A", 1, T);
-    const a = await connect(base, "worker-A", tokenA);
+    seedWorker(app, "worker-A", T, 1);
+    const a = await connect(base, "worker-A", "worker-A");
 
     // POSITIVE CONTROL (mirrors 4b's owner-drives-own-session control on the per-TREE axis): give worker A a
     // REAL in-tree session and prove it CAN drive it. A spawn_peers D → D INHERITS tree T ("tree-T-iso"), so

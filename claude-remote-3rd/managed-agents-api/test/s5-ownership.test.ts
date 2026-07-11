@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { buildServer } from "../routes/server";
 import { readRuntime } from "../core/runtime";
+import { seedWorker } from "./helpers/worker-caller";
 
 // S5 P3 — the OWNERSHIP SEMANTICS: per-tree drive scope (D1), live depth derived at the chokepoint with the
 // client `spawn_depth` STRIPPED (F1), tree_id inheritance (operator=fresh root, worker=inherit), and the
@@ -11,9 +12,10 @@ import { readRuntime } from "../core/runtime";
 // buildServer /mcp co-mount against the $0 fake-claude echo fixture. Oracles are external: the engine's own
 // store (ma:runtime depth/tree_id), the ownership map, and the fake's `echo:<text>` assistant emission.
 //
-// A "worker caller" is simulated by minting a worker token (app.mcp.workerTokens.mint) and connecting an
-// sdk Client bearing it — resolveCaller then classifies the connection as that worker identity (token-
-// derived, never mcp-session-id-derived).
+// A "worker caller" is simulated (transparent-id) by SEEDING a store session whose ma:runtime carries the
+// desired {tree_id, depth} (seedWorker) and connecting an sdk Client presenting that sid in the
+// X-MA-Peer-Session header — resolveCaller then classifies the connection as that worker identity (resolved
+// against the server's own runtime, never mcp-session-id-derived).
 
 const ENV_KEYS = ["MA_MCP_MAX_DEPTH", "MA_MCP_TOKEN", "MA_BIND"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -33,11 +35,11 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
@@ -67,8 +69,8 @@ test("per-tree drive: a worker drives its in-tree descendant AND ancestor/root (
     expect(depthOf(app, R)).toBe(0);
 
     // Simulate a worker A in tree T at depth 1 (a child of R) calling back.
-    const tokenA = app.mcp.workerTokens.mint("worker-A", 1, T);
-    const a = await connect(base, "worker-A", tokenA);
+    seedWorker(app, "worker-A", T, 1);
+    const a = await connect(base, "worker-A", "worker-A");
     // A spawns B → B INHERITS tree T at depth 2.
     const B = (await callJson(a.client, "spawn_peer")).session_id as string;
     expect(treeIdOf(app, B)).toBe(T);
@@ -121,8 +123,8 @@ test("tree_id inheritance: an operator spawn mints a FRESH tree_id per peer; a w
     expect(T1).not.toBe(T2); // fresh per operator-spawned root
 
     // A worker in tree "TREE-X" spawns → the peer INHERITS "TREE-X" (not a fresh id).
-    const token = app.mcp.workerTokens.mint("worker-inh", 0, "TREE-X");
-    const w = await connect(base, "worker-inh", token);
+    seedWorker(app, "worker-inh", "TREE-X", 0);
+    const w = await connect(base, "worker-inh", "worker-inh");
     const child = (await callJson(w.client, "spawn_peer")).session_id as string;
     expect(treeIdOf(app, child)).toBe("TREE-X");
     await w.client.close();
@@ -137,8 +139,8 @@ test("tree_id inheritance: an operator spawn mints a FRESH tree_id per peer; a w
 
 test("depth live: a worker at depth D spawns a peer at depth D+1 (derived from the trusted identity, persisted in ma:runtime)", async () => {
   const { app, server, base } = startBackend("p3-depth-live");
-  const token = app.mcp.workerTokens.mint("w-D", 1, "tree-D");
-  const w = await connect(base, "w-D", token);
+  seedWorker(app, "w-D", "tree-D", 1);
+  const w = await connect(base, "w-D", "w-D");
   try {
     const child = (await callJson(w.client, "spawn_peer")).session_id as string;
     expect(depthOf(app, child)).toBe(2); // caller depth 1 + 1
@@ -197,8 +199,8 @@ test("/v1 spawn_depth STRIP (F1): a POST /v1/sessions carrying a client spawn_de
 
 test("reap respec: a worker's transport drop+reconnect (new mcp-session-id, SAME token/tree) does NOT archive its tree peers", async () => {
   const { app, server, base } = startBackend("p3-reap-exempt");
-  const token = app.mcp.workerTokens.mint("w-reap", 0, "tree-reap");
-  const c1 = await connect(base, "w-reap-1", token);
+  seedWorker(app, "w-reap", "tree-reap", 0);
+  const c1 = await connect(base, "w-reap-1", "w-reap");
   try {
     const B = (await callJson(c1.client, "spawn_peer")).session_id as string;
     expect(app.store.getSession(B)!.status).not.toBe("terminated");
@@ -207,7 +209,7 @@ test("reap respec: a worker's transport drop+reconnect (new mcp-session-id, SAME
 
     // Transport DROP: DELETE c1's connection → onclose → reapConnection. A worker-tree peer is EXEMPT.
     const sid1 = c1.transport.sessionId as string;
-    const del = await fetch(`${base}/mcp`, { method: "DELETE", headers: { "mcp-session-id": sid1, "mcp-protocol-version": SUPPORTED_PROTOCOL_VERSIONS[0], authorization: `Bearer ${token}` } });
+    const del = await fetch(`${base}/mcp`, { method: "DELETE", headers: { "mcp-session-id": sid1, "mcp-protocol-version": SUPPORTED_PROTOCOL_VERSIONS[0], "x-ma-peer-session": "w-reap" } });
     expect(del.status).toBeLessThan(300);
     await new Promise((r) => setTimeout(r, 80)); // let onclose land
 
@@ -216,7 +218,7 @@ test("reap respec: a worker's transport drop+reconnect (new mcp-session-id, SAME
     expect(app.mcp.ownership.has(B)).toBe(true);
 
     // RECONNECT with the SAME token → a NEW mcp-session-id, same tree → B is still driveable.
-    const c2 = await connect(base, "w-reap-2", token);
+    const c2 = await connect(base, "w-reap-2", "w-reap");
     expect(c2.transport.sessionId).not.toBe(sid1);
     const ok = await callJson(c2.client, "send_and_wait", { session_id: B, text: "still-here" });
     expect(ok.status).toBe("idle");

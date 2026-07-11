@@ -2,6 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+import { seedWorker } from "./helpers/worker-caller";
 import { readRuntime } from "../core/runtime";
 
 // A6 — the ownership-checked `archive` MCP tool. The clean lifecycle-close counterpart to spawn_peer: a
@@ -29,11 +30,11 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
@@ -116,8 +117,8 @@ test("per-tree archive: a worker archives a tree sibling it owns-by-tree (allowe
     expect(typeof T).toBe("string");
 
     // Simulate a worker A in tree T (a child of R) calling back; A spawns B → B INHERITS tree T.
-    const tokenA = app.mcp.workerTokens.mint("worker-A", 1, T);
-    const a = await connect(base, "worker-A", tokenA);
+    seedWorker(app, "worker-A", T, 1);
+    const a = await connect(base, "worker-A", "worker-A");
     const B = (await callJson(a.client, "spawn_peer")).session_id as string;
     expect(readRuntime(app.store.getSession(B)!).tree_id).toBe(T);
 

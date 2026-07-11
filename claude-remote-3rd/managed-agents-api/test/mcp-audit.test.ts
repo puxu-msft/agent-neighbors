@@ -2,6 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+import { seedWorker } from "./helpers/worker-caller";
 import { readRuntime } from "../core/runtime";
 
 // A7 — the production audit-log consumer wired to buildMcpFace's observeToolCalls seam. Every /mcp tool call
@@ -33,11 +34,11 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
@@ -65,12 +66,12 @@ async function captureAudit(fn: () => Promise<void>): Promise<Array<Record<strin
   return recs;
 }
 
-test("driving a tool through /mcp emits an mcp.tool_call audit line with the resolved worker caller + tool name; NO token appears (security guard)", async () => {
+test("driving a tool through /mcp emits an mcp.tool_call audit line with the resolved worker caller + tool name (the non-secret sid)", async () => {
   const { app, server, base } = startBackend("a7-worker");
-  const token = app.mcp.workerTokens.mint("ma-worker-audit", 2, "tree-AUDIT");
+  seedWorker(app, "ma-worker-audit", "tree-AUDIT", 2);
   try {
     const recs = await captureAudit(async () => {
-      const { client } = await connect(base, "worker", token);
+      const { client } = await connect(base, "worker", "ma-worker-audit");
       await client.callTool({ name: "list_sessions", arguments: {} });
       await client.close();
     });
@@ -80,9 +81,9 @@ test("driving a tool through /mcp emits an mcp.tool_call audit line with the res
     expect(call).toBeDefined();
     expect(call!.caller).toEqual({ kind: "worker", session: "ma-worker-audit", depth: 2, tree: "tree-AUDIT" });
 
-    // SECURITY: the raw Bearer token NEVER appears anywhere in the audit output.
-    expect(token.length).toBeGreaterThan(20); // sanity: it's the real 256-bit base64url secret
-    for (const r of recs) expect(JSON.stringify(r)).not.toContain(token);
+    // Transparent-id: the caller identity IS the worker's own ma session id — a NON-SECRET, traceable
+    // identifier. There is no Bearer secret anymore; the sid legitimately appears in the audit trail.
+    expect(call!.caller.session).toBe("ma-worker-audit");
   } finally {
     await app.shutdown();
     server.stop(true);
@@ -150,17 +151,17 @@ async function spawnId(client: Client, args: Record<string, unknown> = {}): Prom
   return JSON.parse(res.content[0].text as string).session_id as string;
 }
 
-test("forensic: a worker's three archive calls (in-tree sibling → ok, cross-tree → denied, in-tree root → ok) are DISTINGUISHABLE in the audit trail via target + outcome; still NO token", async () => {
+test("forensic: a worker's three archive calls (in-tree sibling → ok, cross-tree → denied, in-tree root → ok) are DISTINGUISHABLE in the audit trail via target + outcome", async () => {
   const { app, server, base } = startBackend("a7-forensic");
-  let tokenA = "", R = "", B = "", C = "";
+  let R = "", B = "", C = "";
   try {
     const recs = await captureAudit(async () => {
       // Operator roots a FRESH tree T with R; worker A (in T at depth 1) spawns B → B inherits tree T.
       const op = await connect(base, "operator");
       R = await spawnId(op.client);
       const T = readRuntime(app.store.getSession(R)!).tree_id as string;
-      tokenA = app.mcp.workerTokens.mint("worker-A-forensic", 1, T);
-      const a = await connect(base, "worker-A", tokenA);
+      seedWorker(app, "worker-A-forensic", T, 1);
+      const a = await connect(base, "worker-A", "worker-A-forensic");
       B = await spawnId(a.client); // A's in-tree descendant
       C = await spawnId(op.client); // operator roots a DIFFERENT tree → cross-tree for A
 
@@ -187,9 +188,9 @@ test("forensic: a worker's three archive calls (in-tree sibling → ok, cross-tr
     // Every archive line carries the (non-secret) target session id it named.
     for (const r of arch) expect(typeof r.target).toBe("string");
 
-    // SECURITY (unchanged): the widened line still NEVER contains the worker's raw Bearer token.
-    expect(tokenA.length).toBeGreaterThan(20);
-    for (const r of recs) expect(JSON.stringify(r)).not.toContain(tokenA);
+    // Transparent-id: the caller identity in the audit IS the worker's own ma session id — a NON-SECRET,
+    // traceable identifier (there is no Bearer secret anymore). It legitimately appears in the audit trail.
+    for (const r of arch) expect(r.caller?.session).toBe("worker-A-forensic");
   } finally {
     await app.shutdown();
     server.stop(true);

@@ -2,6 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
+import { seedWorker } from "./helpers/worker-caller";
 import type { SessionObj, SessionStatus } from "../core/types";
 
 // S5 P3-m2 — list_sessions must owner/tree-filter the FULL status-filtered store set BEFORE paging. The
@@ -29,11 +30,11 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
@@ -78,12 +79,14 @@ test("list_sessions includes a caller's OWNED session past store-row 1000 (owner
     app.store.putSession(fakeSession("OWN_IDLE_B", TREE, "idle"));
     app.store.putSession(fakeSession("OWN_TERM", TREE, "terminated"));
 
-    const token = app.mcp.workerTokens.mint("worker-fullset", 0, TREE);
-    const w = await connect(base, "worker-fullset", token);
+    seedWorker(app, "worker-fullset", TREE, 0);
+    const w = await connect(base, "worker-fullset", "worker-fullset");
 
     // (a) Regression: the worker sees ALL its owned sessions even though every one is past store-row 1000.
+    //     Transparent-id: the seeded worker session (worker-fullset, tree TREE, status running) is itself in
+    //     its own tree, so it legitimately appears in its own list too.
     const all = (await callJson(w.client, "list_sessions")).data.map((s: any) => s.id).sort();
-    expect(all).toEqual(["OWN_IDLE_A", "OWN_IDLE_B", "OWN_TERM"]);
+    expect(all).toEqual(["OWN_IDLE_A", "OWN_IDLE_B", "OWN_TERM", "worker-fullset"]);
 
     // (b) Scope unchanged: NOT one of the 1001 cross-tree fillers leaks in even though they're now in the
     //     full candidate set the filter runs over.

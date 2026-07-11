@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildServer } from "../routes/server";
 import { readRuntime } from "../core/runtime";
+import { seedWorker } from "./helpers/worker-caller";
 
 // S5 P4 — the CROSS-AGENT /mcp callback proof at $0. The keystone claim: a worker-identity caller drives a
 // tree SIBLING it did NOT spawn, all the way to that sibling's REAL reply, through the per-tree drive scope
@@ -35,11 +36,11 @@ function startBackend(salt: string) {
   return { app, server, base: `http://localhost:${server.port}` };
 }
 
-async function connect(base: string, name: string, bearer?: string) {
+async function connect(base: string, name: string, peerSession?: string) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(`${base}/mcp`),
-    bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : undefined,
+    peerSession ? { requestInit: { headers: { "x-ma-peer-session": peerSession } } } : undefined,
   );
   await client.connect(transport);
   return { client, transport };
@@ -69,9 +70,9 @@ test(
       expect(typeof T).toBe("string");
       expect(rtOf(app, P).depth).toBe(0);
 
-      // Mint P's callback token (the identity P would present when calling back) + connect as that worker.
-      const tokenP = app.mcp.workerTokens.mint(P, 0, T);
-      const pw = await connect(base, "worker-P", tokenP);
+      // P is a REAL spawned session (its own ma:runtime has tree T, depth 0) — present its own sid as the
+      // X-MA-Peer-Session identity it would carry when calling back. No seeding needed.
+      const pw = await connect(base, "worker-P", P);
       const SIB_A = (await callJson(pw.client, "spawn_peer")).session_id as string;
       const SIB_B = (await callJson(pw.client, "spawn_peer")).session_id as string;
       // Both siblings INHERIT tree T at depth 1 — genuine siblings (same parent, same tree, same depth).
@@ -84,9 +85,8 @@ test(
       // ── The cross-agent callback. Simulate SIB_A calling back: mint SIB_A's REAL identity ({SIB_A, 1, T})
       // and connect an INDEPENDENT sdk Client bearing it. SIB_A did NOT spawn SIB_B (its parent P's worker
       // did) — so this is a true cross-agent drive resolved purely by per-tree scope.
-      const a = rtOf(app, SIB_A);
-      const tokenA = app.mcp.workerTokens.mint(SIB_A, a.depth ?? 1, a.tree_id!);
-      const sa = await connect(base, "worker-SIB-A", tokenA);
+      // SIB_A is a REAL spawned session ({SIB_A, depth 1, tree T}) — present its own sid as its callback identity.
+      const sa = await connect(base, "worker-SIB-A", SIB_A);
 
       const n = nonce("xagent"); // send the BARE nonce — SIB_B's fake worker emits `echo:${text}`
       const reply = await callJson(sa.client, "send_and_wait", { session_id: SIB_B, text: n });
@@ -114,8 +114,8 @@ test(
 
       // (b) A caller in a DIFFERENT tree U driving SIB_B → 404, even though SIB_B is a live, driveable
       // session (it just answered SIB_A). Isolation is by the CALLER's tree, symmetric under a real drive.
-      const tokenU = app.mcp.workerTokens.mint("worker-U", 1, U);
-      const wu = await connect(base, "worker-U", tokenU);
+      seedWorker(app, "worker-U", U, 1);
+      const wu = await connect(base, "worker-U", "worker-U");
       expect(await callText(wu.client, "send_and_wait", { session_id: SIB_B, text: n })).toContain("not_found");
 
       await sa.client.close();
