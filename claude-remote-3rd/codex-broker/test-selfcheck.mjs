@@ -290,6 +290,14 @@ process.stdout.write(indent(spawnAccScen.stdout ?? ""));
 if (spawnAccScen.stderr) process.stderr.write(spawnAccScen.stderr);
 check("spawn-accumulator-contract scenario passes", spawnAccScen.status === 0);
 
+// ---- Tier 24: codex_await semantics (idle-return, distillTurn predicate, gated/partial/collected) --
+
+console.log("\nTier 24 — codex_await (idle-return, distillTurn predicate not activeTurnId, gated/partial-on-death, SEAM-2 collected, AC7 send-no-revive)");
+const awaitScen = spawnSync("bun", ["scenarios/await-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(awaitScen.stdout ?? ""));
+if (awaitScen.stderr) process.stderr.write(awaitScen.stderr);
+check("await-contract scenario passes", awaitScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

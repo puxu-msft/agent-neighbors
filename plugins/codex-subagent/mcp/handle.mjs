@@ -100,6 +100,17 @@ export class McpCodexHandle {
     this.distillTurn = false;
     this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null };
     this.lastFinalizedSnapshot = null;
+    // collected: set true ONLY when codex_await returns a finalized snapshot (SEAM-2);
+    // a running/gated/idle return must NOT set it (else a subagent pull would let an
+    // uncollected result get reaped + skip-persisted). Task 6 reads it for idle-GC.
+    this.collected = false;
+    // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt}),
+    // or null. Wired by _onEvent in Task 4 (gate-yield); codex_await reads it.
+    this.openGate = null;
+    // Active codex_await races on this handle — a private TURN_COMPLETED listener + timer
+    // per in-flight await (spec §2.2 H1: NEVER waitForIdle, so no _idleWaiter leak). stop()
+    // resolves them to "running" so a pending await can never strand.
+    this._distillRaces = new Set();
 
     /** @type {Array<{seq:number, kind:string}>} bounded ring of neutral events */
     this.buffer = [];
@@ -202,6 +213,54 @@ export class McpCodexHandle {
       errors: [...live.errors]
     };
     this.distillTurn = false;
+  }
+
+  /**
+   * Race an in-flight distilled turn's completion against an attach window (codex_await,
+   * spec §2.2 H1). Resolves (NEVER rejects, so no unhandledRejection):
+   *   "completed" — TURN_COMPLETED landed (snapshot finalized by _onEvent);
+   *   "gated"     — a gate got pinned (openGate set) while waiting (Task 4 wiring);
+   *   "running"   — the window elapsed with the turn still in flight.
+   * Uses a PRIVATE session.onEvent subscription + a real setTimeout — deliberately NOT
+   * session.waitForIdle (whose non-unref timer + reject-on-close would strand/throw). The
+   * race is registered on the handle so stop()/teardown resolves it to "running".
+   */
+  raceTurnCompletion(ms) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      let unsub = null;
+      const race = { finish: null };
+      const finish = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        unsub?.();
+        this._distillRaces.delete(race);
+        resolve(outcome);
+      };
+      race.finish = finish;
+      timer = setTimeout(() => finish("running"), ms);
+      // NOT unref'd: codex_await is a DELIBERATELY blocking call — its window timer must
+      // keep the event loop alive to deliver the "running" result; it is always cleared
+      // on resolve (completion/gate/timeout) and by stop(). (Contrast the unref'd
+      // watchdog-interrupt timer, a background safety race.)
+      unsub = this.session.onEvent((e) => {
+        if (e.kind === EVENT.TURN_COMPLETED) finish("completed");
+        else if (this.openGate) finish("gated");
+      });
+      this._distillRaces.add(race);
+      // If a gate is ALREADY pinned when we start racing, yield immediately.
+      if (this.openGate) finish("gated");
+    });
+  }
+
+  /** The finalized distilled snapshot, else a partial built from the live accumulator
+   *  (for connection-death / interrupt tolerance — never lose the partial). */
+  snapshotOrPartial() {
+    if (this.lastFinalizedSnapshot) return { ...this.lastFinalizedSnapshot };
+    const live = this.liveAccumulator;
+    return { text: live.messages.join("\n").trim(), from_turn: live.from_turn, tokens: live.tokens, errors: [...live.errors] };
   }
 
   // ---- session -> buffer/gate map -------------------------------------------
@@ -522,6 +581,9 @@ export class McpCodexHandle {
   async stop({ interrupt = true } = {}) {
     if (this.closed) return;
     this.closed = true;
+    // Resolve any in-flight codex_await race to "running" so a pending await never
+    // strands on a stopped handle (AC5 — private listener, no rejection).
+    for (const race of [...this._distillRaces]) race.finish("running");
     if (interrupt) {
       try {
         await this.session.interrupt();

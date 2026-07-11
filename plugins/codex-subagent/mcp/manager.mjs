@@ -438,11 +438,11 @@ export class McpCodexManager {
   _live(handleId) {
     if (this.connectionDead) throw new Error("codex app-server died; call codex_start to respawn.");
     const handle = this.handles.get(handleId);
-    if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
+    if (!handle) throw new Error(`unknown codex handle: ${handleId} — codex_send never starts a session; use codex_start to open one, codex_spawn to delegate, or codex_resume to revive a persisted/reclaimed thread.`);
     return handle;
   }
 
-  // ---- the 9 tool operations -------------------------------------------------
+  // ---- the 10 tool operations ------------------------------------------------
 
   /**
    * Deliver a handle's push payload as a wake-nudge (P-D). Renders the structured
@@ -737,11 +737,41 @@ export class McpCodexManager {
   }
 
   // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
-  // in-flight distilled turn. Stub until Task 3 wires the real idle-return / distillTurn
-  // race / gated / partial-on-death semantics (spec §3.2).
+  // in-flight distilled turn. Predicate keys handle.distillTurn — NEVER
+  // session.activeTurnId — so a raw (codex_send) turn in flight never blocks/mis-wakes
+  // it (spec §2.2). idle returns immediately; only an in-flight distilled turn blocks.
   async await(handleId, attachTimeoutMs) {
-    void attachTimeoutMs;
-    throw new Error(`codex_await not yet implemented (Task 3) for handle ${handleId}`);
+    const handle = this.handles.get(handleId);
+    if (!handle) {
+      throw new Error(`unknown codex handle: ${handleId} — codex_await never starts a session; use codex_resume(thread_id/label) to revive a persisted/reclaimed thread.`);
+    }
+    // Death tolerance: return the partial snapshot + a death status WITHOUT routing
+    // through _live() (which would throw and swallow the partial).
+    if (this.connectionDead) {
+      return { ...handle.snapshotOrPartial(), status: "connection-dead", handle: handleId };
+    }
+    // idle or in-flight RAW turn -> immediate (predicate keys distillTurn, NEVER activeTurnId)
+    if (!handle.distillTurn) {
+      const snap = handle.lastFinalizedSnapshot;
+      if (snap) {
+        handle.collected = true; // SEAM-2: only a finalized-snapshot return sets collected
+        return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
+      }
+      return { status: "idle", handle: handleId };
+    }
+    // in-flight distilled turn already at a pinned gate -> yield immediately (Task 4 wiring)
+    if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
+    // in-flight distilled: race TURN_COMPLETED against the attach window (private
+    // listener, NO waitForIdle -> no _idleWaiter leak / unhandledRejection). M1: real timeout.
+    const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
+    const done = await handle.raceTurnCompletion(ms);
+    if (done === "completed") {
+      const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
+      handle.collected = true;
+      return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
+    }
+    if (done === "gated") return { status: "gated", ...handle.openGate, handle: handleId };
+    return { status: "running", handle: handleId };
   }
 
   async interrupt(handleId) {
