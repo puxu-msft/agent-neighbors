@@ -274,6 +274,8 @@ export class McpCodexHandle {
         else if (this.openGate) finish("gated");
       });
       this._distillRaces.add(race);
+      // 防丢边(spec §5.2):只认 activeTurnId==null,绝不加 `|| lastFinalizedSnapshot`(跨 turn 存活会误返陈旧结论,M1)
+      if (this.session.activeTurnId == null) { finish("completed"); return; }
       // If a gate is ALREADY pinned when we start racing, yield immediately.
       if (this.openGate) finish("gated");
     });
@@ -495,6 +497,14 @@ export class McpCodexHandle {
       this.finalizeDistillTurn(); // partial snapshot from what accumulated so far
       this.completedAt = this._now();
     }
+    // Interrupt is a turn-ending event: clear the PER-TURN flags (else a background/
+    // suppressed flag leaks into a later reused turn's watchdog tier-2 exemption /
+    // nudge suppression — same reset the TURN_COMPLETED path does) and resolve any
+    // in-flight codex_await race with the just-finalized partial (the generalized
+    // await keys activeTurnId, which session.interrupt() clears below).
+    this.suppressNudge = false;
+    this.backgroundTurn = false;
+    for (const race of [...this._distillRaces]) race.finish("completed");
     return this.session.interrupt();
   }
 

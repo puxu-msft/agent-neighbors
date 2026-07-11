@@ -800,9 +800,10 @@ export class McpCodexManager {
   }
 
   // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
-  // in-flight distilled turn. Predicate keys handle.distillTurn — NEVER
-  // session.activeTurnId — so a raw (codex_send) turn in flight never blocks/mis-wakes
-  // it (spec §2.2). idle returns immediately; only an in-flight distilled turn blocks.
+  // in-flight turn. Predicate keys handle.session.activeTurnId (generalized post-Phase-2:
+  // there is no separate "distilled turn" concept anymore — ANY in-flight turn, raw or
+  // background, races the attach window). idle (no active turn) returns immediately;
+  // any active turn blocks (bounded by attachTimeoutMs).
   async await(handleId, attachTimeoutMs) {
     const handle = this.handles.get(handleId);
     if (!handle) {
@@ -813,8 +814,8 @@ export class McpCodexManager {
     if (this.connectionDead) {
       return { ...handle.snapshotOrPartial(), status: "connection-dead", handle: handleId };
     }
-    // idle or in-flight RAW turn -> immediate (predicate keys distillTurn, NEVER activeTurnId)
-    if (!handle.distillTurn) {
+    // idle(无活跃 turn)-> 立即:有 finalized snapshot 返之,否则 idle
+    if (handle.session.activeTurnId == null) {
       const snap = handle.lastFinalizedSnapshot;
       if (snap) {
         handle.collected = true; // SEAM-2: only a finalized-snapshot return sets collected
@@ -822,9 +823,9 @@ export class McpCodexManager {
       }
       return { status: "idle", handle: handleId };
     }
-    // in-flight distilled turn already at a pinned gate -> yield immediately (Task 4 wiring)
+    // in-flight turn already at a pinned gate -> yield immediately (Task 4 wiring)
     if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
-    // in-flight distilled: race TURN_COMPLETED against the attach window (private
+    // in-flight turn: race TURN_COMPLETED against the attach window (private
     // listener, NO waitForIdle -> no _idleWaiter leak / unhandledRejection). M1: real timeout.
     const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
     const done = await handle.raceTurnCompletion(ms);

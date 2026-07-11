@@ -323,8 +323,8 @@ async function run() {
     check("W9 SEAM-5: keepAlive does NOT exempt a long unattended RAW turn (interrupted)", !!lastSent(client, METHOD.TURN_INTERRUPT));
   }
 
-  // W9b (SEAM-5): the tier-2 exemption is now bound to an IN-FLIGHT DISTILLED turn (distillTurn),
-  // not keepAlive — a background distilled turn is NOT interrupted while unattended + long.
+  // W9b (SEAM-5): the tier-2 exemption is now bound to an IN-FLIGHT BACKGROUND turn (backgroundTurn),
+  // not keepAlive — a background turn is NOT interrupted while unattended + long.
   {
     const clock = { t: 1_000_000 };
     const client = new FakeCodexClient({ responses: STEER_OK });
@@ -332,13 +332,13 @@ async function run() {
     attachSession(client, session);
     await session.start();
     const handle = new McpCodexHandle(session, { handleId: "dt", now: () => clock.t });
-    handle.armDistillTurn("turn_1"); // in-flight distilled turn
+    handle.backgroundTurn = true; // in-flight background (spawned) turn
     await handle.send("go");
     client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_1" } });
     clock.t += 5000; // unattended + long...
     handle.watchdogTick(clock.t, WD);
     await settle();
-    check("W9b SEAM-5: an in-flight distilled turn IS tier-2 exempt (not interrupted)", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("W9b SEAM-5: an in-flight background turn IS tier-2 exempt (not interrupted)", !lastSent(client, METHOD.TURN_INTERRUPT));
   }
 
   // W10 (S0-6): an idle, untouched handle emits a stale:idle notice (notice-only).

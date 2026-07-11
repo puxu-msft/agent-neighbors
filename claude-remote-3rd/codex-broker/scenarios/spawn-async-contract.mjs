@@ -57,6 +57,7 @@ function makeMgr() {
 }
 
 const agentMessage = (text) => [NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text } }];
+const turnStarted = (turnId) => [NOTIFY.TURN_STARTED, { turnId }];
 const turnCompleted = (turnId) => [NOTIFY.TURN_COMPLETED, { turnId, turn: { status: "completed" } }];
 
 async function run() {
@@ -70,7 +71,7 @@ async function run() {
     const handle = mgr.handles.get(r.handle);
     check("AC1 handle STAYS in the map (not stopped like the old one-shot)", !!handle);
     // The turn is still in flight — spawn returned WITHOUT waiting for completion.
-    check("AC1 turn is still in flight at return (non-blocking proof)", handle.distillTurn === true);
+    check("AC1 turn is still in flight at return (non-blocking proof)", handle.backgroundTurn === true);
     // now complete it -> completion frame pushed once
     const emit = emitFor(handle);
     const turnId = handle.session.activeTurnId;
@@ -90,13 +91,15 @@ async function run() {
     const r1 = await mgr.spawn({ prompt: "first" });
     const handle = mgr.handles.get(r1.handle);
     const emit = emitFor(handle);
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("first-done"));
     emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
-    check("AC4 handle is idle after first turn", handle.session.activeTurnId == null && handle.distillTurn === false);
+    check("AC4 handle is idle after first turn", handle.session.activeTurnId == null && handle.backgroundTurn === false);
     // continuation on the SAME idle handle
     const r2 = await mgr.spawn({ handle: r1.handle, prompt: "second" });
     check("AC4 spawn({handle}) reuses the same handle (no new one)", r2.handle === r1.handle && r2.status === "running");
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("second-done"));
     emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
@@ -112,19 +115,23 @@ async function run() {
     const r1 = await mgr.spawn({ prompt: "distill-1" });
     const handle = mgr.handles.get(r1.handle);
     const emit = emitFor(handle);
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("D1")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     check("AC4b distilled turn 1 -> await reads D1", (await mgr.await(r1.handle, 100)).text === "D1");
-    // raw codex_send turn: poll reads it, await STILL returns the prior distilled snapshot
+    // raw codex_send turn: poll reads it; the accumulator is now generalized (Phase 2) so
+    // this raw turn's completion DOES finalize the snapshot too (no more two-slot isolation).
     await mgr.send(r1.handle, "raw step");
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("RAW")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     const polled = mgr.poll(r1.handle).filter((e) => e.kind === "message").map((e) => e.text);
     check("AC4b raw turn output visible via codex_poll", polled.includes("RAW"));
-    check("AC4b await STILL returns the prior distilled snapshot (raw did not overwrite it)", (await mgr.await(r1.handle, 100)).text === "D1");
+    check("AC4b await now returns the RAW turn's snapshot too (generalized accumulator, contract reversal)", (await mgr.await(r1.handle, 100)).text === "RAW");
     // second distilled continuation
     const r2 = await mgr.spawn({ handle: r1.handle, prompt: "distill-2" });
     check("AC4b second spawn({handle}) reuses handle", r2.handle === r1.handle);
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("D2")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     check("AC4b await reads the NEW distilled snapshot D2", (await mgr.await(r1.handle, 100)).text === "D2");

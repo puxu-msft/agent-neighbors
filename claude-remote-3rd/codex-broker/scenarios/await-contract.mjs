@@ -57,9 +57,9 @@ const agentMessage = (text) => [NOTIFY.ITEM_COMPLETED, { item: { type: "agentMes
 const turnStarted = (turnId) => [NOTIFY.TURN_STARTED, { turnId }];
 const turnCompleted = (turnId, status = "completed") => [NOTIFY.TURN_COMPLETED, { turnId, turn: { status } }];
 
-/** Finalize a distilled turn on a handle (arm -> messages -> complete). */
+/** Finalize a turn on a handle (turnStarted -> messages -> complete). Reset is carried
+ *  by TURN_STARTED itself post-Phase-2 (no more armDistillTurn). */
 function runDistilledTurn(emit, handle, turnId, text) {
-  handle.armDistillTurn(turnId);
   emit(...turnStarted(turnId));
   emit(...agentMessage(text));
   emit(...turnCompleted(turnId));
@@ -89,35 +89,48 @@ async function run() {
     await mgr.stop(h);
   }
 
-  // ---- AC5b: in-flight RAW turn + old snapshot -> immediate old snapshot ------
+  // ---- AC5b (contract reversal, spec §7.3): raw turn in flight + OLD snapshot ----
+  // Old claim ("immediate old snapshot, <100ms, never blocks") no longer holds — await
+  // is generalized to race ANY in-flight turn (raw included) against the attach window.
+  // A short attach_timeout_ms either times out to "running", or a completion emitted
+  // within the window resolves to the NEW raw turn's completed snapshot.
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
     runDistilledTurn(emit, handle, "t1", "answer-A");
-    // Start a RAW turn (codex_send) — activeTurnId set, distillTurn stays FALSE.
+    // Start a RAW turn (codex_send) — activeTurnId set, backgroundTurn stays FALSE.
     await handle.send("raw follow-up");
     check("AC5b precondition: a raw turn is in flight (activeTurnId set)", handle.session.activeTurnId != null);
-    check("AC5b precondition: distillTurn is FALSE for the raw turn", handle.distillTurn === false);
-    const t0 = Date.now();
-    const r = await mgr.await(h, 5000);
-    check("AC5b raw-in-flight + old snapshot returns the OLD snapshot (keys distillTurn, not activeTurnId)", r.status === "completed" && r.text === "answer-A");
-    check("AC5b does NOT block on the raw turn", Date.now() - t0 < 100);
+    check("AC5b precondition: backgroundTurn is FALSE for the raw turn", handle.backgroundTurn === false);
+    const r = await mgr.await(h, 20); // short REAL timeout, no completion emitted
+    check("AC5b raw-in-flight + old snapshot: window elapses -> running (generalized await races it)", r.status === "running");
+    await mgr.stop(h);
+  }
+  {
+    const { mgr, h, handle, emit } = await makeMgrHandle();
+    runDistilledTurn(emit, handle, "t1", "answer-A");
+    await handle.send("raw follow-up");
+    const p = mgr.await(h, 5000);
+    await settle(0);
+    emit(...turnCompleted(handle.session.activeTurnId ?? "raw-turn"));
+    const r = await p;
+    check("AC5b raw-in-flight completes within window -> NEW raw turn's completed snapshot", r.status === "completed" || r.status === "completed-with-errors");
     await mgr.stop(h);
   }
 
-  // ---- AC5b: in-flight RAW turn + no snapshot -> immediate idle (never blocks) -
+  // ---- AC5b (contract reversal): raw turn in flight + NO snapshot -> running --
+  // Old claim ("immediate idle") no longer holds — a raw turn in flight means
+  // activeTurnId != null, so await races it just like any other in-flight turn.
   {
     const { mgr, h, handle } = await makeMgrHandle();
     await handle.send("raw only");
-    const t0 = Date.now();
-    const r = await mgr.await(h, 5000);
-    check("AC5b raw-in-flight + no snapshot returns idle immediately", r.status === "idle" && Date.now() - t0 < 100);
+    const r = await mgr.await(h, 20); // short REAL timeout, no completion emitted
+    check("AC5b raw-in-flight + no snapshot: window elapses -> running (not idle)", r.status === "running");
     await mgr.stop(h);
   }
 
-  // ---- AC2: in-flight distilled turn completes within window -> completed -----
+  // ---- AC2: in-flight turn completes within window -> completed --------------
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
-    handle.armDistillTurn("t2");
     emit(...turnStarted("t2"));
     emit(...agentMessage("answer-B"));
     // no completion yet — start the await, THEN complete within the window.
@@ -125,27 +138,26 @@ async function run() {
     await settle(0);
     emit(...turnCompleted("t2"));
     const r = await p;
-    check("AC2 in-flight distilled completes within window -> completed", r.status === "completed" && r.text === "answer-B");
+    check("AC2 in-flight turn completes within window -> completed", r.status === "completed" && r.text === "answer-B");
     check("AC2 completed sets collected", handle.collected === true);
     await mgr.stop(h);
   }
 
-  // ---- AC2: in-flight distilled turn does NOT complete within window -> running
+  // ---- AC2: in-flight turn does NOT complete within window -> running --------
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
-    handle.armDistillTurn("t3");
     emit(...turnStarted("t3"));
     emit(...agentMessage("in-progress"));
     const r = await mgr.await(h, 20); // short REAL timeout, no completion emitted
-    check("AC2 in-flight distilled, window elapses -> running", r.status === "running");
+    check("AC2 in-flight turn, window elapses -> running", r.status === "running");
     check("SEAM-2 running return does NOT set collected", handle.collected === false);
     await mgr.stop(h);
   }
 
   // ---- gated branch (hand-set openGate; full wiring lands Task 4) -------------
   {
-    const { mgr, h, handle } = await makeMgrHandle();
-    handle.armDistillTurn("t4");
+    const { mgr, h, handle, emit } = await makeMgrHandle();
+    emit(...turnStarted("t4")); // activeTurnId!=null so await doesn't hit the idle branch first
     handle.openGate = { gate_id: "g1", action: "approval", prompt: "Approve?" };
     const r = await mgr.await(h, 5000);
     check("gated: await on a pinned gate returns status gated", r.status === "gated" && r.gate_id === "g1" && r.action === "approval");
@@ -159,7 +171,6 @@ async function run() {
     const onUR = (e) => { unhandled = e; };
     process.on("unhandledRejection", onUR);
     const { mgr, h, handle, emit } = await makeMgrHandle();
-    handle.armDistillTurn("t5");
     emit(...turnStarted("t5"));
     const p = mgr.await(h, 5000); // long window; we stop before it fires
     await settle(0);
@@ -174,7 +185,6 @@ async function run() {
   // ---- AC10: connection dead -> partial snapshot + connection-dead status -----
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
-    handle.armDistillTurn("t6");
     emit(...turnStarted("t6"));
     emit(...agentMessage("partial-before-death"));
     mgr.connectionDead = true; // simulate death detected (no TURN_COMPLETED will arrive)
@@ -196,7 +206,23 @@ async function run() {
     const { mgr, h, handle } = await makeMgrHandle();
     const r = await mgr.send(h, "start a raw turn");
     check("AC7 codex_send on a live idle handle starts a raw turn", r.status === "ok" || r.status === "deferred");
-    check("AC7 raw turn is NOT distilled (poll path, not await)", handle.distillTurn === false);
+    check("AC7 raw turn is NOT a background turn (poll path, not await)", handle.backgroundTurn === false);
+    await mgr.stop(h);
+  }
+
+  // ---- §5.2 防丢边: TURN_COMPLETED lands exactly at raceTurnCompletion() registration
+  // time (activeTurnId already null when the race starts) -> immediate "completed", not
+  // a missed wakeup / stuck "running" (raceTurnCompletion's post-registration recheck).
+  {
+    const { mgr, h, handle, emit } = await makeMgrHandle();
+    emit(...turnStarted("t7"));
+    emit(...agentMessage("answer-C"));
+    emit(...turnCompleted("t7")); // completes BEFORE await() is ever called — activeTurnId back to null
+    check("防丢边 precondition: activeTurnId is null before await() is called", handle.session.activeTurnId == null);
+    const t0 = Date.now();
+    const r = await mgr.await(h, 5000);
+    check("防丢边: await after-the-fact completion returns completed immediately (not running)", r.status === "completed" && r.text === "answer-C");
+    check("防丢边: does not wait out the attach window", Date.now() - t0 < 100);
     await mgr.stop(h);
   }
 

@@ -89,7 +89,7 @@ async function run() {
   {
     const clock = { t: 1_000_000 };
     const { client, handle, pushed } = await makeHandleRig(clock);
-    handle.armDistillTurn("t1");
+    handle.backgroundTurn = true;
     await handle.send("go");
     client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "t1" } });
     const gateP = client.emitServerRequest(200, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/a.ts" });
@@ -112,17 +112,17 @@ async function run() {
     check("AC11a 反证: pinned gate did NOT self-default after gateTimeoutMs", declined === false && handle.gates.size === 1);
   }
 
-  // ---- AC11 反证 (non-vacuous tier-0): a RAW (un-distilled) gated turn is watchdog-exempt via
-  //      gatedPinned ALONE. Isolates the tier-0 gate-yield exemption from the distillTurn one
-  //      (a distilled gated turn would be exempt anyway via distillTurn — this proves gatedPinned
-  //      is load-bearing on its own; deleting the tier-0 guard red-lines THIS check). --------
+  // ---- AC11 反证 (non-vacuous tier-0): a RAW (non-background) gated turn is watchdog-exempt
+  //      via gatedPinned ALONE. Isolates the tier-0 gate-yield exemption from the backgroundTurn
+  //      one (a background gated turn would be exempt anyway via backgroundTurn — this proves
+  //      gatedPinned is load-bearing on its own; deleting the tier-0 guard red-lines THIS check). --
   {
     const clock = { t: 1_000_000 };
     const { client, handle } = await makeHandleRig(clock);
-    await handle.send("raw work"); // RAW turn — distillTurn stays FALSE
+    await handle.send("raw work"); // RAW turn — backgroundTurn stays FALSE
     client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_raw" } });
     void client.emitServerRequest(700, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "r.ts" });
-    check("反证 precondition: raw gated turn (distillTurn false, gatedPinned true)", handle.distillTurn === false && handle.gatedPinned === true);
+    check("反证 precondition: raw gated turn (backgroundTurn false, gatedPinned true)", handle.backgroundTurn === false && handle.gatedPinned === true);
     clock.t += 10_000; // unattended + turnLong under WD (stale 1000, stalled 2000)
     handle.watchdogTick(clock.t, { stalePollMs: 1000, turnStalledMs: 2000 });
     await settle();
@@ -132,7 +132,6 @@ async function run() {
   // ---- AC11(b): await on pinned gate -> gated; answer(approve) -> turn resumes -> completed
   {
     const { mgr, h, handle, emit, gate } = await makeMgrRig();
-    handle.armDistillTurn("t2");
     await handle.send("do a thing");
     emit(NOTIFY.TURN_STARTED, { turn: { id: "t2" } });
     gate(300);
@@ -159,14 +158,13 @@ async function run() {
     const gid = handle.openGate.gate_id;
     const ans = mgr.answer(h, gid, "approve");
     check("AC11c raw turn gate is answerable", ans.ok === true);
-    check("AC11c distillTurn stays false for the raw turn", handle.distillTurn === false);
+    check("AC11c backgroundTurn stays false for the raw turn", handle.backgroundTurn === false);
     await mgr.stop(h);
   }
 
   // ---- AC11(d): no gate raised (approval_policy:never pass-through) -> turn completes --
   {
     const { mgr, h, handle, emit } = await makeMgrRig();
-    handle.armDistillTurn("t4");
     await handle.send("autonomous");
     emit(NOTIFY.TURN_STARTED, { turn: { id: "t4" } });
     emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "no-gate-needed" } });

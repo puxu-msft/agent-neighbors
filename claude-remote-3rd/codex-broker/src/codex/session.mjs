@@ -215,6 +215,14 @@ export class CodexSession {
     const turnId = this.activeTurnId;
     try {
       await this.client.request(METHOD.TURN_INTERRUPT, turnInterruptParams({ threadId: this.threadId, turnId }));
+      // Success only: the turn is terminated -> mirror the TURN_COMPLETED path so a
+      // generalized codex_await (which keys activeTurnId) observes idle and blocking
+      // waitForIdle waiters wake. A later turn/completed(aborted) wire event is then a
+      // no-op for activeTurnId (its turnId no longer matches the now-null activeTurnId).
+      // NOT in `finally`: a FAILED interrupt leaves the turn genuinely in flight, so
+      // activeTurnId must stay set for the watchdog to retry (W8).
+      this.activeTurnId = null;
+      this._resolveIdleWaiters(turnId);
     } finally {
       this._rejectAllGates("turn interrupted");
     }

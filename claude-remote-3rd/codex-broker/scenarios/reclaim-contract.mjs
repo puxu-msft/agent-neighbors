@@ -130,9 +130,9 @@ async function run() {
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
     emit(...agentMessage("partial-so-far")); // no completion
-    check("AC15 precondition: distilled turn in flight", handle.distillTurn === true);
+    check("AC15 precondition: background turn in flight", handle.backgroundTurn === true);
     await mgr.interrupt(r.handle);
-    check("AC15 interrupt resets distillTurn", handle.distillTurn === false);
+    check("AC15 interrupt clears the per-turn backgroundTurn flag", handle.backgroundTurn === false);
     check("AC15 interrupt finalizes a PARTIAL snapshot", handle.lastFinalizedSnapshot && handle.lastFinalizedSnapshot.text === "partial-so-far");
     const a = await mgr.await(r.handle, 50);
     check("AC15 await is NOT stuck on running after interrupt (returns the partial)", a.status === "completed" && a.text === "partial-so-far");
@@ -177,8 +177,8 @@ async function run() {
     await mgr.stop(rr.handle);
   }
 
-  // ---- review-fix: suppressCompletionNudge is turn-scoped — a RAW codex_send turn on a spawn
-  //      handle still emits its turn-completed nudge (only the DISTILLED turn is push-silent) ----
+  // ---- review-fix: suppressNudge is turn-scoped — a RAW codex_send turn on a spawn
+  //      handle still emits its turn-completed nudge (only the background turn is push-silent) ----
   {
     const { mgr, emitFor, frames } = makeMgr();
     const r = await mgr.spawn({ prompt: "distill" });
