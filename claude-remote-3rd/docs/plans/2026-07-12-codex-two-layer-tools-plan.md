@@ -632,19 +632,42 @@ import { EVENT, CATEGORY, categoryFor } from "../codex/events.mjs";
 const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
 ```
 
-3. `_push` 前加入口 gate。修改 `_onEvent` 末尾(现状 handle.mjs:355 `if (!BUFFERED_KINDS.has(event.kind)) return;` 之后、`_push` 之前):
+3. `_push` 前加入口 gate。**这是整个改动最易错的接缝(复审 MAJOR-3)——必须严格按下面的最终顺序改写 `_onEvent` 尾段**,不能凭直觉挪。现状 `_onEvent` 尾段(handle.mjs:355 起)的四个动作有严格依赖:
+
+**最终顺序(从 lifecycle 追踪之后到函数结尾):**
 
 ```javascript
-    // 决定是否纳入 ring 的事件类别集合(BUFFERED_KINDS + 富 ITEM)
+    // ① 无条件累积 + finalize(Phase 2,喂 await;在 TURN_STARTED 复位之后)
+    if (event.kind === EVENT.MESSAGE) this.liveAccumulator.messages.push(event.text ?? "");
+    else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
+    else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
+    else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn(); // 内部名保留(去distill化重命名是可选项,见 Phase 6 m2)
+
+    // ② turn-completed nudge 发射 + per-turn 标记复位(Phase 2 Step 3 item 4)
+    //    ⚠️ 必须在入口 gate 早 return 之前——TURN_COMPLETED 不依赖 _push/seq(M2)
+    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressNudge) {
+      this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
+    }
+    if (event.kind === EVENT.TURN_COMPLETED) { this.suppressNudge = false; this.backgroundTurn = false; }
+
+    // ③ 入口 gate:决定是否写 ring(此 gate 之后的 body-push 依赖 _push 已执行)
     const cat = categoryFor(event);
     if (event.kind !== EVENT.ITEM && !BUFFERED_KINDS.has(event.kind)) return;
-    if (event.kind === EVENT.ITEM && cat == null) return; // 未分类 item(delta 已在归一化排除)不入 ring
-    // 入口 filter(顺序不变量:此 gate 严格在 gate/lifecycle/累积器之后)
+    if (event.kind === EVENT.ITEM && cat == null) return; // 未分类 item(delta 已排除)不入 ring
     if (!this._ingestAllows(cat)) return;
     this._push({ ...event, category: cat });
+
+    // ④ body-push(MESSAGE):⚠️ 必须在 _push 之后——它读 this.seq(_push 预增的那个 seq)
+    //    记 pushedFullSeqs 做 poll 去重。MESSAGE 是 forced-core 恒过 gate,故到得了这里。
+    if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
+      this._emitBody(this.seq, event.text);
+    }
 ```
 
-> ⚠️ **顺序不变量(spec §4.2,M1+M2)**:`_onEvent` 前段的以下动作**必须全部在此入口 gate 早 return 之前**,不得被它吞掉:gate 分支(现状 298-327)、TURN_STARTED/COMPLETED 追踪(330-338)、无条件累积 + finalize(Phase 2)、**turn-completed nudge 发射 + `suppressNudge`/`backgroundTurn` 复位(Phase 2 Step 3 item 4)**。即入口 gate 是 `_onEvent` 的**最后一步**(只决定 `_push` 与否)。把 nudge 块放在 `_push` 调用之后、入口 gate 之前——具体做法:入口 gate 的 `if (!this._ingestAllows(cat)) return;` 之后紧跟 `this._push(...)`,而 nudge 块在**这整段之前**已执行完(它不依赖 `_push`)。
+> **为何这个顺序不可乱(复审 MAJOR-3b)**:
+> - ② nudge 块(TURN_COMPLETED)**不依赖 seq**,放 gate 早 return 之前——否则 `ingest_categories` 排除 lifecycle 时 nudge 不发、`suppressNudge`/`backgroundTurn` 不复位(粘到下一轮)。
+> - ④ body-push 块(MESSAGE)**依赖 `this.seq`**(`_push` 预增),**必须在 `_push` 之后**读——否则 seq 指向上一事件,`pushedFullSeqs` 记错 → poll 对同一 body 重复投递(正是 `_emitBody` 当初要修的回归)。MESSAGE 是 forced-core、恒过入口 gate,所以 `_push` 一定执行、body-push 一定到得了。
+> - ①②③④ 严格此序:累积 → nudge/复位 → 写ring → body-push。gate 分支(298-327)、lifecycle 追踪(330-338)在①之前,不动。
 
 4. 加 gate 方法:
 
@@ -699,10 +722,19 @@ const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
 
 > **游标语义决策**:被出口 filter 跳过的 fresh 事件**仍推进 deliveredSeq**(不重投)——它们已在 ring,下次换 categories 也读不回(seq 已过游标)。这是「出口 filter 是每次调用的即时视图,不改投递进度」的取舍;要「未读类别下次仍可读」需 per-category 游标(YAGNI,列 backlog)。此决策记入 spec §4.3。
 
-- [ ] **Step 4: 跑测试验证通过**
+- [ ] **Step 4: 跑测试验证通过 + push 契约回归(MAJOR-3a)**
 
-Run: `cd claude-remote-3rd/codex-broker && node scenarios/ring-filter-contract.mjs`
-Expected: `ring-filter-contract: OK`
+Run:
+```bash
+cd claude-remote-3rd/codex-broker
+node scenarios/ring-filter-contract.mjs
+# ⚠️ Step 3 重排了 _onEvent 尾段的 nudge/body-push 顺序(push 路径 load-bearing),
+# 必须在此就回归三个 push 契约,不能拖到 Phase 6:
+node scenarios/push-nudge-contract.mjs
+node scenarios/push-body-contract.mjs
+node scenarios/push-filter-contract.mjs
+```
+Expected: `ring-filter-contract: OK` + 三个 push 契约全 OK(nudge 仍发、body-push 用正确 seq 不重投、push_filter 语义不变)。
 
 - [ ] **Step 5: 再生成 + 提交**
 
@@ -728,7 +760,7 @@ git commit -m "feat(codex): dual-layer ring filter (ingest/consume) with forced 
 - Consumes: handle 的 `ingestCategories`/`pushCategories`(Phase 3)、`poll(categories)`(Phase 3)、泛化 await(Phase 2b)、spawn 的 `_backgroundSnapshot`。
 - Produces:
   - `manager.start` 接 `ingest_categories`/`push_categories`/`reap_mode` → handle 构造。
-  - `manager.poll(handleId, categories)` / `manager.await(handleId, attachTimeoutMs, categories)` 透传出口 filter。
+  - `manager.poll(handleId, categories)` 透传出口 filter。**`manager.await` 不加 categories**——await 收蒸馏结论(不 poll ring),按类别深挖用 `ll_poll`。
   - reap-persist 读 `handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot`。
 
 - [ ] **Step 1: 写失败测试 — filter 参数透传 + provenance**
@@ -745,13 +777,25 @@ import { CATEGORY } from "../src/codex/events.mjs";
 //       poll 传 categories → 透传到 handle.poll;
 //       reap-persist 读 _backgroundSnapshot。
 // (具体 fake 连接器构造照 spawn-async-contract.mjs 顶部 helper 复用)
-// 断言 1:ingest_categories 透传
+// 断言 1:start 透传 ingest_categories
 {
   const mgr = makeManagerWithFakeConn(); // 见下方 helper 说明
   const { handle: hid } = await mgr.start({ ingest_categories: [CATEGORY.REASONING] });
   const h = mgr.handles.get(hid);
   assert.ok(h.ingestCategories instanceof Set && h.ingestCategories.has(CATEGORY.REASONING));
   assert.ok(!h.ingestCategories.has(CATEGORY.COMMAND));
+  await mgr.teardown();
+}
+// 断言 2(MAJOR-1):resume 对称透传 ingest_categories/reap_mode/push_categories
+{
+  const mgr = makeManagerWithFakeConn();
+  // 先 start+label 落 registry,再 resume 该 label(fake 连接器需支持 resumeThread;照 reclaim-contract 模式)
+  const { handle: h0 } = await mgr.start({ label: "L1" });
+  await mgr.stop(h0);
+  const { handle: hid } = await mgr.resume({ label: "L1", ingest_categories: [CATEGORY.COMMAND], reap_mode: "until-stop" });
+  const h = mgr.handles.get(hid);
+  assert.ok(h.ingestCategories instanceof Set && h.ingestCategories.has(CATEGORY.COMMAND), "resume 必须透传 ingest_categories(MAJOR-1)");
+  assert.equal(h.reapMode, "until-stop", "resume 必须透传 reap_mode");
   await mgr.teardown();
 }
 console.log("manager-filter-passthrough-contract: OK");
@@ -779,7 +823,25 @@ Expected: FAIL — `handle.ingestCategories` undefined(manager.start 未透传)�
     }));
 ```
 
-`manager.poll`(现状 674)与 `manager.await`(现状 805)签名加 `categories` 参数,透传给 `handle.poll(categories)`。
+`manager.poll`(现状 674)签名加 `categories` 参数,透传给 `handle.poll(categories)`。**`manager.await` 不改签名/不加 categories**——它 race 完成后读 `lastFinalizedSnapshot`(蒸馏结论),从不 poll ring,加 categories 是悬空 no-op(复审 MAJOR-2)。按类别深挖用 `ll_poll(categories)`。既有内部单参调用 `mgr.poll(handle)` 默认 `[]` 安全,无需改调用点。
+
+**⚠️ MAJOR-1:`manager.resume` 必须对称透传。** `resume`(现状 manager.mjs:538)的解构 `{ thread_id, label, owner_sid, keep_alive, push, push_body, push_filter }` **不含** `reap_mode`/`ingest_categories`/`push_categories`,其 handle 构造(现状 567)也不传——否则 `ll_resume({ ingest_categories:[...] })` 参数静默蒸发。改 resume 签名解构加这三个,handle 构造与 start 对称透传:
+
+```javascript
+  async resume({ thread_id, label, owner_sid, keep_alive, push, push_body, push_filter,
+                 reap_mode, ingest_categories, push_categories } = {}) {
+    // ... 现有 resolve/双挂 guard/resumeThread 不变 ...
+    this.handles.set(handleId, new McpCodexHandle(session, {
+      handleId, logger: this.logger, keepAlive: keep_alive === true,
+      reapMode: reap_mode ?? null,
+      ingestCategories: ingest_categories ?? null,
+      pushCategories: push_categories ?? [],
+      emitPush, pushFn: (p) => this._pushNudge(p), pushBody: push_body ?? this.pushBody,
+      pushBodyMax: this.pushBodyMax, pushFilter: push_filter ?? this.pushFilter, bodyFn: (p) => this._pushBody(p)
+    }));
+    // ...
+  }
+```
 
 - [ ] **Step 4: 实现 — reap-persist provenance(M4)**
 
@@ -825,7 +887,7 @@ git commit -m "feat(codex): manager filter passthrough + reap-persist background
 
 ## Phase 5 — 工具面两层化 + 改名(tools.mjs + _build-server.mjs)
 
-**目标:** `codexTools` 产出 11 个工具:9 个 `ll_*` 低层(全参数面,含 `ingest_categories`/`push_categories`/`categories`/`reap_mode`)+ `spawn`/`await` 高层裸名(精简参数)。内联 receipt/错误串、instructions 串改名。
+**目标:** `codexTools` 产出 11 个工具:9 个 `ll_*` 低层(全参数面:`ll_start`/`ll_resume` 有 `ingest_categories`/`push_categories`/`reap_mode`,`ll_poll` 有出口 `categories`)+ `spawn`/`await` 高层裸名(精简参数,无 categories)。内联 receipt/错误串、instructions 串改名。
 
 **Files:**
 - Modify: `claude-remote-3rd/codex-broker/src/mcp/tools.mjs`
@@ -854,7 +916,7 @@ Expected: FAIL — 仍是旧 10 个 `codex_*` 名。
 
 - [ ] **Step 3: 实现 — tools.mjs 两层定义**
 
-重写 `src/mcp/tools.mjs` 的 `codexTools`:低层 9 个函数改名 `ll_*` 并给 `ll_start`/`ll_resume` 加 `ingest_categories`(数组)、`push_categories`(数组)、`reap_mode`(enum);给 `ll_poll`/`ll_await` 加 `categories`(数组)。高层:
+重写 `src/mcp/tools.mjs` 的 `codexTools`:低层 9 个函数改名 `ll_*` 并给 `ll_start`/`ll_resume` 加 `ingest_categories`(数组)、`push_categories`(数组)、`reap_mode`(enum);**仅 `ll_poll` 加 `categories`(数组)**——`ll_await`/`await`/`spawn` 收蒸馏结论不加 categories(MAJOR-2)。高层:
 
 ```javascript
     {
@@ -878,13 +940,12 @@ Expected: FAIL — 仍是旧 10 个 `codex_*` 名。
     },
     {
       name: "await",
-      description: "阻塞至多 attach_timeout_ms 收取一个 handle 在飞 turn 的结论(TaskOutput 对等)。对任意在飞 turn 有效(不限 spawn)。idle 即返(有快照返快照,否则 idle);撞 pinned gate 返 gated。",
+      description: "阻塞至多 attach_timeout_ms 收取一个 handle 在飞 turn 的**蒸馏结论**(TaskOutput 对等)。对任意在飞 turn 有效(不限 spawn)。idle 即返(有快照返快照,否则 idle);撞 pinned gate 返 gated。要按类别深挖过程事件用 ll_poll。",
       params: {
         handle: STR("handle。", { required: true }),
-        attach_timeout_ms: NUM("最长阻塞 ms(默认 30000)。"),
-        categories: STR_ARRAY("出口读取的可选类别(替换非叠加)。")
+        attach_timeout_ms: NUM("最长阻塞 ms(默认 30000)。")
       },
-      handler: async (a = {}) => { /* manager.await(a.handle, a.attach_timeout_ms, a.categories) */ }
+      handler: async (a = {}) => { /* manager.await(a.handle, a.attach_timeout_ms) —— 无 categories */ }
     }
 ```
 

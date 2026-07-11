@@ -43,7 +43,7 @@
 | `ll_start` | 开 handle | 新增 `reap_mode`(after-completion\|until-stop\|null)、`ingest_categories`(入口 filter,见 §4) |
 | `ll_send` | 注入(idle→start / running→steer) | 不变 |
 | `ll_poll` | 抽干 ring | 新增 `categories`(出口 filter) |
-| `ll_await` | 阻塞收取任意 turn 的结论(泛化,见 §5) | 新增 `categories`(出口 filter) |
+| `ll_await` | 阻塞收取任意 turn 的**蒸馏结论**(泛化,见 §5) | 不变(不加 categories;深挖过程用 `ll_poll`) |
 | `ll_answer` | 应答 gate | 不变 |
 | `ll_interrupt` | 取消活跃 turn | 不变 |
 | `ll_stop` | 关闭 handle | 不变 |
@@ -57,9 +57,9 @@
 | 工具 | = 低层组合 | 暴露参数(精简) |
 |---|---|---|
 | `spawn` | `ll_start(reap_mode=after-completion\|until-stop, push=true) + inject` | `prompt`(必需)、`handle?`、`keep_alive?`、`label?`、`timeout_ms?`、身份透传、`sandbox?`、`approval_policy?`、`push_filter?` |
-| `await` | `ll_await` | `handle`(必需)、`attach_timeout_ms?`、`categories?` |
+| `await` | `ll_await` | `handle`(必需)、`attach_timeout_ms?` |
 
-> `spawn` 不暴露出口 `categories`(它立即返回、结论经完成帧或 `await` 交付;按类别读结论用 `await(handle, {categories})`,见 §5.3)。
+> `spawn`/`await` 均不暴露出口 `categories`——它们收的是**蒸馏结论**(单条折叠 text,不 poll ring)。要按类别**深挖过程事件**(reasoning/command/…)用 `ll_poll(handle, {categories})`——那才是「看过程」的面。「await=收结论 / poll=看过程」的分工清晰,避免悬空接口。
 
 高层**隐藏**的内部旋钮:`reap_mode`(内部按 `keep_alive` 定 after-completion/until-stop)、`ingest_categories`(高层默认全收进 ring)、`push_body` 细节、`push`(spawn 内部强制 true)。
 
@@ -109,7 +109,7 @@
 
 ### 4.3 出口 filter(consume)
 
-- 参数:`ll_poll` / `ll_await` / `spawn` / `await` 的 `categories`(每次调用)。
+- 参数:`ll_poll` 的 `categories`(每次调用)。**只有 `ll_poll` 有出口 `categories`**——它是「看过程」的面,读 ring 里的富事件。`ll_await`/`await`/`spawn` 收蒸馏结论(不 poll ring),故无 categories。
 - 语义:本次**读出**哪些可选类别。ring 里有的按调用意图裁剪。
 - **默认(不传 `categories`)= `[]` = 仅强制核心 `message + gate + error`**。直觉依据:委派 codex ≈ 派 subagent,默认拿「结论 / 审批门 / 错误」即可;turn 边界、token、推理、工具轨迹都是过程信号,想深挖再显式开。
 - `categories=["reasoning","command"]`:核心 + 这两类(**替换语义,非叠加**:要连 turn 边界一起看须传 `["lifecycle","reasoning","command"]`)。此 footgun 须在工具描述里显著标注。
@@ -158,7 +158,7 @@
 
 spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是内部改调低层原语):death-backstop 定时器、one-shot TURN_COMPLETED 完成帧监听器 + `(handle,turnId)` 去重、`suppressNudge` + `backgroundTurn`(见 5.1)、reap-persist 快照落盘(见 §7.2 provenance)。
 
-**spawn 无出口 `categories` 参数**:spawn 立即返回、结论经完成帧(`formatCompletion`:text/tokens/errors)或后续 `await`(有自己的 `categories`)交付,故 spawn 本身**不暴露** `categories`——想按类别读结论用 `await(handle, {categories})`。避免悬空接口。
+**spawn/await 均无出口 `categories` 参数**:二者收蒸馏结论(spawn 立即返回、结论经 `formatCompletion`:text/tokens/errors,或后续 `await` 收取;await race 完成读 `lastFinalizedSnapshot`——都不 poll ring)。想按类别**深挖过程事件**用 `ll_poll(handle, {categories})`。避免悬空接口。
 
 ## 6. 归一化拓宽(events.mjs)
 
