@@ -180,7 +180,7 @@ git commit -- mcp/auth.ts mcp/server.ts routes/server.ts test/mcp-resolve-caller
 - Consumes: `Session` opts gain `maPeerSession?: string` (replaces `workerToken?: string`); `mcpUrl?: string` unchanged.
 - Produces: `ma-peers` config header `{ "X-MA-Peer-Session": "${MA_MCP_SESSION}" }`; child env `MA_MCP_SESSION`.
 
-- [ ] **Step 1: Write the failing test** — `test/mcp-config.test.ts`, assert the transparent header (independent oracle: the literal expected object, NOT a re-derivation of the builder):
+- [ ] **Step 1: Update the existing `mcp-config.test.ts` assertions + add the transparent-header test.** The file at `:79-103` has 3 EXISTING tests asserting `entry.headers.Authorization === "Bearer ${MA_MCP_WORKER_TOKEN}"` — these MUST be edited (not just appended to), else they stay red. Rewrite them to assert the transparent header (independent oracle: the literal expected object, NOT a re-derivation of the builder):
 
 ```ts
 test("ma-peers callback entry carries the non-secret X-MA-Peer-Session header, no Authorization", () => {
@@ -257,6 +257,43 @@ cd managed-agents-api
 git add -- core/mcp-config.ts cloud-driver/session.ts routes/server.ts test/mcp-config.test.ts test/session.test.ts test/s5-callback-injection.test.ts
 git commit -- core/mcp-config.ts cloud-driver/session.ts routes/server.ts test/mcp-config.test.ts test/session.test.ts test/s5-callback-injection.test.ts \
   -m "feat(ma-api): callback credential is the worker's own ma id (MA_MCP_SESSION), not a minted token"
+```
+
+### Task A3: migrate the worker-caller INTEGRATION tests to the transparent-id simulation paradigm
+
+> **Phase-A green gate:** A1 changed `resolveCaller` to read `X-MA-Peer-Session` + `runtimeOf` (no more registry, no more `Authorization`-for-identity). A large batch of existing integration tests simulate a worker caller by `app.mcp.workerTokens.mint("<fake-sid>", depth, tree)` + an `Authorization: Bearer <token>` header — that path is GONE. **Between A1 and this task the full suite is RED; this task restores it.** Do NOT run `bun test` (whole suite) expecting green until A3 lands.
+
+**The paradigm shift (why it's not a header swap):** `mint("worker-A", 1, T)` fabricated a sid that does NOT exist in the store. Transparent-id resolves via `runtimeOf(sid) → store.getSession(sid)` → a fabricated sid yields `undefined` → operator. So a worker-caller must be simulated by making `runtimeOf` return a real tuple. Two options — **prefer (a)** for unit-level tests, use (b) for end-to-end:
+- **(a) Inject a fake `runtimeOf`** into the face/test seam that maps the presented sid → `{depth, tree_id, status:"running", callbackCapable:true}`, and drive the request with header `X-MA-Peer-Session: <sid>`. (Mirrors the A1 unit-test fake.)
+- **(b) Seed a real session** in the store carrying a `ma:runtime` `{depth, tree_id}` (via the real create path or a store `putSession`), then present its sid. Use for cross-tree/ownership tests that need real store state.
+
+**Files (all `managed-agents-api/test/` unless noted):**
+- Migrate (worker-caller simulation): `mcp-identity-thread.test.ts:45,80,81,133`, `mcp-depth.test.ts:111`, `mcp-audit.test.ts:70,162`, `mcp-cross-tree-isolation.test.ts:149-168`, `s5-ownership.test.ts:70`, `s5-list-sessions-fullset.test.ts:81`, `s5-callback-xagent.test.ts:73,88`, `mcp-archive.e2e.test.ts:119`.
+- Fixtures (echo the new env name, drop the retired ones): `fixtures/fake-claude-argv-env.mjs:24`, `fixtures/fake-claude-resume-miss-argv-env.mjs:31` (`MA_MCP_WORKER_TOKEN` → `MA_MCP_SESSION`), `fixtures/fake-claude-env.mjs:22,24` (drop `MA_MCP_SPAWN_DEPTH`, `MA_MCP_WORKER_TOKEN` → `MA_MCP_SESSION`).
+
+- [ ] **Step 1: Inventory the red set** — after A1+A2, run the whole suite to see the full breakage:
+
+Run: `cd managed-agents-api && bun test 2>&1 | grep -E "fail|FAIL" | sort -u`
+Expected: exactly the files listed above (plus any this task then fixes). If a file appears that is NOT listed, triage it — the blast radius was under-counted.
+
+- [ ] **Step 2: Migrate each worker-caller test to option (a) or (b)** — replace every `workerTokens.mint(...)` + `Authorization` worker simulation with a `runtimeOf` fake (or a seeded session) + `X-MA-Peer-Session`. For `mcp-cross-tree-isolation.test.ts:149-168` (forged cross-tree worker + positive control), seed TWO trees' sessions and present each sid; assert cross-tree still 404s and same-tree drives.
+
+- [ ] **Step 3: Migrate the 3 fixtures** — echo `MA_MCP_SESSION` (was `MA_MCP_WORKER_TOKEN`); remove the `MA_MCP_SPAWN_DEPTH` echo (retired).
+
+- [ ] **Step 4: Run the FULL ma-api suite — green restored**
+
+Run: `cd managed-agents-api && bun test`
+Expected: PASS (whole suite green again; this is the Phase-A completion gate). Note: `mcp-worker-tokens.test.ts` + `s5-callback-injection.test.ts`'s token-specific cases are handled in D1 (deleted) / A2 (rewritten) respectively — if they are still red here, they belong to those tasks, not A3.
+
+- [ ] **Step 5: Non-vacuous spot-check** — for one migrated cross-tree test, revert the `resolveCaller` status/tree check and confirm the test goes red (proves it still guards the boundary), then restore.
+
+- [ ] **Step 6: Commit**
+
+```bash
+cd managed-agents-api
+git add -- test/mcp-identity-thread.test.ts test/mcp-depth.test.ts test/mcp-audit.test.ts test/mcp-cross-tree-isolation.test.ts test/s5-ownership.test.ts test/s5-list-sessions-fullset.test.ts test/s5-callback-xagent.test.ts test/mcp-archive.e2e.test.ts test/fixtures/fake-claude-argv-env.mjs test/fixtures/fake-claude-resume-miss-argv-env.mjs test/fixtures/fake-claude-env.mjs
+git commit -- <same paths> \
+  -m "test(ma-api): migrate worker-caller integration tests to the transparent-id paradigm (runtimeOf/X-MA-Peer-Session)"
 ```
 
 ---
@@ -341,17 +378,25 @@ export function mcpAuthGuard(req: Request, peerIsLoopback: boolean): Response | 
 }
 ```
 
-- [ ] **Step 4: Thread the peer verdict** — `main.ts` Bun.serve calls `app.fetch(req, server)`. Make `handle` accept `server` and compute the verdict, passing it into `handleMcpRequest` → `mcpAuthGuard`:
+- [ ] **Step 4: Thread the peer verdict through `handle → route → handleMcpRequest`** — `main.ts:67` is `fetch: app.fetch` and Bun already calls it as `(req, server)`, so **`main.ts` needs NO change**. But `/mcp` is dispatched inside `route()` ([`routes/server.ts:1373`](../../managed-agents-api/routes/server.ts#L1373) `if (p === MCP_PATH) return mcpFace.handleMcpRequest(req)`), reached via `handle(req) → route(req)` (:1315). Thread `server` through both hops:
 
 ```ts
-// routes/server.ts handle():
-const handle = async (req: Request, server?: { requestIP(r: Request): { address: string } | null }) => {
-  // ... for the /mcp route:
-  const peerIsLoopback = isLoopbackPeer(server?.requestIP(req)?.address ?? null);
-  return mcpFace.handleMcpRequest(req, peerIsLoopback);
+// routes/server.ts — add the optional server param to BOTH handle and route:
+const handle = async (req: Request, server?: Bun.Server): Promise<Response> => {
+  // ... existing body, forwarding server to route:
+  const res = await route(req, server);
+  // ...
 };
+async function route(req: Request, server?: Bun.Server): Promise<Response> {
+  // ... at the /mcp dispatch (:1373):
+  if (p === MCP_PATH) {
+    const peerIsLoopback = isLoopbackPeer(server?.requestIP(req)?.address ?? null);
+    return mcpFace.handleMcpRequest(req, peerIsLoopback);
+  }
+  // ...
+}
 ```
-`mcp/server.ts` `handleMcpRequest(req, peerIsLoopback)` forwards it: `const denied = mcpAuthGuard(req, peerIsLoopback); if (denied) return denied;`.
+`mcp/server.ts` `handleMcpRequest(req, peerIsLoopback)` forwards it: `const denied = mcpAuthGuard(req, peerIsLoopback); if (denied) return denied;`. (Bun's `server.requestIP(req)` returns a `SocketAddress | null` with `.address` — verified.)
 
 - [ ] **Step 5: Run the auth tests**
 
@@ -376,93 +421,103 @@ git commit -- mcp/auth.ts mcp/server.ts routes/server.ts test/mcp-auth.test.ts \
 ### Task C1: `callbackCapable` becomes an explicit bridge identity field across all three repos
 
 **Files:**
-- Modify: `managed-agents-api/bridge-driver/index.ts:19-22` (`BridgeWorkIdentity`)
-- Modify: `managed-agents-api/routes/server.ts:1089-1099` (payload)
+- Modify: `managed-agents-api/bridge-driver/index.ts` (`BridgeWorkIdentity`)
+- Modify: `managed-agents-api/routes/server.ts:1089-1100` (payload)
 - Modify: `rc-bridge/engine/work.mjs:12` (`IDENTITY_FIELDS`)
-- Modify: `rc-bridge/broker/orchestrator.mjs:49,51,56,61-63` (destructure, `isPeer`, header)
-- Modify: `ccr-ingress/src/spawn.mjs:74,77` (env)
-- Test: `managed-agents-api/test/bridge-peer.test.ts:163` (drift guard), `rc-bridge/broker/orchestrator.test.mjs`, `ccr-ingress/src/spawn.test.mjs`
+- Modify: `rc-bridge/broker/orchestrator.mjs:44-76` (destructure, `isPeer`, env/header)
+- Modify: `ccr-ingress/src/spawn.mjs` (env)
+- Test: `managed-agents-api/test/bridge-peer.test.ts:162` (drift guard), `rc-bridge/engine/work.test.mjs`, `rc-bridge/broker/orchestrator.test.mjs`, `rc-bridge/api/control-plane.test.mjs`, `rc-bridge/test-selfcheck.mjs`, `ccr-ingress/src/spawn.test.mjs`
+
+**CRITICAL — the real field set is 9 fields, and the callback sid is NOT an identity field.** Verified: `IDENTITY_FIELDS = ['workerToken','mcpUrl','parent','treeId','depth','cwd','configDir','permissionMode','mcpConfig']` (`work.mjs:12`). The net change is **remove `workerToken`, add `callbackCapable`** — `cwd`/`configDir`/`permissionMode`/`mcpConfig` STAY (they carry the bridge worker's cwd, isolated CLAUDE_CONFIG_DIR, and bypassPermissions). The callback **sid reuses the base `sessionId`** of `BridgeWorkItem = {id, sessionId} & BridgeWorkIdentity` (passed via `driver.start({ sessionId: id, identity })`, `bridge-driver/index.ts`) — it is **NOT** added to `IDENTITY_FIELDS` (the drift guard at `bridge-peer.test.ts:162` explicitly filters out `id` AND `sessionId`).
 
 **Interfaces:**
-- Produces: `BridgeWorkIdentity` = `{ sessionId, mcpUrl, parent, treeId, depth, callbackCapable, mcpConfig }` (removed `workerToken`, added `callbackCapable`).
-- Consumes (rc-bridge): `IDENTITY_FIELDS` includes `'callbackCapable'`, excludes `'workerToken'`; orchestrator `isPeer = identity.callbackCapable === true`; the callback sid is the existing `remoteSessionId`/`sessionId`.
+- Produces: `BridgeWorkIdentity` = `{ mcpUrl, parent, treeId, depth, cwd, configDir, permissionMode, mcpConfig, callbackCapable }` (removed `workerToken`, added `callbackCapable`; the sid rides the base item).
+- Consumes (rc-bridge): `IDENTITY_FIELDS` includes `'callbackCapable'`, excludes `'workerToken'`, keeps the other 8; orchestrator `isPeer = callbackCapable === true`; the callback sid is the base `sessionId` → `remoteSessionId`.
 
-- [ ] **Step 1: Write the failing drift-guard test** — `managed-agents-api/test/bridge-peer.test.ts` around :163, update the expected field set (independent oracle: an explicit hard-coded array, NOT `[...IDENTITY_FIELDS]`):
+- [ ] **Step 1: Keep the existing cross-repo drift guard, add an independent field-set oracle.** The drift guard at `bridge-peer.test.ts:162` is `expect(identityKeys).toEqual([...IDENTITY_FIELDS].sort())` — an INDEPENDENT cross-repo pin (ma-api payload keys vs rc-bridge's array). Leave it AS-IS; it auto-re-pins once both sides change. Add the independent hard-coded field-set oracle in rc-bridge instead — in `rc-bridge/engine/work.test.mjs`:
 
-```ts
-// The ma-api-enqueued identity keys must match rc-bridge's IDENTITY_FIELDS EXACTLY (cross-repo contract).
-// Transparent-id: workerToken REMOVED, callbackCapable ADDED; the callback sid reuses sessionId.
-const EXPECTED_IDENTITY_KEYS = ["callbackCapable", "depth", "mcpConfig", "mcpUrl", "parent", "sessionId", "treeId"].sort();
-expect(identityKeys).toEqual(EXPECTED_IDENTITY_KEYS);
+```js
+// Independent oracle for the field SET (catches both-sides-changed-wrong-together).
+test("IDENTITY_FIELDS is the transparent-id set (workerToken removed, callbackCapable added)", () => {
+  expect([...IDENTITY_FIELDS].sort()).toEqual(
+    ['callbackCapable','configDir','cwd','depth','mcpConfig','mcpUrl','parent','permissionMode','treeId'].sort()
+  );
+});
 ```
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd managed-agents-api && bun test test/bridge-peer.test.ts`
-Expected: FAIL (payload still has `workerToken`, no `callbackCapable`).
+Run: `cd rc-bridge && bun test engine/work.test.mjs`
+Expected: FAIL (`IDENTITY_FIELDS` still has `workerToken`, no `callbackCapable`).
 
-- [ ] **Step 3: Implement `bridge-driver/index.ts`** — `BridgeWorkIdentity`: remove `workerToken?: string`, add `callbackCapable?: boolean`. Keep `sessionId` (the callback id).
+- [ ] **Step 3: Implement `bridge-driver/index.ts`** — `BridgeWorkIdentity`: remove `workerToken?: string`, add `callbackCapable?: boolean`. Keep `mcpUrl, parent, treeId, depth, cwd, configDir, permissionMode, mcpConfig`.
 
-- [ ] **Step 4: Implement `routes/server.ts:1089`** — the bridge branch payload:
+- [ ] **Step 4: Implement `routes/server.ts:1089`** — the bridge branch payload (drop `workerToken`, add `callbackCapable`, KEEP the rest, NO `sessionId`):
 
 ```ts
-const identity = callbackCapable ? {
-  sessionId: id,            // the callback id (X-MA-Peer-Session), reuses the ma id
-  mcpUrl, parent, treeId, depth,
-  callbackCapable: true,    // explicit peer flag (was implicit via workerToken presence)
-  mcpConfig,                // buildMcpConfig output (now carries X-MA-Peer-Session header)
-} : undefined;
+const identity = callbackCapable
+  ? {
+      mcpUrl: mcpBaseUrl,
+      parent,
+      treeId,
+      depth: peerDepth,
+      cwd: cfg.cwd,
+      configDir: workerConfigDir,
+      permissionMode: cfg.permission_mode ?? "bypassPermissions",
+      mcpConfig: buildMcpConfig(agentSnapshot.mcp_servers, true)?.json,
+      callbackCapable: true, // explicit peer flag (was implicit via workerToken presence)
+    }
+  : undefined;
 ```
-(Drop the `workerToken` field.)
+(The callback sid is the base `sessionId: id` already passed to `driver.start` — not in this payload.)
 
 - [ ] **Step 5: Implement `rc-bridge/engine/work.mjs:12`**:
 
 ```js
-export const IDENTITY_FIELDS = ['callbackCapable', 'depth', 'mcpConfig', 'mcpUrl', 'parent', 'sessionId', 'treeId'];
+export const IDENTITY_FIELDS = ['mcpUrl', 'parent', 'treeId', 'depth', 'cwd', 'configDir', 'permissionMode', 'mcpConfig', 'callbackCapable'];
 ```
 
-- [ ] **Step 6: Implement `rc-bridge/broker/orchestrator.mjs`** — destructure `callbackCapable` + `sessionId` (drop `workerToken`); peer discriminator + downstream identity:
+- [ ] **Step 6: Implement `rc-bridge/broker/orchestrator.mjs`** — destructure MUST keep the 4 non-identity-forwarded fields (`cwd/configDir/permissionMode/mcpConfig`) that `buildSpawnInvocation` consumes; swap the peer discriminator:
 
 ```js
-const { sessionId, mcpUrl, parent, spawnDepth, callbackCapable } = /* work item identity */;
-const isPeer = callbackCapable === true;
-// ... identity forwarded to ccr-ingress:
-const identity = { remoteSessionId: sessionId, mcpUrl, parent, spawnDepth, callbackCapable };
-// scratch mcp-config header (was Authorization: Bearer ${MA_MCP_WORKER_TOKEN}):
-//   already produced by buildMcpConfig on the ma-api side (mcpConfig field) → written verbatim.
+// keep cwd/configDir/permissionMode/mcpConfig — buildSpawnInvocation needs them:
+const { sessionId, mcpUrl, parent, depth, cwd, configDir, permissionMode, mcpConfig, callbackCapable } = /* work item */;
+const isPeer = callbackCapable === true;           // was: workerToken !== undefined
+const identity = { remoteSessionId: sessionId, mcpUrl, parent, spawnDepth: depth, callbackCapable, cwd, configDir, permissionMode, mcpConfig };
 ```
-If the orchestrator hand-builds the header, change it to `{ "X-MA-Peer-Session": "${MA_MCP_SESSION}" }`.
+If the orchestrator hand-builds the callback mcp-config header, change `Authorization: Bearer ${MA_MCP_WORKER_TOKEN}` → `X-MA-Peer-Session: ${MA_MCP_SESSION}` (else it rides verbatim in `mcpConfig` from ma-api).
 
-- [ ] **Step 7: Implement `ccr-ingress/src/spawn.mjs:74,77`**:
+- [ ] **Step 7: Implement `ccr-ingress/src/spawn.mjs`** — in `spawnEnvFor` (the identity env block): **remove** `workerToken` destructure + `env.MA_MCP_WORKER_TOKEN` + `env.MA_MCP_SPAWN_DEPTH`; **add** `env.MA_MCP_SESSION`:
 
 ```js
 const { remoteSessionId, mcpUrl } = identity;
-// ...
-env.MA_MCP_SESSION = remoteSessionId;   // was env.MA_MCP_WORKER_TOKEN = workerToken
+// ... in the callback env block:
+env.MA_MCP_SESSION = remoteSessionId;   // the worker's own ma id (was MA_MCP_WORKER_TOKEN = workerToken)
+// DELETE: env.MA_MCP_WORKER_TOKEN, env.MA_MCP_SPAWN_DEPTH (both retired)
 ```
-(`remoteSessionId` is already injected as `CLAUDE_CODE_REMOTE_SESSION_ID` at :75 — reuse it; no new field.)
+(`remoteSessionId` is already injected as `CLAUDE_CODE_REMOTE_SESSION_ID` — reuse it.)
 
-- [ ] **Step 8: Update rc-bridge + ccr-ingress tests** — `rc-bridge/broker/orchestrator.test.mjs:33,66,106,139` (assert `X-MA-Peer-Session` + no `MA_MCP_WORKER_TOKEN`; `isPeer` via `callbackCapable`); `rc-bridge/engine/work.test.mjs:11-30` (IDENTITY_FIELDS); `ccr-ingress/src/spawn.test.mjs:32,42,51` (`env.MA_MCP_SESSION`).
+- [ ] **Step 8: Update the affected tests across all three repos** — `rc-bridge/engine/work.test.mjs:11-30` (IDENTITY_FIELDS content), `rc-bridge/broker/orchestrator.test.mjs:33,66,106,139` (assert `X-MA-Peer-Session` + no `MA_MCP_WORKER_TOKEN`, `isPeer` via `callbackCapable`, and that `cwd/configDir/permissionMode` still flow), `rc-bridge/api/control-plane.test.mjs:51-82` (the 9-field oracle → new set), `rc-bridge/test-selfcheck.mjs:21,44`, `managed-agents-api/test/bridge-peer.test.ts:128-131` (asserts `item.cwd/configDir/permissionMode` — still present), `ccr-ingress/src/spawn.test.mjs:32,42,51` (`env.MA_MCP_SESSION`, no `MA_MCP_WORKER_TOKEN`/`MA_MCP_SPAWN_DEPTH`).
 
 - [ ] **Step 9: Run all three suites' affected tests**
 
 Run:
 ```
 cd managed-agents-api && bun test test/bridge-peer.test.ts
-cd ../rc-bridge && bun test broker/orchestrator.test.mjs engine/work.test.mjs
+cd ../rc-bridge && bun test broker/orchestrator.test.mjs engine/work.test.mjs api/control-plane.test.mjs
 cd ../ccr-ingress && bun test src/spawn.test.mjs
 ```
-Expected: PASS in all three.
+Expected: PASS in all three (the ma-api-side `bridge-peer.test.ts:162` drift guard re-pins automatically).
 
 - [ ] **Step 10: Commit** (three repos share one worktree; stage each repo's paths precisely)
 
 ```bash
 cd /home/xp/src/neighbors/claude-remote-3rd
 git add -- managed-agents-api/bridge-driver/index.ts managed-agents-api/routes/server.ts managed-agents-api/test/bridge-peer.test.ts \
-  rc-bridge/engine/work.mjs rc-bridge/broker/orchestrator.mjs rc-bridge/engine/work.test.mjs rc-bridge/broker/orchestrator.test.mjs \
+  rc-bridge/engine/work.mjs rc-bridge/broker/orchestrator.mjs rc-bridge/engine/work.test.mjs rc-bridge/broker/orchestrator.test.mjs rc-bridge/api/control-plane.test.mjs rc-bridge/test-selfcheck.mjs \
   ccr-ingress/src/spawn.mjs ccr-ingress/src/spawn.test.mjs
 git commit -- managed-agents-api/bridge-driver/index.ts managed-agents-api/routes/server.ts managed-agents-api/test/bridge-peer.test.ts \
-  rc-bridge/engine/work.mjs rc-bridge/broker/orchestrator.mjs rc-bridge/engine/work.test.mjs rc-bridge/broker/orchestrator.test.mjs \
+  rc-bridge/engine/work.mjs rc-bridge/broker/orchestrator.mjs rc-bridge/engine/work.test.mjs rc-bridge/broker/orchestrator.test.mjs rc-bridge/api/control-plane.test.mjs rc-bridge/test-selfcheck.mjs \
   ccr-ingress/src/spawn.mjs ccr-ingress/src/spawn.test.mjs \
   -m "feat(bridge): explicit callbackCapable peer flag + X-MA-Peer-Session across ma-api/rc-bridge/ccr-ingress"
 ```
@@ -481,10 +536,15 @@ git commit -- managed-agents-api/bridge-driver/index.ts managed-agents-api/route
 **Interfaces:**
 - Produces: nothing new. Removes `WorkerTokenRegistry`, `createWorkerTokenRegistry`, `.workerTokens` from the face.
 
-- [ ] **Step 1: Grep the blast radius (verify zero live consumers before deleting)**
+- [ ] **Step 1: Grep the blast radius across ALL THREE repos (verify zero live consumers before deleting)**
 
-Run: `cd managed-agents-api && grep -rn "worker-tokens\|workerTokens\|WorkerToken\|MA_MCP_WORKER_TOKEN\|MA_MCP_SPAWN_DEPTH\|\.mint(\|\.revoke(" --include="*.ts" . | grep -v node_modules`
-Expected: only the sites this task removes. Triage every hit.
+Run (from the shared worktree root, both `.ts` and `.mjs`):
+```
+cd /home/xp/src/neighbors/claude-remote-3rd
+grep -rn "worker-tokens\|workerTokens\|WorkerToken\|MA_MCP_WORKER_TOKEN\|MA_MCP_SPAWN_DEPTH\|\.mint(\|\.revoke(" \
+  --include="*.ts" --include="*.mjs" managed-agents-api rc-bridge ccr-ingress | grep -v node_modules
+```
+Expected: only the sites this task removes (any `.mjs` hit in rc-bridge/ccr-ingress means C1 Step 6/7 missed one — go back and fix C1, don't patch here). Triage every hit.
 
 - [ ] **Step 2: Delete the files**
 
@@ -635,7 +695,8 @@ git commit -- <same paths> -m "test(ma-api): live acceptance for transparent-id 
 
 ## Self-Review (completed inline)
 
-- **Spec coverage:** §3.1 → A1; §3.2 → A2 (header) + B1 (gate); §3.3 give-ups → E1 posture tests + F1 ADR; §3.4 deletion → D1; §3.5 audit → E1; §3.6 authz seam → **see note below**; §4a bridge → C1; §5 tests → threaded per task + G1; §6 docs → F1; §7 roadmap → F1 ADR. §8 record-not-adopted → F1 ADR.
+- **Spec coverage:** §3.1 → A1; §3.2 → A2 (header) + B1 (gate); §3.3 give-ups → E1 posture tests + F1 ADR; §3.4 deletion → D1; §3.5 audit → E1; §3.6 authz seam → **see note below**; §4a bridge → C1; §5 tests → A1/A2/A3 (worker-caller integration migration) + C1 (bridge suites) + E1 + G1; §6 docs → F1; §7 roadmap → F1 ADR. §8 record-not-adopted → F1 ADR.
+- **Phase-A green gate (plan-review BLOCKER-2):** the whole ma-api suite is RED between A1 and A3 (registry-based worker-caller sims are dropped in A1, restored to the transparent-id paradigm in A3). A3 Step 4 is the "full suite green" gate. D1 Step 5's `bun test → PASS` premise holds ONLY after A3.
 - **§3.6 no-op authz seam:** deliberately NOT its own task — per §3.6's anti-dead-code clause, the implementer decides during A1/B1 whether the thin `checkAdditionalAuthz(req)` always-pass seam earns its keep vs. a pure doc reservation of the header name; if in doubt, surface to the user (do NOT silently add dead code). Flagged here so it is a conscious call, not a silent drop.
 - **Placeholder scan:** no TBD/TODO left except the deliberate §3.6 decision-point above.
 - **Type consistency:** `maPeerSession` (opts) / `MA_MCP_SESSION` (env) / `X-MA-Peer-Session` (header) / `callbackCapable` (bridge field) / `runtimeOf`+`CallerRuntime` (seam) used consistently across A1/A2/B1/C1/D1.
