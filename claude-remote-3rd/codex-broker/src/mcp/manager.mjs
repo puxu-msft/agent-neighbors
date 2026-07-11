@@ -714,7 +714,7 @@ export class McpCodexManager {
       // Continuation: run a distilled turn on an existing IDLE handle. Busy -> immediate error
       // (no block/queue/steer-into-mode, spec §2.6 inv7). Unknown/stopped -> _live points to resume.
       const handle = this._live(reuseHandle);
-      if (handle.session.activeTurnId != null || handle.distillTurn) {
+      if (handle.session.activeTurnId != null) {
         throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — codex_send to steer it, or codex_await to wait for it, before a new codex_spawn.`);
       }
       handleId = reuseHandle;
@@ -727,10 +727,11 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     const session = handle.session;
     const threadId = session.threadId;
-    handle.suppressCompletionNudge = true; // our rich completion frame replaces the generic nudge
+    handle.suppressNudge = true;    // 本 turn 通用 nudge 抑制(rich 完成帧替代)
+    handle.backgroundTurn = true;   // 承接 watchdog tier-2 豁免(SEAM-5)
 
     const turnId = await session.inject(prompt);
-    handle.armDistillTurn(turnId);
+    handle._spawnTurnId = turnId;    // reap-persist provenance(Phase 4 Step 5)
 
     // Private TURN_COMPLETED listener, TURN-SCOPED + ONE-SHOT: fires only for THIS turn's
     // completion, pushes the RICH distilled frame (deduped by (handle,turnId)), clears the death
