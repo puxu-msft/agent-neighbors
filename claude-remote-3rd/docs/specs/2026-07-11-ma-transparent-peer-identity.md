@@ -72,6 +72,17 @@ Holding a valid ma session id **is** the capability to act as that session (driv
 - Enrich the spawn-chain audit: on `spawn_peer`, emit a structured line `{ parent_session, child_session, tree_id, depth }`. In the secret-face era `parent` could only be a `worker:${sid}` redacted placeholder-shaped value; now it is a real, traceable id.
 - `MA_MCP_AUDIT` toggle unchanged.
 
+### 3.6 Reserved additional-authorization seam (currently NO-OP) / 预留的额外授权 seam（当前 no-op）
+
+At the user's request, reserve a **wire-stable extension point for future additional authorization** so that activating it later needs **zero client change**. This is NOT the retired secret face and NOT a capability check today — it is an explicitly-labeled seam, parsed-but-ignored.
+
+应用户要求，预留一个 **wire-stable 的未来额外授权扩展点**，使未来激活它**客户端零改动**。它**不是**已拆除的机密面、**当前不做任何鉴权判定**——是一个明写标注的 seam，parsed-but-ignored。
+
+- **Wire:** a dedicated header `X-MA-Peer-Authz` (name TBD-in-plan; distinct from both the `Authorization` access gate and the `X-MA-Peer-Session` identity). The [`ma-peers` config](../../managed-agents-api/core/mcp-config.ts) MAY carry it as an empty/placeholder value now, so the callback wire shape is future-proof.
+- **Semantics TODAY (no-op):** the guard reads it and **ignores it entirely** — it affects NO access decision, NO identity resolution, NO drive scope. Absent, empty, or any value → identical outcome. A single documented seam function (e.g. `checkAdditionalAuthz(req): "pass"` — always pass) is the ONE place a future policy plugs in.
+- **Anti-dead-code discipline:** the seam must be **honestly minimal** — one always-pass function + one header read, both commented "reserved for future additional authorization (e.g. mTLS-bound claims, capability attenuation, delegation tokens); currently no-op". It must NOT reintroduce any registry, secret, mint/revoke lifecycle, or secret-hygiene rule. If the plan finds even this thin seam would be dead weight vs. a pure doc reservation of the header name, it surfaces that to the user rather than silently choosing.
+- **Roadmap tie (§7):** this is the intended mount point for the future mTLS / uid-isolation / real-threat-model authorization layer — the real requirement transparent-id routes forward.
+
 ## 4. Non-goals / 非目标
 
 - **Not** implementing mTLS / separate-uid / true isolation now (roadmap §7 — retained, not cut).
