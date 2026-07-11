@@ -29,13 +29,17 @@ import { McpCodexHandle } from "./handle.mjs";
 // Capacity knobs, env-configurable so the plugin can expose them as userConfig
 // (review P4). Defaults are unchanged. Mirror MA's generous gate window so the
 // model's poll->answer cadence wins the race against codex's built-in self-decline.
-function envPosInt(name, fallback) {
+// Exported so a $0 contract can assert the `${user_config.X}` empty-string trap is
+// handled: an unset userConfig expands to "" in .mcp.json env, and this MUST fall back
+// to the default (never coerce "" -> 0 / false), else wiring the knob would silently
+// flip the safe default. See qa-unlock-contract's env-default checks.
+export function envPosInt(name, fallback) {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
 }
 // Boolean env parse (P-D). Same truthy vocabulary as the idle-reap flag; a default is
 // returned when the var is unset/blank so an absent flag keeps the safe default.
-function envBool(name, fallback) {
+export function envBool(name, fallback) {
   const raw = process.env[name];
   if (raw == null || raw === "") return fallback;
   return /^(1|true|yes|on)$/i.test(String(raw));

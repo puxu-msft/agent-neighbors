@@ -1,9 +1,11 @@
 /**
  * push-nudge-contract — $0 independent-oracle scenario for server-initiated push
- * NUDGES (P-D). A push is a WAKE-nudge, never the codex body: when an opt-in handle
- * hits a gate (requires-action) or completes a turn, the server fires ONE
- * `notifications/claude/channel` frame telling the driver to `codex_poll`; the
+ * NUDGES (P-D). This contract covers the NUDGE path (gate / turn-completed wake-nudge):
+ * when an opt-in handle hits a gate (requires-action) or completes a turn, the server
+ * fires ONE `notifications/claude/channel` frame telling the driver to `codex_poll`; the
  * structured payload still lands via poll (regular buffer/gate path), untouched.
+ * Body-push (a push carrying the codex body, default on) is covered separately in
+ * push-body-contract / push-filter-contract.
  *
  * Independent oracle (M5 — do NOT hand-roll a fake notify and assert self-consistent
  * green): construct a REAL McpServer via the vendored buildServer (which now declares

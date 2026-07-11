@@ -258,6 +258,30 @@ process.stdout.write(indent(pushScen.stdout ?? ""));
 if (pushScen.stderr) process.stderr.write(pushScen.stderr);
 check("push-nudge-contract scenario passes", pushScen.status === 0);
 
+// ---- Tier 20: push body carriage (formatBody + real-server body-push + water-mark dedup) --
+
+console.log("\nTier 20 — MCP push body (PUSH_BODY carriage, real McpServer body-push, truncation, water-mark dedup)");
+const pushBodyScen = spawnSync("bun", ["scenarios/push-body-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(pushBodyScen.stdout ?? ""));
+if (pushBodyScen.stderr) process.stderr.write(pushBodyScen.stderr);
+check("push-body-contract scenario passes", pushBodyScen.status === 0);
+
+// ---- Tier 21: push_filter predicate (all | tagged | gated-only) ------------
+
+console.log("\nTier 21 — MCP push filter (three-valued push_filter: all/tagged/gated-only, sentinel oracle)");
+const pushFilterScen = spawnSync("bun", ["scenarios/push-filter-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(pushFilterScen.stdout ?? ""));
+if (pushFilterScen.stderr) process.stderr.write(pushFilterScen.stderr);
+check("push-filter-contract scenario passes", pushFilterScen.status === 0);
+
+// ---- Tier 22: request_user_input unlock (feature dotted-key passthrough + env-default fallback) --
+
+console.log("\nTier 22 — QA unlock (features.default_mode_request_user_input passthrough + userConfig empty-string fallback)");
+const qaUnlockScen = spawnSync("bun", ["scenarios/qa-unlock-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+process.stdout.write(indent(qaUnlockScen.stdout ?? ""));
+if (qaUnlockScen.stderr) process.stderr.write(qaUnlockScen.stderr);
+check("qa-unlock-contract scenario passes", qaUnlockScen.status === 0);
+
 function indent(text) {
   return text
     .split("\n")

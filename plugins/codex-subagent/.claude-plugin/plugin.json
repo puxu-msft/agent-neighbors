@@ -55,6 +55,25 @@
       "title": "自动回收空闲 handle (Reap idle handles)",
       "description": "开启后，空闲超 IDLE_STALE_MS 的 handle 会被自动 codex_stop 释放名额(带 keep_alive 的 handle 永不回收)。默认关闭(仅提示，不自动停)——空闲 handle 不计费，自动停可能砍掉你想续用的 handle。",
       "default": false
+    },
+    "PUSH_NUDGES": {
+      "type": "boolean",
+      "title": "server 主动推 nudge (Server push nudges)",
+      "description": "全局总开关：opt-in 的 handle 撞 gate 或 turn 完成时，server 经 notifications/claude/channel 发一帧唤醒驱动会话去 codex_poll。默认开——notify seam 未接或 CC 未打 channel 补丁时自动 no-op，故 on-by-default 安全。codex_delegate 恒强制关(它阻塞、从不 poll)。",
+      "default": true
+    },
+    "PUSH_BODY": {
+      "type": "boolean",
+      "title": "push 携带 codex 正文 (Push carries body)",
+      "description": "push 是否携带 codex assistant 正文(而非仅 wake-nudge)。默认开——与 nudge 同样在 notify seam 未接或 channel 未启用时 no-op、且 per-handle opt-in。关闭切回 nudge-only(正文走 codex_poll)。",
+      "default": true
+    },
+    "PUSH_BODY_MAX": {
+      "type": "number",
+      "title": "push 正文截断字节 (Push body max bytes)",
+      "description": "push 携带正文的最大字节数；超出截断并尾注「…(truncated, codex_poll for full)」。截断的 push 故意不推进投递水位，留给后续 poll 补全整条。默认 2048。",
+      "default": 2048,
+      "min": 1
     }
   }
 }

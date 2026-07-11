@@ -47,7 +47,7 @@
   - `all` — 每条 agentMessage 正文都 push(让 Claude 旁观全程,最吵,发起方主动选;N 条 → N 帧,不隐式合并/限流)。
   - `tagged`(默认) — 只推带 sentinel `⟦to-claude⟧`(trim 后 exact-prefix)标记的 agentMessage(codex 自主干活、只在**有意对监督者说**时打扰;sentinel 约定写在 `base_instructions`,是软约定、可靠性依模型遵守);无 sentinel 约定时等价 `gated-only`。
   - `gated-only` — agentMessage 不 push、只 gate 触发。
-- **投递水位去重(不双投):** 一条**未截断**的 MESSAGE 经 push **完整**送达内联消费者后,推进该 handle 的 `deliveredSeq` 越过它,使随后为答 gate / 取 lifecycle 而 `codex_poll` 时**不再重投**已 push 的正文(内联 handle 只有一个消费者=主会话,push 与 poll 共享同一投递水位)。**例外:被 `PUSH_BODY_MAX` 截断的 push 故意不推进水位**——留给后续 poll 补全整条。`push=false` 的 handle 水位只由 poll 推进。
+- **投递水位去重(不双投):** 一条**未截断**的 MESSAGE 经 push **完整**送达内联消费者后,把该 seq 记入该 handle 的 `pushedFullSeqs` 侧集,随后为答 gate / 取 lifecycle 而 `codex_poll` 时**过滤跳过**已 push 的正文(内联 handle 只有一个消费者=主会话,push 与 poll 共享同一投递去重)。**不推进 `deliveredSeq` 游标**——以免连带跳过游标与该 seq 之间尚未推送的低 seq 事件;`deliveredSeq` 仅由 poll 推进,`pushedFullSeqs` 中落于游标之后的项在推进时顺带清理。**例外:被 `PUSH_BODY_MAX` 截断的 push 故意不记入侧集**——留给后续 poll 补全整条。`push=false` 的 handle 只由 poll 推进/去重。
 - **meta 全 string(wire 正确性):** 一切 `notifications/claude/channel` 的 meta 值发送前 `String(...)`——CC 通知 params schema 形状 `{content:string, meta:record(string,string).optional}`,发数字会致 CC zod parse 失败、整条通知非法。
 - **buffer/poll 的定位(非「怕丢」兜底):** codex 正文照常入 ring buffer,服务**非 push 消费者**:`codex_poll` 直驱、`codex_delegate` 阻塞拉、`codex-driver` 子代理长轮询、断连重连 / 历史补取。这是「非内联消费者的存储 + 架构墙兜底」,**不是**「因 push 会丢的权威兜底」(ADR-0001 §Decision 3)。
 - **适用面:仅主会话内联直驱(路由墙,非丢失)。** server 每会话一进程、一条 stdout 绑会话顶层;Task 子代理共享同进程无独立传输 → push 必落顶层会话。故 `codex-driver` 子代理(在子代理里 poll)与 `codex_delegate`(阻塞不 poll)**不受益**——这是子代理到不了的**路由墙**,不是「push 会丢」。
