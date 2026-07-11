@@ -29,7 +29,7 @@
 **2. 铁律:绝不基于「channel push 可能丢」设计功能或护栏。**(适用面 = Decision 1:内联直驱 + patched + 已连接;孤立引用本条时须回指该前提,勿泛化到未 patched / 非内联场景。)不加「怕丢」的兜底、降级、双投去重、「poll 才是唯一权威」之类护栏。**channel 的可靠性由用户通过 patch 承担并开启,不是设计要防的风险。**
 **Never design features or guardrails around "channel push might drop messages" (within Decision 1's scope: inline direct-drive, patched, connected). Channel reliability is the user's responsibility (they always patch); it is not a risk this codebase guards against.**
 
-**3. poll / ring-buffer / cursor / hook 的定位是「非 push 消费者的存储 + 架构墙兜底」,不是「因 push 会丢的权威兜底」。** 它们服务:(a) 本就不用 push 的消费者(`codex_poll` 直驱、`codex_delegate` 阻塞拉、子代理长轮询、intercom 的 hook 补投);(b) 架构墙(idle 唤醒延迟、子代理路由——push 落顶层子代理收不到);(c) 断连终态边缘与历史补取。端到端系统因这些兜底而是 **at-least-once**,但那**不**改变「push 是主、poll 是辅」的定位。
+**3. poll / ring-buffer / cursor / hook 的定位是「非 push 消费者的存储 + 架构墙兜底」,不是「因 push 会丢的权威兜底」。** 它们服务:(a) 本就不用 push 的消费者(`codex_poll` 直驱、`codex_await` 拉取、子代理长轮询、intercom 的 hook 补投);(b) 架构墙(idle 唤醒延迟、子代理路由——push 落顶层子代理收不到);(c) 断连终态边缘与历史补取。端到端系统因这些兜底而是 **at-least-once**,但那**不**改变「push 是主、poll 是辅」的定位。
 
 ## Consequences / 影响
 

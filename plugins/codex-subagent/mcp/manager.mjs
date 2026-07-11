@@ -803,6 +803,12 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     if (!handle || handle.closed) return;
     if (handle.session.activeTurnId == null) return; // already completed (listener fired + deduped)
+    // Gate-yield exemption (spec §2.4 / AC11a): a turn PINNED on a gate is never killed by
+    // timeout_ms — a gate does NOT clear activeTurnId (session), so without this a spawn waiting
+    // on a gate past timeout_ms would be interrupted + push a spurious `timeout` frame. The pinned
+    // turn survives until Claude/user answers; the death-backstop only bounds a genuinely wedged/
+    // dead turn. (Seam between gate-yield [T4] and the death-backstop [T5/T6].)
+    if (handle.gatedPinned) return;
     // The very case this fires on (app-server death) is where session.interrupt() can HANG (the
     // dead transport never rejects), so bound handle.interrupt() with a 2s race — the timeout frame
     // must land regardless. handle.interrupt() also finalizes the in-flight distilled turn (partial).

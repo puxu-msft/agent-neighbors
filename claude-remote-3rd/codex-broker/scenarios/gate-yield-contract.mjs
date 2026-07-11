@@ -71,6 +71,16 @@ async function makeMgrRig() {
   const gate = (id) => client.emitServerRequest(id, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: tid, path: "z.ts" });
   return { mgr, h, handle, client, emit, gate };
 }
+// Spawn-path rig (real manager.spawn: registers the death-backstop timer + completion listener)
+// with captured push frames — for the gate-yield ∩ death-backstop integration seam.
+async function makeSpawnRig() {
+  const { connectFn, clients } = fakeConnector();
+  const frames = [];
+  const mgr = new McpCodexManager({ cwd: "/repo", connectFn, authCheck: () => {} });
+  mgr.notify = (msg) => frames.push({ msg });
+  const clientFor = (tid) => clients.find((c) => c.sent.some((s) => s.params?.threadId === tid)) ?? clients[clients.length - 1];
+  return { mgr, clients, frames, clientFor };
+}
 
 async function run() {
   const WD = { stalePollMs: 1000, turnStalledMs: 2000 };
@@ -165,6 +175,23 @@ async function run() {
     const r = await mgr.await(h, 5000);
     check("AC11d await returns completed (pass-through)", r.status === "completed" && r.text === "no-gate-needed");
     await mgr.stop(h);
+  }
+
+  // ---- AC11a integration (gate-yield ∩ death-backstop): a REAL manager.spawn pinned on a gate
+  //      past timeout_ms is NOT interrupted and pushes NO spurious timeout frame (a gate does not
+  //      clear activeTurnId, so the death-backstop must honor gatedPinned). Seam T4 × T5/T6. -----
+  {
+    const { mgr, frames, clientFor } = await makeSpawnRig();
+    const r = await mgr.spawn({ prompt: "gated work", timeout_ms: 20 }); // short death-backstop
+    const handle = mgr.handles.get(r.handle);
+    const client = clientFor(r.thread_id);
+    client.emitServerRequest(500, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: r.thread_id, path: "z.ts" });
+    check("AC11a seam precondition: spawn is pinned on a gate (activeTurnId still set)", handle.gatedPinned === true && handle.session.activeTurnId != null);
+    await settle(50); // let the 20ms death-backstop timer fire
+    check("AC11a seam: pinned gate past timeout_ms is NOT interrupted (death-backstop honors gatedPinned)", !lastSent(client, METHOD.TURN_INTERRUPT));
+    check("AC11a seam: NO spurious timeout frame for a pinned gate", !frames.some((f) => /timeout/i.test(f.msg)));
+    check("AC11a seam: the gate is still open after timeout_ms", handle.gatedPinned === true && handle.openGate != null);
+    await mgr.stop(r.handle);
   }
 
   if (failures) { console.log(`\nFAIL: ${failures} check(s)`); process.exit(1); }
