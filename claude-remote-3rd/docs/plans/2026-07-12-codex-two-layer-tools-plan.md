@@ -1,0 +1,888 @@
+# codex 工具两层化 + 双层 ring filter 实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 把 codex-subagent 的 10 个平级 `codex_*` 工具重构为「低层 `ll_*` 原语(全参数面)+ 高层裸名 `spawn`/`await`(精简)」两层,移除 `distill` 概念、泛化 `await`,并引入双层 ring filter(入口 ingest / 出口 consume)+ 富内容类别归一化。
+
+**Architecture:** 单 MCP server 单进程,`McpCodexManager` 内存态进程内共享。归一化层(events.mjs)给每个事件打稳定 `category` 标签;handle 的 ring buffer 按 category 双层过滤;manager 的 await 泛化为「等任意 turn 出结论」;tools.mjs 分两层注册。改动落在 **broker 源**,`sync-core.mjs` 再生成 plugin vendored 拷贝。
+
+**Tech Stack:** Node/Bun ESM(`.mjs`),零 sdk/zod 的核心 + shell 注入;MCP SDK(server 层);broker `test-selfcheck.mjs` 分层自检 + `scenarios/*.mjs` 契约/billed E2E。
+
+**Spec:** [claude-remote-3rd/docs/spec/2026-07-12-codex-two-layer-tools.md](../spec/2026-07-12-codex-two-layer-tools.md)
+
+## Global Constraints
+
+- **源在 broker,不改 vendored 拷贝**:所有代码改动落 `claude-remote-3rd/codex-broker/src/{codex,mcp}/*.mjs`;**绝不**直接编辑 `plugins/codex-subagent/{codex,mcp}/*.mjs`(它们由 sync-core 覆盖生成)。每个 Phase 收尾跑 `cd plugins/codex-subagent && bun scripts/sync-core.mjs` 再生成。
+- **核心文件保持 sdk/zod-free**:`events.mjs`/`handle.mjs`/`manager.mjs`/`tools.mjs`/`_build-server.mjs` 只 import `node:` 与相对模块(vendorable 前提)。
+- **强制核心类别永不被 filter 排除**:`message` / `gate` / `error` 在入口/出口两层都无条件通过。
+- **单一 `category` 分类维度**:禁止给富类别新增 `EVENT.*` kind;分类真源是事件上的 `category` 字段。
+- **共享 worktree 提交纪律**:精确 pathspec,`git add -- <paths>`,禁 `git add -A`/`-am`;提交前 `git diff --cached --name-status` 验暂存集。
+- **grep 用 `rg -uu` 或 `grep -a`**:本仓库 `grep` 是 ugrep -I 包装,跳过含 NUL 的文件(manager.mjs 有 `\0`)。
+- **工具总数 10 → 11**(9 个 `ll_*` + `spawn` + `await`);所有「exactly N tools」断言更新为 11。
+- **TDD**:每个行为单元先写失败测试,再实现,再验证通过,再提交。
+
+---
+
+## 文件结构
+
+**改动的 broker 源文件:**
+- `src/codex/events.mjs` — 归一化拓宽:item.type → category 标签 + 结构化 payload 提取(Phase 1)
+- `src/mcp/handle.mjs` — 累积器泛化、distillTurn 移除、双层 ring filter、raceTurnCompletion 防丢边(Phase 2-4)
+- `src/mcp/manager.mjs` — await 泛化、spawn busy 简化、reap-persist provenance、filter 参数透传(Phase 4)
+- `src/mcp/tools.mjs` — 两层工具定义(`ll_*` + `spawn`/`await`)、内联 receipt/错误串改名(Phase 5)
+- `src/mcp/_build-server.mjs` — instructions 串改名(Phase 5)
+
+**测试文件(broker):**
+- `test-selfcheck.mjs` — 工具名单 + 计数断言(Phase 5)
+- `scenarios/*.mjs` — 契约测试(各 Phase 就近加/改)
+
+**改名 sweep 波及(Phase 6,非源码):** `plugin.json`、`marketplace.json`、活文档、两个 test-selfcheck、scenarios 断言。
+
+---
+
+## Phase 1 — 归一化拓宽 + category 维度(events.mjs)
+
+**目标:** `normalizeNotification` 给每个事件产出稳定 `category` 标签,并把 reasoning/command/file-change/mcp-tool/plan 的 `item/completed` 从「塌成 EVENT.ITEM 被丢」改为「携结构化 payload 的分类事件」。delta 明确丢弃。此 Phase 不碰 ring/tools,纯归一化层,单元可测。
+
+**Files:**
+- Modify: `claude-remote-3rd/codex-broker/src/codex/events.mjs`
+- Test: `claude-remote-3rd/codex-broker/scenarios/events-category-contract.mjs`(新建)
+
+**Interfaces:**
+- Produces:
+  - `EVENT.ITEM` 事件新增字段 `category: string`(`"reasoning"|"command"|"file-change"|"mcp-tool"|"plan"`)与 `payload: object`(提取后的结构化字段)。
+  - `categoryFor(event): string` — 纯函数,把一个 normalized event 映射到稳定 category(`message`/`error`/`lifecycle`/富类别)。供 handle 的 filter 复用(Phase 3 Consumes)。
+  - 类别常量 `CATEGORY = { MESSAGE, ERROR, GATE, LIFECYCLE, REASONING, COMMAND, FILE_CHANGE, MCP_TOOL, PLAN }`。
+
+- [ ] **Step 1: 写失败测试 — 富 item.type 映射到 category + payload**
+
+新建 `claude-remote-3rd/codex-broker/scenarios/events-category-contract.mjs`:
+
+```javascript
+// events-category-contract.mjs — normalizeNotification 富类别归一化 + category 维度契约
+import assert from "node:assert";
+import { normalizeNotification, categoryFor, CATEGORY, EVENT } from "../src/codex/events.mjs";
+
+// reasoning: summary/content 数组(ThreadItem.ts:无 reasoning_text)
+{
+  const e = normalizeNotification({
+    method: "item/completed",
+    params: { item: { type: "reasoning", summary: ["s1"], content: ["c1", "c2"] } }
+  });
+  assert.equal(e.kind, EVENT.ITEM);
+  assert.equal(e.category, CATEGORY.REASONING);
+  assert.deepEqual(e.payload.summary, ["s1"]);
+  assert.deepEqual(e.payload.content, ["c1", "c2"]);
+}
+// command: command 串 + status/exitCode
+{
+  const e = normalizeNotification({
+    method: "item/completed",
+    params: { item: { type: "commandExecution", command: "ls -la", cwd: "/tmp", status: "completed", exitCode: 0 } }
+  });
+  assert.equal(e.category, CATEGORY.COMMAND);
+  assert.equal(e.payload.command, "ls -la");
+  assert.equal(e.payload.exitCode, 0);
+}
+// file-change: 路径在 changes[].path(无顶层 path)
+{
+  const e = normalizeNotification({
+    method: "item/completed",
+    params: { item: { type: "fileChange", changes: [{ path: "a.txt", kind: "modify", diff: "..." }] } }
+  });
+  assert.equal(e.category, CATEGORY.FILE_CHANGE);
+  assert.deepEqual(e.payload.changes.map((c) => c.path), ["a.txt"]);
+}
+// mcp-tool
+{
+  const e = normalizeNotification({
+    method: "item/completed",
+    params: { item: { type: "mcpToolCall", server: "s", tool: "t", arguments: {}, result: "ok" } }
+  });
+  assert.equal(e.category, CATEGORY.MCP_TOOL);
+  assert.equal(e.payload.tool, "t");
+}
+// plan
+{
+  const e = normalizeNotification({
+    method: "item/completed",
+    params: { item: { type: "plan", id: "p1", text: "do x" } }
+  });
+  assert.equal(e.category, CATEGORY.PLAN);
+  assert.equal(e.payload.text, "do x");
+}
+// agentMessage 仍是 MESSAGE(强制核心),categoryFor → message
+{
+  const e = normalizeNotification({ method: "item/completed", params: { item: { type: "agentMessage", text: "hi" } } });
+  assert.equal(e.kind, EVENT.MESSAGE);
+  assert.equal(categoryFor(e), CATEGORY.MESSAGE);
+}
+// delta 丢弃:归一化产 MESSAGE_DELTA(非 ITEM),category 为 null(不入 ring 由 handle 判)
+{
+  const e = normalizeNotification({ method: "item/agentMessage/delta", params: { delta: "x" } });
+  assert.equal(e.kind, EVENT.MESSAGE_DELTA);
+}
+// lifecycle: turn-completed → categoryFor lifecycle
+{
+  const e = normalizeNotification({ method: "turn/completed", params: { turn: { id: "t1", status: "completed" } } });
+  assert.equal(categoryFor(e), CATEGORY.LIFECYCLE);
+}
+console.log("events-category-contract: OK");
+```
+
+- [ ] **Step 2: 跑测试验证失败**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/events-category-contract.mjs`
+Expected: FAIL — `categoryFor` / `CATEGORY` is not exported(未定义)。
+
+- [ ] **Step 3: 实现 — 加 CATEGORY 常量 + 富类别归一化**
+
+在 `src/codex/events.mjs` 的 `EVENT` 定义后加:
+
+```javascript
+/** 稳定内容类别标签(单一分类维度;filter 按此判定,不新增 EVENT kind)。 */
+export const CATEGORY = Object.freeze({
+  MESSAGE: "message",       // 强制核心
+  ERROR: "error",           // 强制核心
+  GATE: "gate",             // 强制核心(走 gate map,不经 ring)
+  LIFECYCLE: "lifecycle",   // turn/token/compacted
+  REASONING: "reasoning",
+  COMMAND: "command",
+  FILE_CHANGE: "file-change",
+  MCP_TOOL: "mcp-tool",
+  PLAN: "plan"
+});
+
+/** item.type(camelCase, ThreadItem.ts) → CATEGORY。 */
+const ITEM_TYPE_CATEGORY = Object.freeze({
+  reasoning: CATEGORY.REASONING,
+  commandExecution: CATEGORY.COMMAND,
+  fileChange: CATEGORY.FILE_CHANGE,
+  mcpToolCall: CATEGORY.MCP_TOOL,
+  plan: CATEGORY.PLAN
+});
+```
+
+把 `normalizeNotification` 的 `ITEM_COMPLETED` 分支(现状 events.mjs:57-69)改为:
+
+```javascript
+    case NOTIFY.ITEM_COMPLETED: {
+      const item = params.item ?? {};
+      if (item.type === "agentMessage") {
+        return { kind: EVENT.MESSAGE, text: extractText(item) };
+      }
+      if (item.type === "contextCompaction") {
+        return { kind: EVENT.COMPACTED, threadId: params.threadId ?? null };
+      }
+      const category = ITEM_TYPE_CATEGORY[item.type] ?? null;
+      return { kind: EVENT.ITEM, itemType: item.type ?? null, category, payload: extractItemPayload(item), item };
+    }
+```
+
+`ITEM_STARTED` 分支(events.mjs:70-73)同样带 `category`(started 也可能被纳入,统一携带):
+
+```javascript
+    case NOTIFY.ITEM_STARTED: {
+      const item = params.item ?? {};
+      const category = ITEM_TYPE_CATEGORY[item.type] ?? null;
+      return { kind: EVENT.ITEM, itemType: item.type ?? null, category, payload: extractItemPayload(item), item };
+    }
+```
+
+文件末尾(`extractText` 旁)加提取器 + `categoryFor`:
+
+```javascript
+/** 按 item.type 提取结构化 payload(据 v2/ThreadItem.ts 实际字段)。 */
+function extractItemPayload(item) {
+  switch (item.type) {
+    case "reasoning":
+      return { summary: Array.isArray(item.summary) ? item.summary : [], content: Array.isArray(item.content) ? item.content : [] };
+    case "commandExecution":
+      return { command: item.command ?? "", cwd: item.cwd ?? null, status: item.status ?? null, exitCode: item.exitCode ?? null, aggregatedOutput: item.aggregatedOutput ?? null, durationMs: item.durationMs ?? null };
+    case "fileChange":
+      return { changes: Array.isArray(item.changes) ? item.changes.map((c) => ({ path: c.path, kind: c.kind, diff: c.diff })) : [] };
+    case "mcpToolCall":
+      return { server: item.server ?? null, tool: item.tool ?? null, arguments: item.arguments ?? null, result: item.result ?? null, error: item.error ?? null, durationMs: item.durationMs ?? null };
+    case "plan":
+      return { id: item.id ?? null, text: item.text ?? "" };
+    default:
+      return {};
+  }
+}
+
+/** 把一个 normalized event 映射到稳定 CATEGORY(强制核心 / lifecycle / 富类别)。 */
+export function categoryFor(event) {
+  switch (event.kind) {
+    case EVENT.MESSAGE:
+      return CATEGORY.MESSAGE;
+    case EVENT.ERROR:
+      return CATEGORY.ERROR;
+    case EVENT.REQUIRES_ACTION:
+      return CATEGORY.GATE;
+    case EVENT.TURN_STARTED:
+    case EVENT.TURN_COMPLETED:
+    case EVENT.TOKEN_USAGE:
+    case EVENT.COMPACTED:
+      return CATEGORY.LIFECYCLE;
+    case EVENT.ITEM:
+      return event.category ?? null;
+    default:
+      return null;
+  }
+}
+```
+
+- [ ] **Step 4: 跑测试验证通过**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/events-category-contract.mjs`
+Expected: `events-category-contract: OK`
+
+- [ ] **Step 5: 再生成 vendored + 提交**
+
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
+cd /home/xp/src/neighbors
+git add -- claude-remote-3rd/codex-broker/src/codex/events.mjs claude-remote-3rd/codex-broker/scenarios/events-category-contract.mjs plugins/codex-subagent/codex/events.mjs
+git diff --cached --name-status
+git commit -m "feat(codex): normalize rich item.type to category + structured payload"
+```
+
+---
+
+## Phase 2 — 累积器泛化 + distillTurn 移除(handle.mjs)
+
+**目标:** 拆解 `distillTurn` 三重开关(spec §5.1):累积器无条件累积 + 复位迁至 `TURN_STARTED`;spawn-owned turn 的 nudge 抑制换名保留(防双推);删折叠门。此 Phase 使 `await` 对任意 turn 都有非空累积器基础(Phase 4 泛化谓词依赖它)。
+
+**Files:**
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/handle.mjs`
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/manager.mjs`(spawn 的 arm 路径改置 `suppressNudge`)
+- Test: `claude-remote-3rd/codex-broker/scenarios/accumulator-generalized-contract.mjs`(新建)
+
+**Interfaces:**
+- Consumes: `categoryFor`(Phase 1)。
+- Produces:
+  - `handle.suppressNudge: boolean`(per-turn;取代 `distilledCompletion && suppressCompletionNudge` 的信号)。
+  - 累积器每 turn 在 `TURN_STARTED` 复位;`liveAccumulator` 对所有 turn 无条件累积。
+  - `armDistillTurn` 删除;spawn 通过置 `handle.suppressNudge = true` + 记录 turnId 达成同效。
+
+- [ ] **Step 1: 写失败测试 — raw turn 累积器非空 + spawn 不双推**
+
+新建 `scenarios/accumulator-generalized-contract.mjs`:
+
+```javascript
+// accumulator-generalized-contract.mjs — 累积器泛化 + distillTurn 移除后的行为
+import assert from "node:assert";
+import { McpCodexHandle } from "../src/mcp/handle.mjs";
+import { EVENT } from "../src/codex/events.mjs";
+
+// 造一个最小 fake session(只需 activeTurnId + onEvent 转发)
+function fakeSession() {
+  const listeners = new Set();
+  return {
+    threadId: "th1", activeTurnId: null,
+    onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    emit(e) { for (const fn of listeners) fn(e); },
+    inject: async () => "turn1",
+    pinGate() {}
+  };
+}
+
+// (A) raw turn(无 arm)完成后 snapshot.text 非空
+{
+  const s = fakeSession();
+  const h = new McpCodexHandle(s, { handleId: "c1" });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  s.activeTurnId = "t1";
+  h._onEvent({ kind: EVENT.MESSAGE, text: "hello from raw" });
+  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
+  const snap = h.snapshotOrPartial();
+  assert.equal(snap.text, "hello from raw", "raw turn 累积器必须被喂(复位迁 TURN_STARTED、无折叠门)");
+}
+
+// (B) TURN_STARTED 复位:上一轮内容不泄漏到下一轮
+{
+  const s = fakeSession();
+  const h = new McpCodexHandle(s, { handleId: "c2" });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  h._onEvent({ kind: EVENT.MESSAGE, text: "turn1 msg" });
+  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t2" });
+  h._onEvent({ kind: EVENT.MESSAGE, text: "turn2 msg" });
+  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t2" });
+  assert.equal(h.snapshotOrPartial().text, "turn2 msg", "累积器每轮在 TURN_STARTED 复位");
+}
+
+// (C) 防双推:suppressNudge=true 的 turn 完成不发通用 nudge
+{
+  const s = fakeSession();
+  const nudges = [];
+  const h = new McpCodexHandle(s, { handleId: "c3", emitPush: true, pushFn: (p) => nudges.push(p) });
+  h.suppressNudge = true; // spawn 会置位
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
+  assert.equal(nudges.filter((n) => n.reason === "turn-completed").length, 0, "suppressNudge turn 不发通用 nudge(rich 帧由 manager 发)");
+}
+
+// (D) 非 suppress 的 raw turn 仍发 nudge
+{
+  const s = fakeSession();
+  const nudges = [];
+  const h = new McpCodexHandle(s, { handleId: "c4", emitPush: true, pushFn: (p) => nudges.push(p) });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
+  assert.equal(nudges.filter((n) => n.reason === "turn-completed").length, 1, "raw turn 照常 nudge");
+}
+console.log("accumulator-generalized-contract: OK");
+```
+
+- [ ] **Step 2: 跑测试验证失败**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/accumulator-generalized-contract.mjs`
+Expected: FAIL —(A)snapshot.text 为空(现状 raw turn 不 arm,折叠门挡住累积)。
+
+- [ ] **Step 3: 实现 — handle.mjs 拆三重开关**
+
+在 `src/mcp/handle.mjs`:
+
+1. 构造器加 `this.suppressNudge = false;`(与其它 per-turn 标记同处初始化)。
+2. `_onEvent` 的 `TURN_STARTED` 分支(现状 handle.mjs:331-334)加累积器复位:
+
+```javascript
+    if (event.kind === EVENT.TURN_STARTED) {
+      this.turnStartedAt = this._now();
+      this._turnStalledFlag = false;
+      this._pushedGateKeys.clear();
+      // 累积器每 turn 复位(取代旧 armDistillTurn 的复位职责)
+      this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: event.turnId ?? null };
+    } else if (event.kind === EVENT.TURN_COMPLETED) {
+```
+
+3. 删除折叠门(现状 handle.mjs:343-354 的 `distilledCompletion` 与 `if (this.distillTurn)` 块),改为**无条件累积**:
+
+```javascript
+    // 无条件累积(所有 turn):喂 await 的结论快照。复位在 TURN_STARTED。
+    if (event.kind === EVENT.MESSAGE) this.liveAccumulator.messages.push(event.text ?? "");
+    else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
+    else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
+    else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
+```
+
+4. turn-completed nudge 抑制(现状 handle.mjs:366)改用 `suppressNudge`:
+
+```javascript
+    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressNudge) {
+      this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
+    }
+    // suppressNudge 是 per-turn:完成后清,下一 raw turn 恢复 nudge
+    if (event.kind === EVENT.TURN_COMPLETED) this.suppressNudge = false;
+```
+
+5. 删除 `armDistillTurn` 方法(handle.mjs:226-229);`finalizeDistillTurn` 保留但去掉末尾 `this.distillTurn = false;`。删除构造器里 `this.distillTurn` 初始化与所有 `distillTurn` 引用(`snapshotOrPartial`/`describe` 等按需)。
+
+- [ ] **Step 4: 实现 — manager.mjs spawn 置 suppressNudge**
+
+在 `src/mcp/manager.mjs` 的 `spawn`(现状 manager.mjs:731-734),把 `handle.suppressCompletionNudge = true; ... handle.armDistillTurn(turnId);` 替换为:
+
+```javascript
+    handle.suppressNudge = true; // 本 turn 的通用 nudge 抑制,由 manager 的 rich 完成帧替代
+    const turnId = await session.inject(prompt);
+    handle._spawnTurnId = turnId; // 记录 spawn turn(reap-persist provenance 用,Phase 4)
+```
+
+busy 判别(现状 manager.mjs:718)简化:
+
+```javascript
+      if (handle.session.activeTurnId != null) {
+```
+
+- [ ] **Step 5: 跑测试验证通过 + 跑既有累积器/spawn 测试无回归**
+
+Run:
+```bash
+cd claude-remote-3rd/codex-broker
+node scenarios/accumulator-generalized-contract.mjs
+node scenarios/spawn-accumulator-contract.mjs
+node scenarios/await-contract.mjs
+```
+Expected: 三个都 OK(await-contract 可能需 Phase 4 才全绿——若此处红,记录为 Phase 4 待修,不阻塞本 Phase 提交)。
+
+- [ ] **Step 6: 再生成 + 提交**
+
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
+cd /home/xp/src/neighbors
+git add -- claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/scenarios/accumulator-generalized-contract.mjs plugins/codex-subagent/mcp/handle.mjs plugins/codex-subagent/mcp/manager.mjs
+git diff --cached --name-status
+git commit -m "refactor(codex): generalize accumulator, remove distillTurn triple-switch (anti double-push)"
+```
+
+---
+
+## Phase 3 — 双层 ring filter(handle.mjs)
+
+**目标:** 入口 `ingest_categories`(顺序不变量:只 gate `_push`,排在 gate/lifecycle/累积器之后)、出口 `categories` 裁剪、`push_categories` 独立推送轴。强制核心两层恒通过。
+
+**Files:**
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/handle.mjs`
+- Test: `claude-remote-3rd/codex-broker/scenarios/ring-filter-contract.mjs`(新建)
+
+**Interfaces:**
+- Consumes: `categoryFor`、`CATEGORY`(Phase 1);`suppressNudge`、复位后的累积器(Phase 2)。
+- Produces:
+  - 构造器新增 `ingestCategories: Set<string>|null`(null=全收)、`pushCategories: Set<string>`(默认空)。
+  - `handle.poll(categories)` 与 ring 事件携 `category` 字段。
+  - `_push` 前的入口 gate:`_ingestAllows(category)`。
+  - 出口 gate:`poll(categories)` 用 `_consumeAllows(category, requested)`。
+
+- [ ] **Step 1: 写失败测试 — 双层 filter + 强制核心 + 顺序不变量**
+
+新建 `scenarios/ring-filter-contract.mjs`:
+
+```javascript
+import assert from "node:assert";
+import { McpCodexHandle } from "../src/mcp/handle.mjs";
+import { EVENT, CATEGORY } from "../src/codex/events.mjs";
+
+function fakeSession() {
+  return { threadId: "th1", activeTurnId: null, onEvent: () => () => {}, pinGate() {} };
+}
+function reasoningItem(text) {
+  return { kind: EVENT.ITEM, itemType: "reasoning", category: CATEGORY.REASONING, payload: { summary: [], content: [text] } };
+}
+
+// (A) 入口默认全收:reasoning 进 ring,出口默认 [] 不读出
+{
+  const h = new McpCodexHandle(fakeSession(), { handleId: "c1" });
+  h._onEvent(reasoningItem("thinking..."));
+  h._onEvent({ kind: EVENT.MESSAGE, text: "answer" });
+  const def = h.poll(); // 默认 categories=[]
+  assert.ok(def.some((e) => e.kind === EVENT.MESSAGE), "message 强制读出");
+  assert.ok(!def.some((e) => e.category === CATEGORY.REASONING), "reasoning 默认不读出");
+}
+// (B) 出口开 reasoning 能读到(证明它在 ring 里)
+{
+  const h = new McpCodexHandle(fakeSession(), { handleId: "c2" });
+  h._onEvent(reasoningItem("thinking..."));
+  const out = h.poll(["reasoning"]);
+  assert.ok(out.some((e) => e.category === CATEGORY.REASONING), "开 reasoning 出口即可读");
+}
+// (C) 入口关 reasoning:永不入 ring,出口开也读不到
+{
+  const h = new McpCodexHandle(fakeSession(), { handleId: "c3", ingestCategories: [CATEGORY.MESSAGE] }); // 只收强制核心
+  h._onEvent(reasoningItem("thinking..."));
+  const out = h.poll(["reasoning"]);
+  assert.ok(!out.some((e) => e.category === CATEGORY.REASONING), "入口未纳入则永不可读");
+}
+// (D) 顺序不变量:入口关 lifecycle 时 turnStartedAt 仍更新
+{
+  const h = new McpCodexHandle(fakeSession(), { handleId: "c4", ingestCategories: [CATEGORY.MESSAGE] });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  assert.notEqual(h.turnStartedAt, null, "入口 filter 不得影响 turnStartedAt(watchdog 计时)");
+}
+// (E) error 强制:入口只收 message 也能读到 error
+{
+  const h = new McpCodexHandle(fakeSession(), { handleId: "c5", ingestCategories: [CATEGORY.MESSAGE] });
+  h._onEvent({ kind: EVENT.ERROR, message: "boom" });
+  assert.ok(h.poll([]).some((e) => e.kind === EVENT.ERROR), "error 强制核心恒通过");
+}
+console.log("ring-filter-contract: OK");
+```
+
+- [ ] **Step 2: 跑测试验证失败**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/ring-filter-contract.mjs`
+Expected: FAIL — `poll` 不接受 categories 参数 / 构造器无 `ingestCategories`。
+
+- [ ] **Step 3: 实现 — 入口 gate + category 携带**
+
+在 `src/mcp/handle.mjs`:
+
+1. 构造器解构新增参数并存为 Set:
+
+```javascript
+    this.ingestCategories = ingestCategories == null ? null : new Set(ingestCategories); // null = 全收
+    this.pushCategories = new Set(pushCategories ?? []); // 默认空 = 类别不推
+```
+
+2. 引入强制核心集合与 gate 函数(文件顶部 import `categoryFor, CATEGORY`;加常量):
+
+```javascript
+import { EVENT, CATEGORY, categoryFor } from "../codex/events.mjs";
+const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
+```
+
+3. `_push` 前加入口 gate。修改 `_onEvent` 末尾(现状 handle.mjs:355 `if (!BUFFERED_KINDS.has(event.kind)) return;` 之后、`_push` 之前):
+
+```javascript
+    // 决定是否纳入 ring 的事件类别集合(BUFFERED_KINDS + 富 ITEM)
+    const cat = categoryFor(event);
+    if (event.kind !== EVENT.ITEM && !BUFFERED_KINDS.has(event.kind)) return;
+    if (event.kind === EVENT.ITEM && cat == null) return; // 未分类 item(delta 已在归一化排除)不入 ring
+    // 入口 filter(顺序不变量:此 gate 严格在 gate/lifecycle/累积器之后)
+    if (!this._ingestAllows(cat)) return;
+    this._push({ ...event, category: cat });
+```
+
+> 注意:`_onEvent` 前段的 gate 分支(298-327)、TURN_STARTED/COMPLETED 追踪(331-339)、无条件累积(Phase 2)必须仍在此 gate **之前**,不得移动。
+
+4. 加 gate 方法:
+
+```javascript
+  _ingestAllows(category) {
+    if (category == null) return false;
+    if (FORCED.has(category)) return true;
+    return this.ingestCategories == null || this.ingestCategories.has(category);
+  }
+  _consumeAllows(category, requested) {
+    if (category == null) return false;
+    if (FORCED.has(category)) return true;
+    return requested.has(category);
+  }
+```
+
+5. `poll(categories = [])` 出口裁剪。修改 `poll`(现状 handle.mjs:445+),对 ring 抽出的每个事件按 `_consumeAllows(e.category, new Set(categories))` 过滤(gate 从 gate map 复现的部分不变、恒通过):
+
+```javascript
+  poll(categories = []) {
+    this._touch();
+    const requested = new Set(categories);
+    const out = [];
+    // ... dropped / near-cap 前缀不变 ...
+    for (const e of this.buffer.slice(this.deliveredIndex)) {
+      if (this._consumeAllows(e.category ?? categoryFor(e), requested)) out.push(e);
+    }
+    // ... open gate 从 gate map 复现(恒通过,不受 filter)不变 ...
+  }
+```
+
+- [ ] **Step 4: 跑测试验证通过**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/ring-filter-contract.mjs`
+Expected: `ring-filter-contract: OK`
+
+- [ ] **Step 5: 再生成 + 提交**
+
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
+cd /home/xp/src/neighbors
+git add -- claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/scenarios/ring-filter-contract.mjs plugins/codex-subagent/mcp/handle.mjs
+git diff --cached --name-status
+git commit -m "feat(codex): dual-layer ring filter (ingest/consume) with forced core categories"
+```
+
+---
+
+## Phase 4 — await 泛化 + 防丢边 + filter 参数透传(manager.mjs)
+
+**目标:** `manager.await` 谓词从 `distillTurn` 泛化为「有活跃 turn 就等」;`raceTurnCompletion` 注册后立即复检防丢边(spec §5.2);manager 各方法透传 filter 参数;reap-persist 用 spawn turn 快照。
+
+**Files:**
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/manager.mjs`
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/handle.mjs`(raceTurnCompletion 防丢边)
+- Test: `claude-remote-3rd/codex-broker/scenarios/await-generalized-contract.mjs`(新建)
+
+**Interfaces:**
+- Consumes: 复位后的累积器(Phase 2)、`poll(categories)`(Phase 3)。
+- Produces:
+  - `manager.await(handleId, attachTimeoutMs)` 对任意在飞 turn 阻塞(不再键 distillTurn)。
+  - `raceTurnCompletion(ms)` 注册后立即复检 `activeTurnId == null || lastFinalizedSnapshot`。
+  - `manager.start` 接 `ingest_categories`/`push_categories`/`reap_mode`;`manager.poll(handleId, categories)`;`manager.await(..., categories)`。
+
+- [ ] **Step 1: 写失败测试 — await 等 raw turn + 防丢边**
+
+新建 `scenarios/await-generalized-contract.mjs`:
+
+```javascript
+import assert from "node:assert";
+import { McpCodexHandle } from "../src/mcp/handle.mjs";
+import { EVENT } from "../src/codex/events.mjs";
+
+function fakeSession() {
+  const listeners = new Set();
+  return {
+    threadId: "th1", activeTurnId: null,
+    onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    emit(e) { for (const fn of [...listeners]) fn(e); }, pinGate() {}
+  };
+}
+
+// (A) 防丢边:注册前 turn 已完成(activeTurnId=null + 有 snapshot)→ 立即 completed
+{
+  const s = fakeSession();
+  const h = new McpCodexHandle(s, { handleId: "c1" });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  h._onEvent({ kind: EVENT.MESSAGE, text: "done" });
+  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
+  s.activeTurnId = null; // 已完成
+  const start = Date.now();
+  const r = await h.raceTurnCompletion(5000);
+  assert.equal(r, "completed", "已完成的 turn 必须立即返回,不空等");
+  assert.ok(Date.now() - start < 500, "不得阻塞满窗口");
+}
+
+// (B) 在飞 turn:先阻塞,后完成事件唤醒
+{
+  const s = fakeSession();
+  const h = new McpCodexHandle(s, { handleId: "c2" });
+  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
+  s.activeTurnId = "t1";
+  const p = h.raceTurnCompletion(5000);
+  setTimeout(() => { s.activeTurnId = null; s.emit({ kind: EVENT.TURN_COMPLETED, turnId: "t1" }); h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" }); }, 50);
+  assert.equal(await p, "completed");
+}
+console.log("await-generalized-contract: OK");
+```
+
+- [ ] **Step 2: 跑测试验证失败**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/await-generalized-contract.mjs`
+Expected: FAIL —(A)阻塞满 5s(现状 raceTurnCompletion 注册后不复检 activeTurnId)。
+
+- [ ] **Step 3: 实现 — raceTurnCompletion 防丢边**
+
+在 `src/mcp/handle.mjs` 的 `raceTurnCompletion`(现状 257-285),在 `this._distillRaces.add(race);` 之后、`if (this.openGate) finish("gated");` 之前加立即复检:
+
+```javascript
+      this._distillRaces.add(race);
+      // 防丢边(spec §5.2):监听器注册后 turn 可能已完成 → 立即复检,避免空等满窗口
+      if (this.session.activeTurnId == null || this.lastFinalizedSnapshot) { finish("completed"); return; }
+      if (this.openGate) finish("gated");
+```
+
+- [ ] **Step 4: 实现 — manager.await 泛化谓词**
+
+在 `src/mcp/manager.mjs` 的 `await`(现状 806-838),把 `if (!handle.distillTurn)` 的谓词改为基于活跃 turn:
+
+```javascript
+    // idle(无活跃 turn)-> 立即:有 finalized snapshot 返之,否则 idle
+    if (handle.session.activeTurnId == null) {
+      const snap = handle.lastFinalizedSnapshot;
+      if (snap) {
+        handle.collected = true;
+        return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
+      }
+      return { status: "idle", handle: handleId };
+    }
+    if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
+    const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
+    const done = await handle.raceTurnCompletion(ms);
+    // ... 其余分支不变 ...
+```
+
+- [ ] **Step 5: 实现 — filter 参数透传**
+
+`manager.start`(现状 512-513)把 `ingest_categories`/`push_categories`/`reap_mode` 传入 handle 构造:
+
+```javascript
+    this.handles.set(handleId, new McpCodexHandle(session, {
+      handleId, logger: this.logger, keepAlive: opts.keep_alive === true,
+      reapMode: opts.reap_mode ?? opts.reapMode ?? null,
+      ingestCategories: opts.ingest_categories ?? null,
+      pushCategories: opts.push_categories ?? [],
+      emitPush, pushFn: (p) => this._pushNudge(p), pushBody: opts.push_body ?? this.pushBody,
+      pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (p) => this._pushBody(p)
+    }));
+```
+
+`manager.poll`(675)与 `manager.await`(806)签名加 `categories` 透传给 `handle.poll(categories)`。reap-persist(现状 402)读 `handle._spawnSnapshot ?? handle.lastFinalizedSnapshot`(provenance:spawn turn 完成瞬间快照;在 spawn 完成监听器里 `handle._spawnSnapshot = handle.snapshotOrPartial()`)。
+
+- [ ] **Step 6: 跑测试验证通过 + 既有 await/spawn 回归**
+
+Run:
+```bash
+cd claude-remote-3rd/codex-broker
+node scenarios/await-generalized-contract.mjs
+node scenarios/await-contract.mjs
+node scenarios/spawn-async-contract.mjs
+node scenarios/reclaim-contract.mjs
+```
+Expected: 全 OK。
+
+- [ ] **Step 7: 再生成 + 提交**
+
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
+cd /home/xp/src/neighbors
+git add -- claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/src/mcp/handle.mjs claude-remote-3rd/codex-broker/scenarios/await-generalized-contract.mjs plugins/codex-subagent/mcp/manager.mjs plugins/codex-subagent/mcp/handle.mjs
+git diff --cached --name-status
+git commit -m "feat(codex): generalize await to any turn + miss-the-edge recheck + filter passthrough"
+```
+
+---
+
+## Phase 5 — 工具面两层化 + 改名(tools.mjs + _build-server.mjs)
+
+**目标:** `codexTools` 产出 11 个工具:9 个 `ll_*` 低层(全参数面,含 `ingest_categories`/`push_categories`/`categories`/`reap_mode`)+ `spawn`/`await` 高层裸名(精简参数)。内联 receipt/错误串、instructions 串改名。
+
+**Files:**
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/tools.mjs`
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/_build-server.mjs`(instructions 串)
+- Modify: `claude-remote-3rd/codex-broker/src/mcp/manager.mjs`(内联模型面错误串)
+- Test: `claude-remote-3rd/codex-broker/scenarios/mcp-tools-contract.mjs`(改断言)
+
+**Interfaces:**
+- Consumes: manager 的泛化方法(Phase 4)。
+- Produces: 工具名 `ll_start`/`ll_send`/`ll_poll`/`ll_await`/`ll_answer`/`ll_interrupt`/`ll_stop`/`ll_list`/`ll_resume` + `spawn`/`await`;工具总数 11。
+
+- [ ] **Step 1: 改 mcp-tools-contract 断言 → 11 工具 + 新名单(失败测试)**
+
+在 `scenarios/mcp-tools-contract.mjs`(现状断言「10 tools registered」、旧名单),改为:
+
+```javascript
+const EXPECTED = ["await","ll_answer","ll_await","ll_interrupt","ll_list","ll_poll","ll_resume","ll_send","ll_start","ll_stop","spawn"];
+assert.equal(toolNames.length, 11, "11 tools (9 ll_* + spawn + await)");
+assert.deepEqual(toolNames.slice().sort(), EXPECTED);
+```
+
+- [ ] **Step 2: 跑验证失败**
+
+Run: `cd claude-remote-3rd/codex-broker && node scenarios/mcp-tools-contract.mjs`
+Expected: FAIL — 仍是旧 10 个 `codex_*` 名。
+
+- [ ] **Step 3: 实现 — tools.mjs 两层定义**
+
+重写 `src/mcp/tools.mjs` 的 `codexTools`:低层 9 个函数改名 `ll_*` 并给 `ll_start`/`ll_resume` 加 `ingest_categories`(数组)、`push_categories`(数组)、`reap_mode`(enum);给 `ll_poll`/`ll_await` 加 `categories`(数组)。高层:
+
+```javascript
+    {
+      name: "spawn",
+      description: "异步委派一个 codex turn,立即返回 handle(不阻塞)。默认只回结论(message)+ 门(gate)+ 错误(error);过程信号(reasoning/command/file-change/mcp-tool/plan/lifecycle)默认不读,传 categories 深挖。撞审批门 PIN 并 surface,绝不 auto-decline。用 await(handle) 收结论。",
+      params: {
+        prompt: STR("任务/指令。", { required: true }),
+        handle: STR("在已有 idle handle 上跑续期 turn。"),
+        keep_alive: BOOL("完成后保活(until-stop);默认 false=完成即回收。"),
+        label: STR("durable 标签(reap 后可 resume)。"),
+        timeout_ms: NUM("后台 turn 硬上限 / app-server 死亡兜底(默认 600000)。"),
+        categories: STR_ARRAY("出口读取的可选类别(替换非叠加;默认仅 message+gate+error)。"),
+        cwd: STR("工作目录。"), model: STR("模型覆盖。"),
+        sandbox: STR("sandbox 模式。", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
+        approval_policy: STR("审批策略(自治非交互用 never)。"),
+        base_instructions: STR("替换 codex 系统提示。"),
+        developer_instructions: STR("追加 developer 指令。"),
+        personality: STR("人格预设。", { enumValues: ["none", "friendly", "pragmatic"] }),
+        config: OBJ("codex 配置覆盖。")
+      },
+      handler: async (a = {}) => { /* manager.spawn(a),内部置 reap_mode/push,receipt 用 spawn/await 命名 */ }
+    },
+    {
+      name: "await",
+      description: "阻塞至多 attach_timeout_ms 收取一个 handle 在飞 turn 的结论(TaskOutput 对等)。对任意在飞 turn 有效(不限 spawn)。idle 即返(有快照返快照,否则 idle);撞 pinned gate 返 gated。",
+      params: {
+        handle: STR("handle。", { required: true }),
+        attach_timeout_ms: NUM("最长阻塞 ms(默认 30000)。"),
+        categories: STR_ARRAY("出口读取的可选类别(替换非叠加)。")
+      },
+      handler: async (a = {}) => { /* manager.await(a.handle, a.attach_timeout_ms, a.categories) */ }
+    }
+```
+
+顶部加数组描述符 helper:
+
+```javascript
+const STR_ARRAY = (description) => ({ type: "array", items: "string", required: false, description });
+```
+
+并在 `_build-server.mjs` 的 `paramsToZodShape` 支持 `type:"array"`:
+
+```javascript
+    } else if (spec.type === "array") {
+      field = z.array(z.string());
+```
+
+所有 handler 的 receipt 文案(`Drive it with codex_send/codex_poll` → `ll_send/ll_poll`;`codex_await` → `await`)与 `manager.mjs` 内联错误串(466/504/719/809:`codex_start`→`ll_start`、`codex_spawn`→`spawn`、`codex_resume`→`ll_resume`、`codex_await`→`await`)全部改名。
+
+- [ ] **Step 4: 改 _build-server.mjs instructions 串**
+
+把 instructions(现状 _build-server.mjs 内)整段旧工具名叙述改写为两层描述(low `ll_*` 原语 + high `spawn`/`await`),含类别 filter 说明。
+
+- [ ] **Step 5: 跑验证通过**
+
+Run:
+```bash
+cd claude-remote-3rd/codex-broker
+node scenarios/mcp-tools-contract.mjs
+node scenarios/mcp-server-smoke.mjs
+```
+Expected: 全 OK(mcp-server-smoke 的计数断言若仍写 10,一并改 11)。
+
+- [ ] **Step 6: 再生成 + 提交**
+
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs
+cd /home/xp/src/neighbors
+git add -- claude-remote-3rd/codex-broker/src/mcp/tools.mjs claude-remote-3rd/codex-broker/src/mcp/_build-server.mjs claude-remote-3rd/codex-broker/src/mcp/manager.mjs claude-remote-3rd/codex-broker/scenarios/mcp-tools-contract.mjs claude-remote-3rd/codex-broker/scenarios/mcp-server-smoke.mjs plugins/codex-subagent/mcp/tools.mjs plugins/codex-subagent/mcp/_build-server.mjs plugins/codex-subagent/mcp/manager.mjs
+git diff --cached --name-status
+git commit -m "feat(codex): two-layer tool surface (ll_* primitives + spawn/await), rename all tools"
+```
+
+---
+
+## Phase 6 — 全仓 sweep + 断言/文档更新(收尾)
+
+**目标:** 消除所有旧 `codex_*` 工具名残留(用户面、测试断言、活文档),确保 boot-smoke 与 drift-guard 全绿。
+
+**Files:**（非源码,逐项 sweep)
+- `plugins/codex-subagent/test-selfcheck.mjs`(名单 + 计数)
+- `plugins/codex-subagent/.claude-plugin/plugin.json`、仓库根 `.claude-plugin/marketplace.json`
+- 活文档:plugin `docs/{ARCHITECTURE,README,ROADMAP,BACKLOG,CHANGELOG}.md`、`agents/codex-driver.md`、`skills/driving-codex-subagent/SKILL.md`
+- broker 活文档:`claude-remote-3rd/{CHANGELOG,ROADMAP}.md`、`codex-broker/README.md`、`docs/decisions/2026-07-04-codex-mcp-face.md`
+
+- [ ] **Step 1: 全类型 sweep 找残留(用 rg -uu,不用仓库 grep 包装)**
+
+Run:
+```bash
+cd /home/xp/src/neighbors
+rg -uu -n 'codex_(start|send|poll|answer|interrupt|stop|list|resume|spawn|await)' \
+  plugins/codex-subagent claude-remote-3rd --glob '!**/node_modules/**' --glob '!**/.git/**' | grep -v '\.output'
+```
+Expected: 列出所有残留 hit;逐一 triage(代码断言/用户面/活文档 → 改;历史 spec/plan/archive → 判定加注解或跳过)。
+
+- [ ] **Step 2: 改 plugin test-selfcheck 名单 + 计数**
+
+`plugins/codex-subagent/test-selfcheck.mjs:56-61`:`"10-tool registration"` → `"11-tool"`;断言串改为 Phase 5 Step 1 的 `EXPECTED` 排序名单;所有 `10` 计数 → `11`。
+
+- [ ] **Step 3: 改 plugin.json / marketplace.json 用户面描述**
+
+把 description、userConfig 描述里的 `codex_start`/`codex_stop`/`codex_spawn` 等改为 `ll_start`/`ll_stop`/`spawn`。
+
+- [ ] **Step 4: 更新活文档(含 await 语义变更叙述)**
+
+ARCHITECTURE §3 工具表、README、CHANGELOG(记本次破坏性重构)、ROADMAP(标记里程碑达成)、`codex-driver.md`/`SKILL.md`(改名 + 「await 现在收任意 turn 结论、不再只收 spawn」的叙述)、ADR-034 加 dated 注解指向本 spec。
+
+- [ ] **Step 5: 跑两个 test-selfcheck 全绿(drift-guard + boot-smoke)**
+
+Run:
+```bash
+cd /home/xp/src/neighbors/plugins/codex-subagent && bun test-selfcheck.mjs
+cd /home/xp/src/neighbors/claude-remote-3rd/codex-broker && bun test-selfcheck.mjs
+```
+Expected: 两个全绿(drift-guard vendored ≡ source;boot-smoke 11 工具名单)。
+
+- [ ] **Step 6: 再 sweep 一次确认零残留(排除历史文档)**
+
+Run:
+```bash
+cd /home/xp/src/neighbors
+rg -uu -n 'codex_(start|send|poll|answer|interrupt|stop|list|resume|spawn|await)' \
+  plugins/codex-subagent/{mcp,codex,agents,skills,test-selfcheck.mjs,.claude-plugin} \
+  claude-remote-3rd/codex-broker/src claude-remote-3rd/codex-broker/scenarios | grep -v '\.output'
+```
+Expected: 空(源码/测试/工具面零残留;历史 spec/plan 的引用已在 Step 1 判定)。
+
+- [ ] **Step 7: 提交收尾**
+
+```bash
+cd /home/xp/src/neighbors
+git add -- plugins/codex-subagent/test-selfcheck.mjs plugins/codex-subagent/.claude-plugin/plugin.json .claude-plugin/marketplace.json plugins/codex-subagent/docs plugins/codex-subagent/agents plugins/codex-subagent/skills claude-remote-3rd/CHANGELOG.md claude-remote-3rd/ROADMAP.md claude-remote-3rd/codex-broker/README.md claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md
+git diff --cached --name-status
+git commit -m "chore(codex): sweep tool renames across tests, user-facing config, live docs"
+```
+
+---
+
+## 收尾(实施完成后)
+
+- **合并态评审(review-merged-state)**:派 subagent 扫集成缺陷——归一化↔ring↔poll↔tools 全链路 category 一致性、spawn=糖 等价性、双层 filter 默认值端到端。
+- **billed 真机验收(§9)**:真 codex 下富类别 payload 形态(reasoning summary/content、fileChange changes[]、command 串)与两层工具 wire 名。已预授权直接跑。
+- **活文档同步**:ARCHITECTURE/README/CHANGELOG/ROADMAP(§sync-live-docs)。
+- **记忆更新**:MEMORY.md 若有 codex 工具名指针,同步改名。
