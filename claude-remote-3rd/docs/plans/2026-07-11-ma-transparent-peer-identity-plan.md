@@ -8,7 +8,18 @@
 
 **Tech Stack:** TypeScript (ma-api, Bun runtime + `bun test`), `.mjs` (rc-bridge, ccr-ingress), `@modelcontextprotocol/sdk`, Bun.serve.
 
-**Spec:** [`../specs/2026-07-11-ma-transparent-peer-identity.md`](../specs/2026-07-11-ma-transparent-peer-identity.md) (Draft, two adversarial reviews consensus-passed).
+**Spec:** [`../specs/2026-07-11-ma-transparent-peer-identity.md`](../specs/2026-07-11-ma-transparent-peer-identity.md) (Accepted ✓ implemented) · **Decision:** [ADR-040](../decisions/2026-07-11-ma-transparent-peer-identity.md).
+
+## Implementation status (2026-07-11)
+
+**Landed A1–F1** (`e2ffc8b..1b00dda`): A1 resolveCaller+runtimeOf+status gate · A2 credential token→ma id + reawaken no-remint · A3 cloud worker-caller test migration (seedWorker + X-MA-Peer-Session) · B1 loopback gate exemption · C1 bridge cross-repo callbackCapable · D1 delete secret face + retire MA_MCP_SPAWN_DEPTH · E1 honest-posture white-box tests · F1 ADR-040 + supersede notes + README. Green: ma-api 434 + 5 posture, rc-bridge 45, ccr-ingress 8. **Pending: G1** (billed real-`claude` acceptance + custom-header `${MA_MCP_SESSION}` interpolation probe).
+
+**Deviations from the plan-as-written (all forced by seam locality; recorded per sync-plan-with-impl):**
+- The ma-api-side bridge payload (`routes/server.ts:1089` + `BridgeWorkIdentity`) was done in **A2**, not C1 — it lives in the same `createSessionInternal` function as the cloud var rename, so it had to move together. C1 did rc-bridge + ccr-ingress + `IDENTITY_FIELDS` + all bridge tests.
+- The 3 fixtures (`fake-claude-env`, `fake-claude-argv-env`, `fake-claude-resume-miss-argv-env`) were migrated in **A2**, not A3 — A2's session/injection tests depend on them echoing `MA_MCP_SESSION`.
+- `MA_MCP_SPAWN_DEPTH` removal went further than the plan's env-only note: the now-dead `spawnDepth` Session opt + its full threading were removed in **D1** (long-term-wins, no dead code).
+- **§3.6 reserved no-op authz seam NOT implemented as code** — per §3.6's anti-dead-code clause, a thin always-pass seam would be dead weight today; kept as a pure doc reservation of the `X-MA-Peer-Authz` header name (ADR-040 + spec §3.6). A future authz layer adds it then. (Surfaced, not silently dropped.)
+- The billed-live files' `$0` (non-billed) dry-run arms were migrated alongside their phase's code (C1/D1); the billed arms are G1.
 
 ## Global Constraints
 
