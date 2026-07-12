@@ -88,9 +88,11 @@ export function versionFromReader(reader) {
   return null
 }
 
-// quickProbe(binary, feature) → { status, version }。**只读快速探测**（mmap 主 + pread 回落，尾部开窗）：
-// 不全量读入/解码整块 240MB，用于 --check / 批量探测的性能路径（vs 完整 classify 的 ~95× 提速、内存几十 MB
-// 而非 GB）。不细分 mixed 的字节级细节；要逐项明细走 runPatchCheck（完整 classify）。
+// quickProbe(binary, feature) → { status, version }。**快速只读探测**（mmap 主 + pread 回落，尾部开窗）：
+// 只触碰 bundle 尾部几个百分点、不全量读入/解码整块 240MB。这是 --check 的两条只读路径之一（快速 vs 全面）：
+// 快速路径只出 status/version（内存几十 MB、批量 7 个 ~0.2s）；全面路径（runPatchCheck full=true，完整
+// classify）额外给逐项字节明细（每个子锚点 clean/patched 计数），代价是全读全解码。二者判级结果一致，
+// 差别在信息量而非仅速度。要逐项明细走全面路径。
 export function quickProbe(binary, feature) {
   const f = FEATURES[feature]
   if (!f) throw new Error(`unknown feature '${feature}' (use: ${featureNames().join('|')})`)
@@ -141,8 +143,9 @@ function maybeResignMacos(binary, log) {
 }
 
 // ── 命令：check ──
-// 默认走**快速只读探测**（quickProbe：mmap 尾部开窗，内存几十 MB、~95× 快）；full=true 走完整 classify
-// （全读+逐项字节明细）。批量 --check 场景默认快路径，避免早期「全读全解码 7×240MB → 6.6s / 2.4GB」的退化。
+// --check 有两条只读路径：**快速**（默认，quickProbe：mmap 尾部开窗，只出 status/version，内存几十 MB）
+// 与**全面**（full=true，完整 classify：全读+全量解码，额外给每个子锚点的逐项字节明细）。两者判级一致，
+// 差别在信息量。快速路径避免早期「全读全解码 7×240MB → ~6s / GB 级内存」的批量探测退化。
 export function runPatchCheck({ binary, feature, log = console.error, full = false } = {}) {
   const f = FEATURES[feature]
   if (!f) throw new Error(`unknown feature '${feature}' (use: ${featureNames().join('|')})`)

@@ -40,8 +40,8 @@
 ```bash
 unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件
 ```bash
-unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件（快速只读探测）
-unbun cc patch channels --check --full   # 逐项字节明细（全读+完整 classify，慢但详尽）
+unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件（快速路径）
+unbun cc patch channels --check --full   # 全面路径：逐项子锚点字节明细（全读+完整 classify）
 unbun cc patch channels                   # 就地打补丁（自动 .bak）
 unbun cc patch channels --revert          # 从 .bak 整文件恢复
 unbun cc patch agent-model /path/claude   # 对指定二进制打 agent-model 补丁
@@ -49,7 +49,7 @@ unbun cc patch agent-model /path/claude   # 对指定二进制打 agent-model �
 
 注意：同一二进制两特性可叠加；但 `channels --revert`（整文件恢复 `.bak`）会连带抹掉同一二进制上的 `agent-model` 补丁，而 `agent-model --revert` 只动自己的位点。
 
-**`--check` 性能**：默认走**快速只读探测**（mmap 尾部开窗判级 + 版本抽取，只触碰 bundle 尾部几个百分点，**不全量读入/解码 240MB**），批量探测 7 个二进制 ~0.2s、内存几十 MB；对照全读+完整 classify 的 ~6s / GB 级（~95× 提速，移植自原 channels-patch 的 `quick_status`）。要逐项字节级明细用 `--full`。
+**`--check` 的两条只读路径**：默认**快速路径**（mmap 尾部开窗判级 + 版本抽取，只触碰 bundle 尾部几个百分点，**不全量读入/解码 240MB**），批量探测 7 个二进制 ~0.2s、内存几十 MB；**全面路径**（`--full`）额外给每个子锚点的逐项字节明细（feature flag / bun / cap-strip 各自 clean/patched 计数），代价是全读+全量解码（批量 ~6s / GB 级内存）。两条路径的判级结果一致，差别在信息量而非仅速度；快速判级移植自原 channels-patch 的 `quick_status`。
 
 ## 快速上手
 

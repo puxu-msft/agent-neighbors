@@ -46,9 +46,9 @@ const REGISTER_RETURN_BYTES = Buffer.from(REGISTER_RETURN, 'latin1')
 
 // quickStatusChannels(buf) → 'clean'|'patched'|'unsupported'。**只读快速判级**：镜像 Python quick_status。
 // 决策函数在 SEA 二进制尾部（bundle），从尾 lastIndexOf 找 register，仅在其 ±DECISION_WINDOW 开一个小
-// 窗解码后跑既有文本判定器 → **不全量 toString 240MB**（那正是 --check 慢 100× / 吃 2.4GB 的根因）。
+// 窗解码后跑既有文本判定器 → **不全量 toString 240MB**（全量解码正是 --check 全面路径吃 GB 级内存的根因）。
 // 逐处回退：找到的若是无关 register（窗内无决策体），继续往更靠前找，与 classifyChannels 同等鲁棒。
-// 不细分 mixed（部分字节补丁的边角）：以决策体状态为准，要逐项细节走完整 classifyChannels。
+// 不细分 mixed（部分字节补丁的边角）：以决策体状态为准，要逐项字节明细走全面路径 classifyChannels。
 export function quickStatusChannels(buf) {
   let end = buf.length
   while (true) {
