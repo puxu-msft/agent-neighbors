@@ -25,13 +25,14 @@
 
 ## 范围
 
-### 三支柱能力（呈现透镜，非架构边界）
+### 四支柱能力（呈现透镜，非架构边界）
 
 1. **静态提取**（不跑目标 binary）：在 `.bun` 段内定位并切 app CJS bundle、美化、按模块拆分、静态解析 module-graph 提取内嵌资产。
 2. **静态分析**：二进制体积/布局分解；两版之间归一改名后的结构 diff。
-3. **运行时内省**（Claude 专用，只读）：用等长 loader-hook 把只读探针注入 binary 的**副本**，在真实 Bun 运行时里观测运行时地面真相（`Bun.embeddedFiles`、require 加载图、求值后真值），观测完即退出。**只观测，不修改行为**——行为修改仍归 `tools/channels-patch/`。
+3. **运行时内省**（Claude 专用，只读）：用等长 loader-hook 把只读探针注入 binary 的**副本**，在真实 Bun 运行时里观测运行时地面真相（`Bun.embeddedFiles`、require 加载图、求值后真值），观测完即退出。此支柱**只观测、不修改行为**。
+4. **就地功能补丁**（Claude 专用，可写）：`cc patch <feature>` 对 live 二进制做原地等长/backup-revert 字节补丁（`channels` 启用 `--channels`、`agent-model` 放开 Agent model 枚举），吸收自原 `channels-patch` / `agent-patch` 两个 Python 工具（JS 重写、纳入 `bun test`）。这是唯一会改写行为的支柱，与只读探针严格分离。
 
-> 真正的架构关注点分离是 **static（不跑目标）vs runtime（跑副本）** 二分；上述三支柱只是叙述分类。
+> 真正的架构关注点分离是 **static（不跑目标）vs runtime（跑副本 / 只读探针）vs mutate（就地改写 live）** 三分；上述四支柱只是叙述分类。写路径（`cc patch`）与只读路径严格隔离。
 
 ### 通用 vs Claude 专用
 
@@ -39,7 +40,6 @@
 
 ### 不做（Out of Scope）
 
-- **行为修改 / 功能注入**——归 `tools/channels-patch/`。本工具 loader-hook 只承载只读探针。
 - **源码保护/加密**——`exp` 已证 `--bytecode` 不能剥离源码（结论存档，不做命令）。
 - **保证还原原始源码树**：拆分树命名以**合成 ID（序号 + 动态识别的 minified 句柄）**为主。真名还原是 best-effort——**但不在此刻武断否定**：Phase 0 要先真解 `$bunfs/root/sourcemap.json`（确认它是否 `SourceMapTooLarge` 空桩）再定论，不凭陈旧证据提前砍能力。
 

@@ -43,7 +43,7 @@
 对 Claude Code 内部机制的逆向研究、概念验证与工具化。结论沉淀在各自的 `FINDINGS.md` / `findings/` 或 README，可复用工具收进 `tools/`。
 
 - **[`exp/`](exp/)** — 一批聚焦 PoC / 逆向：如 [cc-internals](exp/cc-internals/)（Claude Code internals 逆向）、[notify-mechanism](exp/notify-mechanism/)、[mcp-shared-instance-probe](exp/mcp-shared-instance-probe/)、[teleport](exp/teleport/)、[channel-dedup-poc](exp/channel-dedup-poc/)、[bun-native-redis](exp/bun-native-redis/)、[patch-the-claude-binary](exp/patch-the-claude-binary/) 等。原始二进制提取片段（Anthropic 专有）仅本地、不入库（有的目录点进去只见 `.gitignore`），入库的是分析结论（各目录的 `FINDINGS.md` / `findings/` / README）与可复现脚本。
-- **[`tools/`](tools/)** — 打磨成型的工具：[unbun](tools/unbun/)（`bun build --compile` 单文件产物的静态提取 / 分析 + 运行时内省）、[channels-patch](tools/channels-patch/)。
+- **[`tools/`](tools/)** — 打磨成型的工具：[unbun](tools/unbun/)（`bun build --compile` 单文件产物的静态提取 / 分析 + 运行时内省 + 就地功能补丁 `cc patch`）。原 `channels-patch` / `agent-patch` 两个 Python 补丁工具的能力已全面吸收进 unbun 的 `cc patch <feature>`（JS 重写、纳入 `bun test`）；原始 Python 工具已移出仓库、留存于 `~/.claude/scripts/channels-patch/` 作 provenance 对照。
 - **[`refs/`](refs/)** — 逆向 / 对照用的参考资料与外部快照（多为本地专有物，不入库）。
 
 ## 支柱三 · 私有云子项目

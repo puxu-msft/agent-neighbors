@@ -68,7 +68,7 @@ flowchart TD
 
 ## 安全边界
 
-- **static vs runtime 二分**是真正的架构关注点分离：`extract`/`assets`/`split`/`layout`/`diff` 纯读、绝不执行目标；`cc` 只对副本打桩 + 跑，对 live 二进制只读（`readFileSync` 读、临时副本写、跑完删）。
+- **static vs runtime vs mutate 三分**是真正的架构关注点分离：`extract`/`assets`/`split`/`layout`/`diff` 纯读、绝不执行目标；`cc run`/`introspect`/`patch-loader-hook` 只对副本打桩 + 跑，对 live 二进制只读（`readFileSync` 读、临时副本写、跑完删）；唯有 `cc patch <feature>` 会**写 live 二进制**，走独立的备份（`.bak`）+ revert 路径、原地等长/整文件恢复，破坏性写默认要二次确认、拒绝静默批量。
 - **无 shell 拼接**：`strings`（extract）、`bun build`（rebuild）、spawn 副本（cc）全走 `execFileSync`/`spawnSync` 数组参数，路径含 `$(...)` / 反引号 / `$VAR` 也不被求值。
-- **行为修改不在本工具范围**：loader-hook 只承载只读探针，功能注入归 `tools/channels-patch/`。
+- **行为修改归 `cc patch` 一处**（吸收自原 `channels-patch` / `agent-patch`）：loader-hook 只承载只读探针，功能注入全部经 `cc patch <feature>`、与只读探针隔离。
 </content>

@@ -1,7 +1,7 @@
 // lib/patch-channels.mjs — 让新版 Claude Code 的 `--channels` 在无需 claude.ai OAuth、不受
 // provider/allowlist 限制下也能启用（plugin: 与 server: 两种通道都生效）。
 //
-// 吸收自 tools/channels-patch/patch.py（JS 重写、纳入 bun test）。补丁集（全部原地等长替换、TOC-safe）：
+// 吸收自 ~/.claude/scripts/channels-patch/patch.py（JS 重写、纳入 bun test；原在 tools/channels-patch/，已移出仓库）。补丁集（全部原地等长替换、TOC-safe）：
 //   1) 决策函数塌缩：保留最前的 capability 检查，把函数体后半段塌成 `return{action:"register"}`，
 //      空格填充回原长 → 一次绕过 provider/disabled/policy/session/marketplace/allowlist。
 //   2) feature flag  `tengu_harbor",!1` → `!0`               （必须：防能力被提前剥离）

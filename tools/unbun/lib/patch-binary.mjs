@@ -1,6 +1,7 @@
 // lib/patch-binary.mjs — `cc patch <feature>` 的文件级编排：备份 / 原子写 / macOS 重签名 / 就地补丁 / revert。
 //
-// 吸收自 tools/channels-patch/patch.py + ~/.claude/scripts/agent-patch/patch.py（JS 重写）。两个纯字节
+// 吸收自 ~/.claude/scripts/channels-patch/patch.py + ~/.claude/scripts/agent-patch/patch.py（JS 重写；
+// 原 channels-patch 曾在 tools/channels-patch/，已移出仓库）。两个纯字节
 // 变换模块（patch-channels / patch-agent-model）只收 buf 出 buf；本模块负责真正读写 live 二进制、备份、
 // 原子替换、macOS ad-hoc 重签名。**就地改写 live claude**（配 .bak 备份 + revert），这是补丁的核心价值。
 //

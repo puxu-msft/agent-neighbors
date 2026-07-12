@@ -30,7 +30,7 @@
 
 ### `cc patch <feature>` — 就地功能补丁
 
-不同于只读的 `cc run/introspect`（对 live 只读、只打副本），`cc patch` **直接改写 live 二进制**（这是补丁的核心价值），所有改动都是**原地等长替换**（TOC-safe，size 分毫不变）。吸收自原 `~/.claude/scripts/agent-patch/` 与 `tools/channels-patch/` 两个 Python 工具，JS 重写并纳入 `bun test`。
+不同于只读的 `cc run/introspect`（对 live 只读、只打副本），`cc patch` **直接改写 live 二进制**（这是补丁的核心价值），所有改动都是**原地等长替换**（TOC-safe，size 分毫不变）。吸收自原 `~/.claude/scripts/agent-patch/` 与 `~/.claude/scripts/channels-patch/`（原在 `tools/channels-patch/`，已移出仓库）两个 Python 工具，JS 重写并纳入 `bun test`。
 
 | feature | 作用 | 备份 / revert 语义 |
 |---|---|---|
