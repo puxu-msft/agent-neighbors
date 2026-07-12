@@ -54,12 +54,13 @@ send   == ll_send + ll_answer + ll_interrupt          (统一输入,按参数分
 poll   == ll_recv_mode(pull + 按需设 categories) + ll_poll(按当前规则拉一次)
 recv   == ll_recv_mode(push + 按需设 categories) + ll_status(状态快照)
 stop   == ll_stop
-resume == ll_resume
+resume == ll_resume + ll_recv_mode(push=true, categories=控制面默认)   (高层 resume 续聊默认进 push,与 spawn 一致)
 ```
 
 - **`spawn`**:起会话的高层入口。开 handle + 立即进 push 模式 + 一组最佳默认过滤(见 §5),可选首轮 `prompt`。对比裸 `ll_open`(默认 pull、全手动)。
 - **`send`**:统一输入通道(§6)。
 - **`poll`**:进 pull 模式(停推)+ 拉一次。`recv`:进 push 模式(开推)+ 回状态快照。两者对称——都先 `ll_recv_mode` 切模式(方向相反),再接一个「回什么」的原语(poll 接 `ll_poll` 回事件 / recv 接 `ll_status` 回状态)。
+- **`resume`(GPT MAJOR-4 修正)**:高层 `resume` 是「续聊」意图,应与 `spawn` 一致默认进 push 模式(`ll_resume + ll_recv_mode(push=true)`),而非裸 `ll_resume` 的 pull 默认。这样「高层 resume 续聊」的 push 行为与 spawn 一致,不因低层默认漂移。低层 `ll_resume` 保持 pull 默认(全手动)。
 - `ll_await` **无高层裸名**——低层原语直接服务高级开发者 / 收不到 push 的场景(但 subagent 推荐用 `poll`)。低层不必都有高层映射。
 
 ### 3.3 工具总数
@@ -110,7 +111,7 @@ resume == ll_resume
 
 > **MAJOR-B 裁决(去重 seam,采纳评审):** ring 写入**无条件**(subagent 命脉,绝不 gate)。去重用**消费者作用域**的 `pushedFullSeqs` 先例(handle.mjs:102/386-388/498),**不用**生产者侧 `_pushedCompletions`——后者若 gate 掉 ring 写入,收不到 push 的 subagent 又被剥夺 ring 帧 = 能力真空复活。做法:completion 无条件写 ring;内联 driver 既收 push 又 poll 时,`poll` 按 `pushedFullSeqs` 式机制跳过已 push 的 completion seq(避免内联者重复呈现)。
 
-> **MINOR(实施须落点):** ① 完成帧是 spawn 私有 listener 合成的(manager.mjs:763-771),不走 `categoryFor`——写 ring 时**手工打 `category:"completion"` 标签**。② 完成帧**仅 spawn 发起的 turn**才生成;走 `ll_open + ll_send` 的 **raw 交互驱动**没有完成帧写 ring → 其折叠结论无 poll 通道(subagent 靠 `poll(["text"])` 逐条拉,自己判尾)。别让读者误以为所有 subagent 路径都能 poll 到完成帧。
+> **实施须落点(修正 B-3:所有 turn 都产 completion):** ① 完成帧写 ring 时不走 `categoryFor`,须**手工打 `category:"completion"` 标签**。② **完成帧对每个 turn 完成都生成、写 ring**(不再只 spawn)——现状是 spawn 私有 listener 合成(manager.mjs:763-771),须**下沉到通用 `TURN_COMPLETED` 路径**:任何 turn(spawn 或 `ll_open+ll_send` raw 交互)完成时都合成完成帧(结论=text 尾部)写 ring。这样高层 `open/resume + send + poll` 默认就能拿到本轮 completion(它是强制核心恒过,不依赖开 text),消除 GPT B-3「turn completed 但无内容」。spawn 的完成帧 push 仍额外发(内联直驱实时收);raw turn 只写 ring 不 push(除非 recv 开了 push)。
 
 ### 4.3 删除 `push_filter`
 
@@ -126,9 +127,11 @@ resume == ll_resume
 - 默认(未经 `ll_recv_mode` 设过):强制核心 + 控制面 lifecycle(即 message+completion+gate+error+lifecycle),富内容(text/reasoning/…)不收。
 - `ll_open` 可用 `ingest_categories` 限制**入口**(什么写进 ring);`ll_recv_mode` 的 `categories` 控**出口**(pull/push 读什么)。入口默认全收(richest-context-flow),出口默认核心+lifecycle。
 
-**游标语义(MAJOR-1 修正):** 过滤从 per-call 参数变为 handle 持久状态后,**出口 filter 跳过的事件不推进 `deliveredSeq`**(改变现状「跳过也推进」的取舍)。理由:持久过滤下,若设窄 categories(如只 message)后游标一路跳过 text/reasoning,ring 里的富内容将**永久不可回溯**——richest-context-flow 反面。改为:只有**实际读出**的事件推进游标;被出口 filter 跳过的留在 ring,后续 `ll_recv_mode` 放宽 categories 后仍可 `ll_poll` 读回。(等价于隐式 per-category 游标:游标 = 已交付的最高 seq,未交付类别不受影响。)
+**游标语义(GPT 评审 B-1 修正,改回即时视图):** 单一 `deliveredSeq` 游标(handle.mjs:160/509)**无法**实现「跳过不推进、后续可回溯」——跳过的早 seq 与读出的晚 seq 之间,单游标必二选一(丢内容 or 重复交付)。真要「跳过可读回」需 per-category 游标数据结构,复杂度不值。**定为即时视图:出口 filter 跳过的事件照常推进游标、不可回溯**(与两层化现状一致)。含义:若 `ll_recv_mode` 设窄 categories(如只 message),期间 ring 里的 text/reasoning 被游标越过、后续放宽也读不回。想深挖富内容须**先**设好 categories 再 poll(别先窄后宽期待回溯)。这是有意的简单性取舍——ring 有 `MAX_BUFFERED` 上限本就不保证无限回溯,即时视图与之一致。
 
-**切模式时序(MAJOR-2 修正):** `ll_recv_mode` 切 pull↔push **只影响之后的交付,不重放已缓冲事件**。切 push 时:ring 中此前未经 poll 拉走的缓冲事件**不补推**(它们仍在 ring,可 poll 拉);push 只推切换后新产生的事件。切 pull 时:停止推送,后续 `ll_poll` 从 `deliveredSeq` 拉(含切换前未推/未拉的)。即:ring 是单一真源,pull/push 是两个读视图,切换不搬运已缓冲数据、不丢不重。
+**切模式时序(MAJOR-2):** `ll_recv_mode` 切 pull↔push **只影响之后的交付,不重放已缓冲事件**。切 push 时:ring 中此前未 poll 拉走的缓冲事件**不补推**(仍在 ring,可 poll 拉);push 只推切换后新产生的。切 pull 时:停推,后续 `ll_poll` 从 `deliveredSeq` 拉。即:ring 单一真源,pull/push 是两个读视图,切换不搬运已缓冲数据。
+
+**多消费者 / handle 共享(GPT 评审 B-2 修正):** `categories`/mode 是 handle 级共享状态,但 **handle 靠持有 id 访问(谁 open 谁拿 id),默认不跨角色共享**:主会话 `ll_open` 拿到的 `codex_N` 在主会话手里;subagent 除非主会话**显式传** id 给它,否则不知此 id、驱动不了;subagent 自己 `ll_open`/`spawn` 拿各自的 handle。故**默认无互踩**——每个角色各驱各的 handle,`poll` 切 mode 只影响自己的 handle。跨会话更是物理隔离(各自独立 server 进程 + handle Map,consumer 天然按 `CLAUDE_CODE_SESSION_ID` 分)。**唯一可能互踩**:主会话**故意**把 handle id 交给 subagent 共驱(codex-driver 面)——此时 subagent 的 `poll`(切 pull)会关掉顶层 driver 依赖的 push。这是显式协作场景,靠**纪律 + 工具描述警告**协调:`poll`/`ll_poll` 描述须标「切 pull 会停推、影响共享此 handle 的其他角色」;共享 handle 时,依赖 push 的顶层 driver 与用 poll 的 subagent 需约定谁管 mode。不引入 consumer_id 机制(codex-subagent 进程内无法自动区分同会话主 vs subagent,显式传 id 成本不划算;而真实互踩只在故意共享的小众场景)。
 
 ### 4.6 呈现层格式(结构化块)
 
@@ -167,9 +170,9 @@ pull/push 交付的输出**呈现为带归属的结构化块**(不是扁平文�
 
 直觉:「委派一个活,它主动喊话 / 门 / 错误 / turn 进展 / 最终结论都实时推给我,干活细节(text/命令/推理)不吵我、想看再 poll」。
 
-## 6. `send` 统一输入(按参数隐式分派)
+## 6. `send` 统一输入(按参数分派,互斥)
 
-`send({ handle, ... })` 按参数分派,优先级 `interrupt` > `gate_id`答门 > `text`注入:
+`send({ handle, ... })` 按**互斥**的意图参数分派——**恰好一个**意图参数,否则报错(GPT 评审 MAJOR-3:删除自相矛盾的「优先级」说法,统一为互斥校验,不猜):
 
 ```
 send({handle, text})                        → 注入/steer(ll_send)
@@ -177,8 +180,8 @@ send({handle, gate_id, decision, input?})   → 答门(ll_answer)
 send({handle, interrupt:true})              → 打断(ll_interrupt)
 ```
 
-- **空调用报错**:三个意图参数(text/gate_id/interrupt)都不带 → 报错「须带 text 或 gate_id 或 interrupt 之一」。
-- **冲突校验**:同时带 text + gate_id(或多个意图)→ 报错(不猜)。
+- **恰好一个意图参数**:`text` / `gate_id` / `interrupt:true` 三者**必带且只带一个**。零个 → 报错「须带 text 或 gate_id 或 interrupt」;多个 → 报错「意图冲突,只带一个」。**无隐式优先级**(zod schema 用 oneOf 表达互斥)。
+- **边界定义(GPT MAJOR-3 追加,消除未定义行为)**:`gate_id` 带但 `decision` 缺 → 报错(答门必须带 decision,不默认 approve);`interrupt:false` **不算**意图参数(等同不带,须另带 text/gate_id,否则空调用报错);`text:""` 空串**算**有效意图(起一个空 steer,交给 codex);`gate_id + input` 但无 `decision` → 报错。
 - **文档强调**:`send` 带 `gate_id` 是「答那道 pending 门」(定向回复某 server-request),不带就是「起话/steer」;别把答门当普通文本 send(那样 gate 不 resolve、turn 卡到超时)。
 - 低层 `ll_send`/`ll_answer`/`ll_interrupt` 保留独立(高级用户要精确控制、不走隐式分派)。
 
@@ -188,6 +191,7 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 - 高层无阻塞收取;`spawn` 结论经**双路**交付:①**push 完成帧**(内联直驱)②**ring 里的完成帧**(见 §4.5,`completion` 类别,subagent `ll_poll` 拉)。
 - **subagent(收不到 push,路由墙)**:用 `poll` 拉到 ring 里的**完成帧**(带蒸馏结论文本)——能力真空已消除(BLOCKER-2)。不必靠阻塞工具。
 - `ll_await` 语义反转为「阻塞等状态变化、返状态」——它**不收蒸馏结论**(结论走完成帧),是"等事件省忙轮询"原语。它有真实消费者:高级用户 / 想阻塞等到「turn 完成/撞门/连接死」再动作、而非 sleep 轮询的场景。蒸馏结论本身经完成帧(push 或 ring)交付,不再需要一个「阻塞收结论」工具。
+- **未收取 completion vs reap 时机(GPT MAJOR-1 修正)**:completion 帧写在 handle 的 ring(内存),而 `after-completion` handle 到期会被 watchdog reap(handle.mjs:236 `isReapEligible` + manager reap→closeThread),ring 随之消失。删了 reap-persist 后,若 push 没送达(subagent)且消费者也没及时 poll,completion 会随 reap 丢。**修正**:`after-completion` 的 reap 判据**必须要求 completion 已被收取**(现状 `isReapEligible` 已有 `collected` 语义:被 poll/收取过才 reap-eligible;未收取的靠 grace `idleStaleMs` 兜底)。定为:**未收取的 completion,handle 至少存活到 `idleStaleMs` grace,给消费者 poll 的机会**;grace 后仍未收取才 reap(那是消费者自己没来收,可接受)。想要「委派了但很久才回来收」的场景:用 `keep_alive`(until-stop,永不自动 reap)或记住 label/thread_id 事后 `resume + 问`(codex 上下文还留着结论)。即:结论不丢的保证 = collected-gate + grace + keep_alive/resume 三层,而非持久快照。
 
 ## 8. 兼容性 / 迁移
 
@@ -205,6 +209,22 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 - handle.mjs:emitPush/categories 改为运行时可变(setter);删 pushFilter/_filterAllows;`_ingestAllows`/`_consumeAllows` 读 handle 的过滤状态。
 - manager.mjs:新增 recv_mode/status;await 反转;poll 去 categories 参数。
 
+**工具迁移矩阵(GPT MINOR-3,降 sweep 漏项 + 澄清语义):**
+
+| 旧(两层化) | 新 | 阻塞? | 改 mode? | 产 completion? |
+|---|---|---|---|---|
+| `ll_start` | `ll_open` | 否 | 否 | 否(只开 handle) |
+| `ll_send` | `ll_send` | 否 | 否 | 是(turn 完成时) |
+| `ll_poll`(带 categories) | `ll_poll`(无 categories,读 handle 态) | 否 | 否 | —(读) |
+| `ll_await`(阻塞收结论) | `ll_await`(阻塞等状态变化) | **是** | 否 | 否(返状态) |
+| `ll_answer`/`ll_interrupt` | 同名 | 否 | 否 | — |
+| `ll_stop`/`ll_list`/`ll_resume` | 同名(resume 见 MAJOR-4) | 否 | 否 | — |
+| — | `ll_recv_mode`(新) | 否 | **是** | — |
+| — | `ll_status`(新) | 否 | 否 | —(读状态) |
+| `spawn`/`await`(高层) | `spawn`(=open+recv_mode+send)、`send`/`poll`/`recv`/`stop`/`resume`(新裸名) | 否 | poll/recv/spawn/resume **是** | spawn/send 是 |
+
+> `await` 高层裸名**删除**;高层收结论改为 push 完成帧 / poll ring completion(所有 turn 都产)。
+
 ## 9. 未决 / 风险
 
 - **sentinel 依赖软约定**:`message` vs `text` 靠 codex 是否加 `⟦to-claude⟧`。codex 不配合(不加 sentinel)则**定向喊话会落入 `text` 被默认过滤掉**(与蒸馏结论叠加:text 尾部是结论,倒不至于丢结论,但"定向喊话"这条恒送流会失效)。需在 `base_instructions` / spawn 默认 soul 里强化该约定;billed 真机验证 codex 遵守度。
@@ -216,12 +236,23 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 
 - **BLOCKER-1**(message 重定义清空累积器)→ §4.5:累积器改收 `text` 类,蒸馏结论 = text 尾部;message 独立恒送。
 - **BLOCKER-2**(subagent 拿不到结论)→ §4.5:完成帧写进 ring(`completion` 类别),subagent poll 可得。
-- **MAJOR-1**(游标丢富内容)→ §4.4:出口跳过的事件不推进游标。
+- **MAJOR-1**(游标丢富内容)→ ~~§4.4 出口跳过不推进游标~~ **被 GPT B-1 推翻**:单游标实现不了「跳过不推进」,改回即时视图(见下 GPT-B1)。
 - **MAJOR-2**(切模式时序)→ §4.4:ring 单一真源,切换只影响之后交付、不搬运不重放。
 - **MAJOR-3**(工具膨胀)→ 保留 stop/resume 裸名(用户裁决:一致性优先,交互全程不混 ll_)。
 - **MAJOR-4**(spawn 噪音)→ §5:明确新基线 = 控制面 + completion 带 body 推,定向 message 实时推、干活细节不推。
 - **MAJOR-A(第二轮复审)**(message/text/completion 与 sentinel 约定矛盾)→ §4.5 驳回:结论帧空≠内容丢(message 恒送);累积器只收 text;message/text 是稳定分类契约、sentinel 是可换手段。
 - **MAJOR-B(第二轮复审)**(去重 seam 选错)→ §4.5 采纳:ring 无条件写,消费者作用域 `pushedFullSeqs` 去重,不用 `_pushedCompletions` gate ring。
+
+### GPT 异血统评审(第四轮,3 BLOCKER + 4 MAJOR — Claude 三轮共同盲区)
+
+- **GPT-B1**(单游标实现不了「跳过不推进」)→ §4.4:改回**即时视图**(跳过即推进、不可回溯);放弃 per-category 游标复杂度。**推翻上面 MAJOR-1 的旧方案**。
+- **GPT-B2**(多消费者共享 handle 互踩,poll 切 pull 关掉别人的 push)→ §4.4:handle 靠持有 id、默认不共享(谁 open 谁持 id)+ session 跨会话物理隔离 + 显式共享时纪律/工具警告;不引入 consumer_id(真实互踩只在故意共享的小众场景,用户洞察纠正了 GPT 高估的范围)。
+- **GPT-B3**(高层 raw 交互默认「completed 但无内容」)→ §4.5:**所有 turn 都产 completion 帧写 ring**(不只 spawn),高层 open+send+poll 默认拿到本轮结论。
+- **GPT-MAJOR-1**(reap 丢未收取结果)→ §7:reap 判据要求 completion 已收取 + grace + keep_alive/resume 三层保证,替代已删的 persist。
+- **GPT-MAJOR-2**(sentinel 是外部协议非内部手段)→ §10.4:写成硬契约,completion 空时带 `see_messages`/`message_refs` 引用,不让消费者猜。
+- **GPT-MAJOR-3**(send 优先级 vs 冲突自相矛盾)→ §6:删优先级,统一互斥校验(恰好一个意图参数)+ 边界定义。
+- **GPT-MAJOR-4**(resume 无 push 语义)→ §3.2:高层 resume 默认进 push(与 spawn 一致)。
+- **GPT-MINOR**(呈现层可伪造 / 迁移矩阵)→ §10.5 呈现层不可伪造边界写进 spec;§8 加工具迁移矩阵。
 - **呈现层格式**(用户新增)→ §4.6:`<codex handle><message>/<text>/<gate>/<completion>/status` 结构化块。
 
 ## 10. 实现契约(终复审 MINOR,plan 须逐条落 Phase)
@@ -231,7 +262,8 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 1. **`categoryFor` 去硬编码(最易漏、漏则分流静默失效)**:现状 `events.mjs:213` `EVENT.MESSAGE→CATEGORY.MESSAGE` 写死。sentinel 分流后同一 agentMessage 可能是 message 或 text,**分类必须由 sentinel 判定驱动**——`normalizeNotification`(分流成 message/text 事件)+ `categoryFor`(读事件已带的 category,不再对 MESSAGE 硬编码)两处同步改。这是机械改名最易遗漏、却会让整个 message/text 分流失效的一处。
 2. **累积器判据 + 位置**:现状喂累积器在 `handle.mjs:359-364` 键 `event.kind===EVENT.MESSAGE`。改为**按 `category==="text"` 累积**,且必须仍**位于 ingest gate(~378-380)之前**(否则 text 被 ingest 过滤时结论快照空)。当前该块确在 gate 前,保持位置、只改判据。
 3. **跨层 seq 去重 seam**:completion 帧由 `_pushCompletion`(manager 层,manager.mjs:786)push,而 `pushedFullSeqs` 是 handle 层按 ring `this.seq` 记(handle.mjs:387)。实施须让「completion 写 ring 分配 seq」与「push 该帧」在同一路径把该 seq 记进 `pushedFullSeqs`——plan 写死:哪个 seq、谁记、何时记(别只散文提)。
-4. **消费者「读两处」契约**:codex 打 tag 时交付落 `message` 流、`completion` 帧可能空。呈现层(§4.6)同时给 `<message>` 与 `<completion>` 块已缓解,但 plan 须在工具描述/呈现契约明确「交付可能落 message 或 completion,读一处不够」——避免只读 completion 的朴素消费者误判「codex 无产出」(现状 tools.mjs:282 有 `(codex produced no assistant message)` 话术,需相应调整)。
+4. **消费者「读两处」硬契约 + completion 空时带 message 引用(GPT MAJOR-2 强化)**:codex 打 tag 时交付落 `message` 流、`completion` 帧可能空。GPT 指出 sentinel 已不是「可透明替换的内部手段」而是**外部消费协议的一部分**,须写成硬契约而非风险项:(a) completion 帧**为空且本 turn 有 message** 时,帧带 `see_messages:true` / `message_refs:[seq…]` 显式指向,而非让消费者猜「是不是真没产出」;(b) 呈现层(§4.6)`<completion>` 空且有 message 时渲染指引「本轮交付见上方 `<message>` 块」;(c) tools.mjs:282 的 `(codex produced no assistant message)` 话术须改为区分「真无产出」vs「产出在 message 流」。这样消费者无需靠约定猜双通道。
+5. **呈现层不可伪造边界(GPT MINOR-2 升级为契约)**:`<codex><message>/<text>/<gate>/<completion>` 是给**另一个 LLM(Claude)消费的控制面格式**,而被驱动的 codex 能输出任意文本(可自然或恶意产生 `</completion>`、`<gate>` 片段)。转义/CDATA/JSON-envelope **不是 plan 细节,spec 层须规定不可伪造边界**:codex 正文一律经转义(如 `<`→`&lt;` 或整体 JSON-string 包裹),使 codex 无法注入伪造控制块。plan 定具体编码,但「边界不可伪造」是 spec 契约。
 5. **删除 reap-persist 持久快照(用户裁决)**:`getSnapshot`(manager.mjs:209)**从无调用者**、写入端只在 reap 落盘,是「为省一次 resume 而预存、却从未接线、还只存 text 不全」的冗余机制。而 `ll_resume` 恢复的是 codex thread 完整对话 rollout(含此前所有 assistant 输出),**能从上下文还原结论、且更全(含 message 交付)**——「事后拿回结论」的正路是 `resume + 问`,不是读持久快照。故**删除**:`upsertSnapshot`(manager.mjs:193)/`getSnapshot`(:209)定义、reap 时的落盘(:402)、`_backgroundSnapshot`(:766)与 `_spawnTurnId`(:749)provenance 机制。删除面内聚、无外部依赖(getSnapshot 无调用者)。§10.5 原「快照=text 结论、message 不落盘」的纠结随之消失(根本不留快照)。
 
 ## 11. 测试策略
@@ -240,7 +272,7 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 - **累积器只收 text(B-1)**:累积器喂 `text` 类、不喂 message;蒸馏结论 = text 尾部;message 不进 lastFinalizedSnapshot(走恒送)。codex 把交付打 tag→落 message→completion 帧 text 可能空但内容经 message 送达(不算丢)。
 - **完成帧写 ring(B-2)**:completion 无条件写 ring(`completion` 强制类别)+ push;subagent poll 拉到带结论文本的完成帧;内联 driver 既 push 又 poll 时按 pushedFullSeqs 跳过、不重复。
 - ll_recv_mode:切 pull/push + 设 categories 生效于后续 poll 与 push;push_body 独立。
-- ll_poll:纯拉、无停推副作用、读 handle 过滤状态;**出口跳过事件不推进游标(MAJOR-1)**,放宽 categories 后可读回。
+- ll_poll:纯拉、无停推副作用、读 handle 过滤状态;**即时视图——出口跳过事件照常推进游标、不可回溯(GPT-B1)**;想深挖富内容须先设 categories 再 poll。
 - **切模式时序(MAJOR-2)**:切 push 不补推已缓冲、切 pull 从游标拉、不丢不重。
 - 呈现层:push/poll 输出为 `<codex handle><message>/<text>/<gate>/<completion>/status` 结构化块。
 - ll_status:单 handle 状态字段 + **回显当前 mode/categories**;ll_list 仍枚举全部。
@@ -248,5 +280,5 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 - send 分派:三形态 + 空调用报错 + 冲突报错。
 - spawn:= ll_open+recv_mode(push,默认过滤) 等价;默认推 message+completion+gate+error+lifecycle 带 body。
 - 删 push_filter 回归:旧 tagged 行为 = categories 含 message;无残留 pushFilter/_filterAllows。
-- 移除阻塞:无 TaskOutput 式 await;subagent(spawn 发起)用 poll 拉到 ring 完成帧;raw 交互驱动 subagent 无完成帧、靠 poll(["text"]) 逐条。
+- 移除阻塞:无 TaskOutput 式 await;所有 turn(spawn 与 raw open+send)完成都产 completion 帧写 ring;subagent 用 poll 拉到本轮 completion(带结论文本),不必开 text。
 - billed E2E:真 codex sentinel 遵守度(message/text 分流)、push 模式实时交付、富类别 payload、完成帧结论非空(text 尾部)。
