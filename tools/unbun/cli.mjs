@@ -21,6 +21,7 @@ import { beautify } from './lib/beautify.mjs'
 import { computeLayout, formatLayout } from './lib/layout.mjs'
 import { diffModuleSets } from './lib/diff.mjs'
 import { patchLoaderHook } from './lib/hook.mjs'
+import { runPatch, runPatchCheck, runRevert, detectBinaries, featureNames, FEATURES } from './lib/patch-binary.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
 // 回落 process.cwd()（脱离仓库运行时的 best-effort）。照旧 extract-bundle.mjs。
@@ -466,6 +467,9 @@ function parseCcFlags(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
     if (a === '--force') flags.force = true
+    else if (a === '--check') flags.check = true
+    else if (a === '--revert') flags.revert = true
+    else if (a === '--all') flags.all = true
     else if (a.startsWith('--')) flags[a.slice(2)] = args[++i]
     else positional.push(a)
   }
@@ -477,6 +481,48 @@ export function runCc(args) {
   const { positional, flags } = parseCcFlags(args.slice(1))
   const bin = positional[0]
   switch (sub) {
+    case 'patch': {
+      // cc patch <feature> [bin] [--check|--revert|--all]。就地改写 live 二进制（配 .bak 备份 + revert）。
+      const feature = positional[0]
+      if (!feature || !FEATURES[feature]) {
+        console.error(`usage: unbun cc patch <${featureNames().join('|')}> [bin] [--check|--revert|--all]`)
+        process.exitCode = 1
+        return
+      }
+      const explicit = positional[1]
+      const isWrite = flags.check === undefined // patch / revert 都是破坏性写；--check 只读
+      let targets
+      if (explicit) {
+        targets = [explicit]
+      } else {
+        targets = detectBinaries()
+        if (!targets.length) {
+          console.error('cc patch: 未能自动检测到 claude 二进制。请显式给出 bin。')
+          process.exitCode = 1
+          return
+        }
+        // C2：破坏性写 + 检测到多个 + 未显式指定 + 无 --all → 拒绝静默批量改写，列出让用户明确选择。
+        if (isWrite && targets.length > 1 && flags.all === undefined) {
+          console.error(`检测到 ${targets.length} 个 claude 二进制，拒绝静默批量${flags.revert !== undefined ? '还原' : '改写'}。请二选一：`)
+          targets.forEach((t, i) => console.error(`  [${i + 1}] ${t}`))
+          console.error('  · 指定单个：unbun cc patch ' + feature + ' <bin>')
+          console.error('  · 处理全部：unbun cc patch ' + feature + ' --all' + (flags.revert !== undefined ? ' --revert' : ''))
+          process.exitCode = 1
+          return
+        }
+      }
+      const op = flags.check !== undefined ? runPatchCheck : flags.revert !== undefined ? runRevert : runPatch
+      for (const binary of targets) {
+        console.error(`\n${'='.repeat(60)}\n${binary}\n${'='.repeat(60)}`)
+        try {
+          op({ binary, feature })
+        } catch (err) {
+          console.error(err?.message || String(err))
+          process.exitCode = 1
+        }
+      }
+      return
+    }
     case 'patch-loader-hook':
       if (!bin) {
         console.error('usage: unbun cc patch-loader-hook <bin> [--out <path>] [--force]')
@@ -505,7 +551,7 @@ export function runCc(args) {
       return runCcIntrospect({ bin, probe: flags.probe, outdir: flags.out })
     }
     default:
-      console.error('usage: unbun cc <patch-loader-hook|run|introspect> <bin> [...]')
+      console.error('usage: unbun cc <patch|patch-loader-hook|run|introspect> <...>')
       process.exitCode = 1
   }
 }

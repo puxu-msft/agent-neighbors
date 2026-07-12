@@ -23,9 +23,28 @@
 
 | 命令 | 用法 | 简述 |
 |---|---|---|
+| `cc patch` | `unbun cc patch <channels\|agent-model> [bin] [--check\|--revert]` | **就地改写 live claude 二进制**（配 `.bak` 备份 + revert + macOS ad-hoc 重签名）。缺省 `bin` 时对 `detectBinaries()` 找到的全部逐个处理。见下表 |
 | `cc patch-loader-hook` | `unbun cc patch-loader-hook <bin> [--out <path>] [--force]` | 把 claude bundle 顶部的等长注释锚替换成只读 loader-hook payload，写**副本**（size 分毫不变，TOC-safe）。守卫：锚点零命中即报错；拒写 `versions/` live 安装区除非 `--force`；有 `.bak` 校验尺寸 |
 | `cc run` | `unbun cc run <bin> --ext <script> [args...]` | 拷贝→打桩→spawn 起进程（`CC_EXT=<script>`）→收集输出→删临时副本。对 live 二进制只读。跑任意外部只读脚本的逃生口 |
 | `cc introspect` | `unbun cc introspect <bin> --probe <assets\|graph\|facts> [--out <dir>]` | `cc run` + 内置探针：`assets`（`Bun.embeddedFiles`→dump）、`graph`（instrument require→加载序 + 调用图）、`facts`（version / Bun.version / process.versions / env→JSON） |
+
+### `cc patch <feature>` — 就地功能补丁
+
+不同于只读的 `cc run/introspect`（对 live 只读、只打副本），`cc patch` **直接改写 live 二进制**（这是补丁的核心价值），所有改动都是**原地等长替换**（TOC-safe，size 分毫不变）。吸收自原 `~/.claude/scripts/agent-patch/` 与 `tools/channels-patch/` 两个 Python 工具，JS 重写并纳入 `bun test`。
+
+| feature | 作用 | 备份 / revert 语义 |
+|---|---|---|
+| `channels` | 启用 `--channels`（无需 claude.ai OAuth、不受 provider/allowlist 限制）：决策函数塌缩 + feature-flag/permissions/bun-fallback/cap-strip 配套补丁（打全共 9 个 edit block） | 决策塌缩是破坏性改写 → 首次打补丁前建立 `.bak`，`--revert` 从 `.bak` 整文件恢复 |
+| `agent-model` | 放开 `Agent`/`Task` 工具 `model` 入参枚举 `E.enum([...])` → `E.string()`，可传任意后端模型名（如 `gpt-5.5`） | 等长可逆替换，无需 `.bak`，`--revert` 就地字节还原 |
+
+```bash
+unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件
+unbun cc patch channels                   # 就地打补丁（自动 .bak）
+unbun cc patch channels --revert          # 从 .bak 整文件恢复
+unbun cc patch agent-model /path/claude   # 对指定二进制打 agent-model 补丁
+```
+
+注意：同一二进制两特性可叠加；但 `channels --revert`（整文件恢复 `.bak`）会连带抹掉同一二进制上的 `agent-model` 补丁，而 `agent-model --revert` 只动自己的位点。
 
 ## 快速上手
 
