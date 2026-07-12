@@ -18,7 +18,7 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
   check("formatBody carries handle", /h1/.test(full));
   check("formatBody carries the codex body", /hello world/.test(full));
   const cut = formatBody({ handle:"h1", reason:"message", seq:4, text:"loooong", truncated:true });
-  check("truncated formatBody appends a codex_poll hint", /codex_poll/.test(cut) && /truncated/i.test(cut));
+  check("truncated formatBody appends a ll_poll hint", /ll_poll/.test(cut) && /truncated/i.test(cut));
 }
 // mid-turn agentMessage pushes a body frame
 {

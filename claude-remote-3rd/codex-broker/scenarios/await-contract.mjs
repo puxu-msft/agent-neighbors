@@ -200,7 +200,7 @@ async function run() {
     const { mgr } = await makeMgrHandle();
     let sendErr = "";
     try { await mgr.send("no-such-handle", "hi"); } catch (e) { sendErr = String(e?.message ?? e); }
-    check("AC7 codex_send(unknown) error points to codex_resume", /codex_resume/.test(sendErr) && /codex_start/.test(sendErr));
+    check("AC7 ll_send(unknown) error points to ll_resume", /ll_resume/.test(sendErr) && /ll_start/.test(sendErr));
   }
   {
     const { mgr, h, handle } = await makeMgrHandle();

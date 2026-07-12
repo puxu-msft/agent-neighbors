@@ -2,7 +2,7 @@
  * push-nudge-contract — $0 independent-oracle scenario for server-initiated push
  * NUDGES (P-D). This contract covers the NUDGE path (gate / turn-completed wake-nudge):
  * when an opt-in handle hits a gate (requires-action) or completes a turn, the server
- * fires ONE `notifications/claude/channel` frame telling the driver to `codex_poll`; the
+ * fires ONE `notifications/claude/channel` frame telling the driver to `ll_poll`; the
  * structured payload still lands via poll (regular buffer/gate path), untouched.
  * Body-push (a push carrying the codex body, default on) is covered separately in
  * push-body-contract / push-filter-contract.
@@ -180,10 +180,10 @@ async function run() {
   {
     const gate = formatNudge({ handle: "hX", thread_id: "t", reason: "gate", gate_id: "g3", action_type: "approval", prompt: "should never appear" });
     check("formatNudge(gate) names the handle + gate + action, tells the driver to poll",
-      /hX/.test(gate) && /g3/.test(gate) && /approval/.test(gate) && /codex_poll/.test(gate));
+      /hX/.test(gate) && /g3/.test(gate) && /approval/.test(gate) && /ll_poll/.test(gate));
     check("formatNudge(gate) does NOT embed the prompt/body (wake-nudge only)", !/should never appear/.test(gate));
     const tc = formatNudge({ handle: "hX", thread_id: "t", reason: "turn-completed" });
-    check("formatNudge(turn-completed) names the handle + reason + poll hint", /hX/.test(tc) && /turn-completed/.test(tc) && /codex_poll/.test(tc));
+    check("formatNudge(turn-completed) names the handle + reason + poll hint", /hX/.test(tc) && /turn-completed/.test(tc) && /ll_poll/.test(tc));
   }
 
   console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (real McpServer + capturing transport; push=wake-nudge)" : `\nFAIL: ${failures} check(s)`);

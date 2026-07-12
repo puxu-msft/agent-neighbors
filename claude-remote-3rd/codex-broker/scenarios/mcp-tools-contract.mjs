@@ -340,8 +340,8 @@ async function run() {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
-    const startTool = tools.find((t) => t.name === "codex_start");
-    const resumeTool = tools.find((t) => t.name === "codex_resume");
+    const startTool = tools.find((t) => t.name === "ll_start");
+    const resumeTool = tools.find((t) => t.name === "ll_resume");
     // schema: codex_start / codex_resume expose an OPTIONAL boolean `push` (the model-
     // facing per-handle nudge switch — was an internal-only seam, zod-stripped before).
     check("codex_start schema exposes push (boolean, not required)",
@@ -368,14 +368,16 @@ async function run() {
       mgr.handles.get(r2.handle).emitPush === mgr.pushNudges);
   }
 
-  // ---- tools.mjs: 10 tools registered; a handler formats manager output as text ----
+  // ---- tools.mjs: 11 tools registered (9 ll_* + spawn + await); a handler formats manager output as text ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    check("exactly the 10 codex_* tools are exposed", names.join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop");
-    const startTool = tools.find((t) => t.name === "codex_start");
+    const EXPECTED = ["await", "ll_answer", "ll_await", "ll_interrupt", "ll_list", "ll_poll", "ll_resume", "ll_send", "ll_start", "ll_stop", "spawn"];
+    check("11 tools (9 ll_* + spawn + await)", names.length === 11);
+    check("exactly the expected tool names are exposed", names.join(",") === EXPECTED.join(","));
+    const startTool = tools.find((t) => t.name === "ll_start");
     const res = await startTool.handler({});
     check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");
   }

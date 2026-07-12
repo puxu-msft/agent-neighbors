@@ -7,8 +7,8 @@
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
- * shared plumbing (lazy on first codex_start, survives codex_stop, reaped only at
- * teardown); a handle's thread = task-scoped (codex_start -> codex_stop).
+ * shared plumbing (lazy on first ll_start, survives ll_stop, reaped only at
+ * teardown); a handle's thread = task-scoped (ll_start -> ll_stop).
  *
  * Death handling (plan §1 #4, review HIGH): the transport does NOT reject
  * post-death requests (handleExit is one-shot and never sets `closed`), so a new
@@ -60,7 +60,7 @@ const DEFAULT_WATCHDOG_INTERVAL_MS = envPosInt("CODEX_WATCHDOG_INTERVAL_MS", 60_
 // app-server survives anyway, so auto-stopping a caller's kept handle is a bad trade.
 const DEFAULT_IDLE_STALE_MS = envPosInt("CODEX_IDLE_STALE_MS", 60 * 60_000);
 const DEFAULT_IDLE_REAP = /^(1|true|yes|on)$/i.test(String(process.env.CODEX_IDLE_REAP ?? ""));
-// codex_spawn background turn wall-clock upper bound / app-server-death backstop: the death
+// spawn background turn wall-clock upper bound / app-server-death backstop: the death
 // THIS timeout (never 0/unbounded — an app-server death doesn't propagate through the
 // session, so the timeout is the death backstop). Caller may override per call.
 const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 60_000);
@@ -70,16 +70,16 @@ const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 
 // default (a durable resume across days is the whole point); env-configurable.
 const DEFAULT_REGISTRY_AGE_CAP_MS = envPosInt("CODEX_REGISTRY_AGE_CAP_MS", 7 * 24 * 60 * 60_000);
 // Server-initiated push NUDGES (P-D). Default ON: a nudge is a best-effort wake ("go
-// codex_poll"), never the codex body, and is a NO-OP whenever the notify seam is unset
+// ll_poll"), never the codex body, and is a NO-OP whenever the notify seam is unset
 // (broker daemon / MA reuse) OR the push channel isn't enabled (CC unpatched), so
-// on-by-default is safe. codex_spawn forces push ON (it delivers the result via a push frame); it is
+// on-by-default is safe. spawn forces push ON (it delivers the result via a push frame); it is
 // per-handle opt-in everywhere else (only inline direct-drive benefits — a driver
 // subagent shares the top-level stdout with no independent transport).
 const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
 // Server push carrying the codex BODY, not just a wake-nudge (P1). Default ON: like a
 // nudge it no-ops whenever the notify seam is unset or the CC channel isn't enabled, and
 // it is per-handle opt-in (only inline direct-drive benefits). PUSH_BODY_MAX bounds the
-// pushed body length (a longer body is truncated with a codex_poll hint); PUSH_FILTER
+// pushed body length (a longer body is truncated with a ll_poll hint); PUSH_FILTER
 // selects which agentMessages push (all | tagged | gated-only), default `tagged` (only a
 // ⟦to-claude⟧-prefixed message pushes its body; untagged chatter stays poll-only).
 const DEFAULT_PUSH_BODY = envBool("CODEX_PUSH_BODY", true);
@@ -341,7 +341,7 @@ export class McpCodexManager {
   }
 
   async _ensureConnection(cwd) {
-    // A dead connection means "respawn on next codex_start": tear down + reset.
+    // A dead connection means "respawn on next ll_start": tear down + reset.
     if (this.connectionDead) await this._resetDead();
     if (this.connection) return this.connection;
     // No auth precheck — codex config is the operator's out-of-band job; the first
@@ -374,12 +374,12 @@ export class McpCodexManager {
   /** Scan all handles once; delegate the per-handle stale/stalled policy to each. */
   _watchdogTick(now = Date.now()) {
     // A dead connection means every interrupt RPC would hang (post-death, plan §1 #4);
-    // skip the whole scan until the next codex_start resets the connection.
+    // skip the whole scan until the next ll_start resets the connection.
     if (this.connectionDead) return;
     const toReap = [];
     for (const [handleId, handle] of this.handles) {
       handle.watchdogTick(now, { stalePollMs: this.stalePollMs, turnStalledMs: this.turnStalledMs, idleStaleMs: this.idleStaleMs });
-      // after-completion reap (spec §2.5): a codex_spawn handle whose distilled turn completed
+      // after-completion reap (spec §2.5): a spawn handle whose distilled turn completed
       // is reaped once collected / past the grace — INDEPENDENT of the IDLE_REAP option (else the
       // default config never reclaims, leaving only the 1024 hard cap).
       if (handle.isReapEligible(now, this.idleStaleMs)) {
@@ -396,7 +396,7 @@ export class McpCodexManager {
     for (const handleId of toReap) {
       const handle = this.handles.get(handleId);
       // reap-persist (spec §2.5): before reaping an UNCOLLECTED after-completion handle, persist its
-      // distilled snapshot to the durable registry so codex_resume / a later read still yields the
+      // distilled snapshot to the durable registry so ll_resume / a later read still yields the
       // distilled form (not a re-run). A collected one is already delivered — skip.
       if (handle && handle.reapMode === "after-completion" && !handle.collected && handle.lastFinalizedSnapshot) {
         try { this.registry.upsertSnapshot(handle.threadId, handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot); }
@@ -447,7 +447,7 @@ export class McpCodexManager {
   }
 
   async _resetDead() {
-    this._stopWatchdog(); // no handles to watch until the next codex_start respawns
+    this._stopWatchdog(); // no handles to watch until the next ll_start respawns
     const conn = this.connection;
     this.connection = null;
     this.connectionDead = false;
@@ -460,9 +460,9 @@ export class McpCodexManager {
   }
 
   _live(handleId) {
-    if (this.connectionDead) throw new Error("codex app-server died; call codex_start to respawn.");
+    if (this.connectionDead) throw new Error("codex app-server died; call ll_start to respawn.");
     const handle = this.handles.get(handleId);
-    if (!handle) throw new Error(`unknown codex handle: ${handleId} — codex_send never starts a session; use codex_start to open one, codex_spawn to delegate, or codex_resume to revive a persisted/reclaimed thread.`);
+    if (!handle) throw new Error(`unknown codex handle: ${handleId} — ll_send never starts a session; use ll_start to open one, spawn to delegate, or ll_resume to revive a persisted/reclaimed thread.`);
     return handle;
   }
 
@@ -500,12 +500,12 @@ export class McpCodexManager {
     const threadOptions = buildThreadOptions({ ...opts, cwd: opts.cwd ?? this.cwd });
     const connection = await this._ensureConnection(opts.cwd);
     if (this.handles.size >= this.maxHandles) {
-      throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
+      throw new Error(`too many open codex handles (max ${this.maxHandles}); ll_stop one first.`);
     }
     const session = await connection.openThread({ threadOptions });
     const handleId = this._claimHandleId(opts.label, session, connection);
     // Push nudges (P-D): opt-in per handle. `opts.push` overrides the manager default
-    // (codex_spawn passes push:true — it delivers its result via a completion frame; a plain
+    // (spawn passes push:true — it delivers its result via a completion frame; a plain
     // and would pollute the top-level session). emitPush is inert until manager.notify
     // is wired (post-connect) AND the CC channel is enabled.
     const emitPush = opts.push ?? this.pushNudges;
@@ -550,16 +550,16 @@ export class McpCodexManager {
     // Double-attach guard: not if already attached as a handle here...
     for (const h of this.handles.values()) {
       if (h.threadId === realThreadId) {
-        throw new Error(`codex_resume: thread ${realThreadId} is already attached (handle ${h.handleId}).`);
+        throw new Error(`ll_resume: thread ${realThreadId} is already attached (handle ${h.handleId}).`);
       }
     }
     const connection = await this._ensureConnection();
     // ...nor if already live on the connection (registered but not in our map).
     if (connection.getSession(realThreadId)) {
-      throw new Error(`codex_resume: thread ${realThreadId} is already live on this connection.`);
+      throw new Error(`ll_resume: thread ${realThreadId} is already live on this connection.`);
     }
     if (this.handles.size >= this.maxHandles) {
-      throw new Error(`too many open codex handles (max ${this.maxHandles}); codex_stop one first.`);
+      throw new Error(`too many open codex handles (max ${this.maxHandles}); ll_stop one first.`);
     }
     let session;
     try {
@@ -592,19 +592,19 @@ export class McpCodexManager {
    */
   _resolveResumeThreadId({ thread_id, label, owner_sid }) {
     if (thread_id) {
-      if (typeof thread_id !== "string") throw new Error("codex_resume: thread_id must be a string.");
+      if (typeof thread_id !== "string") throw new Error("ll_resume: thread_id must be a string.");
       return { thread_id, ownLabel: null };
     }
     if (label == null) {
-      throw new Error("codex_resume: thread_id or label is required.");
+      throw new Error("ll_resume: thread_id or label is required.");
     }
     if (typeof label !== "string" || !label.trim()) {
-      throw new Error("codex_resume: label must be a non-empty string.");
+      throw new Error("ll_resume: label must be a non-empty string.");
     }
     const ownSid = this.registry.sid;
     if (owner_sid != null) {
       const entry = this.registry.readSid(owner_sid, label);
-      if (!entry) throw new Error(`codex_resume: no thread found for label "${label}" in session ${owner_sid}.`);
+      if (!entry) throw new Error(`ll_resume: no thread found for label "${label}" in session ${owner_sid}.`);
       return { thread_id: entry.thread_id, ownLabel: owner_sid === ownSid ? label : null };
     }
     // Own sid first (authoritative), then the cross-sid scan.
@@ -612,7 +612,7 @@ export class McpCodexManager {
     if (own) return { thread_id: own.thread_id, ownLabel: label };
     const hits = this.registry.scanAll(label, { ageCapMs: this.registryAgeCapMs });
     if (hits.length === 0) {
-      throw new Error(`codex_resume: no thread found for label "${label}".`);
+      throw new Error(`ll_resume: no thread found for label "${label}".`);
     }
     // Dedup by DISTINCT thread_id, not by session count: a successful cross-sid
     // resume writes the label back into its OWN sid (_registerLabel), so a single
@@ -622,7 +622,7 @@ export class McpCodexManager {
     // own-first prune semantics.
     const distinctThreadIds = new Set(hits.map((h) => h.entry.thread_id));
     if (distinctThreadIds.size > 1) {
-      throw new Error(`codex_resume: label "${label}" is ambiguous across ${distinctThreadIds.size} distinct threads; pass thread_id or owner_sid.`);
+      throw new Error(`ll_resume: label "${label}" is ambiguous across ${distinctThreadIds.size} distinct threads; pass thread_id or owner_sid.`);
     }
     const chosen = hits.find((h) => h.sid === ownSid) ?? hits[0];
     return { thread_id: chosen.entry.thread_id, ownLabel: chosen.sid === ownSid ? label : null };
@@ -650,7 +650,7 @@ export class McpCodexManager {
       throw new Error("handle label must be <=64 chars with no control characters.");
     }
     if (this.handles.has(label)) {
-      throw new Error(`handle label "${label}" already in use; codex_stop it first or pick another.`);
+      throw new Error(`handle label "${label}" already in use; ll_stop it first or pick another.`);
     }
   }
 
@@ -663,7 +663,7 @@ export class McpCodexManager {
     const handleId = label ?? this._mintHandleId();
     if (this.handles.has(handleId)) {
       try { connection.closeThread(session.threadId); } catch { /* best-effort */ }
-      throw new Error(`handle label "${handleId}" already in use; codex_stop it first or pick another.`);
+      throw new Error(`handle label "${handleId}" already in use; ll_stop it first or pick another.`);
     }
     return handleId;
   }
@@ -693,7 +693,7 @@ export class McpCodexManager {
     if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
     const events = handle.poll(categories);
     if (this.connectionDead) {
-      events.push({ kind: "connection-dead", detail: "codex app-server died; call codex_start to respawn." });
+      events.push({ kind: "connection-dead", detail: "codex app-server died; call ll_start to respawn." });
     }
     return events;
   }
@@ -709,11 +709,11 @@ export class McpCodexManager {
   }
 
   /**
-   * codex_spawn — PURE ASYNC spawn (spec §2.6 inv1). Opens (or reuses via opts.handle) a
+   * spawn — PURE ASYNC spawn (spec §2.6 inv1). Opens (or reuses via opts.handle) a
    * handle, arms a distilled turn, injects the prompt, and returns {handle, thread_id,
    * status:"running"} IMMEDIATELY — never blocks on completion, never returns text/gated.
    * The result is delivered later via a pushed completion frame (a private TURN_COMPLETED
-   * listener) or pulled with codex_await. A death-backstop timer bounds app-server death.
+   * listener) or pulled with await. A death-backstop timer bounds app-server death.
    * push:true (SEAM-3): a non-blocking spawn MUST emit push so the completion frame lands
    * (mid-turn body still gated by push_filter, default gated-only). opts.handle continues a
    * distilled turn on an IDLE handle; a BUSY handle throws immediately (spec §2.6 inv7).
@@ -721,7 +721,7 @@ export class McpCodexManager {
   async spawn(opts = {}) {
     const { prompt, timeout_ms, handle: reuseHandle, keep_alive, ...startOpts } = opts;
     if (!prompt || typeof prompt !== "string") {
-      throw new Error("codex_spawn: prompt is required.");
+      throw new Error("spawn: prompt is required.");
     }
     const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
     let handleId;
@@ -730,12 +730,12 @@ export class McpCodexManager {
       // (no block/queue/steer-into-mode, spec §2.6 inv7). Unknown/stopped -> _live points to resume.
       const handle = this._live(reuseHandle);
       if (handle.session.activeTurnId != null) {
-        throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — codex_send to steer it, or codex_await to wait for it, before a new codex_spawn.`);
+        throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — ll_send to steer it, or await to wait for it, before a new spawn.`);
       }
       handleId = reuseHandle;
     } else {
       // Fresh spawn: push:true so the completion frame lands (SEAM-3). reapMode governs reclaim
-      // (spec §2.5): keep_alive -> until-stop (kept until codex_stop); else after-completion
+      // (spec §2.5): keep_alive -> until-stop (kept until ll_stop); else after-completion
       // (reaped after the distilled turn completes, INDEPENDENT of the IDLE_REAP option).
       ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion", push: true, push_filter: startOpts.push_filter ?? "gated-only" }));
     }
@@ -815,7 +815,7 @@ export class McpCodexManager {
     this._pushCompletion(handleId, turnId, { thread_id: threadId, status: "timeout", text: snap.text, tokens: snap.tokens, errors: snap.errors });
   }
 
-  // codex_await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
+  // await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
   // in-flight turn. Predicate keys handle.session.activeTurnId (generalized post-Phase-2:
   // there is no separate "distilled turn" concept anymore — ANY in-flight turn, raw or
   // background, races the attach window). idle (no active turn) returns immediately;
@@ -823,7 +823,7 @@ export class McpCodexManager {
   async await(handleId, attachTimeoutMs) {
     const handle = this.handles.get(handleId);
     if (!handle) {
-      throw new Error(`unknown codex handle: ${handleId} — codex_await never starts a session; use codex_resume(thread_id/label) to revive a persisted/reclaimed thread.`);
+      throw new Error(`unknown codex handle: ${handleId} — await never starts a session; use ll_resume(thread_id/label) to revive a persisted/reclaimed thread.`);
     }
     // Death tolerance: return the partial snapshot + a death status WITHOUT routing
     // through _live() (which would throw and swallow the partial).
@@ -899,29 +899,29 @@ const VALID_PERSONALITIES = new Set(["none", "friendly", "pragmatic"]);
 /**
  * Render a push payload into a compact one-line wake-nudge (P-D) — the WHOLE point is
  * it carries NO codex body: just enough (handle + reason [+ gate/action]) to tell the
- * driver to `codex_poll`, where the structured payload still lands once. Two shapes:
- *   - gate:            `[codex nudge] handle=<h> reason=gate gate=<g> (<action>) — codex_poll it`
- *   - turn-completed:  `[codex nudge] handle=<h> reason=turn-completed — codex_poll for the result`
+ * driver to `ll_poll`, where the structured payload still lands once. Two shapes:
+ *   - gate:            `[codex nudge] handle=<h> reason=gate gate=<g> (<action>) — ll_poll it`
+ *   - turn-completed:  `[codex nudge] handle=<h> reason=turn-completed — ll_poll for the result`
  */
 export function formatNudge(payload = {}) {
   const { handle, reason, gate_id, action_type } = payload;
   if (reason === "gate") {
     const at = action_type ? ` (${action_type})` : "";
-    return `[codex nudge] handle=${handle} reason=gate gate=${gate_id}${at} — codex_poll it`;
+    return `[codex nudge] handle=${handle} reason=gate gate=${gate_id}${at} — ll_poll it`;
   }
-  return `[codex nudge] handle=${handle} reason=${reason} — codex_poll for the result`;
+  return `[codex nudge] handle=${handle} reason=${reason} — ll_poll for the result`;
 }
 
 export function formatBody(payload = {}) {
   const { handle, text, truncated } = payload;
-  const hint = truncated ? "\n…(truncated, codex_poll for full)" : "";
+  const hint = truncated ? "\n…(truncated, ll_poll for full)" : "";
   return `[codex ${handle}] ${text ?? ""}${hint}`;
 }
 
 /**
- * Render a codex_spawn completion frame (spec §2.3) — the distilled final message pushed
+ * Render a spawn completion frame (spec §2.3) — the distilled final message pushed
  * when a background spawn turn completes (or a timeout/death backstop fires). Carries the
- * distilled body + status/tokens/errors + thread so the caller can codex_resume/attribute it.
+ * distilled body + status/tokens/errors + thread so the caller can ll_resume/attribute it.
  */
 export function formatCompletion(payload = {}) {
   const { handle, thread_id, status = "completed", text, tokens, errors } = payload;
@@ -929,12 +929,12 @@ export function formatCompletion(payload = {}) {
   const tokStr = tokens && tokens.total != null ? ` tokens=${tokens.total}` : "";
   const head = `[codex ${handle} done] status=${status} thread=${thread_id ?? "?"}${tokStr}${errStr}`;
   const body = text ? `\n${text}` : "";
-  const tail = "\n→ codex_await for the full result, or codex_resume the thread later.";
+  const tail = "\n→ await for the full result, or ll_resume the thread later.";
   return `${head}${body}${tail}`;
 }
 
 /**
- * Map neutral codex_start params into thread/start options (session.mjs sends this
+ * Map neutral ll_start params into thread/start options (session.mjs sends this
  * as the thread/start params). Two tiers, richest-context-flow:
  *   - `thread_options`: a passthrough escape hatch for long-tail native fields
  *     (runtimeWorkspaceRoots / environments / dynamicTools / approvalsReviewer …),
@@ -973,14 +973,14 @@ export function buildThreadOptions(params = {}) {
 function validateThreadOptions(o) {
   // permissions (named profile) cannot be combined with sandbox (ThreadStartParams).
   if (o.permissions != null && o.sandbox != null) {
-    throw new Error("codex_start: permissions and sandbox are mutually exclusive — pick one.");
+    throw new Error("ll_start: permissions and sandbox are mutually exclusive — pick one.");
   }
   if (o.personality != null && !VALID_PERSONALITIES.has(o.personality)) {
-    throw new Error(`codex_start: personality must be one of none|friendly|pragmatic (got ${JSON.stringify(o.personality)}).`);
+    throw new Error(`ll_start: personality must be one of none|friendly|pragmatic (got ${JSON.stringify(o.personality)}).`);
   }
   if (o.runtimeWorkspaceRoots != null) {
     if (!Array.isArray(o.runtimeWorkspaceRoots) || o.runtimeWorkspaceRoots.some((p) => typeof p !== "string" || !p.startsWith("/"))) {
-      throw new Error("codex_start: runtimeWorkspaceRoots must be an array of absolute paths.");
+      throw new Error("ll_start: runtimeWorkspaceRoots must be an array of absolute paths.");
     }
   }
 }
