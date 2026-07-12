@@ -2,7 +2,7 @@ import { buildServer, makeNotify } from "../src/mcp/server.mjs";
 import { McpCodexManager, formatBody } from "../src/mcp/manager.mjs";
 import { McpCodexHandle } from "../src/mcp/handle.mjs";
 import { CodexSession } from "../src/codex/session.mjs";
-import { EVENT, CLAUDE_SENTINEL } from "../src/codex/events.mjs";
+import { EVENT, CATEGORY, CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 import { NOTIFY, METHOD } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, attachSession } from "./_lib.mjs";
 let failures = 0;
@@ -11,7 +11,7 @@ const settle = () => new Promise((r)=>setTimeout(r,5));
 const CH = "notifications/claude/channel";
 const STEER_OK = { [METHOD.THREAD_START]:()=>({thread:{id:"thr_1"}}), [METHOD.TURN_START]:()=>({turn:{id:"t1",status:"inProgress"}}), [METHOD.TURN_STEER]:(p)=>({turn:{id:p.expectedTurnId}}), [METHOD.TURN_INTERRUPT]:()=>({}) };
 async function makeOracle(){ const frames=[]; const transport={async start(){},async send(m){frames.push(m);},async close(){},onmessage:null,onclose:null,onerror:null}; const manager=new McpCodexManager({}); const {server}=buildServer(manager); await server.connect(transport); manager.notify=makeNotify(server); return {manager,frames}; }
-async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({responses:STEER_OK}); const session=new CodexSession(client,{}); attachSession(client,session); await session.start(); const handle=new McpCodexHandle(session,{ handleId:"h1", emitPush:true, pushFn:(p)=>manager._pushNudge(p), bodyFn:(p)=>manager._pushBody(p), pushFilter:"all", ...opts }); return {client,handle}; }
+async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({responses:STEER_OK}); const session=new CodexSession(client,{}); attachSession(client,session); await session.start(); const handle=new McpCodexHandle(session,{ handleId:"h1", emitPush:true, pushFn:(p)=>manager._pushNudge(p), bodyFn:(p)=>manager._pushBody(p), categories:[CATEGORY.TEXT], ...opts }); return {client,handle}; }
 // formatBody carries the body + handle + seq; truncated adds a poll hint
 {
   const full = formatBody({ handle:"h1", reason:"message", seq:3, text:"hello world", truncated:false });
@@ -62,7 +62,7 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
 // MAJOR-1: a fully-pushed MESSAGE is NOT re-delivered by a later poll; a truncated one IS
 {
   const { manager } = await makeOracle();
-  const { client, handle } = await makeHandle(manager);           // pushFilter:"all", pushBody default
+  const { client, handle } = await makeHandle(manager);           // categories include text, pushBody default
   client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
   client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:`${CLAUDE_SENTINEL} short msg` } }); // full push
   await settle();

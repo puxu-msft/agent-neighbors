@@ -128,6 +128,8 @@ console.log("message-text-split-contract: OK");
 
 **⚠️ Phase 2 并入(修订原则 A):** 删 pushFilter/_filterAllows 会打红 `spawn-async-contract.mjs:154-176`(AC16 wired,push_filter all/gated-only 断言)——**必须并入本 Phase**:改这些断言为「message 恒推 / text 由 categories」;同时 `manager.spawn:740` 传的 `push_filter:"gated-only"` 参数在本 Phase 移除(否则 Phase 2~6 悬空)。回归清单加 spawn-async-contract。
 
+**实施状态（2026-07-12）:** Phase 2 已完成。新增 `accumulator-text-contract` 并按 TDD 验证；累积器只收 text；`setRecvMode({ mode, categories, pushBody })` 已落地；`pushFilter`/`_filterAllows` 与 spawn 的 `push_filter` 传参已删除；AC16、push body/filter/nudge 场景已迁移或回归；29 Tier `test-selfcheck` 全绿；vendored core 已同步。
+
 ---
 
 ## Phase 3 — completion 生产者唯一化 + collected 迁移

@@ -40,7 +40,8 @@ const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
 // the truly RICH categories (reasoning/command/file-change/mcp-tool/plan) are gated by
 // poll(categories). (Ingest can still filter lifecycle OUT of the ring for a message-only handle;
 // this is the CONSUME axis — of what IS in the ring, lifecycle always surfaces.)
-const CONSUME_ALWAYS = new Set([...FORCED, CATEGORY.LIFECYCLE]);
+const CONSUME_ALWAYS = new Set([...FORCED, CATEGORY.COMPLETION, CATEGORY.LIFECYCLE]);
+const DEFAULT_CATEGORIES = new Set(CONSUME_ALWAYS);
 
 // Buffer cap, env-configurable so the plugin can expose it as userConfig (review
 // P4). NEAR_CAP_RATIO gates a pre-overflow warning: when the UNDELIVERED backlog
@@ -76,7 +77,7 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null, ingestCategories = null, pushCategories = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, bodyFn = null, ingestCategories = null, categories = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -94,22 +95,21 @@ export class McpCodexHandle {
     this.emitPush = emitPush === true;
     this.pushFn = pushFn ?? null;
     this._pushedGateKeys = new Set();
-    // Body-push (P1): when emitPush is on, EACH completed agentMessage (subject to
-    // _filterAllows) fires a best-effort push carrying the codex body itself (not just
-    // a wake-nudge), truncated at pushBodyMax. pushBody=false downgrades to a nudge.
+    // Body-push: when emitPush is on, each completed directed MESSAGE is pushed;
+    // optional TEXT output is controlled by the same persistent categories state used by poll.
+    // pushBody=false downgrades an eligible body delivery to a wake nudge.
     this.pushBody = pushBody !== false;
     this.pushBodyMax = pushBodyMax;
-    this.pushFilter = pushFilter;
     this.bodyFn = bodyFn ?? null;
     this.pushedFullSeqs = new Set(); // seqs fully delivered via body-push (poll skips them)
 
-    // ---- dual-layer ring filter (Phase 3) -----------------------------------
-    // ingestCategories (null = 全收): the ENTRY axis — a rich item is only WRITTEN to the ring
-    // if its category is allowed here. Forced-core (message/error/gate) + synthetic (null) always
-    // pass. pushCategories: an independent PUSH axis (reserved for category-driven server push,
-    // default empty = no rich category pushes). Both stored as Sets for O(1) membership.
+    // ---- dual-layer ring filter ---------------------------------------------
+    // ingestCategories (null = 全收) controls what is written. categories controls both
+    // poll and push exits and remains runtime-mutable through setRecvMode(). Mandatory
+    // core/control categories are represented in the state and also enforced by
+    // _consumeAllows so callers can never filter them out.
     this.ingestCategories = ingestCategories == null ? null : new Set(ingestCategories); // null = 全收
-    this.pushCategories = new Set(pushCategories ?? []); // 默认空 = 类别不推
+    this.categories = new Set([...DEFAULT_CATEGORIES, ...(categories ?? [])]);
 
     // ---- distill accumulator (spawn -> await) --------------------
     // Two storage slots so a re-armed turn never destroys the prior result:
@@ -190,6 +190,16 @@ export class McpCodexHandle {
 
   get threadId() {
     return this.session.threadId;
+  }
+
+  /** Runtime receive policy. Omitted fields preserve their current state. */
+  setRecvMode({ mode, categories, pushBody } = {}) {
+    if (mode === "push") this.emitPush = true;
+    else if (mode === "pull") this.emitPush = false;
+    else if (mode != null) throw new Error(`invalid receive mode: ${mode}`);
+    if (categories != null) this.categories = new Set([...DEFAULT_CATEGORIES, ...categories]);
+    if (pushBody != null) this.pushBody = pushBody === true;
+    return this;
   }
 
   /**
@@ -360,7 +370,7 @@ export class McpCodexHandle {
     }
     // ① 无条件累积(所有 turn)+ finalize:喂 await 的结论快照。复位在 TURN_STARTED(上面)。折叠门
     // 已删除(distillTurn 三重开关拆解之一,spec §5.1)——ring buffer 写入本就从不依赖它(AC17)。
-    if (event.kind === EVENT.MESSAGE) this.liveAccumulator.messages.push(event.text ?? "");
+    if (categoryFor(event) === CATEGORY.TEXT) this.liveAccumulator.messages.push(event.text ?? "");
     else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
     else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
     else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
@@ -382,10 +392,10 @@ export class McpCodexHandle {
     if (!this._ingestAllows(cat)) return;
     this._push({ ...event, category: cat });
 
-    // ④ body-push(MESSAGE):⚠️ 必须在 _push 之后 —— 它读 this.seq(_push 预增的那个 seq)记
-    // pushedFullSeqs 做 poll 去重。MESSAGE 是 forced-core、恒过入口 gate,故 _push 一定执行、到得了这里
-    // (否则 seq 指向上一事件 → poll 对同一 body 重复投递,正是 _emitBody 当初要修的回归)。
-    if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
+    // ④ body-push(MESSAGE/TEXT):⚠️ 必须在 _push 之后 —— 它读 this.seq(_push 预增的那个 seq)记
+    // pushedFullSeqs 做 poll 去重。定向 MESSAGE 恒推；非定向 TEXT 仅在持久 categories 允许时推。
+    const pushBodyEligible = cat === CATEGORY.MESSAGE || (cat === CATEGORY.TEXT && this._consumeAllows(cat));
+    if (event.kind === EVENT.MESSAGE && this.emitPush && pushBodyEligible) {
       this._emitBody(this.seq, event.text);
     }
   }
@@ -403,14 +413,6 @@ export class McpCodexHandle {
     } catch (error) {
       this.logger?.warn?.("push nudge failed (best-effort, ignored)", { handleId: this.handleId, error: String(error?.message ?? error) });
     }
-  }
-
-  /** P2: which agentMessages push. all -> every one; tagged -> only sentinel-prefixed;
-   *  gated-only -> none (gate still nudges). */
-  _filterAllows(text) {
-    if (this.pushFilter === "all") return true;
-    if (this.pushFilter === "tagged") return hasSentinel(text);
-    return false; // gated-only
   }
 
   /** P1: best-effort body push. On a FULL (untruncated) delivery, record the seq so a
@@ -458,7 +460,7 @@ export class McpCodexHandle {
   /** Exit (consume) gate: may this ring event be READ OUT this poll? ⚠️ B2: category==null
    *  (stale/turn-stalled/dropped/near-cap ops events) ALWAYS passes — never swallow an ops
    *  alert. forced-core always passes; a rich category only when explicitly requested. */
-  _consumeAllows(category, requested) {
+  _consumeAllows(category, requested = this.categories) {
     if (category == null) return true;
     if (CONSUME_ALWAYS.has(category)) return true;
     return requested.has(category);
@@ -482,9 +484,9 @@ export class McpCodexHandle {
    * the ring — is the answerability source of truth), skipping gates already in
    * this poll's fresh set to avoid duplication.
    */
-  poll(categories = []) {
+  poll(categories) {
     this._touch();
-    const requested = new Set(categories);
+    const requested = categories == null ? this.categories : new Set(categories);
     const out = [];
     if (this.droppedCount > 0) {
       out.push({ kind: "dropped", count: this.droppedCount });

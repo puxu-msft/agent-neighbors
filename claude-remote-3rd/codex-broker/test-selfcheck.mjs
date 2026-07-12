@@ -266,9 +266,9 @@ process.stdout.write(indent(pushBodyScen.stdout ?? ""));
 if (pushBodyScen.stderr) process.stderr.write(pushBodyScen.stderr);
 check("push-body-contract scenario passes", pushBodyScen.status === 0);
 
-// ---- Tier 21: push_filter predicate (all | tagged | gated-only) ------------
+// ---- Tier 21: category-driven push eligibility -----------------------------
 
-console.log("\nTier 21 — MCP push filter (three-valued push_filter: all/tagged/gated-only, sentinel oracle)");
+console.log("\nTier 21 — MCP category-driven push (message mandatory, text opt-in)");
 const pushFilterScen = spawnSync("bun", ["scenarios/push-filter-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(pushFilterScen.stdout ?? ""));
 if (pushFilterScen.stderr) process.stderr.write(pushFilterScen.stderr);
@@ -308,7 +308,7 @@ check("gate-yield-contract scenario passes", gateYieldScen.status === 0);
 
 // ---- Tier 26: spawn pure-async (immediate handle, no waitForIdle, push completion, interleave, busy) --
 
-console.log("\nTier 26 — spawn async (immediate {handle,running}, non-blocking proof, completion frame, spawn({handle})/busy/push_filter)");
+console.log("\nTier 26 — spawn async (immediate {handle,running}, non-blocking proof, completion frame, spawn({handle})/busy/category push)");
 const spawnAsyncScen = spawnSync("bun", ["scenarios/spawn-async-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(spawnAsyncScen.stdout ?? ""));
 if (spawnAsyncScen.stderr) process.stderr.write(spawnAsyncScen.stderr);
@@ -333,7 +333,7 @@ check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 // ---- Tier 29: output categories (normalization split + ring filtering) --------
 
 console.log("\nTier 29 — output categories (agentMessage message/text split + ring filters)");
-for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs"]) {
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs"]) {
   const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
   process.stdout.write(indent(result.stdout ?? ""));
   if (result.stderr) process.stderr.write(result.stderr);

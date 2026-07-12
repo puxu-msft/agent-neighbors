@@ -13,7 +13,7 @@
 import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { NOTIFY, METHOD } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent } from "./_lib.mjs";
-import { CATEGORY } from "../src/codex/events.mjs";
+import { CATEGORY, CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -152,29 +152,41 @@ async function run() {
     await mgr.stop(r1.handle);
   }
 
-  // ---- AC16: push_filter — 'all' pushes each agentMessage; default only completion/gate ----
+  // ---- AC16: directed MESSAGE always pushes; optional TEXT follows categories ----
   {
     const { mgr, frames, emitFor } = makeMgr();
-    const r = await mgr.spawn({ prompt: "narrate", push_filter: "all" });
+    const r = await mgr.spawn({ prompt: "directed" });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
-    emit(...agentMessage("step one"));
-    emit(...agentMessage("step two"));
+    emit(...agentMessage(`${CLAUDE_SENTINEL} step one`));
+    emit(...agentMessage(`${CLAUDE_SENTINEL} step two`));
     await settle(0);
     const bodyFrames = frames.filter((f) => /step one|step two/.test(f.msg));
-    check("AC16 push_filter=all pushes each mid-turn agentMessage", bodyFrames.length === 2);
+    check("AC16 directed MESSAGE always pushes", bodyFrames.length === 2);
     emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     await mgr.stop(r.handle);
   }
   {
     const { mgr, frames, emitFor } = makeMgr();
-    const r = await mgr.spawn({ prompt: "quiet" }); // default push_filter (gated-only for spawn body)
+    const r = await mgr.spawn({ prompt: "narrate", categories: [CATEGORY.TEXT] });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
-    emit(...agentMessage("silent step"));
+    emit(...agentMessage("visible text"));
     await settle(0);
-    check("AC16 default push_filter does NOT push mid-turn body", !frames.some((f) => /silent step/.test(f.msg)));
+    check("AC16 categories including text push non-directed work output", frames.some((f) => /visible text/.test(f.msg)));
+    emit(...turnCompleted(handle.session.activeTurnId));
+    await settle(0);
+    await mgr.stop(r.handle);
+  }
+  {
+    const { mgr, frames, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "quiet" });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    emit(...agentMessage("silent text"));
+    await settle(0);
+    check("AC16 default categories do NOT push non-directed text", !frames.some((f) => /silent text/.test(f.msg)));
     emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     check("AC16 default still pushes the completion frame", frames.some((f) => /done|completed/i.test(f.msg)));

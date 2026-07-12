@@ -79,12 +79,10 @@ const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
 // Server push carrying the codex BODY, not just a wake-nudge (P1). Default ON: like a
 // nudge it no-ops whenever the notify seam is unset or the CC channel isn't enabled, and
 // it is per-handle opt-in (only inline direct-drive benefits). PUSH_BODY_MAX bounds the
-// pushed body length (a longer body is truncated with a ll_poll hint); PUSH_FILTER
-// selects which agentMessages push (all | tagged | gated-only), default `tagged` (only a
-// ⟦to-claude⟧-prefixed message pushes its body; untagged chatter stays poll-only).
+// pushed body length (a longer body is truncated with a ll_poll hint). Content eligibility
+// is category-driven by each handle's runtime receive policy.
 const DEFAULT_PUSH_BODY = envBool("CODEX_PUSH_BODY", true);
 const DEFAULT_PUSH_BODY_MAX = envPosInt("CODEX_PUSH_BODY_MAX", 2048);
-const DEFAULT_PUSH_FILTER = process.env.CODEX_PUSH_FILTER || "tagged";
 
 // Default fs seam for the registry — the real node:fs functions it touches. A test
 // injects a temp-dir-backed fs (or the real one against a tmpdir) for $0 coverage.
@@ -296,7 +294,7 @@ export class McpCodexManager {
    *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
    *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushNudges = DEFAULT_PUSH_NUDGES, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, pushFilter = DEFAULT_PUSH_FILTER, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushNudges = DEFAULT_PUSH_NUDGES, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
@@ -312,11 +310,10 @@ export class McpCodexManager {
     // (set by runStdio after server.connect — null here so the whole chain no-ops
     // until wired, keeping broker/MA reuse unaffected).
     this.pushNudges = pushNudges;
-    // Body-push (P1): per-manager defaults for a handle's pushBody/pushBodyMax/pushFilter
-    // (a start/resume may override pushBody/pushFilter per call). Inert until notify is wired.
+    // Body-push defaults. A start/resume may override pushBody; category eligibility is
+    // held by the handle's runtime receive policy. Inert until notify is wired.
     this.pushBody = pushBody;
     this.pushBodyMax = pushBodyMax;
-    this.pushFilter = pushFilter;
     this.notify = null;
     // Durable label->thread registry (P-C). Own-sid file + in-memory authority; a
     // test injects { dataDir, sid } (temp dir + fake sid); prod reads the plugin env.
@@ -513,9 +510,9 @@ export class McpCodexManager {
       handleId, logger: this.logger, keepAlive: opts.keep_alive === true,
       reapMode: opts.reap_mode ?? opts.reapMode ?? null,
       ingestCategories: opts.ingest_categories ?? null,
-      pushCategories: opts.push_categories ?? [],
+      categories: opts.categories ?? opts.push_categories ?? null,
       emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: opts.push_body ?? this.pushBody,
-      pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)
+      pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload)
     }));
     // Durable registry: a client-labeled start is re-attachable by that label across
     // an app-server restart / new session (P-C). Keyed by the caller's label only.
@@ -542,7 +539,7 @@ export class McpCodexManager {
    * prunes that dead entry (write-through); a cross-sid stale entry is left for its
    * owning session / the age-cap (single-writer: never write another sid's file).
    */
-  async resume({ thread_id, label, owner_sid, keep_alive, push, push_body, push_filter,
+  async resume({ thread_id, label, owner_sid, keep_alive, push, push_body,
                  reap_mode, ingest_categories, push_categories } = {}) {
     const resolved = this._resolveResumeThreadId({ thread_id, label, owner_sid });
     const realThreadId = resolved.thread_id;
@@ -576,9 +573,9 @@ export class McpCodexManager {
       handleId, logger: this.logger, keepAlive: keep_alive === true,
       reapMode: reap_mode ?? null,
       ingestCategories: ingest_categories ?? null,
-      pushCategories: push_categories ?? [],
+      categories: push_categories ?? null,
       emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: push_body ?? this.pushBody,
-      pushBodyMax: this.pushBodyMax, pushFilter: push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)
+      pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload)
     }));
     this._registerLabel(label, session);
     return { handle: handleId, thread_id: session.threadId };
@@ -686,7 +683,7 @@ export class McpCodexManager {
     }
   }
 
-  poll(handleId, categories = []) {
+  poll(handleId, categories) {
     // poll issues no RPC (reads the buffer), so it is safe post-death and lets
     // the model drain final output; annotate when the connection is dead.
     const handle = this.handles.get(handleId);
@@ -714,8 +711,8 @@ export class McpCodexManager {
    * status:"running"} IMMEDIATELY — never blocks on completion, never returns text/gated.
    * The result is delivered later via a pushed completion frame (a private TURN_COMPLETED
    * listener) or pulled with await. A death-backstop timer bounds app-server death.
-   * push:true (SEAM-3): a non-blocking spawn MUST emit push so the completion frame lands
-   * (mid-turn body still gated by push_filter, default gated-only). opts.handle continues a
+   * push:true (SEAM-3): a non-blocking spawn MUST emit push so the completion frame lands;
+   * mid-turn body eligibility follows the handle's persistent categories. opts.handle continues a
    * distilled turn on an IDLE handle; a BUSY handle throws immediately (spec §2.6 inv7).
    */
   async spawn(opts = {}) {
@@ -737,7 +734,7 @@ export class McpCodexManager {
       // Fresh spawn: push:true so the completion frame lands (SEAM-3). reapMode governs reclaim
       // (spec §2.5): keep_alive -> until-stop (kept until ll_stop); else after-completion
       // (reaped after the distilled turn completes, INDEPENDENT of the IDLE_REAP option).
-      ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion", push: true, push_filter: startOpts.push_filter ?? "gated-only" }));
+      ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion", push: true }));
     }
     const handle = this.handles.get(handleId);
     const session = handle.session;
