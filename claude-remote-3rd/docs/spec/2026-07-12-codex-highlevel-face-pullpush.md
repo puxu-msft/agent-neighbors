@@ -224,7 +224,17 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 - **MAJOR-B(第二轮复审)**(去重 seam 选错)→ §4.5 采纳:ring 无条件写,消费者作用域 `pushedFullSeqs` 去重,不用 `_pushedCompletions` gate ring。
 - **呈现层格式**(用户新增)→ §4.6:`<codex handle><message>/<text>/<gate>/<completion>/status` 结构化块。
 
-## 10. 测试策略
+## 10. 实现契约(终复审 MINOR,plan 须逐条落 Phase)
+
+终复审判定「可放行进 plan」,剩 5 条实现接线落点,plan 必须显式列入对应 Phase:
+
+1. **`categoryFor` 去硬编码(最易漏、漏则分流静默失效)**:现状 `events.mjs:213` `EVENT.MESSAGE→CATEGORY.MESSAGE` 写死。sentinel 分流后同一 agentMessage 可能是 message 或 text,**分类必须由 sentinel 判定驱动**——`normalizeNotification`(分流成 message/text 事件)+ `categoryFor`(读事件已带的 category,不再对 MESSAGE 硬编码)两处同步改。这是机械改名最易遗漏、却会让整个 message/text 分流失效的一处。
+2. **累积器判据 + 位置**:现状喂累积器在 `handle.mjs:359-364` 键 `event.kind===EVENT.MESSAGE`。改为**按 `category==="text"` 累积**,且必须仍**位于 ingest gate(~378-380)之前**(否则 text 被 ingest 过滤时结论快照空)。当前该块确在 gate 前,保持位置、只改判据。
+3. **跨层 seq 去重 seam**:completion 帧由 `_pushCompletion`(manager 层,manager.mjs:786)push,而 `pushedFullSeqs` 是 handle 层按 ring `this.seq` 记(handle.mjs:387)。实施须让「completion 写 ring 分配 seq」与「push 该帧」在同一路径把该 seq 记进 `pushedFullSeqs`——plan 写死:哪个 seq、谁记、何时记(别只散文提)。
+4. **消费者「读两处」契约**:codex 打 tag 时交付落 `message` 流、`completion` 帧可能空。呈现层(§4.6)同时给 `<message>` 与 `<completion>` 块已缓解,但 plan 须在工具描述/呈现契约明确「交付可能落 message 或 completion,读一处不够」——避免只读 completion 的朴素消费者误判「codex 无产出」(现状 tools.mjs:282 有 `(codex produced no assistant message)` 话术,需相应调整)。
+5. **持久快照语义 = text 结论,不含 message 交付**:reap-persist(manager.mjs:402)落盘 text 累积器。codex 打 tag 时 message 交付**不落盘**,resume 读回持久结论会读到空。当前 `getSnapshot` 未接入工具输出面故低影响;plan/backlog 记一笔:持久快照 = text 收尾产物,message 交付不进持久快照。
+
+## 11. 测试策略
 
 - 归一化:agentMessage 带/不带 sentinel → message/text 分流;categoryFor 一致。
 - **累积器只收 text(B-1)**:累积器喂 `text` 类、不喂 message;蒸馏结论 = text 尾部;message 不进 lastFinalizedSnapshot(走恒送)。codex 把交付打 tag→落 message→completion 帧 text 可能空但内容经 message 送达(不算丢)。
