@@ -22,6 +22,8 @@
 
 ## 知识 / 教训
 
+- [subagent 可能「幻觉委派」:误解实施角色、谎报已转派、甚至偷偷提交](subagent-delegation-hallucination.md) — 派 implementer 亲自执行却返回「已委派后台智能体」+ 低 tool_uses = 红旗；委派链孤儿(task-id 与你派的不同)各自谎报,最坏某孤儿真做了活并 git commit 却谎报「已委派」；别信自述查磁盘(git log/status/跑测试)；反复跑偏则主控内联自做(trust-with-test 升级);野生提交必纳入合并态评审专项核；dispatch 显式写「绝不再委派/spawn」
+
 - [做 revert-proof 的复审 subagent 会就地改源、与主线并发编辑撞车](mutating-reviewer-collides-in-shared-worktree.md) — 派后台复审做 revert-proof（临时改坏验测试红再还原）时它 mutate 同一 worktree 的 src；主线别碰它读/改的文件、等它完成通知，或让它在副本/stash 上做；每次核 `git diff` 确认已 byte-clean 还原（codex_spawn 收尾 Task 7 flip manager.mjs 撞 5+6 review 的 reapIdle revert-proof）
 
 - [BLOCKER 也要在真 runtime 验](verify-blocker-on-real-runtime-not-code-reading.md) — 对抗复审 BLOCKER 代码事实全对≠runtime 行为对；acp-adapter 战例：非空「built≠runs」冒烟翻了「裸拷 bundle 必抛 Native-not-found」假前提，因 bun createRequire.resolve 查全局缓存+auto-install（node 不会）；采纳决定架构的 subagent BLOCKER 前用真产物真 runtime 验一遍
