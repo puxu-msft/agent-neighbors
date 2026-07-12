@@ -23,7 +23,7 @@
 
 | 命令 | 用法 | 简述 |
 |---|---|---|
-| `cc patch` | `unbun cc patch <channels\|agent-model> [bin] [--check\|--revert]` | **就地改写 live claude 二进制**（配 `.bak` 备份 + revert + macOS ad-hoc 重签名）。缺省 `bin` 时对 `detectBinaries()` 找到的全部逐个处理。见下表 |
+| `cc patch` | `unbun cc patch <channels\|agent-model> [bin] [--check\|--revert\|--all\|--yes\|--full]` | **就地改写 live claude 二进制**（配 `.bak` 备份 + revert + macOS ad-hoc 重签名）。缺省 `bin` 时自动检测；多候选破坏性写在 TTY 下弹交互多选菜单。见下表 |
 | `cc patch-loader-hook` | `unbun cc patch-loader-hook <bin> [--out <path>] [--force]` | 把 claude bundle 顶部的等长注释锚替换成只读 loader-hook payload，写**副本**（size 分毫不变，TOC-safe）。守卫：锚点零命中即报错；拒写 `versions/` live 安装区除非 `--force`；有 `.bak` 校验尺寸 |
 | `cc run` | `unbun cc run <bin> --ext <script> [args...]` | 拷贝→打桩→spawn 起进程（`CC_EXT=<script>`）→收集输出→删临时副本。对 live 二进制只读。跑任意外部只读脚本的逃生口 |
 | `cc introspect` | `unbun cc introspect <bin> --probe <assets\|graph\|facts> [--out <dir>]` | `cc run` + 内置探针：`assets`（`Bun.embeddedFiles`→dump）、`graph`（instrument require→加载序 + 调用图）、`facts`（version / Bun.version / process.versions / env→JSON） |
@@ -38,14 +38,24 @@
 | `agent-model` | 放开 `Agent`/`Task` 工具 `model` 入参枚举 `E.enum([...])` → `E.string()`，可传任意后端模型名（如 `gpt-5.5`） | 等长可逆替换，无需 `.bak`，`--revert` 就地字节还原 |
 
 ```bash
-unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件
-```bash
 unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件（快速路径）
 unbun cc patch channels --check --full   # 全面路径：逐项子锚点字节明细（全读+完整 classify）
-unbun cc patch channels                   # 就地打补丁（自动 .bak）
-unbun cc patch channels --revert          # 从 .bak 整文件恢复
-unbun cc patch agent-model /path/claude   # 对指定二进制打 agent-model 补丁
+unbun cc patch channels                   # 就地打补丁（多候选 + TTY → 弹交互多选菜单）
+unbun cc patch channels --all             # 跳过菜单、处理检测到的全部（可脚本化）
+unbun cc patch channels /path/claude      # 对指定二进制打补丁（无菜单）
+unbun cc patch channels --revert          # 从 .bak 整文件恢复（同样支持交互多选）
+unbun cc patch agent-model --all --yes    # 全部 + 跳过破坏性写的二次确认
 ```
+
+**目标选择（交互 vs 非交互）**：不给 `<bin>` 时自动检测所有安装位（`~/.local`、editor 扩展内置、PATH、Homebrew）。选哪些的决策：
+
+| 场景 | 行为 |
+|---|---|
+| 显式 `<bin>` / 只检测到一个 | 直接处理，无菜单 |
+| `--check`（只读）多候选 | 批量全部探测，**永不弹菜单** |
+| 破坏性写（patch/revert）+ 多候选 + **TTY** | **弹 @clack 交互多选菜单**（逐个探测 version/status/.bak 作标签），选完再 `confirm` 二次确认 |
+| 破坏性写 + 多候选 + **非 TTY**（管道/CI） | 拒绝静默批量，要求 `--all` 或显式 `<bin>` |
+| `--all` | 跳过菜单、处理全部（`--yes`/`-y` 再跳过 confirm） |
 
 注意：同一二进制两特性可叠加；但 `channels --revert`（整文件恢复 `.bak`）会连带抹掉同一二进制上的 `agent-model` 补丁，而 `agent-model --revert` 只动自己的位点。
 

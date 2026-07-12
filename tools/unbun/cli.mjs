@@ -22,6 +22,7 @@ import { computeLayout, formatLayout } from './lib/layout.mjs'
 import { diffModuleSets } from './lib/diff.mjs'
 import { patchLoaderHook } from './lib/hook.mjs'
 import { runPatch, runPatchCheck, runRevert, detectBinaries, featureNames, FEATURES } from './lib/patch-binary.mjs'
+import { resolveSelectionPlan, runInteractiveSelect } from './lib/patch-tui.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
 // 回落 process.cwd()（脱离仓库运行时的 best-effort）。照旧 extract-bundle.mjs。
@@ -471,48 +472,59 @@ function parseCcFlags(args) {
     else if (a === '--revert') flags.revert = true
     else if (a === '--all') flags.all = true
     else if (a === '--full') flags.full = true
+    else if (a === '--yes' || a === '-y') flags.yes = true
     else if (a.startsWith('--')) flags[a.slice(2)] = args[++i]
     else positional.push(a)
   }
   return { positional, flags }
 }
 
-export function runCc(args) {
+export async function runCc(args) {
   const sub = args[0]
   const { positional, flags } = parseCcFlags(args.slice(1))
   const bin = positional[0]
   switch (sub) {
     case 'patch': {
-      // cc patch <feature> [bin] [--check|--revert|--all]。就地改写 live 二进制（配 .bak 备份 + revert）。
+      // cc patch <feature> [bin] [--check|--revert|--all|--yes]。就地改写 live 二进制（配 .bak 备份 + revert）。
+      // 目标选择：resolveSelectionPlan 纯决策 → direct/interactive/batch/refuse；interactive 走 @clack TUI。
       const feature = positional[0]
       if (!feature || !FEATURES[feature]) {
-        console.error(`usage: unbun cc patch <${featureNames().join('|')}> [bin] [--check|--revert|--all]`)
+        console.error(`usage: unbun cc patch <${featureNames().join('|')}> [bin] [--check|--revert|--all|--yes]`)
         process.exitCode = 1
         return
       }
-      const explicit = positional[1]
       const isWrite = flags.check === undefined // patch / revert 都是破坏性写；--check 只读
-      let targets
-      if (explicit) {
-        targets = [explicit]
-      } else {
-        targets = detectBinaries()
-        if (!targets.length) {
-          console.error('cc patch: 未能自动检测到 claude 二进制。请显式给出 bin。')
-          process.exitCode = 1
-          return
-        }
-        // C2：破坏性写 + 检测到多个 + 未显式指定 + 无 --all → 拒绝静默批量改写，列出让用户明确选择。
-        if (isWrite && targets.length > 1 && flags.all === undefined) {
-          console.error(`检测到 ${targets.length} 个 claude 二进制，拒绝静默批量${flags.revert !== undefined ? '还原' : '改写'}。请二选一：`)
-          targets.forEach((t, i) => console.error(`  [${i + 1}] ${t}`))
-          console.error('  · 指定单个：unbun cc patch ' + feature + ' <bin>')
-          console.error('  · 处理全部：unbun cc patch ' + feature + ' --all' + (flags.revert !== undefined ? ' --revert' : ''))
-          process.exitCode = 1
-          return
-        }
-      }
       const op = flags.check !== undefined ? runPatchCheck : flags.revert !== undefined ? runRevert : runPatch
+      const candidates = positional[1] ? null : detectBinaries()
+      const plan = resolveSelectionPlan({
+        explicit: positional[1],
+        candidates: candidates || [],
+        isWrite,
+        isTTY: !!process.stdin.isTTY,
+        all: flags.all !== undefined,
+      })
+
+      let targets
+      if (plan.mode === 'refuse') {
+        if (plan.reason === 'no-binary') {
+          console.error('cc patch: 未能自动检测到 claude 二进制。请显式给出 bin。')
+        } else {
+          // non-interactive-write：非交互终端下的破坏性多候选。列出并要求 --all 或显式 bin。
+          console.error(`检测到 ${(candidates || []).length} 个 claude 二进制，非交互终端下拒绝静默批量${flags.revert !== undefined ? '还原' : '改写'}。请二选一：`)
+          ;(candidates || []).forEach((t, i) => console.error(`  [${i + 1}] ${t}`))
+          console.error(`  · 指定单个：unbun cc patch ${feature} <bin>${flags.revert !== undefined ? ' --revert' : ''}`)
+          console.error(`  · 处理全部：unbun cc patch ${feature} --all${flags.revert !== undefined ? ' --revert' : ''}`)
+        }
+        process.exitCode = 1
+        return
+      } else if (plan.mode === 'interactive') {
+        targets = await runInteractiveSelect({ candidates, feature, op: flags.revert !== undefined ? 'revert' : 'patch', assumeYes: flags.yes !== undefined })
+        if (targets === null) { process.exitCode = 1; return } // 用户取消
+        if (!targets.length) return // 未选
+      } else {
+        targets = plan.targets // direct / batch
+      }
+
       for (const binary of targets) {
         console.error(`\n${'='.repeat(60)}\n${binary}\n${'='.repeat(60)}`)
         try {
@@ -591,8 +603,8 @@ export async function dispatch(argv) {
       runDiff({ a: argv[3], b: argv[4], outdir: argv[5] || undefined })
       return
     case 'cc':
-      // cc <patch-loader-hook|run|introspect> <bin> [flags]。唯一会跑目标的命令族（只对副本）。
-      runCc(argv.slice(3))
+      // cc <patch|patch-loader-hook|run|introspect> <bin> [flags]。patch 就地改写 live；其余只对副本/只读。
+      await runCc(argv.slice(3))
       return
     case 'rebuild':
       // rebuild <appdir|app.js> [out]。round-trip 完整性 oracle：bun build --compile 反向重打包。

@@ -3,7 +3,14 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "bin": { "unbun": "./cli.mjs" },
-  "dependencies": { "acorn": "^8.14.0" },
-  "scripts": { "test": "bun test" }
+  "bin": {
+    "unbun": "./cli.mjs"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.7.0",
+    "acorn": "^8.14.0"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
 }
