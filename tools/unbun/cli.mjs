@@ -22,7 +22,7 @@ import { computeLayout, formatLayout } from './lib/layout.mjs'
 import { diffModuleSets } from './lib/diff.mjs'
 import { patchLoaderHook } from './lib/hook.mjs'
 import { runPatch, runPatchCheck, runRevert, detectBinaries, featureNames, FEATURES } from './lib/patch-binary.mjs'
-import { resolveSelectionPlan, runInteractiveSelect } from './lib/patch-tui.mjs'
+import { resolveSelectionPlan, runInteractiveSelect, confirmDirectWrite } from './lib/patch-tui.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
 // 回落 process.cwd()（脱离仓库运行时的 best-effort）。照旧 extract-bundle.mjs。
@@ -523,6 +523,12 @@ export async function runCc(args) {
         if (!targets.length) return // 未选
       } else {
         targets = plan.targets // direct / batch
+        // direct 破坏性写（显式 bin / 单候选 / --all）：TTY 下弹一次 confirm（除非 --yes）；非 TTY 直接放行。
+        // interactive 已在 runInteractiveSelect 内确认过；batch 是只读，均无需再确认。
+        if (isWrite && plan.mode === 'direct') {
+          const ok = await confirmDirectWrite({ targets, op: flags.revert !== undefined ? 'revert' : 'patch', isTTY: !!process.stdin.isTTY, assumeYes: flags.yes !== undefined })
+          if (!ok) { process.exitCode = 1; return }
+        }
       }
 
       for (const binary of targets) {

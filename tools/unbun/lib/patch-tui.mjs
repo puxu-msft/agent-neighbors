@@ -11,8 +11,9 @@
 //   - `--check` 是只读安全操作 → 永远 batch（全部探测），不弹菜单（用户明确要求）。
 //   - 破坏性写（patch/revert）+ 多候选 + TTY + 未 --all/未显式 bin → interactive（multiselect + confirm）。
 //   - 破坏性写 + 多候选 + **非 TTY** + 未 --all → refuse（CI/管道下不能静默批量，也无法交互）。
-//   - `--all` → direct 全部（可脚本化的显式批量，跳过菜单；写操作仍受 --yes 控制 confirm）。
-//   - 显式 `<bin>` / 单候选 → direct。
+//   - `--all` → direct 全部（跳过菜单）。direct 破坏性写在 TTY 下经 confirmDirectWrite 弹一次 confirm
+//     （除非 --yes）；非 TTY 视显式 --all 意图为已确认、直接执行。
+//   - 显式 `<bin>` / 单候选 → direct（破坏性写同样经 confirmDirectWrite 二次确认，规则同上）。
 
 import { isCancel, multiselect, confirm, cancel, note } from '@clack/prompts'
 import { quickProbe } from './patch-binary.mjs'
@@ -70,4 +71,18 @@ export async function runInteractiveSelect({ candidates, feature, op, assumeYes 
     if (isCancel(ok) || !ok) { cancel('已取消，未改动任何文件。'); return null }
   }
   return picked
+}
+
+// confirmDirectWrite — direct 模式（显式 bin / 单候选 / --all）的破坏性写二次确认。
+//   TTY 且未 assumeYes 时弹一次 confirm；非 TTY（无法交互）或 --yes → 直接放行（视显式意图为已确认）。
+//   返回 true=继续、false=用户否决/取消（调用方据此不改任何文件）。
+export async function confirmDirectWrite({ targets, op, isTTY, assumeYes = false } = {}) {
+  if (assumeYes || !isTTY) return true
+  const actionZh = op === 'revert' ? '还原' : '打补丁'
+  const ok = await confirm({
+    message: `将就地${actionZh} ${targets.length} 个 live 二进制（channels 会先建/刷新 .bak）。继续？`,
+    initialValue: false,
+  })
+  if (isCancel(ok) || !ok) { cancel('已取消，未改动任何文件。'); return false }
+  return true
 }

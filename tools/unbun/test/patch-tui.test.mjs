@@ -1,7 +1,7 @@
 // test/patch-tui.test.mjs — 目标选择策略（resolveSelectionPlan 纯决策）。TUI 交互本身（@clack）不单测，
 // 只测决定「走哪条路」的纯逻辑：direct / interactive / batch / refuse。
 import { test, expect } from 'bun:test'
-import { resolveSelectionPlan } from '../lib/patch-tui.mjs'
+import { resolveSelectionPlan, confirmDirectWrite } from '../lib/patch-tui.mjs'
 
 const C3 = ['/a', '/b', '/c']
 
@@ -43,4 +43,12 @@ test('破坏性写 + 多候选 + 非 TTY + 无 --all → refuse(non-interactive-
   const p = resolveSelectionPlan({ candidates: C3, isWrite: true, isTTY: false, all: false })
   expect(p.mode).toBe('refuse')
   expect(p.reason).toBe('non-interactive-write')
+})
+
+test('confirmDirectWrite: --yes 短路放行（不触碰 TTY）', async () => {
+  expect(await confirmDirectWrite({ targets: ['/a'], op: 'patch', isTTY: true, assumeYes: true })).toBe(true)
+})
+
+test('confirmDirectWrite: 非 TTY 直接放行（显式意图视为已确认）', async () => {
+  expect(await confirmDirectWrite({ targets: ['/a', '/b'], op: 'revert', isTTY: false, assumeYes: false })).toBe(true)
 })
