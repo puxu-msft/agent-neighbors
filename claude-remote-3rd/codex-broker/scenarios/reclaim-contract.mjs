@@ -226,26 +226,53 @@ async function run() {
     await mgr.stop(r.handle);
   }
 
-  // ---- late old TURN_STARTED cannot roll session ownership back from current turn ------------
+  // ---- session is sole lifecycle acceptance source after old handle claim is evicted ---------
   {
     const { mgr, emitFor } = makeMgr();
-    const r = await mgr.spawn({ prompt: "started-old", keep_alive: true });
+    const r = await mgr.spawn({ prompt: "accepted-1", keep_alive: true });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
     const turnOneId = handle.session.activeTurnId;
+    await completeTurn(emit, handle, "R1");
+    // Complete enough turns to evict turn 1 from handle's bounded duplicate window.
+    for (let i = 2; i <= 10; i++) {
+      await mgr.spawn({ handle: r.handle, prompt: `accepted-${i}` });
+      await completeTurn(emit, handle, `R${i}`);
+    }
+    check("single acceptance precondition: old handle claim was evicted", !handle._terminalClaims.has(turnOneId));
+    await mgr.spawn({ handle: r.handle, prompt: "accepted-current" });
+    const currentTurnId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: currentTurnId });
+    emit(...agentMessage("current-after-eviction"));
+    check("single acceptance precondition: session and handle own current turn", currentTurnId !== turnOneId && handle.session.activeTurnId === currentTurnId && handle.liveAccumulator.from_turn === currentTurnId);
+    // Session rejects this stale transition and must not emit it to handle for a second decision.
     emit(NOTIFY.TURN_STARTED, { turnId: turnOneId });
-    await mgr._spawnDeathBackstop(r.handle, turnOneId, r.thread_id);
-    await mgr.spawn({ handle: r.handle, prompt: "started-current" });
-    const turnTwoId = handle.session.activeTurnId;
-    emit(NOTIFY.TURN_STARTED, { turnId: turnTwoId });
-    emit(...agentMessage("turn-two-after-late-start"));
-    check("late started precondition: session and handle own turn 2", turnTwoId !== turnOneId && handle.session.activeTurnId === turnTwoId && handle.liveAccumulator.from_turn === turnTwoId);
-    emit(NOTIFY.TURN_STARTED, { turnId: turnOneId });
-    check("late old TURN_STARTED cannot roll session active turn backward", handle.session.activeTurnId === turnTwoId);
-    check("late old TURN_STARTED leaves handle owner on turn 2", handle.liveAccumulator.from_turn === turnTwoId && handle.liveAccumulator.messages.join("") === "turn-two-after-late-start");
-    emit(...turnCompleted(turnTwoId));
-    const turnTwoTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnTwoId);
-    check("turn 2 completes normally after late old TURN_STARTED", turnTwoTerminals.length === 1 && turnTwoTerminals[0].text === "turn-two-after-late-start");
+    check("ignored old started leaves session and handle on current owner", handle.session.activeTurnId === currentTurnId && handle.liveAccumulator.from_turn === currentTurnId);
+    check("ignored old started cannot reset current accumulator", handle.liveAccumulator.messages.join("") === "current-after-eviction");
+    emit(...turnCompleted(currentTurnId));
+    const currentTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === currentTurnId);
+    check("current turn completion survives ignored evicted-old started", currentTerminals.length === 1 && currentTerminals[0].text === "current-after-eviction");
+    await mgr.stop(r.handle);
+  }
+
+  // ---- idle session does not resurrect a terminal turn from late TURN_STARTED ----------------
+  {
+    const { mgr, clients, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "idle-resurrection", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    const client = clients[0];
+    const turnId = handle.session.activeTurnId;
+    // Timeout/interrupt closes turn 1 and records it terminal in session while leaving handle reusable.
+    await mgr._spawnDeathBackstop(r.handle, turnId, r.thread_id);
+    check("idle resurrection precondition: session is idle after timeout", handle.session.activeTurnId == null && handle.session.isTurnTerminal(turnId));
+    emit(NOTIFY.TURN_STARTED, { turnId });
+    check("late started for terminal turn does not resurrect session owner", handle.session.activeTurnId == null);
+    const sentBefore = client.sent.length;
+    const sendResult = await handle.send("must start fresh");
+    const newRequests = client.sent.slice(sentBefore);
+    check("send after ignored terminal started issues turn/start", sendResult.status === "ok" && newRequests.some((request) => request.method === METHOD.TURN_START));
+    check("send after ignored terminal started does not steer old turn", !newRequests.some((request) => request.method === METHOD.TURN_STEER && request.params?.expectedTurnId === turnId));
     await mgr.stop(r.handle);
   }
 

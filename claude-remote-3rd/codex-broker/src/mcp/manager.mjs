@@ -769,6 +769,9 @@ export class McpCodexManager {
         new Promise((_, reject) => { const t = setTimeout(() => reject(new Error("death-interrupt timed out")), 2000); t.unref?.(); })
       ]);
     } catch { /* bounded — a dead/hung transport must not stall the timeout frame */ }
+    // Synthetic timeout is an authoritative terminal transition even when interrupt RPC hangs/fails.
+    // Record it in session before the frame so late TURN_STARTED cannot resurrect this turn from idle.
+    handle.session.markTurnTerminal(turnId);
     const snap = handle.snapshotOrPartial();
     this._pushCompletion(handleId, turnId, { thread_id: threadId, status: "timeout", text: snap.text, tokens: snap.tokens, errors: snap.errors });
   }

@@ -80,6 +80,10 @@ export class CodexSession {
 
     this.threadId = null;
     this.activeTurnId = null; // non-null iff a turn is running
+    // Authoritative lifecycle history. Protocol turn ids are opaque/non-orderable, so exact stale
+    // rejection requires retaining terminal ids for this session's lifetime rather than guessing
+    // with a fixed recent window. Session is the sole accepted/ignored transition source.
+    this.terminalTurnIds = new Set();
     this.closed = false;
 
     // #1 compaction: observe token pressure; optionally auto-compact (default OFF).
@@ -128,6 +132,20 @@ export class CodexSession {
 
   get isRunning() {
     return this.activeTurnId != null;
+  }
+
+  isTurnTerminal(turnId) {
+    return turnId != null && this.terminalTurnIds.has(turnId);
+  }
+
+  markTurnTerminal(turnId) {
+    if (turnId == null) return false;
+    this.terminalTurnIds.add(turnId);
+    if (this.activeTurnId === turnId) {
+      this.activeTurnId = null;
+      this._resolveIdleWaiters(turnId);
+    }
+    return true;
   }
 
   /**
@@ -226,7 +244,12 @@ export class CodexSession {
       // the old RPC was in flight. The old turn's waiters were already resolved by its terminal.
       if (this.activeTurnId === turnId) {
         this.activeTurnId = null;
+        this.markTurnTerminal(turnId);
         this._resolveIdleWaiters(turnId);
+      } else if (this.activeTurnId == null) {
+        // The normal terminal may have won while the RPC was in flight. Preserve that terminal
+        // ownership so a delayed TURN_STARTED cannot resurrect it from idle.
+        this.markTurnTerminal(turnId);
       }
     } finally {
       // Gates carry their owning turn. A stale response for turn N may arrive after turn N+1 has
@@ -297,13 +320,17 @@ export class CodexSession {
   onNotification(message) {
     const event = normalizeNotification(message);
     if (!event) return;
-    if (event.kind === EVENT.TURN_STARTED && event.turnId) {
-      // inject() eagerly owns the returned turn id. A late started notification for an older turn
-      // must not roll an already-different active turn backward; matching/idle starts are idempotent.
-      if (this.activeTurnId == null || this.activeTurnId === event.turnId) this.activeTurnId = event.turnId;
+    let accepted = true;
+    if (event.kind === EVENT.TURN_STARTED) {
+      // Sole lifecycle acceptance source. Terminal ids never resurrect, and an active different
+      // owner rejects stale starts. Only accepted transitions are emitted to handle/listeners.
+      accepted = event.turnId != null && !this.isTurnTerminal(event.turnId) && (this.activeTurnId == null || this.activeTurnId === event.turnId);
+      if (accepted) this.activeTurnId = event.turnId;
     } else if (event.kind === EVENT.TURN_COMPLETED) {
-      if (!event.turnId || event.turnId === this.activeTurnId) {
+      accepted = event.turnId == null || event.turnId === this.activeTurnId;
+      if (accepted) {
         this.activeTurnId = null;
+        this.markTurnTerminal(event.turnId);
         // Wake any waitForIdle waiter blocking on this turn's completion (P0-7).
         this._resolveIdleWaiters(event.turnId);
         // A compact requested mid-turn can now run (thread is idle). Fire it
@@ -319,7 +346,7 @@ export class CodexSession {
       this.tokenUsage = { total: event.total, contextWindow: event.contextWindow };
       this._maybeAutoCompact(event);
     }
-    this._emit(event);
+    if (accepted) this._emit(event);
   }
 
   /**

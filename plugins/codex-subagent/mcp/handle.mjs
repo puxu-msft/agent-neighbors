@@ -405,9 +405,8 @@ export class McpCodexHandle {
       this.turnStartedAt = this._now();
       this._turnStalledFlag = false; // new turn -> allow a fresh turn-stalled notice
       this._pushedGateKeys.clear(); // new turn -> gate-nudge debounce resets (also bounds the set)
-      // registerTurn() normally established ownership when inject returned. This fallback covers
-      // externally-started turns; matching TURN_STARTED is idempotent and must not erase output that
-      // arrived after inject response but before the lifecycle notification.
+      // Session is the sole lifecycle acceptance source and emits only accepted starts. Consume that
+      // decision directly; matching inject-pre-registered ownership remains idempotent.
       this.registerTurn(event.turnId);
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
