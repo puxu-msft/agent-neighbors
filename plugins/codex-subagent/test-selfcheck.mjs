@@ -53,12 +53,12 @@ if (!srcPresent) {
 
 // ---- Tier 2: boot smoke (registration + zod mapping + async reaper) --------
 
-console.log("\nTier 2 — boot smoke (10-tool registration, zod schema, teardown-before-exit)");
+console.log("\nTier 2 — boot smoke (11-tool registration, zod schema, teardown-before-exit)");
 const { server, toolNames } = buildServer({ teardown: async () => {} });
 check("buildServer constructs a server", !!server && typeof server === "object");
 check(
-  "registers exactly the 10 codex_* tools",
-  toolNames.slice().sort().join(",") === "codex_answer,codex_await,codex_interrupt,codex_list,codex_poll,codex_resume,codex_send,codex_spawn,codex_start,codex_stop"
+  "registers exactly the 11 tools",
+  toolNames.slice().sort().join(",") === "await,ll_answer,ll_await,ll_interrupt,ll_list,ll_poll,ll_resume,ll_send,ll_start,ll_stop,spawn"
 );
 
 const sendShape = z.object(paramsToZodShape({ handle: { type: "string", required: true }, text: { type: "string", required: true } }));

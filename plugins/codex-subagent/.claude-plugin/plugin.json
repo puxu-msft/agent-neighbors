@@ -1,6 +1,6 @@
 {
   "name": "codex-subagent",
-  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server，与 intercom 平行的第四张面）。十工具 codex_start/send/poll/answer/interrupt/stop/list/resume/spawn/await；三张委派面（主会话直驱 / codex-driver 隔离子代理 / codex_spawn+codex_await 异步蒸馏）；撞 gate 让权回你答（绝不 auto-decline）；内联直驱下 codex 正文（默认仅 `⟦to-claude⟧` 标记的）经 channel push 实时进上下文、其余走 poll。",
+  "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server，与 intercom 平行的第四张面）。十一工具 ll_start/ll_send/ll_poll/ll_answer/ll_interrupt/ll_stop/ll_list/ll_resume/ll_await/spawn/await；三张委派面（主会话直驱 / codex-driver 隔离子代理 / spawn+await 异步蒸馏）；撞 gate 让权回你答（绝不 auto-decline）；内联直驱下 codex 正文（默认仅 `⟦to-claude⟧` 标记的）经 channel push 实时进上下文、其余走 poll。",
   "userConfig": {
     "RUNTIME": {
       "type": "string",
@@ -11,14 +11,14 @@
     "MAX_HANDLES": {
       "type": "number",
       "title": "并发 handle 上限 (Max handles)",
-      "description": "单会话可同时打开的 task-scoped codex 线程数上限；默认 1024。超上限的 codex_start 报错，需先 codex_stop 一个。codex_spawn 的 after-completion 优雅回收会自动释放槽位；keep_alive 的句柄只受此硬上限约束。",
+      "description": "单会话可同时打开的 task-scoped codex 线程数上限；默认 1024。超上限的 ll_start 报错，需先 ll_stop 一个。spawn 的 after-completion 优雅回收会自动释放槽位；keep_alive 的句柄只受此硬上限约束。",
       "default": 1024,
       "min": 1
     },
     "GATE_TIMEOUT_MS": {
       "type": "number",
       "title": "gate 超时毫秒 (Gate timeout ms)",
-      "description": "codex 提出的 approval/input gate 无人应答时的自动安全默认(decline)超时；默认 1800000(30 分钟)，让模型的 poll→answer 节奏赢过 codex 自带的 self-decline。",
+      "description": "codex 提出的 approval/input gate 无人应答时的自动安全默认(decline)超时；默认 1800000(30 分钟)，让模型的 ll_poll→ll_answer 节奏赢过 codex 自带的 self-decline。",
       "default": 1800000,
       "min": 1000
     },
@@ -32,7 +32,7 @@
     "STALE_HANDLE_MS": {
       "type": "number",
       "title": "无人照看阈值毫秒 (Stale handle ms)",
-      "description": "handle 距上次工具交互(poll/send/answer/interrupt)超过此毫秒即视为无人照看：有 gate 则自动 decline+中止该 turn，turn 跑得久则中止(停表)。应 ≤ gate 超时，先于 gate 自默认停表；默认 900000(15 分钟)。",
+      "description": "handle 距上次工具交互(ll_poll/ll_send/ll_answer/ll_interrupt)超过此毫秒即视为无人照看：有 gate 则自动 decline+中止该 turn，turn 跑得久则中止(停表)。应 ≤ gate 超时，先于 gate 自默认停表；默认 900000(15 分钟)。",
       "default": 900000,
       "min": 1000
     },
@@ -46,32 +46,32 @@
     "IDLE_STALE_MS": {
       "type": "number",
       "title": "空闲 handle 阈值毫秒 (Idle handle ms)",
-      "description": "一个空闲(无 turn、无 gate)且未被交互的 detached handle 超过此毫秒，poll 会给 stale:idle 提示;若开启 IDLE_REAP 还会自动 codex_stop 释放名额。默认 3600000(60 分钟)。",
+      "description": "一个空闲(无 turn、无 gate)且未被交互的 detached handle 超过此毫秒，poll 会给 stale:idle 提示;若开启 IDLE_REAP 还会自动 ll_stop 释放名额。默认 3600000(60 分钟)。",
       "default": 3600000,
       "min": 1000
     },
     "IDLE_REAP": {
       "type": "boolean",
       "title": "自动回收空闲 handle (Reap idle handles)",
-      "description": "开启后，空闲超 IDLE_STALE_MS 的 handle 会被自动 codex_stop 释放名额(带 keep_alive 的 handle 永不回收)。默认关闭(仅提示，不自动停)——空闲 handle 不计费，自动停可能砍掉你想续用的 handle。",
+      "description": "开启后，空闲超 IDLE_STALE_MS 的 handle 会被自动 ll_stop 释放名额(带 keep_alive 的 handle 永不回收)。默认关闭(仅提示，不自动停)——空闲 handle 不计费，自动停可能砍掉你想续用的 handle。",
       "default": false
     },
     "PUSH_NUDGES": {
       "type": "boolean",
       "title": "server 主动推 nudge (Server push nudges)",
-      "description": "全局总开关：opt-in 的 handle 撞 gate 或 turn 完成时，server 经 notifications/claude/channel 发一帧唤醒驱动会话去 codex_poll。默认开——notify seam 未接或 CC 未打 channel 补丁时自动 no-op，故 on-by-default 安全。codex_spawn 恒强制开(它异步、靠完成帧 push 交付结果)。",
+      "description": "全局总开关：opt-in 的 handle 撞 gate 或 turn 完成时，server 经 notifications/claude/channel 发一帧唤醒驱动会话去 ll_poll。默认开——notify seam 未接或 CC 未打 channel 补丁时自动 no-op，故 on-by-default 安全。spawn 恒强制开(它异步、靠完成帧 push 交付结果)。",
       "default": true
     },
     "PUSH_BODY": {
       "type": "boolean",
       "title": "push 携带 codex 正文 (Push carries body)",
-      "description": "push 是否携带 codex assistant 正文(而非仅 wake-nudge)。默认开——与 nudge 同样在 notify seam 未接或 channel 未启用时 no-op、且 per-handle opt-in。关闭切回 nudge-only(正文走 codex_poll)。",
+      "description": "push 是否携带 codex assistant 正文(而非仅 wake-nudge)。默认开——与 nudge 同样在 notify seam 未接或 channel 未启用时 no-op、且 per-handle opt-in。关闭切回 nudge-only(正文走 ll_poll)。",
       "default": true
     },
     "PUSH_BODY_MAX": {
       "type": "number",
       "title": "push 正文截断字节 (Push body max bytes)",
-      "description": "push 携带正文的最大字节数；超出截断并尾注「…(truncated, codex_poll for full)」。截断的 push 故意不推进投递水位，留给后续 poll 补全整条。默认 2048。",
+      "description": "push 携带正文的最大字节数；超出截断并尾注「…(truncated, ll_poll for full)」。截断的 push 故意不推进投递水位，留给后续 poll 补全整条。默认 2048。",
       "default": 2048,
       "min": 1
     }
