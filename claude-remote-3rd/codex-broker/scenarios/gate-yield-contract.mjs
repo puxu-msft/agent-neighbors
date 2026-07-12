@@ -207,14 +207,15 @@ async function run() {
     const gatedId = handle.openGate?.gate_id;
     const r1 = await mgr.await(h, 5000);
     check("AC11b await on pinned gate returns gated", r1.status === "gated" && r1.gate_id === gatedId);
-    // answer approve -> clears the gate -> then codex completes the (distilled) turn.
+    // answer approve -> clears the gate -> then await the accepted completion state transition.
     const ans = mgr.answer(h, gatedId, "approve");
     check("AC11b ll_answer(approve) resolves the gate", ans.ok === true);
     check("AC11b answering clears openGate/gatedPinned", handle.openGate == null && handle.gatedPinned === false);
+    const completedWait = mgr.await(h, 5000);
     emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "resumed-and-done" } });
     emit(NOTIFY.TURN_COMPLETED, { turnId: "turn_x", turn: { id: "turn_x" } });
-    const r2 = await mgr.await(h, 5000);
-    check("AC11b after answer the distilled turn completes; await returns completed", r2.status === "completed" && r2.text === "resumed-and-done");
+    const r2 = await completedWait;
+    check("AC11b after answer ll_await returns the idle state without distilled text", r2.status === "idle" && r2.change === "turn-completed" && r2.text === undefined);
     await mgr.stop(h);
   }
 
@@ -236,11 +237,12 @@ async function run() {
     const { mgr, h, handle, emit } = await makeMgrRig();
     await handle.send("autonomous");
     emit(NOTIFY.TURN_STARTED, { turnId: "turn_x", turn: { id: "turn_x" } });
+    const completedWait = mgr.await(h, 5000);
     emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "no-gate-needed" } });
     emit(NOTIFY.TURN_COMPLETED, { turnId: "turn_x", turn: { id: "turn_x" } });
     check("AC11d no gate raised -> no openGate, turn completed", handle.openGate == null);
-    const r = await mgr.await(h, 5000);
-    check("AC11d await returns completed (pass-through)", r.status === "completed" && r.text === "no-gate-needed");
+    const r = await completedWait;
+    check("AC11d ll_await returns the idle state, not the completion body", r.status === "idle" && r.change === "turn-completed" && r.text === undefined);
     await mgr.stop(h);
   }
 

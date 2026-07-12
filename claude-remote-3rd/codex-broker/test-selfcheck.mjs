@@ -236,7 +236,7 @@ check("mcp-tools-contract scenario passes", mcpToolsScen.status === 0);
 
 // ---- Tier 17: MCP server wiring (tool registration + async reaper) ---------
 
-console.log("\nTier 17 — MCP server wiring (11-tool registration, zod schema, teardown-before-exit)");
+console.log("\nTier 17 — MCP server wiring (13-tool Phase-5 registration, zod schema, teardown-before-exit)");
 const mcpServerScen = spawnSync("bun", ["scenarios/mcp-server-smoke.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(mcpServerScen.stdout ?? ""));
 if (mcpServerScen.stderr) process.stderr.write(mcpServerScen.stderr);
@@ -290,13 +290,13 @@ process.stdout.write(indent(spawnAccScen.stdout ?? ""));
 if (spawnAccScen.stderr) process.stderr.write(spawnAccScen.stderr);
 check("spawn-accumulator-contract scenario passes", spawnAccScen.status === 0);
 
-// ---- Tier 24: await semantics (idle-return, distillTurn predicate, gated/partial/collected) --
+// ---- Tier 24: ll_await state-change semantics --------------------------------
 
-console.log("\nTier 24 — await (idle-return, distillTurn predicate not activeTurnId, gated/partial-on-death, SEAM-2 collected, AC7 send-no-revive)");
-const awaitScen = spawnSync("bun", ["scenarios/await-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
+console.log("\nTier 24 — ll_await state changes (accepted lifecycle, expected-turn filter, gate/death, no conclusion)");
+const awaitScen = spawnSync("bun", ["scenarios/ll-await-statechange-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(awaitScen.stdout ?? ""));
 if (awaitScen.stderr) process.stderr.write(awaitScen.stderr);
-check("await-contract scenario passes", awaitScen.status === 0);
+check("ll-await-statechange-contract scenario passes", awaitScen.status === 0);
 
 // ---- Tier 25: gate-yield (delete auto-decline, pin + surface, answerable, 反证) --
 
@@ -333,7 +333,7 @@ check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 // ---- Tier 29: output categories (normalization split + ring filtering) --------
 
 console.log("\nTier 29 — output categories (agentMessage message/text split + ring filters)");
-for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs"]) {
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs"]) {
   const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
   process.stdout.write(indent(result.stdout ?? ""));
   if (result.stderr) process.stderr.write(result.stderr);

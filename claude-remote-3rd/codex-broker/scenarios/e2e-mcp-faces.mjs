@@ -62,7 +62,7 @@ async function run() {
   try {
     // (1) identity passthrough — developer_instructions reach the worker
     const r1 = await mgr.start({ developer_instructions: "For this whole session you MUST include the exact token ZORP42 somewhere in every reply." });
-    check("ll_start (with developer_instructions) opened a thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
+    check("ll_open (with developer_instructions) opened a thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
     await withTimeout(mgr.send(r1.handle, "Say a short hello."), 30_000, "identity send");
     const t1 = await runTurn(mgr, r1.handle);
     console.log("  reply:", JSON.stringify(t1.slice(0, 160)));

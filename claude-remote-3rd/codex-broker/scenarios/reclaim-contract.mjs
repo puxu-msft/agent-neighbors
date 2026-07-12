@@ -144,7 +144,7 @@ async function run() {
     check("AC13 death backstop after stop pushes no frame (timer cleared, handle gone)", frames.length === before);
   }
 
-  // ---- AC15: interrupt an in-flight distilled turn -> finalized partial; await not stuck running --
+  // ---- AC15: interrupt an in-flight distilled turn -> finalized partial; status becomes idle --
   {
     const { mgr, emitFor } = makeMgr();
     const r = await mgr.spawn({ prompt: "long" });
@@ -155,8 +155,8 @@ async function run() {
     await mgr.interrupt(r.handle);
     check("AC15 interrupt clears the per-turn backgroundTurn flag", handle.backgroundTurn === false);
     check("AC15 interrupt finalizes a PARTIAL snapshot", handle.lastFinalizedSnapshot && handle.lastFinalizedSnapshot.text === "partial-so-far");
-    const a = await mgr.await(r.handle, 50);
-    check("AC15 await is NOT stuck on running after interrupt (returns the partial)", a.status === "completed" && a.text === "partial-so-far");
+    const s = mgr.status(r.handle);
+    check("AC15 status is idle after interrupt; partial is not returned by ll_await", s.status === "idle" && s.text === undefined);
     await mgr.stop(r.handle);
   }
 

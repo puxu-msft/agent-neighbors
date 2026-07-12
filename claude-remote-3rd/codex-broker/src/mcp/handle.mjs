@@ -1,7 +1,7 @@
 /**
  * McpCodexHandle — the MCP face's per-handle direct-drive translator.
  *
- * OPEN DECISION #1 (b): each ll_start handle owns ONE CodexSession and drives
+ * OPEN DECISION #1 (b): each ll_open handle owns ONE CodexSession and drives
  * it DIRECTLY (the MA codex-driver precedent), NOT via SubagentRelationship / a
  * MessageBusPort adapter. The relationship's single-parent binding, alias/setName
  * and free-text gate answering are dead weight or lossy for a single in-process
@@ -160,7 +160,7 @@ export class McpCodexHandle {
     this.backgroundTurn = false;
     // reapMode governs idle-GC (spec §2.5, SEAM-5): "after-completion" (default spawn) is
     // reaped after its distilled turn completes INDEPENDENT of the IDLE_REAP option; "until-stop"
-    // (keep_alive) is kept until ll_stop. null = a plain ll_start handle (idle-reap via the
+    // (keep_alive) is kept until ll_stop. null = a plain ll_open handle (idle-reap via the
     // legacy keepAlive/IDLE_REAP path only). completedAt stamps the last TURN_COMPLETED for the grace.
     this.reapMode = reapMode;
     this.completedAt = null;
@@ -299,16 +299,13 @@ export class McpCodexHandle {
   }
 
   /**
-   * Race an in-flight distilled turn's completion against an attach window (await,
-   * spec §2.2 H1). Resolves (NEVER rejects, so no unhandledRejection):
-   *   "completed" — TURN_COMPLETED landed (snapshot finalized by _onEvent);
-   *   "gated"     — a gate got pinned (openGate set) while waiting (Task 4 wiring);
-   *   "running"   — the window elapsed with the turn still in flight.
-   * Uses a PRIVATE session.onEvent subscription + a real setTimeout — deliberately NOT
-   * session.waitForIdle (whose non-unref timer + reject-on-close would strand/throw). The
-   * race is registered on the handle so stop()/teardown resolves it to "running".
+   * Block until the next accepted state transition or the attach window expires. Session is the
+   * sole lifecycle acceptance source: this listener sees only events accepted and emitted by
+   * CodexSession, never raw wire lifecycle. When a turn is already active, every completion/gate
+   * transition is additionally bound to the captured expectedTurnId so stale turn events cannot
+   * wake the waiter. The optional connectionDeath promise supplies the one non-session transition.
    */
-  raceTurnCompletion(ms) {
+  raceTurnCompletion(ms, { connectionDeath } = {}) {
     const expectedTurnId = this.session.activeTurnId;
     return new Promise((resolve) => {
       let settled = false;
@@ -324,21 +321,39 @@ export class McpCodexHandle {
         resolve(outcome);
       };
       race.finish = finish;
-      timer = setTimeout(() => finish("running"), ms);
-      // NOT unref'd: await is a DELIBERATELY blocking call — its window timer must
-      // keep the event loop alive to deliver the "running" result; it is always cleared
-      // on resolve (completion/gate/timeout) and by stop(). (Contrast the unref'd
-      // watchdog-interrupt timer, a background safety race.)
-      unsub = this.session.onEvent((e) => {
-        if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === expectedTurnId)) finish("completed");
-        else if (this.openGate && this.gates.get(this.openGate.gate_id)?.turnId === expectedTurnId) finish("gated");
+      timer = setTimeout(() => finish({ change: "timeout", turnId: expectedTurnId }), ms);
+      // NOT unref'd: ll_await deliberately blocks, so its bounded timer must keep the event loop
+      // alive. Every accepted transition, connection death, and stop clears it through finish().
+      unsub = this.session.onEvent((event) => {
+        const eventTurnId = event.turnId ?? null;
+        if (event.kind === EVENT.TURN_STARTED) {
+          if (expectedTurnId == null || eventTurnId === expectedTurnId) finish({ change: "turn-started", turnId: eventTurnId });
+          return;
+        }
+        if (expectedTurnId == null || eventTurnId !== expectedTurnId) return;
+        if (event.kind === EVENT.TURN_COMPLETED) finish({ change: "turn-completed", turnId: expectedTurnId });
+        else if (event.kind === EVENT.REQUIRES_ACTION) finish({ change: "gate", turnId: expectedTurnId });
+        else if (event.kind === EVENT.GATE_CLOSED) finish({ change: "gate-closed", turnId: expectedTurnId });
       });
       this._distillRaces.add(race);
-      // Miss-edge recheck is bound to the same expected turn: null or a different active id means
-      // our target ended; a stale lifecycle for another turn cannot satisfy this race.
-      if (this.session.activeTurnId == null || this.session.activeTurnId !== expectedTurnId) { finish("completed"); return; }
-      // If the expected turn's gate is ALREADY pinned when we start racing, yield immediately.
-      if (this.openGate && this.gates.get(this.openGate.gate_id)?.turnId === expectedTurnId) finish("gated");
+      Promise.resolve(connectionDeath).then(() => {
+        if (connectionDeath) finish({ change: "connection-dead", turnId: expectedTurnId });
+      });
+
+      // Miss-edge checks remain turn-bound. They cover a transition between the initial snapshot
+      // and listener registration without accepting a stale event for a different turn.
+      const activeTurnId = this.session.activeTurnId;
+      if (expectedTurnId == null && activeTurnId != null) {
+        finish({ change: "turn-started", turnId: activeTurnId });
+        return;
+      }
+      if (expectedTurnId != null && activeTurnId !== expectedTurnId) {
+        finish({ change: "turn-completed", turnId: expectedTurnId });
+        return;
+      }
+      if (expectedTurnId != null && this.openGate && this.gates.get(this.openGate.gate_id)?.turnId === expectedTurnId) {
+        finish({ change: "gate", turnId: expectedTurnId });
+      }
     });
   }
 
@@ -688,13 +703,10 @@ export class McpCodexHandle {
       this.finalizeDistillTurn(); // partial snapshot from what accumulated so far
       this.completedAt = this._now();
     }
-    // Interrupt is a turn-ending event: clear the PER-TURN flags (else a background/
-    // suppressed flag leaks into a later reused turn's watchdog tier-2 exemption /
-    // nudge suppression — same reset the TURN_COMPLETED path does) and resolve any
-    // in-flight await race with the just-finalized partial (the generalized
-    // await keys activeTurnId, which session.interrupt() clears below).
+    // Interrupt is a turn-ending event: clear the per-turn background exemption. The session owns
+    // lifecycle acceptance; successful interrupt changes activeTurnId and the waiter's miss-edge/death
+    // paths observe it without a raw manager/handle lifecycle judgment.
     this.backgroundTurn = false;
-    for (const race of [...this._distillRaces]) race.finish("completed");
     return this.session.interrupt();
   }
 
@@ -816,9 +828,8 @@ export class McpCodexHandle {
   async stop({ interrupt = true } = {}) {
     if (this.closed) return;
     this.closed = true;
-    // Resolve any in-flight await race to "running" so a pending await never
-    // strands on a stopped handle (AC5 — private listener, no rejection).
-    for (const race of [...this._distillRaces]) race.finish("running");
+    // Resolve any in-flight state-change wait so a stopped handle never strands it.
+    for (const race of [...this._distillRaces]) race.finish({ change: "stopped", turnId: this.session.activeTurnId });
     // Run background spawn cleanups (private completion listener + death-backstop timer).
     for (const fn of this._bgCleanups.splice(0)) { try { fn(); } catch { /* best-effort */ } }
     if (interrupt) {

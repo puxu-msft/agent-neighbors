@@ -4,7 +4,7 @@
  * The gate under test: in Default/execute mode a real codex worker can, in ONE turn,
  * BOTH mutate the workspace (write a file) AND proactively call request_user_input to
  * ask the driver a question — and ll_answer resolves that user-input gate cleanly.
- * request_user_input is normally locked in Default mode; ll_start unlocks it via
+ * request_user_input is normally locked in Default mode; ll_open unlocks it via
  *   config: { "features.default_mode_request_user_input": true }
  * (Task 5 already proved config passthrough lands $0/white-box; this is the real-codex
  * door for that unlock actually taking effect end-to-end).
@@ -80,9 +80,9 @@ async function run() {
         approval_policy: "never"
       }),
       60_000,
-      "ll_start"
+      "ll_open"
     );
-    check("ll_start (feature unlock config) opened a thread", typeof thread_id === "string" && thread_id.length > 0);
+    check("ll_open (feature unlock config) opened a thread", typeof thread_id === "string" && thread_id.length > 0);
 
     // WARM-UP: an immediate first turn wedges; wait for the app-server to settle.
     console.log(`  warming up ${WARMUP_MS / 1000}s before first send...`);

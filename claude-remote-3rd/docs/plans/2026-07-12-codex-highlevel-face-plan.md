@@ -185,6 +185,8 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** 各新原语 contract→验证失败→实现 manager+tools→验证通过→sync-core→test-selfcheck→提交。
 
+**实施状态（2026-07-12）:** Phase 5 已完成。`manager.recvMode/status` 与 `ll_recv_mode/ll_status` 已落地；`ll_start` 已更名为 `ll_open`；工具层 `ll_poll` 已去掉 categories 参数但内部 `manager.poll(handleId, requested)`/`handle.poll(requested)` 保留；`ll_await` 已反转为基于 session accepted event 的状态变化等待，活跃 turn 继续按 captured expectedTurnId 过滤迟到旧事件，不再返回蒸馏结论。新增三份 contract 并迁移既有 await/spawn/gate/reclaim/tool/server scenario；29 Tier 全绿；vendored core 已同步。
+
 ---
 
 ## Phase 6 — 高层 6 裸名(tools.mjs)

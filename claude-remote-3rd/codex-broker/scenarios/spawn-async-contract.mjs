@@ -83,7 +83,7 @@ async function run() {
     const done = frames.filter((f) => /done|completed/i.test(f.msg));
     check("AC1 exactly one completion frame pushed on turn completion", done.length === 1);
     check("AC1 completion frame carries the distilled result", /the-result/.test(done[0]?.msg ?? ""));
-    check("AC1 await after completion returns the snapshot", (await mgr.await(r.handle, 100)).text === "the-result");
+    check("AC1 pushed completion is also written to the ring before consumer de-duplication", handle.buffer.some((event) => event.kind === "completion" && event.text === "the-result"));
     await mgr.stop(r.handle);
   }
 
@@ -105,8 +105,8 @@ async function run() {
     emit(...agentMessage("second-done"));
     emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
-    const r = await mgr.await(r1.handle, 100);
-    check("AC4 await returns the NEW distilled snapshot", r.text === "second-done");
+    const completion = handle.buffer.find((event) => event.kind === "completion" && event.from_turn === handle.lastFinalizedSnapshot.from_turn);
+    check("AC4 ring contains the NEW distilled completion", completion?.text === "second-done");
     check("AC4 handle NOT stopped (still in map)", mgr.handles.has(r1.handle));
     await mgr.stop(r1.handle);
   }
@@ -120,7 +120,7 @@ async function run() {
     emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("D1")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
-    check("AC4b distilled turn 1 -> await reads D1", (await mgr.await(r1.handle, 100)).text === "D1");
+    check("AC4b distilled turn 1 -> ring contains completion D1", handle.buffer.some((event) => event.kind === "completion" && event.text === "D1"));
     // raw ll_send turn: poll reads it; the accumulator is now generalized (Phase 2) so
     // this raw turn's completion DOES finalize the snapshot too (no more two-slot isolation).
     await mgr.send(r1.handle, "raw step");
@@ -129,14 +129,14 @@ async function run() {
     await settle(0);
     const polled = mgr.poll(r1.handle, [CATEGORY.TEXT]);
     check("AC4b raw work output visible via explicit text poll", polled.some((e) => e.category === CATEGORY.TEXT && e.text === "RAW"));
-    check("AC4b await now returns the RAW turn's work-output snapshot too (generalized accumulator, contract reversal)", (await mgr.await(r1.handle, 100)).text === "RAW");
+    check("AC4b ring contains the RAW turn's work-output completion too", handle.buffer.some((event) => event.kind === "completion" && event.text === "RAW"));
     // second distilled continuation
     const r2 = await mgr.spawn({ handle: r1.handle, prompt: "distill-2" });
     check("AC4b second spawn({handle}) reuses handle", r2.handle === r1.handle);
     emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("D2")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
-    check("AC4b await reads the NEW distilled snapshot D2", (await mgr.await(r1.handle, 100)).text === "D2");
+    check("AC4b ring contains the NEW distilled completion D2", handle.buffer.some((event) => event.kind === "completion" && event.text === "D2"));
     await mgr.stop(r1.handle);
   }
 

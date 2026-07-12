@@ -17,11 +17,11 @@ function check(label, cond) {
 }
 
 async function run() {
-  // ---- buildServer registers exactly the 11 tools (9 ll_* + spawn + await) ----
+  // ---- buildServer registers the Phase-5 surface (11 ll_* + transitional spawn/await) ----
   const fakeManager = { teardown: async () => {} };
   const { server, toolNames } = buildServer(fakeManager);
   check("buildServer constructs a server", !!server && typeof server === "object");
-  check("registers exactly the 11 expected tools", toolNames.slice().sort().join(",") === "await,ll_answer,ll_await,ll_interrupt,ll_list,ll_poll,ll_resume,ll_send,ll_start,ll_stop,spawn");
+  check("registers exactly the 13 Phase-5 tools", toolNames.slice().sort().join(",") === "await,ll_answer,ll_await,ll_interrupt,ll_list,ll_open,ll_poll,ll_recv_mode,ll_resume,ll_send,ll_status,ll_stop,spawn");
 
   // ---- paramsToZodShape: required / optional / enum mapping ----
   const sendShape = z.object(paramsToZodShape({ handle: { type: "string", required: true }, text: { type: "string", required: true } }));

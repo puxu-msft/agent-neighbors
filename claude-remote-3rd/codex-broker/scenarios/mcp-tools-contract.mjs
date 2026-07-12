@@ -4,16 +4,16 @@
  * CodexConnection over injected fake clients (so openThread/closeThread/close
  * are the real code paths) and asserts the load-bearing manager invariants at $0:
  *
- *   - ll_start lazily spawns the app-server ONCE, opens
+ *   - ll_open lazily spawns the app-server ONCE, opens
  *     a task-scoped thread, returns a stable handle id
  *   - two concurrent handles are ISOLATED (no cross-handle events/gates)  [#4]
  *   - ll_stop closes ONLY that thread (closeThread) and does NOT touch the
- *     client; the app-server child SURVIVES; a second ll_start reuses the
+ *     client; the app-server child SURVIVES; a second ll_open reuses the
  *     SAME child (no re-spawn)  [criterion #6]
  *   - app-server death -> connectionDead flag; send/answer/interrupt fail LOUD
- *     (never hang); poll still drains + notes death; next ll_start respawns
+ *     (never hang); poll still drains + notes death; next ll_open respawns
  *   - teardown (disconnect) reaps the app-server child (connection.close)  [#5]
- *   - NO auth precheck: ll_start spawns without probing codex auth/config
+ *   - NO auth precheck: ll_open spawns without probing codex auth/config
  *
  * Run: bun scenarios/mcp-tools-contract.mjs
  */
@@ -88,12 +88,12 @@ async function run() {
   {
     const { connectFn, clients } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
-    check("no app-server spawned before first ll_start", clients.length === 0);
+    check("no app-server spawned before first ll_open", clients.length === 0);
     const r1 = await mgr.start({});
-    check("ll_start spawns exactly one app-server", clients.length === 1);
-    check("ll_start returns a stable handle id", typeof r1.handle === "string" && r1.handle.length > 0);
+    check("ll_open spawns exactly one app-server", clients.length === 1);
+    check("ll_open returns a stable handle id", typeof r1.handle === "string" && r1.handle.length > 0);
     const r2 = await mgr.start({});
-    check("second ll_start reuses the SAME app-server child (lazy, no re-spawn)", clients.length === 1);
+    check("second ll_open reuses the SAME app-server child (lazy, no re-spawn)", clients.length === 1);
     check("two starts yield distinct handles", r1.handle !== r2.handle);
   }
 
@@ -131,7 +131,7 @@ async function run() {
     check("ll_stop detaches the thread (closeThread)", connection.getSession("thr_1") == null);
     check("ll_stop does NOT close the app-server client (child survives)", client.closed === false);
     const b = await mgr.start({});
-    check("a later ll_start reuses the SAME child (no re-spawn)", clients.length === 1);
+    check("a later ll_open reuses the SAME child (no re-spawn)", clients.length === 1);
     check("reused child opened a fresh thread", connection.getSession(mgr.handles.get(b.handle).threadId) != null);
   }
 
@@ -151,7 +151,7 @@ async function run() {
     const pollEvents = mgr.poll(a.handle);
     check("post-death ll_poll still returns + notes the death", pollEvents.some((e) => e.kind === "connection-dead"));
     const b = await mgr.start({}); // respawn
-    check("ll_start after death respawns a fresh app-server child", clients.length === 2);
+    check("ll_open after death respawns a fresh app-server child", clients.length === 2);
     check("respawn clears the dead flag (new handle usable)", mgr.connectionDead === false && typeof b.handle === "string");
   }
 
@@ -165,15 +165,15 @@ async function run() {
     check("teardown clears handles", mgr.handles.size === 0);
   }
 
-  // ---- NO auth precheck: ll_start spawns regardless of codex auth/config ----
+  // ---- NO auth precheck: ll_open spawns regardless of codex auth/config ----
   {
     // The manager no longer probes `codex login`; configuring codex is the operator's
     // out-of-band job and any real error surfaces from codex itself on the first turn.
-    // So ll_start proceeds to spawn even when auth would (previously) have failed.
+    // So ll_open proceeds to spawn even when auth would (previously) have failed.
     const { connectFn, clients } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const r = await mgr.start({});
-    check("ll_start spawns without any auth precheck", clients.length === 1 && typeof r.handle === "string");
+    check("ll_open spawns without any auth precheck", clients.length === 1 && typeof r.handle === "string");
   }
 
   // ---- ll_list: enumerate handles with gate-first status (observability / abort recovery) ----
@@ -205,8 +205,8 @@ async function run() {
     check("spawn returns status running (async, never blocks)", r.status === "running" && typeof r.handle === "string");
     check("spawn does NOT return text and does NOT stop the handle (not one-shot)", r.text === undefined && mgr.handles.size === 1);
     await new Promise((res) => setTimeout(res, 0)); // let the connector macrotask complete the turn
-    const collected = await mgr.await(r.handle, 100);
-    check("spawn result is collected via await", collected.text.includes("42 is the answer") && collected.status === "completed");
+    const collected = mgr.poll(r.handle, ["text"]);
+    check("spawn result is collected via a completion ring frame", collected.some((event) => event.kind === "completion" && event.text.includes("42 is the answer")));
     await mgr.stop(r.handle);
   }
   {
@@ -215,9 +215,9 @@ async function run() {
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const r = await mgr.spawn({ prompt: "risky" });
     await new Promise((res) => setTimeout(res, 0));
-    const collected = await mgr.await(r.handle, 100);
-    check("spawn surfaces a codex error via await (never swallowed)", Array.isArray(collected.errors) && collected.errors.some((m) => /hiccup/.test(String(m))));
-    check("spawn flags completed-with-errors", collected.status === "completed-with-errors");
+    const collected = mgr.poll(r.handle, ["text"]).find((event) => event.kind === "completion");
+    check("spawn surfaces a codex error via completion (never swallowed)", Array.isArray(collected?.errors) && collected.errors.some((m) => /hiccup/.test(String(m))));
+    check("spawn completion flags completed-with-errors", collected?.status === "completed-with-errors");
     await mgr.stop(r.handle);
   }
   {
@@ -244,7 +244,7 @@ async function run() {
     check("ll_resume requires a thread_id", missing);
   }
 
-  // ---- ll_start capability surface: sandbox wire fix + identity + thread_options + merged validation ----
+  // ---- ll_open capability surface: sandbox wire fix + identity + thread_options + merged validation ----
   {
     const { connectFn, clients } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
@@ -345,11 +345,11 @@ async function run() {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
-    const startTool = tools.find((t) => t.name === "ll_start");
+    const startTool = tools.find((t) => t.name === "ll_open");
     const resumeTool = tools.find((t) => t.name === "ll_resume");
-    // schema: ll_start / ll_resume expose an OPTIONAL boolean `push` (the model-
+    // schema: ll_open / ll_resume expose an OPTIONAL boolean `push` (the model-
     // facing per-handle nudge switch — was an internal-only seam, zod-stripped before).
-    check("ll_start schema exposes push (boolean, not required)",
+    check("ll_open schema exposes push (boolean, not required)",
       startTool.params.push?.type === "boolean" && startTool.params.push.required !== true);
     check("ll_resume schema exposes push (boolean, not required)",
       resumeTool.params.push?.type === "boolean" && resumeTool.params.push.required !== true);
@@ -373,16 +373,16 @@ async function run() {
       mgr.handles.get(r2.handle).emitPush === mgr.pushNudges);
   }
 
-  // ---- tools.mjs: 11 tools registered (9 ll_* + spawn + await); a handler formats manager output as text ----
+  // ---- tools.mjs: Phase 5 exposes 13 tools (11 ll_* + transitional spawn/await) ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    const EXPECTED = ["await", "ll_answer", "ll_await", "ll_interrupt", "ll_list", "ll_poll", "ll_resume", "ll_send", "ll_start", "ll_stop", "spawn"];
-    check("11 tools (9 ll_* + spawn + await)", names.length === 11);
+    const EXPECTED = ["await", "ll_answer", "ll_await", "ll_interrupt", "ll_list", "ll_open", "ll_poll", "ll_recv_mode", "ll_resume", "ll_send", "ll_status", "ll_stop", "spawn"];
+    check("13 tools (11 ll_* + transitional spawn + await)", names.length === 13);
     check("exactly the expected tool names are exposed", names.join(",") === EXPECTED.join(","));
-    const startTool = tools.find((t) => t.name === "ll_start");
+    const startTool = tools.find((t) => t.name === "ll_open");
     const res = await startTool.handler({});
     check("a tool handler returns MCP content text", Array.isArray(res.content) && res.content[0]?.type === "text" && typeof res.content[0].text === "string");
   }

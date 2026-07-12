@@ -7,8 +7,8 @@
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
- * shared plumbing (lazy on first ll_start, survives ll_stop, reaped only at
- * teardown); a handle's thread = task-scoped (ll_start -> ll_stop).
+ * shared plumbing (lazy on first ll_open, survives ll_stop, reaped only at
+ * teardown); a handle's thread = task-scoped (ll_open -> ll_stop).
  *
  * Death handling (plan §1 #4, review HIGH): the transport does NOT reject
  * post-death requests (handleExit is one-shot and never sets `closed`), so a new
@@ -305,7 +305,7 @@ export class McpCodexManager {
   }
 
   async _ensureConnection(cwd) {
-    // A dead connection means "respawn on next ll_start": tear down + reset.
+    // A dead connection means "respawn on next ll_open": tear down + reset.
     if (this.connectionDead) await this._resetDead();
     if (this.connection) return this.connection;
     // No auth precheck — codex config is the operator's out-of-band job; the first
@@ -338,7 +338,7 @@ export class McpCodexManager {
   /** Scan all handles once; delegate the per-handle stale/stalled policy to each. */
   _watchdogTick(now = Date.now()) {
     // A dead connection means every interrupt RPC would hang (post-death, plan §1 #4);
-    // skip the whole scan until the next ll_start resets the connection.
+    // skip the whole scan until the next ll_open resets the connection.
     if (this.connectionDead) return;
     const toReap = [];
     for (const [handleId, handle] of this.handles) {
@@ -403,7 +403,7 @@ export class McpCodexManager {
   }
 
   async _resetDead() {
-    this._stopWatchdog(); // no handles to watch until the next ll_start respawns
+    this._stopWatchdog(); // no handles to watch until the next ll_open respawns
     const conn = this.connection;
     this.connection = null;
     this.connectionDead = false;
@@ -416,9 +416,9 @@ export class McpCodexManager {
   }
 
   _live(handleId) {
-    if (this.connectionDead) throw new Error("codex app-server died; call ll_start to respawn.");
+    if (this.connectionDead) throw new Error("codex app-server died; call ll_open to respawn.");
     const handle = this.handles.get(handleId);
-    if (!handle) throw new Error(`unknown codex handle: ${handleId} — ll_send never starts a session; use ll_start to open one, spawn to delegate, or ll_resume to revive a persisted/reclaimed thread.`);
+    if (!handle) throw new Error(`unknown codex handle: ${handleId} — ll_send never starts a session; use ll_open to open one, spawn to delegate, or ll_resume to revive a persisted/reclaimed thread.`);
     return handle;
   }
 
@@ -652,16 +652,34 @@ export class McpCodexManager {
     }
   }
 
-  poll(handleId, categories) {
-    // poll issues no RPC (reads the buffer), so it is safe post-death and lets
-    // the model drain final output; annotate when the connection is dead.
+  poll(handleId, requested) {
+    // Internal callers may still supply an explicit requested category view for tests/low-level
+    // composition. The ll_poll tool intentionally omits it and therefore reads handle state.
     const handle = this.handles.get(handleId);
     if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
-    const events = handle.poll(categories);
+    const events = handle.poll(requested);
     if (this.connectionDead) {
-      events.push({ kind: "connection-dead", detail: "codex app-server died; call ll_start to respawn." });
+      events.push({ kind: "connection-dead", detail: "codex app-server died; call ll_open to respawn." });
     }
     return events;
+  }
+
+  /** Mutate a handle's persistent pull/push receive policy. Omitted fields are preserved. */
+  recvMode(handleId, { mode, categories, push_body } = {}) {
+    const handle = this._live(handleId);
+    handle.setRecvMode({ mode, categories, pushBody: push_body });
+    return this.status(handleId);
+  }
+
+  /** Read one handle's describe() projection plus its persistent receive policy. */
+  status(handleId, now = Date.now()) {
+    const handle = this.handles.get(handleId);
+    if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
+    return {
+      ...handle.describe(now),
+      mode: handle.emitPush ? "push" : "pull",
+      categories: [...handle.categories]
+    };
   }
 
   answer(handleId, gateId, decision, input) {
@@ -776,41 +794,35 @@ export class McpCodexManager {
     this._pushCompletion(handleId, turnId, { thread_id: threadId, status: "timeout", text: snap.text, tokens: snap.tokens, errors: snap.errors });
   }
 
-  // await (TaskOutput-equivalent): bounded-block collect of a spawn handle's
-  // in-flight turn. Predicate keys handle.session.activeTurnId (generalized post-Phase-2:
-  // there is no separate "distilled turn" concept anymore — ANY in-flight turn, raw or
-  // background, races the attach window). idle (no active turn) returns immediately;
-  // any active turn blocks (bounded by attachTimeoutMs).
+  /**
+   * Block until this handle's next accepted state transition, then return state only. Lifecycle and
+   * gate wakeups come exclusively from the session's accepted event stream; raceTurnCompletion binds
+   * an active wait to its captured turn id. Distilled output remains in completion/message ring frames.
+   */
   async await(handleId, attachTimeoutMs) {
     const handle = this.handles.get(handleId);
     if (!handle) {
-      throw new Error(`unknown codex handle: ${handleId} — await never starts a session; use ll_resume(thread_id/label) to revive a persisted/reclaimed thread.`);
+      throw new Error(`unknown codex handle: ${handleId} — ll_await never opens a handle; use ll_resume(thread_id/label) to revive a persisted/reclaimed thread.`);
     }
-    // Death tolerance: return the partial snapshot + a death status WITHOUT routing
-    // through _live() (which would throw and swallow the partial).
-    if (this.connectionDead) {
-      return { ...handle.snapshotOrPartial(), status: "connection-dead", handle: handleId };
-    }
-    // idle(无活跃 turn)-> 立即:有 finalized snapshot 返之,否则 idle
-    if (handle.session.activeTurnId == null) {
-      const snap = handle.lastFinalizedSnapshot;
-      if (snap) {
-        return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
-      }
-      return { status: "idle", handle: handleId };
-    }
-    // in-flight turn already at a pinned gate -> yield immediately (Task 4 wiring)
-    if (handle.openGate) return { status: "gated", ...handle.openGate, handle: handleId };
-    // in-flight turn: race TURN_COMPLETED against the attach window (private
-    // listener, NO waitForIdle -> no _idleWaiter leak / unhandledRejection). M1: real timeout.
+    if (this.connectionDead) return this._awaitState(handle, handleId, "connection-dead", handle.session.activeTurnId);
+    if (handle.openGate) return this._awaitState(handle, handleId, "gate", handle.session.activeTurnId);
+
     const ms = Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0 ? Math.floor(attachTimeoutMs) : 30_000;
-    const done = await handle.raceTurnCompletion(ms);
-    if (done === "completed") {
-      const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
-      return { status: snap.errors?.length ? "completed-with-errors" : "completed", ...snap, handle: handleId };
-    }
-    if (done === "gated") return { status: "gated", ...handle.openGate, handle: handleId };
-    return { status: "running", handle: handleId };
+    const transition = await handle.raceTurnCompletion(ms, { connectionDeath: this.connection?.client?.exitPromise });
+    return this._awaitState(handle, handleId, transition.change, transition.turnId);
+  }
+
+  _awaitState(handle, handleId, change, turnId) {
+    const state = this.status(handleId);
+    let status = state.status;
+    if (change === "connection-dead" || this.connectionDead) status = "connection-dead";
+    return {
+      ...state,
+      status,
+      change,
+      turn_id: turnId ?? handle.session.activeTurnId ?? null,
+      ...(status === "gated" && handle.openGate ? handle.openGate : {})
+    };
   }
 
   async interrupt(handleId) {
@@ -885,12 +897,12 @@ export function formatCompletion(payload = {}) {
   const tokStr = tokens && tokens.total != null ? ` tokens=${tokens.total}` : "";
   const head = `[codex ${handle} done] status=${status} thread=${thread_id ?? "?"}${tokStr}${errStr}`;
   const body = text ? `\n${text}` : "";
-  const tail = "\n→ await for the full result, or ll_resume the thread later.";
+  const tail = "\n→ the completion frame is the full distilled result; use ll_poll for buffered detail or ll_resume later.";
   return `${head}${body}${tail}`;
 }
 
 /**
- * Map neutral ll_start params into thread/start options (session.mjs sends this
+ * Map neutral ll_open params into thread/start options (session.mjs sends this
  * as the thread/start params). Two tiers, richest-context-flow:
  *   - `thread_options`: a passthrough escape hatch for long-tail native fields
  *     (runtimeWorkspaceRoots / environments / dynamicTools / approvalsReviewer …),
@@ -929,14 +941,14 @@ export function buildThreadOptions(params = {}) {
 function validateThreadOptions(o) {
   // permissions (named profile) cannot be combined with sandbox (ThreadStartParams).
   if (o.permissions != null && o.sandbox != null) {
-    throw new Error("ll_start: permissions and sandbox are mutually exclusive — pick one.");
+    throw new Error("ll_open: permissions and sandbox are mutually exclusive — pick one.");
   }
   if (o.personality != null && !VALID_PERSONALITIES.has(o.personality)) {
-    throw new Error(`ll_start: personality must be one of none|friendly|pragmatic (got ${JSON.stringify(o.personality)}).`);
+    throw new Error(`ll_open: personality must be one of none|friendly|pragmatic (got ${JSON.stringify(o.personality)}).`);
   }
   if (o.runtimeWorkspaceRoots != null) {
     if (!Array.isArray(o.runtimeWorkspaceRoots) || o.runtimeWorkspaceRoots.some((p) => typeof p !== "string" || !p.startsWith("/"))) {
-      throw new Error("ll_start: runtimeWorkspaceRoots must be an array of absolute paths.");
+      throw new Error("ll_open: runtimeWorkspaceRoots must be an array of absolute paths.");
     }
   }
 }

@@ -1,6 +1,6 @@
 /**
- * tools.mjs — the 11 MCP tool definitions over an McpCodexManager: 9 low-level
- * `ll_*` primitives (the full parameter surface) + 2 high-level bare-named tools
+ * tools.mjs — the 13 MCP tool definitions over an McpCodexManager: 11 low-level
+ * `ll_*` primitives (the full parameter surface) + 2 transitional high-level bare-named tools
  * `spawn`/`await` (a trimmed async-delegation face over the same manager).
  *
  * Kept transport-free: each tool is { name, description, params, handler } where
@@ -20,11 +20,11 @@ function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the 11 tools (9 ll_* primitives + spawn + await) bound to a manager. */
+/** Build the Phase-5 surface: 11 ll_* primitives plus transitional spawn + await. */
 export function codexTools(manager) {
   return [
     {
-      name: "ll_start",
+      name: "ll_open",
       description:
         "Open a private, task-scoped codex subagent (a thread on this session's codex app-server; spawned lazily on the first call). Returns a handle you drive with ll_send/ll_poll/ll_answer/ll_interrupt/ll_stop. Codex must be configured/usable out of band (login or a working model_provider); the plugin does not check — a misconfigured codex surfaces its own error on the first turn.",
       params: {
@@ -54,7 +54,7 @@ export function codexTools(manager) {
           const r = await manager.start(a);
           return text(`codex handle ${r.handle} started (thread ${r.thread_id}). Drive it with ll_send/ll_poll/ll_answer; end with ll_stop.`);
         } catch (error) {
-          return text(`[ll_start failed] ${errMsg(error)}`);
+          return text(`[ll_open failed] ${errMsg(error)}`);
         }
       }
     },
@@ -63,7 +63,7 @@ export function codexTools(manager) {
       description:
         "Send text to a codex handle. If the worker is idle it starts a new turn; if a turn is running it STEERS it mid-flight (turn/steer). Then ll_poll for output.",
       params: {
-        handle: STR("The codex handle from ll_start.", { required: true }),
+        handle: STR("The codex handle from ll_open.", { required: true }),
         text: STR("The instruction / message to inject.", { required: true })
       },
       handler: async (a = {}) => {
@@ -80,17 +80,46 @@ export function codexTools(manager) {
     {
       name: "ll_poll",
       description:
-        "Drain new output from a codex handle since the last poll: assistant messages, turn lifecycle, token pressure, and any requires-action gates (answer those with ll_answer). Open gates re-surface until answered.",
+        "Drain new output from a codex handle using its persistent ll_recv_mode categories. Pure pull: it does not change mode. Warning: switching this shared handle to pull with ll_recv_mode stops push for every role sharing it.",
       params: {
-        handle: STR("The codex handle from ll_start.", { required: true }),
-        categories: STR_ARRAY("Restrict the drained events to these categories (omit = all buffered categories).")
+        handle: STR("The codex handle from ll_open.", { required: true })
       },
       handler: async (a = {}) => {
         try {
-          const events = manager.poll(a.handle, a.categories);
+          const events = manager.poll(a.handle);
           return text(formatEvents(events));
         } catch (error) {
           return text(`[ll_poll failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "ll_recv_mode",
+      description:
+        "Set a handle's persistent receive mode and channel categories. mode=pull stops server push; mode=push enables it. Omitted fields preserve current state. Warning: mode/categories are shared by every role using this handle.",
+      params: {
+        handle: STR("The codex handle.", { required: true }),
+        mode: STR("Receive mode.", { enumValues: ["pull", "push"] }),
+        categories: STR_ARRAY("Persistent optional categories used by both ll_poll and push."),
+        push_body: BOOL("In push mode, true carries eligible bodies; false sends wake nudges.")
+      },
+      handler: async (a = {}) => {
+        try {
+          return text(formatStatus(manager.recvMode(a.handle, a)));
+        } catch (error) {
+          return text(`[ll_recv_mode failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "ll_status",
+      description: "Read one codex handle's current status, receive mode, categories, turn age, and open-gate count without changing it.",
+      params: { handle: STR("The codex handle.", { required: true }) },
+      handler: async (a = {}) => {
+        try {
+          return text(formatStatus(manager.status(a.handle)));
+        } catch (error) {
+          return text(`[ll_status failed] ${errMsg(error)}`);
         }
       }
     },
@@ -159,10 +188,10 @@ export function codexTools(manager) {
     {
       name: "ll_resume",
       description:
-        "Reattach a PERSISTED codex thread and drive it as a new handle — durable resume across an app-server restart or a new session (e.g. a driver subagent continuing a long thread). Address the thread by its `thread_id`, OR by a durable `label` you assigned on a prior ll_start/ll_resume (the label->thread registry survives restarts / new sessions, so you needn't remember the thread_id). Labels are namespaced per session: a bare `label` resolves your own session first, then across sessions — if the same label exists in MULTIPLE sessions it fails with an ambiguity error (pass `owner_sid` or `thread_id` to disambiguate; it NEVER silently picks one). Returns a handle you drive with ll_send/ll_poll. Note: restores the conversation CONTEXT, not an in-flight turn; the thread must be under the same CODEX_HOME its rollout was written to.",
+        "Reattach a PERSISTED codex thread and drive it as a new handle — durable resume across an app-server restart or a new session (e.g. a driver subagent continuing a long thread). Address the thread by its `thread_id`, OR by a durable `label` you assigned on a prior ll_open/ll_resume (the label->thread registry survives restarts / new sessions, so you needn't remember the thread_id). Labels are namespaced per session: a bare `label` resolves your own session first, then across sessions — if the same label exists in MULTIPLE sessions it fails with an ambiguity error (pass `owner_sid` or `thread_id` to disambiguate; it NEVER silently picks one). Returns a handle you drive with ll_send/ll_poll. Note: restores the conversation CONTEXT, not an in-flight turn; the thread must be under the same CODEX_HOME its rollout was written to.",
       params: {
-        thread_id: STR("The codex thread_id to resume (from a prior ll_start/ll_list). Optional — supply thread_id OR label (at least one)."),
-        label: STR("A durable label to resume by (assigned on a prior ll_start/ll_resume). Resolved via the label->thread registry (own session first, then across sessions; ambiguous across sessions -> error). Also becomes the resumed handle's id. Supply thread_id OR label (at least one)."),
+        thread_id: STR("The codex thread_id to resume (from a prior ll_open/ll_list). Optional — supply thread_id OR label (at least one)."),
+        label: STR("A durable label to resume by (assigned on a prior ll_open/ll_resume). Resolved via the label->thread registry (own session first, then across sessions; ambiguous across sessions -> error). Also becomes the resumed handle's id. Supply thread_id OR label (at least one)."),
         owner_sid: STR("Optional session id that owns the label — resolves the label strictly from that session's registry (disambiguates a label used in multiple sessions)."),
         keep_alive: BOOL("Keep the resumed handle alive (exempt from the watchdog's idle-reap / unattended interrupt)."),
         reap_mode: STR("Post-completion reap policy for this handle.", { enumValues: ["until-stop", "after-completion"] }),
@@ -184,10 +213,10 @@ export function codexTools(manager) {
     {
       name: "ll_await",
       description:
-        "低层原语版的阻塞收取（与高层 await 同源）：至多 attach_timeout_ms 收取一个 handle 在飞 turn 的蒸馏结论，对任意在飞 turn 有效（不限 spawn）。idle 即返（有快照返快照，否则 idle）；撞 pinned gate 返 gated。要按类别深挖过程事件改用 ll_poll(handle, {categories})。",
+        "阻塞至多 attach_timeout_ms，等待 handle 的下一次状态变化（turn started/completed、gate、connection-dead），然后返回新状态。它不返回蒸馏结论；结论由 completion/message 帧经 push 或 ll_poll 交付。",
       params: {
         handle: STR("The codex handle.", { required: true }),
-        attach_timeout_ms: NUM("Max ms to block on an in-flight distilled turn (default 30000).")
+        attach_timeout_ms: NUM("Max ms to wait for the next state transition (default 30000).")
       },
       handler: async (a = {}) => {
         try {
@@ -200,7 +229,7 @@ export function codexTools(manager) {
     {
       name: "spawn",
       description:
-        "异步委派一个 codex turn，立即返回 handle（不阻塞）。结论经完成帧 push 或 await(handle) 收取——默认只回结论（message）+ 门（gate）+ 错误（error）。撞审批门 PIN 并 surface，绝不 auto-decline。用 await(handle) 收结论；要按类别深挖过程事件用 ll_poll(handle, {categories})。",
+        "异步委派一个 codex turn，立即返回 handle（不阻塞）。结论经 completion 帧 push 或 ll_poll 收取；撞审批门会 PIN 并 surface，绝不 auto-decline。",
       params: {
         prompt: STR("任务/指令。", { required: true }),
         handle: STR("在已有 idle handle 上跑续期 turn。"),
@@ -219,7 +248,7 @@ export function codexTools(manager) {
       handler: async (a = {}) => {
         try {
           const r = await manager.spawn(a);
-          return text(`codex handle ${r.handle} spawned (thread ${r.thread_id}); status=${r.status}. Collect the distilled result with await("${r.handle}"), or watch for the pushed completion frame.`);
+          return text(`codex handle ${r.handle} spawned (thread ${r.thread_id}); status=${r.status}. Collect its completion frame via push or ll_poll.`);
         } catch (error) {
           return text(`[spawn failed] ${errMsg(error)}`);
         }
@@ -228,7 +257,7 @@ export function codexTools(manager) {
     {
       name: "await",
       description:
-        "阻塞至多 attach_timeout_ms 收取一个 handle 在飞 turn 的**蒸馏结论**（TaskOutput 对等）。对任意在飞 turn 有效（不限 spawn）。idle 即返（有快照返快照，否则 idle）；撞 pinned gate 返 gated。要按类别深挖过程事件用 ll_poll。",
+        "兼容入口：阻塞至多 attach_timeout_ms 等待下一次状态变化并返回新状态，不返回蒸馏结论。后续高层面会移除此裸名；新调用请用 ll_await。",
       params: {
         handle: STR("handle。", { required: true }),
         attach_timeout_ms: NUM("最长阻塞 ms（默认 30000）。")
@@ -255,6 +284,12 @@ function formatHandleRow(h) {
   return `${h.handle} [${h.status}] thread=${h.thread_id ?? "?"}${age}${gates} idle=${secs(h.last_activity_ms)}s`;
 }
 
+function formatStatus(h) {
+  if (!h || typeof h !== "object") return "(no handle status)";
+  const categories = Array.isArray(h.categories) ? h.categories.join(",") : "";
+  return `${formatHandleRow(h)} mode=${h.mode ?? "?"} categories=${categories}`;
+}
+
 function formatEvents(events) {
   if (!events || events.length === 0) return "(no new events)";
   return events.map(formatEvent).join("\n");
@@ -267,19 +302,12 @@ function formatEvents(events) {
 function formatAwait(r) {
   if (!r || typeof r !== "object") return "(no await result)";
   const status = r.status ?? "unknown";
+  const change = r.change ?? "unknown";
+  const turn = r.turn_id ? ` turn=${r.turn_id}` : "";
   if (status === "gated") {
-    return `[await gated] gate ${r.gate_id ?? "?"} ${r.action ?? ""}: ${r.prompt ?? ""}\n  -> ll_answer(handle="${r.handle ?? "?"}", gate_id="${r.gate_id ?? "?"}", decision="approve"|"decline") then await again to collect.`;
+    return `[ll_await] change=${change} status=gated${turn} gate=${r.gate_id ?? "?"} ${r.action ?? ""}: ${r.prompt ?? ""}`;
   }
-  if (status === "running") {
-    return `[await running] the distilled turn is still in flight — call await again to keep waiting.`;
-  }
-  if (status === "idle") {
-    return `[await idle] no in-flight distilled turn and no finalized snapshot on this handle — use ll_poll for raw output, or spawn to start a distilled turn.`;
-  }
-  // completed | completed-with-errors | connection-dead (partial snapshot)
-  const errs = r.errors && r.errors.length ? `\n[await errors] ${r.errors.join(" | ")}` : "";
-  const foot = `\n\n[await] status=${status}${r.from_turn ? ` from_turn=${r.from_turn}` : ""}${r.tokens ? ` tokens=${r.tokens.total ?? "?"}/${r.tokens.context_window ?? "?"}` : ""}`;
-  return (r.text || "(codex produced no assistant message)") + errs + foot;
+  return `[ll_await] change=${change} status=${status}${turn}`;
 }
 
 function formatEvent(e) {
