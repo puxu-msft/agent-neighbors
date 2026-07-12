@@ -1,7 +1,7 @@
 // test/patch-channels.test.mjs — channels 补丁：决策函数塌缩 + 配套字节补丁（合成 fixture，无需真二进制）。
 import { test, expect } from 'bun:test'
 import {
-  applyChannels, classifyChannels, findMatchingBrace,
+  applyChannels, classifyChannels, findMatchingBrace, quickStatusChannels,
   locateDecisionBodies, locatePatchedDecisionBodies,
   locateFeatureFlagSites, locateBunSites, locateCapStripSites,
 } from '../lib/patch-channels.mjs'
@@ -79,4 +79,13 @@ test('does not mutate caller buffer', () => {
   const copy = Buffer.from(src)
   applyChannels(copy)
   expect(copy.equals(src)).toBe(true)
+})
+
+test('quickStatusChannels agrees with full classify (clean/patched/unsupported)', () => {
+  // 尾窗快速判级须与完整 classify 同解（这是性能路径的正确性契约）。
+  const clean = Buffer.from(CLEAN, 'latin1')
+  expect(quickStatusChannels(clean)).toBe('clean')
+  const { patched } = applyChannels(clean)
+  expect(quickStatusChannels(patched)).toBe('patched')
+  expect(quickStatusChannels(Buffer.from('no decision here', 'latin1'))).toBe('unsupported')
 })

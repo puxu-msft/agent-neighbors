@@ -42,6 +42,49 @@ function findAll(buf, pattern) {
   return out
 }
 
+const REGISTER_RETURN_BYTES = Buffer.from(REGISTER_RETURN, 'latin1')
+
+// quickStatusChannels(buf) → 'clean'|'patched'|'unsupported'。**只读快速判级**：镜像 Python quick_status。
+// 决策函数在 SEA 二进制尾部（bundle），从尾 lastIndexOf 找 register，仅在其 ±DECISION_WINDOW 开一个小
+// 窗解码后跑既有文本判定器 → **不全量 toString 240MB**（那正是 --check 慢 100× / 吃 2.4GB 的根因）。
+// 逐处回退：找到的若是无关 register（窗内无决策体），继续往更靠前找，与 classifyChannels 同等鲁棒。
+// 不细分 mixed（部分字节补丁的边角）：以决策体状态为准，要逐项细节走完整 classifyChannels。
+export function quickStatusChannels(buf) {
+  let end = buf.length
+  while (true) {
+    const reg = buf.lastIndexOf(REGISTER_RETURN_BYTES, end - 1)
+    if (reg === -1) return 'unsupported'
+    const lo = Math.max(0, reg - DECISION_WINDOW)
+    const hi = Math.min(buf.length, reg + DECISION_WINDOW)
+    const window = buf.toString('latin1', lo, hi)
+    if (locatePatchedDecisionBodies(window).length) return 'patched'
+    if (locateDecisionBodies(window).length) return 'clean'
+    end = reg // 无关 register，继续往更靠前找
+  }
+}
+
+// quickStatusChannelsReader(reader) → 同上，但**在 reader 上开尾窗**（mmap/pread），只 toString 尾部小窗、
+// 不把整块 240MB 读进内存或全量解码。SEA 决策函数在 bundle 尾部：从 reader.size 往前用 lastIndexOf 找
+// register，命中处 ±DECISION_WINDOW 用 reader.toString 只解码该窗。这是 --check/探测批量场景省内存的关键。
+// SCAN_TAIL：只在文件尾部这么多字节里扫 register（bundle 恒在尾部；给足冗余）。
+const SCAN_TAIL = 64 * 1024 * 1024
+export function quickStatusChannelsReader(reader) {
+  const size = reader.size
+  const scanFrom = Math.max(0, size - SCAN_TAIL)
+  let end = size
+  while (end > scanFrom) {
+    const reg = reader.lastIndexOf(REGISTER_RETURN_BYTES, scanFrom, end)
+    if (reg === -1) return 'unsupported'
+    const lo = Math.max(0, reg - DECISION_WINDOW)
+    const hi = Math.min(size, reg + DECISION_WINDOW)
+    const window = reader.toString('latin1', lo, hi)
+    if (locatePatchedDecisionBodies(window).length) return 'patched'
+    if (locateDecisionBodies(window).length) return 'clean'
+    end = reg
+  }
+  return 'unsupported'
+}
+
 // ── 花括号配对（跳过字符串 / 模板串 / 注释） ────────────────────────────────
 // 从 openIdx 处的 `{` 出发做配对，返回匹配 `}` 的索引；找不到返回 -1。
 export function findMatchingBrace(text, openIdx) {

@@ -15,9 +15,10 @@ import { readFileSync, writeFileSync, statSync, chmodSync, existsSync, copyFileS
 import { execFileSync } from 'node:child_process'
 import { platform } from 'node:os'
 import { join, basename } from 'node:path'
-import { applyChannels, classifyChannels } from './patch-channels.mjs'
-import { applyAgentModel, revertAgentModel, classifyAgentModel } from './patch-agent-model.mjs'
+import { applyChannels, classifyChannels, quickStatusChannelsReader } from './patch-channels.mjs'
+import { applyAgentModel, revertAgentModel, classifyAgentModel, quickStatusAgentModelReader } from './patch-agent-model.mjs'
 import { parseVersion } from './extract.mjs'
+import { readBinary } from './bun-binary.mjs'
 
 // 特性注册表：单一真相源。apply/classify 复用纯字节模块；revert 语义分「backup」（整文件恢复）与
 // 「inplace」（就地字节还原）。requiresBackup=true 的特性首次打补丁前建立 .bak。
@@ -28,6 +29,7 @@ export const FEATURES = {
     classify: classifyChannels,
     revert: 'backup',
     requiresBackup: true,
+    quickReader: quickStatusChannelsReader,
     runHint: 'claude --channels plugin:telegram@claude-plugins-official',
   },
   'agent-model': {
@@ -40,6 +42,7 @@ export const FEATURES = {
     revert: 'inplace',
     revertFn: revertAgentModel,
     requiresBackup: false,
+    quickReader: quickStatusAgentModelReader,
     runHint: 'Agent(model="gpt-5.5", subagent_type="general-purpose", ...)',
   },
 }
@@ -65,6 +68,37 @@ export function binaryVersion(buf) {
     return parseVersion(buf.toString('latin1'))
   } catch {
     return null
+  }
+}
+
+// versionFromReader(reader) → 在 reader 上开尾窗只读抽版本（mmap/pread，不全量读入）。SEA 版本锚在尾部：
+// 从 reader.size 往前 lastIndexOf VERSION_ANCHOR，命中处只 toString 到下一个引号。取不到 → null。
+const VER_SCAN_TAIL = 64 * 1024 * 1024
+export function versionFromReader(reader) {
+  const size = reader.size
+  const from = Math.max(0, size - VER_SCAN_TAIL)
+  const idx = reader.lastIndexOf(VERSION_ANCHOR, from, size)
+  if (idx === -1) return null
+  const start = idx + VERSION_ANCHOR.length
+  const win = reader.toString('latin1', start, Math.min(size, start + 24))
+  const q = win.indexOf('"')
+  if (q === -1) return null
+  const ver = win.slice(0, q)
+  if (ver && /^[0-9]/.test(ver) && /[0-9]$/.test(ver) && /^[0-9.]+$/.test(ver)) return ver
+  return null
+}
+
+// quickProbe(binary, feature) → { status, version }。**只读快速探测**（mmap 主 + pread 回落，尾部开窗）：
+// 不全量读入/解码整块 240MB，用于 --check / 批量探测的性能路径（vs 完整 classify 的 ~95× 提速、内存几十 MB
+// 而非 GB）。不细分 mixed 的字节级细节；要逐项明细走 runPatchCheck（完整 classify）。
+export function quickProbe(binary, feature) {
+  const f = FEATURES[feature]
+  if (!f) throw new Error(`unknown feature '${feature}' (use: ${featureNames().join('|')})`)
+  const reader = readBinary(binary)
+  try {
+    return { status: f.quickReader(reader), version: versionFromReader(reader) }
+  } finally {
+    reader.close()
   }
 }
 
@@ -107,13 +141,23 @@ function maybeResignMacos(binary, log) {
 }
 
 // ── 命令：check ──
-export function runPatchCheck({ binary, feature, log = console.error } = {}) {
+// 默认走**快速只读探测**（quickProbe：mmap 尾部开窗，内存几十 MB、~95× 快）；full=true 走完整 classify
+// （全读+逐项字节明细）。批量 --check 场景默认快路径，避免早期「全读全解码 7×240MB → 6.6s / 2.4GB」的退化。
+export function runPatchCheck({ binary, feature, log = console.error, full = false } = {}) {
   const f = FEATURES[feature]
   if (!f) throw new Error(`unknown feature '${feature}' (use: ${featureNames().join('|')})`)
   if (!existsSync(binary)) { log(`Binary not found: ${binary}`); return { status: 'error' } }
+  const bak = backupPath(binary)
+  if (!full) {
+    const { status, version } = quickProbe(binary, feature)
+    log(`Feature  : ${feature}`)
+    log(`Status   : ${status}`)
+    log(`Version  : ${version || '?'}`)
+    if (existsSync(bak)) log(`Backup   : ${bak}`)
+    return { status }
+  }
   const buf = readFileSync(binary)
   const { status, details } = f.classify(buf)
-  const bak = backupPath(binary)
   log(`Feature  : ${feature}`)
   log(`Status   : ${status}`)
   log(`Version  : ${binaryVersion(buf) || '?'}`)

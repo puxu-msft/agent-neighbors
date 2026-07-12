@@ -88,3 +88,20 @@ export function revertAgentModel(buf) {
   for (const off of sites) AGENT_MODEL_CORE.copy(patched, off)
   return { patched, reverted: sites.length }
 }
+
+// quickStatusAgentModelReader(reader) → 'clean'|'patched'|'unsupported'。**在 reader 上开尾窗**只读判级：
+// model 枚举锚在 bundle（SEA 尾部），从尾用 lastIndexOf 找 `model:E.enum(` / `model:E.string(`，命中即定级，
+// 不全量读入/解码。省内存关键（同 channels quickStatusChannelsReader）。
+const CLEAN_PREFIX = Buffer.from('model:E.enum(["sonnet"', 'latin1')
+const PATCHED_PREFIX = Buffer.from('model:E.string()', 'latin1')
+const AM_SCAN_TAIL = 64 * 1024 * 1024
+export function quickStatusAgentModelReader(reader) {
+  const size = reader.size
+  const from = Math.max(0, size - AM_SCAN_TAIL)
+  const patched = reader.lastIndexOf(PATCHED_PREFIX, from, size)
+  const clean = reader.lastIndexOf(CLEAN_PREFIX, from, size)
+  if (patched !== -1 && clean === -1) return 'patched'
+  if (clean !== -1 && patched === -1) return 'clean'
+  if (clean === -1 && patched === -1) return 'unsupported'
+  return 'mixed'
+}

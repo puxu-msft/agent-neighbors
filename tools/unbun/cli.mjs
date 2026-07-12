@@ -470,6 +470,7 @@ function parseCcFlags(args) {
     else if (a === '--check') flags.check = true
     else if (a === '--revert') flags.revert = true
     else if (a === '--all') flags.all = true
+    else if (a === '--full') flags.full = true
     else if (a.startsWith('--')) flags[a.slice(2)] = args[++i]
     else positional.push(a)
   }
@@ -515,7 +516,7 @@ export function runCc(args) {
       for (const binary of targets) {
         console.error(`\n${'='.repeat(60)}\n${binary}\n${'='.repeat(60)}`)
         try {
-          op({ binary, feature })
+          op({ binary, feature, full: flags.full })
         } catch (err) {
           console.error(err?.message || String(err))
           process.exitCode = 1

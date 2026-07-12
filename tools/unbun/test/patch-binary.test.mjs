@@ -67,10 +67,10 @@ test('patch is idempotent (second patch no-op)', () => {
   expect(readFileSync(bin).equals(once)).toBe(true)
 })
 
-test('check reports status without modifying file', () => {
+test('check (full) reports status + details without modifying file', () => {
   const before = readFileSync(bin)
   const out = []
-  const r = runPatchCheck({ binary: bin, feature: 'channels', log: (m) => out.push(m) })
+  const r = runPatchCheck({ binary: bin, feature: 'channels', full: true, log: (m) => out.push(m) })
   expect(r.status).toBe('clean')
   expect(readFileSync(bin).equals(before)).toBe(true)
   expect(out.join('\n')).toContain('2.1.999')
