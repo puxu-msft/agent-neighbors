@@ -207,6 +207,20 @@ export class McpCodexHandle {
     return this.latestCompletionSeq != null && this.collectedCompletionSeq === this.latestCompletionSeq;
   }
 
+  /**
+   * Register ownership immediately after inject returns its concrete turn id. TURN_STARTED may lag
+   * or never arrive; the death-backstop must still own and complete this turn. A later matching
+   * TURN_STARTED is idempotent and performs only notification-derived timing/buffer work.
+   */
+  registerTurn(turnId) {
+    if (turnId == null) throw new Error("cannot register terminal ownership without a turn id");
+    if (this.liveAccumulator.from_turn === turnId) return false;
+    this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: turnId };
+    this.turnMessageSeqs = [];
+    this.latestCompletionSeq = null;
+    return true;
+  }
+
   /** Runtime receive policy. Omitted fields preserve their current state. */
   setRecvMode({ mode, categories, pushBody } = {}) {
     if (mode === "push") this.emitPush = true;
@@ -369,10 +383,10 @@ export class McpCodexHandle {
       }
       return;
     }
-    // A terminal already claimed for this turn is a duplicate/late wire event. Reject it before
-    // ANY turn-local mutation: it must not finalize the active accumulator, clear watchdog timing
-    // or background exemption, stamp grace, or consume another turn's terminal claim.
-    if (event.kind === EVENT.TURN_COMPLETED && event.turnId != null && this._terminalClaims.has(event.turnId)) return;
+    // Lifecycle for an already-claimed turn is duplicate/late. Reject it before ANY turn-local
+    // mutation: a post-timeout TURN_STARTED must not restart watchdog timing, and TURN_COMPLETED
+    // must not finalize the active accumulator, clear background exemption, or stamp grace.
+    if ((event.kind === EVENT.TURN_STARTED || event.kind === EVENT.TURN_COMPLETED) && event.turnId != null && this._terminalClaims.has(event.turnId)) return;
 
     // A TURN_COMPLETED for a different live accumulator is stale even if its old claim aged out of
     // the bounded window. The current turn remains authoritative; absorb the stale terminal whole.
@@ -384,13 +398,10 @@ export class McpCodexHandle {
       this.turnStartedAt = this._now();
       this._turnStalledFlag = false; // new turn -> allow a fresh turn-stalled notice
       this._pushedGateKeys.clear(); // new turn -> gate-nudge debounce resets (also bounds the set)
-      // 累积器每 turn 复位(取代旧 armDistillTurn 的复位职责;泛化后 ANY turn — raw or
-      // spawned — gets a fresh accumulator basis, spec §5.1 Phase 2).
-      this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: event.turnId ?? null };
-      this.turnMessageSeqs = [];
-      // The prior completion remains pollable in the ring, but cannot represent collection of this
-      // newly active turn. Generation below assigns the new turn's concrete completion seq.
-      this.latestCompletionSeq = null;
+      // registerTurn() normally established ownership when inject returned. This fallback covers
+      // externally-started turns; matching TURN_STARTED is idempotent and must not erase output that
+      // arrived after inject response but before the lifecycle notification.
+      this.registerTurn(event.turnId);
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
@@ -558,10 +569,14 @@ export class McpCodexHandle {
   /** ll_send: inject. idle -> turn/start, running -> turn/steer. */
   async send(text) {
     this._touch();
+    const wasRunning = this.session.activeTurnId != null;
     const result = await this.session.inject(text);
     if (result === INJECT_DEFERRED) {
       return { status: "deferred", detail: "codex is on a non-steerable turn (compact/review); retry after it completes." };
     }
+    // Only idle->start establishes a new turn owner. A steer returns the same id and must not reset
+    // the active accumulator or directed-message refs.
+    if (!wasRunning && result != null) this.registerTurn(result);
     return { status: "ok", turn_id: result ?? null };
   }
 

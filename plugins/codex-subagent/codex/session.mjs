@@ -229,7 +229,9 @@ export class CodexSession {
         this._resolveIdleWaiters(turnId);
       }
     } finally {
-      this._rejectAllGates("turn interrupted");
+      // Gates carry their owning turn. A stale response for turn N may arrive after turn N+1 has
+      // opened gates; reject only N's gates, never the continuation turn's approvals.
+      this._rejectGatesForTurn(turnId, "turn interrupted");
     }
   }
 
@@ -357,7 +359,7 @@ export class CodexSession {
         resolve(safeDefaultResponse(descriptor.method));
       }, this.gateTimeoutMs);
       timer.unref?.();
-      this.gates.set(gateId, { method: descriptor.method, resolve, timer });
+      this.gates.set(gateId, { method: descriptor.method, resolve, timer, turnId: this.activeTurnId });
       // strip the internal method before handing upward — relationship sees
       // only the neutral descriptor.
       const { method, ...neutral } = descriptor;
@@ -384,13 +386,21 @@ export class CodexSession {
     }
   }
 
-  _rejectAllGates(reason) {
-    for (const [gateId, gate] of this.gates) {
-      if (gate.timer) clearTimeout(gate.timer);
-      this.logger?.warn?.("rejecting held gate", { gateId, reason });
+  _rejectGatesForTurn(turnId, reason) {
+    for (const [gateId, gate] of [...this.gates]) {
+      if (gate.turnId !== turnId) continue;
+      this._clearGate(gateId);
+      this.logger?.warn?.("rejecting held gate", { gateId, turnId, reason });
       gate.resolve(safeDefaultResponse(gate.method));
     }
-    this.gates.clear();
+  }
+
+  _rejectAllGates(reason) {
+    for (const [gateId, gate] of [...this.gates]) {
+      this._clearGate(gateId);
+      this.logger?.warn?.("rejecting held gate", { gateId, turnId: gate.turnId, reason });
+      gate.resolve(safeDefaultResponse(gate.method));
+    }
   }
 
   /**

@@ -711,6 +711,9 @@ export class McpCodexManager {
     handle.backgroundTurn = true;   // 承接 watchdog tier-2 豁免(SEAM-5)
 
     const turnId = await session.inject(prompt);
+    // session.inject() returns before TURN_STARTED may arrive. Establish terminal ownership now so
+    // an app-server death in that gap still produces exactly one timeout completion.
+    handle.registerTurn(turnId);
 
     // Private TURN_COMPLETED listener, TURN-SCOPED + ONE-SHOT: normal completion is produced
     // exclusively by handle._onEvent; this listener only clears the death timer and unregisters

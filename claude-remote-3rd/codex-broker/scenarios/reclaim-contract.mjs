@@ -9,7 +9,7 @@
  * Run: bun scenarios/reclaim-contract.mjs
  */
 import { McpCodexManager } from "../src/mcp/manager.mjs";
-import { NOTIFY, METHOD } from "../src/codex/protocol.mjs";
+import { NOTIFY, METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent } from "./_lib.mjs";
 
 let failures = 0;
@@ -298,6 +298,54 @@ async function run() {
     emit(...turnCompleted(turnTwoId));
     const turnTwoTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnTwoId);
     check("continuation turn completes once after stale interrupt response", turnTwoTerminals.length === 1 && turnTwoTerminals[0].text === "turn-two-normal");
+    await mgr.stop(r.handle);
+  }
+
+  // ---- stale interrupt response cannot reject a continuation turn's gate ---------------------
+  {
+    const { mgr, clients, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "gate-race-one", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    const turnOneId = handle.session.activeTurnId;
+    const client = clients[0];
+    let resolveOldInterrupt;
+    client.responses[METHOD.TURN_INTERRUPT] = () => new Promise((resolve) => { resolveOldInterrupt = resolve; });
+    const oldInterrupt = handle.session.interrupt();
+    await settle(0);
+    emit(...turnCompleted(turnOneId));
+    await mgr.spawn({ handle: r.handle, prompt: "gate-race-two" });
+    const turnTwoId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: turnTwoId });
+    const gateAnswer = client.emitServerRequest(911, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: handle.threadId, path: "/tmp/new-turn" });
+    await settle(0);
+    check("stale gate precondition: continuation gate exists", handle.session.gates.size === 1 && handle.gates.size === 1);
+    resolveOldInterrupt({});
+    await oldInterrupt;
+    check("old interrupt response preserves continuation session gate", handle.session.gates.size === 1);
+    const stableGateId = handle.openGate?.gate_id;
+    check("continuation gate remains resolvable after stale interrupt", handle.answer(stableGateId, "approve")?.ok === true);
+    check("continuation gate resolves with accept rather than stale decline", (await gateAnswer)?.decision === "accept");
+    emit(...turnCompleted(turnTwoId));
+    await mgr.stop(r.handle);
+  }
+
+  // ---- death after inject response but before TURN_STARTED still emits timeout completion ------
+  {
+    const { mgr, emitFor, frames } = makeMgr();
+    const r = await mgr.spawn({ prompt: "pre-start-death", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    const turnId = handle.session.activeTurnId;
+    check("pre-start death precondition: owner registered without TURN_STARTED", handle.liveAccumulator.from_turn === turnId && handle.turnStartedAt == null);
+    await mgr._spawnDeathBackstop(r.handle, turnId, r.thread_id);
+    const terminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnId);
+    check("pre-start death emits exactly one timeout ring completion", terminals.length === 1 && terminals[0].status === "timeout");
+    check("pre-start death emits exactly one timeout push", frames.filter((frame) => /\[codex .* done\].*status=timeout/.test(frame.msg)).length === 1);
+    // Late lifecycle notifications for the already-claimed turn must be absorbed without reset/double terminal.
+    emit(NOTIFY.TURN_STARTED, { turnId });
+    emit(...turnCompleted(turnId));
+    check("late started/completed after pre-start timeout do not double-produce", handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnId).length === 1);
     await mgr.stop(r.handle);
   }
 
