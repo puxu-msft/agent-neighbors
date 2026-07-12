@@ -51,11 +51,13 @@ unbun cc patch agent-model --all --yes    # 全部 + 跳过破坏性写的二次
 
 | 场景 | 行为 |
 |---|---|
-| 显式 `<bin>` / 只检测到一个 | 直接处理，无菜单 |
-| `--check`（只读）多候选 | 批量全部探测，**永不弹菜单** |
+| 显式 `<bin>` / 只检测到一个 | 直接处理，无菜单；破坏性写在 TTY 下弹一次 `confirm`（除非 `--yes`） |
+| `--check`（只读）多候选 | 批量全部探测，**永不弹菜单**、不确认 |
 | 破坏性写（patch/revert）+ 多候选 + **TTY** | **弹 @clack 交互多选菜单**（逐个探测 version/status/.bak 作标签），选完再 `confirm` 二次确认 |
 | 破坏性写 + 多候选 + **非 TTY**（管道/CI） | 拒绝静默批量，要求 `--all` 或显式 `<bin>` |
-| `--all` | 跳过菜单、处理全部（`--yes`/`-y` 再跳过 confirm） |
+| `--all` | 跳过菜单、处理全部；TTY 下仍弹一次 `confirm`（除非 `--yes`），非 TTY 视显式意图直接执行 |
+
+破坏性写的确认规则：TTY 下总有一次二次确认（交互菜单内 or direct 的 `confirm`）；`--yes`/`-y` 跳过；非 TTY 无法交互 → 显式 `<bin>`/单候选/`--all` 视为已确认意图直接执行，多候选则拒绝（要 `--all`/显式 bin）。
 
 注意：同一二进制两特性可叠加；但 `channels --revert`（整文件恢复 `.bak`）会连带抹掉同一二进制上的 `agent-model` 补丁，而 `agent-model --revert` 只动自己的位点。
 
