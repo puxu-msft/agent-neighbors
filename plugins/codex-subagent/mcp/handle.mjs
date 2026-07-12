@@ -26,9 +26,20 @@
  * It does NOT own the CodexConnection: the manager calls connection.closeThread()
  * (which invokes session.close() -> reject-all-gates) after handle.stop().
  */
-import { EVENT, ACTION } from "../codex/events.mjs";
+import { EVENT, ACTION, CATEGORY, categoryFor } from "../codex/events.mjs";
 import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
+
+// Forced-core categories: message/error/gate pass BOTH filter layers (ingest + consume)
+// unconditionally — a filter can never drop the model's answer, an error, or an approval gate.
+const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
+// Categories ALWAYS delivered by poll regardless of the requested set: forced-core PLUS
+// lifecycle (turn boundaries / token pressure / compaction). Lifecycle is control-plane the
+// driver always needs (it's how you learn a turn completed), NOT verbose opt-in content — only
+// the truly RICH categories (reasoning/command/file-change/mcp-tool/plan) are gated by
+// poll(categories). (Ingest can still filter lifecycle OUT of the ring for a message-only handle;
+// this is the CONSUME axis — of what IS in the ring, lifecycle always surfaces.)
+const CONSUME_ALWAYS = new Set([...FORCED, CATEGORY.LIFECYCLE]);
 
 // Buffer cap, env-configurable so the plugin can expose it as userConfig (review
 // P4). NEAR_CAP_RATIO gates a pre-overflow warning: when the UNDELIVERED backlog
@@ -64,7 +75,7 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, pushFilter = "tagged", bodyFn = null, ingestCategories = null, pushCategories = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -90,6 +101,14 @@ export class McpCodexHandle {
     this.pushFilter = pushFilter;
     this.bodyFn = bodyFn ?? null;
     this.pushedFullSeqs = new Set(); // seqs fully delivered via body-push (poll skips them)
+
+    // ---- dual-layer ring filter (Phase 3) -----------------------------------
+    // ingestCategories (null = 全收): the ENTRY axis — a rich item is only WRITTEN to the ring
+    // if its category is allowed here. Forced-core (message/error/gate) + synthetic (null) always
+    // pass. pushCategories: an independent PUSH axis (reserved for category-driven server push,
+    // default empty = no rich category pushes). Both stored as Sets for O(1) membership.
+    this.ingestCategories = ingestCategories == null ? null : new Set(ingestCategories); // null = 全收
+    this.pushCategories = new Set(pushCategories ?? []); // 默认空 = 类别不推
 
     // ---- distill accumulator (codex_spawn -> codex_await) --------------------
     // Two storage slots so a re-armed turn never destroys the prior result:
@@ -338,30 +357,36 @@ export class McpCodexHandle {
       this._turnStalledFlag = false;
       this.completedAt = this._now(); // stamp for the after-completion reap grace (spec §2.5)
     }
-    // 无条件累积(所有 turn):喂 await 的结论快照。复位在 TURN_STARTED(上面)。折叠门已删除
-    // (distillTurn 三重开关拆解之一,spec §5.1)——ring buffer 写入本就从不依赖它(AC17)。
+    // ① 无条件累积(所有 turn)+ finalize:喂 await 的结论快照。复位在 TURN_STARTED(上面)。折叠门
+    // 已删除(distillTurn 三重开关拆解之一,spec §5.1)——ring buffer 写入本就从不依赖它(AC17)。
     if (event.kind === EVENT.MESSAGE) this.liveAccumulator.messages.push(event.text ?? "");
     else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
     else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
     else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
-    if (!BUFFERED_KINDS.has(event.kind)) return;
-    this._push(event);
-    // Body-push (P1): a completed agentMessage carries the codex body mid-turn (subject
-    // to the filter), fired AFTER the buffer write. this.seq is the seq _push just
-    // assigned to this event (_push pre-increments), so the push references it exactly.
-    if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
-      this._emitBody(this.seq, event.text);
-    }
-    // turn-completed nudge: fired AFTER the buffer write, once per real completion. Suppressed
-    // via the PER-TURN suppressNudge flag (set by manager.spawn at inject time) — a codex_spawn
-    // turn's completion is delivered by the manager's richer frame instead. A raw/interleaved
-    // turn on the same handle (suppressNudge false) still nudges.
+
+    // ② turn-completed nudge + per-turn 标记复位。⚠️ 必须在入口 gate 早 return 之前 —— TURN_COMPLETED
+    // 的 nudge/复位不依赖 _push/seq;若 ingestCategories 排除 lifecycle 而被 gate 早 return 掉,nudge 不
+    // 发、suppressNudge/backgroundTurn 会粘到下一轮(M2)。nudge 一次(suppressNudge 由 manager.spawn 设,
+    // spawn 的完成由 manager richer frame 递送);复位同源(SEAM-5 backgroundTurn watchdog tier-2 豁免不跨 turn)。
     if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressNudge) {
       this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
     }
-    // per-turn 标记完成后复位(下一 raw turn 恢复 nudge、非后台;SEAM-5 的 backgroundTurn
-    // 同源复位,watchdog tier-2 豁免不会跨 turn 泄漏)。
     if (event.kind === EVENT.TURN_COMPLETED) { this.suppressNudge = false; this.backgroundTurn = false; }
+
+    // ③ 入口 gate:决定是否写 ring。ITEM(富类别)现在可入 ring;未分类 item(delta 已在 normalize 层排除)
+    // 与既非 BUFFERED 又非 ITEM 的事件不入。forced-core + 允许类别通过;ring 事件携 category 供出口 filter。
+    const cat = categoryFor(event);
+    if (event.kind !== EVENT.ITEM && !BUFFERED_KINDS.has(event.kind)) return;
+    if (event.kind === EVENT.ITEM && cat == null) return; // 未分类 item 不入 ring
+    if (!this._ingestAllows(cat)) return;
+    this._push({ ...event, category: cat });
+
+    // ④ body-push(MESSAGE):⚠️ 必须在 _push 之后 —— 它读 this.seq(_push 预增的那个 seq)记
+    // pushedFullSeqs 做 poll 去重。MESSAGE 是 forced-core、恒过入口 gate,故 _push 一定执行、到得了这里
+    // (否则 seq 指向上一事件 → poll 对同一 body 重复投递,正是 _emitBody 当初要修的回归)。
+    if (event.kind === EVENT.MESSAGE && this.emitPush && this._filterAllows(event.text)) {
+      this._emitBody(this.seq, event.text);
+    }
   }
 
   /**
@@ -420,6 +445,24 @@ export class McpCodexHandle {
     }
   }
 
+  /** Entry (ingest) gate: may this category be WRITTEN to the ring? forced-core + null
+   *  (synthetic ops events / a null already survived item item-3 filter) always pass;
+   *  ingestCategories==null = 全收. */
+  _ingestAllows(category) {
+    if (category == null) return true;
+    if (FORCED.has(category)) return true;
+    return this.ingestCategories == null || this.ingestCategories.has(category);
+  }
+
+  /** Exit (consume) gate: may this ring event be READ OUT this poll? ⚠️ B2: category==null
+   *  (stale/turn-stalled/dropped/near-cap ops events) ALWAYS passes — never swallow an ops
+   *  alert. forced-core always passes; a rich category only when explicitly requested. */
+  _consumeAllows(category, requested) {
+    if (category == null) return true;
+    if (CONSUME_ALWAYS.has(category)) return true;
+    return requested.has(category);
+  }
+
   // ---- tool operations -------------------------------------------------------
 
   /** codex_send: inject. idle -> turn/start, running -> turn/steer. */
@@ -438,8 +481,9 @@ export class McpCodexHandle {
    * the ring — is the answerability source of truth), skipping gates already in
    * this poll's fresh set to avoid duplication.
    */
-  poll() {
+  poll(categories = []) {
     this._touch();
+    const requested = new Set(categories);
     const out = [];
     if (this.droppedCount > 0) {
       out.push({ kind: "dropped", count: this.droppedCount });
@@ -456,9 +500,13 @@ export class McpCodexHandle {
     const freshGateIds = new Set();
     for (const e of fresh) {
       const { seq, ...rest } = e;
+      // 出口 filter:强制核心 + 合成事件(category==null)恒通过;富类别仅当 requested。
+      if (!this._consumeAllows(rest.category ?? null, requested)) continue;
       out.push(rest);
       if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
     }
+    // 游标推进对所有 fresh(含被出口 filter 跳过的)——已在 ring、seq 已过游标,不重投。此为「出口
+    // filter 是每次调用的即时视图,不改投递进度」的取舍(spec §4.3;per-category 游标列 backlog)。
     this.deliveredSeq = this.seq;
     // prune pushedFullSeqs entries now behind the cursor (moot; next poll's seq>deliveredSeq already excludes them)
     for (const s of this.pushedFullSeqs) if (s <= this.deliveredSeq) this.pushedFullSeqs.delete(s);
