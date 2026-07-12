@@ -82,8 +82,10 @@
 - `gate` — requires-action 审批门(本就走 gate map、不经 ring,任何 filter 都碰不到)
 - `error` — 错误(绝不静默吞,`never-swallow-errors`)
 
-**可选类别(双层 filter 控制开关,默认全部关):**
-- `lifecycle` — turn-started/completed、token-usage、compacted(默认关;注意 await 判完成、watchdog 计时走 `_onEvent` 独立路径,**不受 filter 影响**——关掉它只是不读出/不写 ring,内部追踪照常)
+**控制面类别(出口恒过,入口可挡):**
+- `lifecycle` — turn-started/completed、token-usage、compacted。**出口 filter 恒放行**(与 message/gate/error 一样恒过 `ll_poll` 出口)——它是驱动方的**控制面**而非 verbose 富内容:纯 `ll_poll` 循环靠 `turn-completed` 感知 turn 何时结束,默认藏掉会让基础 poll 驱动反直觉(「poll 了却不知做完没」)。**入口轴仍可挡**:`ingest_categories` 排除 lifecycle 可让 message-only handle 不把它写进 ring(省内存)。注意 await 判完成、watchdog 计时走 `_onEvent` 独立路径,不受任一轴影响。
+
+**可选富内容类别(出口默认关,opt-in 才读):**
 - `reasoning` — 推理/思考
 - `command` — 命令执行轨迹
 - `file-change` — 文件改动轨迹
@@ -110,11 +112,11 @@
 ### 4.3 出口 filter(consume)
 
 - 参数:`ll_poll` 的 `categories`(每次调用)。**只有 `ll_poll` 有出口 `categories`**——它是「看过程」的面,读 ring 里的富事件。`ll_await`/`await`/`spawn` 收蒸馏结论(不 poll ring),故无 categories。
-- 语义:本次**读出**哪些可选类别。ring 里有的按调用意图裁剪。
-- **默认(不传 `categories`)= `[]` = 仅强制核心 `message + gate + error`**。直觉依据:委派 codex ≈ 派 subagent,默认拿「结论 / 审批门 / 错误」即可;turn 边界、token、推理、工具轨迹都是过程信号,想深挖再显式开。
-- `categories=["reasoning","command"]`:核心 + 这两类(**替换语义,非叠加**:要连 turn 边界一起看须传 `["lifecycle","reasoning","command"]`)。此 footgun 须在工具描述里显著标注。
-- 强制核心永远读出,不受此参数影响。
-- **⚠️ 无 category 的合成事件恒通过**:watchdog 注入 ring 的 `stale` / `turn-stalled` 运维告警、以及 `dropped` / `near-cap` 都**没有** `category` 字段。出口 filter 判定必须让「`category == null` 的合成事件」**恒放行**,绝不能因「不在 requested 集合」而把 runaway/turn-stalled 告警静默吞掉。即出口 gate 语义:`category == null`(合成)→ 通过;`category ∈ FORCED`(message/gate/error)→ 通过;富类别 → 仅当在 requested 集合。
+- 语义:本次**读出**哪些**可选富内容**类别。ring 里有的按调用意图裁剪。
+- **默认(不传 `categories`)= `[]` = 强制核心 `message + gate + error` + 控制面 `lifecycle`**。即默认 `ll_poll` 给「结论 / 审批门 / 错误 / turn 边界+token」——恰好是驱动一个 turn 所需的最小控制面。**富内容**(reasoning、command、file-change、mcp-tool、plan)默认不读,想深挖再显式开。
+- `categories=["reasoning","command"]`:核心 + lifecycle + 这两类富内容(**叠加语义**:lifecycle/message/gate/error 恒在,`categories` 只增开富内容;无需也不必把 lifecycle 写进 categories)。
+- 强制核心 + 控制面 `lifecycle` 永远读出,不受此参数影响;`categories` 只门控富内容类别。
+- **⚠️ 无 category 的合成事件恒通过**:watchdog 注入 ring 的 `stale` / `turn-stalled` 运维告警、以及 `dropped` / `near-cap` 都**没有** `category` 字段。出口 filter 判定必须让「`category == null` 的合成事件」**恒放行**,绝不能因「不在 requested 集合」而把 runaway/turn-stalled 告警静默吞掉。即出口 gate 语义(`CONSUME_ALWAYS = FORCED ∪ {lifecycle}`):`category == null`(合成)→ 通过;`category ∈ CONSUME_ALWAYS`(message/gate/error/lifecycle)→ 通过;富内容类别 → 仅当在 requested 集合。
 - **游标语义**:出口 filter 是**每次调用的即时视图**,不改变投递进度——被 filter 跳过的 fresh 事件仍推进 `deliveredSeq`,下次换 `categories` 也读不回(它已过游标)。要「未读类别下次仍可读」需 per-category 游标(YAGNI,列 backlog)。
 
 ### 4.4 与既有 push 机制的接缝(读 / 推 两轴解耦)
@@ -180,7 +182,7 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 
 这是一次**破坏性重构,不提供向后兼容**(用户决定)。
 
-- **默认输出变了**:`ll_poll` 出口默认 `[]` → 只给 `message + gate + error`。相比旧 `codex_poll`(给 turn 边界 + token + message),默认更精简;想要旧那种全量过程视图须显式传 `categories`。这是有意的直觉化,不是回归。(`await` 收蒸馏结论,不受出口 filter 影响。)
+- **默认输出变了**:`ll_poll` 出口默认 `[]` → 给 `message + gate + error + lifecycle`(核心结论/门/错误 + turn 边界/token 控制面)。相比旧 `codex_poll`,富内容(reasoning/command/…)默认不出,想要须显式传 `categories`。这是有意的直觉化,不是回归。(`await` 收蒸馏结论,不受出口 filter 影响。)
 - **工具改名**:所有 `codex_*` 名 → 高层裸名(`spawn`/`await`)/ 低层 `ll_*`,**无 alias**。**工具总数 10 → 11**(9 个 `ll_*` + `spawn` + `await`)。
 - **`await` 语义变更需同步文档**:`await` 现在阻塞等 raw(`ll_send`)turn(旧:只收 spawn 结论)。除机械改名外,`codex-driver.md` / `driving-codex-subagent/SKILL.md` 里「await 只收 spawn 结论」的**叙述语义**也要改。
 
@@ -225,7 +227,7 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 ## 8. 测试策略
 
 - **归一化单元测试**:各 `item.type` → 正确 `category` 标签 + payload 提取(按 §6 实际字段:reasoning 的 summary/content 数组、file-change 的 changes[].path、command 的 command 串);delta 被丢弃。
-- **双层 filter 测试**:入口 filter 决定 ring 内容(未纳入的永不可 poll);出口 filter 裁剪读出(替换非叠加语义);强制核心两层恒通过;默认 `[]` → 只出 message+gate+error。
+- **双层 filter 测试**:入口 filter 决定 ring 内容(未纳入的永不可 poll);出口 filter 裁剪富内容读出(叠加语义);核心 + lifecycle 两层恒通过;默认 `[]` → 出 message+gate+error+lifecycle,富内容不出。
 - **顺序不变量测试(M1)**:关掉 `lifecycle` 入口类别时,`turnStartedAt`/`completedAt` 仍更新(watchdog 计时/reap 判据不受影响);gate 与累积器 finalize 不被入口 filter 提前吞;**turn-completed nudge 仍发、`suppressNudge` 仍复位**(推送轴不受入口 filter 影响)。
 - **合成事件放行测试(B2)**:出口 filter 下 `stale`/`turn-stalled`/`dropped`/`near-cap`(无 category)恒出现在 poll 输出,不被 `categories=[]` 吞掉。
 - **watchdog 豁免测试(B5)**:`backgroundTurn` 的长 turn 无人 attend 时不被 tier-2 runaway interrupt 误杀;raw 长 turn 无人 attend 仍被兜底 interrupt。
@@ -243,4 +245,4 @@ spawn 降格为糖,但以下私有编排机制**不下放、不删除**(只是�
 - **富类别真机 payload 形态**:`item/completed` 的 reasoning/command/fileChange/mcpToolCall 在真 codex 下的确切字段结构需 billed 探(`.generated/` TS 类型给出静态形状,真机核实提取逻辑)。
 - **改名影响面广**:破坏性改名 + 无 alias,sweep 遗漏会导致文档/skill 引用失效;须 `intercom-sweep` 全类型 grep 收尾。
 - **ring 内存**:入口默认全收使 ring 承载更多完成态事件(仍粗粒度、`MAX_BUFFERED` 上限保护);delta 已排除,量可控。
-- **默认精简 vs 可发现性**:出口默认 `[]`(仅 message+gate+error)最符合委派直觉,但富数据默认不可见,依赖工具描述把可选类别讲清楚,否则消费者可能不知道能开 reasoning/command 深挖。缓解:工具描述显著列出可选类别 + footgun(替换非叠加)标注。
+- **默认精简 vs 可发现性**:出口默认 `[]`(message+gate+error+lifecycle,即最小控制面)最符合委派直觉,但富内容默认不可见,依赖工具描述把可选富类别讲清楚,否则消费者可能不知道能开 reasoning/command 深挖。缓解:工具描述显著列出富内容类别 + 叠加语义标注。
