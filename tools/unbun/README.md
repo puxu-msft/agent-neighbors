@@ -23,7 +23,7 @@
 
 | 命令 | 用法 | 简述 |
 |---|---|---|
-| `cc patch` | `unbun cc patch <channels\|agent-model> [bin] [--check\|--revert\|--all\|--yes\|--full]` | **就地改写 live claude 二进制**（配 `.bak` 备份 + revert + macOS ad-hoc 重签名）。缺省 `bin` 时自动检测；多候选破坏性写在 TTY 下弹交互多选菜单。见下表 |
+| `cc patch` | `unbun cc patch <channels\|agent-model\|all>[,...] [bin] [--check\|--revert\|--all\|--yes\|--full]` | **就地改写 live claude 二进制**（配 `.bak` 备份 + revert + macOS ad-hoc 重签名）。特性可逗号分隔一次多个；缺省 `bin` 时自动检测；多候选破坏性写在 TTY 下弹交互多选菜单。见下表 |
 | `cc patch-loader-hook` | `unbun cc patch-loader-hook <bin> [--out <path>] [--force]` | 把 claude bundle 顶部的等长注释锚替换成只读 loader-hook payload，写**副本**（size 分毫不变，TOC-safe）。守卫：锚点零命中即报错；拒写 `versions/` live 安装区除非 `--force`；有 `.bak` 校验尺寸 |
 | `cc run` | `unbun cc run <bin> --ext <script> [args...]` | 拷贝→打桩→spawn 起进程（`CC_EXT=<script>`）→收集输出→删临时副本。对 live 二进制只读。跑任意外部只读脚本的逃生口 |
 | `cc introspect` | `unbun cc introspect <bin> --probe <assets\|graph\|facts> [--out <dir>]` | `cc run` + 内置探针：`assets`（`Bun.embeddedFiles`→dump）、`graph`（instrument require→加载序 + 调用图）、`facts`（version / Bun.version / process.versions / env→JSON） |
@@ -41,11 +41,14 @@
 unbun cc patch channels --check          # 只分析所有检测到的二进制、不改文件（快速路径）
 unbun cc patch channels --check --full   # 全面路径：逐项子锚点字节明细（全读+完整 classify）
 unbun cc patch channels                   # 就地打补丁（多候选 + TTY → 弹交互多选菜单）
-unbun cc patch channels --all             # 跳过菜单、处理检测到的全部（可脚本化）
+unbun cc patch channels,agent-model       # 一次打多个特性（逗号分隔）
+unbun cc patch all --all --yes            # 全部特性 × 全部二进制 + 跳过二次确认
 unbun cc patch channels /path/claude      # 对指定二进制打补丁（无菜单）
 unbun cc patch channels --revert          # 从 .bak 整文件恢复（同样支持交互多选）
-unbun cc patch agent-model --all --yes    # 全部 + 跳过破坏性写的二次确认
+unbun cc patch channels,agent-model --revert  # 一次还原多个特性
 ```
+
+**多特性**：`<feature>` 可逗号分隔一次指定多个（或 `all` = 全部）。同一二进制施加多特性时按**规范顺序**：`channels`（backup 型，需在二进制干净时建立干净 `.bak`）先于 `agent-model`（inplace 型，等长可逆叠加）；`--revert` 自动**反序**（agent-model 就地还原 → channels 从 `.bak` 整文件恢复），保证能干净回到出厂字节。`.bak` 只在 channels 首打时建立、逐字节等于干净原始，不会捕获 agent-model 补丁。
 
 **目标选择（交互 vs 非交互）**：不给 `<bin>` 时自动检测所有安装位（`~/.local`、editor 扩展内置、PATH、Homebrew）。选哪些的决策：
 

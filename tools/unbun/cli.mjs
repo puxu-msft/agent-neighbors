@@ -485,14 +485,26 @@ export async function runCc(args) {
   const bin = positional[0]
   switch (sub) {
     case 'patch': {
-      // cc patch <feature> [bin] [--check|--revert|--all|--yes]。就地改写 live 二进制（配 .bak 备份 + revert）。
-      // 目标选择：resolveSelectionPlan 纯决策 → direct/interactive/batch/refuse；interactive 走 @clack TUI。
-      const feature = positional[0]
-      if (!feature || !FEATURES[feature]) {
-        console.error(`usage: unbun cc patch <${featureNames().join('|')}> [bin] [--check|--revert|--all|--yes]`)
+      // cc patch <feature[,feature...]|all> [bin] [--check|--revert|--all|--yes]。就地改写 live 二进制。
+      // 特性可逗号分隔一次指定多个（或 `all`）。目标选择：resolveSelectionPlan 纯决策 → direct/interactive/
+      // batch/refuse；interactive 走 @clack TUI。
+      const featureArg = positional[0]
+      const requested = featureArg === 'all'
+        ? featureNames()
+        : (featureArg || '').split(',').map((s) => s.trim()).filter(Boolean)
+      const bad = requested.filter((f) => !FEATURES[f])
+      if (!requested.length || bad.length) {
+        if (bad.length) console.error(`未知特性：${bad.join(', ')}`)
+        console.error(`usage: unbun cc patch <${featureNames().join('|')}|all>[,...] [bin] [--check|--revert|--all|--yes]`)
+        console.error(`  多特性示例：unbun cc patch channels,agent-model`)
         process.exitCode = 1
         return
       }
+      // 规范顺序：backup 型（channels，需在二进制干净时建立干净 .bak）先于 inplace 型（agent-model 叠加在
+      // 当前字节上）。去重保序。patch 用此序；revert 用反序（整文件恢复 .bak 作为最后权威）。
+      const canonical = featureNames().filter((f) => requested.includes(f))
+      const features = flags.revert !== undefined ? [...canonical].reverse() : canonical
+
       const isWrite = flags.check === undefined // patch / revert 都是破坏性写；--check 只读
       const isTTY = !!process.stdin.isTTY
       const op = flags.check !== undefined ? runPatchCheck : flags.revert !== undefined ? runRevert : runPatch
@@ -505,6 +517,7 @@ export async function runCc(args) {
         all: flags.all !== undefined,
       })
 
+      const featStr = features.join(',')
       let targets
       if (plan.mode === 'refuse') {
         if (plan.reason === 'no-binary') {
@@ -513,13 +526,13 @@ export async function runCc(args) {
           // non-interactive-write：非交互终端下的破坏性多候选。列出并要求 --all 或显式 bin。
           console.error(`检测到 ${(candidates || []).length} 个 claude 二进制，非交互终端下拒绝静默批量${flags.revert !== undefined ? '还原' : '改写'}。请二选一：`)
           ;(candidates || []).forEach((t, i) => console.error(`  [${i + 1}] ${t}`))
-          console.error(`  · 指定单个：unbun cc patch ${feature} <bin>${flags.revert !== undefined ? ' --revert' : ''}`)
-          console.error(`  · 处理全部：unbun cc patch ${feature} --all${flags.revert !== undefined ? ' --revert' : ''}`)
+          console.error(`  · 指定单个：unbun cc patch ${featStr} <bin>${flags.revert !== undefined ? ' --revert' : ''}`)
+          console.error(`  · 处理全部：unbun cc patch ${featStr} --all${flags.revert !== undefined ? ' --revert' : ''}`)
         }
         process.exitCode = 1
         return
       } else if (plan.mode === 'interactive') {
-        targets = await runInteractiveSelect({ candidates, feature, op: flags.revert !== undefined ? 'revert' : 'patch', assumeYes: flags.yes !== undefined })
+        targets = await runInteractiveSelect({ candidates, features, op: flags.revert !== undefined ? 'revert' : 'patch', assumeYes: flags.yes !== undefined })
         if (targets === null) { process.exitCode = 1; return } // 用户取消
         if (!targets.length) return // 未选
       } else {
@@ -527,18 +540,21 @@ export async function runCc(args) {
         // direct 破坏性写（显式 bin / 单候选 / --all）：TTY 下弹一次 confirm（除非 --yes）；非 TTY 直接放行。
         // interactive 已在 runInteractiveSelect 内确认过；batch 是只读，均无需再确认。
         if (isWrite && plan.mode === 'direct') {
-          const ok = await confirmDirectWrite({ targets, op: flags.revert !== undefined ? 'revert' : 'patch', isTTY, assumeYes: flags.yes !== undefined })
+          const ok = await confirmDirectWrite({ targets, features, op: flags.revert !== undefined ? 'revert' : 'patch', isTTY, assumeYes: flags.yes !== undefined })
           if (!ok) { process.exitCode = 1; return }
         }
       }
 
+      // 每个二进制依规范顺序施加所有请求的特性（patch：channels→agent-model；revert：反序）。
       for (const binary of targets) {
         console.error(`\n${'='.repeat(60)}\n${binary}\n${'='.repeat(60)}`)
-        try {
-          op({ binary, feature, full: flags.full })
-        } catch (err) {
-          console.error(err?.message || String(err))
-          process.exitCode = 1
+        for (const feature of features) {
+          try {
+            op({ binary, feature, full: flags.full })
+          } catch (err) {
+            console.error(err?.message || String(err))
+            process.exitCode = 1
+          }
         }
       }
       return

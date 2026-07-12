@@ -47,16 +47,19 @@ function probeLabel(bin, feature) {
 }
 
 // runInteractiveSelect — TTY 下弹 @clack multiselect 选子集，破坏性写再 confirm 二次确认。
+//   features 是要施加的特性列表（一次可多个）；菜单标签逐个二进制探测**每个特性**的状态（如
+//   `2.1.207  channels:patched agent-model:clean`），便于一眼看清该二进制各特性现状。
 //   返回选中的 bin 列表；用户取消（Esc/Ctrl-C）→ 返回 null（调用方据此优雅退出，不改任何文件）。
 //   opts.assumeYes 跳过 confirm（-y/--yes，用于半自动脚本仍想看菜单的场景）。
-export async function runInteractiveSelect({ candidates, feature, op, assumeYes = false } = {}) {
+export async function runInteractiveSelect({ candidates, features, op, assumeYes = false } = {}) {
   const actionZh = op === 'revert' ? '还原' : '打补丁'
   const options = candidates.map((bin) => {
-    const { status, version } = probeLabel(bin, feature)
-    return { value: bin, label: `${version || '?'}  [${status}]`, hint: bin }
+    const per = features.map((f) => `${f}:${probeLabel(bin, f).status}`).join(' ')
+    const version = probeLabel(bin, features[0]).version
+    return { value: bin, label: `${version || '?'}  ${per}`, hint: bin }
   })
   const picked = await multiselect({
-    message: `选择要${actionZh}的 claude 二进制（空格勾选，回车确认）：`,
+    message: `选择要${actionZh}的 claude 二进制（特性 ${features.join(',')}；空格勾选，回车确认）：`,
     options,
     required: false,
   })
@@ -65,7 +68,7 @@ export async function runInteractiveSelect({ candidates, feature, op, assumeYes 
 
   if (!assumeYes) {
     const ok = await confirm({
-      message: `将就地${actionZh} ${picked.length} 个 live 二进制（channels 会先建/刷新 .bak）。继续？`,
+      message: `将就地${actionZh} ${picked.length} 个 live 二进制的 [${features.join(',')}]（channels 会先建/刷新 .bak）。继续？`,
       initialValue: false,
     })
     if (isCancel(ok) || !ok) { cancel('已取消，未改动任何文件。'); return null }
@@ -75,12 +78,13 @@ export async function runInteractiveSelect({ candidates, feature, op, assumeYes 
 
 // confirmDirectWrite — direct 模式（显式 bin / 单候选 / --all）的破坏性写二次确认。
 //   TTY 且未 assumeYes 时弹一次 confirm；非 TTY（无法交互）或 --yes → 直接放行（视显式意图为已确认）。
-//   返回 true=继续、false=用户否决/取消（调用方据此不改任何文件）。
-export async function confirmDirectWrite({ targets, op, isTTY, assumeYes = false } = {}) {
+//   features 仅用于确认消息展示要施加哪些特性。返回 true=继续、false=用户否决/取消（不改任何文件）。
+export async function confirmDirectWrite({ targets, features, op, isTTY, assumeYes = false } = {}) {
   if (assumeYes || !isTTY) return true
   const actionZh = op === 'revert' ? '还原' : '打补丁'
+  const featStr = features && features.length ? ` 的 [${features.join(',')}]` : ''
   const ok = await confirm({
-    message: `将就地${actionZh} ${targets.length} 个 live 二进制（channels 会先建/刷新 .bak）。继续？`,
+    message: `将就地${actionZh} ${targets.length} 个 live 二进制${featStr}（channels 会先建/刷新 .bak）。继续？`,
     initialValue: false,
   })
   if (isCancel(ok) || !ok) { cancel('已取消，未改动任何文件。'); return false }

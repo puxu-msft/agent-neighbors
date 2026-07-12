@@ -107,3 +107,21 @@ test('binaryVersion prefers overview VERSION anchor', () => {
   const buf = Buffer.from('x overview",VERSION:"2.1.207" y', 'latin1')
   expect(binaryVersion(buf)).toBe('2.1.207')
 })
+
+// 多特性顺序契约：channels（backup 型）须先于 agent-model（inplace 型），使 .bak 在二进制干净时建立、
+// 不捕获 agent-model 补丁；revert 反序（agent-model inplace 还原 → channels 从 .bak 整文件恢复）回到原始。
+test('multi-feature: channels-then-agent-model keeps .bak clean; reverse revert restores original', () => {
+  const orig = readFileSync(bin)
+  // patch 顺序：channels → agent-model（CLI 的 canonical 序）
+  runPatch({ binary: bin, feature: 'channels', log: silent })
+  runPatch({ binary: bin, feature: 'agent-model', log: silent })
+  const both = readFileSync(bin).toString('latin1')
+  expect(both).toContain('// @bun @source__') // channels 生效
+  expect(both).toContain('E.string()') // agent-model 生效
+  // .bak 必须 == 干净原始（channels 先打时二进制还干净）
+  expect(readFileSync(backupPath(bin)).equals(orig)).toBe(true)
+  // revert 反序：agent-model（inplace）→ channels（backup 整文件恢复）
+  runRevert({ binary: bin, feature: 'agent-model', log: silent })
+  runRevert({ binary: bin, feature: 'channels', log: silent })
+  expect(readFileSync(bin).equals(orig)).toBe(true)
+})
