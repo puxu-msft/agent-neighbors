@@ -125,7 +125,7 @@ async function run() {
     const gate = handle.poll().find((e) => e.kind === "requires-action");
     session.close(); // rejects held gates in the core
     const ans = handle.answer(gate.gate_id, "approve");
-    check("answering an already-resolved gate reports expired (not a silent no-op)", ans.ok === false && ans.reason === "expired");
+    check("answering a gate closed by session no longer exposes a phantom stable id", ans.ok === false && ans.reason === "unknown-gate");
   }
 
   // ---- H: ring is bounded; overflow drops-oldest + a `dropped` notice ----

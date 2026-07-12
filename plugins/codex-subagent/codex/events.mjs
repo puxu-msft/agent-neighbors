@@ -19,7 +19,8 @@ export const EVENT = Object.freeze({
   ITEM: "item", // { itemType, category, payload, item } — any structured item
   TOKEN_USAGE: "token-usage", // { threadId, turnId, total, contextWindow } — context pressure
   COMPACTED: "compacted", // { threadId }            — context was compacted (from a contextCompaction item)
-  REQUIRES_ACTION: "requires-action", // { gateId, actionType, prompt, raw }
+  REQUIRES_ACTION: "requires-action", // { gateId, turnId, actionType, prompt, raw }
+  GATE_CLOSED: "gate-closed", // { gateId, turnId, reason } — unified session→consumer close transition
   ERROR: "error", // { message, raw }
   RAW: "raw" // { method, params }                   — anything unclassified
 });

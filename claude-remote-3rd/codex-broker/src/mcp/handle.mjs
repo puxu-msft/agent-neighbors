@@ -356,6 +356,7 @@ export class McpCodexHandle {
       const schema = projectSchema(event.actionType, event.raw);
       this.gates.set(stableId, {
         jsonrpcGateId: event.gateId,
+        turnId: event.turnId ?? this.liveAccumulator.from_turn,
         actionType: event.actionType,
         prompt: event.prompt,
         schema,
@@ -380,6 +381,10 @@ export class McpCodexHandle {
           this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "gate", gate_id: stableId, action_type: event.actionType, prompt: event.prompt });
         }
       }
+      return;
+    }
+    if (event.kind === EVENT.GATE_CLOSED) {
+      this._closeGateByJsonrpcId(event.gateId);
       return;
     }
     // Lifecycle for an already-claimed turn is duplicate/late. Reject it before ANY turn-local
@@ -625,21 +630,49 @@ export class McpCodexHandle {
     return out;
   }
 
+  /** Remove a gate by its session/raw id and recompute the public gate-yield projection. */
+  _closeGateByJsonrpcId(jsonrpcGateId) {
+    let closedStableId = null;
+    for (const [stableId, rec] of this.gates) {
+      if (rec.jsonrpcGateId !== jsonrpcGateId) continue;
+      this.gates.delete(stableId);
+      closedStableId = stableId;
+      break;
+    }
+    // A gate may close before its buffered requires-action copy is polled. Remove that stale copy
+    // so poll cannot resurrect an already unanswerable gate after the authoritative close event.
+    if (closedStableId != null) this.buffer = this.buffer.filter((event) => !(event.kind === "requires-action" && event.gate_id === closedStableId));
+    this._recomputeOpenGate();
+  }
+
+  /** Newest remaining gate is surfaced; pinning is true exactly while any gate remains. */
+  _recomputeOpenGate() {
+    const remaining = [...this.gates.entries()];
+    const latest = remaining.at(-1);
+    if (!latest) {
+      this.openGate = null;
+      this.gatedPinned = false;
+      return;
+    }
+    const [stableId, rec] = latest;
+    this.openGate = { gate_id: stableId, action: rec.actionType, prompt: rec.prompt, schema: rec.schema };
+    this.gatedPinned = true;
+  }
+
   /** ll_answer: resolve a held gate by its stable id, structurally. */
   answer(gateId, decision, input) {
     this._touch();
     const rec = this.gates.get(gateId);
     if (!rec) return { ok: false, reason: "unknown-gate" };
-    this.gates.delete(gateId);
-    // Gate-yield bookkeeping: if this was the surfaced/pinned gate, clear it. gatedPinned
-    // stays true only while some gate is still held (a distinct 2nd gate in the same turn).
-    if (this.openGate?.gate_id === gateId) this.openGate = null;
-    if (this.gates.size === 0) this.gatedPinned = false;
     const result = buildGateResult(rec.actionType, decision, input, rec.raw);
+    // session.resolveGate emits GATE_CLOSED synchronously before resolving the server-request,
+    // so successful answers use the same transition as timeout/interrupt/close. No double-clear.
     const ok = this.session.resolveGate(rec.jsonrpcGateId, result);
-    // resolveGate returns false if the gate already self-defaulted (timeout) or
-    // the thread was torn down — report it, never a silent no-op / hung call.
-    if (!ok) return { ok: false, reason: "expired" };
+    if (!ok) {
+      // Defensive repair for a gate that expired before gate-closed event support was observed.
+      this._closeGateByJsonrpcId(rec.jsonrpcGateId);
+      return { ok: false, reason: "expired" };
+    }
     return { ok: true };
   }
 

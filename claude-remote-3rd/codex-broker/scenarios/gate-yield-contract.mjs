@@ -85,6 +85,72 @@ async function makeSpawnRig() {
 async function run() {
   const WD = { stalePollMs: 1000, turnStalledMs: 2000 };
 
+  // ---- gate-close unifies session + handle state on successful interrupt ----------------------
+  {
+    const clock = { t: 1_000_000 };
+    const { client, session, handle } = await makeHandleRig(clock);
+    await handle.send("success interrupt gate");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_1" });
+    const gateP = client.emitServerRequest(801, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "success.ts" });
+    handle.poll();
+    handle.reapMode = "after-completion";
+    check("gate-close success precondition: both layers pinned", session.gates.size === 1 && handle.gates.size === 1 && handle.gatedPinned === true);
+    await handle.interrupt();
+    check("successful interrupt clears session and handle gate state", session.gates.size === 0 && handle.gates.size === 0 && handle.openGate == null && handle.gatedPinned === false);
+    check("successful interrupt gate resolves safe-default decline", (await gateP)?.decision === "decline");
+    check("successful interrupt poll does not replay phantom gate", !handle.poll().some((event) => event.kind === "requires-action"));
+    check("successful interrupt phantom pin no longer blocks reap", handle.gatedPinned === false && handle.isReapEligible(handle.completedAt + 60_000, 60_000) === true);
+  }
+
+  // ---- failed interrupt also closes target gates while preserving active turn for W8 retry -----
+  {
+    const clock = { t: 1_000_000 };
+    const responses = { ...STEER_OK, [METHOD.TURN_INTERRUPT]: () => { throw new Error("interrupt failed"); } };
+    const { client, session, handle } = await makeHandleRig(clock, { });
+    client.responses = responses;
+    await handle.send("failed interrupt gate");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_1" });
+    const gateP = client.emitServerRequest(802, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "failed.ts" });
+    const activeBefore = session.activeTurnId;
+    let failed = false;
+    try { await handle.interrupt(); } catch { failed = true; }
+    check("failed interrupt precondition: RPC failed and active turn retained", failed && session.activeTurnId === activeBefore);
+    check("failed interrupt clears session and handle gate state", session.gates.size === 0 && handle.gates.size === 0 && handle.openGate == null && handle.gatedPinned === false);
+    check("failed interrupt gate resolves safe-default decline", (await gateP)?.decision === "decline");
+    check("failed interrupt poll does not replay phantom gate", !handle.poll().some((event) => event.kind === "requires-action"));
+  }
+
+  // ---- multiple gates on one target turn all close together -----------------------------------
+  {
+    const clock = { t: 1_000_000 };
+    const { client, session, handle } = await makeHandleRig(clock);
+    await handle.send("multi gates");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_1" });
+    const p1 = client.emitServerRequest(803, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "one.ts" });
+    const p2 = client.emitServerRequest(804, SERVER_REQUEST.COMMAND_EXECUTION_APPROVAL, { command: "true" });
+    check("multi-gate precondition: both layers hold two gates", session.gates.size === 2 && handle.gates.size === 2);
+    await handle.interrupt();
+    check("interrupt closes every gate owned by target turn", session.gates.size === 0 && handle.gates.size === 0 && handle.gatedPinned === false);
+    check("all target-turn gates resolve decline", (await p1)?.decision === "decline" && (await p2)?.decision === "decline");
+  }
+
+  // ---- turn-scoped close preserves gates owned by another turn --------------------------------
+  {
+    const clock = { t: 1_000_000 };
+    const { client, session, handle } = await makeHandleRig(clock);
+    await handle.send("cross-turn gates");
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_1" });
+    const oldP = client.emitServerRequest(805, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "old.ts" });
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_2" });
+    const newP = client.emitServerRequest(806, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "new.ts" });
+    session._rejectGatesForTurn("turn_1", "test target close");
+    check("cross-turn close removes only target owner in both layers", session.gates.size === 1 && handle.gates.size === 1 && handle.gatedPinned === true);
+    check("cross-turn close surfaces remaining turn gate", handle.openGate != null && [...handle.gates.values()][0]?.turnId === "turn_2");
+    check("target turn gate resolves decline", (await oldP)?.decision === "decline");
+    const remainingId = handle.openGate.gate_id;
+    check("other-turn gate remains normally answerable", handle.answer(remainingId, "approve")?.ok === true && (await newP)?.decision === "accept");
+  }
+
   // ---- AC11(a): distilled turn hits gate -> pushed + pinned; watchdog does NOT kill --
   {
     const clock = { t: 1_000_000 };

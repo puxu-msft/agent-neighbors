@@ -285,7 +285,7 @@ export class CodexSession {
   resolveGate(gateId, result) {
     const gate = this.gates.get(gateId);
     if (!gate) return false;
-    this._clearGate(gateId);
+    this._closeGate(gateId, "resolved");
     const payload = result ?? safeDefaultResponse(gate.method);
     gate.resolve(payload);
     return true;
@@ -351,25 +351,29 @@ export class CodexSession {
     const descriptor = classifyServerRequest(message);
     const gateId = descriptor.gateId;
     return new Promise((resolve) => {
+      const turnId = this.activeTurnId;
       const timer = setTimeout(() => {
         if (!this.gates.has(gateId)) return;
-        this._clearGate(gateId);
-        this.logger?.warn?.("gate timed out; applying safe default", { gateId, method: descriptor.method });
+        this._closeGate(gateId, "timeout");
+        this.logger?.warn?.("gate timed out; applying safe default", { gateId, turnId, method: descriptor.method });
         resolve(safeDefaultResponse(descriptor.method));
       }, this.gateTimeoutMs);
       timer.unref?.();
-      this.gates.set(gateId, { method: descriptor.method, resolve, timer, turnId: this.activeTurnId });
+      this.gates.set(gateId, { method: descriptor.method, resolve, timer, turnId });
       // strip the internal method before handing upward — relationship sees
-      // only the neutral descriptor.
+      // only the neutral descriptor. Preserve owner turn id as part of the gate contract.
       const { method, ...neutral } = descriptor;
-      this._emit(neutral);
+      this._emit({ ...neutral, turnId });
     });
   }
 
-  _clearGate(gateId) {
+  _closeGate(gateId, reason) {
     const gate = this.gates.get(gateId);
-    if (gate?.timer) clearTimeout(gate.timer);
+    if (!gate) return false;
+    if (gate.timer) clearTimeout(gate.timer);
     this.gates.delete(gateId);
+    this._emit({ kind: EVENT.GATE_CLOSED, gateId, turnId: gate.turnId, reason });
+    return true;
   }
 
   /**
@@ -388,7 +392,7 @@ export class CodexSession {
   _rejectGatesForTurn(turnId, reason) {
     for (const [gateId, gate] of [...this.gates]) {
       if (gate.turnId !== turnId) continue;
-      this._clearGate(gateId);
+      this._closeGate(gateId, reason);
       this.logger?.warn?.("rejecting held gate", { gateId, turnId, reason });
       gate.resolve(safeDefaultResponse(gate.method));
     }
@@ -396,7 +400,7 @@ export class CodexSession {
 
   _rejectAllGates(reason) {
     for (const [gateId, gate] of [...this.gates]) {
-      this._clearGate(gateId);
+      this._closeGate(gateId, reason);
       this.logger?.warn?.("rejecting held gate", { gateId, turnId: gate.turnId, reason });
       gate.resolve(safeDefaultResponse(gate.method));
     }
