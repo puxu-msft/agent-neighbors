@@ -400,7 +400,7 @@ export class McpCodexManager {
       // distilled snapshot to the durable registry so codex_resume / a later read still yields the
       // distilled form (not a re-run). A collected one is already delivered — skip.
       if (handle && handle.reapMode === "after-completion" && !handle.collected && handle.lastFinalizedSnapshot) {
-        try { this.registry.upsertSnapshot(handle.threadId, handle.lastFinalizedSnapshot); }
+        try { this.registry.upsertSnapshot(handle.threadId, handle._backgroundSnapshot ?? handle.lastFinalizedSnapshot); }
         catch (error) { this.logger?.warn?.("reap-persist failed (best-effort)", { handleId, error: String(error?.message ?? error) }); }
       }
       this.stop(handleId).catch((error) => this.logger?.warn?.("idle-reap stop failed", { handleId, error: String(error?.message ?? error) }));
@@ -510,7 +510,14 @@ export class McpCodexManager {
     // and would pollute the top-level session). emitPush is inert until manager.notify
     // is wired (post-connect) AND the CC channel is enabled.
     const emitPush = opts.push ?? this.pushNudges;
-    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: opts.keep_alive === true, reapMode: opts.reapMode ?? null, emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: opts.push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload) }));
+    this.handles.set(handleId, new McpCodexHandle(session, {
+      handleId, logger: this.logger, keepAlive: opts.keep_alive === true,
+      reapMode: opts.reap_mode ?? opts.reapMode ?? null,
+      ingestCategories: opts.ingest_categories ?? null,
+      pushCategories: opts.push_categories ?? [],
+      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: opts.push_body ?? this.pushBody,
+      pushBodyMax: this.pushBodyMax, pushFilter: opts.push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)
+    }));
     // Durable registry: a client-labeled start is re-attachable by that label across
     // an app-server restart / new session (P-C). Keyed by the caller's label only.
     this._registerLabel(opts.label, session);
@@ -536,7 +543,8 @@ export class McpCodexManager {
    * prunes that dead entry (write-through); a cross-sid stale entry is left for its
    * owning session / the age-cap (single-writer: never write another sid's file).
    */
-  async resume({ thread_id, label, owner_sid, keep_alive, push, push_body, push_filter } = {}) {
+  async resume({ thread_id, label, owner_sid, keep_alive, push, push_body, push_filter,
+                 reap_mode, ingest_categories, push_categories } = {}) {
     const resolved = this._resolveResumeThreadId({ thread_id, label, owner_sid });
     const realThreadId = resolved.thread_id;
     this._validateLabelEarly(label);
@@ -565,7 +573,14 @@ export class McpCodexManager {
     }
     const handleId = this._claimHandleId(label, session, connection);
     const emitPush = push ?? this.pushNudges; // P-D: a resumed handle is also inline direct-drivable
-    this.handles.set(handleId, new McpCodexHandle(session, { handleId, logger: this.logger, keepAlive: keep_alive === true, emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: push_body ?? this.pushBody, pushBodyMax: this.pushBodyMax, pushFilter: push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload) }));
+    this.handles.set(handleId, new McpCodexHandle(session, {
+      handleId, logger: this.logger, keepAlive: keep_alive === true,
+      reapMode: reap_mode ?? null,
+      ingestCategories: ingest_categories ?? null,
+      pushCategories: push_categories ?? [],
+      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: push_body ?? this.pushBody,
+      pushBodyMax: this.pushBodyMax, pushFilter: push_filter ?? this.pushFilter, bodyFn: (payload) => this._pushBody(payload)
+    }));
     this._registerLabel(label, session);
     return { handle: handleId, thread_id: session.threadId };
   }
@@ -672,12 +687,12 @@ export class McpCodexManager {
     }
   }
 
-  poll(handleId) {
+  poll(handleId, categories = []) {
     // poll issues no RPC (reads the buffer), so it is safe post-death and lets
     // the model drain final output; annotate when the connection is dead.
     const handle = this.handles.get(handleId);
     if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
-    const events = handle.poll();
+    const events = handle.poll(categories);
     if (this.connectionDead) {
       events.push({ kind: "connection-dead", detail: "codex app-server died; call codex_start to respawn." });
     }
@@ -749,6 +764,7 @@ export class McpCodexManager {
     const unsub = session.onEvent((e) => {
       if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === turnId)) {
         const snap = handle.lastFinalizedSnapshot ?? handle.snapshotOrPartial();
+        handle._backgroundSnapshot = snap; // M4: spawn turn 完成瞬间快照(reap-persist 读它,不被后续 raw turn 覆盖)
         const status = snap.errors?.length ? "completed-with-errors" : "completed";
         this._pushCompletion(handleId, turnId, { thread_id: threadId, status, text: snap.text, tokens: snap.tokens, errors: snap.errors });
         cleanup();
