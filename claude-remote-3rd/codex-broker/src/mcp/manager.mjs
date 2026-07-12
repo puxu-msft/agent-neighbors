@@ -3,7 +3,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This is the object the 10 codex_* tools sit on. See
+ * thread each). This backs 13 tools: 11 ll_* primitives + transitional spawn/await. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -422,7 +422,7 @@ export class McpCodexManager {
     return handle;
   }
 
-  // ---- the 10 tool operations ------------------------------------------------
+  // ---- 13 tools: 11 ll_* primitives + transitional spawn/await --------------
 
   /**
    * Deliver a handle's push payload as a wake-nudge (P-D). Renders the structured
@@ -468,17 +468,15 @@ export class McpCodexManager {
     }
     const session = await connection.openThread({ threadOptions });
     const handleId = this._claimHandleId(opts.label, session, connection);
-    // Push nudges (P-D): opt-in per handle. `opts.push` overrides the manager default
-    // (spawn passes push:true — it delivers its result via a completion frame; a plain
-    // and would pollute the top-level session). emitPush is inert until manager.notify
-    // is wired (post-connect) AND the CC channel is enabled.
-    const emitPush = opts.push ?? this.pushNudges;
+    // Low-level ll_open is receive-policy neutral and always initializes in pull mode.
+    // Runtime receive policy belongs exclusively to ll_recv_mode; high-level spawn composes
+    // its push intent explicitly after opening instead of inheriting a manager-wide default.
+    const emitPush = false;
     this.handles.set(handleId, new McpCodexHandle(session, {
       handleId, logger: this.logger, keepAlive: opts.keep_alive === true,
       reapMode: opts.reap_mode ?? opts.reapMode ?? null,
       ingestCategories: opts.ingest_categories ?? null,
-      categories: opts.categories ?? opts.push_categories ?? null,
-      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: opts.push_body ?? this.pushBody,
+      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: this.pushBody,
       pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload),
       completionFn: (payload) => this._pushHandleCompletion(payload)
     }));
@@ -507,8 +505,8 @@ export class McpCodexManager {
    * prunes that dead entry (write-through); a cross-sid stale entry is left for its
    * owning session / the age-cap (single-writer: never write another sid's file).
    */
-  async resume({ thread_id, label, owner_sid, keep_alive, push, push_body,
-                 reap_mode, ingest_categories, push_categories } = {}) {
+  async resume({ thread_id, label, owner_sid, keep_alive,
+                 reap_mode, ingest_categories } = {}) {
     const resolved = this._resolveResumeThreadId({ thread_id, label, owner_sid });
     const realThreadId = resolved.thread_id;
     this._validateLabelEarly(label);
@@ -536,13 +534,13 @@ export class McpCodexManager {
       throw error;
     }
     const handleId = this._claimHandleId(label, session, connection);
-    const emitPush = push ?? this.pushNudges; // P-D: a resumed handle is also inline direct-drivable
+    // Bare ll_resume mirrors ll_open: start in pull, then let ll_recv_mode own all changes.
+    const emitPush = false;
     this.handles.set(handleId, new McpCodexHandle(session, {
       handleId, logger: this.logger, keepAlive: keep_alive === true,
       reapMode: reap_mode ?? null,
       ingestCategories: ingest_categories ?? null,
-      categories: push_categories ?? null,
-      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: push_body ?? this.pushBody,
+      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: this.pushBody,
       pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload),
       completionFn: (payload) => this._pushHandleCompletion(payload)
     }));
@@ -703,7 +701,7 @@ export class McpCodexManager {
    * distilled turn on an IDLE handle; a BUSY handle throws immediately (spec §2.6 inv7).
    */
   async spawn(opts = {}) {
-    const { prompt, timeout_ms, handle: reuseHandle, keep_alive, ...startOpts } = opts;
+    const { prompt, timeout_ms, handle: reuseHandle, keep_alive, categories, push_body, ...startOpts } = opts;
     if (!prompt || typeof prompt !== "string") {
       throw new Error("spawn: prompt is required.");
     }
@@ -721,9 +719,11 @@ export class McpCodexManager {
       // Fresh spawn: push:true so the completion frame lands (SEAM-3). reapMode governs reclaim
       // (spec §2.5): keep_alive -> until-stop (kept until ll_stop); else after-completion
       // (reaped after the distilled turn completes, INDEPENDENT of the IDLE_REAP option).
-      ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion", push: true }));
+      ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion" }));
+      this.recvMode(handleId, { mode: "push", categories, push_body });
     }
     const handle = this.handles.get(handleId);
+    if (reuseHandle != null) this.recvMode(handleId, { mode: "push", categories, push_body });
     const session = handle.session;
     const threadId = session.threadId;
     handle.backgroundTurn = true;   // 承接 watchdog tier-2 豁免(SEAM-5)
@@ -813,9 +813,17 @@ export class McpCodexManager {
   }
 
   _awaitState(handle, handleId, change, turnId) {
-    const state = this.status(handleId);
+    // The caller captured this concrete handle before blocking. stop() intentionally removes the
+    // manager-map entry first, so rebuilding state through status(handleId) would turn a successful
+    // stop wakeup into an unknown-handle exception. Describe the captured object directly.
+    const state = {
+      ...handle.describe(),
+      mode: handle.emitPush ? "push" : "pull",
+      categories: [...handle.categories]
+    };
     let status = state.status;
-    if (change === "connection-dead" || this.connectionDead) status = "connection-dead";
+    if (change === "stopped") status = "stopped";
+    else if (change === "connection-dead" || this.connectionDead) status = "connection-dead";
     return {
       ...state,
       status,

@@ -243,9 +243,11 @@ export class CodexSession {
       // a delayed success for turn N must never erase a continuation turn N+1 that started while
       // the old RPC was in flight. The old turn's waiters were already resolved by its terminal.
       if (this.activeTurnId === turnId) {
-        this.activeTurnId = null;
         this.markTurnTerminal(turnId);
-        this._resolveIdleWaiters(turnId);
+        // Successful interrupt is an accepted terminal state transition owned by the session,
+        // just like an accepted wire TURN_COMPLETED. Emit it here so state-change consumers wake
+        // immediately without inventing a manager-side lifecycle authority.
+        this._emit({ kind: EVENT.TURN_INTERRUPTED, turnId, status: "interrupted" });
       } else if (this.activeTurnId == null) {
         // The normal terminal may have won while the RPC was in flight. Preserve that terminal
         // ownership so a delayed TURN_STARTED cannot resurrect it from idle.

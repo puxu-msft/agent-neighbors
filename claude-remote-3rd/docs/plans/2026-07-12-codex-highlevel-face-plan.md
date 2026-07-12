@@ -185,7 +185,7 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** 各新原语 contract→验证失败→实现 manager+tools→验证通过→sync-core→test-selfcheck→提交。
 
-**实施状态（2026-07-12）:** Phase 5 已完成。`manager.recvMode/status` 与 `ll_recv_mode/ll_status` 已落地；`ll_start` 已更名为 `ll_open`；工具层 `ll_poll` 已去掉 categories 参数但内部 `manager.poll(handleId, requested)`/`handle.poll(requested)` 保留；`ll_await` 已反转为基于 session accepted event 的状态变化等待，活跃 turn 继续按 captured expectedTurnId 过滤迟到旧事件，不再返回蒸馏结论。新增三份 contract 并迁移既有 await/spawn/gate/reclaim/tool/server scenario；29 Tier 全绿；vendored core 已同步。
+**实施状态（2026-07-12）:** Phase 5 已完成并修复行为探针发现集。`manager.recvMode/status` 与 `ll_recv_mode/ll_status` 已落地；`ll_start` 已更名为 `ll_open`；工具层 `ll_poll` 已去掉 categories 参数但内部 `manager.poll(handleId, requested)`/`handle.poll(requested)` 保留；裸 `ll_open`/`ll_resume` 无条件以 pull 初始化且 schema 不再暴露旧接收策略参数；`push_body:false` 的 completion 仅发送 `turn-completed` wake-nudge，完整帧保留给 poll 且不提前 collected/去重；成功 interrupt 由 session 发出 accepted `turn-interrupted` 状态事件唤醒 `ll_await`；stop 并发等待从已捕获 handle 构造 `stopped` 状态，不再回查已删除 manager map。新增行为级 contract 并迁移既有 await/spawn/gate/reclaim/tool/server scenario；29 Tier 全绿；vendored core 已同步；对应 mutation 均能打红。
 
 ---
 

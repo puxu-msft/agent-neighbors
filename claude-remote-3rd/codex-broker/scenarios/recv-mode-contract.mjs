@@ -21,8 +21,11 @@ function fakeConnector() {
 
 const { connectFn, clients } = fakeConnector();
 const manager = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: false });
-const opened = await manager.start({ push: false });
+const opened = await manager.start({ push: true, push_body: false, push_categories: [CATEGORY.REASONING] });
 const handle = manager.handles.get(opened.handle);
+assert.equal(manager.status(opened.handle).mode, "pull", "low-level manager.start ignores legacy receive params and always initializes pull");
+assert.equal(handle.pushBody, true, "legacy push_body cannot mutate low-level initialization");
+assert.ok(!manager.status(opened.handle).categories.includes(CATEGORY.REASONING), "legacy push_categories cannot mutate low-level initialization");
 
 const pull = manager.recvMode(opened.handle, { mode: "pull", categories: [CATEGORY.REASONING], push_body: false });
 assert.equal(pull.mode, "pull");

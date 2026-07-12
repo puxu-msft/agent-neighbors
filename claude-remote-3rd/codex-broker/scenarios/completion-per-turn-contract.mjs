@@ -83,6 +83,29 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   await manager.stop(result.handle);
 }
 
+// push_body=false sends only a wake nudge. The full completion remains uncollected in the ring
+// until ll_poll consumes it; no rich completion body may be acknowledged or de-duplicated early.
+{
+  const { manager, frames, emitFor } = makeManager();
+  const { handle: handleId } = await manager.start();
+  const handle = manager.handles.get(handleId);
+  manager.recvMode(handleId, { mode: "push", push_body: false });
+  await manager.send(handleId, "quiet pushed work");
+  const turnId = handle.session.activeTurnId;
+  emitTurn(emitFor(handle), turnId, ["full result must stay pullable"]);
+
+  assert.equal(frames.filter((frame) => /\[codex .* done\]/.test(frame.message)).length, 0, "push_body=false must not push a rich completion body");
+  assert.equal(frames.filter((frame) => /reason=turn-completed/.test(frame.message)).length, 1, "push_body=false emits one completion wake nudge");
+  assert.equal(frames.some((frame) => /full result must stay pullable/.test(frame.message)), false, "wake nudge contains no completion body");
+  assert.equal(handle.collected, false, "a wake nudge is not full completion delivery");
+  assert.equal(handle.pushedFullSeqs.has(handle.latestCompletionSeq), false, "a nudged completion is not marked as fully pushed");
+
+  const completion = manager.poll(handleId, []).find((event) => event.kind === "completion");
+  assert.equal(completion?.text, "full result must stay pullable", "ll_poll still delivers the full completion after a nudge");
+  assert.equal(handle.collected, true, "polling, not nudging, collects the completion");
+  await manager.stop(handleId);
+}
+
 // A truly empty turn omits message_refs: absence means no parallel directed-message delivery.
 {
   const { manager, emitFor } = makeManager();
@@ -117,8 +140,9 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
 // Raw turns in push mode also use one rich completion frame rather than a nudge + private frame.
 {
   const { manager, frames, emitFor } = makeManager();
-  const { handle: handleId } = await manager.start({ push: true });
+  const { handle: handleId } = await manager.start();
   const handle = manager.handles.get(handleId);
+  manager.recvMode(handleId, { mode: "push" });
   await manager.send(handleId, "raw pushed work");
   const turnId = handle.session.activeTurnId;
   emitTurn(emitFor(handle), turnId, ["raw pushed result"]);

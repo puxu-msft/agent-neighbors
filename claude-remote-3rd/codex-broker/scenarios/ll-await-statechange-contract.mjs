@@ -77,6 +77,32 @@ assert.equal(gated.turn_id, gateTurn);
 assert.match(gated.gate_id, /^g\d+$/);
 manager.answer(opened.handle, gated.gate_id, "decline");
 
+// Successful interrupt is an accepted session terminal transition and immediately wakes the
+// waiter captured on that turn. It must not degrade into a timeout that merely observes idle later.
+await manager.send(opened.handle, "interrupt me");
+const interruptedTurn = handle.session.activeTurnId;
+emit(NOTIFY.TURN_STARTED, { turnId: interruptedTurn });
+const interruptWait = manager.await(opened.handle, 1000);
+await settle();
+await manager.interrupt(opened.handle);
+const interrupted = await interruptWait;
+assert.equal(interrupted.change, "turn-interrupted");
+assert.equal(interrupted.status, "idle");
+assert.equal(interrupted.turn_id, interruptedTurn);
+
+// Stop resolves a pending state wait from the captured handle even after manager removes the map
+// entry. The await contract returns stopped state instead of throwing unknown-handle.
+await manager.send(opened.handle, "stop me");
+const stoppedTurn = handle.session.activeTurnId;
+emit(NOTIFY.TURN_STARTED, { turnId: stoppedTurn });
+const stopWait = manager.await(opened.handle, 1000);
+await settle();
+await manager.stop(opened.handle);
+const stopped = await stopWait;
+assert.equal(stopped.change, "stopped");
+assert.equal(stopped.status, "stopped");
+assert.equal(stopped.turn_id, stoppedTurn);
+
 // Connection death wakes a pending wait and returns state only.
 const deadOpened = await manager.start({ push: false });
 const deadWait = manager.await(deadOpened.handle, 1000);
@@ -86,6 +112,5 @@ assert.equal(dead.status, "connection-dead");
 assert.equal(dead.text, undefined);
 
 manager.connectionDead = false;
-await manager.stop(opened.handle);
 await manager.stop(deadOpened.handle);
 console.log("ll-await-statechange-contract: OK");

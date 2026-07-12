@@ -43,16 +43,12 @@ export function codexTools(manager) {
         keep_alive: BOOL("Keep this handle alive: exempt it from the watchdog's idle auto-reap and unattended-turn interrupt (for a handle you intend to detach and re-dispatch later, or a keep_alive spawn). Default false."),
         reap_mode: STR("Post-completion reap policy for this handle.", { enumValues: ["until-stop", "after-completion"] }),
         ingest_categories: STR_ARRAY("Restrict which event categories this handle ingests/buffers internally (omit = all)."),
-        push_categories: STR_ARRAY("Which event categories trigger a server push for this handle (omit = none beyond the default push_filter behavior)."),
-        push: BOOL("Per-handle master switch for server-initiated push over `notifications/claude/channel`: when on, this handle pushes codex output to you in real time (a reliable primary channel inline — you don't have to poll blindly). What the push carries is set by push_body/push_filter (defaults: the codex assistant body, filtered to ⟦to-claude⟧-tagged messages). Defaults to the PUSH_NUDGES plugin option. Only effective for a handle driven INLINE in the main session — a driver subagent / a subagent-issued spawn shares the top-level stdout and can't receive its own push (its frames land on the top-level session)."),
-        push_body: BOOL("Whether server-initiated pushes carry the codex assistant body (default PUSH_BODY plugin option, true). false = wake-nudge only; the body is still available via ll_poll."),
-        push_filter: STR("Which codex assistant messages trigger a push: 'all' (every mid-turn message — noisiest, watch codex live), 'tagged' (default; only messages codex prefixes with ⟦to-claude⟧ — directed fire-and-forget), 'gated-only' (only approval gates push; body via poll).", { enumValues: ["all", "tagged", "gated-only"] }),
         label: STR("Optional stable handle id to assign yourself (for abort recovery / deterministic re-dispatch of a kept handle); defaults to an auto-minted codex_N. Must be unique among open handles.")
       },
       handler: async (a = {}) => {
         try {
           const r = await manager.start(a);
-          return text(`codex handle ${r.handle} started (thread ${r.thread_id}). Drive it with ll_send/ll_poll/ll_answer; end with ll_stop.`);
+          return text(`codex handle ${r.handle} opened (thread ${r.thread_id}). Drive it with ll_send/ll_poll/ll_answer; end with ll_stop.`);
         } catch (error) {
           return text(`[ll_open failed] ${errMsg(error)}`);
         }
@@ -195,11 +191,7 @@ export function codexTools(manager) {
         owner_sid: STR("Optional session id that owns the label — resolves the label strictly from that session's registry (disambiguates a label used in multiple sessions)."),
         keep_alive: BOOL("Keep the resumed handle alive (exempt from the watchdog's idle-reap / unattended interrupt)."),
         reap_mode: STR("Post-completion reap policy for this handle.", { enumValues: ["until-stop", "after-completion"] }),
-        ingest_categories: STR_ARRAY("Restrict which event categories this handle ingests/buffers internally (omit = all)."),
-        push_categories: STR_ARRAY("Which event categories trigger a server push for this handle (omit = none beyond the default push_filter behavior)."),
-        push: BOOL("Per-handle master switch for server-initiated push over `notifications/claude/channel` on the resumed handle (reliable primary channel inline — real-time codex output without blind polling; push_body/push_filter set what it carries). Defaults to the PUSH_NUDGES plugin option. Only effective inline in the main session (a driver subagent can't receive its own push)."),
-        push_body: BOOL("Whether server-initiated pushes carry the codex assistant body (default PUSH_BODY plugin option, true). false = wake-nudge only; the body is still available via ll_poll."),
-        push_filter: STR("Which codex assistant messages trigger a push: 'all' (every mid-turn message — noisiest, watch codex live), 'tagged' (default; only messages codex prefixes with ⟦to-claude⟧ — directed fire-and-forget), 'gated-only' (only approval gates push; body via poll).", { enumValues: ["all", "tagged", "gated-only"] })
+        ingest_categories: STR_ARRAY("Restrict which event categories this handle ingests/buffers internally (omit = all).")
       },
       handler: async (a = {}) => {
         try {

@@ -14,6 +14,7 @@ export const EVENT = Object.freeze({
   THREAD_READY: "thread-ready", // { threadId }
   TURN_STARTED: "turn-started", // { turnId }
   TURN_COMPLETED: "turn-completed", // { turnId, status }
+  TURN_INTERRUPTED: "turn-interrupted", // { turnId, status } — accepted local terminal transition
   MESSAGE_DELTA: "message-delta", // { text }        — streaming assistant text
   MESSAGE: "message", // { text }                    — a completed assistant message
   ITEM: "item", // { itemType, category, payload, item } — any structured item

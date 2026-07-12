@@ -340,37 +340,24 @@ async function run() {
     check("watchdog scans handles when the connection is live", ticks === 1);
   }
 
-  // ---- push per-handle opt-in: schema exposure (M-1) + manager passthrough (nullish-safe) ----
+  // ---- low-level receive contract: ll_open/ll_resume always initialize pull and expose no
+  //      stale receive-policy params; runtime receive changes belong only to ll_recv_mode ----
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: true });
     const tools = codexTools(mgr);
-    const startTool = tools.find((t) => t.name === "ll_open");
+    const openTool = tools.find((t) => t.name === "ll_open");
     const resumeTool = tools.find((t) => t.name === "ll_resume");
-    // schema: ll_open / ll_resume expose an OPTIONAL boolean `push` (the model-
-    // facing per-handle nudge switch — was an internal-only seam, zod-stripped before).
-    check("ll_open schema exposes push (boolean, not required)",
-      startTool.params.push?.type === "boolean" && startTool.params.push.required !== true);
-    check("ll_resume schema exposes push (boolean, not required)",
-      resumeTool.params.push?.type === "boolean" && resumeTool.params.push.required !== true);
-    // passthrough: start honors per-handle push over the manager default; false must NOT
-    // fall back to the (truthy) default — the `??` in the manager keeps false as false.
-    const s0 = await mgr.start({ push: false });
-    check("start({push:false}) -> handle emitPush false (false not coerced to the default)",
-      mgr.handles.get(s0.handle).emitPush === false);
-    const s1 = await mgr.start({ push: true });
-    check("start({push:true}) -> handle emitPush true", mgr.handles.get(s1.handle).emitPush === true);
-    const s2 = await mgr.start({});
-    check("start({}) -> handle emitPush takes the manager pushNudges default",
-      mgr.handles.get(s2.handle).emitPush === mgr.pushNudges);
-    // resume honors push too (symmetry — a resumed handle is also inline direct-drivable).
-    const r0 = await mgr.resume({ thread_id: "thr_r0", push: false });
-    check("resume({push:false}) -> handle emitPush false", mgr.handles.get(r0.handle).emitPush === false);
-    const r1 = await mgr.resume({ thread_id: "thr_r1", push: true });
-    check("resume({push:true}) -> handle emitPush true", mgr.handles.get(r1.handle).emitPush === true);
-    const r2 = await mgr.resume({ thread_id: "thr_r2" });
-    check("resume({}) -> handle emitPush takes the manager pushNudges default",
-      mgr.handles.get(r2.handle).emitPush === mgr.pushNudges);
+    const staleRecvParams = ["push", "push_body", "push_categories", "push_filter"];
+    check("ll_open schema drops every legacy receive-policy parameter", staleRecvParams.every((name) => !(name in openTool.params)));
+    check("ll_resume schema drops every legacy receive-policy parameter", staleRecvParams.every((name) => !(name in resumeTool.params)));
+
+    const openedReceipt = await openTool.handler({ label: "tool-open" });
+    check("bare ll_open initializes pull even when manager push default is true", mgr.status("tool-open").mode === "pull");
+    check("ll_open receipt says opened rather than started", / opened /.test(openedReceipt.content[0].text) && !/ started /.test(openedReceipt.content[0].text));
+
+    await resumeTool.handler({ thread_id: "thr_tool_resume", label: "tool-resume" });
+    check("bare ll_resume initializes pull even when manager push default is true", mgr.status("tool-resume").mode === "pull");
   }
 
   // ---- tools.mjs: Phase 5 exposes 13 tools (11 ll_* + transitional spawn/await) ----

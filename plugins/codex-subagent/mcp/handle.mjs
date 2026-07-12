@@ -333,6 +333,7 @@ export class McpCodexHandle {
         }
         if (expectedTurnId == null || eventTurnId !== expectedTurnId) return;
         if (event.kind === EVENT.TURN_COMPLETED) finish({ change: "turn-completed", turnId: expectedTurnId });
+        else if (event.kind === EVENT.TURN_INTERRUPTED) finish({ change: "turn-interrupted", turnId: expectedTurnId });
         else if (event.kind === EVENT.REQUIRES_ACTION) finish({ change: "gate", turnId: expectedTurnId });
         else if (event.kind === EVENT.GATE_CLOSED) finish({ change: "gate-closed", turnId: expectedTurnId });
       });
@@ -509,9 +510,17 @@ export class McpCodexHandle {
     if (Array.isArray(fields.message_refs) && fields.message_refs.length > 0) completion.message_refs = [...fields.message_refs];
     const completionSeq = this._push(completion);
     this.latestCompletionSeq = completionSeq;
-    if (this.emitPush && this._emitCompletion(completionSeq, completion)) {
-      this.pushedFullSeqs.add(completionSeq);
-      this.collectedCompletionSeq = completionSeq;
+    if (this.emitPush) {
+      if (this.pushBody) {
+        if (this._emitCompletion(completionSeq, completion)) {
+          this.pushedFullSeqs.add(completionSeq);
+          this.collectedCompletionSeq = completionSeq;
+        }
+      } else {
+        // Signal-only push never acknowledges body delivery: retain the completion for ll_poll,
+        // do not advance collection, and do not add its seq to full-push de-duplication.
+        this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
+      }
     }
     return completionSeq;
   }
