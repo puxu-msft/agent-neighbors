@@ -188,6 +188,76 @@ async function run() {
     await mgr.stop(r.handle);
   }
 
+  // ---- late old completion cannot mutate or claim the currently running turn ----------------
+  {
+    const { mgr, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "turn-one", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    const turnOneId = handle.session.activeTurnId;
+
+    // 1-2: timeout wins turn 1's terminal claim and interrupts it locally.
+    await mgr._spawnDeathBackstop(r.handle, turnOneId, r.thread_id);
+    check("late terminal precondition: turn 1 timeout terminal exists", handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnOneId && event.status === "timeout").length === 1);
+
+    // 3: start turn 2 and accumulate real turn-2 text before turn 1's wire terminal arrives.
+    await mgr.spawn({ handle: r.handle, prompt: "turn-two" });
+    const turnTwoId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: turnTwoId });
+    emit(...agentMessage("turn-two-result"));
+    const turnTwoStartedAt = handle.turnStartedAt;
+    check("late terminal precondition: turn 2 is running with accumulated text", turnTwoId !== turnOneId && handle.session.activeTurnId === turnTwoId && handle.liveAccumulator.messages.join("") === "turn-two-result");
+
+    // 4: the delayed aborted completion for turn 1 traverses session + handle listeners.
+    emit(NOTIFY.TURN_COMPLETED, { turnId: turnOneId, turn: { status: "aborted" } });
+    check("late turn 1 terminal leaves turn 2 running", handle.session.activeTurnId === turnTwoId);
+    check("late turn 1 terminal preserves turn 2 lifetime/background state", handle.turnStartedAt === turnTwoStartedAt && handle.backgroundTurn === true);
+    check("late turn 1 terminal does not prematurely finalize turn 2", handle.liveAccumulator.from_turn === turnTwoId && handle.liveAccumulator.messages.join("") === "turn-two-result" && handle.lastFinalizedSnapshot?.from_turn !== turnTwoId);
+
+    // 5-6: the real turn-2 completion must still own its claim and carry the unpolluted result.
+    emit(...turnCompleted(turnTwoId));
+    await settle(0);
+    const turnTwoTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnTwoId);
+    check("real turn 2 completion is emitted exactly once after late turn 1", turnTwoTerminals.length === 1);
+    check("real turn 2 completion retains correct status/text", turnTwoTerminals[0]?.status === "completed" && turnTwoTerminals[0]?.text === "turn-two-result");
+    await mgr.stop(r.handle);
+  }
+
+  // ---- polling an old completion cannot undo collection of the latest pushed completion ------
+  {
+    const { mgr, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "old-poll", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    handle.setRecvMode({ mode: "pull" });
+    await completeTurn(emit, handle, "old-result");
+    const oldCompletionSeq = handle.latestCompletionSeq;
+    await mgr.spawn({ handle: r.handle, prompt: "new-push" });
+    handle.setRecvMode({ mode: "push" });
+    await completeTurn(emit, handle, "new-result");
+    const latestCompletionSeq = handle.latestCompletionSeq;
+    check("old poll precondition: latest completion was fully pushed and collected", latestCompletionSeq !== oldCompletionSeq && handle.collected === true);
+    const oldCompletion = mgr.poll(r.handle, []).find((event) => event.kind === "completion" && event.seq === oldCompletionSeq);
+    check("old poll precondition: poll actually returned turn 1 completion", oldCompletion?.text === "old-result");
+    check("polling old completion does not revoke latest push collection", handle.collected === true && handle.collectedCompletionSeq === latestCompletionSeq);
+    await mgr.stop(r.handle);
+  }
+
+  // ---- terminal claim metadata remains bounded across long-lived handle reuse ----------------
+  {
+    const { mgr, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "bounded-0", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    await completeTurn(emit, handle, "R0");
+    for (let i = 1; i <= 24; i++) {
+      await mgr.spawn({ handle: r.handle, prompt: `bounded-${i}` });
+      await completeTurn(emit, handle, `R${i}`);
+    }
+    check("terminal claim metadata is bounded independently of turn count", handle._terminalClaims.size <= 8);
+    await mgr.stop(r.handle);
+  }
+
   // ---- timeout dedupe storage is released when its handle stops ------------------------------
   {
     const { mgr } = makeMgr();

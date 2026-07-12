@@ -55,6 +55,9 @@ function envPosInt(name, fallback) {
 }
 const DEFAULT_MAX_BUFFERED = envPosInt("CODEX_MAX_BUFFERED", 1000);
 const NEAR_CAP_RATIO = 0.9;
+// Recent terminal turn ids form a bounded duplicate/late-event window. Keeping a small history
+// absorbs delayed wire terminals without making metadata grow with a long-lived handle's turn count.
+const TERMINAL_CLAIM_LIMIT = 8;
 
 // Watchdog interrupt timeout (review P3/S2): the app-server transport does NOT
 // reject post-death requests (manager.mjs death-handling note), so a watchdog
@@ -134,7 +137,8 @@ export class McpCodexHandle {
     this.latestCompletionSeq = null;
     this.collectedCompletionSeq = null;
     // Per-turn terminal claim unifies normal TURN_COMPLETED and the manager death-backstop. The
-    // first source to claim a turn owns its sole terminal ring frame + optional rich push.
+    // first source to claim a turn owns its sole terminal ring frame + optional rich push. The Set
+    // is insertion-ordered and trimmed to TERMINAL_CLAIM_LIMIT, so interactive handles stay bounded.
     this._terminalClaims = new Set();
     // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt, schema}),
     // or null. gatedPinned: this handle is holding a pinned (never-auto-declined) gate —
@@ -365,6 +369,15 @@ export class McpCodexHandle {
       }
       return;
     }
+    // A terminal already claimed for this turn is a duplicate/late wire event. Reject it before
+    // ANY turn-local mutation: it must not finalize the active accumulator, clear watchdog timing
+    // or background exemption, stamp grace, or consume another turn's terminal claim.
+    if (event.kind === EVENT.TURN_COMPLETED && event.turnId != null && this._terminalClaims.has(event.turnId)) return;
+
+    // A TURN_COMPLETED for a different live accumulator is stale even if its old claim aged out of
+    // the bounded window. The current turn remains authoritative; absorb the stale terminal whole.
+    if (event.kind === EVENT.TURN_COMPLETED && event.turnId != null && this.liveAccumulator.from_turn != null && event.turnId !== this.liveAccumulator.from_turn) return;
+
     // Track turn lifetime for the watchdog. TURN_STARTED/COMPLETED are also in
     // BUFFERED_KINDS, so they still fall through to _push below.
     if (event.kind === EVENT.TURN_STARTED) {
@@ -445,6 +458,9 @@ export class McpCodexHandle {
     const claimKey = turnId ?? `seq:${this.seq + 1}`;
     if (this._terminalClaims.has(claimKey)) return null;
     this._terminalClaims.add(claimKey);
+    while (this._terminalClaims.size > TERMINAL_CLAIM_LIMIT) {
+      this._terminalClaims.delete(this._terminalClaims.values().next().value);
+    }
     const completion = {
       kind: "completion",
       category: CATEGORY.COMPLETION,
@@ -576,7 +592,7 @@ export class McpCodexHandle {
       // messages in the parallel stream. Operational/lifecycle shapes remain backward-compatible.
       const delivered = rest.category === CATEGORY.MESSAGE || rest.category === CATEGORY.COMPLETION ? { seq, ...rest } : rest;
       out.push(delivered);
-      if (rest.kind === "completion") this.collectedCompletionSeq = seq;
+      if (rest.kind === "completion" && seq === this.latestCompletionSeq) this.collectedCompletionSeq = seq;
       if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
     }
     // 游标推进对所有 fresh(含被出口 filter 跳过的)——已在 ring、seq 已过游标,不重投。此为「出口

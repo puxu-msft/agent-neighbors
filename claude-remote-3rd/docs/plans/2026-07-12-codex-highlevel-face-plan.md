@@ -152,7 +152,7 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** completion-per-turn-contract(raw send turn 完成→ring 有 completion 帧含 text 尾部;spawn turn 同;不双推;completion 空带 message_refs;空 requested poll 拉到 completion→置 collected)→验证失败→改 events(COMPLETION 类别 Phase 1 已加)/handle(通用生成+FORCED+seq 去重)/manager(completionFn seam+删 spawn 私有正常推+collected 迁移)→迁移 await-contract/reclaim-contract 断言→验证通过→spawn-async 回归→sync-core→test-selfcheck→提交。
 
-**实施状态（2026-07-12）:** Phase 3 已完成并经复审修复。通用 `TURN_COMPLETED` 与 timeout death-backstop 共用 handle 级 per-turn terminal claim seam，先到者唯一生成 ring completion 与可选 rich push；completion 强制写 ring，push 经独立 `completionFn` 富帧 seam；完整 push 的 ring seq 记入 `pushedFullSeqs`，poll 去重；仅空结论且本 turn 有 directed message 时携 `message_refs`；收取状态以 `latestCompletionSeq`/`collectedCompletionSeq` 绑定具体 completion，迟到 poll 不会误收取后续 turn；await/reclaim/push-nudge legacy 契约已迁移。
+**实施状态（2026-07-12）:** Phase 3 已完成并经两轮复审修复。通用 `TURN_COMPLETED` 与 timeout death-backstop 共用 handle 级 per-turn terminal claim seam，先到者唯一生成 ring completion 与可选 rich push；已 claim 或与当前 accumulator turn 不匹配的迟到 `TURN_COMPLETED` 在任何 turn-local 副作用前被吸收，不会污染新 turn；terminal claim 历史为 8 项有界窗口；completion 强制写 ring，push 经独立 `completionFn` 富帧 seam；完整 push 的 ring seq 记入 `pushedFullSeqs`，poll 去重；仅空结论且本 turn 有 directed message 时携 `message_refs`；收取状态以 `latestCompletionSeq`/`collectedCompletionSeq` 绑定具体 completion，迟到 poll 既不会误收取后续 turn，也不会撤销后续 completion 已 push 收取的事实；await/reclaim/push-nudge legacy 契约已迁移。
 
 ---
 
