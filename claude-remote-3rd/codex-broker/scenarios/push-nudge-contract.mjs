@@ -1,9 +1,7 @@
 /**
  * push-nudge-contract — $0 independent-oracle scenario for server-initiated push
- * NUDGES (P-D). This contract covers the NUDGE path (gate / turn-completed wake-nudge):
- * when an opt-in handle hits a gate (requires-action) or completes a turn, the server
- * fires ONE `notifications/claude/channel` frame telling the driver to `ll_poll`; the
- * structured payload still lands via poll (regular buffer/gate path), untouched.
+ * NUDGES (P-D). This contract covers the gate wake-nudge path. Turn completion now uses
+ * the dedicated rich completion seam, covered by completion-per-turn-contract.
  * Body-push (a push carrying the codex body, default on) is covered separately in
  * push-body-contract / push-filter-contract.
  *
@@ -15,9 +13,9 @@
  * `makeNotify(server)` seam the runtime uses — no mock notification stands in for it.
  *
  * Contract asserted:
- *   1. WIRE + CAPABILITY: a gate + a turn-completed each emit exactly one nudge frame
- *      with method `notifications/claude/channel`, content carrying handle + reason
- *      (and NO codex body), meta { from:codex, id:handle }; the server declares the
+ *   1. WIRE + CAPABILITY: a gate emits exactly one nudge frame with method
+ *      `notifications/claude/channel`, content carrying handle + reason (and NO codex body),
+ *      meta { from:codex, id:handle }; the server declares the
  *      experimental capability (so the real client negotiates the push channel).
  *   2. OPT-IN: emitPush=false -> ZERO frames.
  *   3. BEST-EFFORT: a notify that throws (transport.send throws) never breaks the
@@ -32,7 +30,7 @@ import { McpCodexManager, formatNudge } from "../src/mcp/manager.mjs";
 import { McpCodexHandle } from "../src/mcp/handle.mjs";
 import { CodexSession } from "../src/codex/session.mjs";
 import { EVENT, ACTION } from "../src/codex/events.mjs";
-import { METHOD, NOTIFY, SERVER_REQUEST } from "../src/codex/protocol.mjs";
+import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, attachSession } from "./_lib.mjs";
 
 let failures = 0;
@@ -95,7 +93,7 @@ async function makeHandle(manager, { emitPush = false } = {}) {
 }
 
 async function run() {
-  // ---- 1: WIRE + CAPABILITY — a gate and a turn-completed each push one frame ----
+  // ---- 1: WIRE + CAPABILITY — a gate nudge traverses the real channel path ----
   {
     const { manager, server, frames } = await makeOracle();
     const { client, handle } = await makeHandle(manager, { emitPush: true });
@@ -118,14 +116,6 @@ async function run() {
       !/secret-plan/.test(f[0]?.params?.content ?? ""));
     check("nudge meta tags from=codex + id=handle", f[0]?.params?.meta?.from === "codex" && f[0]?.params?.meta?.id === "h1");
 
-    // a turn-completed: emit the notification -> nudge
-    client.emitNotification(NOTIFY.TURN_COMPLETED, { turn: { id: "turn_1" } });
-    await settle();
-    f = chFrames(frames);
-    const tc = f.find((x) => /reason=turn-completed/.test(x.params?.content ?? ""));
-    check("a turn-completed emits a nudge frame", !!tc);
-    check("turn-completed nudge carries the handle id", /handle=h1/.test(tc?.params?.content ?? ""));
-
     // the payload STILL lands via poll (push does not replace poll delivery)
     const polled = handle.poll();
     check("the gate is STILL delivered structurally via poll (push is a wake, not a replacement)",
@@ -137,7 +127,6 @@ async function run() {
     const { manager, frames } = await makeOracle();
     const { client } = await makeHandle(manager, { emitPush: false });
     client.emitServerRequest(201, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/x.ts" });
-    client.emitNotification(NOTIFY.TURN_COMPLETED, { turn: { id: "turn_1" } });
     await settle();
     check("emitPush=false pushes ZERO frames (delegate / non-opted handles never nudge)", chFrames(frames).length === 0);
   }

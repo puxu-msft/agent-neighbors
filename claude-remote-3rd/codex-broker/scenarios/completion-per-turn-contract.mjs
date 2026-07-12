@@ -1,0 +1,115 @@
+import assert from "node:assert";
+import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { CATEGORY, CLAUDE_SENTINEL } from "../src/codex/events.mjs";
+import { METHOD, NOTIFY } from "../src/codex/protocol.mjs";
+import { FakeCodexClient } from "./_lib.mjs";
+
+function manualConnector() {
+  const clients = [];
+  let threadSeq = 0;
+  let turnSeq = 0;
+  const connectFn = async () => {
+    const client = new FakeCodexClient({
+      responses: {
+        [METHOD.THREAD_START]: () => ({ thread: { id: `thr_${++threadSeq}` } }),
+        [METHOD.TURN_START]: () => ({ turn: { id: `turn_${++turnSeq}`, status: "inProgress" } }),
+        [METHOD.TURN_STEER]: (params) => ({ turn: { id: params.expectedTurnId } }),
+        [METHOD.TURN_INTERRUPT]: () => ({})
+      }
+    });
+    clients.push(client);
+    return client;
+  };
+  return { connectFn, clients };
+}
+
+function makeManager() {
+  const { connectFn, clients } = manualConnector();
+  const frames = [];
+  const manager = new McpCodexManager({ cwd: "/repo", connectFn });
+  manager.notify = (message, meta) => frames.push({ message, meta });
+  const emitFor = (handle) => {
+    const client = clients.find((candidate) => candidate.sent.some((request) => request.params?.threadId === handle.threadId)) ?? clients.at(-1);
+    return (method, params) => client.emitNotification(method, { threadId: handle.threadId, ...params });
+  };
+  return { manager, frames, emitFor };
+}
+
+function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
+  emit(NOTIFY.TURN_STARTED, { turnId });
+  for (const text of texts) emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text } });
+  for (const text of directed) emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: `${CLAUDE_SENTINEL} ${text}` } });
+  emit(NOTIFY.TURN_COMPLETED, { turnId, turn: { status: "completed" } });
+}
+
+// Raw ll_send turns generate a completion in the common handle path, even in pull mode.
+{
+  const { manager, emitFor } = makeManager();
+  const { handle: handleId } = await manager.start({ push: false });
+  const handle = manager.handles.get(handleId);
+  await manager.send(handleId, "raw work");
+  const turnId = handle.session.activeTurnId;
+  emitTurn(emitFor(handle), turnId, ["working", "final answer"]);
+  const completion = manager.poll(handleId, []).find((event) => event.kind === "completion");
+  assert.ok(completion, "empty requested poll must deliver forced-core completion");
+  assert.equal(completion.category, CATEGORY.COMPLETION);
+  assert.equal(completion.text, "working\nfinal answer", "completion carries the text accumulator tail");
+  assert.equal(completion.from_turn, turnId);
+  assert.equal(handle.collected, true, "polling a completion marks the handle collected");
+  await manager.stop(handleId);
+}
+
+// Spawn uses the same producer, pushes one rich completion, and poll de-duplicates that seq.
+{
+  const { manager, frames, emitFor } = makeManager();
+  const result = await manager.spawn({ prompt: "background work" });
+  const handle = manager.handles.get(result.handle);
+  const turnId = handle.session.activeTurnId;
+  const emit = emitFor(handle);
+  emit(NOTIFY.TURN_STARTED, { turnId });
+  emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "spawn result" } });
+  emit(NOTIFY.TOKEN_USAGE_UPDATED, { turnId, tokenUsage: { total: { totalTokens: 42 }, modelContextWindow: 1000 } });
+  emit(NOTIFY.ERROR, { message: "non-fatal completion error" });
+  emit(NOTIFY.TURN_COMPLETED, { turnId, turn: { status: "completed" } });
+  const completions = frames.filter((frame) => /\[codex .* done\]/.test(frame.message));
+  assert.equal(completions.length, 1, "a completed spawn turn pushes exactly one completion frame");
+  assert.match(completions[0].message, /spawn result/);
+  assert.match(completions[0].message, /status=completed-with-errors/);
+  assert.match(completions[0].message, /tokens=42/);
+  assert.match(completions[0].message, /errors=1/, "completionFn preserves the rich status/tokens/errors frame");
+  assert.equal(handle.collected, true, "a full completion push marks the handle collected");
+  assert.equal(manager.poll(result.handle, []).some((event) => event.kind === "completion"), false, "poll skips the completion seq already delivered by full push");
+  await manager.stop(result.handle);
+}
+
+// An empty text conclusion explicitly references directed message seqs from the same turn.
+{
+  const { manager, emitFor } = makeManager();
+  const { handle: handleId } = await manager.start({ push: false });
+  const handle = manager.handles.get(handleId);
+  await manager.send(handleId, "directed only");
+  const turnId = handle.session.activeTurnId;
+  emitTurn(emitFor(handle), turnId, [], { directed: ["deliver this", "and this"] });
+  const events = manager.poll(handleId, []);
+  const messages = events.filter((event) => event.category === CATEGORY.MESSAGE);
+  const completion = events.find((event) => event.kind === "completion");
+  assert.equal(completion.text, "");
+  assert.equal(messages.length, 2);
+  assert.deepEqual(completion.message_refs, messages.map((event) => event.seq), "empty completion references this turn's directed message seqs");
+  await manager.stop(handleId);
+}
+
+// Raw turns in push mode also use one rich completion frame rather than a nudge + private frame.
+{
+  const { manager, frames, emitFor } = makeManager();
+  const { handle: handleId } = await manager.start({ push: true });
+  const handle = manager.handles.get(handleId);
+  await manager.send(handleId, "raw pushed work");
+  const turnId = handle.session.activeTurnId;
+  emitTurn(emitFor(handle), turnId, ["raw pushed result"]);
+  assert.equal(frames.filter((frame) => /\[codex .* done\]/.test(frame.message)).length, 1);
+  assert.equal(frames.some((frame) => /reason=turn-completed/.test(frame.message)), false, "completion is not double-pushed as a generic nudge");
+  await manager.stop(handleId);
+}
+
+console.log("completion-per-turn-contract: OK");

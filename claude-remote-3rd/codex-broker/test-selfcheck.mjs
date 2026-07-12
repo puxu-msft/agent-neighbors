@@ -314,9 +314,9 @@ process.stdout.write(indent(spawnAsyncScen.stdout ?? ""));
 if (spawnAsyncScen.stderr) process.stderr.write(spawnAsyncScen.stderr);
 check("spawn-async-contract scenario passes", spawnAsyncScen.status === 0);
 
-// ---- Tier 27: graceful reclaim (reapMode, after-completion reap, reap-persist, dedupe, interrupt-finalize) --
+// ---- Tier 27: graceful reclaim (completion-collected gate, grace, de-duplication, resume) --
 
-console.log("\nTier 27 — reclaim (reapMode, default-on after-completion reap, reap-persist snapshot, death-timer clear + (handle,turnId) dedupe, interrupt-on-distill, resume-back)");
+console.log("\nTier 27 — reclaim (reapMode, completion-collected gate + grace, death-timer clear, seq dedupe, interrupt-finalize, resume-back)");
 const reclaimScen = spawnSync("bun", ["scenarios/reclaim-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(reclaimScen.stdout ?? ""));
 if (reclaimScen.stderr) process.stderr.write(reclaimScen.stderr);
@@ -333,7 +333,7 @@ check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 // ---- Tier 29: output categories (normalization split + ring filtering) --------
 
 console.log("\nTier 29 — output categories (agentMessage message/text split + ring filters)");
-for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs"]) {
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs"]) {
   const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
   process.stdout.write(indent(result.stdout ?? ""));
   if (result.stderr) process.stderr.write(result.stderr);

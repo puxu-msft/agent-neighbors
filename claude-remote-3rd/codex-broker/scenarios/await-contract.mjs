@@ -6,7 +6,7 @@
  * Timer seam (M1): the attach window uses a SHORT REAL timeout (not a manual clock) —
  * mirrors the precedent in mcp-handle-contract's waitForIdle({timeoutMs:5}).
  *
- * Covers: AC2, AC3, AC5, AC5b, AC6, AC7, AC10, SEAM-2 (collected only on completed).
+ * Covers: AC2, AC3, AC5, AC5b, AC6, AC7, AC10, and completion-collected migration.
  *
  * Run: bun scenarios/await-contract.mjs
  */
@@ -66,7 +66,7 @@ function runDistilledTurn(emit, handle, turnId, text) {
 }
 
 async function run() {
-  // ---- AC3: idle + snapshot -> immediate completed; sets collected -----------
+  // ---- AC3: idle + snapshot -> immediate completed; await does not collect completion -----------
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
     runDistilledTurn(emit, handle, "t1", "answer-A");
@@ -76,7 +76,8 @@ async function run() {
     check("AC3 idle+snapshot returns the distilled text", r.text === "answer-A");
     check("AC3 idle+snapshot carries from_turn", r.from_turn === "t1");
     check("AC3 idle+snapshot does NOT block (returns fast, no attach window)", Date.now() - t0 < 100);
-    check("SEAM-2 completed return sets collected", handle.collected === true);
+    check("await completed return does NOT collect the ring completion", handle.collected === false);
+    check("polling the completion sets collected", mgr.poll(h, []).some((event) => event.kind === "completion") && handle.collected === true);
     await mgr.stop(h);
   }
 
@@ -139,7 +140,8 @@ async function run() {
     emit(...turnCompleted("t2"));
     const r = await p;
     check("AC2 in-flight turn completes within window -> completed", r.status === "completed" && r.text === "answer-B");
-    check("AC2 completed sets collected", handle.collected === true);
+    check("AC2 await completion does NOT set collected", handle.collected === false);
+    check("AC2 poll completion sets collected", mgr.poll(h, []).some((event) => event.kind === "completion") && handle.collected === true);
     await mgr.stop(h);
   }
 

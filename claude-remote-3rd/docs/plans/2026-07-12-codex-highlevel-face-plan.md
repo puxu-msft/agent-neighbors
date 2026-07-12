@@ -152,6 +152,8 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** completion-per-turn-contract(raw send turn 完成→ring 有 completion 帧含 text 尾部;spawn turn 同;不双推;completion 空带 message_refs;空 requested poll 拉到 completion→置 collected)→验证失败→改 events(COMPLETION 类别 Phase 1 已加)/handle(通用生成+FORCED+seq 去重)/manager(completionFn seam+删 spawn 私有正常推+collected 迁移)→迁移 await-contract/reclaim-contract 断言→验证通过→spawn-async 回归→sync-core→test-selfcheck→提交。
 
+**实施状态（2026-07-12）:** Phase 3 已完成。通用 `TURN_COMPLETED` 路径成为正常 completion 唯一生产者；completion 强制写 ring，push 经独立 `completionFn` 富帧 seam；完整 push 的 ring seq 记入 `pushedFullSeqs`，poll 去重；空结论携本 turn `message_refs`；`collected` 仅由 completion 被 poll 或完整 push 收取置位；await/reclaim/push-nudge legacy 契约已迁移。
+
 ---
 
 ## Phase 4 — 删 reap-persist 持久快照
@@ -163,6 +165,8 @@ console.log("message-text-split-contract: OK");
 **锚点:** 删这 5 处 + registry 若有 snapshot 字段清理;`getSnapshot` 无调用者(已核实)、删除面内聚。**reclaim-contract 的 persist/getSnapshot 断言已在 Phase 3 合并处理**(修订原则 A),Phase 4 只删 manager 源的 5 处 + 确认 reclaim-contract 绿。`_spawnDeathBackstop` 定义在 manager.mjs:795(:815 是其体内 timeout `_pushCompletion` 调用)。
 
 **Steps:** 改 reclaim-contract→删 manager 5 处→跑 reclaim/spawn-async 回归绿→sync-core→test-selfcheck→提交。
+
+**实施状态（2026-07-12）:** Phase 4 随 Phase 3 合并完成。`upsertSnapshot`/`getSnapshot`、reap 落盘、`_backgroundSnapshot`、`_spawnTurnId` 已删除；reclaim-contract 改为验证 completion 收取门、grace 回收，以及回收后直接按 `thread_id` resume，不再依赖不完整的 text 快照旁路。
 
 ---
 

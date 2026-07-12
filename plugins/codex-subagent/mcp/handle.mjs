@@ -31,16 +31,18 @@ export { hasSentinel, CLAUDE_SENTINEL };
 import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
 
-// Forced-core categories: message/error/gate pass BOTH filter layers (ingest + consume)
-// unconditionally — a filter can never drop the model's answer, an error, or an approval gate.
-const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.ERROR, CATEGORY.GATE]);
+// Forced-core categories pass BOTH filter layers (ingest + consume) unconditionally — a
+// filter can never drop the model's directed message/completion, an error, or an approval gate.
+// TEXT deliberately stays opt-in: completion is the forced-core model answer, while text is the
+// rich work-output stream from which that answer is distilled.
+const FORCED = new Set([CATEGORY.MESSAGE, CATEGORY.COMPLETION, CATEGORY.ERROR, CATEGORY.GATE]);
 // Categories ALWAYS delivered by poll regardless of the requested set: forced-core PLUS
 // lifecycle (turn boundaries / token pressure / compaction). Lifecycle is control-plane the
-// driver always needs (it's how you learn a turn completed), NOT verbose opt-in content — only
-// the truly RICH categories (reasoning/command/file-change/mcp-tool/plan) are gated by
-// poll(categories). (Ingest can still filter lifecycle OUT of the ring for a message-only handle;
-// this is the CONSUME axis — of what IS in the ring, lifecycle always surfaces.)
-const CONSUME_ALWAYS = new Set([...FORCED, CATEGORY.COMPLETION, CATEGORY.LIFECYCLE]);
+// driver always needs, NOT verbose opt-in content — only the truly RICH categories
+// (text/reasoning/command/file-change/mcp-tool/plan) are gated by poll(categories).
+// (Ingest can still filter lifecycle OUT of the ring; this is the CONSUME axis — of what IS in
+// the ring, lifecycle always surfaces.)
+const CONSUME_ALWAYS = new Set([...FORCED, CATEGORY.LIFECYCLE]);
 const DEFAULT_CATEGORIES = new Set(CONSUME_ALWAYS);
 
 // Buffer cap, env-configurable so the plugin can expose it as userConfig (review
@@ -77,7 +79,7 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, bodyFn = null, ingestCategories = null, categories = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, bodyFn = null, completionFn = null, ingestCategories = null, categories = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -101,7 +103,10 @@ export class McpCodexHandle {
     this.pushBody = pushBody !== false;
     this.pushBodyMax = pushBodyMax;
     this.bodyFn = bodyFn ?? null;
-    this.pushedFullSeqs = new Set(); // seqs fully delivered via body-push (poll skips them)
+    // Rich completion push is a distinct seam from bodyFn: it preserves status/tokens/errors and
+    // is fed the exact ring event (including its seq) produced by the common TURN_COMPLETED path.
+    this.completionFn = completionFn ?? null;
+    this.pushedFullSeqs = new Set(); // seqs fully delivered via body/completion push (poll skips them)
 
     // ---- dual-layer ring filter ---------------------------------------------
     // ingestCategories (null = 全收) controls what is written. categories controls both
@@ -120,9 +125,12 @@ export class McpCodexHandle {
     //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; what await reads
     this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null };
     this.lastFinalizedSnapshot = null;
-    // collected: set true ONLY when await returns a finalized snapshot (SEAM-2);
-    // a running/gated/idle return must NOT set it (else a subagent pull would let an
-    // uncollected result get reaped + skip-persisted). Task 6 reads it for idle-GC.
+    // Directed message seqs are retained only for the active turn. If its text conclusion is
+    // empty, completion.message_refs explicitly points consumers to the parallel message stream.
+    this.turnMessageSeqs = [];
+    // collected means the completion frame itself reached a consumer: either poll returned it or
+    // a full rich completion push succeeded. Await snapshots are observability only and do not
+    // collect/reap the ring result.
     this.collected = false;
     // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt, schema}),
     // or null. gatedPinned: this handle is holding a pinned (never-auto-declined) gate —
@@ -137,17 +145,11 @@ export class McpCodexHandle {
     // timer, registered by manager.spawn). stop()/teardown runs them so a stopped handle
     // leaves no dangling timer/listener.
     this._bgCleanups = [];
-    // suppressNudge: PER-TURN flag — a spawn handle's completion is delivered by the
-    // manager's RICH completion frame (distilled result), so the handle must NOT also emit
-    // its generic "turn-completed — ll_poll" nudge (would double-push). Set by
-    // manager.spawn at inject time; cleared on TURN_COMPLETED (so the NEXT raw turn on the
-    // same handle nudges normally again).
-    this.suppressNudge = false;
     // backgroundTurn: PER-TURN flag — this turn was injected by a non-interactive spawn (no
     // driver polling it), so it must be EXEMPT from the watchdog's tier-2 "unattended runaway"
     // interrupt (an unattended billed background turn should not be killed for being
-    // unattended — that's the point of spawn). Set alongside suppressNudge by manager.spawn;
-    // cleared on TURN_COMPLETED/interrupt (SEAM-5, formerly gated on distillTurn).
+    // unattended — that's the point of spawn). Set by manager.spawn and cleared on
+    // TURN_COMPLETED/interrupt (SEAM-5, formerly gated on distillTurn).
     this.backgroundTurn = false;
     // reapMode governs idle-GC (spec §2.5, SEAM-5): "after-completion" (default spawn) is
     // reaped after its distilled turn completes INDEPENDENT of the IDLE_REAP option; "until-stop"
@@ -242,7 +244,7 @@ export class McpCodexHandle {
   /**
    * after-completion reap judge (spec §2.5): an "after-completion" handle whose distilled turn
    * has completed (no active turn, not pinned on a gate) becomes reap-eligible once its result is
-   * either collected (await returned the snapshot) OR the post-completion grace idleStaleMs
+   * either collected (completion returned by poll / full push) OR the post-completion grace idleStaleMs
    * has elapsed. INDEPENDENT of the IDLE_REAP option (else the default config never reclaims).
    */
   isReapEligible(now, idleStaleMs) {
@@ -363,40 +365,56 @@ export class McpCodexHandle {
       // 累积器每 turn 复位(取代旧 armDistillTurn 的复位职责;泛化后 ANY turn — raw or
       // spawned — gets a fresh accumulator basis, spec §5.1 Phase 2).
       this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: event.turnId ?? null };
+      this.turnMessageSeqs = [];
+      this.collected = false;
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
       this.completedAt = this._now(); // stamp for the after-completion reap grace (spec §2.5)
     }
-    // ① 无条件累积(所有 turn)+ finalize:喂 await 的结论快照。复位在 TURN_STARTED(上面)。折叠门
-    // 已删除(distillTurn 三重开关拆解之一,spec §5.1)——ring buffer 写入本就从不依赖它(AC17)。
-    if (categoryFor(event) === CATEGORY.TEXT) this.liveAccumulator.messages.push(event.text ?? "");
+    // ① 无条件累积(所有 turn)+ finalize:结论快照的输入位于 ingest gate 之前，因此入口过滤
+    // text 也不会清空 completion。复位在 TURN_STARTED(上面)。
+    const cat = categoryFor(event);
+    if (cat === CATEGORY.TEXT) this.liveAccumulator.messages.push(event.text ?? "");
     else if (event.kind === EVENT.ERROR) this.liveAccumulator.errors.push(event.message ?? "codex error");
     else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
     else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
 
-    // ② turn-completed nudge + per-turn 标记复位。⚠️ 必须在入口 gate 早 return 之前 —— TURN_COMPLETED
-    // 的 nudge/复位不依赖 _push/seq;若 ingestCategories 排除 lifecycle 而被 gate 早 return 掉,nudge 不
-    // 发、suppressNudge/backgroundTurn 会粘到下一轮(M2)。nudge 一次(suppressNudge 由 manager.spawn 设,
-    // spawn 的完成由 manager richer frame 递送);复位同源(SEAM-5 backgroundTurn watchdog tier-2 豁免不跨 turn)。
-    if (event.kind === EVENT.TURN_COMPLETED && this.emitPush && !this.suppressNudge) {
-      this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
+    // ② completion 的唯一正常生成点。它不受 lifecycle ingest gate 影响，始终写 ring；push
+    // 开启时把同一 ring 帧经 rich completion seam 完整推送。只有 seam 确认接收后才记
+    // pushedFullSeqs/collected，确保失败或无通道时 poll 仍会交付该 seq。
+    if (event.kind === EVENT.TURN_COMPLETED) {
+      const snap = this.lastFinalizedSnapshot ?? this.snapshotOrPartial();
+      const completion = {
+        kind: "completion",
+        category: CATEGORY.COMPLETION,
+        status: snap.errors?.length ? "completed-with-errors" : (event.status ?? "completed"),
+        text: snap.text,
+        tokens: snap.tokens,
+        errors: snap.errors,
+        from_turn: snap.from_turn ?? event.turnId ?? null,
+        message_refs: snap.text ? [] : [...this.turnMessageSeqs]
+      };
+      const completionSeq = this._push(completion);
+      if (this.emitPush && this._emitCompletion(completionSeq, completion)) {
+        this.pushedFullSeqs.add(completionSeq);
+        this.collected = true;
+      }
+      this.backgroundTurn = false;
     }
-    if (event.kind === EVENT.TURN_COMPLETED) { this.suppressNudge = false; this.backgroundTurn = false; }
 
-    // ③ 入口 gate:决定是否写 ring。ITEM(富类别)现在可入 ring;未分类 item(delta 已在 normalize 层排除)
-    // 与既非 BUFFERED 又非 ITEM 的事件不入。forced-core + 允许类别通过;ring 事件携 category 供出口 filter。
-    const cat = categoryFor(event);
+    // ③ 入口 gate:决定是否写原始 ring 事件。ITEM(富类别)现在可入 ring;未分类 item(delta
+    // 已在 normalize 层排除)与既非 BUFFERED 又非 ITEM 的事件不入。completion 已在上面独立写入。
     if (event.kind !== EVENT.ITEM && !BUFFERED_KINDS.has(event.kind)) return;
     if (event.kind === EVENT.ITEM && cat == null) return; // 未分类 item 不入 ring
     if (!this._ingestAllows(cat)) return;
-    this._push({ ...event, category: cat });
+    const seq = this._push({ ...event, category: cat });
+    if (cat === CATEGORY.MESSAGE) this.turnMessageSeqs.push(seq);
 
-    // ④ body-push(MESSAGE/TEXT):⚠️ 必须在 _push 之后 —— 它读 this.seq(_push 预增的那个 seq)记
-    // pushedFullSeqs 做 poll 去重。定向 MESSAGE 恒推；非定向 TEXT 仅在持久 categories 允许时推。
+    // ④ body-push(MESSAGE/TEXT):定向 MESSAGE 恒推；非定向 TEXT 仅在持久 categories 允许时推。
     const pushBodyEligible = cat === CATEGORY.MESSAGE || (cat === CATEGORY.TEXT && this._consumeAllows(cat));
     if (event.kind === EVENT.MESSAGE && this.emitPush && pushBodyEligible) {
-      this._emitBody(this.seq, event.text);
+      this._emitBody(seq, event.text);
     }
   }
 
@@ -412,6 +430,23 @@ export class McpCodexHandle {
       this.pushFn(payload);
     } catch (error) {
       this.logger?.warn?.("push nudge failed (best-effort, ignored)", { handleId: this.handleId, error: String(error?.message ?? error) });
+    }
+  }
+
+  /** Rich completion push. A boolean true is the seam's explicit acknowledgement that the
+   *  complete frame reached the channel handoff; only then may the caller de-duplicate poll. */
+  _emitCompletion(seq, completion) {
+    if (!this.completionFn) return false;
+    try {
+      return this.completionFn({
+        handle: this.handleId,
+        thread_id: this.threadId,
+        seq,
+        ...completion
+      }) === true;
+    } catch (error) {
+      this.logger?.warn?.("completion push failed (best-effort, retained for poll)", { handleId: this.handleId, error: String(error?.message ?? error) });
+      return false;
     }
   }
 
@@ -446,6 +481,7 @@ export class McpCodexHandle {
       this.buffer.shift();
       this.droppedCount++;
     }
+    return seq;
   }
 
   /** Entry (ingest) gate: may this category be WRITTEN to the ring? forced-core + null
@@ -505,7 +541,11 @@ export class McpCodexHandle {
       const { seq, ...rest } = e;
       // 出口 filter:强制核心 + 合成事件(category==null)恒通过;富类别仅当 requested。
       if (!this._consumeAllows(rest.category ?? null, requested)) continue;
-      out.push(rest);
+      // Preserve seq on content events so completion.message_refs can name the exact directed
+      // messages in the parallel stream. Operational/lifecycle shapes remain backward-compatible.
+      const delivered = rest.category === CATEGORY.MESSAGE || rest.category === CATEGORY.COMPLETION ? { seq, ...rest } : rest;
+      out.push(delivered);
+      if (rest.kind === "completion") this.collected = true;
       if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
     }
     // 游标推进对所有 fresh(含被出口 filter 跳过的)——已在 ring、seq 已过游标,不重投。此为「出口
@@ -554,7 +594,6 @@ export class McpCodexHandle {
     // nudge suppression — same reset the TURN_COMPLETED path does) and resolve any
     // in-flight await race with the just-finalized partial (the generalized
     // await keys activeTurnId, which session.interrupt() clears below).
-    this.suppressNudge = false;
     this.backgroundTurn = false;
     for (const race of [...this._distillRaces]) race.finish("completed");
     return this.session.interrupt();

@@ -40,24 +40,20 @@ function fakeSession() {
   assert.equal(h.snapshotOrPartial().text, "turn2 msg", "累积器每轮在 TURN_STARTED 复位");
 }
 
-// (C) 防双推:suppressNudge=true 的 turn 完成不发通用 nudge
+// (C) 所有 turn 都经 rich completion seam，不再发通用 turn-completed nudge
 {
   const s = fakeSession();
+  const completions = [];
   const nudges = [];
-  const h = new McpCodexHandle(s, { handleId: "c3", emitPush: true, pushFn: (p) => nudges.push(p) });
-  h.suppressNudge = true; // spawn 会置位
+  const h = new McpCodexHandle(s, {
+    handleId: "c3",
+    emitPush: true,
+    pushFn: (payload) => nudges.push(payload),
+    completionFn: (payload) => { completions.push(payload); return true; }
+  });
   h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
   h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
-  assert.equal(nudges.filter((n) => n.reason === "turn-completed").length, 0, "suppressNudge turn 不发通用 nudge(rich 帧由 manager 发)");
-}
-
-// (D) 非 suppress 的 raw turn 仍发 nudge
-{
-  const s = fakeSession();
-  const nudges = [];
-  const h = new McpCodexHandle(s, { handleId: "c4", emitPush: true, pushFn: (p) => nudges.push(p) });
-  h._onEvent({ kind: EVENT.TURN_STARTED, turnId: "t1" });
-  h._onEvent({ kind: EVENT.TURN_COMPLETED, turnId: "t1" });
-  assert.equal(nudges.filter((n) => n.reason === "turn-completed").length, 1, "raw turn 照常 nudge");
+  assert.equal(completions.length, 1, "通用 TURN_COMPLETED 路径推 rich completion");
+  assert.equal(nudges.filter((n) => n.reason === "turn-completed").length, 0, "不再双推通用 completion nudge");
 }
 console.log("accumulator-generalized-contract: OK");

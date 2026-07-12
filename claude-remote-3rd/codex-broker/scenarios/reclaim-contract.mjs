@@ -1,10 +1,10 @@
 /**
  * reclaim-contract — $0 contract for graceful reclaim (Task 6). reapMode (until-stop vs
- * after-completion), default-on after-completion reap (independent of IDLE_REAP), reap-persist
- * of an uncollected distilled snapshot, death-timer clear + (handle,turnId) frame dedupe,
- * interrupt-on-distill finalize, and the resume-back leg.
+ * after-completion), default-on after-completion reap (independent of IDLE_REAP), completion-
+ * collected gating, death-timer clear + death-backstop frame dedupe, interrupt-on-distill
+ * finalize, and the resume-back leg.
  *
- * Covers: AC3b, AC8, AC12, AC12b, AC13, AC15, M2 dedupe (revert-proven), M3 thread_id surfacing.
+ * Covers: AC3b, AC8, AC12, AC12b, AC13, AC15, M2 de-duplication, M3 thread_id surfacing.
  *
  * Run: bun scenarios/reclaim-contract.mjs
  */
@@ -80,33 +80,31 @@ async function run() {
     await mgr.stop(rk.handle);
   }
 
-  // ---- AC12: after-completion handle reaped via grace; uncollected snapshot persisted first ----
+  // ---- AC12: after-completion handle reaped via grace even when completion remains uncollected ----
   {
     const { mgr, emitFor } = makeMgr();
     const r = await mgr.spawn({ prompt: "work", label: "job1" });
     const handle = mgr.handles.get(r.handle);
-    const threadId = r.thread_id;
+    mgr.notify = null; // simulate a subagent/no-channel consumer: completion remains ring-only
     await completeTurn(emitFor(handle), handle, "distilled-result");
-    check("AC12 not reap-eligible immediately after completion (within grace, uncollected)", handle.isReapEligible(Date.now(), 1000) === false || handle.completedAt != null);
-    // grace elapses (idleStaleMs=1000) -> reap-eligible; watchdog reaps + persists snapshot first
+    check("AC12 completion remains uncollected before poll", handle.collected === false);
+    check("AC12 not reap-eligible immediately after completion (within grace, uncollected)", handle.isReapEligible(Date.now(), 1000) === false && handle.completedAt != null);
+    // grace elapses (idleStaleMs=1000) -> reap-eligible; no distilled snapshot persistence exists.
     mgr._watchdogTick(Date.now() + 5000);
     check("AC12 after-completion handle reaped past grace (reapIdle OFF)", !mgr.handles.has(r.handle));
-    const persisted = mgr.registry.getSnapshot(threadId);
-    check("AC12 uncollected snapshot was reap-persisted to the registry", persisted && persisted.text === "distilled-result");
   }
 
-  // ---- AC12 (collected path): await-collect makes it reap-eligible; collected -> persist skipped ----
+  // ---- AC12 (collected path): polling completion makes it immediately reap-eligible ----
   {
     const { mgr, emitFor } = makeMgr();
     const r = await mgr.spawn({ prompt: "work2" });
     const handle = mgr.handles.get(r.handle);
-    const threadId = r.thread_id;
+    handle.setRecvMode({ mode: "pull" });
     await completeTurn(emitFor(handle), handle, "collected-result");
-    const collected = await mgr.await(r.handle, 100);
-    check("AC12 await returns completed + sets collected", collected.status === "completed" && handle.collected === true);
+    const completion = mgr.poll(r.handle, []).find((event) => event.kind === "completion");
+    check("AC12 poll returns completion + sets collected", completion?.text === "collected-result" && handle.collected === true);
     mgr._watchdogTick(Date.now()); // collected -> eligible regardless of grace
     check("AC12 collected after-completion handle is reaped (reapIdle OFF)", !mgr.handles.has(r.handle));
-    check("AC12 a collected handle skips reap-persist (already delivered)", mgr.registry.getSnapshot(threadId) === null);
   }
 
   // ---- AC13: ll_stop clears the death timer + unsubscribes the private listener ----
@@ -144,16 +142,15 @@ async function run() {
     const { mgr, emitFor, frames } = makeMgr();
     const r = await mgr.spawn({ prompt: "once" });
     const handle = mgr.handles.get(r.handle);
-    const turnId = await completeTurn(emitFor(handle), handle, "one-and-only");
+    await completeTurn(emitFor(handle), handle, "one-and-only");
+    const turnId = handle.lastFinalizedSnapshot?.from_turn;
     const doneFrames = frames.filter((f) => /done|completed/i.test(f.msg));
     check("AC8 exactly one completion frame on normal completion", doneFrames.length === 1);
     // death backstop for the SAME (now-completed) turn -> no second frame (early-return + dedupe)
     await mgr._spawnDeathBackstop(r.handle, turnId, r.thread_id);
     check("AC8 no second frame after a normal completion (death backstop no-ops)", frames.filter((f) => /done|completed|timeout/i.test(f.msg)).length === 1);
-    // M2 dedupe (direct, non-vacuous): a SECOND source pushing the same (handle,turnId) is deduped.
-    const beforeN = frames.length;
-    const pushed = mgr._pushCompletion(r.handle, turnId, { thread_id: r.thread_id, status: "completed", text: "dup" });
-    check("M2 dedupe: a second push for the same (handle,turnId) is suppressed", pushed === false && frames.length === beforeN);
+    // M2 cross-layer de-duplication: the same completion's pushed ring seq is not polled again.
+    check("M2 dedupe: poll suppresses the completion seq already delivered by rich push", !mgr.poll(r.handle, []).some((event) => event.kind === "completion"));
     await mgr.stop(r.handle);
   }
 
@@ -167,31 +164,27 @@ async function run() {
     await completeTurn(emitFor(handle), handle, "persist-me");
     const doneFrame = frames.find((f) => /done|completed/i.test(f.msg));
     check("M3 completion frame carries the thread_id", doneFrame && doneFrame.msg.includes(threadId));
-    // reap (uncollected -> persisted), then resume by thread_id
+    // Reap without a side-channel snapshot, then resume the authoritative codex thread context.
     mgr._watchdogTick(Date.now() + 5000);
     await settle(5); // the reap-stop is async (closeThread detaches the connection session)
     check("AC12b handle reaped -> gone from ll_list", !mgr.list().some((row) => row.handle === r.handle));
-    check("AC12b persisted snapshot readable by thread_id after reap", mgr.registry.getSnapshot(threadId)?.text === "persist-me");
     const rr = await mgr.resume({ thread_id: threadId });
     check("AC12b ll_resume(thread_id) revives a NEW handle", typeof rr.handle === "string" && mgr.handles.has(rr.handle) && rr.thread_id === threadId);
     await mgr.stop(rr.handle);
   }
 
-  // ---- review-fix: suppressNudge is turn-scoped — a RAW ll_send turn on a spawn
-  //      handle still emits its turn-completed nudge (only the background turn is push-silent) ----
+  // ---- common producer: both spawned and later RAW turns emit one rich completion, no nudge ----
   {
     const { mgr, emitFor, frames } = makeMgr();
     const r = await mgr.spawn({ prompt: "distill" });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
-    await completeTurn(emit, handle, "D"); // distilled turn -> rich frame, NO generic nudge
-    const genericAfterDistill = frames.filter((f) => /reason=turn-completed/.test(f.msg)).length;
-    check("review-fix: distilled turn emits NO generic turn-completed nudge (rich frame instead)", genericAfterDistill === 0);
+    await completeTurn(emit, handle, "D");
+    check("common producer: spawned turn emits one rich completion and no nudge", frames.filter((f) => /done/i.test(f.msg)).length === 1 && !frames.some((f) => /reason=turn-completed/.test(f.msg)));
     // now a RAW send turn on the same handle
     await mgr.send(r.handle, "raw follow-up");
-    emit(...turnCompleted(handle.session.activeTurnId));
-    await settle(0);
-    check("review-fix: a RAW turn on a spawn handle DOES emit its turn-completed nudge", frames.some((f) => /reason=turn-completed/.test(f.msg)));
+    await completeTurn(emit, handle, "R");
+    check("common producer: RAW turn emits a second rich completion and no nudge", frames.filter((f) => /done/i.test(f.msg)).length === 2 && !frames.some((f) => /reason=turn-completed/.test(f.msg)));
     await mgr.stop(r.handle);
   }
 
