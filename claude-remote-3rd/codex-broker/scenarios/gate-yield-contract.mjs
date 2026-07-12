@@ -1,8 +1,8 @@
 /**
- * gate-yield-contract — $0 contract for gate-yield (Task 4 of codex_spawn async parity).
+ * gate-yield-contract — $0 contract for gate-yield (Task 4 of spawn async parity).
  * The plugin NEVER auto-declines a gate: any turn hitting a gate PINS the handle (exempt
  * from the watchdog, session self-default timer cancelled) and SURFACES it (openGate +
- * push frame) for Claude/user to codex_answer. Deletes the old tier-1 gate-kill + the
+ * push frame) for Claude/user to ll_answer. Deletes the old tier-1 gate-kill + the
  * spawn auto-decline (spec §2.4, invariant 4, AC11 a/b/c/d + 反证).
  *
  * Run: bun scenarios/gate-yield-contract.mjs
@@ -140,7 +140,7 @@ async function run() {
     check("AC11b await on pinned gate returns gated", r1.status === "gated" && r1.gate_id === gatedId);
     // answer approve -> clears the gate -> then codex completes the (distilled) turn.
     const ans = mgr.answer(h, gatedId, "approve");
-    check("AC11b codex_answer(approve) resolves the gate", ans.ok === true);
+    check("AC11b ll_answer(approve) resolves the gate", ans.ok === true);
     check("AC11b answering clears openGate/gatedPinned", handle.openGate == null && handle.gatedPinned === false);
     emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "resumed-and-done" } });
     emit(NOTIFY.TURN_COMPLETED, { turn: { id: "t2" } });
@@ -149,7 +149,7 @@ async function run() {
     await mgr.stop(h);
   }
 
-  // ---- AC11(c): a RAW (codex_send) turn hits gate -> same surface, answerable ---------
+  // ---- AC11(c): a RAW (ll_send) turn hits gate -> same surface, answerable ---------
   {
     const { mgr, h, handle, gate } = await makeMgrRig();
     await handle.send("raw work"); // raw turn, NOT distilled

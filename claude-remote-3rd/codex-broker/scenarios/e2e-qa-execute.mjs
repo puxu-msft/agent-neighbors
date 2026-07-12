@@ -3,8 +3,8 @@
  *
  * The gate under test: in Default/execute mode a real codex worker can, in ONE turn,
  * BOTH mutate the workspace (write a file) AND proactively call request_user_input to
- * ask the driver a question — and codex_answer resolves that user-input gate cleanly.
- * request_user_input is normally locked in Default mode; codex_start unlocks it via
+ * ask the driver a question — and ll_answer resolves that user-input gate cleanly.
+ * request_user_input is normally locked in Default mode; ll_start unlocks it via
  *   config: { "features.default_mode_request_user_input": true }
  * (Task 5 already proved config passthrough lands $0/white-box; this is the real-codex
  * door for that unlock actually taking effect end-to-end).
@@ -80,16 +80,16 @@ async function run() {
         approval_policy: "never"
       }),
       60_000,
-      "codex_start"
+      "ll_start"
     );
-    check("codex_start (feature unlock config) opened a thread", typeof thread_id === "string" && thread_id.length > 0);
+    check("ll_start (feature unlock config) opened a thread", typeof thread_id === "string" && thread_id.length > 0);
 
     // WARM-UP: an immediate first turn wedges; wait for the app-server to settle.
     console.log(`  warming up ${WARMUP_MS / 1000}s before first send...`);
     await new Promise((r) => setTimeout(r, WARMUP_MS));
 
     console.log("  sending Q&A+execute prompt");
-    await withTimeout(manager.send(handle, PROMPT), 60_000, "codex_send");
+    await withTimeout(manager.send(handle, PROMPT), 60_000, "ll_send");
 
     // Progress tracking for the silence-retry backstop. A wedged turn only ever emits
     // `turn-started`; any of these signals (or the file appearing) means real progress.
@@ -130,7 +130,7 @@ async function run() {
         retried = true;
         await manager.interrupt(handle).catch(() => {});
         await new Promise((r) => setTimeout(r, 2000));
-        await withTimeout(manager.send(handle, PROMPT), 60_000, "codex_send(retry)");
+        await withTimeout(manager.send(handle, PROMPT), 60_000, "ll_send(retry)");
         lastSendAt = Date.now();
       }
       await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
@@ -138,7 +138,7 @@ async function run() {
     console.log(`    (event kinds seen: ${[...kinds].join(",") || "none"})`);
 
     check("codex triggered request_user_input in EXECUTE mode (feature unlock works)", sawGate);
-    check("codex_answer resolved the user-input gate", answered);
+    check("ll_answer resolved the user-input gate", answered);
     check("codex ALSO wrote the file (Q&A coexists with execute — AC-msg-b)", existsSync(filePath));
 
     await manager.stop(handle).catch(() => {});

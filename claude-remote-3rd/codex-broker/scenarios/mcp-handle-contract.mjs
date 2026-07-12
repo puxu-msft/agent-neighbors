@@ -7,7 +7,7 @@
  *   - a non-steerable turn -> send returns { status:"deferred" } (not a hard error)
  *   - assistant output buffers; poll drains it once; the cursor advances
  *   - a requires-action gate mints a STABLE handle-scoped id (g<n>), never leaks
- *     the raw JSON-RPC id, and codex_answer resolves it structurally
+ *     the raw JSON-RPC id, and ll_answer resolves it structurally
  *   - a user-input gate carries a schema (question ids) so structured multi-
  *     question answers survive (the concrete win of (b) over (a))
  *   - a stale/unknown gate answer reports cleanly (not a silent no-op / hang)
@@ -351,7 +351,7 @@ async function run() {
     check("W10 idle+untouched handle emits a stale:idle notice", handle.buffer.some((e) => e.kind === "stale" && e.reason === "idle"));
   }
 
-  // WI (S0-7): session.waitForIdle — the session's blocking turn-completion primitive (codex_await uses a private listener instead).
+  // WI (S0-7): session.waitForIdle — the session's blocking turn-completion primitive (await uses a private listener instead).
   {
     const { session } = await makeHandle(STEER_OK); // idle
     let immediate = false;

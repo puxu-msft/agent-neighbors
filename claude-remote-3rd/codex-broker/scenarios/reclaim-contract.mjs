@@ -109,7 +109,7 @@ async function run() {
     check("AC12 a collected handle skips reap-persist (already delivered)", mgr.registry.getSnapshot(threadId) === null);
   }
 
-  // ---- AC13: codex_stop clears the death timer + unsubscribes the private listener ----
+  // ---- AC13: ll_stop clears the death timer + unsubscribes the private listener ----
   {
     const { mgr, emitFor, frames } = makeMgr();
     const r = await mgr.spawn({ prompt: "stop-me" });
@@ -170,14 +170,14 @@ async function run() {
     // reap (uncollected -> persisted), then resume by thread_id
     mgr._watchdogTick(Date.now() + 5000);
     await settle(5); // the reap-stop is async (closeThread detaches the connection session)
-    check("AC12b handle reaped -> gone from codex_list", !mgr.list().some((row) => row.handle === r.handle));
+    check("AC12b handle reaped -> gone from ll_list", !mgr.list().some((row) => row.handle === r.handle));
     check("AC12b persisted snapshot readable by thread_id after reap", mgr.registry.getSnapshot(threadId)?.text === "persist-me");
     const rr = await mgr.resume({ thread_id: threadId });
-    check("AC12b codex_resume(thread_id) revives a NEW handle", typeof rr.handle === "string" && mgr.handles.has(rr.handle) && rr.thread_id === threadId);
+    check("AC12b ll_resume(thread_id) revives a NEW handle", typeof rr.handle === "string" && mgr.handles.has(rr.handle) && rr.thread_id === threadId);
     await mgr.stop(rr.handle);
   }
 
-  // ---- review-fix: suppressNudge is turn-scoped — a RAW codex_send turn on a spawn
+  // ---- review-fix: suppressNudge is turn-scoped — a RAW ll_send turn on a spawn
   //      handle still emits its turn-completed nudge (only the background turn is push-silent) ----
   {
     const { mgr, emitFor, frames } = makeMgr();

@@ -1,7 +1,7 @@
 /**
- * spawn-async-contract — $0 contract for codex_spawn going PURE ASYNC (Task 5). spawn now
+ * spawn-async-contract — $0 contract for spawn going PURE ASYNC (Task 5). spawn now
  * ALWAYS returns {handle, thread_id, status:"running"} immediately (never blocks on waitForIdle,
- * never returns text/gated). Completion is delivered via a pushed completion frame or codex_await.
+ * never returns text/gated). Completion is delivered via a pushed completion frame or await.
  *
  * Non-blocking is proven behaviorally: spawn returns WHILE the turn is still in flight (before any
  * completion notification is emitted) and the handle stays in the map (not stopped).
@@ -119,14 +119,14 @@ async function run() {
     emit(...agentMessage("D1")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     check("AC4b distilled turn 1 -> await reads D1", (await mgr.await(r1.handle, 100)).text === "D1");
-    // raw codex_send turn: poll reads it; the accumulator is now generalized (Phase 2) so
+    // raw ll_send turn: poll reads it; the accumulator is now generalized (Phase 2) so
     // this raw turn's completion DOES finalize the snapshot too (no more two-slot isolation).
     await mgr.send(r1.handle, "raw step");
     emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("RAW")); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     const polled = mgr.poll(r1.handle).filter((e) => e.kind === "message").map((e) => e.text);
-    check("AC4b raw turn output visible via codex_poll", polled.includes("RAW"));
+    check("AC4b raw turn output visible via ll_poll", polled.includes("RAW"));
     check("AC4b await now returns the RAW turn's snapshot too (generalized accumulator, contract reversal)", (await mgr.await(r1.handle, 100)).text === "RAW");
     // second distilled continuation
     const r2 = await mgr.spawn({ handle: r1.handle, prompt: "distill-2" });
@@ -145,9 +145,9 @@ async function run() {
     let err = "";
     try { await mgr.spawn({ handle: r1.handle, prompt: "again" }); } catch (e) { err = String(e?.message ?? e); }
     check("AC4d spawn({handle}) on a busy handle throws immediately (no block/queue)", /busy|in flight|running/i.test(err));
-    // codex_send on the busy handle steers (does not error)
+    // ll_send on the busy handle steers (does not error)
     const s = await mgr.send(r1.handle, "steer it");
-    check("AC4d codex_send on a busy handle steers (turn/steer) rather than erroring", s.status === "ok" || s.status === "deferred");
+    check("AC4d ll_send on a busy handle steers (turn/steer) rather than erroring", s.status === "ok" || s.status === "deferred");
     await mgr.stop(r1.handle);
   }
 

@@ -1,7 +1,7 @@
 /**
- * await-contract — $0 manager/handle contract for codex_await (Task 3 of codex_spawn
+ * await-contract — $0 manager/handle contract for await (Task 3 of spawn
  * async parity). Builds a real McpCodexManager over a fake connector, drives real
- * codex notifications, and exercises every codex_await branch.
+ * codex notifications, and exercises every await branch.
  *
  * Timer seam (M1): the attach window uses a SHORT REAL timeout (not a manual clock) —
  * mirrors the precedent in mcp-handle-contract's waitForIdle({timeoutMs:5}).
@@ -97,7 +97,7 @@ async function run() {
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
     runDistilledTurn(emit, handle, "t1", "answer-A");
-    // Start a RAW turn (codex_send) — activeTurnId set, backgroundTurn stays FALSE.
+    // Start a RAW turn (ll_send) — activeTurnId set, backgroundTurn stays FALSE.
     await handle.send("raw follow-up");
     check("AC5b precondition: a raw turn is in flight (activeTurnId set)", handle.session.activeTurnId != null);
     check("AC5b precondition: backgroundTurn is FALSE for the raw turn", handle.backgroundTurn === false);
@@ -195,7 +195,7 @@ async function run() {
     await mgr.stop(h);
   }
 
-  // ---- AC7: codex_send never revives; live idle handle starts a raw turn ------
+  // ---- AC7: ll_send never revives; live idle handle starts a raw turn ------
   {
     const { mgr } = await makeMgrHandle();
     let sendErr = "";
@@ -205,7 +205,7 @@ async function run() {
   {
     const { mgr, h, handle } = await makeMgrHandle();
     const r = await mgr.send(h, "start a raw turn");
-    check("AC7 codex_send on a live idle handle starts a raw turn", r.status === "ok" || r.status === "deferred");
+    check("AC7 ll_send on a live idle handle starts a raw turn", r.status === "ok" || r.status === "deferred");
     check("AC7 raw turn is NOT a background turn (poll path, not await)", handle.backgroundTurn === false);
     await mgr.stop(h);
   }

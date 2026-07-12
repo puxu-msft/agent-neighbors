@@ -1,7 +1,7 @@
 /**
  * McpCodexHandle — the MCP face's per-handle direct-drive translator.
  *
- * OPEN DECISION #1 (b): each codex_start handle owns ONE CodexSession and drives
+ * OPEN DECISION #1 (b): each ll_start handle owns ONE CodexSession and drives
  * it DIRECTLY (the MA codex-driver precedent), NOT via SubagentRelationship / a
  * MessageBusPort adapter. The relationship's single-parent binding, alias/setName
  * and free-text gate answering are dead weight or lossy for a single in-process
@@ -15,11 +15,11 @@
  *   - mint a STABLE handle-scoped gate id (g<n>) per requires-action; keep a gate
  *     map that is the source of truth for answerability; never leak the raw
  *     JSON-RPC id to the model  [plan #3]
- *   - codex_send -> inject (idle: turn/start, running: turn/steer); surface
+ *   - ll_send -> inject (idle: turn/start, running: turn/steer); surface
  *     INJECT_DEFERRED as { status:"deferred" } rather than an error  [invariant]
- *   - codex_poll -> drain new events since the cursor + re-surface still-open
+ *   - ll_poll -> drain new events since the cursor + re-surface still-open
  *     gates so ring eviction can never strand a gate  [plan #2]
- *   - codex_answer -> resolveGate structurally; report expired/unknown cleanly
+ *   - ll_answer -> resolveGate structurally; report expired/unknown cleanly
  *   - stop -> best-effort interrupt (don't orphan a billed turn) + unsubscribe
  *
  * It does NOT own the CodexConnection: the manager calls connection.closeThread()
@@ -81,7 +81,7 @@ export class McpCodexHandle {
     this.logger = logger ?? null;
     this._now = now; // injectable clock ($0 watchdog tests)
     // keepAlive: this handle is intentionally kept (a keep-alive detach for later
-    // re-dispatch, or a keep_alive codex_spawn) — the watchdog must NOT auto-reap
+    // re-dispatch, or a keep_alive spawn) — the watchdog must NOT auto-reap
     // it for being idle (idle-GC) NOR interrupt its long turn for being unattended
     // (tier-2). It still gets notices; correctness tiers (gate) still apply.
     this.keepAlive = keepAlive === true;
@@ -109,16 +109,16 @@ export class McpCodexHandle {
     this.ingestCategories = ingestCategories == null ? null : new Set(ingestCategories); // null = 全收
     this.pushCategories = new Set(pushCategories ?? []); // 默认空 = 类别不推
 
-    // ---- distill accumulator (codex_spawn -> codex_await) --------------------
+    // ---- distill accumulator (spawn -> await) --------------------
     // Two storage slots so a re-armed turn never destroys the prior result:
     //   liveAccumulator      — reset on each TURN_STARTED; collects the CURRENT turn (ANY turn,
-    //                          not just a codex_spawn one — the accumulator is now generalized so
+    //                          not just a spawn one — the accumulator is now generalized so
     //                          `await`/`snapshotOrPartial` have a non-empty basis for any in-flight
     //                          turn, spec §5.1 Phase 2)
-    //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; what codex_await reads
+    //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; what await reads
     this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null };
     this.lastFinalizedSnapshot = null;
-    // collected: set true ONLY when codex_await returns a finalized snapshot (SEAM-2);
+    // collected: set true ONLY when await returns a finalized snapshot (SEAM-2);
     // a running/gated/idle return must NOT set it (else a subagent pull would let an
     // uncollected result get reaped + skip-persisted). Task 6 reads it for idle-GC.
     this.collected = false;
@@ -127,7 +127,7 @@ export class McpCodexHandle {
     // exempts the watchdog (gate-yield, spec §2.4). Both cleared when the gate is answered.
     this.openGate = null;
     this.gatedPinned = false;
-    // Active codex_await races on this handle — a private TURN_COMPLETED listener + timer
+    // Active await races on this handle — a private TURN_COMPLETED listener + timer
     // per in-flight await (spec §2.2 H1: NEVER waitForIdle, so no _idleWaiter leak). stop()
     // resolves them to "running" so a pending await can never strand.
     this._distillRaces = new Set();
@@ -135,9 +135,9 @@ export class McpCodexHandle {
     // timer, registered by manager.spawn). stop()/teardown runs them so a stopped handle
     // leaves no dangling timer/listener.
     this._bgCleanups = [];
-    // suppressNudge: PER-TURN flag — a codex_spawn handle's completion is delivered by the
+    // suppressNudge: PER-TURN flag — a spawn handle's completion is delivered by the
     // manager's RICH completion frame (distilled result), so the handle must NOT also emit
-    // its generic "turn-completed — codex_poll" nudge (would double-push). Set by
+    // its generic "turn-completed — ll_poll" nudge (would double-push). Set by
     // manager.spawn at inject time; cleared on TURN_COMPLETED (so the NEXT raw turn on the
     // same handle nudges normally again).
     this.suppressNudge = false;
@@ -147,9 +147,9 @@ export class McpCodexHandle {
     // unattended — that's the point of spawn). Set alongside suppressNudge by manager.spawn;
     // cleared on TURN_COMPLETED/interrupt (SEAM-5, formerly gated on distillTurn).
     this.backgroundTurn = false;
-    // reapMode governs idle-GC (spec §2.5, SEAM-5): "after-completion" (default codex_spawn) is
+    // reapMode governs idle-GC (spec §2.5, SEAM-5): "after-completion" (default spawn) is
     // reaped after its distilled turn completes INDEPENDENT of the IDLE_REAP option; "until-stop"
-    // (keep_alive) is kept until codex_stop. null = a plain codex_start handle (idle-reap via the
+    // (keep_alive) is kept until ll_stop. null = a plain ll_start handle (idle-reap via the
     // legacy keepAlive/IDLE_REAP path only). completedAt stamps the last TURN_COMPLETED for the grace.
     this.reapMode = reapMode;
     this.completedAt = null;
@@ -191,7 +191,7 @@ export class McpCodexHandle {
   }
 
   /**
-   * A neutral snapshot of this handle for codex_list — status is GATE-FIRST (an open
+   * A neutral snapshot of this handle for ll_list — status is GATE-FIRST (an open
    * gate is surfaced as `gated`, not `running`, so a pending action isn't masked),
    * then `running` (a turn is active), else `idle`. turn_age_ms is derived from the
    * turn-start truth source (null until the TURN_STARTED notification lands).
@@ -230,7 +230,7 @@ export class McpCodexHandle {
   /**
    * after-completion reap judge (spec §2.5): an "after-completion" handle whose distilled turn
    * has completed (no active turn, not pinned on a gate) becomes reap-eligible once its result is
-   * either collected (codex_await returned the snapshot) OR the post-completion grace idleStaleMs
+   * either collected (await returned the snapshot) OR the post-completion grace idleStaleMs
    * has elapsed. INDEPENDENT of the IDLE_REAP option (else the default config never reclaims).
    */
   isReapEligible(now, idleStaleMs) {
@@ -244,7 +244,7 @@ export class McpCodexHandle {
 
   /**
    * Finalize the in-flight turn's accumulator (called from _onEvent on TURN_COMPLETED, and
-   * by codex_interrupt for a partial finalize in Task 6). Copies the LIVE accumulator
+   * by ll_interrupt for a partial finalize in Task 6). Copies the LIVE accumulator
    * into lastFinalizedSnapshot (replacing the prior one). Reset now happens at
    * TURN_STARTED (see _onEvent), NOT here — this method only finalizes.
    */
@@ -259,7 +259,7 @@ export class McpCodexHandle {
   }
 
   /**
-   * Race an in-flight distilled turn's completion against an attach window (codex_await,
+   * Race an in-flight distilled turn's completion against an attach window (await,
    * spec §2.2 H1). Resolves (NEVER rejects, so no unhandledRejection):
    *   "completed" — TURN_COMPLETED landed (snapshot finalized by _onEvent);
    *   "gated"     — a gate got pinned (openGate set) while waiting (Task 4 wiring);
@@ -284,7 +284,7 @@ export class McpCodexHandle {
       };
       race.finish = finish;
       timer = setTimeout(() => finish("running"), ms);
-      // NOT unref'd: codex_await is a DELIBERATELY blocking call — its window timer must
+      // NOT unref'd: await is a DELIBERATELY blocking call — its window timer must
       // keep the event loop alive to deliver the "running" result; it is always cleared
       // on resolve (completion/gate/timeout) and by stop(). (Contrast the unref'd
       // watchdog-interrupt timer, a background safety race.)
@@ -325,7 +325,7 @@ export class McpCodexHandle {
       // session self-default timer so it never resolves to the safe default) and SURFACE it
       // via openGate + gatedPinned. gatedPinned exempts the watchdog (tier-1 gate-kill is
       // deleted; tier-2 skips a gated-pinned turn) so a background job waiting on a gate is
-      // never interrupted — Claude/user answer it with codex_answer. Newest gate wins openGate.
+      // never interrupted — Claude/user answer it with ll_answer. Newest gate wins openGate.
       this.session.pinGate?.(event.gateId);
       this.gatedPinned = true;
       this.openGate = { gate_id: stableId, action: event.actionType, prompt: event.prompt, schema };
@@ -464,7 +464,7 @@ export class McpCodexHandle {
 
   // ---- tool operations -------------------------------------------------------
 
-  /** codex_send: inject. idle -> turn/start, running -> turn/steer. */
+  /** ll_send: inject. idle -> turn/start, running -> turn/steer. */
   async send(text) {
     this._touch();
     const result = await this.session.inject(text);
@@ -475,7 +475,7 @@ export class McpCodexHandle {
   }
 
   /**
-   * codex_poll: drain new events since the cursor, prepend a dropped notice if
+   * ll_poll: drain new events since the cursor, prepend a dropped notice if
    * the ring overflowed, and re-surface every still-open gate (the gate map — not
    * the ring — is the answerability source of truth), skipping gates already in
    * this poll's fresh set to avoid duplication.
@@ -516,7 +516,7 @@ export class McpCodexHandle {
     return out;
   }
 
-  /** codex_answer: resolve a held gate by its stable id, structurally. */
+  /** ll_answer: resolve a held gate by its stable id, structurally. */
   answer(gateId, decision, input) {
     this._touch();
     const rec = this.gates.get(gateId);
@@ -534,8 +534,8 @@ export class McpCodexHandle {
     return { ok: true };
   }
 
-  /** codex_interrupt: cancel the active turn, keep the thread. Finalizes an in-flight turn's
-   *  accumulator to a PARTIAL snapshot + stamps completedAt so codex_await isn't stuck on
+  /** ll_interrupt: cancel the active turn, keep the thread. Finalizes an in-flight turn's
+   *  accumulator to a PARTIAL snapshot + stamps completedAt so await isn't stuck on
    *  "running" and an after-completion handle becomes reap-eligible (AC15). Generalized
    *  (spec §5.1 Phase 2): ANY in-flight turn is finalized on interrupt, not just a spawned
    *  (formerly distillTurn-gated) one — the accumulator is now fed unconditionally. */
@@ -548,7 +548,7 @@ export class McpCodexHandle {
     // Interrupt is a turn-ending event: clear the PER-TURN flags (else a background/
     // suppressed flag leaks into a later reused turn's watchdog tier-2 exemption /
     // nudge suppression — same reset the TURN_COMPLETED path does) and resolve any
-    // in-flight codex_await race with the just-finalized partial (the generalized
+    // in-flight await race with the just-finalized partial (the generalized
     // await keys activeTurnId, which session.interrupt() clears below).
     this.suppressNudge = false;
     this.backgroundTurn = false;
@@ -662,7 +662,7 @@ export class McpCodexHandle {
   }
 
   /**
-   * codex_stop (handle side): best-effort interrupt (so a mid-turn stop doesn't
+   * ll_stop (handle side): best-effort interrupt (so a mid-turn stop doesn't
    * orphan a billed generation on the shared app-server), then unsubscribe. The
    * manager calls connection.closeThread(threadId) next, which invokes
    * session.close() -> reject-all-gates.
@@ -674,7 +674,7 @@ export class McpCodexHandle {
   async stop({ interrupt = true } = {}) {
     if (this.closed) return;
     this.closed = true;
-    // Resolve any in-flight codex_await race to "running" so a pending await never
+    // Resolve any in-flight await race to "running" so a pending await never
     // strands on a stopped handle (AC5 — private listener, no rejection).
     for (const race of [...this._distillRaces]) race.finish("running");
     // Run background spawn cleanups (private completion listener + death-backstop timer).

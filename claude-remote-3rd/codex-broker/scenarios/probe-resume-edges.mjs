@@ -1,5 +1,5 @@
 /**
- * probe-resume-edges — billed probe for codex_resume edge semantics + registry field
+ * probe-resume-edges — billed probe for ll_resume edge semantics + registry field
  * wire口径 (spec 2026-07-10 P-B). GATED: only runs real Codex turns when
  * CODEX_BROKER_E2E_BILL=1; otherwise prints how to run and exits 0 ($0 selfcheck).
  *

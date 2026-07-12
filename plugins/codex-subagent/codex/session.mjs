@@ -92,7 +92,7 @@ export class CodexSession {
     this.gates = new Map();
     /** subscribers of neutral events */
     this.listeners = new Set();
-    /** waiters for turn completion — the session's blocking turn-completion primitive (P0-7; tests use it; codex_await uses a private listener) */
+    /** waiters for turn completion — the session's blocking turn-completion primitive (P0-7; tests use it; await uses a private listener) */
     this._idleWaiters = new Set();
 
     // NOTE: no transport handler self-registration. A CodexConnection owns the
@@ -132,7 +132,7 @@ export class CodexSession {
 
   /**
    * Resolve when the active turn (optionally a specific turnId) completes — the
-   * blocking turn-completion primitive (P0-7; still tested; codex_await uses a private listener instead). Guards against miss-the-edge: if the
+   * blocking turn-completion primitive (P0-7; still tested; await uses a private listener instead). Guards against miss-the-edge: if the
    * turn already completed (activeTurnId null) or a DIFFERENT turn is active (ours
    * ended), resolve immediately rather than hang. A `timeoutMs` bounds it so an
    * app-server death (TURN_COMPLETED never arrives) can't hang the waiter forever;
@@ -217,7 +217,7 @@ export class CodexSession {
     try {
       await this.client.request(METHOD.TURN_INTERRUPT, turnInterruptParams({ threadId: this.threadId, turnId }));
       // Success only: the turn is terminated -> mirror the TURN_COMPLETED path so a
-      // generalized codex_await (which keys activeTurnId) observes idle and blocking
+      // generalized await (which keys activeTurnId) observes idle and blocking
       // waitForIdle waiters wake. A later turn/completed(aborted) wire event is then a
       // no-op for activeTurnId (its turnId no longer matches the now-null activeTurnId).
       // NOT in `finally`: a FAILED interrupt leaves the turn genuinely in flight, so
@@ -369,7 +369,7 @@ export class CodexSession {
 
   /**
    * Pin a held gate: cancel its self-default timer so it NEVER auto-resolves to the safe
-   * default — the MCP face surfaces it to Claude/user for an explicit codex_answer instead
+   * default — the MCP face surfaces it to Claude/user for an explicit ll_answer instead
    * (gate-yield, spec §2.4). Idempotent; leaves the gate held (resolveGate still answers it).
    */
   pinGate(gateId) {

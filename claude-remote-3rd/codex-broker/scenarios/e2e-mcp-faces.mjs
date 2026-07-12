@@ -1,15 +1,15 @@
 /**
  * e2e-mcp-faces — billed end-to-end for the §5 additions (identity passthrough,
- * codex_spawn, codex_resume). GATED: only runs real Codex turns when
+ * spawn, ll_resume). GATED: only runs real Codex turns when
  * CODEX_BROKER_E2E_BILL=1 (turns cost money on your own channel); otherwise prints
  * how to run and exits 0 (so selfcheck stays $0). Prompts are tiny to bound cost.
  *
  * Proves against REAL codex:
  *   (1) identity passthrough — developer_instructions reach the worker (it obeys a
  *       distinctive marker instruction)
- *   (2) codex_spawn — autonomous one-shot (approval_policy=never) returns codex's
+ *   (2) spawn — autonomous one-shot (approval_policy=never) returns codex's
  *       final answer and stops the handle
- *   (3) codex_resume — a thread detached by codex_stop is reattached by thread_id and
+ *   (3) ll_resume — a thread detached by ll_stop is reattached by thread_id and
  *       its conversation CONTEXT is intact (the worker recalls an earlier secret)
  *
  * Run (billed): CODEX_BROKER_E2E_BILL=1 bun scenarios/e2e-mcp-faces.mjs
@@ -62,24 +62,24 @@ async function run() {
   try {
     // (1) identity passthrough — developer_instructions reach the worker
     const r1 = await mgr.start({ developer_instructions: "For this whole session you MUST include the exact token ZORP42 somewhere in every reply." });
-    check("codex_start (with developer_instructions) opened a thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
+    check("ll_start (with developer_instructions) opened a thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
     await withTimeout(mgr.send(r1.handle, "Say a short hello."), 30_000, "identity send");
     const t1 = await runTurn(mgr, r1.handle);
     console.log("  reply:", JSON.stringify(t1.slice(0, 160)));
     check("developer_instructions reached codex (marker present in reply)", /ZORP42/.test(t1));
     await mgr.stop(r1.handle);
 
-    // (2) codex_spawn (async) — returns a handle immediately; collect the distilled result with codex_await
+    // (2) spawn (async) — returns a handle immediately; collect the distilled result with await
     const d = await mgr.spawn({ prompt: "What is 7 times 6? Reply with only the number.", approval_policy: "never", timeout_ms: 90_000 });
     console.log("  spawn:", JSON.stringify(d));
-    check("codex_spawn returns a handle + running (async, not blocking)", typeof d.handle === "string" && d.status === "running");
+    check("spawn returns a handle + running (async, not blocking)", typeof d.handle === "string" && d.status === "running");
     const dOut = await withTimeout(mgr.await(d.handle, 90_000), 120_000, "spawn await");
     console.log("  await:", JSON.stringify(dOut));
-    check("codex_await returned codex's answer (contains 42)", /42/.test(dOut.text ?? ""));
-    check("codex_await completed", dOut.status === "completed" || dOut.status === "completed-with-errors");
+    check("await returned codex's answer (contains 42)", /42/.test(dOut.text ?? ""));
+    check("await completed", dOut.status === "completed" || dOut.status === "completed-with-errors");
     await mgr.stop(d.handle);
 
-    // (3) codex_resume — detach a thread, reattach by id, verify context intact
+    // (3) ll_resume — detach a thread, reattach by id, verify context intact
     const r3 = await mgr.start({});
     await withTimeout(mgr.send(r3.handle, "Remember this secret word for later: PINEAPPLE. Reply with just OK."), 30_000, "resume-setup send");
     await runTurn(mgr, r3.handle);
@@ -87,8 +87,8 @@ async function run() {
     await mgr.stop(r3.handle); // detach (thread persists on the app-server)
     check("thread detached (no handle for it)", ![...mgr.handles.values()].some((h) => h.threadId === threadId));
     let rr = null, resumeErr = null;
-    try { rr = await withTimeout(mgr.resume({ thread_id: threadId }), 40_000, "codex_resume"); } catch (e) { resumeErr = e; }
-    check("codex_resume reattached the thread", rr && rr.thread_id === threadId);
+    try { rr = await withTimeout(mgr.resume({ thread_id: threadId }), 40_000, "ll_resume"); } catch (e) { resumeErr = e; }
+    check("ll_resume reattached the thread", rr && rr.thread_id === threadId);
     if (rr) {
       let sendErr = null;
       try { await withTimeout(mgr.send(rr.handle, "What was the secret word I told you earlier? Reply with just the word."), 30_000, "post-resume send"); } catch (e) { sendErr = e; }
@@ -102,7 +102,7 @@ async function run() {
       }
       await mgr.stop(rr.handle).catch(() => {});
     } else {
-      console.log("  codex_resume failed:", String(resumeErr && resumeErr.message));
+      console.log("  ll_resume failed:", String(resumeErr && resumeErr.message));
     }
   } finally {
     await mgr.teardown();

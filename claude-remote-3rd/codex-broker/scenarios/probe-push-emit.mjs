@@ -7,7 +7,7 @@
  * The ONLY part this does NOT cover is CC's client-side rendering/routing (needs the plugin
  * installed + `--dangerously-load-development-channels server:codex`). GATED on
  * CODEX_BROKER_E2E_BILL=1. 2026-07-10 real-machine PASS captured:
- *   [codex nudge] handle=codex_1 reason=turn-completed — codex_poll for the result
+ *   [codex nudge] handle=codex_1 reason=turn-completed — ll_poll for the result
  *
  * Run (billed): CODEX_BROKER_E2E_BILL=1 bun scenarios/probe-push-emit.mjs
  */
@@ -70,18 +70,18 @@ async function run() {
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   await sleep(300);
 
-  const startId = call("codex_start", {}); // push on by default (PUSH_NUDGES=true)
+  const startId = call("ll_start", {}); // push on by default (PUSH_NUDGES=true)
   await waitFor(() => resultFor(startId), 40000);
   const startText = toolText(startId) ?? "";
   const handle = (startText.match(/handle\s+([A-Za-z0-9_]+)/) || [])[1] || "codex_1";
-  console.log("codex_start:", startText.slice(0, 120), "| handle:", handle);
+  console.log("ll_start:", startText.slice(0, 120), "| handle:", handle);
 
-  const sendId = call("codex_send", { handle, text: "Reply with exactly: OK" });
+  const sendId = call("ll_send", { handle, text: "Reply with exactly: OK" });
   await waitFor(() => resultFor(sendId), 30000);
 
   let completed = false;
   for (let k = 0; k < 60 && !completed; k++) {
-    const pId = call("codex_poll", { handle });
+    const pId = call("ll_poll", { handle });
     await waitFor(() => resultFor(pId), 10000);
     const txt = toolText(pId) ?? "";
     if (/\[turn completed\]|turn-completed/i.test(txt)) completed = true;
@@ -90,7 +90,7 @@ async function run() {
   console.log("turn completed:", completed);
   await sleep(500);
 
-  const stopId = call("codex_stop", { handle });
+  const stopId = call("ll_stop", { handle });
   await waitFor(() => resultFor(stopId), 10000);
 
   const pass = nudges.length === 1 && /reason=turn-completed/.test(nudges[0]?.params?.content ?? "") && !/OK/.test(nudges[0]?.params?.content ?? "");

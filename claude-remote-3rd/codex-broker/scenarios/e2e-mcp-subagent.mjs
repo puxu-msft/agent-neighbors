@@ -6,12 +6,12 @@
  *
  * Drives the REAL McpCodexManager (real connectCodex + a configured/usable codex)
  * through the full tool loop and proves the load-bearing lifetime seam:
- *   (a) codex_start opens a real task-scoped thread on a real app-server child
- *   (b) codex_send starts a turn; a mid-turn codex_send steers it (best-effort)
- *   (c) codex_poll drains real assistant output
- *   (d) a real requires-action gate (best-effort) is answered via codex_answer
- *   (e) [criterion #6] codex_stop closes ONLY that thread; the app-server child
- *       SURVIVES (same pid, client not closed); a second codex_start REUSES the
+ *   (a) ll_start opens a real task-scoped thread on a real app-server child
+ *   (b) ll_send starts a turn; a mid-turn ll_send steers it (best-effort)
+ *   (c) ll_poll drains real assistant output
+ *   (d) a real requires-action gate (best-effort) is answered via ll_answer
+ *   (e) [criterion #6] ll_stop closes ONLY that thread; the app-server child
+ *       SURVIVES (same pid, client not closed); a second ll_start REUSES the
  *       same child (identical pid, no re-spawn)
  *   (f) teardown reaps the child (criterion #5)
  *
@@ -56,7 +56,7 @@ async function run() {
 
   // (a) real start
   const r1 = await mgr.start({});
-  check("codex_start opened a real thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
+  check("ll_start opened a real thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
   const pid1 = mgr.connection.pid;
   check("app-server child has a pid", typeof pid1 === "number" && pid1 > 0);
 
@@ -72,17 +72,17 @@ async function run() {
   }
   const seen = await pollUntil(mgr, r1.handle, (s) => s.some((e) => e.kind === "turn-completed"), 90_000);
   console.log("  poll saw kinds:", [...new Set(seen.map((e) => e.kind))].join(", ") || "(none)");
-  check("real assistant output flowed back via codex_poll", seen.some((e) => e.kind === "message" && e.text));
+  check("real assistant output flowed back via ll_poll", seen.some((e) => e.kind === "message" && e.text));
   check("turn completed", seen.some((e) => e.kind === "turn-completed"));
   const gateSeen = seen.some((e) => e.kind === "requires-action");
   console.log(gateSeen ? "  (a real gate was surfaced + answered)" : "  (no gate surfaced this run — approval path not exercised)");
 
   // (e) criterion #6: stop closes the thread; child survives; reuse same child
   await mgr.stop(r1.handle);
-  check("after codex_stop the app-server client is NOT closed (child survives)", mgr.connection && mgr.connection.client.closed === false);
-  check("after codex_stop the app-server pid is unchanged", mgr.connection.pid === pid1);
+  check("after ll_stop the app-server client is NOT closed (child survives)", mgr.connection && mgr.connection.client.closed === false);
+  check("after ll_stop the app-server pid is unchanged", mgr.connection.pid === pid1);
   const r2 = await mgr.start({});
-  check("a second codex_start REUSES the same app-server child (identical pid, no re-spawn)", mgr.connection.pid === pid1);
+  check("a second ll_start REUSES the same app-server child (identical pid, no re-spawn)", mgr.connection.pid === pid1);
   check("reused child opened a fresh distinct thread", r2.thread_id && r2.thread_id !== r1.thread_id);
 
   // (f) teardown reaps the child
