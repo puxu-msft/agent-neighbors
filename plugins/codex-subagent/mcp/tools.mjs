@@ -243,9 +243,14 @@ export function codexTools(manager) {
       },
       handler: async (a = {}) => {
         try {
-          const r = a.prompt === undefined
-            ? await openHighLevel(manager, a)
-            : await manager.spawn({ ...a, categories: a.categories ?? CONTROL_CATEGORIES, push_body: a.push_body ?? true });
+          const r = await openHighLevel(manager, a);
+          if (a.prompt !== undefined) {
+            const sent = await manager.send(r.handle, a.prompt);
+            if (sent.status === "deferred") throw new Error(sent.detail);
+            if (sent.status === "error") throw new Error(sent.detail);
+            manager.armSpawnBackstop(r.handle, sent.turn_id, a.timeout_ms);
+            r.status = "running";
+          }
           return text(`codex handle ${r.handle} spawned (thread ${r.thread_id}); status=${r.status}. Completion arrives via push or poll.`);
         } catch (error) {
           return text(`[spawn failed] ${errMsg(error)}`);
@@ -358,10 +363,17 @@ export function codexTools(manager) {
 }
 
 async function openHighLevel(manager, args) {
-  if (args.handle != null) throw new Error("spawn: handle requires prompt for a continuation turn.");
-  const { categories, push_body: _pushBody, timeout_ms: _timeout, prompt: _prompt, ...openArgs } = args;
-  const r = await manager.start({ ...openArgs, reapMode: args.keep_alive ? "until-stop" : "after-completion" });
-  manager.recvMode(r.handle, { mode: "push", categories: categories ?? CONTROL_CATEGORIES, push_body: true });
+  const { categories, push_body, timeout_ms: _timeout, prompt: _prompt, handle: reuseHandle, ...openArgs } = args;
+  let r;
+  if (reuseHandle != null) {
+    if (args.prompt === undefined) throw new Error("spawn: handle requires prompt for a continuation turn.");
+    const state = manager.status(reuseHandle);
+    if (state.status !== "idle") throw new Error(`codex handle ${reuseHandle} is ${state.status} (a turn or gate is active) — use send to steer/answer it before starting a continuation.`);
+    r = { handle: reuseHandle, thread_id: state.thread_id };
+  } else {
+    r = await manager.start({ ...openArgs, reapMode: args.keep_alive ? "until-stop" : "after-completion" });
+  }
+  manager.recvMode(r.handle, { mode: "push", categories: categories ?? CONTROL_CATEGORIES, push_body: push_body ?? true });
   return { ...r, status: "idle" };
 }
 

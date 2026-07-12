@@ -14,8 +14,11 @@ const manager = {
     return { handle: args.label ?? "opened", thread_id: "thr_opened" };
   },
   async spawn(args) {
-    calls.push(["spawn", args]);
-    return { handle: "spawned", thread_id: "thr_spawned", status: args.prompt === undefined ? "idle" : "running" };
+    calls.push(["legacy-spawn-bypass", args]);
+    throw new Error("high-level spawn must compose low-level manager seams");
+  },
+  armSpawnBackstop(handle, turnId, timeoutMs) {
+    calls.push(["armSpawnBackstop", handle, turnId, timeoutMs]);
   },
   async send(handle, text) {
     calls.push(["send", handle, text]);
@@ -53,16 +56,21 @@ const manager = {
 const tools = codexTools(manager);
 const tool = (name) => tools.find((candidate) => candidate.name === name);
 
-// spawn is ll_open + push recv mode, with an optional first prompt through the
-// manager's existing open+send composition.
+// spawn is observably ll_open -> ll_recv_mode(push) -> optional ll_send, then the
+// background-only death backstop is armed orthogonally after the low-level send.
 assert.equal(tool("spawn").params.prompt.required, false);
-await tool("spawn").handler({ label: "spawned" });
+await tool("spawn").handler({ label: "spawned", push_body: false });
 assert.deepEqual(calls.splice(0), [
   ["start", { label: "spawned", reapMode: "after-completion" }],
-  ["recvMode", "spawned", { mode: "push", categories: CONTROL_CATEGORIES, push_body: true }]
+  ["recvMode", "spawned", { mode: "push", categories: CONTROL_CATEGORIES, push_body: false }]
 ]);
-await tool("spawn").handler({ prompt: "first", label: "prompted" });
-assert.deepEqual(calls.splice(0), [["spawn", { prompt: "first", label: "prompted", categories: CONTROL_CATEGORIES, push_body: true }]]);
+await tool("spawn").handler({ prompt: "first", label: "prompted", push_body: false, timeout_ms: 1234 });
+assert.deepEqual(calls.splice(0), [
+  ["start", { label: "prompted", reapMode: "after-completion" }],
+  ["recvMode", "prompted", { mode: "push", categories: CONTROL_CATEGORIES, push_body: false }],
+  ["send", "prompted", "first"],
+  ["armSpawnBackstop", "prompted", "turn_send", 1234]
+]);
 
 // send is exactly-one-of text / gate_id / interrupt:true. Empty text is a real send.
 assert.match(body(await tool("send").handler({ handle: "h", text: "" })), /sent/);
@@ -111,8 +119,8 @@ assert.deepEqual(calls.splice(0), [
   ["recvMode", "again", { mode: "push", categories: CONTROL_CATEGORIES, push_body: true }]
 ]);
 
-// Real-manager proof: high-level spawn composes bare-open pull into push, with the control
-// categories and body enabled, and does not start a turn when prompt is omitted.
+// Real-manager proof: both prompt branches compose the same bare-open pull into push policy;
+// the prompt branch then uses manager.send (not session.inject) and retains spawn backstop state.
 const clients = [];
 const connectFn = async () => {
   const client = new FakeCodexClient({
@@ -134,5 +142,14 @@ assert.deepEqual(new Set(realStatus.categories), new Set(CONTROL_CATEGORIES));
 assert.equal(clients[0].sent.some((entry) => entry.method === METHOD.TURN_START), false, "omitted prompt must not start a turn");
 assert.equal(clients.length, 1);
 await realManager.stop("real-spawn");
+
+await realSpawn.handler({ prompt: "real first", label: "real-prompt", push_body: false, timeout_ms: 60_000 });
+const promptedHandle = realManager.handles.get("real-prompt");
+assert.equal(realManager.status("real-prompt").mode, "push");
+assert.equal(promptedHandle.pushBody, false, "prompted spawn must honor push_body=false");
+assert.equal(promptedHandle.backgroundTurn, true, "prompted spawn retains its background watchdog exemption");
+assert.equal(promptedHandle._bgCleanups.length, 1, "prompted spawn arms exactly one death backstop cleanup");
+assert.equal(clients[0].sent.filter((entry) => entry.method === METHOD.TURN_START).length, 1, "prompted spawn sends exactly one first turn");
+await realManager.stop("real-prompt");
 
 console.log("highlevel-tools-contract: OK");

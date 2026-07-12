@@ -691,72 +691,66 @@ export class McpCodexManager {
   }
 
   /**
-   * spawn — PURE ASYNC spawn (spec §2.6 inv1). Opens (or reuses via opts.handle) a
-   * handle, arms a distilled turn, injects the prompt, and returns {handle, thread_id,
-   * status:"running"} IMMEDIATELY — never blocks on completion, never returns text/gated.
-   * The result is delivered later via a pushed completion frame (a private TURN_COMPLETED
-   * listener) or pulled with await. A death-backstop timer bounds app-server death.
-   * push:true (SEAM-3): a non-blocking spawn MUST emit push so the completion frame lands;
-   * mid-turn body eligibility follows the handle's persistent categories. opts.handle continues a
-   * distilled turn on an IDLE handle; a BUSY handle throws immediately (spec §2.6 inv7).
+   * Compatibility composition for internal callers: open/reuse -> recvMode(push) -> send, followed
+   * by the orthogonal background death-backstop assembly. MCP high-level spawn performs the same
+   * composition directly so its public contract is observably built from the low-level seams.
    */
   async spawn(opts = {}) {
     const { prompt, timeout_ms, handle: reuseHandle, keep_alive, categories, push_body, ...startOpts } = opts;
     if (!prompt || typeof prompt !== "string") {
       throw new Error("spawn: prompt is required.");
     }
-    const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
     let handleId;
     if (reuseHandle != null) {
-      // Continuation: run a distilled turn on an existing IDLE handle. Busy -> immediate error
-      // (no block/queue/steer-into-mode, spec §2.6 inv7). Unknown/stopped -> _live points to resume.
       const handle = this._live(reuseHandle);
       if (handle.session.activeTurnId != null) {
         throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — ll_send to steer it, or await to wait for it, before a new spawn.`);
       }
       handleId = reuseHandle;
     } else {
-      // Fresh spawn: push:true so the completion frame lands (SEAM-3). reapMode governs reclaim
-      // (spec §2.5): keep_alive -> until-stop (kept until ll_stop); else after-completion
-      // (reaped after the distilled turn completes, INDEPENDENT of the IDLE_REAP option).
       ({ handle: handleId } = await this.start({ ...startOpts, reapMode: keep_alive ? "until-stop" : "after-completion" }));
-      this.recvMode(handleId, { mode: "push", categories, push_body });
     }
+    this.recvMode(handleId, { mode: "push", categories, push_body });
+    const sent = await this.send(handleId, prompt);
+    if (sent.status !== "ok") throw new Error(sent.detail ?? `spawn send failed (${sent.status})`);
+    this.armSpawnBackstop(handleId, sent.turn_id, timeout_ms);
     const handle = this.handles.get(handleId);
-    if (reuseHandle != null) this.recvMode(handleId, { mode: "push", categories, push_body });
+    return { handle: handleId, thread_id: handle.threadId, status: "running" };
+  }
+
+  /**
+   * Attach spawn-only lifecycle policy after an ordinary low-level send: mark the turn as an
+   * unattended background turn and arm its app-server-death timeout. Normal completion remains
+   * exclusively owned by McpCodexHandle._onEvent; this listener only clears the timeout.
+   */
+  armSpawnBackstop(handleId, turnId, timeout_ms) {
+    const handle = this._live(handleId);
+    if (turnId == null || handle.session.activeTurnId !== turnId) {
+      throw new Error(`spawn: cannot arm background backstop for inactive turn ${turnId ?? "?"}.`);
+    }
+    const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
     const session = handle.session;
     const threadId = session.threadId;
-    handle.backgroundTurn = true;   // 承接 watchdog tier-2 豁免(SEAM-5)
+    handle.backgroundTurn = true;
 
-    const turnId = await session.inject(prompt);
-    // session.inject() returns before TURN_STARTED may arrive. Establish terminal ownership now so
-    // an app-server death in that gap still produces exactly one timeout completion.
-    handle.registerTurn(turnId);
-
-    // Private TURN_COMPLETED listener, TURN-SCOPED + ONE-SHOT: normal completion is produced
-    // exclusively by handle._onEvent; this listener only clears the death timer and unregisters
-    // itself so a later continuation turn cannot inherit the prior backstop.
     let deathTimer = null;
     let unsubbed = false;
     const cleanup = () => {
       if (!unsubbed) { unsubbed = true; unsub(); }
       if (deathTimer) { clearTimeout(deathTimer); deathTimer = null; }
-      const i = handle._bgCleanups.indexOf(cleanup); // self-remove so reused handles don't accumulate
+      const i = handle._bgCleanups.indexOf(cleanup);
       if (i >= 0) handle._bgCleanups.splice(i, 1);
     };
-    const unsub = session.onEvent((e) => {
-      if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === turnId)) cleanup();
+    const unsub = session.onEvent((event) => {
+      if (event.kind === EVENT.TURN_COMPLETED && (event.turnId == null || event.turnId === turnId)) cleanup();
     });
-    // Death-backstop: if the turn never completes within timeout_ms (app-server death), bound it
-    // with a timeout-raced interrupt and push a timeout frame (also (handle,turnId)-deduped).
     deathTimer = setTimeout(() => {
       deathTimer = null;
       void this._spawnDeathBackstop(handleId, turnId, threadId);
     }, timeoutMs);
     deathTimer.unref?.();
     handle._bgCleanups.push(cleanup);
-
-    return { handle: handleId, thread_id: threadId, status: "running" };
+    return { handle: handleId, thread_id: threadId, turn_id: turnId };
   }
 
   /** Backstop entry into the handle's single terminal ownership/claim seam. Manager keeps no

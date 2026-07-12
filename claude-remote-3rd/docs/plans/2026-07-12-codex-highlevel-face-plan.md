@@ -204,7 +204,7 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** 改 mcp-tools-contract 断言 17→验证失败→实现 6 高层→验证通过→sync-core→test-selfcheck→提交。
 
-**实施状态（2026-07-12）:** Phase 6 已完成。高层 `spawn/send/poll/recv/stop/resume` 已落为低层组合；`send` 严格执行 `text` / `gate_id+decision` / `interrupt:true` 恰好一个意图并覆盖空串、false、缺 decision 与冲突边界；`poll` 带共享 handle 切 pull 停推的 B2 警告；成功 interrupt 清理 handle 的 turn age 与 stalled debounce 但不生成 completion；工具面与 server/plugin boot smoke 更新为 17；新增 `highlevel-tools-contract` 并接入 29 Tier 自检；vendored core 已同步。
+**实施状态（2026-07-13 修复后）:** Phase 6 已完成。高层 `spawn/send/poll/recv/stop/resume` 已落为低层组合；其中带 prompt 的 `spawn` 也显式执行 `start → recvMode(push) → send`，不再经 legacy `manager.spawn → session.inject` 旁路，spawn 专属的 `backgroundTurn` 与 death-backstop 改为 send 后调用 `armSpawnBackstop` 正交装配；有无 prompt 两条路径均支持 `push_body:false` 覆盖默认。`send` 严格执行 `text` / `gate_id+decision` / `interrupt:true` 恰好一个意图并覆盖空串、false、缺 decision 与冲突边界；`poll` 带共享 handle 切 pull 停推的 B2 警告；成功 interrupt 清理 handle 的 turn age 与 stalled debounce但不生成 completion；工具面与 server/plugin boot smoke 为 17；`highlevel-tools-contract` 覆盖调用顺序、旁路反证、`push_body` 两分支及真实 manager backstop 行为并接入 29 Tier 自检；vendored core 已同步。
 
 ---
 
