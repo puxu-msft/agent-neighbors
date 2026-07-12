@@ -42,7 +42,9 @@ export const CATEGORY = Object.freeze({
   COMMAND: "command",
   FILE_CHANGE: "file-change",
   MCP_TOOL: "mcp-tool",
-  PLAN: "plan"
+  PLAN: "plan",
+  TEXT: "text", // 非定向 agentMessage(无 sentinel)——工作叙述,尾部=结论
+  COMPLETION: "completion" // 每 turn 结论帧(Phase 3 生产)
 });
 
 /** item.type(camelCase, ThreadItem.ts) → CATEGORY。 */
@@ -208,11 +210,17 @@ function extractItemPayload(item) {
   }
 }
 
+// The tag a codex agentMessage prefixes to opt itself INTO CATEGORY.MESSAGE (directed
+// delivery to the driver) under the sentinel-split (Phase 1). Untagged agentMessage
+// text is CATEGORY.TEXT (work narration; its tail is the turn's completion text).
+export const CLAUDE_SENTINEL = "⟦to-claude⟧";
+export function hasSentinel(text) { return String(text ?? "").trimStart().startsWith(CLAUDE_SENTINEL); }
+
 /** 把一个 normalized event 映射到稳定 CATEGORY(强制核心 / lifecycle / 富类别)。 */
 export function categoryFor(event) {
   switch (event.kind) {
     case EVENT.MESSAGE:
-      return CATEGORY.MESSAGE;
+      return hasSentinel(event.text) ? CATEGORY.MESSAGE : CATEGORY.TEXT;
     case EVENT.ERROR:
       return CATEGORY.ERROR;
     case EVENT.REQUIRES_ACTION:

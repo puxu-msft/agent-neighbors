@@ -13,6 +13,7 @@
 import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { NOTIFY, METHOD } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent } from "./_lib.mjs";
+import { CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -123,11 +124,11 @@ async function run() {
     // this raw turn's completion DOES finalize the snapshot too (no more two-slot isolation).
     await mgr.send(r1.handle, "raw step");
     emit(...turnStarted(handle.session.activeTurnId));
-    emit(...agentMessage("RAW")); emit(...turnCompleted(handle.session.activeTurnId));
+    emit(...agentMessage(`${CLAUDE_SENTINEL} RAW`)); emit(...turnCompleted(handle.session.activeTurnId));
     await settle(0);
     const polled = mgr.poll(r1.handle).filter((e) => e.kind === "message").map((e) => e.text);
-    check("AC4b raw turn output visible via ll_poll", polled.includes("RAW"));
-    check("AC4b await now returns the RAW turn's snapshot too (generalized accumulator, contract reversal)", (await mgr.await(r1.handle, 100)).text === "RAW");
+    check("AC4b raw turn output visible via ll_poll", polled.includes(`${CLAUDE_SENTINEL} RAW`));
+    check("AC4b await now returns the RAW turn's snapshot too (generalized accumulator, contract reversal)", (await mgr.await(r1.handle, 100)).text === `${CLAUDE_SENTINEL} RAW`);
     // second distilled continuation
     const r2 = await mgr.spawn({ handle: r1.handle, prompt: "distill-2" });
     check("AC4b second spawn({handle}) reuses handle", r2.handle === r1.handle);

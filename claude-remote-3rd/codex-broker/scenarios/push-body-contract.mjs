@@ -2,7 +2,7 @@ import { buildServer, makeNotify } from "../src/mcp/server.mjs";
 import { McpCodexManager, formatBody } from "../src/mcp/manager.mjs";
 import { McpCodexHandle } from "../src/mcp/handle.mjs";
 import { CodexSession } from "../src/codex/session.mjs";
-import { EVENT } from "../src/codex/events.mjs";
+import { EVENT, CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 import { NOTIFY, METHOD } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, attachSession } from "./_lib.mjs";
 let failures = 0;
@@ -64,20 +64,20 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
   const { manager } = await makeOracle();
   const { client, handle } = await makeHandle(manager);           // pushFilter:"all", pushBody default
   client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
-  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:"short msg" } }); // full push
+  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:`${CLAUDE_SENTINEL} short msg` } }); // full push
   await settle();
   const polled = handle.poll();
-  check("a fully body-pushed MESSAGE is NOT re-delivered by poll (no double-投)", !polled.some(e=>e.kind==="message" && e.text==="short msg"));
+  check("a fully body-pushed MESSAGE is NOT re-delivered by poll (no double-投)", !polled.some(e=>e.kind==="message" && e.text===`${CLAUDE_SENTINEL} short msg`));
   check("but a NON-message buffered event (turn-started) is still delivered by poll", polled.some(e=>e.kind==="turn-started"));
 }
 {
   const { manager } = await makeOracle();
   const { client, handle } = await makeHandle(manager, { pushBodyMax:4 });
   client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
-  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:"truncateme" } }); // truncated push
+  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:`${CLAUDE_SENTINEL} truncateme` } }); // truncated push
   await settle();
   const polled = handle.poll();
-  check("a TRUNCATED body-pushed MESSAGE IS delivered in full by poll", polled.some(e=>e.kind==="message" && e.text==="truncateme"));
+  check("a TRUNCATED body-pushed MESSAGE IS delivered in full by poll", polled.some(e=>e.kind==="message" && e.text===`${CLAUDE_SENTINEL} truncateme`));
 }
 console.log(failures===0 ? "\nPASS" : `\nFAIL: ${failures}`);
 if (failures>0) process.exit(1);

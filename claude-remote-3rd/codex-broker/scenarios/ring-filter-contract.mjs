@@ -15,7 +15,7 @@
  */
 import assert from "node:assert";
 import { McpCodexHandle } from "../src/mcp/handle.mjs";
-import { EVENT, CATEGORY } from "../src/codex/events.mjs";
+import { EVENT, CATEGORY, CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 
 function fakeSession() {
   return { threadId: "th1", activeTurnId: null, onEvent: () => () => {}, pinGate() {} };
@@ -28,9 +28,9 @@ function reasoningItem(text) {
 {
   const h = new McpCodexHandle(fakeSession(), { handleId: "c1" });
   h._onEvent(reasoningItem("thinking..."));
-  h._onEvent({ kind: EVENT.MESSAGE, text: "answer" });
+  h._onEvent({ kind: EVENT.MESSAGE, text: `${CLAUDE_SENTINEL} answer` });
   const def = h.poll(); // 默认 categories=[]
-  assert.ok(def.some((e) => e.kind === EVENT.MESSAGE), "message 强制读出");
+  assert.ok(def.some((e) => e.kind === EVENT.MESSAGE), "message(定向,带 sentinel) 强制读出");
   assert.ok(!def.some((e) => e.category === CATEGORY.REASONING), "reasoning 默认不读出");
 }
 // (B) 出口开 reasoning 能读到(证明它在 ring 里)

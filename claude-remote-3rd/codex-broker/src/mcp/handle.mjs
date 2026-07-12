@@ -25,7 +25,8 @@
  * It does NOT own the CodexConnection: the manager calls connection.closeThread()
  * (which invokes session.close() -> reject-all-gates) after handle.stop().
  */
-import { EVENT, ACTION, CATEGORY, categoryFor } from "../codex/events.mjs";
+import { EVENT, ACTION, CATEGORY, categoryFor, hasSentinel, CLAUDE_SENTINEL } from "../codex/events.mjs";
+export { hasSentinel, CLAUDE_SENTINEL };
 import { INJECT_DEFERRED } from "../codex/session.mjs";
 import { approvalResult, permissionsResult, userInputResult, elicitationResult } from "../codex/protocol.mjs";
 
@@ -704,12 +705,6 @@ function projectSchema(actionType, raw) {
   }
   return null;
 }
-
-// The tag a codex agentMessage prefixes to opt itself INTO a body-push under the
-// default `tagged` filter (P2). A message the codex worker means for the driver's
-// eyes leads with this sentinel; untagged chatter only nudges (poll for the rest).
-export const CLAUDE_SENTINEL = "⟦to-claude⟧";
-export function hasSentinel(text) { return String(text ?? "").trimStart().startsWith(CLAUDE_SENTINEL); }
 
 function isAffirmative(decision) {
   if (decision === true) return true;

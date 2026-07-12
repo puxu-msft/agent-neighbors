@@ -21,6 +21,7 @@ import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { codexTools } from "../src/mcp/tools.mjs";
 import { METHOD, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent } from "./_lib.mjs";
+import { CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -99,15 +100,19 @@ async function run() {
   // ---- isolation: two handles don't see each other's events/gates ----
   {
     const { connectFn, clients } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
+    // pushNudges:false — this test asserts poll-based routing/isolation, not push;
+    // with the sentinel now required for MESSAGE category (Phase 1), a directed
+    // message also satisfies the default push predicate and would otherwise be
+    // fully delivered via body-push (excluded from poll's pushedFullSeqs dedup).
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: false });
     const a = await mgr.start({});
     const b = await mgr.start({});
     const client = clients[0];
     // event routed to handle A's thread only
-    client.emitNotification("item/completed", { threadId: "thr_1", item: { type: "agentMessage", text: "for-A" } });
+    client.emitNotification("item/completed", { threadId: "thr_1", item: { type: "agentMessage", text: `${CLAUDE_SENTINEL} for-A` } });
     const aEvents = mgr.poll(a.handle);
     const bEvents = mgr.poll(b.handle);
-    check("event reaches the owning handle", aEvents.some((e) => e.kind === "message" && e.text === "for-A"));
+    check("event reaches the owning handle", aEvents.some((e) => e.kind === "message" && e.text === `${CLAUDE_SENTINEL} for-A`));
     check("event does NOT cross to the other handle", !bEvents.some((e) => e.kind === "message"));
     // gate routed to handle B's thread only
     client.emitServerRequest(50, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { threadId: "thr_2", path: "b.ts" });

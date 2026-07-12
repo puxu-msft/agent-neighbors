@@ -21,6 +21,7 @@ import { CodexSession } from "../src/codex/session.mjs";
 import { McpCodexHandle } from "../src/mcp/handle.mjs";
 import { METHOD, NOTIFY, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { FakeCodexClient, lastSent, attachSession } from "./_lib.mjs";
+import { CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 
 let failures = 0;
 function check(label, cond) {
@@ -78,9 +79,9 @@ async function run() {
   // ---- D: assistant output buffers; poll drains once; cursor advances ----
   {
     const { client, handle } = await makeHandle(STEER_OK);
-    client.emitNotification("item/completed", { item: { type: "agentMessage", text: "hello world" } });
+    client.emitNotification("item/completed", { item: { type: "agentMessage", text: `${CLAUDE_SENTINEL} hello world` } });
     const first = handle.poll();
-    check("poll drains the assistant message", first.some((e) => e.kind === "message" && e.text === "hello world"));
+    check("poll drains the assistant message", first.some((e) => e.kind === "message" && e.text === `${CLAUDE_SENTINEL} hello world`));
     const second = handle.poll();
     check("second poll is empty (cursor advanced)", second.length === 0);
   }
@@ -131,12 +132,12 @@ async function run() {
   {
     const { client, handle } = await makeHandle(STEER_OK, { maxBuffered: 3 });
     for (let i = 1; i <= 5; i++) {
-      client.emitNotification("item/completed", { item: { type: "agentMessage", text: `m${i}` } });
+      client.emitNotification("item/completed", { item: { type: "agentMessage", text: `${CLAUDE_SENTINEL} m${i}` } });
     }
     const events = handle.poll();
     const dropped = events.find((e) => e.kind === "dropped");
     check("overflow emits a dropped notice with the count", dropped?.count === 2);
-    const texts = events.filter((e) => e.kind === "message").map((e) => e.text);
+    const texts = events.filter((e) => e.kind === "message").map((e) => e.text.replace(`${CLAUDE_SENTINEL} `, ""));
     check("only the newest maxBuffered messages survive (m3,m4,m5)", texts.join(",") === "m3,m4,m5");
     check("cursor advanced past all pushed events (second poll empty)", handle.poll().length === 0);
   }
