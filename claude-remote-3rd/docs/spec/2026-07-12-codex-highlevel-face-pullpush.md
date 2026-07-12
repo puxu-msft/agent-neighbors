@@ -105,13 +105,16 @@ resume == ll_resume + ll_recv_mode(push=true, categories=控制面默认)   (高
 
 > **MAJOR-A 裁决(驳回评审的「结论会空」担忧,record-not-adopted):** 评审担心「codex 把最终交付打 `⟦to-claude⟧` tag → 落 message → text 尾部结论空 → 内容丢」。**驳回:结论帧空 ≠ 内容丢失。** message 恒送——若 codex 把交付打 tag,该内容**经 message 通道可靠送达**了,只是以 `<message>` 形式而非 `<completion>` 形式到达。「结论」是独立于 message 的概念(text 收尾产物),不因 codex 打 tag 而丢内容。故不采纳评审的 (A)(message∪text,会造成内容双份)与 (B)(重定义 sentinel 约定),累积器只收 text。
 
-**分类契约 vs 分流手段(sentinel 可换):** `message` / `text` 的**分类语义**(主动定向 / 自言自语)是**稳定契约**;而「codex 侧怎么产生这个区分」是**可替换的实现手段**——当前用 sentinel `⟦to-claude⟧`(codex 加前缀→归 message),但不定死,将来可换 codex 原生 recipient 字段 / 其它标记。spec 按分类语义写,sentinel 标注为「当前实现手段」。归一化 `events.mjs` 按当前手段(sentinel)分流,但 message/text 的类别契约不绑定它。
+**分类契约 vs 分流手段(口径统一,GPT MAJOR-2):** 区分两层,别混:
+- **外部消费硬契约(不可换)**:`message`/`text`/`completion` 的**分类语义**(主动定向 / 自言自语 / 结论)+ 消费者「读两处」+ completion 空时带 `message_refs` 引用(§10.4)——这些是**外部消费协议的硬契约**,任何消费者依赖它,不可悄悄改。
+- **分流信号实现(可换,但须保等价)**:「codex 侧怎么产生 message vs text 的区分」当前用 sentinel `⟦to-claude⟧`,**这一层实现可换**(将来换 codex 原生 recipient 字段等),但**换实现必须保留等价的外部分类语义**——即换了信号,message/text 的契约和 message_refs 引用照旧成立。
+- 一句话:**分类语义 + 双通道引用 = 硬契约;产生分类的信号 = 可换实现(须等价)**。不再有「sentinel 纯软约定/可透明替换」的说法(那与硬契约矛盾)。归一化 `events.mjs` 当前按 sentinel 分流。
 
 **完成帧写进 ring(解 subagent 能力真空,BLOCKER-2):** 现状 spawn 完成帧只经 `_pushCompletion` **push**(subagent 收不到,路由墙),`ll_poll` 只读 ring、从不读 `lastFinalizedSnapshot`——故 subagent 拿不到折叠结论。修正:完成帧**除 push 外,也无条件写一份进 ring**(`completion` 类别,强制核心恒过)。subagent `ll_poll` 从 ring 拉到带结论文本的完成帧。
 
 > **MAJOR-B 裁决(去重 seam,采纳评审):** ring 写入**无条件**(subagent 命脉,绝不 gate)。去重用**消费者作用域**的 `pushedFullSeqs` 先例(handle.mjs:102/386-388/498),**不用**生产者侧 `_pushedCompletions`——后者若 gate 掉 ring 写入,收不到 push 的 subagent 又被剥夺 ring 帧 = 能力真空复活。做法:completion 无条件写 ring;内联 driver 既收 push 又 poll 时,`poll` 按 `pushedFullSeqs` 式机制跳过已 push 的 completion seq(避免内联者重复呈现)。
 
-> **实施须落点(修正 B-3:所有 turn 都产 completion):** ① 完成帧写 ring 时不走 `categoryFor`,须**手工打 `category:"completion"` 标签**。② **完成帧对每个 turn 完成都生成、写 ring**(不再只 spawn)——现状是 spawn 私有 listener 合成(manager.mjs:763-771),须**下沉到通用 `TURN_COMPLETED` 路径**:任何 turn(spawn 或 `ll_open+ll_send` raw 交互)完成时都合成完成帧(结论=text 尾部)写 ring。这样高层 `open/resume + send + poll` 默认就能拿到本轮 completion(它是强制核心恒过,不依赖开 text),消除 GPT B-3「turn completed 但无内容」。spawn 的完成帧 push 仍额外发(内联直驱实时收);raw turn 只写 ring 不 push(除非 recv 开了 push)。
+> **实施须落点(修正 B-3 + GPT 复审接线):** ① 完成帧写 ring 时不走 `categoryFor`,须**手工打 `category:"completion"` 标签**。② **completion 生产者唯一化(GPT 复审)**:completion 帧的**唯一生成点 = 通用 `TURN_COMPLETED` 路径**——任何 turn(spawn 或 `ll_open+ll_send` raw)完成时,在该路径合成 completion 帧(结论=text 尾部)**写 ring**;是否**额外 push** 由该 handle 当前 push 开关决定(push mode 开则推,pull 则只写 ring)。**删除 `manager.spawn` 私有 `_pushCompletion` 的正常完成推**——spawn 私有 listener 只保留 timeout / death-backstop 兜底(app-server 死时补一帧),正常完成交给通用路径。这样**唯一生产者、不双推、不乱序**。③ **`collected` 语义迁移(GPT MAJOR-1)**:现状 `collected` 只在 `manager.await` 返回 snapshot 时置 true。删阻塞收取后,`collected` 改由 **completion 帧被 poll 拉出 / 被完整 push 送达**时置 true(completion 消费即视为已收取)。reap 判据读这个新 `collected`。未 collected 的 handle 至少存活 grace(`idleStaleMs`)。
 
 ### 4.3 删除 `push_filter`
 
@@ -131,7 +134,13 @@ resume == ll_resume + ll_recv_mode(push=true, categories=控制面默认)   (高
 
 **切模式时序(MAJOR-2):** `ll_recv_mode` 切 pull↔push **只影响之后的交付,不重放已缓冲事件**。切 push 时:ring 中此前未 poll 拉走的缓冲事件**不补推**(仍在 ring,可 poll 拉);push 只推切换后新产生的。切 pull 时:停推,后续 `ll_poll` 从 `deliveredSeq` 拉。即:ring 单一真源,pull/push 是两个读视图,切换不搬运已缓冲数据。
 
-**多消费者 / handle 共享(GPT 评审 B-2 修正):** `categories`/mode 是 handle 级共享状态,但 **handle 靠持有 id 访问(谁 open 谁拿 id),默认不跨角色共享**:主会话 `ll_open` 拿到的 `codex_N` 在主会话手里;subagent 除非主会话**显式传** id 给它,否则不知此 id、驱动不了;subagent 自己 `ll_open`/`spawn` 拿各自的 handle。故**默认无互踩**——每个角色各驱各的 handle,`poll` 切 mode 只影响自己的 handle。跨会话更是物理隔离(各自独立 server 进程 + handle Map,consumer 天然按 `CLAUDE_CODE_SESSION_ID` 分)。**唯一可能互踩**:主会话**故意**把 handle id 交给 subagent 共驱(codex-driver 面)——此时 subagent 的 `poll`(切 pull)会关掉顶层 driver 依赖的 push。这是显式协作场景,靠**纪律 + 工具描述警告**协调:`poll`/`ll_poll` 描述须标「切 pull 会停推、影响共享此 handle 的其他角色」;共享 handle 时,依赖 push 的顶层 driver 与用 poll 的 subagent 需约定谁管 mode。不引入 consumer_id 机制(codex-subagent 进程内无法自动区分同会话主 vs subagent,显式传 id 成本不划算;而真实互踩只在故意共享的小众场景)。
+**多消费者 / handle 共享(GPT 评审 B2 —— 已知限制,知情接受):** `categories`/`mode`/`deliveredSeq` 都挂 handle 级共享状态。GPT 两轮指出「默认不共享靠不知道 id」不成立:`ll_list`(manager.mjs:708)枚举**所有** handle、id 是可预测的 `codex_N`,同会话内主+subagent 共享同一 manager Map,任何角色都能发现并驱动任意 handle。故**存在真实互踩**:同会话内一个角色 `poll`(切 pull)会关掉另一角色依赖的 push、推进共享游标。
+
+**决策(用户裁决):不为此加隔离机制(owner/lease/per-consumer),知情接受此限制,将来真遇到问题再讨论。** 理由与缓解:
+- 跨会话物理隔离(各自独立 server 进程 + handle Map),互踩只可能在**同一会话内**。
+- 同会话内**依赖 push 的只可能是会话顶层的那一个 driver**(push 只落顶层、subagent 收不到自己的 push,记忆铁律)——所以「被 poll 关掉 push」的受害者至多一个、且是顶层自己派生的 subagent 造成的,属自招、可自我协调。
+- 缓解(非机制,纪律层):`poll`/`ll_poll` 工具描述**须警告**「切 pull 会停推、影响共享此 handle 的其他角色」;`ll_status` 回显当前 mode 便于诊断;共享 handle 的协作场景(codex-driver 面)由派发方约定谁管 mode。
+- **列入已知限制**(见 §9),真出问题再引入 owner/lease 或 per-consumer 状态。这符合「功能优先、风险知情不阻塞」——互踩是可诊断、可协调、影响面小的运营问题,不是数据损坏。
 
 ### 4.6 呈现层格式(结构化块)
 
@@ -227,7 +236,8 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 
 ## 9. 未决 / 风险
 
-- **sentinel 依赖软约定**:`message` vs `text` 靠 codex 是否加 `⟦to-claude⟧`。codex 不配合(不加 sentinel)则**定向喊话会落入 `text` 被默认过滤掉**(与蒸馏结论叠加:text 尾部是结论,倒不至于丢结论,但"定向喊话"这条恒送流会失效)。需在 `base_instructions` / spawn 默认 soul 里强化该约定;billed 真机验证 codex 遵守度。
+- **多消费者 handle 互踩(已知限制,知情接受 —— 见 §4.4)**:同会话内共享 handle 时,一个角色 `poll` 切 pull 会关掉另一角色依赖的 push。用户裁决不加隔离机制,靠纪律 + 工具描述警告 + `ll_status` 诊断;真出问题再引入 owner/lease 或 per-consumer 状态。影响面小(至多一个顶层 driver、自招可协调)、非数据损坏。
+- **sentinel 遵守度(codex 侧实现风险,非契约软化)**:message/text 分类语义是硬契约(§4.5),但当前**产生分类的信号**靠 codex 加 `⟦to-claude⟧`。codex 不配合(不加)则定向喊话落 `text` 被默认过滤——**这是 codex 侧实现遵守度问题,不是契约软**(契约仍硬:消费者按 message/text + message_refs 消费)。缓解:`base_instructions`/spawn 默认 soul 强化约定;billed 真机验遵守度;将来可换更鲁棒信号(须保等价语义)。
 - **过滤状态化的可发现性**:`ll_poll` 不再带 categories,过滤是隐藏的 handle 状态——消费者可能忘了自己设过什么。`ll_status` **必须回显**当前 mode + categories(落到 `ll_status` 契约)。
 - **「只推门、连定向 message/完成帧都不推」表达不了**:新模型下 message/completion/gate 强制恒过。判定为合理默认(定向喊话 + 最终结论不该被压掉)。若确需再引入「push 时排除强制核心」旋钮,列 backlog。
 - **completion 双写去重(见 §4.5 MAJOR-B)**:ring 无条件写;去重用消费者作用域 `pushedFullSeqs` 式机制(内联 driver poll 时跳过已 push 的 completion seq),**不用** `_pushedCompletions` gate ring 写入。已在 §4.5 定死,此处仅索引。
@@ -246,10 +256,10 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 ### GPT 异血统评审(第四轮,3 BLOCKER + 4 MAJOR — Claude 三轮共同盲区)
 
 - **GPT-B1**(单游标实现不了「跳过不推进」)→ §4.4:改回**即时视图**(跳过即推进、不可回溯);放弃 per-category 游标复杂度。**推翻上面 MAJOR-1 的旧方案**。
-- **GPT-B2**(多消费者共享 handle 互踩,poll 切 pull 关掉别人的 push)→ §4.4:handle 靠持有 id、默认不共享(谁 open 谁持 id)+ session 跨会话物理隔离 + 显式共享时纪律/工具警告;不引入 consumer_id(真实互踩只在故意共享的小众场景,用户洞察纠正了 GPT 高估的范围)。
-- **GPT-B3**(高层 raw 交互默认「completed 但无内容」)→ §4.5:**所有 turn 都产 completion 帧写 ring**(不只 spawn),高层 open+send+poll 默认拿到本轮结论。
-- **GPT-MAJOR-1**(reap 丢未收取结果)→ §7:reap 判据要求 completion 已收取 + grace + keep_alive/resume 三层保证,替代已删的 persist。
-- **GPT-MAJOR-2**(sentinel 是外部协议非内部手段)→ §10.4:写成硬契约,completion 空时带 `see_messages`/`message_refs` 引用,不让消费者猜。
+- **GPT-B2**(多消费者共享 handle 互踩)→ **两轮后定为已知限制、知情接受**(§4.4/§9):`ll_list`+可预测 id 使「默认不共享」不成立,用户裁决不加隔离机制、靠纪律+诊断,真出问题再议。降级 BLOCKER→已知限制。
+- **GPT-B3**(高层 raw 交互默认「completed 但无内容」)→ §4.5:**所有 turn 都产 completion 帧写 ring**;复审后**生产者唯一化**(通用 TURN_COMPLETED 路径唯一生成,删 spawn 私有正常完成推、只留 timeout 兜底,不双推)。
+- **GPT-MAJOR-1**(reap 丢未收取结果)→ §7 + §4.5:`collected` 语义从 await 迁移到「completion 被 poll/push 收取」;reap 判据读新 collected + grace + keep_alive/resume。
+- **GPT-MAJOR-2**(sentinel 是外部协议)→ §4.5 口径统一:分类语义+message_refs 双通道=硬契约,产生分类的信号=可换实现(须等价);§10.4 completion 空带 message_refs。删「sentinel 纯软约定」矛盾表述。
 - **GPT-MAJOR-3**(send 优先级 vs 冲突自相矛盾)→ §6:删优先级,统一互斥校验(恰好一个意图参数)+ 边界定义。
 - **GPT-MAJOR-4**(resume 无 push 语义)→ §3.2:高层 resume 默认进 push(与 spawn 一致)。
 - **GPT-MINOR**(呈现层可伪造 / 迁移矩阵)→ §10.5 呈现层不可伪造边界写进 spec;§8 加工具迁移矩阵。
