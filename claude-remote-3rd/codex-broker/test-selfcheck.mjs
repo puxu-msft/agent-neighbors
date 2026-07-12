@@ -5,7 +5,7 @@
  *   Tier 1  pure protocol builders + capabilities (M1 guard)
  *   Tier 2  session state machine + gate lifecycle (delegates to the
  *           steer-contract scenario)
- *   (Tier 3 bus/adapter checks are added in Phase 2.)
+ *   Tiers 3–29 cover the integrated broker, MCP, async, and category contracts.
  *
  * Run: bun test-selfcheck.mjs
  */
@@ -329,6 +329,16 @@ const maxHandlesScen = spawnSync("bun", ["scenarios/max-handles-contract.mjs"], 
 process.stdout.write(indent(maxHandlesScen.stdout ?? ""));
 if (maxHandlesScen.stderr) process.stderr.write(maxHandlesScen.stderr);
 check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
+
+// ---- Tier 29: output categories (normalization split + ring filtering) --------
+
+console.log("\nTier 29 — output categories (agentMessage message/text split + ring filters)");
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs"]) {
+  const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
+  process.stdout.write(indent(result.stdout ?? ""));
+  if (result.stderr) process.stderr.write(result.stderr);
+  check(`${scenario} scenario passes`, result.status === 0);
+}
 
 function indent(text) {
   return text
