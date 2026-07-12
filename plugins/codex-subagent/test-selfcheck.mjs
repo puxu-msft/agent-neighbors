@@ -4,7 +4,7 @@
  *      codex-broker source (the source of truth). Catches "edited codex-broker
  *      without re-running scripts/sync-core.mjs". SKIPS when codex-broker is
  *      absent (a marketplace-installed copy has no source to diff against).
- *   2. boot smoke: the impl registers the Phase-5 13-tool surface, the zod
+ *   2. boot smoke: the impl registers the Phase-6 17-tool surface, the zod
  *      schema mapping works, and the async reaper tears down before exit.
  *
  * CRITICAL: import `z` from ./mcp/_deps.mjs (the SAME zod instance the impl builds
@@ -53,12 +53,12 @@ if (!srcPresent) {
 
 // ---- Tier 2: boot smoke (registration + zod mapping + async reaper) --------
 
-console.log("\nTier 2 — boot smoke (13-tool Phase-5 registration, zod schema, teardown-before-exit)");
+console.log("\nTier 2 — boot smoke (17-tool Phase-6 registration, zod schema, teardown-before-exit)");
 const { server, toolNames } = buildServer({ teardown: async () => {} });
 check("buildServer constructs a server", !!server && typeof server === "object");
 check(
-  "registers exactly the 13 Phase-5 tools",
-  toolNames.slice().sort().join(",") === "await,ll_answer,ll_await,ll_interrupt,ll_list,ll_open,ll_poll,ll_recv_mode,ll_resume,ll_send,ll_status,ll_stop,spawn"
+  "registers exactly the 17 Phase-6 tools",
+  toolNames.slice().sort().join(",") === "ll_answer,ll_await,ll_interrupt,ll_list,ll_open,ll_poll,ll_recv_mode,ll_resume,ll_send,ll_status,ll_stop,poll,recv,resume,send,spawn,stop"
 );
 
 const sendShape = z.object(paramsToZodShape({ handle: { type: "string", required: true }, text: { type: "string", required: true } }));

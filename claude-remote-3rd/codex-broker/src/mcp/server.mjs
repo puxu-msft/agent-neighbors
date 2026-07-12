@@ -22,7 +22,7 @@ export function paramsToZodShape(params = {}) {
 }
 
 /**
- * Build the MCP server with 13 tools: 11 ll_* primitives + transitional spawn/await.
+ * Build the MCP server with 17 tools: 11 ll_* primitives + 6 high-level compositions.
  * Returns { server, toolNames } so callers/tests can assert registration.
  */
 export function buildServer(manager) {

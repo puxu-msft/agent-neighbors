@@ -1,8 +1,8 @@
 // ==VENDORED from claude-remote-3rd/codex-broker/src/mcp/tools.mjs; regenerate via plugins/codex-subagent/scripts/sync-core.mjs; edit the source, not this copy ==END==
 /**
- * tools.mjs — the 13 MCP tool definitions over an McpCodexManager: 11 low-level
- * `ll_*` primitives (the full parameter surface) + 2 transitional high-level bare-named tools
- * `spawn`/`await` (a trimmed async-delegation face over the same manager).
+ * tools.mjs — the 17 MCP tool definitions over an McpCodexManager: 11 low-level
+ * `ll_*` primitives (the full parameter surface) + 6 high-level bare-name compositions
+ * `spawn`/`send`/`poll`/`recv`/`stop`/`resume`.
  *
  * Kept transport-free: each tool is { name, description, params, handler } where
  * `params` is a plain descriptor (server.mjs maps it to a zod inputSchema at
@@ -16,12 +16,13 @@ const OBJ = (description) => ({ type: "object", required: false, description });
 const BOOL = (description) => ({ type: "boolean", required: false, description });
 const NUM = (description) => ({ type: "number", required: false, description });
 const STR_ARRAY = (description) => ({ type: "array", items: "string", required: false, description });
+const CONTROL_CATEGORIES = ["message", "completion", "gate", "error", "lifecycle"];
 
 function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the Phase-5 surface: 11 ll_* primitives plus transitional spawn + await. */
+/** Build the Phase-6 surface: 11 ll_* primitives plus 6 high-level compositions. */
 export function codexTools(manager) {
   return [
     {
@@ -222,48 +223,162 @@ export function codexTools(manager) {
     {
       name: "spawn",
       description:
-        "异步委派一个 codex turn，立即返回 handle（不阻塞）。结论经 completion 帧 push 或 ll_poll 收取；撞审批门会 PIN 并 surface，绝不 auto-decline。",
+        "Open a codex handle, switch it to push with the control-plane defaults and full completion/message bodies, then optionally start the first turn with prompt. Returns immediately; completion arrives by push or poll.",
       params: {
-        prompt: STR("任务/指令。", { required: true }),
-        handle: STR("在已有 idle handle 上跑续期 turn。"),
-        keep_alive: BOOL("完成后保活（until-stop）；默认 false=完成即回收。"),
-        label: STR("durable 标签（reap 后可 resume）。"),
-        timeout_ms: NUM("后台 turn 硬上限 / app-server 死亡兜底（默认 600000）。"),
-        cwd: STR("工作目录。"),
-        model: STR("模型覆盖。"),
-        sandbox: STR("sandbox 模式。", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
-        approval_policy: STR("审批策略（自治非交互用 never）。"),
-        base_instructions: STR("替换 codex 系统提示。"),
-        developer_instructions: STR("追加 developer 指令。"),
-        personality: STR("人格预设。", { enumValues: ["none", "friendly", "pragmatic"] }),
-        config: OBJ("codex 配置覆盖。")
+        prompt: STR("Optional first task/instruction. Omit to open an idle push-mode handle."),
+        handle: STR("Run the first turn on an existing idle handle instead of opening one."),
+        keep_alive: BOOL("Keep the handle until stop; default false reaps after its completion is collected or grace expires."),
+        categories: STR_ARRAY("Additional optional output categories to enable from the start."),
+        push_body: BOOL("Push eligible bodies; defaults to true."),
+        label: STR("Stable handle label (also durable for resume)."),
+        timeout_ms: NUM("Background-turn death backstop in ms (default 600000)."),
+        cwd: STR("Working directory."),
+        model: STR("Model override."),
+        sandbox: STR("Sandbox mode.", { enumValues: ["read-only", "workspace-write", "danger-full-access"] }),
+        approval_policy: STR("Approval policy (use never for autonomous non-interactive work)."),
+        base_instructions: STR("Replace codex's system prompt."),
+        developer_instructions: STR("Append developer instructions."),
+        personality: STR("Personality preset.", { enumValues: ["none", "friendly", "pragmatic"] }),
+        config: OBJ("Codex config overrides.")
       },
       handler: async (a = {}) => {
         try {
-          const r = await manager.spawn(a);
-          return text(`codex handle ${r.handle} spawned (thread ${r.thread_id}); status=${r.status}. Collect its completion frame via push or ll_poll.`);
+          const r = a.prompt === undefined
+            ? await openHighLevel(manager, a)
+            : await manager.spawn({ ...a, categories: a.categories ?? CONTROL_CATEGORIES, push_body: a.push_body ?? true });
+          return text(`codex handle ${r.handle} spawned (thread ${r.thread_id}); status=${r.status}. Completion arrives via push or poll.`);
         } catch (error) {
           return text(`[spawn failed] ${errMsg(error)}`);
         }
       }
     },
     {
-      name: "await",
+      name: "send",
       description:
-        "兼容入口：阻塞至多 attach_timeout_ms 等待下一次状态变化并返回新状态，不返回蒸馏结论。后续高层面会移除此裸名；新调用请用 ll_await。",
+        "Send exactly one high-level intent to a handle: text starts/steers a turn; gate_id+decision answers a pending gate; interrupt:true cancels the active turn. Zero or conflicting intents fail instead of guessing.",
       params: {
-        handle: STR("handle。", { required: true }),
-        attach_timeout_ms: NUM("最长阻塞 ms（默认 30000）。")
+        handle: STR("The codex handle.", { required: true }),
+        text: STR("Text to start or steer a turn; the empty string is a valid intent."),
+        gate_id: STR("Stable pending gate id to answer."),
+        decision: STR("Required with gate_id.", { enumValues: ["approve", "decline"] }),
+        input: OBJ("Optional structured input for a gate answer."),
+        interrupt: BOOL("Set true to interrupt; false is not an intent.")
       },
       handler: async (a = {}) => {
         try {
-          return text(formatAwait(await manager.await(a.handle, a.attach_timeout_ms)));
+          const intent = validateSendIntent(a);
+          if (intent === "text") {
+            const r = await manager.send(a.handle, a.text);
+            if (r.status === "deferred") return text(`[deferred] ${r.detail}`);
+            if (r.status === "error") return text(`[send failed] ${r.detail}`);
+            return text(`sent (turn ${r.turn_id ?? "?"}).`);
+          }
+          if (intent === "gate") {
+            const r = manager.answer(a.handle, a.gate_id, a.decision, a.input);
+            if (r.ok) return text(`gate ${a.gate_id} answered (${a.decision}).`);
+            if (r.reason === "expired") return text(`gate ${a.gate_id} already resolved/expired.`);
+            return text(`gate ${a.gate_id} is not open.`);
+          }
+          await manager.interrupt(a.handle);
+          return text(`interrupted the active turn on ${a.handle}.`);
         } catch (error) {
-          return text(`[await failed] ${errMsg(error)}`);
+          return text(`[send failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "poll",
+      description:
+        "Switch this handle to pull, optionally replace its shared categories, then drain once. Warning: switching to pull stops push and affects every other role sharing this handle.",
+      params: {
+        handle: STR("The codex handle.", { required: true }),
+        categories: STR_ARRAY("Optional persistent rich categories for pull and future push.")
+      },
+      handler: async (a = {}) => {
+        try {
+          manager.recvMode(a.handle, compactRecvMode({ mode: "pull", categories: a.categories }));
+          return text(formatEvents(manager.poll(a.handle)));
+        } catch (error) {
+          return text(`[poll failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "recv",
+      description: "Switch this handle to push, optionally replace shared categories/push_body, then return its current status snapshot.",
+      params: {
+        handle: STR("The codex handle.", { required: true }),
+        categories: STR_ARRAY("Optional persistent rich categories for push and future pull."),
+        push_body: BOOL("True pushes eligible bodies; false sends wake nudges.")
+      },
+      handler: async (a = {}) => {
+        try {
+          manager.recvMode(a.handle, compactRecvMode({ mode: "push", categories: a.categories, push_body: a.push_body }));
+          return text(formatStatus(manager.status(a.handle)));
+        } catch (error) {
+          return text(`[recv failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "stop",
+      description: "Stop a codex handle and close its task-scoped thread.",
+      params: { handle: STR("The codex handle.", { required: true }) },
+      handler: async (a = {}) => {
+        try {
+          const r = await manager.stop(a.handle);
+          return text(r.ok ? `codex handle ${a.handle} stopped.` : `codex handle ${a.handle} is not open.`);
+        } catch (error) {
+          return text(`[stop failed] ${errMsg(error)}`);
+        }
+      }
+    },
+    {
+      name: "resume",
+      description: "Resume a persisted codex thread as a handle, then enter push with the control-plane defaults and full bodies.",
+      params: {
+        thread_id: STR("Persisted thread id. Supply thread_id or label."),
+        label: STR("Durable label to resolve and reuse as the handle id."),
+        owner_sid: STR("Optional owner session id to disambiguate a label."),
+        keep_alive: BOOL("Keep the resumed handle until stop."),
+        reap_mode: STR("Post-completion reap policy.", { enumValues: ["until-stop", "after-completion"] }),
+        ingest_categories: STR_ARRAY("Restrict categories ingested into the ring.")
+      },
+      handler: async (a = {}) => {
+        try {
+          const r = await manager.resume(a);
+          manager.recvMode(r.handle, { mode: "push", categories: CONTROL_CATEGORIES, push_body: true });
+          return text(`codex handle ${r.handle} resumed (thread ${r.thread_id}); mode=push.`);
+        } catch (error) {
+          return text(`[resume failed] ${errMsg(error)}`);
         }
       }
     }
   ];
+}
+
+async function openHighLevel(manager, args) {
+  if (args.handle != null) throw new Error("spawn: handle requires prompt for a continuation turn.");
+  const { categories, push_body: _pushBody, timeout_ms: _timeout, prompt: _prompt, ...openArgs } = args;
+  const r = await manager.start({ ...openArgs, reapMode: args.keep_alive ? "until-stop" : "after-completion" });
+  manager.recvMode(r.handle, { mode: "push", categories: categories ?? CONTROL_CATEGORIES, push_body: true });
+  return { ...r, status: "idle" };
+}
+
+function validateSendIntent(args) {
+  const hasText = Object.prototype.hasOwnProperty.call(args, "text");
+  const hasGate = Object.prototype.hasOwnProperty.call(args, "gate_id");
+  const hasInterrupt = args.interrupt === true;
+  const count = Number(hasText) + Number(hasGate) + Number(hasInterrupt);
+  if (count !== 1) throw new Error("send requires exactly one intent: text, gate_id, or interrupt:true.");
+  if (hasGate && !Object.prototype.hasOwnProperty.call(args, "decision")) {
+    throw new Error("send gate_id intent requires decision.");
+  }
+  return hasText ? "text" : hasGate ? "gate" : "interrupt";
+}
+
+function compactRecvMode(fields) {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 
 function errMsg(error) {

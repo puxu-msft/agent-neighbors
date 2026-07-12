@@ -360,14 +360,14 @@ async function run() {
     check("bare ll_resume initializes pull even when manager push default is true", mgr.status("tool-resume").mode === "pull");
   }
 
-  // ---- tools.mjs: Phase 5 exposes 13 tools (11 ll_* + transitional spawn/await) ----
+  // ---- tools.mjs: Phase 6 exposes 17 tools (11 ll_* + 6 high-level) ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
     const names = tools.map((t) => t.name).sort();
-    const EXPECTED = ["await", "ll_answer", "ll_await", "ll_interrupt", "ll_list", "ll_open", "ll_poll", "ll_recv_mode", "ll_resume", "ll_send", "ll_status", "ll_stop", "spawn"];
-    check("13 tools (11 ll_* + transitional spawn + await)", names.length === 13);
+    const EXPECTED = ["ll_answer", "ll_await", "ll_interrupt", "ll_list", "ll_open", "ll_poll", "ll_recv_mode", "ll_resume", "ll_send", "ll_status", "ll_stop", "poll", "recv", "resume", "send", "spawn", "stop"];
+    check("17 tools (11 ll_* + 6 high-level)", names.length === 17);
     check("exactly the expected tool names are exposed", names.join(",") === EXPECTED.join(","));
     const startTool = tools.find((t) => t.name === "ll_open");
     const res = await startTool.handler({});

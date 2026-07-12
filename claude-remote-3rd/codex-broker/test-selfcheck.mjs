@@ -236,7 +236,7 @@ check("mcp-tools-contract scenario passes", mcpToolsScen.status === 0);
 
 // ---- Tier 17: MCP server wiring (tool registration + async reaper) ---------
 
-console.log("\nTier 17 — MCP server wiring (13-tool Phase-5 registration, zod schema, teardown-before-exit)");
+console.log("\nTier 17 — MCP server wiring (17-tool Phase-6 registration, zod schema, teardown-before-exit)");
 const mcpServerScen = spawnSync("bun", ["scenarios/mcp-server-smoke.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
 process.stdout.write(indent(mcpServerScen.stdout ?? ""));
 if (mcpServerScen.stderr) process.stderr.write(mcpServerScen.stderr);
@@ -330,10 +330,10 @@ process.stdout.write(indent(maxHandlesScen.stdout ?? ""));
 if (maxHandlesScen.stderr) process.stderr.write(maxHandlesScen.stderr);
 check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 
-// ---- Tier 29: output categories (normalization split + ring filtering) --------
+// ---- Tier 29: output categories + high-level compositions ---------------------
 
-console.log("\nTier 29 — output categories (agentMessage message/text split + ring filters)");
-for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs"]) {
+console.log("\nTier 29 — output categories and high-level tool compositions");
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs", "highlevel-tools-contract.mjs"]) {
   const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
   process.stdout.write(indent(result.stdout ?? ""));
   if (result.stderr) process.stderr.write(result.stderr);

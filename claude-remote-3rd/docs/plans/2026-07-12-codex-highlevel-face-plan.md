@@ -204,6 +204,8 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** 改 mcp-tools-contract 断言 17→验证失败→实现 6 高层→验证通过→sync-core→test-selfcheck→提交。
 
+**实施状态（2026-07-12）:** Phase 6 已完成。高层 `spawn/send/poll/recv/stop/resume` 已落为低层组合；`send` 严格执行 `text` / `gate_id+decision` / `interrupt:true` 恰好一个意图并覆盖空串、false、缺 decision 与冲突边界；`poll` 带共享 handle 切 pull 停推的 B2 警告；成功 interrupt 清理 handle 的 turn age 与 stalled debounce 但不生成 completion；工具面与 server/plugin boot smoke 更新为 17；新增 `highlevel-tools-contract` 并接入 29 Tier 自检；vendored core 已同步。
+
 ---
 
 ## Phase 7 — 呈现层结构化块 + 不可伪造转义

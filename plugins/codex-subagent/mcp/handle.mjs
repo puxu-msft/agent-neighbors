@@ -428,6 +428,12 @@ export class McpCodexHandle {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
       this.completedAt = this._now(); // stamp for the after-completion reap grace (spec §2.5)
+    } else if (event.kind === EVENT.TURN_INTERRUPTED) {
+      // A successful interrupt is an accepted terminal transition but intentionally does not produce
+      // a completion frame. Clear only turn-lifetime/debounce state; session already owns activeTurnId,
+      // terminal registration, gate closure, and ll_await wakeup semantics.
+      this.turnStartedAt = null;
+      this._turnStalledFlag = false;
     }
     // ① 无条件累积(所有 turn)+ finalize:结论快照的输入位于 ingest gate 之前，因此入口过滤
     // text 也不会清空 completion。复位在 TURN_STARTED(上面)。

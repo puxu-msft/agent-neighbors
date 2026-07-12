@@ -4,7 +4,7 @@
  *
  * Owns the ONE lazily-spawned CodexConnection (the shared `codex app-server`
  * child) for a session, and a map of handleId -> McpCodexHandle (one task-scoped
- * thread each). This backs 13 tools: 11 ll_* primitives + transitional spawn/await. See
+ * thread each). This backs 17 tools: 11 ll_* primitives + 6 high-level compositions. See
  * docs/plans/2026-07-04-codex-mcp-face-plan.md §2/§3.
  *
  * Lifetimes (spec §5): the MCP host process = session; the app-server child =
@@ -423,7 +423,7 @@ export class McpCodexManager {
     return handle;
   }
 
-  // ---- 13 tools: 11 ll_* primitives + transitional spawn/await --------------
+  // ---- 17 tools: 11 ll_* primitives + 6 high-level compositions -------------
 
   /**
    * Deliver a handle's push payload as a wake-nudge (P-D). Renders the structured

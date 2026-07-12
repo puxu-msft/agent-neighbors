@@ -24,8 +24,14 @@ assert.ok(status.categories.includes(CATEGORY.TEXT));
 assert.equal(typeof status.last_activity_ms, "number");
 
 await manager.send(opened.handle, "go");
+manager.handles.get(opened.handle)._onEvent({ kind: "turn-started", turnId: "turn_status" });
 status = manager.status(opened.handle);
 assert.equal(status.status, "running");
+assert.equal(typeof status.turn_age_ms, "number");
+await manager.interrupt(opened.handle);
+status = manager.status(opened.handle);
+assert.equal(status.status, "idle", "successful interrupt leaves the handle idle");
+assert.equal(status.turn_age_ms, null, "successful interrupt clears the completed turn age");
 manager.recvMode(opened.handle, { mode: "push" });
 assert.equal(manager.status(opened.handle).mode, "push");
 assert.throws(() => manager.status("missing"), /unknown codex handle/);
