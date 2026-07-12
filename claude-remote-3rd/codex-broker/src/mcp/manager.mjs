@@ -84,9 +84,6 @@ const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
 const DEFAULT_PUSH_BODY = envBool("CODEX_PUSH_BODY", true);
 const DEFAULT_PUSH_BODY_MAX = envPosInt("CODEX_PUSH_BODY_MAX", 2048);
 
-const completionKey = (handleId, turnId) => `${handleId}\0${turnId}`;
-const completionKeyPrefix = (handleId) => `${handleId}\0`;
-
 // Default fs seam for the registry — the real node:fs functions it touches. A test
 // injects a temp-dir-backed fs (or the real one against a tmpdir) for $0 coverage.
 const DEFAULT_REGISTRY_FS = { readFileSync, writeFileSync, renameSync, readdirSync };
@@ -305,9 +302,6 @@ export class McpCodexManager {
     /** handleId -> McpCodexHandle */
     this.handles = new Map();
     this.handleSeq = 0;
-    // (handleId, turnId) completion/timeout/death frames already pushed — dedupe across the
-    // three sources (completion listener / death backstop / watchdog) so exactly one frame lands.
-    this._pushedCompletions = new Set();
   }
 
   async _ensureConnection(cwd) {
@@ -744,17 +738,12 @@ export class McpCodexManager {
     return { handle: handleId, thread_id: threadId, status: "running" };
   }
 
-  /** Backstop entry into the handle-level terminal-claim seam. The manager Set is retained as
-   *  bounded observability for timeout attempts; terminal ownership itself lives on the handle. */
+  /** Backstop entry into the handle's single terminal ownership/claim seam. Manager keeps no
+   *  parallel dedupe state: the handle atomically validates ownership and claims the turn. */
   _pushCompletion(handleId, turnId, { thread_id, status, text, tokens, errors } = {}) {
     const handle = this.handles.get(handleId);
     if (!handle || handle.closed) return false;
-    const key = completionKey(handleId, turnId);
-    if (this._pushedCompletions.has(key)) return false;
-    const seq = handle.emitTerminalCompletion(turnId, { thread_id, status, text, tokens, errors });
-    if (seq == null) return false;
-    this._pushedCompletions.add(key);
-    return true;
+    return handle.emitTerminalCompletion(turnId, { thread_id, status, text, tokens, errors }) != null;
   }
 
   /** Death-backstop for a background spawn turn that never completed (app-server death). */
@@ -827,10 +816,6 @@ export class McpCodexManager {
     const handle = this.handles.get(handleId);
     if (!handle) return { ok: false, reason: "unknown-handle" };
     this.handles.delete(handleId);
-    // Drop this handle's timeout-attempt keys so the set can't grow unbounded over the server's
-    // lifetime. Use the same NUL-delimited key constructor as insertion and lookup.
-    const keyPrefix = completionKeyPrefix(handleId);
-    for (const k of this._pushedCompletions) if (k.startsWith(keyPrefix)) this._pushedCompletions.delete(k);
     const threadId = handle.threadId;
     // Skip the interrupt RPC when dead (it would hang); local cleanup only.
     await handle.stop({ interrupt: !this.connectionDead });

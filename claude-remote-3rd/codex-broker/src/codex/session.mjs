@@ -220,9 +220,13 @@ export class CodexSession {
       // waitForIdle waiters wake. A later turn/completed(aborted) wire event is then a
       // no-op for activeTurnId (its turnId no longer matches the now-null activeTurnId).
       // NOT in `finally`: a FAILED interrupt leaves the turn genuinely in flight, so
-      // activeTurnId must stay set for the watchdog to retry (W8).
-      this.activeTurnId = null;
-      this._resolveIdleWaiters(turnId);
+      // activeTurnId must stay set for the watchdog to retry (W8). Also compare-and-clear:
+      // a delayed success for turn N must never erase a continuation turn N+1 that started while
+      // the old RPC was in flight. The old turn's waiters were already resolved by its terminal.
+      if (this.activeTurnId === turnId) {
+        this.activeTurnId = null;
+        this._resolveIdleWaiters(turnId);
+      }
     } finally {
       this._rejectAllGates("turn interrupted");
     }

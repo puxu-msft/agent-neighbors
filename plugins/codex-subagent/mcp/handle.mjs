@@ -455,7 +455,11 @@ export class McpCodexHandle {
    * Returns the claimed ring seq, or null when another terminal source already won.
    */
   emitTerminalCompletion(turnId, fields = {}) {
-    const claimKey = turnId ?? `seq:${this.seq + 1}`;
+    // Structural ownership guard: only the current accumulator turn may emit a terminal. This is
+    // the correctness boundary for manager backstops after old bounded claims have been evicted;
+    // the recent-claim window below is only duplicate absorption, never the exactly-once basis.
+    if (turnId == null || turnId !== this.liveAccumulator.from_turn) return null;
+    const claimKey = turnId;
     if (this._terminalClaims.has(claimKey)) return null;
     this._terminalClaims.add(claimKey);
     while (this._terminalClaims.size > TERMINAL_CLAIM_LIMIT) {

@@ -76,6 +76,7 @@ async function run() {
     // now complete it -> completion frame pushed once
     const emit = emitFor(handle);
     const turnId = handle.session.activeTurnId;
+    emit(...turnStarted(turnId));
     emit(...agentMessage("the-result"));
     emit(...turnCompleted(turnId));
     await settle(0);
@@ -158,6 +159,7 @@ async function run() {
     const r = await mgr.spawn({ prompt: "directed" });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage(`${CLAUDE_SENTINEL} step one`));
     emit(...agentMessage(`${CLAUDE_SENTINEL} step two`));
     await settle(0);
@@ -172,6 +174,7 @@ async function run() {
     const r = await mgr.spawn({ prompt: "narrate", categories: [CATEGORY.TEXT] });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("visible text"));
     await settle(0);
     check("AC16 categories including text push non-directed work output", frames.some((f) => /visible text/.test(f.msg)));
@@ -184,6 +187,7 @@ async function run() {
     const r = await mgr.spawn({ prompt: "quiet" });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
+    emit(...turnStarted(handle.session.activeTurnId));
     emit(...agentMessage("silent text"));
     await settle(0);
     check("AC16 default categories do NOT push non-directed text", !frames.some((f) => /silent text/.test(f.msg)));

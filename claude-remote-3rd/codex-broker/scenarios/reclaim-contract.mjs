@@ -58,6 +58,7 @@ const turnCompleted = (turnId) => [NOTIFY.TURN_COMPLETED, { turnId, turn: { stat
 
 async function completeTurn(emit, handle, text) {
   const turnId = handle.session.activeTurnId;
+  emit(NOTIFY.TURN_STARTED, { turnId });
   emit(...agentMessage(text));
   emit(...turnCompleted(turnId));
   await settle(0);
@@ -166,6 +167,7 @@ async function run() {
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
     const turnId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId });
     emit(...agentMessage("one-and-only"));
 
     // A successful interrupt clears activeTurnId before the backstop emits timeout. Only after that
@@ -195,6 +197,7 @@ async function run() {
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
     const turnOneId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: turnOneId });
 
     // 1-2: timeout wins turn 1's terminal claim and interrupts it locally.
     await mgr._spawnDeathBackstop(r.handle, turnOneId, r.thread_id);
@@ -243,31 +246,59 @@ async function run() {
     await mgr.stop(r.handle);
   }
 
-  // ---- terminal claim metadata remains bounded across long-lived handle reuse ----------------
+  // ---- terminal ownership, not claim-window timing, rejects an evicted old backstop -----------
   {
-    const { mgr, emitFor } = makeMgr();
+    const { mgr, emitFor, frames } = makeMgr();
     const r = await mgr.spawn({ prompt: "bounded-0", keep_alive: true });
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
+    const firstTurnId = handle.session.activeTurnId;
     await completeTurn(emit, handle, "R0");
     for (let i = 1; i <= 24; i++) {
       await mgr.spawn({ handle: r.handle, prompt: `bounded-${i}` });
       await completeTurn(emit, handle, `R${i}`);
     }
     check("terminal claim metadata is bounded independently of turn count", handle._terminalClaims.size <= 8);
+    check("ownership precondition: first turn claim was truly evicted", !handle._terminalClaims.has(firstTurnId));
+    const ringBefore = handle.buffer.filter((event) => event.kind === "completion").length;
+    const framesBefore = frames.filter((frame) => /\[codex .* done\]/.test(frame.msg)).length;
+    const delayedAccepted = mgr._pushCompletion(r.handle, firstTurnId, { thread_id: r.thread_id, status: "timeout", text: "stale-timeout", tokens: null, errors: [] });
+    check("evicted old backstop is rejected by current-turn ownership", delayedAccepted === false);
+    check("evicted old backstop adds no ring completion", handle.buffer.filter((event) => event.kind === "completion").length === ringBefore);
+    check("evicted old backstop adds no push frame", frames.filter((frame) => /\[codex .* done\]/.test(frame.msg)).length === framesBefore);
     await mgr.stop(r.handle);
   }
 
-  // ---- timeout dedupe storage is released when its handle stops ------------------------------
+  // ---- stale interrupt RPC response cannot clear a continuation turn --------------------------
   {
-    const { mgr } = makeMgr();
-    const r = await mgr.spawn({ prompt: "dedupe-cleanup" });
+    const { mgr, clients, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "interrupt-race-one", keep_alive: true });
     const handle = mgr.handles.get(r.handle);
-    const turnId = handle.session.activeTurnId;
-    mgr._pushCompletion(r.handle, turnId, { thread_id: r.thread_id, status: "timeout", text: "partial", tokens: null, errors: [] });
-    check("dedupe cleanup precondition: terminal claim exists", mgr._pushedCompletions.size === 1);
+    const emit = emitFor(handle);
+    const turnOneId = handle.session.activeTurnId;
+    const client = clients[0];
+    let resolveOldInterrupt;
+    client.responses[METHOD.TURN_INTERRUPT] = () => new Promise((resolve) => { resolveOldInterrupt = resolve; });
+
+    // Start the old interrupt RPC, then let the old turn complete normally before its response.
+    const backstop = mgr._spawnDeathBackstop(r.handle, turnOneId, r.thread_id);
+    await settle(0);
+    check("stale interrupt precondition: old interrupt RPC is pending", typeof resolveOldInterrupt === "function");
+    emit(...agentMessage("turn-one-normal"));
+    emit(...turnCompleted(turnOneId));
+    await mgr.spawn({ handle: r.handle, prompt: "interrupt-race-two" });
+    const turnTwoId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: turnTwoId });
+    emit(...agentMessage("turn-two-normal"));
+    check("stale interrupt precondition: continuation turn 2 is active", turnTwoId !== turnOneId && handle.session.activeTurnId === turnTwoId);
+
+    resolveOldInterrupt({});
+    await backstop;
+    check("old interrupt response leaves continuation turn active", handle.session.activeTurnId === turnTwoId);
+    emit(...turnCompleted(turnTwoId));
+    const turnTwoTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnTwoId);
+    check("continuation turn completes once after stale interrupt response", turnTwoTerminals.length === 1 && turnTwoTerminals[0].text === "turn-two-normal");
     await mgr.stop(r.handle);
-    check("stop releases all terminal claims for the handle", mgr._pushedCompletions.size === 0);
   }
 
   // ---- M3 + AC12b: thread_id surfaced in return + frames; reap -> resume(thread_id) revives ----
