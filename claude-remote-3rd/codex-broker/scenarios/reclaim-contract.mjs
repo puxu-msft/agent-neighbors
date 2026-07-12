@@ -107,6 +107,28 @@ async function run() {
     check("AC12 collected after-completion handle is reaped (reapIdle OFF)", !mgr.handles.has(r.handle));
   }
 
+  // ---- AC12 turn binding: collecting turn 1 after turn 2 starts cannot collect turn 2 ----------
+  {
+    const { mgr, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "turn-one", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    handle.setRecvMode({ mode: "pull" });
+    await completeTurn(emit, handle, "turn-one-result");
+    await mgr.send(r.handle, "turn-two");
+    // Pull turn 1 only after turn 2 has started. The old shared boolean becomes true here.
+    const turnOneCompletion = mgr.poll(r.handle, []).find((event) => event.kind === "completion");
+    await completeTurn(emit, handle, "turn-two-result");
+    // Exercise after-completion GC without changing the two-turn setup above.
+    handle.reapMode = "after-completion";
+    check("AC12 turn binding precondition: delayed poll collected turn 1", turnOneCompletion?.text === "turn-one-result");
+    check("AC12 turn binding: latest turn 2 completion remains uncollected", handle.collected === false);
+    mgr._watchdogTick(handle.completedAt);
+    check("AC12 turn binding: uncollected turn 2 is not reaped immediately", mgr.handles.has(r.handle));
+    mgr._watchdogTick(handle.completedAt + 1001);
+    check("AC12 turn binding: uncollected turn 2 is reaped after grace", !mgr.handles.has(r.handle));
+  }
+
   // ---- AC13: ll_stop clears the death timer + unsubscribes the private listener ----
   {
     const { mgr, emitFor, frames } = makeMgr();
@@ -137,21 +159,45 @@ async function run() {
     await mgr.stop(r.handle);
   }
 
-  // ---- AC8 + M2: exactly ONE completion/timeout frame per turn (dedupe across sources) --------
+  // ---- AC8 + M2: a started death-backstop wins before late TURN_COMPLETED, terminal exactly once
   {
     const { mgr, emitFor, frames } = makeMgr();
     const r = await mgr.spawn({ prompt: "once" });
     const handle = mgr.handles.get(r.handle);
-    await completeTurn(emitFor(handle), handle, "one-and-only");
-    const turnId = handle.lastFinalizedSnapshot?.from_turn;
-    const doneFrames = frames.filter((f) => /done|completed/i.test(f.msg));
-    check("AC8 exactly one completion frame on normal completion", doneFrames.length === 1);
-    // death backstop for the SAME (now-completed) turn -> no second frame (early-return + dedupe)
-    await mgr._spawnDeathBackstop(r.handle, turnId, r.thread_id);
-    check("AC8 no second frame after a normal completion (death backstop no-ops)", frames.filter((f) => /done|completed|timeout/i.test(f.msg)).length === 1);
-    // M2 cross-layer de-duplication: the same completion's pushed ring seq is not polled again.
-    check("M2 dedupe: poll suppresses the completion seq already delivered by rich push", !mgr.poll(r.handle, []).some((event) => event.kind === "completion"));
+    const emit = emitFor(handle);
+    const turnId = handle.session.activeTurnId;
+    emit(...agentMessage("one-and-only"));
+
+    // A successful interrupt clears activeTurnId before the backstop emits timeout. Only after that
+    // terminal frame exists do we deliver the real late TURN_COMPLETED notification. This traverses
+    // both producers; no early-return/no-op can make the assertion vacuous.
+    const backstop = mgr._spawnDeathBackstop(r.handle, turnId, r.thread_id);
+    await backstop;
+    const backstopRingCount = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnId).length;
+    check("AC8 competition precondition: death backstop emitted its terminal ring frame", backstopRingCount === 1);
+    emit(...turnCompleted(turnId));
+    await settle(0);
+
+    const terminalFrames = frames.filter((f) => /\[codex .* done\]/.test(f.msg));
+    const ringTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnId);
+    check("AC8 late normal completion after backstop pushes one terminal frame", terminalFrames.length === 1);
+    check("AC8 late normal completion after backstop leaves one terminal ring completion", ringTerminals.length === 1);
+    check("AC8 backstop winner remains timeout", /status=timeout/.test(terminalFrames[0]?.msg ?? "") && ringTerminals[0]?.status === "timeout");
+    // M2 cross-layer de-duplication: the winning completion's pushed ring seq is not polled again.
+    check("M2 dedupe: poll suppresses the terminal seq already delivered by rich push", !mgr.poll(r.handle, []).some((event) => event.kind === "completion"));
     await mgr.stop(r.handle);
+  }
+
+  // ---- timeout dedupe storage is released when its handle stops ------------------------------
+  {
+    const { mgr } = makeMgr();
+    const r = await mgr.spawn({ prompt: "dedupe-cleanup" });
+    const handle = mgr.handles.get(r.handle);
+    const turnId = handle.session.activeTurnId;
+    mgr._pushCompletion(r.handle, turnId, { thread_id: r.thread_id, status: "timeout", text: "partial", tokens: null, errors: [] });
+    check("dedupe cleanup precondition: terminal claim exists", mgr._pushedCompletions.size === 1);
+    await mgr.stop(r.handle);
+    check("stop releases all terminal claims for the handle", mgr._pushedCompletions.size === 0);
   }
 
   // ---- M3 + AC12b: thread_id surfaced in return + frames; reap -> resume(thread_id) revives ----

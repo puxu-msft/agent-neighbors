@@ -128,10 +128,14 @@ export class McpCodexHandle {
     // Directed message seqs are retained only for the active turn. If its text conclusion is
     // empty, completion.message_refs explicitly points consumers to the parallel message stream.
     this.turnMessageSeqs = [];
-    // collected means the completion frame itself reached a consumer: either poll returned it or
-    // a full rich completion push succeeded. Await snapshots are observability only and do not
-    // collect/reap the ring result.
-    this.collected = false;
+    // Completion collection is bound to a concrete ring seq, never shared across turns. A delayed
+    // poll of turn N may advance collectedCompletionSeq to N, but cannot collect a newer turn N+1.
+    // Await snapshots are observability only and do not collect/reap the ring result.
+    this.latestCompletionSeq = null;
+    this.collectedCompletionSeq = null;
+    // Per-turn terminal claim unifies normal TURN_COMPLETED and the manager death-backstop. The
+    // first source to claim a turn owns its sole terminal ring frame + optional rich push.
+    this._terminalClaims = new Set();
     // openGate: the current pinned gate surfaced to Claude ({gate_id, action, prompt, schema}),
     // or null. gatedPinned: this handle is holding a pinned (never-auto-declined) gate —
     // exempts the watchdog (gate-yield, spec §2.4). Both cleared when the gate is answered.
@@ -192,6 +196,11 @@ export class McpCodexHandle {
 
   get threadId() {
     return this.session.threadId;
+  }
+
+  /** True only when the current latest completion frame itself reached a consumer. */
+  get collected() {
+    return this.latestCompletionSeq != null && this.collectedCompletionSeq === this.latestCompletionSeq;
   }
 
   /** Runtime receive policy. Omitted fields preserve their current state. */
@@ -366,7 +375,9 @@ export class McpCodexHandle {
       // spawned — gets a fresh accumulator basis, spec §5.1 Phase 2).
       this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: event.turnId ?? null };
       this.turnMessageSeqs = [];
-      this.collected = false;
+      // The prior completion remains pollable in the ring, but cannot represent collection of this
+      // newly active turn. Generation below assigns the new turn's concrete completion seq.
+      this.latestCompletionSeq = null;
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       this.turnStartedAt = null;
       this._turnStalledFlag = false;
@@ -380,26 +391,18 @@ export class McpCodexHandle {
     else if (event.kind === EVENT.TOKEN_USAGE) this.liveAccumulator.tokens = { total: event.total ?? null, context_window: event.contextWindow ?? null };
     else if (event.kind === EVENT.TURN_COMPLETED) this.finalizeDistillTurn();
 
-    // ② completion 的唯一正常生成点。它不受 lifecycle ingest gate 影响，始终写 ring；push
-    // 开启时把同一 ring 帧经 rich completion seam 完整推送。只有 seam 确认接收后才记
-    // pushedFullSeqs/collected，确保失败或无通道时 poll 仍会交付该 seq。
+    // ② completion 的唯一正常生成入口。正常完成和 death-backstop 都必须经过
+    // emitTerminalCompletion() 的 per-turn claim，先到者拥有唯一 ring 帧与可选 rich push。
     if (event.kind === EVENT.TURN_COMPLETED) {
       const snap = this.lastFinalizedSnapshot ?? this.snapshotOrPartial();
       const completion = {
-        kind: "completion",
-        category: CATEGORY.COMPLETION,
         status: snap.errors?.length ? "completed-with-errors" : (event.status ?? "completed"),
         text: snap.text,
         tokens: snap.tokens,
-        errors: snap.errors,
-        from_turn: snap.from_turn ?? event.turnId ?? null,
-        message_refs: snap.text ? [] : [...this.turnMessageSeqs]
+        errors: snap.errors
       };
-      const completionSeq = this._push(completion);
-      if (this.emitPush && this._emitCompletion(completionSeq, completion)) {
-        this.pushedFullSeqs.add(completionSeq);
-        this.collected = true;
-      }
+      if (!snap.text && this.turnMessageSeqs.length > 0) completion.message_refs = [...this.turnMessageSeqs];
+      this.emitTerminalCompletion(snap.from_turn ?? event.turnId ?? null, completion);
       this.backgroundTurn = false;
     }
 
@@ -431,6 +434,34 @@ export class McpCodexHandle {
     } catch (error) {
       this.logger?.warn?.("push nudge failed (best-effort, ignored)", { handleId: this.handleId, error: String(error?.message ?? error) });
     }
+  }
+
+  /**
+   * Claim and emit a turn's sole terminal completion. Both normal TURN_COMPLETED and the manager's
+   * death-backstop call this seam, so a late source cannot create a second push or ring frame.
+   * Returns the claimed ring seq, or null when another terminal source already won.
+   */
+  emitTerminalCompletion(turnId, fields = {}) {
+    const claimKey = turnId ?? `seq:${this.seq + 1}`;
+    if (this._terminalClaims.has(claimKey)) return null;
+    this._terminalClaims.add(claimKey);
+    const completion = {
+      kind: "completion",
+      category: CATEGORY.COMPLETION,
+      status: fields.status ?? "completed",
+      text: fields.text ?? "",
+      tokens: fields.tokens ?? null,
+      errors: fields.errors ?? [],
+      from_turn: turnId
+    };
+    if (Array.isArray(fields.message_refs) && fields.message_refs.length > 0) completion.message_refs = [...fields.message_refs];
+    const completionSeq = this._push(completion);
+    this.latestCompletionSeq = completionSeq;
+    if (this.emitPush && this._emitCompletion(completionSeq, completion)) {
+      this.pushedFullSeqs.add(completionSeq);
+      this.collectedCompletionSeq = completionSeq;
+    }
+    return completionSeq;
   }
 
   /** Rich completion push. A boolean true is the seam's explicit acknowledgement that the
@@ -545,7 +576,7 @@ export class McpCodexHandle {
       // messages in the parallel stream. Operational/lifecycle shapes remain backward-compatible.
       const delivered = rest.category === CATEGORY.MESSAGE || rest.category === CATEGORY.COMPLETION ? { seq, ...rest } : rest;
       out.push(delivered);
-      if (rest.kind === "completion") this.collected = true;
+      if (rest.kind === "completion") this.collectedCompletionSeq = seq;
       if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
     }
     // 游标推进对所有 fresh(含被出口 filter 跳过的)——已在 ring、seq 已过游标,不重投。此为「出口

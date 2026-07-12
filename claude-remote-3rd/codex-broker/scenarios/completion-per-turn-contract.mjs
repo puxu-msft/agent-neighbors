@@ -55,7 +55,8 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   assert.equal(completion.category, CATEGORY.COMPLETION);
   assert.equal(completion.text, "working\nfinal answer", "completion carries the text accumulator tail");
   assert.equal(completion.from_turn, turnId);
-  assert.equal(handle.collected, true, "polling a completion marks the handle collected");
+  assert.equal("message_refs" in completion, false, "non-empty text completion omits message_refs");
+  assert.equal(handle.collected, true, "polling the latest completion marks that completion collected");
   await manager.stop(handleId);
 }
 
@@ -80,6 +81,20 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   assert.equal(handle.collected, true, "a full completion push marks the handle collected");
   assert.equal(manager.poll(result.handle, []).some((event) => event.kind === "completion"), false, "poll skips the completion seq already delivered by full push");
   await manager.stop(result.handle);
+}
+
+// A truly empty turn omits message_refs: absence means no parallel directed-message delivery.
+{
+  const { manager, emitFor } = makeManager();
+  const { handle: handleId } = await manager.start({ push: false });
+  const handle = manager.handles.get(handleId);
+  await manager.send(handleId, "no output");
+  const turnId = handle.session.activeTurnId;
+  emitTurn(emitFor(handle), turnId, []);
+  const completion = manager.poll(handleId, []).find((event) => event.kind === "completion");
+  assert.equal(completion.text, "");
+  assert.equal("message_refs" in completion, false, "truly empty completion omits message_refs");
+  await manager.stop(handleId);
 }
 
 // An empty text conclusion explicitly references directed message seqs from the same turn.
