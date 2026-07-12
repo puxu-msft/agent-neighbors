@@ -494,13 +494,14 @@ export async function runCc(args) {
         return
       }
       const isWrite = flags.check === undefined // patch / revert 都是破坏性写；--check 只读
+      const isTTY = !!process.stdin.isTTY
       const op = flags.check !== undefined ? runPatchCheck : flags.revert !== undefined ? runRevert : runPatch
       const candidates = positional[1] ? null : detectBinaries()
       const plan = resolveSelectionPlan({
         explicit: positional[1],
         candidates: candidates || [],
         isWrite,
-        isTTY: !!process.stdin.isTTY,
+        isTTY,
         all: flags.all !== undefined,
       })
 
@@ -526,7 +527,7 @@ export async function runCc(args) {
         // direct 破坏性写（显式 bin / 单候选 / --all）：TTY 下弹一次 confirm（除非 --yes）；非 TTY 直接放行。
         // interactive 已在 runInteractiveSelect 内确认过；batch 是只读，均无需再确认。
         if (isWrite && plan.mode === 'direct') {
-          const ok = await confirmDirectWrite({ targets, op: flags.revert !== undefined ? 'revert' : 'patch', isTTY: !!process.stdin.isTTY, assumeYes: flags.yes !== undefined })
+          const ok = await confirmDirectWrite({ targets, op: flags.revert !== undefined ? 'revert' : 'patch', isTTY, assumeYes: flags.yes !== undefined })
           if (!ok) { process.exitCode = 1; return }
         }
       }
