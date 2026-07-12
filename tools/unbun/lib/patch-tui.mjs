@@ -16,7 +16,21 @@
 //   - 显式 `<bin>` / 单候选 → direct（破坏性写同样经 confirmDirectWrite 二次确认，规则同上）。
 
 import { isCancel, multiselect, confirm, cancel, note } from '@clack/prompts'
-import { quickProbe } from './patch-binary.mjs'
+import { quickProbe, FEATURES } from './patch-binary.mjs'
+
+// selectFeaturesInteractive — 裸 `cc patch`（未给特性）时的引导入口：弹 multiselect 让用户选要施加的特性。
+//   返回选中的特性名数组（顺序无关，调用方再规范化）；取消（Esc/Ctrl-C）→ null；空选 → []。
+export async function selectFeaturesInteractive({ op } = {}) {
+  const actionZh = op === 'revert' ? '还原' : op === 'check' ? '检查' : '打补丁'
+  const picked = await multiselect({
+    message: `选择要${actionZh}的特性（空格勾选，回车确认）：`,
+    options: Object.entries(FEATURES).map(([k, f]) => ({ value: k, label: k, hint: f.label })),
+    required: false,
+  })
+  if (isCancel(picked)) { cancel('已取消。'); return null }
+  if (!picked.length) { note('未选择任何特性。', '跳过'); return [] }
+  return picked
+}
 
 // resolveSelectionPlan — 纯决策，无副作用。
 //   入参：{ explicit?, candidates: string[], isWrite: boolean, isTTY: boolean, all: boolean }

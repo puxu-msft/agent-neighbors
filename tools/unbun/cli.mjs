@@ -22,7 +22,7 @@ import { computeLayout, formatLayout } from './lib/layout.mjs'
 import { diffModuleSets } from './lib/diff.mjs'
 import { patchLoaderHook } from './lib/hook.mjs'
 import { runPatch, runPatchCheck, runRevert, detectBinaries, featureNames, FEATURES } from './lib/patch-binary.mjs'
-import { resolveSelectionPlan, runInteractiveSelect, confirmDirectWrite } from './lib/patch-tui.mjs'
+import { resolveSelectionPlan, runInteractiveSelect, confirmDirectWrite, selectFeaturesInteractive } from './lib/patch-tui.mjs'
 
 // 从本脚本向上找含 `.git` 的目录 → 默认产物落共享 gitignored `<repo-root>/refs/`，与 cwd 无关。
 // 回落 process.cwd()（脱离仓库运行时的 best-effort）。照旧 extract-bundle.mjs。
@@ -485,18 +485,29 @@ export async function runCc(args) {
   const bin = positional[0]
   switch (sub) {
     case 'patch': {
-      // cc patch <feature[,feature...]|all> [bin] [--check|--revert|--all|--yes]。就地改写 live 二进制。
-      // 特性可逗号分隔一次指定多个（或 `all`）。目标选择：resolveSelectionPlan 纯决策 → direct/interactive/
-      // batch/refuse；interactive 走 @clack TUI。
+      // cc patch [feature[,feature...]|all] [bin] [--check|--revert|--all|--yes]。就地改写 live 二进制。
+      // 特性可逗号分隔一次多个（或 `all`）。**裸 `cc patch`（未给特性）+ TTY → 弹特性多选菜单**（引导式），
+      // 非 TTY 才回退 usage。目标选择：resolveSelectionPlan 纯决策 → direct/interactive/batch/refuse。
+      const isTTY = !!process.stdin.isTTY
+      const isWrite = flags.check === undefined // patch / revert 都是破坏性写；--check 只读
+      const opKind = flags.check !== undefined ? 'check' : flags.revert !== undefined ? 'revert' : 'patch'
       const featureArg = positional[0]
-      const requested = featureArg === 'all'
-        ? featureNames()
-        : (featureArg || '').split(',').map((s) => s.trim()).filter(Boolean)
+      let requested
+      if (!featureArg && isTTY) {
+        // 引导式：未给特性且可交互 → 弹特性多选菜单。
+        requested = await selectFeaturesInteractive({ op: opKind })
+        if (requested === null) { process.exitCode = 1; return } // 取消
+        if (!requested.length) return // 未选
+      } else {
+        requested = featureArg === 'all'
+          ? featureNames()
+          : (featureArg || '').split(',').map((s) => s.trim()).filter(Boolean)
+      }
       const bad = requested.filter((f) => !FEATURES[f])
       if (!requested.length || bad.length) {
         if (bad.length) console.error(`未知特性：${bad.join(', ')}`)
-        console.error(`usage: unbun cc patch <${featureNames().join('|')}|all>[,...] [bin] [--check|--revert|--all|--yes]`)
-        console.error(`  多特性示例：unbun cc patch channels,agent-model`)
+        console.error(`usage: unbun cc patch [${featureNames().join('|')}|all][,...] [bin] [--check|--revert|--all|--yes]`)
+        console.error(`  裸 \`cc patch\`（TTY）会弹特性多选菜单；也可显式：unbun cc patch channels,agent-model`)
         process.exitCode = 1
         return
       }
@@ -505,8 +516,6 @@ export async function runCc(args) {
       const canonical = featureNames().filter((f) => requested.includes(f))
       const features = flags.revert !== undefined ? [...canonical].reverse() : canonical
 
-      const isWrite = flags.check === undefined // patch / revert 都是破坏性写；--check 只读
-      const isTTY = !!process.stdin.isTTY
       const op = flags.check !== undefined ? runPatchCheck : flags.revert !== undefined ? runRevert : runPatch
       const candidates = positional[1] ? null : detectBinaries()
       const plan = resolveSelectionPlan({
