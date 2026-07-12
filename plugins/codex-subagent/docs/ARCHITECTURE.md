@@ -12,7 +12,7 @@
 - **`codex app-server` 子进程 = 共享 plumbing。** 首次 `ll_start` lazy spawn,扛过 `ll_stop`(`closeThread` 是本地 detach),仅 teardown 回收。以 `detached`(自己的进程组)启动,`kill(-pid)` 整组回收(连孙进程)。
 - **一个 handle 的 thread = task-scoped。** `ll_start` 开、`ll_stop` 关;`MAX_HANDLES`(默认 1024)并发。`spawn` 的 after-completion 优雅回收在完成后自动释放槽位(§5)。
 
-## 3. 十个工具 + 三张委派面
+## 3. 十一个工具 + 三张委派面
 
 **工具**([`mcp/tools.mjs`](../mcp/tools.mjs))驱动 [`manager.mjs`](../mcp/manager.mjs) → [`handle.mjs`](../mcp/handle.mjs) → codex core([`codex/session.mjs`](../codex/session.mjs) → `connection.mjs` → `transport.mjs`,spawn 的 JSONL stdio 客户端)。
 
@@ -22,12 +22,12 @@
 | `ll_send` | 注入文本:idle→`turn/start`,running→mid-turn `turn/steer`。**给运行中后台 codex 发消息 / 纠偏 = 此工具(steer)。** unknown-handle 报错指路 ll_resume(不复活)。 |
 | `ll_poll` | 抽干助手输出、token 压力、requires-action gate(结构化 schema);near-cap / stale / dropped 通知。**PULL 基线**;对蒸馏 turn 也持续喂入 ring(可 peek 原始输出)。 |
 | `ll_answer` | 结构化应答一个 held gate(approve/decline + user-input 逐问答案)。gate-yield 下由 Claude/用户主答(§5)。 |
-| `ll_interrupt` | 取消活跃 turn,不拆线程。打在飞蒸馏 turn 时定型 partial 快照 + 复位 distillTurn(await 不卡 running)。 |
+| `ll_interrupt` | 取消活跃 turn,不拆线程。打在任意在飞 turn 时定型 partial 快照 + 复位 backgroundTurn(await 不卡 running)。 |
 | `ll_stop` | 关闭该任务线程(本地 detach;app-server 存活)。清 spawn 的 death timer / 私有监听器。 |
 | `ll_list` | 枚举 handle(id、thread_id、gate-first 状态、turn 年龄、open gates、空闲时长)——观测 + driver abort 后找回孤儿 handle。 |
 | `ll_resume` | 按 `thread_id` **或** `label`(可选 `owner_sid`)重挂持久线程为新 handle。回收后仍可(§5 reap-persist)。见 §5。 |
 | `spawn` | **纯异步 spawn**:发起一个蒸馏 turn,**立即返回 handle**(永不阻塞、不返回 text)。撞 gate 让权给你(绝不 auto-decline)。结果经**完成帧 push** 或 `await` 收取。`{handle}` 参数在**空闲** handle 上跑蒸馏续期(busy→立即报错)。`keep_alive`→until-stop 保活,否则 after-completion 完成即优雅回收。(旧名 `codex_delegate`,旧「阻塞一次性」语义已删。) |
-| `await` | **TaskOutput 对等**:阻塞至多 `attach_timeout_ms` 收取一个 spawn 句柄的在飞蒸馏 turn 结果。**idle 即返**(有快照返快照、无快照返 `{status:idle}`),只在有在飞蒸馏 turn 时才阻塞;撞 pinned gate 返 `{status:gated}`(让权)。谓词键 `distillTurn`(绝不阻塞 raw turn)。 |
+| `await` | **TaskOutput 对等**:阻塞至多 `attach_timeout_ms` 收取一个 handle 在飞 turn 的**蒸馏结论**。**对任意在飞 turn 有效(不限 spawn)、会阻塞 raw turn**(泛化认 `activeTurnId`)。**idle 即返**(有快照返快照、无快照返 `{status:idle}`);撞 pinned gate 返 `{status:gated}`(让权)。要按类别深挖过程事件用 `ll_poll(categories)`。 |
 
 **三张 additive 委派面**(同一后端按需选面):
 1. **交互式直驱**(默认):主会话逐轮 `ll_send`/`ll_poll`,mid-flight steer、结构化答 gate。脏输出进主上下文。
@@ -69,12 +69,12 @@
 - **无孤儿拆除:** app-server `detached` 进程组 + `kill(-pid)` 整组回收(含孙进程);`_exit-on-disconnect`(stdin end/close/error + transport onclose)+ SIGTERM/SIGINT/beforeExit 三重兜底;SIGKILL 窗口靠 `${CLAUDE_PLUGIN_DATA}/app-server-<sid>.pid` + SessionStart `sweep-orphans`(host 死 + `/proc` 验明是 codex → 组杀)。**POSIX 默认姿态:** `kill(-pid)` 组语义仅 POSIX;非 Linux 主机上 sweep 的 `/proc` 验返回 false → 组杀退化为直杀(Windows 支持为 demand-driven backlog,见 [BACKLOG A-4](BACKLOG.md))。
 - **死连接:** transport 不拒 post-death 调用,故 manager 同步置 `connectionDead` 标志 + 每个发 RPC 工具边界 `_live()` 守卫;新 `ll_start` 重开。
 - **无 auth precheck(有意为之):** spawn app-server 前**不** precheck `codex login`。配置 codex(登录 / `CODEX_HOME` / `model_provider` / endpoint / API key)是使用者在插件外的职责,插件从不探测或设门。`codex login status` 是误导性信号——它只反映默认 openai/chatgpt 凭据是否在 `auth.json`,与配好的 `model_provider` endpoint 能否用**正交**(对纯 `env_key` 的自定义 provider 假失败、对挂掉的 endpoint 假通过)。权威错误只能来自 codex 自己发第一个真请求时(那才绑在真实 endpoint 上);请求发不出去自然就是失败。spawn 出来但 wedged 的 app-server 由 transport 的 initialize 超时兜住,故去掉预检不会挂起 boot。(此为对 review-P6 预检的有意反转,理由见 [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) 的 dated 注解。)
-- **stale-handle 看门狗:** manager 跑一个 `unref()`'d 的定时 interval(`CODEX_WATCHDOG_INTERVAL_MS`,内部旋钮;`connectionDead` 时跳过),驱动每 handle 的策略——**gated-pinned → 全豁免**(gate-yield,见下,绝不 kill 等 gate 的 job);running + 无人照看 + **长** turn → interrupt(runaway/wedged 上界,**除非在飞蒸馏 turn 或 gated-pinned**);running + 无人照看 + 短 turn→只 notice(健康 turn 自完成,不丢 billed 成果);running + **有人照看** + 长 turn→只 `turn-stalled` 提示。**liveness = 任何工具交互**(poll/send/answer/interrupt,非仅 poll,故只 steer 的活跃 driver 不被误 reap)。interrupt **有界**(2s 竞态,死 transport 不能挂住它)且**仅成功才 debounce**。**SEAM-5:** tier-2 runaway 豁免从旧的 `keepAlive` 单 flag **改绑 `distillTurn`(在飞蒸馏)∪ `gatedPinned`**——`keep_alive` 现在只管 idle-reap,一个 `keep_alive` 句柄跑长的无人照看**原始** turn 不再豁免(无人照看的失控 raw 本就该被兜底 interrupt)。`STALE_HANDLE_MS`/`TURN_STALLED_MS` 是 userConfig,interval 保持内部。
+- **stale-handle 看门狗:** manager 跑一个 `unref()`'d 的定时 interval(`CODEX_WATCHDOG_INTERVAL_MS`,内部旋钮;`connectionDead` 时跳过),驱动每 handle 的策略——**gated-pinned → 全豁免**(gate-yield,见下,绝不 kill 等 gate 的 job);running + 无人照看 + **长** turn → interrupt(runaway/wedged 上界,**除非在飞蒸馏 turn 或 gated-pinned**);running + 无人照看 + 短 turn→只 notice(健康 turn 自完成,不丢 billed 成果);running + **有人照看** + 长 turn→只 `turn-stalled` 提示。**liveness = 任何工具交互**(poll/send/answer/interrupt,非仅 poll,故只 steer 的活跃 driver 不被误 reap)。interrupt **有界**(2s 竞态,死 transport 不能挂住它)且**仅成功才 debounce**。**SEAM-5:** tier-2 runaway 豁免从旧的 `keepAlive` 单 flag **改绑 `backgroundTurn`(在飞后台 turn)∪ `gatedPinned`**——`keep_alive` 现在只管 idle-reap,一个 `keep_alive` 句柄跑长的无人照看**原始** turn 不再豁免(无人照看的失控 raw 本就该被兜底 interrupt)。`STALE_HANDLE_MS`/`TURN_STALLED_MS` 是 userConfig,interval 保持内部。
 - **gate 让权(gate-yield,绝不 auto-decline):** 任何 turn 撞 gate → handle **pin**(`session.pinGate` 取消该 gate 的 self-default 计时器,永不自动 decline)+ `openGate`/`gatedPinned` 置位 + push gate 帧。**删除了**旧的看门狗 tier-1「无人照看 gate → reject+interrupt」gate-kill 与 `rejectOpenGates` 方法(零调用者)。Claude/用户经 `ll_answer` 主答;`await` 遇 pinned gate 返 `{status:gated}`。唯一「自主不抬 gate」= codex 原生 `approval_policy:"never"`(用户预授权、直穿)。answer 后清 `openGate`/`gatedPinned`。(真机 standing follow-up:codex app-server 是否对久未答 gate 有 native self-default,见 [BACKLOG §C](BACKLOG.md)。)
 - **spawn 异步生命周期 + 优雅回收:** `spawn` 注入后**立即返回**,挂一个**私有 turn-scoped one-shot** `TURN_COMPLETED` 监听器(完成即 push 完成帧 + 清 death timer + 自解绑)与一个 `timeout_ms` death-backstop timer(app-server 死则 2s 有界 interrupt + 推 timeout 帧;三源帧按 (handle,turnId) 去重)。**`reapMode`**(`after-completion`|`until-stop`)决定回收:
   - `after-completion`(默认非 keep_alive spawn):蒸馏 turn 完成后进 reap-eligible,**独立于 `IDLE_REAP`**(否则默认配置永不回收、只剩 1024 硬保险);触发=被 `await` 收取定型快照一次(置 `collected`)**或**过 `IDLE_STALE_MS` 宽限。回收前对**未收取**的句柄把 `lastFinalizedSnapshot` **落 durable registry**(按 thread_id,`ThreadRegistry.upsertSnapshot`)——`ll_resume(thread_id)` / 专门读取仍拿回蒸馏形态,不必重跑。
   - `until-stop`(`keep_alive:true`):留活迭代/交互 debug,只受 `IDLE_REAP`(默认关)与 1024 硬上界约束,不被完成即回收。
-  - **`ll_interrupt` 打在飞蒸馏 turn:** 定型 partial 快照 + 复位 `distillTurn` + stamp `completedAt`,`await` 不再卡 `running`。
+  - **`ll_interrupt` 打在任意在飞 turn:** 定型 partial 快照 + 复位 `backgroundTurn` + stamp `completedAt`,`await` 不再卡 `running`。
 - **durable label→thread registry:** `ll_resume(label)` 按 caller 自定 label 重挂,免记 thread_id,跨 app-server 重启 / 跨会话续命。
   - **per-sid 文件:** 每会话只写自己的 `${CLAUDE_PLUGIN_DATA}/codex-thread-registry-<sid>.json`(内存 Map 权威 + 整表 temp+rename 原子写)→ 零跨进程写竞争、无锁、免 stranding。
   - **解析:** 只给 label → 先查本 sid,未命中扫所有 `codex-thread-registry-*.json`(过 age-cap);多个**不同** thread_id 命中 → 报歧义错(caller 用 thread_id/owner_sid 消歧),绝不静默串线程;同一 thread 多引用不算歧义。

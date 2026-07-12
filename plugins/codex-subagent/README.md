@@ -16,7 +16,7 @@ An MCP-server plugin (parallel to `intercom`) that lets a Claude session **proac
 | `ll_list` | 列出打开的 handle（id、thread_id、状态 idle/running/gated、turn 年龄、open gates、空闲时长）——找回丢失的 handle id（如 driver 子代理死掉后）以便 `ll_stop`。 |
 | `ll_resume` | 按 `thread_id` **或** `label`(caller 自定,可选 `owner_sid` 消歧）重挂一个已持久化的 codex 线程为新 handle——跨 app-server 重启 / 跨会话续长任务（恢复上下文、非在途 turn；须同一 CODEX_HOME）。durable label→thread registry 见下。 |
 | `spawn` | **纯异步 spawn**：发起蒸馏 turn、**立即返回 handle**（永不阻塞、不返回 text），结果经完成帧 push 或 `await` 收取。撞 gate 让权回你 `ll_answer`（绝不 auto-decline）。`{handle}` 在空闲句柄上跑蒸馏续期；`keep_alive` 保活，否则完成即优雅回收。（历史沿革：`codex_delegate` → `codex_spawn` → 现 `spawn`。） |
-| `await` | **TaskOutput 对等**：阻塞至多 `attach_timeout_ms` 收取 spawn 句柄的在飞蒸馏 turn 结果；idle 即返（有快照/`{status:idle}`），撞 pinned gate 返 `{status:gated}`。谓词键 `distillTurn`（绝不阻塞 raw turn）。 |
+| `await` | **TaskOutput 对等**：阻塞至多 `attach_timeout_ms` 收取一个 handle 在飞 turn 的**蒸馏结论**；**对任意在飞 turn 有效(不限 spawn)、会阻塞 raw(`ll_send`)turn**(泛化认 `activeTurnId`)。idle 即返（有快照/`{status:idle}`），撞 pinned gate 返 `{status:gated}`。要按类别深挖过程事件用 `ll_poll(categories)`。 |
 
 ## 三张委派面 / Three delegation faces
 
