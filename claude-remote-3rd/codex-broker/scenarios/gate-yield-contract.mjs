@@ -141,7 +141,10 @@ async function run() {
     await handle.send("cross-turn gates");
     client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_1" });
     const oldP = client.emitServerRequest(805, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "old.ts" });
-    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_2" });
+    // Build an explicit mixed-turn fixture. Session now rejects a stale started while turn 1 is
+    // active, so set the synthetic second owner directly rather than relying on an impossible wire overwrite.
+    session.activeTurnId = "turn_2";
+    handle.registerTurn("turn_2");
     const newP = client.emitServerRequest(806, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "new.ts" });
     session._rejectGatesForTurn("turn_1", "test target close");
     check("cross-turn close removes only target owner in both layers", session.gates.size === 1 && handle.gates.size === 1 && handle.gatedPinned === true);
@@ -157,7 +160,7 @@ async function run() {
     const { client, handle, pushed } = await makeHandleRig(clock);
     handle.backgroundTurn = true;
     await handle.send("go");
-    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "t1" } });
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "t1", turn: { id: "t1" } });
     const gateP = client.emitServerRequest(200, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "src/a.ts" });
     check("AC11a gate is surfaced as openGate (not declined)", handle.openGate && handle.openGate.action === "approval");
     check("AC11a a gate push frame is emitted (surface, not swallowed)", pushed.some((p) => p.reason === "gate"));
@@ -186,7 +189,7 @@ async function run() {
     const clock = { t: 1_000_000 };
     const { client, handle } = await makeHandleRig(clock);
     await handle.send("raw work"); // RAW turn — backgroundTurn stays FALSE
-    client.emitNotification(NOTIFY.TURN_STARTED, { turn: { id: "turn_raw" } });
+    client.emitNotification(NOTIFY.TURN_STARTED, { turnId: "turn_raw", turn: { id: "turn_raw" } });
     void client.emitServerRequest(700, SERVER_REQUEST.FILE_CHANGE_APPROVAL, { path: "r.ts" });
     check("反证 precondition: raw gated turn (backgroundTurn false, gatedPinned true)", handle.backgroundTurn === false && handle.gatedPinned === true);
     clock.t += 10_000; // unattended + turnLong under WD (stale 1000, stalled 2000)
@@ -199,7 +202,7 @@ async function run() {
   {
     const { mgr, h, handle, emit, gate } = await makeMgrRig();
     await handle.send("do a thing");
-    emit(NOTIFY.TURN_STARTED, { turn: { id: "t2" } });
+    emit(NOTIFY.TURN_STARTED, { turnId: "turn_x", turn: { id: "turn_x" } });
     gate(300);
     const gatedId = handle.openGate?.gate_id;
     const r1 = await mgr.await(h, 5000);
@@ -209,7 +212,7 @@ async function run() {
     check("AC11b ll_answer(approve) resolves the gate", ans.ok === true);
     check("AC11b answering clears openGate/gatedPinned", handle.openGate == null && handle.gatedPinned === false);
     emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "resumed-and-done" } });
-    emit(NOTIFY.TURN_COMPLETED, { turn: { id: "t2" } });
+    emit(NOTIFY.TURN_COMPLETED, { turnId: "turn_x", turn: { id: "turn_x" } });
     const r2 = await mgr.await(h, 5000);
     check("AC11b after answer the distilled turn completes; await returns completed", r2.status === "completed" && r2.text === "resumed-and-done");
     await mgr.stop(h);
@@ -232,9 +235,9 @@ async function run() {
   {
     const { mgr, h, handle, emit } = await makeMgrRig();
     await handle.send("autonomous");
-    emit(NOTIFY.TURN_STARTED, { turn: { id: "t4" } });
+    emit(NOTIFY.TURN_STARTED, { turnId: "turn_x", turn: { id: "turn_x" } });
     emit(NOTIFY.ITEM_COMPLETED, { item: { type: "agentMessage", text: "no-gate-needed" } });
-    emit(NOTIFY.TURN_COMPLETED, { turn: { id: "t4" } });
+    emit(NOTIFY.TURN_COMPLETED, { turnId: "turn_x", turn: { id: "turn_x" } });
     check("AC11d no gate raised -> no openGate, turn completed", handle.openGate == null);
     const r = await mgr.await(h, 5000);
     check("AC11d await returns completed (pass-through)", r.status === "completed" && r.text === "no-gate-needed");

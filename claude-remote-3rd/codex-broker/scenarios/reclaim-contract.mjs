@@ -226,6 +226,29 @@ async function run() {
     await mgr.stop(r.handle);
   }
 
+  // ---- late old TURN_STARTED cannot roll session ownership back from current turn ------------
+  {
+    const { mgr, emitFor } = makeMgr();
+    const r = await mgr.spawn({ prompt: "started-old", keep_alive: true });
+    const handle = mgr.handles.get(r.handle);
+    const emit = emitFor(handle);
+    const turnOneId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: turnOneId });
+    await mgr._spawnDeathBackstop(r.handle, turnOneId, r.thread_id);
+    await mgr.spawn({ handle: r.handle, prompt: "started-current" });
+    const turnTwoId = handle.session.activeTurnId;
+    emit(NOTIFY.TURN_STARTED, { turnId: turnTwoId });
+    emit(...agentMessage("turn-two-after-late-start"));
+    check("late started precondition: session and handle own turn 2", turnTwoId !== turnOneId && handle.session.activeTurnId === turnTwoId && handle.liveAccumulator.from_turn === turnTwoId);
+    emit(NOTIFY.TURN_STARTED, { turnId: turnOneId });
+    check("late old TURN_STARTED cannot roll session active turn backward", handle.session.activeTurnId === turnTwoId);
+    check("late old TURN_STARTED leaves handle owner on turn 2", handle.liveAccumulator.from_turn === turnTwoId && handle.liveAccumulator.messages.join("") === "turn-two-after-late-start");
+    emit(...turnCompleted(turnTwoId));
+    const turnTwoTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnTwoId);
+    check("turn 2 completes normally after late old TURN_STARTED", turnTwoTerminals.length === 1 && turnTwoTerminals[0].text === "turn-two-after-late-start");
+    await mgr.stop(r.handle);
+  }
+
   // ---- polling an old completion cannot undo collection of the latest pushed completion ------
   {
     const { mgr, emitFor } = makeMgr();

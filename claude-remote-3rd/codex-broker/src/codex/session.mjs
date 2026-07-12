@@ -297,7 +297,9 @@ export class CodexSession {
     const event = normalizeNotification(message);
     if (!event) return;
     if (event.kind === EVENT.TURN_STARTED && event.turnId) {
-      this.activeTurnId = event.turnId;
+      // inject() eagerly owns the returned turn id. A late started notification for an older turn
+      // must not roll an already-different active turn backward; matching/idle starts are idempotent.
+      if (this.activeTurnId == null || this.activeTurnId === event.turnId) this.activeTurnId = event.turnId;
     } else if (event.kind === EVENT.TURN_COMPLETED) {
       if (!event.turnId || event.turnId === this.activeTurnId) {
         this.activeTurnId = null;

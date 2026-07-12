@@ -310,6 +310,7 @@ export class McpCodexHandle {
    * race is registered on the handle so stop()/teardown resolves it to "running".
    */
   raceTurnCompletion(ms) {
+    const expectedTurnId = this.session.activeTurnId;
     return new Promise((resolve) => {
       let settled = false;
       let timer = null;
@@ -330,14 +331,15 @@ export class McpCodexHandle {
       // on resolve (completion/gate/timeout) and by stop(). (Contrast the unref'd
       // watchdog-interrupt timer, a background safety race.)
       unsub = this.session.onEvent((e) => {
-        if (e.kind === EVENT.TURN_COMPLETED) finish("completed");
-        else if (this.openGate) finish("gated");
+        if (e.kind === EVENT.TURN_COMPLETED && (e.turnId == null || e.turnId === expectedTurnId)) finish("completed");
+        else if (this.openGate && this.gates.get(this.openGate.gate_id)?.turnId === expectedTurnId) finish("gated");
       });
       this._distillRaces.add(race);
-      // 防丢边(spec §5.2):只认 activeTurnId==null,绝不加 `|| lastFinalizedSnapshot`(跨 turn 存活会误返陈旧结论,M1)
-      if (this.session.activeTurnId == null) { finish("completed"); return; }
-      // If a gate is ALREADY pinned when we start racing, yield immediately.
-      if (this.openGate) finish("gated");
+      // Miss-edge recheck is bound to the same expected turn: null or a different active id means
+      // our target ended; a stale lifecycle for another turn cannot satisfy this race.
+      if (this.session.activeTurnId == null || this.session.activeTurnId !== expectedTurnId) { finish("completed"); return; }
+      // If the expected turn's gate is ALREADY pinned when we start racing, yield immediately.
+      if (this.openGate && this.gates.get(this.openGate.gate_id)?.turnId === expectedTurnId) finish("gated");
     });
   }
 

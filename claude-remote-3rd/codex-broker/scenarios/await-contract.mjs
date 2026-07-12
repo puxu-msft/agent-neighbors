@@ -145,6 +145,33 @@ async function run() {
     await mgr.stop(h);
   }
 
+  // ---- stale old completion cannot satisfy the current turn's private await race -------------
+  {
+    const { mgr, h, handle, emit } = await makeMgrHandle();
+    // Turn 1 owns a timeout terminal, then turn 2 starts with a distinct partial result.
+    emit(...turnStarted("stale-t1"));
+    emit(...agentMessage("old-result"));
+    handle.emitTerminalCompletion("stale-t1", { status: "timeout", text: "old-result", tokens: null, errors: [] });
+    handle.session.activeTurnId = null; // timeout/interrupt made the session idle before continuation
+    await handle.send("current turn");
+    const turnTwoId = handle.session.activeTurnId;
+    emit(...turnStarted(turnTwoId));
+    emit(...agentMessage("current-result"));
+    const p = mgr.await(h, 5000);
+    let settled = false;
+    p.then(() => { settled = true; });
+    await settle(0);
+
+    emit(...turnCompleted("stale-t1"));
+    await settle(0);
+    check("stale await precondition: old completion traversed while turn 2 remains active", handle.session.activeTurnId === turnTwoId && handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnTwoId).length === 0);
+    check("stale old completion does not resolve current await race", settled === false);
+    emit(...turnCompleted(turnTwoId));
+    const r = await p;
+    check("only real current completion resolves await with current snapshot", r.status === "completed" && r.from_turn === turnTwoId && r.text === "current-result");
+    await mgr.stop(h);
+  }
+
   // ---- AC2: in-flight turn does NOT complete within window -> running --------
   {
     const { mgr, h, handle, emit } = await makeMgrHandle();
