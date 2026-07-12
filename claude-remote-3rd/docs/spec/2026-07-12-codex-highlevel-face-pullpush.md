@@ -232,7 +232,7 @@ send({handle, interrupt:true})              → 打断(ll_interrupt)
 2. **累积器判据 + 位置**:现状喂累积器在 `handle.mjs:359-364` 键 `event.kind===EVENT.MESSAGE`。改为**按 `category==="text"` 累积**,且必须仍**位于 ingest gate(~378-380)之前**(否则 text 被 ingest 过滤时结论快照空)。当前该块确在 gate 前,保持位置、只改判据。
 3. **跨层 seq 去重 seam**:completion 帧由 `_pushCompletion`(manager 层,manager.mjs:786)push,而 `pushedFullSeqs` 是 handle 层按 ring `this.seq` 记(handle.mjs:387)。实施须让「completion 写 ring 分配 seq」与「push 该帧」在同一路径把该 seq 记进 `pushedFullSeqs`——plan 写死:哪个 seq、谁记、何时记(别只散文提)。
 4. **消费者「读两处」契约**:codex 打 tag 时交付落 `message` 流、`completion` 帧可能空。呈现层(§4.6)同时给 `<message>` 与 `<completion>` 块已缓解,但 plan 须在工具描述/呈现契约明确「交付可能落 message 或 completion,读一处不够」——避免只读 completion 的朴素消费者误判「codex 无产出」(现状 tools.mjs:282 有 `(codex produced no assistant message)` 话术,需相应调整)。
-5. **持久快照语义 = text 结论,不含 message 交付**:reap-persist(manager.mjs:402)落盘 text 累积器。codex 打 tag 时 message 交付**不落盘**,resume 读回持久结论会读到空。当前 `getSnapshot` 未接入工具输出面故低影响;plan/backlog 记一笔:持久快照 = text 收尾产物,message 交付不进持久快照。
+5. **删除 reap-persist 持久快照(用户裁决)**:`getSnapshot`(manager.mjs:209)**从无调用者**、写入端只在 reap 落盘,是「为省一次 resume 而预存、却从未接线、还只存 text 不全」的冗余机制。而 `ll_resume` 恢复的是 codex thread 完整对话 rollout(含此前所有 assistant 输出),**能从上下文还原结论、且更全(含 message 交付)**——「事后拿回结论」的正路是 `resume + 问`,不是读持久快照。故**删除**:`upsertSnapshot`(manager.mjs:193)/`getSnapshot`(:209)定义、reap 时的落盘(:402)、`_backgroundSnapshot`(:766)与 `_spawnTurnId`(:749)provenance 机制。删除面内聚、无外部依赖(getSnapshot 无调用者)。§10.5 原「快照=text 结论、message 不落盘」的纠结随之消失(根本不留快照)。
 
 ## 11. 测试策略
 
