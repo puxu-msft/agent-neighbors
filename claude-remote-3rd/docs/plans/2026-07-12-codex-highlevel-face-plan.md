@@ -29,6 +29,25 @@
 
 ---
 
+## ⚠️ Plan-review 修订原则(Claude 技术评审 3 BLOCKER + 4 MAJOR,实施必守)
+
+评审揪出两类真缺陷,以下原则贯穿所有 Phase:
+
+**A. 破坏性改动 + 其打红的 legacy 测试,必须并入同一 Phase(消除跨阶段红)。** 「每 Phase 收尾 test-selfcheck 全绿」是硬门。故:
+- **Phase 1**(categoryFor 分流:无 tag agentMessage 从 message→text): legacy 测试里所有**裸 `agentMessage`(无 sentinel)后断言 poll 拿到 message** 的用例会红。**Phase 1 必须用 `grep -a "agentMessage" scenarios/*.mjs` 全量 triage(现有 12+ 处)**,把这些用例的入参改带 sentinel(要断言 message)或改断言 text。已知 wired 面:`mcp-handle-contract.mjs:81-85`(Tier 15)、`ring-filter-contract.mjs:31-34`、`reclaim-contract`/`spawn-*` 里的裸 agentMessage。**`mcp-handle-contract.mjs` 之前 plan 全程漏列,Phase 1 起纳入。**
+- **Phase 2**(删 pushFilter/_filterAllows): `spawn-async-contract.mjs:154-176`(AC16,wired,断言 push_filter all/gated-only)会红。Phase 2 必须并入 spawn-async-contract 的 push_filter 断言迁移(改为 message 恒推/text 由 categories),不能拖到 Phase 8。且 `manager.spawn:740` 的 `push_filter:"gated-only"` 传参需在 Phase 2 一并处理(否则参数悬空)。
+- **Phase 3**(删 manager.await 的 collected=true): `await-contract.mjs:79/142`(Tier 24,wired,断言 await 后 collected===true)、`reclaim-contract.mjs:105-106`(wired)会红。**Phase 3 必须并入 await-contract + reclaim-contract 的 collected 断言迁移**(改为「completion 被 poll 收取后 collected」),不能拖到 Phase 4/5。
+- **Phase 3+4 合并处理 reclaim-contract**: reclaim-contract 对 persist 的依赖(`:94-95/109/169/174` AC12/AC12b + getSnapshot(threadId).text)与 collected 迁移强耦合,Phase 3(collected)与 Phase 4(删 persist)的 reclaim-contract 改动一起做,避免各留红。
+
+**B. 三条契约接线 step 必须显式补(之前 plan 只散文提):**
+- **B3 — `CATEGORY.COMPLETION` 加进 `FORCED`(handle.mjs:34)**: 现 `FORCED = {MESSAGE, ERROR, GATE}`、`CONSUME_ALWAYS = FORCED + LIFECYCLE`,**都不含 COMPLETION**。不加则 subagent `poll()`(空 requested)被出口门 `_consumeAllows`(:459)跳过 completion → BLOCKER-2 能力真空复活。**Phase 3 必须有一条 step:`FORCED` 或 `CONSUME_ALWAYS` 加入 `CATEGORY.COMPLETION`**(completion 是「模型的答案」,与 message 同属 forced-core);`CATEGORY.TEXT` 明确**不**加(默认关、opt-in)。
+- **M1 — handle 层 completion push seam**: 现 push 出口只有 `pushFn=_pushNudge`(formatNudge)、`bodyFn=_pushBody`(formatBody),**无 formatCompletion 通道**(富格式 status/tokens/errors 由 manager `_pushCompletion`→`formatCompletion` :786/926 渲染,manager 层)。completion 生成下沉到 handle._onEvent 后,**须新增 `completionFn` seam**(manager 注入,渲染 formatCompletion 式富帧),否则用 bodyFn 推会丢 status/tokens/errors。Phase 3 补此 seam。
+- **M2 — 跨层 completion seq 去重(spec §10.4 契约#3)**: completion「写 ring 分配 seq」与「push 该帧」须在**同一路径**把该 seq 记入 `pushedFullSeqs`(handle.mjs:98/102/425/498),否则内联 driver 既 push 又 poll 重复呈现 completion。Phase 3 明确:哪个 seq、谁记、何时记。
+
+**C. 内部 poll 方法签名(m2)**: Phase 5「ll_poll 去 categories」指**工具 param**去掉;**内部 `handle.poll(requested)` 仍接受 requested**(由 recv_mode 的 handle categories 态注入),否则 `ring-filter-contract` 等直调 `handle.poll(["reasoning"])` 的回归面全断。plan 明确:工具面去参、内部方法保留。
+
+> 下面各 Phase 段已按上述原则补充关键 step;实施者务必先读本节。
+
 ## Phase 划分(依赖顺序,每 Phase 独立可测)
 
 - **Phase 1 — events.mjs:message/text 分流 + completion 类别**。`agentMessage` 按 sentinel 分流 `message`(带)/`text`(不带);新增 `CATEGORY.TEXT`/`CATEGORY.COMPLETION`;`categoryFor` 去 MESSAGE 硬编码、按分流后类别。纯归一化层,单元可测。
@@ -84,7 +103,7 @@ console.log("message-text-split-contract: OK");
   - 从 `handle.mjs` 剪切 `CLAUDE_SENTINEL`/`hasSentinel`(:711-712)到 `events.mjs`(靠近 `categoryFor`),`export`。
   - `categoryFor` 的 `case EVENT.MESSAGE`(:213-214)改:`return hasSentinel(event.text) ? CATEGORY.MESSAGE : CATEGORY.TEXT;`
 - [ ] **Step 4:实现 — handle.mjs re-export**:`import { hasSentinel, CLAUDE_SENTINEL } from "../codex/events.mjs";` + `export { hasSentinel, CLAUDE_SENTINEL };`(保 scenario 导入不破)。`_filterAllows`(:410)仍用 hasSentinel(本 Phase 不删,Phase 2 删)。
-- [ ] **Step 5:迁移旧断言** — `events-category-contract.mjs:55-57` 裸 `"hi"→message` 改为带 sentinel(`text: \`${CLAUDE_SENTINEL} hi\``,导入 CLAUDE_SENTINEL);再加一条裸 `"hi"→text` 覆盖新分流。
+- [ ] **Step 5:迁移旧断言(⚠️ 见修订原则 A — 全量 triage,非只 :55)** — **先 `grep -a "agentMessage" scenarios/*.mjs` 全量 triage(12+ 处)**:所有裸 `agentMessage`(无 sentinel)后断言 poll 拿到 message 的用例,入参改带 `CLAUDE_SENTINEL`(要断言 message)或改断言 text。**必须纳入 `mcp-handle-contract.mjs:81-85`(Tier 15 wired,之前 plan 漏列)**、`events-category-contract.mjs:55-57`、`ring-filter-contract.mjs:31-34`。再各加一条裸→text 覆盖新分流。
 - [ ] **Step 6:跑验证通过** — `node scenarios/message-text-split-contract.mjs` + `node scenarios/events-category-contract.mjs` → 均 OK。
 - [ ] **Step 7:再生成 vendored** — `cd /home/xp/src/neighbors/plugins/codex-subagent && bun scripts/sync-core.mjs`。
 - [ ] **Step 8:全绿验证** — `cd /home/xp/src/neighbors/claude-remote-3rd/codex-broker && bun test-selfcheck.mjs`(若 message-text-split-contract 要进 test-selfcheck,接一个 Tier;push-filter-contract 应仍绿——CLAUDE_SENTINEL re-export 保住)。
@@ -107,6 +126,8 @@ console.log("message-text-split-contract: OK");
 
 **Steps(TDD):** 写 accumulator-text-contract(带 sentinel 的不进累积器 / 不带的进、结论=text 尾部;setRecvMode 切 emitPush 生效)→验证失败→改 handle.mjs→验证通过→既有 push-body/push-nudge-contract 回归(删 pushFilter 后 push 资格改判)→sync-core→test-selfcheck→提交。
 
+**⚠️ Phase 2 并入(修订原则 A):** 删 pushFilter/_filterAllows 会打红 `spawn-async-contract.mjs:154-176`(AC16 wired,push_filter all/gated-only 断言)——**必须并入本 Phase**:改这些断言为「message 恒推 / text 由 categories」;同时 `manager.spawn:740` 传的 `push_filter:"gated-only"` 参数在本 Phase 移除(否则 Phase 2~6 悬空)。回归清单加 spawn-async-contract。
+
 ---
 
 ## Phase 3 — completion 生产者唯一化 + collected 迁移
@@ -121,7 +142,13 @@ console.log("message-text-split-contract: OK");
 - **删 spawn 私有正常完成推**:`manager.spawn` listener(:766-768)删掉 `_pushCompletion` 正常调用(completion 现由 handle 通用路径产);`_spawnDeathBackstop`(:815)的 timeout `_pushCompletion` **保留**(app-server 死时兜底补帧)。`_pushCompletion`(:786)可留作 backstop 专用或并入。
 - **collected 迁移**:`collected`(handle.mjs:124)改由「completion 帧被 poll 拉出(poll 时 completion 在 fresh 集)或完整 push 送达」置 true;删 `manager.await` 的 `collected=true`(:837/850,await 语义 Phase 5 改)。`isReapEligible`(:236)`collected||grace` 语义不变、读新 collected。
 
-**Steps:** completion-per-turn-contract(raw send turn 完成→ring 有 completion 帧含 text 尾部;spawn turn 同;不双推;completion 空带 message_refs;poll 拉 completion 置 collected)→验证失败→改 handle+manager→验证通过→spawn-async/reclaim 回归→sync-core→test-selfcheck→提交。
+**⚠️ Phase 3 必补 step(修订原则 A+B,评审 B2/B3/M1/M2/M4):**
+- **B3 加 forced-core**:handle.mjs:34 `FORCED` 或 :41 `CONSUME_ALWAYS` 加入 `CATEGORY.COMPLETION`(否则 subagent poll 拉不到 completion,能力真空)。有独立断言 step:空 requested `poll()` 拉到 completion。
+- **M1 completion push seam**:manager 注入新 `completionFn`(渲染 formatCompletion 富帧 status/tokens/errors),handle 通用路径经它推(非 bodyFn,否则丢富格式)。
+- **M2 seq 去重**:completion 写 ring 分配 seq 后,若 push 同帧则把该 seq 记入 `pushedFullSeqs`(handle.mjs:98/425/498),内联 driver poll 跳过、不重复呈现。
+- **B2/M4 legacy 迁移并入本 Phase**:`await-contract.mjs:79/142`(Tier 24)、`reclaim-contract.mjs:105-106/94-95/109/169/174`(collected + persist AC12/AC12b)的 collected 断言改为「completion 被 poll 收取后 collected」;reclaim-contract 的 persist 依赖(getSnapshot)与 Phase 4 删除**一起做**(Phase 3+4 合并处理 reclaim-contract,避免各留红)。
+
+**Steps:** completion-per-turn-contract(raw send turn 完成→ring 有 completion 帧含 text 尾部;spawn turn 同;不双推;completion 空带 message_refs;空 requested poll 拉到 completion→置 collected)→验证失败→改 events(COMPLETION 类别 Phase 1 已加)/handle(通用生成+FORCED+seq 去重)/manager(completionFn seam+删 spawn 私有正常推+collected 迁移)→迁移 await-contract/reclaim-contract 断言→验证通过→spawn-async 回归→sync-core→test-selfcheck→提交。
 
 ---
 
@@ -131,7 +158,7 @@ console.log("message-text-split-contract: OK");
 
 **Files:** Modify `src/mcp/manager.mjs`(`upsertSnapshot` :193、`getSnapshot` :209、reap 落盘 :401-403、`_backgroundSnapshot` :766、`_spawnTurnId` :749)。Test:改 reclaim-contract 去掉 persist 断言。
 
-**锚点:** 删这 5 处 + registry 若有 snapshot 字段清理;`getSnapshot` 无调用者(已核实)、删除面内聚。reclaim-contract 里断言 persist 的用例改为断言「reap 后 resume 能续」(不依赖持久快照)。
+**锚点:** 删这 5 处 + registry 若有 snapshot 字段清理;`getSnapshot` 无调用者(已核实)、删除面内聚。**reclaim-contract 的 persist/getSnapshot 断言已在 Phase 3 合并处理**(修订原则 A),Phase 4 只删 manager 源的 5 处 + 确认 reclaim-contract 绿。`_spawnDeathBackstop` 定义在 manager.mjs:795(:815 是其体内 timeout `_pushCompletion` 调用)。
 
 **Steps:** 改 reclaim-contract→删 manager 5 处→跑 reclaim/spawn-async 回归绿→sync-core→test-selfcheck→提交。
 
@@ -147,7 +174,7 @@ console.log("message-text-split-contract: OK");
 - `manager.recvMode(handleId, {mode, categories, push_body})` → `handle.setRecvMode(...)`(Phase 2 的 setter)。
 - `manager.status(handleId)` → 返回单 handle 描述(复用 `handle.describe`)+ 当前 `mode`(emitPush?push:pull)+ `categories`。
 - `ll_await` 反转:manager.await 现阻塞收蒸馏结论(:823 raceTurnCompletion)→改为**阻塞等下一次状态变化**(turn started/completed/gate/connection-dead),返回新状态、不返结论。raceTurnCompletion 可复用但改「等任意状态迁移」而非「等 distilled 完成收 snapshot」。
-- `ll_poll` params 去 `categories`(读 handle 态);`ll_start`→`ll_open` 改名 + 所有 receipt/错误串。
+- `ll_poll` params 去 `categories`(读 handle 态);**但内部 `handle.poll(requested)` / `manager.poll(handleId, requested)` 方法签名保留 requested**(由 recv_mode 的 handle categories 态注入),否则 `ring-filter-contract` 等直调 `handle.poll(["reasoning"])` 的回归面全断(修订原则 C)。`ll_start`→`ll_open` 改名 + 所有 receipt/错误串。
 - tools 描述:`ll_poll`/`poll` 加 B2 警告「切 pull 会停推、影响共享此 handle 的其他角色」。
 
 **Steps:** 各新原语 contract→验证失败→实现 manager+tools→验证通过→sync-core→test-selfcheck→提交。
