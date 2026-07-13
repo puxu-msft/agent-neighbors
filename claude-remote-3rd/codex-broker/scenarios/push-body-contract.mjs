@@ -50,14 +50,27 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
   const f = frames.find(x=>x.method===CH && /truncated/i.test(x.params?.content??""));
   check("a body over pushBodyMax is truncated with a poll hint", !!f && !/ABCDEF/.test(f.params.content));
 }
-// review/compact NON-agentMessage item does NOT trigger a body push
+// A compaction lifecycle event uses the unified event seam, not the message/text body seam.
 {
   const { manager, frames } = await makeOracle();
   const { client } = await makeHandle(manager);
   client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
   client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"contextCompaction" } });
   await settle();
-  check("a non-agentMessage item (compaction) triggers NO body push", !frames.some(f=>f.method===CH));
+  check("a compaction event triggers no message/text body frame", !frames.some(f=>/<(?:message|text)\b/.test(f.params?.content??"")));
+}
+// PUSH_BODY_MAX is a UTF-8 byte ceiling and never cuts a multibyte code point.
+{
+  const { manager, frames } = await makeOracle();
+  const { client, handle } = await makeHandle(manager, { pushBodyMax:7 });
+  client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
+  client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:"中😀文" } });
+  await settle();
+  const f = frames.find(x=>x.method===CH && /truncated/i.test(x.params?.content??""));
+  check("UTF-8 byte truncation keeps the complete Chinese+emoji prefix", !!f && /中😀/.test(f.params.content));
+  check("UTF-8 byte truncation excludes the code point beyond the byte ceiling", !/中😀文/.test(f?.params?.content??""));
+  check("UTF-8 byte truncation never emits a replacement character", !/�/.test(f?.params?.content??""));
+  check("a UTF-8 byte-truncated body remains available in full through poll", handle.poll().some(e=>e.kind==="message" && e.text==="中😀文"));
 }
 // MAJOR-1: a fully-pushed MESSAGE is NOT re-delivered by a later poll; a truncated one IS
 {
