@@ -48,7 +48,7 @@ async function emitTwoMessages(client) {
   await settle();
 }
 
-const bodyCount = (frames) => frames.filter((frame) => frame.method === CH && /codex h1/.test(frame.params?.content ?? "")).length;
+const bodyCount = (frames) => frames.filter((frame) => frame.method === CH && /<codex handle="h1">/.test(frame.params?.content ?? "")).length;
 
 {
   const { manager, frames } = await makeOracle();

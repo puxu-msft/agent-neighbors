@@ -23,6 +23,7 @@ import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
 import { EVENT } from "../codex/events.mjs";
 import { McpCodexHandle } from "./handle.mjs";
+import { formatPresentationBody, formatPresentationCompletion, formatPresentationNudge } from "./presentation.mjs";
 
 // Capacity knobs, env-configurable so the plugin can expose them as userConfig
 // (review P4). Defaults are unchanged. Mirror MA's generous gate window so the
@@ -675,6 +676,7 @@ export class McpCodexManager {
     if (!handle) throw new Error(`unknown codex handle: ${handleId}`);
     return {
       ...handle.describe(now),
+      turn_id: handle.session.activeTurnId ?? null,
       mode: handle.emitPush ? "push" : "pull",
       categories: [...handle.categories]
     };
@@ -825,6 +827,7 @@ export class McpCodexManager {
     // stop wakeup into an unknown-handle exception. Describe the captured object directly.
     const state = {
       ...handle.describe(),
+      turn_id: turnId ?? handle.session.activeTurnId ?? null,
       mode: handle.emitPush ? "push" : "pull",
       categories: [...handle.categories]
     };
@@ -880,40 +883,24 @@ const THREAD_OPTIONS_DENYLIST = new Set(["experimentalRawEvents", "mockExperimen
 const VALID_PERSONALITIES = new Set(["none", "friendly", "pragmatic"]);
 
 /**
- * Render a push payload into a compact one-line wake-nudge (P-D) — the WHOLE point is
- * it carries NO codex body: just enough (handle + reason [+ gate/action]) to tell the
- * driver to `ll_poll`, where the structured payload still lands once. Two shapes:
- *   - gate:            `[codex nudge] handle=<h> reason=gate gate=<g> (<action>) — ll_poll it`
- *   - turn-completed:  `[codex nudge] handle=<h> reason=turn-completed — ll_poll for the result`
+ * Render a body-free wake nudge (P-D) in the same attributed block grammar used by
+ * rich push and poll. Gate nudges use `<gate delivery="nudge">`; terminal nudges use
+ * `<completion delivery="nudge">`. Both tell the driver to `ll_poll` for the full frame.
  */
 export function formatNudge(payload = {}) {
-  const { handle, reason, gate_id, action_type } = payload;
-  if (reason === "gate") {
-    const at = action_type ? ` (${action_type})` : "";
-    return `[codex nudge] handle=${handle} reason=gate gate=${gate_id}${at} — ll_poll it`;
-  }
-  return `[codex nudge] handle=${handle} reason=${reason} — ll_poll for the result`;
+  return formatPresentationNudge(payload);
 }
 
 export function formatBody(payload = {}) {
-  const { handle, text, truncated } = payload;
-  const hint = truncated ? "\n…(truncated, ll_poll for full)" : "";
-  return `[codex ${handle}] ${text ?? ""}${hint}`;
+  return formatPresentationBody(payload);
 }
 
 /**
- * Render a spawn completion frame (spec §2.3) — the distilled final message pushed
- * when a background spawn turn completes (or a timeout/death backstop fires). Carries the
- * distilled body + status/tokens/errors + thread so the caller can ll_resume/attribute it.
+ * Render the common rich completion block for every turn, including a timeout/death
+ * backstop winner. Carries escaped distilled body + status/tokens/errors/thread/message_refs.
  */
 export function formatCompletion(payload = {}) {
-  const { handle, thread_id, status = "completed", text, tokens, errors } = payload;
-  const errStr = Array.isArray(errors) && errors.length ? ` errors=${errors.length}` : "";
-  const tokStr = tokens && tokens.total != null ? ` tokens=${tokens.total}` : "";
-  const head = `[codex ${handle} done] status=${status} thread=${thread_id ?? "?"}${tokStr}${errStr}`;
-  const body = text ? `\n${text}` : "";
-  const tail = "\n→ the completion frame is the full distilled result; use ll_poll for buffered detail or ll_resume later.";
-  return `${head}${body}${tail}`;
+  return formatPresentationCompletion(payload);
 }
 
 /**

@@ -7,7 +7,7 @@
  * The ONLY part this does NOT cover is CC's client-side rendering/routing (needs the plugin
  * installed + `--dangerously-load-development-channels server:codex`). GATED on
  * CODEX_BROKER_E2E_BILL=1. 2026-07-10 real-machine PASS captured:
- *   [codex nudge] handle=codex_1 reason=turn-completed — ll_poll for the result
+ *   <codex handle="codex_1"><completion delivery="nudge">…ll_poll…</completion></codex>
  *
  * Run (billed): CODEX_BROKER_E2E_BILL=1 bun scenarios/probe-push-emit.mjs
  */
@@ -84,7 +84,7 @@ async function run() {
     const pId = call("ll_poll", { handle });
     await waitFor(() => resultFor(pId), 10000);
     const txt = toolText(pId) ?? "";
-    if (/\[turn completed\]|turn-completed/i.test(txt)) completed = true;
+    if (/<completion\b/i.test(txt)) completed = true;
     await sleep(600);
   }
   console.log("turn completed:", completed);
@@ -93,7 +93,7 @@ async function run() {
   const stopId = call("ll_stop", { handle });
   await waitFor(() => resultFor(stopId), 10000);
 
-  const pass = nudges.length === 1 && /reason=turn-completed/.test(nudges[0]?.params?.content ?? "") && !/OK/.test(nudges[0]?.params?.content ?? "");
+  const pass = nudges.length === 1 && /<completion\b[^>]*delivery="nudge"/.test(nudges[0]?.params?.content ?? "") && !/OK/.test(nudges[0]?.params?.content ?? "");
   console.log("\n=== RESULT ===");
   console.log("nudge frames:", nudges.length, "| capability was advertised at initialize (see server initialize result)");
   console.log("PROBE:", pass ? "PASS (real server emitted exactly one nudge-only claude/channel frame on turn-complete)" : `FAIL (nudges=${nudges.length})`);

@@ -218,6 +218,8 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** presentation-block-contract(块格式;codex 输出含 `</completion>` 被转义不破结构)→验证失败→实现呈现层→验证通过→sync-core→test-selfcheck→提交。
 
+**实施状态（2026-07-13）:** Phase 7 已完成。pull/push 共用 `<codex handle="…">` 外层与 `<message>`/`<text>`/`<gate>`/`<completion>`/`<status>` 分类块，每个事件块携带归属 handle、事件 id、turn；状态与 `ll_await` 统一走 status 块。所有 codex 可控正文和属性先转义 `&`，再转义 `<`/`>`/引号，因此原始边界与预编码实体都不能闭合或伪造控制块；push body、gate/completion nudge、rich completion 与 poll 均走同一 presentation 模块。空 completion 若有 directed message，则显示“交付见上方 message blocks”并渲染 `message_refs`；富帧继续保留 status/tokens/errors/thread。新增 `presentation-block-contract` 覆盖五类块、伪造 `</completion>`/`<codex>`/`<gate>`、双重实体逃逸、push/poll/status/await 路径；迁移既有 push nudge/body、completion、reclaim/high-level 断言到结构语义。29 Tier broker 自检与 plugin 17-tool + 11-file vendored byte-exact 自检全绿。
+
 ---
 
 ## Phase 8 — 全仓 sweep + 断言/文档 + instructions

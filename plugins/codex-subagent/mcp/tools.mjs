@@ -10,6 +10,7 @@
  * translate manager results into MCP `{ content:[{ type:"text", text }] }` and
  * surface manager failures LOUDLY as text rather than hanging or swallowing.
  */
+import { formatPresentationEvent, formatPresentationStatus } from "./presentation.mjs";
 
 const STR = (description, { required = false, enumValues } = {}) => ({ type: "string", required, description, ...(enumValues ? { enum: enumValues } : {}) });
 const OBJ = (description) => ({ type: "object", required: false, description });
@@ -85,7 +86,7 @@ export function codexTools(manager) {
       handler: async (a = {}) => {
         try {
           const events = manager.poll(a.handle);
-          return text(formatEvents(events));
+          return text(formatEvents(a.handle, events));
         } catch (error) {
           return text(`[ll_poll failed] ${errMsg(error)}`);
         }
@@ -302,7 +303,7 @@ export function codexTools(manager) {
       handler: async (a = {}) => {
         try {
           manager.recvMode(a.handle, compactRecvMode({ mode: "pull", categories: a.categories }));
-          return text(formatEvents(manager.poll(a.handle)));
+          return text(formatEvents(a.handle, manager.poll(a.handle)));
         } catch (error) {
           return text(`[poll failed] ${errMsg(error)}`);
         }
@@ -405,66 +406,14 @@ function formatHandleRow(h) {
 }
 
 function formatStatus(h) {
-  if (!h || typeof h !== "object") return "(no handle status)";
-  const categories = Array.isArray(h.categories) ? h.categories.join(",") : "";
-  return `${formatHandleRow(h)} mode=${h.mode ?? "?"} categories=${categories}`;
+  return formatPresentationStatus(h);
 }
 
-function formatEvents(events) {
+function formatEvents(handle, events) {
   if (!events || events.length === 0) return "(no new events)";
-  return events.map(formatEvent).join("\n");
+  return events.map((event) => formatPresentationEvent(handle, event)).join("\n");
 }
 
-/**
- * Render an await result union: {status, text?, from_turn?, tokens?, errors?, gate_id?, action?, prompt?}.
- * (manager.await returns the stub error until Task 3; this renders the eventual shapes.)
- */
-function formatAwait(r) {
-  if (!r || typeof r !== "object") return "(no await result)";
-  const status = r.status ?? "unknown";
-  const change = r.change ?? "unknown";
-  const turn = r.turn_id ? ` turn=${r.turn_id}` : "";
-  if (status === "gated") {
-    return `[ll_await] change=${change} status=gated${turn} gate=${r.gate_id ?? "?"} ${r.action ?? ""}: ${r.prompt ?? ""}`;
-  }
-  return `[ll_await] change=${change} status=${status}${turn}`;
-}
-
-function formatEvent(e) {
-  switch (e.kind) {
-    case "message":
-      return `[message] ${e.text ?? ""}`;
-    case "turn-started":
-      return `[turn started] ${e.turnId ?? ""}`;
-    case "turn-completed":
-      return `[turn ${e.status ?? "completed"}] ${e.turnId ?? ""}`;
-    case "token-usage":
-      return `[tokens] ${e.total ?? "?"}/${e.contextWindow ?? "?"}`;
-    case "compacted":
-      return "[context compacted]";
-    case "error":
-      return `[error] ${e.message ?? ""}`;
-    case "requires-action": {
-      const schema = e.schema ? ` schema=${JSON.stringify(e.schema)}` : "";
-      return `[gate ${e.gate_id}${e.open ? " (open)" : ""}] ${e.action_type}: ${e.prompt ?? ""}${schema}\n  -> answer with ll_answer(gate_id="${e.gate_id}", decision="approve"|"decline"${e.action_type === "user-input" ? ", input={...}" : ""})`;
-    }
-    case "dropped":
-      return `[dropped ${e.count} older event(s) — buffer overflow]`;
-    case "near-cap":
-      return `[near-cap] output backlog ${e.backlog}/${e.cap} — poll more often, or older events will start dropping`;
-    case "stale": {
-      const mins = (ms) => (ms == null ? "?" : Math.round(ms / 60000));
-      if (e.reason === "runaway")
-        return `[stale] no poll for ~${mins(e.idle_ms)}m on a turn running ~${mins(e.turn_ms)}m — interrupted it (unattended upper bound). ll_send to continue or ll_stop.`;
-      if (e.reason === "idle")
-        return `[stale] this handle has been idle (no turn, no gate) and untouched for ~${mins(e.idle_ms)}m — ll_stop it if you're done (an un-stopped handle holds a slot), or ll_send to reuse it.`;
-      return `[stale] no poll for ~${mins(e.idle_ms)}m while a turn is running — poll to keep watching, or ll_stop to end it (an un-stopped handle keeps billing).`;
-    }
-    case "turn-stalled":
-      return `[turn-stalled] this turn has been running ~${e.turn_ms == null ? "?" : Math.round(e.turn_ms / 60000)}m and hasn't completed — ll_interrupt if it looks wedged, or keep polling.`;
-    case "connection-dead":
-      return `[connection dead] ${e.detail ?? ""}`;
-    default:
-      return `[${e.kind}] ${JSON.stringify(e)}`;
-  }
+function formatAwait(result) {
+  return formatPresentationStatus(result, { change: result?.change });
 }

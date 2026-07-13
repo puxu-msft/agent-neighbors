@@ -110,8 +110,8 @@ async function run() {
     let f = chFrames(frames);
     check("a gate emits exactly one nudge frame", f.length === 1);
     check("nudge frame uses the real channel method (traveled assertNotificationCapability + transport.send)", f[0]?.method === CH);
-    check("nudge content carries the handle id", /handle=h1/.test(f[0]?.params?.content ?? ""));
-    check("nudge content carries reason=gate", /reason=gate/.test(f[0]?.params?.content ?? ""));
+    check("nudge content carries the handle id", /<codex handle="h1">/.test(f[0]?.params?.content ?? ""));
+    check("nudge content is an attributed gate block", /<gate\b[^>]*delivery="nudge"/.test(f[0]?.params?.content ?? ""));
     check("nudge is a WAKE-nudge, NOT the codex body (no gate path/prompt leaked)",
       !/secret-plan/.test(f[0]?.params?.content ?? ""));
     check("nudge meta tags from=codex + id=handle", f[0]?.params?.meta?.from === "codex" && f[0]?.params?.meta?.id === "h1");
@@ -172,7 +172,7 @@ async function run() {
       /hX/.test(gate) && /g3/.test(gate) && /approval/.test(gate) && /ll_poll/.test(gate));
     check("formatNudge(gate) does NOT embed the prompt/body (wake-nudge only)", !/should never appear/.test(gate));
     const tc = formatNudge({ handle: "hX", thread_id: "t", reason: "turn-completed" });
-    check("formatNudge(turn-completed) names the handle + reason + poll hint", /hX/.test(tc) && /turn-completed/.test(tc) && /ll_poll/.test(tc));
+    check("formatNudge(turn-completed) is an attributed completion nudge with a poll hint", /<codex handle="hX">/.test(tc) && /<completion\b[^>]*delivery="nudge"/.test(tc) && /ll_poll/.test(tc));
   }
 
   console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (real McpServer + capturing transport; push=wake-nudge)" : `\nFAIL: ${failures} check(s)`);

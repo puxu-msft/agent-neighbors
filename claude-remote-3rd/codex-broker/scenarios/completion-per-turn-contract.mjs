@@ -72,12 +72,12 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   emit(NOTIFY.TOKEN_USAGE_UPDATED, { turnId, tokenUsage: { total: { totalTokens: 42 }, modelContextWindow: 1000 } });
   emit(NOTIFY.ERROR, { message: "non-fatal completion error" });
   emit(NOTIFY.TURN_COMPLETED, { turnId, turn: { status: "completed" } });
-  const completions = frames.filter((frame) => /\[codex .* done\]/.test(frame.message));
+  const completions = frames.filter((frame) => /<completion\b(?![^>]*delivery="nudge")/.test(frame.message));
   assert.equal(completions.length, 1, "a completed spawn turn pushes exactly one completion frame");
   assert.match(completions[0].message, /spawn result/);
-  assert.match(completions[0].message, /status=completed-with-errors/);
-  assert.match(completions[0].message, /tokens=42/);
-  assert.match(completions[0].message, /errors=1/, "completionFn preserves the rich status/tokens/errors frame");
+  assert.match(completions[0].message, /status="completed-with-errors"/);
+  assert.match(completions[0].message, /tokens_total="42"/);
+  assert.match(completions[0].message, /errors="1"/, "completionFn preserves the rich status/tokens/errors frame");
   assert.equal(handle.collected, true, "a full completion push marks the handle collected");
   assert.equal(manager.poll(result.handle, []).some((event) => event.kind === "completion"), false, "poll skips the completion seq already delivered by full push");
   await manager.stop(result.handle);
@@ -94,8 +94,8 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   const turnId = handle.session.activeTurnId;
   emitTurn(emitFor(handle), turnId, ["full result must stay pullable"]);
 
-  assert.equal(frames.filter((frame) => /\[codex .* done\]/.test(frame.message)).length, 0, "push_body=false must not push a rich completion body");
-  assert.equal(frames.filter((frame) => /reason=turn-completed/.test(frame.message)).length, 1, "push_body=false emits one completion wake nudge");
+  assert.equal(frames.filter((frame) => /<completion\b(?![^>]*delivery="nudge")/.test(frame.message)).length, 0, "push_body=false must not push a rich completion body");
+  assert.equal(frames.filter((frame) => /<completion\b[^>]*delivery="nudge"/.test(frame.message)).length, 1, "push_body=false emits one completion wake nudge");
   assert.equal(frames.some((frame) => /full result must stay pullable/.test(frame.message)), false, "wake nudge contains no completion body");
   assert.equal(handle.collected, false, "a wake nudge is not full completion delivery");
   assert.equal(handle.pushedFullSeqs.has(handle.latestCompletionSeq), false, "a nudged completion is not marked as fully pushed");
@@ -146,8 +146,8 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   await manager.send(handleId, "raw pushed work");
   const turnId = handle.session.activeTurnId;
   emitTurn(emitFor(handle), turnId, ["raw pushed result"]);
-  assert.equal(frames.filter((frame) => /\[codex .* done\]/.test(frame.message)).length, 1);
-  assert.equal(frames.some((frame) => /reason=turn-completed/.test(frame.message)), false, "completion is not double-pushed as a generic nudge");
+  assert.equal(frames.filter((frame) => /<completion\b(?![^>]*delivery="nudge")/.test(frame.message)).length, 1);
+  assert.equal(frames.some((frame) => /<completion\b[^>]*delivery="nudge"/.test(frame.message)), false, "completion is not double-pushed as a generic nudge");
   await manager.stop(handleId);
 }
 

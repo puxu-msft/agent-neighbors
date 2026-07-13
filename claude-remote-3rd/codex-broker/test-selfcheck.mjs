@@ -333,7 +333,7 @@ check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 // ---- Tier 29: output categories + high-level compositions ---------------------
 
 console.log("\nTier 29 — output categories and high-level tool compositions");
-for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs", "highlevel-tools-contract.mjs"]) {
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs", "highlevel-tools-contract.mjs", "presentation-block-contract.mjs"]) {
   const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
   process.stdout.write(indent(result.stdout ?? ""));
   if (result.stderr) process.stderr.write(result.stderr);

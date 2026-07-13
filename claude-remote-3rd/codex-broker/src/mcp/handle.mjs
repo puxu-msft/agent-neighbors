@@ -397,7 +397,7 @@ export class McpCodexHandle {
       this.session.pinGate?.(event.gateId);
       this.gatedPinned = true;
       this.openGate = { gate_id: stableId, action: event.actionType, prompt: event.prompt, schema };
-      this._push({ kind: "requires-action", gate_id: stableId, action_type: event.actionType, prompt: event.prompt, schema });
+      this._push({ kind: "requires-action", category: CATEGORY.GATE, from_turn: event.turnId ?? this.liveAccumulator.from_turn, gate_id: stableId, action_type: event.actionType, prompt: event.prompt, schema });
       // Push AFTER the buffer write, best-effort — a nudge must never block/strand the
       // gate. Debounce by raw gate identity so the SAME gate re-emitted nudges once,
       // but a distinct 2nd gate in the same turn still nudges (per-gate, not per-handle).
@@ -405,7 +405,7 @@ export class McpCodexHandle {
         const key = event.gateId ?? stableId;
         if (!this._pushedGateKeys.has(key)) {
           this._pushedGateKeys.add(key);
-          this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "gate", gate_id: stableId, action_type: event.actionType, prompt: event.prompt });
+          this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "gate", gate_id: stableId, turn: event.turnId ?? this.liveAccumulator.from_turn, action_type: event.actionType, prompt: event.prompt });
         }
       }
       return;
@@ -471,7 +471,7 @@ export class McpCodexHandle {
     if (event.kind !== EVENT.ITEM && !BUFFERED_KINDS.has(event.kind)) return;
     if (event.kind === EVENT.ITEM && cat == null) return; // 未分类 item 不入 ring
     if (!this._ingestAllows(cat)) return;
-    const seq = this._push({ ...event, category: cat });
+    const seq = this._push({ ...event, category: cat, ...(event.turnId == null && this.liveAccumulator.from_turn != null ? { from_turn: this.liveAccumulator.from_turn } : {}) });
     if (cat === CATEGORY.MESSAGE) this.turnMessageSeqs.push(seq);
 
     // ④ body-push(MESSAGE/TEXT):定向 MESSAGE 恒推；非定向 TEXT 仅在持久 categories 允许时推。
@@ -533,7 +533,7 @@ export class McpCodexHandle {
       } else {
         // Signal-only push never acknowledges body delivery: retain the completion for ll_poll,
         // do not advance collection, and do not add its seq to full-push de-duplication.
-        this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed" });
+        this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "turn-completed", turn: turnId });
       }
     }
     return completionSeq;
@@ -566,7 +566,7 @@ export class McpCodexHandle {
     const content = this.pushBody ? (truncated ? full.slice(0, this.pushBodyMax) : full) : "";
     try {
       if (this.pushBody) {
-        this.bodyFn({ handle: this.handleId, thread_id: this.threadId, reason: "message", seq, text: content, truncated });
+        this.bodyFn({ handle: this.handleId, thread_id: this.threadId, reason: categoryFor({ kind: EVENT.MESSAGE, text: full }), seq, turn: this.liveAccumulator.from_turn, text: content, truncated });
         if (!truncated) this.pushedFullSeqs.add(seq);
       } else {
         this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: "message" });

@@ -180,11 +180,11 @@ async function run() {
     emit(...turnCompleted(turnId));
     await settle(0);
 
-    const terminalFrames = frames.filter((f) => /\[codex .* done\]/.test(f.msg));
+    const terminalFrames = frames.filter((f) => /<completion\b/.test(f.msg));
     const ringTerminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnId);
     check("AC8 late normal completion after backstop pushes one terminal frame", terminalFrames.length === 1);
     check("AC8 late normal completion after backstop leaves one terminal ring completion", ringTerminals.length === 1);
-    check("AC8 backstop winner remains timeout", /status=timeout/.test(terminalFrames[0]?.msg ?? "") && ringTerminals[0]?.status === "timeout");
+    check("AC8 backstop winner remains timeout", /status="timeout"/.test(terminalFrames[0]?.msg ?? "") && ringTerminals[0]?.status === "timeout");
     // M2 cross-layer de-duplication: the winning completion's pushed ring seq is not polled again.
     check("M2 dedupe: poll suppresses the terminal seq already delivered by rich push", !mgr.poll(r.handle, []).some((event) => event.kind === "completion"));
     await mgr.stop(r.handle);
@@ -311,11 +311,11 @@ async function run() {
     check("terminal claim metadata is bounded independently of turn count", handle._terminalClaims.size <= 8);
     check("ownership precondition: first turn claim was truly evicted", !handle._terminalClaims.has(firstTurnId));
     const ringBefore = handle.buffer.filter((event) => event.kind === "completion").length;
-    const framesBefore = frames.filter((frame) => /\[codex .* done\]/.test(frame.msg)).length;
+    const framesBefore = frames.filter((frame) => /<completion\b/.test(frame.msg)).length;
     const delayedAccepted = mgr._pushCompletion(r.handle, firstTurnId, { thread_id: r.thread_id, status: "timeout", text: "stale-timeout", tokens: null, errors: [] });
     check("evicted old backstop is rejected by current-turn ownership", delayedAccepted === false);
     check("evicted old backstop adds no ring completion", handle.buffer.filter((event) => event.kind === "completion").length === ringBefore);
-    check("evicted old backstop adds no push frame", frames.filter((frame) => /\[codex .* done\]/.test(frame.msg)).length === framesBefore);
+    check("evicted old backstop adds no push frame", frames.filter((frame) => /<completion\b/.test(frame.msg)).length === framesBefore);
     await mgr.stop(r.handle);
   }
 
@@ -391,7 +391,7 @@ async function run() {
     await mgr._spawnDeathBackstop(r.handle, turnId, r.thread_id);
     const terminals = handle.buffer.filter((event) => event.kind === "completion" && event.from_turn === turnId);
     check("pre-start death emits exactly one timeout ring completion", terminals.length === 1 && terminals[0].status === "timeout");
-    check("pre-start death emits exactly one timeout push", frames.filter((frame) => /\[codex .* done\].*status=timeout/.test(frame.msg)).length === 1);
+    check("pre-start death emits exactly one timeout push", frames.filter((frame) => /<completion\b[^>]*status="timeout"/.test(frame.msg)).length === 1);
     // Late lifecycle notifications for the already-claimed turn must be absorbed without reset/double terminal.
     emit(NOTIFY.TURN_STARTED, { turnId });
     emit(...turnCompleted(turnId));
@@ -425,11 +425,11 @@ async function run() {
     const handle = mgr.handles.get(r.handle);
     const emit = emitFor(handle);
     await completeTurn(emit, handle, "D");
-    check("common producer: spawned turn emits one rich completion and no nudge", frames.filter((f) => /done/i.test(f.msg)).length === 1 && !frames.some((f) => /reason=turn-completed/.test(f.msg)));
+    check("common producer: spawned turn emits one rich completion and no nudge", frames.filter((f) => /<completion\b/i.test(f.msg)).length === 1 && !frames.some((f) => /delivery="nudge"/.test(f.msg)));
     // now a RAW send turn on the same handle
     await mgr.send(r.handle, "raw follow-up");
     await completeTurn(emit, handle, "R");
-    check("common producer: RAW turn emits a second rich completion and no nudge", frames.filter((f) => /done/i.test(f.msg)).length === 2 && !frames.some((f) => /reason=turn-completed/.test(f.msg)));
+    check("common producer: RAW turn emits a second rich completion and no nudge", frames.filter((f) => /<completion\b/i.test(f.msg)).length === 2 && !frames.some((f) => /delivery="nudge"/.test(f.msg)));
     await mgr.stop(r.handle);
   }
 
