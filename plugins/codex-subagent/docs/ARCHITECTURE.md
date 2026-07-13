@@ -101,7 +101,7 @@ Codex 可控正文和属性先转义 `&`，再转义 `<`、`>` 与引号；原�
 
 ## 6. Gates、看门狗与 durable resume
 
-- Gate 进入 stable gate map 后立即 pin，并取消 session safe-default timer；插件层绝不 auto-decline。`GATE_TIMEOUT_MS` userConfig/env 已删除，因为 MCP 面所有 gate 都走该 pinned 路径、没有有效 reader。Claude/driver 用 `ll_answer` 回答。`approval_policy:"never"` 是自主零 gate 快路径。
+- Gate 进入 stable gate map 后立即 pin，并取消 session safe-default timer；插件层绝不 auto-decline。`GATE_TIMEOUT_MS` userConfig/env 保留，仅控制 orphan 或尚未 pin gate 的 safe-default 等待，例如 resume pre-attach replay 窗口，默认 30 分钟。正常 attached gate 会立即 pin，不受该 timeout 控制。Claude/driver 用 `ll_answer` 回答。`approval_policy:"never"` 是自主零 gate 快路径。
 - stale watchdog 对无人照看的长 turn 做有界 interrupt；pinned gate 与已 arm 的 background turn 按契约豁免。`STALE_HANDLE_MS` 仍控制非 pinned、非 background turn 的无人照看判定，但不会自动处理 pinned gate。任何工具交互都刷新 liveness。
 - durable registry 是 per-sid label→thread 映射，内存 Map 权威、temp+rename 写入；跨 sid 扫描按 distinct thread id 判歧义。registry 不随 orphan sweep 删除。
 - Resume 恢复 conversation context，不承诺恢复 in-flight turn。连接死亡后下一次发 RPC 的工具大声失败；新的 open 可重建连接。

@@ -78,6 +78,6 @@ bun plugins/codex-subagent/test-selfcheck.mjs
 /plugin install codex-subagent@xps-marketplace
 ```
 
-主要 `userConfig`：`RUNTIME`、`MAX_HANDLES`、`MAX_BUFFERED`、`STALE_HANDLE_MS`、`TURN_STALLED_MS`、`IDLE_STALE_MS`、`IDLE_REAP`、`PUSH_BODY`、`PUSH_BODY_MAX`。旧的全局 `PUSH_NUDGES` 已删除：它在 `ll_open`/`ll_resume` 固定 pull、`ll_recv_mode` 独占 receive policy 后不再影响任何 handle，是无效配置。`GATE_TIMEOUT_MS` 也已删除：MCP handle 收到 gate 后会立即 pin 并取消 session safe-default timer，因此该配置在 MCP 面没有有效路径。pinned gate 必须由 Claude/用户显式回答，`STALE_HANDLE_MS`/`TURN_STALLED_MS` 看门狗不会自动 decline 或中止它。是否 push 由高层组合或 `ll_recv_mode` 显式决定；`PUSH_BODY` 仅提供 push body 的默认值。
+主要 `userConfig`：`RUNTIME`、`MAX_HANDLES`、`MAX_BUFFERED`、`STALE_HANDLE_MS`、`TURN_STALLED_MS`、`IDLE_STALE_MS`、`IDLE_REAP`、`PUSH_BODY`、`PUSH_BODY_MAX`、`GATE_TIMEOUT_MS`。旧的全局 `PUSH_NUDGES` 已删除：它在 `ll_open`/`ll_resume` 固定 pull、`ll_recv_mode` 独占 receive policy 后不再影响任何 handle，是无效配置。`GATE_TIMEOUT_MS` 保留，仅控制 orphan 或尚未 pin gate 的 safe-default 等待，例如 resume pre-attach replay 窗口，默认 30 分钟。正常 attached gate 会立即 pin，不受该 timeout 控制。pinned gate 必须由 Claude/用户显式回答，`STALE_HANDLE_MS`/`TURN_STALLED_MS` 看门狗不会自动 decline 或中止它。是否 push 由高层组合或 `ll_recv_mode` 显式决定；`PUSH_BODY` 仅提供 push body 的默认值。
 
 现状权威见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，变更史见 [CHANGELOG.md](CHANGELOG.md)，里程碑与候选方向见 [docs/ROADMAP.md](docs/ROADMAP.md) / [docs/BACKLOG.md](docs/BACKLOG.md)。

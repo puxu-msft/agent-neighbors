@@ -12,7 +12,7 @@
 - **message/text/completion 分流：** sentinel-directed `message` 强制恒送；非定向 `text` 的尾部形成 completion；每个 accepted `TURN_COMPLETED` 或 synthetic timeout 唯一生成 completion、无条件写 ring，内联可 push、子代理可 poll；成功 interrupt 只产生状态变化，不生成 completion。
 - **生命周期与收取：** session 成为 accepted lifecycle 单一来源；completion 完整 push/poll 后才 collected；删除 reap-persist text snapshot，以 durable thread resume 的完整 conversation context 为恢复权威。
 - **呈现：** push/poll/status/`ll_await` 统一为带 handle/type/turn/thread 的 `<codex>` 结构化块，正文和属性 entity-escape，Codex 无法伪造控制边界。
-- **配置清理：** 删除 MCP 面无效的 `GATE_TIMEOUT_MS` userConfig/env/reader；所有 MCP gate 都会立即 pin 并取消 session safe-default timer。`STALE_HANDLE_MS` 仍约束非 pinned、非 background 的无人照看长 turn，但 pinned gate 永不由看门狗自动处理。
+- **语义收窄与说明修正：** `GATE_TIMEOUT_MS` userConfig/env/reader 保留，仅控制 orphan 或尚未 pin gate 的 safe-default 等待，例如 resume pre-attach replay 窗口，默认 30 分钟；正常 attached gate 会立即 pin，不受该 timeout 控制。`STALE_HANDLE_MS` 仍约束非 pinned、非 background 的无人照看长 turn，但 pinned gate 永不由看门狗自动处理。
 - **验证：** broker 29 Tier；plugin 17-tool boot smoke + 11-file byte-exact drift guard。
 
 ## 2026-07-12 — 移除 codex auth 预检(有意反转 review-P6)
