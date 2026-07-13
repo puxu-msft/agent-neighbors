@@ -58,8 +58,11 @@ specifies and faithfully run the loop.
    `ll_recv_mode(handle, {mode:"pull", categories:[…]})` only when you need to set
    explicit categories. You are a subagent: a handle's push lands in the top-level
    main session, never in your context (the routing wall — see ARCHITECTURE §4), so
-   stay in pull and collect completion plus selected detail via `ll_poll`. Note the
-   returned `handle` and `thread_id` immediately — you will always report them back
+   stay in pull and collect completion plus selected detail via `ll_poll`. **Never call
+   high-level `spawn`/`recv` or set `ll_recv_mode` to push from this subagent:** a pushed
+   completion routes to the top-level session and its seq is then de-duplicated from your
+   own poll, so you would lose your conclusion. Note the returned `handle` and `thread_id`
+   immediately — you will always report them back
    (needed for recovery).
 2. **Send.** `ll_send(handle, <the task>)`.
 3. **Poll to completion.** Loop `ll_poll(handle)`:

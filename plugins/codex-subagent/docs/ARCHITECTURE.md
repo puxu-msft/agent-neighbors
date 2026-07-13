@@ -59,6 +59,8 @@ resume = ll_resume + ll_recv_mode(push, control categories, body)
 
 receive policy 属于 handle 共享状态。同会话内多个角色可以通过 `ll_list` 发现并操作同一 handle，因此一个角色调用高层 `poll` 会切 pull、停掉另一个角色依赖的 push。该已知限制按用户裁决不引入 owner/lease/per-consumer 状态；工具描述警告，`ll_status` 回显 mode/categories，协作方须约定 mode owner。
 
+**Subagent push 路由是已知硬限制。** `claude/channel` push 只落会话顶层，触发 push 的子代理本身收不到；完整 push 的 seq 又会记入 `pushedFullSeqs`，因此该子代理之后 poll 也不会重收这份 completion。故 push 仅用于顶层内联直驱。`codex-driver` 等子代理必须保持 `ll_open`/`ll_resume` 的 pull 模式，走 `ll_send + ll_poll`，需要阻塞时可 `ll_await` 等状态后再 `ll_poll` 取结论；绝不调用会切 push 的 `spawn`/`recv`。直到 channel 支持 subagent 定向路由前不解禁。
+
 旧的全局 `PUSH_NUDGES` 已删除。Phase 5 起 `ll_open`/`ll_resume` 无条件 pull，Phase 6 高层组合显式调用 `ll_recv_mode`，因此该 manager 默认值已经没有任何读者，保留只会制造“配置了却不生效”的假控制。`PUSH_BODY`/`PUSH_BODY_MAX` 仍有意义：它们提供 handle 的 body 默认与截断上限，而实际是否 push 由 receive mode 决定。
 
 ## 4. message/text/completion 数据流
@@ -72,6 +74,8 @@ Codex `agentMessage` 在归一化层按 sentinel 分类：
 累积器只收 `text`，并且位于 ingest gate 之前。每 turn 的 text 尾部形成蒸馏结论；directed message 不重复塞进结论。若 completion 文本为空但本 turn 有 message，completion 带 `message_refs` 明确指向相应 message seq，消费者必须同时读取 message 与 completion 两条语义流。
 
 completion 的唯一正常生产者是 handle 的通用 accepted `TURN_COMPLETED` 路径；synthetic timeout 经同一 per-turn terminal-claim seam 生成。session 是 lifecycle acceptance 的唯一来源，拒绝 stale/duplicate started/completed，handle 不另行旁路判断。成功 interrupt 是 accepted terminal 状态变化，但不进入 completion 生产路径。completion 先写 ring、获得 seq；push mode 且 `push_body=true` 时经 `completionFn` 发送富帧，并把完整送达的 seq 记入消费者作用域去重集，后续 poll 不重复。`push_body=false` 只推 wake nudge，完整 completion 留在 ring，不提前标记 collected。
+
+所有 ring 事件在分配 seq 后经过统一 push 出口和同一 `_consumeAllows` 判定：forced/control 的 `message/completion/gate/error/lifecycle` 恒可出，`text/reasoning/command/file-change/mcp-tool/plan` 由 categories opt-in。gate、message/text body、completion 保留专用富帧并从统一通用帧排除，避免双推；其余 eligible 类别经 `formatPresentationEvent` 推送。完整送达均把同一 ring seq 记入 `pushedFullSeqs`。mode/categories 只在新事件入 ring 时读取，不扫描旧 buffer，因此切换只影响后续事件。
 
 `collected` 绑定具体 completion seq：完整 push 或 poll 拉出 completion 后才算收取。`after-completion` 回收要求已收取，或等待 `IDLE_STALE_MS` grace；不再维护 reap-persist text snapshot。跨回收恢复结论的正路是 durable thread `resume + 问`，完整 conversation context 比不完整快照更权威。
 

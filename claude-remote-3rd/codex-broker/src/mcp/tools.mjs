@@ -78,7 +78,7 @@ export function codexTools(manager) {
     {
       name: "ll_poll",
       description:
-        "Drain new output from a codex handle using its persistent ll_recv_mode categories. Pure pull: it does not change mode. Warning: switching this shared handle to pull with ll_recv_mode stops push for every role sharing it.",
+        "Drain new output from a codex handle using its persistent ll_recv_mode categories. Pure pull: it does not change mode. Channel push reaches only the top-level inline driver; a subagent must stay in pull and use ll_poll. Warning: switching this shared handle to pull with ll_recv_mode stops push for every role sharing it.",
       params: {
         handle: STR("The codex handle from ll_open.", { required: true })
       },
@@ -94,7 +94,7 @@ export function codexTools(manager) {
     {
       name: "ll_recv_mode",
       description:
-        "Set a handle's persistent receive mode and channel categories. mode=pull stops server push; mode=push enables it. Omitted fields preserve current state. Warning: mode/categories are shared by every role using this handle.",
+        "Set a handle's persistent receive mode and channel categories. mode=pull stops server push; mode=push enables it for a top-level inline driver only. A subagent must never select push because channel frames route to the top level; it must stay in pull and use ll_poll. Omitted fields preserve current state. Warning: mode/categories are shared by every role using this handle.",
       params: {
         handle: STR("The codex handle.", { required: true }),
         mode: STR("Receive mode.", { enumValues: ["pull", "push"] }),
@@ -294,7 +294,7 @@ export function codexTools(manager) {
     {
       name: "poll",
       description:
-        "Switch this handle to pull, optionally replace its shared categories, then drain once. Warning: switching to pull stops push and affects every other role sharing this handle.",
+        "Switch this handle to pull, optionally replace its shared categories, then drain once. This is the required receive path for subagents; channel push is reachable only by a top-level inline driver. Warning: switching to pull stops push and affects every other role sharing this handle.",
       params: {
         handle: STR("The codex handle.", { required: true }),
         categories: STR_ARRAY("Optional persistent rich categories for pull and future push.")
@@ -310,7 +310,7 @@ export function codexTools(manager) {
     },
     {
       name: "recv",
-      description: "Switch this handle to push, optionally replace shared categories/push_body, then return its current status snapshot.",
+      description: "Switch this handle to push, optionally replace shared categories/push_body, then return its current status snapshot. Use only for top-level inline driving; subagents cannot receive their own channel push and must use pull/poll.",
       params: {
         handle: STR("The codex handle.", { required: true }),
         categories: STR_ARRAY("Optional persistent rich categories for push and future pull."),

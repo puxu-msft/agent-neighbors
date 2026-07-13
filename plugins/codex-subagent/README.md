@@ -47,7 +47,7 @@
 
 - **主会话高层直驱。** 使用 `spawn/send/poll/recv/stop/resume`，低噪音地完成大多数交互与异步委派。
 - **低层精确直驱。** 使用 11 个 `ll_*` 原语控制 ingest、receive mode、状态等待、gate 与生命周期。
-- **`codex-driver` 子代理。** [`agents/codex-driver.md`](agents/codex-driver.md) 在隔离上下文中用 pull/poll 驱动，吸收过程噪声，只回蒸馏结论。
+- **`codex-driver` 子代理。** [`agents/codex-driver.md`](agents/codex-driver.md) 必须保持 `ll_open` 的 pull 模式，以 `ll_send + ll_poll` 驱动，也可用 `ll_await` 等状态后再 poll 结论；绝不使用会切 push 的高层 `spawn`/`recv`。channel push 只落会话顶层，子代理触发的完整 push 会进入 `pushedFullSeqs` 并从它自己的 poll 隐藏，因此 push 仅适用于顶层内联直驱，直至底层支持 subagent push 路由。
 
 消费侧详细纪律见 skill [`driving-codex-subagent`](skills/driving-codex-subagent/SKILL.md)。该文件当前是用户 WIP，本轮未覆盖；活文档和 driver 已同步到最终工具面。
 
