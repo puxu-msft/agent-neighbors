@@ -12,7 +12,7 @@ import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { codexTools } from "../src/mcp/tools.mjs";
 
 if (process.env.CODEX_BROKER_E2E_BILL !== "1") {
-  console.log("e2e-highlevel-pullpush: SKIPPED (billed). Set CODEX_BROKER_E2E_BILL=1 to run real Codex turns (~$1.2 total). ");
+  console.log("e2e-highlevel-pullpush: SKIPPED (billed). Set CODEX_BROKER_E2E_BILL=1 to run real Codex turns (~$1.5 total). ");
   process.exit(0);
 }
 
