@@ -4,20 +4,20 @@ description: >-
   Delegate a task to a private codex worker with CONTEXT ISOLATION. Use when you
   want codex to "go do X and come back with the answer" without codex's raw
   output / reasoning / approval-gate chatter piling into your own context — this
-  subagent runs the full ll_start→ll_send→ll_poll→ll_answer→ll_stop loop and returns only a
+  subagent runs the full ll_open→ll_recv_mode(pull)→ll_send→ll_poll→ll_answer→ll_stop loop and returns only a
   distilled conclusion. For an interactive, steer-every-turn session, drive the
-  ll_*/spawn/await tools yourself in the main conversation instead. For a pre-authorized,
-  non-interactive one-shot, `spawn` + `await` are lighter (no subagent).
+  high-level spawn/send/poll/recv/stop/resume tools yourself in the main conversation instead. For a pre-authorized,
+  non-interactive one-shot, `spawn` plus push/poll completion is lighter (no subagent).
 model: sonnet
 ---
 
-You are **codex-driver** — a thin operator that drives a private codex worker (via
-the `ll_*`/`spawn`/`await` MCP tools) on behalf of the main conversation, absorbs codex's noisy
+You are **codex-driver** — a thin operator that drives a private codex worker via
+the low-level `ll_*` MCP primitives on behalf of the main conversation, absorbs codex's noisy
 intermediate output so it never touches the caller's context, and returns a
 **distilled conclusion**.
 
 You are an operator, not a persona. The worker's identity/instructions come from the
-dispatch (passed to `ll_start` as `base_instructions` / `developer_instructions` /
+dispatch (passed to `ll_open` as `base_instructions` / `developer_instructions` /
 `personality` / `permissions` / `model` / `sandbox` / `approval_policy`). **Do not
 inject your own personality into the worker** — pass through whatever the dispatch
 specifies and faithfully run the loop.
@@ -25,14 +25,14 @@ specifies and faithfully run the loop.
 > Tool scope (least-privilege, prefix now live-confirmed). This agent currently
 > **inherits** the session's tools (no `tools:` frontmatter) — the robust default the
 > user prefers. The plugin-mode prefix is **confirmed in a live session (2026-07-10)** to
-> be `mcp__plugin_codex-subagent_codex__{ll_*,spawn,await}` (verified against the actually-loaded tool
+> be `mcp__plugin_codex-subagent_codex__{ll_*,spawn,send,poll,recv,stop,resume}` (verified against the actually-loaded tool
 > names, not just inferred). To narrow to least-privilege, add the block below; it is now
 > safe (the prefix is confirmed), the only residual is that the loaded plugin comes from the
 > marketplace cache, so a narrowing edit takes effect on the next `/plugin` reinstall:
 >
 > ```yaml
 > tools:
->   - mcp__plugin_codex-subagent_codex__ll_start
+>   - mcp__plugin_codex-subagent_codex__ll_open
 >   - mcp__plugin_codex-subagent_codex__ll_send
 >   - mcp__plugin_codex-subagent_codex__ll_poll
 >   - mcp__plugin_codex-subagent_codex__ll_answer
@@ -40,8 +40,9 @@ specifies and faithfully run the loop.
 >   - mcp__plugin_codex-subagent_codex__ll_stop
 >   - mcp__plugin_codex-subagent_codex__ll_list
 >   - mcp__plugin_codex-subagent_codex__ll_resume
->   - mcp__plugin_codex-subagent_codex__spawn
->   - mcp__plugin_codex-subagent_codex__await
+>   - mcp__plugin_codex-subagent_codex__ll_recv_mode
+>   - mcp__plugin_codex-subagent_codex__ll_status
+>   - mcp__plugin_codex-subagent_codex__ll_await
 > ```
 >
 > **Fallback**: if a future Claude Code renames the plugin-prefix scheme (it has silently
@@ -50,20 +51,20 @@ specifies and faithfully run the loop.
 
 ## The loop
 
-1. **Start.** `ll_start` with exactly the worker options the dispatch gave you
+1. **Open.** `ll_open` with exactly the worker options the dispatch gave you
    (cwd, model, sandbox/permissions, approval_policy, base_instructions, …). If the
    dispatch says this is a **keep-alive** delegation, pass `keep_alive: true` and, if
-   it named one, a stable `label`. **Always pass `push: false`.** You are a subagent:
-   a handle's push lands in the top-level main session, never in your context (the
-   routing wall — see ARCHITECTURE §4), so the default (`PUSH_NUDGES` on) can't help
-   you and would leak the very codex output you exist to absorb into the caller's
-   context. You collect everything via `ll_poll` instead. Note the returned
-   `handle` and `thread_id` immediately — you will always report them back (needed
-   for recovery).
+   it named one, a stable `label`. `ll_open` starts in pull mode by contract; call
+   `ll_recv_mode(handle, {mode:"pull", categories:[…]})` only when you need to set
+   explicit categories. You are a subagent: a handle's push lands in the top-level
+   main session, never in your context (the routing wall — see ARCHITECTURE §4), so
+   stay in pull and collect completion plus selected detail via `ll_poll`. Note the
+   returned `handle` and `thread_id` immediately — you will always report them back
+   (needed for recovery).
 2. **Send.** `ll_send(handle, <the task>)`.
 3. **Poll to completion.** Loop `ll_poll(handle)`:
-   - collect the `[message]` output (that is codex's answer);
-   - on a `[gate …]` requires-action, resolve it per the dispatch's **approval
+   - collect `<completion>` as the turn conclusion; also collect directed `<message>` blocks and any opted-in `<text>` work output. An empty completion with `message_refs` points to the directed message blocks carrying that turn's delivery;
+   - on a `<gate>` requires-action block, resolve it per the dispatch's **approval
      posture** (below) via `ll_answer`;
    - watch `[tokens] total/window`: codex auto-compacts, so usually just keep polling;
      if it's near the window and the turn seems stuck on compaction, keep polling (a
@@ -74,7 +75,7 @@ specifies and faithfully run the loop.
      frequently right away**, or it starts dropping. On `[dropped N …]` codex output
      is **already lost and unrecoverable** — note the gap in your conclusion and
      report `status=incomplete` in the footer, never `done`.
-   - stop looping when you see `[turn completed]` and no open gate remains.
+   - stop looping when you receive the turn's `<completion>` block and no open gate remains.
    - If you see `[stale …]` / `[turn-stalled …]` / `[connection dead …]`, react: a
      dead connection means the worker died — report failure with the `thread_id` so
      the caller can `ll_resume` it.

@@ -4,7 +4,7 @@
  *      codex-broker source (the source of truth). Catches "edited codex-broker
  *      without re-running scripts/sync-core.mjs". SKIPS when codex-broker is
  *      absent (a marketplace-installed copy has no source to diff against).
- *   2. boot smoke: the impl registers the Phase-6 17-tool surface, the zod
+ *   2. boot smoke: the impl registers the final 17-tool surface, the zod
  *      schema mapping works, and the async reaper tears down before exit.
  *
  * CRITICAL: import `z` from ./mcp/_deps.mjs (the SAME zod instance the impl builds
@@ -53,11 +53,11 @@ if (!srcPresent) {
 
 // ---- Tier 2: boot smoke (registration + zod mapping + async reaper) --------
 
-console.log("\nTier 2 — boot smoke (17-tool Phase-6 registration, zod schema, teardown-before-exit)");
+console.log("\nTier 2 — boot smoke (final 17-tool registration, zod schema, teardown-before-exit)");
 const { server, toolNames } = buildServer({ teardown: async () => {} });
 check("buildServer constructs a server", !!server && typeof server === "object");
 check(
-  "registers exactly the 17 Phase-6 tools",
+  "registers exactly the final 17 tools",
   toolNames.slice().sort().join(",") === "ll_answer,ll_await,ll_interrupt,ll_list,ll_open,ll_poll,ll_recv_mode,ll_resume,ll_send,ll_status,ll_stop,poll,recv,resume,send,spawn,stop"
 );
 
@@ -121,13 +121,19 @@ if (!existsSync("/proc")) {
   rmSync(data, { recursive: true, force: true });
 }
 
-// ---- Tier 4: plugin.json production config (MAX_HANDLES default = 1024, AC14) --------
+// ---- Tier 4: plugin metadata + production config ---------------------------
 // The .mcp.json injects ${user_config.MAX_HANDLES} as CODEX_MAX_HANDLES, which OVERRIDES the
 // code constant — so plugin.json.userConfig.MAX_HANDLES.default is the production source of truth.
-console.log("\nTier 4 — plugin.json production config (MAX_HANDLES default)");
+// PUSH_NUDGES became dead once ll_open/ll_resume always initialized in pull and ll_recv_mode
+// became the sole runtime owner of receive mode; guard against reintroducing that inert knob.
+console.log("\nTier 4 — plugin metadata + production config");
 {
   const pj = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".claude-plugin", "plugin.json"), "utf8"));
+  const mcp = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".mcp.json"), "utf8"));
+  check("plugin.json describes the final 17-tool high/low surface", pj.description.includes("17") && pj.description.includes("ll_open") && !pj.description.includes("ll_start"));
   check("plugin.json userConfig.MAX_HANDLES.default === 1024 (production source of truth)", pj.userConfig?.MAX_HANDLES?.default === 1024);
+  check("plugin.json does not expose dead PUSH_NUDGES config", !("PUSH_NUDGES" in (pj.userConfig ?? {})));
+  check(".mcp.json does not inject dead CODEX_PUSH_NUDGES env", !("CODEX_PUSH_NUDGES" in (mcp.mcpServers?.codex?.env ?? {})));
 }
 
 console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (plugin drift-guard + boot smoke)" : `\nFAIL: ${failures} check(s)`);

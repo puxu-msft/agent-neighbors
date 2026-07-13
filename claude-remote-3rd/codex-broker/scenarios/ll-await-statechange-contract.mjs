@@ -23,7 +23,7 @@ function fakeConnector() {
 }
 
 const ctx = fakeConnector();
-const manager = new McpCodexManager({ cwd: "/repo", connectFn: ctx.connectFn, pushNudges: false });
+const manager = new McpCodexManager({ cwd: "/repo", connectFn: ctx.connectFn });
 const opened = await manager.start({ push: false });
 const handle = manager.handles.get(opened.handle);
 const client = ctx.clients[0];

@@ -1,17 +1,24 @@
 # Roadmap — codex-subagent / 路线图 —— codex-subagent
 
-Direction for the `codex-subagent` plugin (codex-broker's 4th face, packaged for the marketplace). **Source of truth is [`claude-remote-3rd/codex-broker`](../../../claude-remote-3rd/codex-broker/)** — any behavior change lands there, then `bun scripts/sync-core.mjs` re-vendors and the drift-guard in `test-selfcheck.mjs` enforces vendored ≡ source. Design rationale: [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md).
-
-`codex-subagent` 插件（codex-broker 第四张面、打包上架）的方向。**源在 [`claude-remote-3rd/codex-broker`](../../../claude-remote-3rd/codex-broker/)**——改行为落在那里、`bun scripts/sync-core.mjs` 再生成，`test-selfcheck.mjs` 的 drift-guard 断言 vendored ≡ source。设计见 [ADR-034](../../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md)。
+`codex-subagent` 是 codex-broker 第四张面面向 marketplace 的封装。行为源在 [`claude-remote-3rd/codex-broker`](../../../claude-remote-3rd/codex-broker/)；插件通过 `scripts/sync-core.mjs` 再生成并以 drift guard 锁定。
 
 ## 现状 / Status
 
-**§5 driver-face + 工具两层化均已完整交付。** 三张委派面(交互式直驱 / `codex-driver` 子代理 / `spawn`+`await`)、身份感知 `ll_start`、可靠主通道 push(带正文 + per-agentMessage 触发 + 三类帧)、durable label→thread registry、gate-yield(绝不 auto-decline)、优雅回收(reapMode + reap-persist)、无孤儿拆除与看门狗、以及工具面两层化重构(11 个工具:9 个低层 `ll_*` 原语(全参数面)+ 2 个高层裸名 `spawn`/`await`(精简);历史沿革:平级 `codex_*` → 两层 `ll_*`/`spawn`/`await`)——均已 shipped + 多轮对抗复审 + billed 真机验收。交付明细见 [../CHANGELOG.md](../CHANGELOG.md),当前架构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+**高层意图面 + pull/push 模式化里程碑已完整交付。** 当前工具面是 11 个低层 `ll_*` 原语 + 6 个高层 `spawn/send/poll/recv/stop/resume` 意图，共 17 个工具。
 
-The §5 driver-face and the two-layer tool surface refactor are both fully delivered: three delegation faces (inline direct-drive / `codex-driver` subagent / `spawn`+`await`), identity-aware `ll_start`, a reliable-primary-channel push, durable label→thread registry, gate-yield (never auto-decline), graceful reap (reapMode + reap-persist), orphan-free teardown + watchdogs, and the two-layer tool surface (11 tools: 9 low-level `ll_*` primitives + 2 high-level bare `spawn`/`await`; history: flat `codex_*` → two-layer `ll_*`/`spawn`/`await`) — all shipped, multi-round adversarially reviewed, and billed-live-verified.
+本里程碑包括：
+
+- `ll_open` 取代旧 open 工具名，准确表达“只开 handle、不起 turn”；低层 open/resume 默认 pull。
+- `ll_recv_mode` 运行时切 pull/push，pull/push 共用持久 categories；`ll_status` 回显共享状态。
+- 高层 6 工具由低层组合，覆盖起任务、交互、收取、切实时、停止与续聊；高层裸 `await` 已删除，`ll_await` 反转为状态变化等待。
+- `message` 定向恒送、`text` 表示非定向工作产出、text 尾部形成每 turn `completion`；completion 无条件写 ring，兼顾内联 push 与子代理 pull。
+- completion 生产者唯一化、收取语义迁移、reap-persist 冗余快照删除；durable resume 继续以完整 Codex conversation context 为权威。
+- push/poll/status 统一为不可伪造的 `<codex>` 结构化块。
+- 无效全局 `PUSH_NUDGES` 配置删除；receive mode 由高层组合或 `ll_recv_mode` 显式拥有。
+- 29 Tier broker selfcheck、plugin 17-tool boot smoke 与 11-file byte-exact drift guard构成零计费门禁。
+
+完整现状见 [ARCHITECTURE.md](ARCHITECTURE.md)，实施规格见 [高层意图面 + pull/push spec](../../../claude-remote-3rd/docs/spec/2026-07-12-codex-highlevel-face-pullpush.md)，交付历史见 [../CHANGELOG.md](../CHANGELOG.md)。
 
 ## 候选未来方向 / Candidate directions
 
-延后但保留设计上下文的候选大特性(delayed messaging 通道 ②③、容器化 sandbox、Windows 支持)、已裁定不做的边界、以及 standing follow-ups,**均记于 [BACKLOG.md](BACKLOG.md)**。
-
-Deferred candidate features (messaging channels ②③, container sandbox, Windows), out-of-scope boundaries, and standing follow-ups all live in [BACKLOG.md](BACKLOG.md).
+未承诺的候选大特性、已裁定边界与 standing follow-ups 集中记录在 [BACKLOG.md](BACKLOG.md)。其中与本里程碑直接相关的已知限制是：同一会话共享 handle 时 mode/categories/游标会互相影响；当前按用户裁决以工具警告、`ll_status` 可诊断性和协作纪律管理，真实需求出现时再评估 owner/lease 或 per-consumer 状态。

@@ -71,13 +71,6 @@ const DEFAULT_DELEGATE_TIMEOUT_MS = envPosInt("CODEX_DELEGATE_TIMEOUT_MS", 10 * 
 // let an ancient label silently re-attach or perpetually stir ambiguity). Wide by
 // default (a durable resume across days is the whole point); env-configurable.
 const DEFAULT_REGISTRY_AGE_CAP_MS = envPosInt("CODEX_REGISTRY_AGE_CAP_MS", 7 * 24 * 60 * 60_000);
-// Server-initiated push NUDGES (P-D). Default ON: a nudge is a best-effort wake ("go
-// ll_poll"), never the codex body, and is a NO-OP whenever the notify seam is unset
-// (broker daemon / MA reuse) OR the push channel isn't enabled (CC unpatched), so
-// on-by-default is safe. spawn forces push ON (it delivers the result via a push frame); it is
-// per-handle opt-in everywhere else (only inline direct-drive benefits — a driver
-// subagent shares the top-level stdout with no independent transport).
-const DEFAULT_PUSH_NUDGES = envBool("CODEX_PUSH_NUDGES", true);
 // Server push carrying the codex BODY, not just a wake-nudge (P1). Default ON: like a
 // nudge it no-ops whenever the notify seam is unset or the CC channel isn't enabled, and
 // it is per-handle opt-in (only inline direct-drive benefits). PUSH_BODY_MAX bounds the
@@ -266,7 +259,7 @@ export class McpCodexManager {
    *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
    *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushNudges = DEFAULT_PUSH_NUDGES, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
@@ -277,12 +270,9 @@ export class McpCodexManager {
     this.watchdogIntervalMs = watchdogIntervalMs;
     this.idleStaleMs = idleStaleMs;
     this.reapIdle = reapIdle;
-    // Push nudges (P-D). `pushNudges` is the per-manager default for a handle's
-    // emitPush (a start may override per call); `notify` is the POST-connect seam
-    // (set by runStdio after server.connect — null here so the whole chain no-ops
-    // until wired, keeping broker/MA reuse unaffected).
-    this.pushNudges = pushNudges;
-    // Body-push defaults. A start/resume may override pushBody; category eligibility is
+    // `notify` is the POST-connect push seam. ll_open/ll_resume always initialize in
+    // pull; ll_recv_mode is the sole owner of runtime pull/push state.
+    // Body-push defaults. Runtime receive policy may override pushBody; category eligibility is
     // held by the handle's runtime receive policy. Inert until notify is wired.
     this.pushBody = pushBody;
     this.pushBodyMax = pushBodyMax;

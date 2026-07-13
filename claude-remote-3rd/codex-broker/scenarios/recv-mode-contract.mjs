@@ -20,7 +20,7 @@ function fakeConnector() {
 }
 
 const { connectFn, clients } = fakeConnector();
-const manager = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: false });
+const manager = new McpCodexManager({ cwd: "/repo", connectFn });
 const opened = await manager.start({ push: true, push_body: false, push_categories: [CATEGORY.REASONING] });
 const handle = manager.handles.get(opened.handle);
 assert.equal(manager.status(opened.handle).mode, "pull", "low-level manager.start ignores legacy receive params and always initializes pull");

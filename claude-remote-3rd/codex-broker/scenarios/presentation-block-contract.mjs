@@ -79,7 +79,7 @@ assert.match(awaited, /change="turn-started"/);
       [METHOD.TURN_INTERRUPT]: () => ({})
     }
   });
-  const realManager = new McpCodexManager({ cwd: "/repo", connectFn: async () => client, pushNudges: false });
+  const realManager = new McpCodexManager({ cwd: "/repo", connectFn: async () => client });
   realManager.notify = (message, meta) => frames.push({ message, meta });
   const realTools = Object.fromEntries(codexTools(realManager).map((tool) => [tool.name, tool]));
   const opened = await realManager.start({ label: "real-projection" });

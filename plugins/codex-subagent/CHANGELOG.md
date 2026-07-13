@@ -2,6 +2,18 @@
 
 本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),前瞻见 [ROADMAP](docs/ROADMAP.md),推迟项见 [BACKLOG](docs/BACKLOG.md)。
 
+## 2026-07-13 — 17-tool 高层意图面 + pull/push 模式化
+
+完成第二轮工具面重构：11 个低层 `ll_*` 原语 + 6 个高层 `spawn/send/poll/recv/stop/resume` 意图，共 17 个工具。实现按 [spec](../../claude-remote-3rd/docs/spec/2026-07-12-codex-highlevel-face-pullpush.md) / [plan](../../claude-remote-3rd/docs/plans/2026-07-12-codex-highlevel-face-plan.md) 分 8 Phase 落地并逐阶段 GPT 异血统复审。
+
+- **BREAKING：** open 原语改为 `ll_open`，准确表达“只开 handle、不起 turn”；删除高层裸 `await`，`ll_await` 改为等待下一次 accepted 状态变化且不返回结论。
+- **高层 6 意图组合：** `spawn/send/poll/recv/stop/resume` 均由低层原语组合；spawn prompt 路径也不再走 legacy injection 旁路。
+- **pull/push runtime policy：** 新增 `ll_recv_mode`/`ll_status`，`ll_open`/`ll_resume` 默认 pull；categories 持久在 handle 并由 pull/push 共用。删除已无读者的全局 `PUSH_NUDGES` userConfig/env。
+- **message/text/completion 分流：** sentinel-directed `message` 强制恒送；非定向 `text` 的尾部形成 completion；每个 accepted terminal turn 唯一生成 completion、无条件写 ring，内联可 push、子代理可 poll。
+- **生命周期与收取：** session 成为 accepted lifecycle 单一来源；completion 完整 push/poll 后才 collected；删除 reap-persist text snapshot，以 durable thread resume 的完整 conversation context 为恢复权威。
+- **呈现：** push/poll/status/await 统一为带 handle/type/turn/thread 的 `<codex>` 结构化块，正文和属性 entity-escape，Codex 无法伪造控制边界。
+- **验证：** broker 29 Tier；plugin 17-tool boot smoke + 11-file byte-exact drift guard。
+
 ## 2026-07-12 — 移除 codex auth 预检(有意反转 review-P6)
 
 用户裁定:配置 codex 是使用者在插件外的职责,插件不该探测或设门。删掉 `codex login` 预检——它查的是默认 openai/chatgpt 凭据是否在 `auth.json`,与配好的 `model_provider` endpoint 能否用**正交**(对纯 `env_key` 的自定义 provider 假失败、对挂掉的 endpoint 假通过);权威错误只能来自 codex 发第一个真请求时。wedged 的 app-server 已由 transport initialize 超时兜住,去掉预检不挂 boot。$0 契约全绿、drift-guard vendored≡source。理由记于 [ADR-034](../../claude-remote-3rd/docs/decisions/2026-07-04-codex-mcp-face.md) 的 dated 反转注解。commit 9e81476。

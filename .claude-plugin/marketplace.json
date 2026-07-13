@@ -12,7 +12,7 @@
     {
       "name": "codex-subagent",
       "source": "./plugins/codex-subagent",
-      "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server）：ll_start/ll_send/ll_poll/ll_answer/ll_interrupt/ll_stop/ll_list/ll_resume/ll_await + spawn/await"
+      "description": "主动发起私有、task-scoped、可 steer 的 codex subagent（MCP server）：11 个低层 ll_* 原语 + spawn/send/poll/recv/stop/resume 6 个高层意图，共 17 工具；pull/push 运行时切换，message/text/completion 分流"
     }
   ]
 }

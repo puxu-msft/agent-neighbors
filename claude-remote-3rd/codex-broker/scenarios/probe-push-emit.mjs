@@ -27,7 +27,7 @@ const SERVER = join(REPO_ROOT, "plugins/codex-subagent/mcp/codex-server.mjs");
 
 const server = spawn("node", [SERVER], {
   cwd: REPO_ROOT,
-  env: { ...process.env, CODEX_MCP_CWD: REPO_ROOT, PUSH_NUDGES: "true" },
+  env: { ...process.env, CODEX_MCP_CWD: REPO_ROOT },
   stdio: ["pipe", "pipe", "pipe"]
 });
 
@@ -70,11 +70,14 @@ async function run() {
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   await sleep(300);
 
-  const startId = call("ll_open", {}); // push on by default (PUSH_NUDGES=true)
+  const startId = call("ll_open", {});
   await waitFor(() => resultFor(startId), 40000);
   const startText = toolText(startId) ?? "";
   const handle = (startText.match(/handle\s+([A-Za-z0-9_]+)/) || [])[1] || "codex_1";
   console.log("ll_open:", startText.slice(0, 120), "| handle:", handle);
+
+  const modeId = call("ll_recv_mode", { handle, mode: "push", push_body: false });
+  await waitFor(() => resultFor(modeId), 10000);
 
   const sendId = call("ll_send", { handle, text: "Reply with exactly: OK" });
   await waitFor(() => resultFor(sendId), 30000);

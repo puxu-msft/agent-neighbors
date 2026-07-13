@@ -22,7 +22,7 @@ function text(t) {
   return { content: [{ type: "text", text: t }] };
 }
 
-/** Build the Phase-6 surface: 11 ll_* primitives plus 6 high-level compositions. */
+/** Build the final surface: 11 ll_* primitives plus 6 high-level compositions. */
 export function codexTools(manager) {
   return [
     {

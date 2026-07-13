@@ -16,7 +16,6 @@
         "CODEX_TURN_STALLED_MS": "${user_config.TURN_STALLED_MS}",
         "CODEX_IDLE_STALE_MS": "${user_config.IDLE_STALE_MS}",
         "CODEX_IDLE_REAP": "${user_config.IDLE_REAP}",
-        "CODEX_PUSH_NUDGES": "${user_config.PUSH_NUDGES}",
         "CODEX_PUSH_BODY": "${user_config.PUSH_BODY}",
         "CODEX_PUSH_BODY_MAX": "${user_config.PUSH_BODY_MAX}"
       }

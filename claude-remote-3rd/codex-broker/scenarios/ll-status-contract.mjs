@@ -12,7 +12,7 @@ const connectFn = async () => new FakeCodexClient({
   }
 });
 
-const manager = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: false });
+const manager = new McpCodexManager({ cwd: "/repo", connectFn });
 const opened = await manager.start({ label: "status-one", push: false });
 manager.recvMode(opened.handle, { categories: [CATEGORY.TEXT] });
 let status = manager.status(opened.handle);

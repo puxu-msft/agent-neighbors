@@ -132,7 +132,7 @@ const connectFn = async () => {
   clients.push(client);
   return client;
 };
-const realManager = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: false });
+const realManager = new McpCodexManager({ cwd: "/repo", connectFn });
 const realSpawn = codexTools(realManager).find((candidate) => candidate.name === "spawn");
 await realSpawn.handler({ label: "real-spawn" });
 const realStatus = realManager.status("real-spawn");
@@ -182,7 +182,7 @@ await realManager.stop("real-prompt");
     });
     return fastClient;
   };
-  const fastManager = new McpCodexManager({ cwd: "/repo", connectFn: fastConnectFn, pushNudges: false });
+  const fastManager = new McpCodexManager({ cwd: "/repo", connectFn: fastConnectFn });
   fastManager.notify = (message, meta) => fastFrames.push({ message, meta });
   const fastSpawn = codexTools(fastManager).find((candidate) => candidate.name === "spawn");
   const receipt = body(await fastSpawn.handler({ prompt: "finish before arm", label: "fast-spawn" }));
@@ -215,7 +215,7 @@ await realManager.stop("real-prompt");
       [METHOD.TURN_START]: () => ({ turn: { id: "turn_interrupt_before_arm" } })
     }
   });
-  const interruptManager = new McpCodexManager({ cwd: "/repo", connectFn: async () => interruptClient, pushNudges: false });
+  const interruptManager = new McpCodexManager({ cwd: "/repo", connectFn: async () => interruptClient });
   const ordinarySend = interruptManager.send.bind(interruptManager);
   interruptManager.send = async (handleId, text) => {
     const sent = await ordinarySend(handleId, text);
@@ -242,7 +242,6 @@ await realManager.stop("real-prompt");
   const exitFrames = [];
   const exitManager = new McpCodexManager({
     cwd: "/repo",
-    pushNudges: false,
     connectFn: async () => {
       exitClient = new FakeCodexClient({
         responses: {

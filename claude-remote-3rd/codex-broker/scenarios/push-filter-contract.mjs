@@ -1,6 +1,6 @@
 /**
  * Category-driven push contract. Directed MESSAGE is mandatory; optional TEXT is
- * controlled by the handle's runtime categories state. push_filter no longer exists.
+ * controlled solely by the handle's runtime categories state.
  */
 import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { McpCodexHandle, CLAUDE_SENTINEL } from "../src/mcp/handle.mjs";

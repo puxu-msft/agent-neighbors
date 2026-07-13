@@ -4,8 +4,8 @@
 
 | 文档 | 内容 |
 |---|---|
-| [`../README.md`](../README.md) | 插件入口:九工具、三张委派面、push/registry、vendored 说明、安装、配置、结构(**先看这个**) |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | **当前实现**的单一权威:三层生命周期 / 九工具+三面 / server push / 生命周期与耐久性 / 配置 / vendored / 测试分工 |
+| [`../README.md`](../README.md) | 插件入口：17-tool 高低层两面、pull/push、message/text/completion、durable resume、vendored 说明、安装与配置（**先看这个**） |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | **当前实现**的单一权威：拓扑生命周期 / 11 低层 + 6 高层 / receive policy / 数据流 / 结构化呈现 / durable resume / vendored / 测试分工 |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 按里程碑归类的演进史(SHA 版本化,最新在上) |
 | [`ROADMAP.md`](ROADMAP.md) | 前瞻:现状(§5 已完整、无已承诺下一里程碑)+ 指向 BACKLOG 的候选方向 |
 | [`BACKLOG.md`](BACKLOG.md) | 推迟清单:候选大特性(messaging ②③ / 容器 sandbox / Windows)、已裁定不做的边界、standing follow-ups(每条含背景+判定+触发) |
@@ -35,7 +35,7 @@
 | 关注点 | 文件 |
 |---|---|
 | bootstrap → impl | `mcp/codex-server.mjs`(bootstrap)· `mcp/codex-server.impl.mjs`(buildServer/runStdio) |
-| 九工具 | `mcp/tools.mjs` |
+| 17-tool 高低层工具面 | `mcp/tools.mjs` |
 | manager(容量 / 看门狗 / registry / push) | `mcp/manager.mjs` |
 | handle(事件 / push 触发 / gate) | `mcp/handle.mjs` |
 | server 构造(DI sdk/zod,drift-guard) | `mcp/_build-server.mjs` |

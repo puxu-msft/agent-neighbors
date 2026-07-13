@@ -100,11 +100,8 @@ async function run() {
   // ---- isolation: two handles don't see each other's events/gates ----
   {
     const { connectFn, clients } = fakeConnector();
-    // pushNudges:false — this test asserts poll-based routing/isolation, not push;
-    // with the sentinel now required for MESSAGE category (Phase 1), a directed
-    // message also satisfies the default push predicate and would otherwise be
-    // fully delivered via body-push (excluded from poll's pushedFullSeqs dedup).
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: false });
+    // Bare ll_open is pull by contract, so this test can assert poll-based routing/isolation.
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const a = await mgr.start({});
     const b = await mgr.start({});
     const client = clients[0];
@@ -196,7 +193,7 @@ async function run() {
   }
 
   // ---- spawn (async): returns {handle, running} immediately; handle stays; result via await ----
-  //      (Full async/interleave/busy/push_filter behavior lives in spawn-async-contract; gate-yield in
+  //      (Full async/interleave/busy/category-driven push behavior lives in spawn-async-contract; gate-yield in
   //       gate-yield-contract. Here: the manager-tier smoke that spawn no longer blocks/returns text/stops.)
   {
     const { connectFn } = delegatingConnector({ answer: "42 is the answer" });
@@ -344,7 +341,7 @@ async function run() {
   //      stale receive-policy params; runtime receive changes belong only to ll_recv_mode ----
   {
     const { connectFn } = fakeConnector();
-    const mgr = new McpCodexManager({ cwd: "/repo", connectFn, pushNudges: true });
+    const mgr = new McpCodexManager({ cwd: "/repo", connectFn });
     const tools = codexTools(mgr);
     const openTool = tools.find((t) => t.name === "ll_open");
     const resumeTool = tools.find((t) => t.name === "ll_resume");
@@ -353,14 +350,14 @@ async function run() {
     check("ll_resume schema drops every legacy receive-policy parameter", staleRecvParams.every((name) => !(name in resumeTool.params)));
 
     const openedReceipt = await openTool.handler({ label: "tool-open" });
-    check("bare ll_open initializes pull even when manager push default is true", mgr.status("tool-open").mode === "pull");
+    check("bare ll_open initializes pull", mgr.status("tool-open").mode === "pull");
     check("ll_open receipt says opened rather than started", / opened /.test(openedReceipt.content[0].text) && !/ started /.test(openedReceipt.content[0].text));
 
     await resumeTool.handler({ thread_id: "thr_tool_resume", label: "tool-resume" });
-    check("bare ll_resume initializes pull even when manager push default is true", mgr.status("tool-resume").mode === "pull");
+    check("bare ll_resume initializes pull", mgr.status("tool-resume").mode === "pull");
   }
 
-  // ---- tools.mjs: Phase 6 exposes 17 tools (11 ll_* + 6 high-level) ----
+  // ---- tools.mjs: final 17-tool surface (11 ll_* + 6 high-level) ----
   {
     const { connectFn } = fakeConnector();
     const mgr = new McpCodexManager({ cwd: "/repo", connectFn });

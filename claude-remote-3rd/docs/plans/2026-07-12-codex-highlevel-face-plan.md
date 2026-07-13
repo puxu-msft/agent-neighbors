@@ -232,6 +232,8 @@ console.log("message-text-split-contract: OK");
 
 **Steps:** 全类型 sweep(rg -uu 找旧名)→逐 hit triage→改活引用→test-selfcheck 两侧绿→re-grep 归零(历史/SKILL 例外)→提交。
 
+**实施状态（2026-07-13）：** Phase 8 已完成实施。最终工具名单与两侧 boot smoke 固定为 17；broker/plugin README、plugin ARCHITECTURE/CHANGELOG/ROADMAP/BACKLOG/docs index、codex-driver、plugin/marketplace metadata 与 MCP instructions 已同步到高低层两面、pull/push、message/text/completion、`ll_await` 反转和结构化呈现。`PUSH_NUDGES` 经数据流核实已无运行时读者，删除 manager 默认、plugin userConfig 与 `.mcp.json` env，并以 plugin selfcheck 防回归。全仓旧名复扫只保留历史记录、迁移说明、测试“legacy param 不存在”反证，以及用户 WIP `SKILL.md`。
+
 ## 收尾(实施完成后)
 
 - 合并态评审(含 GPT 异血统)。
