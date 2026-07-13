@@ -15,6 +15,13 @@
       "default": 1024,
       "min": 1
     },
+    "GATE_TIMEOUT_MS": {
+      "type": "number",
+      "title": "孤儿 gate 超时毫秒 (Orphan gate timeout ms)",
+      "description": "孤儿或未 pin 的 gate 在 CodexSession 执行安全默认处理前的等待时长；例如 ll_resume 期间 gate 在 handle attach 前被 replay。默认 1800000(30 分钟)。handle attach 后已 pin 的 gate 不受此超时控制，仍须 Claude/用户显式回答。",
+      "default": 1800000,
+      "min": 1000
+    },
     "MAX_BUFFERED": {
       "type": "number",
       "title": "每 handle 事件缓冲上限 (Max buffered events)",

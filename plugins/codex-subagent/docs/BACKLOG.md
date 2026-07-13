@@ -52,7 +52,7 @@
 
 ### B-2. app-server death 时 reject held gates(deferred as harmless)
 
-transport 已死、无从回复；held gate 会在 `GATE_TIMEOUT_MS` 自 default，或下次 `ll_open` reset 时清掉。纯 interrupt/close 对称性，零运营收益。
+transport 已死、无从回复。handle attach 后 held gate 已由 `pinGate()` 清掉 session timer，连接死亡只设置 `connectionDead`，不会重装 timer；实际清理由下一次 `ll_open` 触发 `_resetDead()` / connection close 完成。主动 reject 仍只是让死亡时清理更对称；下一次打开前 gate 已无法回答、也不继续计费，不改变可恢复性，故暂缓。
 
 ### B-3. multi-Claude-shared codex(拓扑边界)
 
@@ -72,6 +72,6 @@ capability-declared self-emit push(server → 自己 host 会话的 stdout,经 `
   - **③ durable resume 的真 rollout 存活**。reap-persist 快照机制已删除；真机验收对象改为 `ll_resume(thread_id)` 恢复完整 conversation context 后能继续问回此前结论，而不是读取不完整的 text snapshot。
   - **④ terminal ownership/turnId 真机核**。completion 唯一生成依赖 accepted lifecycle 的 turn ownership 与 app-server 每 turn 唯一 `turn.id`；真机顺带确认续期不会误去重。
 - **capability real-CC negotiation 在 $0 下未证**。SDK 1.29.0 的 `assertNotificationCapability` 对自定义方法无 default-throw,故「真 patched CC 是否从声明的 capability 协商 `claude/channel` push」在零成本下不可证——类比「RESP3 wire needs redis-up CI」,待一个真 patched CC 环境验。
-- **gate-replay-on-resume 待再探**。[`probe-resume-edges.mjs`](../../../claude-remote-3rd/codex-broker/scenarios/probe-resume-edges.mjs) 里此项 inconclusive(小 prompt 未诱出 gate);一个可靠诱发 gate 的 billed 再探是 standing follow-up(spec P1-8)。
+- **resume pre-attach 孤儿 gate 窗口待深修**。`manager.resume()` 先等待 `connection.resumeThread(realThreadId)`，成功后才创建并订阅 `McpCodexHandle`；`resumeThread()` 为接住 replay 又必须在发 `thread/resume` RPC 前注册 `CodexSession`。若 held gate 的 server-request 在 RPC 返回前 replay，session 会创建 requires-action 和 safe-default timer，但尚无 handle listener 执行 `pinGate()`，该事件也不会在 handle attach 后补放，因而 gate 不进 MCP UI、也无法由 `ll_answer` 处理。当前缓解是恢复 `GATE_TIMEOUT_MS` reader 链，把该孤儿/未 pin gate 的 session safe-default 等待从 120 秒扩到默认 30 分钟；这不改变正常 pinned gate 永不自动处理的语义。候选深修：① 让 `resumeThread()` 暴露 session-before-RPC 接缝，使 manager 能先创建/订阅 handle 再等待 resume RPC；② 由 session 缓冲无订阅者时产生的 requires-action，并在 handle attach 后重放。两者都会改 resume/事件订阅架构，本轮不实施。[`probe-resume-edges.mjs`](../../../claude-remote-3rd/codex-broker/scenarios/probe-resume-edges.mjs) 的 gate replay 探针仍 inconclusive，可靠诱发 gate 的 billed 探针继续作为验证 follow-up(spec P1-8)。
 - **driver tool-scope 收窄块**。`codex-driver.md` 的插件模式前缀 `mcp__plugin_codex-subagent_codex__*` 已 live-confirmed；当前按用户偏好保持 inherit-all，least-privilege 需要时可应用文档中的低层 `ll_*` 收窄块（下次 `/plugin` 重装生效）。
 - **push 测试硬化 minors**。断言 turn-start debounce reset;断言 `emitPush=true, notify=null` 的 no-op 路径。

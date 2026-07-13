@@ -14,7 +14,7 @@
  *
  * Run: bun test-selfcheck.mjs
  */
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, cpSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
@@ -134,14 +134,36 @@ console.log("\nTier 4 — plugin metadata + production config");
   check("plugin.json userConfig.MAX_HANDLES.default === 1024 (production source of truth)", pj.userConfig?.MAX_HANDLES?.default === 1024);
   check("plugin.json does not expose dead PUSH_NUDGES config", !("PUSH_NUDGES" in (pj.userConfig ?? {})));
   check(".mcp.json does not inject dead CODEX_PUSH_NUDGES env", !("CODEX_PUSH_NUDGES" in (mcp.mcpServers?.codex?.env ?? {})));
-  const brokerManager = readFileSync(join(SRC, "mcp", "manager.mjs"), "utf8");
   const vendoredManager = readFileSync(join(PLUGIN_ROOT, "mcp", "manager.mjs"), "utf8");
-  check("broker manager has no dead PUSH_NUDGES reader/default", !/CODEX_PUSH_NUDGES|pushNudges/.test(brokerManager));
+  if (srcPresent) {
+    const brokerManager = readFileSync(join(SRC, "mcp", "manager.mjs"), "utf8");
+    check("broker manager has no dead PUSH_NUDGES reader/default", !/CODEX_PUSH_NUDGES|pushNudges/.test(brokerManager));
+    check("broker manager reads and injects the orphan-gate timeout", /CODEX_GATE_TIMEOUT_MS/.test(brokerManager) && /sessionDefaults:\s*\{\s*gateTimeoutMs: this\.gateTimeoutMs\s*\}/.test(brokerManager));
+  }
   check("vendored manager has no dead PUSH_NUDGES reader/default", !/CODEX_PUSH_NUDGES|pushNudges/.test(vendoredManager));
-  check("plugin.json does not expose ineffective GATE_TIMEOUT_MS config", !("GATE_TIMEOUT_MS" in (pj.userConfig ?? {})));
-  check(".mcp.json does not inject ineffective CODEX_GATE_TIMEOUT_MS env", !("CODEX_GATE_TIMEOUT_MS" in (mcp.mcpServers?.codex?.env ?? {})));
-  check("broker manager has no ineffective MCP gate-timeout reader/default", !/CODEX_GATE_TIMEOUT_MS|gateTimeoutMs/.test(brokerManager));
-  check("vendored manager has no ineffective MCP gate-timeout reader/default", !/CODEX_GATE_TIMEOUT_MS|gateTimeoutMs/.test(vendoredManager));
+  check("plugin.json exposes GATE_TIMEOUT_MS with the 30-minute mitigation default", pj.userConfig?.GATE_TIMEOUT_MS?.default === 1800000);
+  check(".mcp.json injects CODEX_GATE_TIMEOUT_MS from userConfig", mcp.mcpServers?.codex?.env?.CODEX_GATE_TIMEOUT_MS === "${user_config.GATE_TIMEOUT_MS}");
+  check("vendored manager reads and injects the orphan-gate timeout", /CODEX_GATE_TIMEOUT_MS/.test(vendoredManager) && /sessionDefaults:\s*\{\s*gateTimeoutMs: this\.gateTimeoutMs\s*\}/.test(vendoredManager));
+}
+
+// A marketplace install contains only the plugin directory. Exercise that layout in a
+// temporary copy so every source-reader guard above must tolerate an absent broker SRC.
+// The child marker prevents the copied selfcheck from recursively copying itself.
+if (process.env.CODEX_SELFCHECK_INSTALLED_COPY !== "1") {
+  const installedRoot = mkdtempSync(join(tmpdir(), "codex-plugin-installed-"));
+  try {
+    cpSync(PLUGIN_ROOT, installedRoot, { recursive: true });
+    const installed = spawnSync(process.execPath, [join(installedRoot, "test-selfcheck.mjs")], {
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: "", CODEX_SELFCHECK_INSTALLED_COPY: "1" },
+      encoding: "utf8"
+    });
+    check(
+      "marketplace-installed copy selfcheck passes without codex-broker source",
+      installed.status === 0 && installed.stdout.includes("codex-broker source absent")
+    );
+  } finally {
+    rmSync(installedRoot, { recursive: true, force: true });
+  }
 }
 
 console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (plugin drift-guard + boot smoke)" : `\nFAIL: ${failures} check(s)`);

@@ -40,7 +40,7 @@ function fakeSession() {
   assert.equal(h.snapshotOrPartial().text, "turn2 msg", "累积器每轮在 TURN_STARTED 复位");
 }
 
-// (C) 所有 turn 都经 rich completion seam，不再发通用 turn-completed nudge
+// (C) 所有 accepted TURN_COMPLETED 都经 rich completion seam，不再发通用 turn-completed nudge
 {
   const s = fakeSession();
   const completions = [];

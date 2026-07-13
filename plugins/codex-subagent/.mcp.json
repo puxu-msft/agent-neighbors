@@ -10,6 +10,7 @@
         "CODEX_MCP_CWD": "${CLAUDE_PROJECT_DIR}",
         "CLAUDE_PLUGIN_OPTION_RUNTIME": "${user_config.RUNTIME}",
         "CODEX_MAX_HANDLES": "${user_config.MAX_HANDLES}",
+        "CODEX_GATE_TIMEOUT_MS": "${user_config.GATE_TIMEOUT_MS}",
         "CODEX_MAX_BUFFERED": "${user_config.MAX_BUFFERED}",
         "CODEX_STALE_HANDLE_MS": "${user_config.STALE_HANDLE_MS}",
         "CODEX_TURN_STALLED_MS": "${user_config.TURN_STALLED_MS}",

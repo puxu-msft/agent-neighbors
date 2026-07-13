@@ -42,6 +42,11 @@ export function envBool(name, fallback) {
   if (raw == null || raw === "") return fallback;
   return /^(1|true|yes|on)$/i.test(String(raw));
 }
+// Session safe-default timeout for orphaned/unpinned gates. A handle pins gates once
+// attached, but resume replay can deliver a gate after the session is registered and
+// before McpCodexHandle subscribes; keep that pre-attach window wider than the session's
+// 120s default while the deferred deep fix is tracked in the plugin BACKLOG.
+const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
 const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 1024);
 // Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
 // which a non-pinned unattended turn is considered stale. TURN_STALLED_MS: turn runtime
@@ -250,15 +255,16 @@ export class ThreadRegistry {
 
 export class McpCodexManager {
   /**
-   * @param {object} [opts]  { cwd, logger, connectFn, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
+   * @param {object} [opts]  { cwd, logger, connectFn, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
    *   connectFn is injectable for $0 testing. The durable label->thread
    *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
    *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
+    this.gateTimeoutMs = gateTimeoutMs;
     this.maxHandles = maxHandles;
     this.stalePollMs = stalePollMs;
     this.turnStalledMs = turnStalledMs;
@@ -302,7 +308,7 @@ export class McpCodexManager {
     // teardown, so put it in its own process group — connection.close() then reaps
     // the group (incl. grandchildren) via kill(-pid) (review P1).
     const client = await this.connectFn(cwd ?? this.cwd, { detached: true });
-    this.connection = new CodexConnection(client, { logger: this.logger });
+    this.connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: { gateTimeoutMs: this.gateTimeoutMs } });
     // Death detection: a synchronous flag off the client's exit. Do NOT rely on
     // transport rejection for post-death calls (it never comes — plan §1 #4).
     client.exitPromise?.then(() => {
