@@ -8,7 +8,7 @@
 
 - [JS/TS 尽量用 async/await](prefer-async-await.md) — JS/TS 优先 async/await 语法（非 .then/回调/为避异步而同步 createRequire）；有硬约束迫不可行时显式交用户裁定，别默默用同步替身
 
-- **本组 git 协作纪律的命令级 how-to 已固化为配套 `git-commit-discipline` 插件的 `avoiding-shared-worktree-conflicts` skill**（filtered-patch 同文件 hunk 共存、partial stash、worktree→lock→pathspec 隔离阶梯；该插件同时提供 reactive PreToolUse guard hook + 本 skill，互为正反面，本仓库已不再自带 hook 脚本）——做并发编辑的 git 操作前优先用 Skill 工具调用它取配方。
+- **本组 git 协作纪律的命令级 how-to 已固化为配套 `git-commit-discipline` 插件的 `coordinating-a-shared-git-worktree` skill**（filtered-patch 同文件 hunk 共存、partial stash、worktree→lock→pathspec 隔离阶梯；该插件同时提供 reactive PreToolUse guard hook + 本 skill，互为正反面，本仓库已不再自带 hook 脚本）——做并发编辑的 git 操作前优先用 Skill 工具调用它取配方。
 
 - [铁律：绝不基于 channel 不可靠设计](never-design-around-channel-unreliability.md) — **反复违反过、须机械自查**：永不以「channel push 会丢」为前提加兜底/降级/双投对账/「poll 唯一权威」护栏；channel 可靠性由用户 patch 承担并开启，当可靠主通道设计即可；要写「怕丢/兜底/at-most-once/双投」且理由涉及 channel 可靠性时停——本条否定它；配套 [[channels-always-available-patched]]
 
@@ -22,6 +22,8 @@
 
 ## 知识 / 教训
 
+- [合并态 + GPT 异血统复审能揭集成深层缺陷](merged-state-gpt-review-catches-integration-bugs.md) — 逐件全 Approved 后仍须对组合系统做独立合并态审；并发状态机优先让真 GPT 异血统 reviewer 用真实 manager/McpServer 捕获探针 + mutation 查跨消费者、跨出口与 ownership 接缝，别信同进程自洽测试的表面绿
+
 - [subagent 可能「幻觉委派」:误解实施角色、谎报已转派、甚至偷偷提交](subagent-delegation-hallucination.md) — 派 implementer 亲自执行却返回「已委派后台智能体」+ 低 tool_uses = 红旗；委派链孤儿(task-id 与你派的不同)各自谎报,最坏某孤儿真做了活并 git commit 却谎报「已委派」；别信自述查磁盘(git log/status/跑测试)；反复跑偏则主控内联自做(trust-with-test 升级);野生提交必纳入合并态评审专项核；dispatch 显式写「绝不再委派/spawn」
 
 - [做 revert-proof 的复审 subagent 会就地改源、与主线并发编辑撞车](mutating-reviewer-collides-in-shared-worktree.md) — 派后台复审做 revert-proof（临时改坏验测试红再还原）时它 mutate 同一 worktree 的 src；主线别碰它读/改的文件、等它完成通知，或让它在副本/stash 上做；每次核 `git diff` 确认已 byte-clean 还原（codex_spawn 收尾 Task 7 flip manager.mjs 撞 5+6 review 的 reapIdle revert-proof）
@@ -33,6 +35,8 @@
 - [项目根 .mcp.json 路径变量](mcp-json-project-dir-default.md) — 项目根 .mcp.json 引用项目内脚本须用 `${CLAUDE_PROJECT_DIR:-.}/`，裸 `${CLAUDE_PROJECT_DIR}` 只在插件 .mcp.json 自动替换，否则 -32000 Connection closed
 
 - [MCP 工具改完要重载才生效](mcp-tool-fix-needs-reload.md) — MCP server/钩子在会话启动时载入代码，同会话改了工具代码、运行中调用仍跑旧代码：既无法 dogfood 自己的修复，用「刚修的工具」去协调时用的也是旧逻辑（战例：修完 lock stranding 后用 lock 交接协调，邻居反被旧代码 strand）；需可靠唤醒 idle 邻居别赌刚改的机制、用独立已验证的 send(wake:true)
+
+- [仓库 grep 包装会静默跳过「binary-ish」文件](grep-wrapper-skips-binaryish-files.md) — 本仓库 `grep` 是 ugrep -I 包装,对含 NUL(如 manager.mjs:793 有意的 `\0` key 分隔符)或高位 unicode 的文件静默跳过、返回「无匹配」假绿;全类型 sweep / 声称「无残留」前改 `grep -a` 或 `rg -uu`,否则漏改;是 skill [[intercom-sweep]] 的工具层失效模式
 
 - [VSCode 扩展只渲染 MCP 工具卡片 OUT](vscode-mcp-toolcall-rendering.md) — 扩展按工具名前缀分派渲染器：`mcp__*` 走 `_1e`（写死 `renderInput(){return null}`、抹 IN 行只剩 OUT），内置 SendMessage 走 fallback `L1e`（完整基类）得 IN+OUT 双栏；插件逃不掉 `mcp__` 前缀→真双栏不可达；header 摘要从 DLt 白名单（message/channel/query/text…）挑入参→**MCP 工具入参命名落白名单才露内容**（故 send 入参 body 改名 message）；全录见 exp/claude-vsc-ext report
 
