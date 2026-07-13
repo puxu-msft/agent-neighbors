@@ -37,7 +37,7 @@
 - `ll_open`/`ll_resume` 总以 pull 初始化。`ll_recv_mode` 是运行时 receive policy 的唯一所有者；`poll` 切 pull，`recv`/高层 `spawn`/高层 `resume` 切 push。
 - `categories` 是 handle 级持久状态，pull 与 push 共用。默认出口含 `message`、`completion`、`gate`、`error`、`lifecycle`；`text`、`reasoning`、`command`、`file-change`、`mcp-tool`、`plan` 为 opt-in 富内容。
 - `message` 是带 `⟦to-claude⟧` sentinel、定向给 Claude 的消息，属于强制核心、恒送。
-- `text` 是非定向 Codex 工作输出；每 turn 的 text 尾部形成 `completion` 结论。若结论为空但本轮有 directed message，completion 带 `message_refs` 指向对应 message blocks。
+- `text` 是非定向 Codex 工作输出；accepted `TURN_COMPLETED` 或 synthetic timeout 生成的 `completion` 以该 turn 的 text 尾部为结论，成功 interrupt 不生成 completion。若结论为空但本轮有 directed message，completion 带 `message_refs` 指向对应 message blocks。
 - 每个 accepted `TURN_COMPLETED` 或 synthetic timeout 都生成 `completion` 并无条件写 ring；成功 interrupt 只产生状态变化，不生成 completion。push mode 同时经可靠 `claude/channel` 主通道交付 completion；子代理受路由墙限制，使用 pull/poll 获取 ring completion。
 - push 与 poll 统一渲染为归属明确的 `<codex handle="…">` 结构化块，内含 `<message>`、`<text>`、`<gate>`、`<completion>` 或 `<status>`。Codex 可控正文和属性会 entity-escape，不能伪造控制块。
 

@@ -13,7 +13,7 @@
 - **生命周期与收取：** session 成为 accepted lifecycle 单一来源；completion 完整 push/poll 后才 collected；删除 reap-persist text snapshot，以 durable thread resume 的完整 conversation context 为恢复权威。
 - **呈现：** push/poll/status/`ll_await` 统一为带 handle/type/turn/thread 的 `<codex>` 结构化块，正文和属性 entity-escape，Codex 无法伪造控制边界。
 - **语义收窄与说明修正：** `GATE_TIMEOUT_MS` userConfig/env/reader 保留，仅控制 orphan 或尚未 pin gate 的 safe-default 等待，例如 resume pre-attach replay 窗口，默认 30 分钟；正常 attached gate 会立即 pin，不受该 timeout 控制。`STALE_HANDLE_MS` 仍约束非 pinned、非 background 的无人照看长 turn，但 pinned gate 永不由看门狗自动处理。
-- **验证：** broker 29 Tier；plugin 17-tool boot smoke + 11-file byte-exact drift guard。
+- **验证：** broker 29 Tier；plugin 17-tool boot smoke + 11-file byte-exact drift guard；billed 真机覆盖 sentinel `message`/非定向 `text`/每 accepted completion、pull↔push 切换、富类别 push、结构化转义、`ll_await` 状态等待、`send` 三意图互斥、成功 interrupt 无 completion，以及 durable resume 上下文恢复。
 
 ## 2026-07-12 — 移除 codex auth 预检(有意反转 review-P6)
 

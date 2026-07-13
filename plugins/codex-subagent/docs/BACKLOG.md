@@ -66,7 +66,7 @@ capability-declared self-emit push(server → 自己 host 会话的 stdout,经 `
 
 ## C. Standing follow-ups(小 / 非关键 / 待真机或 CI)
 
-- **历史 spawn async parity 真机 follow-up**（来源 spec [2026-07-11-codex-delegate-async-parity §5](../../../claude-remote-3rd/docs/spec/2026-07-11-codex-delegate-async-parity.md)；当前实现已演进为每 turn 通用 completion，以下条目按新架构重验）：
+- **历史 spawn async parity 真机 follow-up**（来源 spec [2026-07-11-codex-delegate-async-parity §5](../../../claude-remote-3rd/docs/spec/2026-07-11-codex-delegate-async-parity.md)；当前实现已演进为 accepted `TURN_COMPLETED`／synthetic timeout 的通用 completion，成功 interrupt 不生成 completion；以下条目按新架构重验）：
   - **① 完成/gate 帧真机渲染归属**。完成帧 / gate 帧在真 channel-patched claude 顶层的渲染与归属(内联直驱 vs 子代理发起落顶层),延续 push 路由墙的真机口径(P-D0),需一个真 patched CC + 真 codex 的 billed E2E 坐实。
   - **② codex 原生 gate 是否 self-default**。gate-yield 里插件已 pin 住 gate 心跳(`session.pinGate` 取消插件层 self-default),但 codex app-server 是否对久未答 gate 有**自己的** native self-default 未知——若有,pin 心跳需覆盖它(拉长/续期)。billed 探。
   - **③ durable resume 的真 rollout 存活**。reap-persist 快照机制已删除；真机验收对象改为 `ll_resume(thread_id)` 恢复完整 conversation context 后能继续问回此前结论，而不是读取不完整的 text snapshot。
