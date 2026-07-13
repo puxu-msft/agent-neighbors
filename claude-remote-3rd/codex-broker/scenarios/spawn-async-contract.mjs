@@ -81,7 +81,7 @@ async function run() {
     emit(...agentMessage("the-result"));
     emit(...turnCompleted(turnId));
     await settle(0);
-    const done = frames.filter((f) => /done|completed/i.test(f.msg));
+    const done = frames.filter((f) => /<completion\b/.test(f.msg));
     check("AC1 exactly one completion frame pushed on turn completion", done.length === 1);
     check("AC1 completion frame carries the distilled result", /the-result/.test(done[0]?.msg ?? ""));
     check("AC1 pushed completion is also written to the ring before consumer de-duplication", handle.buffer.some((event) => event.kind === "completion" && event.text === "the-result"));

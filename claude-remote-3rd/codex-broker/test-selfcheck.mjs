@@ -268,11 +268,13 @@ check("push-body-contract scenario passes", pushBodyScen.status === 0);
 
 // ---- Tier 21: category-driven push eligibility -----------------------------
 
-console.log("\nTier 21 — MCP category-driven push (message mandatory, text opt-in)");
-const pushFilterScen = spawnSync("bun", ["scenarios/push-filter-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
-process.stdout.write(indent(pushFilterScen.stdout ?? ""));
-if (pushFilterScen.stderr) process.stderr.write(pushFilterScen.stderr);
-check("push-filter-contract scenario passes", pushFilterScen.status === 0);
+console.log("\nTier 21 — MCP unified category-driven push (10 categories, filtering, mode timing)");
+for (const scenario of ["push-filter-contract.mjs", "push-event-contract.mjs"]) {
+  const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
+  process.stdout.write(indent(result.stdout ?? ""));
+  if (result.stderr) process.stderr.write(result.stderr);
+  check(`${scenario} scenario passes`, result.status === 0);
+}
 
 // ---- Tier 22: request_user_input unlock (feature dotted-key passthrough + env-default fallback) --
 
@@ -333,7 +335,7 @@ check("max-handles-contract scenario passes", maxHandlesScen.status === 0);
 // ---- Tier 29: output categories + high-level compositions ---------------------
 
 console.log("\nTier 29 — output categories and high-level tool compositions");
-for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs", "highlevel-tools-contract.mjs", "presentation-block-contract.mjs"]) {
+for (const scenario of ["events-category-contract.mjs", "message-text-split-contract.mjs", "ring-filter-contract.mjs", "accumulator-text-contract.mjs", "accumulator-generalized-contract.mjs", "manager-filter-passthrough-contract.mjs", "completion-per-turn-contract.mjs", "recv-mode-contract.mjs", "ll-status-contract.mjs", "highlevel-tools-contract.mjs", "presentation-block-contract.mjs"]) {
   const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
   process.stdout.write(indent(result.stdout ?? ""));
   if (result.stderr) process.stderr.write(result.stderr);

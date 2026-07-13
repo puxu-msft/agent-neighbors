@@ -24,7 +24,7 @@ import { CodexConnection } from "../codex/connection.mjs";
 import { connectCodex } from "../codex/transport.mjs";
 import { EVENT } from "../codex/events.mjs";
 import { McpCodexHandle } from "./handle.mjs";
-import { formatPresentationBody, formatPresentationCompletion, formatPresentationNudge } from "./presentation.mjs";
+import { formatPresentationBody, formatPresentationCompletion, formatPresentationEvent, formatPresentationNudge } from "./presentation.mjs";
 
 // Capacity knobs, env-configurable so the plugin can expose them as userConfig
 // (review P4). Exported so a $0 contract can assert the `${user_config.X}` empty-string trap is
@@ -437,6 +437,14 @@ export class McpCodexManager {
     this.notify?.(formatBody(payload), { from: "codex", id: payload.handle, seq: String(payload.seq ?? "") });
   }
 
+  /** Unified non-specialized event push seam. Return true only when a notify sink accepted
+   *  the complete presentation frame, so handle-level poll de-duplication remains sound. */
+  _pushHandleEvent(payload) {
+    if (!this.notify) return false;
+    this.notify(formatPresentationEvent(payload.handle, payload), { from: "codex", id: payload.handle, seq: String(payload.seq ?? "") });
+    return true;
+  }
+
   /** Common handle completion seam. Return true only when a notify sink exists and accepted
    *  the full rich frame, so handle-level poll de-duplication never hides an undelivered result. */
   _pushHandleCompletion(payload) {
@@ -471,6 +479,7 @@ export class McpCodexManager {
       ingestCategories: opts.ingest_categories ?? null,
       emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: this.pushBody,
       pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload),
+      eventFn: (payload) => this._pushHandleEvent(payload),
       completionFn: (payload) => this._pushHandleCompletion(payload)
     }));
     // Durable registry: a client-labeled start is re-attachable by that label across
@@ -535,6 +544,7 @@ export class McpCodexManager {
       ingestCategories: ingest_categories ?? null,
       emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: this.pushBody,
       pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload),
+      eventFn: (payload) => this._pushHandleEvent(payload),
       completionFn: (payload) => this._pushHandleCompletion(payload)
     }));
     this._registerLabel(label, session);

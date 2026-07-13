@@ -82,7 +82,7 @@ export class McpCodexHandle {
    * @param {import("../codex/session.mjs").CodexSession} session
    * @param {object} [opts]  { handleId, maxBuffered, logger, now, keepAlive, emitPush, pushFn }
    */
-  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, bodyFn = null, completionFn = null, ingestCategories = null, categories = null } = {}) {
+  constructor(session, { handleId, maxBuffered = DEFAULT_MAX_BUFFERED, logger, now = () => Date.now(), keepAlive = false, reapMode = null, emitPush = false, pushFn = null, pushBody = true, pushBodyMax = 2048, bodyFn = null, eventFn = null, completionFn = null, ingestCategories = null, categories = null } = {}) {
     this.session = session;
     this.handleId = handleId ?? null;
     this.maxBuffered = maxBuffered;
@@ -106,6 +106,9 @@ export class McpCodexHandle {
     this.pushBody = pushBody !== false;
     this.pushBodyMax = pushBodyMax;
     this.bodyFn = bodyFn ?? null;
+    // Unified event push presents every eligible non-specialized ring event. Message/text bodies,
+    // gates, and completions retain their dedicated richer seams and are excluded from this one.
+    this.eventFn = eventFn ?? null;
     // Rich completion push is a distinct seam from bodyFn: it preserves status/tokens/errors and
     // is fed the exact ring event (including its seq) produced by the common TURN_COMPLETED path.
     this.completionFn = completionFn ?? null;
@@ -475,10 +478,21 @@ export class McpCodexHandle {
     const seq = this._push({ ...event, category: cat, ...(event.turnId == null && this.liveAccumulator.from_turn != null ? { from_turn: this.liveAccumulator.from_turn } : {}) });
     if (cat === CATEGORY.MESSAGE) this.turnMessageSeqs.push(seq);
 
-    // ④ body-push(MESSAGE/TEXT):定向 MESSAGE 恒推；非定向 TEXT 仅在持久 categories 允许时推。
-    const pushBodyEligible = cat === CATEGORY.MESSAGE || (cat === CATEGORY.TEXT && this._consumeAllows(cat));
-    if (event.kind === EVENT.MESSAGE && this.emitPush && pushBodyEligible) {
+    // ④ Unified push exit. Gate and completion retain their dedicated frames above; MESSAGE/TEXT
+    // retain the body/truncation seam. Every other eligible category uses one presentation seam.
+    // The decision happens only after this event receives its ring seq, so switching mode/categories
+    // never scans or replays an older buffered event.
+    if (!this.emitPush || !this._consumeAllows(cat)) return;
+    if (event.kind === EVENT.MESSAGE) {
       this._emitBody(seq, event.text);
+      return;
+    }
+    if (!this.pushBody) {
+      this._emitNudge({ handle: this.handleId, thread_id: this.threadId, reason: cat ?? event.kind, turn: event.turnId ?? this.liveAccumulator.from_turn });
+      return;
+    }
+    if (this._emitEvent(seq, { ...event, category: cat, ...(event.turnId == null && this.liveAccumulator.from_turn != null ? { from_turn: this.liveAccumulator.from_turn } : {}) })) {
+      this.pushedFullSeqs.add(seq);
     }
   }
 
@@ -541,6 +555,17 @@ export class McpCodexHandle {
     return completionSeq;
   }
 
+  /** Unified presentation push for eligible events without a dedicated gate/body/completion frame. */
+  _emitEvent(seq, event) {
+    if (!this.eventFn) return false;
+    try {
+      return this.eventFn({ handle: this.handleId, thread_id: this.threadId, seq, ...event }) === true;
+    } catch (error) {
+      this.logger?.warn?.("event push failed (best-effort, retained for poll)", { handleId: this.handleId, error: String(error?.message ?? error) });
+      return false;
+    }
+  }
+
   /** Rich completion push. A boolean true is the seam's explicit acknowledgement that the
    *  complete frame reached the channel handoff; only then may the caller de-duplicate poll. */
   _emitCompletion(seq, completion) {
@@ -563,8 +588,7 @@ export class McpCodexHandle {
   _emitBody(seq, text) {
     if (!this.bodyFn) return;
     const full = String(text ?? "");
-    const truncated = this.pushBody && full.length > this.pushBodyMax;
-    const content = this.pushBody ? (truncated ? full.slice(0, this.pushBodyMax) : full) : "";
+    const { text: content, truncated } = this.pushBody ? truncateUtf8(full, this.pushBodyMax) : { text: "", truncated: false };
     try {
       if (this.pushBody) {
         this.bodyFn({ handle: this.handleId, thread_id: this.threadId, reason: categoryFor({ kind: EVENT.MESSAGE, text: full }), seq, turn: this.liveAccumulator.from_turn, text: content, truncated });
@@ -865,6 +889,20 @@ export class McpCodexHandle {
     }
     this.unsubscribe?.();
   }
+}
+
+/** Truncate to a UTF-8 byte ceiling without cutting a multibyte code point. */
+function truncateUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, truncated: false };
+  let used = 0;
+  let out = "";
+  for (const codePoint of text) {
+    const bytes = Buffer.byteLength(codePoint, "utf8");
+    if (used + bytes > maxBytes) break;
+    out += codePoint;
+    used += bytes;
+  }
+  return { text: out, truncated: true };
 }
 
 /**
