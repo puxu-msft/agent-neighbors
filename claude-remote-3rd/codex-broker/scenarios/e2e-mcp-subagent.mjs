@@ -19,6 +19,7 @@
  */
 import process from "node:process";
 import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { CATEGORY } from "../src/codex/events.mjs";
 
 if (process.env.CODEX_BROKER_E2E_BILL !== "1") {
   console.log("e2e-mcp-subagent: SKIPPED (billed). Set CODEX_BROKER_E2E_BILL=1 to run a real Codex turn (~$0.3).");
@@ -56,6 +57,7 @@ async function run() {
 
   // (a) real start
   const r1 = await mgr.start({});
+  mgr.recvMode(r1.handle, { categories: [CATEGORY.TEXT] });
   check("ll_open opened a real thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
   const pid1 = mgr.connection.pid;
   check("app-server child has a pid", typeof pid1 === "number" && pid1 > 0);
@@ -72,7 +74,7 @@ async function run() {
   }
   const seen = await pollUntil(mgr, r1.handle, (s) => s.some((e) => e.kind === "turn-completed"), 90_000);
   console.log("  poll saw kinds:", [...new Set(seen.map((e) => e.kind))].join(", ") || "(none)");
-  check("real assistant output flowed back via ll_poll", seen.some((e) => e.kind === "message" && e.text));
+  check("real non-directed assistant work output flowed back as text via ll_poll", seen.some((e) => e.kind === "text" && e.text));
   check("turn completed", seen.some((e) => e.kind === "turn-completed"));
   const gateSeen = seen.some((e) => e.kind === "requires-action");
   console.log(gateSeen ? "  (a real gate was surfaced + answered)" : "  (no gate surfaced this run — approval path not exercised)");

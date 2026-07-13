@@ -8,7 +8,8 @@
  *   (1) identity passthrough — developer_instructions reach the worker (it obeys a
  *       distinctive marker instruction)
  *   (2) spawn — asynchronous delegation (approval_policy=never) returns a handle;
- *       ll_await observes state changes and poll collects its completion frame
+ *       ll_await observes state changes until completion, push delivers the completion
+ *       frame, and poll does not duplicate that fully pushed frame
  *   (3) ll_resume — a thread detached by ll_stop is reattached by thread_id and
  *       its conversation CONTEXT is intact (the worker recalls an earlier secret)
  *
@@ -16,6 +17,7 @@
  */
 import process from "node:process";
 import { McpCodexManager } from "../src/mcp/manager.mjs";
+import { CATEGORY } from "../src/codex/events.mjs";
 
 if (process.env.CODEX_BROKER_E2E_BILL !== "1") {
   console.log("e2e-mcp-faces: SKIPPED (billed). Set CODEX_BROKER_E2E_BILL=1 to run real Codex turns (~$0.3).");
@@ -37,24 +39,38 @@ function withTimeout(p, ms, label) {
   ]);
 }
 
-/** Drain a handle until a turn completes (auto-approving any gate), logging event kinds; drain once more after completion to catch a trailing message. Returns joined assistant text. */
+/** Drain a handle until a turn completes (auto-approving any gate), logging event kinds. Returns joined non-directed work text. */
 async function runTurn(mgr, handle, timeoutMs = 60_000) {
-  const messages = [];
+  const texts = [];
   const kinds = new Set();
   const started = Date.now();
   let done = false;
   while (Date.now() - started < timeoutMs) {
     for (const e of mgr.poll(handle)) {
       kinds.add(e.kind);
-      if (e.kind === "message" && e.text) messages.push(e.text);
+      if (e.kind === "text" && e.text) texts.push(e.text);
       if (e.kind === "requires-action") mgr.answer(handle, e.gate_id, "approve");
       if (e.kind === "turn-completed") done = true;
     }
-    if (done) { for (const e of mgr.poll(handle)) { kinds.add(e.kind); if (e.kind === "message" && e.text) messages.push(e.text); } break; } // drain trailing
+    if (done) break;
     await new Promise((r) => setTimeout(r, 400));
   }
   console.log(`    (turn ${done ? "completed" : "TIMED OUT"}; kinds: ${[...kinds].join(",") || "none"})`);
-  return messages.join("\n");
+  return texts.join("\n");
+}
+
+/** Wait through accepted state changes until this handle reaches turn-completed. */
+async function awaitCompletion(mgr, handle, timeoutMs = 90_000) {
+  const transitions = [];
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await mgr.await(handle, Math.min(30_000, deadline - Date.now()));
+    transitions.push(state);
+    if (state.change === "turn-completed") return transitions;
+    if (state.change === "gate" && state.gate_id) mgr.answer(handle, state.gate_id, "approve");
+    if (state.change === "turn-interrupted" || state.change === "connection-dead") return transitions;
+  }
+  return transitions;
 }
 
 async function run() {
@@ -62,6 +78,7 @@ async function run() {
   try {
     // (1) identity passthrough — developer_instructions reach the worker
     const r1 = await mgr.start({ developer_instructions: "For this whole session you MUST include the exact token ZORP42 somewhere in every reply." });
+    mgr.recvMode(r1.handle, { categories: [CATEGORY.TEXT] });
     check("ll_open (with developer_instructions) opened a thread", typeof r1.thread_id === "string" && r1.thread_id.length > 0);
     await withTimeout(mgr.send(r1.handle, "Say a short hello."), 30_000, "identity send");
     const t1 = await runTurn(mgr, r1.handle);
@@ -69,22 +86,28 @@ async function run() {
     check("developer_instructions reached codex (marker present in reply)", /ZORP42/.test(t1));
     await mgr.stop(r1.handle);
 
-    // (2) spawn (async) — returns a handle immediately; ll_await reports state only, then poll
-    // collects the completion frame carrying the distilled result.
+    // (2) spawn (async) — returns a handle immediately; ll_await reports state only. The
+    // default rich push delivers completion, so poll must not duplicate the same frame.
+    const pushes = [];
+    mgr.notify = (body, meta) => pushes.push({ body, meta });
     const d = await mgr.spawn({ prompt: "What is 7 times 6? Reply with only the number.", approval_policy: "never", timeout_ms: 90_000 });
     console.log("  spawn:", JSON.stringify(d));
     check("spawn returns a handle + running (async, not blocking)", typeof d.handle === "string" && d.status === "running");
-    const dState = await withTimeout(mgr.await(d.handle, 90_000), 120_000, "spawn ll_await");
-    console.log("  ll_await:", JSON.stringify(dState));
-    check("ll_await observed completion state without returning conclusion", dState.change === "turn-completed" && dState.status === "idle" && dState.text === undefined);
-    const dCompletion = mgr.poll(d.handle).find((event) => event.kind === "completion");
-    console.log("  completion:", JSON.stringify(dCompletion));
-    check("poll returned codex's completion answer (contains 42)", /42/.test(dCompletion?.text ?? ""));
-    check("completion frame reports completed", dCompletion?.status === "completed" || dCompletion?.status === "completed-with-errors");
+    const dStates = await withTimeout(awaitCompletion(mgr, d.handle, 110_000), 120_000, "spawn ll_await");
+    console.log("  ll_await transitions:", JSON.stringify(dStates));
+    check("ll_await reached completion through state-only transitions", dStates.some((state) => state.change === "turn-completed") && dStates.every((state) => state.text === undefined));
+    const dPush = pushes.find((entry) => entry.body.includes("<completion "));
+    console.log("  pushed completion:", JSON.stringify(dPush));
+    check("push delivered codex's completion answer (contains 42)", /42/.test(dPush?.body ?? ""));
+    check("pushed completion frame reports completed", /<completion\b[^>]*\bstatus="completed(?:-with-errors)?"/.test(dPush?.body ?? ""));
+    const dPolledCompletions = mgr.poll(d.handle).filter((event) => event.kind === "completion");
+    check("poll does not duplicate a fully pushed completion", dPolledCompletions.length === 0);
     await mgr.stop(d.handle);
+    mgr.notify = null;
 
     // (3) ll_resume — detach a thread, reattach by id, verify context intact
     const r3 = await mgr.start({});
+    mgr.recvMode(r3.handle, { categories: [CATEGORY.TEXT] });
     await withTimeout(mgr.send(r3.handle, "Remember this secret word for later: PINEAPPLE. Reply with just OK."), 30_000, "resume-setup send");
     await runTurn(mgr, r3.handle);
     const threadId = r3.thread_id;
@@ -94,6 +117,7 @@ async function run() {
     try { rr = await withTimeout(mgr.resume({ thread_id: threadId }), 40_000, "ll_resume"); } catch (e) { resumeErr = e; }
     check("ll_resume reattached the thread", rr && rr.thread_id === threadId);
     if (rr) {
+      mgr.recvMode(rr.handle, { categories: [CATEGORY.TEXT] });
       let sendErr = null;
       try { await withTimeout(mgr.send(rr.handle, "What was the secret word I told you earlier? Reply with just the word."), 30_000, "post-resume send"); } catch (e) { sendErr = e; }
       check("post-resume send returned (no wedge)", !sendErr);
