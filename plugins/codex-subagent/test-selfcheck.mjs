@@ -134,6 +134,14 @@ console.log("\nTier 4 — plugin metadata + production config");
   check("plugin.json userConfig.MAX_HANDLES.default === 1024 (production source of truth)", pj.userConfig?.MAX_HANDLES?.default === 1024);
   check("plugin.json does not expose dead PUSH_NUDGES config", !("PUSH_NUDGES" in (pj.userConfig ?? {})));
   check(".mcp.json does not inject dead CODEX_PUSH_NUDGES env", !("CODEX_PUSH_NUDGES" in (mcp.mcpServers?.codex?.env ?? {})));
+  const brokerManager = readFileSync(join(SRC, "mcp", "manager.mjs"), "utf8");
+  const vendoredManager = readFileSync(join(PLUGIN_ROOT, "mcp", "manager.mjs"), "utf8");
+  check("broker manager has no dead PUSH_NUDGES reader/default", !/CODEX_PUSH_NUDGES|pushNudges/.test(brokerManager));
+  check("vendored manager has no dead PUSH_NUDGES reader/default", !/CODEX_PUSH_NUDGES|pushNudges/.test(vendoredManager));
+  check("plugin.json does not expose ineffective GATE_TIMEOUT_MS config", !("GATE_TIMEOUT_MS" in (pj.userConfig ?? {})));
+  check(".mcp.json does not inject ineffective CODEX_GATE_TIMEOUT_MS env", !("CODEX_GATE_TIMEOUT_MS" in (mcp.mcpServers?.codex?.env ?? {})));
+  check("broker manager has no ineffective MCP gate-timeout reader/default", !/CODEX_GATE_TIMEOUT_MS|gateTimeoutMs/.test(brokerManager));
+  check("vendored manager has no ineffective MCP gate-timeout reader/default", !/CODEX_GATE_TIMEOUT_MS|gateTimeoutMs/.test(vendoredManager));
 }
 
 console.log(failures === 0 ? "\nSELF-CONSISTENCY: PASS (plugin drift-guard + boot smoke)" : `\nFAIL: ${failures} check(s)`);

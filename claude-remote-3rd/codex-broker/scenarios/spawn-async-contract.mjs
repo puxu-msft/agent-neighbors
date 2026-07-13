@@ -1,7 +1,8 @@
 /**
  * spawn-async-contract — $0 contract for spawn going PURE ASYNC (Task 5). spawn now
  * ALWAYS returns {handle, thread_id, status:"running"} immediately (never blocks on waitForIdle,
- * never returns text/gated). Completion is delivered via a pushed completion frame or await.
+ * never returns text/gated). Completion is delivered via a pushed completion frame or ring poll;
+ * ll_await only reports accepted state changes.
  *
  * Non-blocking is proven behaviorally: spawn returns WHILE the turn is still in flight (before any
  * completion notification is emitted) and the handle stays in the map (not stopped).
@@ -147,6 +148,7 @@ async function run() {
     let err = "";
     try { await mgr.spawn({ handle: r1.handle, prompt: "again" }); } catch (e) { err = String(e?.message ?? e); }
     check("AC4d spawn({handle}) on a busy handle throws immediately (no block/queue)", /busy|in flight|running/i.test(err));
+    check("AC4d busy guidance names executable ll_await/poll flow without a bare await tool", /ll_await/.test(err) && /poll/.test(err) && !/(^|[^_`])await(?:[^\w`]|$)/.test(err));
     // ll_send on the busy handle steers (does not error)
     const s = await mgr.send(r1.handle, "steer it");
     check("AC4d ll_send on a busy handle steers (turn/steer) rather than erroring", s.status === "ok" || s.status === "deferred");

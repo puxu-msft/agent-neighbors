@@ -9,9 +9,10 @@
 - **BREAKING：** open 原语改为 `ll_open`，准确表达“只开 handle、不起 turn”；删除高层裸 `await`，`ll_await` 改为等待下一次 accepted 状态变化且不返回结论。
 - **高层 6 意图组合：** `spawn/send/poll/recv/stop/resume` 均由低层原语组合；spawn prompt 路径也不再走 legacy injection 旁路。
 - **pull/push runtime policy：** 新增 `ll_recv_mode`/`ll_status`，`ll_open`/`ll_resume` 默认 pull；categories 持久在 handle 并由 pull/push 共用。删除已无读者的全局 `PUSH_NUDGES` userConfig/env。
-- **message/text/completion 分流：** sentinel-directed `message` 强制恒送；非定向 `text` 的尾部形成 completion；每个 accepted terminal turn 唯一生成 completion、无条件写 ring，内联可 push、子代理可 poll。
+- **message/text/completion 分流：** sentinel-directed `message` 强制恒送；非定向 `text` 的尾部形成 completion；每个 accepted `TURN_COMPLETED` 或 synthetic timeout 唯一生成 completion、无条件写 ring，内联可 push、子代理可 poll；成功 interrupt 只产生状态变化，不生成 completion。
 - **生命周期与收取：** session 成为 accepted lifecycle 单一来源；completion 完整 push/poll 后才 collected；删除 reap-persist text snapshot，以 durable thread resume 的完整 conversation context 为恢复权威。
-- **呈现：** push/poll/status/await 统一为带 handle/type/turn/thread 的 `<codex>` 结构化块，正文和属性 entity-escape，Codex 无法伪造控制边界。
+- **呈现：** push/poll/status/`ll_await` 统一为带 handle/type/turn/thread 的 `<codex>` 结构化块，正文和属性 entity-escape，Codex 无法伪造控制边界。
+- **配置清理：** 删除 MCP 面无效的 `GATE_TIMEOUT_MS` userConfig/env/reader；所有 MCP gate 都会立即 pin 并取消 session safe-default timer。`STALE_HANDLE_MS` 仍约束非 pinned、非 background 的无人照看长 turn，但 pinned gate 永不由看门狗自动处理。
 - **验证：** broker 29 Tier；plugin 17-tool boot smoke + 11-file byte-exact drift guard。
 
 ## 2026-07-12 — 移除 codex auth 预检(有意反转 review-P6)

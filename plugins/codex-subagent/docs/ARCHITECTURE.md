@@ -67,11 +67,11 @@ Codex `agentMessage` 在归一化层按 sentinel 分类：
 
 - **`message`**：带 `⟦to-claude⟧`，表示定向给 Claude 的消息；强制核心，pull/push 恒送。
 - **`text`**：不带 sentinel，表示非定向工作输出；默认不出，需 categories opt-in。
-- **`completion`**：每个 accepted terminal turn 的完成帧；强制核心，无条件写 ring。
+- **`completion`**：每个 accepted `TURN_COMPLETED` 或 synthetic timeout 的完成帧；强制核心，无条件写 ring。成功 interrupt 只产生状态变化，不生成 completion。
 
 累积器只收 `text`，并且位于 ingest gate 之前。每 turn 的 text 尾部形成蒸馏结论；directed message 不重复塞进结论。若 completion 文本为空但本 turn 有 message，completion 带 `message_refs` 明确指向相应 message seq，消费者必须同时读取 message 与 completion 两条语义流。
 
-completion 的唯一正常生产者是 handle 的通用 accepted terminal 路径。session 是 lifecycle acceptance 的唯一来源，拒绝 stale/duplicate started/completed，handle 不另行旁路判断。completion 先写 ring、获得 seq；push mode 且 `push_body=true` 时经 `completionFn` 发送富帧，并把完整送达的 seq 记入消费者作用域去重集，后续 poll 不重复。`push_body=false` 只推 wake nudge，完整 completion 留在 ring，不提前标记 collected。
+completion 的唯一正常生产者是 handle 的通用 accepted `TURN_COMPLETED` 路径；synthetic timeout 经同一 per-turn terminal-claim seam 生成。session 是 lifecycle acceptance 的唯一来源，拒绝 stale/duplicate started/completed，handle 不另行旁路判断。成功 interrupt 是 accepted terminal 状态变化，但不进入 completion 生产路径。completion 先写 ring、获得 seq；push mode 且 `push_body=true` 时经 `completionFn` 发送富帧，并把完整送达的 seq 记入消费者作用域去重集，后续 poll 不重复。`push_body=false` 只推 wake nudge，完整 completion 留在 ring，不提前标记 collected。
 
 `collected` 绑定具体 completion seq：完整 push 或 poll 拉出 completion 后才算收取。`after-completion` 回收要求已收取，或等待 `IDLE_STALE_MS` grace；不再维护 reap-persist text snapshot。跨回收恢复结论的正路是 durable thread `resume + 问`，完整 conversation context 比不完整快照更权威。
 
@@ -101,8 +101,8 @@ Codex 可控正文和属性先转义 `&`，再转义 `<`、`>` 与引号；原�
 
 ## 6. Gates、看门狗与 durable resume
 
-- Gate 进入 stable gate map 并 pin；插件层绝不 auto-decline。Claude/driver 用 `ll_answer` 回答。`approval_policy:"never"` 是自主零 gate 快路径。
-- stale watchdog 对无人照看的长 turn 做有界 interrupt；gated 与已 arm 的 background turn 按契约豁免。任何工具交互都刷新 liveness。
+- Gate 进入 stable gate map 后立即 pin，并取消 session safe-default timer；插件层绝不 auto-decline。`GATE_TIMEOUT_MS` userConfig/env 已删除，因为 MCP 面所有 gate 都走该 pinned 路径、没有有效 reader。Claude/driver 用 `ll_answer` 回答。`approval_policy:"never"` 是自主零 gate 快路径。
+- stale watchdog 对无人照看的长 turn 做有界 interrupt；pinned gate 与已 arm 的 background turn 按契约豁免。`STALE_HANDLE_MS` 仍控制非 pinned、非 background turn 的无人照看判定，但不会自动处理 pinned gate。任何工具交互都刷新 liveness。
 - durable registry 是 per-sid label→thread 映射，内存 Map 权威、temp+rename 写入；跨 sid 扫描按 distinct thread id 判歧义。registry 不随 orphan sweep 删除。
 - Resume 恢复 conversation context，不承诺恢复 in-flight turn。连接死亡后下一次发 RPC 的工具大声失败；新的 open 可重建连接。
 - Codex 配置属于 operator 的 out-of-band 职责。插件不以 `codex login status` 做误导性 auth gate，首个真实请求返回权威错误。

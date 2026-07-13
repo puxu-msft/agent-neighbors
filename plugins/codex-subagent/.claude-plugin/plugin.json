@@ -15,13 +15,6 @@
       "default": 1024,
       "min": 1
     },
-    "GATE_TIMEOUT_MS": {
-      "type": "number",
-      "title": "gate 超时毫秒 (Gate timeout ms)",
-      "description": "codex 提出的 approval/input gate 无人应答时的自动安全默认(decline)超时；默认 1800000(30 分钟)，让模型的 ll_poll→ll_answer 节奏赢过 codex 自带的 self-decline。",
-      "default": 1800000,
-      "min": 1000
-    },
     "MAX_BUFFERED": {
       "type": "number",
       "title": "每 handle 事件缓冲上限 (Max buffered events)",
@@ -32,7 +25,7 @@
     "STALE_HANDLE_MS": {
       "type": "number",
       "title": "无人照看阈值毫秒 (Stale handle ms)",
-      "description": "handle 距上次工具交互(ll_poll/ll_send/ll_answer/ll_interrupt)超过此毫秒即视为无人照看：有 gate 则自动 decline+中止该 turn，turn 跑得久则中止(停表)。应 ≤ gate 超时，先于 gate 自默认停表；默认 900000(15 分钟)。",
+      "description": "handle 距上次工具交互(ll_poll/ll_send/ll_answer/ll_interrupt)超过此毫秒即视为无人照看；若非 pinned gate、非 background turn 且运行时间也超过 TURN_STALLED_MS，看门狗会中止该 turn。pinned gate 永不由此阈值自动 decline 或中止，必须由 Claude/用户显式回答；默认 900000(15 分钟)。",
       "default": 900000,
       "min": 1000
     },

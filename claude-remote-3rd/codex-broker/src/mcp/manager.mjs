@@ -26,9 +26,7 @@ import { McpCodexHandle } from "./handle.mjs";
 import { formatPresentationBody, formatPresentationCompletion, formatPresentationNudge } from "./presentation.mjs";
 
 // Capacity knobs, env-configurable so the plugin can expose them as userConfig
-// (review P4). Defaults are unchanged. Mirror MA's generous gate window so the
-// model's poll->answer cadence wins the race against codex's built-in self-decline.
-// Exported so a $0 contract can assert the `${user_config.X}` empty-string trap is
+// (review P4). Exported so a $0 contract can assert the `${user_config.X}` empty-string trap is
 // handled: an unset userConfig expands to "" in .mcp.json env, and this MUST fall back
 // to the default (never coerce "" -> 0 / false), else wiring the knob would silently
 // flip the safe default. See qa-unlock-contract's env-default checks.
@@ -43,12 +41,10 @@ export function envBool(name, fallback) {
   if (raw == null || raw === "") return fallback;
   return /^(1|true|yes|on)$/i.test(String(raw));
 }
-const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
 const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 1024);
 // Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
-// which an unattended handle's turn/gate is reaped (kept <= gate timeout so it fires
-// before the gate self-defaults). TURN_STALLED_MS: turn runtime past which a still-
-// running turn is flagged (interrupt if also unattended, else notice-only).
+// which a non-pinned unattended turn is considered stale. TURN_STALLED_MS: turn runtime
+// past which a still-running turn is flagged (interrupt if also unattended, else notice-only).
 // WATCHDOG_INTERVAL_MS: scan cadence. Plugin exposes STALE/TURN via userConfig;
 // interval + auth TTL stay internal (no config bloat, review P4).
 const DEFAULT_STALE_HANDLE_MS = envPosInt("CODEX_STALE_HANDLE_MS", 15 * 60_000);
@@ -253,16 +249,15 @@ export class ThreadRegistry {
 
 export class McpCodexManager {
   /**
-   * @param {object} [opts]  { cwd, logger, connectFn, gateTimeoutMs, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
+   * @param {object} [opts]  { cwd, logger, connectFn, maxHandles, stalePollMs, turnStalledMs, watchdogIntervalMs }
    *   connectFn is injectable for $0 testing. The durable label->thread
    *   registry seam is { registry | dataDir, sid, registryFs, now, registryAgeCapMs }
    *   (dataDir/sid default to the plugin env; a test injects a temp dir + fake sid).
    */
-  constructor({ cwd, logger, connectFn = connectCodex, gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
+  constructor({ cwd, logger, connectFn = connectCodex, maxHandles = DEFAULT_MAX_HANDLES, stalePollMs = DEFAULT_STALE_HANDLE_MS, turnStalledMs = DEFAULT_TURN_STALLED_MS, watchdogIntervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, idleStaleMs = DEFAULT_IDLE_STALE_MS, reapIdle = DEFAULT_IDLE_REAP, pushBody = DEFAULT_PUSH_BODY, pushBodyMax = DEFAULT_PUSH_BODY_MAX, registry, dataDir, sid, registryFs, now, registryAgeCapMs = DEFAULT_REGISTRY_AGE_CAP_MS } = {}) {
     this.cwd = cwd ?? process.cwd();
     this.logger = logger ?? null;
     this.connectFn = connectFn;
-    this.gateTimeoutMs = gateTimeoutMs;
     this.maxHandles = maxHandles;
     this.stalePollMs = stalePollMs;
     this.turnStalledMs = turnStalledMs;
@@ -306,7 +301,7 @@ export class McpCodexManager {
     // teardown, so put it in its own process group — connection.close() then reaps
     // the group (incl. grandchildren) via kill(-pid) (review P1).
     const client = await this.connectFn(cwd ?? this.cwd, { detached: true });
-    this.connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: { gateTimeoutMs: this.gateTimeoutMs } });
+    this.connection = new CodexConnection(client, { logger: this.logger });
     // Death detection: a synchronous flag off the client's exit. Do NOT rely on
     // transport rejection for post-death calls (it never comes — plan §1 #4).
     client.exitPromise?.then(() => {
@@ -612,7 +607,7 @@ export class McpCodexManager {
   /**
    * Resolve the final handle id (client label or auto-mint) with a defensive re-check:
    * two concurrent same-label opens could both pass the early check across the open/
-   * resume await — don't clobber the first; drop this thread and fail loud.
+   * resume operation — don't clobber the first while open/resume is pending; drop this thread and fail loud.
    */
   _claimHandleId(label, session, connection) {
     const handleId = label ?? this._mintHandleId();
@@ -696,7 +691,7 @@ export class McpCodexManager {
     if (reuseHandle != null) {
       const handle = this._live(reuseHandle);
       if (handle.session.activeTurnId != null) {
-        throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — ll_send to steer it, or await to wait for it, before a new spawn.`);
+        throw new Error(`codex handle ${reuseHandle} is busy (a turn is in flight) — use ll_send to steer it; otherwise use ll_await to wait for a state change, then poll to collect completion/message frames before a new spawn.`);
       }
       handleId = reuseHandle;
     } else {
@@ -886,8 +881,9 @@ export function formatBody(payload = {}) {
 }
 
 /**
- * Render the common rich completion block for every turn, including a timeout/death
- * backstop winner. Carries escaped distilled body + status/tokens/errors/thread/message_refs.
+ * Render the common rich completion block for accepted TURN_COMPLETED or a synthetic
+ * timeout/death backstop winner. Successful interrupts are state-only and never call this seam.
+ * Carries escaped distilled body + status/tokens/errors/thread/message_refs.
  */
 export function formatCompletion(payload = {}) {
   return formatPresentationCompletion(payload);

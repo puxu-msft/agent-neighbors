@@ -42,7 +42,7 @@ async function makeHandleRig(clock, opts = {}) {
   return { client, session, handle, pushed };
 }
 
-// Manager rig for the await→answer→complete flow (default clock, no watchdog).
+// Manager rig for the ll_await→answer→TURN_COMPLETED state-change flow (default clock, no watchdog).
 function fakeConnector() {
   const clients = [];
   let ts = 0;
@@ -198,7 +198,7 @@ async function run() {
     check("反证: a RAW gated turn is watchdog-exempt via gatedPinned ALONE (not interrupted)", !lastSent(client, METHOD.TURN_INTERRUPT));
   }
 
-  // ---- AC11(b): await on pinned gate -> gated; answer(approve) -> turn resumes -> completed
+  // ---- AC11(b): ll_await on pinned gate -> gated; answer(approve) -> turn resumes -> completed
   {
     const { mgr, h, handle, emit, gate } = await makeMgrRig();
     await handle.send("do a thing");
@@ -207,7 +207,7 @@ async function run() {
     const gatedId = handle.openGate?.gate_id;
     const r1 = await mgr.await(h, 5000);
     check("AC11b await on pinned gate returns gated", r1.status === "gated" && r1.gate_id === gatedId);
-    // answer approve -> clears the gate -> then await the accepted completion state transition.
+    // answer approve -> clears the gate -> then ll_await observes the accepted completion state transition.
     const ans = mgr.answer(h, gatedId, "approve");
     check("AC11b ll_answer(approve) resolves the gate", ans.ok === true);
     check("AC11b answering clears openGate/gatedPinned", handle.openGate == null && handle.gatedPinned === false);

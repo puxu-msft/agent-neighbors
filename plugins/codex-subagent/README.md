@@ -38,7 +38,7 @@
 - `categories` 是 handle 级持久状态，pull 与 push 共用。默认出口含 `message`、`completion`、`gate`、`error`、`lifecycle`；`text`、`reasoning`、`command`、`file-change`、`mcp-tool`、`plan` 为 opt-in 富内容。
 - `message` 是带 `⟦to-claude⟧` sentinel、定向给 Claude 的消息，属于强制核心、恒送。
 - `text` 是非定向 Codex 工作输出；每 turn 的 text 尾部形成 `completion` 结论。若结论为空但本轮有 directed message，completion 带 `message_refs` 指向对应 message blocks。
-- 每个 turn 都生成 `completion` 并无条件写 ring；push mode 同时经可靠 `claude/channel` 主通道交付。子代理受路由墙限制，使用 pull/poll 获取 ring completion。
+- 每个 accepted `TURN_COMPLETED` 或 synthetic timeout 都生成 `completion` 并无条件写 ring；成功 interrupt 只产生状态变化，不生成 completion。push mode 同时经可靠 `claude/channel` 主通道交付 completion；子代理受路由墙限制，使用 pull/poll 获取 ring completion。
 - push 与 poll 统一渲染为归属明确的 `<codex handle="…">` 结构化块，内含 `<message>`、`<text>`、`<gate>`、`<completion>` 或 `<status>`。Codex 可控正文和属性会 entity-escape，不能伪造控制块。
 
 同会话内 handle 状态可被多个角色共享，因此 mode/categories/游标也共享。一个角色调用高层 `poll` 会停掉该 handle 的 push；共享 handle 时应先约定由谁管理 receive mode，并用 `ll_status` 诊断。
@@ -78,6 +78,6 @@ bun plugins/codex-subagent/test-selfcheck.mjs
 /plugin install codex-subagent@xps-marketplace
 ```
 
-主要 `userConfig`：`RUNTIME`、`MAX_HANDLES`、`GATE_TIMEOUT_MS`、`MAX_BUFFERED`、`STALE_HANDLE_MS`、`TURN_STALLED_MS`、`IDLE_STALE_MS`、`IDLE_REAP`、`PUSH_BODY`、`PUSH_BODY_MAX`。旧的全局 `PUSH_NUDGES` 已删除：它在 `ll_open`/`ll_resume` 固定 pull、`ll_recv_mode` 独占 receive policy 后不再影响任何 handle，是无效配置。是否 push 由高层组合或 `ll_recv_mode` 显式决定；`PUSH_BODY` 仅提供 push body 的默认值。
+主要 `userConfig`：`RUNTIME`、`MAX_HANDLES`、`MAX_BUFFERED`、`STALE_HANDLE_MS`、`TURN_STALLED_MS`、`IDLE_STALE_MS`、`IDLE_REAP`、`PUSH_BODY`、`PUSH_BODY_MAX`。旧的全局 `PUSH_NUDGES` 已删除：它在 `ll_open`/`ll_resume` 固定 pull、`ll_recv_mode` 独占 receive policy 后不再影响任何 handle，是无效配置。`GATE_TIMEOUT_MS` 也已删除：MCP handle 收到 gate 后会立即 pin 并取消 session safe-default timer，因此该配置在 MCP 面没有有效路径。pinned gate 必须由 Claude/用户显式回答，`STALE_HANDLE_MS`/`TURN_STALLED_MS` 看门狗不会自动 decline 或中止它。是否 push 由高层组合或 `ll_recv_mode` 显式决定；`PUSH_BODY` 仅提供 push body 的默认值。
 
 现状权威见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，变更史见 [CHANGELOG.md](CHANGELOG.md)，里程碑与候选方向见 [docs/ROADMAP.md](docs/ROADMAP.md) / [docs/BACKLOG.md](docs/BACKLOG.md)。

@@ -192,7 +192,7 @@ async function run() {
     check("list rows carry thread_id", byId["idle-one"].thread_id === "thr_1");
   }
 
-  // ---- spawn (async): returns {handle, running} immediately; handle stays; result via await ----
+  // ---- spawn (async): returns {handle, running} immediately; handle stays; result via ring poll ----
   //      (Full async/interleave/busy/category-driven push behavior lives in spawn-async-contract; gate-yield in
   //       gate-yield-contract. Here: the manager-tier smoke that spawn no longer blocks/returns text/stops.)
   {

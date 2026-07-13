@@ -119,13 +119,13 @@ export class McpCodexHandle {
     this.ingestCategories = ingestCategories == null ? null : new Set(ingestCategories); // null = 全收
     this.categories = new Set([...DEFAULT_CATEGORIES, ...(categories ?? [])]);
 
-    // ---- distill accumulator (spawn -> await) --------------------
+    // ---- completion accumulator ---------------------------------
     // Two storage slots so a re-armed turn never destroys the prior result:
     //   liveAccumulator      — reset on each TURN_STARTED; collects the CURRENT turn (ANY turn,
-    //                          not just a spawn one — the accumulator is now generalized so
-    //                          `await`/`snapshotOrPartial` have a non-empty basis for any in-flight
-    //                          turn, spec §5.1 Phase 2)
-    //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; what await reads
+    //                          not just a spawn one — the accumulator is generalized so
+    //                          completion frames and timeout backstops retain any in-flight
+    //                          partial output)
+    //   lastFinalizedSnapshot — replaced only on TURN_COMPLETED; source for the completion frame
     this.liveAccumulator = { messages: [], errors: [], tokens: null, from_turn: null };
     this.lastFinalizedSnapshot = null;
     // Directed message seqs are retained only for the active turn. If its text conclusion is
@@ -133,7 +133,7 @@ export class McpCodexHandle {
     this.turnMessageSeqs = [];
     // Completion collection is bound to a concrete ring seq, never shared across turns. A delayed
     // poll of turn N may advance collectedCompletionSeq to N, but cannot collect a newer turn N+1.
-    // Await snapshots are observability only and do not collect/reap the ring result.
+    // State-change waiters are observability only and do not collect/reap the ring result.
     this.latestCompletionSeq = null;
     this.collectedCompletionSeq = null;
     // Per-turn terminal claim unifies normal TURN_COMPLETED and the manager death-backstop. The
@@ -145,9 +145,9 @@ export class McpCodexHandle {
     // exempts the watchdog (gate-yield, spec §2.4). Both cleared when the gate is answered.
     this.openGate = null;
     this.gatedPinned = false;
-    // Active await races on this handle — a private TURN_COMPLETED listener + timer
-    // per in-flight await (spec §2.2 H1: NEVER waitForIdle, so no _idleWaiter leak). stop()
-    // resolves them to "running" so a pending await can never strand.
+    // Active ll_await state-change waiters on this handle — a private accepted-event listener +
+    // bounded timer per waiter (never waitForIdle, so no _idleWaiter leak). stop() resolves them
+    // as "stopped" so a pending state-change wait can never strand.
     this._distillRaces = new Set();
     // Background spawn machinery cleanups (private TURN_COMPLETED listener + death-backstop
     // timer, registered by manager.spawn). stop()/teardown runs them so a stopped handle
@@ -717,8 +717,8 @@ export class McpCodexHandle {
   }
 
   /** ll_interrupt: cancel the active turn, keep the thread. Finalizes an in-flight turn's
-   *  accumulator to a PARTIAL snapshot + stamps completedAt so await isn't stuck on
-   *  "running" and an after-completion handle becomes reap-eligible (AC15). Generalized
+   *  accumulator to a PARTIAL snapshot + stamps completedAt so the state-change waiter observes
+   *  the accepted interrupt and an after-completion handle becomes reap-eligible (AC15). Generalized
    *  (spec §5.1 Phase 2): ANY in-flight turn is finalized on interrupt, not just a spawned
    *  (formerly distillTurn-gated) one — the accumulator is now fed unconditionally. */
   interrupt() {
@@ -852,7 +852,7 @@ export class McpCodexHandle {
   async stop({ interrupt = true } = {}) {
     if (this.closed) return;
     this.closed = true;
-    // Resolve any in-flight state-change wait so a stopped handle never strands it.
+    // Resolve any in-flight ll_await state-change wait so a stopped handle never strands it.
     for (const race of [...this._distillRaces]) race.finish({ change: "stopped", turnId: this.session.activeTurnId });
     // Run background spawn cleanups (private completion listener + death-backstop timer).
     for (const fn of this._bgCleanups.splice(0)) { try { fn(); } catch { /* best-effort */ } }

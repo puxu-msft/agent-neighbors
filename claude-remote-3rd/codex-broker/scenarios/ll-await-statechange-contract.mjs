@@ -91,7 +91,7 @@ assert.equal(interrupted.status, "idle");
 assert.equal(interrupted.turn_id, interruptedTurn);
 
 // Stop resolves a pending state wait from the captured handle even after manager removes the map
-// entry. The await contract returns stopped state instead of throwing unknown-handle.
+// entry. The ll_await state-change contract returns stopped state instead of throwing unknown-handle.
 await manager.send(opened.handle, "stop me");
 const stoppedTurn = handle.session.activeTurnId;
 emit(NOTIFY.TURN_STARTED, { turnId: stoppedTurn });

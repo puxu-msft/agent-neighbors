@@ -7,8 +7,8 @@
  * Proves against REAL codex:
  *   (1) identity passthrough — developer_instructions reach the worker (it obeys a
  *       distinctive marker instruction)
- *   (2) spawn — autonomous one-shot (approval_policy=never) returns codex's
- *       final answer and stops the handle
+ *   (2) spawn — asynchronous delegation (approval_policy=never) returns a handle;
+ *       ll_await observes state changes and poll collects its completion frame
  *   (3) ll_resume — a thread detached by ll_stop is reattached by thread_id and
  *       its conversation CONTEXT is intact (the worker recalls an earlier secret)
  *
@@ -69,14 +69,18 @@ async function run() {
     check("developer_instructions reached codex (marker present in reply)", /ZORP42/.test(t1));
     await mgr.stop(r1.handle);
 
-    // (2) spawn (async) — returns a handle immediately; collect the distilled result with await
+    // (2) spawn (async) — returns a handle immediately; ll_await reports state only, then poll
+    // collects the completion frame carrying the distilled result.
     const d = await mgr.spawn({ prompt: "What is 7 times 6? Reply with only the number.", approval_policy: "never", timeout_ms: 90_000 });
     console.log("  spawn:", JSON.stringify(d));
     check("spawn returns a handle + running (async, not blocking)", typeof d.handle === "string" && d.status === "running");
-    const dOut = await withTimeout(mgr.await(d.handle, 90_000), 120_000, "spawn await");
-    console.log("  await:", JSON.stringify(dOut));
-    check("await returned codex's answer (contains 42)", /42/.test(dOut.text ?? ""));
-    check("await completed", dOut.status === "completed" || dOut.status === "completed-with-errors");
+    const dState = await withTimeout(mgr.await(d.handle, 90_000), 120_000, "spawn ll_await");
+    console.log("  ll_await:", JSON.stringify(dState));
+    check("ll_await observed completion state without returning conclusion", dState.change === "turn-completed" && dState.status === "idle" && dState.text === undefined);
+    const dCompletion = mgr.poll(d.handle).find((event) => event.kind === "completion");
+    console.log("  completion:", JSON.stringify(dCompletion));
+    check("poll returned codex's completion answer (contains 42)", /42/.test(dCompletion?.text ?? ""));
+    check("completion frame reports completed", dCompletion?.status === "completed" || dCompletion?.status === "completed-with-errors");
     await mgr.stop(d.handle);
 
     // (3) ll_resume — detach a thread, reattach by id, verify context intact
