@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { codexTools } from "../src/mcp/tools.mjs";
 import { McpCodexManager } from "../src/mcp/manager.mjs";
-import { METHOD } from "../src/codex/protocol.mjs";
+import { METHOD, NOTIFY } from "../src/codex/protocol.mjs";
 import { CATEGORY } from "../src/codex/events.mjs";
 import { FakeCodexClient } from "./_lib.mjs";
 
@@ -151,5 +151,58 @@ assert.equal(promptedHandle.backgroundTurn, true, "prompted spawn retains its ba
 assert.equal(promptedHandle._bgCleanups.length, 1, "prompted spawn arms exactly one death backstop cleanup");
 assert.equal(clients[0].sent.filter((entry) => entry.method === METHOD.TURN_START).length, 1, "prompted spawn sends exactly one first turn");
 await realManager.stop("real-prompt");
+
+// Miss-edge regression: a real manager can receive the entire first-turn lifecycle after the
+// turn/start response resolves but before manager.send() resumes its async continuation. The
+// completion is already delivered through the common handle path, so late backstop assembly is
+// successful no-op rather than translating a completed spawn into `[spawn failed]`.
+{
+  let fastClient;
+  const fastFrames = [];
+  const fastConnectFn = async () => {
+    fastClient = new FakeCodexClient({
+      responses: {
+        [METHOD.THREAD_START]: () => ({ thread: { id: "thr_fast" } }),
+        [METHOD.TURN_START]: () => ({
+          turn: {
+            get id() {
+              // The response is already being consumed by CodexSession.inject. Queue the rest of
+              // the same stdout batch now: it runs after inject records the id, but before the
+              // awaiting handle/manager/tool continuations resume.
+              queueMicrotask(() => {
+                fastClient.emitNotification(NOTIFY.TURN_STARTED, { threadId: "thr_fast", turnId: "turn_fast" });
+                fastClient.emitNotification(NOTIFY.ITEM_COMPLETED, { threadId: "thr_fast", item: { type: "agentMessage", text: "fast non-empty result" } });
+                fastClient.emitNotification(NOTIFY.TURN_COMPLETED, { threadId: "thr_fast", turnId: "turn_fast", turn: { status: "completed" } });
+              });
+              return "turn_fast";
+            }
+          }
+        })
+      }
+    });
+    return fastClient;
+  };
+  const fastManager = new McpCodexManager({ cwd: "/repo", connectFn: fastConnectFn, pushNudges: false });
+  fastManager.notify = (message, meta) => fastFrames.push({ message, meta });
+  const fastSpawn = codexTools(fastManager).find((candidate) => candidate.name === "spawn");
+  const receipt = body(await fastSpawn.handler({ prompt: "finish before arm", label: "fast-spawn" }));
+  const fastHandle = fastManager.handles.get("fast-spawn");
+  assert.doesNotMatch(receipt, /\[spawn failed\]/, "already-terminal first turn remains a successful spawn");
+  assert.equal(fastFrames.filter((frame) => /\[codex fast-spawn done\]/.test(frame.message)).length, 1, "fast completion emits exactly one rich frame");
+  assert.equal(fastHandle.buffer.filter((event) => event.kind === "completion").length, 1, "ring contains exactly one completion");
+  assert.equal(fastHandle.backgroundTurn, false, "completed turn does not retain background watchdog exemption");
+  assert.equal(fastHandle._bgCleanups.length, 0, "already-terminal turn installs no listener or timer cleanup");
+
+  // Late duplicate lifecycle and an explicit late backstop attempt remain side-effect free.
+  fastClient.emitNotification(NOTIFY.TURN_COMPLETED, { threadId: "thr_fast", turnId: "turn_fast", turn: { status: "completed" } });
+  await fastManager._spawnDeathBackstop("fast-spawn", "turn_fast", "thr_fast");
+  assert.equal(fastFrames.filter((frame) => /\[codex fast-spawn done\]/.test(frame.message)).length, 1, "late terminal sources do not emit a second frame");
+  assert.equal(fastHandle.buffer.filter((event) => event.kind === "completion").length, 1, "late terminal sources do not append a second completion");
+  assert.throws(() => fastManager.armSpawnBackstop("fast-spawn", "turn_never", 60_000), /inactive turn turn_never/, "a never-accepted target still fails");
+  fastHandle.session.activeTurnId = "turn_other";
+  assert.throws(() => fastManager.armSpawnBackstop("fast-spawn", "turn_fast", 60_000), /inactive turn turn_fast/, "an already-terminal target still fails while another turn is active");
+  fastHandle.session.activeTurnId = null;
+  await fastManager.stop("fast-spawn");
+}
 
 console.log("highlevel-tools-contract: OK");

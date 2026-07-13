@@ -726,11 +726,19 @@ export class McpCodexManager {
    */
   armSpawnBackstop(handleId, turnId, timeout_ms) {
     const handle = this._live(handleId);
-    if (turnId == null || handle.session.activeTurnId !== turnId) {
+    const session = handle.session;
+    if (session.activeTurnId !== turnId) {
+      if (session.activeTurnId == null && turnId != null && session.isTurnTerminal(turnId)) {
+        // The ordinary completion path already emitted the sole completion and cleared per-turn
+        // state before manager.send() resumed. There is no live turn left to protect or clean up.
+        return { handle: handleId, thread_id: session.threadId, turn_id: turnId };
+      }
       throw new Error(`spawn: cannot arm background backstop for inactive turn ${turnId ?? "?"}.`);
     }
+    if (turnId == null) {
+      throw new Error("spawn: cannot arm background backstop without an accepted turn id.");
+    }
     const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
-    const session = handle.session;
     const threadId = session.threadId;
     handle.backgroundTurn = true;
 
