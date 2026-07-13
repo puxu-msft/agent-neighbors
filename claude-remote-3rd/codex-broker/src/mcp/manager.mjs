@@ -724,19 +724,24 @@ export class McpCodexManager {
    * exclusively owned by McpCodexHandle._onEvent; this listener only clears the timeout.
    */
   armSpawnBackstop(handleId, turnId, timeout_ms) {
-    const handle = this._live(handleId);
+    // Inspect the existing handle before enforcing connection liveness. The common completion path
+    // may have produced the result and then observed app-server exit in the same microtask batch;
+    // that completed turn needs no RPC/timer assembly and must remain successful.
+    const handle = this.handles.get(handleId);
+    if (!handle) throw new Error(`unknown codex handle: ${handleId} — ll_send never starts a session; use ll_open to open one, spawn to delegate, or ll_resume to revive a persisted/reclaimed thread.`);
     const session = handle.session;
+    if (session.activeTurnId == null && handle.hasTerminalCompletion(turnId)) {
+      return { handle: handleId, thread_id: session.threadId, turn_id: turnId };
+    }
     if (session.activeTurnId !== turnId) {
-      if (session.activeTurnId == null && turnId != null && session.isTurnTerminal(turnId)) {
-        // The ordinary completion path already emitted the sole completion and cleared per-turn
-        // state before manager.send() resumed. There is no live turn left to protect or clean up.
-        return { handle: handleId, thread_id: session.threadId, turn_id: turnId };
-      }
+      // Session terminal history also includes successful interrupt, which intentionally emits no
+      // completion. Only the handle's shared terminal claim above proves a result was produced.
       throw new Error(`spawn: cannot arm background backstop for inactive turn ${turnId ?? "?"}.`);
     }
     if (turnId == null) {
       throw new Error("spawn: cannot arm background backstop without an accepted turn id.");
     }
+    if (this.connectionDead) throw new Error("codex app-server died; call ll_open to respawn.");
     const timeoutMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.floor(timeout_ms) : DEFAULT_DELEGATE_TIMEOUT_MS;
     const threadId = session.threadId;
     handle.backgroundTurn = true;

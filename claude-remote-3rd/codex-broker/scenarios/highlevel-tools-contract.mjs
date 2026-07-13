@@ -205,4 +205,76 @@ await realManager.stop("real-prompt");
   await fastManager.stop("fast-spawn");
 }
 
+// Interrupt-before-arm regression: use the real manager/tool composition, but schedule a successful
+// manager interrupt in the exact seam after send accepted the turn and before spawn arms its backstop.
+// Interrupt is terminal at the session layer but intentionally produces no completion frame.
+{
+  const interruptClient = new FakeCodexClient({
+    responses: {
+      [METHOD.THREAD_START]: () => ({ thread: { id: "thr_interrupt_before_arm" } }),
+      [METHOD.TURN_START]: () => ({ turn: { id: "turn_interrupt_before_arm" } })
+    }
+  });
+  const interruptManager = new McpCodexManager({ cwd: "/repo", connectFn: async () => interruptClient, pushNudges: false });
+  const ordinarySend = interruptManager.send.bind(interruptManager);
+  interruptManager.send = async (handleId, text) => {
+    const sent = await ordinarySend(handleId, text);
+    await new Promise((resolve, reject) => {
+      queueMicrotask(() => interruptManager.interrupt(handleId).then(resolve, reject));
+    });
+    return sent;
+  };
+  const interruptSpawn = codexTools(interruptManager).find((candidate) => candidate.name === "spawn");
+  const receipt = body(await interruptSpawn.handler({ prompt: "interrupt before arm", label: "interrupted-spawn" }));
+  const interruptedHandle = interruptManager.handles.get("interrupted-spawn");
+  assert.match(receipt, /\[spawn failed\].*inactive turn turn_interrupt_before_arm/i, "an interrupted turn without completion must fail spawn assembly");
+  assert.equal(interruptedHandle.session.isTurnTerminal("turn_interrupt_before_arm"), true, "successful interrupt still records a terminal session turn");
+  assert.equal(interruptedHandle.buffer.filter((event) => event.kind === "completion").length, 0, "interrupt intentionally produces no completion");
+  assert.equal(interruptedHandle._bgCleanups.length, 0, "failed assembly installs no listener or timer cleanup");
+  await interruptManager.stop("interrupted-spawn");
+}
+
+// Completion-then-exit-before-arm regression: the common handle path emits the sole completion and
+// the app-server dies in the same microtask batch. A completed spawn remains successful because the
+// already-produced result is available through rich push/ring even though no live connection remains.
+{
+  let exitClient;
+  const exitFrames = [];
+  const exitManager = new McpCodexManager({
+    cwd: "/repo",
+    pushNudges: false,
+    connectFn: async () => {
+      exitClient = new FakeCodexClient({
+        responses: {
+          [METHOD.THREAD_START]: () => ({ thread: { id: "thr_complete_then_exit" } }),
+          [METHOD.TURN_START]: () => ({
+            turn: {
+              get id() {
+                queueMicrotask(() => {
+                  exitClient.emitNotification(NOTIFY.TURN_STARTED, { threadId: "thr_complete_then_exit", turnId: "turn_complete_then_exit" });
+                  exitClient.emitNotification(NOTIFY.ITEM_COMPLETED, { threadId: "thr_complete_then_exit", item: { type: "agentMessage", text: "completed before connection exit" } });
+                  exitClient.emitNotification(NOTIFY.TURN_COMPLETED, { threadId: "thr_complete_then_exit", turnId: "turn_complete_then_exit", turn: { status: "completed" } });
+                  exitClient.simulateExit();
+                });
+                return "turn_complete_then_exit";
+              }
+            }
+          })
+        }
+      });
+      return exitClient;
+    }
+  });
+  exitManager.notify = (message, meta) => exitFrames.push({ message, meta });
+  const exitSpawn = codexTools(exitManager).find((candidate) => candidate.name === "spawn");
+  const receipt = body(await exitSpawn.handler({ prompt: "complete then exit", label: "complete-then-exit" }));
+  const exitHandle = exitManager.handles.get("complete-then-exit");
+  assert.equal(exitManager.connectionDead, true, "the app-server exit is observed before backstop assembly returns");
+  assert.doesNotMatch(receipt, /\[spawn failed\]/, "post-completion connection death must not reverse a successful spawn");
+  assert.equal(exitFrames.filter((frame) => /\[codex complete-then-exit done\]/.test(frame.message)).length, 1, "completion is richly pushed exactly once before exit");
+  assert.equal(exitHandle.buffer.filter((event) => event.kind === "completion").length, 1, "completion remains in the ring after exit");
+  assert.equal(exitHandle._bgCleanups.length, 0, "already-completed turn installs no backstop cleanup after exit");
+  await exitManager.stop("complete-then-exit");
+}
+
 console.log("highlevel-tools-contract: OK");

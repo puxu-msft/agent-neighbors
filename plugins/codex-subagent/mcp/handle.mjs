@@ -208,6 +208,15 @@ export class McpCodexHandle {
   }
 
   /**
+   * True when the shared terminal-claim seam has already produced this turn's completion frame.
+   * This deliberately reuses the Phase 3 exactly-once ownership state: session terminal history is
+   * broader because a successful interrupt is terminal but intentionally emits no completion.
+   */
+  hasTerminalCompletion(turnId) {
+    return turnId != null && this._terminalClaims.has(turnId);
+  }
+
+  /**
    * Register ownership immediately after inject returns its concrete turn id. TURN_STARTED may lag
    * or never arrive; the death-backstop must still own and complete this turn. A later matching
    * TURN_STARTED is idempotent and performs only notification-derived timing/buffer work.
