@@ -40,7 +40,7 @@ function statusLines(status) {
     categories != null ? `categories=${escapePresentation(categories)}` : null,
     status.open_gates != null ? `open_gates=${escapePresentation(status.open_gates)}` : null,
     status.gate_id != null ? `gate_id=${escapePresentation(status.gate_id)}` : null,
-    status.action_type != null ? `action=${escapePresentation(status.action_type)}` : null,
+    (status.action ?? status.action_type) != null ? `action=${escapePresentation(status.action ?? status.action_type)}` : null,
     status.prompt != null ? `prompt=${escapePresentation(status.prompt)}` : null,
     status.schema != null ? `schema=${escapePresentation(JSON.stringify(status.schema))}` : null,
     status.turn_age_ms != null ? `turn_age_ms=${escapePresentation(status.turn_age_ms)}` : null,

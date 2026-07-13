@@ -519,7 +519,8 @@ export class McpCodexHandle {
       text: fields.text ?? "",
       tokens: fields.tokens ?? null,
       errors: fields.errors ?? [],
-      from_turn: turnId
+      from_turn: turnId,
+      thread_id: this.threadId
     };
     if (Array.isArray(fields.message_refs) && fields.message_refs.length > 0) completion.message_refs = [...fields.message_refs];
     const completionSeq = this._push(completion);
@@ -546,7 +547,6 @@ export class McpCodexHandle {
     try {
       return this.completionFn({
         handle: this.handleId,
-        thread_id: this.threadId,
         seq,
         ...completion
       }) === true;
@@ -651,10 +651,9 @@ export class McpCodexHandle {
       const { seq, ...rest } = e;
       // 出口 filter:强制核心 + 合成事件(category==null)恒通过;富类别仅当 requested。
       if (!this._consumeAllows(rest.category ?? null, requested)) continue;
-      // Preserve seq on content events so completion.message_refs can name the exact directed
-      // messages in the parallel stream. Operational/lifecycle shapes remain backward-compatible.
-      const delivered = rest.category === CATEGORY.MESSAGE || rest.category === CATEGORY.COMPLETION ? { seq, ...rest } : rest;
-      out.push(delivered);
+      // Every ring event keeps its stable seq across the handle → manager → tools projection so
+      // presentation can attribute text, lifecycle, completion, and directed messages uniformly.
+      out.push({ seq, ...rest });
       if (rest.kind === "completion" && seq === this.latestCompletionSeq) this.collectedCompletionSeq = seq;
       if (rest.kind === "requires-action") freshGateIds.add(rest.gate_id);
     }
@@ -665,7 +664,7 @@ export class McpCodexHandle {
     for (const s of this.pushedFullSeqs) if (s <= this.deliveredSeq) this.pushedFullSeqs.delete(s);
     for (const [stableId, rec] of this.gates) {
       if (freshGateIds.has(stableId)) continue;
-      out.push({ kind: "requires-action", gate_id: stableId, action_type: rec.actionType, prompt: rec.prompt, schema: rec.schema, open: true });
+      out.push({ kind: "requires-action", category: CATEGORY.GATE, from_turn: rec.turnId, gate_id: stableId, action_type: rec.actionType, prompt: rec.prompt, schema: rec.schema, open: true });
     }
     return out;
   }
