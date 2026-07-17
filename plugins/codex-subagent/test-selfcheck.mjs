@@ -141,7 +141,7 @@ console.log("\nTier 4 — plugin metadata + production config");
     check("broker manager reads and injects the orphan-gate timeout", /CODEX_GATE_TIMEOUT_MS/.test(brokerManager) && /sessionDefaults:\s*\{\s*gateTimeoutMs: this\.gateTimeoutMs\s*\}/.test(brokerManager));
   }
   check("vendored manager has no dead PUSH_NUDGES reader/default", !/CODEX_PUSH_NUDGES|pushNudges/.test(vendoredManager));
-  check("plugin.json exposes GATE_TIMEOUT_MS with the 30-minute mitigation default", pj.userConfig?.GATE_TIMEOUT_MS?.default === 1800000);
+  check("plugin.json exposes GATE_TIMEOUT_MS with the 30-minute orphan/unmanaged backstop default", pj.userConfig?.GATE_TIMEOUT_MS?.default === 1800000);
   check(".mcp.json injects CODEX_GATE_TIMEOUT_MS from userConfig", mcp.mcpServers?.codex?.env?.CODEX_GATE_TIMEOUT_MS === "${user_config.GATE_TIMEOUT_MS}");
   check("vendored manager reads and injects the orphan-gate timeout", /CODEX_GATE_TIMEOUT_MS/.test(vendoredManager) && /sessionDefaults:\s*\{\s*gateTimeoutMs: this\.gateTimeoutMs\s*\}/.test(vendoredManager));
 }

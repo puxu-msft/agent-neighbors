@@ -94,24 +94,48 @@ export class CodexConnection {
   /**
    * Resume a persisted thread on this (fresh) connection. CRITICAL: register
    * the session in the Map BEFORE issuing thread/resume, because resume replays
-   * item/completed notifications that would otherwise be dropped (arriving
-   * before registration). `path`/`cwd` are optional fallbacks — the primary
-   * path is threadId-only (verified to re-attach a prior-process rollout with
-   * context intact); a stale path could make an explicit-path resume fail where
-   * threadId-only succeeds, so it is not sent by default.
+   * notifications and server-requests synchronously or before the RPC response.
+   * `onSessionPrepared` is an INTERNAL SYNCHRONOUS lifecycle seam: after atomic
+   * registration but before the request, it must attach the consumer that will
+   * observe replay and may return an idempotent cleanup for rollback. A Promise
+   * return is rejected rather than awaited because awaiting would reopen the
+   * exact pre-attach window this seam closes. The connection remains ignorant of
+   * the concrete consumer (for MCP this is McpCodexHandle).
+   *
+   * `path`/`cwd` are optional fallbacks — the primary path is threadId-only
+   * (verified to re-attach a prior-process rollout with context intact); a stale
+   * path could make an explicit-path resume fail where threadId-only succeeds,
+   * so it is not sent by default.
    *
    * A resume that hangs (accepted-but-never-answered) would block boot forever
    * since transport.request has no timeout, so we bound it and treat a
    * timeout/rejection as a resume failure the caller can drop honestly.
    */
-  async resumeThread(threadId, { path, cwd } = {}) {
+  async resumeThread(threadId, { path, cwd, onSessionPrepared } = {}) {
     if (this.closed) throw new Error("CodexConnection is closed.");
     if (!threadId) throw new Error("resumeThread requires a threadId.");
+    // Final atomic double-attach guard. Manager reservations close its own races,
+    // while this protects every caller and prevents a loser from replacing the
+    // winner's session between preflight and registration.
+    if (this.sessions.has(threadId)) {
+      throw new Error(`thread ${threadId} is already live on this connection.`);
+    }
     const session = new CodexSession(this.client, { logger: this.logger, ...this.sessionDefaults });
     session.threadId = threadId;
     this.sessions.set(threadId, session); // pre-register before replay
 
+    let provisionalCleanup = null;
     try {
+      if (onSessionPrepared != null) {
+        if (typeof onSessionPrepared !== "function") throw new TypeError("onSessionPrepared must be a synchronous function.");
+        provisionalCleanup = onSessionPrepared(session);
+        if (provisionalCleanup?.then) {
+          throw new TypeError("onSessionPrepared must complete synchronously, not return a Promise.");
+        }
+        if (provisionalCleanup != null && typeof provisionalCleanup !== "function") {
+          throw new TypeError("onSessionPrepared must return an idempotent cleanup function or undefined.");
+        }
+      }
       await this._withTimeout(
         this.client.request(METHOD.THREAD_RESUME, threadResumeParams({ threadId, path, cwd })),
         this.resumeTimeoutMs,
@@ -119,8 +143,20 @@ export class CodexConnection {
       );
       return session;
     } catch (error) {
-      // roll back the registration so a failed resume leaves no phantom entry
-      this.sessions.delete(threadId);
+      // Rollback order is load-bearing: detach the provisional consumer first so
+      // close-induced gate events cannot re-enter it, safe-default every held gate,
+      // then compare-delete only our own registration (never a concurrent winner).
+      let cleanupError = null;
+      try {
+        provisionalCleanup?.();
+      } catch (candidate) {
+        cleanupError = candidate;
+      }
+      session.close();
+      this.detachSession(threadId, session);
+      if (cleanupError) {
+        throw new AggregateError([error, cleanupError], `thread/resume ${threadId} failed and provisional cleanup also failed`);
+      }
       throw error;
     }
   }
@@ -136,6 +172,13 @@ export class CodexConnection {
 
   getSession(threadId) {
     return this.sessions.get(threadId);
+  }
+
+  /** Remove exactly the expected session without disturbing a replacement. */
+  detachSession(threadId, expectedSession) {
+    if (this.sessions.get(threadId) !== expectedSession) return false;
+    this.sessions.delete(threadId);
+    return true;
   }
 
   closeThread(threadId) {

@@ -164,11 +164,13 @@ check("store-contract scenario passes", storeScen.status === 0);
 
 // ---- Tier 8: boot-resume reconciliation ------------------------------------
 
-console.log("\nTier 8 — boot-resume reconcile (sequential + drop-on-fail)");
-const resumeScen = spawnSync("bun", ["scenarios/resume-contract.mjs"], { cwd: import.meta.dir, encoding: "utf8" });
-process.stdout.write(indent(resumeScen.stdout ?? ""));
-if (resumeScen.stderr) process.stderr.write(resumeScen.stderr);
-check("resume-contract scenario passes", resumeScen.status === 0);
+console.log("\nTier 8 — boot-resume reconcile + session-before-RPC attach seam");
+for (const scenario of ["resume-contract.mjs", "resume-pre-attach-contract.mjs"]) {
+  const result = spawnSync("bun", [`scenarios/${scenario}`], { cwd: import.meta.dir, encoding: "utf8" });
+  process.stdout.write(indent(result.stdout ?? ""));
+  if (result.stderr) process.stderr.write(result.stderr);
+  check(`${scenario} scenario passes`, result.status === 0);
+}
 
 // ---- Tier 9: peer relationship (multi-parent, per-thread isolation) --------
 

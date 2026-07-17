@@ -42,10 +42,9 @@ export function envBool(name, fallback) {
   if (raw == null || raw === "") return fallback;
   return /^(1|true|yes|on)$/i.test(String(raw));
 }
-// Session safe-default timeout for orphaned/unpinned gates. A handle pins gates once
-// attached, but resume replay can deliver a gate after the session is registered and
-// before McpCodexHandle subscribes; keep that pre-attach window wider than the session's
-// 120s default while the deferred deep fix is tracked in the plugin BACKLOG.
+// Session safe-default timeout for orphaned/unmanaged gates. The manager's synchronous
+// session-before-RPC resume seam pins normal replay gates immediately; this 30-minute
+// backstop remains for direct connection users, hook misuse, and future attach regressions.
 const DEFAULT_GATE_TIMEOUT_MS = envPosInt("CODEX_GATE_TIMEOUT_MS", 30 * 60_000);
 const DEFAULT_MAX_HANDLES = envPosInt("CODEX_MAX_HANDLES", 1024);
 // Watchdog knobs (review P3/P6). STALE_HANDLE_MS: idle-since-last-interaction past
@@ -294,6 +293,13 @@ export class McpCodexManager {
     this.watchdog = null; // setInterval handle (review P3/P6); (re)started per connection
     /** handleId -> McpCodexHandle */
     this.handles = new Map();
+    // Provisional resume reservations are manager-internal and never public handles.
+    // Reserve both axes before the first await to serialize concurrent label/thread
+    // resumes; a successful attach publishes the same provisional handle atomically.
+    /** handleId -> { handleId, threadId, handle, session } */
+    this.pendingResumesByHandle = new Map();
+    /** threadId -> { handleId, threadId, handle, session } */
+    this.pendingResumesByThread = new Map();
     this.handleSeq = 0;
   }
 
@@ -401,6 +407,7 @@ export class McpCodexManager {
     this.connection = null;
     this.connectionDead = false;
     this.handles.clear();
+    this._clearPendingResumeReservations("connection reset");
     // conn.close() is safe on a dead client (exitPromise already resolved; the
     // transport's close awaits it without hanging).
     if (conn) {
@@ -518,37 +525,131 @@ export class McpCodexManager {
         throw new Error(`ll_resume: thread ${realThreadId} is already attached (handle ${h.handleId}).`);
       }
     }
-    const connection = await this._ensureConnection();
-    // ...nor if already live on the connection (registered but not in our map).
-    if (connection.getSession(realThreadId)) {
-      throw new Error(`ll_resume: thread ${realThreadId} is already live on this connection.`);
-    }
-    if (this.handles.size >= this.maxHandles) {
-      throw new Error(`too many open codex handles (max ${this.maxHandles}); ll_stop one first.`);
-    }
-    let session;
+    // Reserve both manager axes before the first await. A reservation is never a
+    // public handle, but closes same-label and same-thread races before either loser
+    // can issue thread/resume or overwrite a successful handle.
+    const handleId = label ?? this._mintHandleId();
+    const reservation = { handleId, threadId: realThreadId, handle: null, session: null, cleanup: null };
+    this._reserveResume(reservation);
+    let connection = null;
     try {
-      session = await connection.resumeThread(realThreadId);
+      connection = await this._ensureConnection();
+      // A non-manager caller may already have registered this thread while the
+      // connection was being established. The connection repeats this check
+      // atomically at pre-registration as the final defense.
+      if (connection.getSession(realThreadId)) {
+        throw new Error(`ll_resume: thread ${realThreadId} is already live on this connection.`);
+      }
+      if (this.handles.size + this.pendingResumesByHandle.size > this.maxHandles) {
+        throw new Error(`too many open or pending codex handles (max ${this.maxHandles}); ll_stop one first.`);
+      }
+
+      const session = await connection.resumeThread(realThreadId, {
+        onSessionPrepared: (preparedSession) => {
+          // This callback is deliberately synchronous. McpCodexHandle subscribes in
+          // its constructor, so returning proves every subsequently routed replay
+          // already has its ordinary consumer. It remains provisional/invisible
+          // until resumeThread resolves and the same instance is published below.
+          const handle = this._createHandle(preparedSession, {
+            handleId,
+            keepAlive: keep_alive === true,
+            reapMode: reap_mode ?? null,
+            ingestCategories: ingest_categories ?? null
+          });
+          reservation.session = preparedSession;
+          reservation.handle = handle;
+          let cleaned = false;
+          reservation.cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            // Never expose rollback events to this provisional consumer. Connection
+            // then closes the session (safe-default gates) and compare-deletes it.
+            if (this.handles.get(handleId) === handle) this.handles.delete(handleId);
+            handle.closed = true;
+            handle.unsubscribe?.();
+          };
+          return reservation.cleanup;
+        }
+      });
+      if (reservation.session !== session || reservation.handle?.session !== session) {
+        throw new Error(`ll_resume: prepared session identity changed for thread ${realThreadId}.`);
+      }
+      if (this.handles.has(handleId)) {
+        // RPC already succeeded, so connection.resumeThread will not run its failure
+        // cleanup. Roll the provisional consumer/session back locally before failing
+        // rather than leaving a registered phantom behind.
+        reservation.cleanup?.();
+        session.close();
+        connection.detachSession(realThreadId, session);
+        throw new Error(`handle label "${handleId}" already in use; ll_stop it first or pick another.`);
+      }
+      // Atomic publish of the already-subscribed instance. Do not reconstruct or
+      // re-subscribe: replay is already buffered in this handle's ordinary ring.
+      this.handles.set(handleId, reservation.handle);
+      this._registerLabel(label, session);
+      return { handle: handleId, thread_id: session.threadId };
     } catch (error) {
       // resume-miss (stale rollout / unknown thread). Prune ONLY when the thread_id
       // came from this session's own-sid label — never mutate another sid's file.
       if (resolved.ownLabel) this.registry.prune(resolved.ownLabel);
       throw error;
+    } finally {
+      this._releaseResumeReservation(reservation);
     }
-    const handleId = this._claimHandleId(label, session, connection);
+  }
+
+  _reserveResume(reservation) {
+    const { handleId, threadId } = reservation;
+    if (this.handles.has(handleId) || this.pendingResumesByHandle.has(handleId)) {
+      throw new Error(`handle label "${handleId}" already in use or pending; ll_stop it first or pick another.`);
+    }
+    for (const h of this.handles.values()) {
+      if (h.threadId === threadId) {
+        throw new Error(`ll_resume: thread ${threadId} is already attached (handle ${h.handleId}).`);
+      }
+    }
+    const pending = this.pendingResumesByThread.get(threadId);
+    if (pending) {
+      throw new Error(`ll_resume: thread ${threadId} is already pending attach (handle ${pending.handleId}).`);
+    }
+    this.pendingResumesByHandle.set(handleId, reservation);
+    this.pendingResumesByThread.set(threadId, reservation);
+  }
+
+  _releaseResumeReservation(reservation) {
+    if (this.pendingResumesByHandle.get(reservation.handleId) === reservation) {
+      this.pendingResumesByHandle.delete(reservation.handleId);
+    }
+    if (this.pendingResumesByThread.get(reservation.threadId) === reservation) {
+      this.pendingResumesByThread.delete(reservation.threadId);
+    }
+  }
+
+  _clearPendingResumeReservations(reason) {
+    for (const reservation of new Set(this.pendingResumesByHandle.values())) {
+      try {
+        reservation.cleanup?.();
+        reservation.session?.close();
+        this.connection?.detachSession(reservation.threadId, reservation.session);
+      } catch (error) {
+        this.logger?.warn?.("pending resume cleanup failed", { reason, handleId: reservation.handleId, threadId: reservation.threadId, error: String(error?.message ?? error) });
+      }
+    }
+    this.pendingResumesByHandle.clear();
+    this.pendingResumesByThread.clear();
+  }
+
+  _createHandle(session, { handleId, keepAlive = false, reapMode = null, ingestCategories = null } = {}) {
     // Bare ll_resume mirrors ll_open: start in pull, then let ll_recv_mode own all changes.
-    const emitPush = false;
-    this.handles.set(handleId, new McpCodexHandle(session, {
-      handleId, logger: this.logger, keepAlive: keep_alive === true,
-      reapMode: reap_mode ?? null,
-      ingestCategories: ingest_categories ?? null,
-      emitPush, pushFn: (payload) => this._pushNudge(payload), pushBody: this.pushBody,
+    return new McpCodexHandle(session, {
+      handleId, logger: this.logger, keepAlive,
+      reapMode,
+      ingestCategories,
+      emitPush: false, pushFn: (payload) => this._pushNudge(payload), pushBody: this.pushBody,
       pushBodyMax: this.pushBodyMax, bodyFn: (payload) => this._pushBody(payload),
       eventFn: (payload) => this._pushHandleEvent(payload),
       completionFn: (payload) => this._pushHandleCompletion(payload)
-    }));
-    this._registerLabel(label, session);
-    return { handle: handleId, thread_id: session.threadId };
+    });
   }
 
   /**
@@ -869,6 +970,7 @@ export class McpCodexManager {
   async teardown() {
     this._stopWatchdog();
     this._removePidfile();
+    this._clearPendingResumeReservations("manager teardown");
     for (const handle of this.handles.values()) handle.unsubscribe?.();
     this.handles.clear();
     const conn = this.connection;

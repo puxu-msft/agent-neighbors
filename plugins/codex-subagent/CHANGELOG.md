@@ -2,6 +2,13 @@
 
 本插件不固定 `version`(Claude Code 回退到 commit SHA 当版本),故本 CHANGELOG 按里程碑而非语义版本记。最新在上。现状视图见 [ARCHITECTURE](docs/ARCHITECTURE.md),前瞻见 [ROADMAP](docs/ROADMAP.md),推迟项见 [BACKLOG](docs/BACKLOG.md)。
 
+## 2026-07-16 — Resume session-before-RPC 接缝
+
+- `CodexConnection.resumeThread()` 新增内部同步 `onSessionPrepared(session)` 生命周期接缝：session 原子预注册后先完成 consumer attach，再发送 `thread/resume`；connection 不依赖也不导入 MCP handle。
+- manager 在 await 前预留 handle id／label 与 thread id，hook 内构造并订阅不可见 provisional handle，RPC 成功后发布同一实例；所有 session 已接受并 emit 的 replay 事件沿用既有 ring／gate／completion 路径。
+- rejection／timeout／hook failure 统一执行 provisional unsubscribe → `session.close()` safe-default held gate → session compare-delete，reservation 在 `finally` 释放。30 分钟 `GATE_TIMEOUT_MS` 保留为 orphan/unmanaged gate backstop。
+- 新增 `$0` resume pre-attach 契约并并入 broker Tier 8，覆盖同步 gate 可答、非 gate replay、Phase 3 completion 不双产、rollback、并发 reservation、身份与 backstop；plugin vendored drift guard 保持 byte-exact。
+
 ## 2026-07-13 — 17-tool 高层意图面 + pull/push 模式化
 
 完成第二轮工具面重构：11 个低层 `ll_*` 原语 + 6 个高层 `spawn/send/poll/recv/stop/resume` 意图，共 17 个工具。实现按 [spec](../../claude-remote-3rd/docs/spec/2026-07-12-codex-highlevel-face-pullpush.md) / [plan](../../claude-remote-3rd/docs/plans/2026-07-12-codex-highlevel-face-plan.md) 分 8 Phase 落地并逐阶段 GPT 异血统复审。
@@ -12,7 +19,7 @@
 - **message/text/completion 分流：** sentinel-directed `message` 强制恒送；非定向 `text` 的尾部形成 completion；每个 accepted `TURN_COMPLETED` 或 synthetic timeout 唯一生成 completion、无条件写 ring，内联可 push、子代理可 poll；成功 interrupt 只产生状态变化，不生成 completion。
 - **生命周期与收取：** session 成为 accepted lifecycle 单一来源；completion 完整 push/poll 后才 collected；删除 reap-persist text snapshot，以 durable thread resume 的完整 conversation context 为恢复权威。
 - **呈现：** push/poll/status/`ll_await` 统一为带 handle/type/turn/thread 的 `<codex>` 结构化块，正文和属性 entity-escape，Codex 无法伪造控制边界。
-- **语义收窄与说明修正：** `GATE_TIMEOUT_MS` userConfig/env/reader 保留，仅控制 orphan 或尚未 pin gate 的 safe-default 等待，例如 resume pre-attach replay 窗口，默认 30 分钟；正常 attached gate 会立即 pin，不受该 timeout 控制。`STALE_HANDLE_MS` 仍约束非 pinned、非 background 的无人照看长 turn，但 pinned gate 永不由看门狗自动处理。
+- **当时的语义收窄与说明修正：** `GATE_TIMEOUT_MS` userConfig/env/reader 恢复为默认 30 分钟，以缓解当时仍存在的 resume pre-attach replay 窗口；正常 attached gate 会立即 pin，不受该 timeout 控制。该窗口已在 2026-07-16 由 session-before-RPC 接缝根治，timeout 现仅作为 orphan/unmanaged gate backstop。`STALE_HANDLE_MS` 仍约束非 pinned、非 background 的无人照看长 turn，但 pinned gate 永不由看门狗自动处理。
 - **验证：** broker 29 Tier；plugin 17-tool boot smoke + 11-file byte-exact drift guard；billed 真机覆盖 sentinel `message`/非定向 `text`/每 accepted completion、pull↔push 切换、富类别 push、结构化转义、`ll_await` 状态等待、`send` 三意图互斥、成功 interrupt 无 completion，以及 durable resume 上下文恢复。
 
 ## 2026-07-12 — 移除 codex auth 预检(有意反转 review-P6)

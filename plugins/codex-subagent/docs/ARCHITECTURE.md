@@ -105,7 +105,7 @@ Codex 可控正文和属性先转义 `&`，再转义 `<`、`>` 与引号；原�
 
 ## 6. Gates、看门狗与 durable resume
 
-- Gate 进入 stable gate map 后立即 pin，并取消 session safe-default timer；插件层绝不 auto-decline。`GATE_TIMEOUT_MS` userConfig/env 保留，仅控制 orphan 或尚未 pin gate 的 safe-default 等待，例如 resume pre-attach replay 窗口，默认 30 分钟。正常 attached gate 会立即 pin，不受该 timeout 控制。Claude/driver 用 `ll_answer` 回答。`approval_policy:"never"` 是自主零 gate 快路径。
+- Gate 进入 stable gate map 后立即 pin，并取消 session safe-default timer；插件层绝不 auto-decline。Resume 使用 session-before-RPC 同步接缝：connection 原子预注册 session 后、发送 `thread/resume` 前调用 `onSessionPrepared(session)`，manager 在 hook 内构造并订阅不可见的 provisional handle；RPC 成功后发布同一实例，所以 gate 与所有 session-accepted replay 都走既有 `_onEvent`/ring 路径且不丢失。失败／超时按 provisional unsubscribe → `session.close()` safe-default held gates → compare-delete session 的顺序回滚，并在 `finally` 释放 label/thread reservation。`GATE_TIMEOUT_MS` userConfig/env 仍保留为 orphan/unmanaged gate backstop，默认 30 分钟；正常 manager-attached gate 会立即 pin，不受该 timeout 控制。Claude/driver 用 `ll_answer` 回答。`approval_policy:"never"` 是自主零 gate 快路径。
 - stale watchdog 对无人照看的长 turn 做有界 interrupt；pinned gate 与已 arm 的 background turn 按契约豁免。`STALE_HANDLE_MS` 仍控制非 pinned、非 background turn 的无人照看判定，但不会自动处理 pinned gate。任何工具交互都刷新 liveness。
 - durable registry 是 per-sid label→thread 映射，内存 Map 权威、temp+rename 写入；跨 sid 扫描按 distinct thread id 判歧义。registry 不随 orphan sweep 删除。
 - Resume 恢复 conversation context，不承诺恢复 in-flight turn。连接死亡后下一次发 RPC 的工具大声失败；新的 open 可重建连接。

@@ -35,6 +35,7 @@ class PoolFakeClient {
     this.serverRequestHandler = null;
     this.n = 0;
     this.replayOnResume = null; // { threadId, notif } to fire synchronously on thread/resume
+    this.onResumeRequest = null;
   }
   setNotificationHandler(fn) { this.notificationHandler = fn; }
   setServerRequestHandler(fn) { this.serverRequestHandler = fn; }
@@ -42,6 +43,7 @@ class PoolFakeClient {
     this.sent.push({ method, params });
     if (method === METHOD.THREAD_START) return { thread: { id: `thr_${++this.n}` } };
     if (method === METHOD.THREAD_RESUME) {
+      this.onResumeRequest?.(params);
       // simulate app-server replaying a notification during resume — it must
       // reach the session, which requires pre-registration by the connection.
       if (this.replayOnResume && this.replayOnResume.threadId === params.threadId) {
@@ -93,19 +95,44 @@ async function run() {
   const settled = await answer;
   check("owning session's resolveGate settles the reply", settled?.decision === "accept");
 
-  // resume pre-registration: a notification replayed DURING thread/resume reaches the session
+  // resume session-before-RPC seam: registration and synchronous listener attach
+  // must both complete before the request can synchronously replay notifications.
   const resumedEvents = [];
+  let preparedSession = null;
+  let cleanupCalls = 0;
+  client.onResumeRequest = ({ threadId }) => {
+    const registered = conn.getSession(threadId);
+    check("resume pre-registers the session before thread/resume RPC", registered === preparedSession);
+    check("resume preparation hook attaches a listener before thread/resume RPC", registered?.listeners?.size === 1);
+  };
   client.replayOnResume = {
     threadId: "thr_resume",
     notif: { method: "item/completed", params: { threadId: "thr_resume", item: { type: "agentMessage", text: "replayed" } } }
   };
-  const sr = await conn.resumeThread("thr_resume");
-  sr.onEvent((e) => resumedEvents.push(e));
-  // the replay fired synchronously during resume — before onEvent above — so
-  // assert instead that the session was registered BEFORE resume returned by
-  // checking a fresh replay now routes (pre-registration held):
-  client.emit({ method: "item/completed", params: { threadId: "thr_resume", item: { type: "agentMessage", text: "post" } } });
-  check("resumed thread is registered + routable", resumedEvents.some((e) => e.text === "post"));
+  const sr = await conn.resumeThread("thr_resume", {
+    onSessionPrepared(session) {
+      preparedSession = session;
+      session.onEvent((event) => resumedEvents.push(event));
+      return () => { cleanupCalls++; };
+    }
+  });
+  check("resume preparation hook receives and returns the same session", sr === preparedSession && conn.getSession("thr_resume") === sr);
+  check("synchronous resume replay reaches the prepared listener", resumedEvents.some((e) => e.text === "replayed"));
+  check("successful resume does not run provisional cleanup", cleanupCalls === 0);
+  client.onResumeRequest = null;
+
+  // Duplicate registration is the connection-level atomic double-attach guard.
+  let duplicateRejected = false;
+  try { await conn.resumeThread("thr_resume"); } catch { duplicateRejected = true; }
+  check("resume rejects a duplicate live session before a second RPC", duplicateRejected && client.sent.filter((s) => s.method === METHOD.THREAD_RESUME && s.params.threadId === "thr_resume").length === 1);
+
+  // Hook failure rolls registration back and never sends thread/resume.
+  let hookFailed = false;
+  try {
+    await conn.resumeThread("thr_hook_fail", { onSessionPrepared() { throw new Error("attach failed"); } });
+  } catch { hookFailed = true; }
+  check("hook failure rolls back the pre-registered session", hookFailed && conn.getSession("thr_hook_fail") == null);
+  check("hook failure prevents thread/resume RPC", !client.sent.some((s) => s.method === METHOD.THREAD_RESUME && s.params.threadId === "thr_hook_fail"));
 
   console.log(failures === 0 ? "\nPOOL-CONTRACT: PASS (fake transport, multi-session fan-out)" : `\nFAIL: ${failures}`);
   if (failures > 0) process.exit(1);
