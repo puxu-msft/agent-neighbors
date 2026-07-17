@@ -89,10 +89,29 @@ export class CodexAppServerClient {
     }
     const id = this.nextId;
     this.nextId += 1;
-    return new Promise((resolve, reject) => {
+    const promise = new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method });
       this.sendMessage({ id, method, params });
     });
+    // Internal cancellation identity. JSON-RPC has no wire cancellation guarantee,
+    // but callers with a local deadline must be able to remove their abandoned
+    // resolver so a late response cannot retain memory or settle stale work.
+    Object.defineProperty(promise, "requestId", { value: id });
+    return promise;
+  }
+
+  /**
+   * Cancel only this client's local pending resolver. This does NOT claim to stop
+   * app-server work already accepted on the wire; connection-level routing/lifecycle
+   * policy must make any late notification harmless.
+   */
+  cancelRequest(requestOrId, reason = new Error("codex app-server request cancelled.")) {
+    const id = typeof requestOrId === "number" ? requestOrId : requestOrId?.requestId;
+    const pending = id == null ? null : this.pending.get(id);
+    if (!pending) return false;
+    this.pending.delete(id);
+    pending.reject(reason);
+    return true;
   }
 
   notify(method, params = {}) {

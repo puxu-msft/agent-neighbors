@@ -6,8 +6,9 @@
 
 - `CodexConnection.resumeThread()` 新增内部同步 `onSessionPrepared(session)` 生命周期接缝：session 原子预注册后先完成 consumer attach，再发送 `thread/resume`；connection 不依赖也不导入 MCP handle。
 - manager 在 await 前预留 handle id／label 与 thread id，hook 内构造并订阅不可见 provisional handle，RPC 成功后发布同一实例；所有 session 已接受并 emit 的 replay 事件沿用既有 ring／gate／completion 路径。
-- rejection／timeout／hook failure 统一执行 provisional unsubscribe → `session.close()` safe-default held gate → session compare-delete，reservation 在 `finally` 释放。30 分钟 `GATE_TIMEOUT_MS` 保留为 orphan/unmanaged gate backstop。
-- 新增 `$0` resume pre-attach 契约并并入 broker Tier 8，覆盖同步 gate 可答、非 gate replay、Phase 3 completion 不双产、rollback、并发 reservation、身份与 backstop；plugin vendored drift guard 保持 byte-exact。
+- rejection／timeout／hook failure 统一执行 provisional unsubscribe → `session.close()` safe-default held gate → session compare-delete，reservation 在 `finally` 释放。Timeout 额外移除 transport pending resolver，并 poison 当前 connection 上的 thread id，禁止 late replay 污染同 connection retry；重试须 reconnect/re-open。30 分钟 `GATE_TIMEOUT_MS` 保留为 orphan/unmanaged gate backstop。
+- manager connection initialization 改为 single-flight，并用 lifecycle generation 协调 reset／teardown；pending resume 在 publish 前 compare-own 复验 reservation、connection 与 manager lifecycle，teardown 后的旧 continuation 只会幂等 cleanup，不会重写 handle／label registry。
+- 新增 `$0` resume pre-attach 契约并并入 broker Tier 8，覆盖同步 gate 可答、非 gate replay、Phase 3 completion 不双产、rollback、并发 reservation、timeout late-replay poison、并发 connection init、teardown-vs-resume、身份与 backstop；plugin vendored drift guard 保持 byte-exact。
 
 ## 2026-07-13 — 17-tool 高层意图面 + pull/push 模式化
 

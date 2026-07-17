@@ -46,6 +46,12 @@ export class CodexConnection {
 
     /** threadId -> CodexSession */
     this.sessions = new Map();
+    /**
+     * Threads whose resume RPC timed out on this connection. JSON-RPC cannot prove
+     * cancellation of server-side replay, so these ids stay unroutable and cannot be
+     * retried until the caller explicitly reconnects/re-opens a fresh connection.
+     */
+    this.poisonedResumeThreads = new Set();
     this.closed = false;
 
     // the SOLE handlers on the shared client; fan out by threadId.
@@ -114,6 +120,9 @@ export class CodexConnection {
   async resumeThread(threadId, { path, cwd, onSessionPrepared } = {}) {
     if (this.closed) throw new Error("CodexConnection is closed.");
     if (!threadId) throw new Error("resumeThread requires a threadId.");
+    if (this.poisonedResumeThreads.has(threadId)) {
+      throw new Error(`thread ${threadId} resume previously timed out on this connection; reconnect/re-open before retrying.`);
+    }
     // Final atomic double-attach guard. Manager reservations close its own races,
     // while this protects every caller and prevents a loser from replacing the
     // winner's session between preflight and registration.
@@ -136,11 +145,15 @@ export class CodexConnection {
           throw new TypeError("onSessionPrepared must return an idempotent cleanup function or undefined.");
         }
       }
-      await this._withTimeout(
-        this.client.request(METHOD.THREAD_RESUME, threadResumeParams({ threadId, path, cwd })),
-        this.resumeTimeoutMs,
-        `thread/resume ${threadId}`
-      );
+      const request = this.client.request(METHOD.THREAD_RESUME, threadResumeParams({ threadId, path, cwd }));
+      await this._withTimeout(request, this.resumeTimeoutMs, `thread/resume ${threadId}`, {
+        onTimeout: (timeoutError) => {
+          // Poison before rollback deletes the session. Server-side work may continue,
+          // but no same-connection retry can ever become the owner of its late replay.
+          this.poisonedResumeThreads.add(threadId);
+          this.client.cancelRequest?.(request, timeoutError);
+        }
+      });
       return session;
     } catch (error) {
       // Rollback order is load-bearing: detach the provisional consumer first so
@@ -161,13 +174,34 @@ export class CodexConnection {
     }
   }
 
-  _withTimeout(promise, ms, label) {
+  _withTimeout(promise, ms, label, { onTimeout } = {}) {
     let timer;
+    let settled = false;
+    const observed = Promise.resolve(promise).then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error) => {
+        settled = true;
+        throw error;
+      }
+    );
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      timer = setTimeout(() => {
+        if (settled) return;
+        const error = new Error(`${label} timed out after ${ms}ms`);
+        try {
+          onTimeout?.(error);
+        } catch (timeoutCleanupError) {
+          reject(new AggregateError([error, timeoutCleanupError], `${label} timed out and timeout cleanup failed`));
+          return;
+        }
+        reject(error);
+      }, ms);
       timer.unref?.();
     });
-    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+    return Promise.race([observed, timeout]).finally(() => clearTimeout(timer));
   }
 
   getSession(threadId) {

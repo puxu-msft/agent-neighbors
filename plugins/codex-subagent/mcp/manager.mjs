@@ -289,7 +289,13 @@ export class McpCodexManager {
     });
 
     this.connection = null;
+    this.connectionPromise = null;
     this.connectionDead = false;
+    // Monotonic lifecycle generation invalidates in-flight connection initialization
+    // and provisional resume continuations across reset/teardown boundaries.
+    this.lifecycleGeneration = 0;
+    this.closing = false;
+    this.closed = false;
     this.watchdog = null; // setInterval handle (review P3/P6); (re)started per connection
     /** handleId -> McpCodexHandle */
     this.handles = new Map();
@@ -304,32 +310,52 @@ export class McpCodexManager {
   }
 
   async _ensureConnection(cwd) {
-    // A dead connection means "respawn on next ll_open": tear down + reset.
+    if (this.closing || this.closed) throw new Error("codex manager lifecycle is closed; create a new manager before opening or resuming.");
+    // A dead connection means "respawn on next ll_open": tear down + reset. The
+    // reset owns generation invalidation, so an older initializer cannot publish.
     if (this.connectionDead) await this._resetDead();
     if (this.connection) return this.connection;
-    // No auth precheck — codex config is the operator's out-of-band job; the first
-    // real request surfaces any real error (see the note above this class). Spawn
-    // directly; a wedged child is bounded by the transport's initialize timeout.
-    // detached: the MCP face spawns one app-server per session and owns its whole
-    // teardown, so put it in its own process group — connection.close() then reaps
-    // the group (incl. grandchildren) via kill(-pid) (review P1).
-    const client = await this.connectFn(cwd ?? this.cwd, { detached: true });
-    this.connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: { gateTimeoutMs: this.gateTimeoutMs } });
-    // Death detection: a synchronous flag off the client's exit. Do NOT rely on
-    // transport rejection for post-death calls (it never comes — plan §1 #4).
-    client.exitPromise?.then(() => {
-      this.connectionDead = true;
-      this.logger?.warn?.("codex app-server exited; marking connection dead");
-    });
-    // Record a pidfile so a SessionStart sweep can reap this app-server if the MCP
-    // host is SIGKILL'd (uncatchable — _exit-on-disconnect can't run then; review P2).
-    // No-op unless CLAUDE_PLUGIN_DATA + a session id are set (i.e. the plugin runtime).
-    this._writePidfile();
-    // Start the stale-handle watchdog for this connection (review P3/P6). Placed in
-    // the new-connection branch (past the `if (this.connection) return` early-out)
-    // and idempotent via `??=`, so reconnect after a death restarts a fresh interval.
-    this._startWatchdog();
-    return this.connection;
+    if (this.connectionPromise) return this.connectionPromise;
+
+    const generation = this.lifecycleGeneration;
+    let initPromise;
+    initPromise = (async () => {
+      // No auth precheck — codex config is the operator's out-of-band job; the first
+      // real request surfaces any real error (see the note above this class). Spawn
+      // directly; a wedged child is bounded by the transport's initialize timeout.
+      // detached: the MCP face spawns one app-server per session and owns its whole
+      // teardown, so put it in its own process group — connection.close() then reaps
+      // the group (incl. grandchildren) via kill(-pid) (review P1).
+      const client = await this.connectFn(cwd ?? this.cwd, { detached: true });
+      const connection = new CodexConnection(client, { logger: this.logger, sessionDefaults: { gateTimeoutMs: this.gateTimeoutMs } });
+      if (this.closing || this.closed || this.lifecycleGeneration !== generation) {
+        try { await connection.close(); } catch (error) {
+          this.logger?.warn?.("stale connection initialization cleanup failed", { error: String(error?.message ?? error) });
+        }
+        throw new Error("codex manager lifecycle changed while the connection was initializing.");
+      }
+      this.connection = connection;
+      // Death detection is bound to this exact published generation/connection.
+      // A stale client's eventual exit must not mark a replacement dead.
+      client.exitPromise?.then(() => {
+        if (this.connection !== connection || this.lifecycleGeneration !== generation) return;
+        this.connectionDead = true;
+        this.logger?.warn?.("codex app-server exited; marking connection dead");
+      });
+      // Record a pidfile so a SessionStart sweep can reap this app-server if the MCP
+      // host is SIGKILL'd (uncatchable — _exit-on-disconnect can't run then; review P2).
+      // No-op unless CLAUDE_PLUGIN_DATA + a session id are set (i.e. the plugin runtime).
+      this._writePidfile();
+      // Start the stale-handle watchdog once for the single published connection.
+      this._startWatchdog();
+      return connection;
+    })();
+    this.connectionPromise = initPromise;
+    try {
+      return await initPromise;
+    } finally {
+      if (this.connectionPromise === initPromise) this.connectionPromise = null;
+    }
   }
 
   // ---- watchdog (review P3/P6) ----------------------------------------------
@@ -402,6 +428,7 @@ export class McpCodexManager {
   }
 
   async _resetDead() {
+    this.lifecycleGeneration++;
     this._stopWatchdog(); // no handles to watch until the next ll_open respawns
     const conn = this.connection;
     this.connection = null;
@@ -411,7 +438,9 @@ export class McpCodexManager {
     // conn.close() is safe on a dead client (exitPromise already resolved; the
     // transport's close awaits it without hanging).
     if (conn) {
-      try { await conn.close(); } catch { /* best-effort — child already gone */ }
+      try { await conn.close(); } catch (error) {
+        this.logger?.warn?.("dead connection close failed", { error: String(error?.message ?? error) });
+      }
     }
   }
 
@@ -529,7 +558,15 @@ export class McpCodexManager {
     // public handle, but closes same-label and same-thread races before either loser
     // can issue thread/resume or overwrite a successful handle.
     const handleId = label ?? this._mintHandleId();
-    const reservation = { handleId, threadId: realThreadId, handle: null, session: null, cleanup: null };
+    const reservation = {
+      handleId,
+      threadId: realThreadId,
+      handle: null,
+      session: null,
+      cleanup: null,
+      cancelled: false,
+      generation: this.lifecycleGeneration
+    };
     this._reserveResume(reservation);
     let connection = null;
     try {
@@ -573,6 +610,25 @@ export class McpCodexManager {
       });
       if (reservation.session !== session || reservation.handle?.session !== session) {
         throw new Error(`ll_resume: prepared session identity changed for thread ${realThreadId}.`);
+      }
+      // Lifecycle compare-own gate: teardown/reset may have cancelled and cleaned the
+      // provisional objects while the uncancellable RPC was still in flight. Re-check
+      // every authority immediately before publication; a stale continuation must not
+      // recreate a closed handle or durable label.
+      if (
+        reservation.cancelled ||
+        reservation.generation !== this.lifecycleGeneration ||
+        this.closing ||
+        this.closed ||
+        this.pendingResumesByHandle.get(handleId) !== reservation ||
+        this.pendingResumesByThread.get(realThreadId) !== reservation ||
+        this.connection !== connection
+      ) {
+        reservation.cancelled = true;
+        reservation.cleanup?.();
+        session.close();
+        connection.detachSession(realThreadId, session);
+        throw new Error(`ll_resume: lifecycle cancelled before publishing thread ${realThreadId}.`);
       }
       if (this.handles.has(handleId)) {
         // RPC already succeeded, so connection.resumeThread will not run its failure
@@ -626,7 +682,13 @@ export class McpCodexManager {
   }
 
   _clearPendingResumeReservations(reason) {
-    for (const reservation of new Set(this.pendingResumesByHandle.values())) {
+    for (const reservation of new Set([
+      ...this.pendingResumesByHandle.values(),
+      ...this.pendingResumesByThread.values()
+    ])) {
+      // Mark first: an awaiting continuation can resume between cleanup awaits/calls,
+      // but it must observe cancellation before it considers publication.
+      reservation.cancelled = true;
       try {
         reservation.cleanup?.();
         reservation.session?.close();
@@ -968,15 +1030,43 @@ export class McpCodexManager {
 
   /** Session end / MCP disconnect: reap the app-server child (criterion #5). */
   async teardown() {
-    this._stopWatchdog();
-    this._removePidfile();
-    this._clearPendingResumeReservations("manager teardown");
-    for (const handle of this.handles.values()) handle.unsubscribe?.();
-    this.handles.clear();
-    const conn = this.connection;
-    this.connection = null;
-    if (conn) {
-      try { await conn.close(); } catch { /* best-effort */ }
+    if (this.closed) return;
+    if (this.closing) {
+      await this.teardownPromise;
+      return;
+    }
+    this.closing = true;
+    this.lifecycleGeneration++;
+    let resolveTeardown;
+    this.teardownPromise = new Promise((resolve) => { resolveTeardown = resolve; });
+    try {
+      this._stopWatchdog();
+      this._removePidfile();
+      this._clearPendingResumeReservations("manager teardown");
+      for (const handle of this.handles.values()) handle.unsubscribe?.();
+      this.handles.clear();
+      const conn = this.connection;
+      this.connection = null;
+      if (conn) {
+        try { await conn.close(); } catch (error) {
+          this.logger?.warn?.("manager teardown connection close failed", { error: String(error?.message ?? error) });
+        }
+      }
+      // If initialization was already in flight, its generation gate will close the
+      // provisional connection before rejecting. Await it so teardown does not return
+      // while an owned child is still being constructed.
+      const initializing = this.connectionPromise;
+      if (initializing) {
+        try { await initializing; } catch (error) {
+          if (!/lifecycle changed/.test(String(error?.message ?? error))) {
+            this.logger?.warn?.("connection initialization failed during teardown", { error: String(error?.message ?? error) });
+          }
+        }
+      }
+      this.closed = true;
+    } finally {
+      this.closing = false;
+      resolveTeardown();
     }
   }
 }

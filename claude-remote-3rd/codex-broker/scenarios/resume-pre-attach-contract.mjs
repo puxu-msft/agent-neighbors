@@ -3,6 +3,7 @@
 // identity, Phase 3 exactly-once preservation, and the orphan-gate timeout backstop.
 import { McpCodexManager } from "../src/mcp/manager.mjs";
 import { CodexSession } from "../src/codex/session.mjs";
+import { CodexAppServerClient } from "../src/codex/transport.mjs";
 import { METHOD, NOTIFY, SERVER_REQUEST } from "../src/codex/protocol.mjs";
 import { CLAUDE_SENTINEL } from "../src/codex/events.mjs";
 
@@ -48,11 +49,23 @@ class ResumeClient {
   async request(method, params) {
     this.sent.push({ method, params });
     if (method === METHOD.THREAD_RESUME) return await this.onResume?.(params, this) ?? { thread: { id: params.threadId } };
+    if (method === METHOD.THREAD_START) return { thread: { id: `thr_start_${this.sent.length}` } };
     return {};
   }
   emit(method, params) { return this.notificationHandler?.({ method, params }); }
   gate(id, method, params) { return this.serverRequestHandler?.({ id, method, params }); }
   async close() { this.closed = true; this.resolveExit?.(); }
+}
+
+class PendingTransport extends CodexAppServerClient {
+  constructor() {
+    super("/repo");
+    this.proc = { stdin: { write() {} } };
+    this.sent = [];
+    this.exitPromise = new Promise(() => {});
+  }
+  sendMessage(message) { this.sent.push(message); }
+  async close() { this.closed = true; }
 }
 
 function managerRig(onResume, opts = {}) {
@@ -164,6 +177,35 @@ async function run() {
     check("B1.7 timeout closes the session gate with safe default and no timer", (await gatePromise)?.decision === "decline" && preparedSession.gates.size === 0);
   }
 
+  // 7b: timeout must cancel the transport pending entry and poison this thread for the
+  // connection lifetime. A late replay/response from the uncancellable server work then
+  // has no routable session, and no same-connection retry can become its accidental owner.
+  {
+    const client = new PendingTransport();
+    const manager = new McpCodexManager({ cwd: "/repo", connectFn: async () => client, registry: new RegistrySpy() });
+    const connection = await manager._ensureConnection();
+    connection.resumeTimeoutMs = 20;
+    const keepAlive = setInterval(() => {}, 5);
+    let timedOut = false;
+    try { await manager.resume({ thread_id: "thr_poison", label: "poison-first" }); } catch (error) { timedOut = /timed out/.test(String(error)); }
+    clearInterval(keepAlive);
+    const resumeWire = client.sent.find((entry) => entry.method === METHOD.THREAD_RESUME);
+    const pendingRemovedAtTimeout = client.pending.has(resumeWire.id) === false;
+    const publishedBeforeLateReplay = manager.handles.size;
+    client.handleLine(JSON.stringify({ method: NOTIFY.ITEM_COMPLETED, params: { threadId: "thr_poison", item: { type: "agentMessage", text: "late replay" } } }));
+    client.handleLine(JSON.stringify({ id: resumeWire.id, result: { thread: { id: "thr_poison" } } }));
+    let retryRejected = false;
+    try {
+      await Promise.race([
+        manager.resume({ thread_id: "thr_poison", label: "poison-retry" }),
+        delay(30).then(() => { throw new Error("retry remained pending"); })
+      ]);
+    } catch (error) { retryRejected = /reconnect|poison|timed out/i.test(String(error)); }
+    check("B1.7 timeout removes the underlying transport pending request", timedOut && pendingRemovedAtTimeout);
+    check("B1.7 timed-out thread is poisoned until reconnect and retry sends no second RPC", connection.poisonedResumeThreads?.has("thr_poison") === true && retryRejected && client.sent.filter((entry) => entry.method === METHOD.THREAD_RESUME).length === 1);
+    check("B1.7 late replay/response cannot publish or feed a retry handle", manager.handles.size === publishedBeforeLateReplay && !manager.handles.has("poison-retry") && connection.getSession("thr_poison") == null);
+  }
+
   // 8: a synchronous provisional-construction failure rolls back before any RPC.
   {
     const { manager, client } = managerRig(() => ({ thread: { id: "unexpected" } }));
@@ -199,6 +241,62 @@ async function run() {
     first.resolve({ thread: { id: "thr_shared" } });
     await winner;
     check("B1.10 concurrent same-thread resume cannot close or replace the winner", loserRejected && client.sent.filter((entry) => entry.method === METHOD.THREAD_RESUME).length === 1 && manager.connection.getSession("thr_shared") === winningSession && winningSession.closed === false && manager.handles.has("winner") && !manager.handles.has("loser"));
+  }
+
+  // 11b: different resume axes and concurrent starts still share one in-flight connection init.
+  {
+    const connectGate = deferred();
+    const client = new ResumeClient(() => ({}));
+    let connectCalls = 0;
+    const manager = new McpCodexManager({
+      cwd: "/repo",
+      connectFn: async () => { connectCalls++; await connectGate.promise; return client; },
+      registry: new RegistrySpy()
+    });
+    const resumeOne = manager.resume({ thread_id: "thr_init_1", label: "init-one" });
+    const resumeTwo = manager.resume({ thread_id: "thr_init_2", label: "init-two" });
+    await delay();
+    check("B1.init concurrent different resume axes call connectFn once", connectCalls === 1);
+    connectGate.resolve();
+    await Promise.all([resumeOne, resumeTwo]);
+    check("B1.init concurrent resumes share the one published connection/client", connectCalls === 1 && manager.handles.get("init-one")?.session.client === client && manager.handles.get("init-two")?.session.client === client);
+  }
+  {
+    const connectGate = deferred();
+    const client = new ResumeClient(() => ({}));
+    let connectCalls = 0;
+    const manager = new McpCodexManager({
+      cwd: "/repo",
+      connectFn: async () => { connectCalls++; await connectGate.promise; return client; },
+      registry: new RegistrySpy()
+    });
+    const startOne = manager.start({ label: "start-one" });
+    const startTwo = manager.start({ label: "start-two" });
+    await delay();
+    check("B1.init concurrent starts call connectFn once", connectCalls === 1);
+    connectGate.resolve();
+    await Promise.all([startOne, startTwo]);
+    check("B1.init concurrent starts share one client", connectCalls === 1 && manager.handles.get("start-one")?.session.client === client && manager.handles.get("start-two")?.session.client === client);
+  }
+
+  // 11c: teardown cancels a provisional resume. Resolving its RPC afterward must not
+  // republish a closed handle or write a durable label.
+  {
+    const resumeGate = deferred();
+    const registry = new RegistrySpy();
+    const { manager } = managerRig(() => resumeGate.promise, { registry });
+    const pendingResume = manager.resume({ thread_id: "thr_teardown", label: "teardown-race" });
+    await delay();
+    const reservation = manager.pendingResumesByThread.get("thr_teardown");
+    const provisionalSession = reservation?.session;
+    const provisionalHandle = reservation?.handle;
+    await manager.teardown();
+    resumeGate.resolve({ thread: { id: "thr_teardown" } });
+    let cancelled = false;
+    try { await pendingResume; } catch (error) { cancelled = /lifecycle|cancel|teardown|closed/i.test(String(error)); }
+    check("B1.teardown pending resume rejects after teardown instead of publishing", cancelled && !manager.handles.has("teardown-race") && manager.handles.size === 0);
+    check("B1.teardown cancellation writes no label and leaves no phantom registry", registry.upserts.length === 0 && registry.map.has("teardown-race") === false);
+    check("B1.teardown cancellation closes/detaches the exact provisional session and handle", provisionalSession?.closed === true && provisionalHandle?.closed === true && provisionalSession?.listeners?.size === 0 && manager.pendingResumesByHandle.size === 0 && manager.pendingResumesByThread.size === 0 && manager.connection == null);
   }
 
   // 12: preserve the 30-minute manager default plus the unmanaged-session backstop; a normal
