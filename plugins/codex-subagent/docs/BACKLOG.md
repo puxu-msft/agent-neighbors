@@ -42,6 +42,16 @@
 
 **建议做法**:适配 group-reap + `/proc`-verify 接缝——Windows-native 进程树 kill + 非-`/proc` liveness 检查。
 
+### A-5. 完整 consumer registration / receive-ownership 子系统
+
+**结案边界**：C1 已结案为拓扑契约 D1-A，不是遗留 bug。当前受支持终态是顶层 inline driver 可走 channel push，子代理必须 pure-pull；现有 legacy handle 的单 cursor 与单 push consumer 拓扑一致。
+
+**未来目标**：仅当产品要正式支持「一个 handle 被主会话与多个子代理独立交付」时，才另立完整大线。MCP 调用本身没有可靠调用者身份，只增加 named cursor 或单个 `consumer_id` 是伪根治：它无法统一 receive mode/categories、push ack、overflow、completion collection 与 reap ownership，也不能保证 handle/ring 回收后的可达性。
+
+**完整方案要素**：consumer registration token 与显式 receive owner；per-consumer cursor、mode/categories、full-push ack 与 overflow/gap 状态；consumer token 租约、TTL/GC 与容量限制；collection/reap policy 对 legacy consumer、receive owner 和全部已注册 consumer 的权威裁决。需要先写独立 spec/ADR，再整体设计和迁移，不得以 best-effort replay escape hatch 冒充可靠多消费者交付。
+
+**设计指针**：[consumer cursor / resume gate spec §4 与 §8](../../../claude-remote-3rd/docs/spec/2026-07-18-codex-deepfix-consumer-cursor-and-resume-gate.md)。对应候选 A5 / 裁决 D1-C；它是未来 multi-consumer 能力，不是 C1 的未修缺陷。
+
 ---
 
 ## B. 已裁定不做 / out of scope(保留理由与边界)

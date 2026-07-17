@@ -66,10 +66,12 @@ async function makeHandle(manager,opts={}){ const client=new FakeCodexClient({re
   client.emitNotification(NOTIFY.TURN_STARTED, { turn:{id:"t1"} });
   client.emitNotification(NOTIFY.ITEM_COMPLETED, { item:{ type:"agentMessage", text:"中😀文" } });
   await settle();
+  const bodyEvent = handle.buffer.find((event)=>event.kind==="message" && event.text==="中😀文");
   const f = frames.find(x=>x.method===CH && /truncated/i.test(x.params?.content??""));
   check("UTF-8 byte truncation keeps the complete Chinese+emoji prefix", !!f && /中😀/.test(f.params.content));
   check("UTF-8 byte truncation excludes the code point beyond the byte ceiling", !/中😀文/.test(f?.params?.content??""));
   check("UTF-8 byte truncation never emits a replacement character", !/�/.test(f?.params?.content??""));
+  check("a truncated body does not write a full-push de-dup ack", !!bodyEvent && !handle.pushedFullSeqs.has(bodyEvent.seq));
   check("a UTF-8 byte-truncated body remains available in full through poll", handle.poll().some(e=>e.kind==="message" && e.text==="中😀文"));
 }
 // MAJOR-1: a fully-pushed MESSAGE is NOT re-delivered by a later poll; a truncated one IS

@@ -51,6 +51,20 @@ if (!srcPresent) {
   }
 }
 
+// C1=D1-A semantic drift guard for plugin-owned live documentation.
+// This intentionally checks nearby semantic anchors rather than byte-pinning mutable prose.
+const semanticWindow = (text) => String(text).split(/\n\s*\n|\n(?=#{1,6}\s)/).some((part) => {
+  const normalized = part.toLowerCase();
+  return /pull/.test(normalized) && /subagent|子代理/.test(normalized) && /top[- ]level|顶层|routing wall|routing-wall|路由墙/.test(normalized);
+});
+for (const [label, rel] of [
+  ["plugin README", "README.md"],
+  ["codex-driver instructions", join("agents", "codex-driver.md")],
+  ["driving-codex-subagent skill", join("skills", "driving-codex-subagent", "SKILL.md")]
+]) {
+  check(`${label} preserves subagent pure-pull + top-level channel routing-wall semantics`, semanticWindow(readFileSync(join(PLUGIN_ROOT, rel), "utf8")));
+}
+
 // ---- Tier 2: boot smoke (registration + zod mapping + async reaper) --------
 
 console.log("\nTier 2 — boot smoke (final 17-tool registration, zod schema, teardown-before-exit)");

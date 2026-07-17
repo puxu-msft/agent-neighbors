@@ -50,13 +50,20 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   await manager.send(handleId, "raw work");
   const turnId = handle.session.activeTurnId;
   emitTurn(emitFor(handle), turnId, ["working", "final answer"]);
-  const completion = manager.poll(handleId, []).find((event) => event.kind === "completion");
-  assert.ok(completion, "empty requested poll must deliver forced-core completion");
+  const completionSeq = handle.latestCompletionSeq;
+  assert.equal(handle.collected, false, "pure-pull completion remains uncollected before poll");
+  assert.equal(handle.pushedFullSeqs.has(completionSeq), false, "pure-pull completion is never acknowledged as a full push");
+  const firstPollCompletions = manager.poll(handleId, []).filter((event) => event.kind === "completion");
+  assert.equal(firstPollCompletions.length, 1, "first pure-pull poll delivers exactly one completion");
+  const [completion] = firstPollCompletions;
+  assert.equal(completion.seq, completionSeq, "pure-pull completion keeps its ring seq");
   assert.equal(completion.category, CATEGORY.COMPLETION);
   assert.equal(completion.text, "working\nfinal answer", "completion carries the text accumulator tail");
   assert.equal(completion.from_turn, turnId);
   assert.equal("message_refs" in completion, false, "non-empty text completion omits message_refs");
   assert.equal(handle.collected, true, "polling the latest completion marks that completion collected");
+  assert.equal(manager.poll(handleId, []).some((event) => event.kind === "completion"), false, "second pure-pull poll does not repeat the completion");
+  assert.equal(handle.pushedFullSeqs.has(completionSeq), false, "pure-pull completion seq never enters full-push de-duplication");
   await manager.stop(handleId);
 }
 
@@ -78,9 +85,37 @@ function emitTurn(emit, turnId, texts, { directed = [] } = {}) {
   assert.match(completions[0].message, /status="completed-with-errors"/);
   assert.match(completions[0].message, /tokens_total="42"/);
   assert.match(completions[0].message, /errors="1"/, "completionFn preserves the rich status/tokens/errors frame");
+  const pushedCompletionSeq = handle.latestCompletionSeq;
   assert.equal(handle.collected, true, "a full completion push marks the handle collected");
-  assert.equal(manager.poll(result.handle, []).some((event) => event.kind === "completion"), false, "poll skips the completion seq already delivered by full push");
+  assert.equal(handle.pushedFullSeqs.has(pushedCompletionSeq), true, "a successful rich completion push acknowledges its ring seq");
+  manager.recvMode(result.handle, { mode: "pull" });
+  assert.equal(manager.poll(result.handle, []).some((event) => event.kind === "completion" && event.seq === pushedCompletionSeq), false, "poll still suppresses the rich-pushed completion after switching the handle to pull");
   await manager.stop(result.handle);
+}
+
+// A failed rich completion handoff never acknowledges/de-duplicates the ring seq.
+// Both an explicit false result and a thrown error are best-effort failures; the first poll recovers the completion.
+for (const [label, completionFn] of [
+  ["false", () => false],
+  ["throw", () => { throw new Error("channel handoff failed"); }]
+]) {
+  const { manager, emitFor } = makeManager();
+  const { handle: handleId } = await manager.start();
+  const handle = manager.handles.get(handleId);
+  handle.completionFn = completionFn;
+  manager.recvMode(handleId, { mode: "push", push_body: true });
+  await manager.send(handleId, `failed push ${label}`);
+  const turnId = handle.session.activeTurnId;
+  emitTurn(emitFor(handle), turnId, [`recover ${label}`]);
+  const completionSeq = handle.latestCompletionSeq;
+
+  assert.equal(handle.pushedFullSeqs.has(completionSeq), false, `${label} completion push failure does not acknowledge the ring seq`);
+  assert.equal(handle.collected, false, `${label} completion push failure leaves the completion uncollected`);
+  const first = manager.poll(handleId, []).filter((event) => event.kind === "completion" && event.seq === completionSeq);
+  assert.equal(first.length, 1, `${label} completion push failure falls back to one poll delivery`);
+  assert.equal(first[0].text, `recover ${label}`);
+  assert.equal(manager.poll(handleId, []).some((event) => event.kind === "completion" && event.seq === completionSeq), false, `${label} fallback completion is not repeated by a second poll`);
+  await manager.stop(handleId);
 }
 
 // push_body=false sends only a wake nudge. The full completion remains uncollected in the ring

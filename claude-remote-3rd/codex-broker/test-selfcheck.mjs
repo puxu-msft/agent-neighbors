@@ -10,6 +10,8 @@
  * Run: bun test-selfcheck.mjs
  */
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   BROKER_CAPABILITIES,
   turnSteerParams,
@@ -113,6 +115,26 @@ check(
     classifyServerRequest({ id: 3, method: SERVER_REQUEST.TOOL_REQUEST_USER_INPUT, params: { questions: [{ id: "q7" }] } }).raw.questions
   )
 );
+
+// C1=D1-A is a supported-topology contract, not a product-code workaround.
+// Guard semantic anchors instead of freezing prose: every live broker surface must name subagent + pull and the top-level/routing-wall limitation within one bounded paragraph/string.
+const semanticWindow = (text) => String(text).split(/\n\s*\n|\n(?=#{1,6}\s)/).some((part) => {
+  const normalized = part.toLowerCase();
+  return /pull/.test(normalized) && /subagent|子代理/.test(normalized) && /top[- ]level|顶层|routing wall|routing-wall|路由墙/.test(normalized);
+});
+const brokerDocSurfaces = [
+  ["MCP server instructions", join(import.meta.dir, "src/mcp/_build-server.mjs")],
+  ["broker README", join(import.meta.dir, "README.md")]
+];
+for (const [label, path] of brokerDocSurfaces) {
+  check(`${label} preserves subagent pure-pull + top-level channel routing-wall semantics`, semanticWindow(readFileSync(path, "utf8")));
+}
+const toolSource = readFileSync(join(import.meta.dir, "src/mcp/tools.mjs"), "utf8");
+for (const tool of ["ll_poll", "ll_recv_mode", "poll", "recv"]) {
+  const start = toolSource.indexOf(`name: "${tool}"`);
+  const end = toolSource.indexOf("handler:", start);
+  check(`${tool} description preserves subagent pull + top-level channel routing-wall semantics`, start >= 0 && end > start && semanticWindow(toolSource.slice(start, end)));
+}
 
 // ---- Tier 2: session state machine (delegate to scenario) ------------------
 
