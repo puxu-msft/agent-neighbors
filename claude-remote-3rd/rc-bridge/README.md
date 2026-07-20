@@ -54,6 +54,8 @@ RC_E2E_BILL=1 bun scenarios/e2e-joint.mjs
 
 **stock 二进制没有任何 env/config 杠杆能把 bridge 控制面重定向到自建 relay**——2.1.191 里 override 钩子全是死桩 (`getBridgeBaseUrlOverride()` 返回 `undefined`、base 钉死 `api.anthropic.com`)。但这**不**等于无法驱动真 worker:**跳过控制面**、直接冒充**数据面**(`ccr-ingress` 成员的 `--sdk-url` + approved-host TLS 旁路——不打补丁、不 MITM `api.anthropic.com`)。打补丁/MITM 只在要冒充*控制面本身*时才需要。完整溯源见 [`reports/05-redirect-feasibility.md`](reports/05-redirect-feasibility.md)。
 
+> **UPDATE (2026-07-20 — [`../exp/rc-control-plane-mitm/`](../exp/rc-control-plane-mitm/)).** 若允许把 `api.anthropic.com` 重定向到本地(用户已授权),**冒充控制面本身(Route B)已实证打通**:真 `claude 2.1.214 remote-control` 用一份**完全伪造的 dummy `claudeAiOauth`** 过完 RC 本地资格门、注册进本地 MITM 控制面、跑起 work-poll 轮询循环——**零真实订阅、零二进制补丁**。这推翻了 reports 02/05 原先"本地门需真实登录态"的结论(该 gate 的本地检查全是明文字段读、无加密校验)。namespace 隔离,不改全局 hosts、不影响同伴。
+
 ## E2E result + local footprint / E2E 结果 + 本地足迹
 
 The full third-party bridge E2E (L3) was achieved: this control plane + broker spawned a **real** `claude` 2.1.191 worker that connected to the `ccr-ingress` data plane and ran a real turn — `assistant: "E2E-OK"`, `result success $0.34276`. Self-consistency: `test-selfcheck.mjs` + `scenarios/spawn-contract.mjs` pass with no billing.

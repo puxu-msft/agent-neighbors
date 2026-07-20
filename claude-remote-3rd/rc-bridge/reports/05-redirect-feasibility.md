@@ -99,6 +99,10 @@ You'd only need these to be the *bridge orchestrator* (environment registry + wo
 
 ## Gating chain (must pass before any session) [C]
 
+> ## ⚠️ CORRECTION (2026-07-20, `exp/rc-control-plane-mitm/`)
+>
+> The closing sentence below — "still needs a **valid claude.ai OAuth login**" — overstated the barrier. The gate's *local* checks read **forgeable plaintext fields** (`gs()` returns stored `claudeAiOauth` verbatim, no crypto; org uuid from `.claude.json` `oauthAccount`). A **dummy** `claudeAiOauth` (forged `scopes`+`subscriptionType`) + `oauthAccount.organizationUuid` + workspace-trust passes the entire local gate; the lone server check (`tengu_ccr_bridge`) is MITM-answered. So Route B (this section's "impersonate the control plane") is fully viable **without a real login and without a binary patch** — empirically proven against real `claude 2.1.214`. Detail + gate map: [`../../exp/rc-control-plane-mitm/README.md`](../../exp/rc-control-plane-mitm/README.md).
+
 `getBridgeDisabledReason` (`ter`, line 348994), in order: firstParty provider (`jl`) · not-a-cloud-session (`$j`) ·managed `disableRemoteControl` (`LYt`) · claude.ai subscription (`Bnr`) · subscriber (`eSt`) · full-scope token (`Fnr` — rejects `setup-token`/`CLAUDE_CODE_OAUTH_TOKEN`) · org uuid known · org policy `allow_remote_control` (`mzt`)· feature-flag service reachable (`N4`) · GrowthBook rollout `tengu_ccr_bridge` (`cB`). Plus workspace-trust and base-URL-scheme guards at init. A third-party-server experiment that patches the base URL still needs a **valid claude.ai OAuth login** (the gate checks subscription/scope, and the bearer is sent to *your* server — which you can accept blindly, but the *local gate* must still pass). [C]
 
 ## Mock / test env vars (mostly dead) [C]

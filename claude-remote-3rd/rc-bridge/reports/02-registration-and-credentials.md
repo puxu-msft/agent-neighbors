@@ -84,6 +84,10 @@ What enforcement gates is **inbound event acceptance**, not registration: `getAt
 
 ## Eligibility gating (`getBridgeDisabledReason` = `ter`, line 348994)
 
+> ## ⚠️ CORRECTION (2026-07-20, empirically falsified by `exp/rc-control-plane-mitm/`)
+>
+> §"Third-party / dummy auth" below (and [report 05](05-redirect-feasibility.md) §gating chain) concluded this gate **needs a real claude.ai login state** and that "a fake control-plane server cannot satisfy this local precondition." **That conclusion is wrong.** Every *local* check here reads **plaintext fields** from `.credentials.json` (`claudeAiOauth`, returned verbatim by `gs()` — no signature/crypto verification) and `.claude.json` (`oauthAccount` via `SPs()=bt().oauthAccount`). A fully **forged** `claudeAiOauth` (`accessToken` any non-empty string; `scopes:["user:inference","user:profile"]`; `subscriptionType:"max"`) + `oauthAccount.organizationUuid` (any uuid) + a trusted-project entry passes the **entire** local gate. The only server-side check is GrowthBook `tengu_ccr_bridge`, which a MITM answers. Empirically proven: real `claude 2.1.214 remote-control` registered + ran a work-poll loop against a local MITM control plane with a forged credential — **no real subscription, no binary patch**. Full gate map + minimal recipe: [`../../exp/rc-control-plane-mitm/README.md`](../../exp/rc-control-plane-mitm/README.md). The 2.1.191 prose below is preserved as the point-in-time record.
+
 Evaluated in order; first failure returns the user-facing string:
 
 ```
@@ -116,7 +120,7 @@ When a third-party server impersonates the bridge (or CCR ingress, or the MA API
 **Two non-auth gates that dummy auth does NOT solve** (handled by other means, not by a fake credential):
 
 - **CCR `--sdk-url` host allowlist (`jFl`/`gHf`) + TLS trust** — a *transport-trust* gate, not auth. Bypassed by approved-host DNS redirect + a self-signed CA trusted via `NODE_EXTRA_CA_CERTS` (`claude-remote-3rd/ingress`). Authoritative detail: `claude-remote-3rd/ingress/findings/01-handshake.md`.
-- **RC control-plane local eligibility gate** (`getBridgeDisabledReason`, §gating above) — runs **in the binary before it connects**, requiring a real claude.ai OAuth login + full-scope token + subscription + org policy + GrowthBook `tengu_ccr_bridge` (some calls hit Anthropic's flag service). A fake control-plane server cannot satisfy this local precondition; it needs a real login state — which is why `claude-remote-3rd/ingress` **skips the control plane** (spawns the worker via `--sdk-url`) to avoid the gate entirely.
+- **RC control-plane local eligibility gate** (`getBridgeDisabledReason`, §gating above) — runs **in the binary before it connects**, requiring a real claude.ai OAuth login + full-scope token + subscription + org policy + GrowthBook `tengu_ccr_bridge` (some calls hit Anthropic's flag service). A fake control-plane server cannot satisfy this local precondition; it needs a real login state — which is why `claude-remote-3rd/ingress` **skips the control plane** (spawns the worker via `--sdk-url`) to avoid the gate entirely. **[⚠️ SUPERSEDED 2026-07-20 — see the CORRECTION banner in §gating: the local checks read forgeable plaintext fields; a dummy `claudeAiOauth` passes the whole gate with no real login and no patch. Proven in `exp/rc-control-plane-mitm/`.]**
 
 > Scope line: **we own the comms/framework/agent layer; the model channel is separate and user-owned, pluggable behind it.** "Real inference still bills the real account" is *by design and out of scope* — not a gap in the third-party implementation.
 
