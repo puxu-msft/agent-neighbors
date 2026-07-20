@@ -138,7 +138,11 @@ PUT  …/worker  ·  POST …/worker/heartbeat          进入数据面稳态(id
 
 ## 部署模式
 
-产品文档见 [`rc-bridge/docs/guide/control-plane-attach.md`](../../rc-bridge/docs/guide/control-plane-attach.md)。三种:**A 容器**(推荐,`run-container.sh`,零 host 污染)/ **B host 永久**(全局 `/etc/hosts` + 常驻 socat/systemd `rc-mitm-443.service`,把本机长期作为固定基座——用户选定的模式)/ **C 临时 netns**(`run-ns.sh`/`probe-*.sh`,快速 PoC)。
+产品文档见 [`rc-bridge/docs/guide/control-plane-attach.md`](../../rc-bridge/docs/guide/control-plane-attach.md)。三种,**容器与非容器并存**:
+
+- **A 容器(推荐)**:[`run-container.sh`](run-container.sh)(docker/podman 自适配)或 [`Dockerfile`](Dockerfile) 烘焙镜像——容器本地 `--add-host` + 容器内绑 443 + `host.docker.internal:4141`,**零 host 污染**。需原生运行时(`sudo apt install -y podman` 或 Docker Desktop WSL integration)。⚠️ 已设计、待运行时就绪后 PoC。
+- **B host 永久(非容器,常驻服务)**:全局 `/etc/hosts` + 两个 systemd 单元——[`rc-mitm-443.service`](rc-mitm-443.service)(socat 443→8443)+ [`rc-mitm-server.service`](rc-mitm-server.service)(常驻 [`server.mjs`](server.mjs) 控制+数据面 + 推理 relay)。真 rc 客户端按需用 [`launch-claude.sh`](launch-claude.sh) 拉起。**已 smoke 验证**(server + launcher:真 claude rc attach + 连上数据面,$0)。
+- **C 临时 netns(非容器,一次性)**:[`run-ns.sh`](run-ns.sh) / [`probe-*.sh`](probe-gate.sh) / [`realturn.mjs`](realturn.mjs)——不动全局、无需 sudo、不影响同伴。真回合已跑通($0.40)。
 
 ## 复现
 
@@ -161,11 +165,13 @@ bun realturn.mjs                   # host 网:控制+数据面 + 推理 relay→
 
 - `recorder.mjs` — MITM `api.anthropic.com`:记录每请求(`wire.jsonl`)+ 真 rc-bridge 引擎(`handleRcBridge`)接管控制面 + gate/数据面 stub
 - `probe-gate.sh` — A' 本地门探针;`probe-fullstack.sh` — 全栈 worker 连接探针
-- `realturn.mjs` — **真 billed 回合**:host 网控制+数据面 + SSE-push 注入 + 推理 relay→caddy(`RT_WORK`/`REC_PORT`/`RT_CADDY` 可配,容器复用)
-- `enable-host-443.sh` — 用户以特权跑的可配置 443 转发器(socat/sysctl/iptables);`rc-mitm-443.service` — 持久 socat 的 systemd 单元
-- `run-container.sh` — **容器模式**(推荐):容器本地 `--add-host` + 容器内绑 443 + `host.docker.internal:4141`,零 host 污染(待 Docker 开启后 PoC)
-- `run-ns.sh` — ns 隔离 harness(`transport` / `claude` 两模式)
+- `realturn.mjs` — **真 billed 回合**(一次性,非容器/容器共用):控制+数据面 + SSE-push 注入 + 推理 relay→caddy(`RT_WORK`/`REC_PORT`/`RT_CADDY` 可配)
+- `server.mjs` — **常驻控制面 server**(daemon):控制+数据面 + 推理 relay + gate + `/_inject`;真 rc 客户端 attach
+- `launch-claude.sh` — 用伪造 config 拉起真 `claude remote-control` attach 到常驻 server(mode B 客户端侧)
+- `enable-host-443.sh` — 特权 443 转发器(socat/sysctl/iptables);`rc-mitm-443.service` / `rc-mitm-server.service` — mode B 的两个 systemd 单元
+- `run-container.sh`(docker/podman 自适配)/ `Dockerfile` — **容器模式**(推荐):容器本地 `--add-host` + 容器内绑 443 + `host.docker.internal:4141`,零 host 污染
+- `run-ns.sh` — ns 隔离 harness;`probe-gate.sh` / `probe-fullstack.sh` — 本地门 / 全栈探针
 - `certs/` — 自签 `api.anthropic.com` 证书(gitignore;重生成命令见「复现」)
-- 产物:`wire.jsonl` / `recorder.log`;`probe-config/` `engine-state*/` `realturn-config/`(每跑重建,gitignore)
+- 产物(gitignore):`wire.jsonl` `server.log` `claude.log`;`*-config/` `engine-state*/`(每跑重建)
 
 

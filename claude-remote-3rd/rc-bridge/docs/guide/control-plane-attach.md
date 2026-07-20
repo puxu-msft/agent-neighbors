@@ -23,8 +23,8 @@ Remote Control 有一道**启动期纯本地资格门**(`getBridgeDisabledReason
 | **B. host 永久** | 全局 `/etc/hosts` + 常驻 socat 转发 443→8443(systemd) | 特权 socat 转发器 | 全局:本机所有 api.anthropic.com 连接都被吸走 | 把本机长期作为该通路的固定基座 |
 | **C. 临时 netns** | ns 内 bind-mount 假 hosts | userns-root 在私有 netns 绑 443 | 进程退出即净、无需 sudo、不动全局 | 快速 PoC / 一次性验证 |
 
-- **A 容器**:最优雅——[`run-container.sh`](../../../exp/rc-control-plane-mitm/run-container.sh)。recorder 在容器内绑 443(独立 netns,不需要 socat),真 model channel 经 `host.docker.internal:4141` 到 host 的 caddy。⚠️ 需 Docker(WSL 场景要在 Docker Desktop 打开本 distro 的 WSL integration);状态:已设计、待一次 PoC 验证。
-- **B host 永久**:全局 `/etc/hosts` 加 `127.0.0.1 api.anthropic.com`,再把 443 转发做成常驻服务——[`enable-host-443.sh`](../../../exp/rc-control-plane-mitm/enable-host-443.sh)(socat/sysctl/iptables)或 systemd 单元 [`rc-mitm-443.service`](../../../exp/rc-control-plane-mitm/rc-mitm-443.service)(`sudo cp … && systemctl enable --now rc-mitm-443`)。注意:socat 转发器需搭配一个常驻的控制面 recorder 监听 8443,否则本机到 api.anthropic.com 的调用会连接失败。
+- **A 容器**:最优雅——[`run-container.sh`](../../../exp/rc-control-plane-mitm/run-container.sh)(docker/podman 自适配)或 [`Dockerfile`](../../../exp/rc-control-plane-mitm/Dockerfile) 烘焙镜像。recorder 在容器内绑 443(独立 netns,不需要 socat),真 model channel 经 `host.docker.internal:host-gateway` 到 host 的 caddy。⚠️ 需原生 Linux 运行时(`sudo apt install -y podman`,或 Docker Desktop 打开本 distro 的 WSL integration);状态:已设计、待运行时就绪后 PoC。
+- **B host 永久(常驻服务)**:全局 `/etc/hosts` 加 `127.0.0.1 api.anthropic.com`,再装两个 systemd 单元——[`rc-mitm-443.service`](../../../exp/rc-control-plane-mitm/rc-mitm-443.service)(socat 443→8443,特权)+ [`rc-mitm-server.service`](../../../exp/rc-control-plane-mitm/rc-mitm-server.service)(常驻 [`server.mjs`](../../../exp/rc-control-plane-mitm/server.mjs) 控制+数据面 + 推理 relay,监听 8443)。`sudo cp *.service /etc/systemd/system/ && sudo systemctl enable --now rc-mitm-443 rc-mitm-server`。真 rc 客户端按需用 [`launch-claude.sh`](../../../exp/rc-control-plane-mitm/launch-claude.sh)(伪造 config)attach。已 smoke 验证(server + launcher:真 claude rc attach + 连上数据面,$0)。
 - **C 临时 netns**:`unshare -rmn --map-root-user`(下节),不改全局、不影响同伴——PoC 首选。
 
 ## namespace 隔离方案(模式 C)

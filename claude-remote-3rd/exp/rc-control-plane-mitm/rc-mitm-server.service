@@ -1,0 +1,27 @@
+# rc-mitm-server.service — 常驻控制面 MITM server(server.mjs):RC 控制面(真 rc-bridge 引擎)+ v2
+# 数据面 + 推理 relay + gate。监听 8443(非特权),配合 rc-mitm-443.service(socat 443→8443)构成
+# host 永久模式(B)的常驻服务。真 `claude remote-control`(伪造 config,见 launch-claude.sh)按需 attach。
+#
+# 安装(一次性,需特权):
+#   sudo cp rc-mitm-server.service rc-mitm-443.service /etc/systemd/system/
+#   sudo systemctl enable --now rc-mitm-443 rc-mitm-server
+# 注意:路径/用户按本机(xp / volta bun / 仓库路径)写死,换机需改。RT_CADDY 是真 model 网关。
+[Unit]
+Description=RC-bridge control-plane MITM server (control+data plane + inference relay)
+After=network.target rc-mitm-443.service
+Wants=rc-mitm-443.service
+
+[Service]
+User=xp
+Group=xp
+WorkingDirectory=/home/xp/src/neighbors/claude-remote-3rd/exp/rc-control-plane-mitm
+Environment=REC_PORT=8443
+Environment=RT_CADDY=http://localhost:4141
+Environment=RT_WORK=%t/rc-mitm
+ExecStartPre=/usr/bin/mkdir -p %t/rc-mitm
+ExecStart=/home/xp/.local/volta/bin/bun server.mjs
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

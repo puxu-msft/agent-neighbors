@@ -2,7 +2,11 @@ probe-config/
 engine-state/
 engine-state-rt/
 realturn-config/
+client-config/
 wire.jsonl
 recorder.log
+server.log
+claude.log
 iso-config/
 certs/
+claude-bin
