@@ -133,8 +133,12 @@ PUT  …/worker  ·  POST …/worker/heartbeat          进入数据面稳态(id
 ## 下一步(未做)
 
 - **回填 reports**:本结果推翻 [report 02:119](../../rc-bridge/reports/02-registration-and-credentials.md) / [report 05:102/119](../../rc-bridge/reports/05-redirect-feasibility.md) 的"本地门需真实登录态"——**已加更正 banner**。
+- **容器模式 PoC**:[`run-container.sh`](run-container.sh) 已设计(容器本地 `--add-host` + 容器内绑 443 + `host.docker.internal:4141`,零 host 污染);待本机 Docker Desktop 打开本 distro 的 WSL integration 后跑一次验证。
 - **最小化 claim**:配方已接近最小;可再删非 gate 字段确认下限。
-- **收尾**:跑完 PoC 后由用户撤销 443 转发器 + 视需要恢复 `/etc/hosts`(全局重定向仅建议在 PoC 短时窗开启)。
+
+## 部署模式
+
+产品文档见 [`rc-bridge/docs/guide/control-plane-attach.md`](../../rc-bridge/docs/guide/control-plane-attach.md)。三种:**A 容器**(推荐,`run-container.sh`,零 host 污染)/ **B host 永久**(全局 `/etc/hosts` + 常驻 socat/systemd `rc-mitm-443.service`,把本机长期作为固定基座——用户选定的模式)/ **C 临时 netns**(`run-ns.sh`/`probe-*.sh`,快速 PoC)。
 
 ## 复现
 
@@ -157,8 +161,9 @@ bun realturn.mjs                   # host 网:控制+数据面 + 推理 relay→
 
 - `recorder.mjs` — MITM `api.anthropic.com`:记录每请求(`wire.jsonl`)+ 真 rc-bridge 引擎(`handleRcBridge`)接管控制面 + gate/数据面 stub
 - `probe-gate.sh` — A' 本地门探针;`probe-fullstack.sh` — 全栈 worker 连接探针
-- `realturn.mjs` — **真 billed 回合**:host 网控制+数据面 + SSE-push 注入 + 推理 relay→caddy
-- `enable-host-443.sh` — 用户以特权跑的可配置 443 转发器(socat/sysctl/iptables)
+- `realturn.mjs` — **真 billed 回合**:host 网控制+数据面 + SSE-push 注入 + 推理 relay→caddy(`RT_WORK`/`REC_PORT`/`RT_CADDY` 可配,容器复用)
+- `enable-host-443.sh` — 用户以特权跑的可配置 443 转发器(socat/sysctl/iptables);`rc-mitm-443.service` — 持久 socat 的 systemd 单元
+- `run-container.sh` — **容器模式**(推荐):容器本地 `--add-host` + 容器内绑 443 + `host.docker.internal:4141`,零 host 污染(待 Docker 开启后 PoC)
 - `run-ns.sh` — ns 隔离 harness(`transport` / `claude` 两模式)
 - `certs/` — 自签 `api.anthropic.com` 证书(gitignore;重生成命令见「复现」)
 - 产物:`wire.jsonl` / `recorder.log`;`probe-config/` `engine-state*/` `realturn-config/`(每跑重建,gitignore)

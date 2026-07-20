@@ -1,0 +1,29 @@
+# rc-mitm-443.service — 持久化 loopback 443 转发,把 api.anthropic.com:443(经 /etc/hosts → 127.0.0.1)
+# 引到本地 RC 控制面 recorder 的非特权端口(默认 8443)。这是「控制面 MITM」通路的**标准生产配置**
+# 的一半(另一半是全局 /etc/hosts 里 `127.0.0.1 api.anthropic.com` 与一个常驻的控制面 server)。
+#
+# 安装(一次性,需特权):
+#   sudo cp rc-mitm-443.service /etc/systemd/system/
+#   sudo systemctl enable --now rc-mitm-443
+# 改目标端口:编辑下面的 :8443,systemctl daemon-reload && restart。
+# 卸载:sudo systemctl disable --now rc-mitm-443 && sudo rm /etc/systemd/system/rc-mitm-443.service
+#
+# 依赖:socat(sudo apt-get install -y socat)。仅监听回环、L4 裸转发(TLS 在 recorder 终结)。
+[Unit]
+Description=RC-bridge control-plane MITM: forward loopback api.anthropic.com:443 -> 127.0.0.1:8443
+Documentation=https://local/rc-bridge/docs/guide/control-plane-attach.md
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:443,fork,reuseaddr,bind=127.0.0.1 TCP:127.0.0.1:8443
+Restart=always
+RestartSec=2
+# 仅需绑定特权端口的能力,其余权限尽量收敛。
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

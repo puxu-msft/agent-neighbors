@@ -12,10 +12,22 @@ Remote Control 有一道**启动期纯本地资格门**(`getBridgeDisabledReason
 
 ## 前提
 
-- **允许把 `api.anthropic.com` 重定向到本地**(用户已长期授权)。注意这会同时截获 auth + inference,比数据面侧门(Route 0)更重、更需谨慎——仅在确实要冒充**控制面本身**时才用。
-- 本 PoC 用 **namespace 隔离**该重定向:**不改全局 `/etc/hosts`、无需真 sudo、不影响同伴会话**。
+- **把 `api.anthropic.com` 重定向到本地** + 让某进程占用 **443**。这会截获该主机上到 api.anthropic.com 的连接(auth + 遥测 + 控制面),故如何隔离/常驻取决于部署模式(见下)。
+- 需要一份 SAN=`api.anthropic.com` 的自签证书,claude 经 `NODE_EXTRA_CA_CERTS` 信任。
 
-## namespace 隔离方案
+## 部署模式(选一)
+
+| 模式 | 重定向 | 占 443 | 隔离/污染 | 适用 |
+|---|---|---|---|---|
+| **A. 容器(推荐)** | 容器本地 `--add-host api.anthropic.com:127.0.0.1` | 容器内 root 直接绑 443 | **零 host 污染、不影响同伴**;自包含、可复现 | 生产 / 干净复现 |
+| **B. host 永久** | 全局 `/etc/hosts` + 常驻 socat 转发 443→8443(systemd) | 特权 socat 转发器 | 全局:本机所有 api.anthropic.com 连接都被吸走 | 把本机长期作为该通路的固定基座 |
+| **C. 临时 netns** | ns 内 bind-mount 假 hosts | userns-root 在私有 netns 绑 443 | 进程退出即净、无需 sudo、不动全局 | 快速 PoC / 一次性验证 |
+
+- **A 容器**:最优雅——[`run-container.sh`](../../../exp/rc-control-plane-mitm/run-container.sh)。recorder 在容器内绑 443(独立 netns,不需要 socat),真 model channel 经 `host.docker.internal:4141` 到 host 的 caddy。⚠️ 需 Docker(WSL 场景要在 Docker Desktop 打开本 distro 的 WSL integration);状态:已设计、待一次 PoC 验证。
+- **B host 永久**:全局 `/etc/hosts` 加 `127.0.0.1 api.anthropic.com`,再把 443 转发做成常驻服务——[`enable-host-443.sh`](../../../exp/rc-control-plane-mitm/enable-host-443.sh)(socat/sysctl/iptables)或 systemd 单元 [`rc-mitm-443.service`](../../../exp/rc-control-plane-mitm/rc-mitm-443.service)(`sudo cp … && systemctl enable --now rc-mitm-443`)。注意:socat 转发器需搭配一个常驻的控制面 recorder 监听 8443,否则本机到 api.anthropic.com 的调用会连接失败。
+- **C 临时 netns**:`unshare -rmn --map-root-user`(下节),不改全局、不影响同伴——PoC 首选。
+
+## namespace 隔离方案(模式 C)
 
 用 `unshare -rmn --map-root-user` 建 user+mount+net namespace(ns 内 uid=0),见 [`run-ns.sh`](../../../exp/rc-control-plane-mitm/run-ns.sh):
 
@@ -111,11 +123,14 @@ PUT  …/worker  ·  POST …/worker/heartbeat          进入数据面稳态(id
 
 `probe-gate.sh` 的读法:`wire.jsonl` **空 + 报错** = 某本地门未过(错误串会说是哪一条,据此调整 claim);`wire.jsonl` **有 hit** = 本地门已过,剩下的是服务端门,去塑造 recorder 应答。
 
-## 真回合的边界(务必读)
+## 真回合(inference relay)—— ✅ 已达成
 
-**dummy auth 只证到「连接天花板」,做不了真推理**:
+连接天花板之上,dummy-auth 栈已推到**真 billed 回合**:真 `claude 2.1.214` 跑完一次 turn(`assistant "REAL-TURN-OK"`、`result success $0.40`),推理走用户自管 caddy。三个关键点:
 
-- dummy token 会被真 API 拒,无法做真推理;本机真 model channel(`localhost:4141`)在 net-隔离 ns 内不可达。
-- 真回合要么走**真 model channel**(与 dummy auth 互斥),要么在 recorder 里 fake `/v1/messages` 流式(需实现 Anthropic SSE 格式)——留作后续。
+- **model channel 鉴权**:真 model 网关(如本机 caddy)对 dummy bearer 会 401。把**真上游 token 塞进伪造 `claudeAiOauth.accessToken`**——gate 不验证 token 内容(只查非空 + 伪造 scopes/subscriptionType 过门),而 worker 推理用它做 bearer → 网关放行。
+- **别设 `ANTHROPIC_BASE_URL`**:设自定义 base 会触发 firstParty gate `jl()` 报「only available via api.anthropic.com」。故不设 base-url,推理 `/v1/messages` 自然打向 api.anthropic.com → recorder,由 **recorder relay 到真 model 网关**(容器经 `host.docker.internal`,host 模式直连 `localhost`)。
+- **turn 注入**:真 rc 用控制/会话 base(api.anthropic.com→recorder)拨数据面(实测忽略 work secret 的 api_base_url),故数据面 + 控制面同在 recorder;用 ccr-ingress 的 [`protocol.mjs`](../../../ccr-ingress/src/protocol.mjs)(`createPush`/`userTurn`,字节被其 test-selfcheck 钉死)把 `userTurn` 推进 SSE 入站流。
 
-这与 [reports/02](../../reports/02-registration-and-credentials.md) 的 scope line 一致:**通信 / 框架 / agent 层已证,model channel 是用户自管的独立关注点、单独 pluggable**。「真推理仍向真账户计费」是**按设计、在范围外**,不是第三方实现的缺口。
+跑法:[`realturn.mjs`](../../../exp/rc-control-plane-mitm/realturn.mjs)(容器模式经 [`run-container.sh`](../../../exp/rc-control-plane-mitm/run-container.sh))。捕获的关键 wire:`/v1/messages ×4`(推理 relay)、`worker/events ×5`(抓 assistant+result)、`sse-push ×1`(注入)。
+
+这与 [reports/02](../../reports/02-registration-and-credentials.md) 的 scope line 一致:**通信 / 框架 / agent 层由我们完整冒充,model channel 是用户自管的独立关注点**——「真推理仍向真账户计费」是按设计、在范围内的正常成本,不是缺口。

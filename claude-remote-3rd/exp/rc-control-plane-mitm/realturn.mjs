@@ -16,21 +16,22 @@ import { createEngine } from '../../rc-bridge/engine/index.mjs'
 import { createPush, userTurn } from '../../ccr-ingress/src/protocol.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const REC_PORT = Number(process.env.REC_PORT || 8443)
+const WORK = process.env.RT_WORK || HERE                 // writable base (container mounts the repo read-only → set RT_WORK=/tmp/rt)
+const REC_PORT = Number(process.env.REC_PORT || 8443)    // host+socat: 8443; container: 443 (root in its own netns)
 const BASE = 'https://api.anthropic.com'                 // control + data plane both here (worker dials this)
 const API_CERT = join(HERE, 'certs') + '/'
 const PROMPT = process.argv[2] || 'Reply with exactly the token: REAL-TURN-OK'
 const REAL_TOKEN = process.env.ANTHROPIC_AUTH_TOKEN || 'dummy'
 const MODEL = process.env.RT_MODEL || process.env.ANTHROPIC_MODEL || 'opus[1m]'
-const CADDY = process.env.RT_CADDY || 'http://localhost:4141'
+const CADDY = process.env.RT_CADDY || 'http://localhost:4141'  // container: http://host.docker.internal:4141
 
-const ISO = join(HERE, 'realturn-config'); rmSync(ISO, { recursive: true, force: true }); mkdirSync(ISO, { recursive: true })
+const ISO = join(WORK, 'realturn-config'); rmSync(ISO, { recursive: true, force: true }); mkdirSync(ISO, { recursive: true })
 writeFileSync(join(ISO, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: REAL_TOKEN, refreshToken: 'dummy', expiresAt: 4102444800000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }))
 writeFileSync(join(ISO, '.claude.json'), JSON.stringify({ oauthAccount: { organizationUuid: '00000000-0000-4000-8000-000000000001', accountUuid: '00000000-0000-4000-8000-000000000002', organizationRole: 'admin', emailAddress: 'poc@example.com' }, projects: { [HERE]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 } }, hasCompletedOnboarding: true }))
 
-const wire = join(HERE, 'wire.jsonl'); writeFileSync(wire, '')
+const wire = join(WORK, 'wire.jsonl'); writeFileSync(wire, '')
 const log = (o) => appendFileSync(wire, JSON.stringify(o) + '\n')
-const engine = createEngine(join(HERE, 'engine-state-rt'))
+const engine = createEngine(join(WORK, 'engine-state-rt'))
 const rctx = { engine, BASE, DATAPLANE_WSS: BASE.replace('https', 'wss') }
 
 const sseClients = new Set()
