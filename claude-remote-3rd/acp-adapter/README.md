@@ -119,28 +119,13 @@ Clients connect with the SDK's own transports — `createWebSocketStream("ws://�
 
 客户端用 SDK 自带的传输连接——`createWebSocketStream("ws://…")` 或 `createHttpStream("http://…")`——并在每个请求上带 `Authorization: Bearer <token>`。
 
-| env | default | meaning |
-|---|---|---|
-| `CLAUDE_ACP_MODE` | `agent` | `server` opens a WS/HTTP listener; `agent` is the stdio subprocess |
-| `CLAUDE_ACP_HOST` | `127.0.0.1` | bind address. **Loopback by default**; a non-loopback bind is a browser-reachable code-execution surface and requires a bearer token (front it with a reverse proxy + `wss://`) |
-| `CLAUDE_ACP_PORT` | — | TCP port (required in server mode) |
-| `CLAUDE_ACP_AUTH_TOKEN` | — | bearer token required on every connection; checked at the entry **before** the SDK. Server mode **fails closed** without it |
-| `CLAUDE_ACP_ALLOW_NO_AUTH` | `0` | set `1` to run with NO token on a trusted loopback network (escape hatch; an unauthenticated port drives real `claude` tool execution) |
-| `CLAUDE_ACP_ALLOWED_ORIGINS` | — | comma-separated `Origin` allowlist — Host is captured but **not yet enforced** (defeats DNS-rebinding / a malicious web page POSTing to `localhost`) |
-| `CLAUDE_ACP_MAX_SESSIONS` | `8` | global ceiling on concurrent `claude` subprocesses across all connections; at capacity an idle session is LRU-evicted |
-| `CLAUDE_ACP_SESSION_IDLE_TTL_MS` | `1800000` (30 min) | tear down a session idle this long, reclaiming its subprocess (`0` disables). A reconnecting client re-materialises state via `session/load` |
-| `CLAUDE_ACP_SESSION_CONFIG_DIR_BASE` | — | per-session `CLAUDE_CONFIG_DIR` isolation: `<base>/<sessionId>` (history/auth/transcripts isolated between sessions) |
-| `CLAUDE_ACP_SESSION_NAMESPACE_PREFIX` | — | per-session intercom namespace: `<prefix>-<sessionId>` |
-| `CLAUDE_ACP_TELEMETRY` | `server` | governance telemetry: `off` · `server` (ws/http only) · `all` (incl. stdio). Runs only once a sink endpoint is set (operator opt-in); a bare server/stdio with no endpoint boots telemetry-free |
-| `CLAUDE_ACP_TELEMETRY_SINK` | `otlp` | `otlp` (OTEL metrics + OTLP log) or `http` (NDJSON POST). One content-free per-turn record; no prompt/tool-arg/assistant content ever leaves |
-| `CLAUDE_ACP_TELEMETRY_OTLP_ENDPOINT` / `_HTTP_ENDPOINT` | — | sink endpoint (per `_SINK`). **HTTPS-required** unless `_ALLOW_INSECURE=1`; a present-but-invalid endpoint **fails closed** at startup |
-| `CLAUDE_ACP_TELEMETRY_HEADERS` | — | static export headers, `k=v,k=v` (bearer/tenant) |
-| `CLAUDE_ACP_TELEMETRY_ALLOW_INSECURE` | `0` | set `1` to permit a cleartext `http://` sink endpoint on a trusted network |
-| `CLAUDE_ACP_TELEMETRY_BUFFER_MAX` | `1000` | ring-buffer cap; on overflow the oldest record is dropped + counted (fail-open — a dead collector never blocks a turn) |
+The full env reference (with a `scope` column + source links) lives in the dedicated **[configuration reference](docs/guide/configuration.md)** — this section's knobs are the **Core / mode**, **Server / auth**, **Session isolation**, and **Telemetry** families. Full page: [Server mode](docs/guide/server-mode.md).
 
-**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin` allowlist (Host captured but not yet enforced) · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server/design.md`](docs/ws-http-server/design.md); phased plan + as-built: [`docs/ws-http-server/plan.md`](docs/ws-http-server/plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars above): [`docs/governance/design.md`](docs/governance/design.md).
+完整环境变量参考（含 `scope` 列与源文件链接）见专门的 **[配置参考](docs/guide/configuration.md)**——本节的开关属 **Core / mode**、**Server / auth**、**Session isolation**、**Telemetry** 家族。整页：[Server mode](docs/guide/server-mode.md)。
 
-**安全态势：** 默认绑定回环 · 强制 bearer（fail-closed） · `Origin`/`Host` 白名单 · TLS 交给反向代理（唯因默认回环才安全） · 客户端设置的 `_meta.claudeCode.options` 特权字段（`env`/`hooks`/`mcpServers`）在服务器模式下被忽略。**生命周期：** 每条连接拥有自己的会话（连接关闭即销毁）；全局子进程上限配合空闲驱逐限制进程数；按 `sessionId` 的单属主锁防止两条连接把同一份 transcript 恢复成两个子进程；**重连** = 一条新连接 + `session/load`（状态从磁盘上的 transcript 回放）。设计 + 原理：[`docs/ws-http-server/design.md`](docs/ws-http-server/design.md)；分阶段计划 + as-built：[`docs/ws-http-server/plan.md`](docs/ws-http-server/plan.md)。治理遥测（上表的 `CLAUDE_ACP_TELEMETRY*` 变量）：[`docs/governance/design.md`](docs/governance/design.md)。
+**Security posture:** loopback-default bind · bearer required (fail-closed) · `Origin` allowlist (Host captured but not yet enforced) · TLS deferred to a reverse proxy (safe only because of the loopback default) · client-set `_meta.claudeCode.options` privilege fields (`env`/`hooks`/`mcpServers`) are ignored in server mode. **Lifecycle:** each connection gets its own sessions (disposed when it closes); a global subprocess ceiling with idle eviction bounds process count; a per-`sessionId` single-owner lock prevents two connections resuming one transcript into two subprocesses; **reconnect** = a fresh connection + `session/load` (state replays from the on-disk transcript). Design + rationale: [`docs/ws-http-server/design.md`](docs/ws-http-server/design.md); phased plan + as-built: [`docs/ws-http-server/plan.md`](docs/ws-http-server/plan.md). Governance telemetry (the `CLAUDE_ACP_TELEMETRY*` vars — see the configuration reference): [`docs/governance/design.md`](docs/governance/design.md).
+
+**安全态势：** 默认绑定回环 · 强制 bearer（fail-closed） · `Origin`/`Host` 白名单 · TLS 交给反向代理（唯因默认回环才安全） · 客户端设置的 `_meta.claudeCode.options` 特权字段（`env`/`hooks`/`mcpServers`）在服务器模式下被忽略。**生命周期：** 每条连接拥有自己的会话（连接关闭即销毁）；全局子进程上限配合空闲驱逐限制进程数；按 `sessionId` 的单属主锁防止两条连接把同一份 transcript 恢复成两个子进程；**重连** = 一条新连接 + `session/load`（状态从磁盘上的 transcript 回放）。设计 + 原理：[`docs/ws-http-server/design.md`](docs/ws-http-server/design.md)；分阶段计划 + as-built：[`docs/ws-http-server/plan.md`](docs/ws-http-server/plan.md)。治理遥测（`CLAUDE_ACP_TELEMETRY*` 变量——见配置参考）：[`docs/governance/design.md`](docs/governance/design.md)。
 
 By default the agent drives a **local** `claude` (the Agent SDK in-process). No backend config is needed for normal use.
 
@@ -152,14 +137,9 @@ Give the model a real web-search capability WITHOUT provisioning Anthropic's fir
 
 在**不**开通 Anthropic 第一方（Anthropic 计费）`web_search` 服务器工具的前提下，给模型一个真正的联网搜索能力。经环境变量选择启用（在 `agent`/stdio 与 `server` 两种模式下**都**有效；默认 `off` → 零行为变化）。结果以 **markdown 文本**交付——支持 markdown 的 ACP 客户端通常会把 `[title](url)` 渲染成可点击链接。设计 + 原理：[`docs/web-search/design.md`](docs/web-search/design.md)。
 
-| env | default | meaning |
-|---|---|---|
-| `CLAUDE_ACP_WEB_SEARCH` | `off` | `off` · `builtin` (in-process tool) · `external` (forward your own search MCP). An **unknown value fails closed** at startup (a typo won't silently disable it) |
-| `CLAUDE_ACP_WEB_SEARCH_PROVIDER` | `duckduckgo` | builtin provider: `duckduckgo` (keyless) · `tavily` · `brave` |
-| `CLAUDE_ACP_WEB_SEARCH_API_KEY` | — | required for `tavily`/`brave` (fails closed if missing); read from env only, never logged, never on the ACP wire |
-| `CLAUDE_ACP_WEB_SEARCH_MAX_RESULTS` | `5` | default result cap (the model may request 1–20 per call) |
-| `CLAUDE_ACP_WEB_SEARCH_TIMEOUT_MS` | `10000` | per-search timeout (AbortController-bounded — a stalled fetch can't hang the turn) |
-| `CLAUDE_ACP_WEB_SEARCH_MCP` | — | `external` mode: a JSON MCP server spec (`{command,args,env}` or `{url}`) forwarded verbatim |
+Env: the **Web search** family in the **[configuration reference](docs/guide/configuration.md)**. Full page: [Web search](docs/guide/web-search.md).
+
+环境变量：见**[配置参考](docs/guide/configuration.md)**的 **Web search** 家族。整页：[Web search](docs/guide/web-search.md)。
 
 **Provider reliability:** the keyless **DuckDuckGo** default is reliable from residential/local IPs (the adapter's primary stdio/Zed-on-a-dev-machine use) but is frequently rate-limited/blocked from **datacenter IPs** — a server/cloud deployment should set `CLAUDE_ACP_WEB_SEARCH_PROVIDER=tavily` or `brave` with a key. A blocked/failed search surfaces a clear "unavailable" message (never a silent empty). The tool call still flows through the client's normal `canUseTool` approval like any other tool.
 
@@ -177,15 +157,9 @@ Sit on the stream-json wire *between* the claude-agent-SDK and the real `claude`
 - **混合（进程内，推荐）：** 设 `CLAUDE_ACP_SHIM=on`，引擎把抓取装进 SDK 的 `spawnClaudeCodeProcess` 接缝——不起额外进程，引擎在进程内看到每一帧。默认 `off` 时按 identity 返回查询选项 → 零成本、与今日字节一致。
 - **独立 bin（`bin/claude-acp-shim`）：** 把 `CLAUDE_CODE_EXECUTABLE` 指向 shim bin，它在进程外抓取同一条线（用于治理**官方**适配器或任意 SDK 驱动的 `claude`）。它经 `CLAUDE_ACP_SHIM_REAL_EXECUTABLE` → 尾随 `-- <real>` → PATH 解析真实 `claude`；净化子进程环境（删 `CLAUDE_CODE_EXECUTABLE`、强制 `CLAUDE_ACP_SHIM=off`）使子进程永不再拉起 shim；并回收孤儿（转发 SIGTERM/SIGINT/SIGHUP、随子进程退出而退出、stdin-EOF = 关停）。
 
-| env | default | meaning |
-|---|---|---|
-| `CLAUDE_ACP_SHIM` | `off` | `on` = the engine auto-wires the in-process (hybrid) tap; `off` is byte-identical to today, zero cost |
-| `CLAUDE_ACP_SHIM_REAL_EXECUTABLE` | — | real `claude` path — **standalone bin only** (the hybrid gets it from the SDK seam) |
-| `CLAUDE_ACP_SHIM_OUT` | — | file/dir for the JSONL tap. Absent → no JSONL (an in-memory bounded ring only). Files written **`0600` unconditionally**; a group/other-writable parent dir is refused (fail-closed) |
-| `CLAUDE_ACP_SHIM_CAPTURE` | `off` | **content capture, default-OFF.** `frames` includes the content-bearing `raw` (prompts, tool IO, assistant text) in each record — a loud opt-in warning fires. No loose truthiness: only the exact token `frames`. Requires `CLAUDE_ACP_SHIM_OUT` (else fail-closed) |
-| `CLAUDE_ACP_SHIM_TRACE` | `off` | `on` = classification-only trace (`dir seq type[:subtype]`) — never frame content |
-| `CLAUDE_ACP_SHIM_ROTATE_BYTES` | `104857600` (100 MiB) | JSONL rotation threshold in bytes |
-| `CLAUDE_ACP_SHIM_RETAIN` | `8` | max files in the bounded drop-oldest rotation ring |
+Env: the **Shim** family in the **[configuration reference](docs/guide/configuration.md)**. Full page: [Below-SDK tap](docs/guide/below-sdk-tap.md).
+
+环境变量：见**[配置参考](docs/guide/configuration.md)**的 **Shim** 家族。整页：[Below-SDK tap](docs/guide/below-sdk-tap.md)。
 
 **Security posture:** content capture is **default-OFF** (metadata-only until the operator sets the exact `CLAUDE_ACP_SHIM_CAPTURE=frames` token, which fires a loud warning) — the JSONL otherwise carries only routing metadata (`dir`/`seq`/`frameType`/…), never prompts/tool-args/assistant text. Capture files are **`0600` unconditionally**, opened `O_NOFOLLOW` (a symlinked/hardlinked/group-or-other-accessible target is refused fail-closed), rotated into a **bounded** ring (never world-readable). The config is **operator-locked**: `CLAUDE_ACP_SHIM*` are the operator's values — a client's `_meta.claudeCode.options` can neither flip capture/output nor displace the tap (the strip is present + tested as a forward contract, inert until a client-options surface is wired). Diagnostics/error logs **never** contain frame `raw`. Design + rationale: [`docs/form-b-shim/design.md`](docs/form-b-shim/design.md); phased plan + as-built: [`docs/form-b-shim/plan.md`](docs/form-b-shim/plan.md). Proven **deterministically (free)** by Gate A's `CLAUDE_ACP_SHIM=on` stage in [`test/smoke.test.ts`](test/smoke.test.ts) (`bun test test/smoke.test.ts`) — the tap is claude-agnostic byte flow, so a faked turn asserts the below-SDK anchor frame in the JSONL sink + `end_turn`; the passthrough itself is separately covered by [`test/dist-smoke.test.ts`](test/dist-smoke.test.ts) + [`test/shim-main.test.ts`](test/shim-main.test.ts).
 
@@ -201,14 +175,7 @@ The same agent can execute through a self-hosted **Managed Agents `/v1/sessions`
    ```sh
    cd ../managed-agents-api && bun install && bun run start
    ```
-2. Point the agent at it via env, then launch as usual:
-
-   | env | default | meaning |
-   |---|---|---|
-   | `CLAUDE_ACP_BACKEND` | `local` | set to `managed-agents` to use the MA backend |
-   | `CLAUDE_ACP_MA_BASE_URL` | — | the MA backend base URL, e.g. `http://localhost:8787` (required for `managed-agents`) |
-   | `CLAUDE_ACP_API_KEY` | `sk-acp` | `x-api-key` sent to the backend (no-op'd by the local impersonator) |
-   | `CLAUDE_ACP_BETA` | `managed-agents-2026-04-01` | `anthropic-beta` header |
+2. Point the agent at it via env, then launch as usual — the MA env (`CLAUDE_ACP_BACKEND` · `CLAUDE_ACP_MA_BASE_URL` · `CLAUDE_ACP_API_KEY` · `CLAUDE_ACP_BETA`) is documented in the **Backend** family of the **[configuration reference](docs/guide/configuration.md)** (full page: [Backends](docs/guide/backends.md)):
 
    ```sh
    CLAUDE_ACP_BACKEND=managed-agents CLAUDE_ACP_MA_BASE_URL=http://localhost:8787 bunx claude-acp
