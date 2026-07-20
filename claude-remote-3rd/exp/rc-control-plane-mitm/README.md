@@ -1,6 +1,6 @@
 # PoC — Control-plane MITM for rc-bridge (`api.anthropic.com` → local)
 
-> 状态:**A' 已证成(完整端到端)**。真 claude 2.1.214 被完全伪造的 dummy `claudeAiOauth` 驱动、过完 RC 本地资格门、注册进本地 MITM 控制面、跑起 work-poll 轮询循环——**零真实订阅、零二进制补丁**。这实证推翻了 [report 02:119](../../rc-bridge/reports/02-registration-and-credentials.md) / [report 05:102](../../rc-bridge/reports/05-redirect-feasibility.md) 的"本地门需真实登录态、fake server 满足不了"结论。
+> 状态:**A' 已证成 + 真回合打通**。真 claude 2.1.214 被完全伪造的 dummy `claudeAiOauth` 驱动、过完 RC 本地资格门、注册进本地 MITM 控制面、worker 连上数据面、并跑完**一次真 billed 推理回合**($0.40,推理走用户自管 caddy)——零真实订阅、零二进制补丁。这实证推翻了 [report 02:119](../../rc-bridge/reports/02-registration-and-credentials.md) / [report 05:102](../../rc-bridge/reports/05-redirect-feasibility.md) 的"本地门需真实登录态、fake server 满足不了"结论。
 > 前提:用户长期授权把 `api.anthropic.com` 本地重定向到 `127.0.0.1`。本 PoC 用 namespace 隔离该重定向,**不改全局 `/etc/hosts`、无需 sudo、不影响同伴会话**。
 
 ## 目标
@@ -113,15 +113,28 @@ PUT  …/worker  ·  POST …/worker/heartbeat          进入数据面稳态(id
 
 **结论**:真 claude 2.1.214(dummy auth)→ 真 rc-bridge 控制面 → 派工 → **数据面 worker 完整连接 + 心跳**,全程 MITM、零真实凭据、$0。这是 dummy-auth 下的**连接天花板**。
 
-**真回合的边界**:注入 user turn 后 worker 要调**推理**;dummy auth 无法做真推理(假 token 被真 API 拒),本机真 model channel(`localhost:4141`)在 net-隔离 ns 内不可达。真回合要么走真 model channel(与 dummy auth 互斥),要么在 recorder 里 fake `/v1/messages` 流式(需实现 Anthropic SSE 格式)——留作后续。这与 report 02 的 scope line 一致:**comms/framework 层已证,model channel 用户自管、单独 pluggable**。
+## 真回合(billed,经完全冒充栈)—— ✅ 已达成
+
+在用户放行的前提下,把 dummy-auth 冒充栈推到了**真推理回合**:真 `claude 2.1.214` 跑完一次 turn,`assistant: "REAL-TURN-OK"`、`result success $0.40349`——全程走完全伪造的 dummy `claudeAiOauth`,推理走用户自管 caddy。
+
+关键在于绕过环境的三重约束(无 sudo / 无 slirp/socat 起步 / caddy 需真 token):
+
+- **443 特权端口**:非特权进程绑不了 443。由用户以特权跑一个可配置转发器 [`enable-host-443.sh`](enable-host-443.sh)(socat / sysctl / iptables 三选一,仅回环、可逆)把 `127.0.0.1:443` 引到 recorder 的高端口(默认 8443)。于是 recorder 以普通用户在 **host 网**跑,`localhost:4141` 真 model channel 直接可达。
+- **model channel 鉴权**:caddy(4141)对 dummy bearer 回 401。解法:把**真 `ANTHROPIC_AUTH_TOKEN` 塞进伪造 `claudeAiOauth.accessToken`**——gate 不验证 token 内容(只查非空 + 伪造 scopes/subscriptionType),而 worker 推理用它做 bearer → caddy 放行。
+- **firstParty gate**:设 `ANTHROPIC_BASE_URL` 会触发 `jl()` 报「only available via api.anthropic.com」。故**不设** base-url,让推理 `/v1/messages` 自然打向 api.anthropic.com → recorder,由 **recorder relay 到 `localhost:4141`**(recorder 在 host 网可达 caddy)。
+- **turn 注入**:真 rc 用**控制/会话 base**(api.anthropic.com→recorder)拨数据面(实测忽略 work secret 的 api_base_url),故数据面 + 控制面同在 recorder;用 ccr-ingress 的 `protocol.mjs`(`createPush`/`userTurn`,字节被其 test-selfcheck 钉死)把 `userTurn` 推进 SSE 入站流。
+
+`realturn.mjs` 捕获的关键 wire:`/v1/messages ×4`(推理 relay→caddy)、`worker/events ×5`(抓 assistant+result)、`sse-push ×1`(注入)。跑法:[`realturn.mjs`](realturn.mjs),需用户先起 443 转发器。
+
+**至此 dummy-auth 冒充栈从连接天花板推到了完整真回合**——通信/框架层(control+data plane,伪造凭据)全由我们冒充,model channel 仍是用户自管的独立关注点(真 token 经 caddy 计费),与 [reports/02](../../rc-bridge/reports/02-registration-and-credentials.md) 的 scope line 一致。
 
 
 
 ## 下一步(未做)
 
-- **fake 一整回合**:recorder 持有会话 SSE controller,注入 `userTurn` + fake `/v1/messages` 流式 → worker 跑完 turn→result($0 全回合);或在 ns 内接通真 model channel 跑 billed 真回合。
 - **回填 reports**:本结果推翻 [report 02:119](../../rc-bridge/reports/02-registration-and-credentials.md) / [report 05:102/119](../../rc-bridge/reports/05-redirect-feasibility.md) 的"本地门需真实登录态"——**已加更正 banner**。
 - **最小化 claim**:配方已接近最小;可再删非 gate 字段确认下限。
+- **收尾**:跑完 PoC 后由用户撤销 443 转发器 + 视需要恢复 `/etc/hosts`(全局重定向仅建议在 PoC 短时窗开启)。
 
 ## 复现
 
@@ -133,14 +146,21 @@ mkdir -p certs && openssl req -x509 -newkey rsa:2048 -nodes -keyout certs/key.pe
 ./run-ns.sh transport              # 传输层验证(无 claude、无认证)
 ./probe-gate.sh                    # 伪造凭据 → 真 claude rc 过本地门 → register + poll(SUB/SCOPES 可 env 覆盖)
 ./probe-fullstack.sh               # 全栈:挂真 rc-bridge 引擎 + 预入队 → 真 worker 连上数据面 + 心跳
+
+# 真 billed 回合(需用户先起 443 转发器 + 全局 /etc/hosts 已重定向 api.anthropic.com):
+sudo ./enable-host-443.sh          # 特权:127.0.0.1:443 → :8443(前台;或 MODE=sysctl/iptables)
+bun realturn.mjs                   # host 网:控制+数据面 + 推理 relay→caddy:4141 → assistant + result
 ```
+
 
 ## 文件
 
 - `recorder.mjs` — MITM `api.anthropic.com`:记录每请求(`wire.jsonl`)+ 真 rc-bridge 引擎(`handleRcBridge`)接管控制面 + gate/数据面 stub
 - `probe-gate.sh` — A' 本地门探针;`probe-fullstack.sh` — 全栈 worker 连接探针
+- `realturn.mjs` — **真 billed 回合**:host 网控制+数据面 + SSE-push 注入 + 推理 relay→caddy
+- `enable-host-443.sh` — 用户以特权跑的可配置 443 转发器(socat/sysctl/iptables)
 - `run-ns.sh` — ns 隔离 harness(`transport` / `claude` 两模式)
-- `certs/` — 自签 `api.anthropic.com` 证书(server cert + NODE_EXTRA_CA_CERTS 信任源)
-- 产物:`wire.jsonl` / `recorder.log`;`probe-config/` `engine-state/`(每跑重建,gitignore)
+- `certs/` — 自签 `api.anthropic.com` 证书(gitignore;重生成命令见「复现」)
+- 产物:`wire.jsonl` / `recorder.log`;`probe-config/` `engine-state*/` `realturn-config/`(每跑重建,gitignore)
 
 
