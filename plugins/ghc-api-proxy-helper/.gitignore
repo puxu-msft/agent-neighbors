@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# 运行时产物：JSONL 日志的退路。随包默认写在 ${CLAUDE_PLUGIN_DATA} 下，只有变量缺失或路径写坏时才落回这里
+data/
+
+# 本地配置。随包的是 config.example.toml；整个文件可选，缺席等同内置默认值。
+config.toml

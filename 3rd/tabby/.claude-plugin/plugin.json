@@ -1,0 +1,21 @@
+{
+  "name": "tabby",
+  "version": "0.2.0",
+  "description": "",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["mcp"],
+  "mcpServers": "./.mcp.json",
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Tabby MCP URL",
+      "description": "Tabby MCP HTTP 端点地址。留空则使用默认 http://localhost:5301/mcp",
+      "required": false,
+      "default": "http://localhost:5301/mcp"
+    }
+  }
+}

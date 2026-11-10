@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "orca",
+  "version": "0.1.0",
+  "description": "把 orca 支持从 settings.json hooks 迁移出来了。",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["hooks"]
+}

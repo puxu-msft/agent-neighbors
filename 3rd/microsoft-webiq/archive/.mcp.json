@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "webiq": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"],
+      "env": {
+        "CLAUDE_WEBIQ_CONFIG": "${CLAUDE_PLUGIN_ROOT}/config.json"
+      }
+    }
+  }
+}

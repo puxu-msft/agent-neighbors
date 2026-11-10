@@ -1,0 +1,12 @@
+{
+  "name": "icmp-kusto-tools",
+  "version": "0.1.0",
+  "description": "",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["mcp"],
+  "mcpServers": "./.mcp.json"
+}

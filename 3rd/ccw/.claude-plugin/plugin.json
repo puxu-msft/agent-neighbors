@@ -1,0 +1,16 @@
+{
+  "name": "ccw",
+  "version": "0.1.0",
+  "description": "",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["agents", "commands", "skills"],
+  "agents": [
+
+  ],
+  "skills": ["./skills"],
+  "commands": ["./commands"]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "ghc-api-proxy-helper",
+  "version": "0.1.0",
+  "description": "Client-side helper for ghc-api-proxy.",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["mcp", "ghc-api-proxy"]
+}

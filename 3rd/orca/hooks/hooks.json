@@ -1,0 +1,119 @@
+{
+  "description": "orca hooks",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "TeammateIdle": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ORCA_HOOK=\"${ORCA_HOOK:-$HOME/.orca/agent-hooks/claude-hook.cmd}\"; if [ -f \"$ORCA_HOOK\" ]; then \"$ORCA_HOOK\"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "taskmaster-ai": {
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "task-master-ai"
+    ],
+    "env": {}
+  }
+}

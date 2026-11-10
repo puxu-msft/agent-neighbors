@@ -1,0 +1,13 @@
+{
+  "name": "slow-collector",
+  "version": "0.1.0",
+  "description": "Test fixture for retry-failed-request: delays each api_error record on the collector stream, as when another plugin hooks collector, so the record reaches retry-failed-request after the error message.",
+  "userConfig": {
+    "delayMs": {
+      "type": "number",
+      "title": "Delay in milliseconds",
+      "description": "How long each api_error record is held before it is passed on.",
+      "default": 50
+    }
+  }
+}

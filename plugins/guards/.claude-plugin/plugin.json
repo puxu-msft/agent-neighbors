@@ -1,0 +1,11 @@
+{
+  "name": "guards",
+  "version": "1.0.0",
+  "description": "A single PreToolUse(Bash) dispatcher for disciplined local work. It evaluates filesystem-root searches, shared-worktree git hazards, and recursive or bulk deletion operations in one process. High-risk deletion requires an explicit confirmation, a machine-readable preservation manifest, and a reason; temp roots are allowed outright. Only guards Claude's Bash tool, never the user's terminal.",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["hooks", "git", "discipline", "deletion", "safety", "PreToolUse", "guardrail", "shared-worktree"]
+}

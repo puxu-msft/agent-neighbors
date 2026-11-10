@@ -1,0 +1,35 @@
+# auto-retry 的配置。改完立即生效，不需要重启 Claude Code：server 每次调用会看一眼本文件的 mtime、大小与 inode，变了才重新解析。
+# 整个文件都是可选的；删掉它等同于下面这些默认值。
+# 环境变量只作为覆盖：AUTO_RETRY_CONFIG 指定本文件位置，AUTO_RETRY_LOG_FILE、AUTO_RETRY_REPLY 分别压过 journal.file 与 reply.default。
+
+[journal]
+# turn_interrupted 的 JSONL 记录写到哪里。值里可以用 ${VAR} 或 $VAR 引用环境变量（$$ 表示字面的 $），这项展开只对路径生效，不对下面的回复文案生效。
+# CLAUDE_PLUGIN_DATA 由 Claude Code 导给插件的 MCP server 进程，指向它为本插件准备的数据目录（本机实测：~/.claude/plugins/data/<插件>-<marketplace>/），不是插件自身的代码目录。
+# 变量未设置、或模式写坏（${}、少个右括号、路径里有裸 $）时都不会展开成空串（那会把写入目标挪到 /data/… 这种别处去），而是记一条 warning 并退回默认相对路径 data/auto-retry.jsonl——注意你写的文件名也会一起被丢弃。相对路径按本文件所在目录解析。
+file = "${CLAUDE_PLUGIN_DATA}/auto-retry.jsonl"
+
+[reply]
+# 返回给模型的续跑指令。措辞与用户规则 always-resume-agents-for-network-issue 一致，模型见到它就知道该继续。
+default = "network issue occurred, please continue"
+
+# 按代理发来的分类定制回复。这里的条目**逐键叠在内置默认值之上**：删掉一行是回到内置值（如果那个分类有内置值），不是回到 reply.default；要改就写新值。没有内置值、也没在这里出现的分类，才落回 reply.default。
+# 词表由**发出方**决定，不是我们命名的。ghc-api-proxy 的 hand_over.py 实际只发这几种：失败走 network / upstream / auth / internal，而一次不是失败的结束直接把上游的 stop_reason 原样当分类发（默认词表 hand_over_stop_reasons = ["max_tokens"]）。
+# 写一个没人会发的键，比不写更糟——它看着像已经覆盖，实际每次都静默落回 reply.default。日志里的 reply_source 字段就是用来看这件事的。
+# 这张表不是锦上添花，而是默认回复有害时的出口：对 auth（凭据被拒）这类分类回一句 continue 必然重复失败、白烧 token，还会掩盖真正需要人处理的问题。
+# max_tokens 是「上一轮不是失败，而是写到一半撞上输出上限」，所以指令是「接着写」，不是「重试」。
+# 它的文案有内置默认值（写在 config.py 的 DEFAULT_REPLIES_BY_CATEGORY，是那句话的唯一权威），本文件缺席或不写这一行都照常生效；下面那行注释掉的写法是「想覆盖时怎么写」的示例，不是当前值。
+[reply.by_category]
+# max_tokens = "output was cut off at the token limit; continue from where it stopped and keep the rest shorter"
+# rate_limit = "rate limited upstream; wait a moment, then continue"
+# auth = "upstream rejected the credentials; stop and report this instead of retrying"
+
+# 打转识别。turn_interrupted 会按 (会话, agent 类型, 分类) 记住上一次的 num_messages：
+# 一次 hand-over 本身就会给对话加两条（带工具调用的 assistant 轮 + 带结果的 user 轮），所以判据不是「相等」而是「只长了这两条」：
+# num_messages 比上次多 0~2 条，说明中间那一轮什么都没自己产出，streak 加一；长得更多（真在推进）或变短（多半是上下文被压缩，比较基准换了）都归一。
+# 每一条 JSONL 都带 num_messages / streak / looping / reply_source / session / agent，所以即使不中断也能事后看出打转，也能看出哪一条是落回了 reply.default。
+[loop]
+# 连续多少次「没推进的重复」之后改口。0（默认）= 只识别、不中断，回复照常按分类给。
+# 计数从第一次报告起算，而第一次报告还没有任何东西可比，所以 1 表示「第二次报告（且中间只多了 hand-over 自带的那两条）才改口」——第一次报告永远不会被改口。
+threshold = 0
+# 达到 threshold 时改发这一句，替代按分类的回复。
+reply = "this interruption keeps repeating and the conversation is not moving; stop and report it instead of continuing"

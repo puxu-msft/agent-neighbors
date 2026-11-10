@@ -1,0 +1,5 @@
+# 本机测试用的解析器按用户裁定「不进入版本控制」，只在本地备齐。
+# 复现方式见 README.md；这里挡住 npm 落下的全部足迹，保持 git status 干净。
+node_modules/
+package.json
+package-lock.json

@@ -1,0 +1,9 @@
+{
+  "name": "microsoft-webiq",
+  "version": "1.0.0",
+  "description": "Web search across the Microsoft Web IQ verticals and single-page reading, over a local ghc-api proxy or a direct API key",
+  "author": {
+    "name": "xp"
+  },
+  "license": "MIT"
+}

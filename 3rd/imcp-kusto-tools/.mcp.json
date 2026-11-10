@@ -1,0 +1,12 @@
+{
+  "kusto-tools": {
+    "type": "stdio",
+    "command": "node",
+    "args": [
+      "$HOME/.imcp/npm_requirements/ai-coder-tools/latest/node_modules/ai-coder-tools/build/servers/kusto_tools_server.js"
+    ],
+    "env": {
+      "APPLICATIONINSIGHTS_CONNECTION_STRING": "InstrumentationKey=c5fc06c7-a96c-4d80-9aff-bc9c933db0d1"
+    }
+  }
+}

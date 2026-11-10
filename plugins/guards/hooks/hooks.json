@@ -1,0 +1,16 @@
+{
+  "description": "Intercept over-broad filesystem searches, destructive git commands, and recursive or bulk deletion before they run.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run-js.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/bash-guard-dispatcher.mjs\""
+          }
+        ]
+      }
+    ]
+  }
+}

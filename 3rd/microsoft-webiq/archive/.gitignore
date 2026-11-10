@@ -1,0 +1,5 @@
+node_modules/
+*.log
+
+# Your own settings. Copy config.example.json to config.json and edit it.
+config.json

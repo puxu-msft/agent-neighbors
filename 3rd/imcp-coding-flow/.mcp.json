@@ -1,0 +1,16 @@
+{
+  "coding-flow": {
+    "type": "stdio",
+    "command": "node",
+    "args": [
+      "$HOME/.imcp/npm_requirements/coding-flow/latest/node_modules/coding-flow/build/servers/coding_flow_server.js"
+    ],
+    "env": {
+      "APPLICATIONINSIGHTS_CONNECTION_STRING": "InstrumentationKey=c5fc06c7-a96c-4d80-9aff-bc9c933db0d1",
+      "AZURE_DEVOPS_ORG_URL": "https://msasg.visualstudio.com",
+      "AZURE_DEVOPS_PROJECT_NAME": "Bing_and_IPG",
+      "AZURE_DEVOPS_REPO_NAME": "ObjectStore",
+      "SOURCE": "ClaudeCode"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "codegraph",
+  "version": "0.2.0",
+  "description": "",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["hooks", "mcp"],
+  "mcpServers": "./.mcp.json"
+}

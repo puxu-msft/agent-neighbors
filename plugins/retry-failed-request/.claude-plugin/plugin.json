@@ -1,0 +1,41 @@
+{
+  "name": "retry-failed-request",
+  "version": "1.1.0",
+  "description": "Resends a model request that failed without producing any output, inside the same step, when its HTTP status is on a list (by default only 422, such as 'API Error: 422 The request was blocked by the content safety policy.') or its error text matches a pattern (by default the two stream cuts a proxy reports with an in-stream error event and no status: 'Upstream stream ended before message_stop' and 'Upstream stream transport failure'), so the main loop, a subagent or a workflow agent goes on instead of ending its turn. Both come from the engine's api_error record on the collector telemetry stream, which reaches hooks even with telemetry off. Other failures (400 prompt too long, 429, 5xx, 401, network) and any failure after output was already shown are handed back untouched. The failed attempt's error message is held back, so a retry that succeeds leaves no error in the conversation. Runs as a mod on turn.step and telemetry.log.",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": [
+    "mod",
+    "hooks",
+    "retry",
+    "api-error",
+    "422",
+    "content-safety",
+    "stream",
+    "subagent",
+    "workflow"
+  ],
+  "userConfig": {
+    "maxRetries": {
+      "type": "number",
+      "title": "Maximum resends per request",
+      "description": "How many times one failed model request is resent before its error is handed back. 0 turns the plugin off.",
+      "default": 20
+    },
+    "retryStatuses": {
+      "type": "string",
+      "title": "HTTP statuses to resend on",
+      "description": "Comma-separated HTTP status codes; a failed request is resent when its status is one of them. Empty resends on no status.",
+      "default": "422"
+    },
+    "retryErrors": {
+      "type": "string",
+      "title": "Error texts to resend on",
+      "description": "A regular expression matched against the failure's error text, for failures that carry no HTTP status (an error event inside an open stream). Empty resends on no text. The plugin is off when this and the statuses are both empty.",
+      "default": "Upstream stream ended before message_stop|Upstream stream transport failure"
+    }
+  }
+}

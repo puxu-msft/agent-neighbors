@@ -1,0 +1,11 @@
+{
+  "name": "in-project-memory",
+  "version": "0.2.0",
+  "description": "Keeps each project's auto memory inside the project at <project>/.claude/memory via autoMemoryDirectory, merging the default ~/.claude/projects/<key>/memory into it. Runs as a mod on session.start: the everyday check is in-process with no child process; only an actual move starts the system shell once (/bin/sh, or powershell.exe on Windows), so it needs no bun or node.",
+  "author": {
+    "name": "xp",
+    "url": ""
+  },
+  "license": "MIT",
+  "keywords": ["memory", "hooks"]
+}

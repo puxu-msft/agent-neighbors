@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "webiq": {
+      "type": "http",
+      "url": "https://api.microsoft.ai/v3/mcp",
+      "headersHelper": "\"$HOME/.claude/bin/mcp-httpheaders-helper.sh\" x-apikey MICROSOFT_WEBIQ_API_KEY"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "playwright-extension": {
+    "type": "stdio",
+    "command": "${HOME}/.claude/bin/mcp-env-helper.sh",
+    "args": [
+      "PLAYWRIGHT_MCP_EXTENSION_TOKEN",
+      "--",
+      "npx",
+      "-y",
+      "@playwright/mcp@latest",
+      "--extension"
+    ]
+  }
+}

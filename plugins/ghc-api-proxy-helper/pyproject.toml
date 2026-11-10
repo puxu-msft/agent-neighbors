@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ghc-api-proxy-helper"
+version = "0.1.0"
+description = "Claude Code MCP server that turns a turn ghc-api-proxy could not finish — an upstream error, a dropped stream, a response cut off at the token limit — into a journal line plus the instruction for what to do next, and notices when the same one keeps repeating"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    # The official Python MCP SDK. Floor is 2.0 because that release replaced `mcp.server.fastmcp.FastMCP` with `mcp.server.mcpserver.MCPServer`, which is the decorator API src/auto_retry/server.py is written against.
+    "mcp>=2.0",
+]
+
+[project.scripts]
+auto-retry = "auto_retry.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/auto_retry"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers --strict-config"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# Prose is never hard-wrapped here, so a column limit on comments and docstrings only fights the house style.
+ignore = ["E501"]

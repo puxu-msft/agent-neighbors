@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "my2",
+  "description": "",
+  "owner": {
+    "name": "xp",
+    "email": ""
+  },
+  "metadata": {
+    "description": ""
+  },
+  "plugins": [
+    { "source": "./3rd/ace-tool/", "name": "ace-tool", "strict": false },
+    { "source": "./3rd/agentmemory/", "name": "agentmemory", "strict": false },
+    { "source": "./3rd/ccw/", "name": "ccw", "strict": false },
+    { "source": "./3rd/claude-api/", "name": "claude-api", "strict": false },
+    { "source": "./3rd/codegraph/", "name": "codegraph", "strict": false },
+    { "source": "./3rd/context7/", "name": "context7", "strict": false },
+    { "source": "./3rd/ecc-fix/", "name": "ecc-fix", "strict": false },
+    { "source": "./3rd/herdr/", "name": "herdr", "strict": false },
+    { "source": "./3rd/imcp-coding-flow/", "name": "imcp-coding-flow", "strict": false },
+    { "source": "./3rd/imcp-kusto-tools/", "name": "imcp-kusto-tools", "strict": false },
+    { "source": "./3rd/microsoft-webiq/", "name": "microsoft-webiq", "strict": false },
+    { "source": "./3rd/orca/", "name": "orca", "strict": false },
+    { "source": "./3rd/playwright-extension/", "name": "playwright-extension", "strict": false },
+    { "source": "./3rd/superpowers/", "name": "superpowers", "strict": false },
+    { "source": "./3rd/tabby/", "name": "tabby", "strict": false },
+    { "source": "./3rd/taskmaster-ai/", "name": "taskmaster-ai", "strict": false },
+    { "source": "./plugins/agent-handoff/", "name": "agent-handoff", "strict": false },
+    { "source": "./plugins/alpha/", "name": "alpha", "strict": false },
+    { "source": "./plugins/claude-debugging/", "name": "claude-debugging", "strict": false },
+    { "source": "./plugins/claude-log-rotation/", "name": "claude-log-rotation", "strict": false },
+    { "source": "./plugins/ghc-api-proxy-helper/", "name": "ghc-api-proxy-helper", "strict": false },
+    { "source": "./plugins/guards/", "name": "guards", "strict": false },
+    { "source": "./plugins/in-project-memory/", "name": "in-project-memory", "strict": false },
+    { "source": "./plugins/my-agents/", "name": "my-agents", "strict": false },
+    { "source": "./plugins/no-hard-wrap/", "name": "no-hard-wrap", "strict": false },
+    { "source": "./plugins/retry-failed-request/", "name": "retry-failed-request", "strict": false },
+    { "source": "./skills/", "name": "my-skills", "strict": false },
+    { "source": "./plugins/unblock-422/", "name": "unblock-422", "strict": false },
+    { "source": "./plugins/waiting-for-you/", "name": "waiting-for-you", "strict": false }
+  ]
+}

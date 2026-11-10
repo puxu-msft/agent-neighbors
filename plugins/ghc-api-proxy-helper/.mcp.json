@@ -1,0 +1,15 @@
+{
+  "auto-retry": {
+    "type": "stdio",
+    "command": "uv",
+    "args": [
+      "run",
+      "--directory",
+      "${CLAUDE_PLUGIN_ROOT}",
+      "auto-retry"
+    ],
+    "env": {
+      "AUTO_RETRY_CONFIG": "${CLAUDE_PLUGIN_ROOT}/config.toml"
+    }
+  }
+}

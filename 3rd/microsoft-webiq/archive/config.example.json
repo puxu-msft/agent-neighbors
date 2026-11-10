@@ -1,0 +1,12 @@
+{
+  "endpoint": "http://127.0.0.1:8313",
+  "verticals": ["web"],
+  "browse": true,
+  "maxResults": 5,
+  "maxLength": 3000,
+  "contentFormat": "passage",
+  "browseContentFormat": "markdown",
+  "timeoutMs": 30000,
+  "classicTimeoutMs": 60000,
+  "browseTimeoutMs": 120000
+}

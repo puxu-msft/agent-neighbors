@@ -1,0 +1,10 @@
+{
+  "ace-tool": {
+    "command": "npx",
+    "args": [
+      "ace-tool",
+      "--base-url", "http://localhost:4141",
+      "--token", "dummy"
+    ]
+  }
+}
